@@ -124,6 +124,7 @@ Q_SIGNALS:
     void walletInfoChanged(const QString& name,
                            qint64 balance,
                            int keySchemeKind);
+    void walletHistoryRecoveryChanged(const QString& name, bool incomplete);
     // Each carries the wallet that was opened, or null if it could not be.
     void walletLoadSucceeded(WalletQmlModel* wallet);
     void walletImportSucceeded(WalletQmlModel* wallet);

@@ -21,6 +21,8 @@ Page {
     // The wallet shown in the window. Wallet pages never look this up
     // themselves; each WalletView gets its wallet when it is created.
     readonly property var activeWallet: walletController.isWalletLoaded ? walletController.selectedWallet : null
+    readonly property var historyRecovery: root.activeWallet && root.activeWallet.historyRecovery
+        ? root.activeWallet.historyRecovery : null
     readonly property WalletView activeView: {
         walletViews.count
         return root.viewForWallet(root.activeWallet)
@@ -158,6 +160,7 @@ Page {
     }
 
     function openSend() {
+        if (root.historyRecovery !== null && root.historyRecovery.incomplete) return
         if (root.activeView) root.showWalletTab(WalletView.Send)
     }
 
@@ -260,15 +263,20 @@ Page {
         }
     }
 
-    header: NavigationBar2 {
-        id: navBar
-        leftItem: WalletBadge {
-            objectName: "walletBadge"
-            checked: walletSelect.visible
-            walletType: walletController.selectedWallet.keyScheme
-            text: walletController.selectedWallet.displayName
-            balance: walletController.selectedWallet.balance
-            balanceSatoshi: walletController.selectedWallet.balanceSatoshi
+    header: ColumnLayout {
+        spacing: 0
+
+        NavigationBar2 {
+            id: navBar
+            Layout.fillWidth: true
+            leftItem: WalletBadge {
+                objectName: "walletBadge"
+                checked: walletSelect.visible
+                walletType: walletController.selectedWallet.keyScheme
+                text: walletController.selectedWallet.displayName
+                balance: walletController.selectedWallet.balance
+                balanceSatoshi: walletController.selectedWallet.balanceSatoshi
+                historyIncomplete: root.historyRecovery !== null && root.historyRecovery.incomplete
             loading: !walletController.initialized
             noWalletLoaded: !walletController.isWalletLoaded
             noWalletsFound: walletController.noWalletsFound
@@ -431,6 +439,13 @@ Page {
             anchors.bottom: navBar.bottom
             anchors.bottomMargin: 4
             width: parent.width
+        }
+        }
+
+        WalletHistoryRecovery {
+            Layout.fillWidth: true
+            recovery: root.historyRecovery
+            visible: walletController.isWalletLoaded && recovery !== null && recovery.visible
         }
     }
 
