@@ -15,6 +15,7 @@ TestCase {
     function cleanup() {
         Theme.motion.mode = motionMode
     }
+
     name: "ContextMenu"
     when: windowShown
     width: 400

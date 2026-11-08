@@ -162,6 +162,7 @@ target_link_libraries(bitcoinqml_qmltests
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickTest
+    Qt6::Test
     Qt6::Svg
     QRencode::QRencode
 )
@@ -173,7 +174,24 @@ target_include_directories(bitcoinqml_qmltests
     ${PROJECT_BINARY_DIR}/bitcoin/src
 )
 
-add_test(NAME bitcoinqml_qmltests COMMAND bitcoinqml_qmltests -platform minimal)
+set(qml_test_platform minimal)
+add_test(NAME bitcoinqml_qmltests COMMAND bitcoinqml_qmltests -platform ${qml_test_platform})
+# Keep warning enforcement disabled on Qt 6.2 to match qml_tests_main.cpp.
+if(Qt6_VERSION VERSION_GREATER_EQUAL 6.3)
+  # Fail on any unexpected Qt/QML warning or critical message across startup,
+  # initTestCase, test functions, cleanupTestCase, and teardown. Qt Test
+  # suppresses QWARN for messages matched by ignoreWarning(). Never silence
+  # qml, js, or default categories via QT_LOGGING_RULES.
+  set_tests_properties(bitcoinqml_qmltests PROPERTIES
+    FAIL_REGULAR_EXPRESSION "(QWARN[ ]*:|QCRITICAL[ ]*:|\\[(warning|critical)\\] )")
+endif()
+
+add_test(NAME bitcoinqml_qmlwarning_tests
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/qml/test_warnings.py
+    $<TARGET_FILE:bitcoinqml_qmltests> ${Qt6_VERSION} ${qml_test_platform} ${PROJECT_BINARY_DIR} ${CMAKE_CTEST_COMMAND}
+)
+set_tests_properties(bitcoinqml_qmlwarning_tests PROPERTIES TIMEOUT 120 LABELS qml
+  ENVIRONMENT "QT_QUICK_BACKEND=software;QML_DISABLE_DISK_CACHE=1")
 
 set(gui_test_environment "QT_QPA_PLATFORM=minimal;QT_QUICK_BACKEND=software;QML_DISABLE_DISK_CACHE=1")
 set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests bitcoinqml_fatal_exception_tests
@@ -181,6 +199,10 @@ set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests bitcoinqml
 set_tests_properties(bitcoinqml_qmltests PROPERTIES LABELS qml)
 set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests bitcoinqml_qmltests PROPERTIES
   ENVIRONMENT "${gui_test_environment}")
+# Include severity and category so CTest's warning check distinguishes
+# console.warn()/qWarning() from console.log()/qDebug() outside QTest.
+set_property(TEST bitcoinqml_qmltests APPEND PROPERTY ENVIRONMENT
+  "QT_MESSAGE_PATTERN=[%{type}] %{category}: %{message}")
 
 get_target_property(qt_lib_type Qt6::Core TYPE)
 if(qt_lib_type STREQUAL "STATIC_LIBRARY")

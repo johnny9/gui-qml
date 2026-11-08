@@ -7,6 +7,7 @@ import QtTest 1.2
 import "../../qml/components"
 
 TestCase {
+
     name: "ExternalSignerReviewActions"
     when: windowShown
     width: 500

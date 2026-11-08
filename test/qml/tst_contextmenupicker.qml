@@ -8,6 +8,7 @@ import QtTest 1.2
 import "../../qml/controls"
 
 TestCase {
+
     name: "ContextMenuPicker"
     when: windowShown
     width: 400

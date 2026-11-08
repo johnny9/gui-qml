@@ -7,6 +7,7 @@ import QtTest 1.2
 import "../../qml/controls"
 
 TestCase {
+
     name: "ContextMenuButton"
     when: windowShown
     width: 400
