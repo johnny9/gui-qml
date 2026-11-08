@@ -13,6 +13,8 @@ add_executable(bitcoinqml_integration_tests
   foundation/test_lifecycle.cpp
   foundation/test_fixture.cpp
   node_setup/test_navigation.cpp
+  node_setup/test_blockclock.cpp
+  node_setup/test_settings.cpp
   node_tools/test_node.cpp
 )
 target_link_libraries(bitcoinqml_integration_tests PRIVATE bitcoinqml_test_application Qt6::QuickTest)

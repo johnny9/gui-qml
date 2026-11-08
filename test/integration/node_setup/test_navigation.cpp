@@ -32,7 +32,7 @@ private Q_SLOTS:
 
     void settingsPagesLoadAndReturnToRetainedBlockClock()
     {
-        QPointer<QObject> clock{qmltest::Find(m_app, "blockClock")};
+        QPointer<QObject> clock{qmltest::FindVisible(m_app, "blockClock")};
         QVERIFY(clock);
         QSignalSpy warnings{&m_app.engine(), &QQmlEngine::warnings};
         QVERIFY(qmltest::OpenSettings(m_app));
@@ -40,9 +40,9 @@ private Q_SLOTS:
         auto* settings = qmltest::Find(m_app, "settingsView");
         QTRY_VERIFY(settings->property("visible").toBool());
         QTRY_VERIFY(qmltest::TransitionsFinished(m_app.window()));
-        auto* container = qmltest::Find(m_app, "settingsPageContainer");
+        auto* container = qmltest::FindVisible(m_app, "settingsPageContainer");
         QVERIFY(container);
-        auto* sidebar = qobject_cast<QQuickItem*>(qmltest::Find(m_app, "settingsSidebarList"));
+        auto* sidebar = qobject_cast<QQuickItem*>(qmltest::FindVisible(m_app, "settingsSidebarList"));
         QVERIFY(sidebar);
         const auto position_mode = sidebar->metaObject()->enumerator(sidebar->metaObject()->indexOfEnumerator("PositionMode"));
         const int contain = position_mode.keyToValue("Contain");
@@ -52,6 +52,7 @@ private Q_SLOTS:
                  std::pair{"window-behavior", "windowBehaviorSettingsPage"},
                  std::pair{"storage", "storageSettingsPage"},
                  std::pair{"connection", "connectionSettingsPage"},
+                 std::pair{"network-traffic", "networkTrafficSettingsPage"},
                  std::pair{"about", "aboutSettingsPage"}}) {
             auto* button = qobject_cast<QQuickItem*>(qmltest::Find(m_app, qPrintable(QStringLiteral("settingsSidebar_%1").arg(section))));
             QVERIFY2(button, section);
@@ -67,12 +68,18 @@ private Q_SLOTS:
             QTRY_VERIFY(page->isVisible());
             QTRY_VERIFY(page->width() > 0 && page->height() > 0);
             QVERIFY(page->mapRectToScene(page->boundingRect()).intersects(m_app.window()->contentItem()->boundingRect()));
+            if (QString::fromLatin1(section) == "about") {
+                QVERIFY(qmltest::Click(m_app, "aboutDeveloperRow"));
+                QVERIFY(qmltest::WaitForVisible(m_app, "settingsDeveloper"));
+                QVERIFY(qmltest::Click(m_app, "settingsDeveloperBack"));
+                QTRY_VERIFY(page->isVisible());
+            }
             QCOMPARE(warnings.count(), 0);
         }
         QVERIFY(qmltest::ReturnToNode(m_app));
         QTRY_VERIFY(clock && clock->property("visible").toBool());
         QTRY_VERIFY(qmltest::TransitionsFinished(m_app.window()));
-        QCOMPARE(qmltest::Find(m_app, "blockClock"), clock.data());
+        QCOMPARE(qmltest::FindVisible(m_app, "blockClock"), clock.data());
         QCOMPARE(warnings.count(), 0);
     }
 };

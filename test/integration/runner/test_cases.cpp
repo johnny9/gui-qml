@@ -11,6 +11,8 @@ std::span<const IntegrationTestModule> IntegrationTestModules()
         {"lifecycle", {WalletMode::Disabled, WalletMode::Enabled}, CreateLifecycleTests, 1},
         {"fixture", {WalletMode::Disabled}, CreateFixtureTests, 1},
         {"navigation", {WalletMode::Disabled, WalletMode::Enabled}, CreateNavigationTests, 2},
+        {"blockclock", {WalletMode::Disabled, WalletMode::Enabled}, CreateBlockClockTests, 2},
+        {"settings", {WalletMode::Disabled, WalletMode::Enabled}, CreateSettingsTests, 2},
         {"node", {WalletMode::Disabled, WalletMode::Enabled}, CreateNodeTests, 3},
     };
     return modules;
