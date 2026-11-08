@@ -28,6 +28,7 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/lib)
 list(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake/module)
 
 option(ENABLE_TEST_AUTOMATION "Enable test automation bridge for QML UI testing" OFF)
+option(ENABLE_QML_LINT "Enable strict QML static analysis (Qt 6.10 or newer)" OFF)
 
 # Qt dependencies QML
 set(qt_components Core Gui LinguistTools Widgets Network Qml Quick QuickControls2 Svg)
@@ -230,6 +231,10 @@ target_link_libraries(bitcoin-core-app
     bitcoinqt
 )
 qt6_import_plugins(bitcoin-core-app INCLUDE Qt6::QSvgPlugin Qt6::QSvgIconPlugin)
+
+if(ENABLE_QML_LINT)
+  include(cmake/QmlLint.cmake)
+endif()
 
 if(ENABLE_TEST_AUTOMATION)
   get_target_property(qt_lib_type Qt6::Core TYPE)
