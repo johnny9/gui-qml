@@ -5,6 +5,10 @@ cmake_minimum_required(VERSION 3.22)
 find_package(Qt 6.2 MODULE REQUIRED COMPONENTS Core Gui Network Test Qml Quick QuickTest Widgets)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
+add_test(NAME qml_scenario_runner
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/test_qml_scenarios.py
+)
+
 add_test(NAME bitcoinqml_process_checks
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/test_qml_process_checks.py
 )
@@ -121,7 +125,7 @@ if(ENABLE_TEST_AUTOMATION AND UNIX)
 
   add_test(NAME bitcoinqml_fatal_shutdown_tests
     COMMAND ${CMAKE_COMMAND} -E env BITCOIN_CORE_APP=$<TARGET_FILE:bitcoin-core-app>
-      ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/qml_test_fatal_shutdown.py
+      ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/interface_qml_shutdown.py --case "fatal-*"
   )
   set_tests_properties(bitcoinqml_fatal_shutdown_tests PROPERTIES
     TIMEOUT 180
@@ -170,7 +174,7 @@ add_test(NAME bitcoinqml_qmltests COMMAND bitcoinqml_qmltests -platform minimal)
 
 set(gui_test_environment "QT_QPA_PLATFORM=minimal;QT_QUICK_BACKEND=software;QML_DISABLE_DISK_CACHE=1")
 set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests bitcoinqml_fatal_exception_tests
-  bitcoinqml_process_checks PROPERTIES LABELS unit)
+  bitcoinqml_process_checks qml_scenario_runner PROPERTIES LABELS unit)
 set_tests_properties(bitcoinqml_qmltests PROPERTIES LABELS qml)
 set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests bitcoinqml_qmltests PROPERTIES
   ENVIRONMENT "${gui_test_environment}")
