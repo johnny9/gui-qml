@@ -9,6 +9,7 @@
 #include <span>
 #include <string_view>
 #include <vector>
+#include <QStringList>
 
 class BitcoinQmlApplication;
 class QObject;
@@ -18,6 +19,8 @@ struct IntegrationTestModule {
     const char* name;
     std::vector<WalletMode> wallet_modes;
     std::unique_ptr<QObject> (*create)(BitcoinQmlApplication&, WalletMode);
+    int stage;
+    QStringList (*arguments)(const QString& selector){nullptr};
 };
 
 std::span<const IntegrationTestModule> IntegrationTestModules();
@@ -25,6 +28,7 @@ const IntegrationTestModule* FindIntegrationTestModule(std::string_view name);
 const char* WalletModeName(WalletMode mode);
 
 std::unique_ptr<QObject> CreateLifecycleTests(BitcoinQmlApplication& app, WalletMode wallet_mode);
+std::unique_ptr<QObject> CreateFixtureTests(BitcoinQmlApplication& app, WalletMode wallet_mode);
 std::unique_ptr<QObject> CreateNavigationTests(BitcoinQmlApplication& app, WalletMode wallet_mode);
 std::unique_ptr<QObject> CreateNodeTests(BitcoinQmlApplication& app, WalletMode wallet_mode);
 
