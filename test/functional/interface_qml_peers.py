@@ -19,20 +19,26 @@ import base64
 import http.client
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import time
-
+from qml_driver import QmlDriver
+from qml_process_checks import check_gui_exit
+from qml_scenarios import (
+    run_scenarios,
+    scenario,
+)
 from qml_test_harness import (
     GUI_STARTUP_TIMEOUT,
     TEST_MOTION_ARGS,
     dump_qml_tree,
     find_gui_binary,
+    qml_qpa_platform,
 )
-from qml_driver import QmlDriver
 
 
 # ── Port allocation ───────────────────────────────────────────────────────────
@@ -128,7 +134,7 @@ class PeerQmlTestHarness:
     def __init__(self):
         self.gui_binary = find_gui_binary()
         self.bitcoind_binary = find_bitcoind()
-        self.tmpdir = tempfile.mkdtemp(prefix="qml_test_peers_")
+        self.tmpdir = tempfile.mkdtemp(prefix="interface_qml_peers_")
         self.socket_path = os.path.join(self.tmpdir, "test_bridge.sock")
         self.gui_process = None
         self.peer_process = None
@@ -179,7 +185,7 @@ class PeerQmlTestHarness:
     def start(self):
         """Start the GUI node, connect QmlDriver, then start the peer node."""
         env = dict(os.environ)
-        env["QT_QPA_PLATFORM"] = "offscreen"
+        env["QT_QPA_PLATFORM"] = qml_qpa_platform()
 
         gui_args = [
             self.gui_binary,
@@ -217,9 +223,9 @@ class PeerQmlTestHarness:
             stderr=subprocess.PIPE,
         )
 
-    def stop(self):
+    def stop(self, check_exit=True):
         """Terminate all processes."""
-        for proc in (self.peer2_process, self.peer_process, self.gui_process):
+        for proc in (self.peer2_process, self.peer_process):
             if proc and proc.poll() is None:
                 proc.send_signal(signal.SIGTERM)
                 try:
@@ -229,6 +235,33 @@ class PeerQmlTestHarness:
                     proc.wait()
         if self.driver:
             self.driver.close()
+            self.driver = None
+        try:
+            self.stop_gui(check_exit=check_exit)
+        finally:
+            if self.tmpdir:
+                shutil.rmtree(self.tmpdir, ignore_errors=True)
+                self.tmpdir = None
+
+    def stop_gui(self, check_exit=True):
+        """Stop the GUI and optionally reject process failures or unexpected diagnostics."""
+        process = self.gui_process
+        if process is None:
+            return
+        self.gui_process = None
+        if process.poll() is None:
+            process.send_signal(signal.SIGTERM)
+        try:
+            _, stderr = process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            _, stderr = process.communicate(timeout=5)
+        stderr_text = stderr.decode("utf-8", errors="replace")
+        if check_exit:
+            check_gui_exit(process.returncode, stderr_text, socket_path=self.socket_path)
+        elif stderr_text:
+            print("\n--- GUI node stderr ---", file=sys.stderr)
+            print(stderr_text[-4000:], file=sys.stderr)
 
     # ── RPC helpers ───────────────────────────────────────────────────────────
 
@@ -352,14 +385,14 @@ class PeerQmlTestHarness:
         if self.driver:
             self.driver.close()
             self.driver = None
-        _terminate_process(self.gui_process)
+        self.stop_gui()
 
         # Remove the stale socket file so the new GUI can bind to the same path.
         if os.path.exists(self.socket_path):
             os.remove(self.socket_path)
 
         env = dict(os.environ)
-        env["QT_QPA_PLATFORM"] = "offscreen"
+        env["QT_QPA_PLATFORM"] = qml_qpa_platform()
         gui_args = [
             self.gui_binary,
             f"-datadir={self.gui_datadir}",
@@ -442,22 +475,23 @@ class PeerQmlTestHarness:
             f"got {sorted(p['id'] for p in self.rpc_call('getpeerinfo'))}"
         )
 
-    def gui_peer_for_process(self, peer_idx):
-        """Return the GUI-side getpeerinfo entry for a peer process via session_id."""
-        peer_connections = self.peer_rpc_call(peer_idx, "getpeerinfo")
-        if len(peer_connections) != 1:
-            raise RuntimeError(
-                f"Expected peer {peer_idx} to have exactly 1 connection, got: {peer_connections}"
-            )
-
-        session_id = peer_connections[0]["session_id"]
-        for peer in self.rpc_call("getpeerinfo"):
-            if peer.get("session_id") == session_id:
-                return peer
-
-        raise RuntimeError(
-            f"Could not match peer {peer_idx} session {session_id} to GUI peer list"
-        )
+    def gui_peer_for_process(self, peer_idx, timeout=PEER_ACTION_TIMEOUT_SECS):
+        """Wait for both nodes to report the same completed connection session."""
+        deadline = time.monotonic() + timeout
+        peer_connections = []
+        while time.monotonic() < deadline:
+            try:
+                peer_connections = self.peer_rpc_call(peer_idx, "getpeerinfo")
+                if len(peer_connections) == 1:
+                    session_id = peer_connections[0].get("session_id")
+                    if session_id:
+                        for peer in self.rpc_call("getpeerinfo"):
+                            if peer.get("session_id") == session_id:
+                                return peer
+            except (OSError, http.client.HTTPException, RuntimeError):
+                pass
+            time.sleep(0.1)
+        raise RuntimeError(f"Could not match peer {peer_idx} to the GUI after {timeout}s; connections: {peer_connections}")
 
 
 # ── Navigation helpers ────────────────────────────────────────────────────────
@@ -713,6 +747,7 @@ def test_ban_one_of_two_peers(gui, harness):
 
 def run_tests():
     harness = PeerQmlTestHarness()
+    exc_active = False
     try:
         harness.start()
         gui = harness.driver
@@ -737,7 +772,7 @@ def run_tests():
             "viewBannedPeersButton should still be hidden after disconnect"
         print("  Verified: viewBannedPeersButton hidden (no bans after disconnect)")
 
-        # ── Tests 2–5: Ban with each duration ────────────────────────────────
+        # ── Tests 2-5: Ban with each duration ────────────────────────────────
         for i, (duration_secs, duration_label) in enumerate(BAN_DURATIONS):
             if i > 0:
                 harness.rpc_call("clearbanned")
@@ -780,7 +815,7 @@ def run_tests():
         test_ban_persistence(harness)
         gui = harness.driver
 
-        # ── Tests 8–9: Multi-peer isolation ──────────────────────────────
+        # ── Tests 8-9: Multi-peer isolation ──────────────────────────────
         # test_ban_persistence already navigated to the peers page after
         # restarting the GUI, so no additional navigation is needed here.
         print("\nReconnecting peer for multi-peer disconnect test ...")
@@ -799,17 +834,21 @@ def run_tests():
         print("=" * 60)
 
     except Exception as e:
+        exc_active = True
         print(f"\nFAILED: {e}", file=sys.stderr)
         import traceback
         traceback.print_exc()
         if harness.gui_process:
+            process = harness.gui_process
+            harness.gui_process = None
             try:
-                harness.gui_process.send_signal(signal.SIGTERM)
+                if process.poll() is None:
+                    process.send_signal(signal.SIGTERM)
                 try:
-                    stderr_bytes = harness.gui_process.communicate(timeout=5)[1]
+                    stderr_bytes = process.communicate(timeout=5)[1]
                 except subprocess.TimeoutExpired:
-                    harness.gui_process.kill()
-                    stderr_bytes = harness.gui_process.communicate()[1]
+                    process.kill()
+                    stderr_bytes = process.communicate()[1]
                 if stderr_bytes:
                     print("\n--- GUI node stderr ---", file=sys.stderr)
                     print(stderr_bytes.decode("utf-8", errors="replace")[-4000:], file=sys.stderr)
@@ -818,9 +857,14 @@ def run_tests():
         if harness.driver:
             dump_qml_tree(harness.driver)
         sys.exit(1)
+    except BaseException:
+        exc_active = True
+        raise
     finally:
-        harness.stop()
+        harness.stop(check_exit=not exc_active)
 
 
-if __name__ == '__main__':
-    run_tests()
+if __name__ == "__main__":
+    raise SystemExit(run_scenarios('Multi-node peer management and ban persistence', [
+        scenario("peer-management-and-restart", 3, run_tests),
+    ]))
