@@ -19,12 +19,10 @@ import base64
 import http.client
 import json
 import os
-import shutil
 import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 from qml_driver import QmlDriver
 from qml_process_checks import check_gui_exit
@@ -35,6 +33,8 @@ from qml_scenarios import (
 from qml_test_harness import (
     GUI_STARTUP_TIMEOUT,
     TEST_MOTION_ARGS,
+    cleanup_test_directory,
+    create_test_directory,
     dump_qml_tree,
     find_gui_binary,
     qml_qpa_platform,
@@ -134,7 +134,7 @@ class PeerQmlTestHarness:
     def __init__(self):
         self.gui_binary = find_gui_binary()
         self.bitcoind_binary = find_bitcoind()
-        self.tmpdir = tempfile.mkdtemp(prefix="interface_qml_peers_")
+        self.tmpdir = create_test_directory(prefix="interface_qml_peers_")
         self.socket_path = os.path.join(self.tmpdir, "test_bridge.sock")
         self.gui_process = None
         self.peer_process = None
@@ -240,7 +240,7 @@ class PeerQmlTestHarness:
             self.stop_gui(check_exit=check_exit)
         finally:
             if self.tmpdir:
-                shutil.rmtree(self.tmpdir, ignore_errors=True)
+                cleanup_test_directory(self.tmpdir)
                 self.tmpdir = None
 
     def stop_gui(self, check_exit=True):
