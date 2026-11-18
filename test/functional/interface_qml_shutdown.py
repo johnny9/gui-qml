@@ -4,6 +4,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test QML shutdown during pre-init onboarding, wallet startup loading, and fatal exceptions."""
 
+import json
 import os
 import re
 import signal
@@ -225,6 +226,10 @@ def case_sigint_during_load_on_startup():
 def check_fatal_exit(phase, acknowledgement):
     harness = WalletFlowHarness("qml_fatal_shutdown")
     try:
+        if phase == "initialize":
+            settings_path = Path(harness.gui_settings_path)
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
+            settings_path.write_text(json.dumps({"qml_onboarded": True}), encoding="utf8")
         harness.start_gui(extra_args=["-disablewallet", f"-test-fatal-exception={phase}"])
         gui = harness.driver
         wait_for_rpc(harness.gui_rpc_port)
@@ -259,6 +264,9 @@ def check_fatal_exit(phase, acknowledgement):
         _, stderr = harness.gui_process.communicate(timeout=10)
         stderr = stderr.decode("utf-8", errors="replace")
         assert harness.gui_process.returncode == 1, stderr
+        if phase == "initialize":
+            # A runaway permits diagnostics/exit, never another Core write.
+            assert json.loads(settings_path.read_text(encoding="utf8"))["qml_onboarded"] is True
         debug_log = (Path(harness.gui_datadir) / "regtest" / "debug.log").read_text(encoding="utf-8")
         assert message in debug_log, f"Expected {message!r} in debug.log"
         assert "Runaway exception" in debug_log

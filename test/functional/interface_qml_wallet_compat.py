@@ -19,7 +19,7 @@ from qml_smoke_lib import (
     wallet_scenario,
 )
 from qml_qt_release_lib import (
-    bitcoin_qt_runner_skip_message,
+    compat_bitcoin_qt_or_skip,
     find_compat_bitcoin_qt,
     has_bitcoin_qt_runner,
     launch_bitcoin_qt,
@@ -34,7 +34,6 @@ from qml_wallet_test_lib import (
 )
 
 
-COMPAT_VERSION = "31.0"
 WALLET_NAME = "qt_compat_wallet"
 REQUEST_AMOUNT = "0.001"
 REQUEST_LABEL = "QML Qt Compat"
@@ -93,16 +92,8 @@ def create_full_payment_request(gui):
 
 
 def qt_metadata_compatibility(harness, checkpoint):
-    bitcoin_qt = find_compat_bitcoin_qt()
+    bitcoin_qt = compat_bitcoin_qt_or_skip()
     if not bitcoin_qt:
-        print(f"SKIPPED: bitcoin-qt {COMPAT_VERSION} not found.")
-        print(
-            f"Set BITCOIN_QT_COMPAT or provide releases/v{COMPAT_VERSION}/bin/bitcoin-qt "
-            "to exercise this flow."
-        )
-        raise SystemExit(77)
-    if not has_bitcoin_qt_runner():
-        print(bitcoin_qt_runner_skip_message())
         raise SystemExit(77)
 
     qt_process = None
