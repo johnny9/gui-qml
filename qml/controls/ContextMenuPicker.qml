@@ -16,6 +16,8 @@ Item {
     property string subtitleRole: ""
     property string iconRole: ""
     property string objectNameRole: ""
+    // Without objectNameRole, name each row objectNamePrefix + its value.
+    property string objectNamePrefix: ""
     property string subtitleObjectNameRole: ""
     property bool multiSelect: false
     property var selectedValues: []
@@ -65,9 +67,12 @@ Item {
         return offset
     }
     function _rowObjectName(item) {
-        if (root.objectNameRole === "" || typeof item !== 'object' || item === null) return ""
-        const v = item[root.objectNameRole]
-        return v === undefined || v === null ? "" : v
+        if (typeof item !== 'object' || item === null) return ""
+        const role = root.objectNameRole !== "" ? root.objectNameRole : root.objectNamePrefix !== "" ? root.valueRole : ""
+        if (role === "") return ""
+        const v = item[role]
+        if (v === undefined || v === null) return ""
+        return root.objectNameRole !== "" ? v : root.objectNamePrefix + v
     }
     function _rowSubtitleObjectName(item) {
         if (root.subtitleObjectNameRole === "" || typeof item !== 'object' || item === null) return ""
