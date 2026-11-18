@@ -435,6 +435,11 @@ void WalletQmlModel::finishSendWork(const std::shared_ptr<walletsend::Operation>
         review->setAssessedPsbt(result->document);
         if (result->error == walletsend::Error::None && !result->relock_failed) {
             if (result->signed_transaction) { review->setWtx(result->signed_transaction); if (!self) return; }
+            if (!result->partial) {
+                review->setKeyCanSign(false);
+                review->setCanSign(false);
+                if (!review->canSend()) review->setReviewMessage({});
+            }
             review->setCanBroadcast(m_node && !result->partial);
             setTransactionStatus(message);
             Q_EMIT currentTransactionChanged();
@@ -466,7 +471,7 @@ void WalletQmlModel::finishSendWork(const std::shared_ptr<walletsend::Operation>
         return;
     }
     if (result->committed) {
-        review->setCanSend(false); review->setCanBroadcast(false);
+        review->setCanSend(false); review->setCanSign(false); review->setKeyCanSign(false); review->setCanBroadcast(false);
         review->setWtx(result->committed);
         if (!self || !review || review != m_current_transaction) return;
         review->setPsbt({}); m_psbt_document_lease.reset(); review->setRequiresRecheck(false);
@@ -482,9 +487,15 @@ void WalletQmlModel::finishSendWork(const std::shared_ptr<walletsend::Operation>
     } else {
         if (result->quarantined_document) {
             review->setCanSend(false);
+            review->setCanSign(false);
+            review->setKeyCanSign(false);
             review->setCanBroadcast(false);
         }
-        if (outcome == SendOperation::State::Uncertain) review->setCanSend(false);
+        if (outcome == SendOperation::State::Uncertain) {
+            review->setCanSend(false);
+            review->setCanSign(false);
+            review->setKeyCanSign(false);
+        }
         setTransactionStatus(message, outcome == SendOperation::State::NeedsUnlock);
         if (!self) return;
         if (sign_only && (result->document || result->quarantined_document)) {

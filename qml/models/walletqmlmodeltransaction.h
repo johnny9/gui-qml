@@ -83,12 +83,17 @@ public:
     void setSweepsWallet(bool sweeps) { m_sweeps_wallet = sweeps; }
     bool canSend() const { return m_can_send; }
     void setCanSend(bool can_send) { m_can_send = can_send; }
+    bool canSign() const { return m_can_sign; }
+    void setCanSign(bool can_sign) { m_can_sign = can_sign; }
     bool canBroadcast() const { return m_can_broadcast; }
     void setCanBroadcast(bool can_broadcast) { m_can_broadcast = can_broadcast; }
     //! A broadcast attempt may have changed what the node knows; check again first.
     bool requiresRecheck() const { return m_requires_recheck; }
     void setRequiresRecheck(bool requires_recheck) { m_requires_recheck = requires_recheck; }
-    //! This wallet's keys can sign the imported PSBT.
+    //! This wallet's keys can sign the imported PSBT's unsigned inputs.
+    bool keyCanSign() const { return m_key_can_sign; }
+    void setKeyCanSign(bool key_can_sign) { m_key_can_sign = key_can_sign; }
+    //! This wallet owns all inputs and can sign and commit the imported PSBT.
     bool keyCanSend() const { return m_key_can_send; }
     void setKeyCanSend(bool key_can_send) { m_key_can_send = key_can_send; }
     //! The imported PSBT is complete and the wallet may commit it.
@@ -148,8 +153,10 @@ private:
     std::shared_ptr<const psbtfee::Analysis> m_fee_proof;
     bool m_sweeps_wallet{false};
     bool m_can_send{false};
+    bool m_can_sign{false};
     bool m_can_broadcast{false};
     bool m_requires_recheck{false};
+    bool m_key_can_sign{false};
     bool m_key_can_send{false};
     bool m_can_commit_complete{false};
     QString m_review_message;

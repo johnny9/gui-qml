@@ -434,7 +434,7 @@ Page {
                     objectName: "sendTransactionReviewSaveButton"
                     buttonSize: NeutralButton.Large
                     enabled: !!root.transaction && !root.sending && !root.sendBusy
-                    width: parent.width < SizeClass.stackColumnsMax || !root.showSend && !root.showBroadcast || externalSignerActions.visible
+                    width: parent.width < SizeClass.stackColumnsMax || (!root.showSend && !root.showBroadcast && !(root.reviewInterface && root.reviewInterface.currentTransactionCanSignOnly)) || externalSignerActions.visible
                         ? parent.width : (parent.width - 12) / 2
                     height: 46
                     text: qsTr("Save transaction")

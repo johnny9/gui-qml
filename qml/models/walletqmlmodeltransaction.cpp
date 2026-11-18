@@ -104,8 +104,10 @@ WalletQmlModelTransaction::WalletQmlModelTransaction(const WalletQmlModelTransac
     m_fee_proof = reviewed.m_fee_proof;
     m_sweeps_wallet = reviewed.m_sweeps_wallet;
     m_can_send = reviewed.m_can_send;
+    m_can_sign = reviewed.m_can_sign;
     m_can_broadcast = reviewed.m_can_broadcast;
     m_requires_recheck = reviewed.m_requires_recheck;
+    m_key_can_sign = reviewed.m_key_can_sign;
     m_key_can_send = reviewed.m_key_can_send;
     m_can_commit_complete = reviewed.m_can_commit_complete;
     m_review_message = reviewed.m_review_message;

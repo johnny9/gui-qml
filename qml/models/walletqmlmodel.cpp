@@ -346,7 +346,7 @@ WalletQmlModel::WalletQmlModel(SharedWallet wallet, interfaces::Node* node,
     m_current_payment_request = new PaymentRequest(this);
     m_receiving_address = new PaymentRequest(this);
     m_detail_payment_request = new PaymentRequest(this);
-    m_imported_psbt_model = new PsbtQmlModel(m_wallet.get(), m_node, this);
+    m_imported_psbt_model = new PsbtQmlModel(true, m_node, this);
     initializeBackend();
     initializeOpening();
     const QPointer<WalletQmlModel> receipt_observer{this};
@@ -467,7 +467,7 @@ WalletQmlModel::WalletQmlModel(interfaces::Node* node, QObject* parent)
     m_receiving_address = new PaymentRequest(this);
     m_detail_payment_request = new PaymentRequest(this);
     m_receive_requests = new ReceiveRequestHistoryModel(this);
-    m_imported_psbt_model = new PsbtQmlModel(nullptr, m_node, this);
+    m_imported_psbt_model = new PsbtQmlModel(false, m_node, this);
     initializeBackend();
     initializeFeeEstimator();
     initializePsbtFeeReader();
@@ -1078,12 +1078,14 @@ void WalletQmlModel::applyPsbtFeeProof(const std::shared_ptr<const psbtfee::Requ
     const bool invalid_analysis = !result.analysis || result.analysis->metadata_failed;
     const bool node_blocked = m_current_transaction->nodePolicyBlocked() || m_current_transaction->requiresRecheck() || invalid_analysis;
     m_current_transaction->setCanSend(known && !node_blocked && (m_current_transaction->keyCanSend() || (result.complete && m_current_transaction->canCommitComplete())));
+    m_current_transaction->setCanSign(known && !node_blocked && !result.complete && m_current_transaction->keyCanSign());
     m_current_transaction->setCanBroadcast(known && result.analysis && result.analysis->can_broadcast && !node_blocked);
     m_current_transaction->setReviewMessage(!known
         ? tr("The transaction fee is missing or invalid. Add valid input information before broadcasting.")
         : invalid_analysis && result.analysis ? result.analysis->error
         : node_blocked ? m_current_transaction->nodePolicyStatus()
         : m_current_transaction->canSend() || m_current_transaction->canBroadcast() ? QString{}
+        : m_current_transaction->canSign() ? tr("This PSBT spends inputs from another wallet. Sign only to complete it, then broadcast or save it.")
         : tr("This wallet does not have the keys to sign this transaction."));
     if (publish) Q_EMIT currentTransactionChanged();
     if (attempt_changed) Q_EMIT preparationChanged();
@@ -1500,7 +1502,7 @@ bool WalletQmlModel::changeWalletPassphrase(const QString& old_passphrase, const
 void WalletQmlModel::createFeeBumps()
 {
     m_fee_bumps = new FeeBumps([this] { return available(); }, [this](QObject* parent) -> FeeBumpOperation* {
-        auto* attempt = new BumpTransactionModel(m_wallet.get(), parent);
+        auto* attempt = new BumpTransactionModel(parent);
         attempt->setSecurityStateChangedFn([this]() { refreshSecurityState(); });
         if (m_opening) {
             attempt->setOpening(m_opening, {m_opening->scheduler(), m_fee_read_services.post}, {psbtpolicy::ReadNode(m_node, nullptr)});
@@ -3002,6 +3004,8 @@ void WalletQmlModel::publishApproval(walletsigning::ApprovalSnapshot snapshot)
     if (value.document && !value.quarantined_document) { invalidateImportReview(); m_current_transaction->setPsbt(value.document); m_current_transaction->setAssessedPsbt(value.document); }
     if (value.quarantined_document) {
         m_current_transaction->setCanSend(false);
+        m_current_transaction->setCanSign(false);
+        m_current_transaction->setKeyCanSign(false);
         m_current_transaction->setCanBroadcast(false);
         if (value.error != walletsigning::Error::UnverifiedSignatures)
             m_approval_error += QLatin1Char(' ') + tr("An unverified result is available for export. The reviewed transaction is unchanged.");
@@ -3017,8 +3021,11 @@ void WalletQmlModel::publishApproval(walletsigning::ApprovalSnapshot snapshot)
         Q_EMIT externalSignerApprovalFailed(error, value.error == walletsigning::Error::SignerNotFound);
         return;
     }
-    m_current_transaction->setCanSend(!value.partial);
-    m_current_transaction->setCanBroadcast(false);
+    const bool commit_allowed = m_current_transaction->source() != CurrentTransactionSource::ImportedPsbt || m_current_transaction->canCommitComplete();
+    m_current_transaction->setCanSend(!value.partial && commit_allowed);
+    m_current_transaction->setCanSign(false);
+    m_current_transaction->setKeyCanSign(false);
+    m_current_transaction->setCanBroadcast(!value.partial && !commit_allowed && m_node);
     m_current_transaction->setReviewMessage(value.partial ? tr("Signed on external signer. More signatures are required.") : QString{});
     if (value.signed_transaction) {
         m_current_transaction->setWtx(value.signed_transaction);
@@ -3142,14 +3149,18 @@ std::shared_ptr<const paymentimport::TargetPort> WalletQmlModel::importTarget(Se
             observer->m_psbt_document_lease.reset(); observer->m_current_transaction->setRequiresRecheck(false);
             observer->m_current_transaction->setFeeProof(review->proof ? std::shared_ptr<const psbtfee::Analysis>{review, review->proof.get()} : nullptr);
             observer->m_psbt_fee_request.reset(); observer->m_psbt_fee_pending = false;
+            observer->m_current_transaction->setKeyCanSign(imported->key_can_sign);
             observer->m_current_transaction->setKeyCanSend(imported->key_can_send);
             observer->m_current_transaction->setCanCommitComplete(imported->can_commit_complete);
             observer->m_current_transaction->setSource(CurrentTransactionSource::ImportedPsbt);
+            observer->m_import_draft_revision = observer->m_send_recipients ? std::optional<quint64>{observer->m_send_recipients->intentRevision()} : std::nullopt;
+            const bool can_sign = imported->key_can_sign && review->proof && review->proof->amount.has_value() && !review->node_policy_blocked;
+            observer->m_current_transaction->setCanSign(can_sign);
             observer->m_current_transaction->setCanSend(review->can_send);
             observer->m_current_transaction->setCanBroadcast(imported->key_can_broadcast && review->proof && review->proof->amount.has_value());
             observer->m_current_transaction->setReviewMessage(imported->message);
             observer->m_psbt_import_result = review->node_policy_blocked ? PsbtImportResult::ReviewPending
-                : review->can_send ? PsbtImportResult::WalletCanSign : PsbtImportResult::WalletCannotSign;
+                : (review->can_send || can_sign) ? PsbtImportResult::WalletCanSign : PsbtImportResult::WalletCannotSign;
             observer->m_psbt_action_state = PsbtActionState::PsbtImported;
             observer->m_imported_review_owner = key.owner; observer->m_imported_review_child = child.id;
             observer->adoptCurrentFlow(review->flow);
@@ -3622,13 +3633,13 @@ void WalletQmlModel::publishPsbtAction()
         m_psbt_action_state = not_started ? PsbtActionState::PsbtFailed : PsbtActionState::PsbtUncertain;
         m_psbt_action_error = not_started ? tr("The PSBT action did not start.") : tr("The PSBT action may not have finished. Check its status before trying again.");
         if (!not_started && same && m_psbt_action_kind == PsbtActionKind::Broadcast) {
-            m_current_transaction->setCanSend(false); m_current_transaction->setCanBroadcast(false);
+            m_current_transaction->setCanSend(false); m_current_transaction->setCanSign(false); m_current_transaction->setCanBroadcast(false);
             m_current_transaction->setRequiresRecheck(true);
         }
     } else {
         const auto& value = *result->value;
         if (same && m_psbt_action_kind == PsbtActionKind::Broadcast) {
-            m_current_transaction->setCanSend(false); m_current_transaction->setCanBroadcast(false);
+            m_current_transaction->setCanSend(false); m_current_transaction->setCanSign(false); m_current_transaction->setCanBroadcast(false);
             m_current_transaction->setRequiresRecheck(true);
         }
         m_psbt_action_error = !value.error.isEmpty() ? value.error : value.effect.error;
@@ -3649,7 +3660,7 @@ void WalletQmlModel::publishPsbtAction()
         } else if (value.effect.submitted) {
             m_psbt_action_state = PsbtActionState::PsbtSubmitted;
             if (same) {
-                m_current_transaction->setCanSend(false); m_current_transaction->setCanBroadcast(false);
+                m_current_transaction->setCanSend(false); m_current_transaction->setCanSign(false); m_current_transaction->setKeyCanSign(false); m_current_transaction->setCanBroadcast(false);
                 if (value.effect.transaction) { m_current_transaction->setWtx(value.effect.transaction); if (!owns_view()) return; }
                 m_current_transaction->setPsbt({}); m_psbt_document_lease.reset(); m_current_transaction->setRequiresRecheck(false);
                 document_view = false; projected_review = m_current_transaction;
@@ -3669,7 +3680,7 @@ void WalletQmlModel::publishPsbtAction()
                 m_psbt_import_result = PsbtImportResult::TransactionAlreadyKnown;
                 m_psbt_action_state = PsbtActionState::PsbtKnown;
                 if (m_psbt_action_kind == PsbtActionKind::Recheck) {
-                    m_current_transaction->setCanSend(false); m_current_transaction->setCanBroadcast(false);
+                    m_current_transaction->setCanSend(false); m_current_transaction->setCanSign(false); m_current_transaction->setKeyCanSign(false); m_current_transaction->setCanBroadcast(false);
                     m_current_transaction->setSource(CurrentTransactionSource::None);
                 }
                 m_imported_psbt_model->setMatchedTxid(imported.txid);
@@ -3696,13 +3707,17 @@ void WalletQmlModel::publishPsbtAction()
                     : std::shared_ptr<const psbtfee::Analysis>{});
                 m_psbt_fee_request.reset(); m_psbt_fee_pending = false;
                 m_current_transaction->setRequiresRecheck(false);
+                m_current_transaction->setKeyCanSign(imported.key_can_sign);
                 m_current_transaction->setKeyCanSend(imported.key_can_send); m_current_transaction->setCanCommitComplete(imported.can_commit_complete);
                 m_current_transaction->setSource(CurrentTransactionSource::ImportedPsbt);
+                if (m_psbt_action_kind == PsbtActionKind::Import) m_import_draft_revision = m_send_recipients ? std::optional<quint64>{m_send_recipients->intentRevision()} : std::nullopt;
+                const bool can_sign = imported.key_can_sign && imported.review->proof && imported.review->proof->amount.has_value() && !imported.review->node_policy_blocked;
+                m_current_transaction->setCanSign(can_sign);
                 m_current_transaction->setCanSend(imported.review->can_send);
                 m_current_transaction->setCanBroadcast(imported.key_can_broadcast && imported.review->proof->amount.has_value());
                 m_current_transaction->setReviewMessage(imported.message);
                 m_psbt_import_result = imported.review->node_policy_blocked ? PsbtImportResult::ReviewPending
-                    : imported.review->can_send ? PsbtImportResult::WalletCanSign : PsbtImportResult::WalletCannotSign;
+                    : (imported.review->can_send || can_sign) ? PsbtImportResult::WalletCanSign : PsbtImportResult::WalletCannotSign;
                 m_psbt_action_state = PsbtActionState::PsbtImported;
                 const QPointer<WalletQmlModelTransaction> imported_review{transaction};
                 const auto owns_import = [&] {
@@ -3859,6 +3874,12 @@ void WalletQmlModel::discardCurrentTransaction()
 {
     if (!observationsAllowed()) return;
     const QPointer<WalletQmlModel> observer{this};
+    // #762: the Send draft is shared with an imported review only until the
+    // user changes it. A payment request applied while the review was open is
+    // newer than the review and must survive its close.
+    const bool newer_draft = currentTransactionIsImportedPsbt() && m_import_draft_revision
+        && m_send_recipients && *m_import_draft_revision != m_send_recipients->intentRevision();
+    m_import_draft_revision.reset();
     invalidateImportReview();
     const auto view_epoch = ++m_psbt_view_epoch;
     if (m_current_transaction && m_send_review == m_current_transaction && m_send_consent) m_send_consent->withdraw();
@@ -3893,7 +3914,7 @@ void WalletQmlModel::discardCurrentTransaction()
         if (attempt_changed && observer && observer->observationsAllowed()) Q_EMIT preparationChanged();
         return;
     }
-    m_send_recipients->clear();
+    if (!newer_draft) m_send_recipients->clear();
     if (!observer || !observationsAllowed()) return;
 
     if (had_transaction_state) {
