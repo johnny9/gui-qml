@@ -145,8 +145,9 @@ cmake --build build --target bitcoinqml_unit_tests bitcoinqml_bootstrap_tests bi
 ctest --test-dir build --output-on-failure -L 'unit|qml'
 ```
 
-On Qt 6.3 and newer, QML component tests fail on unexpected warnings. Engine
-warnings (`QQmlEngine::warnings`) fail `bitcoinqml_qmltests` directly across
+Each QML component test file is its own CTest entry, `bitcoinqml_qml_<name>`.
+On Qt 6.3 and newer, these tests fail on unexpected warnings. Engine
+warnings (`QQmlEngine::warnings`) fail the `bitcoinqml_qmltests` binary directly across
 loading, test execution, and teardown, and CTest's `FAIL_REGULAR_EXPRESSION`
 rejects any unexpected Qt/QML warning or critical message across all lifecycle
 phases while respecting `ignoreWarning()`. Tests that legitimately trigger a
@@ -155,8 +156,8 @@ that exact message explicitly.
 
 A host or Qt-version diagnostic that appears outside any test function cannot
 be ignored with `ignoreWarning()`. Disable only its platform logging category
-for this test, for example `qt.qpa.fonts.warning=false` in the
-`bitcoinqml_qmltests` `QT_LOGGING_RULES` environment in `test/CMakeLists.txt`,
+for these tests, for example `qt.qpa.fonts.warning=false` in the
+`bitcoinqml_qml_*` `QT_LOGGING_RULES` environment in `test/CMakeLists.txt`,
 and note which host needs it. Never disable the `qml`, `js` or `default`
 categories: those are the warnings this check exists to catch.
 

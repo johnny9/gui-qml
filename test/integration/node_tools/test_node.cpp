@@ -153,7 +153,8 @@ private Q_SLOTS:
         }, 10'000);
         QVERIFY2(completed, "Timed out waiting for runtime dialog to appear and complete");
         QVERIFY(answered);
-        QVERIFY(!m_app.nodeModel().runtimeDialogVisible());
+        // The dialog is removed by a GUI publication after Core got its answer.
+        QTRY_VERIFY(!m_app.nodeModel().runtimeDialogVisible());
         QVERIFY(!result.get());
     }
 

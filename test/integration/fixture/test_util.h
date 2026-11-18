@@ -14,16 +14,19 @@
 
 #include <QInputMethodEvent>
 #include <QMetaEnum>
+#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QTest>
 
+#include <algorithm>
 #include <chrono>
 #include <future>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace qmltest {
 template <typename Method, typename... Args>
@@ -83,6 +86,96 @@ inline QObject* FindVisible(BitcoinQmlApplication& app, const char* name)
     return found.object;
 }
 
+//! Read a property of a named object found as Find() does. A missing or
+//! ambiguous name warns and yields an invalid QVariant, so the check fails with
+//! a message instead of dereferencing a null object.
+template <typename Root, typename Name>
+QVariant PropertyOf(Root&& root, const Name& name, const char* property)
+{
+    QObject* object = Find(std::forward<Root>(root), name);
+    if (!object) {
+        qWarning() << "No object" << name << "to read" << property;
+        return {};
+    }
+    return object->property(property);
+}
+
+//! As PropertyOf(), for an object found as FindVisible() does.
+template <typename Root, typename Name>
+QVariant VisiblePropertyOf(Root&& root, const Name& name, const char* property)
+{
+    QObject* object = FindVisible(std::forward<Root>(root), name);
+    if (!object) {
+        qWarning() << "No visible object" << name << "to read" << property;
+        return {};
+    }
+    return object->property(property);
+}
+
+//! Set a property of a named object found as Find() does; false if it is missing.
+template <typename Root, typename Name>
+bool SetPropertyOf(Root&& root, const Name& name, const char* property, const QVariant& value)
+{
+    QObject* object = Find(std::forward<Root>(root), name);
+    if (!object) {
+        qWarning() << "No object" << name << "to set" << property;
+        return false;
+    }
+    return object->setProperty(property, value);
+}
+
+// The item a press of `button` at a scene point would reach first: the
+// topmost item in paint order that is visible, enabled, contains the point
+// and accepts that button. Items that only paint (an idle Loader, a label)
+// are skipped, as delivery skips them. Pointer handlers are not considered;
+// targets here are MouseAreas and controls.
+inline QQuickItem* PointerTargetAt(QQuickItem* root, QPointF scene, Qt::MouseButton button)
+{
+    // Iterative depth-first walk: children topmost first, then the item itself.
+    struct Frame { QQuickItem* item; QList<QQuickItem*> children; qsizetype next; };
+    std::vector<Frame> stack;
+    const auto enter = [&](QQuickItem* item) {
+        if (!item || !item->isVisible() || !item->isEnabled()) return;
+        if (item->clip() && !item->contains(item->mapFromScene(scene))) return;
+        auto children = item->childItems();
+        std::stable_sort(children.begin(), children.end(), [](const QQuickItem* a, const QQuickItem* b) { return a->z() < b->z(); });
+        const auto count = children.size();
+        stack.push_back({item, std::move(children), count});
+    };
+    enter(root);
+    while (!stack.empty()) {
+        if (stack.back().next > 0) {
+            auto& frame = stack.back();
+            QQuickItem* child = frame.children[--frame.next];
+            enter(child);
+            continue;
+        }
+        QQuickItem* item = stack.back().item;
+        stack.pop_back();
+        if (item->contains(item->mapFromScene(scene)) && (item->acceptedMouseButtons() & button)) return item;
+    }
+    return nullptr;
+}
+inline QQuickItem* PointerTargetAt(QQuickWindow* window, QPointF scene, Qt::MouseButton button)
+{
+    return window ? PointerTargetAt(window->contentItem(), scene, button) : nullptr;
+}
+
+// Waits until a press of `button` at `scene` would reach `target` or one of
+// its descendants rather than a popup, dimmer or page still in transition.
+// This waits for state; it never resends input, so a delivered gesture cannot
+// be hidden by a retry.
+inline bool WaitUntilPointerTarget(QQuickItem* target, QPointF scene, Qt::MouseButton button, int timeout_ms = 10'000)
+{
+    const QPointer<QQuickItem> guard{target};
+    return QTest::qWaitFor([&] {
+        if (!guard || !guard->window()) return false;
+        for (auto* item = PointerTargetAt(guard->window(), scene, button); item; item = item->parentItem())
+            if (item == guard) return true;
+        return false;
+    }, timeout_ms);
+}
+
 // Wait for transitions, scroll into view, and polish, then deliver a single
 // click without silently retrying swallowed gestures.
 inline bool Click(QObject* object)
@@ -137,21 +230,26 @@ inline bool Click(BitcoinQmlApplication& app, const char* name)
 
 inline bool SetText(BitcoinQmlApplication& app, const char* name, const QString& text)
 {
-    auto* item = qobject_cast<QQuickItem*>(WaitForVisible(app, name));
+    QPointer<QQuickItem> item{qobject_cast<QQuickItem*>(WaitForVisible(app, name))};
     if (!item || !item->window()) {
         qWarning() << "SetText target not ready:" << name << item;
         return false;
     }
+    if (!QTest::qWaitFor([&] { return !item || item->isEnabled(); }) || !item) {
+        qWarning() << "SetText target did not become enabled:" << name;
+        return false;
+    }
     item->forceActiveFocus();
-    if (!QMetaObject::invokeMethod(item, "selectAll")) {
-        qWarning() << "SetText selectAll failed on:" << name;
+    if (!item || !item->hasActiveFocus() || !QMetaObject::invokeMethod(item, "selectAll")) {
+        qWarning() << "SetText focus or selectAll failed on:" << name;
         return false;
     }
     QTest::keyClick(item->window(), Qt::Key_Backspace, Qt::NoModifier, 1);
+    if (!item) return false;
     QInputMethodEvent edit;
     edit.setCommitString(text);
-    QCoreApplication::sendEvent(item, &edit);
-    if (!edit.isAccepted()) {
+    QCoreApplication::sendEvent(item.data(), &edit);
+    if (!item || !edit.isAccepted()) {
         qWarning() << "SetText input event rejected on:" << name;
         return false;
     }
@@ -159,7 +257,10 @@ inline bool SetText(BitcoinQmlApplication& app, const char* name, const QString&
         const QString actual = item->property("text").toString();
         const bool formatted_match = !text.contains(QLatin1Char(' ')) &&
                                      QString{actual}.remove(QLatin1Char(' ')) == text;
-        if (actual != text && !formatted_match) {
+        // A TextEdit's text property is its document's plain text, which
+        // reports a non-breaking space as a space; the edit keeps the original.
+        const bool plain_text_match = QString{text}.replace(QChar::Nbsp, QLatin1Char(' ')) == actual;
+        if (actual != text && !formatted_match && !plain_text_match) {
             const bool secret = item->property("echoMode").toInt() != 0;
             qWarning() << "SetText mismatch on:" << name
                        << "expected:" << (secret ? QStringLiteral("<redacted>") : text)
@@ -177,24 +278,55 @@ inline bool SelectSettings(BitcoinQmlApplication& app, const char* section)
         return false;
     }
     if (!WaitForVisible(app, "settingsView")) return false;
-    auto* sidebar = qobject_cast<QQuickItem*>(FindVisible(app, "settingsSidebarList"));
-    auto* button = qobject_cast<QQuickItem*>(Find(app, qPrintable(QStringLiteral("settingsSidebar_%1").arg(section))));
-    if (!sidebar || !button || !button->parentItem()) {
+    QPointer<QQuickItem> sidebar{qobject_cast<QQuickItem*>(FindVisible(app, "settingsSidebarList"))};
+    QPointer<QQuickItem> button{qobject_cast<QQuickItem*>(Find(app, qPrintable(QStringLiteral("settingsSidebar_%1").arg(section))))};
+    QPointer<QQuickWindow> window{app.window()};
+    if (!sidebar || !button || !button->parentItem() || !window) {
         qWarning() << "SelectSettings missing sidebar or button for:" << section << sidebar << button;
         return false;
     }
     const auto position_mode = sidebar->metaObject()->enumerator(sidebar->metaObject()->indexOfEnumerator("PositionMode"));
     const int contain = position_mode.keyToValue("Contain");
-    const int index = button->parentItem()->property("index").toInt();
-    if (contain < 0 || !QMetaObject::invokeMethod(sidebar, "positionViewAtIndex", Q_ARG(int, index), Q_ARG(int, contain))) {
-        qWarning() << "SelectSettings positionViewAtIndex failed for:" << section << "index:" << index;
+    const auto index_value = button->parentItem()->property("index");
+    const int index = index_value.toInt();
+    if (contain < 0 || !index_value.isValid() || index < 0) {
+        qWarning() << "SelectSettings has no sidebar index for:" << section;
         return false;
     }
-    if (!QTest::qWaitFor([&] { return sidebar->contains(button->mapToItem(sidebar, button->boundingRect().center())); })) {
-        qWarning() << "SelectSettings sidebar item did not scroll into view:" << section;
+    QPointF previous_center;
+    bool positioned{false};
+    const bool ready = QTest::qWaitFor([&] {
+        if (!sidebar || !button || !window || !WaitForPolish(sidebar) || !sidebar || !button || !window) {
+            positioned = false; return false;
+        }
+        if (!QMetaObject::invokeMethod(sidebar, "positionViewAtIndex", Q_ARG(int, index), Q_ARG(int, contain)) ||
+            !WaitForPolish(button) || !sidebar || !button || !window) {
+            positioned = false; return false;
+        }
+        if (!button->isVisible() || !button->isEnabled() || button->window() != window ||
+            button->width() <= 0 || button->height() <= 0) {
+            positioned = false; return false;
+        }
+        const auto center = button->boundingRect().center();
+        const auto window_center = button->mapToScene(center);
+        bool contained = window->isVisible() && QRectF(0, 0, window->width(), window->height()).contains(window_center) &&
+            window->contentItem()->contains(button->mapToItem(window->contentItem(), center)) &&
+            sidebar->contains(button->mapToItem(sidebar, center));
+        for (auto* parent = button->parentItem(); parent && contained; parent = parent->parentItem())
+            if (parent->clip() && !parent->contains(button->mapToItem(parent, center))) contained = false;
+        // Parent layout/polish can move a previously contained delegate. Keep
+        // positioning the original item until its physical center is stable
+        // inside every clip and the actual window, then use the normal click.
+        const bool stable = contained && positioned && previous_center == window_center;
+        previous_center = window_center;
+        positioned = contained;
+        return stable;
+    });
+    if (!ready || !button) {
+        qWarning() << "SelectSettings sidebar item did not settle in view:" << section;
         return false;
     }
-    return Click(button);
+    return Click(button.data());
 }
 
 inline bool ReturnToNode(BitcoinQmlApplication& app)
