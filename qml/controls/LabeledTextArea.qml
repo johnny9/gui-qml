@@ -11,6 +11,10 @@ LabeledField {
     id: root
 
     property alias text: input.text
+    // The document's real content. TextEdit.text reports U+00A0 as a space.
+    // Not valid past the exact copy's size bound; use text then.
+    readonly property alias exactText: exactDocument.text
+    readonly property alias exactTextValid: exactDocument.valid
     property alias placeholderText: input.placeholderText
     property alias inputObjectName: input.objectName
     property bool readOnly: false
@@ -50,12 +54,34 @@ LabeledField {
         onPasteRequested: (primary) => root.paste(primary)
     }
 
+    ExactTextDocument {
+        id: exactDocument
+        document: input.textDocument
+        // The TextArea and this copy observe the same document change in either
+        // order. Announce an edit once the copy includes it.
+        onChanged: input.announcePendingEdit()
+    }
+
     TextArea {
         id: input
         property bool syncingFromModel: false
+        property bool editPending: false
+
+        function exactMatchesText() {
+            return !exactDocument.valid
+                || exactDocument.text.replace(/\u00a0/g, " ").replace(/\u2028/g, "\n") === text
+        }
+        function announcePendingEdit() {
+            if (!editPending || !exactMatchesText()) return
+            editPending = false
+            root.textEdited()
+        }
 
         function syncFromModel() {
-            if (text === root.paymentUriRestoreText) return
+            // Inside a change the exact copy can still hold the previous content;
+            // compare it only once it is current, so a restored NBSP keeps the cursor.
+            const current = exactDocument.valid && exactMatchesText() ? exactDocument.text : text
+            if (current === root.paymentUriRestoreText) return
             syncingFromModel = true
             text = root.paymentUriRestoreText
             syncingFromModel = false
@@ -113,7 +139,9 @@ LabeledField {
         // focused as edits, excluding updates restored from the model.
         onTextChanged: {
             if (syncingFromModel || !activeFocus) return
-            if (!handlePaymentUriInput()) root.textEdited()
+            if (handlePaymentUriInput()) return
+            editPending = true
+            announcePendingEdit()
         }
         onEditingFinished: root.editingFinished()
     }

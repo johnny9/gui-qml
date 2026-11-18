@@ -557,6 +557,53 @@ TestCase {
         tryCompare(button, "scale", 1.0)
     }
 
+    function test_neutralButtonDoesNotTruncateFittingLabels_data() {
+        return [
+            {tag: "large-cancel", text: "Cancel", size: NeutralButton.Large, icon: ""},
+            {tag: "large-go-to-wallet", text: "Go to wallet", size: NeutralButton.Large, icon: ""},
+            {tag: "large-view-file", text: "View file", size: NeutralButton.Large, icon: ""},
+            {tag: "large-view-transaction", text: "View transaction", size: NeutralButton.Large, icon: ""},
+            {tag: "medium-try-again", text: "Try again", size: NeutralButton.Medium, icon: ""},
+            {tag: "medium-refresh", text: "Refresh", size: NeutralButton.Medium, icon: ""},
+            {tag: "large-icon-cancel", text: "Cancel", size: NeutralButton.Large, icon: "qrc:/icons/cross"}
+        ]
+    }
+
+    function test_neutralButtonDoesNotTruncateFittingLabels(data) {
+        const button = createTemporaryObject(largeNeutralButtonComponent, host, {
+            text: data.text,
+            buttonSize: data.size,
+            iconSource: data.icon
+        })
+        verify(button !== null)
+        const label = findChild(button, "exampleLargeNeutralButtonLabel")
+        verify(label !== null)
+
+        // Natural width, +1/+2 parity widths, OnboardingFooter minimum width,
+        // and wide 2-column dialog widths must all display without elision.
+        const naturalWidth = button.implicitWidth
+        const widths = [
+            naturalWidth,
+            naturalWidth + 1,
+            naturalWidth + 2,
+            Math.max(140, naturalWidth),
+            Math.max(232, naturalWidth + 41),
+            Math.max(233, naturalWidth + 42)
+        ]
+        for (let i = 0; i < widths.length; ++i) {
+            button.width = widths[i]
+            wait(0)
+            compare(label.truncated, false,
+                "Label truncated at width=" + widths[i] + " naturalWidth=" + naturalWidth
+                + " label.width=" + label.width + " implicitWidth=" + label.implicitWidth)
+        }
+
+        // Only when genuinely narrower than its content should the label elide.
+        button.width = Math.max(24, Math.floor(naturalWidth / 2))
+        wait(0)
+        verify(label.truncated)
+    }
+
     function test_primaryButtonKeepsAccentColorWhenDisabled() {
         Theme.motion.mode = "full"
         const button = createTemporaryObject(primaryButtonComponent, host)
