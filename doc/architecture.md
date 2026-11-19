@@ -245,7 +245,7 @@ Every page belongs to one scope: a wallet, the node, or the app.
 4. **Loading or unloading one wallet never recreates another wallet's
    pages.**
 
-`WalletQmlModelSurfaceTests` checks that `WalletModel` gains no new wallet
+`WalletModelSurfaceTests` checks that `WalletModel` gains no new wallet
 actions: its list of invokables and operation properties only shrinks.
 
 ## Declarative QML

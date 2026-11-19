@@ -141,6 +141,7 @@ if(ENABLE_WALLET)
     test_requestsharingmodel.cpp
     test_walletreceivemodel.cpp
     test_walletpagecontrollers.cpp
+    test_walletqmlmodelsurface.cpp
     test_sendrecipientslistmodel.cpp
     test_sendrecipient.cpp
     test_feeselection.cpp

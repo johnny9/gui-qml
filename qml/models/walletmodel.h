@@ -624,7 +624,7 @@ private:
     bool m_canonical_identity{false};
     bool m_can_get_addresses{false}, m_taproot{false}, m_receive_preference_pending{false};
     QSet<QString> m_proven_receive_types, m_unavailable_receive_types;
-    QString m_receive_preference, m_receive_preference_error;
+    QString m_receive_preference, m_receive_preference_error, m_configured_receive_type;
     bool m_metadata_known{false}, m_private_keys_disabled{false}, m_external_signer{false};
     BusyKind m_busy_kind{BusyKind::BusyNone};
     QString m_busy_reason;

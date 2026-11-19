@@ -668,6 +668,7 @@ void WalletModel::publishOpening()
         m_can_get_addresses = metadata.can_get_addresses;
         m_taproot = metadata.taproot;
         m_receive_preference = QString::fromStdString(metadata.receive_preference);
+        m_configured_receive_type = QString::fromStdString(metadata.configured_receive_type);
         m_unavailable_receive_types.clear();
         for (const auto& type : metadata.unavailable_receive_types) m_unavailable_receive_types.insert(QString::fromStdString(type));
         m_security->observe(metadata); if (!guard || m_stopping) return;
@@ -1725,11 +1726,11 @@ QVariantList WalletModel::availableReceiveAddressTypes() const
 QString WalletModel::defaultReceiveAddressType() const
 {
     const QVariantList available_types = availableReceiveAddressTypes();
-    const QString& saved_type = m_receive_preference;
-    for (const QVariant& item : available_types) {
-        const QVariantMap type{item.toMap()};
-        if (type.value(QStringLiteral("id")).toString() == saved_type) {
-            return saved_type;
+    // A type the user chose wins; until then an explicit -addresstype does.
+    for (const QString& wanted : {m_receive_preference, m_configured_receive_type}) {
+        if (wanted.isEmpty()) continue;
+        for (const QVariant& item : available_types) {
+            if (item.toMap().value(QStringLiteral("id")).toString() == wanted) return wanted;
         }
     }
 
