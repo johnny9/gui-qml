@@ -83,6 +83,13 @@ TestCase {
         }
     }
 
+    // The minimal platform cannot raise windows. A requested shutdown raises
+    // the main window (#1126), so expect that exact diagnostic there.
+    function expectShutdownRaise() {
+        if (Qt.platform.pluginName === "minimal")
+            ignoreWarning("This plugin does not support raise()")
+    }
+
     function cleanup() {
         nodeModel.answerRuntimeDialog(DialogButtonBox.Ok)
         // The shared targets outlive temporary QtTest creation contexts.
@@ -108,6 +115,9 @@ TestCase {
             // Some tests create another window before returning to QtTest.
             // Observe deletion before resetting the shared model for that one.
             const windowReceipt = testSetup.watchDestruction(windowUnderTest)
+            // Closing requests shutdown unless the window minimizes instead.
+            if (nodeModel.fatalException || !desktopWindowBehaviorModel.shouldMinimizeWindowOnClose())
+                expectShutdownRaise()
             windowUnderTest.close()
             windowUnderTest.destroy()
             windowUnderTest = null
@@ -190,6 +200,7 @@ TestCase {
         if (Qt.platform.pluginName === "minimal")
             ignoreWarning("This plugin does not support raise()")
         const window = createMain(false)
+        expectShutdownRaise()
         nodeModel.requestShutdown()
         window.hide()
 
@@ -210,6 +221,7 @@ TestCase {
         window.update()
         verify(waitForRendering(button))
         shutdownSpy.clear()
+        expectShutdownRaise()
         mouseClick(button, button.width / 2, button.height / 2)
         compare(shutdownSpy.count, 1)
     }
@@ -223,6 +235,7 @@ TestCase {
         nodeModel.setStartupErrorForTest("Initialization failed")
         tryCompare(findChild(window, "nodeFatalErrorPopup"), "opened", true)
         shutdownSpy.clear()
+        expectShutdownRaise()
         window.close()
         compare(shutdownSpy.count, 1)
     }
@@ -405,6 +418,7 @@ TestCase {
         walletListModel.setWalletDirLoaded(true)
         // Catalog publication requests the zero-delay presentation; shutdown
         // is delivered before that presentation turn, with no timer sleep.
+        expectShutdownRaise()
         nodeModel.requestShutdown()
         wait(0)
         compare(window.shutdownInProgress, true)
@@ -844,6 +858,7 @@ TestCase {
         } else {
             retained = originalShell.currentItem
         }
+        expectShutdownRaise()
         const actions = findChild(window, "desktopMenuActions")
         if (data.intent === "menu") actions.exit.trigger()
         else if (data.intent === "close") window.close()
@@ -1006,6 +1021,7 @@ TestCase {
             compare(visibility.count, 1)
             compare(shutdownSpy.count, 0)
         } else {
+            expectShutdownRaise()
             desktopTrayIconController.quitRequested()
             compare(shutdownSpy.count, 1)
             compare(window.shutdownInProgress, true)
