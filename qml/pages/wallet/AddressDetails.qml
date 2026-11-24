@@ -22,7 +22,7 @@ ColumnLayout {
     property bool used
     property bool hasPaymentRequest: false
     property bool canEditLabel: category !== "change"
-    property TextEditSessionModel editor: null
+    property TextEditorModel editor: null
     property string noteErrorText: ""
 
     signal closeRequested
@@ -144,13 +144,13 @@ ColumnLayout {
             objectName: "addressDetailsUseCurrentNoteButton"
             text: qsTr("Use current note")
             visible: root.editor !== null && root.editor.conflict
-            onClicked: root.editor.resolveConflict("text", TextEditSessionModel.UseCurrent)
+            onClicked: root.editor.resolveConflict("text", TextEditorModel.UseCurrent)
         }
         NeutralButton {
             objectName: "addressDetailsKeepEditedNoteButton"
             text: qsTr("Keep my edit")
             visible: root.editor !== null && root.editor.conflict
-            onClicked: root.editor.resolveConflict("text", TextEditSessionModel.KeepEdit)
+            onClicked: root.editor.resolveConflict("text", TextEditorModel.KeepEdit)
         }
         PrimaryButton {
             objectName: "addressDetailsSaveNoteButton"

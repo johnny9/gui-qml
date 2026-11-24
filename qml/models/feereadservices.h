@@ -23,7 +23,7 @@ struct FeeReadResult;
 struct FeeReadServices {
     std::shared_ptr<FeeReadTimer> timer;
     std::function<FeeReadResult(const FeeReadInput&)> read;
-    // Presentation transport: enqueue without invoking inline.
+    // UI transport: enqueue without invoking inline.
     std::function<void(std::function<void()>)> post{};
 };
 

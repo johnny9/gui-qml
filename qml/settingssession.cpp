@@ -17,22 +17,22 @@ void RememberDisabled(Key key,Cell& cell,const Cell& previous)
 }
 
 }
-Session::Session(persistentedit::Identity identity,Reducer::Mask allowed):m_editor(std::move(identity)),m_allowed(allowed) {}
+Session::Session(persistentedit::Identity identity,Editor::Mask allowed):m_editor(std::move(identity)),m_allowed(allowed) {}
 QString Session::Format(const Value& value)
 {
     if(const auto* number=std::get_if<int64_t>(&value))return QString::number(*number);
     if(const auto* text=std::get_if<QString>(&value))return *text;
     return std::get<bool>(value)?QStringLiteral("true"):QStringLiteral("false");
 }
-Reducer::Values Session::Values(const Snapshot& snapshot) const
+Editor::Values Session::Values(const Snapshot& snapshot) const
 {
-    Reducer::Values result{};
+    Editor::Values result{};
     for(const auto& field:snapshot.fields)if(Index(field.key)<FIELDS)result[Index(field.key)]={field.committed,field.has_override?Intent::ExplicitOverride:Intent::RemoveOverride,field.remembered,true,{}};
     return result;
 }
 bool Session::observe(Snapshot snapshot)
 {
-    if(m_editor.phase()==persistentedit::Phase::Saving||m_editor.phase()==persistentedit::Phase::Uncertain||m_editor.phase()==persistentedit::Phase::Retiring){m_needs_refresh=true;return false;}
+    if(m_editor.phase()==persistentedit::Phase::Saving||m_editor.phase()==persistentedit::Phase::Uncertain||m_editor.phase()==persistentedit::Phase::Closing){m_needs_refresh=true;return false;}
     std::bitset<FIELDS> seen;
     for(const auto& field:snapshot.fields){
         if(Index(field.key)>=FIELDS||seen[Index(field.key)]){snapshot.ready=false;break;}
@@ -40,8 +40,8 @@ bool Session::observe(Snapshot snapshot)
         if(field.kind!=Type(field.key)||!typed(field.committed)||!typed(field.effective)||!typed(field.next_start)){snapshot.ready=false;break;}
         seen[Index(field.key)]=true;
     }
-    if(!snapshot.ready||!seen.all()||m_observation==UINT64_MAX){m_fresh=false;m_error=snapshot.error.isEmpty()?Text("The settings are not available."):snapshot.error;return false;}
-    if(!m_editor.observe(Values(snapshot),++m_observation))return false;
+    if(!snapshot.ready||!seen.all()||m_observation_revision==UINT64_MAX){m_fresh=false;m_error=snapshot.error.isEmpty()?Text("The settings are not available."):snapshot.error;return false;}
+    if(!m_editor.observe(Values(snapshot),++m_observation_revision))return false;
     m_snapshot=std::move(snapshot);m_fresh=true;if(!m_result.present||m_result.error.isEmpty())m_error={};m_fields.clear();projectUntouchedLiterals();return true;
 }
 void Session::projectUntouchedLiterals()
@@ -57,7 +57,7 @@ bool Session::edit(Key key,Cell cell,QString literal)
 {
     const auto i=Index(key);
     const auto* metadata=Find(m_snapshot,key);
-    const bool reset=i<FIELDS&&m_allowed[i]&&metadata&&metadata->has_override&&metadata->provenance!=Provenance::CommandLine&&m_snapshot.persistence_available&&cell.intent==Intent::RemoveOverride;
+    const bool reset=i<FIELDS&&m_allowed[i]&&metadata&&metadata->has_override&&metadata->source!=Source::CommandLine&&m_snapshot.persistence_available&&cell.intent==Intent::RemoveOverride;
     if((!acceptedKey(key)&&!reset)||m_next_input==UINT64_MAX||!m_editor.edit(i,std::move(cell)))return false;
     m_inputs[i]=++m_next_input;m_literals[i]=std::move(literal);m_fields.clear();m_error={};return true;
 }
@@ -107,7 +107,7 @@ bool Session::valid() const
     return m_fields.empty();
 }
 bool Session::canSave() const {return m_editor.canSave()&&valid();}
-effectivesettings::Batch Session::Batch(const Reducer::Attempt& attempt) const
+effectivesettings::Batch Session::Batch(const Editor::Attempt& attempt) const
 {
     effectivesettings::Batch result;result.base_revision=m_snapshot.revision;
     for(size_t i=0;i<FIELDS;++i)if(attempt.dirty[i]){const auto& cell=attempt.values[i];result.edits.push_back({static_cast<Key>(i),cell.value,cell.intent,cell.remembered});}
@@ -119,18 +119,18 @@ std::optional<Save> Session::check()
     const auto attempt=m_editor.check();if(!attempt)return {};
     m_active=Save{*attempt,m_snapshot,Batch(*attempt),m_inputs};m_error={};return m_active;
 }
-bool Session::validated(uint64_t token,bool checked,QString error,std::map<Key,QString> fields)
+bool Session::validated(uint64_t attempt_id,bool checked,QString error,std::map<Key,QString> fields)
 {
-    if(!m_active||m_active->attempt.token!=token)return false;
-    const bool current=m_active->attempt.base_revision==m_editor.baseRevision()&&m_active->original.revision==m_snapshot.revision&&m_active->inputs==m_inputs;
-    if(!m_editor.validated(token,checked&&current)){
+    if(!m_active||m_active->attempt.attempt_id!=attempt_id)return false;
+    const bool current=m_active->attempt.base_revision==m_editor.baseVersion()&&m_active->original.revision==m_snapshot.revision&&m_active->inputs==m_inputs;
+    if(!m_editor.validated(attempt_id,checked&&current)){
         if(current){m_error=std::move(error);m_fields=std::move(fields);}
-        m_result={token,true,false,false,true,current?m_error:Text("The settings changed before saving. Review them and save again.")};
+        m_result={attempt_id,true,false,false,true,current?m_error:Text("The settings changed before saving. Review them and save again.")};
         m_active.reset();return false;
     }
     m_active->attempt=*m_editor.active();m_active->batch=Batch(m_active->attempt);return true;
 }
-bool Session::complete(const effectivesettings::Result& result,bool causal,bool reconcile)
+bool Session::complete(const effectivesettings::Result& result,bool causal,bool recheckState)
 {
     if(!m_active)return false;
     const auto saved=*m_active;
@@ -148,38 +148,38 @@ bool Session::complete(const effectivesettings::Result& result,bool causal,bool 
     } else {
         outcome = persistentedit::Outcome::Failed;
     }
-    Reducer::Receipt receipt{saved.attempt,outcome,{},saved.attempt.values,{}};
+    Editor::SaveResult save_result{saved.attempt,outcome,{},saved.attempt.values,{}};
     for(size_t i=0;i<FIELDS;++i)if(saved.attempt.dirty[i]&&result.persisted){
         const auto item=result.persisted_values.find(static_cast<Key>(i));
         if(item==result.persisted_values.end())continue;
-        receipt.persisted[i]=true;auto& cell=receipt.values[i];cell.intent=item->second?Intent::ExplicitOverride:Intent::RemoveOverride;
+        save_result.persisted[i]=true;auto& cell=save_result.values[i];cell.intent=item->second?Intent::ExplicitOverride:Intent::RemoveOverride;
         if(item->second)cell.value=*item->second;
         if(const auto memory=result.remembered_values.find(static_cast<Key>(i));memory!=result.remembered_values.end())cell.remembered=memory->second;
     }
-    if(causal&&result.write_completed&&result.snapshot.ready&&m_observation!=UINT64_MAX)receipt.observed=Reducer::Observation{Values(result.snapshot),++m_observation,saved.attempt.token};
-    if(!(reconcile?m_editor.reconciled(receipt):m_editor.finished(receipt)))return false;
-    m_result={saved.attempt.token,true,result.write_completed,result.persisted,outcome!=persistentedit::Outcome::Unknown,result.error};m_error=result.error;
-    for(size_t i=0;i<FIELDS;++i)if(receipt.persisted[i]){if(!m_result.actual_values.isEmpty())m_result.actual_values+=QLatin1Char('\n');const auto& cell=receipt.values[i];m_result.actual_values+=Name(static_cast<Key>(i))+QStringLiteral(" = ")+(cell.intent==Intent::RemoveOverride?Text("Use configuration"):Format(cell.value));}
+    if(causal&&result.write_completed&&result.snapshot.ready&&m_observation_revision!=UINT64_MAX)save_result.observed=Editor::ReadState{Values(result.snapshot),++m_observation_revision,saved.attempt.attempt_id};
+    if(!(recheckState?m_editor.rechecked(save_result):m_editor.finished(save_result)))return false;
+    m_result={saved.attempt.attempt_id,true,result.write_completed,result.persisted,outcome!=persistentedit::Outcome::Unknown,result.error};m_error=result.error;
+    for(size_t i=0;i<FIELDS;++i)if(save_result.persisted[i]){if(!m_result.actual_values.isEmpty())m_result.actual_values+=QLatin1Char('\n');const auto& cell=save_result.values[i];m_result.actual_values+=Name(static_cast<Key>(i))+QStringLiteral(" = ")+(cell.intent==Intent::RemoveOverride?Text("Use configuration"):Format(cell.value));}
     for(const auto& [key,error]:result.validation.errors)if(Index(key)<FIELDS&&saved.inputs[Index(key)]==m_inputs[Index(key)])m_fields[key]=error;
-    if(receipt.observed){m_snapshot=result.snapshot;m_fresh=true;}else if(result.write_completed)m_fresh=false;
-    for(size_t i=0;i<FIELDS;++i)if(receipt.persisted[i]&&saved.inputs[i]==m_inputs[i])m_literals[i]=Format(m_editor.draft()[i].value);
+    if(save_result.observed){m_snapshot=result.snapshot;m_fresh=true;}else if(result.write_completed)m_fresh=false;
+    for(size_t i=0;i<FIELDS;++i)if(save_result.persisted[i]&&saved.inputs[i]==m_inputs[i])m_literals[i]=Format(m_editor.draft()[i].value);
     if(outcome!=persistentedit::Outcome::Unknown)m_active.reset();
     m_needs_refresh|=result.write_completed;return true;
 }
-bool Session::finished(const effectivesettings::Result& result,bool causal_observation) {return complete(result,causal_observation,false);}
-bool Session::reconciled(const effectivesettings::Result& result) {return complete(result,false,true);}
+bool Session::finished(const effectivesettings::Result& result,bool post_write_read) {return complete(result,post_write_read,false);}
+bool Session::rechecked(const effectivesettings::Result& result) {return complete(result,false,true);}
 bool Session::discard()
 {
     if(!m_editor.discard())return false;
     m_error={};m_fields.clear();projectUntouchedLiterals();return true;
 }
 bool Session::requestClose() {return m_editor.requestClose();}
-bool Session::answerClose(uint64_t token,persistentedit::CloseChoice choice) {return m_editor.answerClose(token,choice);}
+bool Session::answerClose(uint64_t attempt_id,persistentedit::CloseChoice choice) {return m_editor.answerClose(attempt_id,choice);}
 bool Session::resolve(Key key,bool keep)
 {
     if(Index(key)>=FIELDS||!m_editor.resolve(Index(key),keep))return false;
     if(!keep)m_literals[Index(key)]=Format(m_editor.draft()[Index(key)].value);
     m_fields.erase(key);return true;
 }
-void Session::retire() {m_editor.retire();}
+void Session::dispose() {m_editor.dispose();}
 } // namespace settingsedit

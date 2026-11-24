@@ -15,7 +15,7 @@
 namespace execution {
 using ValueCleanup = std::function<std::shared_ptr<void>(std::function<void()>)>;
 
-// Keep the Utility queue open until each reserved value has been retired.
+// Keep the Utility queue open until each reserved value has been closed.
 class ValueCleanupQueue : public std::enable_shared_from_this<ValueCleanupQueue>
 {
 public:
@@ -41,13 +41,13 @@ std::shared_ptr<T> RetainValues(const ValueCleanup& hold, Factory&& factory)
     if (!hold) return {};
     struct Storage { std::unique_ptr<T> value; };
     auto storage = std::make_shared<Storage>();
-    auto lease = hold([storage] { storage->value.reset(); });
-    if (!lease) return {};
+    auto hold_guard = hold([storage] { storage->value.reset(); });
+    if (!hold_guard) return {};
     auto value = std::forward<Factory>(factory)();
     return std::shared_ptr<T>{value.release(),
-        [storage = std::move(storage), lease = std::move(lease)](T* retired) mutable {
-            storage->value.reset(retired);
-            lease.reset();
+        [storage = std::move(storage), hold_guard = std::move(hold_guard)](T* disposed) mutable {
+            storage->value.reset(disposed);
+            hold_guard.reset();
             storage.reset();
         }};
 }

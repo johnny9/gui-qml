@@ -4,7 +4,7 @@
 
 #include <qml/atomicsharedptr.h>
 #include <qml/components/blockclockdial.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/retainedsnapshot.h>
 #include <array>
 #include <map>
@@ -45,7 +45,7 @@ struct BlockClockDial::Frame {
 };
 struct BlockClockDial::Native {
     std::atomic_bool closed{false};
-    ownership::AtomicSharedPtr<const Input> input;
+    execution::AtomicSharedPtr<const Input> input;
     blockclock::Snapshot original, normalized;
 };
 namespace {
@@ -208,8 +208,8 @@ QImage RenderOverlay(const Input& input, const QList<qreal>& fractions)
 
 void BlockClockDial::initializeNative()
 {
-    m_native = m_observation_post
-        ? execution::RetainSnapshot<Native>(m_retire_value, [] { return std::make_unique<Native>(); })
+    m_native = m_status_post
+        ? execution::RetainSnapshot<Native>(m_cleanup_value, [] { return std::make_unique<Native>(); })
         : nullptr;
     if (!m_native) m_render_error = tr("Block clock background rendering is unavailable.");
 }
@@ -221,16 +221,16 @@ void BlockClockDial::close()
     if (m_query) m_query->close();
     m_query.reset(); m_input.reset(); m_frame.reset(); m_source.reset(); m_native.reset(); m_render_pending = false;
 }
-void BlockClockDial::setServices(PresentationServices* services)
+void BlockClockDial::setServices(UiServices* services)
 {
-    if (!services || m_presentation || m_closed) return;
-    m_presentation = services;
-    connect(services, &PresentationServices::closed, this, &BlockClockDial::close);
+    if (!services || m_display || m_closed) return;
+    m_display = services;
+    connect(services, &UiServices::closed, this, &BlockClockDial::close);
     Q_EMIT servicesChanged();
     if (services->isClosed()) { close(); return; }
-    m_post = presentation::ReliablePost(services->ports().post);
-    m_observation_post = services->observationPost();
-    m_retire_value = services->valueRetirement();
+    m_post = guithread::ReliablePost(services->callbacks().post);
+    m_status_post = services->statusPost();
+    m_cleanup_value = services->valueCleanup();
     initializeNative();
     if (m_component_complete) { notifyRenderState(); requestRepaint(); }
 }
@@ -271,12 +271,12 @@ void BlockClockDial::requestFrame()
         m_input->bounds != input.bounds || m_input->pen != input.pen || m_input->current != input.current ||
         m_input->colors_ready != input.colors_ready || m_input->colors != input.colors) ++m_content_epoch;
     input.epoch = m_content_epoch; input.revision = ++m_render_revision;
-    auto captured = execution::RetainSnapshot<Input>(m_retire_value, [&] { return std::make_unique<Input>(std::move(input)); });
+    auto captured = execution::RetainSnapshot<Input>(m_cleanup_value, [&] { return std::make_unique<Input>(std::move(input)); });
     if (!captured) { m_render_pending = false; m_render_error = tr("The block clock could not be updated. Try again in a moment."); notifyRenderState(); return; }
     m_input = std::move(captured); m_native->input.store(m_input);
     if (!m_query) {
         const QPointer<BlockClockDial> observer{this};
-        m_query = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const Frame>>>([state = m_native, retire = m_retire_value] {
+        m_query = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const Frame>>>([state = m_native, dispose = m_cleanup_value] {
                 if (state->closed.load()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
                 const auto input = state->input.load();
                 if (!input) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
@@ -285,8 +285,8 @@ void BlockClockDial::requestFrame()
                     auto source = input->source;
                     if (source && !input->normalized) {
                         if (state->original != source || !state->normalized) {
-                            auto normalized = execution::RetainSnapshot<blockclock::Projection>(retire, [&] {
-                                auto value = std::make_unique<blockclock::Projection>();
+                            auto normalized = execution::RetainSnapshot<blockclock::State>(dispose, [&] {
+                                auto value = std::make_unique<blockclock::State>();
                                 value->fractions = source->fractions;
                                 for (auto& fraction : value->fractions) {
                                     if (!std::isfinite(fraction)) throw std::invalid_argument("Invalid block clock fraction");
@@ -299,7 +299,7 @@ void BlockClockDial::requestFrame()
                         }
                         source = state->normalized;
                     }
-                    auto frame = execution::RetainSnapshot<Frame>(retire, [&] {
+                    auto frame = execution::RetainSnapshot<Frame>(dispose, [&] {
                         auto value = std::make_unique<Frame>();
                         value->revision = input->revision; value->epoch = input->epoch; value->normalized = source;
                         value->image = RenderOverlay(*input, source ? source->fractions : QList<qreal>{});
@@ -317,12 +317,12 @@ void BlockClockDial::requestFrame()
                     auto failed = std::make_shared<Frame>(); failed->failure = Frame::Failure::Render; failed->revision = input->revision; failed->epoch = input->epoch;
                     return std::shared_ptr<const Frame>{std::move(failed)};
                 }
-            }, [observer, post = m_post] { post([observer] { if (observer) observer->publishFrame(); }); }, m_observation_post);
+            }, [observer, post = m_post] { post([observer] { if (observer) observer->publishFrame(); }); }, m_status_post);
     }
     m_render_pending = true; if (!m_capture_rejected) m_render_error.clear();
-    // Hidden presentation keeps only the latest immutable input. Standalone
+    // Hidden UI keeps only the latest immutable input. Standalone
     // render tests have no completed QML component and still prepare offscreen.
-    if (!m_component_complete || presentationActive()) { m_query->discardReadFailure(); m_query->request(); }
+    if (!m_component_complete || displayActive()) { m_query->discardReadFailure(); m_query->request(); }
     notifyRenderState();
 }
 void BlockClockDial::publishFrame()
@@ -347,19 +347,19 @@ void BlockClockDial::publishFrame()
     }
     m_frame = frame; m_displayed_revision = frame->revision;
     m_render_pending = frame->revision != m_render_revision; if (!m_capture_rejected) m_render_error.clear();
-    if (presentationActive()) update();
+    if (displayActive()) update();
     Q_EMIT renderStateChanged();
 }
 
 BlockClockDial::BlockClockDial(QQuickItem* parent)
     : BlockClockDial(nullptr, parent) {}
 
-BlockClockDial::BlockClockDial(PresentationServices* services, QQuickItem *parent)
+BlockClockDial::BlockClockDial(UiServices* services, QQuickItem *parent)
     : QQuickPaintedItem(parent),
       m_animation_timer{this},
       m_delay_timer{this}
 {
-    m_post = presentation::ReliablePost({}); // Until services are assigned.
+    m_post = guithread::ReliablePost({}); // Until services are assigned.
     connect(this, &QQuickItem::widthChanged, this, &BlockClockDial::requestRepaint);
     connect(this, &QQuickItem::heightChanged, this, &BlockClockDial::requestRepaint);
     m_animation_timer.setTimerType(Qt::PreciseTimer);
@@ -368,7 +368,7 @@ BlockClockDial::BlockClockDial(PresentationServices* services, QQuickItem *paren
     m_delay_timer.setInterval(m_connecting_animation_delay_ms);
     connect(&m_delay_timer, &QTimer::timeout,
             this, [this] {
-                if (presentationActive() && m_animate_dial && !m_is_paused) {
+                if (displayActive() && m_animate_dial && !m_is_paused) {
                     m_animation_timer.start();
                 }
             });
@@ -395,7 +395,7 @@ void BlockClockDial::componentComplete()
 {
     QQuickPaintedItem::componentComplete();
     m_component_complete = true;
-    if (!m_presentation) initializeNative(); // Reports background rendering as unavailable.
+    if (!m_display) initializeNative(); // Reports background rendering as unavailable.
     connectWindowVisibility();
     syncAnimationState();
 }
@@ -465,7 +465,7 @@ qreal BlockClockDial::getTargetAnimationAngle() const
     }
 }
 
-bool BlockClockDial::presentationActive() const
+bool BlockClockDial::displayActive() const
 {
     if (!m_component_complete || !m_rendering_active || !isVisible()) return false;
     if (!window()) return true;
@@ -480,13 +480,13 @@ void BlockClockDial::requestRepaint()
 {
     requestFrame();
     if (m_closed) return;
-    if (presentationActive()) update();
+    if (displayActive()) update();
 }
 
 void BlockClockDial::advanceAnimation()
 {
     if (m_closed) { m_animation_timer.stop(); return; }
-    if (!presentationActive() || !m_animate_dial || m_is_paused) {
+    if (!displayActive() || !m_animate_dial || m_is_paused) {
         m_animation_timer.stop();
         return;
     }
@@ -511,16 +511,16 @@ void BlockClockDial::advanceAnimation()
 void BlockClockDial::syncAnimationState()
 {
     if (m_closed) { m_animation_timer.stop(); m_delay_timer.stop(); return; }
-    const bool active{presentationActive()};
-    const bool becoming_active{active && !m_presentation_was_active};
-    m_presentation_was_active = active;
+    const bool active{displayActive()};
+    const bool becoming_active{active && !m_display_was_active};
+    m_display_was_active = active;
 
     if (!active || !m_animate_dial || m_is_paused) {
         m_animation_timer.stop();
         m_delay_timer.stop();
         if (!m_animate_dial) m_animating_max_angle = getTargetAnimationAngle();
         // Static and paused dials also need their cached image refreshed after
-        // backing data changed while presentation was inactive.
+        // backing data changed while UI was inactive.
         if (becoming_active) requestRepaint();
         return;
     }
@@ -577,8 +577,8 @@ void BlockClockDial::setBlockTimeFractions(QList<qreal> fractions)
 {
     if (m_closed || !m_native) return;
     if (fractions.size() > 1024 * 1024) { m_capture_rejected = true; m_render_error = tr("Block clock input is too large."); Q_EMIT renderStateChanged(); return; }
-    auto source = execution::RetainSnapshot<blockclock::Projection>(m_retire_value, [&] {
-        auto value = std::make_unique<blockclock::Projection>(); value->fractions = std::move(fractions); return value;
+    auto source = execution::RetainSnapshot<blockclock::State>(m_cleanup_value, [&] {
+        auto value = std::make_unique<blockclock::State>(); value->fractions = std::move(fractions); return value;
     });
     if (!source) { m_capture_rejected = true; m_render_error = tr("The block clock could not be updated. Try again in a moment."); Q_EMIT renderStateChanged(); return; }
     m_capture_rejected = false; m_source = std::move(source); m_source_normalized = false;

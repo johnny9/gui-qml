@@ -15,11 +15,10 @@ void ReceiveRequestOperation::start(const std::shared_ptr<walletrequests::Store>
     auto notify = [observer, bridge] {
         QMetaObject::invokeMethod(bridge.get(), [observer] { if (observer) observer->consume(); }, Qt::QueuedConnection);
     };
-    walletrequests::Admission submitted;
+    walletrequests::StartCheck submitted;
     if (store && bridge) submitted = store->submit(std::move(command), notify);
     else submitted.rejection = execution::Rejection::Closed;
     m_operation = std::move(submitted.operation);
-    if (m_operation) m_address_intent = m_operation->address_intent;
     if (!m_operation) {
         m_result.emplace();
         m_result->error = submitted.rejection == execution::Rejection::Closed

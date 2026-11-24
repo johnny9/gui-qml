@@ -12,51 +12,51 @@ PageStack {
     id: root
     objectName: "nodeShellPage"
     vertical: true
-    required property bool navigationAdmitted
+    required property bool navigationAllowed
     required property bool stopping
     required property Component settingsComponent
     signal settingsRequested(string section)
     signal peersRequested()
 
     property bool settingsInstantiated: false
-    property bool settingsPresentationPending: false
-    property string settingsPresentationSection: ""
+    property bool pendingSettingsOpen: false
+    property string pendingSettingsSection: ""
     readonly property SettingsView settingsView: nodeSettings.item as SettingsView
     readonly property bool modalNavigationBlocked: settingsView !== null && settingsView.visible
         && (settingsView.navigation.pending
-            || (settingsView.navigation.editor !== null && settingsView.navigation.editor.closeQuestion))
+            || (settingsView.navigation.editor !== null && settingsView.navigation.editor.hasClosePrompt))
     initialItem: nodePage
 
-    onStoppingChanged: if (root.stopping) root.settingsPresentationPending = false
+    onStoppingChanged: if (root.stopping) root.pendingSettingsOpen = false
 
     function resetToRoot() {
-        root.settingsPresentationPending = false
+        root.pendingSettingsOpen = false
         ApplicationModels.peerTableModel.stopAutoRefresh()
         if (root.depth > 1) root.pop(null, StackView.Immediate)
     }
 
     function openSettings(section: string) {
         root.resetToRoot()
-        root.settingsPresentationSection = section
-        root.settingsPresentationPending = true
+        root.pendingSettingsSection = section
+        root.pendingSettingsOpen = true
         root.settingsInstantiated = true
         root.presentSettingsIfReady()
     }
 
     function presentSettingsIfReady() {
         const page = root.settingsView
-        if (!root.settingsPresentationPending || page === null || !root.navigationAdmitted || root.stopping) return
-        const section = root.settingsPresentationSection
-        root.settingsPresentationPending = false
+        if (!root.pendingSettingsOpen || page === null || !root.navigationAllowed || root.stopping) return
+        const section = root.pendingSettingsSection
+        root.pendingSettingsOpen = false
         root.push(page, {}, StackView.Immediate)
-        if (section.length > 0 && root.currentItem === page && root.navigationAdmitted
-                && !root.stopping && root.settingsPresentationSection === section) page.selectSection(section)
+        if (section.length > 0 && root.currentItem === page && root.navigationAllowed
+                && !root.stopping && root.pendingSettingsSection === section) page.selectSection(section)
     }
 
     Timer {
         interval: 0
         repeat: false
-        running: root.settingsPresentationPending && root.settingsView !== null && root.navigationAdmitted && !root.stopping
+        running: root.pendingSettingsOpen && root.settingsView !== null && root.navigationAllowed && !root.stopping
         onTriggered: root.presentSettingsIfReady()
     }
 
@@ -72,8 +72,7 @@ PageStack {
         if (root.currentItem === root.settingsView) root.pop()
     }
 
-    // StackView hides/reparents this standard Item; the Loader retains the
-    // original SettingsView/editor until this shell is actually retired.
+    // StackView hides/reparents this Item; keep the Loader alive until this shell closes.
     Loader {
         id: nodeSettings
         active: root.settingsInstantiated

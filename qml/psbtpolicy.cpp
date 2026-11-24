@@ -25,7 +25,7 @@
 namespace {
 QString Tr(const char* text) { return QCoreApplication::translate("PsbtQmlModel", text); }
 
-void ReadAdmission(interfaces::Node& node, const CTransaction& transaction, psbtpolicy::Facts& facts, bool enforce_raw_fee_cap)
+void ReadMempoolStatus(interfaces::Node& node, const CTransaction& transaction, psbtpolicy::TxInfo& info, bool enforce_raw_fee_cap)
 {
     try {
         UniValue raw_transactions{UniValue::VARR};
@@ -51,12 +51,12 @@ void ReadAdmission(interfaces::Node& node, const CTransaction& transaction, psbt
             reason = QString::fromStdString(result["reject-reason"].get_str()).left(1024);
             if (reason == QLatin1String("max-fee-exceeded")) reason = Tr("The fee rate is above the node's maximum for one transaction.");
         }
-        facts.admission = allowed ? psbtpolicy::Admission::Allowed : psbtpolicy::Admission::Rejected;
-        facts.admission_error = std::move(reason);
+        info.mempool_status = allowed ? psbtpolicy::MempoolStatus::Allowed : psbtpolicy::MempoolStatus::Rejected;
+        info.start_error = std::move(reason);
         if (!allowed) return;
         // An allowed conflict is a replacement. Name what it evicts; until the
         // lookup completes, the review must not imply that nothing is evicted.
-        facts.replaces_unknown = true;
+        info.replaces_unknown = true;
         UniValue outpoints{UniValue::VARR};
         for (const auto& input : transaction.vin) {
             UniValue outpoint{UniValue::VOBJ};
@@ -71,41 +71,41 @@ void ReadAdmission(interfaces::Node& node, const CTransaction& transaction, psbt
         for (const auto& item : spending.getValues()) {
             if (!item.isObject() || !item.exists("spendingtxid") || !item["spendingtxid"].isStr()) continue;
             const auto txid = QString::fromStdString(item["spendingtxid"].get_str());
-            if (txid != QString::fromStdString(transaction.GetHash().ToString()) && !facts.replaces.contains(txid)) facts.replaces.push_back(txid);
+            if (txid != QString::fromStdString(transaction.GetHash().ToString()) && !info.replaces.contains(txid)) info.replaces.push_back(txid);
         }
-        facts.replaces_unknown = false;
+        info.replaces_unknown = false;
     } catch (...) {
-        // An RPC exception is an unavailable observation, not a transaction result.
+        // An RPC exception is an unavailable status check, not a transaction result.
     }
 }
 
-void ClearChainFacts(psbtpolicy::Facts& facts)
+void ClearChainInfo(psbtpolicy::TxInfo& info)
 {
-    facts.observed = false;
-    facts.missing_inputs = false;
-    facts.immature_inputs = false;
-    facts.final = true;
-    facts.sufficient_fee = true;
-    facts.chain_limits = true;
-    facts.tip.clear();
-    facts.chain_error.clear();
+    info.observed = false;
+    info.missing_inputs = false;
+    info.immature_inputs = false;
+    info.final = true;
+    info.sufficient_fee = true;
+    info.chain_limits = true;
+    info.tip.clear();
+    info.chain_error.clear();
 }
 
-void ClearAdmissionFacts(psbtpolicy::Facts& facts)
+void ClearStartInfo(psbtpolicy::TxInfo& info)
 {
-    facts.admission = psbtpolicy::Admission::Unknown;
-    facts.admission_error.clear();
-    facts.replaces.clear();
-    facts.replaces_unknown = false;
+    info.mempool_status = psbtpolicy::MempoolStatus::Unknown;
+    info.start_error.clear();
+    info.replaces.clear();
+    info.replaces_unknown = false;
 }
 } // namespace
 
 psbtpolicy::Read psbtpolicy::ReadNode(interfaces::Node* node, interfaces::Chain* chain, bool enforce_raw_fee_cap)
 {
     return [node, chain, enforce_raw_fee_cap](CTransactionRef transaction, CAmount fee) {
-        Facts facts;
-        if (!node || !transaction) return facts;
-        facts.within_fee_cap = !enforce_raw_fee_cap || !MoneyRange(fee) || fee <= MaxFee();
+        TxInfo info;
+        if (!node || !transaction) return info;
+        info.within_fee_cap = !enforce_raw_fee_cap || !MoneyRange(fee) || fee <= MaxFee();
         if (chain && MoneyRange(fee)) {
             try {
                 const auto tip = node->getBestBlockHash();
@@ -116,72 +116,72 @@ psbtpolicy::Read psbtpolicy::ReadNode(interfaces::Node* node, interfaces::Chain*
                     for (const auto& input : transaction->vin) coins.try_emplace(input.prevout);
                     chain->findCoins(coins); // Includes available mempool parents.
                     for (const auto& [outpoint, coin] : coins) {
-                        facts.missing_inputs |= coin.IsSpent();
-                        facts.immature_inputs |= !coin.IsSpent() && coin.IsCoinBase()
+                        info.missing_inputs |= coin.IsSpent();
+                        info.immature_inputs |= !coin.IsSpent() && coin.IsCoinBase()
                             && int64_t(height) + 1 - coin.nHeight < COINBASE_MATURITY;
                     }
-                    facts.final = IsFinalTx(*transaction, height + 1, mtp);
+                    info.final = IsFinalTx(*transaction, height + 1, mtp);
                     const auto minimum = std::max(chain->mempoolMinFee(), chain->relayMinFee());
-                    facts.sufficient_fee = fee >= minimum.GetFee(GetVirtualTransactionSize(*transaction));
+                    info.sufficient_fee = fee >= minimum.GetFee(GetVirtualTransactionSize(*transaction));
                     const auto limits = chain->checkChainLimits(transaction);
-                    facts.chain_limits = bool(limits);
-                    if (!limits) facts.chain_error = QString::fromStdString(util::ErrorString(limits).translated).left(4096);
-                    // A reorg during this collection invalidates the whole observation.
+                    info.chain_limits = bool(limits);
+                    if (!limits) info.chain_error = QString::fromStdString(util::ErrorString(limits).translated).left(4096);
+                    // A reorg during this collection invalidates the whole status check.
                     if (node->getBestBlockHash() == tip) {
-                        facts.tip = QString::fromStdString(tip.ToString());
-                        facts.observed = true;
+                        info.tip = QString::fromStdString(tip.ToString());
+                        info.observed = true;
                     } else {
-                        ClearChainFacts(facts);
+                        ClearChainInfo(info);
                     }
                 }
             } catch (...) {
-                ClearChainFacts(facts);
+                ClearChainInfo(info);
             }
         }
         try {
-            const auto admission_tip = node->getBestBlockHash();
-            if (facts.observed && facts.tip != QString::fromStdString(admission_tip.ToString())) {
-                ClearChainFacts(facts);
+            const auto start_tip = node->getBestBlockHash();
+            if (info.observed && info.tip != QString::fromStdString(start_tip.ToString())) {
+                ClearChainInfo(info);
             }
-            ReadAdmission(*node, *transaction, facts, enforce_raw_fee_cap);
-            // Drop both observations if the active tip changed while the RPC ran.
-            if (node->getBestBlockHash() != admission_tip) {
-                ClearChainFacts(facts);
-                ClearAdmissionFacts(facts);
+            ReadMempoolStatus(*node, *transaction, info, enforce_raw_fee_cap);
+            // Drop both status updates if the active tip changed while the RPC ran.
+            if (node->getBestBlockHash() != start_tip) {
+                ClearChainInfo(info);
+                ClearStartInfo(info);
             }
         } catch (...) {
-            ClearAdmissionFacts(facts);
+            ClearStartInfo(info);
         }
-        return facts;
+        return info;
     };
 }
 
-psbtpolicy::Decision psbtpolicy::Evaluate(const Facts& facts)
+psbtpolicy::Decision psbtpolicy::Evaluate(const TxInfo& info)
 {
-    if (facts.observed) {
-        if (facts.missing_inputs) return {State::Blocked, Tr("An input is missing or already spent at the observed chain tip. Refresh the review before submitting.")};
-        if (facts.immature_inputs) return {State::Blocked, Tr("An input spends an immature coinbase output. Refresh the review after more blocks.")};
-        if (!facts.final) return {State::Blocked, Tr("The transaction lock time is not final at the observed chain tip.")};
-        if (!facts.sufficient_fee) return {State::Blocked, Tr("The fee is below the node's current advertised minimum.")};
+    if (info.observed) {
+        if (info.missing_inputs) return {State::Blocked, Tr("An input is missing or already spent at the observed chain tip. Refresh the review before submitting.")};
+        if (info.immature_inputs) return {State::Blocked, Tr("An input spends an immature coinbase output. Refresh the review after more blocks.")};
+        if (!info.final) return {State::Blocked, Tr("The transaction lock time is not final at the observed chain tip.")};
+        if (!info.sufficient_fee) return {State::Blocked, Tr("The fee is below the node's current advertised minimum.")};
         // checkChainLimits does not account for conflicting transactions a
         // replacement would evict; when testmempoolaccept already allowed this
         // exact transaction, do not override it with the non-RBF chain check.
-        if (!facts.chain_limits && facts.admission != Admission::Allowed) return {State::Blocked, facts.chain_error.isEmpty() ? Tr("The transaction exceeds the node's current mempool chain limits.") : facts.chain_error};
+        if (!info.chain_limits && info.mempool_status != MempoolStatus::Allowed) return {State::Blocked, info.chain_error.isEmpty() ? Tr("The transaction exceeds the node's current mempool chain limits.") : info.chain_error};
     }
-    if (!facts.within_fee_cap) return {State::Blocked, Tr("The fee is above the node's maximum of %1 for one transaction.").arg(QmlBitcoinUnits::format(QmlBitcoinUnits::Unit::BTC, MaxFee()) + QStringLiteral(" BTC"))};
-    if (facts.admission == Admission::Rejected) {
-        const QString reason = facts.admission_error.isEmpty() ? Tr("The node currently rejects this transaction.") : facts.admission_error;
+    if (!info.within_fee_cap) return {State::Blocked, Tr("The fee is above the node's maximum of %1 for one transaction.").arg(QmlBitcoinUnits::format(QmlBitcoinUnits::Unit::BTC, MaxFee()) + QStringLiteral(" BTC"))};
+    if (info.mempool_status == MempoolStatus::Rejected) {
+        const QString reason = info.start_error.isEmpty() ? Tr("The node currently rejects this transaction.") : info.start_error;
         return {State::Blocked, reason};
     }
-    if (facts.admission == Admission::Allowed) {
-        if (!facts.replaces.isEmpty()) {
-            return {State::NoKnownObstacle, Tr("The node currently accepts this exact transaction as a replacement. Submitting it removes unconfirmed transaction %1 from the mempool.").arg(facts.replaces.join(QStringLiteral(", ")))};
+    if (info.mempool_status == MempoolStatus::Allowed) {
+        if (!info.replaces.isEmpty()) {
+            return {State::NoKnownObstacle, Tr("The node currently accepts this exact transaction as a replacement. Submitting it removes unconfirmed transaction %1 from the mempool.").arg(info.replaces.join(QStringLiteral(", ")))};
         }
-        if (facts.replaces_unknown) {
+        if (info.replaces_unknown) {
             return {State::NoKnownObstacle, Tr("The node currently accepts this exact transaction, but it could not be checked whether submitting it removes an unconfirmed transaction from the mempool. Submission will check current policy again.")};
         }
         return {State::NoKnownObstacle, Tr("The node currently accepts this exact transaction. Submission will check current policy again.")};
     }
-    if (facts.observed) return {State::NoKnownObstacle, Tr("Fully signed. Read-only node checks found no obstacle; submission will check current policy, including conflicts and replacements.")};
+    if (info.observed) return {State::NoKnownObstacle, Tr("Fully signed. Read-only node checks found no obstacle; submission will check current policy, including conflicts and replacements.")};
     return {State::Unknown, Tr("Fully signed. Current node policy will be checked when you submit.")};
 }

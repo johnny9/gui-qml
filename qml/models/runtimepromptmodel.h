@@ -3,12 +3,12 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #ifndef BITCOIN_QML_MODELS_RUNTIMEPROMPTMODEL_H
 #define BITCOIN_QML_MODELS_RUNTIMEPROMPTMODEL_H
-#include <qml/runtimepromptworker.h>
+#include <qml/runtimepromptservice.h>
 #include <qml/models/startupdiagnosticsmodel.h>
 #include <QObject>
 #include <QPointer>
 
-/** Immutable presentation/command handle for exactly one prompt. Retaining an
+/** Immutable UI/command handle for exactly one prompt. Retaining an
  * old popup cannot answer the next prompt or retain a Native cleanup scope. */
 class RuntimePromptModel final : public QObject {
     Q_OBJECT

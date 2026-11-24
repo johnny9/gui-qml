@@ -7,10 +7,10 @@
 
 #include <qml/walletmessage.h>
 #include <qml/models/messagesigningprompt.h>
-#include <qml/models/texteditsessionmodel.h>
+#include <qml/models/texteditormodel.h>
 #include <qml/walletopening.h>
 #include <qml/snapshotquery.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <QObject>
 #include <QString>
 
@@ -22,9 +22,6 @@ class SignVerifyMessageModel : public QObject
     Q_PROPERTY(MessageSigningPrompt* signingPrompt READ signingPrompt NOTIFY signingPromptChanged)
     Q_PROPERTY(TextEditInput* address READ address CONSTANT)
     Q_PROPERTY(TextEditInput* message READ message CONSTANT)
-    Q_PROPERTY(TextEditInput* verificationAddressInput READ verificationAddressInput CONSTANT)
-    Q_PROPERTY(TextEditInput* verificationMessageInput READ verificationMessageInput CONSTANT)
-    Q_PROPERTY(TextEditInput* candidateSignature READ candidateSignature CONSTANT)
     Q_PROPERTY(SigningState phase READ signingState NOTIFY signingStateChanged)
     Q_PROPERTY(bool canSign READ canSign NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool canVerify READ canVerify NOTIFY capabilitiesChanged)
@@ -35,7 +32,6 @@ class SignVerifyMessageModel : public QObject
     Q_PROPERTY(bool signingBusy READ signingBusy NOTIFY signingStateChanged)
     Q_PROPERTY(bool signingSucceeded READ signingSucceeded NOTIFY signingStateChanged)
     Q_PROPERTY(quint64 signingId READ signingId NOTIFY signingStateChanged)
-    Q_PROPERTY(VerificationState verificationState READ verificationState NOTIFY verificationChanged)
     Q_PROPERTY(bool verificationBusy READ verificationBusy NOTIFY verificationChanged)
     Q_PROPERTY(bool verificationValid READ verificationValid NOTIFY verificationChanged)
     Q_PROPERTY(quint64 verificationId READ verificationId NOTIFY verificationChanged)
@@ -56,10 +52,10 @@ public:
     Q_ENUM(VerificationState)
     using SecurityStateChangedFn = std::function<void()>;
     explicit SignVerifyMessageModel(QObject* parent = nullptr);
-    void setOpening(std::shared_ptr<walletopening::Session> opening, presentation::Post post,
+    void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post,
                     std::shared_ptr<execution::SerialQueue> outcomes = {});
     void close();
-    void retryPublications();
+    void retryUpdates();
     void setSecurityStateChangedFn(SecurityStateChangedFn fn);
 
     QString signingError() const { return m_signing_error; }
@@ -67,9 +63,6 @@ public:
     MessageSigningPrompt* signingPrompt() const { return m_prompt; }
     TextEditInput* address() { return &m_address_input_text; }
     TextEditInput* message() { return &m_message_input_text; }
-    TextEditInput* verificationAddressInput() { return &m_verify_address_input_text; }
-    TextEditInput* verificationMessageInput() { return &m_verify_message_input_text; }
-    TextEditInput* candidateSignature() { return &m_verify_signature_input_text; }
     bool canSign() const { return !m_closed && !m_sign_active && !m_address_pending && m_sign_address_valid; }
     bool canVerify() const { return !m_closed && !m_verify_active && !m_address_pending && m_verify_address_valid; }
     MessageSigningError error() const;
@@ -101,17 +94,17 @@ public:
     bool verificationAddressValid() const { return m_verify_address_valid; }
     bool addressValidationPending() const { return m_address_pending; }
     std::optional<walletmessage::SignResult> signingResult() const;
-    std::shared_ptr<const execution::OwnedCommand<walletmessage::SignResult>> signingOperation() const { return m_sign_operation; }
-    std::shared_ptr<const execution::OwnedCommand<walletmessage::VerifyResult>> verificationOperation() const { return m_verify_operation; }
+    std::shared_ptr<const execution::AsyncCommand<walletmessage::SignResult>> signingOperation() const { return m_sign_operation; }
+    std::shared_ptr<const execution::AsyncCommand<walletmessage::VerifyResult>> verificationOperation() const { return m_verify_operation; }
 
-    Q_INVOKABLE quint64 requestSignMessage(const QString& address, const QString& message);
+    quint64 requestSignMessage(const QString& address, const QString& message);
     Q_INVOKABLE quint64 requestSignMessageWithPassphrase(const QString& address, const QString& message, const QString& passphrase);
-    Q_INVOKABLE quint64 requestVerifyMessage(const QString& address, const QString& message, const QString& signature);
+    quint64 requestVerifyMessage(const QString& address, const QString& message, const QString& signature);
     bool isLegacyP2PKHAddress(const QString& address) const;
     Q_INVOKABLE void clear();
-    Q_INVOKABLE void clearSigningStatus();
+    void clearSigningStatus();
     Q_INVOKABLE void clearVerification();
-    Q_INVOKABLE void cancelSigningPrompt();
+    void cancelSigningPrompt();
 
 Q_SIGNALS:
     void signingErrorChanged();
@@ -138,18 +131,17 @@ private:
     bool notifySigning();
     bool notifyVerification();
     void updateSigningPrompt();
-    void retireSigningPrompt();
+    void closeSigningPrompt();
 
     std::shared_ptr<walletopening::Session> m_opening;
-    presentation::Post m_post;
+    guithread::Post m_post;
     std::shared_ptr<AddressInput> m_address_input;
-    execution::SnapshotQuery<AddressChecks>::Post m_post_observation;
+    execution::SnapshotQuery<AddressChecks>::Post m_post_status;
     std::shared_ptr<execution::SnapshotQuery<AddressChecks>> m_address_query;
-    std::shared_ptr<execution::OwnedCommand<walletmessage::SignResult>> m_sign_operation;
-    std::shared_ptr<execution::OwnedCommand<walletmessage::VerifyResult>> m_verify_operation;
+    std::shared_ptr<execution::AsyncCommand<walletmessage::SignResult>> m_sign_operation;
+    std::shared_ptr<execution::AsyncCommand<walletmessage::VerifyResult>> m_verify_operation;
     MessageSigningPrompt* m_prompt{nullptr};
-    TextEditInput m_address_input_text{this}, m_message_input_text{this}, m_verify_address_input_text{this},
-        m_verify_message_input_text{this}, m_verify_signature_input_text{this};
+    TextEditInput m_address_input_text{this}, m_message_input_text{this};
     SecurityStateChangedFn m_security_state_changed;
     QString m_signing_error, m_signature;
     QString m_sign_address, m_sign_message, m_verify_address, m_verify_message, m_verify_signature;

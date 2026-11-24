@@ -23,7 +23,7 @@ struct PendingCleanup;
 struct DirectoryCleanup;
 std::shared_ptr<DirectoryCleanup> CaptureLegacyGuiDataDir();
 bool CompleteLegacyGuiDataDir(const std::shared_ptr<DirectoryCleanup>& cleanup, QString* error = nullptr);
-// Native checked file/directory flush; no void DirectoryCommit receipt.
+// Native checked file/directory flush; no void DirectoryCommit result.
 bool CommitTargetFile(const fs::path& target, QString* error = nullptr);
 
 struct MigrationResult {
@@ -38,7 +38,6 @@ bool ReadLegacyGuiReset();
 int ReadLegacyGuiDisplayUnit(const QString& chain, int fallback);
 QString ReadLegacyGuiLanguage(const QString& chain);
 bool ClearLegacyGuiSettings(const QString& chain, QString* error = nullptr);
-bool ClearLegacyGuiDataDir(QString* error = nullptr);
 MigrationResult MigrateCoreSettings(ArgsManager& args, MigrationMode mode);
 MigrationResult CaptureResetSettings(ArgsManager& args);
 // Seal the exact final replacement before its write; later in-memory changes

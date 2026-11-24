@@ -29,8 +29,8 @@
 #include <QInputMethodEvent>
 #include <QPersistentModelIndex>
 #include <QQmlEngine>
-#include <qml/models/texteditsessionmodel.h>
-#include <qml/models/options_model.h>
+#include <qml/models/texteditormodel.h>
+#include <qml/models/settingsmodel.h>
 #include <streams.h>
 #include <core_io.h>
 #include <rpc/util.h>
@@ -49,9 +49,9 @@ class ReceiveIntegrationTests : public QObject
 
     static std::shared_ptr<walletopening::Session> makeOpening(execution::Executor& executor)
     {
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
-        const auto cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
         auto stop = [core, utility](auto done) {
             core->close();
             core->whenDrained([utility, done = std::move(done)] {
@@ -75,7 +75,7 @@ class ReceiveIntegrationTests : public QObject
         return nullptr;
     }
 
-    bool hasTransaction(WalletQmlModel& wallet, const QString& txid)
+    bool hasTransaction(WalletModel& wallet, const QString& txid)
     {
         auto* activity = wallet.transactionActivityModel();
         for (int row{0}; row < activity->rowCount(); ++row) {
@@ -131,12 +131,12 @@ class ReceiveIntegrationTests : public QObject
     // Saves the typed editor's request and starts a fresh one; returns its id.
     QString saveTypedRequest(WalletReceiveModel* receive, CAmount amount)
     {
-        auto* wallet = receive ? qobject_cast<WalletQmlModel*>(receive->parent()) : nullptr;
+        auto* wallet = receive ? qobject_cast<WalletModel*>(receive->parent()) : nullptr;
         if (!wallet) return {};
         const auto saved = SaveTypedRequest(*wallet, [amount](PaymentRequestEditorModel& request) { if (amount > 0) request.amount()->setSatoshi(amount); });
         return saved ? saved->id : QString{};
     }
-    std::vector<std::string> storedRequests(WalletQmlModel& wallet)
+    std::vector<std::string> storedRequests(WalletModel& wallet)
     {
         const auto opening = wallet.opening();
         const auto native = opening ? opening->borrow() : nullptr;
@@ -144,7 +144,7 @@ class ReceiveIntegrationTests : public QObject
         return qmltest::Call(m_app, [native](interfaces::Node*) { return native->getAddressReceiveRequests(); });
     }
 
-    std::optional<CAmount> persistedAmount(WalletQmlModel& wallet, const QString& address)
+    std::optional<CAmount> persistedAmount(WalletModel& wallet, const QString& address)
     {
         const auto blobs = storedRequests(wallet);
         for (const auto& entry : walletrequests::Decode(blobs).entries) if (QString::fromStdString(entry.recipient.address) == address) return entry.recipient.amount;
@@ -160,7 +160,7 @@ class ReceiveIntegrationTests : public QObject
             if (!QTest::qWaitFor([&] { return shown() && !shown()->busy(); }, 30'000)) return false;
             if (!shown()->dirty()) break;
             if (shown()->saveResult().error != ReceiveError::Code::Checking) return false;
-            if (!QTest::qWaitFor([&] { return shown() && !wallet.receiveRequestReconciliationPending() && shown()->canSave(); }, 30'000)) return false;
+            if (!QTest::qWaitFor([&] { return shown() && !wallet.receiveRequestRefreshPending() && shown()->canSave(); }, 30'000)) return false;
             shown()->save();
         }
         return qmltest::Click(m_app, "savedRequestCloseButton") &&
@@ -186,7 +186,7 @@ class ReceiveIntegrationTests : public QObject
         if (!QTest::qWaitFor([&] { return receive->editor() && receive->ensureAddress() && receive->reservation()->available() && receive->editor()->canSave(); }, 30'000)) return {};
         receive->editor()->message()->edit(message); return saveTypedRequest(receive, 0);
     }
-    QObject* viewFor(WalletQmlModel* wallet)
+    QObject* viewFor(WalletModel* wallet)
     {
         auto* page = qmltest::Find(m_app, "desktopWalletsPage"); QVariant view;
         if (!page || !QMetaObject::invokeMethod(page, "viewForWallet", Q_RETURN_ARG(QVariant, view), Q_ARG(QVariant, QVariant::fromValue<QObject*>(wallet)))) return nullptr;
@@ -234,7 +234,7 @@ private Q_SLOTS:
         const auto saved = SaveTypedRequest(*wallet, [characters](PaymentRequestEditorModel& request) {
             request.message()->edit(QString(characters, QLatin1Char('x')));
         });
-        QVERIFY(saved); QTRY_VERIFY(!wallet->receiveRequestReconciliationPending());
+        QVERIFY(saved); QTRY_VERIFY(!wallet->receiveRequestRefreshPending());
         QVERIFY(qmltest::Click(m_app, "activityTabButton")); auto* activity = qmltest::Find(m_app, "activityStack"); QVERIFY(activity);
         QVERIFY(QMetaObject::invokeMethod(activity, "openPaymentRequest", Q_ARG(QVariant, QVariant{saved->id})));
         QVERIFY(qmltest::WaitForVisible(m_app, "paymentRequestModal"));
@@ -268,7 +268,7 @@ private Q_SLOTS:
         auto* wallet = encrypted ? qmltest::CreateLockedHardenedWallet(m_app, "typed-roundtrip", "roundtrip password")
                                  : qmltest::CreateWallet(m_app, "typed-roundtrip");
         QVERIFY(wallet); auto* receive = wallet->receive(); QVERIFY(receive);
-        auto* options = qmltest::Model<OptionsQmlModel>(m_app, "optionsModel"); QVERIFY(options); options->setDisplayUnit(0);
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel"); QVERIFY(options); options->setDisplayUnit(0);
         QVERIFY(qmltest::Click(m_app, "receiveTabButton"));
         QVERIFY(qmltest::WaitForVisible(m_app, "receivePage"));
         QTRY_VERIFY(receive->reservation()->available() && receive->editor()->canSave());
@@ -303,10 +303,10 @@ private Q_SLOTS:
         auto sharing = std::unique_ptr<RequestSharingModel>{receive->sharing(receive->editor())}; QVERIFY(sharing);
         sharing->setActive(true); QTRY_VERIFY(sharing->canCopyQr()); QCOMPARE(sharing->paymentUri(), expected);
         QGuiApplication::clipboard()->setText("prior clipboard");
-        auto copy = std::unique_ptr<ShareOperationModel>{sharing->copyUri()}; QTRY_VERIFY(!copy->busy());
+        auto copy = std::unique_ptr<ShareOperation>{sharing->copyUri()}; QTRY_VERIFY(!copy->busy());
         QVERIFY(copy->result().performed); QCOMPARE(QGuiApplication::clipboard()->text(), expected);
         QTemporaryDir temporary; QVERIFY(temporary.isValid());
-        const auto retained = qEnvironmentVariable("BITCOIN_QML_R30_QR_ARTIFACT_DIR");
+        const auto retained = qEnvironmentVariable("BITCOIN_QML_QR_ARTIFACT_DIR");
         const auto directory = retained.isEmpty() ? temporary.path() : retained;
         QVERIFY(QDir{}.mkpath(directory));
         const auto stem = encrypted ? QStringLiteral("roundtrip-encrypted") : QStringLiteral("roundtrip-plain");
@@ -327,7 +327,7 @@ private Q_SLOTS:
     void typedReceiveRejectsOversizeQrAndRecoversWithoutBlankExport()
     {
         auto* wallet = qmltest::CreateWallet(m_app, "typed-long-qr"); QVERIFY(wallet);
-        auto* receive = wallet->receive(); QVERIFY(receive); QTRY_VERIFY(wallet->property("receiveRequestsLoaded").toBool()); QVERIFY(receive->ensureAddress());
+        auto* receive = wallet->receive(); QVERIFY(receive); QTRY_VERIFY(wallet->receiveRequestsLoaded()); QVERIFY(receive->ensureAddress());
         QTRY_VERIFY(receive->reservation()->available() && receive->editor()->canSave());
         const auto long_message = QString(4250, QLatin1Char('x'));
         receive->editor()->message()->edit(long_message); receive->editor()->save();
@@ -399,7 +399,7 @@ private Q_SLOTS:
         UniValue item{UniValue::VOBJ}; item.pushKV("desc", descriptor); item.pushKV("timestamp", "now"); item.pushKV("active", true); item.pushKV("range", qmltest::Json("[0,4]"));
         UniValue imports{UniValue::VARR}; imports.push_back(item); UniValue parameters{UniValue::VARR}; parameters.push_back(imports);
         const auto imported = qmltest::Rpc(m_app, "importdescriptors", parameters, name); QVERIFY(imported[0].find_value("success").get_bool());
-        auto* wallet = qmltest::SelectOpenWalletForSetup(m_app, name); QVERIFY(wallet); QTRY_VERIFY(wallet->capabilitiesKnown() && wallet->property("receiveRequestsLoaded").toBool());
+        auto* wallet = qmltest::SelectOpenWalletForSetup(m_app, name); QVERIFY(wallet); QTRY_VERIFY(wallet->capabilitiesKnown() && wallet->receiveRequestsLoaded());
         auto* receive = wallet->receive(); QVERIFY(receive); QVERIFY(receive->chooseAddressType("legacy")); QTRY_VERIFY(receive->reservation()->available());
         const auto original = receive->reservation()->address(); QVERIFY(!original.isEmpty());
         const auto types = wallet->availableReceiveAddressTypes(); bool saw_unknown{false}, saw_proven{false};
@@ -410,7 +410,7 @@ private Q_SLOTS:
         }
         QVERIFY(saw_unknown); QVERIFY(saw_proven);
         QVERIFY(receive->chooseAddressType("bech32")); QVERIFY(!receive->editor()->canSave());
-        QTRY_COMPARE(receive->reservation()->phase(), ReceiveReservationModel::Failed);
+        QTRY_COMPARE(receive->reservation()->phase(), AddressReservationModel::Failed);
         QVERIFY(!receive->reservation()->available()); QVERIFY(!receive->reservation()->prompt()); QCOMPARE(receive->reservation()->address(), original);
         receive->editor()->save(); QTRY_VERIFY(!receive->editor()->busy());
         const auto stored = qmltest::Call(m_app, [name](interfaces::Node* node) {
@@ -424,7 +424,7 @@ private Q_SLOTS:
     {
         QVERIFY(!gArgs.GetSettingsPath());
         auto* wallet = qmltest::CreateWallet(m_app, "typed-pref-disabled"); QVERIFY(wallet);
-        QTRY_VERIFY(wallet->property("receiveRequestsLoaded").toBool()); auto* receive = wallet->receive(); QVERIFY(receive);
+        QTRY_VERIFY(wallet->receiveRequestsLoaded()); auto* receive = wallet->receive(); QVERIFY(receive);
         QVERIFY(receive->chooseAddressType("legacy")); QTRY_VERIFY(receive->reservation()->available());
         QVERIFY(receive->reservation()->generationPersisted()); QVERIFY(receive->reservation()->preferenceRequested()); QVERIFY(!receive->reservation()->preferenceSaved());
         QCOMPARE(receive->reservation()->generationError(), walletrequests::Error::PreferencePersistence);
@@ -437,7 +437,7 @@ private Q_SLOTS:
     void typedReceiveTemplatePreservesTheWalletDefaultAndUsesAFreshAddress()
     {
         auto* wallet = qmltest::CreateWallet(m_app, "typed-template-default"); QVERIFY(wallet);
-        auto* receive = wallet->receive(); QVERIFY(receive); QTRY_VERIFY(wallet->property("receiveRequestsLoaded").toBool());
+        auto* receive = wallet->receive(); QVERIFY(receive); QTRY_VERIFY(wallet->receiveRequestsLoaded());
         QVERIFY(receive->chooseAddressType("legacy")); QTRY_VERIFY(receive->reservation()->available() && receive->editor()->canSave());
         auto* saved = receive->editor(); saved->publicLabel()->edit("repeat invoice"); saved->message()->edit("public template terms");
         saved->privateNote()->edit("private template context"); saved->amount()->setSatoshi(12'345); saved->save();
@@ -593,10 +593,10 @@ private Q_SLOTS:
         QTRY_COMPARE(ReviewSendState(*sender), SendOperation::State::Committed);
         QVERIFY(qmltest::WaitForVisible(m_app, "sendCompletePage"));
         auto* complete = qmltest::Find(m_app, "sendCompletePage"); QVERIFY(complete);
-        const auto expected = scenario == 0 ? WalletQmlModel::SendSubmission::SubmissionMempool : WalletQmlModel::SendSubmission::SubmissionNotInMempool;
+        const auto expected = scenario == 0 ? WalletModel::SendSubmission::SubmissionMempool : WalletModel::SendSubmission::SubmissionNotInMempool;
         QCOMPARE(sender->property("submission").toInt(), static_cast<int>(expected)); QCOMPARE(complete->property("submissionState").toInt(), static_cast<int>(expected));
-        QCOMPARE(sender->property("record").toInt(), static_cast<int>(WalletQmlModel::SendRecord::SendRecordRecorded));
-        QCOMPARE(complete->property("recordState").toInt(), static_cast<int>(WalletQmlModel::SendRecord::SendRecordRecorded));
+        QCOMPARE(sender->property("record").toInt(), static_cast<int>(WalletModel::SendRecord::SendRecordRecorded));
+        QCOMPARE(complete->property("recordState").toInt(), static_cast<int>(WalletModel::SendRecord::SendRecordRecorded));
         QCOMPARE(complete->property("titleText").toString(), scenario == 0 ? QString{"Transaction submitted"} : QString{"Transaction saved"});
         if (scenario != 0) QVERIFY(complete->property("descriptionText").toString().contains("not in the mempool"));
         const auto txid = QString::fromStdString(approved->GetHash().GetHex()); QCOMPARE(sender->property("txid").toString(), txid);
@@ -659,11 +659,11 @@ private Q_SLOTS:
         execution::Executor executor{execution::Executor::Config{}};
         auto opening = makeOpening(executor);
         auto client = opening->start(native).borrower;
-        auto reader = std::make_shared<walletreceipts::Reader>(opening, [] {});
+        auto reader = std::make_shared<walletpayments::Reader>(opening, [] {});
         auto store = std::make_shared<Store>(opening, [] {},
-            [weak = std::weak_ptr<walletreceipts::Reader>{reader}](QSet<QString> addresses) {
+            [weak = std::weak_ptr<walletpayments::Reader>{reader}](QSet<QString> addresses) {
                 if (const auto owner = weak.lock()) owner->reload(std::move(addresses));
-            }, QDateTime::currentDateTimeUtc, [weak = std::weak_ptr<walletreceipts::Reader>{reader}] {
+            }, QDateTime::currentDateTimeUtc, [weak = std::weak_ptr<walletpayments::Reader>{reader}] {
                 const auto owner = weak.lock(); return owner && owner->settled();
             });
         const auto cleanup = qScopeGuard([&] {
@@ -681,7 +681,7 @@ private Q_SLOTS:
         QVERIFY(reader->onSnapshot([weak = std::weak_ptr<Store>{store}](auto snapshot) {
             if (const auto owner = weak.lock()) owner->observed(snapshot);
         }));
-        opening->onTransactions([weak = std::weak_ptr<walletreceipts::Reader>{reader}](uint64_t revision, auto changes, bool rescan) {
+        opening->onTransactions([weak = std::weak_ptr<walletpayments::Reader>{reader}](uint64_t revision, auto changes, bool rescan) {
             if (const auto owner = weak.lock()) owner->notice(revision, std::move(changes), rescan);
         });
         Command reload; reload.kind = Kind::Reload;
@@ -718,8 +718,8 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(reader->settled() && read().front().payment_received, 30'000);
         const auto refreshed = store->submit(reload); QVERIFY(refreshed);
         QTRY_VERIFY(refreshed.operation->result().has_value()); QTRY_VERIFY(reader->settled());
-        const auto publication = store->take(); QVERIFY(publication && publication->snapshot);
-        const auto* paid = publication->snapshot->find(saved.entry.id); QVERIFY(paid && paid->entry.payment_received);
+        const auto update = store->take(); QVERIFY(update && update->snapshot);
+        const auto* paid = update->snapshot->find(saved.entry.id); QVERIFY(paid && paid->entry.payment_received);
         auto edit = create; edit.kind = Kind::Edit; edit.id = paid->entry.id; edit.revision = paid->revision; edit.draft.amount = 20'000;
         const auto refused = store->submit(edit); QVERIFY(refused); QTRY_VERIFY(refused.operation->result().has_value());
         QCOMPARE(refused.operation->result()->error, Error::Paid);
@@ -754,7 +754,7 @@ private Q_SLOTS:
         execution::Executor executor{execution::Executor::Config{}};
         auto opening = makeOpening(executor);
         auto client = opening->start(native).borrower;
-        auto reader = std::make_shared<walletreceipts::Reader>(opening, [] {});
+        auto reader = std::make_shared<walletpayments::Reader>(opening, [] {});
         std::atomic<QThread*> encoded_on{nullptr}, prepared_on{nullptr};
         auto store = std::make_shared<Store>(opening, [] {}, [reader](QSet<QString> addresses) { reader->reload(std::move(addresses)); },
             QDateTime::currentDateTimeUtc, [reader] { return reader->settled(); }, Store::Release{}, ReservationStorage{},
@@ -777,7 +777,7 @@ private Q_SLOTS:
         }));
         Command reload; reload.kind = Kind::Reload; const auto loaded = store->submit(reload); QVERIFY(loaded);
         QTRY_VERIFY(loaded.operation->result()); QCOMPARE(loaded.operation->result()->error, Error::None);
-        QTRY_VERIFY(store->presentationCurrent());
+        QTRY_VERIFY(store->displayCurrent());
         Command label; label.kind = Kind::Label; label.address = address; label.label = "after";
         const auto changed = store->submit(label); QVERIFY(changed); QTRY_VERIFY(changed.operation->result());
         const auto result = *changed.operation->result(); QCOMPARE(result.error, Error::None); QVERIFY(result.label_saved);
@@ -802,8 +802,8 @@ private Q_SLOTS:
         auto* wallet = qmltest::CreateWallet(m_app, "preference");
         QVERIFY(wallet); QTRY_VERIFY(wallet->capabilitiesKnown());
         QVERIFY(wallet->setDefaultReceiveAddressType("legacy"));
-        QTRY_VERIFY(!wallet->property("receivePreferencePending").toBool());
-        QCOMPARE(wallet->property("receivePreferenceError").toString(), QString{});
+        QTRY_VERIFY(!wallet->receivePreferencePending());
+        QCOMPARE(wallet->receivePreferenceError(), QString{});
         QCOMPARE(wallet->defaultReceiveAddressType(), QString{"legacy"});
         fs::path path;
         QVERIFY(gArgs.GetSettingsPath(&path));
@@ -812,8 +812,8 @@ private Q_SLOTS:
         UniValue persisted;
         QVERIFY(persisted.read(file.readAll().toStdString()));
         QCOMPARE(persisted["qml_receive_address_types"]["preference"].get_str(), std::string{"legacy"});
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController");
-        QPointer<WalletQmlModel> original{wallet};
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController");
+        QPointer<WalletModel> original{wallet};
         controller->closeWallet("preference"); QTRY_VERIFY(original.isNull());
         controller->setSelectedWallet("preference");
         auto* reopened = qmltest::WaitForOpenWallet(m_app, "preference");
@@ -827,16 +827,16 @@ private Q_SLOTS:
         auto* first = qmltest::CreateWallet(m_app, "default-first"); QVERIFY(first); QTRY_VERIFY(first->capabilitiesKnown());
         auto* second = qmltest::CreateWallet(m_app, "default-second"); QVERIFY(second); QTRY_VERIFY(second->capabilitiesKnown());
         QVERIFY(first->setDefaultReceiveAddressType("legacy")); QVERIFY(second->setDefaultReceiveAddressType("p2sh-segwit"));
-        QTRY_VERIFY(!first->property("receivePreferencePending").toBool() && !second->property("receivePreferencePending").toBool());
-        QCOMPARE(first->property("receivePreferenceError").toString(), QString{}); QCOMPARE(second->property("receivePreferenceError").toString(), QString{});
+        QTRY_VERIFY(!first->receivePreferencePending() && !second->receivePreferencePending());
+        QCOMPARE(first->receivePreferenceError(), QString{}); QCOMPARE(second->receivePreferenceError(), QString{});
         fs::path path; QVERIFY(gArgs.GetSettingsPath(&path));
         QFile file{QString::fromStdString(fs::PathToString(path))}; QVERIFY(file.open(QIODevice::ReadOnly));
         UniValue persisted; QVERIFY(persisted.read(file.readAll().toStdString()));
         const auto saved = [&](const char* name) { const auto& value = persisted["qml_receive_address_types"][name]; return value.isStr() ? value.get_str() : std::string{"<missing>"}; };
         QCOMPARE(saved("default-first"), std::string{"legacy"}); QCOMPARE(saved("default-second"), std::string{"p2sh-segwit"});
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController"); QVERIFY(controller);
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
         for (const auto& [name, type] : {std::pair{QStringLiteral("default-first"), QStringLiteral("legacy")}, std::pair{QStringLiteral("default-second"), QStringLiteral("p2sh-segwit")}}) {
-            QPointer<WalletQmlModel> original{controller->walletForName(name)}; QVERIFY(original);
+            QPointer<WalletModel> original{controller->walletForName(name)}; QVERIFY(original);
             controller->closeWallet(name); QTRY_VERIFY(original.isNull());
             controller->setSelectedWallet(name);
             auto* reopened = qmltest::WaitForOpenWallet(m_app, name); QVERIFY(reopened); QTRY_VERIFY(reopened->capabilitiesKnown());
@@ -849,8 +849,8 @@ private Q_SLOTS:
         QVERIFY(wallet); QTRY_VERIFY(wallet->capabilitiesKnown());
         QVERIFY(!gArgs.GetSettingsPath());
         QVERIFY(wallet->setDefaultReceiveAddressType("legacy"));
-        QTRY_VERIFY(!wallet->property("receivePreferencePending").toBool());
-        QVERIFY(!wallet->property("receivePreferenceError").toString().isEmpty());
+        QTRY_VERIFY(!wallet->receivePreferencePending());
+        QVERIFY(!wallet->receivePreferenceError().isEmpty());
         // Core keeps the effective value in memory even when persistence fails.
         // Present that value while retaining the failed persistence outcome.
         QCOMPARE(wallet->defaultReceiveAddressType(), QString{"legacy"});
@@ -875,7 +875,7 @@ private Q_SLOTS:
         const auto restore = qScopeGuard([previous] { QLocale::setDefault(previous); });
         QLocale::setDefault(QLocale("de_DE"));
         auto* wallet = qmltest::CreateWallet(m_app); QVERIFY(wallet);
-        auto* options = qmltest::Model<OptionsQmlModel>(m_app, "optionsModel"); QVERIFY(options); options->setDisplayUnit(unit);
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel"); QVERIFY(options); options->setDisplayUnit(unit);
         QVERIFY(qmltest::Click(m_app, "receiveTabButton"));
         QVERIFY(qmltest::WaitForVisible(m_app, "receivePage"));
         QTRY_VERIFY(wallet->receive()->reservation()->available());
@@ -969,7 +969,7 @@ private Q_SLOTS:
         QTRY_COMPARE(filter->rowCount(), 1);
         QCOMPARE(filter->data(filter->index(0, 0), TransactionActivityModel::LabelRole).toString(), QStringLiteral("Renamed on Addresses page"));
         wallet->reloadReceiveRequests();
-        QTRY_VERIFY(!wallet->property("receiveRequestsBusy").toBool());
+        QTRY_VERIFY(!wallet->receiveRequestsBusy());
         detail = OpenTypedRequest(*wallet, id); QVERIFY(detail);
         QTRY_COMPARE(detail->privateNote()->text(), QStringLiteral("Renamed on Addresses page"));
         QTRY_COMPARE(detail->paymentUri(), uri);
@@ -1007,7 +1007,7 @@ private Q_SLOTS:
             request.publicLabel()->edit("export identity"); request.message()->edit("public QR terms"); request.amount()->setSatoshi(123);
         });
         QVERIFY(saved);
-        QTRY_VERIFY(!wallet->receiveRequestReconciliationPending());
+        QTRY_VERIFY(!wallet->receiveRequestRefreshPending());
         const auto detail = OpenTypedRequest(*wallet, saved->id); QVERIFY(detail);
         QTRY_VERIFY(!detail->paymentUri().isEmpty());
         const auto request_id = saved->id; const auto payload = detail->paymentUri(); const auto name = wallet->name();
@@ -1159,7 +1159,7 @@ private Q_SLOTS:
         // without the user's answer.
         QFETCH(bool, discard); auto* wallet = qmltest::CreateWallet(m_app, "details-request"); QVERIFY(wallet);
         auto* receive = wallet->receive(); QVERIFY(receive);
-        QTRY_VERIFY(wallet->property("receiveRequestsLoaded").toBool()); QVERIFY(receive->ensureAddress());
+        QTRY_VERIFY(wallet->receiveRequestsLoaded()); QVERIFY(receive->ensureAddress());
         QTRY_VERIFY(receive->reservation()->available() && receive->editor()->canSave());
         QPointer<PaymentRequestEditorModel> draft{receive->editor()};
         draft->message()->edit(QStringLiteral("Unsaved request draft")); QTRY_VERIFY(draft->dirty());
@@ -1210,7 +1210,7 @@ private Q_SLOTS:
         request->publicLabel()->edit("Public invoice"); request->message()->edit("Public message"); request->amount()->setSatoshi(1000);
         UniValue rename{UniValue::VARR}; rename.push_back(address.toStdString()); rename.push_back(current.toStdString());
         qmltest::Rpc(m_app, "setlabel", rename, wallet->name());
-        QTRY_VERIFY(!wallet->receiveRequestReconciliationPending());
+        QTRY_VERIFY(!wallet->receiveRequestRefreshPending());
         request->save();
         QTRY_VERIFY_WITH_TIMEOUT(request && request->saveResult().requestSaved, 30'000);
         // An untouched note takes the address label current at the save. An
@@ -1325,7 +1325,7 @@ private Q_SLOTS:
     {
         QFETCH(bool, prior_signature); auto* wallet = qmltest::CreateWallet(m_app, "auth-message"); QVERIFY(wallet);
         const auto address = qmltest::NewAddress(m_app, wallet->name(), "legacy");
-        QVERIFY(wallet->encryptWallet("signing password")); QTRY_COMPARE_WITH_TIMEOUT(wallet->securityState(), WalletQmlModel::SecurityState::SecuritySucceeded, qmltest::kSecurityStateTimeoutMs);
+        QVERIFY(wallet->encryptWallet("signing password")); QTRY_COMPARE_WITH_TIMEOUT(wallet->securityState(), WalletModel::SecurityState::SecuritySucceeded, qmltest::kSecurityStateTimeoutMs);
         QVERIFY(openMessages()); QVERIFY(qmltest::SetText(m_app, "signMessageAddressField", address));
         QVERIFY(qmltest::SetText(m_app, "signMessageMessageField", "Exact signing statement"));
         auto* model = wallet->signVerifyMessageModel(); QString earlier;
@@ -1406,21 +1406,21 @@ private Q_SLOTS:
         QVERIFY(qmltest::WaitForVisible(m_app, "addressDetailsPopup"));
         QVERIFY(qmltest::SetText(m_app, "addressDetailsNoteField", "Retained original draft"));
         auto* page = qmltest::Find(m_app, "addressListPage"); QVERIFY(page);
-        auto* editor = qobject_cast<TextEditSessionModel*>(page->property("selectedEditor").value<QObject*>()); QVERIFY(editor);
+        auto* editor = qobject_cast<TextEditorModel*>(page->property("selectedEditor").value<QObject*>()); QVERIFY(editor);
         QTRY_VERIFY(editor->dirty()); editor->setParent(nullptr); QQmlEngine::setObjectOwnership(editor, QQmlEngine::CppOwnership);
-        std::unique_ptr<TextEditSessionModel> retained{editor};
+        std::unique_ptr<TextEditorModel> retained{editor};
         UniValue unload{UniValue::VARR}; unload.push_back(name.toStdString());
         // No dialog-close command precedes unload. The retained projection is
         // deliberately detached; Core must not wait for its GUI destruction.
         qmltest::Rpc(m_app, "unloadwallet", unload);
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController"); QVERIFY(controller);
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
         QTRY_VERIFY(!controller->walletForName(name)); QTRY_VERIFY(!editor->available());
         UniValue load{UniValue::VARR}; load.push_back(name.toStdString()); qmltest::Rpc(m_app, "loadwallet", load);
         QTRY_VERIFY(controller->walletForName(name) && controller->walletForName(name)->available());
         QVERIFY(controller->walletForName(name)->opening()->identity() != opening);
-        QSignalSpy rejected{editor, &TextEditSessionModel::commandRejected};
+        QSignalSpy rejected{editor, &TextEditorModel::commandRejected};
         editor->text()->edit("Must not reach successor"); editor->save();
-        QCOMPARE(rejected.size(), 2); QCOMPARE(editor->entityId(), address);
+        QCOMPARE(rejected.size(), 2); QCOMPARE(editor->targetId(), address);
         QCOMPARE(editor->error().code, TextEditError::Closed); QVERIFY(!editor->saveResult().present);
         QCOMPARE(addressNote(name, address), QStringLiteral("Original note"));
     }
@@ -1431,7 +1431,7 @@ private Q_SLOTS:
         QVERIFY(wallet);
         const auto address = qmltest::NewAddress(m_app, wallet->name(), "legacy");
         QVERIFY(wallet->encryptWallet("signing password"));
-        QTRY_COMPARE_WITH_TIMEOUT(wallet->securityState(), WalletQmlModel::SecurityState::SecuritySucceeded, qmltest::kSecurityStateTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(wallet->securityState(), WalletModel::SecurityState::SecuritySucceeded, qmltest::kSecurityStateTimeoutMs);
         auto* signer = wallet->signVerifyMessageModel();
         QVERIFY(!AwaitMessageSigning(*signer, address, "integration message"));
         QVERIFY(signer->signingNeedsUnlock());
@@ -1475,7 +1475,7 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "activityTabButton"));
         QVERIFY(qmltest::Click(m_app, "receiveTabButton"));
         QVERIFY(!popup->property("opened").toBool());
-        QCOMPARE(wallet->receive()->reservation()->phase(), ReceiveReservationModel::Cancelled);
+        QCOMPARE(wallet->receive()->reservation()->phase(), AddressReservationModel::Cancelled);
         QVERIFY(qmltest::Click(m_app, "receiveRetryAddressButton"));
         QTRY_VERIFY(popup->property("opened").toBool());
         QVERIFY(qmltest::SetText(m_app, "receivePassphraseField", "wrong password"));
@@ -1616,7 +1616,7 @@ private Q_SLOTS:
         auto* view = viewFor(wallet); QVERIFY(view && view != other_view);
         auto* modal = qmltest::Find(view, "paymentRequestModal"); QVERIFY(modal && modal->property("opened").toBool());
         auto* card = modal->property("card").value<QObject*>(); QVERIFY(card);
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController"); QVERIFY(controller);
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
         QVERIFY(controller->selectWallet(other));
         QElapsedTimer fade; fade.start();
         do {
@@ -1647,7 +1647,7 @@ private Q_SLOTS:
         QPointer<QObject> detail{stack->property("currentItem").value<QObject*>()}; QVERIFY(detail); QCOMPARE(detail->objectName(), QStringLiteral("activityDetailsPage"));
         QVERIFY(QMetaObject::invokeMethod(detail, "openPaymentRequestDetail", Q_ARG(QVariant, id)));
         auto* host = qmltest::Find(detail, "transactionPaymentRequestModal"); QVERIFY(host); QTRY_VERIFY(host->property("opened").toBool());
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController"); QVERIFY(controller);
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
         QVERIFY(controller->selectWallet(other)); QTRY_COMPARE(controller->selectedWallet(), other);
         QTRY_VERIFY(!host->property("visible").toBool()); QTest::qWait(300);
         QVERIFY(detail); QCOMPARE(stack->property("depth").toInt(), 2); QCOMPARE(stack->property("currentItem").value<QObject*>(), detail.data());
@@ -1665,7 +1665,7 @@ private Q_SLOTS:
         const auto id = saveMessageRequest(wallet->receive(), "original wallet request"); QCOMPARE(id, other_id);
         QPointer<PaymentRequestEditorModel> deletion{wallet->receive()->deleteRequest(id)}; QVERIFY(deletion);
         for (int attempt{0}; attempt < 5; ++attempt) {
-            QTRY_VERIFY(!wallet->receiveRequestReconciliationPending() && deletion &&
+            QTRY_VERIFY(!wallet->receiveRequestRefreshPending() && deletion &&
                 deletion->available() && !deletion->busy() && deletion->valid() &&
                 (deletion->closePrompt() || deletion->canSave()));
             if (deletion->closePrompt()) deletion->closePrompt()->answer(TextEditClosePrompt::Save);
@@ -1674,14 +1674,14 @@ private Q_SLOTS:
             if (deletion->saveResult().erased) break;
         }
         QVERIFY(deletion && deletion->saveResult().erased); QTRY_COMPARE(wallet->receiveRequests()->count(), 0);
-        const auto stored = [&](WalletQmlModel* owner) {
+        const auto stored = [&](WalletModel* owner) {
             return walletrequests::Decode(storedRequests(*owner)).entries;
         };
         QVERIFY(stored(wallet).empty());
         const auto kept = stored(other); QCOMPARE(kept.size(), size_t{1}); QCOMPARE(QString::number(kept.front().id), other_id);
         QCOMPARE(QString::fromStdString(kept.front().recipient.message), QStringLiteral("other wallet request"));
         QCOMPARE(other->receiveRequests()->count(), 1);
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController"); QVERIFY(controller);
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
         QVERIFY(controller->selectWallet(other)); QTRY_COMPARE(controller->selectedWallet(), other);
         auto* modal = qmltest::Find(viewFor(other), "paymentRequestModal"); QVERIFY(modal); QTRY_VERIFY(!modal->property("visible").toBool());
         auto* reopened = openFromActivity(other_id); QVERIFY(reopened); QCOMPARE(reopened->message()->text(), QStringLiteral("other wallet request"));
@@ -1707,20 +1707,20 @@ private Q_SLOTS:
         auto* sharing = wallet->receive()->sharingRequest(id, &view); QVERIFY(sharing); sharing->setActive(true);
         // The saved request renders actual reconciled credit, while its
         // independent immutable address-use guard remains set.
-        QPointer<QObject> status = qmltest::Find(m_app, "savedRequestReceiptStatus");
+        QPointer<QObject> status = qmltest::Find(m_app, "savedRequestPaymentStatus");
         QVERIFY(status);
         const auto status_text = [&] { return status ? status->property("text").toString() : QString{}; };
         UniValue mine{UniValue::VARR}; mine.push_back(1); mine.push_back(address.toStdString());
         const auto blocks = qmltest::Rpc(m_app, "generatetoaddress", mine);
         UniValue block{UniValue::VARR}; block.push_back(blocks[0].get_str());
         qmltest::Rpc(m_app, "syncwithvalidationinterfacequeue");
-        QTRY_COMPARE_WITH_TIMEOUT(detail->receipts()->receivedAmountSatoshi(), qint64{50 * COIN}, 30'000);
+        QTRY_COMPARE_WITH_TIMEOUT(detail->payments()->receivedAmountSatoshi(), qint64{50 * COIN}, 30'000);
         QTRY_COMPARE_WITH_TIMEOUT(status_text(), QStringLiteral("Payment received"), 30'000);
         if (invalidate) {
             qmltest::Rpc(m_app, "invalidateblock", block); qmltest::Rpc(m_app, "syncwithvalidationinterfacequeue");
-            QTRY_COMPARE_WITH_TIMEOUT(detail->receipts()->receivedAmountSatoshi(), qint64{0}, 30'000);
+            QTRY_COMPARE_WITH_TIMEOUT(detail->payments()->receivedAmountSatoshi(), qint64{0}, 30'000);
         }
-        QTRY_VERIFY_WITH_TIMEOUT(!wallet->receiveRequestReconciliationPending(), 30'000);
+        QTRY_VERIFY_WITH_TIMEOUT(!wallet->receiveRequestRefreshPending(), 30'000);
         QTRY_VERIFY_WITH_TIMEOUT(detail->historicallyUsed(), 30'000);
         QTRY_VERIFY_WITH_TIMEOUT(!sharing->canCopyQr() && !sharing->canExportQr(), 30'000);
         QTRY_COMPARE_WITH_TIMEOUT(status_text(), invalidate ? QStringLiteral("Awaiting payment") : QStringLiteral("Payment received"), 30'000);
@@ -1743,7 +1743,7 @@ private Q_SLOTS:
         QPointer<PaymentRequestEditorModel> editor{openFromActivity(id)}; QVERIFY(editor);
         QObject view;
         QPointer<RequestSharingModel> sharing{wallet->receive()->sharingRequest(id, &view)}; QVERIFY(sharing); sharing->setActive(true);
-        const auto status_text = [&] { auto* status = qmltest::Find(m_app, "savedRequestReceiptStatus"); return status ? status->property("text").toString() : QString{}; };
+        const auto status_text = [&] { auto* status = qmltest::Find(m_app, "savedRequestPaymentStatus"); return status ? status->property("text").toString() : QString{}; };
         const auto payer_address = qmltest::NewAddress(m_app, payer->name()), change = qmltest::NewAddress(m_app, payer->name());
         const auto coins = qmltest::Rpc(m_app, "listunspent", {}, payer->name()); QVERIFY(coins.size() > 0);
         UniValue input{UniValue::VOBJ}; input.pushKV("txid", coins[0].find_value("txid")); input.pushKV("vout", coins[0].find_value("vout"));
@@ -1758,36 +1758,36 @@ private Q_SLOTS:
         UniValue paying{UniValue::VOBJ}; paying.pushKV(address.toStdString(), ValueFromAmount(200'000)); paying.pushKV(change.toStdString(), ValueFromAmount(value - 200'000 - 1'000));
         const auto original = broadcast(paying); QVERIFY(!original.empty());
         QTRY_VERIFY_WITH_TIMEOUT(hasTransaction(*wallet, QString::fromStdString(original)), 30'000);
-        QTRY_COMPARE_WITH_TIMEOUT(editor->receipts()->receivedAmountSatoshi(), qint64{200'000}, 30'000);
+        QTRY_COMPARE_WITH_TIMEOUT(editor->payments()->receivedAmountSatoshi(), qint64{200'000}, 30'000);
         QTRY_COMPARE_WITH_TIMEOUT(status_text(), QStringLiteral("Payment received"), 30'000);
         UniValue elsewhere{UniValue::VOBJ}; elsewhere.pushKV(payer_address.toStdString(), ValueFromAmount(value - 20'000));
         const auto replacement = broadcast(elsewhere); QVERIFY(!replacement.empty()); QVERIFY(replacement != original);
         qmltest::Rpc(m_app, "syncwithvalidationinterfacequeue");
         // Mempool replacement: no output to the request remains.
-        QTRY_COMPARE_WITH_TIMEOUT(editor->receipts()->receivedAmountSatoshi(), qint64{0}, 30'000);
-        QTRY_VERIFY_WITH_TIMEOUT(!wallet->receiveRequestReconciliationPending(), 30'000);
+        QTRY_COMPARE_WITH_TIMEOUT(editor->payments()->receivedAmountSatoshi(), qint64{0}, 30'000);
+        QTRY_VERIFY_WITH_TIMEOUT(!wallet->receiveRequestRefreshPending(), 30'000);
         QTRY_COMPARE_WITH_TIMEOUT(status_text(), QStringLiteral("Awaiting payment"), 10'000);
-        QTRY_VERIFY_WITH_TIMEOUT(editor->historicallyUsed(), 30'000); QVERIFY(editor->receipts()->historicallyUsed());
+        QTRY_VERIFY_WITH_TIMEOUT(editor->historicallyUsed(), 30'000); QVERIFY(editor->payments()->historicallyUsed());
         QTRY_VERIFY_WITH_TIMEOUT(!sharing->canCopyQr() && !sharing->canExportQr(), 30'000);
         // The replacement confirms, so the original is now a mined conflict.
         UniValue mine{UniValue::VARR}; mine.push_back(1); mine.push_back(payer_address.toStdString());
         qmltest::Rpc(m_app, "generatetoaddress", mine); qmltest::Rpc(m_app, "syncwithvalidationinterfacequeue");
         UniValue tx{UniValue::VARR}; tx.push_back(replacement);
         QCOMPARE(qmltest::Rpc(m_app, "gettransaction", tx, payer->name()).find_value("confirmations").getInt<int>(), 1);
-        QTRY_VERIFY_WITH_TIMEOUT(!wallet->receiveRequestReconciliationPending(), 30'000);
-        QTRY_VERIFY_WITH_TIMEOUT(editor->receipts()->fresh() && editor->receipts()->receivedAmountSatoshi() == 0, 30'000);
+        QTRY_VERIFY_WITH_TIMEOUT(!wallet->receiveRequestRefreshPending(), 30'000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor->payments()->fresh() && editor->payments()->receivedAmountSatoshi() == 0, 30'000);
         QCOMPARE(status_text(), QStringLiteral("Awaiting payment")); QVERIFY(editor->historicallyUsed());
         // Reopening the request reads the same current credit.
         QVERIFY(qmltest::Click(m_app, "savedRequestCloseButton"));
         QPointer<QObject> modal{qmltest::Find(m_app, "paymentRequestModal")}; QTRY_VERIFY(!modal->property("visible").toBool());
         editor = openFromActivity(id); QVERIFY(editor);
-        QTRY_VERIFY_WITH_TIMEOUT(editor->receipts()->fresh(), 30'000);
-        QCOMPARE(editor->receipts()->receivedAmountSatoshi(), qint64{0}); QVERIFY(editor->receipts()->historicallyUsed());
+        QTRY_VERIFY_WITH_TIMEOUT(editor->payments()->fresh(), 30'000);
+        QCOMPARE(editor->payments()->receivedAmountSatoshi(), qint64{0}); QVERIFY(editor->payments()->historicallyUsed());
         QTRY_COMPARE_WITH_TIMEOUT(status_text(), QStringLiteral("Awaiting payment"), 10'000);
         // Reload the wallet while the request is still open.
         UniValue unload{UniValue::VARR}; unload.push_back(name.toStdString());
         qmltest::Rpc(m_app, "unloadwallet", unload);
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController"); QVERIFY(controller);
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
         QTRY_VERIFY(!controller->walletForName(name));
         QTRY_VERIFY(status_text() != QStringLiteral("Payment received"));
         qmltest::Rpc(m_app, "loadwallet", unload);
@@ -1797,8 +1797,8 @@ private Q_SLOTS:
         QPointer<QObject> reloaded{qmltest::Find(m_app, "paymentRequestModal")};
         if (reloaded && reloaded->property("visible").toBool()) { QVERIFY(qmltest::Click(m_app, "savedRequestCloseButton")); QTRY_VERIFY(!reloaded || !reloaded->property("visible").toBool()); }
         editor = openFromActivity(id); QVERIFY(editor);
-        QTRY_VERIFY_WITH_TIMEOUT(editor->receipts()->fresh(), 30'000);
-        QCOMPARE(editor->receipts()->receivedAmountSatoshi(), qint64{0}); QVERIFY(editor->receipts()->historicallyUsed()); QVERIFY(editor->historicallyUsed());
+        QTRY_VERIFY_WITH_TIMEOUT(editor->payments()->fresh(), 30'000);
+        QCOMPARE(editor->payments()->receivedAmountSatoshi(), qint64{0}); QVERIFY(editor->payments()->historicallyUsed()); QVERIFY(editor->historicallyUsed());
         QTRY_COMPARE_WITH_TIMEOUT(status_text(), QStringLiteral("Awaiting payment"), 10'000);
     }
     void typedCurrentCreditSurvivesReorgAndWalletReload_data()
@@ -1818,8 +1818,8 @@ private Q_SLOTS:
         });
         QVERIFY(saved); const auto id = saved->id, address = saved->address;
         QPointer<PaymentRequestEditorModel> editor = OpenTypedRequest(*wallet, id); QVERIFY(editor);
-        QTRY_VERIFY_WITH_TIMEOUT(editor->receipts()->fresh(), 30'000);
-        QCOMPARE(editor->receipts()->receiptState(), RequestReceiptModel::Awaiting);
+        QTRY_VERIFY_WITH_TIMEOUT(editor->payments()->fresh(), 30'000);
+        QCOMPARE(editor->payments()->paymentState(), RequestPaymentModel::Awaiting);
         QObject view;
         auto* sharing = wallet->receive()->sharingRequest(id, &view); QVERIFY(sharing); sharing->setActive(true);
         QTRY_VERIFY_WITH_TIMEOUT(sharing->canCopyUri(), 30'000);
@@ -1827,26 +1827,26 @@ private Q_SLOTS:
         const auto blocks = qmltest::Rpc(m_app, "generatetoaddress", mine);
         const auto block = blocks[0].get_str();
         qmltest::Rpc(m_app, "syncwithvalidationinterfacequeue");
-        QTRY_VERIFY_WITH_TIMEOUT(editor->receipts()->fresh() && editor->receipts()->receivedAmountSatoshi() == 50 * COIN, 30'000);
-        QCOMPARE(editor->receipts()->receiptState(), RequestReceiptModel::Received);
+        QTRY_VERIFY_WITH_TIMEOUT(editor->payments()->fresh() && editor->payments()->receivedAmountSatoshi() == 50 * COIN, 30'000);
+        QCOMPARE(editor->payments()->paymentState(), RequestPaymentModel::Received);
         QTRY_VERIFY(editor->historicallyUsed()); QTRY_VERIFY(!sharing->canCopyUri());
         UniValue original_block{UniValue::VARR}; original_block.push_back(block);
         qmltest::Rpc(m_app, "invalidateblock", original_block);
         qmltest::Rpc(m_app, "syncwithvalidationinterfacequeue");
-        QTRY_VERIFY_WITH_TIMEOUT(editor->receipts()->fresh() && editor->receipts()->receivedAmountSatoshi() == 0, 30'000);
-        QCOMPARE(editor->receipts()->receiptState(), RequestReceiptModel::Awaiting);
-        QVERIFY(editor->receipts()->historicallyUsed()); QVERIFY(editor->historicallyUsed());
+        QTRY_VERIFY_WITH_TIMEOUT(editor->payments()->fresh() && editor->payments()->receivedAmountSatoshi() == 0, 30'000);
+        QCOMPARE(editor->payments()->paymentState(), RequestPaymentModel::Awaiting);
+        QVERIFY(editor->payments()->historicallyUsed()); QVERIFY(editor->historicallyUsed());
         QVERIFY(!sharing->canCopyUri()); QVERIFY(!sharing->canCopyQr());
         QCOMPARE(editor->requestId(), id); QCOMPARE(editor->address(), address);
         QCOMPARE(editor->privateNote()->text(), QStringLiteral("Private receipt note"));
         if (restore_block) {
             qmltest::Rpc(m_app, "reconsiderblock", original_block);
             qmltest::Rpc(m_app, "syncwithvalidationinterfacequeue");
-            QTRY_VERIFY_WITH_TIMEOUT(editor->receipts()->fresh() && editor->receipts()->receivedAmountSatoshi() == 50 * COIN, 30'000);
+            QTRY_VERIFY_WITH_TIMEOUT(editor->payments()->fresh() && editor->payments()->receivedAmountSatoshi() == 50 * COIN, 30'000);
         }
         UniValue unload{UniValue::VARR}; unload.push_back(name.toStdString());
         qmltest::Rpc(m_app, "unloadwallet", unload);
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController"); QVERIFY(controller);
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
         QTRY_VERIFY(!controller->walletForName(name));
         // Reload is a real persisted Wallet boundary, not a new fake ledger.
         // Process restart is independently exercised by the functional case.
@@ -1855,9 +1855,9 @@ private Q_SLOTS:
         QVERIFY(wallet->opening()->identity() != original_opening);
         editor = OpenTypedRequest(*wallet, id); QVERIFY(editor);
         const auto expected = restore_block ? 50 * COIN : 0;
-        QTRY_VERIFY_WITH_TIMEOUT(editor->receipts()->fresh() && editor->receipts()->receivedAmountSatoshi() == expected, 30'000);
-        QCOMPARE(editor->receipts()->receiptState(), restore_block ? RequestReceiptModel::Received : RequestReceiptModel::Awaiting);
-        QVERIFY(editor->receipts()->historicallyUsed()); QVERIFY(editor->historicallyUsed());
+        QTRY_VERIFY_WITH_TIMEOUT(editor->payments()->fresh() && editor->payments()->receivedAmountSatoshi() == expected, 30'000);
+        QCOMPARE(editor->payments()->paymentState(), restore_block ? RequestPaymentModel::Received : RequestPaymentModel::Awaiting);
+        QVERIFY(editor->payments()->historicallyUsed()); QVERIFY(editor->historicallyUsed());
         QCOMPARE(editor->requestId(), id); QCOMPARE(editor->privateNote()->text(), QStringLiteral("Private receipt note"));
         auto* after = wallet->receive()->sharingRequest(id, &view); QVERIFY(after); after->setActive(true);
         QTRY_VERIFY(!after->canCopyUri()); QVERIFY(!after->canCopyQr());
@@ -1874,19 +1874,19 @@ private Q_SLOTS:
         });
         QVERIFY(saved); const auto id = saved->id, address = saved->address;
         QPointer<PaymentRequestEditorModel> typed = OpenTypedRequest(*receiver, id); QVERIFY(typed);
-        auto* receipts = typed->receipts();
+        auto* payments = typed->payments();
         QObject view;
         auto* sharing = receiver->receive()->sharingRequest(id, &view); QVERIFY(sharing); sharing->setActive(true);
 
         const auto original = qmltest::Rpc(m_app, "sendtoaddress", qmltest::Json("{\"address\":\"" + address.toStdString() + "\",\"amount\":0.00001,\"fee_rate\":1}"), payer->name()).get_str();
         QTRY_VERIFY_WITH_TIMEOUT(typed->historicallyUsed(), 30'000);
-        QTRY_COMPARE(receipts->receivedAmountSatoshi(), qint64{1'000});
+        QTRY_COMPARE(payments->receivedAmountSatoshi(), qint64{1'000});
         QTRY_VERIFY(!sharing->canCopyQr());
         const auto replacement = qmltest::Rpc(m_app, "bumpfee", qmltest::Json("[\"" + original + "\",{\"fee_rate\":20}]"), payer->name());
         const auto replacement_id = QString::fromStdString(replacement.find_value("txid").get_str());
         QVERIFY(replacement_id != QString::fromStdString(original));
         QTRY_VERIFY_WITH_TIMEOUT(hasTransaction(*receiver, replacement_id), 30'000);
-        QCOMPARE(receipts->receivedAmountSatoshi(), qint64{1'000});
+        QCOMPARE(payments->receivedAmountSatoshi(), qint64{1'000});
 
         const auto mining_address = qmltest::NewAddress(m_app, payer->name());
         const auto mine = [&] {
@@ -1895,16 +1895,16 @@ private Q_SLOTS:
             qmltest::Rpc(m_app, "syncwithvalidationinterfacequeue");
         };
         mine();
-        QTRY_VERIFY_WITH_TIMEOUT(!receiver->receiveRequestReconciliationPending(), 30'000);
-        QCOMPARE(receipts->receivedAmountSatoshi(), qint64{1'000});
+        QTRY_VERIFY_WITH_TIMEOUT(!receiver->receiveRequestRefreshPending(), 30'000);
+        QCOMPARE(payments->receivedAmountSatoshi(), qint64{1'000});
         const auto second = QString::fromStdString(qmltest::Rpc(m_app, "sendtoaddress", qmltest::Json("{\"address\":\"" + address.toStdString() + "\",\"amount\":0.00002,\"fee_rate\":1}"), payer->name()).get_str());
         QTRY_VERIFY_WITH_TIMEOUT(hasTransaction(*receiver, second), 30'000);
-        QTRY_COMPARE(receipts->receivedAmountSatoshi(), qint64{3'000});
-        QTRY_VERIFY(typed->receipts()->fresh()); QCOMPARE(typed->receipts()->receivedAmountSatoshi(), qint64{3'000});
-        QCOMPARE(typed->receipts()->receiptState(), RequestReceiptModel::Received); QVERIFY(typed->receipts()->historicallyUsed());
+        QTRY_COMPARE(payments->receivedAmountSatoshi(), qint64{3'000});
+        QTRY_VERIFY(typed->payments()->fresh()); QCOMPARE(typed->payments()->receivedAmountSatoshi(), qint64{3'000});
+        QCOMPARE(typed->payments()->paymentState(), RequestPaymentModel::Received); QVERIFY(typed->payments()->historicallyUsed());
         mine();
-        QTRY_VERIFY_WITH_TIMEOUT(!receiver->receiveRequestReconciliationPending(), 30'000);
-        QCOMPARE(receipts->receivedAmountSatoshi(), qint64{3'000});
+        QTRY_VERIFY_WITH_TIMEOUT(!receiver->receiveRequestRefreshPending(), 30'000);
+        QCOMPARE(payments->receivedAmountSatoshi(), qint64{3'000});
         // Saves can also be refused while a queued transaction notification is
         // pending. Retry that busy result without changing the public metadata.
         typed->privateNote()->edit("Partial payment received");

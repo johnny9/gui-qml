@@ -38,10 +38,10 @@ public:
     Q_INVOKABLE virtual bool confirm() = 0;
     //! Ends the save without writing; no effect once writing has started.
     Q_INVOKABLE virtual bool cancel() = 0;
-    //! Ends the save if its write has not been admitted, at any step before
+    //! Ends the save if its write has not been accepted, at any step before
     //! it, and returns true. False means the write runs or ran; its outcome
     //! stays. A page that is no longer shown calls this.
-    virtual bool retireBeforeWrite() { return cancel(); }
+    virtual bool closeBeforeWrite() { return cancel(); }
 Q_SIGNALS:
     void changed();
 protected:

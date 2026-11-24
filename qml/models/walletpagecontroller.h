@@ -5,7 +5,7 @@
 #ifndef BITCOIN_QML_MODELS_WALLETPAGECONTROLLER_H
 #define BITCOIN_QML_MODELS_WALLETPAGECONTROLLER_H
 
-#include <qml/models/walletinterface.h>
+#include <qml/models/walletavailabilityinterface.h>
 
 #include <QMetaObject>
 #include <QObject>
@@ -16,8 +16,8 @@
  * The page binds `active` to its visibility and gives the controller its
  * wallet's interface once. The controller is `available` while the page is
  * shown and the wallet can be used. When either ends, or the controller is
- * destroyed, it stops: prompts and work the backend has not admitted end,
- * admitted work finishes on its wallet. Subclasses check available() before
+ * destroyed, it stops: prompts and work the backend has not accepted end,
+ * accepted work finishes on its wallet. Subclasses check available() before
  * starting work and never follow the wallet's availability themselves. */
 class WalletPageController : public QObject
 {
@@ -43,9 +43,9 @@ protected:
     //! different wallet is a page bug: the controller warns, rejects it,
     //! stops and stays disabled until its page is recreated, so a delayed
     //! callback for the first wallet cannot start work on either.
-    bool bindWallet(WalletInterface* wallet);
-    WalletInterface* boundWallet() const { return m_disabled ? nullptr : m_wallet.data(); }
-    //! Ends prompts and work that has not been admitted; keeps admitted
+    bool bindWallet(WalletAvailabilityInterface* wallet);
+    WalletAvailabilityInterface* boundWallet() const { return m_disabled ? nullptr : m_wallet.data(); }
+    //! Ends prompts and work that has not been accepted; keeps accepted
     //! outcomes. Called when `available` turns false. A subclass calls it
     //! from its own destructor too.
     virtual void stop() = 0;
@@ -53,7 +53,7 @@ protected:
 private:
     void update();
 
-    QPointer<WalletInterface> m_wallet;
+    QPointer<WalletAvailabilityInterface> m_wallet;
     QMetaObject::Connection m_wallet_available;
     bool m_active{false};
     bool m_available{false};

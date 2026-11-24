@@ -28,14 +28,14 @@ ColumnLayout {
         PrimaryButton { objectName: "settingsSaveBatchButton"; text: qsTr("Save settings"); enabled: root.editor && root.editor.canSave; onClicked: root.editor.save() }
         NeutralButton { objectName: "settingsDiscardBatchButton"; text: qsTr("Discard edits"); enabled: root.editor && root.editor.canDiscard && root.editor.dirty; onClicked: root.editor.discard() }
         NeutralButton { objectName: "settingsRefreshBatchButton"; text: qsTr("Refresh"); enabled: root.editor && !root.editor.busy; onClicked: root.editor.refresh() }
-        NeutralButton { objectName: "settingsQueryBatchButton"; text: qsTr("Check whether it was saved"); visible: root.editor && root.editor.phase === SettingsEditorModel.Uncertain; onClicked: root.editor.reconcile() }
+        NeutralButton { objectName: "settingsQueryBatchButton"; text: qsTr("Check whether it was saved"); visible: root.editor && root.editor.phase === SettingsEditorModel.Uncertain; onClicked: root.editor.recheck() }
     }
     // Leaving with edits asks here. Save is the one highlighted action;
     // Escape keeps editing.
     AlertPopup {
         id: question
         objectName: "settingsCloseQuestion"
-        shown: root.editor !== null && root.editor.closeQuestion
+        shown: root.editor !== null && root.editor.hasClosePrompt
         onCloseRequested: root.answer(TextEditClosePrompt.KeepEditing)
         title: qsTr("Save the edited settings before leaving?")
         escapeAction: keepAction

@@ -25,11 +25,11 @@
 #include <qml/models/banlistmodel.h>
 #include <qml/models/bitcoinaddress.h>
 #include <qml/models/bitcoinurimodel.h>
-#include <qml/models/sendimportmodel.h>
+#include <qml/models/sendimportcontroller.h>
 #include <qml/models/preparationoperation.h>
 #include <qml/models/psbtoperation.h>
-#include <qml/models/requestdeletecontroller.h>
-#include <qml/models/requestviewcontroller.h>
+#include <qml/models/paymentrequestdeletecontroller.h>
+#include <qml/models/paymentrequestviewcontroller.h>
 #include <qml/models/senddraftcontroller.h>
 #include <qml/models/walletpasswordcontroller.h>
 #include <qml/models/walletbackupcontroller.h>
@@ -46,9 +46,9 @@
 #include <qml/models/coinslistmodel.h>
 #include <qml/models/debuglogmodel.h>
 #include <qml/models/exacttextdocument.h>
-#include <qml/models/texteditsessionmodel.h>
+#include <qml/models/texteditormodel.h>
 #include <qml/models/walletreceivemodel.h>
-#include <qml/components/ownedqrimage.h>
+#include <qml/components/qrimageitem.h>
 #include <qml/models/messagesigningprompt.h>
 #include <qml/models/flowdetailsmodel.h>
 #include <qml/models/desktoptrayiconcontroller.h>
@@ -60,9 +60,9 @@
 #include <qml/models/runtimepromptmodel.h>
 #include <qml/nodelifecycle.h>
 #include <qml/models/monospaceoutputmodel.h>
-#include <qml/presentationservices.h>
+#include <qml/uiservices.h>
 #include <qml/models/onboardingoptionsmodel.h>
-#include <qml/models/options_model.h>
+#include <qml/models/settingsmodel.h>
 #include <qml/models/settingseditormodel.h>
 #include <qml/models/uipreferences.h>
 #include <qml/models/peerdetailsmodel.h>
@@ -70,7 +70,7 @@
 #include <qml/models/peercommandoperation.h>
 #include <qml/models/peerselectionmodel.h>
 #include <qml/models/peerlistmodel.h>
-#include <qml/models/peerlistsortproxy.h>
+#include <qml/models/peerlistproxymodel.h>
 #include <qml/models/psbtqmlmodel.h>
 #include <qml/models/receiverequesthistorymodel.h>
 #include <qml/models/receiverequestoperation.h>
@@ -82,17 +82,17 @@
 #include <qml/models/signerdiscoverymodel.h>
 #include <qml/models/walletselectionmodel.h>
 #include <qml/models/walletcreationmodel.h>
-#include <qml/models/walletoperationpresentationmodel.h>
+#include <qml/models/walletlifecyclequeuemodel.h>
 #include <qml/models/transaction.h>
 #include <qml/models/transactionactivitymodel.h>
 #include <qml/models/walletlistmodel.h>
-#include <qml/models/walletqmlmodel.h>
-#include <qml/models/walletimporttarget.h>
-#include <qml/models/walletqmlmodeltransaction.h>
+#include <qml/models/walletmodel.h>
+#include <qml/models/walletsendimport.h>
+#include <qml/models/transactionreviewmodel.h>
 #include <qml/qmlfiledialog.h>
 #include <qml/nativelistmodel.h>
 #include <qml/urlopener.h>
-#include <qml/walletqmlcontroller.h>
+#include <qml/walletcontroller.h>
 
 #include <QtQml/qqml.h>
 
@@ -110,10 +110,10 @@ struct ApplicationModelsForeign {
     QML_SINGLETON
 };
 
-struct DesktopIntentModelForeign {
+struct DesktopRequestModelForeign {
     Q_GADGET
-    QML_FOREIGN(DesktopIntentModel)
-    QML_NAMED_ELEMENT(DesktopIntentModel)
+    QML_FOREIGN(DesktopRequestModel)
+    QML_NAMED_ELEMENT(DesktopRequestModel)
     QML_UNCREATABLE("Owned by the application")
 };
 
@@ -206,10 +206,10 @@ struct UiPreferencesStoreForeign {
     QML_UNCREATABLE("Owned by the application engine")
 };
 
-struct PresentationServicesForeign {
+struct UiServicesForeign {
     Q_GADGET
-    QML_FOREIGN(PresentationServices)
-    QML_NAMED_ELEMENT(PresentationServices)
+    QML_FOREIGN(UiServices)
+    QML_NAMED_ELEMENT(UiServices)
     QML_UNCREATABLE("Owned by the application")
 };
 
@@ -232,10 +232,10 @@ struct PeerCommandModelForeign {
     QML_NAMED_ELEMENT(PeerCommandModel)
     QML_UNCREATABLE("Application peer commands")
 };
-struct PeerCommandTargetForeign {
+struct PeerActionsInterfaceForeign {
     Q_GADGET
-    QML_FOREIGN(PeerCommandTarget)
-    QML_NAMED_ELEMENT(PeerCommandTarget)
+    QML_FOREIGN(PeerActionsInterface)
+    QML_NAMED_ELEMENT(PeerActionsInterface)
     QML_UNCREATABLE("A peer")
 };
 
@@ -249,13 +249,13 @@ struct PeerCommandOperationForeign {
     Q_GADGET
     QML_FOREIGN(PeerCommandOperation)
     QML_NAMED_ELEMENT(PeerCommandOperation)
-    QML_UNCREATABLE("Captured peer command")
+    QML_UNCREATABLE("Created by a peer action")
 };
 struct PeerCommandResultForeign {
     Q_GADGET
     QML_FOREIGN(PeerCommandResult)
     QML_NAMED_ELEMENT(PeerCommandResult)
-    QML_UNCREATABLE("Retained peer result")
+    QML_UNCREATABLE("Value type")
 };
 struct PeerSelectionModelForeign {
     Q_GADGET
@@ -289,47 +289,47 @@ struct NativeListModelForeign {
     QML_ANONYMOUS
 };
 
-struct WalletCreationModelForeign { Q_GADGET QML_FOREIGN(WalletCreationModel) QML_NAMED_ELEMENT(WalletCreationModel) QML_UNCREATABLE("Owned by a creation form") };
-struct SignerDiscoveryModelForeign { Q_GADGET QML_FOREIGN(SignerDiscoveryModel) QML_NAMED_ELEMENT(SignerDiscoveryModel) QML_UNCREATABLE("Owned by signer discovery") };
-struct SignerDiscoveryErrorForeign { Q_GADGET QML_FOREIGN(SignerDiscoveryError) QML_NAMED_ELEMENT(SignerDiscoveryError) QML_UNCREATABLE("Error value") };
-struct WalletCreationTextForeign { Q_GADGET QML_FOREIGN(WalletCreationText) QML_NAMED_ELEMENT(WalletCreationText) QML_UNCREATABLE("Owned by a creation form") };
-struct WalletOperationModelForeign { Q_GADGET QML_FOREIGN(WalletOperationModel) QML_NAMED_ELEMENT(WalletOperationModel) QML_UNCREATABLE("Owned by an immutable operation") };
-struct WalletOperationPromptForeign { Q_GADGET QML_FOREIGN(WalletOperationPrompt) QML_NAMED_ELEMENT(WalletOperationPrompt) QML_UNCREATABLE("Owned by an immutable operation") };
-struct WalletOperationPresentationModelForeign { Q_GADGET QML_FOREIGN(WalletOperationPresentationModel) QML_NAMED_ELEMENT(WalletOperationPresentationModel) };
-struct WalletOperationErrorForeign { Q_GADGET QML_FOREIGN(WalletOperationError) QML_ANONYMOUS };
-struct WalletOperationResultForeign { Q_GADGET QML_FOREIGN(WalletOperationResult) QML_ANONYMOUS };
-struct WalletCreationReceiptForeign { Q_GADGET QML_FOREIGN(WalletCreationReceipt) QML_ANONYMOUS };
+struct WalletCreationModelForeign { Q_GADGET QML_FOREIGN(WalletCreationModel) QML_NAMED_ELEMENT(WalletCreationModel) QML_UNCREATABLE("Owned by a wallet creation form") };
+struct SignerDiscoveryModelForeign { Q_GADGET QML_FOREIGN(SignerDiscoveryModel) QML_NAMED_ELEMENT(SignerDiscoveryModel) QML_UNCREATABLE("Owned by the wallet controller") };
+struct SignerDiscoveryErrorForeign { Q_GADGET QML_FOREIGN(SignerDiscoveryError) QML_NAMED_ELEMENT(SignerDiscoveryError) QML_UNCREATABLE("Value type") };
+struct WalletCreationTextForeign { Q_GADGET QML_FOREIGN(WalletCreationText) QML_NAMED_ELEMENT(WalletCreationText) QML_UNCREATABLE("Owned by a wallet creation form") };
+struct WalletLifecycleOperationForeign { Q_GADGET QML_FOREIGN(WalletLifecycleOperation) QML_NAMED_ELEMENT(WalletLifecycleOperation) QML_UNCREATABLE("Created by a wallet lifecycle operation") };
+struct WalletLifecycleOperationPromptForeign { Q_GADGET QML_FOREIGN(WalletLifecycleOperationPrompt) QML_NAMED_ELEMENT(WalletLifecycleOperationPrompt) QML_UNCREATABLE("Created by a wallet lifecycle operation") };
+struct WalletLifecycleQueueModelForeign { Q_GADGET QML_FOREIGN(WalletLifecycleQueueModel) QML_NAMED_ELEMENT(WalletLifecycleQueueModel) };
+struct WalletLifecycleOperationErrorForeign { Q_GADGET QML_FOREIGN(WalletLifecycleOperationError) QML_ANONYMOUS };
+struct WalletLifecycleOperationResultForeign { Q_GADGET QML_FOREIGN(WalletLifecycleOperationResult) QML_ANONYMOUS };
+struct WalletActionResultForeign { Q_GADGET QML_FOREIGN(WalletActionResult) QML_ANONYMOUS };
 
-struct WalletProvisioningCheckForeign {
+struct WalletValidationModelForeign {
     Q_GADGET
-    QML_FOREIGN(WalletProvisioningCheck)
-    QML_NAMED_ELEMENT(WalletProvisioningCheck)
+    QML_FOREIGN(WalletValidationModel)
+    QML_NAMED_ELEMENT(WalletValidationModel)
     QML_UNCREATABLE("Owned by the wallet controller")
 };
 
 struct ExactTextDocumentForeign { Q_GADGET QML_FOREIGN(ExactTextDocument) QML_NAMED_ELEMENT(ExactTextDocument) };
-struct TextEditSessionModelForeign { Q_GADGET QML_FOREIGN(TextEditSessionModel) QML_NAMED_ELEMENT(TextEditSessionModel) QML_UNCREATABLE("Owned by an editor factory") };
+struct TextEditorModelForeign { Q_GADGET QML_FOREIGN(TextEditorModel) QML_NAMED_ELEMENT(TextEditorModel) QML_UNCREATABLE("Owned by an editor factory") };
 struct TextEditInputForeign { Q_GADGET QML_FOREIGN(TextEditInput) QML_NAMED_ELEMENT(TextEditInput) QML_UNCREATABLE("Owned by an editor") };
 struct TextEditClosePromptForeign { Q_GADGET QML_FOREIGN(TextEditClosePrompt) QML_NAMED_ELEMENT(TextEditClosePrompt) QML_UNCREATABLE("Owned by an editor") };
 struct TextEditErrorForeign { Q_GADGET QML_FOREIGN(TextEditError) QML_ANONYMOUS };
 struct TextEditConflictForeign { Q_GADGET QML_FOREIGN(TextEditConflict) QML_ANONYMOUS };
 struct TextEditSaveResultForeign { Q_GADGET QML_FOREIGN(TextEditSaveResult) QML_ANONYMOUS };
-struct WalletReceiveModelForeign { Q_GADGET QML_FOREIGN(WalletReceiveModel) QML_NAMED_ELEMENT(WalletReceiveModel) QML_UNCREATABLE("Owned by a wallet opening") };
-struct ReceiptReconciliationModelForeign { Q_GADGET QML_FOREIGN(ReceiptReconciliationModel) QML_NAMED_ELEMENT(ReceiptReconciliationModel) QML_UNCREATABLE("Owned by a wallet opening") };
-struct RequestReceiptModelForeign { Q_GADGET QML_FOREIGN(RequestReceiptModel) QML_NAMED_ELEMENT(RequestReceiptModel) QML_UNCREATABLE("Owned by an original request") };
+struct WalletReceiveModelForeign { Q_GADGET QML_FOREIGN(WalletReceiveModel) QML_NAMED_ELEMENT(WalletReceiveModel) QML_UNCREATABLE("Owned by a wallet") };
+struct ReceivedPaymentsModelForeign { Q_GADGET QML_FOREIGN(ReceivedPaymentsModel) QML_NAMED_ELEMENT(ReceivedPaymentsModel) QML_UNCREATABLE("Owned by a wallet") };
+struct RequestPaymentModelForeign { Q_GADGET QML_FOREIGN(RequestPaymentModel) QML_NAMED_ELEMENT(RequestPaymentModel) QML_UNCREATABLE("Owned by an original request") };
 struct PaymentRequestEditorModelForeign { Q_GADGET QML_FOREIGN(PaymentRequestEditorModel) QML_NAMED_ELEMENT(PaymentRequestEditorModel) QML_UNCREATABLE("Owned by the receive editor factory") };
-struct ReceiveReservationModelForeign { Q_GADGET QML_FOREIGN(ReceiveReservationModel) QML_NAMED_ELEMENT(ReceiveReservationModel) QML_UNCREATABLE("Owned by a receiving context") };
-struct ReceiveAuthorizationPromptForeign { Q_GADGET QML_FOREIGN(ReceiveAuthorizationPrompt) QML_NAMED_ELEMENT(ReceiveAuthorizationPrompt) QML_UNCREATABLE("Owned by an original receiving intent") };
-struct RequestSharingModelForeign { Q_GADGET QML_FOREIGN(RequestSharingModel) QML_NAMED_ELEMENT(RequestSharingModel) QML_UNCREATABLE("Owned by a request view") };
-struct ShareOperationModelForeign { Q_GADGET QML_FOREIGN(ShareOperationModel) QML_NAMED_ELEMENT(ShareOperationModel) QML_UNCREATABLE("Owned by an original sharing action") };
-struct RequestImageExportOperationForeign { Q_GADGET QML_FOREIGN(RequestImageExportOperation) QML_NAMED_ELEMENT(RequestImageExportOperation) QML_UNCREATABLE("Owned by an original export action") };
-struct ReceiveErrorForeign { Q_GADGET QML_FOREIGN(ReceiveError) QML_NAMED_ELEMENT(ReceiveError) QML_UNCREATABLE("Error value") };
-struct ReceiveTypeStatusForeign { Q_GADGET QML_FOREIGN(ReceiveTypeStatus) QML_NAMED_ELEMENT(ReceiveTypeStatus) QML_UNCREATABLE("Capability value") };
-struct SharingErrorForeign { Q_GADGET QML_FOREIGN(SharingError) QML_NAMED_ELEMENT(SharingError) QML_UNCREATABLE("Error value") };
-struct RequestImageExportErrorForeign { Q_GADGET QML_FOREIGN(RequestImageExportError) QML_NAMED_ELEMENT(RequestImageExportError) QML_UNCREATABLE("Error value") };
+struct AddressReservationModelForeign { Q_GADGET QML_FOREIGN(AddressReservationModel) QML_NAMED_ELEMENT(AddressReservationModel) QML_UNCREATABLE("Owned by a wallet receive model") };
+struct ReceiveAuthorizationPromptForeign { Q_GADGET QML_FOREIGN(ReceiveAuthorizationPrompt) QML_NAMED_ELEMENT(ReceiveAuthorizationPrompt) QML_UNCREATABLE("Created by an address reservation") };
+struct RequestSharingModelForeign { Q_GADGET QML_FOREIGN(RequestSharingModel) QML_NAMED_ELEMENT(RequestSharingModel) QML_UNCREATABLE("Owned by a payment request") };
+struct ShareOperationForeign { Q_GADGET QML_FOREIGN(ShareOperation) QML_NAMED_ELEMENT(ShareOperation) QML_UNCREATABLE("Created by a sharing action") };
+struct RequestImageExportOperationForeign { Q_GADGET QML_FOREIGN(RequestImageExportOperation) QML_NAMED_ELEMENT(RequestImageExportOperation) QML_UNCREATABLE("Created by an export action") };
+struct ReceiveErrorForeign { Q_GADGET QML_FOREIGN(ReceiveError) QML_NAMED_ELEMENT(ReceiveError) QML_UNCREATABLE("Value type") };
+struct ReceiveTypeStatusForeign { Q_GADGET QML_FOREIGN(ReceiveTypeStatus) QML_NAMED_ELEMENT(ReceiveTypeStatus) QML_UNCREATABLE("Value type") };
+struct SharingErrorForeign { Q_GADGET QML_FOREIGN(SharingError) QML_NAMED_ELEMENT(SharingError) QML_UNCREATABLE("Value type") };
+struct RequestImageExportErrorForeign { Q_GADGET QML_FOREIGN(RequestImageExportError) QML_NAMED_ELEMENT(RequestImageExportError) QML_UNCREATABLE("Value type") };
 struct RequestSaveResultForeign { Q_GADGET QML_FOREIGN(RequestSaveResult) QML_ANONYMOUS };
 struct ShareResultForeign { Q_GADGET QML_FOREIGN(ShareResult) QML_ANONYMOUS };
-struct OwnedQrImageForeign { Q_GADGET QML_FOREIGN(OwnedQrImage) QML_NAMED_ELEMENT(OwnedQrImage) };
+struct QrImageItemForeign { Q_GADGET QML_FOREIGN(QrImageItem) QML_NAMED_ELEMENT(QrImageItem) };
 struct MessageSigningPromptForeign { Q_GADGET QML_FOREIGN(MessageSigningPrompt) QML_NAMED_ELEMENT(MessageSigningPrompt) QML_UNCREATABLE("Owned by a signing attempt") };
 struct MessageSigningErrorForeign { Q_GADGET QML_FOREIGN(MessageSigningError) QML_ANONYMOUS };
 struct MessageVerificationSnapshotForeign { Q_GADGET QML_FOREIGN(MessageVerificationSnapshot) QML_ANONYMOUS };
@@ -347,13 +347,13 @@ struct BitcoinAddressForeign {
 };
 
 struct ImportOperationForeign { Q_GADGET QML_FOREIGN(ImportOperation) QML_NAMED_ELEMENT(ImportOperation) QML_UNCREATABLE("An import owned by its source") };
-struct ImportTargetForeign { Q_GADGET QML_FOREIGN(ImportTarget) QML_NAMED_ELEMENT(ImportTarget) QML_UNCREATABLE("A send draft") };
-struct SendImportModelForeign { Q_GADGET QML_FOREIGN(SendImportModel) QML_NAMED_ELEMENT(SendImportModel) };
+struct SendImportInterfaceForeign { Q_GADGET QML_FOREIGN(SendImportInterface) QML_NAMED_ELEMENT(SendImportInterface) QML_UNCREATABLE("A send draft") };
+struct SendImportControllerForeign { Q_GADGET QML_FOREIGN(SendImportController) QML_NAMED_ELEMENT(SendImportController) };
 struct PreparationOperationForeign { Q_GADGET QML_FOREIGN(PreparationOperation) QML_NAMED_ELEMENT(PreparationOperation) QML_UNCREATABLE("Started by a wallet") };
 struct SendDraftInterfaceForeign { Q_GADGET QML_FOREIGN(SendDraftInterface) QML_NAMED_ELEMENT(SendDraftInterface) QML_UNCREATABLE("A wallet") };
 struct SendDraftControllerForeign { Q_GADGET QML_FOREIGN(SendDraftController) QML_NAMED_ELEMENT(SendDraftController) };
-struct RequestViewControllerForeign { Q_GADGET QML_FOREIGN(RequestViewController) QML_NAMED_ELEMENT(RequestViewController) };
-struct RequestDeleteControllerForeign { Q_GADGET QML_FOREIGN(RequestDeleteController) QML_NAMED_ELEMENT(RequestDeleteController) };
+struct PaymentRequestViewControllerForeign { Q_GADGET QML_FOREIGN(PaymentRequestViewController) QML_NAMED_ELEMENT(PaymentRequestViewController) };
+struct PaymentRequestDeleteControllerForeign { Q_GADGET QML_FOREIGN(PaymentRequestDeleteController) QML_NAMED_ELEMENT(PaymentRequestDeleteController) };
 struct PsbtOperationForeign { Q_GADGET QML_FOREIGN(PsbtOperation) QML_NAMED_ELEMENT(PsbtOperation) QML_UNCREATABLE("Started by a wallet") };
 struct SendOperationForeign { Q_GADGET QML_FOREIGN(SendOperation) QML_NAMED_ELEMENT(SendOperation) QML_UNCREATABLE("Started by a wallet") };
 struct TransactionReviewInterfaceForeign { Q_GADGET QML_FOREIGN(TransactionReviewInterface) QML_NAMED_ELEMENT(TransactionReviewInterface) QML_UNCREATABLE("A wallet") };
@@ -446,10 +446,10 @@ struct WalletPasswordControllerForeign {
     QML_NAMED_ELEMENT(WalletPasswordController)
 };
 
-struct WalletInterfaceForeign {
+struct WalletAvailabilityInterfaceForeign {
     Q_GADGET
-    QML_FOREIGN(WalletInterface)
-    QML_NAMED_ELEMENT(WalletInterface)
+    QML_FOREIGN(WalletAvailabilityInterface)
+    QML_NAMED_ELEMENT(WalletAvailabilityInterface)
     QML_UNCREATABLE("A wallet")
 };
 
@@ -497,34 +497,34 @@ struct WalletSecurityModelForeign {
     Q_GADGET
     QML_FOREIGN(WalletSecurityModel)
     QML_NAMED_ELEMENT(WalletSecurityModel)
-    QML_UNCREATABLE("Owned by a wallet opening")
-};
-
-struct SecurityOperationModelForeign {
-    Q_GADGET
-    QML_FOREIGN(SecurityOperationModel)
-    QML_NAMED_ELEMENT(SecurityOperationModel)
-    QML_UNCREATABLE("Owned by a security command")
-};
-
-struct WalletQmlModelForeign {
-    Q_GADGET
-    QML_FOREIGN(WalletQmlModel)
-    QML_NAMED_ELEMENT(WalletQmlModel)
-    QML_UNCREATABLE("Owned by the application")
-};
-
-struct WalletCloseQuestionForeign {
-    Q_GADGET
-    QML_FOREIGN(WalletCloseQuestion)
-    QML_NAMED_ELEMENT(WalletCloseQuestion)
     QML_UNCREATABLE("Owned by a wallet")
 };
 
-struct WalletQmlModelTransactionForeign {
+struct WalletSecurityOperationForeign {
     Q_GADGET
-    QML_FOREIGN(WalletQmlModelTransaction)
-    QML_NAMED_ELEMENT(WalletQmlModelTransaction)
+    QML_FOREIGN(WalletSecurityOperation)
+    QML_NAMED_ELEMENT(WalletSecurityOperation)
+    QML_UNCREATABLE("Owned by a security command")
+};
+
+struct WalletModelForeign {
+    Q_GADGET
+    QML_FOREIGN(WalletModel)
+    QML_NAMED_ELEMENT(WalletModel)
+    QML_UNCREATABLE("Owned by the application")
+};
+
+struct WalletClosePromptForeign {
+    Q_GADGET
+    QML_FOREIGN(WalletClosePrompt)
+    QML_NAMED_ELEMENT(WalletClosePrompt)
+    QML_UNCREATABLE("Owned by a wallet")
+};
+
+struct TransactionReviewModelForeign {
+    Q_GADGET
+    QML_FOREIGN(TransactionReviewModel)
+    QML_NAMED_ELEMENT(TransactionReviewModel)
     QML_UNCREATABLE("Owned by the application")
 };
 
@@ -657,15 +657,15 @@ struct PeerListModelForeign {
     QML_ANONYMOUS
 };
 
-struct PeerListSortProxyForeign {
+struct PeerListProxyModelForeign {
     Q_GADGET
-    QML_FOREIGN(PeerListSortProxy)
+    QML_FOREIGN(PeerListProxyModel)
     QML_ANONYMOUS
 };
 
-struct OptionsQmlModelForeign {
+struct SettingsModelForeign {
     Q_GADGET
-    QML_FOREIGN(OptionsQmlModel)
+    QML_FOREIGN(SettingsModel)
     QML_ANONYMOUS
 };
 
@@ -675,10 +675,10 @@ struct SettingsSaveResultForeign {
     QML_NAMED_ELEMENT(SettingsSaveResult)
     QML_UNCREATABLE("Retained settings outcome")
 };
-struct SettingsEditorSourceForeign {
+struct SettingsEditorFactoryInterfaceForeign {
     Q_GADGET
-    QML_FOREIGN(SettingsEditorSource)
-    QML_NAMED_ELEMENT(SettingsEditorSource)
+    QML_FOREIGN(SettingsEditorFactoryInterface)
+    QML_NAMED_ELEMENT(SettingsEditorFactoryInterface)
     QML_UNCREATABLE("The options")
 };
 
@@ -713,10 +713,10 @@ struct CoreProxyDraftForeign {
     QML_UNCREATABLE("Owned by a settings form")
 };
 
-struct OptionsTransactionLinksForeign {
+struct SettingsTransactionLinksForeign {
     Q_GADGET
-    QML_FOREIGN(OptionsTransactionLinks)
-    QML_NAMED_ELEMENT(OptionsTransactionLinks)
+    QML_FOREIGN(SettingsTransactionLinks)
+    QML_NAMED_ELEMENT(SettingsTransactionLinks)
     QML_UNCREATABLE("Owned by options")
 };
 
@@ -727,9 +727,9 @@ struct FlowDetailsModelForeign {
     QML_UNCREATABLE("Owned by a transaction review")
 };
 
-struct WalletQmlControllerForeign {
+struct WalletControllerForeign {
     Q_GADGET
-    QML_FOREIGN(WalletQmlController)
+    QML_FOREIGN(WalletController)
     QML_ANONYMOUS
 };
 
@@ -760,7 +760,7 @@ struct PaymentImportOperationForeign {
     QML_UNCREATABLE("Owned by an import request")
 };
 
-struct WalletImportTargetForeign { Q_GADGET QML_FOREIGN(WalletImportTarget) QML_NAMED_ELEMENT(WalletImportTarget) };
+struct WalletSendImportForeign { Q_GADGET QML_FOREIGN(WalletSendImport) QML_NAMED_ELEMENT(WalletSendImport) };
 
 #endif
 #endif // BITCOIN_CMAKE_QMLTYPES_H

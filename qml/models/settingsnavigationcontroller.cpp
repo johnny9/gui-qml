@@ -16,7 +16,7 @@ SettingsNavigationController::~SettingsNavigationController()
     }
 }
 
-void SettingsNavigationController::setSource(SettingsEditorSource* source)
+void SettingsNavigationController::setSource(SettingsEditorFactoryInterface* source)
 {
     if (m_source == source) return;
     m_source = source;
@@ -30,7 +30,7 @@ bool SettingsNavigationController::navigationAllowed() const
     if (m_pending) return false;
     if (!m_editor) return true;
     const auto phase = m_editor->phase();
-    return phase != SettingsEditorModel::Checking && phase != SettingsEditorModel::Saving && phase != SettingsEditorModel::Retiring;
+    return phase != SettingsEditorModel::Checking && phase != SettingsEditorModel::Saving && phase != SettingsEditorModel::Closing;
 }
 
 bool SettingsNavigationController::doneEnabled() const
@@ -99,7 +99,7 @@ void SettingsNavigationController::editorUpdated()
 {
     const QPointer<SettingsNavigationController> guard{this};
     if (m_pending && m_editor) {
-        if (m_editor->closeQuestion()) {
+        if (m_editor->hasClosePrompt()) {
             m_question_seen = true;
         } else if (m_question_seen && !m_editor->busy() && m_editor->phase() != SettingsEditorModel::Closed) {
             // The user kept editing: the navigation is dropped.

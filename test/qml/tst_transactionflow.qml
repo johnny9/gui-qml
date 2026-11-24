@@ -191,8 +191,8 @@ TestCase {
 
     function test_small_fees_keep_a_minimum_width_and_other_ribbons_stay_proportional() {
         const data = snapshot()
-        const prepared = testSetup.prepareTransactionFlow(data).presentation
-        const graph = FlowLayout.calculate(prepared.inputs, prepared.expandedOutputs, [80], [80, 80, 80], 1052, prepared.expandedFacts)
+        const prepared = testSetup.prepareTransactionFlow(data).summary
+        const graph = FlowLayout.calculate(prepared.inputs, prepared.expandedOutputs, [80], [80, 80, 80], 1052, prepared.expandedStats)
         verify(graph.proportional)
         compare(graph.ribbons.length, 4)
         compare(graph.ribbons[0].thickness, 64)
@@ -200,16 +200,16 @@ TestCase {
         fuzzyCompare(graph.ribbons[1].thickness / graph.ribbons[2].thickness, 75000 / 24200, 0.00001)
         fuzzyCompare(graph.ribbons.slice(1).reduce(function(sum, r) { return sum + r.thickness }, 0), 64, 0.00001)
         const mixedInputs = [entry("in:0", 75000, "wallet"), entry("in:1", 25000, "external")]
-        const mixedData = testSetup.prepareTransactionFlow(Object.assign({}, data, {inputs: mixedInputs})).presentation
-        const mixed = FlowLayout.calculate(mixedData.inputs, mixedData.expandedOutputs, [80, 80], [80, 80, 80], 1052, mixedData.expandedFacts)
+        const mixedData = testSetup.prepareTransactionFlow(Object.assign({}, data, {inputs: mixedInputs})).summary
+        const mixed = FlowLayout.calculate(mixedData.inputs, mixedData.expandedOutputs, [80, 80], [80, 80, 80], 1052, mixedData.expandedStats)
         compare(mixed.ribbons[2].sourceOwnership, "unknown")
     }
 
     function test_small_inputs_and_large_batches_preserve_the_junction_width() {
         const inputs = [entry("tiny:0", 1, "wallet"), entry("tiny:1", 1, "wallet"), entry("large", 999998, "wallet")]
         const outputs = [entry("a", 500000, "external"), entry("b", 500000, "wallet"), entry("zero", 0, "external")]
-        const p = testSetup.prepareTransactionFlow({inputs: inputs, outputs: outputs, complete: true, coinbase: true}).presentation
-        const graph = FlowLayout.calculate(p.inputs, p.expandedOutputs, [], [], 1052, p.expandedFacts)
+        const p = testSetup.prepareTransactionFlow({inputs: inputs, outputs: outputs, complete: true, coinbase: true}).summary
+        const graph = FlowLayout.calculate(p.inputs, p.expandedOutputs, [], [], 1052, p.expandedStats)
         compare(graph.ribbons.length, 5)
         compare(graph.ribbons[0].thickness, 1)
         compare(graph.ribbons[1].thickness, 1)
@@ -219,8 +219,8 @@ TestCase {
 
         const batch = []
         for (let i = 0; i < 80; ++i) batch.push(entry("output:" + i, 1, "external"))
-        const c = testSetup.prepareTransactionFlow({inputs: [entry("input", 80, "wallet")], outputs: batch, complete: true, coinbase: true}).presentation
-        const crowded = FlowLayout.calculate(c.inputs, c.expandedOutputs, [], [], 1052, c.expandedFacts)
+        const c = testSetup.prepareTransactionFlow({inputs: [entry("input", 80, "wallet")], outputs: batch, complete: true, coinbase: true}).summary
+        const crowded = FlowLayout.calculate(c.inputs, c.expandedOutputs, [], [], 1052, c.expandedStats)
         compare(crowded.ribbons[0].thickness, 64)
         compare(c.expandedOutputs.length, 15)
         compare(c.expandedOutputs[14].outputCount, 66)
@@ -233,10 +233,10 @@ TestCase {
         data.inputs[0].amountKnown = false
         data.feeKnown = false
         data.complete = false
-        const p = testSetup.prepareTransactionFlow(data).presentation
-        const graph = FlowLayout.calculate(p.inputs, p.expandedOutputs, [80], [80, 80, 80], 800, p.expandedFacts)
+        const p = testSetup.prepareTransactionFlow(data).summary
+        const graph = FlowLayout.calculate(p.inputs, p.expandedOutputs, [80], [80, 80, 80], 800, p.expandedStats)
         verify(!graph.proportional)
-        compare(testSetup.prepareTransactionFlow(data).presentation.expandedOutputs[2].amountSat, null)
+        compare(testSetup.prepareTransactionFlow(data).summary.expandedOutputs[2].amountSat, null)
         const input = graph.ribbons.find(function(r) { return r.id === "in:input:0" })
         const fee = graph.ribbons.find(function(r) { return r.id === "out:fee" })
         const received = graph.ribbons.find(function(r) { return r.id === "out:output:0" })
@@ -251,8 +251,8 @@ TestCase {
         fuzzyCompare(received.thickness / change.thickness, 75000 / 24200, 0.00001)
         graph.ribbons.forEach(function(r) { verify(FlowLayout.path(r).indexOf("NaN") === -1) })
         const zero = entry("data", 0, "external")
-        const z = testSetup.prepareTransactionFlow({inputs: [zero], outputs: [zero], complete: true, coinbase: true}).presentation
-        const zeroGraph = FlowLayout.calculate(z.inputs, z.expandedOutputs, [80], [80], 800, z.expandedFacts)
+        const z = testSetup.prepareTransactionFlow({inputs: [zero], outputs: [zero], complete: true, coinbase: true}).summary
+        const zeroGraph = FlowLayout.calculate(z.inputs, z.expandedOutputs, [80], [80], 800, z.expandedStats)
         verify(!zeroGraph.proportional)
         verify(isFinite(zeroGraph.height))
         compare(zeroGraph.ribbons.length, 0)

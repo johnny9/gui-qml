@@ -21,8 +21,8 @@
 #include <qml/models/activitydetailmodel.h>
 #include <qml/models/sendrecipient.h>
 #include <qml/models/sendrecipientslistmodel.h>
-#include <qml/models/walletqmlmodel.h>
-#include <qml/guipresentation.h>
+#include <qml/models/walletmodel.h>
+#include <qml/guithread.h>
 #include <test/mocks/mockwallet.h>
 
 #include <core_io.h>
@@ -393,8 +393,8 @@ void Wait(Model* model)
 void WaitProxy(Proxy& proxy) { QVERIFY(QTest::qWaitFor([&] { return !proxy.busy(); }, 30'000)); QVERIFY2(proxy.error().isEmpty(), qPrintable(proxy.error())); }
 bool Export(Proxy& proxy, const QString& path) {
     WaitProxy(proxy);
-    const auto ticket = proxy.requestExportCsv(path);
-    if (!ticket || !QTest::qWaitFor([&] { return (proxy.exportOperation() && proxy.exportOperation()->confirmationRequired()) || !proxy.exportBusy(); }, 5000)) return false;
+    const auto export_id = proxy.requestExportCsv(path);
+    if (!export_id || !QTest::qWaitFor([&] { return (proxy.exportOperation() && proxy.exportOperation()->confirmationRequired()) || !proxy.exportBusy(); }, 5000)) return false;
     // This fixture explicitly requests replacement of its own previously
     // exported path. Production still asks the user for that exact consent.
     if (auto* original = proxy.exportOperation(); original && original->confirmationRequired() && !original->confirm()) return false;
@@ -404,11 +404,11 @@ bool Export(Proxy& proxy, const QString& path) {
 struct Fixture {
     ActivityWallet* state;
     std::weak_ptr<interfaces::Wallet> native_lifetime;
-    std::unique_ptr<WalletQmlModel> wallet;
+    std::unique_ptr<WalletModel> wallet;
     explicit Fixture(std::shared_ptr<ActivityWallet> backend=std::make_shared<ActivityWallet>())
     {
         state = backend.get(); native_lifetime = backend;
-        wallet = std::make_unique<WalletQmlModel>(WalletQmlModel::SharedWallet{backend}, nullptr,
+        wallet = std::make_unique<WalletModel>(WalletModel::SharedWallet{backend}, nullptr,
             FeeReadServices{}, psbtfee::Services{}, backup::Services{});
         // Scope the thread assertion to activity operations, after the existing
         // address-book model has loaded during wallet construction.
@@ -417,7 +417,7 @@ struct Fixture {
     ~Fixture()
     {
         if (!wallet) return;
-        QSignalSpy drained{wallet.get(), &WalletQmlModel::shutdownFinished};
+        QSignalSpy drained{wallet.get(), &WalletModel::shutdownFinished};
         const auto native_drained = WatchWalletNativeDrain(*wallet);
         wallet->beginShutdown();
         QVERIFY2(QTest::qWaitFor([&] {
@@ -430,14 +430,14 @@ struct Fixture {
     Model* model() { auto* result = wallet->transactionActivityModel(); Wait(result); return result; }
     void requests(const std::vector<QmlRecentRequestEntry>& values, bool replace) {
         auto done = std::make_shared<std::atomic_bool>(false);
-        const auto admitted = wallet->opening()->read([values, replace](interfaces::Wallet& backend) {
+        const auto accepted = wallet->opening()->read([values, replace](interfaces::Wallet& backend) {
             auto& state = dynamic_cast<ActivityWallet&>(backend); if (replace) state.locked()->request_blobs.clear();
             for (const auto& value : values) state.locked()->request_blobs[value.id] = walletrequests::Encode(value);
             return true;
         }, [done](bool) { done->store(true); }, [done](std::exception_ptr) { done->store(true); }, execution::WorkClass::Action);
-        QVERIFY(admitted); QVERIFY(QTest::qWaitFor([done] { return done->load(); }, 5000));
+        QVERIFY(accepted); QVERIFY(QTest::qWaitFor([done] { return done->load(); }, 5000));
         wallet->reloadReceiveRequests();
-        QVERIFY(QTest::qWaitFor([&] { const auto snapshot = wallet->receiveRequests()->snapshot(); if (!snapshot) return false; for (const auto& value : values) { const auto* row = snapshot->find(value.id); if (!row || row->entry.recipient.noteSelf != value.recipient.noteSelf || row->entry.recipient.label != value.recipient.label) return false; } return !wallet->property("receiveRequestsBusy").toBool() && !wallet->receiveRequestReconciliationPending(); }, 5000));
+        QVERIFY(QTest::qWaitFor([&] { const auto snapshot = wallet->receiveRequests()->snapshot(); if (!snapshot) return false; for (const auto& value : values) { const auto* row = snapshot->find(value.id); if (!row || row->entry.recipient.noteSelf != value.recipient.noteSelf || row->entry.recipient.label != value.recipient.label) return false; } return !wallet->receiveRequestsBusy() && !wallet->receiveRequestRefreshPending(); }, 5000));
         if (auto* activity = wallet->findChild<Model*>()) Wait(activity);
     }
     void request(const QmlRecentRequestEntry& value) { requests({value}, false); }
@@ -473,7 +473,7 @@ struct ManualActivityFixture {
     ManualExecutionEnvironment& environment;
     ManualStartupExecution worker;
     std::shared_ptr<ActivityWallet> state;
-    std::unique_ptr<WalletQmlModel> wallet;
+    std::unique_ptr<WalletModel> wallet;
     std::unique_ptr<Model> activity;
     std::shared_ptr<const bool> native_drained;
     ManualPollClock poll_clock;
@@ -482,9 +482,9 @@ struct ManualActivityFixture {
         : environment(env), state(std::move(original)) {
         const auto post = [&env](auto callback) { env.post(std::move(callback)); };
         FeeReadServices fees; fees.post = post; fees.timer = std::shared_ptr<FeeReadTimer>(&env, [](auto*) {});
-        wallet = std::make_unique<WalletQmlModel>(WalletWithQueues(state, worker.executor()), nullptr, std::move(fees), psbtfee::Services{}, backup::Services{});
+        wallet = std::make_unique<WalletModel>(WalletWithQueues(state, worker.executor()), nullptr, std::move(fees), psbtfee::Services{}, backup::Services{});
         native_drained = WatchWalletNativeDrain(*wallet);
-        if (!QTest::qWaitFor([&] { settle(); return wallet->capabilitiesKnown() && wallet->property("receiveRequestsLoaded").toBool() && !wallet->receiveRequestReconciliationPending(); }, 5000)) QTest::qFail("Manual activity opening did not settle", __FILE__, __LINE__);
+        if (!QTest::qWaitFor([&] { settle(); return wallet->capabilitiesKnown() && wallet->receiveRequestsLoaded() && !wallet->receiveRequestRefreshPending(); }, 5000)) QTest::qFail("Manual activity opening did not settle", __FILE__, __LINE__);
         Model::Services services; services.post = post;
         services.schedule_poll = [this](auto delay, auto callback) {
             poll_clock.schedule(delay, callback);
@@ -595,7 +595,7 @@ void TransactionActivityModelTests::oneChangedStatusReusesLargeNativeRowsAndFilt
     Proxy::Services services; services.post = [&env](auto callback) { env.post(std::move(callback)); }; services.automaticDateRefresh = false;
     Proxy proxy{services}; proxy.setSourceModel(model);
     QVERIFY(QTest::qWaitFor([&] { fixture.settle(); return !proxy.busy(); }, 5000)); QCOMPARE(proxy.rowCount(), 512);
-    auto previous = model->preparedSnapshot(); QVERIFY(previous); const std::weak_ptr<const activityview::Snapshot> retired = previous->snapshot;
+    auto previous = model->preparedSnapshot(); QVERIFY(previous); const std::weak_ptr<const activityview::Snapshot> disposed = previous->snapshot;
     const QPersistentModelIndex retained{Find(*model, Id(values[10]))}; QVERIFY(retained.isValid());
     original->locked()->statuses[values[300].tx->GetHash()].depth_in_main_chain = 7; model->refreshStatuses();
     QVERIFY(QTest::qWaitFor([&] { fixture.settle(); return !proxy.busy() && !model->loading(); }, 5000));
@@ -603,7 +603,7 @@ void TransactionActivityModelTests::oneChangedStatusReusesLargeNativeRowsAndFilt
     size_t shared{0}; for (const auto& [id, row] : previous->snapshot->rows) if (current->snapshot->rows.at(id) == row) ++shared;
     QCOMPARE(shared, size_t{511}); QVERIFY(proxy.lastWork().delta); QCOMPARE(proxy.lastWork().examined, size_t{1}); QCOMPARE(proxy.lastWork().prepared, size_t{1}); QVERIFY(proxy.lastWork().largestTurn <= size_t{128});
     QVERIFY(retained.isValid()); QCOMPARE(retained.data(Model::TxidRole).toString(), Id(values[10])); QCOMPARE(proxy.rowCount(), 512); QCOMPARE(proxy.pendingBalanceSat(), CAmount{0});
-    previous.reset(); fixture.settle(); QVERIFY(retired.expired());
+    previous.reset(); fixture.settle(); QVERIFY(disposed.expired());
     proxy.close(); fixture.settle();
 }
 void TransactionActivityModelTests::fullHiddenSearchChangesInvalidateTheDeltaWithoutAGuiPreviewChange()
@@ -810,8 +810,8 @@ void TransactionActivityModelTests::pollTicksDoNotSupersedeHeldStatusRead()
     QVERIFY(fixture.poll_clock.due.has_value());
     QVERIFY(fixture.poll_clock.advance(std::chrono::milliseconds{1000}));
     QCoreApplication::processEvents();
-    QVERIFY(fixture.worker.step(execution::Lane::Utility));
-    auto held_read = fixture.worker.take(execution::Lane::Core);
+    QVERIFY(fixture.worker.step(execution::Queue::Utility));
+    auto held_read = fixture.worker.take(execution::Queue::Core);
     QVERIFY(held_read);
     QSemaphore read_finished;
     std::thread core_read{[turn = std::move(held_read), &read_finished]() mutable {
@@ -883,7 +883,7 @@ void TransactionActivityModelTests::manualAcceptedRawCopyRetainsOriginalDocument
     model->requestTransactionDetails(Id(tx)); fixture.settle(); QVERIFY(model->selectedTransactionDetails().value("rawAvailable").toBool());
     const auto expected = QString::fromStdString(EncodeHexTx(*tx.tx));
     QGuiApplication::clipboard()->setText(QStringLiteral("before"));
-    const auto ticket = model->requestCopyRawTransaction(Id(tx)); QVERIFY(ticket);
+    const auto export_id = model->requestCopyRawTransaction(Id(tx)); QVERIFY(export_id);
     QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("before"));
     fixture.activity.reset(); original->locked()->transactions.clear();
     fixture.worker.drain(); QCoreApplication::processEvents(); env.publishAll();
@@ -912,7 +912,7 @@ void TransactionActivityModelTests::fullActionModelRetainsRowsBeyondBoundedActiv
     auto* model = fixture.model(); const auto row = Find(*model, Id(tx));
     QCOMPARE(row.data(Model::ActionCountRole).toInt(), 100);
     QCOMPARE(row.data(Model::ActionsRole).toList().size(), 64);
-    QVERIFY(row.data(Model::PresentationLimitedRole).toBool());
+    QVERIFY(row.data(Model::PreviewLimitedRole).toBool());
     model->requestTransactionDetails(Id(tx)); Wait(model);
     QCOMPARE(model->detailActions()->rowCount(), 100);
     QVERIFY(model->detailActions()->index(99, 0).data(Qt::UserRole).toMap().value("textTruncated").toBool());
@@ -1057,7 +1057,7 @@ void TransactionActivityModelTests::detailRefreshResumesAfterStoreCatchesUp()
     QVERIFY(detail->pending());
 
     const auto old_revision = f.wallet->opening()->transactionRevision();
-    QSignalSpy transaction_changed{f.wallet.get(), &WalletQmlModel::transactionChanged};
+    QSignalSpy transaction_changed{f.wallet.get(), &WalletModel::transactionChanged};
     f.state->put(tx, 5);
     f.state->notify(tx, CT_UPDATED);
     QVERIFY(f.wallet->opening()->transactionRevision() > old_revision);
@@ -1401,7 +1401,7 @@ void TransactionActivityModelTests::activityStatusPrecedenceRemainsCharacterized
     interfaces::WalletTxStatus generated_status{};
     generated_status.is_in_main_chain = false;
     generated_status.blocks_to_maturity = 0;
-    QCOMPARE(activitystore::Reader::status(generated, generated_status), Transaction::NotAccepted);
+    QCOMPARE(activityreader::Reader::status(generated, generated_status), Transaction::NotAccepted);
 
     // The legacy Transaction object intentionally has a different mature
     // orphan predicate. Keep this as an explicit characterization until the
@@ -1415,17 +1415,17 @@ void TransactionActivityModelTests::activityStatusPrecedenceRemainsCharacterized
     interfaces::WalletTxStatus ordinary_status{};
     ordinary_status.depth_in_main_chain = -1;
     ordinary_status.is_abandoned = true;
-    QCOMPARE(activitystore::Reader::status(ordinary, ordinary_status), Transaction::Conflicted);
+    QCOMPARE(activityreader::Reader::status(ordinary, ordinary_status), Transaction::Conflicted);
     ordinary_status.depth_in_main_chain = 0;
-    QCOMPARE(activitystore::Reader::status(ordinary, ordinary_status), Transaction::Abandoned);
+    QCOMPARE(activityreader::Reader::status(ordinary, ordinary_status), Transaction::Abandoned);
     ordinary_status.depth_in_main_chain = 5;
     ordinary_status.is_abandoned = false;
-    QCOMPARE(activitystore::Reader::status(ordinary, ordinary_status), Transaction::Confirming);
+    QCOMPARE(activityreader::Reader::status(ordinary, ordinary_status), Transaction::Confirming);
 }
 
 void TransactionActivityModelTests::readerWorkRevisionsRejectOnlyRelevantSuccessors()
 {
-    activitystore::Work transaction_read;
+    activityreader::Work transaction_read;
     transaction_read.transactions.insert(QStringLiteral("tx-a"));
     transaction_read.revisions = {3, 7, 11, 13, 17};
 
@@ -1435,17 +1435,17 @@ void TransactionActivityModelTests::readerWorkRevisionsRejectOnlyRelevantSuccess
     ++latest.labels;
     QVERIFY(transaction_read.supersededBy(latest));
 
-    activitystore::Work history_read;
+    activityreader::Work history_read;
     history_read.reload = true;
     history_read.revisions = {3, 7, 11, 13, 17};
     latest = history_read.revisions;
     ++latest.transactions;
     QVERIFY(history_read.supersededBy(latest));
 
-    activitystore::Work merged;
+    activityreader::Work merged;
     merged.transactions.insert(QStringLiteral("tx-a"));
     merged.revisions = {3, 7, 11, 13, 17};
-    activitystore::Work newer;
+    activityreader::Work newer;
     newer.transactions.insert(QStringLiteral("tx-b"));
     newer.revisions = {3, 8, 11, 13, 17};
     merged.merge(newer);
@@ -1466,18 +1466,18 @@ void TransactionActivityModelTests::failingStatusReadsBackOffAndSuccessResets()
 
     const std::atomic_bool cancelled{false};
     const std::chrono::steady_clock::time_point start{std::chrono::hours{1}};
-    activitystore::Work reload; reload.reload = true;
-    auto snapshot = activitystore::Reader::read(wallet, {}, reload, cancelled, 1, start);
+    activityreader::Work reload; reload.reload = true;
+    auto snapshot = activityreader::Reader::read(wallet, {}, reload, cancelled, 1, start);
     QVERIFY(snapshot.retry.contains(txid));
-    activitystore::Work poll; poll.poll = true;
-    snapshot = activitystore::Reader::read(wallet, std::move(snapshot), poll, cancelled, 1, start); // Captures the tip.
+    activityreader::Work poll; poll.poll = true;
+    snapshot = activityreader::Reader::read(wallet, std::move(snapshot), poll, cancelled, 1, start); // Captures the tip.
 
     // Poll once a second for a minute. Retries must space out, and a skipped
     // poll neither reads any status nor reprojects rows.
     std::vector<int> attempts;
     for (int second = 1; second <= 60; ++second) {
         const int before = wallet.status_reads;
-        snapshot = activitystore::Reader::read(wallet, std::move(snapshot), poll, cancelled, 1, start + std::chrono::seconds{second});
+        snapshot = activityreader::Reader::read(wallet, std::move(snapshot), poll, cancelled, 1, start + std::chrono::seconds{second});
         const int reads = wallet.status_reads - before;
         QVERIFY(reads <= 1); // Only the failing record, never a pass over all records.
         QCOMPARE(snapshot.rows_changed, reads > 0);
@@ -1490,15 +1490,15 @@ void TransactionActivityModelTests::failingStatusReadsBackOffAndSuccessResets()
     // A later success resets the backoff: the next failure retries after 1 s.
     wallet.statuses[failing_id] = saved_status;
     const auto resumed = start + std::chrono::seconds{90};
-    snapshot = activitystore::Reader::read(wallet, std::move(snapshot), poll, cancelled, 1, resumed);
+    snapshot = activityreader::Reader::read(wallet, std::move(snapshot), poll, cancelled, 1, resumed);
     QVERIFY(snapshot.retry.isEmpty());
     QVERIFY(snapshot.records.value(txid).status_known);
     wallet.statuses.erase(failing_id);
-    activitystore::Work changed; changed.transactions.insert(txid);
-    snapshot = activitystore::Reader::read(wallet, std::move(snapshot), changed, cancelled, 2, resumed);
+    activityreader::Work changed; changed.transactions.insert(txid);
+    snapshot = activityreader::Reader::read(wallet, std::move(snapshot), changed, cancelled, 2, resumed);
     QVERIFY(snapshot.retry.contains(txid));
     const int before = wallet.status_reads;
-    snapshot = activitystore::Reader::read(wallet, std::move(snapshot), poll, cancelled, 2, resumed + std::chrono::seconds{1});
+    snapshot = activityreader::Reader::read(wallet, std::move(snapshot), poll, cancelled, 2, resumed + std::chrono::seconds{1});
     QCOMPARE(wallet.status_reads - before, 1);
 }
 
@@ -1558,9 +1558,9 @@ void TransactionActivityModelTests::copiesRawTransactionAndPublicPaymentRequest(
     QCOMPARE(uri, ReceiveRequestHistoryModel::BuildBitcoinUri(Address(tx), 10'000, "Public label", "Public message"));
     QVERIFY(!uri.contains("Private"));
     QGuiApplication::clipboard()->setText(QStringLiteral("before public request copy"));
-    auto copied = std::unique_ptr<ShareOperationModel>{sharing->copyUri()}; QVERIFY(copied); QTRY_VERIFY(!copied->busy()); QVERIFY(copied->result().performed);
+    auto copied = std::unique_ptr<ShareOperation>{sharing->copyUri()}; QVERIFY(copied); QTRY_VERIFY(!copied->busy()); QVERIFY(copied->result().performed);
     QCOMPARE(QGuiApplication::clipboard()->text(), uri);
-    sharing->retire();
+    sharing->close();
     QVERIFY(model->paymentRequestUri("missing").isEmpty());
 }
 
@@ -1638,7 +1638,7 @@ void TransactionActivityModelTests::loadsFlowLazilyAndRefreshesOutputAssociation
     QVERIFY(output.value("amount").toString().endsWith(" sats"));
     QCOMPARE(f.state->locked()->parent_reads, 1);
     QCOMPARE(f.state->locked()->address_writes, 0);
-    QSignalSpy notification(f.wallet.get(), &WalletQmlModel::transactionChanged);
+    QSignalSpy notification(f.wallet.get(), &WalletModel::transactionChanged);
     f.state->notify(tx, CT_UPDATED);
     // Request/display edits already emitted detail changes. Wait for the
     // actual background notification before joining its Activity refresh.
@@ -1729,9 +1729,9 @@ void TransactionActivityModelTests::savesBatchRecipientNotesWhenSending()
     QVERIFY2(AwaitPreparation(*f.wallet), qPrintable(f.wallet->transactionError()));
     QCOMPARE(f.state->locked()->address_writes, 0); // Reviewing/cancelling must not save notes.
     if (externalSigner) {
-        QSignalSpy approved(f.wallet.get(), &WalletQmlModel::externalSignerApprovalSucceeded);
+        QSignalSpy approved(f.wallet.get(), &WalletModel::externalSignerApprovalSucceeded);
         QVERIFY(AwaitSignerApprovalOutcome(*f.wallet));
-        QVERIFY2(f.wallet->signerApprovalState() == WalletQmlModel::ApprovalState::ApprovalSigned, qPrintable(f.wallet->signerApprovalError()));
+        QVERIFY2(f.wallet->signerApprovalState() == WalletModel::ApprovalState::ApprovalSigned, qPrintable(f.wallet->signerApprovalError()));
         QCOMPARE(approved.count(), 1);
     }
     // A new intent must pass the current-review guard. Once admitted, its
@@ -1924,12 +1924,12 @@ void TransactionActivityModelTests::malformedStoredRequestStillDrainsTheLivePare
     QTRY_VERIFY(([&] {
         const auto snapshot = f.wallet->receiveRequests()->snapshot();
         return snapshot && snapshot->malformed == 1 && snapshot->records.empty() &&
-            f.wallet->property("receiveRequestsLoaded").toBool() && !f.wallet->property("receiveRequestsBusy").toBool();
+            f.wallet->receiveRequestsLoaded() && !f.wallet->receiveRequestsBusy();
     })());
     QCOMPARE(f.wallet->receiveRequests()->count(), 0);
     auto* activity = f.model(); QCOMPARE(activity->requestCount(), 0); QCOMPARE(activity->rowCount(), 0);
     const auto opening = f.wallet->opening();
-    QSignalSpy finished{f.wallet.get(), &WalletQmlModel::shutdownFinished};
+    QSignalSpy finished{f.wallet.get(), &WalletModel::shutdownFinished};
     const auto native_drained = WatchWalletNativeDrain(*f.wallet);
     f.wallet->beginShutdown();
     // Keep the parent facade alive: destruction must not be needed to release
@@ -2106,7 +2106,7 @@ void TransactionActivityModelTests::pendingTotalTracksReplacementRoleChangesWith
     const auto replacement_id = Id(MakeTx({{120'000, true}}, {{118'000, false}}));
     transaction.replaced_by_txid = Txid::FromHex(replacement_id.toStdString());
     f.state->put(transaction, 0);
-    QSignalSpy transaction_changed{f.wallet.get(), &WalletQmlModel::transactionChanged};
+    QSignalSpy transaction_changed{f.wallet.get(), &WalletModel::transactionChanged};
     f.state->notify(transaction, CT_UPDATED);
     QTRY_COMPARE(transaction_changed.count(), 1);
     QTRY_VERIFY(!source->loading());
@@ -2434,7 +2434,7 @@ void TransactionActivityModelTests::blockingPublicStatusFallbackKeepsGuiResponsi
     auto native=std::make_shared<StatusFallbackWallet>();
     const auto tx=MakeTx({{50'000,false}},{{49'000,true}});native->put(tx,2);
     Fixture f{native};
-    Model::Services services;services.post=presentation::QueuedPost();
+    Model::Services services;services.post=guithread::QueuedPost();
     int poll_arms{0};services.schedule_poll=[&](auto,auto){++poll_arms;};services.cancel_poll=[]{};
     auto source=std::make_unique<Model>(f.wallet.get(),std::move(services));Wait(source.get());
     const QPersistentModelIndex row{Find(*source,Id(tx))};QVERIFY(row.isValid());QCOMPARE(row.data(Model::DepthRole).toInt(),2);

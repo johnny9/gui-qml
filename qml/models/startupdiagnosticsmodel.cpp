@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/startupdiagnosticsmodel.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/retainedsnapshot.h>
 #include <QPointer>
 #include <QScopeGuard>
@@ -31,7 +31,7 @@ bool startupdiagnostics::Collection::append(QStringList messages, bool warning) 
     owned_chars += chars; owned_messages += static_cast<size_t>(batches.back().messages.size()); ++owned_batches;
     return true;
 }
-bool startupdiagnostics::Collection::adopt(std::shared_ptr<const Collection> previous) {
+bool startupdiagnostics::Collection::attachEntry(std::shared_ptr<const Collection> previous) {
     if (!previous) return true;
     if (previous.get() == this || !previous->sealed) return false;
     const auto chars = previous->owned_chars.load(), messages = previous->owned_messages.load(), count = previous->owned_batches.load();
@@ -45,55 +45,55 @@ int startupdiagnostics::FinalExitStatus(int original, bool diagnostic_loss) {
     return original == EXIT_SUCCESS && diagnostic_loss ? EXIT_FAILURE : original;
 }
 void startupdiagnostics::Collection::seal() const { std::lock_guard lock{mutex}; sealed = true; }
-std::shared_ptr<const QString> startupdiagnostics::RetainText(const std::shared_ptr<TextBudget>& budget, QString message,
-    const PresentationServices::RetireValue& retire) {
-    if (!budget || static_cast<uint64_t>(message.size()) > TextBudget::MAX_CHARS) return {};
+std::shared_ptr<const QString> startupdiagnostics::RetainText(const std::shared_ptr<TextLimit>& size_limit, QString message,
+    const UiServices::CleanupValue& dispose) {
+    if (!size_limit || static_cast<uint64_t>(message.size()) > TextLimit::MAX_CHARS) return {};
     const auto chars = static_cast<uint64_t>(message.size());
-    const auto before = budget->used.fetch_add(chars);
-    if (before > TextBudget::MAX_CHARS - chars) { budget->used.fetch_sub(chars); return {}; }
+    const auto before = size_limit->used.fetch_add(chars);
+    if (before > TextLimit::MAX_CHARS - chars) { size_limit->used.fetch_sub(chars); return {}; }
     struct Text {
         QString value;
-        std::shared_ptr<TextBudget> budget;
+        std::shared_ptr<TextLimit> size_limit;
         uint64_t chars;
-        ~Text() { budget->used.fetch_sub(chars); }
+        ~Text() { size_limit->used.fetch_sub(chars); }
     };
     bool transferred{false};
-    const auto refund = qScopeGuard([&] { if (!transferred) budget->used.fetch_sub(chars); });
+    const auto refund = qScopeGuard([&] { if (!transferred) size_limit->used.fetch_sub(chars); });
     std::shared_ptr<Text> retained;
     try {
         const auto make = [&] {
-            auto text = std::unique_ptr<Text>{new Text{std::move(message), budget, chars}};
+            auto text = std::unique_ptr<Text>{new Text{std::move(message), size_limit, chars}};
             transferred = true;
             return text;
         };
-        retained = execution::RetainSnapshot<Text>(retire, make);
+        retained = execution::RetainSnapshot<Text>(dispose, make);
     } catch (...) { return {}; }
     if (!retained) return {};
     return std::shared_ptr<const QString>{retained, &retained->value};
 }
 namespace {
 template <typename T>
-std::shared_ptr<T> RetainDiagnostic(const PresentationServices::RetireValue& retire)
+std::shared_ptr<T> RetainDiagnostic(const UiServices::CleanupValue& dispose)
 {
-    return execution::RetainSnapshot<T>(retire, [] { return std::make_unique<T>(); });
+    return execution::RetainSnapshot<T>(dispose, [] { return std::make_unique<T>(); });
 }
 } // namespace
 
-std::shared_ptr<startupdiagnostics::Collection> startupdiagnostics::Create(const PresentationServices::RetireValue& retire)
+std::shared_ptr<startupdiagnostics::Collection> startupdiagnostics::Create(const UiServices::CleanupValue& dispose)
 {
-    return RetainDiagnostic<Collection>(retire);
+    return RetainDiagnostic<Collection>(dispose);
 }
 
-StartupDiagnosticsModel::StartupDiagnosticsModel(presentation::Post post, PresentationServices& diagnostics, QObject* parent)
+StartupDiagnosticsModel::StartupDiagnosticsModel(guithread::Post post, UiServices& diagnostics, QObject* parent)
     : QAbstractListModel(parent),
-      m_post(presentation::ReliablePost(std::move(post))),
-      m_observation_post(diagnostics.observationPost()),
-      m_retire_value(diagnostics.valueRetirement())
+      m_post(guithread::ReliablePost(std::move(post))),
+      m_status_post(diagnostics.statusPost()),
+      m_cleanup_value(diagnostics.valueCleanup())
 {
-    m_input = m_observation_post ? startupdiagnostics::Create(m_retire_value) : nullptr;
+    m_input = m_status_post ? startupdiagnostics::Create(m_cleanup_value) : nullptr;
     if (!m_input) m_error = tr("Startup diagnostic is unavailable.");
 }
-StartupDiagnosticsModel::~StartupDiagnosticsModel() { retire(false); }
+StartupDiagnosticsModel::~StartupDiagnosticsModel() { dispose(false); }
 int StartupDiagnosticsModel::rowCount(const QModelIndex& parent) const { return parent.isValid() || !m_prepared ? 0 : m_prepared->rows.size(); }
 QVariant StartupDiagnosticsModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= rowCount() || role != Qt::UserRole + 1) return {};
@@ -114,19 +114,19 @@ bool StartupDiagnosticsModel::append(QStringList messages, bool warning) {
     if (!accepted) m_intake_error = tr("Some diagnostics were too large to keep in full.");
     return accepted;
 }
-bool StartupDiagnosticsModel::adopt(std::shared_ptr<const startupdiagnostics::Collection> previous) {
+bool StartupDiagnosticsModel::attachEntry(std::shared_ptr<const startupdiagnostics::Collection> previous) {
     if (m_closed || m_busy || !m_input) return false;
-    const bool accepted = m_input->adopt(std::move(previous));
+    const bool accepted = m_input->attachEntry(std::move(previous));
     if (!accepted) m_intake_error = tr("Some diagnostics were too large to keep in full.");
     return accepted;
 }
 bool StartupDiagnosticsModel::project(bool success, QString failure, QString warning_heading, QString error_prefix, bool normalize) {
     if (m_closed || m_busy || !m_input) return false;
-    auto prepared = RetainDiagnostic<Prepared>(m_retire_value);
+    auto prepared = RetainDiagnostic<Prepared>(m_cleanup_value);
     if (!prepared) { m_error = tr("Startup diagnostic is unavailable."); m_deferred_changed = true; flushChanges(); return false; }
     const QPointer<StartupDiagnosticsModel> observer{this};
-    auto operation = std::make_shared<execution::OwnedCommand<std::shared_ptr<Prepared>>>(
-        [post = m_post, fallback = presentation::QueuedPost(), observer] {
+    auto operation = std::make_shared<execution::AsyncCommand<std::shared_ptr<Prepared>>>(
+        [post = m_post, fallback = guithread::QueuedPost(), observer] {
             const auto wake = [observer] { if (observer) observer->publish(); };
             try { post(wake); } catch (...) { fallback(wake); }
         });
@@ -135,7 +135,7 @@ bool StartupDiagnosticsModel::project(bool success, QString failure, QString war
     m_operation = operation; m_busy = true; m_error.clear(); m_authoritative_input = input;
     auto work = [input, prepared, success, failure = std::move(failure), warning_heading = std::move(warning_heading), error_prefix = std::move(error_prefix), normalize, intake_error = m_intake_error] {
         QStringList warnings, errors; QSet<QString> warning_set, error_set;
-        // Explicit stack avoids recursively walking adopted collections.
+        // Explicit stack avoids recursively walking attached collections.
         struct Cursor { const startupdiagnostics::Collection* collection; std::list<startupdiagnostics::Collection::Batch>::const_iterator next; };
         input->seal();
         std::vector<Cursor> stack{{input.get(), input->batches.begin()}};
@@ -166,20 +166,20 @@ bool StartupDiagnosticsModel::project(bool success, QString failure, QString war
         for (qsizetype offset = 0; offset < text.size(); offset += 1024) prepared->rows.push_back(text.mid(offset, 1024));
         return prepared;
     };
-    const auto admitted = operation->startWith([&](auto done, auto failed) {
-        return m_observation_post(execution::MakeTask(std::move(work), std::move(done), std::move(failed)));
+    const auto started = operation->startWith([&](auto done, auto failed) {
+        return m_status_post(execution::MakeTask(std::move(work), std::move(done), std::move(failed)));
     });
     if (generation == m_generation && m_operation == operation && !m_closed) {
-        if (admitted) m_input.reset();
+        if (started) m_input.reset();
         else { m_busy = false; m_operation.reset(); m_error = tr("Startup diagnostics could not be shown. Try again."); }
     }
     m_deferred_changed = true; flushChanges();
-    return bool(admitted);
+    return bool(started);
 }
 void StartupDiagnosticsModel::publish() {
     if (m_closed || !m_operation || !m_busy) return;
-    if (m_publishing) { m_publication_pending = true; return; }
-    m_publication_pending = false;
+    if (m_publishing) { m_update_pending = true; return; }
+    m_update_pending = false;
     const auto operation = m_operation;
     const auto generation = m_generation;
     const auto result = operation->result(); if (!result) return;
@@ -211,22 +211,22 @@ void StartupDiagnosticsModel::publish() {
 }
 bool StartupDiagnosticsModel::resetInput() {
     const QPointer<StartupDiagnosticsModel> observer{this};
-    auto input = m_observation_post ? startupdiagnostics::Create(m_retire_value) : nullptr;
+    auto input = m_status_post ? startupdiagnostics::Create(m_cleanup_value) : nullptr;
     ++m_generation;
     m_operation.reset(); m_busy = false; m_closed = false; m_error.clear(); m_intake_error.clear(); m_input = input; m_authoritative_input.reset();
-    m_publication_pending = false; m_rows_reset_pending = true; m_deferred_changed = true;
+    m_update_pending = false; m_rows_reset_pending = true; m_deferred_changed = true;
     if (!m_input) m_error = tr("Startup diagnostic is unavailable.");
     if (!m_publishing) resetRows();
     return observer && bool(input);
 }
-void StartupDiagnosticsModel::retryPublication() { publish(); }
-void StartupDiagnosticsModel::close() { retire(true); }
-void StartupDiagnosticsModel::retire(bool notify) {
+void StartupDiagnosticsModel::retryUpdate() { publish(); }
+void StartupDiagnosticsModel::close() { dispose(true); }
+void StartupDiagnosticsModel::dispose(bool notify) {
     if (m_closed) return;
     ++m_generation;
     m_closed = true; m_busy = false;
     m_input.reset(); m_authoritative_input.reset(); m_operation.reset();
-    m_publication_pending = false;
+    m_update_pending = false;
     if (!notify) { m_prepared.reset(); return; }
     m_rows_reset_pending = true; m_deferred_changed = true;
     if (!m_publishing) resetRows();
@@ -243,26 +243,26 @@ void StartupDiagnosticsModel::resetRows() {
     m_publishing = false;
     flushChanges();
 }
-void StartupDiagnosticsModel::schedulePresentation() {
-    if (m_presentation_scheduled) return;
-    m_presentation_scheduled = true;
+void StartupDiagnosticsModel::scheduleDisplay() {
+    if (m_display_scheduled) return;
+    m_display_scheduled = true;
     const QPointer<StartupDiagnosticsModel> observer{this};
-    m_post([observer] { if (observer) observer->deliverPresentation(); });
+    m_post([observer] { if (observer) observer->deliverDisplay(); });
 }
-void StartupDiagnosticsModel::deliverPresentation() {
-    m_presentation_scheduled = false;
+void StartupDiagnosticsModel::deliverDisplay() {
+    m_display_scheduled = false;
     // A nested GUI loop can deliver this turn inside a reset signal. The
     // enclosing transaction schedules any still-pending request after it ends.
     if (m_publishing) return;
     if (!m_closed && m_busy && m_operation && m_operation->result()) {
-        publish(); // A current publication also consumes an older clear request.
+        publish(); // A current update also consumes an older clear request.
         return;
     }
-    m_publication_pending = false;
+    m_update_pending = false;
     resetRows();
 }
 void StartupDiagnosticsModel::flushChanges() {
     if (m_publishing) return;
-    if (m_rows_reset_pending || m_publication_pending) schedulePresentation();
+    if (m_rows_reset_pending || m_update_pending) scheduleDisplay();
     if (std::exchange(m_deferred_changed, false)) Q_EMIT changed();
 }

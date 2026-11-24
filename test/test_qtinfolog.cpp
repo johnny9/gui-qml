@@ -26,8 +26,8 @@ std::vector<std::string> CaptureQtInfo()
     const auto info = QmlUtil::CaptureQtInfo();
     auto* gui_thread = QThread::currentThread();
     execution::Executor executor{execution::Executor::Config{}};
-    auto core = executor.makeQueue(execution::Lane::Core);
-    auto outcomes = executor.makeQueue(execution::Lane::Utility);
+    auto core = executor.makeQueue(execution::Queue::Core);
+    auto outcomes = executor.makeQueue(execution::Queue::Utility);
     auto lines = startup::Run(&core, &outcomes, [info, gui_thread] {
         std::vector<std::string> lines;
         bool wrote_on_gui{false};

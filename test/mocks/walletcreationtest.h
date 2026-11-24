@@ -6,7 +6,7 @@
 #define BITCOIN_QML_TEST_MOCKS_WALLETCREATIONTEST_H
 
 #include <qml/walletcreationcontroller.h>
-#include <qml/walletqmlcontroller.h>
+#include <qml/walletcontroller.h>
 
 #include <QList>
 #include <QPointer>
@@ -18,7 +18,7 @@
 #include <memory>
 
 //! The creation controller started \p operation and will deliver it.
-inline bool Accepted(const WalletOperationModel* operation) { return operation && operation->acceptedForDelivery(); }
+inline bool Accepted(const WalletLifecycleOperation* operation) { return operation && operation->accepted(); }
 inline bool SignerPending(const WalletCreationController* creation) { return creation->signers() && creation->signers()->pending(); }
 inline QString SignerName(const WalletCreationController* creation) { return creation->signers() ? creation->signers()->uniqueSignerName() : QString{}; }
 inline QString SignerError(const WalletCreationController* creation) { return creation->signers() ? creation->signers()->error().message : QString{}; }
@@ -32,22 +32,22 @@ inline QString OperationError(const WalletCreationController* creation) { return
 inline QString OperationMessage(const WalletCreationController* creation) { return creation->operation() ? creation->operation()->error().message : QString{}; }
 
 //! The active operation's state in the wallet list's terms.
-inline WalletQmlController::WalletOperationState CreationState(const WalletCreationController* creation)
+inline WalletController::WalletOperationState CreationState(const WalletCreationController* creation)
 {
-    using State = WalletQmlController::WalletOperationState;
+    using State = WalletController::WalletOperationState;
     const auto* operation = creation->operation();
     if (!operation) return State::WalletOperationIdle;
     switch (operation->phase()) {
-    case WalletOperationModel::AwaitingConfirmation: return State::WalletOperationNeedsMigration;
-    case WalletOperationModel::AwaitingPassphrase: return State::WalletOperationNeedsPassphrase;
-    case WalletOperationModel::Succeeded: return State::WalletOperationSucceeded;
-    case WalletOperationModel::Partial: return State::WalletOperationIncomplete;
-    case WalletOperationModel::Uncertain: return State::WalletOperationUncertain;
-    case WalletOperationModel::Failed: case WalletOperationModel::Rejected: case WalletOperationModel::Cancelled: return State::WalletOperationFailed;
+    case WalletLifecycleOperation::AwaitingConfirmation: return State::WalletOperationNeedsMigration;
+    case WalletLifecycleOperation::AwaitingPassphrase: return State::WalletOperationNeedsPassphrase;
+    case WalletLifecycleOperation::Succeeded: return State::WalletOperationSucceeded;
+    case WalletLifecycleOperation::Partial: return State::WalletOperationIncomplete;
+    case WalletLifecycleOperation::Uncertain: return State::WalletOperationUncertain;
+    case WalletLifecycleOperation::Failed: case WalletLifecycleOperation::Rejected: case WalletLifecycleOperation::Cancelled: return State::WalletOperationFailed;
     default: return State::WalletOperationPending;
     }
 }
-inline WalletQmlModel* CreationResult(const WalletCreationController* creation) { return creation->operation() ? creation->operation()->resultWallet() : nullptr; }
+inline WalletModel* CreationResult(const WalletCreationController* creation) { return creation->operation() ? creation->operation()->resultWallet() : nullptr; }
 inline bool CreationCanOpen(const WalletCreationController* creation) { return creation->operation() && creation->operation()->canOpenResult(); }
 inline QString OperationWarnings(const WalletCreationController* creation) { return creation->operation() ? creation->operation()->warningText() : QString{}; }
 
@@ -63,16 +63,16 @@ public:
     {
         const auto state = m_state;
         state->creation = creation;
-        const auto watch = [state, kind](WalletOperationModel* operation) {
+        const auto watch = [state, kind](WalletLifecycleOperation* operation) {
             if (!operation || state->seen.contains(operation)) return;
             state->seen.insert(operation);
-            const QPointer<WalletOperationModel> original{operation};
-            QObject::connect(operation, &WalletOperationModel::finished, state->creation, [state, kind, original] {
+            const QPointer<WalletLifecycleOperation> original{operation};
+            QObject::connect(operation, &WalletLifecycleOperation::finished, state->creation, [state, kind, original] {
                 if (!original) return;
-                const bool ok = original->phase() == WalletOperationModel::Succeeded;
+                const bool ok = original->phase() == WalletLifecycleOperation::Succeeded;
                 const QVariant wallet = QVariant::fromValue(original->resultWallet());
-                if (original->kind() == WalletOperationModel::Restore) { if (ok && kind == Kind::Imported) state->records.append(Entry{wallet}); return; }
-                if (original->kind() == WalletOperationModel::Migrate) {
+                if (original->kind() == WalletLifecycleOperation::Restore) { if (ok && kind == Kind::Imported) state->records.append(Entry{wallet}); return; }
+                if (original->kind() == WalletLifecycleOperation::Migrate) {
                     if ((kind == Kind::MigrationSucceeded && ok) || (kind == Kind::MigrationFailed && !ok)) state->records.append(Entry{});
                     return;
                 }
@@ -80,9 +80,9 @@ public:
                 const bool signer = original->creationKind() == walletcreation::Kind::ExternalSigner;
                 if ((kind == Kind::SignerOpened && signer) || (kind == Kind::Created && !signer)) state->records.append(Entry{wallet});
             });
-            QObject::connect(operation, &WalletOperationModel::changed, state->creation, [state, kind, original] {
+            QObject::connect(operation, &WalletLifecycleOperation::changed, state->creation, [state, kind, original] {
                 if (!original || kind != Kind::PassphraseRequired) return;
-                if (original->kind() == WalletOperationModel::Migrate && original->phase() == WalletOperationModel::AwaitingPassphrase)
+                if (original->kind() == WalletLifecycleOperation::Migrate && original->phase() == WalletLifecycleOperation::AwaitingPassphrase)
                     state->records.append(Entry{original->targetWalletId()});
             });
         };
@@ -95,7 +95,7 @@ public:
             state->last = operation;
             // A newly started operation starts from its own text; a refused
             // one, or a later change, replaces the shown error.
-            if (fresh && operation && operation->acceptedForDelivery()) { state->error = error; return; }
+            if (fresh && operation && operation->accepted()) { state->error = error; return; }
             if (error != state->error) { state->error = error; state->records.append(Entry{}); }
         });
         watch(creation->operation());
@@ -118,8 +118,8 @@ public:
 private:
     struct State {
         QPointer<WalletCreationController> creation;
-        QSet<const WalletOperationModel*> seen;
-        QPointer<WalletOperationModel> last;
+        QSet<const WalletLifecycleOperation*> seen;
+        QPointer<WalletLifecycleOperation> last;
         const QChar* error{nullptr};
         QList<Entry> records;
     };

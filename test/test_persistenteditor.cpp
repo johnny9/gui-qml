@@ -11,7 +11,7 @@ using persistentedit::Outcome;
 using persistentedit::CloseChoice;
 namespace {
 Editor Ready() { Editor editor{{"original-editor", "original-entity"}}; editor.observe({"base-a", "base-b"}, 1); return editor; }
-Editor::Receipt Saved(const Editor::Attempt& attempt) { return {attempt, Outcome::Saved, attempt.dirty, attempt.values, {}}; }
+Editor::SaveResult Saved(const Editor::Attempt& attempt) { return {attempt, Outcome::Saved, attempt.dirty, attempt.values, {}}; }
 }
 class PersistentEditorTests : public QObject {
     Q_OBJECT
@@ -45,7 +45,7 @@ private Q_SLOTS:
     {
         QFETCH(bool, newer_read); QFETCH(bool, successor);
         auto editor = Ready(); editor.edit(0, "saved-a"); auto attempt = editor.check(); QVERIFY(attempt);
-        QVERIFY(editor.validated(attempt->token, true)); attempt = editor.active();
+        QVERIFY(editor.validated(attempt->attempt_id, true)); attempt = editor.active();
         if (newer_read) editor.observe({"prewrite-external-a", "fresh-b"}, 50);
         if (successor) editor.edit(0, "successor-a");
         QVERIFY(editor.finished(Saved(*attempt)));
@@ -58,19 +58,19 @@ private Q_SLOTS:
     void causalPostwriteObservationCanExposeARealConflict()
     {
         auto editor = Ready(); editor.edit(0, "saved"); auto attempt = editor.check(); QVERIFY(attempt);
-        QVERIFY(editor.validated(attempt->token, true)); attempt = editor.active(); editor.edit(0, "successor");
-        auto receipt = Saved(*attempt); receipt.observed = Editor::Observation{{"external-after-write", "base-b"}, 2, attempt->token};
-        QVERIFY(editor.finished(receipt)); QCOMPARE(editor.base()[0], QString{"external-after-write"});
+        QVERIFY(editor.validated(attempt->attempt_id, true)); attempt = editor.active(); editor.edit(0, "successor");
+        auto save_result = Saved(*attempt); save_result.observed = Editor::ReadState{{"external-after-write", "base-b"}, 2, attempt->attempt_id};
+        QVERIFY(editor.finished(save_result)); QCOMPARE(editor.base()[0], QString{"external-after-write"});
         QCOMPARE(editor.draft()[0], QString{"successor"}); QVERIFY(editor.conflicts()[0]);
         QCOMPARE(editor.result()->values[0], QString{"saved"});
     }
     void mismatchedAttemptOrUnfencedReadCannotInstall()
     {
         auto editor = Ready(); editor.edit(0, "save"); auto attempt = editor.check(); QVERIFY(attempt);
-        QVERIFY(editor.validated(attempt->token, true)); attempt = editor.active();
+        QVERIFY(editor.validated(attempt->attempt_id, true)); attempt = editor.active();
         auto wrong = Saved(*attempt); wrong.attempt.identity.entity = "successor-entity";
         QVERIFY(!editor.finished(wrong)); QCOMPARE(editor.phase(), Phase::Saving);
-        wrong = Saved(*attempt); wrong.observed = Editor::Observation{{"read", "base-b"}, 2};
+        wrong = Saved(*attempt); wrong.observed = Editor::ReadState{{"read", "base-b"}, 2};
         QVERIFY(!editor.finished(wrong)); QVERIFY(editor.finished(Saved(*attempt)));
         QVERIFY(!editor.finished(Saved(*attempt)));
     }
@@ -81,12 +81,12 @@ private Q_SLOTS:
     void unknownNeverBecomesSuccessFromMatchingRead()
     {
         QFETCH(bool, partial); auto editor = Ready(); editor.edit(0, "save-a"); editor.edit(1, "save-b");
-        auto attempt = editor.check(); QVERIFY(attempt); QVERIFY(editor.validated(attempt->token, true)); attempt = editor.active();
-        auto receipt = Saved(*attempt); receipt.outcome = Outcome::Unknown; receipt.persisted.reset(); receipt.persisted[0] = partial;
-        QVERIFY(editor.finished(receipt)); QCOMPARE(editor.phase(), Phase::Uncertain); QVERIFY(editor.active());
+        auto attempt = editor.check(); QVERIFY(attempt); QVERIFY(editor.validated(attempt->attempt_id, true)); attempt = editor.active();
+        auto save_result = Saved(*attempt); save_result.outcome = Outcome::Unknown; save_result.persisted.reset(); save_result.persisted[0] = partial;
+        QVERIFY(editor.finished(save_result)); QCOMPARE(editor.phase(), Phase::Uncertain); QVERIFY(editor.active());
         editor.observe(attempt->values, 2); QVERIFY(!editor.canSave()); QVERIFY(editor.active());
         QCOMPARE(editor.result()->outcome, Outcome::Unknown); QCOMPARE(editor.result()->persisted[0], partial);
-        QVERIFY(editor.reconciled(Saved(*attempt))); QCOMPARE(editor.phase(), Phase::Editing); QVERIFY(!editor.dirty());
+        QVERIFY(editor.rechecked(Saved(*attempt))); QCOMPARE(editor.phase(), Phase::Editing); QVERIFY(!editor.dirty());
     }
     void retireIsIdempotentAndPreservesAdmittedOutcome_data()
     {
@@ -95,9 +95,9 @@ private Q_SLOTS:
     void retireIsIdempotentAndPreservesAdmittedOutcome()
     {
         QFETCH(bool, unknown); auto editor = Ready(); editor.edit(0, "save"); auto attempt = editor.check(); QVERIFY(attempt);
-        QVERIFY(editor.validated(attempt->token, true)); attempt = editor.active();
-        if (unknown) { auto receipt = Saved(*attempt); receipt.outcome = Outcome::Unknown; receipt.persisted.reset(); QVERIFY(editor.finished(receipt)); }
-        editor.retire(); editor.retire(); QVERIFY(editor.active()); QVERIFY(!editor.edit(0, "late"));
+        QVERIFY(editor.validated(attempt->attempt_id, true)); attempt = editor.active();
+        if (unknown) { auto save_result = Saved(*attempt); save_result.outcome = Outcome::Unknown; save_result.persisted.reset(); QVERIFY(editor.finished(save_result)); }
+        editor.dispose(); editor.dispose(); QVERIFY(editor.active()); QVERIFY(!editor.edit(0, "late"));
         QVERIFY(editor.finished(Saved(*attempt))); QCOMPARE(editor.phase(), Phase::Closed); QVERIFY(editor.result()->persisted[0]);
         QVERIFY(editor.requestClose()); QVERIFY(editor.requestClose());
     }
@@ -110,21 +110,21 @@ private Q_SLOTS:
     {
         QFETCH(int, change); auto editor = Ready(); editor.edit(0, "draft");
         if (change == 2) editor.observe({"external", "base-b"}, 2);
-        QVERIFY(!editor.requestClose()); const auto token = editor.closeToken();
-        QVERIFY(!editor.requestClose()); QCOMPARE(editor.closeToken(), token);
+        QVERIFY(!editor.requestClose()); const auto attempt_id = editor.closePromptId();
+        QVERIFY(!editor.requestClose()); QCOMPARE(editor.closePromptId(), attempt_id);
         if (change == 0) editor.edit(0, "successor");
         if (change == 1) editor.observe({"external", "base-b"}, 2);
         if (change == 2) editor.resolve(0, true);
-        QVERIFY(editor.closeToken() != token); QVERIFY(!editor.answerClose(token, CloseChoice::Discard));
-        QVERIFY(editor.dirty()); QVERIFY(editor.answerClose(editor.closeToken(), CloseChoice::KeepEditing));
-        QVERIFY(!editor.closeQuestion()); QVERIFY(editor.dirty());
+        QVERIFY(editor.closePromptId() != attempt_id); QVERIFY(!editor.answerClose(attempt_id, CloseChoice::Discard));
+        QVERIFY(editor.dirty()); QVERIFY(editor.answerClose(editor.closePromptId(), CloseChoice::KeepEditing));
+        QVERIFY(!editor.hasClosePrompt()); QVERIFY(editor.dirty());
     }
     void failedSaveKeepsDraftAndValidationRejectsStaleCheck()
     {
         auto editor = Ready(); editor.edit(0, "attempt"); auto attempt = editor.check(); QVERIFY(attempt);
-        editor.edit(0, "successor"); QVERIFY(!editor.validated(attempt->token, true));
+        editor.edit(0, "successor"); QVERIFY(!editor.validated(attempt->attempt_id, true));
         QCOMPARE(editor.result()->outcome, Outcome::Rejected); QCOMPARE(editor.draft()[0], QString{"successor"});
-        attempt = editor.check(); QVERIFY(attempt); QVERIFY(editor.validated(attempt->token, true)); attempt = editor.active();
+        attempt = editor.check(); QVERIFY(attempt); QVERIFY(editor.validated(attempt->attempt_id, true)); attempt = editor.active();
         QVERIFY(editor.finished({*attempt, Outcome::Failed, {}, {}, {}}));
         QCOMPARE(editor.draft()[0], QString{"successor"}); QCOMPARE(editor.base()[0], QString{"base-a"}); QVERIFY(editor.canSave());
     }
@@ -132,18 +132,18 @@ private Q_SLOTS:
     {
         auto editor = Ready(); editor.edit(0, "mine"); QVERIFY(!editor.requestClose());
         editor.observe({"external", "base-b"}, 2); // A conflict keeps the save from starting.
-        QVERIFY(editor.answerClose(editor.closeToken(), CloseChoice::Save)); QVERIFY(!editor.check());
+        QVERIFY(editor.answerClose(editor.closePromptId(), CloseChoice::Save)); QVERIFY(!editor.check());
         QVERIFY(editor.resolve(0, true));
-        auto attempt = editor.check(); QVERIFY(attempt); QVERIFY(editor.validated(attempt->token, true)); attempt = editor.active();
+        auto attempt = editor.check(); QVERIFY(attempt); QVERIFY(editor.validated(attempt->attempt_id, true)); attempt = editor.active();
         QVERIFY(editor.finished(Saved(*attempt)));
         QCOMPARE(editor.phase(), Phase::Editing); QVERIFY(!editor.dirty());
     }
     void refusedSaveKeepsTheCloseOfASaveInFlight()
     {
         auto editor = Ready(); editor.edit(0, "mine"); QVERIFY(!editor.requestClose());
-        QVERIFY(editor.answerClose(editor.closeToken(), CloseChoice::Save));
+        QVERIFY(editor.answerClose(editor.closePromptId(), CloseChoice::Save));
         auto attempt = editor.check(); QVERIFY(attempt); QVERIFY(!editor.check());
-        QVERIFY(editor.validated(attempt->token, true)); QVERIFY(!editor.check()); attempt = editor.active();
+        QVERIFY(editor.validated(attempt->attempt_id, true)); QVERIFY(!editor.check()); attempt = editor.active();
         QVERIFY(editor.finished(Saved(*attempt))); QCOMPARE(editor.phase(), Phase::Closed);
     }
     void saveAndCloseOwnsOriginalResultWithoutClosingSuccessor_data()
@@ -153,8 +153,8 @@ private Q_SLOTS:
     void saveAndCloseOwnsOriginalResultWithoutClosingSuccessor()
     {
         QFETCH(int, schedule); auto editor = Ready(); editor.edit(0, "attempt"); QVERIFY(!editor.requestClose());
-        QVERIFY(editor.answerClose(editor.closeToken(), CloseChoice::Save)); auto attempt = editor.check(); QVERIFY(attempt);
-        QVERIFY(editor.validated(attempt->token, true)); attempt = editor.active();
+        QVERIFY(editor.answerClose(editor.closePromptId(), CloseChoice::Save)); auto attempt = editor.check(); QVERIFY(attempt);
+        QVERIFY(editor.validated(attempt->attempt_id, true)); attempt = editor.active();
         QVERIFY(!editor.discard()); QVERIFY(!editor.requestClose());
         if (schedule == 2) editor.edit(0, "successor");
         auto result = Saved(*attempt); if (schedule == 1) { result.outcome = Outcome::Failed; result.persisted.reset(); }

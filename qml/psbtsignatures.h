@@ -9,12 +9,12 @@ class PartiallySignedTransaction;
 namespace psbtsignatures {
 enum class Status { Unknown, Valid, Invalid };
 // Verify against supplied prevouts. Callers establish their authenticity before
-// treating these signatures as authority for an immutable transaction review.
+// treating these signatures as source of truth for an immutable transaction review.
 bool VerifyFinalizedInputs(const PartiallySignedTransaction& document, bool require_all);
 // Unknown means required script/execution context is unavailable. It never
-// grants permission to install signatures or submit a transaction.
+// requests permission to install signatures or submit a transaction.
 Status VerifyPartialInputs(const PartiallySignedTransaction& document);
-// Existing imported fields are preserved without acquiring new authority.
+// Existing imported fields are preserved without acquiring new source of truth.
 // Validate additions/replacements while always checking finalized scripts.
 Status VerifyContributions(const PartiallySignedTransaction& original, const PartiallySignedTransaction& returned);
 // True when every signature and requested sighash type commits to all inputs

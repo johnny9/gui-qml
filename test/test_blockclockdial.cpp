@@ -36,12 +36,12 @@ const QList<QColor> CONFIRMATION_COLORS{
 
 struct DialWork {
     ManualStartupExecution worker;
-    ManualStartupExecution retirement;
+    ManualStartupExecution cleanup_queue;
     std::deque<std::function<void()>> publications;
     const std::shared_ptr<execution::SerialQueue> utility =
-        std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Lane::Utility));
-    PresentationServices services{{[this](auto publish) { publications.push_back(std::move(publish)); },
-        [this](auto release) { return retirement.outcomes.post(std::move(release)); }, {}, utility}};
+        std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+    UiServices services{{[this](auto publish) { publications.push_back(std::move(publish)); },
+        [this](auto release) { return cleanup_queue.outcomes.post(std::move(release)); }, {}, utility}};
 
     void publish()
     {
@@ -54,14 +54,14 @@ struct DialWork {
 
     void settle()
     {
-        for (int turn = 0; turn < 32 && (!worker.quiescent() || !retirement.quiescent() || !publications.empty()); ++turn) {
+        for (int turn = 0; turn < 32 && (!worker.quiescent() || !cleanup_queue.quiescent() || !publications.empty()); ++turn) {
             worker.drain();
-            retirement.drain();
+            cleanup_queue.drain();
             publish();
         }
     }
 
-    bool quiescent() const { return worker.quiescent() && retirement.quiescent() && publications.empty(); }
+    bool quiescent() const { return worker.quiescent() && cleanup_queue.quiescent() && publications.empty(); }
 };
 
 class TestableBlockClockDial : public BlockClockDial
@@ -192,16 +192,16 @@ private Q_SLOTS:
 private:
     std::unique_ptr<execution::Executor> m_executor;
     std::shared_ptr<execution::SerialQueue> m_utility;
-    std::unique_ptr<PresentationServices> m_services;
+    std::unique_ptr<UiServices> m_services;
 };
 
 void BlockClockDialTests::initTestCase()
 {
     m_executor = std::make_unique<execution::Executor>(execution::Executor::Config{});
-    m_utility = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Lane::Utility));
-    const auto retirement = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Lane::Utility));
-    m_services = std::make_unique<PresentationServices>(PresentationServices::Ports{
-        {}, [retirement](auto value) { return retirement->post(std::move(value)); }, {}, m_utility});
+    m_utility = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility));
+    const auto cleanup_queue = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility));
+    m_services = std::make_unique<UiServices>(UiServices::Callbacks{
+        {}, [cleanup_queue](auto value) { return cleanup_queue->post(std::move(value)); }, {}, m_utility});
 }
 void BlockClockDialTests::cleanupTestCase()
 {
@@ -209,7 +209,7 @@ void BlockClockDialTests::cleanupTestCase()
     m_services->close();
     m_utility->whenDrained([drained] { *drained = true; });
     QTRY_VERIFY(drained->load());
-    QTRY_COMPARE(m_services->pendingRetirements(), size_t{0});
+    QTRY_COMPARE(m_services->pendingCleanups(), size_t{0});
     m_services.reset();
     m_utility.reset();
     m_executor->stopAndJoin();
@@ -230,7 +230,7 @@ void BlockClockDialTests::manualRendererCoalescesLatestViewportAndRejectsLatePub
     QCOMPARE(dial.renderedPixelSize(), QSize(240, DIAL_SIZE));
     const QList<qreal> expected{0.25, 0.5, 0.5}; QCOMPARE(dial.blockTimeFractions(), expected);
     dial.setWidth(241);
-    const auto active = fixture.worker.take(execution::Lane::Utility); QVERIFY(active);
+    const auto active = fixture.worker.take(execution::Queue::Utility); QVERIFY(active);
     for (int width = 242; width < 400; ++width) dial.setWidth(width);
     QVERIFY(fixture.worker.quiescent());
     active();
@@ -240,18 +240,18 @@ void BlockClockDialTests::manualRendererCoalescesLatestViewportAndRejectsLatePub
     dial.setWidth(400); fixture.worker.drain(); dial.close();
     const int before = changes.count(); fixture.settle();
     QCOMPARE(changes.count(), before); QVERIFY(fixture.quiescent());
-    QCOMPARE(fixture.services.pendingRetirements(), size_t{0});
+    QCOMPARE(fixture.services.pendingCleanups(), size_t{0});
 }
 void BlockClockDialTests::servicesCloseTheirDials()
 {
     ManualStartupExecution worker;
-    const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Lane::Utility));
-    const auto retirement = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Lane::Utility));
+    const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+    const auto cleanup_queue = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     std::deque<std::function<void()>> publications, retries;
     const auto publish_all = [&] { while (!publications.empty()) { auto publish = std::move(publications.front()); publications.pop_front(); publish(); } };
     const auto reject_retirement = std::make_shared<bool>(false);
-    PresentationServices services{{[&](auto publish) { publications.push_back(std::move(publish)); },
-        [retirement, reject_retirement](auto release) { return !*reject_retirement && retirement->post(std::move(release)); },
+    UiServices services{{[&](auto publish) { publications.push_back(std::move(publish)); },
+        [cleanup_queue, reject_retirement](auto release) { return !*reject_retirement && cleanup_queue->post(std::move(release)); },
         [&](auto retry) { retries.push_back(std::move(retry)); }, utility}};
     BlockClockDial dial{&services};
     QCOMPARE(dial.services(), &services);
@@ -267,11 +267,11 @@ void BlockClockDialTests::servicesCloseTheirDials()
 
     bool drained{false};
     QObject receiver;
-    services.whenRetired(&receiver, [&] { drained = true; });
+    services.whenClosed(&receiver, [&] { drained = true; });
     worker.drain(); // Finish the closed work queue while cleanup is still refused.
     QCoreApplication::processEvents();
     QVERIFY(!drained);
-    QVERIFY(services.pendingRetirements() > 0);
+    QVERIFY(services.pendingCleanups() > 0);
     QVERIFY(!retries.empty());
     const auto retry = [&] { auto next = std::move(retries.front()); retries.pop_front(); next(); };
     *reject_retirement = false;
@@ -281,7 +281,7 @@ void BlockClockDialTests::servicesCloseTheirDials()
     QVERIFY(!retries.empty());
     retry();
     QVERIFY(drained);
-    QCOMPARE(services.pendingRetirements(), size_t{0});
+    QCOMPARE(services.pendingCleanups(), size_t{0});
     // A dial given closed services starts closed and queues no background work.
     BlockClockDial late{&services};
     ConfigureSyncedDial(late, 0.75, {0.5});
@@ -320,7 +320,7 @@ void BlockClockDialTests::invalidPenGeometryReportsNativeFailureAndRecovers()
     dial.setPenWidth(12); fixture.settle();
     QVERIFY(dial.renderError().isEmpty()); QVERIFY(dial.renderAvailable());
     dial.close(); fixture.settle(); QVERIFY(fixture.quiescent());
-    QCOMPARE(fixture.services.pendingRetirements(), size_t{0});
+    QCOMPARE(fixture.services.pendingCleanups(), size_t{0});
 }
 void BlockClockDialTests::heldEarlierFailureKeepsNewerRenderPending()
 {
@@ -334,7 +334,7 @@ void BlockClockDialTests::heldEarlierFailureKeepsNewerRenderPending()
     fixture.worker.drain(); fixture.publish();
     QVERIFY(!dial.renderPending()); QVERIFY(!dial.renderError().isEmpty());
     dial.close(); fixture.settle(); QVERIFY(fixture.quiescent());
-    QCOMPARE(fixture.services.pendingRetirements(), size_t{0});
+    QCOMPARE(fixture.services.pendingCleanups(), size_t{0});
 }
 void BlockClockDialTests::oversizedViewportUsesBoundedRasterWithoutDroppingBlocks()
 {

@@ -360,7 +360,7 @@ TestCase {
     }
 
     function test_retired_popup_resolves_only_its_original_prompt() {
-        nodeModel.setRuntimeDialogForTest("Original", "Retiring question", DialogButtonBox.Ok, true)
+        nodeModel.setRuntimeDialogForTest("Original", "Closing question", DialogButtonBox.Ok, true)
         const original = nodeModel.runtimePrompt
         const popup = runtimeDialogComponent.createObject(testWindow.contentItem, {prompt: original})
         verify(popup !== null)

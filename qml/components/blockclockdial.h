@@ -5,9 +5,9 @@
 #ifndef BITCOIN_QML_COMPONENTS_BLOCKCLOCKDIAL_H
 #define BITCOIN_QML_COMPONENTS_BLOCKCLOCKDIAL_H
 
-#include <qml/blockclockprojection.h>
-#include <qml/guipresentation.h>
-#include <qml/presentationservices.h>
+#include <qml/blockclocksnapshot.h>
+#include <qml/guithread.h>
+#include <qml/uiservices.h>
 #include <QPointer>
 #include <QQuickPaintedItem>
 #include <QVariant>
@@ -55,16 +55,16 @@ class BlockClockDial : public QQuickPaintedItem
     Q_PROPERTY(QColor backgroundColor READ backgroundColor WRITE setBackgroundColor)
     Q_PROPERTY(QList<QColor> confirmationColors READ confirmationColors WRITE setConfirmationColors )
     Q_PROPERTY(QColor timeTickColor READ timeTickColor WRITE setTimeTickColor)
-    Q_PROPERTY(PresentationServices* services READ services WRITE setServices NOTIFY servicesChanged)
+    Q_PROPERTY(UiServices* services READ services WRITE setServices NOTIFY servicesChanged)
 
 public:
     explicit BlockClockDial(QQuickItem * parent = nullptr);
-    BlockClockDial(PresentationServices* services, QQuickItem* parent = nullptr);
+    BlockClockDial(UiServices* services, QQuickItem* parent = nullptr);
     ~BlockClockDial() override;
-    PresentationServices* services() const { return m_presentation; }
+    UiServices* services() const { return m_display; }
     /** Background rendering uses the first services assigned; the dial closes
      * when they close. Without services it reports rendering as unavailable. */
-    void setServices(PresentationServices* services);
+    void setServices(UiServices* services);
     void close();
     Q_INVOKABLE void retryRendering();
     void paint(QPainter * painter) override;
@@ -144,17 +144,17 @@ private:
     void invalidateSyncedGradient();
     qreal decrementGradientAngle(qreal angle) const;
     qreal getTargetAnimationAngle() const;
-    bool presentationActive() const;
+    bool displayActive() const;
     void requestRepaint();
     void advanceAnimation();
     void syncAnimationState();
     void connectWindowVisibility();
 
     qreal m_current_time_fraction{0.0};
-    QPointer<PresentationServices> m_presentation;
-    presentation::Post m_post;
-    execution::SnapshotQuery<std::shared_ptr<const Frame>>::Post m_observation_post;
-    PresentationServices::RetireValue m_retire_value;
+    QPointer<UiServices> m_display;
+    guithread::Post m_post;
+    execution::SnapshotQuery<std::shared_ptr<const Frame>>::Post m_status_post;
+    UiServices::CleanupValue m_cleanup_value;
     std::shared_ptr<Native> m_native;
     std::shared_ptr<execution::SnapshotQuery<std::shared_ptr<const Frame>>> m_query;
     std::shared_ptr<const Input> m_input;
@@ -170,7 +170,7 @@ private:
     bool m_animate_dial{true};
     bool m_rendering_active{true};
     bool m_component_complete{false};
-    bool m_presentation_was_active{false};
+    bool m_display_was_active{false};
     int m_connecting_animation_delay_ms{5000};
     bool m_show_time_ticks{true};
     bool m_show_block_segments{true};

@@ -4,7 +4,7 @@
 
 #include <qml/walletlifecycle.h>
 #include <qml/walletopening.h>
-#include <qml/walletpublication.h>
+#include <qml/walletloading.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/mockwallet.h>
 #include <test/mocks/walletsession.h>
@@ -26,13 +26,13 @@
 #include <thread>
 
 namespace {
-using execution::Lane;
-using walletlife::Publication;
+using execution::Queue;
+using walletlifecycle::UpdateKind;
 
 struct Probe {
-    std::optional<Lane> lane;
-    std::vector<std::pair<std::string, std::optional<Lane>>> names, destroyed;
-    std::vector<std::optional<Lane>> registrations, captures, disconnects, unload_subscriptions, unload_disconnects;
+    std::optional<Queue> queue_kind;
+    std::vector<std::pair<std::string, std::optional<Queue>>> names, destroyed;
+    std::vector<std::optional<Queue>> registrations, captures, disconnects, unload_subscriptions, unload_disconnects;
     std::function<void()> during_name;
     std::vector<size_t> destroyed_before_disconnect;
 };
@@ -41,76 +41,76 @@ class TrackedWallet final : public StubWallet
 {
 public:
     std::unique_ptr<interfaces::Handler> handleUnload(UnloadFn) override {
-        m_probe->unload_subscriptions.push_back(m_probe->lane);
-        return interfaces::MakeCleanupHandler([probe = m_probe] { probe->unload_disconnects.push_back(probe->lane); });
+        m_probe->unload_subscriptions.push_back(m_probe->queue_kind);
+        return interfaces::MakeCleanupHandler([probe = m_probe] { probe->unload_disconnects.push_back(probe->queue_kind); });
     }
     TrackedWallet(std::shared_ptr<Probe> probe, std::string name) : m_probe(std::move(probe)), m_name(std::move(name)) {}
-    ~TrackedWallet() override { m_probe->destroyed.emplace_back(m_name, m_probe->lane); }
-    std::string getWalletName() override { m_probe->names.emplace_back(m_name, m_probe->lane); if (m_probe->during_name) std::exchange(m_probe->during_name, {})(); return m_name; }
+    ~TrackedWallet() override { m_probe->destroyed.emplace_back(m_name, m_probe->queue_kind); }
+    std::string getWalletName() override { m_probe->names.emplace_back(m_name, m_probe->queue_kind); if (m_probe->during_name) std::exchange(m_probe->during_name, {})(); return m_name; }
 private:
     const std::shared_ptr<Probe> m_probe;
     const std::string m_name;
 };
 
 struct Fixture {
-    explicit Fixture(std::function<uint64_t()> ingress_stamp = {})
+    explicit Fixture(std::function<uint64_t()> incoming_stamp = {})
     {
         const auto capture = [this] {
-            probe->captures.push_back(probe->lane);
+            probe->captures.push_back(probe->queue_kind);
             if (capture_failure) throw std::runtime_error("synthetic capture failure");
             if (during_capture) during_capture();
             std::vector<std::unique_ptr<interfaces::Wallet>> wallets;
             if (invalid_snapshot) { wallets.emplace_back(); return wallets; }
-            wallets.reserve(catalog.size());
-            for (const auto& name : catalog) wallets.push_back(wallet(name));
+            wallets.reserve(wallet_list.size());
+            for (const auto& name : wallet_list) wallets.push_back(wallet(name));
             return wallets;
         };
-        owner = std::make_shared<walletlife::LoadSubscription>(&executor,
-            [this](walletlife::LoadSubscription::Callback fn) {
-                probe->registrations.push_back(probe->lane);
+        owner = std::make_shared<walletlifecycle::LoadSubscription>(&executor,
+            [this](walletlifecycle::LoadSubscription::Callback fn) {
+                probe->registrations.push_back(probe->queue_kind);
                 callback = std::move(fn);
                 if (during_registration) during_registration();
                 if (registration_missing) return std::unique_ptr<interfaces::Handler>{};
                 return interfaces::MakeCleanupHandler([this] {
-                    probe->disconnects.push_back(probe->lane);
+                    probe->disconnects.push_back(probe->queue_kind);
                     probe->destroyed_before_disconnect.push_back(probe->destroyed.size());
                 });
-            }, capture, [this](walletlife::Update update) { publications.push_back(update); }, std::move(ingress_stamp));
+            }, capture, [this](walletlifecycle::Update update) { publications.push_back(update); }, std::move(incoming_stamp));
     }
     ~Fixture()
     {
-        if (owner) owner->retire();
+        if (owner) owner->dispose();
         drain();
         executor.stopAndJoin();
     }
     std::unique_ptr<interfaces::Wallet> wallet(const std::string& name) { return std::make_unique<TrackedWallet>(probe, name); }
 
     struct Turn {
-        Lane lane;
+        Queue queue_kind;
         uint64_t id;
         std::function<void()> work;
     };
 
-    bool step(Lane lane)
+    bool step(Queue queue_kind)
     {
         std::function<void()> work;
         {
             std::lock_guard lock{mutex};
-            auto& pending = turns(lane);
+            auto& pending = turns(queue_kind);
             if (pending.empty()) return false;
             auto turn = std::move(pending.front());
             pending.pop_front();
             trace.push_back("run:" + util::ToString(turn.id));
             work = std::move(turn.work);
         }
-        const auto previous = std::exchange(probe->lane, lane);
-        const auto restore = qScopeGuard([&] { probe->lane = previous; });
-        auto& before_work = lane == Lane::Core ? before_core : before_utility;
+        const auto previous = std::exchange(probe->queue_kind, queue_kind);
+        const auto restore = qScopeGuard([&] { probe->queue_kind = previous; });
+        auto& before_work = queue_kind == Queue::Core ? before_core : before_utility;
         if (before_work) std::exchange(before_work, {})();
         work();
         return true;
     }
-    void drain() { while (step(Lane::Core) || step(Lane::Utility)) {} }
+    void drain() { while (step(Queue::Core) || step(Queue::Utility)) {} }
     bool quiescent() { return pendingCount() == 0; }
     size_t pendingCount()
     {
@@ -124,19 +124,19 @@ struct Fixture {
         for (const auto* turns : {&core, &utility}) {
             if (turns->empty()) continue;
             const auto& turn = turns->front();
-            const int phase = turn.lane == Lane::Core ? 0 : 1;
-            heads.push_back({{"kind", "turn"}, {"lane", static_cast<int>(turn.lane)},
+            const int phase = turn.queue_kind == Queue::Core ? 0 : 1;
+            heads.push_back({{"kind", "turn"}, {"lane", static_cast<int>(turn.queue_kind)},
                 {"phase", phase}, {"task", QString::number(static_cast<qulonglong>(turn.id))}});
         }
         return heads;
     }
     void notify(const std::string& name)
     {
-        const auto previous = std::exchange(probe->lane, Lane::Core);
+        const auto previous = std::exchange(probe->queue_kind, Queue::Core);
         callback(wallet(name));
-        probe->lane = previous;
+        probe->queue_kind = previous;
     }
-    int count(Publication kind) const
+    int count(UpdateKind kind) const
     {
         return std::count_if(publications.begin(), publications.end(), [kind](auto update) { return update.kind == kind; });
     }
@@ -147,26 +147,26 @@ struct Fixture {
     bool reject_core{false};
     std::function<void()> before_core, before_utility, after_core_dispatch;
 
-    std::deque<Turn>& turns(Lane lane) { return lane == Lane::Core ? core : utility; }
+    std::deque<Turn>& turns(Queue queue_kind) { return queue_kind == Queue::Core ? core : utility; }
 
-    execution::Executor executor{[this](Lane lane, execution::UtilityWorker, std::function<void()> work) {
+    execution::Executor executor{[this](Queue queue_kind, execution::UtilityWorker, std::function<void()> work) {
         bool accept;
         {
             std::lock_guard lock{mutex};
             const auto id = ++next_turn;
-            accept = lane != Lane::Core || !std::exchange(reject_core, false);
+            accept = queue_kind != Queue::Core || !std::exchange(reject_core, false);
             trace.push_back(std::string{accept ? "post:" : "reject:"} + util::ToString(id));
-            if (accept) turns(lane).push_back({lane, id, std::move(work)});
+            if (accept) turns(queue_kind).push_back({queue_kind, id, std::move(work)});
         }
-        if (lane == Lane::Core && after_core_dispatch) std::exchange(after_core_dispatch, {})();
+        if (queue_kind == Queue::Core && after_core_dispatch) std::exchange(after_core_dispatch, {})();
         return accept;
     }};
     std::shared_ptr<Probe> probe{std::make_shared<Probe>()};
-    std::shared_ptr<walletlife::LoadSubscription> owner;
-    walletlife::LoadSubscription::Callback callback;
+    std::shared_ptr<walletlifecycle::LoadSubscription> owner;
+    walletlifecycle::LoadSubscription::Callback callback;
     std::function<void()> during_registration, during_capture;
-    std::vector<std::string> catalog;
-    std::vector<walletlife::Update> publications;
+    std::vector<std::string> wallet_list;
+    std::vector<walletlifecycle::Update> publications;
     bool capture_failure{false}, registration_missing{false}, invalid_snapshot{false};
 };
 
@@ -175,7 +175,7 @@ struct Fixture {
 struct ScheduleRun {
     QJsonArray script;
     QString error;
-    int ready{0}, failed{0}, retired{0}, registrations{0}, disconnects{0};
+    int ready{0}, failed{0}, disposed{0}, registrations{0}, disconnects{0};
     std::vector<int> effects, outcomes;
     bool quiescent{false}, backend_off_gui{true};
     std::vector<std::string> transport;
@@ -186,13 +186,13 @@ ScheduleRun RunLifecycleSchedule(uint32_t seed, bool inline_callback, bool captu
 {
     Fixture f;
     ScheduleRun result;
-    f.catalog = {"DO_NOT_TRACE_schedule_wallet"};
+    f.wallet_list = {"DO_NOT_TRACE_schedule_wallet"};
     f.capture_failure = capture_failure;
     if (inline_callback) f.during_registration = [&] { f.notify("DO_NOT_TRACE_inline_callback"); };
     if (!f.owner->start()) { result.error = QStringLiteral("initial submitted refused"); return result; }
-    auto effects = f.executor.makeQueue(Lane::Core);
-    auto outcomes = f.executor.makeQueue(Lane::Utility);
-    const auto finish = qScopeGuard([&] { f.owner->retire(); f.drain(); });
+    auto effects = f.executor.makeQueue(Queue::Core);
+    auto outcomes = f.executor.makeQueue(Queue::Utility);
+    const auto finish = qScopeGuard([&] { f.owner->dispose(); f.drain(); });
     for (int value : {1, 2}) {
         if (!effects.post([&, value] {
             result.effects.push_back(value);
@@ -201,27 +201,27 @@ ScheduleRun RunLifecycleSchedule(uint32_t seed, bool inline_callback, bool captu
             result.error = QStringLiteral("independent Core submission refused"); return result;
         }
     }
-    auto utility = f.executor.makeQueue(Lane::Utility);
+    auto utility = f.executor.makeQueue(Queue::Utility);
     if (!utility.post([] {})) {
         result.error = QStringLiteral("independent Utility submission refused"); return result;
     }
-    std::unique_ptr<walletlife::LoadSubscription::Handoff> handoff;
+    std::unique_ptr<walletlifecycle::LoadSubscription::PendingLoad> pending;
     bool closed{false}, claimed{false}, notified{false};
     // This guard releases a retained handoff BEFORE Fixture's destructor drains.
-    const auto release = qScopeGuard([&] { handoff.reset(); });
+    const auto release = qScopeGuard([&] { pending.reset(); });
     const auto candidates = [&] {
         auto choices = f.pendingHeads();
         if (!closed) {
             choices.push_back({{"kind", "close"}});
             if (f.callback && !notified) choices.push_back({{"kind", "notify"}});
-            if (!claimed && f.count(Publication::Ready)) choices.push_back({{"kind", "claim"}});
+            if (!claimed && f.count(UpdateKind::Ready)) choices.push_back({{"kind", "claim"}});
         }
-        if (handoff) choices.push_back({{"kind", "release"}});
+        if (pending) choices.push_back({{"kind", "release"}});
         return choices;
     };
     constexpr size_t MAX_STEPS{96};
     for (size_t step{0}; step < MAX_STEPS; ++step) {
-        if (closed && !handoff && f.quiescent()) break;
+        if (closed && !pending && f.quiescent()) break;
         auto choices = candidates();
         if (choices.empty()) { result.error = QStringLiteral("nonquiescent state has no legal turn"); break; }
         QJsonObject action;
@@ -243,48 +243,48 @@ ScheduleRun RunLifecycleSchedule(uint32_t seed, bool inline_callback, bool captu
         result.script.append(action);
         const auto kind = action.value("kind").toString();
         if (kind == "turn") {
-            if (!f.step(static_cast<Lane>(action.value("lane").toInt()))) {
+            if (!f.step(static_cast<Queue>(action.value("lane").toInt()))) {
                 result.error = QStringLiteral("selected legal turn did not execute"); break;
             }
         } else if (kind == "close") {
             closed = true;
-            f.owner->retire();
+            f.owner->dispose();
         } else if (kind == "notify") {
             notified = true;
             f.notify("DO_NOT_TRACE_queued_callback");
         } else if (kind == "claim") {
             claimed = true;
-            handoff = f.owner->takeInitial();
-            if (!handoff) { result.error = QStringLiteral("ready original handoff was unavailable"); break; }
+            pending = f.owner->takeInitial();
+            if (!pending) { result.error = QStringLiteral("ready original handoff was unavailable"); break; }
         } else if (kind == "release") {
-            handoff.reset();
+            pending.reset();
         }
-        if (closed && handoff && !f.probe->disconnects.empty()) {
+        if (closed && pending && !f.probe->disconnects.empty()) {
             result.error = QStringLiteral("parent disconnected before original presentation lease retired"); break;
         }
     }
     if (result.error.isEmpty() && replay && result.script.size() != replay->size())
         result.error = QStringLiteral("record contains actions after quiescence");
-    result.quiescent = closed && !handoff && f.quiescent();
+    result.quiescent = closed && !pending && f.quiescent();
     if (result.error.isEmpty() && !result.quiescent) result.error = QStringLiteral("bounded schedule did not quiesce");
-    result.ready = f.count(Publication::Ready); result.failed = f.count(Publication::Failed);
-    result.retired = f.count(Publication::Retired);
+    result.ready = f.count(UpdateKind::Ready); result.failed = f.count(UpdateKind::Failed);
+    result.disposed = f.count(UpdateKind::Closed);
     result.registrations = static_cast<int>(f.probe->registrations.size());
     result.disconnects = static_cast<int>(f.probe->disconnects.size());
     for (const auto& entry : f.probe->destroyed)
-        result.backend_off_gui &= entry.second == Lane::Core || entry.second == Lane::Utility;
-    for (const auto& lane : f.probe->disconnects) result.backend_off_gui &= lane == Lane::Utility;
+        result.backend_off_gui &= entry.second == Queue::Core || entry.second == Queue::Utility;
+    for (const auto& queue_kind : f.probe->disconnects) result.backend_off_gui &= queue_kind == Queue::Utility;
     result.transport = f.trace;
     return result;
 }
 
 struct PhysicalProbe {
     QThread* gui{QThread::currentThread()};
-    QSemaphore entered, release, ready, retired, initial_disposed, changed;
+    QSemaphore entered, release, ready, disposed, initial_disposed, changed;
     std::atomic_bool registration_off_gui{false}, metadata_off_gui{true}, destruction_off_gui{true}, notification_off_gui{true};
     std::atomic_int captures{0}, disconnects{0}, destroyed{0}, gui_publications{0};
     std::atomic_bool disconnect_off_gui{false}, drained{false}, heartbeat{false};
-    walletlife::LoadSubscription::Callback callback;
+    walletlifecycle::LoadSubscription::Callback callback;
 };
 
 class PhysicalWallet final : public StubWallet
@@ -329,7 +329,7 @@ private Q_SLOTS:
         qInfo().noquote() << QJsonDocument{QJsonObject{{"seed", static_cast<qint64>(seed)},
             {"inline_callback", inline_callback}, {"script", first.script}}}.toJson(QJsonDocument::Compact);
         QVERIFY2(first.error.isEmpty(), qPrintable(first.error)); QVERIFY(first.quiescent);
-        QCOMPARE(first.retired, 1); QCOMPARE(first.disconnects, first.registrations);
+        QCOMPARE(first.disposed, 1); QCOMPARE(first.disconnects, first.registrations);
         QVERIFY(first.backend_off_gui); QCOMPARE(first.failed, 0); QVERIFY(first.ready <= 1);
         QCOMPARE(first.effects, std::vector<int>({1, 2})); QCOMPARE(first.outcomes, std::vector<int>({1, 2}));
         for (const auto& event : first.transport) QVERIFY(event.find("DO_NOT_TRACE") == std::string::npos);
@@ -339,7 +339,7 @@ private Q_SLOTS:
         const auto again = RunLifecycleSchedule(0, inline_callback, false, recorded);
         QVERIFY2(again.error.isEmpty(), qPrintable(again.error)); QCOMPARE(again.script, first.script);
         QCOMPARE(again.transport, first.transport); QCOMPARE(again.ready, first.ready);
-        QCOMPARE(again.retired, 1); QCOMPARE(again.disconnects, first.disconnects);
+        QCOMPARE(again.disposed, 1); QCOMPARE(again.disconnects, first.disconnects);
         QCOMPARE(again.effects, first.effects); QCOMPARE(again.outcomes, first.outcomes);
         QVERIFY(again.backend_off_gui); QVERIFY(again.quiescent);
     }
@@ -354,7 +354,7 @@ private Q_SLOTS:
             if (candidate.error.isEmpty() && candidate.failed == 1) { failure = std::move(candidate); break; }
         }
         QVERIFY(failure); QVERIFY(failure->quiescent); QCOMPARE(failure->ready, 0);
-        QCOMPARE(failure->retired, 1); QCOMPARE(failure->disconnects, failure->registrations);
+        QCOMPARE(failure->disposed, 1); QCOMPARE(failure->disconnects, failure->registrations);
         QVERIFY(failure->backend_off_gui);
         qInfo().noquote() << QJsonDocument{QJsonObject{{"producer", "capture-exception"},
             {"failed_oracle", "ready-count-equals-one"}, {"script", failure->script}}}.toJson(QJsonDocument::Compact);
@@ -364,7 +364,7 @@ private Q_SLOTS:
         QVERIFY2(replay.error.isEmpty(), qPrintable(replay.error)); QCOMPARE(replay.transport, failure->transport);
         // Independent original captureFailureOwnsOneTerminalFailureAndDisconnect
         // oracle: no Ready, one Failed, one Retired, all handlers released.
-        QCOMPARE(replay.ready, 0); QCOMPARE(replay.failed, 1); QCOMPARE(replay.retired, 1);
+        QCOMPARE(replay.ready, 0); QCOMPARE(replay.failed, 1); QCOMPARE(replay.disposed, 1);
         QCOMPARE(replay.disconnects, replay.registrations); QVERIFY(replay.backend_off_gui); QVERIFY(replay.quiescent);
         // Negative control: removing the actual producer fault cannot reproduce
         // this failed readiness oracle with the identical recorded schedule.
@@ -388,12 +388,12 @@ private Q_SLOTS:
         else if (mutation == "later-key-turn") {
             auto first = std::find_if(altered.begin(), altered.end(), [](const auto& value) {
                 const auto turn = value.toObject();
-                return turn.value("kind") == "turn" && turn.value("lane").toInt() == static_cast<int>(Lane::Core);
+                return turn.value("kind") == "turn" && turn.value("lane").toInt() == static_cast<int>(Queue::Core);
             });
             QVERIFY(first != altered.end());
             auto later = std::find_if(std::next(first), altered.end(), [&](const auto& value) {
                 const auto turn = value.toObject();
-                return turn.value("kind") == "turn" && turn.value("lane").toInt() == static_cast<int>(Lane::Core)
+                return turn.value("kind") == "turn" && turn.value("lane").toInt() == static_cast<int>(Queue::Core)
                     && turn.value("task") != first->toObject().value("task");
             });
             QVERIFY(later != altered.end());
@@ -427,14 +427,14 @@ private Q_SLOTS:
         release_first.release(); first.join();
         f.drain();
         QCOMPARE(f.probe->destroyed.size(), size_t{1});
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Lane>{Lane::Core});
-        auto handoff = f.owner->takeNotifications();
-        QVERIFY(handoff); QCOMPARE(handoff->entries.size(), size_t{1});
-        QCOMPARE(handoff->entries.front().ingress_sequence, uint64_t{2});
-        QCOMPARE(handoff->entries.front().name, std::string{"same"});
-        handoff.reset(); f.drain(); f.owner->retire(); f.drain();
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{Queue::Core});
+        auto pending = f.owner->takeNotifications();
+        QVERIFY(pending); QCOMPARE(pending->entries.size(), size_t{1});
+        QCOMPARE(pending->entries.front().incoming_sequence, uint64_t{2});
+        QCOMPARE(pending->entries.front().name, std::string{"same"});
+        pending.reset(); f.drain(); f.owner->dispose(); f.drain();
         QCOMPARE(f.probe->destroyed.size(), size_t{2});
-        QCOMPARE(f.count(Publication::Retired), 1);
+        QCOMPARE(f.count(UpdateKind::Closed), 1);
     }
     void unavailableIngressIdentityAndRejectedContextFailClosed_data()
     {
@@ -458,8 +458,8 @@ private Q_SLOTS:
         QVERIFY(!f.owner->setNotificationContext("before-failure-delivery", true, 2));
         f.drain();
         QVERIFY(!f.owner->takeNotifications());
-        QCOMPARE(f.count(Publication::Failed), 1); QCOMPARE(f.count(Publication::Retired), 1);
-        QCOMPARE(f.publications.back().reason, failure == 1 ? walletlife::FailureReason::Backend : walletlife::FailureReason::IngressCapacity);
+        QCOMPARE(f.count(UpdateKind::Failed), 1); QCOMPARE(f.count(UpdateKind::Closed), 1);
+        QCOMPARE(f.publications.back().reason, failure == 1 ? walletlifecycle::FailureReason::Backend : walletlifecycle::FailureReason::QueueFull);
         QVERIFY(!f.owner->setNotificationContext("late-origin", true, 3));
         QVERIFY(f.quiescent());
     }
@@ -478,13 +478,13 @@ private Q_SLOTS:
         // Retire at that handoff and verify a later capture cannot reopen it.
         f.before_utility = [&] {
             if (failure) f.owner->rejectNotificationContext();
-            else f.owner->retire();
+            else f.owner->dispose();
         };
         QVERIFY(f.owner->setNotificationContext("original-command", true, 9));
-        QVERIFY(f.step(Lane::Utility));
+        QVERIFY(f.step(Queue::Utility));
         QVERIFY(!f.owner->setNotificationContext("late-command", true, 10));
         f.drain();
-        QCOMPARE(f.count(Publication::Retired), 1); QCOMPARE(f.count(Publication::Changed), 0);
+        QCOMPARE(f.count(UpdateKind::Closed), 1); QCOMPARE(f.count(UpdateKind::Changed), 0);
         QVERIFY(f.quiescent());
     }
     void throwingContextReservationReportsFailureWithoutRetainingTheOrigin()
@@ -503,7 +503,7 @@ private Q_SLOTS:
         QVERIFY(!f.owner->setNotificationContext("original-command", true, 4, origin));
         f.drain();
         QCOMPARE(origin.use_count(), 1);
-        QCOMPARE(f.count(Publication::Failed), 1); QCOMPARE(f.count(Publication::Retired), 1);
+        QCOMPARE(f.count(UpdateKind::Failed), 1); QCOMPARE(f.count(UpdateKind::Closed), 1);
         QVERIFY(f.quiescent());
     }
     void lateRefreshContinuationCannotReopenStoppingOrFailedOwner_data()
@@ -516,16 +516,16 @@ private Q_SLOTS:
     {
         QFETCH(bool, failure);
         Fixture f; QVERIFY(f.owner->start()); f.drain();
-        if (failure) f.callback({}); else f.owner->retire();
+        if (failure) f.callback({}); else f.owner->dispose();
         const auto before = f.pendingCount();
         // Resume a continuation that had passed its producer-side check before
         // close/failure. The real admission entry must reject it without work.
         f.owner->requestScan();
         QCOMPARE(f.pendingCount(), before);
         f.drain();
-        QCOMPARE(f.count(Publication::Ready), 1); QCOMPARE(f.count(Publication::Changed), 0);
-        QCOMPARE(f.count(Publication::Failed), failure ? 1 : 0);
-        QCOMPARE(f.count(Publication::Retired), 1); QCOMPARE(f.probe->captures.size(), size_t{1});
+        QCOMPARE(f.count(UpdateKind::Ready), 1); QCOMPARE(f.count(UpdateKind::Changed), 0);
+        QCOMPARE(f.count(UpdateKind::Failed), failure ? 1 : 0);
+        QCOMPARE(f.count(UpdateKind::Closed), 1); QCOMPARE(f.probe->captures.size(), size_t{1});
         QVERIFY(f.quiescent());
     }
     void retirementDuringRefreshAdmissionPreservesOwnedOutcomes_data()
@@ -542,26 +542,26 @@ private Q_SLOTS:
         std::thread stopper;
         const auto join = qScopeGuard([&] { if (stopper.joinable()) stopper.join(); });
         f.after_core_dispatch = [&] {
-            stopper = std::thread{[&] { f.owner->retire(); }};
+            stopper = std::thread{[&] { f.owner->dispose(); }};
             // Core dispatch is held while the retirement fence closes.
             QVERIFY(QTest::qWaitFor([&] { return f.owner->m_stopping.load(); }, 5000));
         };
         f.notify("closing"); stopper.join(); f.drain();
-        QCOMPARE(f.count(Publication::Changed), 0); QCOMPARE(f.count(Publication::Failed), 0);
-        QCOMPARE(f.count(Publication::Retired), 1); QCOMPARE(f.probe->captures.size(), size_t{1});
+        QCOMPARE(f.count(UpdateKind::Changed), 0); QCOMPARE(f.count(UpdateKind::Failed), 0);
+        QCOMPARE(f.count(UpdateKind::Closed), 1); QCOMPARE(f.probe->captures.size(), size_t{1});
         QVERIFY(f.probe->names.empty()); QCOMPARE(f.probe->destroyed.size(), size_t{1});
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Lane>{Lane::Utility});
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{Queue::Utility});
         QVERIFY(f.quiescent());
     }
     void retirementBetweenCleanupReservationAndRegistration()
     {
         Fixture f;
-        f.after_core_dispatch = [&] { f.owner->retire(); };
+        f.after_core_dispatch = [&] { f.owner->dispose(); };
         QVERIFY(f.owner->start());
         QCOMPARE(f.owner->start().rejection, execution::Rejection::Closed);
         f.drain();
         QVERIFY(f.probe->registrations.empty()); QVERIFY(f.probe->captures.empty());
-        QCOMPARE(f.count(Publication::Ready), 0); QCOMPARE(f.count(Publication::Retired), 1);
+        QCOMPARE(f.count(UpdateKind::Ready), 0); QCOMPARE(f.count(UpdateKind::Closed), 1);
         QVERIFY(f.quiescent());
     }
     void handoffAdmissionRacesRetainEveryHandle_data()
@@ -574,28 +574,28 @@ private Q_SLOTS:
     void handoffAdmissionRacesRetainEveryHandle()
     {
         QFETCH(int, boundary);
-        Fixture f; f.catalog = {"never-exposed"};
+        Fixture f; f.wallet_list = {"never-exposed"};
         QVERIFY(f.owner->start()); f.drain();
-        std::unique_ptr<walletlife::LoadSubscription::Handoff> handoff;
+        std::unique_ptr<walletlifecycle::LoadSubscription::PendingLoad> pending;
         if (boundary == 0) {
-            f.owner->retire();
+            f.owner->dispose();
         } else {
-            handoff = f.owner->takeInitial();
-            QVERIFY(handoff && handoff->entries.size() == 1);
-            if (boundary == 1) f.owner->retire();
+            pending = f.owner->takeInitial();
+            QVERIFY(pending && pending->entries.size() == 1);
+            if (boundary == 1) f.owner->dispose();
             else {
-                f.before_utility = [&] { f.owner->retire(); };
-                handoff.reset();
+                f.before_utility = [&] { f.owner->dispose(); };
+                pending.reset();
             }
         }
         QVERIFY(!f.owner->takeInitial());
         QVERIFY(f.probe->destroyed.empty());
-        handoff.reset();
+        pending.reset();
         f.drain();
-        QCOMPARE(f.count(Publication::Retired), 1);
-        QCOMPARE(f.count(Publication::Failed), 0);
+        QCOMPARE(f.count(UpdateKind::Closed), 1);
+        QCOMPARE(f.count(UpdateKind::Failed), 0);
         QCOMPARE(f.probe->destroyed.size(), size_t{1});
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Lane>{Lane::Utility});
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{Queue::Utility});
         QVERIFY(f.quiescent());
     }
     void callbackRetirementAfterItsLeaseDisposesBeforeCleanup()
@@ -606,12 +606,12 @@ private Q_SLOTS:
             return 1;
         }};
         QVERIFY(f.owner->start()); f.drain();
-        during_ingress = [&] { f.owner->retire(); };
+        during_ingress = [&] { f.owner->dispose(); };
         f.notify("retired-in-callback");
         QCOMPARE(f.probe->destroyed.size(), size_t{1});
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Lane>{Lane::Core});
-        f.drain(); QCOMPARE(f.count(Publication::Changed), 0);
-        QCOMPARE(f.count(Publication::Retired), 1); QVERIFY(f.quiescent());
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{Queue::Core});
+        f.drain(); QCOMPARE(f.count(UpdateKind::Changed), 0);
+        QCOMPARE(f.count(UpdateKind::Closed), 1); QVERIFY(f.quiescent());
     }
     void repeatedFailureBeforeControlConsumptionCoalesces()
     {
@@ -619,39 +619,39 @@ private Q_SLOTS:
         f.callback({}); f.callback({}); f.notify("after-failure-fence");
         QVERIFY(!f.owner->takeInitial());
         f.drain();
-        QCOMPARE(f.count(Publication::Failed), 1); QCOMPARE(f.count(Publication::Retired), 1);
+        QCOMPARE(f.count(UpdateKind::Failed), 1); QCOMPARE(f.count(UpdateKind::Closed), 1);
         QCOMPARE(f.probe->destroyed.size(), size_t{1});
         QCOMPARE(f.probe->captures.size(), size_t{1}); QVERIFY(f.quiescent());
     }
     void initialClaimWaitsForRegistrationOutcome()
     {
-        Fixture f; f.catalog = {"initial"};
-        QVERIFY(f.owner->start()); QVERIFY(f.step(Lane::Core));
+        Fixture f; f.wallet_list = {"initial"};
+        QVERIFY(f.owner->start()); QVERIFY(f.step(Queue::Core));
         QVERIFY(!f.owner->takeInitial());
-        f.drain(); auto handoff = f.owner->takeInitial();
-        QVERIFY(handoff); QCOMPARE(handoff->entries.front().name, std::string{"initial"});
-        handoff.reset(); f.owner->retire(); f.drain(); QVERIFY(f.quiescent());
+        f.drain(); auto pending = f.owner->takeInitial();
+        QVERIFY(pending); QCOMPARE(pending->entries.front().name, std::string{"initial"});
+        pending.reset(); f.owner->dispose(); f.drain(); QVERIFY(f.quiescent());
     }
     void notificationDuringMetadataOwnsANewScanAfterTheCurrentOutcome()
     {
         Fixture f; QVERIFY(f.owner->start()); f.drain();
         f.probe->during_name = [&] { f.notify("second"); };
         f.notify("first"); f.drain();
-        auto handoff = f.owner->takeNotifications(); QVERIFY(handoff);
-        QCOMPARE(handoff->entries.size(), size_t{2});
+        auto pending = f.owner->takeNotifications(); QVERIFY(pending);
+        QCOMPARE(pending->entries.size(), size_t{2});
         QCOMPARE(f.probe->captures.size(), size_t{1});
         QCOMPARE(f.probe->names.size(), size_t{2});
-        QCOMPARE(f.count(Publication::Changed), 1);
-        handoff.reset(); f.owner->retire(); f.drain(); QVERIFY(f.quiescent());
+        QCOMPARE(f.count(UpdateKind::Changed), 1);
+        pending.reset(); f.owner->dispose(); f.drain(); QVERIFY(f.quiescent());
     }
     void retirementAfterDispatchBeforeScanStartsCannotPublish()
     {
         Fixture f; QVERIFY(f.owner->start()); f.drain();
-        f.before_core = [&] { f.owner->retire(); };
+        f.before_core = [&] { f.owner->dispose(); };
         f.notify("retired-before-scan-body"); f.drain();
         QVERIFY(f.probe->names.empty());
-        QCOMPARE(f.count(Publication::Changed), 0); QCOMPARE(f.count(Publication::Retired), 1);
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Lane>{Lane::Utility});
+        QCOMPARE(f.count(UpdateKind::Changed), 0); QCOMPARE(f.count(UpdateKind::Closed), 1);
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{Queue::Utility});
         QVERIFY(f.quiescent());
     }
     void missingPortsAreRejected_data()
@@ -664,15 +664,15 @@ private Q_SLOTS:
         QFETCH(int, missing);
         ManualStartupExecution env;
         auto* executor = &env.executor();
-        walletlife::LoadSubscription::Register registration = [](auto) { return interfaces::MakeCleanupHandler([] {}); };
-        walletlife::LoadSubscription::Capture capture = [] { return std::vector<std::unique_ptr<interfaces::Wallet>>{}; };
-        walletlife::LoadSubscription::Notify notify = [](auto) {};
+        walletlifecycle::LoadSubscription::Register registration = [](auto) { return interfaces::MakeCleanupHandler([] {}); };
+        walletlifecycle::LoadSubscription::Capture capture = [] { return std::vector<std::unique_ptr<interfaces::Wallet>>{}; };
+        walletlifecycle::LoadSubscription::Notify notify = [](auto) {};
         if (missing == 0) executor = nullptr;
         if (missing == 1) registration = {};
         if (missing == 2) capture = {};
         if (missing == 3) notify = {};
         bool rejected{false};
-        try { walletlife::LoadSubscription owner{executor, registration, capture, notify}; }
+        try { walletlifecycle::LoadSubscription owner{executor, registration, capture, notify}; }
         catch (const std::invalid_argument&) { rejected = true; }
         QVERIFY(rejected);
         QVERIFY(env.quiescent());
@@ -683,23 +683,23 @@ private Q_SLOTS:
         QVERIFY(f.owner->start());
         QCOMPARE(f.owner->start().rejection, execution::Rejection::Invalid);
         f.drain();
-        f.owner->retire(); f.drain();
+        f.owner->dispose(); f.drain();
         QCOMPARE(f.owner->start().rejection, execution::Rejection::Closed);
         f.owner.reset();
         f.notify("after-owner-loss");
-        QCOMPARE(f.count(Publication::Ready), 1);
-        QCOMPARE(f.count(Publication::Retired), 1);
+        QCOMPARE(f.count(UpdateKind::Ready), 1);
+        QCOMPARE(f.count(UpdateKind::Closed), 1);
         QCOMPARE(f.probe->destroyed.size(), size_t{1});
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Lane>{Lane::Core});
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{Queue::Core});
         QVERIFY(f.quiescent());
     }
     void invalidSnapshotFailsAndDisconnectsProducer()
     {
         Fixture f; f.invalid_snapshot = true;
         QVERIFY(f.owner->start()); f.drain();
-        QCOMPARE(f.count(Publication::Ready), 0);
-        QCOMPARE(f.count(Publication::Failed), 1);
-        QCOMPARE(f.count(Publication::Retired), 1);
+        QCOMPARE(f.count(UpdateKind::Ready), 0);
+        QCOMPARE(f.count(UpdateKind::Failed), 1);
+        QCOMPARE(f.count(UpdateKind::Closed), 1);
         QCOMPARE(f.probe->disconnects.size(), size_t{1});
         QVERIFY(f.quiescent());
     }
@@ -708,10 +708,10 @@ private Q_SLOTS:
         Fixture f;
         QVERIFY(f.owner->start()); f.drain();
         f.callback({}); f.drain();
-        QCOMPARE(f.count(Publication::Failed), 1);
-        QCOMPARE(f.count(Publication::Retired), 1);
+        QCOMPARE(f.count(UpdateKind::Failed), 1);
+        QCOMPARE(f.count(UpdateKind::Closed), 1);
         QCOMPARE(f.probe->captures.size(), size_t{1});
-        QCOMPARE(f.publications.back().reason, walletlife::FailureReason::Backend);
+        QCOMPARE(f.publications.back().reason, walletlifecycle::FailureReason::Backend);
         QVERIFY(f.quiescent());
     }
     void rejectedRegistrationOwnsFailure()
@@ -720,8 +720,8 @@ private Q_SLOTS:
         QCOMPARE(f.owner->start().rejection, execution::Rejection::Transport);
         f.drain();
         QVERIFY(f.probe->registrations.empty()); QVERIFY(f.probe->captures.empty());
-        QCOMPARE(f.count(Publication::Failed), 1);
-        QCOMPARE(f.count(Publication::Retired), 1);
+        QCOMPARE(f.count(UpdateKind::Failed), 1);
+        QCOMPARE(f.count(UpdateKind::Closed), 1);
         QVERIFY(f.quiescent());
     }
     void rejectedRefreshHasAnOwnedTerminalOutcome()
@@ -731,21 +731,21 @@ private Q_SLOTS:
         f.reject_core = true;
         f.notify("rejected-refresh"); f.drain();
         QCOMPARE(f.probe->captures.size(), size_t{1});
-        QCOMPARE(f.count(Publication::Failed), 1);
-        QCOMPARE(f.count(Publication::Retired), 1);
+        QCOMPARE(f.count(UpdateKind::Failed), 1);
+        QCOMPARE(f.count(UpdateKind::Closed), 1);
         QCOMPARE(f.probe->destroyed.size(), size_t{1});
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Lane>{Lane::Utility});
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{Queue::Utility});
         QVERIFY(f.quiescent());
     }
     void schedulerClosureFencesProducerBeforeCleanupExecutes()
     {
         Fixture f;
         QVERIFY(f.owner->start()); f.drain();
-        f.owner->retire();
+        f.owner->dispose();
         f.notify("after-fence"); f.drain();
-        QCOMPARE(f.count(Publication::Changed), 0);
-        QCOMPARE(f.count(Publication::Retired), 1);
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Lane>{Lane::Core});
+        QCOMPARE(f.count(UpdateKind::Changed), 0);
+        QCOMPARE(f.count(UpdateKind::Closed), 1);
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{Queue::Core});
         QVERIFY(f.quiescent());
     }
     void repeatedNotificationsKeepOnePendingPublication()
@@ -753,16 +753,16 @@ private Q_SLOTS:
         Fixture f;
         QVERIFY(f.owner->start()); f.drain();
         for (int i{0}; i < 256; ++i) { f.notify("same-wallet"); f.drain(); }
-        QCOMPARE(f.count(Publication::Changed), 1);
+        QCOMPARE(f.count(UpdateKind::Changed), 1);
         QCOMPARE(f.probe->destroyed.size(), size_t{255});
-        auto handoff = f.owner->takeNotifications();
-        QVERIFY(handoff); QCOMPARE(handoff->entries.size(), size_t{1});
-        handoff.reset(); f.drain();
-        QCOMPARE(f.count(Publication::Changed), 2);
+        auto pending = f.owner->takeNotifications();
+        QVERIFY(pending); QCOMPARE(pending->entries.size(), size_t{1});
+        pending.reset(); f.drain();
+        QCOMPARE(f.count(UpdateKind::Changed), 2);
         auto empty = f.owner->takeNotifications();
         QVERIFY(empty); QVERIFY(empty->entries.empty());
         f.notify("new-wallet"); f.drain();
-        QCOMPARE(f.count(Publication::Changed), 3);
+        QCOMPARE(f.count(UpdateKind::Changed), 3);
         auto next = f.owner->takeNotifications();
         QVERIFY(next); QCOMPARE(next->entries.front().name, std::string{"new-wallet"});
         next.reset(); f.drain();
@@ -774,25 +774,25 @@ private Q_SLOTS:
         for (int i{0}; i < 64; ++i) {
             const auto name = std::string{"committed-"} + util::ToString(i);
             f.notify(name);                 // Core NotifyWalletLoaded.
-            f.catalog.push_back(name);      // Core AddWallet completes.
+            f.wallet_list.push_back(name);      // Core AddWallet completes.
             f.drain();
         }
         f.notify("pending-add");           // Producer pauses after Notify returns.
         f.drain();                         // Another worker captures the catalog.
-        f.catalog.emplace_back("pending-add"); // AddWallet commits with no later notification.
+        f.wallet_list.emplace_back("pending-add"); // AddWallet commits with no later notification.
         bool observed{false};
         size_t claimed{0};
         for (;;) {
-            auto handoff = f.owner->takeNotifications();
-            if (!handoff || handoff->entries.empty()) break;
-            for (const auto& entry : handoff->entries) { observed |= entry.name == "pending-add"; ++claimed; }
-            handoff.reset(); f.drain();
+            auto pending = f.owner->takeNotifications();
+            if (!pending || pending->entries.empty()) break;
+            for (const auto& entry : pending->entries) { observed |= entry.name == "pending-add"; ++claimed; }
+            pending.reset(); f.drain();
         }
         QVERIFY2(observed, "The notification handle must preserve the pre-AddWallet discovery");
         QCOMPARE(claimed, size_t{65});
-        QCOMPARE(f.count(Publication::Failed), 0);
+        QCOMPARE(f.count(UpdateKind::Failed), 0);
         QCOMPARE(f.probe->captures.size(), size_t{1});
-        f.owner->retire(); f.drain();
+        f.owner->dispose(); f.drain();
         QVERIFY(f.quiescent());
     }
     void announcedWalletsRemainModelStateWithoutRecapture()
@@ -802,36 +802,36 @@ private Q_SLOTS:
         for (int i{0}; i < 96; ++i) {
             const auto name = std::string{"wallet-"} + util::ToString(i);
             f.notify(name);
-            f.catalog.push_back(name);
+            f.wallet_list.push_back(name);
             f.drain();
         }
         QCOMPARE(f.probe->captures.size(), size_t{1});
-        QCOMPARE(f.count(Publication::Failed), 0);
-        QCOMPARE(f.count(Publication::Changed), 1);
+        QCOMPARE(f.count(UpdateKind::Failed), 0);
+        QCOMPARE(f.count(UpdateKind::Changed), 1);
         QCOMPARE(f.pendingCount(), size_t{0});
         size_t presented{0};
         for (;;) {
-            auto handoff = f.owner->takeNotifications();
-            QVERIFY(handoff);
-            if (handoff->entries.empty()) break;
-            QVERIFY(handoff->entries.size() <= 16);
-            presented += handoff->entries.size();
-            handoff.reset(); f.drain();
+            auto pending = f.owner->takeNotifications();
+            QVERIFY(pending);
+            if (pending->entries.empty()) break;
+            QVERIFY(pending->entries.size() <= 16);
+            presented += pending->entries.size();
+            pending.reset(); f.drain();
         }
         QCOMPARE(presented, size_t{96});
         QCOMPARE(f.probe->captures.size(), size_t{1});
         QCOMPARE(f.probe->destroyed.size(), size_t{96});
         QCOMPARE(f.probe->unload_subscriptions.size(), size_t{96});
-        QCOMPARE(f.probe->unload_disconnects, std::vector<std::optional<Lane>>(96, Lane::Utility));
-        f.owner->retire(); f.drain();
+        QCOMPARE(f.probe->unload_disconnects, std::vector<std::optional<Queue>>(96, Queue::Utility));
+        f.owner->dispose(); f.drain();
         QVERIFY(f.quiescent());
     }
     void realCallbackConcurrentWithInitialCaptureKeepsItsRefresh()
     {
         const auto probe = std::make_shared<PhysicalProbe>();
         execution::Executor executor{execution::Executor::Config{}};
-        auto owner = std::make_shared<walletlife::LoadSubscription>(&executor,
-            [probe](walletlife::LoadSubscription::Callback callback) {
+        auto owner = std::make_shared<walletlifecycle::LoadSubscription>(&executor,
+            [probe](walletlifecycle::LoadSubscription::Callback callback) {
                 probe->registration_off_gui = QThread::currentThread() != probe->gui;
                 probe->callback = std::move(callback);
                 return interfaces::MakeCleanupHandler([probe] {
@@ -844,15 +844,15 @@ private Q_SLOTS:
                 std::vector<std::unique_ptr<interfaces::Wallet>> wallets;
                 wallets.push_back(std::make_unique<PhysicalWallet>(probe, "initial"));
                 return wallets;
-            }, [probe](walletlife::Update update) {
+            }, [probe](walletlifecycle::Update update) {
                 if (QThread::currentThread() == probe->gui) probe->notification_off_gui = false;
-                if (update.kind == Publication::Ready) probe->ready.release();
-                if (update.kind == Publication::InitialHandoff) probe->initial_disposed.release();
-                if (update.kind == Publication::Changed) probe->changed.release();
+                if (update.kind == UpdateKind::Ready) probe->ready.release();
+                if (update.kind == UpdateKind::InitialLoad) probe->initial_disposed.release();
+                if (update.kind == UpdateKind::Changed) probe->changed.release();
             });
         QSemaphore drained;
-        owner->whenRetired([&] { drained.release(); });
-        const auto cleanup = qScopeGuard([&] { probe->release.release(); owner->retire(); drained.acquire(); });
+        owner->whenClosed([&] { drained.release(); });
+        const auto cleanup = qScopeGuard([&] { probe->release.release(); owner->dispose(); drained.acquire(); });
         QVERIFY(owner->start());
         QVERIFY(probe->entered.tryAcquire(1, 5000));
         // Core owns the producer thread; it can enter ingress while the
@@ -878,7 +878,7 @@ private Q_SLOTS:
         QVERIFY(changed);
         QCOMPARE(changed->entries.size(), size_t{1});
         QCOMPARE(changed->entries.front().name, std::string{"concurrent"});
-        changed.reset(); owner->retire();
+        changed.reset(); owner->dispose();
         QTRY_COMPARE(drained.available(), 1);
         QCOMPARE(probe->captures.load(), 1);
         QCOMPARE(probe->disconnects.load(), 1);
@@ -889,8 +889,8 @@ private Q_SLOTS:
     {
         const auto probe = std::make_shared<PhysicalProbe>();
         execution::Executor executor{execution::Executor::Config{}};
-        auto owner = std::make_shared<walletlife::LoadSubscription>(&executor,
-            [probe](walletlife::LoadSubscription::Callback callback) {
+        auto owner = std::make_shared<walletlifecycle::LoadSubscription>(&executor,
+            [probe](walletlifecycle::LoadSubscription::Callback callback) {
                 probe->registration_off_gui = QThread::currentThread() != probe->gui;
                 callback(std::make_unique<PhysicalWallet>(probe, "inline"));
                 probe->entered.release(); probe->release.acquire();
@@ -899,22 +899,22 @@ private Q_SLOTS:
                     ++probe->disconnects;
                 });
             }, [probe] { ++probe->captures; return std::vector<std::unique_ptr<interfaces::Wallet>>{}; },
-            [probe](walletlife::Update update) {
+            [probe](walletlifecycle::Update update) {
                 if (QThread::currentThread() == probe->gui) probe->notification_off_gui = false;
-                if (update.kind == Publication::Retired) probe->retired.release();
+                if (update.kind == UpdateKind::Closed) probe->disposed.release();
             });
         QSemaphore drained;
-        owner->whenRetired([&] { drained.release(); });
-        const auto cleanup = qScopeGuard([&] { probe->release.release(); owner->retire(); drained.acquire(); });
+        owner->whenClosed([&] { drained.release(); });
+        const auto cleanup = qScopeGuard([&] { probe->release.release(); owner->dispose(); drained.acquire(); });
         QVERIFY(owner->start());
         QVERIFY(probe->entered.tryAcquire(1, 5000));
-        owner->retire();
+        owner->dispose();
         QTimer::singleShot(0, this, [probe] { probe->heartbeat = true; });
         QTRY_VERIFY(probe->heartbeat.load());
-        QCOMPARE(drained.available(), 0); QCOMPARE(probe->retired.available(), 0);
+        QCOMPARE(drained.available(), 0); QCOMPARE(probe->disposed.available(), 0);
         probe->release.release();
         QTRY_COMPARE(drained.available(), 1);
-        QCOMPARE(probe->retired.available(), 1);
+        QCOMPARE(probe->disposed.available(), 1);
         QCOMPARE(probe->captures.load(), 0);
         QCOMPARE(probe->disconnects.load(), 1);
         QCOMPARE(probe->destroyed.load(), 1);
@@ -924,27 +924,27 @@ private Q_SLOTS:
     void stoppingQueuedScanReleasesTheNotificationWhileCoreIsBlocked()
     {
         execution::Executor executor{execution::Executor::Config{}};
-        auto blocker = executor.makeQueue(Lane::Core);
+        auto blocker = executor.makeQueue(Queue::Core);
         const auto probe = std::make_shared<PhysicalProbe>();
         std::atomic_bool metadata_read{false};
-        auto owner = std::make_shared<walletlife::LoadSubscription>(&executor,
-            [probe](walletlife::LoadSubscription::Callback callback) {
+        auto owner = std::make_shared<walletlifecycle::LoadSubscription>(&executor,
+            [probe](walletlifecycle::LoadSubscription::Callback callback) {
                 probe->callback = std::move(callback);
                 return interfaces::MakeCleanupHandler([probe] { ++probe->disconnects; });
             }, [] { return std::vector<std::unique_ptr<interfaces::Wallet>>{}; },
-            [probe](walletlife::Update update) {
-                if (update.kind == Publication::Ready) probe->ready.release();
-                if (update.kind == Publication::Changed) probe->changed.release();
-                if (update.kind == Publication::Retired) probe->retired.release();
+            [probe](walletlifecycle::Update update) {
+                if (update.kind == UpdateKind::Ready) probe->ready.release();
+                if (update.kind == UpdateKind::Changed) probe->changed.release();
+                if (update.kind == UpdateKind::Closed) probe->disposed.release();
             }, std::function<uint64_t()>{}, [&](interfaces::Wallet&) {
                 metadata_read = true;
                 return std::string{"queued"};
             });
         QSemaphore drained;
-        owner->whenRetired([&] { drained.release(); });
+        owner->whenClosed([&] { drained.release(); });
         const auto cleanup = qScopeGuard([&] {
             probe->release.release();
-            owner->retire();
+            owner->dispose();
             drained.acquire();
             executor.stopAndJoin();
         });
@@ -956,10 +956,10 @@ private Q_SLOTS:
             probe->release.acquire();
         }));
         QVERIFY(probe->entered.tryAcquire(1, 5000));
-        QCOMPARE(owner->settlementThrough(owner->notificationFence()), walletlife::LoadSubscription::Settlement::Pending);
-        owner->retire();
+        QCOMPARE(owner->settlementThrough(owner->notificationSequence()), walletlifecycle::LoadSubscription::Settlement::Pending);
+        owner->dispose();
         QTRY_COMPARE(drained.available(), 1);
-        QCOMPARE(probe->retired.available(), 1);
+        QCOMPARE(probe->disposed.available(), 1);
         QCOMPARE(probe->disconnects.load(), 1);
         QCOMPARE(probe->destroyed.load(), 1);
         QVERIFY(probe->destruction_off_gui);
@@ -971,18 +971,18 @@ private Q_SLOTS:
     void claimedNotificationKeepsTheOriginalUnloadReceipt()
     {
         const auto clock = std::make_shared<walletopening::NativeEventClock>();
-        const auto observed = std::make_shared<walletpublication::NativeObservation>(clock);
+        const auto observed = std::make_shared<walletloading::LoadWatcher>(clock);
         Fixture fixture{[clock] { return clock->next(); }};
         QVERIFY(fixture.owner->start());
         fixture.drain();
         QVERIFY(fixture.owner->setNotificationContext({}, false, 0, {}, observed));
         fixture.notify("same-name");
         fixture.drain();
-        auto handoff = fixture.owner->takeNotifications();
-        QVERIFY(handoff && handoff->entries.size() == 1);
-        const auto& source = handoff->entries.front().wallet;
-        const auto original = source->receipt()->unloaded;
-        const std::weak_ptr<walletpublication::ObservedLoad> carrier{source};
+        auto pending = fixture.owner->takeNotifications();
+        QVERIFY(pending && pending->entries.size() == 1);
+        const auto& source = pending->entries.front().wallet;
+        const auto original = source->status()->unloaded;
+        const std::weak_ptr<walletloading::ObservedLoad> carrier{source};
         std::unique_ptr<interfaces::Handler> handler;
         auto wallet = source->take(handler);
         QVERIFY(wallet && handler);
@@ -991,69 +991,69 @@ private Q_SLOTS:
         auto opening = MakeWalletSession(fixture.executor, [] {}, walletopening::NativeEvents{clock, original});
         QVERIFY(opening->start(wallet, handler));
         QVERIFY(!wallet && !handler);
-        handoff.reset();
+        pending.reset();
         fixture.drain();
         QVERIFY(carrier.expired());
         QVERIFY(fixture.probe->destroyed.empty());
 
         walletopening::NativeEvents{clock, original}.observeUnload();
-        opening->retire();
+        opening->dispose();
         bool stopped{false};
         opening->stop(false, [&] { stopped = true; });
         fixture.drain();
         QVERIFY(stopped);
         QCOMPARE(fixture.probe->destroyed.size(), size_t{1});
-        QVERIFY(fixture.probe->destroyed.front().second == Lane::Utility);
+        QVERIFY(fixture.probe->destroyed.front().second == Queue::Utility);
 
         fixture.notify("same-name");
         fixture.drain();
-        const auto receipt = observed->find("same-name", [](interfaces::Wallet&) -> QString {
+        const auto matched_load = observed->find("same-name", [](interfaces::Wallet&) -> QString {
             throw std::logic_error("An already described load must use its own receipt");
         });
-        QVERIFY(!receipt.wallet);
-        QCOMPARE(receipt.events.unloaded.get(), original.get());
-        QVERIFY(receipt.events.unloaded->load() > 0);
+        QVERIFY(!matched_load.wallet);
+        QCOMPARE(matched_load.events.unloaded.get(), original.get());
+        QVERIFY(matched_load.events.unloaded->load() > 0);
     }
 
     void initialWalletHandoffTransfersOwnershipOnlyAfterRetirementAdmission()
     {
         const auto probe = std::make_shared<PhysicalProbe>();
         execution::Executor executor{execution::Executor::Config{}};
-        auto subscription = std::make_shared<walletlife::LoadSubscription>(&executor,
-            [](walletlife::LoadSubscription::Callback) { return interfaces::MakeCleanupHandler([] {}); },
+        auto subscription = std::make_shared<walletlifecycle::LoadSubscription>(&executor,
+            [](walletlifecycle::LoadSubscription::Callback) { return interfaces::MakeCleanupHandler([] {}); },
             [probe] {
                 std::vector<std::unique_ptr<interfaces::Wallet>> wallets;
                 wallets.push_back(std::make_unique<PhysicalWallet>(probe, "initial"));
                 return wallets;
-            }, [probe](walletlife::Update update) {
-                if (update.kind == Publication::Ready) probe->ready.release();
+            }, [probe](walletlifecycle::Update update) {
+                if (update.kind == UpdateKind::Ready) probe->ready.release();
             });
-        const auto retired = std::make_shared<std::atomic_bool>(false);
-        subscription->whenRetired([retired] { *retired = true; });
+        const auto disposed = std::make_shared<std::atomic_bool>(false);
+        subscription->whenClosed([disposed] { *disposed = true; });
         const auto cleanup = qScopeGuard([&] {
-            subscription->retire();
-            const bool drained = QTest::qWaitFor([&] { return retired->load(); }, 5'000);
+            subscription->dispose();
+            const bool drained = QTest::qWaitFor([&] { return disposed->load(); }, 5'000);
             executor.stopAndJoin();
             QVERIFY(drained);
         });
         QVERIFY(subscription->start());
         QTRY_VERIFY(probe->ready.available() > 0);
-        auto handoff = subscription->takeInitial();
-        QVERIFY(handoff);
-        QCOMPARE(handoff->entries.size(), size_t{1});
-        auto& entry = handoff->entries.front();
+        auto pending = subscription->takeInitial();
+        QVERIFY(pending);
+        QCOMPARE(pending->entries.size(), size_t{1});
+        auto& entry = pending->entries.front();
         const auto* original = entry.initial_wallet.get();
         QVERIFY(original);
-        QVERIFY(entry.unload_observation && entry.unload_observation->handler);
+        QVERIFY(entry.unload_event && entry.unload_event->handler);
 
         auto rejected = MakeWalletSession(executor, [] {});
         const auto refused = std::make_shared<std::atomic_bool>(false);
         rejected->stop(false, [refused] { *refused = true; });
         QTRY_VERIFY(refused->load());
-        QCOMPARE(rejected->start(entry.initial_wallet, entry.unload_observation->handler).submitted.rejection,
+        QCOMPARE(rejected->start(entry.initial_wallet, entry.unload_event->handler).submitted.rejection,
                  execution::Rejection::Closed);
         QCOMPARE(entry.initial_wallet.get(), original);
-        QVERIFY(entry.unload_observation->handler);
+        QVERIFY(entry.unload_event->handler);
         QCOMPARE(probe->destroyed.load(), 0);
 
         auto opening = MakeWalletSession(executor, [] {});
@@ -1063,20 +1063,20 @@ private Q_SLOTS:
             QVERIFY(QTest::qWaitFor([&] { return stopped->load(); }, 5'000));
         });
         {
-            const auto started = opening->start(entry.initial_wallet, entry.unload_observation->handler);
+            const auto started = opening->start(entry.initial_wallet, entry.unload_event->handler);
             QVERIFY(started);
             QCOMPARE(started.borrower.get(), original);
         }
         QVERIFY(!entry.initial_wallet);
-        QVERIFY(!entry.unload_observation->handler);
+        QVERIFY(!entry.unload_event->handler);
         opening->stop(false, [stopped] { stopped->store(true); });
         QTRY_VERIFY(stopped->load());
         QCOMPARE(probe->destroyed.load(), 1);
         QVERIFY(probe->destruction_off_gui);
 
-        handoff.reset();
-        subscription->retire();
-        QTRY_VERIFY(retired->load());
+        pending.reset();
+        subscription->dispose();
+        QTRY_VERIFY(disposed->load());
         QCOMPARE(probe->destroyed.load(), 1);
     }
 
@@ -1090,8 +1090,8 @@ private Q_SLOTS:
             if (QThread::currentThread() == object->thread()) delete object;
             else object->deleteLater();
         }};
-        auto owner = std::make_shared<walletlife::LoadSubscription>(&executor,
-            [probe](walletlife::LoadSubscription::Callback callback) {
+        auto owner = std::make_shared<walletlifecycle::LoadSubscription>(&executor,
+            [probe](walletlifecycle::LoadSubscription::Callback callback) {
                 probe->registration_off_gui = QThread::currentThread() != probe->gui;
                 callback(std::make_unique<PhysicalWallet>(probe, "inline"));
                 return interfaces::MakeCleanupHandler([probe] {
@@ -1103,30 +1103,30 @@ private Q_SLOTS:
                 std::vector<std::unique_ptr<interfaces::Wallet>> wallets;
                 wallets.push_back(std::make_unique<PhysicalWallet>(probe, "initial"));
                 return wallets;
-            }, [probe, bridge, guard](walletlife::Update update) {
+            }, [probe, bridge, guard](walletlifecycle::Update update) {
                 if (QThread::currentThread() == probe->gui) probe->notification_off_gui = false;
                 QMetaObject::invokeMethod(bridge.get(), [probe, guard, update] {
                     (void)update; // Only a value reaches the observer's GUI turn.
                     if (guard) ++probe->gui_publications;
                 }, Qt::QueuedConnection);
-                if (update.kind == Publication::Ready) probe->ready.release();
-                if (update.kind == Publication::Retired) probe->retired.release();
+                if (update.kind == UpdateKind::Ready) probe->ready.release();
+                if (update.kind == UpdateKind::Closed) probe->disposed.release();
             });
         QSemaphore drained;
-        owner->whenRetired([&] { probe->drained = true; drained.release(); });
-        const auto cleanup = qScopeGuard([&] { if (owner) owner->retire(); drained.acquire(); });
+        owner->whenClosed([&] { probe->drained = true; drained.release(); });
+        const auto cleanup = qScopeGuard([&] { if (owner) owner->dispose(); drained.acquire(); });
         QVERIFY(owner->start());
         // Withhold GUI dispatch until after destroying its observer.
         QVERIFY(probe->ready.tryAcquire(1, 5000));
-        auto handoff = owner->takeInitial();
-        QVERIFY(handoff); QCOMPARE(handoff->entries.size(), size_t{1});
-        observer.reset(); owner->retire();
+        auto pending = owner->takeInitial();
+        QVERIFY(pending); QCOMPARE(pending->entries.size(), size_t{1});
+        observer.reset(); owner->dispose();
         QVERIFY(!probe->drained.load());
-        handoff.reset(); owner.reset();
+        pending.reset(); owner.reset();
         QTRY_VERIFY(probe->drained.load());
         executor.stopAndJoin();
         QCOMPARE(probe->gui_publications.load(), 0);
-        QCOMPARE(probe->retired.available(), 1);
+        QCOMPARE(probe->disposed.available(), 1);
         QCOMPARE(probe->disconnects.load(), 1);
         QCOMPARE(probe->destroyed.load(), 2);
         QVERIFY(probe->registration_off_gui && probe->metadata_off_gui && probe->disconnect_off_gui && probe->destruction_off_gui && probe->notification_off_gui);
@@ -1137,24 +1137,24 @@ private Q_SLOTS:
         QString source=QStringLiteral("  ")+QString::fromUtf8("pending-₿-")+QString(40'000,QLatin1Char('x'))+QStringLiteral("  ");const auto native=source.trimmed().toStdString();
         QVERIFY(f.owner->setNotificationContext(source,true,71));source.fill(QLatin1Char('z'));
         f.notify(native);f.notify("independent");QVERIFY(f.owner->setNotificationContext({},false,72));f.drain();
-        auto handoff=f.owner->takeNotifications();QVERIFY(handoff);QCOMPARE(handoff->entries.size(),size_t{1});QCOMPARE(handoff->entries.front().name,std::string{"independent"});
-        QVERIFY(!handoff->entries.front().select_wallet);QCOMPARE(handoff->entries.front().selection_revision,uint64_t{71});
-        handoff.reset();f.drain();
-        f.owner->retire();f.drain();QVERIFY(f.quiescent());
+        auto pending=f.owner->takeNotifications();QVERIFY(pending);QCOMPARE(pending->entries.size(),size_t{1});QCOMPARE(pending->entries.front().name,std::string{"independent"});
+        QVERIFY(!pending->entries.front().select_wallet);QCOMPARE(pending->entries.front().selection_revision,uint64_t{71});
+        pending.reset();f.drain();
+        f.owner->dispose();f.drain();QVERIFY(f.quiescent());
     }
     void whitespaceContextDoesNotHideTheUnnamedWallet()
     {
         Fixture f;QVERIFY(f.owner->start());f.drain();QVERIFY(f.owner->setNotificationContext(QStringLiteral("   "),true,83));f.notify("");f.drain();
-        auto handoff=f.owner->takeNotifications();QVERIFY(handoff);QCOMPARE(handoff->entries.size(),size_t{1});QVERIFY(handoff->entries.front().name.empty());QCOMPARE(handoff->entries.front().selection_revision,uint64_t{83});
+        auto pending=f.owner->takeNotifications();QVERIFY(pending);QCOMPARE(pending->entries.size(),size_t{1});QVERIFY(pending->entries.front().name.empty());QCOMPARE(pending->entries.front().selection_revision,uint64_t{83});
     }
     void opaqueAdoptionContextKeepsOriginalIdentityAndNativeRetirement()
     {
         Fixture f;
         QVERIFY(f.owner->start());
         f.drain();
-        std::optional<Lane> destroyed;
+        std::optional<Queue> destroyed;
         auto origin = std::shared_ptr<void>(new uint64_t{91}, [&](void* value) {
-            destroyed = f.probe->lane;
+            destroyed = f.probe->queue_kind;
             delete static_cast<uint64_t*>(value);
         });
         const std::weak_ptr<void> original = origin;
@@ -1163,16 +1163,16 @@ private Q_SLOTS:
         QVERIFY(f.owner->setNotificationContext({}, false, 2, {}));
         origin.reset();
         f.drain();
-        auto handoff = f.owner->takeNotifications();
-        QVERIFY(handoff);
-        QCOMPARE(handoff->entries.size(), size_t{1});
-        QVERIFY(handoff->entries.front().adoption_origin == original.lock());
-        QCOMPARE(handoff->entries.front().selection_revision, uint64_t{1});
+        auto pending = f.owner->takeNotifications();
+        QVERIFY(pending);
+        QCOMPARE(pending->entries.size(), size_t{1});
+        QVERIFY(pending->entries.front().open_origin == original.lock());
+        QCOMPARE(pending->entries.front().selection_revision, uint64_t{1});
         QVERIFY(!original.expired());
-        handoff.reset();
+        pending.reset();
         f.drain();
         QVERIFY(original.expired());
-        QVERIFY(destroyed == Lane::Core || destroyed == Lane::Utility);
+        QVERIFY(destroyed == Queue::Core || destroyed == Queue::Utility);
     }
 
     void notificationRetainsTheProducingCommandContext()
@@ -1184,20 +1184,20 @@ private Q_SLOTS:
         f.notify("unrelated");
         f.owner->setNotificationContext({}, false, 42);
         f.drain();
-        auto handoff = f.owner->takeNotifications();
-        QVERIFY(handoff); QCOMPARE(handoff->entries.size(), size_t{1});
-        QCOMPARE(handoff->entries.front().name, std::string{"unrelated"});
-        QVERIFY(!handoff->entries.front().select_wallet);
-        QCOMPARE(handoff->entries.front().selection_revision, uint64_t{41});
+        auto pending = f.owner->takeNotifications();
+        QVERIFY(pending); QCOMPARE(pending->entries.size(), size_t{1});
+        QCOMPARE(pending->entries.front().name, std::string{"unrelated"});
+        QVERIFY(!pending->entries.front().select_wallet);
+        QCOMPARE(pending->entries.front().selection_revision, uint64_t{41});
         QCOMPARE(f.probe->destroyed.size(), size_t{1});
         QCOMPARE(f.probe->destroyed.front().first, std::string{"unfinished"});
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Lane>{Lane::Core});
-        handoff.reset(); f.drain();
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{Queue::Core});
+        pending.reset(); f.drain();
         f.notify("after-command"); f.drain();
-        handoff = f.owner->takeNotifications();
-        QVERIFY(handoff); QCOMPARE(handoff->entries.size(), size_t{1});
-        QVERIFY(handoff->entries.front().select_wallet);
-        QCOMPARE(handoff->entries.front().selection_revision, uint64_t{42});
+        pending = f.owner->takeNotifications();
+        QVERIFY(pending); QCOMPARE(pending->entries.size(), size_t{1});
+        QVERIFY(pending->entries.front().select_wallet);
+        QCOMPARE(pending->entries.front().selection_revision, uint64_t{42});
     }
     void legalRetirementSchedules_data()
     {
@@ -1214,7 +1214,7 @@ private Q_SLOTS:
     {
         QFETCH(int, stage);
         QFETCH(bool, inline_callback);
-        Fixture f; f.catalog = {"DO_NOT_TRACE_private_wallet"};
+        Fixture f; f.wallet_list = {"DO_NOT_TRACE_private_wallet"};
         const auto record_trace = qScopeGuard([&] {
             QJsonArray trace;
             for (const auto& event : f.trace) trace.append(QString::fromStdString(event));
@@ -1222,46 +1222,46 @@ private Q_SLOTS:
         });
         if (inline_callback) f.during_registration = [&] { f.callback(f.wallet("DO_NOT_TRACE_callback")); };
         QVERIFY(f.owner->start());
-        if (stage >= 1) QVERIFY(f.step(Lane::Core));
-        if (stage >= 2) QVERIFY(f.step(Lane::Utility));
-        std::unique_ptr<walletlife::LoadSubscription::Handoff> handoff;
-        if (stage >= 3) { handoff = f.owner->takeInitial(); QVERIFY(handoff); }
-        if (stage >= 4) handoff.reset();
-        if (stage >= 5) QVERIFY(f.step(Lane::Utility));
+        if (stage >= 1) QVERIFY(f.step(Queue::Core));
+        if (stage >= 2) QVERIFY(f.step(Queue::Utility));
+        std::unique_ptr<walletlifecycle::LoadSubscription::PendingLoad> pending;
+        if (stage >= 3) { pending = f.owner->takeInitial(); QVERIFY(pending); }
+        if (stage >= 4) pending.reset();
+        if (stage >= 5) QVERIFY(f.step(Queue::Utility));
         if (stage >= 6) f.notify("DO_NOT_TRACE_after_initial_disposal");
         if (stage >= 7) f.drain();
-        f.owner->retire();
-        if (handoff) {
+        f.owner->dispose();
+        if (pending) {
             // Worker turns cannot retire the handler while the original
             // handoff still holds the wallet.
-            while (f.step(Lane::Utility)) {}
+            while (f.step(Queue::Utility)) {}
             QVERIFY(f.probe->disconnects.empty());
             QVERIFY(f.probe->destroyed.empty());
-            handoff.reset();
+            pending.reset();
         }
         f.drain();
-        QCOMPARE(f.count(Publication::Retired), 1);
+        QCOMPARE(f.count(UpdateKind::Closed), 1);
         QCOMPARE(f.probe->disconnects.size(), f.probe->registrations.size());
-        QCOMPARE(f.count(Publication::Ready), stage >= 2 ? 1 : 0);
+        QCOMPARE(f.count(UpdateKind::Ready), stage >= 2 ? 1 : 0);
         if (f.callback) f.notify("DO_NOT_TRACE_late");
         f.drain();
         QVERIFY(f.quiescent());
         for (const auto& event : f.trace) QVERIFY(event.find("DO_NOT_TRACE") == std::string::npos);
-        for (const auto& entry : f.probe->destroyed) QVERIFY(entry.second == Lane::Core || entry.second == Lane::Utility);
+        for (const auto& entry : f.probe->destroyed) QVERIFY(entry.second == Queue::Core || entry.second == Queue::Utility);
     }
     void callbackDuringRegistrationRetainsBothInitialAndNotifiedWallets()
     {
         Fixture f;
-        f.catalog = {"initial"};
+        f.wallet_list = {"initial"};
         f.during_registration = [&] { f.callback(f.wallet("inline")); };
         QVERIFY(f.owner->start());
         QVERIFY(!f.owner->takeInitial());
-        QVERIFY(f.step(Lane::Core));
-        QCOMPARE(f.probe->registrations, std::vector<std::optional<Lane>>{Lane::Core});
-        QCOMPARE(f.probe->captures, std::vector<std::optional<Lane>>{Lane::Core});
+        QVERIFY(f.step(Queue::Core));
+        QCOMPARE(f.probe->registrations, std::vector<std::optional<Queue>>{Queue::Core});
+        QCOMPARE(f.probe->captures, std::vector<std::optional<Queue>>{Queue::Core});
         QVERIFY(f.publications.empty());
         f.drain();
-        QCOMPARE(f.count(Publication::Ready), 1);
+        QCOMPARE(f.count(UpdateKind::Ready), 1);
         auto initial = f.owner->takeInitial();
         QVERIFY(initial); QCOMPARE(initial->entries.size(), size_t{1});
         QCOMPARE(initial->entries.front().name, std::string{"initial"});
@@ -1271,87 +1271,87 @@ private Q_SLOTS:
         QVERIFY(changed); QCOMPARE(changed->entries.size(), size_t{1});
         QCOMPARE(changed->entries.front().name, std::string{"inline"});
         changed.reset(); f.drain();
-        f.owner->retire(); f.drain();
-        QCOMPARE(f.count(Publication::Retired), 1);
+        f.owner->dispose(); f.drain();
+        QCOMPARE(f.count(UpdateKind::Closed), 1);
         QCOMPARE(f.probe->destroyed.size(), size_t{2});
-        for (const auto& entry : f.probe->names) QCOMPARE(entry.second, std::optional<Lane>{Lane::Core});
-        for (const auto& entry : f.probe->destroyed) QCOMPARE(entry.second, std::optional<Lane>{Lane::Utility});
-        QCOMPARE(f.probe->disconnects, std::vector<std::optional<Lane>>{Lane::Utility});
+        for (const auto& entry : f.probe->names) QCOMPARE(entry.second, std::optional<Queue>{Queue::Core});
+        for (const auto& entry : f.probe->destroyed) QCOMPARE(entry.second, std::optional<Queue>{Queue::Utility});
+        QCOMPARE(f.probe->disconnects, std::vector<std::optional<Queue>>{Queue::Utility});
         QVERIFY(f.quiescent());
     }
     void retirementBeforeRegistrationOutcomeCannotPublishReady()
     {
-        Fixture f; f.catalog = {"retired"};
+        Fixture f; f.wallet_list = {"retired"};
         QVERIFY(f.owner->start());
-        QVERIFY(f.step(Lane::Core));
-        f.owner->retire();
+        QVERIFY(f.step(Queue::Core));
+        f.owner->dispose();
         QVERIFY(f.probe->disconnects.empty());
-        QVERIFY(f.step(Lane::Utility));
+        QVERIFY(f.step(Queue::Utility));
         f.drain();
-        QCOMPARE(f.count(Publication::Ready), 0);
-        QCOMPARE(f.count(Publication::Retired), 1);
+        QCOMPARE(f.count(UpdateKind::Ready), 0);
+        QCOMPARE(f.count(UpdateKind::Closed), 1);
         QVERIFY(!f.owner->takeInitial());
         QCOMPARE(f.probe->destroyed.size(), size_t{1});
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Lane>{Lane::Utility});
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{Queue::Utility});
         QVERIFY(f.quiescent());
     }
     void executorClosePreservesHandoffAndSubscriptionRetirement()
     {
         Fixture f;
-        f.catalog = {"original"};
+        f.wallet_list = {"original"};
         QVERIFY(f.owner->setNotificationContext(QStringLiteral("original"), false));
         QVERIFY(f.owner->start());
         f.drain();
-        auto handoff = f.owner->takeInitial();
-        QVERIFY(handoff);
-        QCOMPARE(handoff->entries.size(), size_t{1});
+        auto pending = f.owner->takeInitial();
+        QVERIFY(pending);
+        QCOMPARE(pending->entries.size(), size_t{1});
         f.executor.stopAndJoin();
-        f.owner->retire();
-        handoff.reset();
+        f.owner->dispose();
+        pending.reset();
         QVERIFY(f.probe->destroyed.empty());
         f.drain();
         QCOMPARE(f.probe->destroyed.size(), size_t{1});
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Lane>{Lane::Utility});
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{Queue::Utility});
         QCOMPARE(f.probe->destroyed_before_disconnect, std::vector<size_t>{1});
-        QCOMPARE(f.count(Publication::Retired), 1);
+        QCOMPARE(f.count(UpdateKind::Closed), 1);
     }
 
     void droppedGuiHandoffRetiresShadowsBeforeParentCleanup()
     {
-        Fixture f; f.catalog = {"one", "two"};
+        Fixture f; f.wallet_list = {"one", "two"};
         QVERIFY(f.owner->start()); f.drain();
-        auto handoff = f.owner->takeInitial();
-        QVERIFY(handoff); QCOMPARE(handoff->entries.size(), size_t{2});
-        f.owner->retire();
-        QVERIFY(!f.step(Lane::Utility));
-        handoff.reset();
+        auto pending = f.owner->takeInitial();
+        QVERIFY(pending); QCOMPARE(pending->entries.size(), size_t{2});
+        f.owner->dispose();
+        QVERIFY(!f.step(Queue::Utility));
+        pending.reset();
         QVERIFY(f.probe->destroyed.empty());
-        QVERIFY(f.step(Lane::Utility));
+        QVERIFY(f.step(Queue::Utility));
         QCOMPARE(f.probe->destroyed.size(), size_t{2});
-        QCOMPARE(f.probe->unload_disconnects, std::vector<std::optional<Lane>>(2, Lane::Utility));
+        QCOMPARE(f.probe->unload_disconnects, std::vector<std::optional<Queue>>(2, Queue::Utility));
         f.drain();
         QCOMPARE(f.probe->destroyed_before_disconnect, std::vector<size_t>{2});
         QCOMPARE(f.probe->disconnects.size(), size_t{1});
-        QCOMPARE(f.count(Publication::InitialHandoff), 0);
-        QCOMPARE(f.count(Publication::Retired), 1);
+        QCOMPARE(f.count(UpdateKind::InitialLoad), 0);
+        QCOMPARE(f.count(UpdateKind::Closed), 1);
         QVERIFY(f.quiescent());
     }
     void initialPresentationIsBoundedAndHasAnOwnedContinuation()
     {
         Fixture f;
-        for (int i{0}; i < 35; ++i) f.catalog.push_back("wallet-" + util::ToString(i));
+        for (int i{0}; i < 35; ++i) f.wallet_list.push_back("wallet-" + util::ToString(i));
         QVERIFY(f.owner->start()); f.drain();
         size_t presented{0}; int batches{0};
         for (;;) {
-            auto handoff = f.owner->takeInitial();
-            QVERIFY(handoff);
-            if (handoff->entries.empty()) break;
-            QVERIFY(handoff->entries.size() <= 16);
-            presented += handoff->entries.size(); ++batches;
+            auto pending = f.owner->takeInitial();
+            QVERIFY(pending);
+            if (pending->entries.empty()) break;
+            QVERIFY(pending->entries.size() <= 16);
+            presented += pending->entries.size(); ++batches;
             QVERIFY(!f.owner->takeInitial());
-            const auto before = f.count(Publication::InitialHandoff);
-            handoff.reset(); f.drain();
-            QCOMPARE(f.count(Publication::InitialHandoff), before + 1);
+            const auto before = f.count(UpdateKind::InitialLoad);
+            pending.reset(); f.drain();
+            QCOMPARE(f.count(UpdateKind::InitialLoad), before + 1);
         }
         QCOMPARE(presented, size_t{35}); QCOMPARE(batches, 3);
         QCOMPARE(f.probe->destroyed.size(), size_t{35});
@@ -1360,9 +1360,9 @@ private Q_SLOTS:
     {
         Fixture f; f.registration_missing = true;
         QVERIFY(f.owner->start()); f.drain();
-        QCOMPARE(f.count(Publication::Ready), 0);
-        QCOMPARE(f.count(Publication::Failed), 1);
-        QCOMPARE(f.count(Publication::Retired), 1);
+        QCOMPARE(f.count(UpdateKind::Ready), 0);
+        QCOMPARE(f.count(UpdateKind::Failed), 1);
+        QCOMPARE(f.count(UpdateKind::Closed), 1);
         QVERIFY(f.probe->captures.empty()); QVERIFY(f.probe->disconnects.empty());
         QVERIFY(f.quiescent());
     }
@@ -1370,13 +1370,13 @@ private Q_SLOTS:
     {
         Fixture f; f.capture_failure = true;
         QVERIFY(f.owner->start()); f.drain();
-        QCOMPARE(f.count(Publication::Ready), 0);
-        QCOMPARE(f.count(Publication::Failed), 1);
-        QCOMPARE(f.count(Publication::Retired), 1);
+        QCOMPARE(f.count(UpdateKind::Ready), 0);
+        QCOMPARE(f.count(UpdateKind::Failed), 1);
+        QCOMPARE(f.count(UpdateKind::Closed), 1);
         QCOMPARE(f.probe->disconnects.size(), size_t{1});
         f.notify("late"); f.drain();
-        QCOMPARE(f.count(Publication::Changed), 0);
-        QCOMPARE(f.probe->destroyed.back().second, std::optional<Lane>{Lane::Core});
+        QCOMPARE(f.count(UpdateKind::Changed), 0);
+        QCOMPARE(f.probe->destroyed.back().second, std::optional<Queue>{Queue::Core});
         QVERIFY(f.quiescent());
     }
 };

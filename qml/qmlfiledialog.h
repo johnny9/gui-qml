@@ -104,8 +104,8 @@ Q_SIGNALS:
     void rejected();
 
 private:
-    QFileDialog* dialog(quint64 ticket);
-    void finish(quint64 ticket, const QPointer<QFileDialog>& dialog, bool accepted);
+    QFileDialog* dialog(quint64 request_id);
+    void finish(quint64 request_id, const QPointer<QFileDialog>& dialog, bool accepted);
     void dismiss(bool notify);
 
     QString m_title;
@@ -118,7 +118,7 @@ private:
     QUrl m_selected_file;
     bool m_confirm_overwrite{true};
     bool m_enabled{true}, m_active{false}, m_finishing{false}, m_cancelled{false};
-    quint64 m_ticket{0};
+    quint64 m_request_id{0};
     QPointer<QObject> m_context;
     QPointer<QObject> m_request_context;
     QMetaObject::Connection m_context_destroyed;

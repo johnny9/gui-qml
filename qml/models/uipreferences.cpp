@@ -89,13 +89,13 @@ UiPreferencesNamespace UiPreferencesNamespace::Capture(){
 }
 struct UiPreferencesStore::Native {UiPreferencesNamespace id;UiPreferencesValues values;quint64 revision{0};};
 struct UiPreferencesStore::Result {UiPreferencesValues values;preferences::WatchPaths watch;QString error;quint64 revision{0};bool loaded{false};};
-UiPreferencesStore::UiPreferencesStore(execution::Executor* executor, execution::Lane lane,
-                                       presentation::Post post, UiPreferencesNamespace id, QObject* parent)
+UiPreferencesStore::UiPreferencesStore(execution::Executor* executor, execution::Queue queue_kind,
+                                       guithread::Post post, UiPreferencesNamespace id, QObject* parent)
     : QObject(parent),
-      m_effects(executor ? executor->makeQueue(lane)
+      m_effects(executor ? executor->makeQueue(queue_kind)
                          : throw std::invalid_argument("UI preferences require the shared application executor")),
-      m_outcomes(std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Lane::Utility))),
-      m_post(presentation::ReliablePost(std::move(post))),
+      m_outcomes(std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility))),
+      m_post(guithread::ReliablePost(std::move(post))),
       m_native(std::make_shared<Native>(Native{std::move(id), {}, 0}))
 {
 }
@@ -104,8 +104,8 @@ const UiPreferencesValues& UiPreferencesStore::values()const{return m_result?m_r
 void UiPreferencesStore::start(){if(!m_closed&&!m_ready&&!m_pending){m_refresh_requested=false;load();}}
 void UiPreferencesStore::retry(){if(!m_closed&&!m_pending){m_refresh_requested=false;load();}}
 void UiPreferencesStore::refresh(){if(m_closed)return;m_refresh_requested=true;finishRefresh();}
-// Failed admission/read waits for a fresh observation or explicit retry; only
-// successful asynchronous publication resumes retained refresh demand.
+// Failed start/read waits for a fresh status check or explicit retry; only
+// successful asynchronous update resumes retained refresh demand.
 void UiPreferencesStore::finishRefresh(){if(m_closed||m_pending||m_loading||!m_refresh_requested)return;m_refresh_requested=false;load();}
 void UiPreferencesStore::load()
 {
@@ -113,9 +113,9 @@ void UiPreferencesStore::load()
     m_loading = true;
     const QPointer<UiPreferencesStore> observer{this};
     const auto loading = qScopeGuard([observer] { if (observer) observer->m_loading = false; });
-    const auto ticket = ++m_operation_id;
+    const auto operation_id = ++m_operation_id;
     ++m_pending;
-    const bool admitted = submit(ticket, [state = m_native](Result& result) {
+    const bool accepted = submit(operation_id, [state = m_native](Result& result) {
         auto settings = Open(state->id);
         settings->sync();
         if (settings->status() != QSettings::NoError) throw std::runtime_error("Unable to read UI preferences");
@@ -125,7 +125,7 @@ void UiPreferencesStore::load()
         result.revision = ++state->revision;
         result.loaded = true;
     });
-    if (observer && !m_closed && (admitted || m_ready)) {
+    if (observer && !m_closed && (accepted || m_ready)) {
         notifyViews();
         if (observer && !m_closed) Q_EMIT stateChanged();
     }
@@ -133,56 +133,54 @@ void UiPreferencesStore::load()
 quint64 UiPreferencesStore::write(QStringList keys, Mutation mutation)
 {
     if (m_closed || !m_ready) return 0;
-    const auto receipt = std::make_shared<std::atomic<Outcome>>(Pending);
-    const auto ticket = ++m_operation_id;
-    m_receipt = receipt;
+    const auto write_status = std::make_shared<std::atomic<Outcome>>(Pending);
+    const auto operation_id = ++m_operation_id;
+    m_last_write_status = write_status;
     ++m_pending;
     const QPointer<UiPreferencesStore> observer{this};
-    const bool admitted = submit(ticket,
-        [state = m_native, receipt, keys = std::move(keys), mutation = std::move(mutation)](Result& result) {
+    const bool accepted = submit(operation_id,
+        [state = m_native, write_status, keys = std::move(keys), mutation = std::move(mutation)](Result& result) {
             auto settings = Open(state->id);
             settings->sync();
             if (settings->status() != QSettings::NoError) throw std::runtime_error("Unable to read UI preferences before saving");
             auto candidate = Read(*settings);
             mutation(candidate);
-            // Only original intent keys are written. Unrelated legacy settings
-            // and independently selected chain namespaces remain untouched.
             for (const auto& key : keys) settings->setValue(key, KeyValue(candidate, key));
             settings->sync();
             if (settings->status() != QSettings::NoError) {
-                *receipt = Uncertain;
+                *write_status = Uncertain;
                 result.error = QObject::tr("Display preferences may not have been saved.");
             } else {
-                *receipt = Applied;
+                *write_status = Applied;
                 state->values = std::move(candidate);
             }
             result.values = state->values;
             result.watch = preferences::Paths(*settings);
             result.revision = ++state->revision;
             result.loaded = true;
-        }, receipt);
+        }, write_status);
     if (observer && !m_closed) {
         notifyViews();
         if (observer && !m_closed) Q_EMIT stateChanged();
     }
-    return admitted ? ticket : 0;
+    return accepted ? operation_id : 0;
 }
-bool UiPreferencesStore::submit(quint64 ticket, std::function<void(Result&)> effect, Receipt receipt)
+bool UiPreferencesStore::submit(quint64 operation_id, std::function<void(Result&)> effect, WriteStatus write_status)
 {
     const QPointer<UiPreferencesStore> observer{this};
-    const auto deliver = [observer, post = m_post, ticket, receipt](std::shared_ptr<const Result> result) {
+    const auto deliver = [observer, post = m_post, operation_id, write_status](std::shared_ptr<const Result> result) {
         try {
-            post([observer, ticket, receipt, result = std::move(result)] {
+            post([observer, operation_id, write_status, result = std::move(result)] {
                 if (!observer || observer->m_closed) return;
-                if (result) observer->publish(result, ticket);
-                else observer->failed(ticket, receipt);
+                if (result) observer->publish(result, operation_id);
+                else observer->failed(operation_id, write_status);
             });
         } catch (...) {
-            // The write receipt records the actual outcome independently of GUI delivery.
+            // The write result records the actual outcome independently of GUI delivery.
         }
     };
-    const auto mark_failed = [receipt] {
-        if (receipt && receipt->load() == Pending) *receipt = Failed;
+    const auto mark_failed = [write_status] {
+        if (write_status && write_status->load() == Pending) *write_status = Failed;
     };
     if (m_effects.post([outcomes = m_outcomes, effect = std::move(effect), deliver, mark_failed] {
             std::shared_ptr<const Result> result;
@@ -198,29 +196,29 @@ bool UiPreferencesStore::submit(quint64 ticket, std::function<void(Result&)> eff
 
     mark_failed();
     if (observer && !m_closed) {
-        if (!m_ready && !receipt) failed(ticket, receipt, true);
+        if (!m_ready && !write_status) failed(operation_id, write_status, true);
         else deliver({});
     }
     return false;
 }
-void UiPreferencesStore::failed(quint64 ticket, const Receipt& receipt, bool admission_rejected)
+void UiPreferencesStore::failed(quint64 operation_id, const WriteStatus& write_status, bool start_rejected)
 {
     --m_pending;
-    if (ticket == m_operation_id) {
-        if (receipt) {
-            m_error = receipt->load() == Applied
+    if (operation_id == m_operation_id) {
+        if (write_status) {
+            m_error = write_status->load() == Applied
                 ? tr("The preferences write completed, but its result could not be published.")
                 : tr("UI preferences write was rejected.");
         } else {
-            m_error = admission_rejected ? tr("Preferences could not be read.") : tr("Unable to read UI preferences.");
+            m_error = start_rejected ? tr("Preferences could not be read.") : tr("Unable to read UI preferences.");
         }
     }
     const QPointer<UiPreferencesStore> observer{this};
     notifyViews();
     if (observer && !m_closed) Q_EMIT stateChanged();
 }
-void UiPreferencesStore::publish(std::shared_ptr<const Result> result,quint64 ticket){
-    --m_pending;if(result->revision>=m_revision){m_revision=result->revision;m_result=std::move(result);m_ready=m_result->loaded;m_watch.update(m_result->watch);if(ticket==m_operation_id)m_error=m_result->error;}
+void UiPreferencesStore::publish(std::shared_ptr<const Result> result,quint64 operation_id){
+    --m_pending;if(result->revision>=m_revision){m_revision=result->revision;m_result=std::move(result);m_ready=m_result->loaded;m_watch.update(m_result->watch);if(operation_id==m_operation_id)m_error=m_result->error;}
     const QPointer<UiPreferencesStore> guard{this};notifyViews();if(guard&&!m_closed)Q_EMIT stateChanged();if(guard&&!m_closed)finishRefresh();
 }
 void UiPreferencesStore::close()
@@ -259,7 +257,7 @@ PREF_SET(double,blockclocksize,std::isfinite(value)&&value>0&&value<=1)
 PREF_SET(int,trafficGraphScale,ValidScale(value))
 PREF_SET(bool,peerListSortAscending,true)
 #undef PREF_SET
-#define PREF_TEXT(Name,Condition) void AppPreferences::set_##Name(QString value){if(!m_store)return;if(value.size()>64){m_store->rejectIntent(tr("The preference value is too long."));return;}m_store->write({QStringLiteral(#Name)},[value](auto& values){if(!(Condition))throw std::invalid_argument("Invalid UI preference");values.Name=value;});}
+#define PREF_TEXT(Name,Condition) void AppPreferences::set_##Name(QString value){if(!m_store)return;if(value.size()>64){m_store->rejectWrite(tr("The preference value is too long."));return;}m_store->write({QStringLiteral(#Name)},[value](auto& values){if(!(Condition))throw std::invalid_argument("Invalid UI preference");values.Name=value;});}
 PREF_TEXT(activityGrouping,value=="day"||value=="month")
 PREF_TEXT(activityDisplayDensity,value=="comfortable"||value=="compact")
 PREF_TEXT(peerListSortBy,ValidSort(value))
@@ -292,8 +290,8 @@ quint64 AppPreferences::requestGeometry(double x,double y,double width,double he
 }
 quint64 AppPreferences::togglePeerFilter(QString group,QString id){
     if(!m_store)return 0;
-    if(group.size()>32||id.size()>32)return m_store->rejectIntent(tr("The peer filter is invalid."));
-    const auto key=FilterKey(group);if(key.isEmpty())return m_store->rejectIntent(tr("The peer filter group is invalid."));
+    if(group.size()>32||id.size()>32)return m_store->rejectWrite(tr("The peer filter is invalid."));
+    const auto key=FilterKey(group);if(key.isEmpty())return m_store->rejectWrite(tr("The peer filter group is invalid."));
     return m_store->write({key},[group,id](auto& values){const auto& allowed=Allowed(group);if(!allowed.contains(id))throw std::invalid_argument("Invalid peer filter");auto& selected=Filters(values,group);
         const bool had=selected.contains(id);if(group=="direction"){selected=had?QStringList{}:QStringList{id};return;}
         if(had)selected.removeAll(id);else selected<<id;if(selected.size()==allowed.size())selected.clear();
@@ -301,6 +299,6 @@ quint64 AppPreferences::togglePeerFilter(QString group,QString id){
 }
 quint64 AppPreferences::clearPeerFilters(){if(!m_store)return 0;return m_store->write({QStringLiteral("peerDirectionFilters"),QStringLiteral("peerConnectionTypeFilters"),QStringLiteral("peerNetworkFilters"),QStringLiteral("peerTransportFilters")},[](auto& values){values.peerDirectionFilters.clear();values.peerConnectionTypeFilters.clear();values.peerNetworkFilters.clear();values.peerTransportFilters.clear();});}
 
-quint64 AppPreferences::clearPeerFilter(QString group){if(!m_store)return 0;if(group.size()>32)return m_store->rejectIntent(tr("The peer filter group is invalid."));const auto key=FilterKey(group);if(key.isEmpty())return m_store->rejectIntent(tr("The peer filter group is invalid."));return m_store->write({key},[group](auto& values){Filters(values,group).clear();});}
+quint64 AppPreferences::clearPeerFilter(QString group){if(!m_store)return 0;if(group.size()>32)return m_store->rejectWrite(tr("The peer filter group is invalid."));const auto key=FilterKey(group);if(key.isEmpty())return m_store->rejectWrite(tr("The peer filter group is invalid."));return m_store->write({key},[group](auto& values){Filters(values,group).clear();});}
 
-quint64 UiPreferencesStore::rejectIntent(QString error){if(m_closed)return 0;m_error=std::move(error);notifyViews();Q_EMIT stateChanged();return 0;}
+quint64 UiPreferencesStore::rejectWrite(QString error){if(m_closed)return 0;m_error=std::move(error);notifyViews();Q_EMIT stateChanged();return 0;}

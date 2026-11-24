@@ -238,7 +238,7 @@ QString FormatJsonReply(const std::string& raw, const QString& key_color_hex)
 
 } // anonymous namespace
 
-// All queued GUI notices are weak mailbox notifications. A reply is split on
+// All queued GUI notices are weak shared state notifications. A reply is split on
 // the worker, before any Qt model insertion or rich text layout on the GUI.
 namespace {
 using Rows = RpcOutputListModel::Batch;
@@ -287,26 +287,26 @@ QString BoundedText(const std::string& text)
 }
 
 struct RpcConsoleDrainState {
-    std::atomic_bool retired{false};
+    std::atomic_bool disposed{false};
     std::function<void()> notify, release_join;
 
     void finish()
     {
-        retired = true;
+        disposed = true;
         try { notify(); } catch (...) {}
         if (release_join) std::exchange(release_join, {})();
     }
 };
-struct RpcConsoleMailbox {
+struct RpcConsoleState {
     struct Queues {
         explicit Queues(execution::Executor& executor)
-            : rpc(executor.makeQueue(execution::Lane::Rpc)),
-              priority(executor.makeQueue(execution::Lane::Priority)),
-              outcomes(executor.makeQueue(execution::Lane::Utility)) {}
+            : rpc(executor.makeQueue(execution::Queue::Rpc)),
+              priority(executor.makeQueue(execution::Queue::Priority)),
+              outcomes(executor.makeQueue(execution::Queue::Utility)) {}
         execution::SerialQueue rpc, priority, outcomes;
     };
 
-    explicit RpcConsoleMailbox(std::shared_ptr<RpcConsoleDrainState> value, std::shared_ptr<Queues> worker_queues,
+    explicit RpcConsoleState(std::shared_ptr<RpcConsoleDrainState> value, std::shared_ptr<Queues> worker_queues,
                                std::shared_ptr<execution::ValueCleanupQueue> delivery)
         : drain(std::move(value)), queues(std::move(worker_queues)), outcome_delivery(std::move(delivery)) {}
     struct Event {
@@ -320,13 +320,13 @@ struct RpcConsoleMailbox {
     };
     std::mutex mutex;
     std::deque<Event> events;
-    std::vector<std::shared_ptr<const void>> retired;
+    std::vector<std::shared_ptr<const void>> disposed;
     std::shared_ptr<RpcConsoleDrainState> drain;
     const std::shared_ptr<Queues> queues;
     const std::shared_ptr<execution::ValueCleanupQueue> outcome_delivery;
-    ~RpcConsoleMailbox() {
-        // Destroy retained payloads before acknowledging feature retirement.
-        releaseRetired(); events.clear(); commands.reset();
+    ~RpcConsoleState() {
+        // Destroy retained payloads before acknowledging feature cleanup.
+        releaseClosed(); events.clear(); commands.reset();
         const auto workers = {&queues->rpc, &queues->priority, &queues->outcomes};
         const auto remaining = std::make_shared<std::atomic_size_t>(workers.size());
         for (auto* worker : workers) {
@@ -336,17 +336,17 @@ struct RpcConsoleMailbox {
             });
         }
     }
-    void releaseRetired() {
+    void releaseClosed() {
         std::vector<std::shared_ptr<const void>> values;
-        { std::lock_guard lock{mutex}; values.swap(retired); }
+        { std::lock_guard lock{mutex}; values.swap(disposed); }
     }
     std::atomic_size_t pending{0};
     std::shared_ptr<const QStringList> commands;
     bool closed{false};
     std::function<void()> notify;
     struct Pending {
-        std::shared_ptr<RpcConsoleMailbox> owner;
-        explicit Pending(std::shared_ptr<RpcConsoleMailbox> value) : owner(std::move(value)) { ++owner->pending; }
+        std::shared_ptr<RpcConsoleState> owner;
+        explicit Pending(std::shared_ptr<RpcConsoleState> value) : owner(std::move(value)) { ++owner->pending; }
         ~Pending() { --owner->pending; try { owner->notify(); } catch (...) {} }
     };
     void publish(Event event) {
@@ -366,23 +366,23 @@ struct RpcConsoleMailbox {
 
 namespace {
 template <typename Work, typename Done>
-execution::SubmitResult SubmitConsole(const std::shared_ptr<RpcConsoleMailbox>& mailbox,
+execution::SubmitResult SubmitConsole(const std::shared_ptr<RpcConsoleState>& shared_state,
                                       Work work, Done done, std::function<void(std::exception_ptr)> failed,
-                                      execution::Lane lane = execution::Lane::Rpc)
+                                      execution::Queue queue_kind = execution::Queue::Rpc)
 {
-    using execution::Lane;
-    const auto queues = mailbox->queues;
+    using execution::Queue;
+    const auto queues = shared_state->queues;
 
     auto packet = execution::MakeTask(std::move(work), std::move(done), std::move(failed));
     bool accepted;
-    if (lane == Lane::Utility) {
+    if (queue_kind == Queue::Utility) {
         accepted = queues->outcomes.post([packet = std::move(packet)] {
             packet->execute();
             packet->deliver();
         });
     } else {
-        auto& worker = lane == Lane::Priority ? queues->priority : queues->rpc;
-        return mailbox->outcome_delivery->postWithOutcome(worker, std::move(packet));
+        auto& worker = queue_kind == Queue::Priority ? queues->priority : queues->rpc;
+        return shared_state->outcome_delivery->postWithOutcome(worker, std::move(packet));
     }
     return {{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
@@ -391,29 +391,29 @@ execution::SubmitResult SubmitConsole(const std::shared_ptr<RpcConsoleMailbox>& 
 RpcConsoleModel::RpcConsoleModel(interfaces::Node& node, QObject* parent)
     : RpcConsoleModel(node, nullptr, {}, parent) {}
 
-RpcConsoleModel::RpcConsoleModel(interfaces::Node& node, execution::Executor& executor, presentation::Post post, QObject* parent)
+RpcConsoleModel::RpcConsoleModel(interfaces::Node& node, execution::Executor& executor, guithread::Post post, QObject* parent)
     : RpcConsoleModel(node, &executor, std::move(post), parent) {}
 
-RpcConsoleModel::RpcConsoleModel(interfaces::Node& node, execution::Executor* executor, presentation::Post post, QObject* parent)
+RpcConsoleModel::RpcConsoleModel(interfaces::Node& node, execution::Executor* executor, guithread::Post post, QObject* parent)
     : QObject(parent), m_node(node), m_drain_state(std::make_shared<RpcConsoleDrainState>())
 {
     if (!executor) {
         m_owned_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
         executor = m_owned_executor.get();
     }
-    const auto queues = std::make_shared<RpcConsoleMailbox::Queues>(*executor);
+    const auto queues = std::make_shared<RpcConsoleState::Queues>(*executor);
     auto cleanup = std::make_shared<execution::ValueCleanupQueue>(
         std::shared_ptr<execution::SerialQueue>{queues, &queues->outcomes});
-    m_mailbox = execution::RetainValues<RpcConsoleMailbox>(
-        [cleanup](auto retire) { return cleanup->hold(std::move(retire)); },
-        [&] { return std::make_unique<RpcConsoleMailbox>(m_drain_state, queues, cleanup); });
+    m_shared = execution::RetainValues<RpcConsoleState>(
+        [cleanup](auto dispose) { return cleanup->hold(std::move(dispose)); },
+        [&] { return std::make_unique<RpcConsoleState>(m_drain_state, queues, cleanup); });
     const QPointer<RpcConsoleModel> observer{this};
-    m_drain_state->notify = [observer, post = presentation::ReliablePost(std::move(post))] {
+    m_drain_state->notify = [observer, post = guithread::ReliablePost(std::move(post))] {
         post([observer] { if (observer) observer->onResultReady(); });
     };
-    if (m_mailbox) m_mailbox->notify = m_drain_state->notify;
+    if (m_shared) m_shared->notify = m_drain_state->notify;
     else {
-        m_stopping = true; m_drain_state->retired = true;
+        m_stopping = true; m_drain_state->disposed = true;
         m_completion_error = tr("Console cleanup is unavailable.");
     }
     m_append_timer.setSingleShot(true);
@@ -427,14 +427,14 @@ RpcConsoleModel::~RpcConsoleModel()
     beginShutdown();
 }
 
-void RpcConsoleModel::retireOutput(std::shared_ptr<const void> value)
+void RpcConsoleModel::cleanupOutput(std::shared_ptr<const void> value)
 {
     if (!value) return;
-    const auto anchor = m_mailbox;
-    { std::lock_guard lock{anchor->mutex}; anchor->retired.push_back(std::move(value)); }
+    const auto anchor = m_shared;
+    { std::lock_guard lock{anchor->mutex}; anchor->disposed.push_back(std::move(value)); }
     // Final cleanup owns the anchor if this optional eager release cannot
-    // be admitted. Never put large captures in a rejected task.
-    if (!m_stopping) anchor->queues->outcomes.post([anchor] { anchor->releaseRetired(); });
+    // be accepted. Never put large captures in a rejected task.
+    if (!m_stopping) anchor->queues->outcomes.post([anchor] { anchor->releaseClosed(); });
 }
 
 bool RpcConsoleModel::submitNodeCommand(const QString& command)
@@ -483,34 +483,34 @@ bool RpcConsoleModel::submitCommandForContext(const QString& command, const RpcC
     // Only bounded recognition of the independent stop intent occurs on GUI.
     const bool stop = command.size() <= 64 && command.trimmed() == QLatin1String("stop");
     bool backpressure{false};
-    { std::lock_guard lock{m_mailbox->mutex}; backpressure = !stop && m_mailbox->retired.size() >= 8; }
+    { std::lock_guard lock{m_shared->mutex}; backpressure = !stop && m_shared->disposed.size() >= 8; }
     if (backpressure) { m_completion_error = tr("The console is still clearing. Try again."); Q_EMIT completionChanged(); return false; }
     if ((stop && m_stop_pending) || (!stop && m_executing)) return false;
-    const auto mailbox = m_mailbox;
+    const auto shared_state = m_shared;
     const auto key_color = m_key_color.name();
     const auto node = &m_node;
     const bool context_changed = !m_last_command_context || *m_last_command_context != context;
     const auto command_id = ++m_next_command_id;
     const auto generation = m_output_generation;
-    const auto receipt = std::make_shared<RpcCommandReceipt>([weak = std::weak_ptr<RpcConsoleMailbox>{mailbox}] { if (const auto owner = weak.lock()) owner->notify(); });
+    const auto handle = std::make_shared<RpcCommandHandle>([weak = std::weak_ptr<RpcConsoleState>{shared_state}] { if (const auto owner = weak.lock()) owner->notify(); });
     const QPointer<RpcConsoleModel> observer{this};
-    const auto pending = std::make_shared<RpcConsoleMailbox::Pending>(mailbox);
+    const auto pending = std::make_shared<RpcConsoleState::Pending>(shared_state);
     const auto previous_command = m_command;
     const auto previous_id = m_command_id, previous_generation = m_command_generation;
     const auto previous_context = m_command_context;
     const auto previous_finished = m_command_finished;
-    // Busy ingress is set before an injected admission can reenter the model.
+    // Busy incoming is set before an injected start can reenter the model.
     // The effect and its exact-once outcome remain in the accepted packet.
-    if (stop) { m_stop_pending = true; m_stop_command = receipt; }
-    else { m_command = receipt; m_command_id = command_id; m_command_generation = generation; m_command_context = context; m_executing = true; m_command_finished = false; }
-    const auto submitted = receipt->startWith([&](auto done, auto failed) {
-        return SubmitConsole(mailbox,
-        [mailbox, pending, node, command, context, key_color, stop, context_changed, command_id, generation] {
+    if (stop) { m_stop_pending = true; m_stop_command = handle; }
+    else { m_command = handle; m_command_id = command_id; m_command_generation = generation; m_command_context = context; m_executing = true; m_command_finished = false; }
+    const auto submitted = handle->startWith([&](auto done, auto failed) {
+        return SubmitConsole(shared_state,
+        [shared_state, pending, node, command, context, key_color, stop, context_changed, command_id, generation] {
             RpcCommandResult result_fact{command_id, generation, context};
             const auto time = QDateTime::currentDateTime().toString("hh:mm:ss");
             const auto publish = [&](int category, const QString& text, QString history = {}) {
                 const auto html = category == CMD_REPLY ? FormatJsonReply(text.toStdString(), key_color) : EscapeAndConvertWhitespace(text);
-                mailbox->publish({SplitRows(time, category, html, command_id, generation, context), std::move(history), {}, {}, 0, command_id, generation, context});
+                shared_state->publish({SplitRows(time, category, html, command_id, generation, context), std::move(history), {}, {}, 0, command_id, generation, context});
             };
             const auto trimmed = command.trimmed();
             const auto executable = trimmed.toStdString() + "\n";
@@ -570,7 +570,7 @@ bool RpcConsoleModel::submitCommandForContext(const QString& command, const RpcC
             return result_fact;
         }, [pending, done = std::move(done)](RpcCommandResult result) mutable { done(std::move(result)); },
         [pending, failed = std::move(failed)](std::exception_ptr error) { failed(error); },
-        stop ? execution::Lane::Priority : execution::Lane::Rpc);
+        stop ? execution::Queue::Priority : execution::Queue::Rpc);
     });
     if (!observer || m_stopping) return bool(submitted);
     if (!submitted) {
@@ -632,19 +632,18 @@ void RpcConsoleModel::clear()
     if (m_output_generation == std::numeric_limits<quint64>::max()) { close(); return; }
     ++m_output_generation;
     m_append_timer.stop();
-    for (auto& pending : m_pending_rows) retireOutput(std::move(pending.rows));
+    for (auto& pending : m_pending_rows) cleanupOutput(std::move(pending.rows));
     m_pending_rows.clear();
     if (m_last_command_context && m_last_command_context->target == RpcCommandContext::Target::Wallet) m_last_command_context.reset();
     resetHistoryNavigation(); // Clear retains only the redacted recall inventory.
     const QPointer<RpcConsoleModel> observer{this};
-    const auto mailbox = m_mailbox;
+    const auto shared_state = m_shared;
     auto rows = m_output_model.releaseRows();
     if (!observer || m_stopping) {
-        if (rows) { std::lock_guard lock{mailbox->mutex}; mailbox->retired.push_back(std::move(rows)); }
+        if (rows) { std::lock_guard lock{shared_state->mutex}; shared_state->disposed.push_back(std::move(rows)); }
         return;
     }
-    retireOutput(std::move(rows));
-    Q_EMIT outputCleared();
+    cleanupOutput(std::move(rows));
     if (observer && !m_stopping && m_command_finished) setExecuting(false);
 }
 
@@ -658,26 +657,26 @@ void RpcConsoleModel::setCompletionPrefix(const QString& prefix)
     // RPC command identifiers are bounded metadata. A longer draft is an
     // argument expression and cannot match a command-name completion.
     if (prefix.isEmpty() || prefix.size() > 256) { m_completion_busy = false; Q_EMIT completionChanged(); return; }
-    const auto mailbox = m_mailbox;
-    const auto pending = std::make_shared<RpcConsoleMailbox::Pending>(mailbox);
+    const auto shared_state = m_shared;
+    const auto pending = std::make_shared<RpcConsoleState::Pending>(shared_state);
     m_completion_busy = true;
     const QPointer<RpcConsoleModel> observer{this};
-    const auto submitted = SubmitConsole(mailbox, [mailbox, pending, prefix = bounded] {
+    const auto submitted = SubmitConsole(shared_state, [shared_state, pending, prefix = bounded] {
         std::shared_ptr<const QStringList> commands;
-        { std::lock_guard lock{mailbox->mutex}; commands = mailbox->commands; }
+        { std::lock_guard lock{shared_state->mutex}; commands = shared_state->commands; }
         auto suggestions = std::make_shared<QStringList>();
         if (commands) for (const auto& command : *commands) {
             if (command.startsWith(prefix, Qt::CaseInsensitive)) suggestions->append(command);
             if (suggestions->size() == 10) break;
         }
         return std::shared_ptr<const QStringList>{std::move(suggestions)};
-    }, [mailbox, pending, generation](std::shared_ptr<const QStringList> suggestions) {
-        RpcConsoleMailbox::Event event; event.suggestions = std::move(suggestions); event.completion_generation = generation;
-        mailbox->publish(std::move(event));
-    }, [mailbox, pending, generation](std::exception_ptr) {
-        RpcConsoleMailbox::Event event; event.completion_generation = generation;
-        mailbox->publish(std::move(event));
-    }, execution::Lane::Utility);
+    }, [shared_state, pending, generation](std::shared_ptr<const QStringList> suggestions) {
+        RpcConsoleState::Event event; event.suggestions = std::move(suggestions); event.completion_generation = generation;
+        shared_state->publish(std::move(event));
+    }, [shared_state, pending, generation](std::exception_ptr) {
+        RpcConsoleState::Event event; event.completion_generation = generation;
+        shared_state->publish(std::move(event));
+    }, execution::Queue::Utility);
     if (!observer || m_stopping) return;
     if (!submitted) { m_completion_busy = false; m_completion_error = tr("Command suggestions are temporarily unavailable."); }
     Q_EMIT completionChanged();
@@ -686,12 +685,12 @@ void RpcConsoleModel::setCompletionPrefix(const QString& prefix)
 void RpcConsoleModel::onNodeInitialized()
 {
     if (m_stopping || m_metadata_pending) return;
-    { std::lock_guard lock{m_mailbox->mutex}; if (m_mailbox->retired.size() >= 8) return; }
+    { std::lock_guard lock{m_shared->mutex}; if (m_shared->disposed.size() >= 8) return; }
     m_metadata_pending = true;
     const QPointer<RpcConsoleModel> observer{this};
-    const auto mailbox = m_mailbox;
-    const auto pending = std::make_shared<RpcConsoleMailbox::Pending>(mailbox);
-    const auto submitted = SubmitConsole(mailbox, [node = &m_node, pending] {
+    const auto shared_state = m_shared;
+    const auto pending = std::make_shared<RpcConsoleState::Pending>(shared_state);
+    const auto submitted = SubmitConsole(shared_state, [node = &m_node, pending] {
         auto list = std::make_shared<QStringList>();
         for (const auto& command : node->listRpcCommands()) {
             if (list->size() >= 10000 || command.size() > 256) throw std::runtime_error("RPC command metadata exceeds the console limit");
@@ -701,13 +700,13 @@ void RpcConsoleModel::onNodeInitialized()
         list->append(QStringLiteral("help-console"));
         list->sort(Qt::CaseInsensitive); list->removeDuplicates();
         return std::shared_ptr<const QStringList>{std::move(list)};
-    }, [mailbox, pending](std::shared_ptr<const QStringList> commands) {
-        { std::lock_guard lock{mailbox->mutex}; if (!mailbox->closed) mailbox->commands = commands; }
-        mailbox->publish({{}, {}, std::move(commands), {}, 0});
-    }, [mailbox, pending](std::exception_ptr error) {
+    }, [shared_state, pending](std::shared_ptr<const QStringList> commands) {
+        { std::lock_guard lock{shared_state->mutex}; if (!shared_state->closed) shared_state->commands = commands; }
+        shared_state->publish({{}, {}, std::move(commands), {}, 0});
+    }, [shared_state, pending](std::exception_ptr error) {
         auto message = QObject::tr("RPC command discovery failed.");
         try { std::rethrow_exception(error); } catch (const std::exception& cause) { message += QLatin1Char(' ') + BoundedText(cause.what()); } catch (...) {}
-        mailbox->publish({SplitRows({}, CMD_ERROR, EscapeAndConvertWhitespace(message)), {}, std::make_shared<const QStringList>(), {}, 0});
+        shared_state->publish({SplitRows({}, CMD_ERROR, EscapeAndConvertWhitespace(message)), {}, std::make_shared<const QStringList>(), {}, 0});
     });
     if (!observer || m_stopping) return;
     if (!submitted) { m_metadata_pending = false; m_completion_error = tr("The list of console commands could not be loaded."); Q_EMIT completionChanged(); }
@@ -715,12 +714,12 @@ void RpcConsoleModel::onNodeInitialized()
 
 void RpcConsoleModel::onResultReady()
 {
-    if (!m_mailbox) { finishDrain(); return; }
-    std::deque<RpcConsoleMailbox::Event> events;
-    { std::lock_guard lock{m_mailbox->mutex}; events.swap(m_mailbox->events); }
+    if (!m_shared) { finishDrain(); return; }
+    std::deque<RpcConsoleState::Event> events;
+    { std::lock_guard lock{m_shared->mutex}; events.swap(m_shared->events); }
     bool commands_changed{false}, completion_changed{false};
     for (auto& event : events) {
-        if (m_stopping) { retireOutput(std::move(event.rows)); retireOutput(std::move(event.commands)); continue; }
+        if (m_stopping) { cleanupOutput(std::move(event.rows)); cleanupOutput(std::move(event.commands)); continue; }
         if (!event.history.isEmpty()) {
             if (m_history.isEmpty() || m_history.last() != event.history || m_history_contexts.last() != event.context) {
                 if (event.generation != m_output_generation && m_history_idx >= 0) ++m_history_idx;
@@ -734,10 +733,10 @@ void RpcConsoleModel::onResultReady()
         if (event.commands) {
             m_metadata_pending = false;
             if (!event.commands->isEmpty()) {
-                retireOutput(std::make_shared<const QStringList>(std::exchange(m_available_commands, *event.commands)));
+                cleanupOutput(std::make_shared<const QStringList>(std::exchange(m_available_commands, *event.commands)));
                 commands_changed = true;
             }
-            retireOutput(std::move(event.commands));
+            cleanupOutput(std::move(event.commands));
         }
         if (event.completion_generation == m_completion_generation && event.completion_generation) {
             m_completion_busy = false;
@@ -747,7 +746,7 @@ void RpcConsoleModel::onResultReady()
         }
         if (event.rows) {
             if (!event.command_id || event.generation == m_output_generation) m_pending_rows.push_back({std::move(event.rows), 0});
-            else retireOutput(std::move(event.rows));
+            else cleanupOutput(std::move(event.rows));
         }
     }
     if (m_stop_command && m_stop_command->result()) { m_stop_pending = false; m_stop_command.reset(); }
@@ -765,11 +764,10 @@ void RpcConsoleModel::onResultReady()
             }
         }
     }
-    // Transfer every large event to a retirement anchor/member before emitting
+    // Transfer every large event to a cleanup anchor/member before emitting
     // a Qt signal which can close or destroy the observing view.
     const QPointer<RpcConsoleModel> observer{this};
     if (commands_changed) {
-        Q_EMIT availableCommandsChanged(); if (!observer || m_stopping) return;
         const auto prefix = m_completion_prefix; m_completion_prefix.clear(); setCompletionPrefix(prefix);
         if (!observer || m_stopping) return;
     }
@@ -781,14 +779,14 @@ void RpcConsoleModel::onResultReady()
 void RpcConsoleModel::appendPendingRows()
 {
     if (m_stopping) return;
-    int budget{16};
+    int size_limit{16};
     Rows staged;
-    while (budget && !m_pending_rows.empty()) {
+    while (size_limit && !m_pending_rows.empty()) {
         auto& next = m_pending_rows.front();
-        const int count = std::min(budget, int(next.rows->size()) - next.offset);
+        const int count = std::min(size_limit, int(next.rows->size()) - next.offset);
         for (int row = 0; row < count; ++row) staged.append(next.rows->at(next.offset + row));
-        next.offset += count; budget -= count;
-        if (next.offset == next.rows->size()) { retireOutput(std::move(next.rows)); m_pending_rows.pop_front(); }
+        next.offset += count; size_limit -= count;
+        if (next.offset == next.rows->size()) { cleanupOutput(std::move(next.rows)); m_pending_rows.pop_front(); }
     }
     const QPointer<RpcConsoleModel> observer{this};
     if (!staged.isEmpty()) m_output_model.appendRows(staged, 0, staged.size());
@@ -806,22 +804,22 @@ void RpcConsoleModel::close()
 {
     if (std::exchange(m_stopping, true)) return;
     m_append_timer.stop();
-    { std::lock_guard lock{m_mailbox->mutex}; m_mailbox->closed = true;
-      if (m_mailbox->commands) m_mailbox->retired.push_back(std::exchange(m_mailbox->commands, {})); }
-    for (auto& pending : m_pending_rows) retireOutput(std::move(pending.rows));
+    { std::lock_guard lock{m_shared->mutex}; m_shared->closed = true;
+      if (m_shared->commands) m_shared->disposed.push_back(std::exchange(m_shared->commands, {})); }
+    for (auto& pending : m_pending_rows) cleanupOutput(std::move(pending.rows));
     m_pending_rows.clear();
-    retireOutput(m_output_model.releaseRows(false));
-    retireOutput(std::make_shared<const QStringList>(std::exchange(m_available_commands, {})));
-    retireOutput(std::make_shared<const QStringList>(std::exchange(m_history, {})));
-    retireOutput(std::make_shared<const QList<RpcCommandContext>>(std::exchange(m_history_contexts, {})));
+    cleanupOutput(m_output_model.releaseRows(false));
+    cleanupOutput(std::make_shared<const QStringList>(std::exchange(m_available_commands, {})));
+    cleanupOutput(std::make_shared<const QStringList>(std::exchange(m_history, {})));
+    cleanupOutput(std::make_shared<const QList<RpcCommandContext>>(std::exchange(m_history_contexts, {})));
     m_recalled.reset();
-    retireOutput(std::make_shared<const QString>(std::exchange(m_pending_text, {})));
-    retireOutput(std::make_shared<const QString>(std::exchange(m_completion_prefix, {})));
-    retireOutput(std::make_shared<const std::optional<RpcCommandContext>>(std::exchange(m_last_command_context, {})));
+    cleanupOutput(std::make_shared<const QString>(std::exchange(m_pending_text, {})));
+    cleanupOutput(std::make_shared<const QString>(std::exchange(m_completion_prefix, {})));
+    cleanupOutput(std::make_shared<const std::optional<RpcCommandContext>>(std::exchange(m_last_command_context, {})));
     // No large payload enters a queued GUI closure after this point.
-    std::deque<RpcConsoleMailbox::Event> events;
-    { std::lock_guard lock{m_mailbox->mutex}; events.swap(m_mailbox->events); }
-    for (auto& event : events) { retireOutput(std::move(event.rows)); retireOutput(std::move(event.commands)); }
+    std::deque<RpcConsoleState::Event> events;
+    { std::lock_guard lock{m_shared->mutex}; events.swap(m_shared->events); }
+    for (auto& event : events) { cleanupOutput(std::move(event.rows)); cleanupOutput(std::move(event.commands)); }
 }
 
 void RpcConsoleModel::beginShutdown()
@@ -836,13 +834,13 @@ void RpcConsoleModel::beginShutdown()
                 finishDrain();
             });
     }
-    m_mailbox.reset();
+    m_shared.reset();
     finishDrain();
 }
 
 void RpcConsoleModel::finishDrain()
 {
-    if (!m_shutdown_started || m_drained || !m_drain_state->retired || m_join_pending) return;
+    if (!m_shutdown_started || m_drained || !m_drain_state->disposed || m_join_pending) return;
     m_drained = true;
     Q_EMIT drained();
 }

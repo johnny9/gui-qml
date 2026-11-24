@@ -76,9 +76,9 @@ private Q_SLOTS:
     void noWalletRefusalKeepsExplicitOutcome() {
         QFETCH(bool, password);
         SignVerifyMessageModel model;
-        const auto ticket = password ? model.requestSignMessageWithPassphrase(Address(), "statement", "secret")
+        const auto request_id = password ? model.requestSignMessageWithPassphrase(Address(), "statement", "secret")
                                      : model.requestSignMessage(Address(), "statement");
-        QCOMPARE(ticket, quint64{0});
+        QCOMPARE(request_id, quint64{0});
         QCOMPARE(model.signingId(), quint64{0});
         QCOMPARE(model.signingState(), SignVerifyMessageModel::SigningFailed);
         QCOMPARE(model.signingError(), QStringLiteral("No wallet is selected."));
@@ -107,7 +107,7 @@ private Q_SLOTS:
     void unavailableOriginalOpeningDoesNotBecomeNoWalletRejection() {
         Fixture f;
         f.setInput("statement");
-        f.opening->retire();
+        f.opening->close();
         QSignalSpy errors{f.model.get(), &SignVerifyMessageModel::signingErrorChanged};
         QCOMPARE(f.model->requestSignMessage(Address(), "statement"), quint64{0});
         QCOMPARE(f.model->requestSignMessageWithPassphrase(Address(), "statement", "secret"), quint64{0});
@@ -176,16 +176,16 @@ private Q_SLOTS:
     void originalLongPasswordIsMaterializedByTheAcceptedNativeAction() {
         QFETCH(bool, close_first); Fixture f; f.wallet->encrypted = true; f.wallet->long_secret_chars = 40'000;
         f.setInput("original statement"); QString password(40'000, QChar{'p'});
-        const auto ticket = f.model->requestSignMessageWithPassphrase(Address(), "original statement", password); QVERIFY(ticket);
+        const auto request_id = f.model->requestSignMessageWithPassphrase(Address(), "original statement", password); QVERIFY(request_id);
         const auto owner = f.model->signingOperation(); password = "changed";
         QCOMPARE(f.wallet->unlocks, 0); QCOMPARE(f.wallet->signs, 0);
         if (close_first) f.model->close();
-        QVERIFY(f.commands.step(execution::Lane::Core));
+        QVERIFY(f.commands.step(execution::Queue::Core));
         QCOMPARE(f.wallet->unlocks, 1); QCOMPARE(f.wallet->signs, 1); QCOMPARE(f.wallet->locks, 1); QVERIFY(f.wallet->locked);
         QVERIFY(!owner->result()); f.commands.drain();
         QVERIFY(owner->result()); QCOMPARE(owner->result()->value->error, walletmessage::Error::None);
         f.publish();
-        if (!close_first) { QCOMPARE(f.model->signingId(), ticket); QCOMPARE(f.model->signingState(), SignVerifyMessageModel::SigningSucceeded); }
+        if (!close_first) { QCOMPARE(f.model->signingId(), request_id); QCOMPARE(f.model->signingState(), SignVerifyMessageModel::SigningSucceeded); }
         else QCOMPARE(f.model->signingState(), SignVerifyMessageModel::SigningClosed);
     }
     void manualSignSeparatesEffectOutcomeAndGui()
@@ -193,10 +193,10 @@ private Q_SLOTS:
         Fixture f; f.setInput("original statement");
         const auto id = f.model->requestSignMessage(Address(), "original statement"); QVERIFY(id);
         QCOMPARE(f.wallet->signs, 0); QVERIFY(f.model->signature().isEmpty());
-        QVERIFY(f.commands.step(execution::Lane::Core));
+        QVERIFY(f.commands.step(execution::Queue::Core));
         QCOMPARE(f.wallet->signs, 1); QVERIFY(f.model->signature().isEmpty());
         QVERIFY(!f.model->signingOperation()->result());
-        QVERIFY(f.commands.step(execution::Lane::Utility));
+        QVERIFY(f.commands.step(execution::Queue::Utility));
         QVERIFY(f.model->signingOperation()->result());
         QVERIFY(f.model->signature().isEmpty()); QVERIFY(f.model->signingBusy());
         f.publish();
@@ -218,11 +218,11 @@ private Q_SLOTS:
         f.commands.drain();
         QVERIFY(f.model->signingBusy()); QCOMPARE(f.wallet->signs, 1);
         const auto owner = f.model->signingOperation();
-        QVERIFY(owner->result()); QVERIFY(owner->result()->publication_failed);
+        QVERIFY(owner->result()); QVERIFY(owner->result()->update_failed);
         QCOMPARE(owner->result()->value->signature, QStringLiteral("owned-signature"));
-        f.model->retryPublications();
+        f.model->retryUpdates();
         QVERIFY(f.model->signingSucceeded()); QCOMPARE(f.wallet->signs, 1);
-        f.model->retryPublications(); f.publish(); QCOMPARE(f.wallet->signs, 1);
+        f.model->retryUpdates(); f.publish(); QCOMPARE(f.wallet->signs, 1);
     }
     void successorDraftCannotReceiveTheOldSignature()
     {
@@ -246,9 +246,9 @@ private Q_SLOTS:
         QVERIFY(f.model->requestSignMessage(Address(), "original statement"));
         const auto owner = f.model->signingOperation();
         f.model->close(); f.model.reset(); f.opening->close();
-        QVERIFY(f.commands.step(execution::Lane::Core));
+        QVERIFY(f.commands.step(execution::Queue::Core));
         QCOMPARE(f.wallet->signs, 1); QVERIFY(!owner->result());
-        QVERIFY(f.commands.step(execution::Lane::Utility));
+        QVERIFY(f.commands.step(execution::Queue::Utility));
         QVERIFY(owner->result()); QVERIFY(owner->result()->value);
         QCOMPARE(owner->result()->value->signature, QStringLiteral("owned-signature"));
         f.publish(); QCOMPARE(f.wallet->signs, 1); QCOMPARE(f.wallet->internals, 0);
@@ -295,7 +295,7 @@ private Q_SLOTS:
         f.model->setVerificationSignature(encoded); f.finish();
         const auto id = f.model->requestVerifyMessage(address, "exact statement", encoded); QVERIFY(id);
         QVERIFY(f.model->verificationBusy()); QVERIFY(!f.model->verificationValid());
-        QVERIFY(f.commands.step(execution::Lane::Utility));
+        QVERIFY(f.commands.step(execution::Queue::Utility));
         QVERIFY(!f.publications.empty());
         QVERIFY(!f.model->verificationValid());
         f.publish();
@@ -313,8 +313,8 @@ private Q_SLOTS:
     {
         int unexpected_dispatches{0};
         std::deque<std::function<void()>> utility, publications;
-        execution::Executor executor{[&](execution::Lane lane, execution::UtilityWorker worker, auto turn) {
-            if (lane != execution::Lane::Utility || worker != execution::UtilityWorker::IO) {
+        execution::Executor executor{[&](execution::Queue queue_kind, execution::UtilityWorker worker, auto turn) {
+            if (queue_kind != execution::Queue::Utility || worker != execution::UtilityWorker::IO) {
                 ++unexpected_dispatches;
                 return false;
             }
@@ -328,7 +328,7 @@ private Q_SLOTS:
                 turn();
             }
         };
-        auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
+        auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
         const auto cleanup = qScopeGuard([&] {
             outcomes->close();
             drain(utility);
@@ -426,7 +426,7 @@ private Q_SLOTS:
         QVERIFY(f.model->requestSignMessage(Address(), "statement")); f.finish();
         QPointer<MessageSigningPrompt> prompt = f.model->signingPrompt(); QVERIFY(prompt); QVERIFY(!prompt->submit("secret").isEmpty());
         QVERIFY(f.model->signingBusy()); QVERIFY(!prompt->cancel());
-        prompt->retire(); QVERIFY(!prompt->pending()); QVERIFY(f.model->signingBusy());
+        prompt->close(); QVERIFY(!prompt->pending()); QVERIFY(f.model->signingBusy());
         QVERIFY(prompt->submit("late").isEmpty()); f.finish();
         QVERIFY(!f.model->signingBusy()); QVERIFY(f.model->signature().isEmpty());
         QVERIFY(f.model->signingResult()); QCOMPARE(f.model->signingResult()->signature, QStringLiteral("owned-signature"));
@@ -475,11 +475,11 @@ private Q_SLOTS:
                 effect = QThread::currentThread(); return MessageWallet::signMessage(message, address, signature);
             }
         };
-        using execution::Lane;
+        using execution::Queue;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Core));
-        const auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility));
-        const auto cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
+        const auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
         auto wallet = std::make_shared<Wallet>(); wallet->encrypted = true; wallet->long_secret_chars = 40'000;
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},

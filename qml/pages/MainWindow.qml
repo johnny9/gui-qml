@@ -45,12 +45,12 @@ ApplicationWindow {
     readonly property bool desktopWalletMode: walletAvailableForUi && appModeDesktopForUi
     readonly property bool waitForPostOnboardingWalletRoute: preInitOnboardingRanForUi && desktopWalletMode
     property bool postOnboardingWalletRouteResolved: false
-    property bool onboardingWalletPresentationPending: false
+    property bool onboardingWalletPending: false
     property bool shutdownInProgress: false
     footer: DesktopRequestsBar {
-        mailbox: ApplicationModels.desktopIntentModel
-        visible: !appWindow.shutdownInProgress && mailbox !== null
-            && (mailbox.pendingCount > 0 || mailbox.hasInspection || mailbox.error.length > 0)
+        desktopRequests: ApplicationModels.desktopRequestModel
+        visible: !appWindow.shutdownInProgress && desktopRequests !== null
+            && (desktopRequests.pendingCount > 0 || desktopRequests.hasPendingRequest || desktopRequests.error.length > 0)
         enabled: appWindow.menuNavigationEnabled
         continuationAvailable: appWindow.desktopWalletMode && appWindow.menuNavigationEnabled
             && appWindow.menuWalletController !== null && appWindow.menuWalletController.selectedWallet !== null
@@ -58,16 +58,16 @@ ApplicationWindow {
         onContinueRequested: {
             if (!continuationAvailable) return
             const shell = appWindow.desktopShell
-            if (shell) shell.continueImportRequested(mailbox)
+            if (shell) shell.continueImportRequested(desktopRequests)
         }
     }
     readonly property var menuEditTarget: appWindow.editTarget(appWindow.activeFocusItem)
     readonly property var menuWalletController: appWindow.desktopWalletMode ? ApplicationModels.walletController : null
     readonly property WalletShellPage desktopShell: main.currentItem as WalletShellPage
-    readonly property WalletCreationPort walletCreationHost: walletCreationModal.item as WalletCreationPort
+    readonly property WalletCreationPlaceholder walletCreationHost: walletCreationModal.item as WalletCreationPlaceholder
     readonly property NodeShell nodeShell: main.currentItem as NodeShell
     // Native menus do not participate in Qt Quick's popup pointer grab. The
-    // same bounded presentation gate also rejects a delayed direct route.
+    // same bounded UI gate also rejects a delayed direct route.
     readonly property bool modalNavigationBlocked: (appWindow.walletCreationHost !== null
             && appWindow.walletCreationHost.modalVisible)
         || ApplicationModels.nodeModel.runtimeDialogVisible
@@ -75,17 +75,17 @@ ApplicationWindow {
         || (appWindow.nodeShell !== null && appWindow.nodeShell.modalNavigationBlocked)
         || (appWindow.menuWalletController !== null
             && appWindow.menuWalletController.closeTarget !== null
-            && appWindow.menuWalletController.closeTarget.closeQuestion !== null)
+            && appWindow.menuWalletController.closeTarget.closePrompt !== null)
     readonly property bool menuNavigationEnabled: main.depth === 1
         && (!appWindow.waitForPostOnboardingWalletRoute || appWindow.postOnboardingWalletRouteResolved)
         && !appWindow.modalNavigationBlocked
         && !appWindow.shutdownInProgress && !ApplicationModels.nodeModel.fatalException
-    readonly property bool onboardingWalletPresentationAdmitted: appWindow.onboardingWalletPresentationPending
+    readonly property bool onboardingWalletReady: appWindow.onboardingWalletPending
         && appWindow.desktopWalletMode && appWindow.menuNavigationEnabled
         && walletCreationModal.item !== null && ApplicationModels.walletController.noWalletsFound
 
     onDesktopWalletModeChanged: {
-        if (!appWindow.desktopWalletMode) appWindow.onboardingWalletPresentationPending = false
+        if (!appWindow.desktopWalletMode) appWindow.onboardingWalletPending = false
     }
 
     enum NavigationRoute { RouteCloseWallet, RouteBackup, RouteImportUri, RouteSignMessage,
@@ -160,12 +160,12 @@ ApplicationWindow {
         if (!appWindow.desktopWalletMode || !appWindow.menuNavigationEnabled) {
             return
         }
-        appWindow.onboardingWalletPresentationPending = false
+        appWindow.onboardingWalletPending = false
         walletCreationModal.open()
     }
 
     // This consumes the exact retained operation result. Popup exit animation
-    // is presentation only and cannot turn its completion into a fresh route.
+    // is UI only and cannot turn its completion into a fresh route.
     function presentCreatedWallet(wallet: QtObject) {
         if (appWindow.shutdownInProgress || ApplicationModels.nodeModel.fatalException) return
         const shell = main.depth === 1 ? appWindow.desktopShell : null
@@ -184,7 +184,7 @@ ApplicationWindow {
         }
         appWindow.postOnboardingWalletRouteResolved = true
         if (ApplicationModels.walletController.noWalletsFound) {
-            appWindow.onboardingWalletPresentationPending = true
+            appWindow.onboardingWalletPending = true
         }
     }
 
@@ -196,17 +196,17 @@ ApplicationWindow {
     }
 
     Timer {
-        id: onboardingWalletPresentation
+        id: onboardingWalletTimer
         interval: 0
         repeat: false
-        running: appWindow.onboardingWalletPresentationAdmitted
+        running: appWindow.onboardingWalletReady
         onTriggered: {
-            if (!appWindow.onboardingWalletPresentationAdmitted) return
+            if (!appWindow.onboardingWalletReady) return
             appWindow.routeToShell(MainWindow.RouteNode)
             // Navigation can synchronously publish another owned modal or
-            // stopping state. Retain this presentation until it is admitted.
-            if (!appWindow.onboardingWalletPresentationAdmitted) return
-            appWindow.onboardingWalletPresentationPending = false
+            // stopping state. Retain this UI until it is accepted.
+            if (!appWindow.onboardingWalletReady) return
+            appWindow.onboardingWalletPending = false
             walletCreationModal.openForOnboarding()
         }
     }
@@ -219,8 +219,6 @@ ApplicationWindow {
         if (visibility === Window.Windowed) windowSettings.requestGeometry(x, y, width, height)
     }
     AppPreferences { id: windowSettings; onChanged: appWindow.restorePreferenceGeometry() }
-    // Geometry is a bounded native GUI handoff; storage is owned by the shared
-    // background store and always captures the original full rectangle.
     onActiveChanged: if (active) {
         windowSettings.refresh()
         ApplicationModels.optionsModel.refreshDisplaySettings()
@@ -417,13 +415,13 @@ ApplicationWindow {
         target: ApplicationModels.nodeModel
         function onFatalExceptionChanged() {
             if (!ApplicationModels.nodeModel.fatalException) return
-            appWindow.onboardingWalletPresentationPending = false
+            appWindow.onboardingWalletPending = false
             appWindow.showNormal()
             appWindow.raise()
             appWindow.requestActivate()
         }
         function onRequestedShutdown() {
-            appWindow.onboardingWalletPresentationPending = false
+            appWindow.onboardingWalletPending = false
             appWindow.shutdownInProgress = true
         }
     }
@@ -473,7 +471,7 @@ ApplicationWindow {
             appWindow.resolvePostOnboardingWalletRoute()
         }
         function onNoWalletsFoundChanged() {
-            if (!ApplicationModels.walletController.noWalletsFound) appWindow.onboardingWalletPresentationPending = false
+            if (!ApplicationModels.walletController.noWalletsFound) appWindow.onboardingWalletPending = false
             appWindow.resolvePostOnboardingWalletRoute()
         }
     }
@@ -495,8 +493,8 @@ ApplicationWindow {
         id: walletCreationModal
         active: appWindow.desktopWalletMode
         source: active ? "../components/WalletCreationHost.qml" : ""
-        function open() { if (item) (item as WalletCreationPort).openRequested() }
-        function openForOnboarding() { if (item) (item as WalletCreationPort).onboardingOpenRequested() }
+        function open() { if (item) (item as WalletCreationPlaceholder).openRequested() }
+        function openForOnboarding() { if (item) (item as WalletCreationPlaceholder).onboardingOpenRequested() }
     }
 
     Connections {
@@ -541,7 +539,7 @@ ApplicationWindow {
         id: nodeShellComponent
         NodeShell {
             id: nodeShellItem
-            navigationAdmitted: appWindow.nodeShell === nodeShellItem && appWindow.menuNavigationEnabled
+            navigationAllowed: appWindow.nodeShell === nodeShellItem && appWindow.menuNavigationEnabled
             stopping: appWindow.shutdownInProgress || ApplicationModels.nodeModel.fatalException
             settingsComponent: SettingsView {
                 wallet: typeof walletController !== "undefined" && ApplicationModels.walletController.isWalletLoaded

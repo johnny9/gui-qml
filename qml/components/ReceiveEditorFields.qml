@@ -85,12 +85,12 @@ ColumnLayout {
                 CoreText { Layout.fillWidth: true; text: conflictRow.modelData.fieldId + ": " + conflictRow.modelData.committedText }
                 NeutralButton {
                     text: qsTr("Use current")
-                    onClicked: root.editor.resolveConflict(conflictRow.modelData.fieldId, TextEditSessionModel.UseCurrent)
+                    onClicked: root.editor.resolveConflict(conflictRow.modelData.fieldId, TextEditorModel.UseCurrent)
                 }
                 NeutralButton {
                     text: qsTr("Keep edit")
                     enabled: root.editor !== null && (root.editor.publicFieldsEditable || conflictRow.modelData.fieldId === "note")
-                    onClicked: root.editor.resolveConflict(conflictRow.modelData.fieldId, TextEditSessionModel.KeepEdit)
+                    onClicked: root.editor.resolveConflict(conflictRow.modelData.fieldId, TextEditorModel.KeepEdit)
                 }
             }
         }
@@ -117,5 +117,5 @@ ColumnLayout {
             onClicked: root.editor.discard()
         }
     }
-    ReceiveEditorCloseQuestion { Layout.fillWidth: true; editor: root.editor }
+    ReceiveEditorClosePrompt { Layout.fillWidth: true; editor: root.editor }
 }

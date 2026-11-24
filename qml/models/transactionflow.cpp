@@ -137,6 +137,6 @@ QVariantMap BuildTransactionFlow(const interfaces::WalletTx& wtx,
         {"size", qint64(GetSerializeSize(TX_WITH_WITNESS(tx)))}, {"weight", qint64(GetTransactionWeight(tx))},
         {"version", qint64(tx.version)}, {"lockTime", qint64(tx.nLockTime)},
     };
-    flow["presentation"] = PrepareTransactionFlowPresentation(flow);
+    flow["summary"] = FormatTransactionFlow(flow);
     return flow;
 }

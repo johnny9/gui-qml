@@ -33,9 +33,9 @@ struct Fixture {
     backup::Services services()
     {
         backup::Services result;
-        result.utility = std::make_shared<execution::SerialQueue>(execution.executor().makeQueue(execution::Lane::Utility));
+        result.utility = std::make_shared<execution::SerialQueue>(execution.executor().makeQueue(execution::Queue::Utility));
         result.post = execution.post();
-        result.coordinator = std::make_shared<backup::InstallCoordinator>();
+        result.guard = std::make_shared<backup::FileGuard>();
         return result;
     }
     void deliverGui() { execution.publishAll(); }
@@ -95,7 +95,7 @@ private Q_SLOTS:
         const QByteArray expected = psbtwork::SerializeRaw(*document);
         QVERIFY(!expected.isEmpty());
         Fixture fixture;
-        FileExportOperationModel operation{path, document, fixture.services()};
+        FileExportOperation operation{path, document, fixture.services()};
 
         QVERIFY(operation.start());
         QVERIFY(operation.busy());
@@ -125,9 +125,9 @@ private Q_SLOTS:
         std::atomic<int> outcomes{0};
         std::atomic<int> outcome_phase{-1};
         backup::Services services;
-        services.utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
-        services.post = [&gui](auto publication) {
-            if (!QMetaObject::invokeMethod(&gui, std::move(publication), Qt::QueuedConnection)) {
+        services.utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        services.post = [&gui](auto callback) {
+            if (!QMetaObject::invokeMethod(&gui, std::move(callback), Qt::QueuedConnection)) {
                 throw std::runtime_error("GUI publication could not be queued");
             }
         };
@@ -141,7 +141,7 @@ private Q_SLOTS:
             ++outcomes;
         };
         const auto cleanup = qScopeGuard([&] { executor.stopAndJoin(); });
-        FileExportOperationModel operation{path, document, std::move(services)};
+        FileExportOperation operation{path, document, std::move(services)};
 
         QVERIFY(operation.start());
         QTRY_VERIFY_WITH_TIMEOUT(operation.saved(), 5'000);
@@ -173,23 +173,23 @@ private Q_SLOTS:
         int outcomes{0};
         int terminal_phase{-1};
         Fixture fixture;
-        std::unique_ptr<FileExportOperationModel> operation;
+        std::unique_ptr<FileExportOperation> operation;
         auto services = fixture.services();
         services.submit = [utility = services.utility, accept, &operation](backup::Services::Work work) {
             const bool submitted = accept && utility->post([work = std::move(work)] { work({}); });
-            const execution::SubmitResult receipt{{}, submitted ? execution::Rejection::None : execution::Rejection::Transport};
+            const execution::SubmitResult submit_result{{}, submitted ? execution::Rejection::None : execution::Rejection::Transport};
             // Admission may close the public projection before returning its
             // receipt. Its original accepted write and cleanup remain owned.
             operation.reset();
-            return receipt;
+            return submit_result;
         };
         services.outcome = [&](backup::Snapshot snapshot) {
             ++outcomes;
             terminal_phase = static_cast<int>(snapshot.phase);
         };
-        operation = std::make_unique<FileExportOperationModel>(path, document, std::move(services));
+        operation = std::make_unique<FileExportOperation>(path, document, std::move(services));
         document.reset();
-        const QPointer<FileExportOperationModel> original{operation.get()};
+        const QPointer<FileExportOperation> original{operation.get()};
         auto request = operation->requestForAcceptedContinuation();
         QCOMPARE(original->start(), accept);
         QVERIFY(!original);
@@ -213,25 +213,25 @@ private Q_SLOTS:
         auto state = std::make_shared<DeletionState>();
         auto document = TrackedDocument(state);
         Fixture fixture;
-        FileExportOperationModel operation{path, document, fixture.services()};
+        FileExportOperation operation{path, document, fixture.services()};
         document.reset();
 
         QVERIFY(operation.start());
         QVERIFY(operation.busy());
-        operation.retire();
+        operation.dispose();
         QVERIFY(!state->destroyed);
 
         while (operation.busy()) {
-            QVERIFY(fixture.execution.step(execution::Lane::Utility));
+            QVERIFY(fixture.execution.step(execution::Queue::Utility));
             fixture.deliverGui();
         }
         QVERIFY(!operation.busy());
         QVERIFY(!QFile::exists(path));
         // The explicit retire event was queued behind inspection, before
         // inspection released the document and queued its cleanup.
-        QVERIFY(fixture.execution.step(execution::Lane::Utility));
+        QVERIFY(fixture.execution.step(execution::Queue::Utility));
         QVERIFY(!state->destroyed);
-        QVERIFY(fixture.execution.step(execution::Lane::Utility));
+        QVERIFY(fixture.execution.step(execution::Queue::Utility));
         QVERIFY(state->destroyed);
         fixture.execution.drain();
         QVERIFY(fixture.execution.turnsIdle());
@@ -265,7 +265,7 @@ private Q_SLOTS:
             ++outcomes;
             if (throw_on_outcome) throw std::runtime_error("failed export observer");
         };
-        FileExportOperationModel operation{path, document, std::move(services)};
+        FileExportOperation operation{path, document, std::move(services)};
         document.reset();
 
         QVERIFY(operation.start());
@@ -275,7 +275,7 @@ private Q_SLOTS:
         QVERIFY(!state->destroyed);
         QVERIFY(operation.cancel());
         while (operation.busy()) {
-            QVERIFY(fixture.execution.step(execution::Lane::Utility));
+            QVERIFY(fixture.execution.step(execution::Queue::Utility));
             fixture.deliverGui();
         }
 
@@ -284,7 +284,7 @@ private Q_SLOTS:
         QCOMPARE(ReadFile(path), original);
         QCOMPARE(outcomes, 1);
         QVERIFY(!state->destroyed);
-        QVERIFY(fixture.execution.step(execution::Lane::Utility));
+        QVERIFY(fixture.execution.step(execution::Queue::Utility));
         QVERIFY(state->destroyed);
         fixture.execution.drain();
         QVERIFY(fixture.execution.turnsIdle());
@@ -297,16 +297,16 @@ private Q_SLOTS:
         auto state = std::make_shared<DeletionState>();
         auto document = TrackedDocument(state);
         Fixture fixture;
-        FileExportOperationModel operation{directory.filePath(QStringLiteral("rejected.psbt")), document, fixture.services()};
+        FileExportOperation operation{directory.filePath(QStringLiteral("rejected.psbt")), document, fixture.services()};
         document.reset();
-        fixture.execution.rejectNext(execution::Lane::Utility);
+        fixture.execution.rejectNext(execution::Queue::Utility);
 
         QVERIFY(!operation.start());
         QVERIFY(!operation.busy());
         QCOMPARE(operation.error(), QStringLiteral("The PSBT could not be saved. Try again."));
         QVERIFY(!state->destroyed);
         // The rejected request releases its retained PSBT through Cleanup.
-        QVERIFY(fixture.execution.step(execution::Lane::Utility));
+        QVERIFY(fixture.execution.step(execution::Queue::Utility));
         QVERIFY(state->destroyed);
         fixture.execution.drain();
         QVERIFY(fixture.execution.turnsIdle());
@@ -316,16 +316,16 @@ private Q_SLOTS:
     {
         Fixture fixture;
         auto services = fixture.services();
-        auto owner = std::make_shared<execution::SerialQueue>(fixture.execution.executor().makeQueue(execution::Lane::Utility));
+        auto owner = std::make_shared<execution::SerialQueue>(fixture.execution.executor().makeQueue(execution::Queue::Utility));
         owner->close();
         auto cleanup = std::make_shared<execution::ValueCleanupQueue>(owner);
-        services.value_cleanup = [cleanup](auto retire) { return cleanup->hold(std::move(retire)); };
+        services.value_cleanup = [cleanup](auto dispose) { return cleanup->hold(std::move(dispose)); };
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto path = directory.filePath("closed.psbt");
         auto deletion = std::make_shared<DeletionState>();
         auto document = TrackedDocument(deletion);
-        FileExportOperationModel operation{path, document, std::move(services)};
+        FileExportOperation operation{path, document, std::move(services)};
         QVERIFY(!operation.start());
         QVERIFY(!operation.error().isEmpty());
         document.reset();
@@ -342,9 +342,9 @@ private Q_SLOTS:
         auto deletion = std::make_shared<DeletionState>();
         execution::Executor executor{execution::Executor::Config{}};
         backup::Services services;
-        services.utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
+        services.utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
         {
-            FileExportOperationModel operation{path, TrackedDocument(deletion), std::move(services)};
+            FileExportOperation operation{path, TrackedDocument(deletion), std::move(services)};
             QVERIFY(!deletion->destroyed.load());
         }
         executor.stopAndJoin();
@@ -369,15 +369,15 @@ private Q_SLOTS:
         execution::Executor executor{execution::Executor::Config{}};
         QObject gui;
         backup::Services services;
-        services.utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
-        services.post = [&gui](auto publication) {
-            if (!QMetaObject::invokeMethod(&gui, std::move(publication), Qt::QueuedConnection)) {
+        services.utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        services.post = [&gui](auto callback) {
+            if (!QMetaObject::invokeMethod(&gui, std::move(callback), Qt::QueuedConnection)) {
                 throw std::runtime_error("GUI publication could not be queued");
             }
         };
         services.available = [] { return true; };
         const auto cleanup = qScopeGuard([&] { executor.stopAndJoin(); });
-        FileExportOperationModel operation{path, document, std::move(services)};
+        FileExportOperation operation{path, document, std::move(services)};
         document.reset();
 
         QVERIFY(operation.start());
@@ -405,7 +405,7 @@ private Q_SLOTS:
         }
         const auto document = std::make_shared<const PartiallySignedTransaction>(psbtfeefixture::Legacy(2, false));
         Fixture fixture;
-        FileExportOperationModel operation{path, document, fixture.services()};
+        FileExportOperation operation{path, document, fixture.services()};
 
         QVERIFY(operation.start());
         fixture.execution.drain();
@@ -443,7 +443,7 @@ private Q_SLOTS:
         }
         const auto document = std::make_shared<const PartiallySignedTransaction>(psbtfeefixture::Legacy(2, false));
         Fixture fixture;
-        FileExportOperationModel operation{path, document, fixture.services()};
+        FileExportOperation operation{path, document, fixture.services()};
 
         QVERIFY(operation.start());
         fixture.execution.drain();
@@ -490,7 +490,7 @@ private Q_SLOTS:
             ++outcomes;
             terminal_phase = static_cast<int>(snapshot.phase);
         };
-        auto operation = std::make_unique<FileExportOperationModel>(path, document, std::move(services));
+        auto operation = std::make_unique<FileExportOperation>(path, document, std::move(services));
         document.reset();
         auto request = operation->requestForAcceptedContinuation();
         QVERIFY(request);
@@ -506,14 +506,14 @@ private Q_SLOTS:
         // or its projection is destroyed. Its operation still owns the
         // terminal outcome and must retire before any overwrite is admitted.
         if (delete_projection) operation.reset();
-        else operation->retire();
-        QVERIFY(fixture.execution.step(execution::Lane::Utility));
+        else operation->dispose();
+        QVERIFY(fixture.execution.step(execution::Queue::Utility));
 
         QCOMPARE(outcomes.load(), 1);
-        QCOMPARE(terminal_phase.load(), static_cast<int>(backup::Phase::Retired));
+        QCOMPARE(terminal_phase.load(), static_cast<int>(backup::Phase::Closed));
         QCOMPARE(ReadFile(path), original);
         QVERIFY(!deletion->destroyed);
-        QVERIFY(fixture.execution.step(execution::Lane::Utility));
+        QVERIFY(fixture.execution.step(execution::Queue::Utility));
         QVERIFY(deletion->destroyed);
 
         fixture.deliverGui();
@@ -551,7 +551,7 @@ private Q_SLOTS:
             ++outcomes;
             terminal_phase = static_cast<int>(snapshot.phase);
         };
-        auto operation = std::make_unique<FileExportOperationModel>(path, document, std::move(services));
+        auto operation = std::make_unique<FileExportOperation>(path, document, std::move(services));
         auto request = operation->requestForAcceptedContinuation();
         QVERIFY(request);
         QVERIFY(operation->start());
@@ -560,7 +560,7 @@ private Q_SLOTS:
         // fresh path is the accepted Save effect and must not be cancelled by
         // loss of its presentation.
         if (delete_projection) operation.reset();
-        else operation->retire();
+        else operation->dispose();
         fixture.execution.drain();
 
         QCOMPARE(outcomes.load(), 1);
@@ -598,7 +598,7 @@ private Q_SLOTS:
         Fixture fixture;
         auto services = fixture.services();
         services.outcome = [&](backup::Snapshot snapshot) { outcomes.push_back(snapshot.phase); };
-        auto operation = std::make_unique<FileExportOperationModel>(path, std::move(services));
+        auto operation = std::make_unique<FileExportOperation>(path, std::move(services));
         auto request = operation->requestForAcceptedContinuation();
         QVERIFY(request);
 
@@ -610,7 +610,7 @@ private Q_SLOTS:
         fixture.execution.drain();
 
         QCOMPARE(outcomes.size(), 1U);
-        QCOMPARE(outcomes.front(), existing_target ? backup::Phase::Retired : backup::Phase::Succeeded);
+        QCOMPARE(outcomes.front(), existing_target ? backup::Phase::Closed : backup::Phase::Succeeded);
         QCOMPARE(ReadFile(path), existing_target ? original : expected);
         request.reset();
         fixture.execution.drain();
@@ -631,7 +631,7 @@ private Q_SLOTS:
         std::atomic_int writes{0};
         std::atomic_int outcomes{0};
         std::atomic_int terminal_phase{-1};
-        BackupFileOperation* projection{};
+        BackupFileOperation* operation_ptr{};
         auto services = fixture.services();
         services.wallet_name = [] { return std::string{"transaction"}; };
         services.inspect = [&](const std::string& raw, const std::string&) {
@@ -640,7 +640,7 @@ private Q_SLOTS:
             proposal.exists = existing_destination;
             // Models a projection close after inspection has established the
             // proposal but before the state machine admits its next effect.
-            projection->backend()->retireIfAwaitingConfirmation();
+            operation_ptr->backend()->closeIfAwaitingConfirmation();
             return proposal;
         };
         services.write = [&](const backup::Proposal&, bool) {
@@ -652,17 +652,17 @@ private Q_SLOTS:
             terminal_phase = static_cast<int>(snapshot.phase);
         };
         BackupFileOperation operation{QStringLiteral("captured.psbt"), std::move(services)};
-        projection = &operation;
+        operation_ptr = &operation;
         QVERIFY(operation.start());
         fixture.execution.drain();
 
         QCOMPARE(outcomes.load(), 1);
         QCOMPARE(terminal_phase.load(), static_cast<int>(existing_destination
-            ? backup::Phase::Retired : backup::Phase::Succeeded));
+            ? backup::Phase::Closed : backup::Phase::Succeeded));
         QCOMPARE(writes.load(), existing_destination ? 0 : 1);
         fixture.deliverGui();
         QCOMPARE(operation.phase(), existing_destination
-            ? BackupFileOperation::Phase::Retired : BackupFileOperation::Phase::Succeeded);
+            ? BackupFileOperation::Phase::Closed : BackupFileOperation::Phase::Succeeded);
         QVERIFY(fixture.execution.turnsIdle());
     }
 
@@ -672,7 +672,7 @@ private Q_SLOTS:
         std::atomic_int writes{0};
         std::atomic_int outcomes{0};
         std::atomic_int terminal_phase{-1};
-        BackupFileOperation* projection{};
+        BackupFileOperation* operation_ptr{};
         auto services = fixture.services();
         services.wallet_name = [] { return std::string{"transaction"}; };
         services.inspect = [](const std::string& raw, const std::string&) {
@@ -684,7 +684,7 @@ private Q_SLOTS:
             ++writes;
             // Projection retirement during the already-admitted write must
             // leave its original completion and terminal receipt intact.
-            projection->backend()->retireIfAwaitingConfirmation();
+            operation_ptr->backend()->closeIfAwaitingConfirmation();
             return backup::WriteResult{};
         };
         services.outcome = [&](backup::Snapshot snapshot) {
@@ -692,7 +692,7 @@ private Q_SLOTS:
             terminal_phase = static_cast<int>(snapshot.phase);
         };
         BackupFileOperation operation{QStringLiteral("captured.psbt"), std::move(services)};
-        projection = &operation;
+        operation_ptr = &operation;
 
         QVERIFY(operation.start());
         fixture.execution.drain();
@@ -728,10 +728,10 @@ private Q_SLOTS:
         auto document = TrackedDocument(deletion);
         const auto expected = psbtwork::SerializeRaw(*document);
         Fixture fixture;
-        FileExportOperationModel* projection{nullptr};
+        FileExportOperation* operation_ptr{nullptr};
         auto services = fixture.services();
         UseSerialFileWork(services, [&] {
-            if (projection) projection->retire();
+            if (operation_ptr) operation_ptr->dispose();
         });
         std::atomic_int outcomes{0};
         std::atomic_int terminal_phase{-1};
@@ -739,9 +739,9 @@ private Q_SLOTS:
             ++outcomes;
             terminal_phase = static_cast<int>(snapshot.phase);
         };
-        auto operation = std::make_unique<FileExportOperationModel>(
+        auto operation = std::make_unique<FileExportOperation>(
             path, document, std::move(services));
-        projection = operation.get();
+        operation_ptr = operation.get();
         document.reset();
         auto request = operation->requestForAcceptedContinuation();
         QVERIFY(request);
@@ -753,7 +753,7 @@ private Q_SLOTS:
         fixture.execution.drain();
         QCOMPARE(outcomes.load(), 1);
         QCOMPARE(terminal_phase.load(), static_cast<int>(existing_target
-            ? backup::Phase::Retired : backup::Phase::Succeeded));
+            ? backup::Phase::Closed : backup::Phase::Succeeded));
         if (existing_target) QCOMPARE(ReadFile(path), original);
         else QCOMPARE(ReadFile(path), expected);
 
@@ -794,24 +794,24 @@ private Q_SLOTS:
         auto services = fixture.services();
         // Deliver the bounded presentation callback synchronously so the
         // test can remove the projection at the inspected decision boundary.
-        services.post = [&](std::function<void()> publication) {
+        services.post = [&](std::function<void()> callback) {
             ++published_phases;
-            publication();
+            callback();
         };
         services.outcome = [&](backup::Snapshot result) {
             ++outcomes;
             terminal_phase = static_cast<int>(result.phase);
         };
 
-        auto projection = std::make_unique<FileExportOperationModel>(path, std::move(services));
-        QPointer<FileExportOperationModel> observer{projection.get()};
+        auto operation = std::make_unique<FileExportOperation>(path, std::move(services));
+        QPointer<FileExportOperation> observer{operation.get()};
         bool removed_after_inspection{false};
-        connect(projection.get(), &FileExportOperationModel::changed, [&] {
-            if (published_phases != 2 || !projection) return;
-            removed_after_inspection = existing_target ? projection->confirmationRequired() : projection->busy();
-            projection.reset();
+        connect(operation.get(), &FileExportOperation::changed, [&] {
+            if (published_phases != 2 || !operation) return;
+            removed_after_inspection = existing_target ? operation->confirmationRequired() : operation->busy();
+            operation.reset();
         });
-        auto request = projection->requestForAcceptedContinuation();
+        auto request = operation->requestForAcceptedContinuation();
         QVERIFY(request);
 
         // This is the production continuation entry point. Its Start has
@@ -820,14 +820,14 @@ private Q_SLOTS:
         // overwrite, while a fresh accepted destination still gets written.
         QVERIFY(request->start(document));
         document.reset();
-        QVERIFY(projection);
+        QVERIFY(operation);
         fixture.execution.drain();
 
         QVERIFY(!observer);
         QVERIFY(removed_after_inspection);
         QCOMPARE(outcomes.load(), 1);
         QCOMPARE(terminal_phase.load(), static_cast<int>(existing_target
-            ? backup::Phase::Retired : backup::Phase::Succeeded));
+            ? backup::Phase::Closed : backup::Phase::Succeeded));
         if (existing_target) QCOMPARE(ReadFile(path), original);
         else QCOMPARE(ReadFile(path), expected);
 
@@ -851,7 +851,7 @@ private Q_SLOTS:
         Fixture gui;
         ManualStartupExecution workers;
         backup::Services services;
-        services.utility = std::make_shared<execution::SerialQueue>(workers.executor().makeQueue(execution::Lane::Utility));
+        services.utility = std::make_shared<execution::SerialQueue>(workers.executor().makeQueue(execution::Queue::Utility));
         services.post = gui.services().post;
         std::atomic_int outcomes{0};
         std::atomic_int terminal_phase{-1};
@@ -859,7 +859,7 @@ private Q_SLOTS:
             ++outcomes;
             terminal_phase = static_cast<int>(snapshot.phase);
         };
-        auto operation = std::make_unique<FileExportOperationModel>(path,
+        auto operation = std::make_unique<FileExportOperation>(path,
             std::make_shared<const PartiallySignedTransaction>(psbtfeefixture::Legacy(2, false)), std::move(services));
         auto request = operation->requestForAcceptedContinuation();
         QVERIFY(request);
@@ -871,12 +871,12 @@ private Q_SLOTS:
         // The accepted file action must retire on Utility even when Core
         // refuses a new effect.
         workers.reject_core = true;
-        operation->retire();
+        operation->dispose();
         workers.drain();
         QVERIFY(!workers.core.post([] {}));
         QCOMPARE(outcomes.load(), 1);
         gui.deliverGui();
-        QCOMPARE(terminal_phase.load(), static_cast<int>(backup::Phase::Retired));
+        QCOMPARE(terminal_phase.load(), static_cast<int>(backup::Phase::Closed));
         QCOMPARE(ReadFile(path), original);
         operation.reset();
         request.reset();

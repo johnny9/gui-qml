@@ -27,7 +27,7 @@ Configuration Config(QString command, bool editable, QString source)
 QString Command(const common::SettingsValue& value)
 {
     // Core owns parsing/allocation of its settings value. Bound the app's
-    // conversion before creating UTF-16 data or a GUI publication.
+    // conversion before creating UTF-16 data or a GUI update.
     if (value.isStr() && value.get_str().size() > 131072) return QString(32769, QChar::ReplacementCharacter);
     return QString::fromStdString(SettingToString(value).value_or(""));
 }
@@ -41,7 +41,7 @@ std::vector<Device> Enumerate(interfaces::Node& node, const Configuration& confi
         throw std::runtime_error(message.isStr() ? message.get_str().substr(0, 4096) : "The signer RPC failed.");
     }
     const auto& signers = response.find_value("signers");
-    if (!signers.isArray() || signers.size() > 16) throw std::length_error("The signer response exceeds the device budget or is not an array.");
+    if (!signers.isArray() || signers.size() > 16) throw std::length_error("The signer response exceeds the device limit or is not an array.");
     std::vector<Device> devices;
     QSet<QString> seen;
     for (const auto& value : signers.getValues()) {
@@ -56,28 +56,28 @@ std::vector<Device> Enumerate(interfaces::Node& node, const Configuration& confi
     return devices;
 }
 }
-Ports PersistentPorts(interfaces::Node& node)
+Callbacks PersistentCallbacks(interfaces::Node& node)
 {
-    Ports ports;
-    ports.configuration = [&node] {
+    Callbacks callbacks;
+    callbacks.configuration = [&node] {
         if (node.isSettingIgnored("signer")) return Config({}, false, QStringLiteral("UnavailableCommandLine"));
         return Config(Command(node.getPersistentSetting("signer")), true, QStringLiteral("Persistent"));
     };
-    ports.enumerate = [&node](const Configuration& config) { return Enumerate(node, config); };
-    return ports;
+    callbacks.enumerate = [&node](const Configuration& config) { return Enumerate(node, config); };
+    return callbacks;
 }
-Ports PublicPorts(interfaces::Node& node, ArgsManager& args)
+Callbacks PublicCallbacks(interfaces::Node& node, ArgsManager& args)
 {
-    auto ports = PersistentPorts(node);
+    auto callbacks = PersistentCallbacks(node);
 #ifndef ENABLE_EXTERNAL_SIGNER
-    ports.available = false;
+    callbacks.available = false;
 #endif
-    ports.configuration = [&node, &args] {
+    callbacks.configuration = [&node, &args] {
         const auto value = QmlCoreSettings::DisplaySettingValue(node, args, QStringLiteral("signer"));
         const bool editable = QmlCoreSettings::CanEditCoreSetting(args, QStringLiteral("signer"));
         return Config(Command(value), editable, editable ? QStringLiteral("Persistent") : QStringLiteral("CommandLine"));
     };
-    ports.save = [&node, &args, configuration = ports.configuration, available = ports.available](const QString& input) -> Result {
+    callbacks.save = [&node, &args, configuration = callbacks.configuration, available = callbacks.available](const QString& input) -> Result {
         Configuration current;
         try { current = configuration(); } catch (...) { return Failure(Error::Unavailable, Text("The effective signer configuration could not be read. No setting was changed.")); }
         if (!available) return Failure(Error::Unavailable, Text("External signer support is unavailable in this build."), current);
@@ -92,8 +92,8 @@ Ports PublicPorts(interfaces::Node& node, ArgsManager& args)
         } catch (...) {
             return Failure(Error::Unavailable, Text("The saved signer configuration could not be read. No setting was changed."), current);
         }
-        // Share the app writer reservation through runtime handoff/readback.
-        // A newer settings batch cannot be followed by this older handoff.
+        // Share the app writer reservation through runtime transfer/readback.
+        // A newer settings batch cannot be followed by this older transfer.
         const auto snapshot = effectivesettings::Read(args);
         if (!snapshot.ready || !snapshot.persistence_available)
             return Failure(Error::Persistence, snapshot.error.isEmpty() ? Text("The saved settings are unavailable or disabled.") : snapshot.error, current);
@@ -124,6 +124,6 @@ Ports PublicPorts(interfaces::Node& node, ArgsManager& args)
         }
         return result;
     };
-    return ports;
+    return callbacks;
 }
 } // namespace signerdiscovery

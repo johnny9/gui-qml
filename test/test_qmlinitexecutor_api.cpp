@@ -90,7 +90,7 @@ class QmlInitExecutorApiTests : public QObject
 
     std::shared_ptr<execution::SerialQueue> makePriorityQueue()
     {
-        return std::make_shared<execution::SerialQueue>(m_executor.makeQueue(execution::Lane::Priority));
+        return std::make_shared<execution::SerialQueue>(m_executor.makeQueue(execution::Queue::Priority));
     }
 
 private Q_SLOTS:
@@ -140,14 +140,14 @@ private Q_SLOTS:
         node.app_shutdown_fn = [] {};
         const auto drain = qScopeGuard([] { DrainRetiredExecutors(); });
         QmlInitExecutor executor{node, makePriorityQueue()};
-        auto core = m_executor.makeQueue(execution::Lane::Core);
+        auto core = m_executor.makeQueue(execution::Queue::Core);
         const auto unblock = qScopeGuard([&] { write_release.release(); interrupt.release(); });
-        QmlShutdownCoordinator coordinator{executor};
-        coordinator.addBeforeInterruptTask([&](auto done) {
+        ShutdownCoordinator guard{executor};
+        guard.addBeforeInterruptTask([&](auto done) {
             core.close();
             core.whenDrained(std::move(done));
         });
-        QSignalSpy finished{&coordinator, &QmlShutdownCoordinator::finished};
+        QSignalSpy finished{&guard, &ShutdownCoordinator::finished};
         executor.initialize();
         QVERIFY(init_entered.tryAcquire(1, SIGNAL_TIMEOUT));
         QVERIFY(core.post([&] {
@@ -156,7 +156,7 @@ private Q_SLOTS:
             persisted = true;
         }));
         QVERIFY(write_entered.tryAcquire(1, SIGNAL_TIMEOUT));
-        coordinator.requestShutdown();
+        guard.requestShutdown();
         QCOMPARE(node.calls.startShutdown.load(), 0);
         QCOMPARE(finished.count(), 0);
         write_release.release();
@@ -420,13 +420,13 @@ void QmlInitExecutorApiTests::fatalInitializationRejectsPendingAndLaterShutdown(
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     QmlInitExecutor executor{node, makePriorityQueue()};
     const auto release_workers = qScopeGuard([&] { release_init.release(); release_interrupt.release(); });
-    QmlShutdownCoordinator coordinator{executor};
+    ShutdownCoordinator guard{executor};
     QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
     QSignalSpy interrupt_spy(&executor, &QmlInitExecutor::interruptResult);
     QSignalSpy shutdown_spy(&executor, &QmlInitExecutor::shutdownResult);
     executor.initialize();
     QVERIFY(entered_init.tryAcquire(1,SIGNAL_TIMEOUT));
-    coordinator.requestShutdown();
+    guard.requestShutdown();
     QVERIFY(entered_interrupt.tryAcquire(1, SIGNAL_TIMEOUT));
     release_init.release();
     QVERIFY(!runaway_spy.isEmpty() || runaway_spy.wait(SIGNAL_TIMEOUT));
@@ -476,16 +476,16 @@ void QmlInitExecutorApiTests::queuedShutdownAfterInitialization()
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     QmlInitExecutor executor{node, makePriorityQueue()};
     const auto unblock = qScopeGuard([&] { release.release(); });
-    QmlShutdownCoordinator coordinator{executor};
+    ShutdownCoordinator guard{executor};
     QSignalSpy initialized{&executor, &QmlInitExecutor::initializeResult};
     QSignalSpy interrupted{&executor, &QmlInitExecutor::interruptResult};
     QSignalSpy runaway{&executor, &QmlInitExecutor::runawayException};
     QSignalSpy shutdown{&executor, &QmlInitExecutor::shutdownResult};
-    QSignalSpy finished{&coordinator, &QmlShutdownCoordinator::finished};
+    QSignalSpy finished{&guard, &ShutdownCoordinator::finished};
     executor.initialize();
     executor.initialize();
     QTRY_VERIFY_WITH_TIMEOUT(entered.available() > 0, SIGNAL_TIMEOUT);
-    coordinator.requestShutdown();
+    guard.requestShutdown();
     QTRY_COMPARE_WITH_TIMEOUT(interrupted.count(), 1, SIGNAL_TIMEOUT);
     // Shutdown is now queued behind initialization, before the GUI sees its result.
     release.release();
@@ -643,7 +643,7 @@ void QmlInitExecutorApiTests::interruptionBypassesBlockedInitialization()
     };
     node.app_shutdown_fn = [] {};
     execution::Executor workers{execution::Executor::Config{}};
-    const auto priority = std::make_shared<execution::SerialQueue>(workers.makeQueue(execution::Lane::Priority));
+    const auto priority = std::make_shared<execution::SerialQueue>(workers.makeQueue(execution::Queue::Priority));
     QVERIFY(priority->post([&] { priority_thread = QThread::currentThread(); }));
     QTRY_VERIFY_WITH_TIMEOUT(priority_thread.load(), SIGNAL_TIMEOUT);
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
@@ -674,19 +674,19 @@ void QmlInitExecutorApiTests::asynchronousRetirementPrecedesInterrupt()
     node.app_shutdown_fn = [] {};
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     QmlInitExecutor executor{node, makePriorityQueue()};
-    QmlShutdownCoordinator coordinator{executor};
+    ShutdownCoordinator guard{executor};
     bool fenced{false}, began{false};
     std::function<void()> acknowledge;
-    coordinator.addStopHook([&] { executor.close(); });
-    coordinator.addStopHook([&] { fenced = true; });
-    coordinator.addBeforeInterruptTask([&](std::function<void()> done) {
+    guard.addStopHook([&] { executor.close(); });
+    guard.addStopHook([&] { fenced = true; });
+    guard.addBeforeInterruptTask([&](std::function<void()> done) {
         QVERIFY(fenced);
         began = true;
         acknowledge = std::move(done);
     });
     QSignalSpy finished{&executor, &QmlInitExecutor::shutdownResult};
-    coordinator.requestShutdown();
-    coordinator.requestShutdown();
+    guard.requestShutdown();
+    guard.requestShutdown();
     QVERIFY(began);
     QVERIFY(!executor.acceptingRequests());
     QCoreApplication::processEvents();
@@ -714,7 +714,7 @@ void QmlInitExecutorApiTests::shutdownWaitsForInterruptionAndEveryParticipant()
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     QmlInitExecutor executor{node, makePriorityQueue()};
     const auto unblock = qScopeGuard([&] { release_hook.release(); });
-    auto deferred_worker = m_executor.makeQueue(execution::Lane::Utility);
+    auto deferred_worker = m_executor.makeQueue(execution::Queue::Utility);
     const auto deferred_drained = std::make_shared<std::atomic_bool>(false);
     const auto worker_entered = std::make_shared<QSemaphore>();
     const auto release_worker = std::make_shared<QSemaphore>();
@@ -726,14 +726,14 @@ void QmlInitExecutorApiTests::shutdownWaitsForInterruptionAndEveryParticipant()
     QVERIFY(worker_entered->tryAcquire(1, SIGNAL_TIMEOUT));
     deferred_worker.close();
     deferred_worker.whenDrained([deferred_drained] { deferred_drained->store(true); });
-    QmlShutdownCoordinator coordinator{executor};
+    ShutdownCoordinator guard{executor};
     ShutdownParticipant first, second;
-    coordinator.addParticipant(&first, &ShutdownParticipant::drained, [&] { first.started = true; });
-    coordinator.addParticipant(&second, &ShutdownParticipant::drained, [&] { second.started = true; });
+    guard.addParticipant(&first, &ShutdownParticipant::drained, [&] { first.started = true; });
+    guard.addParticipant(&second, &ShutdownParticipant::drained, [&] { second.started = true; });
     QSignalSpy finished{&executor, &QmlInitExecutor::shutdownResult};
-    QSignalSpy coordinator_finished{&coordinator, &QmlShutdownCoordinator::finished};
-    coordinator.requestShutdown();
-    coordinator.requestShutdown();
+    QSignalSpy coordinator_finished{&guard, &ShutdownCoordinator::finished};
+    guard.requestShutdown();
+    guard.requestShutdown();
     QTRY_VERIFY_WITH_TIMEOUT(hook_entered.load(), SIGNAL_TIMEOUT);
     QVERIFY(!executor.acceptingRequests());QVERIFY(executor.phase()!=nodelifecycle::Phase::Stopped);
     bool gui_progress{false};
@@ -768,22 +768,22 @@ void QmlInitExecutorApiTests::portMappingDrainsBeforeSingleInterruption()
     node.app_shutdown_fn = [] {};
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     QmlInitExecutor executor{node, makePriorityQueue()};
-    QmlShutdownCoordinator coordinator{executor};
+    ShutdownCoordinator guard{executor};
     ShutdownParticipant settings;
     int fences{0};
-    coordinator.addStopHook([&] { ++fences; });
-    coordinator.addStopHook([&] { ++fences; });
+    guard.addStopHook([&] { ++fences; });
+    guard.addStopHook([&] { ++fences; });
     bool ui_notified{false};
-    connect(&coordinator, &QmlShutdownCoordinator::shutdownStarted, this, [&] {
+    connect(&guard, &ShutdownCoordinator::shutdownStarted, this, [&] {
         QCOMPARE(fences, 2);
         QVERIFY(!settings.started);
         QCOMPARE(node.calls.startShutdown.load(), 0);
         ui_notified = true;
-        coordinator.requestShutdown(); // Reentrant focus handlers cannot restart shutdown.
+        guard.requestShutdown(); // Reentrant focus handlers cannot restart shutdown.
     });
-    coordinator.addBeforeInterruptParticipant(&settings, &ShutdownParticipant::drained, [&] { settings.started = true; });
+    guard.addBeforeInterruptParticipant(&settings, &ShutdownParticipant::drained, [&] { settings.started = true; });
     QSignalSpy finished{&executor, &QmlInitExecutor::shutdownResult};
-    coordinator.requestShutdown();
+    guard.requestShutdown();
     QVERIFY(ui_notified);
     QCOMPARE(fences, 2);
     QVERIFY(settings.started);
@@ -978,18 +978,18 @@ void QmlInitExecutorApiTests::subscriptionRetirementDoesNotBlockGuiOrInterruptio
     node.start_shutdown_fn = [] {};
     QSemaphore entered;
     QSemaphore release;
-    std::atomic_bool retired{false};
+    std::atomic_bool disposed{false};
     std::atomic_bool retired_off_gui{false};
     std::atomic_bool shutdown_after_retirement{false};
     const auto gui_thread = QThread::currentThread();
-    node.app_shutdown_fn = [&] { shutdown_after_retirement = retired.load(); };
+    node.app_shutdown_fn = [&] { shutdown_after_retirement = disposed.load(); };
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     QmlInitExecutor executor{node, makePriorityQueue(), [&] {
         return interfaces::MakeCleanupHandler([&] {
             retired_off_gui = QThread::currentThread() != gui_thread;
             entered.release();
             release.acquire();
-            retired = true;
+            disposed = true;
         });
     }};
     const auto unblock = qScopeGuard([&] { release.release(); });

@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/executor.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/retainedvalue.h>
 #include <test/mocks/receiveeditortest.h>
 #include <test/qt_test_registry.h>
@@ -14,9 +14,9 @@
 
 namespace {
 using Model = PaymentRequestEditorModel;
-using execution::Lane;
+using execution::Queue;
 struct Fixture {
-    ReceiveEditorPorts ports;
+    ReceiveEditorCallbacks ports;
     std::unique_ptr<Model> editor;
     explicit Fixture(int64_t id = 17) : editor(std::make_unique<Model>(id, 2, false, ports.editors())) { ports.drain(); }
     ~Fixture() { editor.reset(); ports.drain(); QVERIFY(ports.quiescent()); }
@@ -27,7 +27,7 @@ class PaymentRequestEditorModelTests : public QObject {
 private Q_SLOTS:
     void producerRefreshDuringAnInitialReadIsCoalescedWithoutPolling()
     {
-        ReceiveEditorPorts ports; auto services = ports.editors(); auto original = services.read;
+        ReceiveEditorCallbacks ports; auto services = ports.editors(); auto original = services.read;
         std::function<void(requestedit::Source)> held; int reads{0};
         services.read = [&](int64_t id, uint64_t view, auto done) {
             ++reads;
@@ -40,7 +40,7 @@ private Q_SLOTS:
         QVERIFY(ports.editor_work.outcomes.post([done = std::move(held), older] { done(older); }));
         ports.drain(); QCOMPARE(reads, 2); QCOMPARE(editor.phase(), Model::Editing);
         QCOMPARE(editor.message()->text(), QStringLiteral("original message")); QCOMPARE(ports.writes, 0);
-        editor.retire(); ports.drain(); QVERIFY(ports.quiescent());
+        editor.dispose(); ports.drain(); QVERIFY(ports.quiescent());
     }
     void saveCapturesEachOriginalFieldAndRetainsSuccessorInput()
     {
@@ -140,7 +140,7 @@ private Q_SLOTS:
         f.ports.useSaved(17); f.editor->refresh(); f.ports.drain();
         QCOMPARE(f.editor->phase(), Model::Conflict); QVERIFY(!f.editor->publicFieldsEditable());
         f.editor->save(); f.ports.drain(); QCOMPARE(f.ports.writes, 0);
-        f.editor->resolveConflict("message", TextEditSessionModel::UseCurrent); f.ports.drain();
+        f.editor->resolveConflict("message", TextEditorModel::UseCurrent); f.ports.drain();
         QCOMPARE(f.editor->privateNote()->text(), QStringLiteral("private edit"));
         f.editor->save(); f.ports.drain(); QCOMPARE(f.ports.writes, 1);
         QCOMPARE(f.ports.records.at(17).values[requestedit::Message].text, QStringLiteral("original message"));
@@ -170,7 +170,7 @@ private Q_SLOTS:
         Fixture f; f.ports.next_write = walletrequests::Error::Uncertain;
         f.editor->message()->edit("original unknown write"); f.editor->save(); f.ports.drain();
         QCOMPARE(f.editor->phase(), Model::Uncertain); QVERIFY(!f.editor->saveResult().outcomeKnown);
-        f.editor->refresh(); f.editor->save(); f.editor->reconcile(); f.ports.drain();
+        f.editor->refresh(); f.editor->save(); f.editor->recheck(); f.ports.drain();
         QCOMPARE(f.ports.writes, 1); QCOMPARE(f.editor->phase(), Model::Uncertain);
     }
     void emptyAcknowledgementCannotClaimPersistence()
@@ -189,7 +189,7 @@ private Q_SLOTS:
     }
     void retirementBeforeFirstDomainTurnDoesNotEraseAcceptedOutcome()
     {
-        Fixture f; f.editor->message()->edit("accepted before retirement"); f.editor->save(); f.editor->retire();
+        Fixture f; f.editor->message()->edit("accepted before retirement"); f.editor->save(); f.editor->dispose();
         f.ports.drain(); QCOMPARE(f.ports.writes, 1); QVERIFY(f.editor->saveResult().requestSaved);
         QCOMPARE(f.ports.records.at(17).values[requestedit::Message].text, QStringLiteral("accepted before retirement"));
         QVERIFY(f.ports.quiescent());
@@ -247,17 +247,17 @@ private Q_SLOTS:
     void realThreadsSeparateDomainValidationNativeWriteAndGuiProjection()
     {
         execution::Executor executor{execution::Executor::Config{}};
-        auto core = executor.makeQueue(Lane::Core);
-        auto reads = executor.makeQueue(Lane::Utility);
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility));
+        auto core = executor.makeQueue(Queue::Core);
+        auto reads = executor.makeQueue(Queue::Utility);
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
         const auto values = std::make_shared<execution::ValueCleanupQueue>(
-            std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility)));
+            std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility)));
         const auto gui = QThread::currentThread();
         std::atomic<QThread*> read_thread{nullptr}, write_thread{nullptr};
         std::atomic_int writes{0};
         std::mutex mutex;
-        ReceiveEditorPorts::Source storage;
-        { ReceiveEditorPorts seed; storage = seed.records.at(17); }
+        ReceiveEditorCallbacks::Source storage;
+        { ReceiveEditorCallbacks seed; storage = seed.records.at(17); }
         QSemaphore reads_drained, core_drained, utility_drained, values_retired;
         const auto cleanup = qScopeGuard([&] {
             reads.close();
@@ -270,11 +270,11 @@ private Q_SLOTS:
             utility->whenDrained([&] { utility_drained.release(); });
             const bool drained_utility = utility_drained.tryAcquire(1, 5'000);
             values->close([&] { values_retired.release(); });
-            const bool retired = values_retired.tryAcquire(1, 5'000);
+            const bool disposed = values_retired.tryAcquire(1, 5'000);
             executor.stopAndJoin();
-            QVERIFY(drained_reads && drained_core && drained_utility && retired);
+            QVERIFY(drained_reads && drained_core && drained_utility && disposed);
         });
-        Model::Ports ports;
+        Model::Callbacks ports;
         ports.postWork = [utility](auto work) { return utility->post(std::move(work)); };
         ports.value_cleanup = [values](auto release) { return values->hold(std::move(release)); };
         ports.read = [&](int64_t, uint64_t, auto done) {
@@ -285,8 +285,8 @@ private Q_SLOTS:
             });
             return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Closed};
         };
-        ports.admitWrite = [&]() -> Model::Writer {
-            return [&](const requestedit::Intent& intent, auto done) {
+        ports.beginWrite = [&]() -> Model::Writer {
+            return [&](const requestedit::EditRequest& intent, auto done) {
                 const bool accepted = core.post([&, intent, done = std::move(done)] {
                     write_thread = QThread::currentThread();
                     ++writes;
@@ -296,7 +296,7 @@ private Q_SLOTS:
                     requestedit::Write result;
                     result.actual.id = 17;
                     result.actual.request_saved = result.actual.label_saved = true;
-                    result.actual.record = ReceiveEditorPorts::record(storage);
+                    result.actual.record = ReceiveEditorCallbacks::record(storage);
                     utility->post([done, result = std::move(result)] { done(result); });
                 });
                 return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Closed};

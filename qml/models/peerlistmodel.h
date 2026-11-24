@@ -23,7 +23,7 @@ class Node;
 QT_BEGIN_NAMESPACE
 class QTimer;
 QT_END_NAMESPACE
-class PeerCommandPort;
+class PeerCommandInterface;
 
 class PeerListModel : public NativeListModel
 {
@@ -31,7 +31,7 @@ class PeerListModel : public NativeListModel
 
 public:
     explicit PeerListModel(interfaces::Node& node, QObject* parent, bool backend_ready = true,
-                           presentation::Post post = {},
+                           guithread::Post post = {},
                            std::function<NodeClock::time_point()> clock = [] { return NodeClock::now(); }, Queues queues = {});
     void backendInitialized();
     ~PeerListModel();
@@ -43,9 +43,9 @@ public:
     void beginShutdown();
     void close() override;
     int rowForId(qint64 id) const { return indexForKey(QString::number(id)); }
-    void watchDetails(qint64 id, PeerPresentationObserver* details);
-    void setCommands(PeerCommandPort* commands);
-    PeerCommandPort* commands() const;
+    void watchDetails(qint64 id, PeerDetailsObserver* details);
+    void setCommands(PeerCommandInterface* commands);
+    PeerCommandInterface* commands() const;
     bool readingAvailable() const { return !stopping(); }
 
     enum Role {
@@ -78,14 +78,14 @@ protected:
     void rowUpdated(const QString& key, const NativeRowHandle& row) override;
     void rowRemoved(const QString& key) override;
 private:
-    void notifyDetails(qint64 id, bool removed, PeerPresentationObserver* after = nullptr);
-    struct DetailRegistry;
-    std::shared_ptr<DetailRegistry> m_details;
+    void notifyDetails(qint64 id, bool removed, PeerDetailsObserver* after = nullptr);
+    struct DetailListeners;
+    std::shared_ptr<DetailListeners> m_details;
     QTimer* m_timer{nullptr};
     bool m_backend_ready;
     bool m_auto_refresh_requested{false};
     bool m_destroying{false};
-    PeerCommandPort* m_commands{nullptr};
+    PeerCommandInterface* m_commands{nullptr};
     QPointer<QObject> m_commands_object;
     QMetaObject::Connection m_commands_change, m_commands_destroyed;
 };

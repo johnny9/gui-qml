@@ -5,16 +5,16 @@
 #ifndef BITCOIN_QML_MODELS_WALLETLISTMODEL_H
 #define BITCOIN_QML_MODELS_WALLETLISTMODEL_H
 
-#include <qml/guipresentation.h>
-#include <qml/walletcatalog.h>
+#include <qml/guithread.h>
+#include <qml/walletlist.h>
 #include <QAbstractListModel>
 #include <QHash>
 #include <QList>
 #include <QPointer>
 #include <QString>
 
-class WalletQmlModel;
-Q_MOC_INCLUDE("qml/models/walletqmlmodel.h")
+class WalletModel;
+Q_MOC_INCLUDE("qml/models/walletmodel.h")
 
 namespace interfaces {
 class Node;
@@ -24,11 +24,9 @@ class WalletListModel : public QAbstractListModel
 {
     Q_OBJECT
     Q_PROPERTY(bool walletDirLoaded READ walletDirLoaded NOTIFY walletDirLoadedChanged)
-    Q_PROPERTY(bool projectionPending READ projectionPending NOTIFY projectionChanged)
-    Q_PROPERTY(QString readError READ readError NOTIFY projectionChanged)
-    Q_PROPERTY(ReaderPhase phase READ phase NOTIFY projectionChanged)
-    Q_PROPERTY(bool fresh READ fresh NOTIFY projectionChanged)
-    Q_PROPERTY(BackendAvailability backendAvailability READ backendAvailability NOTIFY projectionChanged)
+    Q_PROPERTY(QString readError READ readError NOTIFY stateChanged)
+    Q_PROPERTY(ReaderPhase phase READ phase NOTIFY stateChanged)
+    Q_PROPERTY(bool fresh READ fresh NOTIFY stateChanged)
 
 public:
     enum class LoadState {
@@ -44,11 +42,11 @@ public:
     Q_ENUM(BackendAvailability)
 
     WalletListModel(interfaces::Node& node, QObject *parent = nullptr);
-    WalletListModel(interfaces::Node& node, execution::Executor& executor, presentation::Post post, QObject* parent = nullptr);
+    WalletListModel(interfaces::Node& node, execution::Executor& executor, guithread::Post post, QObject* parent = nullptr);
     ~WalletListModel() override;
     void close();
-    void whenRetired(std::function<void()> done);
-    bool projectionPending() const { return m_pending; }
+    void whenClosed(std::function<void()> done);
+    bool updatePending() const { return m_pending; }
     QString readError() const { return m_error; }
     ReaderPhase phase() const { return m_phase; }
     bool fresh() const { return m_fresh; }
@@ -79,7 +77,7 @@ public:
 Q_SIGNALS:
     void walletListChanged(bool has_wallets);
     void walletDirLoadedChanged();
-    void projectionChanged();
+    void stateChanged();
 
 public Q_SLOTS:
     void listWalletDir();
@@ -89,24 +87,24 @@ public Q_SLOTS:
     void refreshDisplayNames();
     void refresh();
     void setBackendAvailability(BackendAvailability availability);
-    void setOpenWallet(const QString& walletId, WalletQmlModel* wallet);
+    void setOpenWallet(const QString& walletId, WalletModel* wallet);
     void setOperationId(const QString& walletId, const QString& operationId);
 
 private:
-    WalletListModel(interfaces::Node& node, execution::Executor* executor, presentation::Post post, QObject* parent);
+    WalletListModel(interfaces::Node& node, execution::Executor* executor, guithread::Post post, QObject* parent);
     struct OpenWalletBinding {
-        QPointer<WalletQmlModel> wallet;
-        const WalletQmlModel* identity{nullptr};
+        QPointer<WalletModel> wallet;
+        const WalletModel* identity{nullptr};
         QMetaObject::Connection destroyed;
     };
-    void enqueue(walletcatalog::Input input);
-    void observe(const walletcatalog::Observation& observation);
+    void enqueue(walletlist::Input input);
+    void observe(const walletlist::ReadResult& read_result);
     void publishSnapshot();
     void publishNotices(quint64 revision);
-    std::shared_ptr<walletcatalog::Reader> m_reader;
-    std::shared_ptr<const walletcatalog::Snapshot> m_visible;
+    std::shared_ptr<walletlist::Reader> m_reader;
+    std::shared_ptr<const walletlist::Snapshot> m_visible;
     QHash<QString, OpenWalletBinding> m_open_wallets;
-    presentation::Post m_post;
+    guithread::Post m_post;
     std::shared_ptr<execution::Executor> m_owned_executor;
     quint64 m_revision{0}, m_directory_epoch{0};
     size_t m_notice{0};

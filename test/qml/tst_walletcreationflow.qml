@@ -146,7 +146,7 @@ TestCase {
         tryCompare(flow.currentItem, "objectName", "walletCreationReadyPage")
         compare(walletController.walletLoadInProgress, false)
         compare(flow.operation, original)
-        compare(original.phase, WalletOperationModel.Succeeded)
+        compare(original.phase, WalletLifecycleOperation.Succeeded)
         tryCompare(walletController, "creationCalls", 1)
     }
     function test_transport_refusal_is_scoped_and_creates_nothing() {
@@ -162,7 +162,7 @@ TestCase {
         tryCompare(form, "canCreate", true)
         clickVisible(findChild(form, "createWalletFormCreateButton"))
         tryVerify(function() { return flow.operation !== null })
-        compare(flow.operation.phase, WalletOperationModel.Rejected)
+        compare(flow.operation.phase, WalletLifecycleOperation.Rejected)
         verify(findChild(form, "createWalletFormErrorText").text.indexOf("No wallet was created") !== -1)
         compare(walletController.creationCalls, 0)
         compare(walletController.walletLoadInProgress, false)
@@ -186,7 +186,7 @@ TestCase {
         walletController.finishCreation("Wallet storage was created, but setup failed", true)
         tryCompare(flow.currentItem, "objectName", "walletCreationOutcomePage")
         compare(flow.operation, original)
-        compare(original.phase, WalletOperationModel.Partial)
+        compare(original.phase, WalletLifecycleOperation.Partial)
         compare(findChild(flow.currentItem, "walletCreationRecoveryPaths").text, "wallets/Original artifact")
         compare(findChild(flow, "walletCreationReadyPage"), null)
         compare(original.canOpenResult, false)
@@ -205,7 +205,7 @@ TestCase {
         walletController.creationWarnings = warning
         const flow = createFlow()
         const ready = createEncryptedWallet(flow)
-        compare(flow.operation.phase, WalletOperationModel.Succeeded)
+        compare(flow.operation.phase, WalletLifecycleOperation.Succeeded)
         const shown = findChild(ready, "walletCreationWarnings")
         verify(shown !== null)
         compare(shown.text, warning)
@@ -233,7 +233,7 @@ TestCase {
         flow = null
         verify(walletController.walletLoadInProgress)
         walletController.finishCreation()
-        tryCompare(original, "phase", WalletOperationModel.Succeeded)
+        tryCompare(original, "phase", WalletLifecycleOperation.Succeeded)
         compare(original.submittedName, "Detached creation")
         tryCompare(walletController, "creationCalls", 1)
         compare(original.resultWallet, testWalletModel)
@@ -260,7 +260,7 @@ TestCase {
             testSetup.processDeferredDeletes()
             flow = null
             walletController.finishCreation()
-            tryCompare(original, "phase", WalletOperationModel.Succeeded)
+            tryCompare(original, "phase", WalletLifecycleOperation.Succeeded)
             // The replacement subscribes after completion. Its initial read
             // carries the exact result; no success signal is emitted again.
             const replacement = createTemporaryObject(flowComponent, this, {operation: original})
@@ -694,7 +694,7 @@ TestCase {
         flow.importFile(data.path)
         const original = flow.operation
         verify(original !== null)
-        compare(original.kind, WalletOperationModel.Restore)
+        compare(original.kind, WalletLifecycleOperation.Restore)
         verify(flow.importingWallet)
         compare(walletController.lastRestoreSource, data.path)
         flow.importFile("/tmp/replacement.bak")
@@ -702,7 +702,7 @@ TestCase {
         compare(flow.operation, original)
         walletController.setSelectedWalletObject(testSecondWalletModel)
         walletController.finishRestore()
-        tryCompare(original, "phase", WalletOperationModel.Succeeded)
+        tryCompare(original, "phase", WalletLifecycleOperation.Succeeded)
         compare(flow.operation, original)
         compare(walletController.lastRestoreSource, data.path)
         compare(walletController.selectedWallet, testSecondWalletModel)
@@ -730,7 +730,7 @@ TestCase {
         flow.destroy()
         walletController.setSelectedWalletObject(testSecondWalletModel)
         walletController.finishRestore()
-        tryCompare(original, "phase", WalletOperationModel.Succeeded)
+        tryCompare(original, "phase", WalletLifecycleOperation.Succeeded)
         compare(walletController.selectedWallet, testSecondWalletModel)
         compare(walletController.restoreCalls, 1)
     }
@@ -741,7 +741,7 @@ TestCase {
         const original = flow.operation
         walletController.finishRestore("Prune: required blocks unavailable", true)
         tryCompare(flow.currentItem, "objectName", "walletCreationOutcomePage")
-        compare(original.phase, WalletOperationModel.Partial)
+        compare(original.phase, WalletLifecycleOperation.Partial)
         verify(findChild(flow.currentItem, "walletCreationRecoveryPaths").text.length > 0)
         findChild(flow.currentItem, "walletCreationOutcomeDoneButton").clicked()
         compare(walletController.restoreCalls, 1)

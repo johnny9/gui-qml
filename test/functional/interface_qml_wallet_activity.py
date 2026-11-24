@@ -102,8 +102,8 @@ def receive_smoke(harness, checkpoint):
     txid = rpc_call(harness.gui_rpc_port, "sendtoaddress", {
         "address": address, "amount": 0.00001, "fee_rate": 1,
     }, wallet="payer")
-    gui.wait_for_property("paymentRequestModal", "openedEditor.receipts.fresh", True, timeout_ms=30000)
-    gui.wait_for_property("paymentRequestModal/savedRequestReceiptStatus", "text", "Payment received", timeout_ms=30000)
+    gui.wait_for_property("paymentRequestModal", "openedEditor.payments.fresh", True, timeout_ms=30000)
+    gui.wait_for_property("paymentRequestModal/savedRequestPaymentStatus", "text", "Payment received", timeout_ms=30000)
     gui.click("paymentRequestModal/savedRequestCloseButton")
     gui.wait_for_property("paymentRequestModal", "visible", False)
     checkpoint("request received a payment")
@@ -136,8 +136,8 @@ def receive_smoke(harness, checkpoint):
     gui.wait_for_property(f"transactionFlowRequest_{original_request}", "visible", True)
     gui.click(f"transactionFlowRequest_{original_request}")
     gui.wait_for_property("transactionPaymentRequestModal", "opened", True)
-    gui.wait_for_property("transactionPaymentRequestModal", "openedEditor.receipts.fresh", True)
-    gui.wait_for_property("transactionPaymentRequestModal/savedRequestReceiptStatus", "text", "Payment received")
+    gui.wait_for_property("transactionPaymentRequestModal", "openedEditor.payments.fresh", True)
+    gui.wait_for_property("transactionPaymentRequestModal/savedRequestPaymentStatus", "text", "Payment received")
     assert gui.get_property("transactionPaymentRequestModal", "openedEditor.requestId") == original_request
     assert gui.get_property("transactionPaymentRequestModal", "openedEditor.address") == address
     assert gui.get_property("transactionPaymentRequestModal", "openedEditor.privateNote.text") == "Private lunch note"
@@ -176,22 +176,22 @@ def typed_receipt_restart(harness, checkpoint):
     request_id = gui.get_property("paymentRequestModal", "openedEditor.requestId")
     address = gui.get_property("paymentRequestModal", "openedEditor.address")
     assert request_id and address
-    gui.wait_for_property("paymentRequestModal", "openedEditor.receipts.fresh", True)
-    assert gui.get_property("paymentRequestModal", "openedEditor.receipts.receivedAmountSatoshi") == 0
+    gui.wait_for_property("paymentRequestModal", "openedEditor.payments.fresh", True)
+    assert gui.get_property("paymentRequestModal", "openedEditor.payments.receivedAmountSatoshi") == 0
     checkpoint("original typed request is awaiting a current receipt")
 
     block = rpc_call(harness.gui_rpc_port, "generatetoaddress", [1, address])[0]
     rpc_call(harness.gui_rpc_port, "syncwithvalidationinterfacequeue")
-    gui.wait_for_property("paymentRequestModal", "openedEditor.receipts.receivedAmountSatoshi", 5_000_000_000, timeout_ms=30000)
-    gui.wait_for_property("paymentRequestModal", "openedEditor.receipts.fresh", True)
+    gui.wait_for_property("paymentRequestModal", "openedEditor.payments.receivedAmountSatoshi", 5_000_000_000, timeout_ms=30000)
+    gui.wait_for_property("paymentRequestModal", "openedEditor.payments.fresh", True)
     gui.wait_for_property("paymentRequestModal", "openedEditor.historicallyUsed", True)
-    gui.wait_for_property("savedRequestReceiptStatus", "text", "Payment received")
+    gui.wait_for_property("savedRequestPaymentStatus", "text", "Payment received")
     gui.wait_for_property("savedRequestCopyUriButton", "enabled", False)
     rpc_call(harness.gui_rpc_port, "invalidateblock", [block])
     rpc_call(harness.gui_rpc_port, "syncwithvalidationinterfacequeue")
-    gui.wait_for_property("paymentRequestModal", "openedEditor.receipts.receivedAmountSatoshi", 0, timeout_ms=30000)
-    gui.wait_for_property("paymentRequestModal", "openedEditor.receipts.fresh", True)
-    gui.wait_for_property("savedRequestReceiptStatus", "text", "Awaiting payment")
+    gui.wait_for_property("paymentRequestModal", "openedEditor.payments.receivedAmountSatoshi", 0, timeout_ms=30000)
+    gui.wait_for_property("paymentRequestModal", "openedEditor.payments.fresh", True)
+    gui.wait_for_property("savedRequestPaymentStatus", "text", "Awaiting payment")
     gui.wait_for_property("savedRequestHistoricalUseNotice", "visible", True)
     gui.wait_for_property("savedRequestCopyUriButton", "enabled", False)
     checkpoint("reorg removes current credit without rearming the used address")
@@ -226,21 +226,21 @@ def typed_receipt_restart(harness, checkpoint):
     # without an activated signal when its center is clipped or intercepted.
     gui.click_list_item("activityListView", 0, "activityRowOpenButton")
     gui.wait_for_property("paymentRequestModal", "opened", True, timeout_ms=30000)
-    gui.wait_for_property("paymentRequestModal", "openedEditor.receipts.fresh", True)
+    gui.wait_for_property("paymentRequestModal", "openedEditor.payments.fresh", True)
     assert gui.get_property("paymentRequestModal", "openedEditor.requestId") == request_id
     assert gui.get_property("paymentRequestModal", "openedEditor.address") == address
-    assert gui.get_property("paymentRequestModal", "openedEditor.receipts.receivedAmountSatoshi") == 0
+    assert gui.get_property("paymentRequestModal", "openedEditor.payments.receivedAmountSatoshi") == 0
     assert gui.get_property("paymentRequestModal", "openedEditor.historicallyUsed") is True
     assert gui.get_property("paymentRequestModal", "openedEditor.privateNote.text") == "Original private receipt note"
-    gui.wait_for_property("savedRequestReceiptStatus", "text", "Awaiting payment")
+    gui.wait_for_property("savedRequestPaymentStatus", "text", "Awaiting payment")
     gui.wait_for_property("savedRequestCopyUriButton", "enabled", False)
     checkpoint("exact original request and historical use survived process restart")
 
     rpc_call(harness.gui_rpc_port, "reconsiderblock", [block])
     rpc_call(harness.gui_rpc_port, "syncwithvalidationinterfacequeue")
-    gui.wait_for_property("paymentRequestModal", "openedEditor.receipts.receivedAmountSatoshi", 5_000_000_000, timeout_ms=30000)
-    gui.wait_for_property("paymentRequestModal", "openedEditor.receipts.fresh", True)
-    gui.wait_for_property("savedRequestReceiptStatus", "text", "Payment received")
+    gui.wait_for_property("paymentRequestModal", "openedEditor.payments.receivedAmountSatoshi", 5_000_000_000, timeout_ms=30000)
+    gui.wait_for_property("paymentRequestModal", "openedEditor.payments.fresh", True)
+    gui.wait_for_property("savedRequestPaymentStatus", "text", "Payment received")
     assert gui.get_property("paymentRequestModal", "openedEditor.requestId") == request_id
     gui.wait_for_property("savedRequestCopyUriButton", "enabled", False)
     checkpoint("reconsidered receipt updates the retained original view")

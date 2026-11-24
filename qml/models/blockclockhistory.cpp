@@ -19,7 +19,7 @@ std::unique_ptr<interfaces::Handler> SubscribeBlockClockHistory(
     const auto retention_start{history->retentionStart()};
     if (!retention_start || node.shutdownRequested()) return {};
 
-    // The local RAII token owns registration throughout snapshot loading, so
+    // The local RAII ID owns registration throughout snapshot loading, so
     // failure or cancellation cannot leave a registered receiver behind.
     auto subscription{std::make_unique<BlockClockSubscription>(history, chain.handleNotifications(history))};
     const uint256 anchor{node.getBestBlockHash()};
@@ -61,7 +61,7 @@ void BlockClockSubscription::disconnect()
     if (!m_history) return;
     m_history->stop();
     // Do not hold the cache mutex across Core's unregister operation. Core
-    // retains in-flight receivers, which have no reference back to this token.
+    // retains in-flight receivers, which have no reference back to this ID.
     m_handler.reset();
     m_history.reset();
 }
@@ -70,7 +70,7 @@ void BlockClockHistory::stop()
 {
     std::lock_guard lock{m_mutex};
     m_stopped = true;
-    m_blocks.clear(); // Subscription retirement owns full cache destruction on Native.
+    m_blocks.clear(); // Subscription cleanup owns full cache destruction on Native.
     m_pending.clear();
     m_dirty = false;
     m_changed = {};
@@ -84,15 +84,15 @@ quint64 BlockClockHistory::installChangedCallback(std::function<void()> callback
 {
     std::lock_guard lock{m_mutex};
     if (m_stopped) return 0;
-    const auto token = ++m_callback_token;
+    const auto callback_id = ++m_callback_id;
     m_changed = std::move(callback);
     if (m_changed && m_initialized && m_dirty) m_changed();
-    return token;
+    return callback_id;
 }
-void BlockClockHistory::clearChangedCallback(quint64 token)
+void BlockClockHistory::clearChangedCallback(quint64 callback_id)
 {
     std::lock_guard lock{m_mutex};
-    if (token && token == m_callback_token) { m_changed = {}; ++m_callback_token; }
+    if (callback_id && callback_id == m_callback_id) { m_changed = {}; ++m_callback_id; }
 }
 
 std::optional<qint64> BlockClockHistory::retentionStart()

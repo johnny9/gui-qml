@@ -43,7 +43,6 @@ public:
     void startSampling();
     void beginShutdown();
     void close();
-    Q_PROPERTY(bool samplePending READ samplePending NOTIFY sampleStateChanged)
     Q_PROPERTY(QString readError READ readError NOTIFY sampleStateChanged)
     bool samplePending() const {return m_inflight;}
     QString readError() const {return m_error;}

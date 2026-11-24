@@ -8,7 +8,7 @@ import org.bitcoincore.qt 1.0
 import "../../controls"
 import "../settings" as SettingsPages
 
-WalletSettingsPort {
+WalletSettingsPlaceholder {
     id: root
     onResetRequested: if (ownWalletSettings.count > 0) (ownWalletSettings.itemAt(0) as WalletSettingsStack).resetToRoot()
 
@@ -26,7 +26,7 @@ WalletSettingsPort {
         delegate: WalletSettingsStack {
             required property var modelData
             anchors.fill: parent
-            wallet: modelData as WalletQmlModel
+            wallet: modelData as WalletModel
             onSelectWalletRequested: root.selectWalletRequested()
         }
     }

@@ -28,7 +28,7 @@ class FakePsbt : public PsbtOperation
 {
 public:
     explicit FakePsbt(Kind kind) : PsbtOperation(kind, nullptr) {}
-    void set(State state, QString error = {}, QString path = {}, QString txid = {}) { publish(state, std::move(error), std::move(path), std::move(txid)); }
+    void set(State state, QString error = {}, QString txid = {}) { publish(state, std::move(error), std::move(txid)); }
     void cancel() override { ++cancels; publish(State::Cancelled); }
     int cancels{0};
 };
@@ -220,7 +220,7 @@ private Q_SLOTS:
         QCOMPARE(reviews.psbt_starts, 1); QCOMPARE(reviews.last_path, QStringLiteral("/tmp/a.psbt"));
         QCOMPARE(reviews.last_signer_result, QStringLiteral("local:1:1")); QVERIFY(!controller.savePending());
         QCOMPARE(controller.psbtKind(), PsbtOperation::Kind::Save); QVERIFY(controller.psbtBusy());
-        reviews.last_psbt->set(PsbtOperation::State::Saved, {}, QStringLiteral("/tmp/a.psbt"));
+        reviews.last_psbt->set(PsbtOperation::State::Saved);
         QCOMPARE(controller.psbtState(), PsbtOperation::State::Saved); QVERIFY(!controller.psbtBusy());
         controller.dismissPsbtResult();
         QCOMPARE(controller.psbtState(), PsbtOperation::State::None);
@@ -282,7 +282,7 @@ private Q_SLOTS:
         // A broadcast updates the same review before reporting its outcome.
         reviews.replaceReview(&review);
         QVERIFY(broadcast);
-        broadcast->set(PsbtOperation::State::Submitted, {}, {}, QStringLiteral("txid"));
+        broadcast->set(PsbtOperation::State::Submitted, {}, QStringLiteral("txid"));
         QCOMPARE(controller.psbtState(), PsbtOperation::State::Submitted); QCOMPARE(controller.psbtTxid(), QStringLiteral("txid"));
     }
 

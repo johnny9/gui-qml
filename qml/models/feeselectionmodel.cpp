@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/feeselectionmodel.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <QLocale>
 #include <QPointer>
 #include <algorithm>
@@ -55,10 +55,10 @@ FeeSelectionModel::FeeSelectionModel(QObject* parent) : QObject(parent), m_input
     connect(m_rate, &FeeRateEntry::edited, this, &FeeSelectionModel::editRate);
 }
 FeeSelectionModel::~FeeSelectionModel() { close(); }
-void FeeSelectionModel::setServices(presentation::Post post, execution::SnapshotQuery<feepolicy::Snapshot>::Post submit)
+void FeeSelectionModel::setServices(guithread::Post post, execution::SnapshotQuery<feepolicy::Snapshot>::Post submit)
 {
     if (m_closed || m_query || !submit) return;
-    if (!post) post = presentation::QueuedPost();
+    if (!post) post = guithread::QueuedPost();
     const QPointer<FeeSelectionModel> observer{this}; const auto input = m_input;
     m_query = std::make_shared<execution::SnapshotQuery<feepolicy::Snapshot>>([input] {
         feepolicy::Snapshot value; CAmount minimum; QHash<unsigned int, CAmount> rates; QChar decimal;
@@ -80,7 +80,6 @@ void FeeSelectionModel::setServices(presentation::Post post, execution::Snapshot
             const bool distinct = std::any_of(TARGETS.begin() + 1, TARGETS.end(), [&](auto target) { return rates.value(target, 0) != first; });
             if (distinct) { value.target = TARGETS.back(); for (const auto target : TARGETS) if (rates.value(target, 0) > 0 && *value.rate >= rates.value(target)) { value.target = target; break; } }
         }
-        value.preset = value.manual_mode ? 3 : value.target == 2 ? 0 : value.target == 10 ? 2 : 1;
         value.target_index = NearestTarget(value.target); return value;
     }, [post = std::move(post), observer] { post([observer] { if (observer) observer->publishPolicy(); }); },
         std::move(submit));
@@ -134,20 +133,20 @@ void FeeSelectionModel::editRate(const QString& text)
 void FeeSelectionModel::observe(CAmount minimum, QHash<unsigned int, CAmount> rates)
 {
     if (m_closed || (m_minimum == minimum && m_rates == rates)) return;
-    m_minimum = minimum; m_rates = std::move(rates); ++m_observations; request(false);
+    m_minimum = minimum; m_rates = std::move(rates); ++m_watchers; request(false);
 }
-void FeeSelectionModel::request(bool intent)
+void FeeSelectionModel::request(bool bump_version)
 {
     if (m_closed) return;
-    ++m_generation; if (intent) ++m_intent; m_pending = true; m_rate->m_pending = true;
+    ++m_generation; if (bump_version) ++m_selection_version; m_pending = true; m_rate->m_pending = true;
     if (m_manual_rate) m_rate->m_text = m_manual_text;
     { std::lock_guard lock{m_input->mutex};
-      m_input->desired = {m_generation, m_intent, m_observations, m_target, 1, 3, m_manual_mode, m_manual_rate, m_manual_text, {}, {}};
+      m_input->desired = {m_generation, m_selection_version, m_target, 3, m_manual_mode, m_manual_rate, m_manual_text, {}, {}};
       m_input->minimum = m_minimum; m_input->rates = m_rates; m_input->decimal = QLocale().decimalPoint().at(0); }
     const QPointer<FeeSelectionModel> guard{this};
-    if (intent) { Q_EMIT intentChanged(); if (!guard || m_closed) return; }
+    if (bump_version) { Q_EMIT versionChanged(); if (!guard || m_closed) return; }
     Q_EMIT m_rate->changed(); if (!guard || m_closed) return;
-    Q_EMIT policyChanged(); if (!guard || m_closed) return;
+    Q_EMIT selectionChanged(); if (!guard || m_closed) return;
     if (m_query) m_query->request();
 }
 void FeeSelectionModel::publishPolicy()
@@ -159,9 +158,8 @@ void FeeSelectionModel::publishPolicy()
     const QPointer<FeeSelectionModel> guard{this};
     if (!result->snapshot) { m_snapshot.reset(); m_rate->m_valid = false; m_rate->m_error = tr("The fee policy could not be validated. Try again."); }
     else { m_snapshot = *result->snapshot; m_target = m_snapshot->target; m_rate->m_text = m_snapshot->text; m_rate->m_valid = m_snapshot->rate.has_value(); m_rate->m_error = m_snapshot->error; }
-    Q_EMIT m_rate->changed(); if (guard && !m_closed) Q_EMIT policyChanged();
+    Q_EMIT m_rate->changed(); if (guard && !m_closed) Q_EMIT selectionChanged();
 }
-void FeeSelectionModel::retryPublications() { if (!m_closed) publishPolicy(); }
 void FeeSelectionModel::close() { if (m_closed) return; m_closed = true; if (m_query) m_query->close(); m_pending = false; m_rate->m_pending = false; m_rate->m_valid = false; m_fresh = false; m_estimate_state = Stopping; }
 void FeeSelectionModel::finishStop() { if (m_closed) m_estimate_state = Stopped; }
 int FeeSelectionModel::presetIndex() const { return m_manual_mode ? 3 : m_target == 2 ? 0 : m_target == 10 ? 2 : 1; }
@@ -177,8 +175,8 @@ std::optional<SendFeePreview> FeeSelectionModel::selectedPreview() const { retur
 std::optional<SendFeePreview> FeeSelectionModel::preview(unsigned int target) const { if (!m_fresh) return {}; const auto found = m_estimates.estimates.constFind(target); return found == m_estimates.estimates.cend() ? std::nullopt : std::make_optional(*found); }
 qint64 FeeSelectionModel::estimatedFeeSatoshi() const { const auto p = retainedPreview(); return p ? p->fee : -1; }
 QString FeeSelectionModel::estimatedRate() const { const auto p = retainedPreview(); return p ? feepolicy::FormatRate(p->rate_per_kvb) : QString{}; }
-FeeSelectionModel::Provenance FeeSelectionModel::provenance() const { const auto p = selectedPreview(); return p ? static_cast<Provenance>(p->provenance) : Unknown; }
-bool FeeSelectionModel::hasEstimatorTarget() const { const auto p = selectedPreview(); return p && p->provenance == feeestimate::Provenance::Estimated && p->observed_target > 0; }
+FeeSelectionModel::FeeSource FeeSelectionModel::feeSource() const { const auto p = selectedPreview(); return p ? static_cast<FeeSource>(p->feeSource) : Unknown; }
+bool FeeSelectionModel::hasEstimatorTarget() const { const auto p = selectedPreview(); return p && p->feeSource == feeestimate::FeeSource::Estimated && p->observed_target > 0; }
 void FeeSelectionModel::invalidateEstimate(EstimateState state) { if (m_closed) return; m_fresh = false; m_estimate_state = state; m_error = NoError; m_error_text.clear(); Q_EMIT estimateChanged(); }
 void FeeSelectionModel::publishEstimate(feeestimate::Phase phase, FeeReadResult result, bool fresh, feeestimate::Dependencies dependencies, bool retain_previous)
 {
@@ -192,7 +190,7 @@ void FeeSelectionModel::publishEstimate(feeestimate::Phase phase, FeeReadResult 
     }
     m_estimate_state = static_cast<EstimateState>(phase); m_fresh = fresh; m_error = static_cast<Error>(result.error); m_error_text = result.message;
     // A successful other preset cannot replace the selected policy's last
-    // valid data after a partial failure. Keep its exact previous provenance.
+    // valid data after a partial failure. Keep its exact previous feeSource.
     if (fresh || retain_previous) { m_estimates = std::move(result); m_estimate_dependencies = dependencies; }
     if (m_error_text.isEmpty()) m_error_text = text;
     Q_EMIT estimateChanged();

@@ -54,13 +54,13 @@ private Q_SLOTS:
         QFETCH(unsigned int, button);
         QFETCH(bool, affirmative);
         AnswerCell cell{UI::BTN_MASK};
-        QCOMPARE(cell.answer(button), Disposition::Accepted);
+        QCOMPARE(cell.answer(button), Status::Accepted);
         QVERIFY(cell.result());
         QCOMPARE(cell.result()->completion, Completion::Answered);
         QCOMPARE(cell.result()->button, button);
         QCOMPARE(cell.result()->affirmative(), affirmative);
         QVERIFY(!cell.cancel());
-        QCOMPARE(cell.answer(button), Disposition::AlreadyCompleted);
+        QCOMPARE(cell.answer(button), Status::AlreadyCompleted);
         QCOMPARE(cell.result()->affirmative(), affirmative);
     }
 
@@ -68,10 +68,10 @@ private Q_SLOTS:
     {
         Queue queue;
         const auto request = Question();
-        const auto admission = queue.enqueue(request);
-        QVERIFY(admission);
-        QCOMPARE(queue.visible(admission.id), Disposition::Accepted);
-        QCOMPARE(queue.answer(admission.id, UI::BTN_OK), Disposition::Accepted);
+        const auto queued = queue.enqueue(request);
+        QVERIFY(queued);
+        QCOMPARE(queue.visible(queued.id), Status::Accepted);
+        QCOMPARE(queue.answer(queued.id, UI::BTN_OK), Status::Accepted);
         QCOMPARE(queue.state(), State::Completing);
         queue.close();
         queue.close();
@@ -84,10 +84,10 @@ private Q_SLOTS:
         const auto finish = qScopeGuard([&] { request->answer->cancel(); if (native.valid()) native.wait(); });
         QVERIFY(native.wait_for(std::chrono::seconds{5}) == std::future_status::ready);
         const auto answer = native.get();
-        QCOMPARE(answer.id, admission.id);
+        QCOMPARE(answer.id, queued.id);
         QCOMPARE(answer.completion, Completion::Answered);
         QVERIFY(answer.affirmative());
-        QCOMPARE(queue.delivered(admission.id), Disposition::Accepted);
+        QCOMPARE(queue.delivered(queued.id), Status::Accepted);
         QCOMPARE(queue.state(), State::Stopped);
         QCOMPARE(queue.retainedCharacters(), size_t{0});
     }
@@ -96,8 +96,8 @@ private Q_SLOTS:
     {
         Queue queue;
         const auto request = Question();
-        const auto admission = queue.enqueue(request);
-        QVERIFY(admission);
+        const auto queued = queue.enqueue(request);
+        QVERIFY(queued);
         std::promise<void> entered;
         auto started = entered.get_future();
         auto native = std::async(std::launch::async, [request, &entered] {
@@ -109,11 +109,11 @@ private Q_SLOTS:
         queue.close();
         QVERIFY(native.wait_for(std::chrono::seconds{5}) == std::future_status::ready);
         const auto answer = native.get();
-        QCOMPARE(answer.id, admission.id);
+        QCOMPARE(answer.id, queued.id);
         QCOMPARE(answer.completion, Completion::Cancelled);
         QVERIFY(!answer.affirmative());
-        QCOMPARE(queue.answer(admission.id, UI::BTN_OK), Disposition::Closed);
-        QCOMPARE(queue.delivered(admission.id), Disposition::Accepted);
+        QCOMPARE(queue.answer(queued.id, UI::BTN_OK), Status::Closed);
+        QCOMPARE(queue.delivered(queued.id), Status::Accepted);
         QCOMPARE(queue.state(), State::Stopped);
     }
 
@@ -122,7 +122,7 @@ private Q_SLOTS:
         AnswerCell cell{UI::MSG_ERROR};
         QVERIFY(cell.cancel());
         QVERIFY(!cell.cancel());
-        QCOMPARE(cell.answer(UI::BTN_OK), Disposition::AlreadyCompleted);
+        QCOMPARE(cell.answer(UI::BTN_OK), Status::AlreadyCompleted);
         QCOMPARE(cell.result()->completion, Completion::Cancelled);
         QCOMPARE(cell.result()->button, uint32_t{UI::BTN_CANCEL});
         QVERIFY(!cell.result()->affirmative());
@@ -139,22 +139,22 @@ private Q_SLOTS:
         QVERIFY(b);
         QVERIFY(b.id > a.id);
         QCOMPARE(queue.active()->descriptor.id, a.id);
-        QCOMPARE(queue.visible(b.id), Disposition::StaleToken);
-        QCOMPARE(queue.delivered(b.id), Disposition::NotReady);
-        QCOMPARE(queue.visible(a.id), Disposition::Accepted);
-        QCOMPARE(queue.answer(a.id, UI::BTN_OK), Disposition::Accepted);
+        QCOMPARE(queue.visible(b.id), Status::StaleId);
+        QCOMPARE(queue.delivered(b.id), Status::NotReady);
+        QCOMPARE(queue.visible(a.id), Status::Accepted);
+        QCOMPARE(queue.answer(a.id, UI::BTN_OK), Status::Accepted);
         QCOMPARE(queue.active()->descriptor.id, a.id);
-        QCOMPARE(queue.delivered(a.id), Disposition::Accepted);
+        QCOMPARE(queue.delivered(a.id), Status::Accepted);
         QCOMPARE(queue.active()->descriptor.id, b.id);
-        QCOMPARE(queue.answer(a.id, UI::BTN_OK), Disposition::StaleToken);
-        QCOMPARE(queue.visible(a.id), Disposition::StaleToken);
+        QCOMPARE(queue.answer(a.id, UI::BTN_OK), Status::StaleId);
+        QCOMPARE(queue.visible(a.id), Status::StaleId);
         QVERIFY(!second->answer->result());
-        QCOMPARE(queue.visible(b.id), Disposition::Accepted);
-        QCOMPARE(queue.answer(b.id, UI::BTN_OK), Disposition::Accepted);
-        QCOMPARE(queue.delivered(b.id), Disposition::Accepted);
+        QCOMPARE(queue.visible(b.id), Status::Accepted);
+        QCOMPARE(queue.answer(b.id, UI::BTN_OK), Status::Accepted);
+        QCOMPARE(queue.delivered(b.id), Status::Accepted);
         QCOMPARE(queue.state(), State::Idle);
         QVERIFY(!queue.active());
-        QCOMPARE(queue.delivered(a.id), Disposition::StaleToken);
+        QCOMPARE(queue.delivered(a.id), Status::StaleId);
         const auto next = queue.enqueue(Question());
         QVERIFY(next);
         QVERIFY(next.id > b.id);
@@ -166,17 +166,17 @@ private Q_SLOTS:
         const auto first = Question();
         const auto a = queue.enqueue(first);
         QVERIFY(a);
-        QCOMPARE(queue.visible(a.id), Disposition::Accepted);
-        QCOMPARE(queue.answer(a.id, UI::BTN_OK), Disposition::Accepted);
+        QCOMPARE(queue.visible(a.id), Status::Accepted);
+        QCOMPARE(queue.answer(a.id, UI::BTN_OK), Status::Accepted);
         const auto second = Question();
         const auto b = queue.enqueue(second);
         QVERIFY(b);
         QCOMPARE(queue.state(), State::Completing);
         QCOMPARE(queue.active()->descriptor.id, a.id);
-        QCOMPARE(queue.answer(b.id, UI::BTN_OK), Disposition::StaleToken);
+        QCOMPARE(queue.answer(b.id, UI::BTN_OK), Status::StaleId);
         QVERIFY(!second->answer->result());
-        QCOMPARE(queue.delivered(a.id), Disposition::Accepted);
-        QCOMPARE(queue.state(), State::Presenting);
+        QCOMPARE(queue.delivered(a.id), Status::Accepted);
+        QCOMPARE(queue.state(), State::Showing);
         QCOMPARE(queue.active()->descriptor.id, b.id);
     }
 
@@ -195,14 +195,14 @@ private Q_SLOTS:
         QFETCH(unsigned int, button);
         Queue queue;
         const auto request = Question(UI::MSG_ERROR | UI::BTN_ABORT);
-        const auto admission = queue.enqueue(request);
-        QVERIFY(admission);
-        QCOMPARE(queue.visible(admission.id), Disposition::Accepted);
-        QCOMPARE(queue.answer(admission.id, button), Disposition::InvalidButton);
+        const auto queued = queue.enqueue(request);
+        QVERIFY(queued);
+        QCOMPARE(queue.visible(queued.id), Status::Accepted);
+        QCOMPARE(queue.answer(queued.id, button), Status::InvalidButton);
         QCOMPARE(queue.state(), State::AwaitingAnswer);
         QCOMPARE(queue.size(), size_t{1});
         QVERIFY(!request->answer->result());
-        QCOMPARE(queue.answer(admission.id, UI::BTN_ABORT), Disposition::Accepted);
+        QCOMPARE(queue.answer(queued.id, UI::BTN_ABORT), Status::Accepted);
         QVERIFY(!request->answer->result()->affirmative());
     }
 
@@ -210,12 +210,12 @@ private Q_SLOTS:
     {
         Queue queue;
         const auto request = Question(UI::ICON_WARNING | UI::MODAL);
-        const auto admission = queue.enqueue(request);
-        QVERIFY(admission);
+        const auto queued = queue.enqueue(request);
+        QVERIFY(queued);
         QCOMPARE(queue.active()->descriptor.buttons, uint32_t{UI::BTN_OK});
-        QCOMPARE(queue.visible(admission.id), Disposition::Accepted);
-        QCOMPARE(queue.answer(admission.id, UI::BTN_YES), Disposition::InvalidButton);
-        QCOMPARE(queue.answer(admission.id, UI::BTN_OK), Disposition::Accepted);
+        QCOMPARE(queue.visible(queued.id), Status::Accepted);
+        QCOMPARE(queue.answer(queued.id, UI::BTN_YES), Status::InvalidButton);
+        QCOMPARE(queue.answer(queued.id, UI::BTN_OK), Status::Accepted);
         QVERIFY(request->answer->result()->affirmative());
     }
 
@@ -223,32 +223,32 @@ private Q_SLOTS:
     {
         Queue queue;
         const auto request = Question();
-        const auto admission = queue.enqueue(request);
-        QVERIFY(admission);
-        QCOMPARE(queue.state(), State::Presenting);
-        QCOMPARE(queue.answer(admission.id, UI::BTN_OK), Disposition::NotReady);
-        QCOMPARE(queue.delivered(admission.id), Disposition::NotReady);
+        const auto queued = queue.enqueue(request);
+        QVERIFY(queued);
+        QCOMPARE(queue.state(), State::Showing);
+        QCOMPARE(queue.answer(queued.id, UI::BTN_OK), Status::NotReady);
+        QCOMPARE(queue.delivered(queued.id), Status::NotReady);
         QVERIFY(!request->answer->result());
-        QCOMPARE(queue.visible(admission.id), Disposition::Accepted);
-        QCOMPARE(queue.visible(admission.id), Disposition::Accepted);
-        QCOMPARE(queue.unavailable(admission.id), Disposition::NotReady);
-        QCOMPARE(queue.dismiss(admission.id), Disposition::Accepted);
-        QCOMPARE(queue.dismiss(admission.id), Disposition::AlreadyCompleted);
-        QCOMPARE(queue.visible(admission.id), Disposition::NotReady);
+        QCOMPARE(queue.visible(queued.id), Status::Accepted);
+        QCOMPARE(queue.visible(queued.id), Status::Accepted);
+        QCOMPARE(queue.unavailable(queued.id), Status::NotReady);
+        QCOMPARE(queue.dismiss(queued.id), Status::Accepted);
+        QCOMPARE(queue.dismiss(queued.id), Status::AlreadyCompleted);
+        QCOMPARE(queue.visible(queued.id), Status::NotReady);
         QVERIFY(!request->answer->result()->affirmative());
-        QCOMPARE(queue.delivered(admission.id), Disposition::Accepted);
+        QCOMPARE(queue.delivered(queued.id), Status::Accepted);
     }
 
     void unavailablePresentationCancelsBeforeVisible()
     {
         Queue queue;
         const auto request = Question();
-        const auto admission = queue.enqueue(request);
-        QVERIFY(admission);
-        QCOMPARE(queue.unavailable(admission.id), Disposition::Accepted);
+        const auto queued = queue.enqueue(request);
+        QVERIFY(queued);
+        QCOMPARE(queue.unavailable(queued.id), Status::Accepted);
         QCOMPARE(queue.state(), State::Completing);
         QCOMPARE(request->answer->result()->completion, Completion::Cancelled);
-        QCOMPARE(queue.delivered(admission.id), Disposition::Accepted);
+        QCOMPARE(queue.delivered(queued.id), Status::Accepted);
         QCOMPARE(queue.state(), State::Idle);
     }
 
@@ -260,20 +260,20 @@ private Q_SLOTS:
         QVERIFY(a);
         const auto overflow = Question();
         const auto rejected = queue.enqueue(overflow);
-        QCOMPARE(rejected.disposition, Disposition::Overflow);
+        QCOMPARE(rejected.status, Status::Overflow);
         QCOMPARE(rejected.id, Id{0});
         QCOMPARE(overflow->answer->result()->completion, Completion::Cancelled);
         QVERIFY(!first->answer->result());
         QCOMPARE(queue.size(), size_t{1});
         queue.close();
         const auto closed = Question();
-        QCOMPARE(queue.enqueue(closed).disposition, Disposition::Closed);
+        QCOMPARE(queue.enqueue(closed).status, Status::Closed);
         QCOMPARE(closed->answer->result()->completion, Completion::Cancelled);
-        QCOMPARE(queue.delivered(a.id), Disposition::Accepted);
+        QCOMPARE(queue.delivered(a.id), Status::Accepted);
         QCOMPARE(queue.state(), State::Stopped);
         Queue zero{{0, 128}};
         const auto no_capacity = Question();
-        QCOMPARE(zero.enqueue(no_capacity).disposition, Disposition::Overflow);
+        QCOMPARE(zero.enqueue(no_capacity).status, Status::Overflow);
         QVERIFY(no_capacity->answer->result());
         QCOMPARE(zero.size(), size_t{0});
         zero.close();
@@ -289,17 +289,17 @@ private Q_SLOTS:
         QVERIFY(a);
         QCOMPARE(queue.retainedCharacters(), size_t{10});
         const auto overflow = Question(UI::MSG_ERROR, QStringLiteral("x"));
-        QCOMPARE(queue.enqueue(overflow).disposition, Disposition::DiagnosticCapacity);
+        QCOMPARE(queue.enqueue(overflow).status, Status::DiagnosticCapacity);
         QVERIFY(overflow->answer->result());
-        QCOMPARE(queue.dismiss(a.id), Disposition::Accepted);
+        QCOMPARE(queue.dismiss(a.id), Status::Accepted);
         QCOMPARE(queue.retainedCharacters(), size_t{10});
-        QCOMPARE(queue.delivered(a.id), Disposition::Accepted);
+        QCOMPARE(queue.delivered(a.id), Status::Accepted);
         QCOMPARE(queue.retainedCharacters(), size_t{0});
         const auto b = queue.enqueue(Question(UI::MSG_ERROR, QStringLiteral("next")));
         QVERIFY(b);
         QVERIFY(b.id > a.id);
         const auto too_long = Question(UI::MSG_ERROR, QString(static_cast<qsizetype>(MAX_SUMMARY_CHARACTERS + 1), QChar{'x'}));
-        QCOMPARE(queue.enqueue(too_long).disposition, Disposition::InvalidRequest);
+        QCOMPARE(queue.enqueue(too_long).status, Status::InvalidRequest);
         QVERIFY(too_long->answer->result());
         QCOMPARE(queue.retainedCharacters(), size_t{4});
     }
@@ -310,15 +310,15 @@ private Q_SLOTS:
         const auto request = Question();
         const auto a = queue.enqueue(request);
         QVERIFY(a);
-        QCOMPARE(queue.enqueue(request).disposition, Disposition::InvalidRequest);
+        QCOMPARE(queue.enqueue(request).status, Status::InvalidRequest);
         Queue other;
-        QCOMPARE(other.enqueue(request).disposition, Disposition::InvalidRequest);
+        QCOMPARE(other.enqueue(request).status, Status::InvalidRequest);
         QVERIFY(!request->answer->result());
         QCOMPARE(queue.size(), size_t{1});
         const auto completed = Question();
         QVERIFY(completed->answer->cancel());
-        QCOMPARE(queue.enqueue(completed).disposition, Disposition::InvalidRequest);
-        QCOMPARE(queue.enqueue({}).disposition, Disposition::InvalidRequest);
+        QCOMPARE(queue.enqueue(completed).status, Status::InvalidRequest);
+        QCOMPARE(queue.enqueue({}).status, Status::InvalidRequest);
     }
 
     void producerCancellationRetiresOnlyMatchingQueuedRequest()
@@ -330,17 +330,17 @@ private Q_SLOTS:
         const auto b = queue.enqueue(second);
         QVERIFY(a);
         QVERIFY(b);
-        QCOMPARE(queue.visible(a.id), Disposition::Accepted);
+        QCOMPARE(queue.visible(a.id), Status::Accepted);
         QVERIFY(second->answer->cancel());
-        QCOMPARE(queue.delivered(b.id), Disposition::Accepted);
+        QCOMPARE(queue.delivered(b.id), Status::Accepted);
         QCOMPARE(queue.active()->descriptor.id, a.id);
         QCOMPARE(queue.state(), State::AwaitingAnswer);
         QVERIFY(!first->answer->result());
         QCOMPARE(queue.size(), size_t{1});
         QVERIFY(first->answer->cancel());
-        QCOMPARE(queue.visible(a.id), Disposition::AlreadyCompleted);
+        QCOMPARE(queue.visible(a.id), Status::AlreadyCompleted);
         QCOMPARE(queue.state(), State::Completing);
-        QCOMPARE(queue.delivered(a.id), Disposition::Accepted);
+        QCOMPARE(queue.delivered(a.id), Status::Accepted);
         QCOMPARE(queue.state(), State::Idle);
     }
 
@@ -357,20 +357,20 @@ private Q_SLOTS:
         QVERIFY(b);
         const auto accepted_cell = first->answer;
         const auto canceled_cell = second->answer;
-        QCOMPARE(queue.visible(a.id), Disposition::Accepted);
-        QCOMPARE(queue.answer(a.id, UI::BTN_OK), Disposition::Accepted);
+        QCOMPARE(queue.visible(a.id), Status::Accepted);
+        QCOMPARE(queue.answer(a.id, UI::BTN_OK), Status::Accepted);
         first.reset();
         second.reset();
         queue.close();
         QVERIFY(!first_lifetime.expired());
         QVERIFY(!second_lifetime.expired());
         QCOMPARE(queue.size(), size_t{2});
-        QCOMPARE(queue.delivered(b.id), Disposition::Accepted);
+        QCOMPARE(queue.delivered(b.id), Status::Accepted);
         QVERIFY(second_lifetime.expired());
         QVERIFY(!first_lifetime.expired());
         QCOMPARE(queue.state(), State::Stopping);
-        QCOMPARE(queue.delivered(b.id), Disposition::StaleToken);
-        QCOMPARE(queue.delivered(a.id), Disposition::Accepted);
+        QCOMPARE(queue.delivered(b.id), Status::StaleId);
+        QCOMPARE(queue.delivered(a.id), Status::Accepted);
         QVERIFY(first_lifetime.expired());
         QCOMPARE(queue.state(), State::Stopped);
         QVERIFY(accepted_cell->result()->affirmative());
@@ -384,24 +384,24 @@ private Q_SLOTS:
         auto request = std::make_shared<const Request>(Origin::StartupSummary, UI::MSG_WARNING, false,
             QStringLiteral("summary"), details, false);
         const std::weak_ptr<const Request> lifetime = request;
-        const auto admission = queue.enqueue(request);
-        QVERIFY(admission);
-        auto projection = queue.active();
-        QCOMPARE(projection->descriptor.id, admission.id);
-        QCOMPARE(projection->descriptor.origin, Origin::StartupSummary);
-        QCOMPARE(projection->descriptor.style, uint32_t{UI::MSG_WARNING});
-        QCOMPARE(projection->descriptor.buttons, uint32_t{UI::BTN_OK});
-        QVERIFY(!projection->descriptor.question);
-        QVERIFY(!projection->descriptor.diagnostics_complete);
-        QCOMPARE(projection->request.get(), request.get());
-        QCOMPARE(*projection->request->details, QStringLiteral("full original detail"));
+        const auto queued = queue.enqueue(request);
+        QVERIFY(queued);
+        auto active_prompt = queue.active();
+        QCOMPARE(active_prompt->descriptor.id, queued.id);
+        QCOMPARE(active_prompt->descriptor.origin, Origin::StartupSummary);
+        QCOMPARE(active_prompt->descriptor.style, uint32_t{UI::MSG_WARNING});
+        QCOMPARE(active_prompt->descriptor.buttons, uint32_t{UI::BTN_OK});
+        QVERIFY(!active_prompt->descriptor.question);
+        QVERIFY(!active_prompt->descriptor.diagnostics_complete);
+        QCOMPARE(active_prompt->request.get(), request.get());
+        QCOMPARE(*active_prompt->request->details, QStringLiteral("full original detail"));
         request.reset();
-        QCOMPARE(queue.unavailable(admission.id), Disposition::Accepted);
-        QCOMPARE(queue.delivered(admission.id), Disposition::Accepted);
+        QCOMPARE(queue.unavailable(queued.id), Status::Accepted);
+        QCOMPARE(queue.delivered(queued.id), Status::Accepted);
         QCOMPARE(queue.size(), size_t{0});
         QVERIFY(!lifetime.expired());
-        QCOMPARE(projection->request->answer->result()->completion, Completion::Cancelled);
-        projection.reset();
+        QCOMPARE(active_prompt->request->answer->result()->completion, Completion::Cancelled);
+        active_prompt.reset();
         QVERIFY(lifetime.expired());
     }
 
@@ -409,17 +409,17 @@ private Q_SLOTS:
     {
         auto queue = std::make_unique<Queue>();
         const auto request = Question();
-        const auto admission = queue->enqueue(request);
-        QVERIFY(admission);
+        const auto queued = queue->enqueue(request);
+        QVERIFY(queued);
         queue.reset();
         auto native = std::async(std::launch::async, [request] { return request->answer->wait(); });
         const auto finish = qScopeGuard([&] { request->answer->cancel(); if (native.valid()) native.wait(); });
         QVERIFY(native.wait_for(std::chrono::seconds{5}) == std::future_status::ready);
         const auto answer = native.get();
-        QCOMPARE(answer.id, admission.id);
+        QCOMPARE(answer.id, queued.id);
         QCOMPARE(answer.completion, Completion::Cancelled);
         QVERIFY(!answer.affirmative());
-        QCOMPARE(request->answer->answer(UI::BTN_OK), Disposition::AlreadyCompleted);
+        QCOMPARE(request->answer->answer(UI::BTN_OK), Status::AlreadyCompleted);
     }
 };
 

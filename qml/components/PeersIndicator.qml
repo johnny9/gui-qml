@@ -16,7 +16,7 @@ Row {
         root.Window.window.visible &&
         root.Window.window.visibility !== Window.Hidden &&
         root.Window.window.visibility !== Window.Minimized
-    readonly property bool presentationActive: root.active && root.visible && root.windowVisible
+    readonly property bool displayActive: root.active && root.visible && root.windowVisible
     property int size: 5
     property real indicatorDimensions: 3
     property real indicatorSpacing: 5
@@ -43,7 +43,7 @@ Row {
             SequentialAnimation on pulseOpacity {
                 id: pulse
                 loops: Animation.Infinite
-                running: root.presentationActive && root.numOutboundPeers === 0 && dot.index === 0 && !root.paused
+                running: root.displayActive && root.numOutboundPeers === 0 && dot.index === 0 && !root.paused
                     && Theme.motion.decorativeLoops
                 SmoothedAnimation { to: 0; velocity: 2.2 }
                 SmoothedAnimation { to: 1; velocity: 2.2 }

@@ -18,11 +18,11 @@ struct Initialization {
     bool attempted{false}, success{false}, cancelled{false};
 };
 /** One Domain-owned lifecycle. Infrastructure supplies actual effect/drain
- * receipts; neither progress estimates nor a window can authorize readiness. */
+ * results; neither progress estimates nor a window can authorize readiness. */
 class Flow {
 public:
     std::optional<uint64_t> start();
-    bool initialized(Initialization receipt);
+    bool initialized(Initialization initialization);
     bool stop();
     bool beginInterrupt();
     bool interrupted();
@@ -44,7 +44,7 @@ private:
     std::optional<Initialization> m_initialization;
     std::optional<int> m_core_exit_status;
     QString m_error;
-    bool m_startup_failed{false}, m_interrupt_admitted{false}, m_interrupt_complete{false}, m_shutdown_admitted{false};
+    bool m_startup_failed{false}, m_interrupt_accepted{false}, m_interrupt_complete{false}, m_shutdown_accepted{false};
 };
 } // namespace nodelifecycle
 #endif // BITCOIN_QML_NODELIFECYCLE_H

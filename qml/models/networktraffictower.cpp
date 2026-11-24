@@ -4,7 +4,7 @@
 #include <qml/models/networktraffictower.h>
 #include <qml/execution.h>
 #include <qml/executor.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <interfaces/node.h>
 #include <QPointer>
 #include <QTimer>
@@ -36,7 +36,7 @@ struct TrafficSnapshot {
 
 struct NetworkTrafficTower::Queues {
     explicit Queues(execution::Executor& executor)
-        : core(executor.makeQueue(execution::Lane::Core)), utility(executor.makeQueue(execution::Lane::Utility)) {}
+        : core(executor.makeQueue(execution::Queue::Core)), utility(executor.makeQueue(execution::Queue::Utility)) {}
 
     bool store(std::shared_ptr<const TrafficSnapshot> value)
     {
@@ -52,7 +52,7 @@ struct NetworkTrafficTower::Queues {
         return std::exchange(outcome, {});
     }
 
-    void closeMailbox()
+    void closeSharedState()
     {
         std::optional<std::shared_ptr<const TrafficSnapshot>> pending;
         {
@@ -60,10 +60,10 @@ struct NetworkTrafficTower::Queues {
             closed = true;
             pending = std::exchange(outcome, {});
         }
-        if (pending) retire(std::move(*pending));
+        if (pending) dispose(std::move(*pending));
     }
 
-    void retire(std::shared_ptr<const TrafficSnapshot> snapshot)
+    void dispose(std::shared_ptr<const TrafficSnapshot> snapshot)
     {
         if (snapshot) utility.post([snapshot = std::move(snapshot)] {});
     }
@@ -280,7 +280,7 @@ struct TrafficEngine
 
 NetworkTrafficTower::NetworkTrafficTower(interfaces::Node& node, execution::Executor& executor, int interval,
     std::function<void(std::function<void()>)> post, std::shared_ptr<TrafficTimer> timer)
-    : m_node(node), m_post(presentation::ReliablePost(std::move(post))), m_queues(std::make_shared<Queues>(executor)),
+    : m_node(node), m_post(guithread::ReliablePost(std::move(post))), m_queues(std::make_shared<Queues>(executor)),
       m_timer(timer ? std::move(timer) : std::make_shared<QtTrafficTimer>()), m_engine(std::make_shared<TrafficEngine>()),
       m_interval(std::max(1, interval))
 {
@@ -295,8 +295,8 @@ void NetworkTrafficTower::close()
     // GUI wakeups hold no snapshot. Release the cache and any undelivered
     // value before closing Utility, which also takes the accepted outcomes.
     const auto queues = m_queues;
-    queues->closeMailbox();
-    queues->retire(std::exchange(m_snapshot, {}));
+    queues->closeSharedState();
+    queues->dispose(std::exchange(m_snapshot, {}));
     queues->core.close();
     queues->core.whenDrained([queues, engine = std::exchange(m_engine, {})]() mutable {
         engine.reset();
@@ -377,12 +377,12 @@ QQueue<float> NetworkTrafficTower::receivedRateList() const{return m_snapshot?m_
 QQueue<float> NetworkTrafficTower::sentRateList() const{return m_snapshot?m_snapshot->sent_rate_list:QQueue<float>{};}
 void NetworkTrafficTower::publish(std::shared_ptr<const TrafficSnapshot> value){
     if (!m_active || value->generation != m_activation_generation) {
-        m_queues->retire(std::move(value));
+        m_queues->dispose(std::move(value));
         return;
     }
     const bool received=m_total_bytes_received!=value->total_bytes_received,sent=m_total_bytes_sent!=value->total_bytes_sent;
     const bool max_received=m_max_received_rate_bps!=value->max_received_rate_bps,max_sent=m_max_sent_rate_bps!=value->max_sent_rate_bps;
-    m_queues->retire(std::exchange(m_snapshot, std::move(value)));
+    m_queues->dispose(std::exchange(m_snapshot, std::move(value)));
     m_total_bytes_received=m_snapshot->total_bytes_received;m_total_bytes_sent=m_snapshot->total_bytes_sent;
     m_max_received_rate_bps=m_snapshot->max_received_rate_bps;m_max_sent_rate_bps=m_snapshot->max_sent_rate_bps;
     const QPointer<NetworkTrafficTower> observer{this};

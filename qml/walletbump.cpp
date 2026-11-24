@@ -69,7 +69,7 @@ void Observe(interfaces::Wallet& wallet, Commit& result, bool exact_witness = fa
         std::vector<std::string> messages, payment_requests;
         const auto record = wallet.getWalletTxDetails(result.txid, status, messages, payment_requests, in_mempool, num_blocks);
         if (!record.tx || record.tx->GetHash() != result.txid) {
-            result.record = Record::AbsentAtObservation;
+            result.record = Record::NotFound;
             return;
         }
         if (exact_witness && record.tx->GetWitnessHash() != result.candidate_wtxid) return;
@@ -187,9 +187,9 @@ Commit Execute(interfaces::Wallet& wallet, const Prepared& review, std::optional
         // commit, and never publish a successful spend with failed restoration.
         restoreWalletLock(); passphrase.reset();
         if (result.relock_failed) return result;
-        if (services.admission) {
+        if (services.policy_read) {
             const auto exact = MakeTransactionRef(signed_tx);
-            const auto decision = psbtpolicy::Evaluate(services.admission(exact, review.new_fee));
+            const auto decision = psbtpolicy::Evaluate(services.policy_read(exact, review.new_fee));
             if (decision.state == psbtpolicy::State::Blocked) {
                 result.error = Error::Policy;
                 result.message = decision.explanation;
@@ -221,8 +221,6 @@ Commit ObserveOutcome(interfaces::Wallet& wallet, const Commit& original)
     if (!original.commit_attempted || original.candidate_txid == Txid{}) return result;
     result.txid = original.candidate_txid;
     Observe(wallet, result, true);
-    // Observing a record cannot manufacture the original call's missing
-    // persistence/replacement-metadata receipt. Keep its uncertainty explicit.
     return result;
 }
 } // namespace walletbump

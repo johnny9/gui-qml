@@ -18,13 +18,13 @@ OnboardingView {
     readonly property WalletCreationModel editor: WalletCreationModel {
         creation: ApplicationModels.walletController ? ApplicationModels.walletController.creation : null
     }
-    property WalletOperationModel operation: editor ? editor.operation : null
+    property WalletLifecycleOperation operation: editor ? editor.operation : null
     readonly property string nameError: editor ? editor.name.error : qsTr("Wallet creation is unavailable.")
     readonly property bool creatingWallet: operation && operation.busy
     readonly property bool canCreate: editor && editor.canCreate && !creatingWallet
 
     signal cancel()
-    signal operationSubmitted(WalletOperationModel operation)
+    signal operationSubmitted(WalletLifecycleOperation operation)
 
     function submit() {
         if (!canCreate) return
@@ -64,7 +64,7 @@ OnboardingView {
         creatingWallet: root.creatingWallet
         operation: root.operation
         submissionError: root.editor ? root.editor.error.message : ""
-        onNameIntent: function(value) { if (root.editor) root.editor.name.edit(value) }
+        onNameInputEdited: function(value) { if (root.editor) root.editor.name.edit(value) }
     }
 
 }

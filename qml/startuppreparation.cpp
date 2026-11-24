@@ -29,16 +29,16 @@ QString Error(std::exception_ptr error, const QString& fallback)
     return fallback;
 }
 }
-struct Coordinator::Publication {
+struct Service::UpdateRecord {
     mutable std::mutex mutex;
     std::shared_ptr<const Result> result;
     std::atomic<Phase> phase{Phase::Idle};
 };
-struct Coordinator::State {
+struct Service::State {
     struct Queues : std::enable_shared_from_this<Queues> {
         explicit Queues(execution::Executor& executor)
-            : core(executor.makeQueue(execution::Lane::Core)),
-              utility(std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility))) {}
+            : core(executor.makeQueue(execution::Queue::Core)),
+              utility(std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))) {}
 
         ~Queues()
         {
@@ -80,38 +80,36 @@ struct Coordinator::State {
 
         std::recursive_mutex mutex;
     };
-    // A consumed or rejected reply releases its original owner, even when
-    // the transport retains a copy of the callback.
     struct Reply {
-        explicit Reply(std::shared_ptr<State> original) : original(std::move(original)) {}
+        explicit Reply(std::shared_ptr<State> state) : m_state(std::move(state)) {}
         std::shared_ptr<State> take()
         {
             std::lock_guard lock{mutex};
-            return std::exchange(original, {});
+            return std::exchange(m_state, {});
         }
 
     private:
         std::mutex mutex;
-        std::shared_ptr<State> original;
+        std::shared_ptr<State> m_state;
     };
     struct Prepared { bool started{false}; std::optional<startup::PreparationOutcome> outcome; };
     const std::shared_ptr<Queues> queues;
-    const Ports ports;
-    const std::shared_ptr<Publication> publication;
+    const Callbacks callbacks;
+    const std::shared_ptr<UpdateRecord> update_record;
     const std::shared_ptr<Result> first, stopped;
     std::weak_ptr<State> owner;
     std::atomic_bool started{false}, closing{false}, native_entered{false};
     struct Input { Context context; CompleteResult completed; };
-    std::mutex ingress;
+    std::mutex input_mutex;
     std::optional<Input> input;
-    bool admission_pending{false}, admission_accepted{false};
+    bool start_pending{false}, start_accepted{false};
     Result value;
     CompleteResult completed;
-    bool decided{false}, published{false}, stopping_published{false}, retiring{false}, endpoint_retired{false}, preparing{false};
+    bool decided{false}, published{false}, stopping_published{false}, disposing{false}, endpoint_closed{false}, preparing{false};
 
-    State(Ports ports, std::shared_ptr<Publication> publication, std::shared_ptr<Result> first,
+    State(Callbacks callbacks, std::shared_ptr<UpdateRecord> update_record, std::shared_ptr<Result> first,
           std::shared_ptr<Result> stopped, std::shared_ptr<Queues> queues)
-        : queues(std::move(queues)), ports(std::move(ports)), publication(std::move(publication)),
+        : queues(std::move(queues)), callbacks(std::move(callbacks)), update_record(std::move(update_record)),
           first(std::move(first)), stopped(std::move(stopped)) {}
 
     void deliver(Done command) { queues->deliver(std::move(command)); }
@@ -131,22 +129,22 @@ struct Coordinator::State {
         });
     }
 
-    void stage(Phase phase) { publication->phase = phase; }
-    bool physicallyRetired()
+    void stage(Phase phase) { update_record->phase = phase; }
+    bool physicallyClosed()
     {
-        try { return endpoint_retired || ports.transport_retired(); } catch (...) { return false; }
+        try { return endpoint_closed || callbacks.transport_closed(); } catch (...) { return false; }
     }
     void publishTerminal()
     {
         if (!decided) return;
         value.closing = closing;
-        value.endpoint_retired = endpoint_retired;
-        if (published && (!value.closing || stopping_published || !endpoint_retired)) return;
+        value.endpoint_closed = endpoint_closed;
+        if (published && (!value.closing || stopping_published || !endpoint_closed)) return;
         const auto slot = published ? stopped : first;
         *slot = value;
         {
-            std::lock_guard lock{publication->mutex};
-            publication->result = slot;
+            std::lock_guard lock{update_record->mutex};
+            update_record->result = slot;
         }
         const bool notify = !published;
         published = true;
@@ -157,72 +155,72 @@ struct Coordinator::State {
             try { if (callback) callback(slot); } catch (...) {} // The exact result remains queryable.
         }
     }
-    void retired()
+    void disposed()
     {
-        retiring = false;
-        if (!physicallyRetired()) { stage(Phase::RetirementBlocked); return; }
-        endpoint_retired = true;
+        disposing = false;
+        if (!physicallyClosed()) { stage(Phase::CloseBlocked); return; }
+        endpoint_closed = true;
         if (decided) publishTerminal();
     }
-    void retire()
+    void dispose()
     {
         if (preparing) return;
-        if (physicallyRetired()) {
-            endpoint_retired = true;
+        if (physicallyClosed()) {
+            endpoint_closed = true;
             if (decided) publishTerminal();
             return;
         }
-        if (retiring) return;
-        retiring = true;
-        stage(Phase::Retiring);
+        if (disposing) return;
+        disposing = true;
+        stage(Phase::Closing);
         const auto reply = std::make_shared<Reply>(owner.lock());
         try {
-            const auto submitted = ports.retire_transport([reply] {
-                if (const auto self = reply->take()) self->deliver([self] { self->retired(); });
+            const auto submitted = callbacks.close_transport([reply] {
+                if (const auto self = reply->take()) self->deliver([self] { self->disposed(); });
             });
             if (submitted) return;
         } catch (...) {}
-        if (!reply->take()) return; // The original physical receipt owns the outcome.
+        if (!reply->take()) return;
         // The transport can finish stopping between the first check and
-        // registering the callback. Its physical retirement is sufficient.
-        if (physicallyRetired()) {
-            retired();
+        // registering the callback. Its physical cleanup is sufficient.
+        if (physicallyClosed()) {
+            disposed();
             return;
         }
-        retiring = false;
-        stage(Phase::RetirementBlocked);
+        disposing = false;
+        stage(Phase::CloseBlocked);
     }
-    void settle(Disposition disposition, QString error = {})
+    void settle(Status status, QString error = {})
     {
         if (decided) return;
         decided = true;
-        value.disposition = disposition;
+        value.status = status;
         value.error = error.left(16384);
-        if (disposition == Disposition::Ready && !closing) publishTerminal();
-        else retire();
+        if (status == Status::Ready && !closing) publishTerminal();
+        else dispose();
     }
     void cancel(QString error)
     {
         if (decided) return;
         value.cancelled = true;
-        settle(Disposition::Failed, std::move(error));
+        settle(Status::Failed, std::move(error));
     }
     void failedBeforeNative(std::exception_ptr error, const QString& fallback)
     {
         if (decided) return;
         value.cancelled = closing && !native_entered && Cancelled(error)
             && (!value.saved_profile || (value.saved_profile->completed && !value.saved_profile->uncertain));
-        settle(Disposition::Failed, Error(error, fallback));
+        settle(Status::Failed, Error(error, fallback));
     }
-    void prepared(Prepared receipt)
+    void prepared(Prepared prepared_state)
     {
         preparing = false;
         if (decided) return;
-        value.native_started = receipt.started;
-        value.native = receipt.outcome;
-        value.cancelled = !receipt.started; // Only the closing fence returns an unstarted receipt.
-        if (receipt.outcome == startup::PreparationOutcome::Ready) settle(Disposition::Ready);
-        else settle(Disposition::Failed, receipt.started ? QStringLiteral("Node preparation failed.")
+        value.native_started = prepared_state.started;
+        value.native = prepared_state.outcome;
+        value.cancelled = !prepared_state.started; // Only the closing boundary returns an unstarted result.
+        if (prepared_state.outcome == startup::PreparationOutcome::Ready) settle(Status::Ready);
+        else settle(Status::Failed, prepared_state.started ? QStringLiteral("Node preparation failed.")
             : QStringLiteral("Startup was closed before node preparation started."));
     }
     void prepare()
@@ -232,34 +230,34 @@ struct Coordinator::State {
         stage(Phase::Preparing);
         const auto self = owner.lock();
         const auto work = [self, profile = *value.profile] {
-            Prepared receipt;
-            if (self->closing) return receipt;
-            receipt.started = true;
+            Prepared prepared_state;
+            if (self->closing) return prepared_state;
+            prepared_state.started = true;
             self->native_entered = true;
-            receipt.outcome = self->ports.prepare_native(profile);
-            return receipt;
+            prepared_state.outcome = self->callbacks.prepare_native(profile);
+            return prepared_state;
         };
         const auto failed = [self](std::exception_ptr error) {
             self->preparing = false;
             if (self->decided) return;
             self->value.native_started = self->native_entered;
             self->value.cancelled = self->closing && !self->value.native_started && Cancelled(error);
-            self->settle(self->value.native_started ? Disposition::Uncertain : Disposition::Failed,
+            self->settle(self->value.native_started ? Status::Uncertain : Status::Failed,
                 Error(error, QStringLiteral("The node preparation result is not available.")));
         };
         if (!submitCore(work, [self](Prepared result) { self->prepared(std::move(result)); }, failed)) {
             failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
         }
     }
-    void transported(transport::StartResult receipt)
+    void transported(transport::StartResult prepared_state)
     {
         if (value.transport || decided) return;
-        value.transport = std::move(receipt);
+        value.transport = std::move(prepared_state);
         switch (value.transport->status) {
         case transport::StartStatus::Primary: prepare(); break;
-        case transport::StartStatus::Forwarded: settle(Disposition::Forwarded, value.transport->error); break;
-        case transport::StartStatus::Rejected: settle(Disposition::Failed, value.transport->error); break;
-        case transport::StartStatus::Unknown: settle(Disposition::Uncertain, value.transport->error); break;
+        case transport::StartStatus::Forwarded: settle(Status::Forwarded, value.transport->error); break;
+        case transport::StartStatus::Rejected: settle(Status::Failed, value.transport->error); break;
+        case transport::StartStatus::Unknown: settle(Status::Uncertain, value.transport->error); break;
         }
     }
     void read(Profile profile)
@@ -268,31 +266,28 @@ struct Coordinator::State {
         value.profile = std::move(profile);
         if (value.profile->directory.isEmpty() || value.profile->directory.size() > 32768
             || value.profile->network.isEmpty() || value.profile->network.size() > 64) {
-            settle(Disposition::Failed, QStringLiteral("The resolved startup profile is invalid or too large.")); return;
+            settle(Status::Failed, QStringLiteral("The resolved startup profile is invalid or too large.")); return;
         }
         if (closing) { cancel(QStringLiteral("Startup was closed before the request was sent.")); return; }
         stage(Phase::StartingTransport);
         const auto reply = std::make_shared<Reply>(owner.lock());
         try {
-            const auto submitted = ports.start_transport(*value.profile, [reply](transport::StartResult result) {
+            const auto submitted = callbacks.start_transport(*value.profile, [reply](transport::StartResult result) {
                 if (const auto self = reply->take()) {
                     self->deliver([self, result = std::move(result)]() mutable { self->transported(std::move(result)); });
                 }
             });
             if (submitted || !reply->take()) return;
-            settle(Disposition::Failed, QStringLiteral("The request could not be sent to the running app."));
+            settle(Status::Failed, QStringLiteral("The request could not be sent to the running app."));
         } catch (...) {
             if (!reply->take()) return;
-            settle(Disposition::Uncertain, Error(std::current_exception(), QStringLiteral("It is not known whether the request reached the running app.")));
+            settle(Status::Uncertain, Error(std::current_exception(), QStringLiteral("It is not known whether the request reached the running app.")));
         }
     }
     void consumeInput()
     {
-        // Public ingress can come from the onboarding Domain while a GUI
-        // close is in flight. Only this original Domain consumes the Native
-        // context and installs its terminal callback.
         {
-            std::lock_guard lock{ingress};
+            std::lock_guard lock{input_mutex};
             if (input) {
                 value.saved_profile = std::move(input->context.saved_profile);
                 completed = std::move(input->completed);
@@ -305,7 +300,7 @@ struct Coordinator::State {
         consumeInput();
         // A later quit cannot hide an earlier partial or uncertain saved write.
         if (value.saved_profile && (!value.saved_profile->completed || value.saved_profile->uncertain)) {
-            settle(value.saved_profile->uncertain ? Disposition::Uncertain : Disposition::Failed,
+            settle(value.saved_profile->uncertain ? Status::Uncertain : Status::Failed,
                 QStringLiteral("Finish the earlier setup step before starting.")); return;
         }
         if (closing) { cancel(QStringLiteral("Startup was closed before profile inspection.")); return; }
@@ -316,7 +311,7 @@ struct Coordinator::State {
         };
         if (!submitCore([self] {
                 if (self->closing) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-                return self->ports.read_profile();
+                return self->callbacks.read_profile();
             },
                 [self](Profile profile) { self->read(std::move(profile)); }, failed)) {
             failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
@@ -325,93 +320,91 @@ struct Coordinator::State {
     void stop()
     {
         {
-            std::lock_guard lock{ingress};
-            // The admitted begin turn consumes the original callback before
-            // accounting cancellation. A rejected admission has no callback.
-            if (input && (admission_pending || admission_accepted)) return;
+            std::lock_guard lock{input_mutex};
+            if (input && (start_pending || start_accepted)) return;
         }
         if (!started) { cancel(QStringLiteral("Startup was closed.")); return; }
-        // Keep the primary namespace until an admitted Native write/base call
+        // Keep the primary namespace until an accepted Native write/base call
         // has returned its factual outcome. Earlier phases can stop immediately.
         if (preparing) return;
-        retire();
+        dispose();
     }
 };
 
 namespace {
-void CheckPorts(const Ports& ports)
+void CheckCallbacks(const Callbacks& callbacks)
 {
-    if (!ports.read_profile || !ports.start_transport || !ports.prepare_native
-        || !ports.retire_transport || !ports.transport_retired) throw std::invalid_argument{"Missing startup preparation port"};
+    if (!callbacks.read_profile || !callbacks.start_transport || !callbacks.prepare_native
+        || !callbacks.close_transport || !callbacks.transport_closed) throw std::invalid_argument{"Missing startup preparation port"};
 }
 } // namespace
 
-Coordinator::Coordinator(execution::Executor& executor, Ports ports)
-    : m_publication(std::make_shared<Publication>())
+Service::Service(execution::Executor& executor, Callbacks callbacks)
+    : m_update(std::make_shared<UpdateRecord>())
 {
-    CheckPorts(ports);
+    CheckCallbacks(callbacks);
     const auto queues = std::make_shared<State::Queues>(executor);
     auto first = queues->retain(std::make_unique<Result>());
     auto stopped = queues->retain(std::make_unique<Result>());
-    m_owner = queues->retain(std::make_unique<State>(std::move(ports), m_publication,
+    m_owner = queues->retain(std::make_unique<State>(std::move(callbacks), m_update,
                                                      std::move(first), std::move(stopped), queues));
     m_owner->owner = m_owner;
 }
 
-Coordinator::~Coordinator() = default; // Observer loss does not cancel admitted work or a transferred endpoint.
-execution::SubmitResult Coordinator::start(Context context, CompleteResult completed)
+Service::~Service() = default; // Observer loss does not cancel accepted work or a transferred endpoint.
+execution::SubmitResult Service::start(Context context, CompleteResult completed)
 {
     const auto state = m_owner;
     if (!state) return Rejected(execution::Rejection::Closed);
     {
-        std::lock_guard lock{state->ingress};
+        std::lock_guard lock{state->input_mutex};
         if (state->closing) return Rejected(execution::Rejection::Closed);
         if (state->started.exchange(true)) return Rejected(execution::Rejection::Invalid);
         // Rejected scheduling still leaves this input in Native-retained
         // State. Caller-side rejection never destroys its recovery backing.
         state->input.emplace(State::Input{std::move(context), std::move(completed)});
-        state->admission_pending = true;
+        state->start_pending = true;
     }
-    const auto admitted = state->post([state] { state->begin(); });
+    const auto started = state->post([state] { state->begin(); });
     bool close_requested{false};
     {
-        std::lock_guard lock{state->ingress};
-        state->admission_pending = false;
-        state->admission_accepted = bool(admitted);
+        std::lock_guard lock{state->input_mutex};
+        state->start_pending = false;
+        state->start_accepted = bool(started);
         close_requested = state->closing;
     }
-    if (close_requested && !postClose(false)) m_publication->phase = Phase::RetirementBlocked;
-    return admitted;
+    if (close_requested && !postClose(false)) m_update->phase = Phase::CloseBlocked;
+    return started;
 }
-execution::SubmitResult Coordinator::postClose(bool retry)
+execution::SubmitResult Service::postClose(bool retry)
 {
     const auto state = m_owner;
     if (!state) return Rejected(execution::Rejection::Closed);
-    return state->post([state, retry] { if (retry) state->retire(); else state->stop(); });
+    return state->post([state, retry] { if (retry) state->dispose(); else state->stop(); });
 }
-void Coordinator::close()
+void Service::close()
 {
     if (!m_owner) return;
     {
-        std::lock_guard lock{m_owner->ingress};
+        std::lock_guard lock{m_owner->input_mutex};
         if (m_owner->closing.exchange(true)) return;
-        if (m_owner->admission_pending) return; // start() posts the deferred close after admission.
+        if (m_owner->start_pending) return; // start() posts the deferred close after start.
     }
-    if (!postClose(false)) m_publication->phase = Phase::RetirementBlocked;
+    if (!postClose(false)) m_update->phase = Phase::CloseBlocked;
 }
-execution::SubmitResult Coordinator::retryRetirement()
+execution::SubmitResult Service::retryCleanup()
 {
-    if (!m_owner || phase() != Phase::RetirementBlocked) return Rejected(execution::Rejection::Invalid);
+    if (!m_owner || phase() != Phase::CloseBlocked) return Rejected(execution::Rejection::Invalid);
     return postClose(true);
 }
-void Coordinator::whenDrained(Done done)
+void Service::whenDrained(Done done)
 {
     assert(m_owner && m_owner->queues);
     m_owner->queues->utility->whenDrained(std::move(done));
 }
-std::shared_ptr<const Result> Coordinator::result() const
+std::shared_ptr<const Result> Service::result() const
 {
-    std::lock_guard lock{m_publication->mutex}; return m_publication->result;
+    std::lock_guard lock{m_update->mutex}; return m_update->result;
 }
-Phase Coordinator::phase() const { return m_publication->phase; }
+Phase Service::phase() const { return m_update->phase; }
 } // namespace startup::preparation

@@ -25,7 +25,7 @@ void WalletPasswordController::setSecurity(WalletSecurityInterface* security)
 
 QString WalletPasswordController::errorText() const
 {
-    if (!m_admission_error.isEmpty()) return m_admission_error;
+    if (!m_start_error.isEmpty()) return m_start_error;
     if (!m_operation) return {};
     const auto phase = m_operation->phase();
     return phase == SecurityOperation::Phase::Failed || phase == SecurityOperation::Phase::Uncertain ? m_operation->error() : QString{};
@@ -55,7 +55,7 @@ bool WalletPasswordController::start(SecurityOperation::Kind kind, const QString
         : kind == SecurityOperation::Kind::Encrypt ? m_security->beginEncryption() : m_security->beginPassphraseChange();
     if (!guard) return false;
     if (!operation) {
-        m_admission_error = tr("The wallet operation could not be started.");
+        m_start_error = tr("The wallet operation could not be started.");
         Q_EMIT changed();
         return false;
     }
@@ -65,21 +65,21 @@ bool WalletPasswordController::start(SecurityOperation::Kind kind, const QString
     connect(operation, &QObject::destroyed, this, &WalletPasswordController::changed);
     Q_EMIT changed();
     if (!guard || m_operation != operation) return false;
-    const bool admitted = operation->submit(current, replacement, confirmation);
-    if (!guard || m_operation != operation) return admitted;
-    if (!admitted && operation->canSubmit()) {
+    const bool accepted = operation->submit(current, replacement, confirmation);
+    if (!guard || m_operation != operation) return accepted;
+    if (!accepted && operation->canSubmit()) {
         operation->cancel();
         if (!guard) return false;
-        m_admission_error = tr("The wallet operation could not be started.");
+        m_start_error = tr("The wallet operation could not be started.");
         Q_EMIT changed();
     }
-    return admitted;
+    return accepted;
 }
 
 void WalletPasswordController::clearResult()
 {
-    const bool had_error = !m_admission_error.isEmpty();
-    m_admission_error.clear();
+    const bool had_error = !m_start_error.isEmpty();
+    m_start_error.clear();
     if (m_operation && !m_operation->busy()) {
         disconnect(m_operation, nullptr, this, nullptr);
         m_operation = nullptr;
@@ -104,13 +104,13 @@ void WalletPasswordController::forget()
 {
     if (m_operation) disconnect(m_operation, nullptr, this, nullptr);
     m_operation = nullptr;
-    m_admission_error.clear();
+    m_start_error.clear();
 }
 
 void WalletPasswordController::stop()
 {
     const QPointer<SecurityOperation> operation{m_operation};
-    const bool had_state = operation || !m_admission_error.isEmpty();
+    const bool had_state = operation || !m_start_error.isEmpty();
     forget();
     if (operation && operation->canSubmit()) operation->cancel();
     if (had_state) Q_EMIT changed();

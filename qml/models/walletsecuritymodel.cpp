@@ -28,23 +28,23 @@ QString ErrorText(walletsecurity::Error error)
 }
 } // namespace
 
-SecurityOperationModel::SecurityOperationModel(std::shared_ptr<walletopening::Session> opening, Kind kind,
+WalletSecurityOperation::WalletSecurityOperation(std::shared_ptr<walletopening::Session> opening, Kind kind,
                                              std::shared_ptr<QObject> bridge, std::function<bool()> submitted,
                                              QObject* parent)
     : SecurityOperation(kind, parent), m_id(QUuid::createUuid().toString(QUuid::WithoutBraces)),
-      m_opening(std::move(opening)), m_bridge(std::move(bridge)), m_admission(std::move(submitted))
+      m_opening(std::move(opening)), m_bridge(std::move(bridge)), m_start_guard(std::move(submitted))
 {
 }
 
-bool SecurityOperationModel::canSubmit() const
+bool WalletSecurityOperation::canSubmit() const
 {
     return !m_closed && SecurityOperation::canSubmit() && m_opening && m_opening->available();
 }
 
-bool SecurityOperationModel::submitCredentials(const QString& prompt, const QString& current,
+bool WalletSecurityOperation::submitCredentials(const QString& prompt, const QString& current,
                                               const QString& replacement, const QString& confirmation)
 {
-    if (prompt != m_id || !canSubmit() || !m_admission || !m_admission()) return false;
+    if (prompt != m_id || !canSubmit() || !m_start_guard || !m_start_guard()) return false;
     auto captured_current = secretinput::Capture(m_opening, current);
     auto captured_replacement = secretinput::Capture(m_opening, replacement);
     auto captured_confirmation = secretinput::Capture(m_opening, confirmation);
@@ -52,7 +52,7 @@ bool SecurityOperationModel::submitCredentials(const QString& prompt, const QStr
         publish(Phase::Failed, tr("The password could not be used. The wallet password was not changed."));
         return false;
     }
-    const QPointer<SecurityOperationModel> observer{this};
+    const QPointer<WalletSecurityOperation> observer{this};
     const auto kind = this->kind() == Kind::Encrypt ? walletsecurity::Kind::Encrypt : walletsecurity::Kind::ChangePassphrase;
     m_owner = std::make_shared<walletsecurity::Operation>(m_opening, kind,
         [bridge = m_bridge, observer] {
@@ -67,20 +67,20 @@ bool SecurityOperationModel::submitCredentials(const QString& prompt, const QStr
     return bool(submitted);
 }
 
-bool SecurityOperationModel::cancel()
+bool WalletSecurityOperation::cancel()
 {
     if (phase() != Phase::AwaitingCredentials) return false;
     publish(Phase::Cancelled);
     return true;
 }
 
-void SecurityOperationModel::close()
+void WalletSecurityOperation::close()
 {
     m_closed = true;
     if (!cancel()) Q_EMIT changed();
 }
 
-void SecurityOperationModel::consume()
+void WalletSecurityOperation::consume()
 {
     if (!m_owner || terminal()) return;
     const auto result = m_owner->result();
@@ -88,7 +88,7 @@ void SecurityOperationModel::consume()
     const auto outcome = result->error == walletsecurity::Error::None ? Phase::Succeeded
         : result->error == walletsecurity::Error::Uncertain ? Phase::Uncertain : Phase::Failed;
     // An operation's sampled lock result is historical. Refresh Session's sole
-    // observation stream on every outcome instead of overwriting newer RPC state.
+    // status check stream on every outcome instead of overwriting newer RPC state.
     m_opening->refreshMetadata();
     publish(outcome, ErrorText(result->error));
 }
@@ -99,7 +99,7 @@ void WalletSecurityModel::bind(std::shared_ptr<walletopening::Session> opening, 
     if (m_opening || m_closed) return;
     m_opening = std::move(opening);
     m_bridge = std::move(bridge);
-    m_admission = std::move(submitted);
+    m_start_guard = std::move(submitted);
 }
 
 WalletSecurityModel::ObservedState WalletSecurityModel::observedState() const
@@ -143,33 +143,33 @@ void WalletSecurityModel::close()
     if (observer) Q_EMIT capabilitiesChanged();
 }
 
-SecurityOperationModel* WalletSecurityModel::beginEncryption()
+WalletSecurityOperation* WalletSecurityModel::beginEncryption()
 {
-    return begin(SecurityOperationModel::Kind::Encrypt);
+    return begin(WalletSecurityOperation::Kind::Encrypt);
 }
 
-SecurityOperationModel* WalletSecurityModel::beginPassphraseChange()
+WalletSecurityOperation* WalletSecurityModel::beginPassphraseChange()
 {
-    return begin(SecurityOperationModel::Kind::ChangePassphrase);
+    return begin(WalletSecurityOperation::Kind::ChangePassphrase);
 }
 
 bool WalletSecurityModel::canBegin() const
 {
-    return !m_closed && m_opening && m_opening->available() && m_admission && m_admission()
+    return !m_closed && m_opening && m_opening->available() && m_start_guard && m_start_guard()
         && m_live_operations < 128 && (!m_active || (m_active->terminal()
-            && m_active->phase() != SecurityOperationModel::Phase::Uncertain));
+            && m_active->phase() != WalletSecurityOperation::Phase::Uncertain));
 }
 
-SecurityOperationModel* WalletSecurityModel::begin(SecurityOperationModel::Kind kind)
+WalletSecurityOperation* WalletSecurityModel::begin(WalletSecurityOperation::Kind kind)
 {
     if (!canBegin()) return nullptr;
     const QPointer<WalletSecurityModel> observer{this};
-    const QPointer<SecurityOperationModel> previous{m_active};
-    auto* operation = new SecurityOperationModel(m_opening, kind, m_bridge, m_admission, this);
+    const QPointer<WalletSecurityOperation> previous{m_active};
+    auto* operation = new WalletSecurityOperation(m_opening, kind, m_bridge, m_start_guard, this);
     ++m_live_operations;
     connect(operation, &QObject::destroyed, this, [this] { --m_live_operations; Q_EMIT capabilitiesChanged(); });
     m_active = operation;
-    connect(operation, &SecurityOperationModel::changed, this, &WalletSecurityModel::operationChanged);
+    connect(operation, &WalletSecurityOperation::changed, this, &WalletSecurityModel::operationChanged);
     if (previous) previous->deleteLater();
     Q_EMIT operationChanged();
     return observer && m_active == operation ? operation : nullptr;

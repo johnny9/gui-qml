@@ -51,17 +51,17 @@ public:
     int count() const;
 
     // The production owner prepares order, indices and display roles on Domain.
-    // Return the replaced reference so the caller can retire it off GUI.
+    // Return the replaced reference so the caller can close it off GUI.
     std::shared_ptr<const walletrequests::Snapshot> setSnapshot(std::shared_ptr<const walletrequests::Snapshot> snapshot);
     std::shared_ptr<const walletrequests::Snapshot> snapshot() const { return m_snapshot; }
-    std::shared_ptr<const walletrequests::Snapshot> releaseSnapshot(); // silent close handoff
+    std::shared_ptr<const walletrequests::Snapshot> releaseSnapshot(); // silent close transfer
     const walletrequests::Record* preparedEntry(const QString& request_id) const;
     Q_INVOKABLE QString firstRequestIdForAddress(const QString& address) const;
 
     void setEntries(std::vector<QmlRecentRequestEntry>&& entries);
     void prependOrReplace(const QmlRecentRequestEntry& entry);
     bool removeByRequestId(const QString& request_id);
-    Q_INVOKABLE QVariantList matchingEntriesForAddress(const QString& address) const;
+    QVariantList matchingEntriesForAddress(const QString& address) const;
 
     std::optional<QmlRecentRequestEntry> entryById(const QString& request_id) const;
     int64_t maxId() const;

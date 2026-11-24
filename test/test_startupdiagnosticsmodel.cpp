@@ -4,7 +4,7 @@
 #include <qml/models/startupdiagnosticsmodel.h>
 #include <qml/applicationmodels.h>
 #include <qml/executor.h>
-#include <qml/startuppolicy.h>
+#include <qml/startupdiagnostics.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/qt_test_registry.h>
 #include <QScopeGuard>
@@ -20,12 +20,12 @@ namespace {
 struct Fixture {
     ManualStartupExecution worker;
     std::deque<std::function<void()>> publications;
-    presentation::Post post = [this](auto work) { publications.push_back(std::move(work)); };
-    std::shared_ptr<execution::SerialQueue> retirement =
-        std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Lane::Utility));
-    PresentationServices services{{post, [queue = retirement](auto work) {
+    guithread::Post post = [this](auto work) { publications.push_back(std::move(work)); };
+    std::shared_ptr<execution::SerialQueue> cleanup_queue =
+        std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+    UiServices services{{post, [queue = cleanup_queue](auto work) {
         return queue->post(std::move(work));
-    }, {}, std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Lane::Utility))}};
+    }, {}, std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility))}};
     std::unique_ptr<StartupDiagnosticsModel> model;
 
     explicit Fixture(bool with_model = true)
@@ -248,7 +248,7 @@ private Q_SLOTS:
         QVERIFY(!f.model->busy()); QCOMPARE(f.model->rowCount(), 0); QVERIFY(f.model->summary().isEmpty());
         QVERIFY(!original.isValid()); QCOMPARE(finished, 0);
         QVERIFY(!f.model->project(false)); QVERIFY(!f.model->append(QStringLiteral("late ordinary input"), false));
-        f.model->retryPublication(); f.finish();
+        f.model->retryUpdate(); f.finish();
         QCOMPARE(finished, 0); QCOMPARE(f.model->rowCount(), 0);
         QObject::disconnect(f.model.get(), nullptr, this, nullptr);
     }
@@ -264,17 +264,17 @@ private Q_SLOTS:
         QAbstractItemModelTester tester{f.model.get(), QAbstractItemModelTester::FailureReportingMode::QtTest};
         QVERIFY(f.model->append(QStringLiteral("Original diagnostic"), false));
         QVERIFY(f.model->project(false)); f.finish();
-        bool restarted{false}, admitted{false};
+        bool restarted{false}, started{false};
         const auto restart = [&] {
             if (restarted) return;
             restarted = true;
-            admitted = f.model->resetInput() && f.model->append(QStringLiteral("New lifecycle diagnostic"), false) && f.model->project(false);
+            started = f.model->resetInput() && f.model->append(QStringLiteral("New lifecycle diagnostic"), false) && f.model->project(false);
         };
         if (phase == 0) connect(f.model.get(), &QAbstractItemModel::modelAboutToBeReset, this, restart);
         if (phase == 1) connect(f.model.get(), &QAbstractItemModel::modelReset, this, restart);
         if (phase == 2) connect(f.model.get(), &StartupDiagnosticsModel::changed, this, restart);
         f.model->close();
-        QVERIFY(restarted); QVERIFY(admitted); QVERIFY(f.model->busy());
+        QVERIFY(restarted); QVERIFY(started); QVERIFY(f.model->busy());
         f.finish();
         QVERIFY(!f.model->busy()); QCOMPARE(Complete(*f.model), QStringLiteral("New lifecycle diagnostic"));
         QObject::disconnect(f.model.get(), nullptr, this, nullptr);
@@ -350,9 +350,9 @@ private Q_SLOTS:
         QVERIFY(f.model->append(QStringList{" first ", "first", "second"}, true));
         QVERIFY(f.model->project(true)); QSignalSpy finished{f.model.get(), &StartupDiagnosticsModel::finished};
         QVERIFY(f.model->busy()); QCOMPARE(f.model->rowCount(), 0);
-        f.model->retryPublication();
+        f.model->retryUpdate();
         QVERIFY(f.model->busy()); QCOMPARE(finished.count(), 0);
-        QVERIFY(f.worker.step(execution::Lane::Utility));
+        QVERIFY(f.worker.step(execution::Queue::Utility));
         QVERIFY(!f.publications.empty()); QVERIFY(f.model->busy()); QCOMPARE(f.model->rowCount(), 0);
         f.publish(); QVERIFY(!f.model->busy()); QCOMPARE(finished.count(), 1);
         QCOMPARE(f.model->summary(), QString{"first\n\nsecond"}); QCOMPARE(Complete(*f.model), f.model->summary());
@@ -362,7 +362,7 @@ private Q_SLOTS:
         Fixture f{/*with_model=*/false};
         f.worker.core.close();
         const QString original = QStringLiteral("  leading\n") + QString(300'000, QChar{'x'}) + QStringLiteral("\nfinal diagnostic tail  ");
-        auto early = startupdiagnostics::Create(f.services.valueRetirement());
+        auto early = startupdiagnostics::Create(f.services.valueCleanup());
         QVERIFY(early);
         QVERIFY(early->append(original, false));
         early->seal();
@@ -371,7 +371,7 @@ private Q_SLOTS:
             std::move(early), nullptr, loss, f.services);
         QVERIFY(details.model);
         QVERIFY(details.model->busy());
-        QVERIFY(f.worker.step(execution::Lane::Utility));
+        QVERIFY(f.worker.step(execution::Queue::Utility));
         QVERIFY(details.model->busy());
         QCOMPARE(details.model->rowCount(), 0);
         QVERIFY(!f.publications.empty());
@@ -389,19 +389,19 @@ private Q_SLOTS:
         f.services.close();
         QObject receiver;
         bool drained{false};
-        f.services.whenRetired(&receiver, [&] { drained = true; });
-        QVERIFY(f.services.pendingRetirements() > 0);
+        f.services.whenClosed(&receiver, [&] { drained = true; });
+        QVERIFY(f.services.pendingCleanups() > 0);
         f.worker.drain();
         QTRY_VERIFY(drained);
-        QCOMPARE(f.services.pendingRetirements(), size_t{0});
+        QCOMPARE(f.services.pendingCleanups(), size_t{0});
         QCOMPARE(f.worker.coreSubmissions(), size_t{0});
         QVERIFY(f.worker.quiescent());
     }
     void earlyCollectionsKeepOrderAndFailureOwnership() {
-        Fixture f; auto early = startupdiagnostics::Create(f.services.valueRetirement()); QVERIFY(early);
+        Fixture f; auto early = startupdiagnostics::Create(f.services.valueCleanup()); QVERIFY(early);
         QVERIFY(early->append(" early warning ", true)); QVERIFY(early->append("early warning", true));
         early->seal();
-        QVERIFY(f.model->adopt(early)); QVERIFY(f.model->append(" later warning ", true));
+        QVERIFY(f.model->attachEntry(early)); QVERIFY(f.model->append(" later warning ", true));
         QVERIFY(f.model->append(" explicit failure ", false));
         QVERIFY(f.model->project(false, "fallback", "Startup warnings:")); f.finish();
         QCOMPARE(Complete(*f.model), QString{"Startup warnings:\nearly warning\n\nlater warning\n\nexplicit failure"});
@@ -463,16 +463,16 @@ private Q_SLOTS:
         QVERIFY(f.model->project(false)); f.finish(); QVERIFY(Complete(*f.model).endsWith("accepted later")); QVERIFY(!f.model->error().isEmpty());
     }
     void rawTextBudgetIsReleasedOnlyByNativeCleanup() {
-        Fixture f{/*with_model=*/false}; auto budget = std::make_shared<startupdiagnostics::TextBudget>();
+        Fixture f{/*with_model=*/false}; auto size_limit = std::make_shared<startupdiagnostics::TextLimit>();
         f.worker.core.close();
-        const auto retire = f.services.valueRetirement();
-        auto text = startupdiagnostics::RetainText(budget,
-            QString(startupdiagnostics::TextBudget::MAX_CHARS, QChar{'r'}), retire);
-        QVERIFY(text); QCOMPARE(budget->used.load(), startupdiagnostics::TextBudget::MAX_CHARS);
-        QVERIFY(!startupdiagnostics::RetainText(budget, "refused", retire));
-        text.reset(); QCOMPARE(budget->used.load(), startupdiagnostics::TextBudget::MAX_CHARS);
-        QVERIFY(f.worker.step(execution::Lane::Utility));
-        QCOMPARE(budget->used.load(), uint64_t{0});
+        const auto dispose = f.services.valueCleanup();
+        auto text = startupdiagnostics::RetainText(size_limit,
+            QString(startupdiagnostics::TextLimit::MAX_CHARS, QChar{'r'}), dispose);
+        QVERIFY(text); QCOMPARE(size_limit->used.load(), startupdiagnostics::TextLimit::MAX_CHARS);
+        QVERIFY(!startupdiagnostics::RetainText(size_limit, "refused", dispose));
+        text.reset(); QCOMPARE(size_limit->used.load(), startupdiagnostics::TextLimit::MAX_CHARS);
+        QVERIFY(f.worker.step(execution::Queue::Utility));
+        QCOMPARE(size_limit->used.load(), uint64_t{0});
         QCOMPARE(f.worker.coreSubmissions(), size_t{0});
         QVERIFY(f.worker.quiescent());
     }
@@ -506,8 +506,8 @@ private Q_SLOTS:
     }
     void realDomainThreadPreservesGuiHeartbeatAndExactTail() {
         execution::Executor worker{execution::Executor::Config{}};
-        const auto utility = std::make_shared<execution::SerialQueue>(worker.makeQueue(execution::Lane::Utility));
-        PresentationServices services{{{}, [utility](auto work) {
+        const auto utility = std::make_shared<execution::SerialQueue>(worker.makeQueue(execution::Queue::Utility));
+        UiServices services{{{}, [utility](auto work) {
             return utility->post(std::move(work));
         }, {}, utility}};
         StartupDiagnosticsModel model{{}, services};
@@ -532,7 +532,7 @@ private Q_SLOTS:
         release.release();
         QTRY_VERIFY_WITH_TIMEOUT(!model.busy(), 5000); QCOMPARE(Complete(model), text);
         model.close();
-        QTRY_COMPARE(services.pendingRetirements(), size_t{0});
+        QTRY_COMPARE(services.pendingCleanups(), size_t{0});
     }
 };
 BITCOINQML_REGISTER_QT_TEST(StartupDiagnosticsModelTests)

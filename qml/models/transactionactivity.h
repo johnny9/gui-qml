@@ -61,7 +61,7 @@ struct TransactionActivity
     bool operator==(const TransactionActivity&) const = default;
 
     // Includes the wallet's fee impact. Do not add fee again or sum actions:
-    // internal outputs move existing funds, and mixed receipts include inputs
+    // internal outputs move existing funds, and mixed results include inputs
     // contributed by this wallet as well as any new funds.
     CAmount walletImpact() const { return wallet_credit - wallet_debit; }
 

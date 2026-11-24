@@ -15,7 +15,6 @@ class AppMode : public QObject
     Q_OBJECT
     Q_PROPERTY(bool isDesktop READ isDesktop NOTIFY modeChanged)
     Q_PROPERTY(bool isMobile READ isMobile NOTIFY modeChanged)
-    Q_PROPERTY(bool walletCompiled READ walletCompiled CONSTANT)
     Q_PROPERTY(bool walletEnabled READ walletEnabled NOTIFY walletEnabledChanged)
     Q_PROPERTY(QString state READ state NOTIFY modeChanged)
     Q_PROPERTY(bool animationsEnabled READ animationsEnabled CONSTANT)

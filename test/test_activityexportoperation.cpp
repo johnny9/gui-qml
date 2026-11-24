@@ -34,7 +34,7 @@ std::shared_ptr<const activityview::Hold> Source()
         {A::IdRole, "tx:original"}, {A::TxidRole, "original"}, {A::TimestampRole, qint64{1000}}, {A::LabelRole, "Original, \"note\"\nnext"},
         {A::AddressRole, "destination"}, {A::NetAmountSatRole, qint64{123'456'789}}, {A::StatusRole, int(Transaction::Confirmed)},
         {A::StatusKnownRole, true}, {A::DepthRole, 1}, {A::IsPendingRequestRole, false}, {A::ActivityTypeRole, int(A::Receive)}});
-    frame->rows.emplace("tx:original", row); frame->presentation = activityview::Insert({}, "tx:original", row);
+    frame->rows.emplace("tx:original", row); frame->tree = activityview::Insert({}, "tx:original", row);
     auto hold = std::make_shared<activityview::Hold>(); hold->snapshot = std::move(frame); return hold;
 }
 void SetUtility(activityexport::Files& files, const std::shared_ptr<walletopening::Session>& opening)
@@ -47,17 +47,17 @@ struct Fixture {
     ManualStartupExecution commands;
     const std::shared_ptr<walletopening::Session> opening = MakeWalletSession(commands.executor(), [] {});
     std::deque<std::function<void()>> gui;
-    std::vector<activityexport::Receipt> outcomes;
+    std::vector<activityexport::ExportStatus> outcomes;
     int inspected{0}, installed{0};
     ~Fixture() { opening->stop(false, {}); commands.drain(); }
     activityexport::Files files()
     {
-        auto coordinator = std::make_shared<backup::InstallCoordinator>(); activityexport::Files result;
+        auto guard = std::make_shared<backup::FileGuard>(); activityexport::Files result;
         result.inspect = [this](const QString& path) { ++inspected; const auto bytes = path.toUtf8(); return backup::Inspect({bytes.constData(), size_t(bytes.size())}, "activity", ".csv"); };
-        result.install = [this, coordinator](const backup::Proposal& target, bool approved, const auto& producer) { ++installed; return backup::Write(target, approved, producer, *coordinator); };
-        SetUtility(result, opening); result.outcome = [this](const auto& receipt) { outcomes.push_back(receipt); }; return result;
+        result.install = [this, guard](const backup::Proposal& target, bool approved, const auto& producer) { ++installed; return backup::Write(target, approved, producer, *guard); };
+        SetUtility(result, opening); result.outcome = [this](const auto& export_outcome) { outcomes.push_back(export_outcome); }; return result;
     }
-    presentation::Post post() { return [this](auto callback) { gui.push_back(std::move(callback)); }; }
+    guithread::Post post() { return [this](auto callback) { gui.push_back(std::move(callback)); }; }
     void publish() { while (!gui.empty()) { auto callback = std::move(gui.front()); gui.pop_front(); callback(); } }
 };
 }
@@ -121,7 +121,7 @@ private Q_SLOTS:
             QVERIFY(operation.confirm());
             worker.drain();
         } else {
-            operation.retire();
+            operation.dispose();
         }
         opening->stop(false, [&] { stopped = true; });
         worker.drain();
@@ -146,7 +146,7 @@ private Q_SLOTS:
         QTemporaryDir directory; QVERIFY(directory.isValid()); Fixture f; const auto path = directory.filePath("original.csv"); QVERIFY(Put(path, "old"));
         ActivityExportOperation operation{{path, Source(), 3}, f.files(), f.post(), ActivityFilterProxyModel::WriteCsv};
         QVERIFY(operation.start()); f.commands.drain(); f.publish(); QVERIFY(operation.confirmationRequired()); QVERIFY(operation.replacing()); QCOMPARE(f.installed, 0); QCOMPARE(Read(path), QByteArray{"old"});
-        QCOMPARE(operation.snapshotRevision(), QStringLiteral("71")); QCOMPARE(operation.displayUnit(), 3); QVERIFY(operation.confirm()); f.commands.drain(); f.publish();
+        QCOMPARE(operation.snapshotVersion(), QStringLiteral("71")); QCOMPARE(operation.displayUnit(), 3); QVERIFY(operation.confirm()); f.commands.drain(); f.publish();
         QVERIFY(operation.saved()); QCOMPARE(f.installed, 1); QVERIFY(Read(path).contains("123456789")); QCOMPARE(f.outcomes.size(), size_t{1}); QVERIFY(f.outcomes.front().written);
     }
     void changedDestinationCannotUseOldConsent()
@@ -177,9 +177,9 @@ private Q_SLOTS:
         auto source = Source(); const std::weak_ptr<const activityview::Snapshot> frame{source->snapshot};
         ActivityExportOperation retained{{path, source, 0}, closing.files(), closing.post(), ActivityFilterProxyModel::WriteCsv};
         source.reset(); QVERIFY(retained.start()); closing.commands.drain(); closing.publish(); QVERIFY(retained.confirmationRequired());
-        closing.opening->utilityQueue()->close(); retained.retire(); QVERIFY(!frame.expired());
+        closing.opening->utilityQueue()->close(); retained.dispose(); QVERIFY(!frame.expired());
         closing.commands.drain(); closing.publish(); QVERIFY(frame.expired()); QCOMPARE(closing.commands.queuedCount(), size_t{0});
-        QVERIFY(!retained.confirm()); QCOMPARE(retained.phase(), BackupFileOperation::Phase::Retired);
+        QVERIFY(!retained.confirm()); QCOMPARE(retained.phase(), BackupFileOperation::Phase::Closed);
         QVERIFY(retained.resultPresent()); QVERIFY(retained.cancelled()); QVERIFY(retained.outcomeKnown());
         QCOMPARE(closing.installed, 0); QCOMPARE(Read(path), QByteArray{"old"});
     }
@@ -228,7 +228,7 @@ private Q_SLOTS:
         QVERIFY(!frame.expired()); // Rejection cannot free the original large value on GUI.
         f.commands.drain(); f.publish(); QCOMPARE(f.inspected, 0); QCOMPARE(f.installed, 0); QVERIFY(!operation.saved()); QVERIFY(operation.resultPresent());
         QVERIFY2(frame.expired(), "Rejected CSV frame must retire on Native while the failed projection remains alive");
-        QCOMPARE(f.commands.queuedCount(), size_t{0}); QCOMPARE(operation.snapshotRevision(), QStringLiteral("71"));
+        QCOMPARE(f.commands.queuedCount(), size_t{0}); QCOMPARE(operation.snapshotVersion(), QStringLiteral("71"));
     }
     void competingConsentCommandsHaveOneOrderedNativeOutcome_data()
     {
@@ -247,8 +247,8 @@ private Q_SLOTS:
         QVERIFY(operation.start()); f.commands.drain(); f.publish(); QVERIFY(operation.confirmationRequired());
         if (approve_first) { QVERIFY(operation.confirm()); QVERIFY(operation.cancel()); }
         else { QVERIFY(operation.cancel()); QVERIFY(operation.confirm()); }
-        const auto first = f.commands.take(execution::Lane::Utility); QVERIFY(first);
-        const auto concurrent = f.commands.take(execution::Lane::Utility);
+        const auto first = f.commands.take(execution::Queue::Utility); QVERIFY(first);
+        const auto concurrent = f.commands.take(execution::Queue::Utility);
         first();
         if (concurrent) concurrent();
         f.commands.drain(); f.publish();
@@ -272,16 +272,16 @@ private Q_SLOTS:
         const auto unblock = qScopeGuard([&] { release.release(); });
         activityexport::Files files;
         SetUtility(files, opening);
-        const auto coordinator = std::make_shared<backup::InstallCoordinator>();
+        const auto guard = std::make_shared<backup::FileGuard>();
         files.inspect = [](const QString& raw) { const auto bytes = raw.toUtf8(); return backup::Inspect({bytes.constData(), size_t(bytes.size())}, "activity", ".csv"); };
-        files.install = [&, coordinator](const auto& target, bool approved, const auto& producer) {
+        files.install = [&, guard](const auto& target, bool approved, const auto& producer) {
             off_gui = QThread::currentThread() != qApp->thread();
             entered.release();
             release.acquire();
-            return backup::Write(target, approved, producer, *coordinator);
+            return backup::Write(target, approved, producer, *guard);
         };
-        files.outcome = [&](const auto& receipt) { if (receipt.written) ++outcomes; };
-        presentation::Post post{[&](auto callback) { std::lock_guard lock{mutex}; gui.push_back(std::move(callback)); }};
+        files.outcome = [&](const auto& export_outcome) { if (export_outcome.written) ++outcomes; };
+        guithread::Post post{[&](auto callback) { std::lock_guard lock{mutex}; gui.push_back(std::move(callback)); }};
         auto operation = std::make_unique<ActivityExportOperation>(activityexport::Request{path, Source(), 0}, files, post, ActivityFilterProxyModel::WriteCsv);
         QVERIFY(operation->start());
         QVERIFY(entered.tryAcquire(1, 5000));

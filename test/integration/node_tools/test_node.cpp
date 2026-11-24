@@ -75,7 +75,7 @@ private Q_SLOTS:
         auto* model = &m_app.nodeModel();
         const auto rpc = [&](const char* method, const UniValue& params = UniValue{UniValue::VARR}) {
             try { return qmltest::Call(m_app, &interfaces::Node::executeRpc, method, params, ""); }
-            catch (const UniValue& error) { throw std::runtime_error{std::string{"R38 public RPC "} + method + ": " + error.write()}; }
+            catch (const UniValue& error) { throw std::runtime_error{std::string{"Public RPC "} + method + ": " + error.write()}; }
         };
         const auto generate = [&](int count, const char* descriptor = "raw(51)") {
             UniValue params{UniValue::VARR}; params.push_back(count); params.push_back(descriptor);
@@ -157,7 +157,7 @@ private Q_SLOTS:
         QVERIFY(core_matches(height - depth + 1));
         const auto replacement_time = current_header_time();
         const bool new_block = QTest::qWaitFor([&] { return observed(height - depth + 1, replacement_time); });
-        qInfo() << "R38 public header invalidation" << "depth" << depth << "Core height" << height - depth
+        qInfo() << "Public header invalidation" << "depth" << depth << "Core height" << height - depth
                 << "observed header" << observed_header << "observed synced" << observed_sync
                 << "reconsider recovery" << reconsidered << "new block recovery" << new_block;
         QVERIFY(reconsidered); QVERIFY(new_block); QVERIFY(lowered);

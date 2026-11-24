@@ -41,9 +41,9 @@ struct Values {
 };
 
 /** Worker/test-only metadata envelope. The producer measures structural values
- * once on Native; GUI admission reads only the cached byte count. */
-struct StatusProjection {QVariantMap values;std::shared_ptr<const char> identity{};};
-StatusProjection CaptureStatuses(QVariantMap values);
+ * once on Native; GUI start reads only the cached byte count. */
+struct StatusSnapshot {QVariantMap values;std::shared_ptr<const char> identity{};};
+StatusSnapshot CaptureStatuses(QVariantMap values);
 
 struct Change {
     bool accepted{false};
@@ -75,7 +75,7 @@ void EmitCoreSettingSignals(Model& model, const Change& change)
     const QPointer<Model> observer{&model};
     const auto open=[&] {
         if(!observer)return false;
-        if constexpr(requires {observer->presentationOpen();})return observer->presentationOpen();
+        if constexpr(requires {observer->uiOpen();})return observer->uiOpen();
         return true;
     };
     if(!open())return;

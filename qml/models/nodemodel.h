@@ -55,7 +55,7 @@ class NodeModel : public QObject
     Q_PROPERTY(bool mempoolInfoPollingActive READ mempoolInfoPollingActive WRITE setMempoolInfoPollingActive NOTIFY mempoolInfoPollingActiveChanged)
     Q_PROPERTY(bool mempoolInformationAvailable READ mempoolInformationAvailable NOTIFY mempoolInfoChanged)
     Q_PROPERTY(qint64 remainingSyncTime READ remainingSyncTime NOTIFY remainingSyncTimeChanged)
-    /** Estimated chain-verification progress used only for progress presentation. */
+    /** Estimated chain-verification progress used only for progress UI. */
     Q_PROPERTY(double verificationProgress READ verificationProgress NOTIFY verificationProgressChanged)
     /** True after synchronization completes, until the node falls substantially behind. */
     Q_PROPERTY(bool initialSyncComplete READ initialSyncComplete NOTIFY initialSyncCompleteChanged)
@@ -64,21 +64,13 @@ class NodeModel : public QObject
     Q_PROPERTY(bool headerSyncActive READ headerSyncActive NOTIFY headerSyncChanged)
     Q_PROPERTY(bool headerPresync READ headerPresync NOTIFY headerSyncChanged)
     Q_PROPERTY(double headerSyncProgress READ headerSyncProgress NOTIFY headerSyncChanged)
-    Q_PROPERTY(bool notificationsReady READ notificationsReady NOTIFY notificationsReadyChanged)
-    Q_PROPERTY(QString observationError READ observationError NOTIFY observationErrorChanged)
-    Q_PROPERTY(NetworkModel* networkModel READ networkModel CONSTANT)
     Q_PROPERTY(nodelifecycle::Phase lifecyclePhase READ lifecyclePhase NOTIFY lifecyclePhaseChanged)
-    Q_PROPERTY(bool networkBackendAvailable READ networkBackendAvailable NOTIFY networkBackendAvailabilityChanged)
     Q_PROPERTY(bool networkActionReady READ networkActionReady NOTIFY networkActionReadyChanged)
-    Q_PROPERTY(bool networkActionPending READ networkActionPending NOTIFY networkActionPendingChanged)
     Q_PROPERTY(PeerCommandModel* peerCommands READ peerCommands CONSTANT)
-    Q_PROPERTY(QString networkActionError READ networkActionError NOTIFY networkActionErrorChanged)
     Q_PROPERTY(bool pause READ pause NOTIFY pauseChanged)
     Q_PROPERTY(bool faulted READ errorState NOTIFY errorStateChanged)
     Q_PROPERTY(QString startupError READ startupError NOTIFY startupErrorChanged)
     Q_PROPERTY(QAbstractItemModel* startupDiagnostics READ startupDiagnostics CONSTANT)
-    Q_PROPERTY(QAbstractItemModel* runtimeDialogDiagnostics READ runtimeDialogDiagnostics NOTIFY runtimeDialogChanged)
-    Q_PROPERTY(bool startupDiagnosticsPending READ startupDiagnosticsPending NOTIFY startupDiagnosticsChanged)
     Q_PROPERTY(bool fatalException READ fatalException NOTIFY fatalExceptionChanged)
     Q_PROPERTY(QString warnings READ warnings NOTIFY warningsChanged)
     Q_PROPERTY(QVariantList informationRows READ nodeInformationRows NOTIFY nodeInformationChanged)
@@ -87,11 +79,6 @@ class NodeModel : public QObject
     Q_PROPERTY(QVariantList runtimePrompts READ runtimePrompts NOTIFY runtimeDialogChanged)
     Q_PROPERTY(RuntimePromptModel* runtimePrompt READ runtimePrompt NOTIFY runtimeDialogChanged)
     Q_PROPERTY(bool runtimeDialogVisible READ runtimeDialogVisible NOTIFY runtimeDialogChanged)
-    Q_PROPERTY(QString runtimeDialogTitle READ runtimeDialogTitle NOTIFY runtimeDialogChanged)
-    Q_PROPERTY(QString runtimeDialogMessage READ runtimeDialogMessage NOTIFY runtimeDialogChanged)
-    Q_PROPERTY(QString runtimeDialogIcon READ runtimeDialogIcon NOTIFY runtimeDialogChanged)
-    Q_PROPERTY(unsigned int runtimeDialogButtons READ runtimeDialogButtons NOTIFY runtimeDialogChanged)
-    Q_PROPERTY(bool runtimeDialogQuestion READ runtimeDialogQuestion NOTIFY runtimeDialogChanged)
 
 public:
     // Pass false while appInitMain can still install backend services.
@@ -99,17 +86,17 @@ public:
     enum class Poll { Mempool, Shutdown };
     struct Services {
         std::function<void(std::function<void()>)> post;
-        // Actual diagnostic intake loss affects the process receipt; ordinary
+        // Actual diagnostic intake loss affects the process result; ordinary
         // explicit command rejection does not.
         std::shared_ptr<std::atomic_bool> diagnostic_loss;
-        // One-shot deadline transports; callbacks only enqueue observations.
+        // One-shot deadline transports; callbacks only enqueue status updates.
         std::function<void(Poll, std::chrono::milliseconds, std::function<void()>)> schedule;
         std::function<void(Poll)> cancel;
         std::function<int64_t()> wall_seconds;
         std::function<int64_t()> monotonic_milliseconds;
-        execution::Executor* observation_executor{nullptr};
-        PresentationServices* diagnostics{nullptr};
-        PresentationServices::RetireValue network_retirement{};
+        execution::Executor* status_executor{nullptr};
+        UiServices* diagnostics{nullptr};
+        UiServices::CleanupValue network_cleanup{};
     };
     explicit NodeModel(interfaces::Node& node, bool backend_ready = true);
     NodeModel(interfaces::Node& node, bool backend_ready, Services services);
@@ -117,19 +104,19 @@ public:
     void beginShutdown();
     void close();
     // Post a C++ task to the node Core or Priority queue. Outcomes run on Utility.
-    std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> postNative(execution::Lane lane) const;
-    // Value-only retirement shares the existing worker and its shutdown join.
-    // Admission stays open through close(), until beginShutdown().
-    // A false admission leaves ownership with the caller's retirement mailbox.
-    std::function<bool(std::function<void()>)> valueRetirement() const;
+    std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> postNative(execution::Queue queue_kind) const;
+    // Value-only cleanup shares the existing worker and its shutdown join.
+    // Start stays open through close(), until beginShutdown().
+    // A false start leaves ownership with the caller's cleanup shared state.
+    std::function<bool(std::function<void()>)> valueCleanup() const;
     bool isDrained() const { return m_drained; }
     bool notificationsReady() const { return m_subscriptions_ready; }
-    QString observationError() const;
+    QString statusError() const;
     NetworkModel* networkModel() const { return m_network_model; }
     nodelifecycle::Phase lifecyclePhase() const { return m_lifecycle_phase; }
     void setLifecyclePhase(nodelifecycle::Phase phase);
     bool networkBackendAvailable() const { return m_backend_queries_ready && m_subscriptions_ready && !m_closed && !m_shutdown_requested && !m_workers_stopping; }
-    // Command readiness additionally requires an actual current observation.
+    // Command readiness additionally requires an actual current status check.
     bool networkActionReady() const { return networkBackendAvailable() && m_network_model && m_network_model->ready(); }
     PeerCommandModel* peerCommands() const { return m_peer_actions; }
     bool networkActionPending() const { return m_network_action_pending; }
@@ -170,7 +157,6 @@ public:
     void addStartupWarnings(const QStringList& warnings);
     void addStartupWarnings(std::shared_ptr<const startupdiagnostics::Collection> warnings);
     QAbstractItemModel* startupDiagnostics() const { return m_startup_diagnostics; }
-    QAbstractItemModel* runtimeDialogDiagnostics() const { return m_runtime_diagnostics; }
     bool startupDiagnosticsPending() const { return m_startup_diagnostics && m_startup_diagnostics->busy(); }
     QString warnings() const { return m_warnings; }
     QStringList warningList() const { return m_warning_list; }
@@ -180,11 +166,10 @@ public:
     bool runtimeDialogVisible() const { return m_runtime_dialog_visible; }
     QString runtimeDialogTitle() const { return m_runtime_dialog_title; }
     QString runtimeDialogMessage() const { return m_runtime_dialog_message; }
-    QString runtimeDialogIcon() const { return m_runtime_dialog_icon; }
     unsigned int runtimeDialogButtons() const { return m_runtime_dialog_buttons; }
     bool runtimeDialogQuestion() const { return m_runtime_dialog_question; }
 
-    Q_INVOKABLE void refreshMempoolInfo();
+    void refreshMempoolInfo();
 
     Q_INVOKABLE void startNodeInitializionThread();
     Q_INVOKABLE void requestShutdown();
@@ -192,7 +177,7 @@ public:
     void startShutdownPolling();
     void stopShutdownPolling();
 
-    Q_INVOKABLE QVariantList nodeInformationRows();
+    QVariantList nodeInformationRows();
     Q_INVOKABLE void answerRuntimeDialog(unsigned int button);
 #ifdef ENABLE_TEST_AUTOMATION
     Q_INVOKABLE void showRuntimeDialogForTest(const QString& message, unsigned int style, bool question);
@@ -203,16 +188,14 @@ public Q_SLOTS:
     void handleRunawayException(const QString& message);
 
 Q_SIGNALS:
-    void startupDiagnosticsChanged();
     void workDrained();
-    void observationErrorChanged();
+    void statusErrorChanged();
     void notificationsReadyChanged();
     void nodeInformationChanged();
     void networkActionReadyChanged();
     void networkBackendAvailabilityChanged();
     void lifecyclePhaseChanged();
     void networkActionPendingChanged();
-    void networkActionErrorChanged();
     void blockTipHeightChanged();
     void mempoolInfoChanged();
     void mempoolInfoPollingActiveChanged(bool active);
@@ -244,19 +227,19 @@ private:
     struct Notifications;
     struct StatusSnapshot;
     std::shared_ptr<Notifications> m_notifications;
-    struct ObservationQueues;
+    struct StatusQueues;
     struct LocalDrain;
     struct Subscriptions;
     struct ShutdownSnapshot;
     Services m_services;
     std::shared_ptr<execution::Executor> m_owned_executor;
-    std::shared_ptr<PresentationServices> m_local_diagnostics;
-    std::shared_ptr<execution::SerialQueue> m_local_retirement;
+    std::shared_ptr<UiServices> m_local_diagnostics;
+    std::shared_ptr<execution::SerialQueue> m_local_cleanup;
     std::shared_ptr<LocalDrain> m_local_drain;
     bool m_join_pending{false};
-    std::shared_ptr<ObservationQueues> m_observations;
-    bool m_observations_drained{false};
-    void closeObservations();
+    std::shared_ptr<StatusQueues> m_watchers;
+    bool m_watchers_drained{false};
+    void closeWatchers();
     void joinLocalExecution();
     std::shared_ptr<Subscriptions> m_subscriptions;
     bool m_subscriptions_ready{false};
@@ -332,7 +315,7 @@ private:
     QString m_startup_error;
     StartupDiagnosticsModel* m_startup_diagnostics{nullptr};
     StartupDiagnosticsModel* m_runtime_diagnostics{nullptr};
-    std::shared_ptr<startupdiagnostics::TextBudget> m_dialog_text_budget{std::make_shared<startupdiagnostics::TextBudget>()};
+    std::shared_ptr<startupdiagnostics::TextLimit> m_dialog_text_limit{std::make_shared<startupdiagnostics::TextLimit>()};
     struct InitializationResult { bool success; interfaces::BlockAndHeaderTipInfo tip; bool initial_block_download; bool shutdown_requested; };
     std::optional<InitializationResult> m_initialization_result;
     std::optional<InitializationResult> m_ready_initialization;
@@ -359,7 +342,6 @@ private:
     bool m_runtime_dialog_question{false};
     QString m_runtime_dialog_title;
     QString m_runtime_dialog_message;
-    QString m_runtime_dialog_icon;
     unsigned int m_runtime_dialog_buttons{0};
 
     bool m_shutdown_polling{false};

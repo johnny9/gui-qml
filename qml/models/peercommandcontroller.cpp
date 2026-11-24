@@ -17,15 +17,15 @@ void PeerCommandController::release(PeerCommandOperation* operation)
 {
     if (!operation) return;
     disconnect(operation, nullptr, this, nullptr);
-    operation->retire();
+    operation->close();
     QQmlEngine::setObjectOwnership(operation, QQmlEngine::JavaScriptOwnership);
 }
 
-void PeerCommandController::setPresenting(bool presenting)
+void PeerCommandController::setActive(bool showing_ui)
 {
-    if (m_presenting == presenting) return;
-    m_presenting = presenting;
-    Q_EMIT presentingChanged();
+    if (m_active == showing_ui) return;
+    m_active = showing_ui;
+    Q_EMIT activeChanged();
 }
 
 PeerCommandController::Prompt PeerCommandController::prompt() const
@@ -52,15 +52,15 @@ QString PeerCommandController::banDurationText() const
         : seconds >= int(Duration::Day) ? tr("1 day") : tr("1 hour");
 }
 
-bool PeerCommandController::disconnectPeer(PeerCommandTarget* peer)
+bool PeerCommandController::disconnectPeer(PeerActionsInterface* peer)
 {
-    if (!peer || busy() || m_presenting || !peer->canDisconnect()) return false;
+    if (!peer || busy() || m_active || !peer->canDisconnect()) return false;
     return start(peer->prepareDisconnect(), Prompt::Disconnect);
 }
 
-bool PeerCommandController::banPeer(PeerCommandTarget* peer, PeerCommandOperation::BanDuration duration)
+bool PeerCommandController::banPeer(PeerActionsInterface* peer, PeerCommandOperation::BanDuration duration)
 {
-    if (!peer || busy() || m_presenting || !peer->canBan()) return false;
+    if (!peer || busy() || m_active || !peer->canBan()) return false;
     return start(peer->prepareBan(duration), Prompt::Ban);
 }
 
@@ -69,7 +69,7 @@ bool PeerCommandController::start(PeerCommandOperation* operation, Prompt kind)
     if (!operation) return false;
     // QML cannot collect the command while the controller follows it.
     QQmlEngine::setObjectOwnership(operation, QQmlEngine::CppOwnership);
-    if (busy() || m_presenting) {
+    if (busy() || m_active) {
         release(operation);
         return false;
     }
@@ -99,9 +99,9 @@ void PeerCommandController::cancel()
     if (m_operation && m_operation->confirmationRequired()) m_operation->cancel();
 }
 
-void PeerCommandController::reconcile()
+void PeerCommandController::recheck()
 {
-    if (m_operation) m_operation->reconcile();
+    if (m_operation) m_operation->recheck();
 }
 
 void PeerCommandController::dismissError()

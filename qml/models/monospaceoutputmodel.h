@@ -6,15 +6,15 @@
 #define BITCOIN_QML_MODELS_MONOSPACEOUTPUTMODEL_H
 
 #include <qml/execution.h>
-#include <qml/presentationservices.h>
+#include <qml/uiservices.h>
 #include <QAbstractListModel>
 #include <QPointer>
 #include <QTimer>
 #include <memory>
 #include <functional>
 
-/** Bounded presentation adapter. Model roles are captured in small GUI turns;
- * text conversion, line/chunk projection and literal search run on Utility.
+/** Bounded UI model. Model roles are captured in small GUI turns;
+ * text conversion, line/chunk snapshot and literal search run on Utility.
  * Worker notices contain no GUI payload and never dereference a QObject. */
 class MonospaceOutputModel : public QAbstractListModel
 {
@@ -38,17 +38,17 @@ class MonospaceOutputModel : public QAbstractListModel
     Q_PROPERTY(int currentSearchRow READ currentSearchRow NOTIFY currentMatchChanged)
     Q_PROPERTY(int currentSearchStart READ currentSearchStart NOTIFY currentMatchChanged)
     Q_PROPERTY(int currentSearchEnd READ currentSearchEnd NOTIFY currentMatchChanged)
-    Q_PROPERTY(PresentationServices* services READ services WRITE setServices NOTIFY servicesChanged)
+    Q_PROPERTY(UiServices* services READ services WRITE setServices NOTIFY servicesChanged)
 public:
-    // retire is enqueue-only value cleanup; false keeps values for retry and
+    // close is enqueue-only value cleanup; false keeps values for retry and
     // never deletes them on the GUI thread.
-    using Services = PresentationServices::Ports;
+    using Services = UiServices::Callbacks;
     explicit MonospaceOutputModel(QObject* parent = nullptr);
     ~MonospaceOutputModel() override;
-    PresentationServices* services() const { return m_presentation; }
+    UiServices* services() const { return m_display; }
     /** Background work uses the first services assigned; the model closes when
      * they close. Without services, output is reported as unavailable. */
-    void setServices(PresentationServices* services);
+    void setServices(UiServices* services);
     enum Roles { ContentRole = Qt::UserRole + 1, PlainContentRole, LeftRole, RightRole, CategoryRole };
     int rowCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role) const override;
@@ -97,32 +97,32 @@ private:
     struct Match { int row, start, end; };
     using Rows = QVector<Row>;
     using Matches = QVector<Match>;
-    struct Mailbox;
-    struct Projection;
+    struct SharedState;
+    struct Snapshot;
     struct Search;
     void refresh();
     void startCapture();
-    void captureNext(const std::shared_ptr<Projection>& projection);
+    void captureNext(const std::shared_ptr<Snapshot>& snapshot);
     void publish();
     void search(bool reset);
     void stepSearch(const std::shared_ptr<Search>& search);
-    void retire(std::shared_ptr<const void> value);
+    void dispose(std::shared_ptr<const void> value);
     void retryCleanup();
     void setMatchIndex(int index);
-    void usePorts(Services ports);
-    QPointer<PresentationServices> m_presentation;
+    void useCallbacks(Services callbacks);
+    QPointer<UiServices> m_display;
     Services m_services;
-    std::shared_ptr<Mailbox> m_mailbox;
+    std::shared_ptr<SharedState> m_shared;
     QPointer<QAbstractItemModel> m_source;
     QString m_content_role{QStringLiteral("content")}, m_left_role, m_right_role, m_category_role;
     QTimer m_refresh_timer;
     quint64 m_generation{0}, m_source_revision{0}, m_search_revision{0};
     bool m_rich{false}, m_active{true}, m_closed{false}, m_busy{false}, m_truncated{false};
     bool m_search_busy{false}, m_search_limited{false};
-    bool m_waiting_retirement{false}, m_retry_scheduled{false};
+    bool m_waiting_cleanup{false}, m_retry_scheduled{false};
     QString m_error, m_search_text;
     int m_match_index{-1};
-    std::shared_ptr<Projection> m_projection;
+    std::shared_ptr<Snapshot> m_snapshot;
     std::shared_ptr<Search> m_search;
     std::shared_ptr<const Rows> m_rows;
     std::shared_ptr<const Matches> m_matches;

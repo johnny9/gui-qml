@@ -123,12 +123,12 @@ private Q_SLOTS:
         const auto seed = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(*document));
         std::function<void()> publish;
         ManualStartupExecution worker;
-        const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Lane::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
         const auto cleanup = std::make_shared<execution::ValueCleanupQueue>(utility);
         bool published{false}, failed{false};
         psbtfee::Services services{psbtfee::NodeLookup(&node),
-            [&publish](auto publication) { publish = std::move(publication); },
+            [&publish](auto callback) { publish = std::move(callback); },
             {}, core, utility, [cleanup](auto release) {
                 return cleanup->hold(std::move(release));
             }};
@@ -145,10 +145,10 @@ private Q_SLOTS:
         QVERIFY(psbtfee::Request(services, document, seed, request));
         QVERIFY(!request->result());
         if (close_outcomes) utility->close();
-        QVERIFY(worker.step(execution::Lane::Core));
+        QVERIFY(worker.step(execution::Queue::Core));
         QVERIFY(!request->result());
         QVERIFY(!published);
-        while (!request->result()) QVERIFY(worker.step(execution::Lane::Utility));
+        while (!request->result()) QVERIFY(worker.step(execution::Queue::Utility));
         QVERIFY(request->result());
         QVERIFY(!published);
         QVERIFY(publish);
@@ -173,11 +173,11 @@ private Q_SLOTS:
     void walletFeeProofDrainsWithGuiPublicationHeld()
     {
         QFETCH(bool, close_before_read);
-        using execution::Lane;
+        using execution::Queue;
         std::function<void()> publish;
         ManualStartupExecution worker;
-        const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Lane::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -205,26 +205,26 @@ private Q_SLOTS:
         psbtfee::Services services{[&](const COutPoint& requested) -> std::optional<CTxOut> {
             looked_up.push_back(requested);
             return CTxOut{2000, CScript{} << OP_TRUE};
-        }, [&](auto publication) { publish = std::move(publication); }};
-        std::weak_ptr<psbtfee::FeeRequest> publication;
+        }, [&](auto callback) { publish = std::move(callback); }};
+        std::weak_ptr<psbtfee::FeeRequest> callback;
         int notices{0}, published{0};
         request = std::make_shared<psbtfee::FeeRequest>([&] {
             ++notices;
             services.post([&] {
-                if (const auto pending = publication.lock(); pending && opening->observationOpen()) ++published;
+                if (const auto pending = callback.lock(); pending && opening->updatesOpen()) ++published;
             });
         });
-        publication = request;
+        callback = request;
         QVERIFY(psbtfee::Request(services, document, seed, request, opening));
         if (close_before_read) opening->close();
         QVERIFY(looked_up.empty());
         QVERIFY(!request->result());
-        QVERIFY(!worker.step(Lane::Utility));
-        QVERIFY(worker.step(Lane::Core));
+        QVERIFY(!worker.step(Queue::Utility));
+        QVERIFY(worker.step(Queue::Core));
         QCOMPARE(looked_up, close_before_read ? std::vector<COutPoint>{} : std::vector<COutPoint>{outpoint});
         QVERIFY(!request->result());
         QCOMPARE(notices, 0);
-        while (notices == 0) QVERIFY(worker.step(Lane::Utility));
+        while (notices == 0) QVERIFY(worker.step(Queue::Utility));
         QCOMPARE(notices, 1);
         std::shared_ptr<const psbtfee::Analysis> proof;
         {
@@ -250,7 +250,7 @@ private Q_SLOTS:
             worker.drain();
         }
         QVERIFY(stopped);
-        QVERIFY(publication.expired());
+        QVERIFY(callback.expired());
         QCOMPARE(published, 0);
         QVERIFY(publish);
         std::exchange(publish, {})();
@@ -398,26 +398,26 @@ private Q_SLOTS:
         QTest::addColumn<int>("scenario");
         QTest::addColumn<int>("expected_admission");
         QTest::addColumn<int>("expected_state");
-        QTest::newRow("allowed-exact-candidate") << 0 << int(psbtpolicy::Admission::Allowed) << int(psbtpolicy::State::NoKnownObstacle);
-        QTest::newRow("bounded-rejection-reason") << 1 << int(psbtpolicy::Admission::Rejected) << int(psbtpolicy::State::Blocked);
-        QTest::newRow("empty-response-is-unknown") << 2 << int(psbtpolicy::Admission::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
-        QTest::newRow("multiple-results-is-unknown") << 3 << int(psbtpolicy::Admission::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
-        QTest::newRow("wrong-txid-is-unknown") << 4 << int(psbtpolicy::Admission::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
-        QTest::newRow("wrong-wtxid-is-unknown") << 5 << int(psbtpolicy::Admission::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
-        QTest::newRow("unfinished-result-is-unknown") << 6 << int(psbtpolicy::Admission::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
-        QTest::newRow("malformed-reason-is-unknown") << 7 << int(psbtpolicy::Admission::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
-        QTest::newRow("rpc-exception-is-unknown") << 8 << int(psbtpolicy::Admission::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
-        QTest::newRow("tip-changes-before-submitted-clears-chain-facts") << 9 << int(psbtpolicy::Admission::Allowed) << int(psbtpolicy::State::NoKnownObstacle);
-        QTest::newRow("known-chain-blocker-precedes-submitted") << 10 << int(psbtpolicy::Admission::Allowed) << int(psbtpolicy::State::Blocked);
-        QTest::newRow("unavailable-chain-and-submitted-stay-unknown") << 11 << int(psbtpolicy::Admission::Unknown) << int(psbtpolicy::State::Unknown);
-        QTest::newRow("reorg-during-submitted-clears-both-observations") << 12 << int(psbtpolicy::Admission::Unknown) << int(psbtpolicy::State::Unknown);
+        QTest::newRow("allowed-exact-candidate") << 0 << int(psbtpolicy::MempoolStatus::Allowed) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("bounded-rejection-reason") << 1 << int(psbtpolicy::MempoolStatus::Rejected) << int(psbtpolicy::State::Blocked);
+        QTest::newRow("empty-response-is-unknown") << 2 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("multiple-results-is-unknown") << 3 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("wrong-txid-is-unknown") << 4 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("wrong-wtxid-is-unknown") << 5 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("unfinished-result-is-unknown") << 6 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("malformed-reason-is-unknown") << 7 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("rpc-exception-is-unknown") << 8 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("tip-changes-before-submitted-clears-chain-facts") << 9 << int(psbtpolicy::MempoolStatus::Allowed) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("known-chain-blocker-precedes-submitted") << 10 << int(psbtpolicy::MempoolStatus::Allowed) << int(psbtpolicy::State::Blocked);
+        QTest::newRow("unavailable-chain-and-submitted-stay-unknown") << 11 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::Unknown);
+        QTest::newRow("reorg-during-submitted-clears-both-observations") << 12 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::Unknown);
         // #1071: an allowed conflict names the unconfirmed transaction it evicts.
-        QTest::newRow("allowed-replacement-names-evicted-transaction") << 13 << int(psbtpolicy::Admission::Allowed) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("allowed-replacement-names-evicted-transaction") << 13 << int(psbtpolicy::MempoolStatus::Allowed) << int(psbtpolicy::State::NoKnownObstacle);
         // #1071: a failed eviction lookup must not read as "replaces nothing".
-        QTest::newRow("eviction-lookup-exception-is-disclosed") << 14 << int(psbtpolicy::Admission::Allowed) << int(psbtpolicy::State::NoKnownObstacle);
-        QTest::newRow("malformed-eviction-lookup-is-disclosed") << 15 << int(psbtpolicy::Admission::Allowed) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("eviction-lookup-exception-is-disclosed") << 14 << int(psbtpolicy::MempoolStatus::Allowed) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("malformed-eviction-lookup-is-disclosed") << 15 << int(psbtpolicy::MempoolStatus::Allowed) << int(psbtpolicy::State::NoKnownObstacle);
         // Submission refuses a fee above its absolute cap; readiness must agree.
-        QTest::newRow("fee-above-submission-cap-blocks") << 16 << int(psbtpolicy::Admission::Allowed) << int(psbtpolicy::State::Blocked);
+        QTest::newRow("fee-above-submission-cap-blocks") << 16 << int(psbtpolicy::MempoolStatus::Allowed) << int(psbtpolicy::State::Blocked);
     }
     void finalizedTransactionAdmissionUsesExactPublicNodeRpc()
     {
@@ -488,7 +488,7 @@ private Q_SLOTS:
             return response;
         };
 
-        const auto facts = psbtpolicy::ReadNode(&node, &chain)(transaction, scenario == 16 ? psbtpolicy::MaxFee() + 1 : CAmount{1'000});
+        const auto info = psbtpolicy::ReadNode(&node, &chain)(transaction, scenario == 16 ? psbtpolicy::MaxFee() + 1 : CAmount{1'000});
         QCOMPARE(method, std::string("testmempoolaccept"));
         QCOMPARE(uri, std::string{});
         QCOMPARE(parameters.size(), size_t{2});
@@ -497,33 +497,33 @@ private Q_SLOTS:
         QCOMPARE(parameters[0][0].get_str(), EncodeHexTx(*transaction));
         QVERIFY(parameters[1].isNum());
         QCOMPARE(parameters[1].getValStr(), ValueFromAmount(psbtpolicy::MaxFee()).getValStr()); // Submission's fee-rate cap.
-        QCOMPARE(static_cast<int>(facts.admission), expected_admission);
-        QCOMPARE(static_cast<int>(psbtpolicy::Evaluate(facts).state), expected_state);
+        QCOMPARE(static_cast<int>(info.mempool_status), expected_admission);
+        QCOMPARE(static_cast<int>(psbtpolicy::Evaluate(info).state), expected_state);
         // Only an allowed admission asks which mempool transactions it would evict.
         const bool allowed_read = scenario == 0 || scenario == 9 || scenario == 10 || scenario == 12 || scenario == 13 || scenario == 14 || scenario == 15 || scenario == 16;
         QCOMPARE(node.calls.executeRpc.load(), allowed_read ? 2 : 1);
         if (allowed_read) { QCOMPARE(spending_parameters[0].size(), size_t{1}); QCOMPARE(spending_parameters[0][0].find_value("txid").get_str(), outpoint.hash.GetHex()); QCOMPARE(spending_parameters[0][0].find_value("vout").getInt<int>(), 4); }
-        QCOMPARE(facts.replaces, scenario == 13 ? QStringList{QString::fromStdString(evicted)} : QStringList{});
-        if (scenario == 13) QVERIFY(psbtpolicy::Evaluate(facts).explanation.contains(QString::fromStdString(evicted)));
-        QCOMPARE(facts.replaces_unknown, scenario == 14 || scenario == 15);
-        if (scenario == 0 || scenario == 14 || scenario == 15) QCOMPARE(psbtpolicy::Evaluate(facts).explanation.contains("could not be checked"), scenario != 0);
+        QCOMPARE(info.replaces, scenario == 13 ? QStringList{QString::fromStdString(evicted)} : QStringList{});
+        if (scenario == 13) QVERIFY(psbtpolicy::Evaluate(info).explanation.contains(QString::fromStdString(evicted)));
+        QCOMPARE(info.replaces_unknown, scenario == 14 || scenario == 15);
+        if (scenario == 0 || scenario == 14 || scenario == 15) QCOMPARE(psbtpolicy::Evaluate(info).explanation.contains("could not be checked"), scenario != 0);
         QCOMPARE(node.best_hash_reads, scenario == 11 ? 3 : 4);
-        if (scenario == 1) QCOMPARE(facts.admission_error.size(), 1024);
+        if (scenario == 1) QCOMPARE(info.start_error.size(), 1024);
         if (scenario == 9) {
-            QVERIFY(!facts.observed);
-            QVERIFY(!facts.missing_inputs);
-            QCOMPARE(facts.admission, psbtpolicy::Admission::Allowed);
+            QVERIFY(!info.observed);
+            QVERIFY(!info.missing_inputs);
+            QCOMPARE(info.mempool_status, psbtpolicy::MempoolStatus::Allowed);
         }
         if (scenario == 10) {
-            QVERIFY(facts.observed);
-            QVERIFY(facts.missing_inputs);
-            QCOMPARE(facts.admission, psbtpolicy::Admission::Allowed);
-            QVERIFY(psbtpolicy::Evaluate(facts).explanation.contains("spent"));
+            QVERIFY(info.observed);
+            QVERIFY(info.missing_inputs);
+            QCOMPARE(info.mempool_status, psbtpolicy::MempoolStatus::Allowed);
+            QVERIFY(psbtpolicy::Evaluate(info).explanation.contains("spent"));
         }
-        if (scenario == 11 || scenario == 12) QVERIFY(!facts.observed);
-        if (scenario == 12) QCOMPARE(facts.admission, psbtpolicy::Admission::Unknown);
-        QCOMPARE(facts.within_fee_cap, scenario != 16);
-        if (scenario == 16) QVERIFY(psbtpolicy::Evaluate(facts).explanation.contains("maximum"));
+        if (scenario == 11 || scenario == 12) QVERIFY(!info.observed);
+        if (scenario == 12) QCOMPARE(info.mempool_status, psbtpolicy::MempoolStatus::Unknown);
+        QCOMPARE(info.within_fee_cap, scenario != 16);
+        if (scenario == 16) QVERIFY(psbtpolicy::Evaluate(info).explanation.contains("maximum"));
     }
 
     void walletCommitPolicyAllowsRaisedFeeAndReplacementCluster()
@@ -557,12 +557,12 @@ private Q_SLOTS:
         QCOMPARE(parameters[1].getValStr(), std::string{"0"});
         QVERIFY(wallet_facts.within_fee_cap);
         QVERIFY(!wallet_facts.chain_limits);
-        QCOMPARE(wallet_facts.admission, psbtpolicy::Admission::Allowed);
+        QCOMPARE(wallet_facts.mempool_status, psbtpolicy::MempoolStatus::Allowed);
         QCOMPARE(psbtpolicy::Evaluate(wallet_facts).state, psbtpolicy::State::NoKnownObstacle);
 
         // Without admission, checkChainLimits still blocks.
-        psbtpolicy::Facts unknown_admission = wallet_facts;
-        unknown_admission.admission = psbtpolicy::Admission::Unknown;
+        psbtpolicy::TxInfo unknown_admission = wallet_facts;
+        unknown_admission.mempool_status = psbtpolicy::MempoolStatus::Unknown;
         QCOMPARE(psbtpolicy::Evaluate(unknown_admission).state, psbtpolicy::State::Blocked);
     }
     void missingServicePortsRejectAdmission_data()
@@ -582,8 +582,8 @@ private Q_SLOTS:
         psbtfee::Services services;
         services.lookup = [](const COutPoint&) { return std::optional<CTxOut>{}; };
         services.post = [](auto callback) { callback(); };
-        services.core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Lane::Core));
-        services.utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Lane::Utility));
+        services.core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Core));
+        services.utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
         const auto cleanup = std::make_shared<execution::ValueCleanupQueue>(services.utility);
         services.value_cleanup = [cleanup](auto release) { return cleanup->hold(std::move(release)); };
         if (missing == "lookup") services.lookup = {};

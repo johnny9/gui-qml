@@ -6,9 +6,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import org.bitcoincore.qt 1.0
 
-// The main window can address a loaded wallet page without resolving its
-// wallet-only descendants in a node-only build. The concrete page owns every
-// command handler and its original-wallet guards.
+// Base page so MainWindow can address a loaded wallet page in node-only builds.
 Page {
     property bool modalNavigationBlocked: false
 
@@ -28,5 +26,5 @@ Page {
     signal peersRequested()
     signal settingsRequested(string section)
     signal presentWalletRequested(QtObject wallet)
-    signal continueImportRequested(DesktopIntentModel mailbox)
+    signal continueImportRequested(DesktopRequestModel desktopRequests)
 }

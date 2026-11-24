@@ -1,5 +1,5 @@
 module org.bitcoincore.qt
 singleton AppMode 1.0 AppMode.qml
-DesktopIntentModel 1.0 DesktopIntentModel.qml
+DesktopRequestModel 1.0 DesktopRequestModel.qml
 BlockClockDial 1.0 BlockClockDial.qml
 singleton Clipboard 1.0 Clipboard.qml

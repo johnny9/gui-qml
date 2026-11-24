@@ -23,7 +23,6 @@ Q_DECLARE_METATYPE(MessageSigningError)
 class MessageVerificationSnapshot {
     Q_GADGET
     Q_PROPERTY(State state MEMBER state)
-    Q_PROPERTY(QString operationId MEMBER operationId)
     Q_PROPERTY(bool outcomeKnown MEMBER outcomeKnown)
     Q_PROPERTY(bool valid MEMBER valid)
 public:
@@ -34,11 +33,8 @@ public:
     bool outcomeKnown{false}, valid{false};
 };
 Q_DECLARE_METATYPE(MessageVerificationSnapshot)
-/** Original-attempt presentation capability. Owns no Wallet, action or secret.
- * Its callback checks the captured model/input identity on admission. */
 class MessageSigningPrompt final : public QObject {
     Q_OBJECT
-    Q_PROPERTY(QString promptId READ promptId CONSTANT)
     Q_PROPERTY(bool pending READ pending NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
@@ -57,8 +53,8 @@ public:
         const auto id = submit ? submit(passphrase) : 0;
         return id ? QString::number(id) : QString{};
     }
-    Q_INVOKABLE bool cancel() { if (!m_pending || m_busy) return false; retire(); return true; }
-    Q_INVOKABLE void retire() {
+    Q_INVOKABLE bool cancel() { if (!m_pending || m_busy) return false; close(); return true; }
+    Q_INVOKABLE void close() {
         if (!m_pending) return;
         const auto cancel = m_cancel;
         m_pending = false; m_busy = false;

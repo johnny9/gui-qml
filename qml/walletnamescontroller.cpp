@@ -5,7 +5,7 @@
 #include <qml/walletnamescontroller.h>
 
 #include <qml/executor.h>
-#include <qml/models/walletqmlmodel.h>
+#include <qml/models/walletmodel.h>
 #include <qml/walletidentity.h>
 
 #include <interfaces/node.h>
@@ -37,14 +37,14 @@ bool WalletNamesController::setDisplayName(const QString& name, const QString& d
     const auto alias = display_name.trimmed();
     const auto id = ++m_write_id;
     m_write_pending = true; m_write_error.clear();
-    auto receipt = std::make_shared<WriteReceipt>(); m_write_receipt = receipt;
-    auto weak = std::make_shared<std::weak_ptr<execution::OwnedCommand<WriteResult>>>();
+    auto write_status = std::make_shared<WriteStatus>(); m_write_status = write_status;
+    auto weak = std::make_shared<std::weak_ptr<execution::AsyncCommand<WriteResult>>>();
     const QPointer<WalletNamesController> guard{this};
-    auto operation = std::make_shared<execution::OwnedCommand<WriteResult>>([weak, receipt, guard, id, post = m_services.post] {
+    auto operation = std::make_shared<execution::AsyncCommand<WriteResult>>([weak, write_status, guard, id, post = m_services.post] {
         if (const auto operation = weak->lock()) if (const auto result = operation->result()) {
-            std::lock_guard lock{receipt->mutex}; receipt->ready = true;
-            receipt->saved = result->value && result->value->saved;
-            receipt->error = result->value ? result->value->error : WalletNamesController::tr("The wallet name may not have been saved.");
+            std::lock_guard lock{write_status->mutex}; write_status->ready = true;
+            write_status->saved = result->value && result->value->saved;
+            write_status->error = result->value ? result->value->error : WalletNamesController::tr("The wallet name may not have been saved.");
         }
         post([guard, id] { if (guard) guard->publishWrite(id); });
     });
@@ -58,22 +58,22 @@ bool WalletNamesController::setDisplayName(const QString& name, const QString& d
         return result;
     };
     const auto post = utilityPost();
-    const auto admitted = operation->startWith([post, work](auto done, auto failed) {
+    const auto started = operation->startWith([post, work](auto done, auto failed) {
         return post(execution::MakeTask(work, std::move(done), std::move(failed)));
     });
-    if (!admitted) { m_write_pending = false; m_write_error = tr("The wallet name could not be saved. Try again."); }
-    Q_EMIT nameWriteChanged(); return bool(admitted);
+    if (!started) { m_write_pending = false; m_write_error = tr("The wallet name could not be saved. Try again."); }
+    Q_EMIT nameWriteChanged(); return bool(started);
 }
 
 bool WalletNamesController::nameWriteSucceeded() const
 {
-    if (!m_write_receipt) return false;
-    std::lock_guard lock{m_write_receipt->mutex}; return m_write_receipt->ready && m_write_receipt->saved;
+    if (!m_write_status) return false;
+    std::lock_guard lock{m_write_status->mutex}; return m_write_status->ready && m_write_status->saved;
 }
 
 QString WalletNamesController::nameWriteError() const
 {
-    if (m_write_receipt) { std::lock_guard lock{m_write_receipt->mutex}; if (m_write_receipt->ready) return m_write_receipt->error; }
+    if (m_write_status) { std::lock_guard lock{m_write_status->mutex}; if (m_write_status->ready) return m_write_status->error; }
     return m_write_error;
 }
 
@@ -119,8 +119,8 @@ void WalletNamesController::applyAliases(quint64 generation)
     if (m_closed || generation != m_generation || !m_services.next_wallet) return;
     const QPointer<WalletNamesController> guard{this};
     // A bounded batch per turn, independent of the number of open wallets.
-    int budget{32};
-    while (budget--) {
+    int size_limit{32};
+    while (size_limit--) {
         auto* wallet = m_services.next_wallet(m_cursor ? *m_cursor : nullptr);
         if (!wallet) { Q_EMIT namesChanged(); return; }
         m_cursor = wallet;
@@ -129,12 +129,12 @@ void WalletNamesController::applyAliases(quint64 generation)
     QMetaObject::invokeMethod(this, [guard, generation] { if (guard) guard->applyAliases(generation); }, Qt::QueuedConnection);
 }
 
-void WalletNamesController::apply(WalletQmlModel* wallet) const
+void WalletNamesController::apply(WalletModel* wallet) const
 {
     if (wallet) wallet->setDisplayName(displayName(wallet->name()));
 }
 
-bool WalletNamesController::openLocation(WalletQmlModel* wallet)
+bool WalletNamesController::openLocation(WalletModel* wallet)
 {
     if (m_closed || m_location_pending) return false;
     if (!wallet || wallet == m_services.empty_wallet) {
@@ -148,7 +148,7 @@ bool WalletNamesController::openLocation(WalletQmlModel* wallet)
     const auto id = ++m_location_id;
     m_location_wallet = wallet; m_location_pending = true; m_location_error.clear();
     const QPointer<WalletNamesController> guard{this};
-    auto operation = std::make_shared<execution::OwnedCommand<LocationResult>>([guard, id, post = m_services.post] {
+    auto operation = std::make_shared<execution::AsyncCommand<LocationResult>>([guard, id, post = m_services.post] {
         post([guard, id] { if (guard) guard->publishLocation(id); });
     });
     m_location = operation;
@@ -160,11 +160,11 @@ bool WalletNamesController::openLocation(WalletQmlModel* wallet)
         result.path = path.isDir() ? path.absoluteFilePath() : path.absolutePath();
         return result;
     };
-    const auto admitted = operation->startWith([opening, action, work](auto done, auto failed) {
+    const auto started = operation->startWith([opening, action, work](auto done, auto failed) {
         return opening->perform(action, [work](interfaces::Wallet&) { return work(); }, std::move(done), std::move(failed));
     });
-    if (!admitted) { m_location_pending = false; m_location_error = tr("Wallet location could not be checked."); }
-    Q_EMIT locationChanged(); return bool(admitted);
+    if (!started) { m_location_pending = false; m_location_error = tr("Wallet location could not be checked."); }
+    Q_EMIT locationChanged(); return bool(started);
 }
 
 void WalletNamesController::publishLocation(quint64 id)
@@ -207,7 +207,7 @@ execution::SnapshotQuery<std::shared_ptr<const WalletNamesController::Aliases>>:
         const bool accepted = utility->post([outcomes, task = std::move(task)]() mutable {
             task->execute();
             auto deliver = [task = std::move(task)] { task->deliver(); };
-            // Both queues use the same Utility worker. Finish an admitted task
+            // Both queues use the same Utility worker. Finish an accepted task
             // here if shutdown has closed the outcome queue.
             if (!outcomes->post(deliver)) deliver();
         });

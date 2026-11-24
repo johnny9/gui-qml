@@ -307,7 +307,7 @@ def legacy_restore_and_migration(harness, checkpoint):
     # original public addresses and encryption state, not a mock format check.
     bitcoin_qt = find_compat_bitcoin_qt()
     if bitcoin_qt is None or not has_bitcoin_qt_runner():
-        raise RuntimeError("Actual Qt Widgets release and runner are required for the R13 migration compatibility control")
+        raise RuntimeError("Actual Qt Widgets release and runner are required for the migration compatibility control")
     stop_gui_checked(harness)
     qt_process = launch_bitcoin_qt(bitcoin_qt, harness.gui_datadir, harness.tmpdir)
     try:
@@ -319,7 +319,7 @@ def legacy_restore_and_migration(harness, checkpoint):
     finally:
         stop_bitcoin_qt(qt_process, harness.gui_rpc_port)
         output = process_output(qt_process, harness.tmpdir)
-        print(f"[R13 migrated-wallet Widgets compatibility] exit={qt_process.returncode}\n{output}")
+        print(f"[migrated-wallet Widgets compatibility] exit={qt_process.returncode}\n{output}")
     assert qt_process.returncode == 0, "Qt Widgets must exit cleanly after opening migrated wallets"
     checkpoint("actual Qt Widgets release opened both migrated wallets with original keys and encryption state")
 

@@ -29,7 +29,7 @@ struct Profile {
     explicit Profile(const QStringList& options = {}, bool initialize_file = true) {
         if (!directory.isValid()) throw std::runtime_error("Settings fixture unavailable");
         SetupServerArgs(args);
-        std::vector<std::string> values{"r33-test","-regtest","-datadir="+directory.path().toStdString(),"-settings="+directory.filePath("settings.json").toStdString()};
+        std::vector<std::string> values{"settings-test","-regtest","-datadir="+directory.path().toStdString(),"-settings="+directory.filePath("settings.json").toStdString()};
         for(const auto& option:options)values.push_back(option.toStdString());
         std::vector<const char*> argv;argv.reserve(values.size());for(const auto& value:values)argv.push_back(value.c_str());std::string error;
         if(!args.ParseParameters(int(argv.size()),argv.data(),error))throw std::runtime_error(error);

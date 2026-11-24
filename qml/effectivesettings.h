@@ -14,12 +14,10 @@
 class ArgsManager;
 namespace interfaces { class Node; }
 
-/** Worker/domain values. No QObject, settings handle or persistent write is
- * exposed to QML. A SaveAttempt supplies the original snapshot and whole batch. */
 namespace effectivesettings {
 enum class Key { Listen, Natpmp, Server, Prune, Proxy, Onion, Dbcache, Threads, Mempool, Signer };
 enum class Kind { Boolean, Integer, Text };
-enum class Provenance { Default, Configuration, Persistent, CommandLine, Startup };
+enum class Source { Default, Configuration, Persistent, CommandLine, Startup };
 enum class Applicability { Restart, Live };
 enum class Intent { ExplicitOverride, RemoveOverride };
 using Value = std::variant<bool, int64_t, QString>;
@@ -27,7 +25,7 @@ struct Field {
     Key key;
     Kind kind;
     Value committed, effective, next_start;
-    Provenance provenance{Provenance::Default};
+    Source source{Source::Default};
     Applicability applicability{Applicability::Restart};
     bool editable{true}, has_override{false};
     QString information{};
@@ -47,7 +45,7 @@ struct Constraints {
     bool indexes{false}, reindex_chainstate{false}, pruned_chain{false}, dns{true};
     int64_t minimum_mempool_mb{5};
     // Documented -proxy list grammar is validated on Native, before the
-    // scalar-only editor is projected. Preserve per-network ordering.
+    // scalar-only editor is formatted. Preserve per-network ordering.
     bool structured_proxy{false},proxy_onion_route{false};
     QString proxy_error;
 };
@@ -71,7 +69,7 @@ QString Name(Key key);
 Kind Type(Key key);
 const Field* Find(const Snapshot& snapshot, Key key);
 Validation Validate(const Snapshot& candidate, const Batch& batch, const Constraints& constraints);
-/** Read/commit are Native-only adapters. They capture complete current settings,
+/** Read/commit are Native-only helpers. They capture complete current settings,
  * use Core's own soft parameter interactions on a private ArgsManager, and
  * validate before the first persistent mutation. */
 struct Check { bool valid{false}; Snapshot snapshot; Validation validation; QString error; };

@@ -150,14 +150,14 @@ SnapshotPreparation::SnapshotPreparation(walletopening::Opening opening, const S
     m_snapshot->records.reserve(records.size());
 }
 
-bool SnapshotPreparation::step(size_t budget)
+bool SnapshotPreparation::step(size_t size_limit)
 {
     while (m_phase != Phase::Done) {
         if (m_phase == Phase::Capture && m_next == m_source.end()) { m_phase = Phase::Labels; continue; }
         if (m_phase == Phase::Labels && m_next_label == m_labels.end()) { m_phase = Phase::Emit; continue; }
         if (m_phase == Phase::Emit && m_sorted.empty()) { m_phase = Phase::Done; continue; }
-        if (budget == 0) return false;
-        --budget;
+        if (size_limit == 0) return false;
+        --size_limit;
         if (m_phase == Phase::Capture) {
             const auto& [id, record] = *m_next++;
             m_snapshot->max_id = std::max(m_snapshot->max_id, id);

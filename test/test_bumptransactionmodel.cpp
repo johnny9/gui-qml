@@ -54,7 +54,7 @@ std::shared_ptr<MockWallet> MakeBumpableWallet()
     return wallet;
 }
 struct Fixture {
-    ManualStartupExecution commands, retirement;
+    ManualStartupExecution commands, cleanup_queue;
     std::shared_ptr<walletopening::Session> opening;
     std::deque<std::function<void()>> publications;
     std::unique_ptr<BumpTransactionModel> model;
@@ -62,7 +62,7 @@ struct Fixture {
         opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
-            WalletSessionQueues(commands.executor(), retirement.executor()));
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor()));
         opening->start(wallet); commands.drain(); opening->take();
         model = std::make_unique<BumpTransactionModel>();
         model->setOpening(opening, [this](std::function<void()> turn) { publications.push_back(std::move(turn)); }, std::move(bump_services));
@@ -74,19 +74,19 @@ struct Fixture {
         opening->stop(false, {});
         do {
             commands.drain();
-            retirement.drain();
-        } while (!commands.quiescent() || !retirement.quiescent());
+            cleanup_queue.drain();
+        } while (!commands.quiescent() || !cleanup_queue.quiescent());
         opening.reset();
         commands.drain();
-        retirement.drain();
+        cleanup_queue.drain();
     }
     void publish() { while (!publications.empty()) { auto turn = std::move(publications.front()); publications.pop_front(); turn(); } }
     void admitCommitNative() {
-        // M04 authorizes the exact review on Domain before admitting the
-        // Native command. Hold that effect and its receipt independently.
-        for (int turn = 0; turn < 16 && commands.hasWork(execution::Lane::Utility); ++turn)
-            QVERIFY(commands.step(execution::Lane::Utility));
-        QVERIFY(commands.hasWork(execution::Lane::Core));
+        // Authorize the exact review before admitting the Native command.
+        // Hold that effect and its receipt independently.
+        for (int turn = 0; turn < 16 && commands.hasWork(execution::Queue::Utility); ++turn)
+            QVERIFY(commands.step(execution::Queue::Utility));
+        QVERIFY(commands.hasWork(execution::Queue::Core));
     }
     void finish() {
         for (int turn = 0; turn < 16; ++turn) {
@@ -157,12 +157,12 @@ private Q_SLOTS:
         QVERIFY(fixture.model->canRecheckOutcome());
         QVERIFY(fixture.model->requestRecheckFeeBumpOutcome());
         QVERIFY(!fixture.model->requestRecheckFeeBumpOutcome());
-        auto observation = fixture.model->outcomeObservation(); QVERIFY(observation);
+        auto outcome = fixture.model->outcomeStatus(); QVERIFY(outcome);
         QCOMPARE(wallet->reads, 0);
-        QVERIFY(fixture.commands.step(execution::Lane::Core));
-        QCOMPARE(wallet->reads, 1); QVERIFY(!observation->result());
-        for (int turn = 0; turn < 8 && !observation->result(); ++turn) QVERIFY(fixture.commands.step(execution::Lane::Utility));
-        QVERIFY(observation->result()); QVERIFY(fixture.model->busy());
+        QVERIFY(fixture.commands.step(execution::Queue::Core));
+        QCOMPARE(wallet->reads, 1); QVERIFY(!outcome->result());
+        for (int turn = 0; turn < 8 && !outcome->result(); ++turn) QVERIFY(fixture.commands.step(execution::Queue::Utility));
+        QVERIFY(outcome->result()); QVERIFY(fixture.model->busy());
         fixture.finish();
         QCOMPARE(fixture.model->state(), BumpTransactionModel::Uncertain);
         const bool found = mode == 0 || mode == 2;
@@ -182,15 +182,15 @@ private Q_SLOTS:
         QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 1)); fixture.finish();
         QVERIFY(fixture.model->requestConfirmFeeBump()); fixture.finish();
         QVERIFY(fixture.model->requestRecheckFeeBumpOutcome());
-        auto observation = fixture.model->outcomeObservation(); QVERIFY(observation);
-        fixture.model->close(); fixture.model.reset(); fixture.opening->retire();
-        fixture.commands.drain(); fixture.retirement.drain(); fixture.commands.drain(); fixture.publish();
-        QVERIFY(observation->result()); QVERIFY(observation->result()->value);
-        QVERIFY(!observation->result()->value->committed);
+        auto outcome = fixture.model->outcomeStatus(); QVERIFY(outcome);
+        fixture.model->close(); fixture.model.reset(); fixture.opening->dispose();
+        fixture.commands.drain(); fixture.cleanup_queue.drain(); fixture.commands.drain(); fixture.publish();
+        QVERIFY(outcome->result()); QVERIFY(outcome->result()->value);
+        QVERIFY(!outcome->result()->value->committed);
         QCOMPARE(wallet->calls.createBumpTransaction.load(), 1);
         QCOMPARE(wallet->calls.signBumpTransaction.load(), 1);
         QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1);
-        QVERIFY(fixture.commands.quiescent()); QVERIFY(fixture.retirement.quiescent());
+        QVERIFY(fixture.commands.quiescent()); QVERIFY(fixture.cleanup_queue.quiescent());
     }
     void originalTimingIsPassedToThePublicBumpBuilder_data() {
         QTest::addColumn<uint32_t>("sequence");
@@ -304,12 +304,12 @@ private Q_SLOTS:
     }
     void quietCloseRetiresPreparedReviewBeforeFacadeDestruction() {
         QFETCH(int, stage);
-        using execution::Lane;
+        using execution::Queue;
         auto wallet = MakeBumpableWallet();
         ManualStartupExecution worker;
-        const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Lane::Core));
-        const auto outcomes = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Lane::Utility));
-        const auto cleanup = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Lane::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Core));
+        const auto outcomes = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
+        const auto cleanup = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -399,12 +399,12 @@ private Q_SLOTS:
         Fixture fixture{wallet}; QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 1)); fixture.finish();
         QCOMPARE(fixture.model->state(), BumpTransactionModel::NeedsConfirmation);
         QString password(40'000, QChar{'p'});
-        const auto ticket = fixture.model->requestConfirmFeeBumpWithPassphrase(password); QVERIFY(ticket);
+        const auto confirm_id = fixture.model->requestConfirmFeeBumpWithPassphrase(password); QVERIFY(confirm_id);
         const auto owner = fixture.model->commitOperation(); password = "changed editor";
         QCOMPARE(wallet->unlocks, 0); QCOMPARE(wallet->calls.commitBumpTransaction.load(), 0);
         if (close_first) fixture.model->close();
         fixture.admitCommitNative();
-        QVERIFY(fixture.commands.step(execution::Lane::Core));
+        QVERIFY(fixture.commands.step(execution::Queue::Core));
         QCOMPARE(wallet->unlocks, 1); QCOMPARE(wallet->locks, 1); QVERIFY(committed_locked);
         QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1); QVERIFY(!owner->result());
         fixture.commands.drain(); QVERIFY(owner->result()); QVERIFY(owner->result()->value->committed);
@@ -422,22 +422,22 @@ private Q_SLOTS:
         QVERIFY(model.requestPrepareFeeBump(TEST_TXID, 1));
         QCOMPARE(model.state(), BumpTransactionModel::Preparing);
         QCOMPARE(wallet->calls.createBumpTransaction.load(), 0);
-        QVERIFY(fixture.commands.step(execution::Lane::Utility)); // Begin replacement owner action.
+        QVERIFY(fixture.commands.step(execution::Queue::Utility)); // Begin replacement owner action.
         QCOMPARE(wallet->calls.createBumpTransaction.load(), 0);
         QCOMPARE(model.state(), BumpTransactionModel::Preparing);
-        QVERIFY(fixture.commands.hasWork(execution::Lane::Core));
+        QVERIFY(fixture.commands.hasWork(execution::Queue::Core));
         QCOMPARE(wallet->calls.createBumpTransaction.load(), 0);
         QVERIFY(fixture.publications.empty());
-        QVERIFY(fixture.commands.step(execution::Lane::Core));
+        QVERIFY(fixture.commands.step(execution::Queue::Core));
         QCOMPARE(wallet->calls.createBumpTransaction.load(), 1);
         QCOMPARE(model.state(), BumpTransactionModel::Preparing);
         QVERIFY(fixture.publications.empty());
-        QVERIFY(fixture.commands.step(execution::Lane::Utility));
+        QVERIFY(fixture.commands.step(execution::Queue::Utility));
         QCOMPARE(fixture.publications.size(), size_t{1});
         fixture.publish();
         QCOMPARE(model.state(), BumpTransactionModel::Preparing);
         QVERIFY(model.busy());
-        QVERIFY(fixture.commands.step(execution::Lane::Utility)); // Install approved candidate in Domain.
+        QVERIFY(fixture.commands.step(execution::Queue::Utility)); // Install approved candidate in Domain.
         QCOMPARE(model.state(), BumpTransactionModel::Preparing);
         QCOMPARE(fixture.publications.size(), size_t{1});
         fixture.publish();
@@ -467,11 +467,11 @@ private Q_SLOTS:
         fixture.model.reset();
         fixture.opening->close();
         fixture.admitCommitNative();
-        QVERIFY(fixture.commands.step(execution::Lane::Core));
+        QVERIFY(fixture.commands.step(execution::Queue::Core));
         QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1);
         QVERIFY(!owner->result());
         for (int turn = 0; turn < 16 && !owner->result(); ++turn)
-            QVERIFY(fixture.commands.step(execution::Lane::Utility));
+            QVERIFY(fixture.commands.step(execution::Queue::Utility));
         QVERIFY(owner->result()); QVERIFY(owner->result()->value);
         const auto result = *owner->result()->value;
         QVERIFY(result.committed);
@@ -500,12 +500,12 @@ private Q_SLOTS:
         fail = true; QVERIFY(fixture.model->requestConfirmFeeBump()); fixture.commands.drain();
         QVERIFY(fixture.model->busy());
         const auto owner = fixture.model->commitOperation();
-        QVERIFY(owner->result()); QVERIFY(owner->result()->publication_failed); QVERIFY(owner->result()->value->committed);
+        QVERIFY(owner->result()); QVERIFY(owner->result()->update_failed); QVERIFY(owner->result()->value->committed);
         QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1);
-        fixture.model->retryPublications();
+        fixture.model->retryUpdates();
         fixture.finish();
         QCOMPARE(fixture.model->state(), BumpTransactionModel::Succeeded);
-        fixture.model->retryPublications(); fixture.publish();
+        fixture.model->retryUpdates(); fixture.publish();
         QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1);
     }
     void signerSubstitutionCannotCommitReplacement_data()
@@ -700,15 +700,15 @@ private Q_SLOTS:
         CAmount inspected_fee{0};
         bool inspected_candidate{false};
         walletbump::Services services;
-        services.admission = [&](CTransactionRef candidate, CAmount fee) {
+        services.policy_read = [&](CTransactionRef candidate, CAmount fee) {
             ++reads;
             inspected_candidate = bool(candidate);
             if (candidate) inspected_hash = candidate->GetHash();
             inspected_fee = fee;
-            psbtpolicy::Facts facts;
-            facts.admission = psbtpolicy::Admission::Rejected;
-            facts.admission_error = QStringLiteral("txn-mempool-conflict");
-            return facts;
+            psbtpolicy::TxInfo info;
+            info.mempool_status = psbtpolicy::MempoolStatus::Rejected;
+            info.start_error = QStringLiteral("txn-mempool-conflict");
+            return info;
         };
         Fixture fixture{wallet, std::move(services)};
         QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 2));
@@ -937,19 +937,19 @@ private Q_SLOTS:
     {
         QFETCH(int, scenario);
         struct Wallet final : MockWallet {
-            int observation{0};
+            int outcome{0};
             CTransactionRef replacement;
             interfaces::WalletTx getWalletTxDetails(const Txid&, interfaces::WalletTxStatus& status,
                 std::vector<std::string>&, std::vector<std::string>&, bool& in_mempool, int&) override
             {
-                if (observation == 7) throw std::runtime_error{"wallet status unavailable"};
-                status = {}; in_mempool = observation == 0;
-                status.depth_in_main_chain = observation == 1 ? 2 : observation == 3 ? -1 : 0;
-                status.is_abandoned = observation == 4;
+                if (outcome == 7) throw std::runtime_error{"wallet status unavailable"};
+                status = {}; in_mempool = outcome == 0;
+                status.depth_in_main_chain = outcome == 1 ? 2 : outcome == 3 ? -1 : 0;
+                status.is_abandoned = outcome == 4;
                 interfaces::WalletTx record{};
-                if (observation == 5) return record;
+                if (outcome == 5) return record;
                 record.tx = replacement;
-                if (observation == 6) {
+                if (outcome == 6) {
                     CMutableTransaction foreign{*replacement}; ++foreign.vout[0].nValue;
                     record.tx = MakeTransactionRef(std::move(foreign));
                 }
@@ -957,7 +957,7 @@ private Q_SLOTS:
             }
         };
         const auto wallet = std::make_shared<Wallet>();
-        wallet->observation = scenario;
+        wallet->outcome = scenario;
         ConfigureBumpableWallet(*wallet);
         wallet->create_bump_transaction_fn = [](const Txid&, const wallet::CCoinControl&, std::vector<bilingual_str>&,
             CAmount& old_fee, CAmount& new_fee, CMutableTransaction& tx) {
@@ -979,7 +979,7 @@ private Q_SLOTS:
         const auto result = fixture.model->commitResult(); QVERIFY(result);
         const walletbump::Record expected_record[] = {walletbump::Record::Recorded, walletbump::Record::Recorded,
             walletbump::Record::Recorded, walletbump::Record::Recorded, walletbump::Record::Recorded,
-            walletbump::Record::AbsentAtObservation, walletbump::Record::AbsentAtObservation, walletbump::Record::Unknown};
+            walletbump::Record::NotFound, walletbump::Record::NotFound, walletbump::Record::Unknown};
         const walletbump::Submission expected_submission[] = {walletbump::Submission::Mempool, walletbump::Submission::Confirmed,
             walletbump::Submission::NotInMempool, walletbump::Submission::Conflicted, walletbump::Submission::Abandoned,
             walletbump::Submission::Unknown, walletbump::Submission::Unknown, walletbump::Submission::Unknown};

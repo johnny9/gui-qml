@@ -1,7 +1,7 @@
 // Copyright (c) 2026 The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
-#include <qml/models/requestdeletecontroller.h>
+#include <qml/models/paymentrequestdeletecontroller.h>
 #include <test/mocks/receiveeditortest.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
@@ -9,12 +9,12 @@
 
 namespace {
 struct Fixture {
-    ReceiveEditorPorts ports;
+    ReceiveEditorCallbacks ports;
     std::unique_ptr<WalletReceiveModel> receive{std::make_unique<WalletReceiveModel>(2, ports.all())};
     Fixture() { ports.drain(); }
     ~Fixture() { receive.reset(); ports.drain(); QVERIFY(ports.quiescent()); }
     void ready() { QVERIFY(receive->ensureAddress()); ports.drain(); QVERIFY(receive->reservation()->available()); QVERIFY(receive->editor()->canSave()); }
-    std::unique_ptr<RequestOpenOperation> open(const QString& id) { return std::unique_ptr<RequestOpenOperation>{receive->openRequest(id, nullptr)}; }
+    std::unique_ptr<PaymentRequestOpenOperation> open(const QString& id) { return std::unique_ptr<PaymentRequestOpenOperation>{receive->openRequest(id, nullptr)}; }
     void discardClose()
     {
         ports.drain(); QVERIFY(receive->editor()->closePrompt());
@@ -31,7 +31,7 @@ private Q_SLOTS:
         const auto creation = f.receive->editor()->editorId(); QObject view;
         auto* sharing = f.receive->sharingRequest("17", &view); QVERIFY(sharing); sharing->setActive(true); f.ports.drain();
         QVERIFY(sharing->canCopyUri());
-        auto operation = std::unique_ptr<ShareOperationModel>{sharing->copyUri()}; f.ports.drain();
+        auto operation = std::unique_ptr<ShareOperation>{sharing->copyUri()}; f.ports.drain();
         QVERIFY(operation->result().performed); QCOMPARE(operation->result().requestId, QStringLiteral("17"));
         QCOMPARE(f.ports.clipboard, 1); QCOMPARE(f.ports.writes, 0);
         QCOMPARE(f.receive->editor()->editorId(), creation); QCOMPARE(f.receive->editor()->message()->text(), QStringLiteral("Unrelated unsaved creation draft"));
@@ -41,10 +41,10 @@ private Q_SLOTS:
     {
         Fixture f; QObject view;
         auto* sharing = f.receive->sharingRequest("17", &view); QVERIFY(sharing); sharing->setActive(true); f.ports.drain();
-        auto operation = std::unique_ptr<ShareOperationModel>{sharing->copyUri()};
+        auto operation = std::unique_ptr<ShareOperation>{sharing->copyUri()};
         f.ports.execution.drain(); // Hold GUI delivery after source preparation.
         f.ports.useSaved(17); f.receive->refresh(); f.ports.drain();
-        QVERIFY(!operation->result().performed); QVERIFY(!operation->result().admitted);
+        QVERIFY(!operation->result().performed); QVERIFY(!operation->result().accepted);
         QCOMPARE(f.ports.clipboard, 0); QCOMPARE(operation->result().requestId, QStringLiteral("17"));
         QVERIFY(!sharing->canCopyUri()); QVERIFY(!sharing->canCopyQr());
     }
@@ -53,7 +53,7 @@ private Q_SLOTS:
         Fixture f; QObject view;
         auto second = f.ports.records.at(17); second.id = 29; second.address = "another-original-address"; f.ports.records.emplace(29, second);
         auto* first = f.receive->sharingRequest("17", &view); QVERIFY(first); first->setActive(true); f.ports.drain();
-        auto operation = std::unique_ptr<ShareOperationModel>{first->copyUri()}; f.ports.execution.drain();
+        auto operation = std::unique_ptr<ShareOperation>{first->copyUri()}; f.ports.execution.drain();
         auto* successor = f.receive->sharingRequest("29", &view); QVERIFY(successor); QVERIFY(successor != first);
         successor->setActive(true); f.ports.drain();
         QCOMPARE(first->phase(), RequestSharingModel::Closed); QVERIFY(!operation->result().performed);
@@ -67,7 +67,7 @@ private Q_SLOTS:
         f.ports.execution.drain(); f.ports.publish();
         // The source read is known, but the newly created facade has not yet
         // consumed its own Domain projection. A modal cannot consume it yet.
-        QVERIFY(open->pending()); f.ports.drain(); QCOMPARE(open->state(), RequestOpenOperation::State::Opened);
+        QVERIFY(open->pending()); f.ports.drain(); QCOMPARE(open->state(), PaymentRequestOpenOperation::State::Opened);
         auto* editor = open->editor(); QVERIFY(editor);
         QCOMPARE(editor->requestId(), QStringLiteral("17")); QCOMPARE(editor->phase(), PaymentRequestEditorModel::Editing);
         QCOMPARE(editor->message()->text(), QStringLiteral("original message")); QCOMPARE(f.ports.writes, 0);
@@ -78,7 +78,7 @@ private Q_SLOTS:
         const auto open = f.open("17"); QVERIFY(open);
         f.ports.execution.drain(); // Hold the old source's GUI delivery.
         f.ports.records.at(17).current = true; f.ports.epoch->advance(); f.receive->refresh();
-        f.ports.drain(); QCOMPARE(open->state(), RequestOpenOperation::State::Opened);
+        f.ports.drain(); QCOMPARE(open->state(), PaymentRequestOpenOperation::State::Opened);
         QCOMPARE(f.ports.writes, 0); QCOMPARE(f.ports.generations, 0);
     }
     void blankDraftReplacementDoesNotInventAnUnsavedFieldsQuestion()
@@ -92,16 +92,16 @@ private Q_SLOTS:
     {
         Fixture f; f.ports.records.at(17).current = false;
         auto first = f.open("17"); QVERIFY(first); f.ports.drain();
-        first->cancel(); QCOMPARE(first->state(), RequestOpenOperation::State::Cancelled);
+        first->cancel(); QCOMPARE(first->state(), PaymentRequestOpenOperation::State::Cancelled);
         const auto second = f.open("17"); QVERIFY(second); QVERIFY(second->pending());
         first->cancel(); first.reset(); f.ports.drain(); QVERIFY(second->pending());
         f.ports.records.at(17).current = true; f.receive->refresh(); f.ports.drain();
-        QCOMPARE(second->state(), RequestOpenOperation::State::Opened); QCOMPARE(f.ports.writes, 0);
+        QCOMPARE(second->state(), PaymentRequestOpenOperation::State::Opened); QCOMPARE(f.ports.writes, 0);
     }
     void aRefusedDeleteReportsWhy()
     {
-        Fixture f; RequestDeleteController deletion; deletion.setReceive(f.receive.get());
-        QSignalSpy changed{&deletion, &RequestDeleteController::changed};
+        Fixture f; PaymentRequestDeleteController deletion; deletion.setReceive(f.receive.get());
+        QSignalSpy changed{&deletion, &PaymentRequestDeleteController::changed};
         QVERIFY(!deletion.request(QStringLiteral("not-an-id")));
         QVERIFY(deletion.failed()); QVERIFY(!deletion.asking()); QVERIFY(!deletion.error().isEmpty()); QVERIFY(changed.count() > 0);
         deletion.dismiss(); QVERIFY(!deletion.failed()); QVERIFY(deletion.error().isEmpty());
@@ -112,7 +112,7 @@ private Q_SLOTS:
         QVERIFY(!deletion.request(QStringLiteral("17")));
         QVERIFY(deletion.failed()); QCOMPARE(deletion.error(), reason);
         deletion.reset(); QVERIFY(!deletion.failed());
-        for (const auto& editor : open) if (editor) editor->retire();
+        for (const auto& editor : open) if (editor) editor->dispose();
         f.ports.drain();
     }
     void aDeletedOpenStopsAndAllowsTheNextOne()
@@ -123,7 +123,7 @@ private Q_SLOTS:
         first.reset();
         const auto second = f.open("17"); QVERIFY(second);
         f.ports.records.at(17).current = true; f.receive->refresh(); f.ports.drain();
-        QCOMPARE(second->state(), RequestOpenOperation::State::Opened);
+        QCOMPARE(second->state(), PaymentRequestOpenOperation::State::Opened);
     }
     void rejectedTypeDisarmsThePreviouslyDisplayedReservationImmediately()
     {
@@ -228,7 +228,7 @@ private Q_SLOTS:
         QVERIFY(f.receive->ensureAddress()); f.ports.drain();
         auto* reservation = f.receive->reservation(); QVERIFY(reservation->prompt());
         QPointer<ReceiveAuthorizationPrompt> old{reservation->prompt()}; QVERIFY(!old->errorText().isEmpty());
-        old->cancel(); f.ports.drain(); QCOMPARE(reservation->phase(), ReceiveReservationModel::Cancelled); QVERIFY(reservation->error().message.isEmpty());
+        old->cancel(); f.ports.drain(); QCOMPARE(reservation->phase(), AddressReservationModel::Cancelled); QVERIFY(reservation->error().message.isEmpty());
         QVERIFY(!f.receive->ensureAddress()); f.ports.drain(); QCOMPARE(f.ports.generations, 0); QCOMPARE(f.ports.authorizations, 0);
         if (old) old->answer("stale answer");
         f.ports.drain(); QCOMPARE(f.ports.authorizations, 0);
@@ -245,7 +245,7 @@ private Q_SLOTS:
     void failedOpenDoesNotPublishAPhantomEditor()
     {
         Fixture f; f.ports.records.erase(17); const auto open = f.open("17"); QVERIFY(open); f.ports.drain();
-        QCOMPARE(open->state(), RequestOpenOperation::State::Failed); QVERIFY(!open->editor());
+        QCOMPARE(open->state(), PaymentRequestOpenOperation::State::Failed); QVERIFY(!open->editor());
         QVERIFY(!open->error().message.isEmpty()); QCOMPARE(f.ports.writes, 0);
     }
     void requestAgainGuardsBothOriginalModalAndExistingCreationDraft()
@@ -284,7 +284,7 @@ private Q_SLOTS:
         auto* second = f.receive->sharing(saved, &second_view); QVERIFY(second && second != first);
         first->setActive(true); second->setActive(true); f.ports.drain();
         first->setActive(false); QVERIFY(!first->canCopyUri()); QVERIFY(second->canCopyUri());
-        first->retire(); auto* reopened = f.receive->sharing(saved, &first_view);
+        first->close(); auto* reopened = f.receive->sharing(saved, &first_view);
         QVERIFY(reopened && reopened != first); QCOMPARE(reopened->phase(), RequestSharingModel::Inactive);
         reopened->setActive(true); first->setActive(true); f.ports.drain();
         QCOMPARE(first->phase(), RequestSharingModel::Closed); QVERIFY(reopened->canCopyUri()); QVERIFY(second->canCopyUri());

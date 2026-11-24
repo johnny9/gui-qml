@@ -29,7 +29,7 @@ public:
     };
 
     explicit BanListModel(interfaces::Node& node, QObject* parent = nullptr, bool backend_ready = true,
-                          presentation::Post post = {}, Queues queues = {});
+                          guithread::Post post = {}, Queues queues = {});
     ~BanListModel() override;
     void backendInitialized();
 
@@ -51,7 +51,7 @@ Q_SIGNALS:
 
 private:
     void publishCommand();
-    std::shared_ptr<execution::OwnedCommand<bool>> m_unban_command;
+    std::shared_ptr<execution::AsyncCommand<bool>> m_unban_command;
     interfaces::Node& m_node;
     bool m_backend_ready;
 };

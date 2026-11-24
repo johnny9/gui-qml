@@ -6,10 +6,10 @@
 #define BITCOIN_QML_TEST_MOCKS_RECEIVEREQUESTTEST_H
 
 #include <qml/models/paymentrequesteditormodel.h>
-#include <qml/models/receiptreconciliationmodel.h>
-#include <qml/models/receivereservationmodel.h>
+#include <qml/models/receivedpaymentsmodel.h>
+#include <qml/models/addressreservationmodel.h>
 #include <qml/models/receiverequestoperation.h>
-#include <qml/models/walletqmlmodel.h>
+#include <qml/models/walletmodel.h>
 #include <qml/models/walletreceivemodel.h>
 
 #include <QPointer>
@@ -41,7 +41,7 @@ struct SavedTypedRequest {
 
 //! Fills and saves the wallet's receive editor, as the Receive page does, then
 //! starts a fresh request so later saves get their own address.
-inline std::optional<SavedTypedRequest> SaveTypedRequest(WalletQmlModel& wallet,
+inline std::optional<SavedTypedRequest> SaveTypedRequest(WalletModel& wallet,
     const std::function<void(PaymentRequestEditorModel&)>& fill = {}, int timeout_ms = 30'000)
 {
     auto* receive = wallet.receive();
@@ -54,7 +54,7 @@ inline std::optional<SavedTypedRequest> SaveTypedRequest(WalletQmlModel& wallet,
         } else {
             const auto result = editor->saveResult();
             qWarning() << "SaveTypedRequest stopped at" << step << "busy" << editor->busy() << "canSave" << editor->canSave()
-                       << "reconciling" << wallet.receiveRequestReconciliationPending() << "result" << result.present
+                       << "reconciling" << wallet.receiveRequestRefreshPending() << "result" << result.present
                        << result.requestSaved << result.error << result.errorText << "editor error" << editor->error().code
                        << editor->error().message;
         }
@@ -69,7 +69,7 @@ inline std::optional<SavedTypedRequest> SaveTypedRequest(WalletQmlModel& wallet,
     // The store refuses a save with Checking while it reconciles a wallet
     // notification; the user saves again once it is done.
     for (int attempt{0}; attempt < 5; ++attempt) {
-        if (!QTest::qWaitFor([&] { return !editor || (!wallet.receiveRequestReconciliationPending() && editor->canSave()); }, timeout_ms) || !editor) return fail("can save");
+        if (!QTest::qWaitFor([&] { return !editor || (!wallet.receiveRequestRefreshPending() && editor->canSave()); }, timeout_ms) || !editor) return fail("can save");
         editor->save();
         if (!QTest::qWaitFor([&] { return !editor || (!editor->busy() && (editor->saveResult().requestSaved || !editor->saveResult().errorText.isEmpty() ||
                 editor->error().code != TextEditError::None)); }, timeout_ms) || !editor) return fail("save");
@@ -97,14 +97,14 @@ inline bool SaveTypedEdit(PaymentRequestEditorModel& editor, int timeout_ms = 30
 }
 
 //! Opens saved request \p id in its own editor, as a request detail does.
-inline QPointer<PaymentRequestEditorModel> OpenTypedRequest(WalletQmlModel& wallet, const QString& id, int timeout_ms = 30'000)
+inline QPointer<PaymentRequestEditorModel> OpenTypedRequest(WalletModel& wallet, const QString& id, int timeout_ms = 30'000)
 {
     auto* receive = wallet.receive();
     if (!receive) return {};
     QObject owner;
-    const QPointer<RequestOpenOperation> operation{receive->openRequest(id, &owner)};
+    const QPointer<PaymentRequestOpenOperation> operation{receive->openRequest(id, &owner)};
     if (!operation || !QTest::qWaitFor([&] { return !operation || !operation->pending(); }, timeout_ms) || !operation) return {};
-    return operation->state() == RequestOpenOperation::State::Opened ? operation->editor() : nullptr;
+    return operation->state() == PaymentRequestOpenOperation::State::Opened ? operation->editor() : nullptr;
 }
 
 #endif // BITCOIN_QML_TEST_MOCKS_RECEIVEREQUESTTEST_H

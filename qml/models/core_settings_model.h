@@ -6,7 +6,7 @@
 #define BITCOIN_QML_MODELS_CORE_SETTINGS_MODEL_H
 
 #include <qml/core_settings.h>
-#include <qml/ownedwork.h>
+#include <qml/taskledger.h>
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -21,14 +21,8 @@
 #include <functional>
 #include <utility>
 
-class ArgsManager;
-
-namespace interfaces {
-class Node;
-} // namespace interfaces
-
 class CoreSettingsModel;
-struct CoreSettingsProjection;
+struct CoreSettingsSnapshot;
 class CoreProxyDraft;
 
 class CoreSettingEntryModel : public QObject
@@ -41,7 +35,6 @@ class CoreSettingEntryModel : public QObject
     Q_PROPERTY(QVariantMap status READ status NOTIFY statusChanged)
     Q_PROPERTY(bool canEdit READ canEdit NOTIFY statusChanged)
     Q_PROPERTY(QString infoText READ infoText NOTIFY statusChanged)
-    Q_PROPERTY(bool createsGuiOverride READ createsGuiOverride NOTIFY statusChanged)
 
 public:
     CoreSettingEntryModel(QString key, CoreSettingsModel& model, QObject* parent = nullptr);
@@ -58,7 +51,7 @@ public:
     QString infoText() const;
     bool createsGuiOverride() const;
 
-    Q_INVOKABLE quint64 requestAddress(const QString& address);
+    quint64 requestAddress(const QString& address);
     Q_INVOKABLE QString defaultAddress() const;
 
 Q_SIGNALS:
@@ -75,14 +68,12 @@ private:
 class CoreSettingsModel : public QObject
 {
     Q_OBJECT
-    Q_PROPERTY(QVariantMap statuses READ statuses NOTIFY statusesChanged)
     Q_PROPERTY(bool pending READ pending NOTIFY operationChanged)
     Q_PROPERTY(QString error READ error NOTIFY operationChanged)
     Q_PROPERTY(StorageChoice storageChoice READ storageChoice NOTIFY operationChanged)
     Q_PROPERTY(bool showCustomStorage READ showCustomStorage NOTIFY operationChanged)
     Q_PROPERTY(QString customStorageDescription READ customStorageDescription NOTIFY operationChanged)
     Q_PROPERTY(int customStorageSizeGB READ customStorageSizeGB NOTIFY operationChanged)
-    Q_PROPERTY(quint64 operationId READ operationId NOTIFY operationChanged)
     Q_PROPERTY(OperationState operationState READ operationState NOTIFY operationChanged)
 public:
     enum StorageChoice {FullStorage,ReducedStorage,CustomStorage};Q_ENUM(StorageChoice)
@@ -92,24 +83,24 @@ public:
     using BeforeChangeHandler=std::function<void(ChangeOrigin)>;
     using AfterChangeHandler=std::function<void(const QmlCoreSettings::Change&,ChangeOrigin)>;
     using Completion=std::function<void(bool)>;
-    struct EffectResult {QString error;std::optional<QmlCoreSettings::Values> values;QVariantMap statuses;std::shared_ptr<const void> presentation;};
+    struct EffectResult {QString error;std::optional<QmlCoreSettings::Values> values;QVariantMap statuses;std::shared_ptr<const void> snapshot;};
     using EffectContext=std::shared_ptr<const void>;
     using Effect = std::function<EffectResult(const QmlCoreSettings::Change&, EffectContext)>;
     void setEffect(Effect effect, std::function<EffectContext()> capture,
                    std::function<void(EffectContext, const EffectResult&)> publish,
                    std::function<void(EffectContext)> abort);
-    using EffectPort=std::function<void(const QmlCoreSettings::Change&,EffectContext,execution::OwnedWork::QueuePost,std::function<void(EffectResult)>,std::function<void(std::exception_ptr)>)>;
-    void setEffectPort(EffectPort effect,std::function<EffectContext()> capture,std::function<void(EffectContext,const EffectResult&)> publish,std::function<void(EffectContext)> abort={}){m_effect=std::move(effect);m_capture_effect=std::move(capture);m_publish_effect=std::move(publish);m_abort_effect=std::move(abort);}
+    using EffectCallback=std::function<void(const QmlCoreSettings::Change&,EffectContext,execution::TaskLedger::QueuePost,std::function<void(EffectResult)>,std::function<void(std::exception_ptr)>)>;
+    void setEffectCallback(EffectCallback effect,std::function<EffectContext()> capture,std::function<void(EffectContext,const EffectResult&)> publish,std::function<void(EffectContext)> abort={}){m_effect=std::move(effect);m_capture_effect=std::move(capture);m_publish_effect=std::move(publish);m_abort_effect=std::move(abort);}
 
     explicit CoreSettingsModel(QObject* parent=nullptr);
-    CoreSettingsModel(QmlCoreSettings::Values values,QmlCoreSettings::StatusProjection statuses={},QObject* parent=nullptr);
+    CoreSettingsModel(QmlCoreSettings::Values values,QmlCoreSettings::StatusSnapshot statuses={},QObject* parent=nullptr);
     ~CoreSettingsModel() override;
-    void configureServices(presentation::Post post, execution::Executor* executor = nullptr, execution::Lane lane = execution::Lane::Core);
+    void configureServices(guithread::Post post, execution::Executor* executor = nullptr, execution::Queue queue_kind = execution::Queue::Core);
     void close();
     void whenEffectsDrained(std::function<void()> done){if(m_work)m_work->close(std::move(done));else if(done)done();}
     void whenEffectQueuesDrained(std::function<void()> done) { m_work->whenQueuesDrained(std::move(done)); }
-    bool presentationOpen() const {return !m_stopping;}
-    void setAdmissionReady(bool ready);
+    bool uiOpen() const {return !m_stopping;}
+    void setReadyToStart(bool ready);
     bool pending() const {return m_pending!=0;}
     QString error() const {return m_error;}
     quint64 operationId() const {return m_next;}
@@ -134,7 +125,7 @@ public:
     void clearTouched(const QString& name);
     void clearTouchedSettings();
     void setTouchedSettings(const QSet<QString>& touched);
-    void setStatuses(const QmlCoreSettings::StatusProjection& statuses);
+    void setStatuses(const QmlCoreSettings::StatusSnapshot& statuses);
     QString defaultProxyAddress() const;
     QString pruneTargetText()const;
     QString pruneTargetError()const;
@@ -156,39 +147,37 @@ public:
     quint64 changeProxyLocation(const QString& value);
     quint64 changeTorLocation(const QString& value);
     quint64 changePruneRecommendation(bool prune,int size,bool touched,std::optional<quint64> expected_user={});
-    quint64 applyPreviewValuesPreservingTouched(const QmlCoreSettings::Values& values,const QmlCoreSettings::StatusProjection& statuses,
+    quint64 applyPreviewValuesPreservingTouched(const QmlCoreSettings::Values& values,const QmlCoreSettings::StatusSnapshot& statuses,
         Completion completion={},bool reset_touched=false,std::optional<quint64> expected_user={},std::optional<quint64> expected_context={});
     void setBeforeChangeHandler(BeforeChangeHandler handler){m_before_change=std::move(handler);}
     void setAfterChangeHandler(AfterChangeHandler handler){m_after_change=std::move(handler);}
 Q_SIGNALS:
     void statusesChanged();
     void operationChanged();
-    // A follow-up preview can become the latest operation before observers
-    // receive the original user's outcome. Retain that outcome's own ticket.
-    void operationFinished(quint64 ticket, OperationState state);
+    void operationFinished(quint64 operation_id, OperationState state);
 private:
     friend class CoreSettingEntryModel;
     friend class CoreProxyDraft;
     struct State;
     using Mutation=std::function<QmlCoreSettings::Change(QmlCoreSettings::Session&)>;
-    void initializeServices(presentation::Post post, execution::Executor* executor = nullptr, execution::Lane lane = execution::Lane::Core);
+    void initializeServices(guithread::Post post, execution::Executor* executor = nullptr, execution::Queue queue_kind = execution::Queue::Core);
     quint64 mutate(ChangeOrigin origin,Mutation mutation,Completion completion={},std::optional<quint64> expected_user={},std::optional<quint64> expected_context={});
     CoreSettingEntryModel* ensureEntry(const QString& key);
     void notifyChange(const QmlCoreSettings::Change& change);
-    void publishDecision(std::shared_ptr<const CoreSettingsProjection> projection);
+    void publishDecision(std::shared_ptr<const CoreSettingsSnapshot> decision);
     void notifyStatusesChanged();
     QmlCoreSettings::Values m_initial_values;
     QVariantMap m_initial_statuses;
     std::shared_ptr<const char> m_requested_status_identity;
     QSet<QString> m_empty_touched;
     std::shared_ptr<State> m_native;
-    std::shared_ptr<const CoreSettingsProjection> m_projection;
-    presentation::Post m_post;
+    std::shared_ptr<const CoreSettingsSnapshot> m_snapshot;
+    guithread::Post m_post;
     std::shared_ptr<execution::Executor> m_owned_executor;
-    std::unique_ptr<execution::OwnedWork> m_work;
+    std::unique_ptr<execution::TaskLedger> m_work;
     std::shared_ptr<std::atomic<quint64>> m_context{std::make_shared<std::atomic<quint64>>(0)};
     QHash<QString,CoreSettingEntryModel*> m_entries;
-    EffectPort m_effect;
+    EffectCallback m_effect;
     std::function<void(EffectContext)> m_abort_effect;
     std::function<EffectContext()> m_capture_effect;
     std::function<void(EffectContext,const EffectResult&)> m_publish_effect;
@@ -198,7 +187,7 @@ private:
     size_t m_pending{0};
     QString m_error;
     OperationState m_operation_state{Idle};
-    bool m_stopping{false},m_published_values_changed{false},m_admission_ready{true};
+    bool m_stopping{false},m_published_values_changed{false},m_ready_to_start{true};
 };
 
 class CoreProxyDraft : public QObject
@@ -217,7 +206,6 @@ class CoreProxyDraft : public QObject
     Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
     Q_PROPERTY(bool canApply READ canApply NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
-    Q_PROPERTY(quint64 operationId READ operationId NOTIFY changed)
     Q_PROPERTY(CoreSettingsModel::OperationState operationState READ operationState NOTIFY changed)
 public:
     explicit CoreProxyDraft(QObject* parent=nullptr);
@@ -236,7 +224,7 @@ public:
     bool pending() const{return m_pending;}
     bool ready() const{return m_ready;}
     bool dirty() const{return m_dirty;}
-    bool canApply() const{return m_source&&m_source->presentationOpen()&&!m_source->pending()&&m_ready&&!m_pending&&m_valid&&m_operation_state!=CoreSettingsModel::Pending;}
+    bool canApply() const{return m_source&&m_source->uiOpen()&&!m_source->pending()&&m_ready&&!m_pending&&m_valid&&m_operation_state!=CoreSettingsModel::Pending;}
     QString error() const{return m_error;}
     quint64 operationId() const{return m_operation_id;}
     CoreSettingsModel::OperationState operationState() const{return m_operation_state;}

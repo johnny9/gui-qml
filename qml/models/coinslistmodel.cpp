@@ -2,9 +2,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/coinslistmodel.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/bitcoinamount.h>
-#include <qml/models/walletqmlmodel.h>
+#include <qml/models/walletmodel.h>
 #include <qml/retainedvalue.h>
 #include <key_io.h>
 #include <script/solver.h>
@@ -42,7 +42,6 @@ struct CoinsListModel::View {
     coinselection::InputMode input_mode{coinselection::InputMode::Automatic};
     int count{0}, locked_count{0}, missing_selected_coins{0};
     qint64 total{0}, locked_total{0}, selected_total{0}, min{0}, max{0};
-    QString selected_text;
     bool read_failed{false};
 };
 
@@ -183,7 +182,7 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
         std::shared_ptr<const walletopening::Session::Action> action;
         std::vector<COutPoint> targets;
         std::vector<LockItemOutcome> items;
-        std::shared_ptr<const Selection> marks_at_admission;
+        std::shared_ptr<const Selection> marks_at_start;
         Selection changed, selected_after;
         size_t cursor{0}, requested{0};
         bool locked{false}, failed{false}, uncertain{false}, already_locked{false};
@@ -192,7 +191,7 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
     const std::shared_ptr<walletopening::Session> opening;
     std::shared_ptr<Input> input{std::make_shared<Input>()};
     std::shared_ptr<execution::SnapshotQuery<std::shared_ptr<const Native>>> native_query;
-    std::shared_ptr<execution::SnapshotQuery<std::shared_ptr<const View>>> projection;
+    std::shared_ptr<execution::SnapshotQuery<std::shared_ptr<const View>>> view_query;
     std::shared_ptr<const Native> native;
     std::unique_ptr<coinselection::Session> session;
     std::shared_ptr<std::atomic<quint64>> selection_epoch{std::make_shared<std::atomic<quint64>>(0)};
@@ -236,10 +235,10 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
                 if (!value) throw std::runtime_error{"Coin snapshot cleanup could not be reserved"};
                 return std::shared_ptr<const Native>{std::move(value)};
             }, [weak] { if (const auto self = weak.lock()) self->consumeNative(); },
-            opening->observationPost());
-        projection = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const View>>>(
+            opening->statusPost());
+        view_query = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const View>>>(
             [weak] { if (const auto self = weak.lock()) return self->build(); return std::shared_ptr<const View>{}; },
-            std::move(notify), opening->observationPost(execution::Lane::Domain));
+            std::move(notify), opening->statusPost(execution::Queue::Domain));
     }
     void consumeNative() {
         const auto result = native_query->take(); if (!result) return;
@@ -248,19 +247,19 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
             const auto value = *result->snapshot;
             if (value->lock_revision != lock_revision->load()) { native_query->request(); return; }
             native = value;
-            // A missing selected input is an explicit reconciliation state.
+            // A missing selected input is an explicit recheck state.
             // Keep the user's Manual intent until they choose a replacement
             // or explicitly switch back to Automatic.
             Selection spendable;
             for (const auto& coin : native->coins) if (!coin.locked) spendable.insert(coin.outpoint);
-            session->reconcileCatalog(spendable);
+            session->recheckWalletList(spendable);
             session->retainMarks(native->outpoints);
             // Spendability belongs to this native inventory, independently of
             // a newer selection intent. Never expose new rows while Apply
-            // would still reconcile them against an older catalog.
-            if (native->selection_revision != session->revision()) { native_query->request(); projection->request(); return; }
+            // would still recheck them against an older wallet list.
+            if (native->selection_revision != session->revision()) { native_query->request(); view_query->request(); return; }
         }
-        projection->request();
+        view_query->request();
     }
     std::shared_ptr<const View> build() {
         if (!native) { if (read_failed) throw std::runtime_error{"Wallet coins could not be read"}; return {}; }
@@ -309,14 +308,13 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
                 value.last = row + 1 == view->rows.size() || view->rows[row + 1].group != value.group;
                 view->by_id.emplace(value.id, row);
             }
-            view->selected_text = BitcoinAmount::satsToBtcString(view->selected_total);
             return view;
         });
         if (!result) throw std::runtime_error{"Coin view cleanup could not be reserved"};
         return result;
     }
     template <typename Value, typename Work>
-    execution::SubmitResult submitCommand(execution::OwnedCommand<Value>& operation, Work work)
+    execution::SubmitResult submitCommand(execution::AsyncCommand<Value>& operation, Work work)
     {
 
         return operation.startWith([&](auto done, auto failed) {
@@ -324,29 +322,29 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
         });
     }
     SelectionResult select(std::optional<COutPoint> outpoint, SelectionMode mode, const std::shared_ptr<const Selection>& replacement) {
-        auto intent = coinselection::Session::Intent::Toggle;
+        auto intent = coinselection::Session::Action::Toggle;
         switch (mode) {
-        case SelectionMode::Unselect: intent = coinselection::Session::Intent::Unselect; break;
-        case SelectionMode::Select: intent = coinselection::Session::Intent::Select; break;
-        case SelectionMode::Toggle: intent = coinselection::Session::Intent::Toggle; break;
-        case SelectionMode::Replace: intent = coinselection::Session::Intent::Replace; break;
-        case SelectionMode::Begin: intent = coinselection::Session::Intent::Begin; break;
-        case SelectionMode::Cancel: intent = coinselection::Session::Intent::Cancel; break;
-        case SelectionMode::Apply: intent = coinselection::Session::Intent::Apply; break;
-        case SelectionMode::AutomaticInputs: intent = coinselection::Session::Intent::ChooseAutomatic; break;
-        case SelectionMode::ManualInputs: intent = coinselection::Session::Intent::ChooseManual; break;
+        case SelectionMode::Unselect: intent = coinselection::Session::Action::Unselect; break;
+        case SelectionMode::Select: intent = coinselection::Session::Action::Select; break;
+        case SelectionMode::Toggle: intent = coinselection::Session::Action::Toggle; break;
+        case SelectionMode::Replace: intent = coinselection::Session::Action::Replace; break;
+        case SelectionMode::Begin: intent = coinselection::Session::Action::Begin; break;
+        case SelectionMode::Cancel: intent = coinselection::Session::Action::Cancel; break;
+        case SelectionMode::Apply: intent = coinselection::Session::Action::Apply; break;
+        case SelectionMode::AutomaticInputs: intent = coinselection::Session::Action::ChooseAutomatic; break;
+        case SelectionMode::ManualInputs: intent = coinselection::Session::Action::ChooseManual; break;
         }
         const auto result = session->apply(intent, outpoint, replacement);
         if (result.changed) {
             selection_epoch->store(result.revision);
-            try { projection->request(); } catch (...) { read_failed = true; }
+            try { view_query->request(); } catch (...) { read_failed = true; }
         }
         return {result.selection, result.revision, result.failed, result.mode, session->editing()};
     }
     MarkOutcome mark(std::optional<COutPoint> outpoint) {
         const auto change = session->toggleMark(outpoint);
         if (change.failed) return {change.marks, change.revision, true};
-        try { projection->request(); } catch (...) { read_failed = true; }
+        try { view_query->request(); } catch (...) { read_failed = true; }
         return {change.marks, change.revision, false};
     }
     void enqueueLock(std::shared_ptr<const walletopening::Session::Action> action, const QStringList& ids, bool locked, std::function<void(LockResult)> done, bool marked = false) {
@@ -355,7 +353,7 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
             const auto marks = session->marks();
             if (marked) {
                 next->requested = marks ? marks->size() : 0;
-                next->marks_at_admission = marks;
+                next->marks_at_start = marks;
                 if (!marks || marks->empty()) { next->failed = true; return next; }
                 for (const auto& target : *marks) {
                     const QString id = QString::fromStdString(target.hash.GetHex()) + ":" + QString::number(target.n);
@@ -397,7 +395,7 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
             return;
         }
         locks.push_back(std::move(job)); ++*lock_revision;
-        if (marked) { session->toggleMark(); try { projection->request(); } catch (...) { read_failed = true; } }
+        if (marked) { session->toggleMark(); try { view_query->request(); } catch (...) { read_failed = true; } }
         if (locks.size() == 1) lockChunk();
     }
     void lockChunk() {
@@ -405,17 +403,13 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
         const auto self = shared_from_this(); const auto job = locks.front();
         if (job->failed || job->cursor == job->targets.size()) { finishLock(); continue; }
         const auto begin = job->cursor, end = std::min(begin + 32, job->targets.size());
-        const auto admitted = opening->perform(job->action, [job, begin, end](interfaces::Wallet& wallet) {
+        const auto accepted = opening->perform(job->action, [job, begin, end](interfaces::Wallet& wallet) {
             Chunk result;
             result.items.reserve(end - begin);
             for (auto i = begin; i < end; ++i) {
                 auto item = job->items[i];
                 try {
                     const auto& target = job->targets[i];
-                    // A displayed row is not an action precondition. Query the
-                    // original public wallet immediately before locking; the
-                    // captured output may have been spent since enumeration.
-                    // Unlock must still be able to clear an obsolete lock.
                     if (job->locked) {
                         bool available{false}, already_locked{false};
                         try {
@@ -459,7 +453,7 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
             for (auto i = begin; i < end; ++i) job->items[i].state = LockItemOutcome::State::Unknown;
             job->cursor = end; job->uncertain = true; self->finishLock(); self->lockChunk();
         });
-        if(admitted)return;
+        if(accepted)return;
         job->failed = true; finishLock();
         }
     }
@@ -467,10 +461,10 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
         const auto job = locks.front();
         // A moved-from std::function may retain its inline callable (libc++).
         // Clear the job before publishing an outcome that aliases its values,
-        // otherwise its completion can keep that same cleanup lease alive.
+        // otherwise its completion can keep that same cleanup hold alive.
         auto done = std::exchange(job->done, {});
         Selection restore;
-        if (job->marks_at_admission) for (const auto& item : job->items) {
+        if (job->marks_at_start) for (const auto& item : job->items) {
             if (item.state != LockItemOutcome::State::Changed && !item.coin_id.isEmpty()) restore.insert(item.outpoint);
         }
         const auto prior_selection_revision = session->revision();
@@ -489,49 +483,49 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
     }
 };
 
-struct CoinsListModel::Retired {
+struct CoinsListModel::Disposed {
     std::shared_ptr<Backend> backend;
     std::shared_ptr<Rows> rows;
     std::shared_ptr<const View> target, published;
     std::shared_ptr<const Selection> selected;
     std::deque<LockCommand> locks;
-    std::deque<std::shared_ptr<execution::OwnedCommand<MarkOutcome>>> marks;
-    std::deque<std::shared_ptr<execution::OwnedCommand<SelectionResult>>> selections;
-    std::shared_ptr<execution::OwnedCommand<LockResult>> last_lock;
-    std::shared_ptr<execution::OwnedCommand<SelectionResult>> last_selection;
+    std::deque<std::shared_ptr<execution::AsyncCommand<MarkOutcome>>> marks;
+    std::deque<std::shared_ptr<execution::AsyncCommand<SelectionResult>>> selections;
+    std::shared_ptr<execution::AsyncCommand<LockResult>> last_lock;
+    std::shared_ptr<execution::AsyncCommand<SelectionResult>> last_selection;
 };
 
-CoinsListModel::CoinsListModel(WalletQmlModel* parent) : QAbstractListModel(parent), m_wallet_model(parent)
+CoinsListModel::CoinsListModel(WalletModel* parent) : QAbstractListModel(parent), m_wallet_model(parent)
 {
     if (parent) {
-        connect(parent, &WalletQmlModel::transactionChanged, this, &CoinsListModel::update);
-        connect(parent, &WalletQmlModel::addressListChanged, this, &CoinsListModel::update);
-        connect(parent, &WalletQmlModel::walletContentsChanged, this, &CoinsListModel::update);
+        connect(parent, &WalletModel::transactionChanged, this, &CoinsListModel::update);
+        connect(parent, &WalletModel::addressListChanged, this, &CoinsListModel::update);
+        connect(parent, &WalletModel::walletContentsChanged, this, &CoinsListModel::update);
     }
 }
-CoinsListModel::~CoinsListModel() { close(); retireValues(); }
-void CoinsListModel::setOpening(std::shared_ptr<walletopening::Session> opening, presentation::Post post)
+CoinsListModel::~CoinsListModel() { close(); cleanupValues(); }
+void CoinsListModel::setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post)
 {
     if (m_stopping || !opening || (m_opening && m_opening != opening) || m_backend) return;
     m_opening = std::move(opening); m_post = std::move(post);
     const auto setup = ++m_setup_revision;
     const QPointer<CoinsListModel> observer{this};
-    if (!m_post) m_post = presentation::QueuedPost();
-    const auto original_opening = m_opening;
-    const auto current = [observer, setup, original_opening] {
+    if (!m_post) m_post = guithread::QueuedPost();
+    const auto session = m_opening;
+    const auto current = [observer, setup, session] {
         return observer && !observer->m_stopping && observer->m_setup_revision == setup &&
-            observer->m_opening == original_opening;
+            observer->m_opening == session;
     };
     try {
-        auto retired = walletopening::RetainValues<Retired>(original_opening, [] { return std::make_unique<Retired>(); });
-        if (!retired) throw std::runtime_error{"Coin retirement cleanup could not be reserved"};
-        auto rows = walletopening::RetainValues<Rows>(original_opening, [] { return std::make_unique<Rows>(); });
-        if (!rows) throw std::runtime_error{"Coin presentation cleanup could not be reserved"};
-        auto backend = std::make_shared<Backend>(original_opening);
+        auto disposed = walletopening::RetainValues<Disposed>(session, [] { return std::make_unique<Disposed>(); });
+        if (!disposed) throw std::runtime_error{"Coin cleanup could not be reserved"};
+        auto rows = walletopening::RetainValues<Rows>(session, [] { return std::make_unique<Rows>(); });
+        if (!rows) throw std::runtime_error{"Coin display cleanup could not be reserved"};
+        auto backend = std::make_shared<Backend>(session);
         backend->start([post = m_post, observer, setup] {
             post([observer, setup] { if (observer && observer->m_setup_revision == setup) observer->publishView(); });
         });
-        m_retired = std::move(retired); m_rows = std::move(rows); m_backend = std::move(backend);
+        m_stopped = std::move(disposed); m_rows = std::move(rows); m_backend = std::move(backend);
         m_selection = m_backend->session->selection();
         rebuildView(); if (!current()) return;
         update();
@@ -544,24 +538,22 @@ void CoinsListModel::setOpening(std::shared_ptr<walletopening::Session> opening,
 void CoinsListModel::close()
 {
     if (m_stopping) return;
-    m_stopping = true; ++m_reconcile_turn;
+    m_stopping = true; ++m_recheck_turn;
     if (m_backend) {
         if (m_backend->native_query) m_backend->native_query->close();
-        if (m_backend->projection) m_backend->projection->close();
+        if (m_backend->view_query) m_backend->view_query->close();
     }
-    if (!m_changing_rows) retireValues();
+    if (!m_changing_rows) cleanupValues();
 }
-void CoinsListModel::retireValues()
+void CoinsListModel::cleanupValues()
 {
-    if (auto retired = std::move(m_retired)) {
-        retired->backend = std::move(m_backend); retired->rows = std::move(m_rows);
-        retired->target = std::move(m_target); retired->published = std::move(m_published_view);
-        retired->selected = std::move(m_selection);
-        retired->locks = std::move(m_lock_commands); retired->marks = std::move(m_mark_operations);
-        retired->selections = std::move(m_selection_operations);
-        retired->last_lock = std::move(m_last_lock); retired->last_selection = std::move(m_last_selection);
-        // Final container and observation destruction runs on reserved Native
-        // cleanup. Accepted actions retain their original backend independently.
+    if (auto disposed = std::move(m_stopped)) {
+        disposed->backend = std::move(m_backend); disposed->rows = std::move(m_rows);
+        disposed->target = std::move(m_target); disposed->published = std::move(m_published_view);
+        disposed->selected = std::move(m_selection);
+        disposed->locks = std::move(m_lock_commands); disposed->marks = std::move(m_mark_operations);
+        disposed->selections = std::move(m_selection_operations);
+        disposed->last_lock = std::move(m_last_lock); disposed->last_selection = std::move(m_last_selection);
     }
 }
 int CoinsListModel::rowCount(const QModelIndex& parent) const { return parent.isValid() || !m_rows ? 0 : m_rows->count(); }
@@ -603,11 +595,11 @@ void CoinsListModel::update()
 void CoinsListModel::rebuildView()
 {
     if (m_stopping || !m_backend) return;
-    ++m_reconcile_turn; m_target.reset();
+    ++m_recheck_turn; m_target.reset();
     Controls controls{m_search, m_sort, m_filter, m_group, m_min_amount, m_max_amount, m_descending, ++m_view_revision};
     { std::lock_guard lock{m_backend->input->mutex}; m_backend->input->controls = std::move(controls); }
     const QPointer<CoinsListModel> guard{this};
-    const auto query = m_backend->projection;
+    const auto query = m_backend->view_query;
     const auto setup = m_setup_revision, revision = m_view_revision;
     m_loading = true; query->request();
     if (guard && !m_stopping && m_setup_revision == setup && m_view_revision == revision) Q_EMIT viewChanged();
@@ -615,7 +607,7 @@ void CoinsListModel::rebuildView()
 void CoinsListModel::publishView()
 {
     if (m_stopping || !m_backend) return;
-    const auto result = m_backend->projection->take(); if (!result) return;
+    const auto result = m_backend->view_query->take(); if (!result) return;
     const QPointer<CoinsListModel> guard{this};
     const auto value = result->snapshot ? *result->snapshot : std::shared_ptr<const View>{};
     const auto error = result->error || (value && value->read_failed) ? tr("Wallet coins could not be refreshed.") : QString{};
@@ -624,61 +616,61 @@ void CoinsListModel::publishView()
     if (value->controls.revision != m_view_revision || value->selection_revision < m_selection_revision ||
         value->lock_revision != m_backend->lock_revision->load() || value->mark_revision < m_mark_revision) return;
     m_target = value; m_incomplete = true; m_remove_cursor = rowCount() - 1; m_insert_cursor = 0;
-    const auto turn = ++m_reconcile_turn;
-    Q_EMIT viewChanged(); if (!guard || m_stopping || turn != m_reconcile_turn) return;
-    reconcile(turn);
+    const auto turn = ++m_recheck_turn;
+    Q_EMIT viewChanged(); if (!guard || m_stopping || turn != m_recheck_turn) return;
+    recheck(turn);
 }
-void CoinsListModel::reconcile(quint64 turn)
+void CoinsListModel::recheck(quint64 turn)
 {
-    if (m_stopping || m_changing_rows || turn != m_reconcile_turn || !m_target) return;
+    if (m_stopping || m_changing_rows || turn != m_recheck_turn || !m_target) return;
     const QPointer<CoinsListModel> guard{this};
     const auto target = m_target; const auto rows = m_rows;
     if (target->selection_revision < m_selection_revision || target->controls.revision != m_view_revision ||
         target->lock_revision != m_backend->lock_revision->load() || target->mark_revision < m_mark_revision) {
-        m_target.reset(); ++m_reconcile_turn; m_loading = true;
-        m_backend->projection->request(); return;
+        m_target.reset(); ++m_recheck_turn; m_loading = true;
+        m_backend->view_query->request(); return;
     }
-    int budget{32};
-    while (budget > 0 && m_remove_cursor >= 0) {
-        const int row = m_remove_cursor--; --budget;
+    int size_limit{32};
+    while (size_limit > 0 && m_remove_cursor >= 0) {
+        const int row = m_remove_cursor--; --size_limit;
         if (!target->by_id.contains(rows->at(row)->value->id)) {
             m_changing_rows = true; beginRemoveRows({}, row, row); if (!guard) return;
             rows->erase(row); endRemoveRows(); if (!guard) return;
-            m_changing_rows = false; if (m_stopping) { retireValues(); return; }
-            if (turn != m_reconcile_turn) return;
+            m_changing_rows = false; if (m_stopping) { cleanupValues(); return; }
+            if (turn != m_recheck_turn) return;
         }
     }
-    while (budget > 0 && m_remove_cursor < 0 && m_insert_cursor < static_cast<int>(target->rows.size())) {
-        const int row = m_insert_cursor++; --budget;
+    while (size_limit > 0 && m_remove_cursor < 0 && m_insert_cursor < static_cast<int>(target->rows.size())) {
+        const int row = m_insert_cursor++; --size_limit;
         const auto value = std::shared_ptr<const Coin>{target, &target->rows[row]};
         const auto found = rows->by_id.find(value->id);
         if (found == rows->by_id.end()) {
             m_changing_rows = true; beginInsertRows({}, row, row); if (!guard) return;
             rows->add(row, value); endInsertRows(); if (!guard) return;
-            m_changing_rows = false; if (m_stopping) { retireValues(); return; }
-            if (turn != m_reconcile_turn) return;
+            m_changing_rows = false; if (m_stopping) { cleanupValues(); return; }
+            if (turn != m_recheck_turn) return;
         } else {
             const int from = rows->rank(found->second);
             if (from != row) {
                 m_changing_rows = true; beginMoveRows({}, from, from, {}, from < row ? row + 1 : row); if (!guard) return;
                 rows->move(from, row); endMoveRows(); if (!guard) return;
-                m_changing_rows = false; if (m_stopping) { retireValues(); return; }
-                if (turn != m_reconcile_turn) return;
+                m_changing_rows = false; if (m_stopping) { cleanupValues(); return; }
+                if (turn != m_recheck_turn) return;
             }
             auto* node = rows->at(row);
             if (*node->value != *value) {
                 node->value = value; Q_EMIT dataChanged(index(row), index(row));
-                if (!guard || m_stopping || turn != m_reconcile_turn) return;
+                if (!guard || m_stopping || turn != m_recheck_turn) return;
             } else node->value = value;
         }
     }
     if (m_remove_cursor >= 0 || m_insert_cursor < static_cast<int>(target->rows.size())) {
-        try { m_post([guard, turn] { if (guard) guard->reconcile(turn); }); }
-        catch (...) { m_read_error = tr("Coin presentation is waiting for GUI delivery."); Q_EMIT readErrorChanged(); }
+        try { m_post([guard, turn] { if (guard) guard->recheck(turn); }); }
+        catch (...) { m_read_error = tr("Coin list is still updating."); Q_EMIT readErrorChanged(); }
         return;
     }
     if (target->selection_revision < m_selection_revision || target->lock_revision != m_backend->lock_revision->load() || target->mark_revision < m_mark_revision) {
-        m_target.reset(); ++m_reconcile_turn; m_backend->projection->request(); return;
+        m_target.reset(); ++m_recheck_turn; m_backend->view_query->request(); return;
     }
     const bool marks_changed = m_mark_revision != target->mark_revision || m_marked_count != static_cast<int>(target->marks->size());
     m_mark_revision = target->mark_revision; m_marked_count = target->marks->size();
@@ -686,18 +678,17 @@ void CoinsListModel::reconcile(quint64 turn)
         m_input_mode != target->input_mode || m_missing_selected_coins != target->missing_selected_coins;
     m_coin_count = target->count; m_locked_count = target->locked_count;
     m_total = target->total; m_locked_total = target->locked_total; m_selected_total = target->selected_total;
-    m_available_min = target->min; m_available_max = target->max; m_selected_text = target->selected_text;
+    m_available_min = target->min; m_available_max = target->max;
     m_selection = target->selection; m_selection_revision = target->selection_revision;
     m_input_mode = target->input_mode; m_missing_selected_coins = target->missing_selected_coins;
     m_selected_count = m_selection->size(); m_published_view = target; m_target.reset(); m_loading = false; m_incomplete = false;
     if (marks_changed) { Q_EMIT marksChanged(); if (!guard || m_stopping) return; }
     Q_EMIT coinCountChanged(); if (!guard || m_stopping) return;
-    Q_EMIT lockedCoinsCountChanged(); if (!guard || m_stopping) return;
     Q_EMIT selectedCoinsCountChanged(); if (!guard || m_stopping) return;
     if (selection_changed) { Q_EMIT selectionSnapshotChanged(); if (!guard || m_stopping) return; }
     Q_EMIT viewChanged();
 }
-void CoinsListModel::retryPublications()
+void CoinsListModel::retryUpdates()
 {
     if (m_stopping) return;
     const QPointer<CoinsListModel> guard{this};
@@ -705,8 +696,8 @@ void CoinsListModel::retryPublications()
     publishSelections(); if (!guard || m_stopping) return;
     publishMarks(); if (!guard || m_stopping) return;
     publishView(); if (!guard || m_stopping) return;
-    if (m_target) reconcile(m_reconcile_turn);
-    else if (m_incomplete && m_backend) m_backend->projection->request();
+    if (m_target) recheck(m_recheck_turn);
+    else if (m_incomplete && m_backend) m_backend->view_query->request();
 }
 void CoinsListModel::setSearchText(const QString& v) { if (m_search != v) { m_search = v; rebuildView(); } }
 void CoinsListModel::setSortBy(const QString& v) { if ((v == "date" || v == "amount" || v == "label") && m_sort != v) { m_sort = v; rebuildView(); } }
@@ -718,15 +709,15 @@ void CoinsListModel::setMaxAmount(qint64 v) { v = v < 0 ? -1 : v; if (m_max_amou
 quint64 CoinsListModel::selectionCommand(std::optional<COutPoint> outpoint, SelectionMode mode, std::shared_ptr<const Selection> replacement)
 {
     if (m_stopping || !m_backend || !m_opening->available() || m_selection_operations.size() >= 16) return 0;
-    const auto ticket = m_selection_ticket + 1;
+    const auto request_id = m_selection_handle + 1;
     const QPointer<CoinsListModel> guard{this};
-    auto operation = std::make_shared<execution::OwnedCommand<SelectionResult>>(
+    auto operation = std::make_shared<execution::AsyncCommand<SelectionResult>>(
         [post = m_post, guard] { post([guard] { if (guard) guard->publishSelections(); }); });
     if (!m_backend->submitCommand(*operation, [backend = m_backend, outpoint, mode, replacement] { return backend->select(outpoint, mode, replacement); })) {
         m_read_error = tr("Coin selection could not be updated. Try again."); Q_EMIT readErrorChanged(); return 0;
     }
-    m_selection_ticket = ticket; ++m_selection_commands; m_last_selection = operation; m_selection_operations.push_back(std::move(operation));
-    Q_EMIT selectionSnapshotChanged(); return ticket;
+    m_selection_handle = request_id; ++m_selection_commands; m_last_selection = operation; m_selection_operations.push_back(std::move(operation));
+    Q_EMIT selectionSnapshotChanged(); return request_id;
 }
 quint64 CoinsListModel::requestSelectionDelta(const COutPoint& outpoint, bool selected) { return selectionCommand(outpoint, selected ? SelectionMode::Select : SelectionMode::Unselect); }
 quint64 CoinsListModel::requestReplaceSelection(std::shared_ptr<const Selection> replacement) { return selectionCommand({}, SelectionMode::Replace, std::move(replacement)); }
@@ -749,7 +740,6 @@ void CoinsListModel::publishSelections()
     Q_EMIT selectionSnapshotChanged(); if (!guard || m_stopping) return;
     Q_EMIT readErrorChanged();
 }
-void CoinsListModel::refreshSelection() { rebuildView(); }
 void CoinsListModel::toggleCoinSelection(int row)
 {
     if (m_stopping || !m_rows || row < 0 || row >= rowCount()) return;
@@ -777,7 +767,7 @@ bool CoinsListModel::markCommand(std::optional<COutPoint> outpoint)
     if (m_stopping) return false;
     if (!m_backend || !m_opening->available() || m_mark_operations.size() >= 16) return refuseMark(!outpoint);
     const QPointer<CoinsListModel> guard{this};
-    auto operation = std::make_shared<execution::OwnedCommand<MarkOutcome>>(
+    auto operation = std::make_shared<execution::AsyncCommand<MarkOutcome>>(
         [post = m_post, guard] { post([guard] { if (guard) guard->publishMarks(); }); });
     if (!m_backend->submitCommand(*operation, [backend = m_backend, outpoint] { return backend->mark(outpoint); })) return refuseMark(!outpoint);
     m_mark_error.clear(); m_mark_operations.push_back(std::move(operation)); Q_EMIT marksChanged(); return true;
@@ -837,7 +827,7 @@ bool CoinsListModel::lockCoins(const QStringList& ids, bool locked, bool marked)
     if (!m_backend || !m_opening->available() || (!marked && ids.empty()) || m_lock_commands.size() >= 16) return refuse();
     const auto action = m_opening->startAction(); if (!action) return refuse();
     const QPointer<CoinsListModel> guard{this};
-    auto command = std::make_shared<execution::OwnedCommand<LockResult>>(
+    auto command = std::make_shared<execution::AsyncCommand<LockResult>>(
         [post = m_post, guard] { post([guard] { if (guard) guard->publishLocks(); }); });
     if (!command->startWith([opening = m_opening, backend = m_backend, action, ids, locked, marked](auto done, auto failed) {
         return opening->postDomain([backend, action, ids, locked, marked, done = std::move(done), failed = std::move(failed)] {

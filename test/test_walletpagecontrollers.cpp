@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/feebumpcontroller.h>
-#include <qml/models/feebumps.h>
+#include <qml/models/feebumpmodel.h>
 #include <qml/models/walletpagecontroller.h>
 #include <test/qt_test_registry.h>
 
@@ -14,10 +14,10 @@
 #include <memory>
 
 namespace {
-class TestWalletInterface : public WalletInterface
+class TestWalletInterface : public WalletAvailabilityInterface
 {
 public:
-    TestWalletInterface() : WalletInterface(nullptr) {}
+    TestWalletInterface() : WalletAvailabilityInterface(nullptr) {}
     bool available() const override { return true; }
 };
 
@@ -63,14 +63,14 @@ public:
     bool recheck() override { ++rechecks; return true; }
     void discard() override { ++discards; if (!m_committed) set(Idle); }
     void setDisplayUnit(int value) override { unit = value; }
-    void retryPublications() override { ++retries; }
+    void retryUpdates() override { ++retries; }
     void close() override { ++closes; }
 };
 
 struct Wallet {
     bool available{true};
     QList<QPointer<FakeAttempt>> created;
-    std::unique_ptr<FeeBumps> bumps{std::make_unique<FeeBumps>([this] { return available; }, [this](QObject* parent) {
+    std::unique_ptr<FeeBumpModel> bumps{std::make_unique<FeeBumpModel>([this] { return available; }, [this](QObject* parent) {
         auto* attempt = new FakeAttempt(parent); created.append(attempt); return attempt;
     }, nullptr)};
     FakeAttempt* last() const { return created.isEmpty() ? nullptr : created.last().data(); }
@@ -165,7 +165,7 @@ private Q_SLOTS:
         QVERIFY(second->open("b"));
         first.reset(); // "a" is kept, "b" is live.
         wallet.bumps->setDisplayUnit(3);
-        wallet.bumps->retryPublications();
+        wallet.bumps->retryUpdates();
         for (const auto& attempt : wallet.created) { QVERIFY(attempt); QCOMPARE(attempt->unit, 3); QCOMPARE(attempt->retries, 1); }
         wallet.bumps->close();
         for (const auto& attempt : wallet.created) QCOMPARE(attempt->closes, 1);

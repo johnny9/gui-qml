@@ -32,13 +32,13 @@ void Publish() { QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall); 
 
 std::shared_ptr<execution::SerialQueue> QrQueue(execution::Executor& executor)
 {
-    return std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
+    return std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
 }
 
 struct ManualQrWork {
     bool reject{false};
     std::deque<std::function<void()>> turns;
-    execution::Executor executor{[this](execution::Lane, execution::UtilityWorker, std::function<void()> task) {
+    execution::Executor executor{[this](execution::Queue, execution::UtilityWorker, std::function<void()> task) {
         if (reject) return false;
         turns.push_back(std::move(task));
         return true;
@@ -155,13 +155,13 @@ private Q_SLOTS:
         std::deque<std::function<void()>> preferences_gui;
         ManualStartupExecution preferences_transport;
         UiPreferencesNamespace identity; identity.file = directory.filePath(QStringLiteral("preferences.ini"));
-        UiPreferencesStore preferences{&preferences_transport.executor(), execution::Lane::Core,
+        UiPreferencesStore preferences{&preferences_transport.executor(), execution::Queue::Core,
             [&](auto turn) { preferences_gui.push_back(std::move(turn)); }, std::move(identity)};
         const auto settle_preferences = [&] {
             for (int turn = 0; turn < 1024; ++turn) {
                 preferences_transport.drain();
                 if (preferences_gui.empty()) return true;
-                auto publication = std::move(preferences_gui.front()); preferences_gui.pop_front(); publication();
+                auto callback = std::move(preferences_gui.front()); preferences_gui.pop_front(); callback();
             }
             return false;
         };

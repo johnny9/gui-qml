@@ -13,8 +13,8 @@
 
 namespace psbtdocument {
 
-// Pure analysis of captured facts. No wallet, Node, device or file effect is
-// permitted here. Native inspection and the Domain owner share these rules.
+// Pure analysis of captured details. No wallet, Node, device or file effect is
+// permitted here. Native inspection and the backend service share these rules.
 void Qualify(psbtwork::Snapshot& snapshot);
 
 enum class Phase { Empty, Ready, Failed };
@@ -26,14 +26,14 @@ struct Snapshot {
 
 /** Owns one document generation and its coherent analysis on Domain.
  * Native completion already arrives on Domain through the injected scheduler;
- * consume must run in that delivery turn, before any GUI publication. The GUI
+ * consume must run in that delivery turn, before any GUI update. The GUI
  * can only withdraw interest. RetainValues reserves background destruction for
- * the owner, including when its last facade disappears while a read is held.
+ * the owner, including when its last model disappears while a read is held.
  */
-class Owner final
+class Store final
 {
 public:
-    explicit Owner(std::uint64_t generation) { m_snapshot.generation = generation; }
+    explicit Store(std::uint64_t generation) { m_snapshot.generation = generation; }
     void withdraw() noexcept { m_withdrawn.store(true); }
     psbtwork::Result consume(std::uint64_t operation, psbtwork::Kind kind, psbtwork::Result result);
     const Snapshot& snapshot() const { return m_snapshot; } // Domain only.

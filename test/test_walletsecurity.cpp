@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/executor.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/models/walletsecuritymodel.h>
 #include <qml/walletsecurity.h>
 #include <test/mocks/manualstartupexecution.h>
@@ -18,7 +18,7 @@
 #include <stdexcept>
 
 namespace {
-using execution::Lane;
+using execution::Queue;
 using walletsecurity::Error;
 using walletsecurity::Kind;
 struct Wallet final : StubWallet {
@@ -45,20 +45,20 @@ struct Wallet final : StubWallet {
     bool no_keys{false}, encrypted{false}, locked{false}, throw_after_effect{false};
 };
 struct Fixture {
-    ManualStartupExecution commands, retirement;
+    ManualStartupExecution commands, cleanup_queue;
     std::shared_ptr<Wallet> wallet{std::make_shared<Wallet>()};
     std::shared_ptr<walletopening::Session> session{std::make_shared<walletopening::Session>(
         std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
         std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
-        WalletSessionQueues(commands.executor(), retirement.executor()))};
+        WalletSessionQueues(commands.executor(), cleanup_queue.executor()))};
     Fixture() { session->start(wallet); commands.drain(); session->take(); }
     ~Fixture()
     {
         session->stop(false, {});
         do {
             commands.drain();
-            retirement.drain();
-        } while (!commands.quiescent() || !retirement.quiescent());
+            cleanup_queue.drain();
+        } while (!commands.quiescent() || !cleanup_queue.quiescent());
     }
 };
 }
@@ -71,7 +71,7 @@ private Q_SLOTS:
     {
         Fixture f;
         WalletSecurityModel model;
-        model.bind(f.session, presentation::MakeGuiObject(), [] { return true; });
+        model.bind(f.session, guithread::MakeGuiObject(), [] { return true; });
         model.observe(walletopening::Metadata{});
         QCOMPARE(model.observedState(), WalletSecurityModel::ObservedState::Unencrypted);
         auto* cancelled = model.beginEncryption(); QVERIFY(cancelled);
@@ -91,7 +91,7 @@ private Q_SLOTS:
         QCOMPARE(f.wallet->encryptions, 1);
         QVERIFY(operation->busy()); // GUI has not consumed the actual outcome.
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        QCOMPARE(operation->phase(), SecurityOperationModel::Phase::Succeeded);
+        QCOMPARE(operation->phase(), WalletSecurityOperation::Phase::Succeeded);
         QVERIFY(operation->outcomeKnown()); QVERIFY(operation->backupRecommended());
         QVERIFY(!model.isEncrypted()); // Mutation result is not the observation stream.
         f.commands.drain();
@@ -111,14 +111,14 @@ private Q_SLOTS:
         QFETCH(QString, replacement); QFETCH(QString, confirmation);
         Fixture f;
         WalletSecurityModel model;
-        model.bind(f.session, presentation::MakeGuiObject(), [] { return true; });
+        model.bind(f.session, guithread::MakeGuiObject(), [] { return true; });
         auto* operation = model.beginEncryption(); QVERIFY(operation);
         QVERIFY(operation->submitCredentials(operation->operationId(), {}, replacement, confirmation));
-        QCOMPARE(operation->phase(), SecurityOperationModel::Phase::Pending);
+        QCOMPARE(operation->phase(), WalletSecurityOperation::Phase::Pending);
         f.commands.drain();
         QCOMPARE(f.wallet->encryptions, 0);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        QCOMPARE(operation->phase(), SecurityOperationModel::Phase::Failed);
+        QCOMPARE(operation->phase(), WalletSecurityOperation::Phase::Failed);
         QCOMPARE(operation->error(), QStringLiteral("The new passwords do not match."));
         QVERIFY(operation->outcomeKnown()); QVERIFY(!operation->backupRecommended());
     }
@@ -127,7 +127,7 @@ private Q_SLOTS:
         Fixture f;
         f.wallet->encrypted = true; f.wallet->locked = false;
         WalletSecurityModel model;
-        model.bind(f.session, presentation::MakeGuiObject(), [] { return true; });
+        model.bind(f.session, guithread::MakeGuiObject(), [] { return true; });
         walletopening::Metadata observed; observed.encrypted = true;
         model.observe(observed);
         auto* operation = model.beginPassphraseChange(); QVERIFY(operation);
@@ -142,7 +142,7 @@ private Q_SLOTS:
         model.observe(*update->metadata);
         QVERIFY(model.isLocked());
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        QCOMPARE(operation->phase(), SecurityOperationModel::Phase::Succeeded);
+        QCOMPARE(operation->phase(), WalletSecurityOperation::Phase::Succeeded);
         QVERIFY(model.isLocked());
         f.commands.drain();
     }
@@ -150,14 +150,14 @@ private Q_SLOTS:
     {
         Fixture f;
         WalletSecurityModel model;
-        model.bind(f.session, presentation::MakeGuiObject(), [] { return true; });
+        model.bind(f.session, guithread::MakeGuiObject(), [] { return true; });
         auto* operation = model.beginEncryption(); QVERIFY(operation);
         QVERIFY(operation->submitCredentials(operation->operationId(), {}, "replacement", "replacement"));
-        model.close(); f.session->retire();
+        model.close(); f.session->dispose();
         QVERIFY(!model.beginEncryption()); QVERIFY(!operation->canSubmit());
         f.commands.drain(); QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
         QCOMPARE(f.wallet->encryptions, 1);
-        QCOMPARE(operation->phase(), SecurityOperationModel::Phase::Succeeded);
+        QCOMPARE(operation->phase(), WalletSecurityOperation::Phase::Succeeded);
         QCOMPARE(model.observedState(), WalletSecurityModel::ObservedState::Closed);
         QVERIFY(!model.canManagePassphrase());
     }
@@ -165,7 +165,7 @@ private Q_SLOTS:
     {
         Fixture f;
         WalletSecurityModel model;
-        model.bind(f.session, presentation::MakeGuiObject(), [] { return true; });
+        model.bind(f.session, guithread::MakeGuiObject(), [] { return true; });
         auto* operation = model.beginEncryption(); QVERIFY(operation);
         f.session->close();
         QVERIFY(!operation->submitCredentials(operation->operationId(), {}, "replacement", "replacement"));
@@ -176,7 +176,7 @@ private Q_SLOTS:
     {
         Fixture f;
         WalletSecurityModel model;
-        model.bind(f.session, presentation::MakeGuiObject(), [] { return true; });
+        model.bind(f.session, guithread::MakeGuiObject(), [] { return true; });
         for (int i = 0; i < 128; ++i) {
             auto* operation = model.beginEncryption(); QVERIFY(operation); QVERIFY(operation->cancel());
         }
@@ -189,11 +189,11 @@ private Q_SLOTS:
     {
         Fixture f; f.wallet->throw_after_effect = true;
         WalletSecurityModel model;
-        model.bind(f.session, presentation::MakeGuiObject(), [] { return true; });
+        model.bind(f.session, guithread::MakeGuiObject(), [] { return true; });
         auto* operation = model.beginEncryption(); QVERIFY(operation);
         QVERIFY(operation->submitCredentials(operation->operationId(), {}, "replacement", "replacement"));
         f.commands.drain(); QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        QCOMPARE(operation->phase(), SecurityOperationModel::Phase::Uncertain);
+        QCOMPARE(operation->phase(), WalletSecurityOperation::Phase::Uncertain);
         QVERIFY(operation->terminal()); QVERIFY(!operation->outcomeKnown());
         QVERIFY(!operation->canSubmit()); QVERIFY(!model.beginEncryption());
         QVERIFY(!model.beginPassphraseChange());
@@ -270,28 +270,28 @@ private Q_SLOTS:
         worker.drain();
 
         WalletSecurityModel model;
-        model.bind(session, presentation::MakeGuiObject(), [] { return true; });
+        model.bind(session, guithread::MakeGuiObject(), [] { return true; });
         model.observe(walletopening::Metadata{});
         auto* operation = model.beginEncryption();
         QVERIFY(operation);
         QString replacement = QStringLiteral("replacement");
         QVERIFY(operation->submitCredentials(operation->operationId(), {}, replacement, replacement));
         replacement = QStringLiteral("edited");
-        QCOMPARE(operation->phase(), SecurityOperationModel::Phase::Pending);
+        QCOMPARE(operation->phase(), WalletSecurityOperation::Phase::Pending);
 
         model.close();
         session->stop(false, [&] { drained = true; });
         QCOMPARE(wallet->encryptions, 0);
         QVERIFY(!drained);
-        QVERIFY(worker.step(Lane::Core));
+        QVERIFY(worker.step(Queue::Core));
         QCOMPARE(wallet->encryptions, 1);
         QVERIFY(wallet->encrypted);
         QVERIFY(!drained);
-        QCOMPARE(operation->phase(), SecurityOperationModel::Phase::Pending);
+        QCOMPARE(operation->phase(), WalletSecurityOperation::Phase::Pending);
         worker.drain();
         QVERIFY(drained);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        QCOMPARE(operation->phase(), SecurityOperationModel::Phase::Succeeded);
+        QCOMPARE(operation->phase(), WalletSecurityOperation::Phase::Succeeded);
         QCOMPARE(wallet->encryptions, 1);
         QVERIFY(worker.quiescent());
     }
@@ -304,12 +304,12 @@ private Q_SLOTS:
         QVERIFY(operation->start({Kind::Encrypt, {}, SecureString{"replacement"}}));
         QCOMPARE(f.wallet->encryptions, 0);
         QVERIFY(!operation->result());
-        QVERIFY(f.commands.step(Lane::Core));
+        QVERIFY(f.commands.step(Queue::Core));
         QCOMPARE(f.wallet->encryptions, 1);
         QVERIFY(f.wallet->encrypted);
         QCOMPARE(notices, 0);
         QVERIFY(!operation->result());
-        QVERIFY(f.commands.step(Lane::Utility));
+        QVERIFY(f.commands.step(Queue::Utility));
         QCOMPARE(notices, 1);
         const auto result = operation->result();
         QVERIFY(result && result->error == Error::None && result->state_known && result->encrypted && result->locked);
@@ -322,13 +322,13 @@ private Q_SLOTS:
             ++notices; if (fail) throw std::runtime_error{"GUI post rejected"};
         });
         QVERIFY(operation->start({Kind::Encrypt, {}, SecureString{"replacement"}}));
-        QVERIFY(f.commands.step(Lane::Core)); QCOMPARE(f.wallet->encryptions, 1); QVERIFY(!operation->result());
-        QVERIFY(f.commands.step(Lane::Utility)); f.commands.drain();
+        QVERIFY(f.commands.step(Queue::Core)); QCOMPARE(f.wallet->encryptions, 1); QVERIFY(!operation->result());
+        QVERIFY(f.commands.step(Queue::Utility)); f.commands.drain();
         const auto result = operation->result(); QVERIFY(result); QCOMPARE(result->error, Error::None);
-        QVERIFY(result->state_known); QVERIFY(result->encrypted); QVERIFY(result->publication_failed);
+        QVERIFY(result->state_known); QVERIFY(result->encrypted); QVERIFY(result->update_failed);
         QVERIFY(f.commands.quiescent());
-        fail = false; operation->retryPublication(); QCOMPARE(notices, 2); QCOMPARE(f.wallet->encryptions, 1);
-        QVERIFY(!operation->result()->publication_failed); QCOMPARE(operation->result()->error, Error::None);
+        fail = false; operation->retryUpdate(); QCOMPARE(notices, 2); QCOMPARE(f.wallet->encryptions, 1);
+        QVERIFY(!operation->result()->update_failed); QCOMPARE(operation->result()->error, Error::None);
     }
     void validationAndTypedBackendErrors_data()
     {
@@ -370,15 +370,15 @@ private Q_SLOTS:
         auto operation = std::make_shared<walletsecurity::Operation>(f.session, Kind::Encrypt, [] {});
         QVERIFY(operation->start({Kind::Encrypt, {}, SecureString{"replacement"}}));
         f.session->stop(true, {});
-        QVERIFY(!f.retirement.step(Lane::Utility));
-        QVERIFY(f.commands.step(Lane::Core));
+        QVERIFY(!f.cleanup_queue.step(Queue::Utility));
+        QVERIFY(f.commands.step(Queue::Core));
         QCOMPARE(f.wallet->encryptions, 1);
         QCOMPARE(f.wallet->removals, 0);
-        QVERIFY(!f.retirement.step(Lane::Utility));
-        QVERIFY(f.commands.step(Lane::Utility));
+        QVERIFY(!f.cleanup_queue.step(Queue::Utility));
+        QVERIFY(f.commands.step(Queue::Utility));
         QVERIFY(operation->result() && operation->result()->error == Error::None);
         f.commands.drain();
-        f.retirement.drain();
+        f.cleanup_queue.drain();
         QCOMPARE(f.wallet->removals, 1);
     }
     void lostViewCannotAbandonAdmittedEffectOrOutcome()
@@ -391,7 +391,7 @@ private Q_SLOTS:
         operation.reset();
         f.session->stop(false, {});
         QVERIFY(!weak.expired());
-        f.commands.drain(); f.retirement.drain();
+        f.commands.drain(); f.cleanup_queue.drain();
         QCOMPARE(f.wallet->encryptions, 1);
         QCOMPARE(notifications, 1);
         QVERIFY(weak.expired());

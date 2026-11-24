@@ -6,9 +6,9 @@
 
 #include <qml/models/psbtqmlmodel.h>
 #include <qml/asyncjoin.h>
-#include <qml/models/walletqmlmodel.h>
+#include <qml/models/walletmodel.h>
 #include <qml/executor.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/retainedvalue.h>
 #include <test/mocks/psbtfile.h>
 #include <test/mocks/mocknode.h>
@@ -46,8 +46,8 @@ psbtfee::Services ManualPsbtServices(ManualStartupExecution& worker,
                                     std::deque<std::function<void()>>& publications)
 {
     psbtfee::Services services;
-    services.core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Lane::Core));
-    services.utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Lane::Utility));
+    services.core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Core));
+    services.utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     const auto values = std::make_shared<execution::ValueCleanupQueue>(services.utility);
     services.value_cleanup = [values](auto cleanup) { return values->hold(std::move(cleanup)); };
     services.post = [&publications](auto callback) { publications.push_back(std::move(callback)); };
@@ -140,7 +140,7 @@ void Configure(PsbtQmlModel& model, const std::shared_ptr<PsbtTestWallet>& walle
     auto opening = MakeWalletSession(*executor, [] {});
     const auto started = opening->start(wallet);
     QVERIFY(started);
-    model.configureSession(opening, {{}, presentation::QueuedPost()});
+    model.configureSession(opening, {{}, guithread::QueuedPost()});
     QObject::connect(&model, &QObject::destroyed, [opening, executor] {
         const auto drained = JoinThreadAfterDrain([executor] { executor->stopAndJoin(); }, qApp, [] {});
         opening->stop(false, drained);
@@ -152,8 +152,8 @@ bool AwaitIdle(PsbtQmlModel& model)
 }
 QString AwaitLoad(PsbtQmlModel& model, const QString& path)
 {
-    const auto ticket = model.requestLoadFromFile(path);
-    if (!ticket || !AwaitIdle(model) || model.operationId() != ticket) return QStringLiteral("Load did not complete");
+    const auto operation_id = model.requestLoadFromFile(path);
+    if (!operation_id || !AwaitIdle(model) || model.operationId() != operation_id) return QStringLiteral("Load did not complete");
     return model.phase() == PsbtQmlModel::Phase::Ready ? QString{} : model.error();
 }
 } // namespace
@@ -189,19 +189,19 @@ private Q_SLOTS:
             const auto generation = model.documentGeneration();
             QVERIFY(model.requestSign());
             QCOMPARE(signs, 0);
-            QVERIFY(transport.step(execution::Lane::Core));
+            QVERIFY(transport.step(execution::Queue::Core));
             QCOMPARE(signs, 1);
             QVERIFY(model.busy());
-            QVERIFY(model.unverifiedResultToken().isEmpty());
+            QVERIFY(model.unverifiedResultId().isEmpty());
             transport.drain(); publish();
             QCOMPARE(model.phase(), PsbtQmlModel::Phase::Unverified);
             QCOMPARE(model.documentGeneration(), generation);
             QVERIFY(!model.canSign()); QVERIFY(!model.canBroadcast()); QVERIFY(!model.signaturesVerified());
-            const auto token = model.unverifiedResultToken();
-            QVERIFY(!token.isEmpty());
+            const auto result_id = model.unverifiedResultId();
+            QVERIFY(!result_id.isEmpty());
             QVERIFY(!model.canSign()); QVERIFY(!model.canBroadcast());
             model.clear();
-            QVERIFY(model.unverifiedResultToken().isEmpty());
+            QVERIFY(model.unverifiedResultId().isEmpty());
             QCOMPARE(signs, 1); QCOMPARE(wallet->private_accesses, 0);
         }
         opening->stop(false, {}); transport.drain();
@@ -217,12 +217,12 @@ private Q_SLOTS:
     void documentOwnerRetiresWithoutGuiDelivery()
     {
         QFETCH(int, when);
-        using execution::Lane;
+        using execution::Queue;
         ManualStartupExecution worker;
-        const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Lane::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
         const auto values = std::make_shared<execution::ValueCleanupQueue>(
-            std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Lane::Utility)));
+            std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility)));
         std::deque<std::function<void()>> publications;
         PsbtQmlModel model{false, nullptr};
         const auto drain = qScopeGuard([&] { model.close(); worker.drain(); });
@@ -232,12 +232,12 @@ private Q_SLOTS:
         QVERIFY(directory.isValid());
         const auto path = directory.filePath("retained-document.psbt");
         QCOMPARE(WritePsbtFile(MakeCompletePsbt(), path), QString{});
-        const auto ticket = model.requestLoadFromFile(path);
-        QVERIFY(ticket);
+        const auto operation_id = model.requestLoadFromFile(path);
+        QVERIFY(operation_id);
         if (when) {
-            QVERIFY(!worker.step(Lane::Core));
-            QVERIFY(worker.step(Lane::Utility));
-            QVERIFY(worker.step(Lane::Core));
+            QVERIFY(!worker.step(Queue::Core));
+            QVERIFY(worker.step(Queue::Utility));
+            QVERIFY(worker.step(Queue::Core));
             QVERIFY(publications.empty());
             worker.drain();
             QCOMPARE(publications.size(), size_t{1});
@@ -248,11 +248,11 @@ private Q_SLOTS:
             }
         }
         model.close();
-        const auto retired = std::make_shared<bool>(false);
-        values->close([retired] { *retired = true; });
+        const auto disposed = std::make_shared<bool>(false);
+        values->close([disposed] { *disposed = true; });
         QVERIFY(!values->hold([] {}));
         worker.drain();
-        QVERIFY(*retired);
+        QVERIFY(*disposed);
         // The facade and its queued GUI callback are still alive. Neither may
         // retain the document owner's cleanup reservation or its Native value.
         QVERIFY(worker.quiescent());
@@ -292,11 +292,11 @@ private Q_SLOTS:
         const auto first = model->requestLoadFromFile(original_path);
         QVERIFY(first);
         const auto initial_generation = model->documentGeneration();
-        model->retryPublication(); // An outcome cannot publish before Core has run.
+        model->retryUpdate(); // An outcome cannot publish before Core has run.
         QVERIFY(!model->loaded());
         QVERIFY(model->busy());
-        QVERIFY(transport.step(execution::Lane::Utility));
-        QVERIFY(transport.step(execution::Lane::Core));
+        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::Queue::Core));
         QVERIFY(publications.empty());
         transport.drain();
         QCOMPARE(publications.size(), size_t{1});
@@ -363,7 +363,7 @@ private Q_SLOTS:
         model.setMatchedTxid(QStringLiteral("matched-original")); QCOMPARE(model.matchedTxid(), QStringLiteral("matched-original"));
         model.clear(); QVERIFY(model.summary().empty()); QCOMPARE(model.matchedTxid(), QString{});
         QVERIFY(!model.document()); QVERIFY(!model.psbt());
-        model.refreshState(); model.retryPublication(); QVERIFY(!model.busy());
+        model.refreshState(); model.retryUpdate(); QVERIFY(!model.busy());
         model.close(); transport.drain(); QVERIFY(transport.quiescent());
     }
     void summaryPageSupersedesNativeHeldOldWindow()
@@ -380,7 +380,7 @@ private Q_SLOTS:
         const auto original = model.summary(); QVERIFY(original.size() > 2);
 
         model.requestSummaryWindow(0, 1);
-        QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(publications.empty());
         QCOMPARE(transport.queuedCount(), size_t{1});
         model.requestSummaryWindow(1, 1);
@@ -501,9 +501,9 @@ private Q_SLOTS:
         QCOMPARE(model.summary(), original);
         QVERIFY(!model.summaryPending()); QVERIFY(model.summaryError().isEmpty());
 
-        auto retired = std::move(publications.front());
+        auto disposed = std::move(publications.front());
         publications.pop_front();
-        retired(); // The old query shares the document generation, but not its page epoch.
+        disposed(); // The old query shares the document generation, but not its page epoch.
         QCOMPARE(model.documentGeneration(), generation);
         QCOMPARE(model.summaryOffset(), 0);
         QCOMPARE(model.summary(), original);
@@ -523,7 +523,7 @@ private Q_SLOTS:
         QCOMPARE(WritePsbtFile(MakeCompletePsbt(), path), QString{});
         QVERIFY(model.requestLoadFromFile(path)); transport.drain(); publish_all(); transport.drain();
         model.requestSummaryWindow(1, 1);
-        QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(publications.empty());
         QCOMPARE(transport.queuedCount(), size_t{1});
         model.close(); // Keep the facade alive while its already-admitted page drains.
@@ -620,16 +620,16 @@ private Q_SLOTS:
         QVERIFY(model->loaded());
         const auto sentinel = QStringLiteral("unchanged before the GUI handoff");
         QGuiApplication::clipboard()->setText(sentinel);
-        const auto ticket = model->requestCopyToClipboard(); QVERIFY(ticket);
+        const auto operation_id = model->requestCopyToClipboard(); QVERIFY(operation_id);
         QVERIFY(!model->requestCopyToClipboard());
         QCOMPARE(QGuiApplication::clipboard()->text(),sentinel);
-        QVERIFY(!transport.step(execution::Lane::Core));
+        QVERIFY(!transport.step(execution::Queue::Core));
         QCOMPARE(QGuiApplication::clipboard()->text(),sentinel);
-        while (publications.empty()) QVERIFY(transport.step(execution::Lane::Utility));
+        while (publications.empty()) QVERIFY(transport.step(execution::Queue::Utility));
         QCOMPARE(QGuiApplication::clipboard()->text(),sentinel);
         QCOMPARE(publications.size(),size_t{1});
         if (change == 1) model->clear();
-        else if (change == 2) model->setError(QStringLiteral("A newer error owns presentation"));
+        else if (change == 2) model->setError(QStringLiteral("A newer error owns the UI"));
         else if (change == 3) model->close();
         else if (change == 4) model->detachWallet();
         else if (change == 5) model->setNode(&node);
@@ -642,7 +642,7 @@ private Q_SLOTS:
             QCOMPARE(model->phase(),PsbtQmlModel::Phase::Ready);
             QCOMPARE(model->status(),QStringLiteral("PSBT copied to clipboard."));
         } else QCOMPARE(QGuiApplication::clipboard()->text(),sentinel);
-        if (change == 2) QCOMPARE(model->error(),QStringLiteral("A newer error owns presentation"));
+        if (change == 2) QCOMPARE(model->error(),QStringLiteral("A newer error owns the UI"));
         model.reset(); transport.drain(); QVERIFY(transport.quiescent());
     }
 
@@ -718,8 +718,8 @@ private Q_SLOTS:
         if (mode == 2) transport.reject_core = true;
         if (mode == 3) transport.reject_utility = true;
         if (mode != 0) {
-            const auto ticket = model->requestLoadFromFile(path);
-            QCOMPARE(bool(ticket),mode != 1 && mode != 6);
+            const auto operation_id = model->requestLoadFromFile(path);
+            QCOMPARE(bool(operation_id),mode != 1 && mode != 6);
         }
         if (mode == 2) { transport.drain(); publish_all(); }
         QVERIFY(!model->busy()); QVERIFY(!model->loaded());
@@ -737,10 +737,10 @@ private Q_SLOTS:
 
     void detachedPsbtReadsOnUtilityAndInspectsTheCapturedDocumentOnCore()
     {
-        using execution::Lane;
+        using execution::Queue;
         ManualStartupExecution worker;
-        const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Lane::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
         std::deque<std::function<void()>> publications;
         const auto publish = [&] {
             while (!publications.empty()) {
@@ -760,14 +760,14 @@ private Q_SLOTS:
         QCOMPARE(WritePsbtFile(original, path), QString{});
 
         QVERIFY(model.requestLoadFromFile(path));
-        QVERIFY(!worker.step(Lane::Core));
-        QVERIFY(worker.step(Lane::Utility));
+        QVERIFY(!worker.step(Queue::Core));
+        QVERIFY(worker.step(Queue::Utility));
         QVERIFY(QFile::remove(path));
-        QVERIFY(worker.step(Lane::Core));
+        QVERIFY(worker.step(Queue::Core));
         QVERIFY(!model.loaded());
-        QVERIFY(worker.step(Lane::Utility));
+        QVERIFY(worker.step(Queue::Utility));
         QVERIFY(!model.loaded());
-        while (worker.step(Lane::Utility)) QVERIFY(!model.loaded());
+        while (worker.step(Queue::Utility)) QVERIFY(!model.loaded());
         publish();
         QVERIFY(model.loaded());
         QCOMPARE(PsbtQmlModel::SerializePsbtRaw(*model.psbt()), PsbtQmlModel::SerializePsbtRaw(original));
@@ -775,10 +775,10 @@ private Q_SLOTS:
 
         model.requestSummaryWindow(0, 1);
         QVERIFY(model.summaryPending());
-        QVERIFY(!worker.step(Lane::Core));
-        QVERIFY(worker.step(Lane::Utility));
+        QVERIFY(!worker.step(Queue::Core));
+        QVERIFY(worker.step(Queue::Utility));
         QVERIFY(model.summaryPending());
-        while (worker.step(Lane::Utility)) QVERIFY(model.summaryPending());
+        while (worker.step(Queue::Utility)) QVERIFY(model.summaryPending());
         publish();
         QVERIFY(!model.summaryPending());
         QVERIFY(model.summaryError().isEmpty());
@@ -791,14 +791,14 @@ private Q_SLOTS:
 
         // The standalone wallet facade still offers a file request when no
         // wallet is loaded and drains its detached PSBT aliases on shutdown.
-        WalletQmlModel detached;
+        WalletModel detached;
         QCOMPARE(WritePsbtFile(original, path), QString{});
         const auto request = detached.requestImportPsbtFromFile(path);
         QVERIFY(request);
         QVERIFY(detached.psbtActionBusy());
         QTRY_VERIFY(!detached.psbtActionBusy());
         QCOMPARE(detached.psbtActionId(), request);
-        QCOMPARE(detached.psbtActionState(), WalletQmlModel::PsbtActionState::PsbtFailed);
+        QCOMPARE(detached.psbtActionState(), WalletModel::PsbtActionState::PsbtFailed);
         QCOMPARE(detached.psbtActionError(), QStringLiteral("No wallet is loaded."));
         QVERIFY(!detached.currentTransaction());
 
@@ -817,7 +817,7 @@ private Q_SLOTS:
 
     void walletPsbtDocumentUsesSessionWithSchedulerClosed()
     {
-        using execution::Lane;
+        using execution::Queue;
         ManualStartupExecution worker;
         auto opening = MakeWalletSession(worker.executor(), [] {});
         PsbtQmlModel model{true, nullptr};
@@ -831,7 +831,7 @@ private Q_SLOTS:
         QVERIFY(opening->start(std::make_shared<PsbtTestWallet>()));
         worker.drain();
         opening->take();
-        model.configureSession(opening, {{}, presentation::QueuedPost()});
+        model.configureSession(opening, {{}, guithread::QueuedPost()});
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto path = directory.filePath("wallet.psbt");
@@ -845,8 +845,8 @@ private Q_SLOTS:
         worker.drain();
         model.requestSummaryWindow(0, 1);
         QVERIFY(model.summaryPending());
-        QVERIFY(!worker.step(Lane::Core));
-        QVERIFY(worker.step(Lane::Utility));
+        QVERIFY(!worker.step(Queue::Core));
+        QVERIFY(worker.step(Queue::Utility));
         QTRY_VERIFY(!model.summaryPending());
         QVERIFY(model.summaryError().isEmpty());
         QCOMPARE(model.summary().size(), 1);
@@ -888,11 +888,11 @@ private Q_SLOTS:
         QVERIFY(model->requestLoadFromFile(path));
         QCOMPARE(WritePsbtFile(replaced,path),QString{});
         QVERIFY(!model->loaded());
-        QVERIFY(!transport.step(execution::Lane::Core));
-        QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(!transport.step(execution::Queue::Core));
+        QVERIFY(transport.step(execution::Queue::Utility));
         QCOMPARE(WritePsbtFile(original,path),QString{});
-        QVERIFY(transport.step(execution::Lane::Core)); QVERIFY(!model->loaded());
-        while (publications.empty()) QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(transport.step(execution::Queue::Core)); QVERIFY(!model->loaded());
+        while (publications.empty()) QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(!model->loaded());
         publish_all(); transport.drain();
         QVERIFY(model->loaded());
@@ -914,10 +914,10 @@ private Q_SLOTS:
             model.reset(); opening->stop(false, {}); transport.drain(); publish_all(); transport.drain();
         });
         model->configureSession(opening,{{},[&](auto turn) { publications.push_back(std::move(turn)); }});
-        const auto ticket = model->requestLoadFromFile(directory.filePath("not-read-after-opening-retirement.psbt"));
-        QVERIFY(ticket); QVERIFY(model->busy());
-        opening->retire();
-        QVERIFY(transport.step(execution::Lane::Utility));
+        const auto operation_id = model->requestLoadFromFile(directory.filePath("not-read-after-opening-close.psbt"));
+        QVERIFY(operation_id); QVERIFY(model->busy());
+        opening->dispose();
+        QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(wallet->sign_args.empty()); QVERIFY(!model->loaded());
         transport.drain();
         QCOMPARE(model->phase(),PsbtQmlModel::Phase::Pending);
@@ -979,12 +979,12 @@ private Q_SLOTS:
         const auto source_path = directory.filePath("original.psbt");
         QCOMPARE(WritePsbtFile(original.document, source_path), QString{});
         QVERIFY(model->requestLoadFromFile(source_path));
-        QVERIFY(!transport.step(execution::Lane::Core));
-        QVERIFY(transport.step(execution::Lane::Utility));
-        QVERIFY(transport.step(execution::Lane::Core));
+        QVERIFY(!transport.step(execution::Queue::Core));
+        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::Queue::Core));
         QCOMPARE(wallet->sign_args, std::vector<bool>{false});
         QVERIFY(!model->loaded());
-        while (publications.empty()) QVERIFY(transport.step(execution::Lane::Utility));
+        while (publications.empty()) QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(!model->loaded());
         publish_all(); transport.drain();
         QVERIFY(model->complete()); QVERIFY(model->canBroadcast()); QVERIFY(!model->canSign());
@@ -992,8 +992,8 @@ private Q_SLOTS:
         QCOMPARE(psbtwork::SerializeRaw(*model->psbt()), raw);
         QCOMPARE(model->psbt()->inputs[0].partial_sigs.size(), size_t{2});
         QVERIFY(model->requestBroadcast());
-        if (close_before_effect) { model->close(); opening->retire(); }
-        QVERIFY(transport.step(execution::Lane::Core));
+        if (close_before_effect) { model->close(); opening->dispose(); }
+        QVERIFY(transport.step(execution::Queue::Core));
         QCOMPARE(node.calls.broadcastTransaction.load(), 1);
         QVERIFY(submitted);
         QCOMPARE(submitted->GetWitnessHash(), MakeTransactionRef(expected)->GetWitnessHash());
@@ -1001,7 +1001,7 @@ private Q_SLOTS:
         QCOMPARE(wallet->derivation_args, (std::vector<bool>{false}));
         QCOMPARE(wallet->unlock_calls, 0); QCOMPARE(wallet->lock_calls, 0); QVERIFY(wallet->locked);
         QVERIFY(!model->submitted());
-        while (!model->submitted()) QVERIFY(transport.step(execution::Lane::Utility));
+        while (!model->submitted()) QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(model->submitted()); // Receipt survives observer close and held GUI.
         QCOMPARE(psbtwork::SerializeRaw(original.document), raw);
         model.reset(); opening->stop(false, {}); transport.drain(); publish_all(); transport.drain();
@@ -1057,12 +1057,12 @@ private Q_SLOTS:
         const auto source_path = directory.filePath("original.psbt");
         QCOMPARE(WritePsbtFile(original.document, source_path), QString{});
         QVERIFY(model->requestLoadFromFile(source_path));
-        QVERIFY(!transport.step(execution::Lane::Core));
-        QVERIFY(transport.step(execution::Lane::Utility));
-        QVERIFY(transport.step(execution::Lane::Core));
+        QVERIFY(!transport.step(execution::Queue::Core));
+        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::Queue::Core));
         QCOMPARE(wallet->sign_args, std::vector<bool>{false});
         QVERIFY(!model->loaded());
-        while (publications.empty()) QVERIFY(transport.step(execution::Lane::Utility));
+        while (publications.empty()) QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(!model->loaded());
         publish_all(); transport.drain();
         QVERIFY(model->complete()); QVERIFY(model->canBroadcast()); QVERIFY(!model->canSign());
@@ -1073,8 +1073,8 @@ private Q_SLOTS:
         // must not depend on repeating that read at the submit boundary.
         wallet->on_inspect = [](PartiallySignedTransaction&) { throw std::runtime_error("metadata unavailable after review"); };
         QVERIFY(model->requestBroadcast());
-        if (close_before_effect) { model->close(); opening->retire(); }
-        QVERIFY(transport.step(execution::Lane::Core));
+        if (close_before_effect) { model->close(); opening->dispose(); }
+        QVERIFY(transport.step(execution::Queue::Core));
         QCOMPARE(node.calls.broadcastTransaction.load(), 1);
         QVERIFY(submitted);
         QCOMPARE(submitted->GetWitnessHash(), MakeTransactionRef(expected)->GetWitnessHash());
@@ -1082,7 +1082,7 @@ private Q_SLOTS:
         QCOMPARE(wallet->derivation_args, (std::vector<bool>{false}));
         QCOMPARE(wallet->unlock_calls, 0); QCOMPARE(wallet->lock_calls, 0); QVERIFY(wallet->locked);
         QVERIFY(!model->submitted());
-        while (!model->submitted()) QVERIFY(transport.step(execution::Lane::Utility));
+        while (!model->submitted()) QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(model->submitted()); // Receipt survives observer close and held GUI.
         QCOMPARE(psbtwork::SerializeRaw(original.document), raw);
         model.reset(); opening->stop(false, {}); transport.drain(); publish_all(); transport.drain();
@@ -1164,15 +1164,15 @@ private Q_SLOTS:
         QVERIFY(model.canSign());
 
         QString original = QString::fromStdString(wallet->expected_password);
-        const auto ticket = model.requestSignWithPassphrase(original);
-        QVERIFY(ticket);
+        const auto operation_id = model.requestSignWithPassphrase(original);
+        QVERIFY(operation_id);
         QCOMPARE(wallet->unlock_calls, 0);
         original.fill(QChar{'y'});
         if (close_before_effect) {
             model.detachWallet();
-            opening->retire();
+            opening->dispose();
         }
-        QVERIFY(worker.step(execution::Lane::Core));
+        QVERIFY(worker.step(execution::Queue::Core));
         QCOMPARE(wallet->unlock_calls, 1);
         QCOMPARE(wallet->observed_password, wallet->expected_password);
         QCOMPARE(wallet->lock_calls, 1);
@@ -1185,7 +1185,7 @@ private Q_SLOTS:
         if (close_before_effect) {
             QCOMPARE(notices.size(), 0);
         } else {
-            QCOMPARE(model.operationId(), ticket);
+            QCOMPARE(model.operationId(), operation_id);
             QCOMPARE(model.phase(), PsbtQmlModel::Phase::Ready);
             QCOMPARE(wallet->private_accesses, 0);
             model.detachWallet();
@@ -1207,47 +1207,47 @@ private Q_SLOTS:
     {
         QTest::addColumn<bool>("spend_before_native");
         QTest::newRow("spend-after-started-before-native") << true;
-        QTest::newRow("later-spend-cannot-rewrite-accepted-receipt") << false;
+        QTest::newRow("later-spend-cannot-rewrite-accepted-broadcast") << false;
     }
     void nodeObservationAndSubmissionHaveSeparateHeldOutcomes()
     {
         QFETCH(bool, spend_before_native);
         ManualStartupExecution transport;
         std::deque<std::function<void()>> publications;
-        bool spent{false}; int observations{0};
+        bool spent{false}; int policy_reads{0};
         MockNode node;
         node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string&) { return node::TransactionError::OK; };
         auto model = std::make_unique<PsbtQmlModel>(false, &node);
         auto services = ManualPsbtServices(transport, publications);
-        services.policy = [&](CTransactionRef, CAmount) { ++observations; psbtpolicy::Facts facts; facts.observed = true; facts.missing_inputs = spent; return facts; };
+        services.policy = [&](CTransactionRef, CAmount) { ++policy_reads; psbtpolicy::TxInfo tx_info; tx_info.observed = true; tx_info.missing_inputs = spent; return tx_info; };
         model->setFeeServices(std::move(services));
         const auto publish = [&] { while (!publications.empty()) { auto turn = std::exchange(publications.front(), {}); publications.pop_front(); turn(); } };
         const auto cleanup = qScopeGuard([&] { model.reset(); transport.drain(); publish(); transport.drain(); });
         QTemporaryDir directory; QVERIFY(directory.isValid());
         const auto path = directory.filePath("policy.psbt");
         QCOMPARE(WritePsbtFile(MakeCompletePsbt(), path), QString{});
-        QVERIFY(model->requestLoadFromFile(path)); QCOMPARE(observations, 0);
-        QVERIFY(transport.step(execution::Lane::Utility));
-        QVERIFY(transport.step(execution::Lane::Core)); QCOMPARE(observations, 1); QVERIFY(!model->loaded());
-        while (publications.empty()) QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(model->requestLoadFromFile(path)); QCOMPARE(policy_reads, 0);
+        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::Queue::Core)); QCOMPARE(policy_reads, 1); QVERIFY(!model->loaded());
+        while (publications.empty()) QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(!model->loaded());
         publish(); transport.drain(); QVERIFY(model->canBroadcast());
         QCOMPARE(model->nodeReadiness(), PsbtQmlModel::NodeReadiness::NoKnownObstacle);
-        const auto ticket = model->requestBroadcast(); QVERIFY(ticket); QCOMPARE(observations, 1);
+        const auto operation_id = model->requestBroadcast(); QVERIFY(operation_id); QCOMPARE(policy_reads, 1);
         spent = spend_before_native;
-        QVERIFY(transport.step(execution::Lane::Core)); QCOMPARE(observations, 2);
+        QVERIFY(transport.step(execution::Queue::Core)); QCOMPARE(policy_reads, 2);
         QCOMPARE(node.calls.broadcastTransaction.load(), spend_before_native ? 0 : 1);
         QVERIFY(!model->submitted());
         spent = true; // A later observation cannot rewrite the actual effect receipt.
-        while (publications.empty()) QVERIFY(transport.step(execution::Lane::Utility));
+        while (publications.empty()) QVERIFY(transport.step(execution::Queue::Utility));
         QCOMPARE(model->submitted(), !spend_before_native);
         QVERIFY(model->busy()); // GUI publication is still held.
         publish(); transport.drain();
         QVERIFY(!model->busy()); QVERIFY(!model->canBroadcast());
-        QCOMPARE(model->operationId(), ticket);
+        QCOMPARE(model->operationId(), operation_id);
         if (spend_before_native) QVERIFY(model->error().contains(QStringLiteral("spent")));
         else QVERIFY(model->error().isEmpty());
-        QCOMPARE(observations, 2);
+        QCOMPARE(policy_reads, 2);
         model.reset(); transport.drain(); publish(); transport.drain(); QVERIFY(transport.quiescent());
     }
     void acceptedRawResultIsReleasedOnNative()
@@ -1270,14 +1270,14 @@ private Q_SLOTS:
         QVERIFY(model->requestLoadFromFile(path)); transport.drain(); publish(); transport.drain();
         QVERIFY(model->canBroadcast());
         QVERIFY(model->requestBroadcast());
-        QVERIFY(transport.step(execution::Lane::Core)); QVERIFY(!native_transaction.expired());
-        while (publications.empty()) QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(transport.step(execution::Queue::Core)); QVERIFY(!native_transaction.expired());
+        while (publications.empty()) QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(model->submitted());
         publish();
         // GUI projection releases only the cleanup lease. Actual transaction
         // destruction stays queued until the controlled Native cleanup turn.
         QVERIFY(!native_transaction.expired());
-        for (int step = 0; step < 8 && !native_transaction.expired(); ++step) QVERIFY(transport.step(execution::Lane::Utility));
+        for (int step = 0; step < 8 && !native_transaction.expired(); ++step) QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(native_transaction.expired());
         transport.drain(); model.reset(); transport.drain(); publish(); transport.drain();
         QVERIFY(transport.quiescent());
@@ -1299,21 +1299,21 @@ private Q_SLOTS:
         QCOMPARE(WritePsbtFile(MakeCompletePsbt(), path), QString{});
         QVERIFY(model.requestLoadFromFile(path));
         QVERIFY(!model.loaded());
-        QVERIFY(transport.step(execution::Lane::Utility));
-        QVERIFY(transport.step(execution::Lane::Core));
+        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::Queue::Core));
         QVERIFY(!model.loaded());
-        while (publications.empty()) QVERIFY(transport.step(execution::Lane::Utility));
+        while (publications.empty()) QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(!model.loaded()); QCOMPARE(publications.size(), size_t{1});
         auto publish = std::move(publications.front()); publications.pop_front(); publish();
         QVERIFY(model.loaded()); QVERIFY(model.canBroadcast());
         QVERIFY(model.requestBroadcast());
         QVERIFY(!model.requestBroadcast());
         QCOMPARE(node.calls.broadcastTransaction.load(), 0);
-        QVERIFY(transport.step(execution::Lane::Core));
+        QVERIFY(transport.step(execution::Queue::Core));
         QCOMPARE(node.calls.broadcastTransaction.load(), 1);
         QVERIFY(!model.submitted());
         model.detachWallet();
-        while (publications.empty()) QVERIFY(transport.step(execution::Lane::Utility));
+        while (publications.empty()) QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(model.submitted());
         QCOMPARE(model.submittedTxid(), actually_submitted);
         QVERIFY(!model.canBroadcast());
@@ -1351,7 +1351,7 @@ private Q_SLOTS:
                 if (scenario == 1) return {};
                 if (scenario == 2) throw std::runtime_error("lookup failed");
                 return actual.at(outpoint);
-            }, [&](auto publication) { publications.push_back(std::move(publication)); }});
+            }, [&](auto callback) { publications.push_back(std::move(callback)); }});
         QTemporaryDir directory; QVERIFY(directory.isValid());
         const auto path = directory.filePath("needs-proof.psbt");
         QCOMPARE(WritePsbtFile(document, path), QString{});
@@ -1362,11 +1362,11 @@ private Q_SLOTS:
             environment.drain(); publish_all();
             QCOMPARE(reads, 0); QVERIFY(!model->loaded()); QVERIFY(!model->error().isEmpty());
         } else {
-            QVERIFY(environment.step(execution::Lane::Utility));
+            QVERIFY(environment.step(execution::Queue::Utility));
             QCOMPARE(reads, 0);
-            QVERIFY(environment.step(execution::Lane::Core));
+            QVERIFY(environment.step(execution::Queue::Core));
             QVERIFY(reads > 0); QVERIFY(!model->loaded());
-            while (publications.empty()) QVERIFY(environment.step(execution::Lane::Utility));
+            while (publications.empty()) QVERIFY(environment.step(execution::Queue::Utility));
             QVERIFY(!model->loaded());
             if (scenario == 4) model->clear();
             if (scenario == 5) {

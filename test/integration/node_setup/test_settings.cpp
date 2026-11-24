@@ -7,7 +7,7 @@
 #include <qml/models/core_settings_model.h>
 #include <qml/models/settingseditormodel.h>
 #include <qml/models/desktopwindowbehaviormodel.h>
-#include <qml/models/options_model.h>
+#include <qml/models/settingsmodel.h>
 #include <qml/models/rpcconsolemodel.h>
 #include <qml/models/settings_keys.h>
 #include <node/caches.h>
@@ -77,7 +77,7 @@ public Q_SLOTS:
 private Q_SLOTS:
     void acceptedSettingsWritePersistsWhenQuittingDuringRuntimeQuestion()
     {
-        auto* options = qmltest::Model<OptionsQmlModel>(m_app, "optionsModel");
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
         auto& node_model = m_app.nodeModel();
         QVERIFY(options);
         QTRY_VERIFY(options->settingsReady());
@@ -85,7 +85,7 @@ private Q_SLOTS:
         QVERIFY(savedSetting("dbcache").isNull());
 
         const auto answer = std::make_shared<std::atomic<int>>(-1);
-        const auto post = node_model.postNative(execution::Lane::Core);
+        const auto post = node_model.postNative(execution::Queue::Core);
         QVERIFY(post);
         QVERIFY(post(execution::MakeTask([] {
             return uiInterface.ThreadSafeQuestion(Untranslated("Original question blocking Core"), "",
@@ -110,7 +110,7 @@ private Q_SLOTS:
 
     void acceptedSettingsWritePersistsWhenQuittingDuringBlockingRpc()
     {
-        auto* options = qmltest::Model<OptionsQmlModel>(m_app, "optionsModel");
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
         auto* console = qmltest::Model<RpcConsoleModel>(m_app, "rpcConsoleModel");
         QVERIFY(options && console);
         QTRY_VERIFY(options->settingsReady());
@@ -170,7 +170,7 @@ private Q_SLOTS:
 
     void databaseCacheUsesCoreDefaultAndKeepsExplicitOverride()
     {
-        auto* options=qmltest::Model<OptionsQmlModel>(m_app,"optionsModel");QVERIFY(options);QTRY_VERIFY(options->settingsReady());QTRY_VERIFY(!options->settingsPending());
+        auto* options=qmltest::Model<SettingsModel>(m_app,"optionsModel");QVERIFY(options);QTRY_VERIFY(options->settingsReady());QTRY_VERIFY(!options->settingsPending());
         const auto expected=node::GetDefaultDBCache()/1_MiB;
         QCOMPARE(options->dbcacheSizeMiB(),int(expected));QVERIFY(options->maxDbcacheSizeMiB()>=1636);
         QVERIFY(qmltest::Call(m_app,&interfaces::Node::getPersistentSetting,"dbcache").isNull());
@@ -195,7 +195,7 @@ private Q_SLOTS:
         QVERIFY(qmltest::SetText(m_app,"maxmempoolSettingInput",""));QTRY_VERIFY(editor->dirty()&&!editor->inputPending());
         QVERIFY(qmltest::Click(m_app,"settingsSidebar_storage"));
         QVERIFY(qmltest::WaitForVisible(m_app,"settingsCloseSave"));QVERIFY(qmltest::Click(m_app,"settingsCloseSave"));
-        QTRY_VERIFY(editor&&!editor->closeQuestion()&&!editor->busy());
+        QTRY_VERIFY(editor&&!editor->hasClosePrompt()&&!editor->busy());
         QCOMPARE(qmltest::Find(m_app,"settingsView")->property("selectedSectionId").toString(),QStringLiteral("mempool"));
         QVERIFY(qmltest::Call(m_app,&interfaces::Node::getPersistentSetting,"maxmempool").isNull());
         QTRY_VERIFY(qmltest::TransitionsFinished(m_app.window()));
@@ -274,7 +274,7 @@ private Q_SLOTS:
 
     void externalPreferencesRefreshTheOpenDisplayAndWindowModels()
     {
-        auto* options=qmltest::Model<OptionsQmlModel>(m_app,"optionsModel");
+        auto* options=qmltest::Model<SettingsModel>(m_app,"optionsModel");
         auto* behavior=qmltest::Model<DesktopWindowBehaviorModel>(m_app,"desktopWindowBehaviorModel");QVERIFY(options);QVERIFY(behavior);
         QTRY_VERIFY(options->settingsReady());QTRY_VERIFY(behavior->settingsReady());
         QVERIFY(qmltest::SelectSettings(m_app,"display"));auto* picker=qmltest::WaitForVisible(m_app,"displayUnitPicker");QVERIFY(picker);
@@ -351,12 +351,12 @@ private Q_SLOTS:
         QVERIFY(qmltest::SetText(m_app,"proxySettingInput","10.0.0.5:9050"));
         QTRY_VERIFY(editor->dirty());
         QVERIFY(qmltest::SelectSettings(m_app,"storage"));
-        QTRY_VERIFY(editor->closeQuestion());
+        QTRY_VERIFY(editor->hasClosePrompt());
         QVERIFY(qmltest::Click(m_app,"settingsCloseKeep"));
-        QTRY_VERIFY(!editor->closeQuestion());
+        QTRY_VERIFY(!editor->hasClosePrompt());
         QCOMPARE(qmltest::Find(m_app,"settingsView")->property("selectedSectionId").toString(),QStringLiteral("connection"));
         QCOMPARE(editor->entry(QStringLiteral("proxy"))->text(),QStringLiteral("10.0.0.5:9050"));
-        QVERIFY(qmltest::SelectSettings(m_app,"storage"));QTRY_VERIFY(editor->closeQuestion());
+        QVERIFY(qmltest::SelectSettings(m_app,"storage"));QTRY_VERIFY(editor->hasClosePrompt());
         QVERIFY(qmltest::Click(m_app,"settingsCloseDiscard"));
         QTRY_COMPARE(qmltest::Find(m_app,"settingsView")->property("selectedSectionId").toString(),QStringLiteral("storage"));
         QVERIFY(openProxySettings());QTRY_VERIFY(!settingsEditor()->dirty());
@@ -375,7 +375,7 @@ private Q_SLOTS:
         QVERIFY(qmltest::SelectSettings(m_app,"connection"));
         QVERIFY(qmltest::WaitForVisible(m_app,"connectionSettingsPage"));QTRY_VERIFY(qmltest::TransitionsFinished(m_app.window()));
         QCOMPARE(qmltest::Find(m_app,"settingsView")->property("selectedSectionId").toString(),QStringLiteral("connection"));
-        QCOMPARE(settingsEditor(),editor.data());QVERIFY(editor->dirty());QVERIFY(!editor->closeQuestion());
+        QCOMPARE(settingsEditor(),editor.data());QVERIFY(editor->dirty());QVERIFY(!editor->hasClosePrompt());
         QCOMPARE(editor->entry(QStringLiteral("proxy"))->text(),QStringLiteral("10.0.0.7:9050"));
         QTRY_COMPARE(qmltest::Find(m_app,"proxySettingInput")->property("text").toString(),QStringLiteral("10.0.0.7:9050"));
         QCOMPARE(persistentProxy("proxy"),original);
@@ -515,7 +515,7 @@ private Q_SLOTS:
     // back to bitcoin.conf on the next start.
     void returningBooleanSettingToDefaultOverConfigPersistsExplicitOverride()
     {
-        auto* options = qmltest::Model<OptionsQmlModel>(m_app, "optionsModel"); QVERIFY(options);
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel"); QVERIFY(options);
         QTRY_VERIFY(options->settingsReady() && !options->settingsPending());
         QVERIFY(qmltest::SelectSettings(m_app, "connection"));
         QPointer<SettingsEditorModel> editor{settingsEditor()}; QVERIFY(editor);

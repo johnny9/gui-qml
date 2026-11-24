@@ -12,7 +12,7 @@
 namespace onboarding {
 void Flow::edit(uint64_t revision)
 {
-    if (revision <= m_revision || pending() || m_closing || m_preparation_admitted || m_result.replacement_written || m_result.uncertain
+    if (revision <= m_revision || pending() || m_closing || m_preparation_started || m_result.replacement_written || m_result.uncertain
         || m_phase == Phase::Completed || m_phase == Phase::PreparingNode) return;
     m_revision = revision;
     m_phase = Phase::Checking;
@@ -51,7 +51,7 @@ bool Flow::account(uint64_t attempt, QmlOnboardingSettings::ProfileResult result
     m_result = std::move(result);
     m_error = m_result.error.left(16384);
     if (m_closing) m_phase = m_result.uncertain ? Phase::Closing : Phase::Closed;
-    else if (m_result.uncertain) m_phase = Phase::Reconciling;
+    else if (m_result.uncertain) m_phase = Phase::Rechecking;
     else if (m_result.completed) m_phase = Phase::PreparingNode;
     else m_phase = Phase::Failed;
     return true;
@@ -63,45 +63,45 @@ bool Flow::persisted(uint64_t attempt, QmlOnboardingSettings::ProfileResult resu
 }
 bool Flow::beginQuery()
 {
-    if (!m_attempt || pending() || (m_phase != Phase::Reconciling && m_phase != Phase::Closing)) return false;
+    if (!m_attempt || pending() || (m_phase != Phase::Rechecking && m_phase != Phase::Closing)) return false;
     m_query_pending = true;
     return true;
 }
-bool Flow::reconciled(uint64_t attempt, QmlOnboardingSettings::ProfileResult result)
+bool Flow::rechecked(uint64_t attempt, QmlOnboardingSettings::ProfileResult result)
 {
     if (!m_query_pending) return false;
     return account(attempt, std::move(result));
 }
 bool Flow::beginCompletion()
 {
-    if (!m_attempt || pending() || m_closing || m_phase != Phase::Failed || m_preparation_admitted || m_result.completed || !m_result.replacement_written || m_result.uncertain) return false;
+    if (!m_attempt || pending() || m_closing || m_phase != Phase::Failed || m_preparation_started || m_result.completed || !m_result.replacement_written || m_result.uncertain) return false;
     m_pending = true;
     m_phase = Phase::Persisting;
     return true;
 }
 bool Flow::beginPreparation()
 {
-    if (m_closing || pending() || m_phase != Phase::PreparingNode || !m_result.completed || m_preparation_admitted) return false;
-    m_preparation_admitted = true;
+    if (m_closing || pending() || m_phase != Phase::PreparingNode || !m_result.completed || m_preparation_started) return false;
+    m_preparation_started = true;
     m_pending = true;
     return true;
 }
 void Flow::prepared(bool success, bool unknown, QString error)
 {
-    prepared(unknown ? startup::preparation::Disposition::Uncertain
-        : success ? startup::preparation::Disposition::Ready : startup::preparation::Disposition::Failed, std::move(error));
+    prepared(unknown ? startup::preparation::Status::Uncertain
+        : success ? startup::preparation::Status::Ready : startup::preparation::Status::Failed, std::move(error));
 }
-void Flow::prepared(startup::preparation::Disposition disposition, QString error)
+void Flow::prepared(startup::preparation::Status status, QString error)
 {
-    if (!m_preparation_admitted || !m_pending) return;
+    if (!m_preparation_started || !m_pending) return;
     m_pending = false;
-    const bool unknown = disposition == startup::preparation::Disposition::Uncertain;
+    const bool unknown = status == startup::preparation::Status::Uncertain;
     m_preparation_unknown = unknown;
     m_error = error.left(16384);
     if (m_closing) m_phase = unknown ? Phase::Closing : Phase::Closed;
-    else m_phase = unknown ? Phase::Reconciling
-        : disposition == startup::preparation::Disposition::Ready ? Phase::Completed
-        : disposition == startup::preparation::Disposition::Forwarded ? Phase::Forwarded : Phase::Failed;
+    else m_phase = unknown ? Phase::Rechecking
+        : status == startup::preparation::Status::Ready ? Phase::Completed
+        : status == startup::preparation::Status::Forwarded ? Phase::Forwarded : Phase::Failed;
     // Preparation is never replayed: factories/base initialization may already
     // have executed even on a known failure. Recovery is an explicit restart.
 }
@@ -116,12 +116,12 @@ void Flow::queryUnavailable(QString error)
     m_error = error.left(16384);
 }
 
-struct Coordinator::State {
+struct Service::State {
     struct Queues {
         explicit Queues(execution::Executor& executor)
-            : core(executor.makeQueue(execution::Lane::Core)), utility(executor.makeQueue(execution::Lane::Utility)) {}
+            : core(executor.makeQueue(execution::Queue::Core)), utility(executor.makeQueue(execution::Queue::Utility)) {}
         execution::SerialQueue core, utility;
-        std::recursive_mutex reducer;
+        std::recursive_mutex state_core;
 
         void deliver(std::function<void()> callback)
         {
@@ -152,15 +152,15 @@ struct Coordinator::State {
     const Publish publish;
     const std::shared_ptr<Queues> queues;
     Flow flow;
-    Ports ports;
+    Callbacks callbacks;
     std::optional<std::pair<Checks,std::function<QString()>>> next_check;
-    bool checking{false}, retired{false};
+    bool checking{false}, disposed{false};
     bool preparation_complete{false}, preparation_finished{false};
     std::function<std::pair<bool,QString>(const QmlOnboardingSettings::ApplyRequest&,bool)> after_write;
     std::optional<AsyncPreparation> after_write_async;
     AsyncPreparation active_preparation;
     std::shared_ptr<const startup::preparation::Result> preparation_result;
-    std::optional<startup::preparation::Disposition> preparation_disposition;
+    std::optional<startup::preparation::Status> preparation_status;
     void requestPreparationClose(const AsyncPreparation& preparation) {
         try { if(preparation.close) preparation.close(); }
         catch(...) { flow.queryUnavailable(QStringLiteral("Startup could not be cancelled cleanly. Nothing was repeated.")); }
@@ -169,7 +169,7 @@ struct Coordinator::State {
         publish({flow.phase(), flow.revision(), flow.attempt() ? flow.attempt()->id : 0,
             flow.pending(), flow.result().replacement_written, flow.result().completed, preparation_complete,
             preparation_finished,flow.preparationUnknown(),flow.result().uncertain,flow.error(),
-            preparation_disposition});
+            preparation_status});
     }
     static void destroy(State* state)
     {
@@ -193,7 +193,7 @@ struct Coordinator::State {
             task->execute();
             queues->deliver([queues, task = std::move(task)] {
                 // Serialize fallback delivery with new Utility work.
-                std::lock_guard lock{queues->reducer};
+                std::lock_guard lock{queues->state_core};
                 task->deliver();
             });
         });
@@ -204,18 +204,18 @@ struct Coordinator::State {
         auto task = execution::MakeTask(
             [self = owner.lock(), command = std::move(command)] { command(*self); }, [] {}, {});
         return queues->utility.post([queues = queues, task = std::move(task)] {
-            std::lock_guard lock{queues->reducer};
+            std::lock_guard lock{queues->state_core};
             task->execute();
             task->deliver();
         });
     }
     void check(Checks value, std::function<QString()> validate) {
-        if (retired || flow.pending() || flow.result().replacement_written || flow.result().uncertain) return;
+        if (disposed || flow.pending() || flow.result().replacement_written || flow.result().uncertain) return;
         next_check = std::pair{std::move(value), std::move(validate)};
         if (!checking) startCheck();
     }
     void startCheck() {
-        if (!next_check || retired) return;
+        if (!next_check || disposed) return;
         auto [value, validate] = std::move(*next_check);
         next_check.reset();
         flow.edit(value.revision);
@@ -226,16 +226,16 @@ struct Coordinator::State {
         }
         checking = true;
         const auto self = owner.lock();
-        const auto done = [self, original=value](QString error) {
+        const auto done = [self, base=value](QString error) {
             self->checking = false;
-            auto value=original;
+            auto value=base;
             value.error = std::move(error);
             value.effective = value.error.isEmpty();
             self->flow.checked(std::move(value));
             self->notify();
             // Queue one retained newer demand; synchronous rejection cannot
             // recurse back into the same failed Native dispatch.
-            if (self->next_check && !self->retired) {
+            if (self->next_check && !self->disposed) {
                 if(!self->post([](State& state) { state.startCheck(); })) {
                     auto rejected=std::move(self->next_check->first);self->next_check.reset();
                     self->flow.edit(rejected.revision);
@@ -248,11 +248,11 @@ struct Coordinator::State {
         if (!submitCore(std::move(validate), done, failed)) failed({});
         notify();
     }
-    void finish(uint64_t revision, QmlOnboardingSettings::ApplyRequest request, Ports effect_ports) {
-        if (retired) return;
+    void finish(uint64_t revision, QmlOnboardingSettings::ApplyRequest request, Callbacks effect_ports) {
+        if (disposed) return;
         const auto attempt = flow.finish(revision, std::move(request));
         if (!attempt) { notify(); return; }
-        ports = std::move(effect_ports);
+        callbacks = std::move(effect_ports);
         write(*attempt, false);
     }
     void write(const Attempt& attempt, bool completion) {
@@ -269,8 +269,8 @@ struct Coordinator::State {
                 if(self->flow.phase()==Phase::PreparingNode) self->prepareAsync(std::move(*preparation));
                 else {
                     self->preparation_finished=true;
-                    self->preparation_disposition=self->flow.result().uncertain
-                        ? startup::preparation::Disposition::Uncertain : startup::preparation::Disposition::Failed;
+                    self->preparation_status=self->flow.result().uncertain
+                        ? startup::preparation::Status::Uncertain : startup::preparation::Status::Failed;
                     self->requestPreparationClose(*preparation);
                 }
             }
@@ -282,10 +282,10 @@ struct Coordinator::State {
             result.error = QStringLiteral("The setup result is not available. Check it before trying again.");
             done(std::move(result));
         };
-        const auto work = [ports=ports, request=attempt.request, previous=flow.result(), completion] {
-            return completion ? ports.complete(previous) : ports.write(request);
+        const auto work = [callbacks=callbacks, request=attempt.request, previous=flow.result(), completion] {
+            return completion ? callbacks.complete(previous) : callbacks.write(request);
         };
-        if ((!completion && !ports.write) || (completion && !ports.complete)
+        if ((!completion && !callbacks.write) || (completion && !callbacks.complete)
             || !submitCore(work, done, failed))
             failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
         notify();
@@ -297,7 +297,7 @@ struct Coordinator::State {
             return;
         }
         if (!flow.beginQuery()) return;
-        if (flow.preparationAdmitted()) {
+        if (flow.preparationStarted()) {
             flow.queryUnavailable(QStringLiteral("Node preparation cannot be safely repeated. Close and restart to check your saved settings."));
             notify();
             return;
@@ -305,15 +305,15 @@ struct Coordinator::State {
         const auto self = owner.lock();
         const auto id = flow.attempt()->id;
         const auto done = [self, id](QmlOnboardingSettings::ProfileResult result) {
-            self->flow.reconciled(id, std::move(result));
+            self->flow.rechecked(id, std::move(result));
             self->notify();
         };
         const auto failed = [self](std::exception_ptr) {
             self->flow.queryUnavailable(QStringLiteral("The earlier setup step could not be checked. Nothing was saved again."));
             self->notify();
         };
-        const auto original = flow.result();
-        if (!ports.query || !submitCore([query=ports.query,original] { return query(original); }, done, failed)) failed({});
+        const auto current_result = flow.result();
+        if (!callbacks.query || !submitCore([query=callbacks.query,current_result] { return query(current_result); }, done, failed)) failed({});
         notify();
     }
     void prepare(std::function<std::pair<bool,QString>(const QmlOnboardingSettings::ApplyRequest&,bool)> effect) {
@@ -345,21 +345,21 @@ struct Coordinator::State {
     void completePreparation(PreparationReply::Value result, std::exception_ptr failure)
     {
         QString error;
-        preparation_disposition = startup::preparation::Disposition::Uncertain;
+        preparation_status = startup::preparation::Status::Uncertain;
         if (result) {
             preparation_result = std::move(result);
-            preparation_disposition = preparation_result->disposition;
+            preparation_status = preparation_result->status;
             error = preparation_result->error;
         } else {
             error = QStringLiteral("The node preparation result is not available. It was not repeated.");
             if (execution::NotStartedCause(failure)) {
-                preparation_disposition = startup::preparation::Disposition::Failed;
+                preparation_status = startup::preparation::Status::Failed;
                 error = QStringLiteral("The node could not start preparing. Your saved settings are kept; restart to continue.");
             }
         }
-        preparation_complete = preparation_disposition == startup::preparation::Disposition::Ready;
+        preparation_complete = preparation_status == startup::preparation::Status::Ready;
         preparation_finished = true;
-        flow.prepared(*preparation_disposition, std::move(error));
+        flow.prepared(*preparation_status, std::move(error));
         active_preparation = {};
         notify();
     }
@@ -384,25 +384,21 @@ struct Coordinator::State {
     }
 
     void prepareAsync(AsyncPreparation preparation) {
-        // A duplicate command cannot cancel or overwrite the original
-        // preparation, including its known terminal outcome.
-        if (flow.preparationAdmitted()) { notify(); return; }
+        if (flow.preparationStarted()) { notify(); return; }
         if (!flow.beginPreparation()) {
             preparation_finished=true;
-            preparation_disposition=flow.result().uncertain
-                ? startup::preparation::Disposition::Uncertain : startup::preparation::Disposition::Failed;
+            preparation_status=flow.result().uncertain
+                ? startup::preparation::Status::Uncertain : startup::preparation::Status::Failed;
             flow.queryUnavailable(QStringLiteral("Node preparation did not start. Your saved settings are kept; restart to continue."));
             requestPreparationClose(preparation);
             notify();return;
         }
         const auto self = owner.lock();
         auto reply = std::make_shared<PreparationReply>();
-        // The reply retains its original State and queue until preparation
-        // reports once, including across quiet close.
         reply->complete = [self](auto result, std::exception_ptr failure) {
             const auto& queues = self->queues;
             queues->deliver([self, queues, result = std::move(result), failure] {
-                std::lock_guard lock{queues->reducer};
+                std::lock_guard lock{queues->state_core};
                 self->completePreparation(result, failure);
             });
         };
@@ -410,78 +406,78 @@ struct Coordinator::State {
         startPreparation(reply);
         notify();
     }
-    void retire() {
-        if (std::exchange(retired, true)) return;
+    void dispose() {
+        if (std::exchange(disposed, true)) return;
         next_check.reset();flow.close();
         requestPreparationClose(active_preparation);
         notify();
     }
 };
-Coordinator::Coordinator(execution::Executor& executor, Publish publish, std::function<void()> drained)
+Service::Service(execution::Executor& executor, Publish publish, std::function<void()> drained)
 {
     auto queues = std::make_shared<State::Queues>(executor);
     m_owner = std::shared_ptr<State>{new State{std::move(publish), std::move(drained), std::move(queues)}, State::destroy};
     m_state = m_owner;
     m_owner->owner = m_owner;
 }
-Coordinator::~Coordinator() { close(); }
-bool Coordinator::check(Checks checks, std::function<QString()> validate)
+Service::~Service() { close(); }
+bool Service::check(Checks checks, std::function<QString()> validate)
 {
     if (const auto state=m_state.lock()) return state->post(
         [checks=std::move(checks),validate=std::move(validate)](State& state) mutable { state.check(std::move(checks),std::move(validate)); });
     return false;
 }
-bool Coordinator::finish(uint64_t revision, QmlOnboardingSettings::ApplyRequest request, Ports ports)
+bool Service::finish(uint64_t revision, QmlOnboardingSettings::ApplyRequest request, Callbacks callbacks)
 {
     const auto state=m_state.lock();
-    return state && state->post([revision,request=std::move(request),ports=std::move(ports)](State& state) mutable {
-        state.finish(revision,std::move(request),std::move(ports));
+    return state && state->post([revision,request=std::move(request),callbacks=std::move(callbacks)](State& state) mutable {
+        state.finish(revision,std::move(request),std::move(callbacks));
     });
 }
-bool Coordinator::finishAndPrepare(uint64_t revision,QmlOnboardingSettings::ApplyRequest request,Ports ports,
+bool Service::finishAndPrepare(uint64_t revision,QmlOnboardingSettings::ApplyRequest request,Callbacks callbacks,
     std::function<std::pair<bool,QString>(const QmlOnboardingSettings::ApplyRequest&,bool)> effect)
 {
     const auto state=m_state.lock();
-    return state&&state->post([revision,request=std::move(request),ports=std::move(ports),effect=std::move(effect)](State& state)mutable{
+    return state&&state->post([revision,request=std::move(request),callbacks=std::move(callbacks),effect=std::move(effect)](State& state)mutable{
         state.after_write=std::move(effect);
-        state.finish(revision,std::move(request),std::move(ports));
+        state.finish(revision,std::move(request),std::move(callbacks));
         if(!state.flow.pending()&&state.after_write){state.after_write={};state.preparation_finished=true;state.notify();}
     });
 }
-bool Coordinator::recover(bool complete)
+bool Service::recover(bool complete)
 {
     const auto state=m_state.lock();
     return state && state->post([complete](State& state) { state.recover(complete); });
 }
-bool Coordinator::prepare(std::function<std::pair<bool,QString>(const QmlOnboardingSettings::ApplyRequest&,bool)> effect)
+bool Service::prepare(std::function<std::pair<bool,QString>(const QmlOnboardingSettings::ApplyRequest&,bool)> effect)
 {
     const auto state=m_state.lock();
     return state && state->post([effect=std::move(effect)](State& state) mutable { state.prepare(std::move(effect)); });
 }
-bool Coordinator::finishAndPrepareAsync(uint64_t revision,QmlOnboardingSettings::ApplyRequest request,Ports ports,AsyncPreparation preparation)
+bool Service::finishAndPrepareAsync(uint64_t revision,QmlOnboardingSettings::ApplyRequest request,Callbacks callbacks,AsyncPreparation preparation)
 {
     const auto state=m_state.lock();
-    return state&&state->post([revision,request=std::move(request),ports=std::move(ports),preparation=std::move(preparation)](State& state)mutable{
-        if(state.retired||!state.flow.canFinish()||revision!=state.flow.revision()){state.notify();return;}
+    return state&&state->post([revision,request=std::move(request),callbacks=std::move(callbacks),preparation=std::move(preparation)](State& state)mutable{
+        if(state.disposed||!state.flow.canFinish()||revision!=state.flow.revision()){state.notify();return;}
         state.after_write_async=std::move(preparation);
-        state.finish(revision,std::move(request),std::move(ports));
-        if(!state.flow.pending()&&state.after_write_async){auto pending=std::exchange(state.after_write_async,{});state.requestPreparationClose(*pending);state.preparation_disposition=startup::preparation::Disposition::Failed;state.preparation_finished=true;state.notify();}
+        state.finish(revision,std::move(request),std::move(callbacks));
+        if(!state.flow.pending()&&state.after_write_async){auto pending=std::exchange(state.after_write_async,{});state.requestPreparationClose(*pending);state.preparation_status=startup::preparation::Status::Failed;state.preparation_finished=true;state.notify();}
     });
 }
-bool Coordinator::prepareAsync(AsyncPreparation preparation)
+bool Service::prepareAsync(AsyncPreparation preparation)
 {
     const auto state=m_state.lock();
     return state&&state->post([preparation=std::move(preparation)](State& state)mutable{state.prepareAsync(std::move(preparation));});
 }
-void Coordinator::close()
+void Service::close()
 {
     const auto state = m_state.lock();
     m_state.reset();
     m_owner.reset();
     if (!state) return;
-    if (!state->post([](State& state) { state.retire(); })) {
-        std::lock_guard lock{state->queues->reducer};
-        state->retire();
+    if (!state->post([](State& state) { state.dispose(); })) {
+        std::lock_guard lock{state->queues->state_core};
+        state->dispose();
     }
 }
 } // namespace onboarding

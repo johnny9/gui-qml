@@ -4,9 +4,9 @@
 #ifndef BITCOIN_QML_MODELS_SETTINGSEDITORMODEL_H
 #define BITCOIN_QML_MODELS_SETTINGSEDITORMODEL_H
 #include <qml/executor.h>
-#include <qml/models/texteditsessionmodel.h>
+#include <qml/models/texteditormodel.h>
 #include <qml/settingssession.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <QQmlListProperty>
 #include <QObject>
 #include <array>
@@ -31,7 +31,7 @@ public:
 };
 Q_DECLARE_METATYPE(SettingsSaveResult)
 class SettingsEditorModel;
-/** Bounded typed projection of one field. Commands carry intent; properties
+/** Bounded typed snapshot of one field. Commands carry intent; properties
  * never write persistent settings or copy another model's state. */
 class SettingsEntryModel final:public QObject {
     Q_OBJECT
@@ -94,7 +94,7 @@ class SettingsEditorModel final:public QObject {
     Q_PROPERTY(bool canSave READ canSave NOTIFY changed)
     Q_PROPERTY(bool canDiscard READ canDiscard NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
-    Q_PROPERTY(bool closeQuestion READ closeQuestion NOTIFY changed)
+    Q_PROPERTY(bool hasClosePrompt READ hasClosePrompt NOTIFY changed)
     //! Answers the open close question; replaced when the edit changes.
     Q_PROPERTY(TextEditClosePrompt* closePrompt READ closePrompt NOTIFY changed)
     Q_PROPERTY(bool lastSavePresent READ lastSavePresent NOTIFY changed)
@@ -105,26 +105,20 @@ class SettingsEditorModel final:public QObject {
     Q_PROPERTY(QString restartExplanation READ restartExplanation CONSTANT)
     Q_PROPERTY(bool redownloadWarning READ redownloadWarning NOTIFY changed)
 public:
-    enum Phase {Loading,Editing,Checking,Saving,Conflict,Uncertain,Retiring,Closed};Q_ENUM(Phase)
+    enum Phase {Loading,Editing,Checking,Saving,Conflict,Uncertain,Closing,Closed};Q_ENUM(Phase)
     enum CloseChoice {Save,Discard,KeepEditing};Q_ENUM(CloseChoice)
     enum PruneMode {Disabled,Manual,Automatic};Q_ENUM(PruneMode)
-    struct Ports {
-        presentation::Post post;
-        // Invoked only on the serialized Core lane. Results are owned values.
-        // A write-completed snapshot must be a fresh post-effect read, never
-        // the original/check snapshot. Retained outcome queries omit it.
+    struct Callbacks {
+        guithread::Post post;
         std::function<effectivesettings::Snapshot()> read;
         std::function<effectivesettings::Check(const settingsedit::Save&)> review;
         std::function<effectivesettings::Result(const settingsedit::Save&)> write;
-        // Original interface owner is released after physical Native drain,
-        // independently of whether this Qt projection is still alive. This
-        // background acknowledgement must not access a foreign QObject.
-        std::function<void()> retired{};
+        std::function<void()> disposed{};
         execution::Executor* executor{nullptr};
-        execution::Lane lane{execution::Lane::Core};
+        execution::Queue queue_kind{execution::Queue::Core};
     };
-    static Ports PublicPorts(interfaces::Node& node,ArgsManager& args,presentation::Post post);
-    explicit SettingsEditorModel(Ports ports,QObject* parent=nullptr);
+    static Callbacks PublicCallbacks(interfaces::Node& node,ArgsManager& args,guithread::Post post);
+    explicit SettingsEditorModel(Callbacks callbacks,QObject* parent=nullptr);
     ~SettingsEditorModel()override;
     QString editorId()const{return m_id;}
     SettingsSaveResult saveResult()const;
@@ -138,7 +132,7 @@ public:
     bool canSave()const;
     bool canDiscard()const;
     QString error()const;
-    bool closeQuestion()const;
+    bool hasClosePrompt()const;
     TextEditClosePrompt* closePrompt()const{return m_prompt;}
     bool lastSavePresent()const;
     bool lastSavePersisted()const;
@@ -151,14 +145,14 @@ public:
     Q_INVOKABLE void save();
     Q_INVOKABLE void discard();
     Q_INVOKABLE void refresh();
-    Q_INVOKABLE void reconcile();
+    Q_INVOKABLE void recheck();
     Q_INVOKABLE void requestClose();
     Q_INVOKABLE void acknowledgeRestart();
     Q_INVOKABLE void setPruneMode(PruneMode mode);
     //! Accepts the storage-recovery requirement for the current edit.
     Q_INVOKABLE void confirmRedownload();
     Q_INVOKABLE void close();
-    void retire(std::function<void()> drained={});
+    void dispose(std::function<void()> drained={});
 Q_SIGNALS:
     void changed();
     void closed();
@@ -166,11 +160,11 @@ Q_SIGNALS:
     void commandRejected(const QString& command,const QString& error);
 private:
     friend class SettingsEntryModel;
-    struct State;struct Projection;struct Mailbox;
+    struct State;struct Snapshot;struct SharedState;
     bool command(std::function<void(State&)> command,const QString& name);
-    QString closeToken()const;
-    void answerClose(const QString& token,CloseChoice choice);
-    void saveCommand(std::optional<uint64_t> close_token={});
+    QString closePromptId()const;
+    void answerClose(const QString& prompt_id,CloseChoice choice);
+    void saveCommand(std::optional<uint64_t> close_id={});
     void publish();
     const effectivesettings::Field* field(effectivesettings::Key key)const;
     void editInput(effectivesettings::Key key,std::variant<bool,QString> value);
@@ -179,21 +173,21 @@ private:
     void useConfiguration(effectivesettings::Key key);
     void resolve(effectivesettings::Key key,bool keep);
     const QString m_id;
-    presentation::Post m_post;
+    guithread::Post m_post;
     std::array<SettingsEntryModel*,settingsedit::FIELDS> m_entries{};
     std::weak_ptr<State> m_state;
-    std::shared_ptr<Mailbox> m_mailbox;
+    std::shared_ptr<SharedState> m_shared;
     std::shared_ptr<State> m_owner;
-    std::shared_ptr<const Projection> m_projection;
+    std::shared_ptr<const Snapshot> m_snapshot;
     TextEditClosePrompt* m_prompt{nullptr};
     QString m_immediate_error;
-    // Only the bounded literal/toggle presentation is optimistic. Domain owns
-    // parsing, validation and the draft; an older projection cannot overwrite
-    // a more recent admitted input while the next key press is being composed.
+    // Only the bounded literal/toggle UI is optimistic. Domain owns
+    // parsing, validation and the draft; an older snapshot cannot overwrite
+    // a more recent accepted input while the next key press is being composed.
     struct PendingInput {uint64_t sequence{0};std::optional<std::variant<bool,QString>> value;};
     std::array<PendingInput,settingsedit::FIELDS> m_inputs{};
     uint64_t m_next_input{0};
     uint64_t m_next_save{0},m_pending_save{0},m_seen_rejection{0};
-    bool m_retired{false},m_drained{false},m_closed_emitted{false};
+    bool m_stopped{false},m_drained{false},m_closed_emitted{false};
 };
 #endif // BITCOIN_QML_MODELS_SETTINGSEDITORMODEL_H

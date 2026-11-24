@@ -13,7 +13,7 @@ import "../../components"
 Page {
     id: root
     objectName: "activityPage"
-    property WalletQmlModel wallet: null
+    property WalletModel wallet: null
     readonly property FileSaveOperation csvExport: activityFilterProxy.exportOperation
     property bool ready: false
     readonly property bool activitySourceEmpty: !wallet || wallet.transactionActivityModel.count === 0
@@ -414,7 +414,7 @@ Page {
                         anchors.topMargin: Theme.space.xs
                         x: root.activitySideInset
                         width: root.activityContentWidth
-                        visible: activityDelegate.model.presentationLimited === true
+                        visible: activityDelegate.model.previewLimited === true
                         text: qsTr("A preview is shown. Open the transaction for complete details.")
                         textStyle: Theme.text.description
                         color: Theme.color.neutral7
@@ -545,7 +545,7 @@ Page {
         id: activityRequestMenu
         objectName: "activityRequestContextMenu"
         property string requestId: ""
-        // Typed request sharing owns its copy receipt; the menu stays open
+        // Typed request sharing owns its copy result; the menu stays open
         // until the copy is performed or reports its error.
         readonly property RequestSharingModel requestSharing: root.wallet && root.wallet.receive && requestId.length > 0
             ? root.wallet.receive.sharingRequest(requestId, activityRequestMenu) : null
@@ -555,7 +555,7 @@ Page {
         showsCopyRequest: true
         copyRequestEnabled: requestSharing
             ? requestSharing.canCopyUri && (!requestSharing.lastOperation || !requestSharing.lastOperation.busy)
-            : !!root.wallet && !root.wallet.receiveRequestReconciliationPending
+            : !!root.wallet && !root.wallet.receiveRequestRefreshPending
         copyRequestClosesMenu: requestSharing === null
         copyRequestErrorText: requestSharing && requestSharing.lastOperation ? requestSharing.lastOperation.errorText : ""
         copyRequestObjectName: "activityCopyPaymentRequest"

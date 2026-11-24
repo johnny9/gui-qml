@@ -20,7 +20,7 @@ CaptureResult CaptureInput(const QString& text, Retain retain)
     constexpr size_t OVERHEAD{512};
     const auto units = static_cast<size_t>(text.size());
     if (units > (std::numeric_limits<size_t>::max() - OVERHEAD) / BYTES_PER_CODE_UNIT)
-        return {{}, Error::TransportBudget};
+        return {{}, Error::SizeLimit};
     const size_t bytes = OVERHEAD + units * BYTES_PER_CODE_UNIT;
     std::shared_ptr<Input> retained;
     try {

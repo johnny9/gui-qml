@@ -34,7 +34,6 @@ class BitcoinAmount : public QObject
     Q_PROPERTY(bool inputAcceptable READ inputAcceptable NOTIFY inputChanged)
     Q_PROPERTY(bool inputDirty READ inputDirty NOTIFY inputDirtyChanged)
     Q_PROPERTY(QString inputError READ inputError NOTIFY inputChanged)
-    Q_PROPERTY(bool zeroIsEmpty READ zeroIsEmpty WRITE setZeroIsEmpty NOTIFY inputChanged)
     Q_PROPERTY(qint64 satoshi READ satoshi WRITE setSatoshi NOTIFY amountChanged)
 
 public:
@@ -87,7 +86,7 @@ public:
      * user edit. Returns the cursor position after the pasted text, or -1 if
      * the range is not inside the current input. */
     Q_INVOKABLE int paste(const QString& text, int start, int end);
-    Q_INVOKABLE bool commitTo(BitcoinAmount* target);
+    bool commitTo(BitcoinAmount* target);
     Q_INVOKABLE void resetInput();
     Q_INVOKABLE void format();
 

@@ -16,11 +16,11 @@
 
 requestshare::Scope requestshare::WorkScope(const Services& services, bool retain)
 {
-    const auto lease = retain && services.hold ? services.hold() : nullptr;
-    if (retain && !lease) return {};
+    const auto hold_guard = retain && services.hold ? services.hold() : nullptr;
+    if (retain && !hold_guard) return {};
     if (services.utility) {
-        return [queue = services.utility, lease](std::shared_ptr<execution::Task> task, execution::Lane) {
-            const bool accepted = queue->post([task = std::move(task), lease] {
+        return [queue = services.utility, hold_guard](std::shared_ptr<execution::Task> task, execution::Queue) {
+            const bool accepted = queue->post([task = std::move(task), hold_guard] {
                 task->execute();
                 task->deliver();
             });
@@ -28,24 +28,24 @@ requestshare::Scope requestshare::WorkScope(const Services& services, bool retai
         };
     }
     if (!services.submit) return {};
-    return [submit = services.submit, lease](std::shared_ptr<execution::Task> task, execution::Lane lane) {
-        return submit(std::move(task), lane);
+    return [submit = services.submit, hold_guard](std::shared_ptr<execution::Task> task, execution::Queue queue_kind) {
+        return submit(std::move(task), queue_kind);
     };
 }
 
 bool requestshare::View::active(uint64_t expected, std::optional<uint64_t> input_revision) const
 {
-    return interest.load() == Interest::Active && token.load() == expected && (!input || input->load()) &&
-        (!input_epoch || (!input_epoch->closed.load() && (!input_revision || input_epoch->current(*input_revision))));
+    return interest.load() == Interest::Active && view_id.load() == expected && (!input || input->load()) &&
+        (!input_counter || (!input_counter->closed.load() && (!input_revision || input_counter->current(*input_revision))));
 }
 bool requestshare::View::setActive(bool enabled)
 {
     if (interest.load() == Interest::Closed) return false;
     const auto next = enabled ? Interest::Active : Interest::Inactive;
     if (interest.load() == next) return true;
-    const auto previous = token.load();
+    const auto previous = view_id.load();
     if (previous == std::numeric_limits<uint64_t>::max()) { close(); return false; }
-    token.store(previous + 1);
+    view_id.store(previous + 1);
     interest.store(next);
     return true;
 }
@@ -53,38 +53,38 @@ void requestshare::View::close()
 {
     interest.store(Interest::Closed);
 }
-requestshare::Grant::Grant(Source value, std::shared_ptr<View> view, uint64_t token, uint64_t input_revision)
-    : source(std::move(value)), m_view(std::move(view)), m_token(token), m_input_revision(input_revision) {}
-bool requestshare::Grant::admit()
+requestshare::Request::Request(Source value, std::shared_ptr<View> view, uint64_t view_id, uint64_t input_revision)
+    : source(std::move(value)), m_view(std::move(view)), m_tag(view_id), m_input_revision(input_revision) {}
+bool requestshare::Request::acceptWork()
 {
     std::lock_guard lock{m_mutex};
     if (m_state != State::Open) return false;
     bool valid{false};
-    try { valid = m_view && m_view->active(m_token, m_input_revision) && source.opening && source.request_id > 0 && source.record_revision > 0 &&
+    try { valid = m_view && m_view->active(m_tag, m_input_revision) && source.opening && source.request_id > 0 && source.record_revision > 0 &&
         !source.payload.isEmpty() && source.error == Error::None && source.current && source.current(); } catch (...) { }
     if (!valid) {
         m_state = State::Revoked;
         return false;
     }
-    m_state = State::Admitted;
+    m_state = State::Accepted;
     return true;
 }
-bool requestshare::Grant::current() const
+bool requestshare::Request::current() const
 {
     std::lock_guard lock{m_mutex};
-    try { return m_state == State::Open && m_view && m_view->active(m_token, m_input_revision) && source.opening && source.request_id > 0 &&
+    try { return m_state == State::Open && m_view && m_view->active(m_tag, m_input_revision) && source.opening && source.request_id > 0 &&
         source.record_revision > 0 && !source.payload.isEmpty() && source.error == Error::None && source.current && source.current(); }
     catch (...) { return false; }
 }
-void requestshare::Grant::revoke()
+void requestshare::Request::revoke()
 {
     std::lock_guard lock{m_mutex};
     if (m_state == State::Open) m_state = State::Revoked;
 }
-bool requestshare::Grant::admitted() const
+bool requestshare::Request::accepted() const
 {
     std::lock_guard lock{m_mutex};
-    return m_state == State::Admitted;
+    return m_state == State::Accepted;
 }
 QString requestshare::ErrorText(Error error)
 {

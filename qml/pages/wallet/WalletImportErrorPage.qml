@@ -13,7 +13,7 @@ OnboardingView {
     objectName: "walletImportErrorPage"
     showNavigationBar: false
     usesSharedNavigation: true
-    required property WalletOperationModel operation
+    required property WalletLifecycleOperation operation
     property bool modalView: false
     signal cancel()
     signal retryRequested()
@@ -83,6 +83,6 @@ OnboardingView {
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
         }
-        WalletOperationWarnings { Layout.fillWidth: true; operation: root.operation }
+        WalletLifecycleOperationWarnings { Layout.fillWidth: true; operation: root.operation }
     }
 }

@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/peerdetailsmodel.h>
 #include <qml/models/peerlistmodel.h>
-PeerDetailsModel::PeerDetailsModel(PeerStatsHandle stats, PeerListModel* model) : PeerCommandTarget(model), m_model(model)
+PeerDetailsModel::PeerDetailsModel(PeerStatsHandle stats, PeerListModel* model) : PeerActionsInterface(model), m_model(model)
 {
     if (!stats || !model) return;
     m_node_id = stats->nodeStats.nodeid;
@@ -12,17 +12,17 @@ PeerDetailsModel::PeerDetailsModel(PeerStatsHandle stats, PeerListModel* model) 
     if (!row) { m_disconnected = true; return; }
     const auto* record = static_cast<const PeerRecord*>(row->payload.get());
     if (!SamePeerConnection(stats->nodeStats, record->raw.nodeStats)) return;
-    m_cache = record->presentation; m_connection = record->connection; m_disconnected = false;
+    m_cache = record->snapshot; m_connection = record->connection; m_disconnected = false;
     model->watchDetails(m_node_id, this);
     connect(model, &PeerListModel::commandsChanged, this, &PeerDetailsModel::dataChanged);
 }
-void PeerDetailsModel::update(const PeerPresentation& value, bool available) {
+void PeerDetailsModel::update(const PeerSnapshot& value, bool available) {
     if (m_disconnected) return;
     const auto row = m_model ? m_model->rowForKey(QString::number(m_node_id)) : NativeRowHandle{};
     const auto* record = row ? static_cast<const PeerRecord*>(row->payload.get()) : nullptr;
     if (!record || !SamePeerConnection(m_connection, record->connection)) { markDisconnected(); return; }
-    // These bounded Qt presentation values own their text independently of
-    // the Native row. A retained view cannot hold the Native cleanup lease.
+    // These bounded Qt UI values own their text independently of
+    // the Native row. A retained view cannot hold the Native cleanup hold.
     // Unavailable optional node-state statistics are not a disconnection.
     m_cache = value;
     if (m_connection.session.isEmpty()) m_connection.session = record->connection.session;

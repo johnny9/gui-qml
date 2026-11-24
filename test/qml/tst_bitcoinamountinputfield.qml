@@ -270,7 +270,7 @@ TestCase {
         const original = editor.originalAmount
         const before = snapshot(original)
         Clipboard.currentText = "unrelated native clipboard"
-        const clipboardRevision = Clipboard.revision
+        const clipboardRevision = Clipboard.version
         const text = data.uri ? "bitcoin:bcrt1qexample?amount=0.07" : "1.25"
         verify(testSetup.replaceText(editor.field, text))
         compare(editor.field.text, data.uri ? "" : text)
@@ -281,7 +281,7 @@ TestCase {
         // Typed URI text is not an amount and is not a paste: nothing is routed.
         compare(editor.uriPasteCount, 0)
         compare(Clipboard.currentText, "unrelated native clipboard")
-        compare(Clipboard.revision, clipboardRevision)
+        compare(Clipboard.version, clipboardRevision)
     }
 
     function test_physical_unit_toggle_preserves_satoshi_data() {
@@ -331,7 +331,7 @@ TestCase {
         editor.field.selectAll()
         const before = snapshot(amount)
         Clipboard.currentText = "0.07"
-        const clipboardRevision = Clipboard.revision
+        const clipboardRevision = Clipboard.version
         editor.paste(false)
         compare(amount.satoshi, 7000000)
         compare(amount.inputText, "0.07")
@@ -340,7 +340,7 @@ TestCase {
         compare(editor.textEditCount, 1)
         compare(editor.inputChangeCount, 1)
         compare(Clipboard.currentText, "0.07")
-        compare(Clipboard.revision, clipboardRevision)
+        compare(Clipboard.version, clipboardRevision)
     }
 
     function test_model_absent_edit_finish_reports_local_literal() {

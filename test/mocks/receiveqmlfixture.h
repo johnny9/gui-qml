@@ -18,11 +18,11 @@ class ReceiveQmlFixture : public QObject {
     Q_PROPERTY(QString persistedMessage READ persistedMessage NOTIFY changed)
     Q_PROPERTY(QString persistedNote READ persistedNote NOTIFY changed)
 public:
-    explicit ReceiveQmlFixture(QObject* parent = nullptr) : QObject(parent), m_receipts(std::make_unique<ReceiptReconciliationModel>(receiptPorts())), m_receive(std::make_unique<WalletReceiveModel>(2, receivePorts()))
+    explicit ReceiveQmlFixture(QObject* parent = nullptr) : QObject(parent), m_payments(std::make_unique<ReceivedPaymentsModel>(receiptPorts())), m_receive(std::make_unique<WalletReceiveModel>(2, receivePorts()))
     {
         publishCredit(0, false);
     }
-    ~ReceiveQmlFixture() override { m_receive.reset(); m_receipts.reset(); m_ports.drain(); }
+    ~ReceiveQmlFixture() override { m_receive.reset(); m_payments.reset(); m_ports.drain(); }
     WalletReceiveModel* receive() { return m_receive.get(); }
     PaymentRequestEditorModel* savedEditor() const { return m_saved; }
     int writes() const { return m_ports.writes; }
@@ -43,24 +43,24 @@ public:
     Q_INVOKABLE void markSavedUsed() { m_ports.useSaved(17); m_receive->refresh(); }
     Q_INVOKABLE void publishCredit(qint64 amount, bool used) {
         if (used && !m_ports.records.at(17).used) { m_ports.useSaved(17); m_receive->refresh(); }
-        auto snapshot = std::make_shared<walletreceipts::Snapshot>();
+        auto snapshot = std::make_shared<walletpayments::Snapshot>();
         snapshot->opening = m_ports.opening;
         snapshot->native_revision = m_native_revision;
         const auto address = m_ports.records.at(17).address;
         snapshot->addresses.insert(address);
         if (amount > 0) snapshot->totals.emplace(address, amount);
         if (used) snapshot->observed.insert(address);
-        m_latest = walletreceipts::Publication{std::move(snapshot), {}, walletreceipts::Status::Ready, false, false, ++m_revision};
-        m_current = true; m_receipts->consume();
+        m_latest = walletpayments::Update{std::move(snapshot), {}, walletpayments::Status::Ready, false, false, ++m_revision};
+        m_current = true; m_payments->consume();
     }
-    Q_INVOKABLE void invalidateCredit() { m_current = false; ++m_native_revision; m_receipts->invalidate(); }
-    Q_INVOKABLE void failCredit() { m_current = false; m_latest = walletreceipts::Publication{{}, {}, walletreceipts::Status::Failed}; m_receipts->consume(); }
+    Q_INVOKABLE void invalidateCredit() { m_current = false; ++m_native_revision; m_payments->invalidate(); }
+    Q_INVOKABLE void failCredit() { m_current = false; m_latest = walletpayments::Update{{}, {}, walletpayments::Status::Failed}; m_payments->consume(); }
     Q_INVOKABLE bool openSaved()
     {
         auto* open = m_receive->openRequest(QStringLiteral("17"), this);
         if (!open) return false;
         const auto take = [this, open] { if (open->editor()) { m_saved = open->editor(); Q_EMIT changed(); } };
-        connect(open, &RequestOpenOperation::changed, this, take);
+        connect(open, &PaymentRequestOpenOperation::changed, this, take);
         take();
         return true;
     }
@@ -68,24 +68,24 @@ Q_SIGNALS:
     void changed();
 private:
     const requestedit::Source& persisted() const { return m_ports.records.at(m_ports.records.contains(47) ? 47 : 17); }
-    ReceiptReconciliationModel::Ports receiptPorts() {
-        ReceiptReconciliationModel::Ports ports;
+    ReceivedPaymentsModel::Callbacks receiptPorts() {
+        ReceivedPaymentsModel::Callbacks ports;
         ports.opening = m_ports.opening;
         ports.take = [this] { return std::exchange(m_latest, {}); };
         ports.current = [this] { return m_current; };
         ports.nativeRevision = [this] { return m_native_revision; };
-        ports.retire = [this](auto snapshot) {
-            const auto admitted = m_ports.execution.outcomes.post([snapshot = std::move(snapshot)]() mutable { snapshot.reset(); });
-            Q_ASSERT(admitted);
+        ports.dispose = [this](auto snapshot) {
+            const auto accepted = m_ports.execution.outcomes.post([snapshot = std::move(snapshot)]() mutable { snapshot.reset(); });
+            Q_ASSERT(accepted);
         };
         return ports;
     }
-    WalletReceiveModel::Ports receivePorts() { auto ports = m_ports.all(); ports.receipts = m_receipts.get(); return ports; }
-    ReceiveEditorPorts m_ports;
-    std::optional<walletreceipts::Publication> m_latest;
+    WalletReceiveModel::Callbacks receivePorts() { auto ports = m_ports.all(); ports.payments = m_payments.get(); return ports; }
+    ReceiveEditorCallbacks m_ports;
+    std::optional<walletpayments::Update> m_latest;
     uint64_t m_revision{0}, m_native_revision{0};
     bool m_current{false};
-    std::unique_ptr<ReceiptReconciliationModel> m_receipts;
+    std::unique_ptr<ReceivedPaymentsModel> m_payments;
     std::unique_ptr<WalletReceiveModel> m_receive;
     QPointer<PaymentRequestEditorModel> m_saved;
 };

@@ -10,11 +10,11 @@
 
 inline NativeListModel::Queues NativeListQueues(execution::Executor& executor)
 {
-    auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Core));
-    auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
+    auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
+    auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
     auto cleanup = std::make_shared<execution::ValueCleanupQueue>(
-        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility)));
-    return {core, utility, {}, [cleanup](auto retire) { return cleanup->hold(std::move(retire)); }};
+        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)));
+    return {core, utility, {}, [cleanup](auto dispose) { return cleanup->hold(std::move(dispose)); }};
 }
 
 #endif // BITCOIN_QML_TEST_MOCKS_NATIVELISTQUEUES_H

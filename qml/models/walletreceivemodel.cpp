@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/walletreceivemodel.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 
 #include <QQmlEngine>
 
@@ -17,31 +17,31 @@ std::optional<int64_t> RequestId(const QString& id)
     return value;
 }
 }
-WalletReceiveModel::WalletReceiveModel(uint64_t view, Ports ports, QObject* parent)
-    : QObject(parent), m_view(view), m_ports(std::move(ports)), m_reservation(view, m_ports.reservation)
+WalletReceiveModel::WalletReceiveModel(uint64_t view, Callbacks callbacks, QObject* parent)
+    : QObject(parent), m_view(view), m_callbacks(std::move(callbacks)), m_reservation(view, m_callbacks.reservation)
 {
-    m_ports.editor.post = presentation::ReliablePost(std::move(m_ports.editor.post));
+    m_callbacks.editor.post = guithread::ReliablePost(std::move(m_callbacks.editor.post));
     m_editor = makeEditor(0);
     if (m_editor) m_editor->setParent(this);
-    connect(&m_reservation, &ReceiveReservationModel::changed, this, [this] {
+    connect(&m_reservation, &AddressReservationModel::changed, this, [this] {
         const QPointer<WalletReceiveModel> guard{this};
         if (m_editor) m_editor->reservationChanged();
         if (!guard) return;
         refresh(); if (!guard) return;
         if (m_pending && m_pending->cancelling) {
-            if (m_reservation.phase() == ReceiveReservationModel::Cancelled) { applyReplacement(); return; }
-            if (m_reservation.phase() == ReceiveReservationModel::Failed) {
+            if (m_reservation.phase() == AddressReservationModel::Cancelled) { applyReplacement(); return; }
+            if (m_reservation.phase() == AddressReservationModel::Failed) {
                 m_error = m_reservation.error(); m_pending.reset(); Q_EMIT changed(); return;
             }
         }
         Q_EMIT changed();
     });
-    connect(&m_reservation, &ReceiveReservationModel::requestSelected, this, &WalletReceiveModel::existingRequestRequested);
+    connect(&m_reservation, &AddressReservationModel::requestSelected, this, &WalletReceiveModel::existingRequestRequested);
 }
 WalletReceiveModel::~WalletReceiveModel()
 {
-    retire();
-    // QML can collect retired projections earlier; the bounded weak inventory
+    close();
+    // QML can collect closed snapshots earlier; the bounded weak inventory
     // is not a second lifetime owner. C++ consumers have the same root teardown.
     const auto editors = std::exchange(m_editors, {});
     const auto contexts = std::exchange(m_sharing, {}); m_sharing_views.clear();
@@ -62,20 +62,20 @@ PaymentRequestEditorModel* WalletReceiveModel::makeEditor(int64_t id, bool erase
     if (m_closed) return nullptr;
     m_editors.removeIf([](const auto& editor) { return editor.isNull(); });
     if (m_closed || m_editors.size() >= 16) { refuse(QStringLiteral("editor"), {TextEditError::Refused, tr("Close another request editor before opening a new one.")}); return nullptr; }
-    auto* editor = new PaymentRequestEditorModel(id, m_view, erase, m_ports.editor, std::move(initial), this);
-    editor->setReceiptReconciler(m_ports.receipts);
+    auto* editor = new PaymentRequestEditorModel(id, m_view, erase, m_callbacks.editor, std::move(initial), this);
+    editor->setReceivedPayments(m_callbacks.payments);
     QQmlEngine::setObjectOwnership(editor, QQmlEngine::JavaScriptOwnership);
     m_editors.push_back(editor);
     connect(editor, &PaymentRequestEditorModel::persisted, this, &WalletReceiveModel::requestPersisted);
-    connect(editor, &PaymentRequestEditorModel::closed, this, [this, editor](const QString& original) {
+    connect(editor, &PaymentRequestEditorModel::closed, this, [this, editor](const QString& closed_id) {
         editor->setParent(nullptr);
-        if (!m_pending || !m_pending->closing || m_pending->original_editor != original || m_editor != editor) return;
+        if (!m_pending || !m_pending->closing || m_pending->editor_id != closed_id || m_editor != editor) return;
         m_pending->closing = false; m_pending->cancelling = true;
-        if (m_reservation.phase() == ReceiveReservationModel::Cancelled) applyReplacement(); else m_reservation.cancel();
+        if (m_reservation.phase() == AddressReservationModel::Cancelled) applyReplacement(); else m_reservation.cancel();
     });
-    connect(editor, &PaymentRequestEditorModel::keptEditing, this, [this, editor, erase](const QString& original, const QString&) {
-        if (m_pending && m_pending->original_editor == original) { m_pending.reset(); m_error = {}; Q_EMIT changed(); }
-        if (erase) editor->retire();
+    connect(editor, &PaymentRequestEditorModel::keptEditing, this, [this, editor, erase](const QString& kept_id, const QString&) {
+        if (m_pending && m_pending->editor_id == kept_id) { m_pending.reset(); m_error = {}; Q_EMIT changed(); }
+        if (erase) editor->dispose();
     });
     return editor;
 }
@@ -83,10 +83,10 @@ bool WalletReceiveModel::ensureAddress()
 {
     if (m_closed || replacementPending() || !m_editor) return false;
     if (m_editor->mutationKind() != PaymentRequestEditorModel::Create) return true;
-    if (m_reservation.phase() == ReceiveReservationModel::Ready || m_reservation.busy() || m_reservation.prompt()) return true;
-    // Observation or reopening a view cannot replay a cancelled/failed
+    if (m_reservation.phase() == AddressReservationModel::Ready || m_reservation.busy() || m_reservation.prompt()) return true;
+    // Status check or reopening a view cannot replay a cancelled/failed
     // request, nor silently rotate a used reservation under composed fields.
-    if (m_reservation.phase() != ReceiveReservationModel::Idle || m_reservation.historicallyUsed() || !m_reservation.selectedRequestId().isEmpty()) return false;
+    if (m_reservation.phase() != AddressReservationModel::Idle || m_reservation.historicallyUsed() || !m_reservation.selectedRequestId().isEmpty()) return false;
     return m_reservation.ensure(false, {});
 }
 bool WalletReceiveModel::nextAddress()
@@ -103,38 +103,38 @@ bool WalletReceiveModel::chooseAddressType(const QString& type)
 }
 bool WalletReceiveModel::begin(Replacement target)
 {
-    if (m_closed || m_pending || m_repeat || m_token == UINT64_MAX || !m_editor || m_editor->busy())
+    if (m_closed || m_pending || m_repeat || m_tag == UINT64_MAX || !m_editor || m_editor->busy())
         return refuse(QStringLiteral("replace"), {TextEditError::Refused, tr("Answer the open question about this request first.")});
-    target.token = ++m_token; target.original_editor = m_editor->editorId();
+    target.reservation_id = ++m_tag; target.editor_id = m_editor->editorId();
     m_pending = std::move(target); m_error = {};
     if (!m_pending->reading) askToReplace();
     Q_EMIT changed(); return true;
 }
 void WalletReceiveModel::askToReplace()
 {
-    if (!m_pending || !m_editor || m_editor->editorId() != m_pending->original_editor) return;
+    if (!m_pending || !m_editor || m_editor->editorId() != m_pending->editor_id) return;
     m_pending->closing = true;
     if (m_editor->phase() == PaymentRequestEditorModel::Closed) {
         m_pending->closing = false; m_pending->cancelling = true;
-        if (m_reservation.phase() == ReceiveReservationModel::Cancelled) applyReplacement(); else m_reservation.cancel();
+        if (m_reservation.phase() == AddressReservationModel::Cancelled) applyReplacement(); else m_reservation.cancel();
     } else m_editor->requestClose();
 }
 bool WalletReceiveModel::newRequest() { return begin({}); }
-bool WalletReceiveModel::requestAgain(PaymentRequestEditorModel* original)
+bool WalletReceiveModel::requestAgain(PaymentRequestEditorModel* editor)
 {
-    if (m_closed || m_pending || m_repeat || !owns(original) || !original->available() || original->busy() || original->requestId().isEmpty() || m_token == UINT64_MAX)
+    if (m_closed || m_pending || m_repeat || !owns(editor) || !editor->available() || editor->busy() || editor->requestId().isEmpty() || m_tag == UINT64_MAX)
         return refuse(QStringLiteral("requestAgain"), {TextEditError::Refused, tr("Wait for the current request to finish before requesting again.")});
-    if (original == m_editor) return useTemplate(original->requestId());
-    const auto token = ++m_token;
-    m_repeat = Repeat{original->editorId(), original->requestId(), token};
-    m_repeat_closed = connect(original, &PaymentRequestEditorModel::closed, this, [this, token](const QString& editor) {
-        if (!m_repeat || m_repeat->token != token || m_repeat->editor != editor) return;
+    if (editor == m_editor) return useTemplate(editor->requestId());
+    const auto reservation_id = ++m_tag;
+    m_repeat = Repeat{editor->editorId(), editor->requestId(), reservation_id};
+    m_repeat_closed = connect(editor, &PaymentRequestEditorModel::closed, this, [this, reservation_id](const QString& closed_id) {
+        if (!m_repeat || m_repeat->reservation_id != reservation_id || m_repeat->editor != closed_id) return;
         const auto request = m_repeat->request; clearRepeat(); useTemplate(request);
     });
-    m_repeat_kept = connect(original, &PaymentRequestEditorModel::keptEditing, this, [this, token](const QString& editor, const QString&) {
-        if (m_repeat && m_repeat->token == token && m_repeat->editor == editor) { clearRepeat(); Q_EMIT changed(); }
+    m_repeat_kept = connect(editor, &PaymentRequestEditorModel::keptEditing, this, [this, reservation_id](const QString& kept_id, const QString&) {
+        if (m_repeat && m_repeat->reservation_id == reservation_id && m_repeat->editor == kept_id) { clearRepeat(); Q_EMIT changed(); }
     });
-    original->requestClose(); Q_EMIT changed(); return true;
+    editor->requestClose(); Q_EMIT changed(); return true;
 }
 void WalletReceiveModel::clearRepeat()
 {
@@ -147,20 +147,20 @@ bool WalletReceiveModel::useTemplate(const QString& id)
     if (!parsed) return refuse(QStringLiteral("template"), {TextEditError::Invalid, tr("Choose an existing saved request.")});
     Replacement target; target.kind = Target::Template; target.reading = true; target.source = *parsed;
     if (!begin(std::move(target))) return false;
-    const auto token = m_pending->token;
+    const auto reservation_id = m_pending->reservation_id;
     readTemplate();
-    return m_pending && m_pending->token == token;
+    return m_pending && m_pending->reservation_id == reservation_id;
 }
 void WalletReceiveModel::readTemplate()
 {
     m_pending->waiting = m_pending->refresh_pending = false;
-    const auto token = m_pending->token; const QPointer<WalletReceiveModel> observer{this};
-    const auto post = m_ports.editor.post;
-    const auto complete = [observer, post, token](requestedit::Source source) {
-        post([observer, token, source = std::move(source)] {
-            if (!observer || !observer->m_pending || observer->m_pending->token != token) return;
+    const auto reservation_id = m_pending->reservation_id; const QPointer<WalletReceiveModel> observer{this};
+    const auto post = m_callbacks.editor.post;
+    const auto complete = [observer, post, reservation_id](requestedit::Source source) {
+        post([observer, reservation_id, source = std::move(source)] {
+            if (!observer || !observer->m_pending || observer->m_pending->reservation_id != reservation_id) return;
             if (!source.closed && source.error == walletrequests::Error::None && (!source.loaded || !source.current)) {
-                // The store is busy. Await its next observation, as an open does.
+                // The store is busy. Await its next status check, as an open does.
                 observer->m_pending->waiting = true;
                 if (observer->m_pending->refresh_pending) observer->readTemplate();
                 return;
@@ -172,7 +172,7 @@ void WalletReceiveModel::readTemplate()
             observer->m_pending->reading = false; observer->askToReplace();
         });
     };
-    if (m_ports.editor.read && m_ports.editor.read(m_pending->source, m_view, complete)) return;
+    if (m_callbacks.editor.read && m_callbacks.editor.read(m_pending->source, m_view, complete)) return;
     m_pending.reset(); refuse(QStringLiteral("template"), {TextEditError::Refused, tr("The saved request could not be read.")});
 }
 bool WalletReceiveModel::useAddress(const QString& address)
@@ -199,18 +199,18 @@ void WalletReceiveModel::applyReplacement()
     else m_reservation.ensure(target.kind == Target::Template, target.type,
         target.kind == Target::Fresh || !target.type.isEmpty(), false);
 }
-RequestOpenOperation* WalletReceiveModel::openRequest(const QString& id, QObject* owner)
+PaymentRequestOpenOperation* WalletReceiveModel::openRequest(const QString& id, QObject* owner)
 {
     const auto parsed = RequestId(id);
-    if (!parsed || m_closed || m_open || !m_ports.editor.read) {
+    if (!parsed || m_closed || m_open || !m_callbacks.editor.read) {
         refuse(QStringLiteral("open"), {TextEditError::Refused, tr("This request could not be opened. Try again.")}); return nullptr;
     }
-    auto* operation = new RequestOpenOperation(QString::number(*parsed), owner);
+    auto* operation = new PaymentRequestOpenOperation(QString::number(*parsed), owner);
     m_open = operation; m_open_waiting = m_open_refresh_pending = false; m_open_id = *parsed;
     // A cancelled or deleted open stops being followed.
-    connect(operation, &RequestOpenOperation::changed, this, [this, operation] { if (m_open == operation && !operation->pending()) endOpen(); });
+    connect(operation, &PaymentRequestOpenOperation::changed, this, [this, operation] { if (m_open == operation && !operation->pending()) endOpen(); });
     connect(operation, &QObject::destroyed, this, [this] { if (!m_open) endOpen(); });
-    const QPointer<RequestOpenOperation> guard{operation};
+    const QPointer<PaymentRequestOpenOperation> guard{operation};
     readOpenRequest();
     return guard;
 }
@@ -221,23 +221,21 @@ void WalletReceiveModel::endOpen()
 }
 void WalletReceiveModel::failOpen(const TextEditError& error)
 {
-    const QPointer<RequestOpenOperation> operation{m_open};
+    const QPointer<PaymentRequestOpenOperation> operation{m_open};
     endOpen();
-    if (operation) operation->finish(RequestOpenOperation::State::Failed, nullptr, error);
+    if (operation) operation->finish(PaymentRequestOpenOperation::State::Failed, nullptr, error);
 }
 void WalletReceiveModel::readOpenRequest()
 {
     if (!m_open || m_closed) return;
     m_open_waiting = false;
     m_open_refresh_pending = false;
-    const auto id = m_open_id; const QPointer<RequestOpenOperation> operation{m_open};
-    const QPointer<WalletReceiveModel> observer{this}; const auto post = m_ports.editor.post;
+    const auto id = m_open_id; const QPointer<PaymentRequestOpenOperation> operation{m_open};
+    const QPointer<WalletReceiveModel> observer{this}; const auto post = m_callbacks.editor.post;
     const auto complete = [observer, post, id, operation](requestedit::Source source) {
         post([observer, id, operation, source = std::move(source)] {
             if (!observer || observer->m_closed || !operation || observer->m_open != operation) return;
             if (!source.closed && source.error == walletrequests::Error::None && (!source.loaded || !source.current || (source.permission && !source.permission()))) {
-                // Await a producer's next observation; never poll or repeat a
-                // Core action. The open keeps its original view.
                 observer->m_open_waiting = true;
                 if (observer->m_open_refresh_pending) observer->readOpenRequest();
                 return;
@@ -257,16 +255,16 @@ void WalletReceiveModel::readOpenRequest()
                 return;
             }
             const auto& guard = observer;
-            const QPointer<PaymentRequestEditorModel> original{editor};
+            const QPointer<PaymentRequestEditorModel> editor_ref{editor};
             observer->m_open_editor = editor;
-            observer->m_open_ready = connect(editor, &PaymentRequestEditorModel::changed, observer, [observer, original] {
-                if (observer && original) observer->completeOpenRequest(original);
+            observer->m_open_ready = connect(editor, &PaymentRequestEditorModel::changed, observer, [observer, editor_ref] {
+                if (observer && editor_ref) observer->completeOpenRequest(editor_ref);
             });
-            editor->refresh(); if (!guard || !original) return;
+            editor->refresh(); if (!guard || !editor_ref) return;
             observer->completeOpenRequest(editor);
         });
     };
-    if (!m_ports.editor.read(id, m_view, complete)) {
+    if (!m_callbacks.editor.read(id, m_view, complete)) {
         const TextEditError error{TextEditError::Refused, tr("The saved request could not be read.")};
         m_error = error;
         failOpen(error);
@@ -282,11 +280,11 @@ void WalletReceiveModel::completeOpenRequest(PaymentRequestEditorModel* editor)
         failOpen(error);
         return;
     }
-    // The real facade must own its exact source projection before the open
-    // finishes. A new facade is initially still Loading.
-    const QPointer<RequestOpenOperation> operation{m_open};
+    // The real model must own its exact source snapshot before the open
+    // finishes. A new model is initially still Loading.
+    const QPointer<PaymentRequestOpenOperation> operation{m_open};
     endOpen();
-    if (operation) operation->finish(RequestOpenOperation::State::Opened, editor);
+    if (operation) operation->finish(PaymentRequestOpenOperation::State::Opened, editor);
 }
 PaymentRequestEditorModel* WalletReceiveModel::deleteRequest(const QString& id)
 {
@@ -300,16 +298,16 @@ RequestSharingModel* WalletReceiveModel::sharing(PaymentRequestEditorModel* edit
     if (view) for (auto& old : m_sharing_views) if (old.view == view) {
         if (old.editor == editor && old.id == (editor ? editor->requestId() : QString{}) &&
             old.context && old.context->phase() != RequestSharingModel::Closed) return old.context;
-        if (old.context) { old.context->retire(); old.context->setParent(nullptr); }
+        if (old.context) { old.context->close(); old.context->setParent(nullptr); }
         old.view = nullptr;
     }
     if (m_closed || !parsed || !owns(editor) || m_sharing.size() >= 16) return nullptr;
-    auto* context = new RequestSharingModel(*parsed, m_ports.sharing, editor->sharingInputGuard(), view, editor->sharingInputEpoch());
+    auto* context = new RequestSharingModel(*parsed, m_callbacks.sharing, editor->sharingInputGuard(), view, editor->sharingInputEpoch());
     QQmlEngine::setObjectOwnership(context, QQmlEngine::JavaScriptOwnership);
     m_sharing.push_back(context);
     if (view) m_sharing_views.push_back({view, editor, context, editor->requestId()});
     connect(editor, &PaymentRequestEditorModel::changed, context, &RequestSharingModel::refresh);
-    connect(editor, &QObject::destroyed, context, &RequestSharingModel::retire);
+    connect(editor, &QObject::destroyed, context, &RequestSharingModel::close);
     return context;
 }
 RequestSharingModel* WalletReceiveModel::sharingRequest(const QString& id, QObject* view)
@@ -320,11 +318,11 @@ RequestSharingModel* WalletReceiveModel::sharingRequest(const QString& id, QObje
     m_sharing_views.removeIf([](const auto& value) { return value.context.isNull(); });
     for (auto& old : m_sharing_views) if (old.view == view) {
         if (!old.editor && old.id == id && old.context && old.context->phase() != RequestSharingModel::Closed) return old.context;
-        if (old.context) { old.context->retire(); old.context->setParent(nullptr); }
+        if (old.context) { old.context->close(); old.context->setParent(nullptr); }
         old.view = nullptr;
     }
     if (m_sharing.size() >= 16) return nullptr;
-    auto* context = new RequestSharingModel(*parsed, m_ports.sharing, {}, view);
+    auto* context = new RequestSharingModel(*parsed, m_callbacks.sharing, {}, view);
     QQmlEngine::setObjectOwnership(context, QQmlEngine::JavaScriptOwnership);
     m_sharing.push_back(context); m_sharing_views.push_back({view, {}, context, id});
     return context;
@@ -347,10 +345,10 @@ void WalletReceiveModel::refresh()
 void WalletReceiveModel::observeReservation()
 {
     if (m_observing) { m_observe_again = true; return; }
-    if (!m_ports.editor.read) return;
+    if (!m_callbacks.editor.read) return;
     m_observing = true;
-    const auto intent = m_reservation.intent(); const QPointer<WalletReceiveModel> observer{this};
-    const auto post = m_ports.editor.post;
+    const auto intent = m_reservation.request(); const QPointer<WalletReceiveModel> observer{this};
+    const auto post = m_callbacks.editor.post;
     const auto complete = [observer, intent, post](requestedit::Source source) {
         post([observer, intent, source = std::move(source)] {
             if (!observer || observer->m_closed) return;
@@ -358,21 +356,21 @@ void WalletReceiveModel::observeReservation()
             const bool again = std::exchange(observer->m_observe_again, false);
             // While a new address is generated, the shown address is the old
             // one: only a source for the new attempt describes it.
-            const bool same = observer->m_reservation.intent() == intent &&
+            const bool same = observer->m_reservation.request() == intent &&
                 (source.reservation == intent || (!observer->m_reservation.busy() && source.address == observer->m_reservation.address()));
             const auto& guard = observer;
             if (same) observer->m_reservation.observe(source.used, source.current && source.reservation == intent);
             if (guard && again) guard->observeReservation();
         });
     };
-    if (!m_ports.editor.read(0, m_view, complete)) m_observing = false;
+    if (!m_callbacks.editor.read(0, m_view, complete)) m_observing = false;
 }
-void WalletReceiveModel::retire()
+void WalletReceiveModel::close()
 {
     if (std::exchange(m_closed, true)) return;
-    m_pending.reset(); clearRepeat(); if (const QPointer<RequestOpenOperation> open{m_open}) { endOpen(); if (open) open->finish(RequestOpenOperation::State::Cancelled); } m_reservation.retire();
+    m_pending.reset(); clearRepeat(); if (const QPointer<PaymentRequestOpenOperation> open{m_open}) { endOpen(); if (open) open->finish(PaymentRequestOpenOperation::State::Cancelled); } m_reservation.dispose();
     const auto editors = m_editors; const auto contexts = m_sharing;
-    for (const auto& editor : editors) if (editor) editor->retire();
-    for (const auto& context : contexts) if (context) context->retire();
+    for (const auto& editor : editors) if (editor) editor->dispose();
+    for (const auto& context : contexts) if (context) context->close();
     Q_EMIT changed();
 }

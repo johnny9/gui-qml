@@ -24,7 +24,7 @@ TestCase {
 
         SendCreate { wallet: testWalletModel }
     }
-    Component { id: desktopMailboxComponent; DesktopIntentModel {} }
+    Component { id: desktopMailboxComponent; DesktopRequestModel {} }
 
     Component {
         id: reviewComponent
@@ -34,7 +34,7 @@ TestCase {
 
     function confirmExplicitImport(form) {
         const operation = form.imports.operation
-        if (operation && operation.promptToken) {
+        if (operation && operation.promptId) {
             compare(operation.state, PaymentImportOperation.AwaitingReplacement)
             form.imports.replace()
         }
@@ -65,7 +65,7 @@ TestCase {
         testWalletModel.transactionNeedsUnlock = false
         testWalletModel.feeEstimatePending = false
         testWalletModel.resetFeePolicyForTest()
-        tryCompare(testWalletModel.fees, "policyPending", false)
+        tryCompare(testWalletModel.fees, "selectionPending", false)
         testWalletModel.targetBlocks = 6
         testWalletModel.prepareTransactionResult = true
         testWalletModel.sendAmountExhaustsBalance = false
@@ -115,7 +115,7 @@ TestCase {
         tryCompare(testWalletModel.fees, "customDefaultPending", false)
         compare(field.enabled, true)
         testWalletModel.fees.customRate.edit("17")
-        compare(testWalletModel.fees.policyPending, true)
+        compare(testWalletModel.fees.selectionPending, true)
         compare(testWalletModel.fees.customDefaultPending, false)
         compare(field.enabled, true)
         tryCompare(testWalletModel.fees.customRate, "valid", true)
@@ -125,25 +125,25 @@ TestCase {
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
         const picker = findChild(page, "feeSelectionPicker")
         picker.open(); picker.itemAtIndex(3).clicked()
-        tryCompare(testWalletModel.fees, "policyPending", false)
+        tryCompare(testWalletModel.fees, "selectionPending", false)
         testWalletModel.fees.customRate.edit("17")
         tryCompare(testWalletModel.fees.customRate, "valid", true)
         picker.open(); picker.itemAtIndex(3).clicked()
         compare(testWalletModel.fees.customRate.text, "17")
         compare(findChild(page, "feeSelectionCustomRateInput").text, "17")
-        compare(testWalletModel.fees.policyPending, false)
+        compare(testWalletModel.fees.selectionPending, false)
     }
     function test_oversized_fee_paste_does_not_accept_a_valid_prefix() {
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
         testWalletModel.fees.chooseCustom()
-        tryCompare(testWalletModel.fees, "policyPending", false)
+        tryCompare(testWalletModel.fees, "selectionPending", false)
         const field = findChild(page, "feeSelectionCustomRateInput")
         const previous = testSetup.nativeClipboardText()
         try {
             testSetup.setNativeClipboardText("1" + " ".repeat(40))
             field.forceActiveFocus(); keyClick(Qt.Key_A, Qt.ControlModifier)
             keyClick(Qt.Key_V, Qt.ControlModifier)
-            tryCompare(testWalletModel.fees, "policyPending", false)
+            tryCompare(testWalletModel.fees, "selectionPending", false)
             compare(field.maximumLength, 33)
             compare(testWalletModel.fees.customRate.text.length, 33)
             compare(testWalletModel.fees.customRate.valid, false)
@@ -157,7 +157,7 @@ TestCase {
     function test_equal_fee_rates_preserve_actual_provenance(data) {
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
         testWalletModel.publishFeeResultForTest(data.source, "")
-        compare(findChild(page, "feeEstimateProvenanceText").visible, data.warning)
+        compare(findChild(page, "feeEstimateSourceText").visible, data.warning)
         compare(testWalletModel.fees.hasEstimatorTarget, !data.warning)
         compare(testWalletModel.fees.estimatedRate, "2.500")
     }
@@ -179,7 +179,7 @@ TestCase {
         compare(findChild(page, "sendReviewFallbackFeeWarning").visible, true)
         compare(findChild(page, "sendTransactionReviewTargetBlocks").visible, false)
         testWalletModel.fees.choosePreset(2)
-        tryCompare(testWalletModel.fees, "policyPending", false)
+        tryCompare(testWalletModel.fees, "selectionPending", false)
         compare(findChild(page, "sendReviewFallbackFeeWarning").visible, true)
         compare(testWalletTransaction.reviewFeeRate, "2.5")
     }
@@ -236,7 +236,7 @@ TestCase {
 
         compare(testWalletModel.signOnlyTransactionCalls, 1)
         compare(testWalletModel.sendTransactionCalls, 0)
-        compare(testWalletModel.sendState, WalletQmlModel.SendSignedOnly)
+        compare(testWalletModel.sendState, WalletModel.SendSignedOnly)
     }
 
     function test_locked_sign_only_prompt_says_transaction_will_not_be_sent() {
@@ -265,14 +265,14 @@ TestCase {
     }
     function test_draft_revision_binds_to_the_owner_across_view_recreation() {
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
-        compare(typeof page.draftRevision, "string")
-        compare(page.draftRevision, testRecipientsModel.revision)
-        const before = page.draftRevision
+        compare(typeof page.draftVersion, "string")
+        compare(page.draftVersion, testRecipientsModel.version)
+        const before = page.draftVersion
         testSendRecipient.amount.editInput(testSendRecipient.amount.inputText)
-        verify(page.draftRevision !== before)
-        compare(page.draftRevision, testRecipientsModel.revision)
+        verify(page.draftVersion !== before)
+        compare(page.draftVersion, testRecipientsModel.version)
         const recreated = createTemporaryObject(sendComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
-        compare(recreated.draftRevision, page.draftRevision)
+        compare(recreated.draftVersion, page.draftVersion)
     }
     function test_recipient_budget_binds_the_add_command() {
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
@@ -371,7 +371,7 @@ TestCase {
         else page.visible = false
 
         testWalletModel.finishPsbtPublicationForTest()
-        compare(testWalletModel.psbtActionState, WalletQmlModel.PsbtImported)
+        compare(testWalletModel.psbtActionState, WalletModel.PsbtImported)
         compare(controller.importing, false)
         if (data.opens) tryCompare(popup, "opened", true)
         else compare(popup.visible, false)
@@ -412,8 +412,8 @@ TestCase {
         const completePage = findChild(reviewStack, "sendCompletePage")
         verify(completePage !== null)
         compare(completePage.targetBlocks, 0)
-        compare(completePage.submissionState, WalletQmlModel.SubmissionAccepted)
-        compare(completePage.recordState, WalletQmlModel.SendRecordUnknown)
+        compare(completePage.submissionState, WalletModel.SubmissionAccepted)
+        compare(completePage.recordState, WalletModel.SendRecordUnknown)
         verify(completePage.descriptionText.indexOf("fee rate") >= 0)
         tryCompare(testWalletModel, "broadcastCurrentTransactionCalls", broadcastCallsBefore + 1)
         findChild(reviewStack, "sendResultDoneButton").clicked()
@@ -553,7 +553,7 @@ TestCase {
         testWalletModel.currentTransactionCanBroadcast = false
         testWalletModel.transactionFeePending = true
         testWalletModel.currentTransactionReviewMessage = "Checking transaction fee."
-        findChild(page, "walletSendPage").handlePsbtImportResult(WalletQmlModel.ReviewPending)
+        findChild(page, "walletSendPage").handlePsbtImportResult(WalletModel.ReviewPending)
         const popup = findChild(page, "transactionReviewPopup")
         tryCompare(popup, "opened", true)
         const review = findChild(popup, "sendTransactionReviewPage")
@@ -593,18 +593,18 @@ TestCase {
     function test_completion_retains_the_original_submission_outcome() {
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem)
         verify(page !== null); page.width = testCase.width; page.height = testCase.height; page.visible = true
-        testWalletModel.sendSubmission = WalletQmlModel.SubmissionNotInMempool
+        testWalletModel.sendSubmission = WalletModel.SubmissionNotInMempool
         page.openTransactionReview()
         const popup = findChild(page, "transactionReviewPopup"), stack = findChild(popup, "sendTransactionReviewStack")
         tryCompare(popup, "opened", true)
         findChild(popup.contentItem, "sendTransactionReviewSendButton").clicked()
         tryCompare(stack, "depth", 2)
         const complete = findChild(stack, "sendCompletePage")
-        compare(complete.submissionState, WalletQmlModel.SubmissionNotInMempool)
+        compare(complete.submissionState, WalletModel.SubmissionNotInMempool)
         compare(complete.titleText, "Transaction saved")
         verify(complete.descriptionText.indexOf("not in the mempool") >= 0)
-        testWalletModel.sendSubmission = WalletQmlModel.SubmissionMempool
-        compare(complete.submissionState, WalletQmlModel.SubmissionNotInMempool)
+        testWalletModel.sendSubmission = WalletModel.SubmissionMempool
+        compare(complete.submissionState, WalletModel.SubmissionNotInMempool)
         compare(complete.titleText, "Transaction saved")
         verify(complete.descriptionText.indexOf("confirm within") === -1)
     }
@@ -622,7 +622,7 @@ TestCase {
             testWalletModel.finishSendForTest()
             compare(sent, 0)
             compare(review.sending, false)
-            compare(testWalletModel.sendState, WalletQmlModel.SendClosed)
+            compare(testWalletModel.sendState, WalletModel.SendClosed)
         } finally {
             testWalletModel.replaceCurrentTransactionForTest(original)
             testWalletModel.resetSendForTest()
@@ -798,7 +798,7 @@ TestCase {
         const popup = findChild(page, "transactionReviewPopup")
         tryCompare(popup, "opened", true)
         const original = testWalletModel.currentTransaction
-        testWalletModel.signerUnverifiedResultToken = "original-approval:review:view"
+        testWalletModel.signerUnverifiedResultId = "original-approval:review:view"
         try {
             const review = popup.contentItem
             const path = findChild(review, "sendTransactionReviewSavePsbtPathField")
@@ -812,7 +812,7 @@ TestCase {
             compare(testWalletModel.currentTransaction, original)
             compare(popup.opened, true)
         } finally {
-            testWalletModel.signerUnverifiedResultToken = ""
+            testWalletModel.signerUnverifiedResultId = ""
             popup.close()
         }
     }
@@ -1061,7 +1061,7 @@ TestCase {
         const callsBefore = testWalletModel.scheduleFeeEstimatesCalls
         sendPage.imports.importText(
             "bitcoin:bcrt1qdavt4j2sd7dlhqsavtnfxvzppw6k7qy97tmnu9?amount=0.02000000&label=uri-label",
-            SendImportModel.Clipboard
+            SendImportController.Clipboard
         )
 
         tryVerify(function() { return sendPage.imports.operation && !sendPage.imports.operation.pending })
@@ -1157,7 +1157,7 @@ TestCase {
         const original = testSendRecipient.address.address
         BitcoinUri.holdPublications = true
         try {
-            sendPage.imports.importText("bitcoin:bcrt1qstaleresult?amount=0.42", SendImportModel.Clipboard)
+            sendPage.imports.importText("bitcoin:bcrt1qstaleresult?amount=0.42", SendImportController.Clipboard)
             verify(sendPage.imports.pending)
             if (data.action === 0) testSendRecipient.label = "new draft"
             else if (data.action === 1) page.visible = false
@@ -1328,7 +1328,7 @@ TestCase {
         compare(testSendRecipient.paymentRequestLabel, data.payTo)
 
         // Importing another request without public details hides the section.
-        sendPage.imports.importText("bitcoin:bcrt1qreplacement?amount=0.01", SendImportModel.Clipboard)
+        sendPage.imports.importText("bitcoin:bcrt1qreplacement?amount=0.01", SendImportController.Clipboard)
         tryVerify(function() { return sendPage.imports.operation && !sendPage.imports.operation.pending })
         confirmExplicitImport(sendPage)
         tryCompare(sendPage.imports, "pending", false)
@@ -1879,7 +1879,7 @@ TestCase {
         const stack = popup.contentItem
         compare(popup.opened, false)
         verify(stack.currentItem !== null)
-        stack.currentItem.transactionSent("fast-completion", WalletQmlModel.SubmissionAccepted, WalletQmlModel.SendRecordUnknown)
+        stack.currentItem.transactionSent("fast-completion", WalletModel.SubmissionAccepted, WalletModel.SendRecordUnknown)
         tryVerify(function() { return stack.currentItem && stack.currentItem.objectName === "sendCompletePage" })
         tryCompare(popup, "opened", true)
         const done = findChild(stack.currentItem, "sendResultDoneButton")
@@ -2126,7 +2126,7 @@ TestCase {
             else if (data.change === "draft") testSendRecipient.label = "replacement draft"
             else page.wallet = testSecondWalletModel
             testWalletModel.finishPreparationForTest()
-            compare(testWalletModel.preparationState, WalletQmlModel.PreparationReady)
+            compare(testWalletModel.preparationState, WalletModel.PreparationReady)
             compare(review.visible, false)
             compare(page.prepareTransactionErrorText, "")
             compare(testWalletModel.prepareTransactionCalls, originalCalls + 1)
@@ -2145,7 +2145,7 @@ TestCase {
         try {
             clickControlledReview(page)
             testWalletModel.finishPreparationStaleForTest()
-            compare(testWalletModel.preparationState, WalletQmlModel.PreparationStale)
+            compare(testWalletModel.preparationState, WalletModel.PreparationStale)
             compare(review.visible, false)
             compare(page.prepareTransactionErrorText, "Your balance or this transaction changed while it was being prepared. Review it again.")
         } finally {
@@ -2159,7 +2159,7 @@ TestCase {
         let allowSecondView = false
         let secondRequested = false
         function requestFromSecondView() {
-            if (!allowSecondView || secondRequested || testWalletModel.preparationState !== WalletQmlModel.PreparationReady) return
+            if (!allowSecondView || secondRequested || testWalletModel.preparationState !== WalletModel.PreparationReady) return
             secondRequested = true
             secondView.prepareTransactionForReview()
         }
@@ -2223,11 +2223,11 @@ TestCase {
     }
     function test_controlled_psbt_import_routes_public_result_data() {
         return [
-            {tag: "signable", result: WalletQmlModel.WalletCanSign, popup: "transactionReviewPopup"},
-            {tag: "save-only", result: WalletQmlModel.WalletCannotSign, popup: "transactionReviewPopup"},
-            {tag: "review-pending", result: WalletQmlModel.ReviewPending, popup: "transactionReviewPopup"},
-            {tag: "already-known", result: WalletQmlModel.TransactionAlreadyKnown, popup: "knownPsbtTxPopup"},
-            {tag: "unsupported", result: WalletQmlModel.PsbtUnsupported, popup: "unsupportedPsbtPopup"}
+            {tag: "signable", result: WalletModel.WalletCanSign, popup: "transactionReviewPopup"},
+            {tag: "save-only", result: WalletModel.WalletCannotSign, popup: "transactionReviewPopup"},
+            {tag: "review-pending", result: WalletModel.ReviewPending, popup: "transactionReviewPopup"},
+            {tag: "already-known", result: WalletModel.TransactionAlreadyKnown, popup: "knownPsbtTxPopup"},
+            {tag: "unsupported", result: WalletModel.PsbtUnsupported, popup: "unsupportedPsbtPopup"}
         ]
     }
     function test_controlled_psbt_import_routes_public_result(data) {
@@ -2312,7 +2312,7 @@ TestCase {
         const calls = BitcoinUri.requestCallsForTest
         try {
             if (data.file) form.imports.importFile("original-payment-request.txt")
-            else form.imports.importText("bitcoin:bcrt1q8rcpp66mqmtsw27mx7awa7yfdrpzytumsapkw4?amount=0.04", SendImportModel.Clipboard)
+            else form.imports.importText("bitcoin:bcrt1q8rcpp66mqmtsw27mx7awa7yfdrpzytumsapkw4?amount=0.04", SendImportController.Clipboard)
             compare(BitcoinUri.requestCallsForTest, calls + 1)
             compare(form.imports.pending, false)
             compare(form.imports.statusIsError, true)
@@ -2335,7 +2335,7 @@ TestCase {
         BitcoinUri.admitRequestsForTest = false
         const calls = BitcoinUri.requestCallsForTest
         try {
-            form.imports.importText(text, SendImportModel.ManualEntry)
+            form.imports.importText(text, SendImportController.ManualEntry)
             compare(BitcoinUri.requestCallsForTest, calls + 1)
             compare(form.imports.pending, false)
             compare(form.imports.statusIsError, true)
@@ -2344,7 +2344,7 @@ TestCase {
             compare(testSendRecipient.appliedPaymentRequestCalls, applications)
             BitcoinUri.admitRequestsForTest = true
             BitcoinUri.holdPublications = true
-            form.imports.importText(data.valid ? text : "ordinary text", SendImportModel.ManualEntry)
+            form.imports.importText(data.valid ? text : "ordinary text", SendImportController.ManualEntry)
             compare(BitcoinUri.requestCallsForTest, calls + 2)
             verify(form.imports.operation !== null)
             compare(form.imports.pending, true)
@@ -2479,7 +2479,7 @@ TestCase {
         BitcoinUri.holdPublications = true
         try {
             if (data.file) form.imports.importFile(data.text)
-            else form.imports.importText(data.text, SendImportModel.ManualEntry)
+            else form.imports.importText(data.text, SendImportController.ManualEntry)
             compare(form.imports.pending, true)
             compare(testSendRecipient.appliedPaymentRequestCalls, applications)
             compare(testSendRecipient.address.address, address)
@@ -2525,7 +2525,7 @@ TestCase {
         testSendRecipient.address.addressChanged.connect(loseInterest)
         BitcoinUri.holdPublications = true
         try {
-            form.imports.importText("bitcoin:bcrt1qdavt4j2sd7dlhqsavtnfxvzppw6k7qy97tmnu9?amount=0.09&message=original", SendImportModel.Clipboard)
+            form.imports.importText("bitcoin:bcrt1qdavt4j2sd7dlhqsavtnfxvzppw6k7qy97tmnu9?amount=0.09&message=original", SendImportController.Clipboard)
             BitcoinUri.releasePublications()
             confirmExplicitImport(form)
             compare(changed, true)
@@ -2600,23 +2600,23 @@ TestCase {
         tryCompare(operation, "state", PaymentImportOperation.Inspecting)
         const applications = testSendRecipient.appliedPaymentRequestCalls
         const replacementApplications = testSecondWalletModel.recipients.current.appliedPaymentRequestCalls
-        const mailbox = createTemporaryObject(desktopMailboxComponent, page, {inspection: operation, beforeReturn: function(receiver) {
+        const desktopRequests = createTemporaryObject(desktopMailboxComponent, page, {pendingRequest: operation, beforeReturn: function(receiver) {
             compare(receiver, findChild(page, "walletSendPage").imports)
             if (data.action === "replace") page.wallet = testSecondWalletModel
         }})
-        verify(mailbox !== null)
+        verify(desktopRequests !== null)
         if (data.action === "hide") page.visible = false
-        const accepted = page.acceptDesktopImport(mailbox)
+        const accepted = page.acceptDesktopImport(desktopRequests)
         if (data.action === "accept") {
             compare(accepted, true)
-            compare(mailbox.takenCount, 1)
+            compare(desktopRequests.takenCount, 1)
             confirmExplicitImport(findChild(page, "walletSendPage"))
             tryCompare(testSendRecipient, "appliedPaymentRequestCalls", applications + 1)
             compare(testSendRecipient.amount.satoshi, 700000)
             compare(testSendRecipient.message, "Desktop")
         } else {
             compare(accepted, false)
-            compare(mailbox.takenCount, data.action === "hide" ? 0 : 1)
+            compare(desktopRequests.takenCount, data.action === "hide" ? 0 : 1)
             compare(testSendRecipient.appliedPaymentRequestCalls, applications)
         }
         compare(testSecondWalletModel.recipients.current.appliedPaymentRequestCalls, replacementApplications)
@@ -2628,20 +2628,20 @@ TestCase {
         const form = findChild(page, "walletSendPage")
         const editor = controlledSendEditor(form)
         const uri = "bitcoin:bcrt1qsendtoaddress?amount=0.07&message=Original"
-        const revision = page.draftRevision
+        const revision = page.draftVersion
         const applications = testSendRecipient.appliedPaymentRequestCalls
         BitcoinUri.holdPublications = true
         try {
             if (data.paste) { Clipboard.currentText = uri; editor.addressField.paste(false) }
-            else form.imports.importText(uri, SendImportModel.ManualEntry)
+            else form.imports.importText(uri, SendImportController.ManualEntry)
             const original = form.imports.operation
             verify(original !== null)
             if (data.paste) {
-                testSendRecipient.validationRevision++
+                testSendRecipient.validationVersion++
                 testSendRecipient.address.formattedAddressChanged()
                 testSendRecipient.amount.inputChanged()
             } else testRecipientsModel.totalAmountChanged() // Repeated cached projection, same semantic revision.
-            compare(page.draftRevision, revision)
+            compare(page.draftVersion, revision)
             compare(form.imports.operation, original)
             compare(testSendRecipient.appliedPaymentRequestCalls, applications)
             BitcoinUri.releasePublications()
@@ -2811,7 +2811,7 @@ TestCase {
                     tryCompare(review, "opened", true)
                     compare(review.reviewWallet, testWalletModel)
                 } else {
-                    compare(testWalletModel.preparationState, WalletQmlModel.PreparationFailed)
+                    compare(testWalletModel.preparationState, WalletModel.PreparationFailed)
                     compare(prompt.opened, true)
                     compare(findChild(prompt, "reviewPassphraseErrorText").text, "Original password retry failed.")
                     compare(review.visible, false)
@@ -2855,18 +2855,18 @@ TestCase {
                 testWalletModel.holdPsbtPublicationForTest = true
                 page.requestPsbtImport("accepted-original.psbt")
                 const ticket = testWalletModel.psbtActionId
-                testWalletModel.psbtImportResultForTest = WalletQmlModel.PsbtUnsupported
+                testWalletModel.psbtImportResultForTest = WalletModel.PsbtUnsupported
                 page.requestPsbtImport("competing-replacement.psbt")
                 compare(testWalletModel.psbtActionId, ticket)
                 compare(testWalletModel.prepareTransactionCalls, calls)
                 testWalletModel.completePsbtWorkForTest()
                 testWalletModel.finishPsbtPublicationForTest()
-                compare(testWalletModel.psbtImportResult, WalletQmlModel.WalletCanSign)
+                compare(testWalletModel.psbtImportResult, WalletModel.WalletCanSign)
                 compare(findChild(page, "unsupportedPsbtPopup").visible, false)
             } else {
                 if (data.kind === "uri") {
                     BitcoinUri.holdPublications = true
-                    form.imports.importText("bitcoin:bcrt1qsendtoaddress?amount=0.07", SendImportModel.ManualEntry)
+                    form.imports.importText("bitcoin:bcrt1qsendtoaddress?amount=0.07", SendImportController.ManualEntry)
                     compare(form.imports.pending, true)
                 } else testWalletModel.available = false
                 page.confirmTransactionReview()
@@ -2967,7 +2967,7 @@ TestCase {
                 Clipboard.currentText = "original literal replacement"
                 editor.noteField.field.forceActiveFocus()
                 editor.noteField.paste(false)
-            } else form.imports.importText("bitcoin:bcrt1q8rcpp66mqmtsw27mx7awa7yfdrpzytumsapkw4?amount=0.09", SendImportModel.ManualEntry)
+            } else form.imports.importText("bitcoin:bcrt1q8rcpp66mqmtsw27mx7awa7yfdrpzytumsapkw4?amount=0.09", SendImportController.ManualEntry)
             compare(pasted.state, PaymentImportOperation.Closed)
             compare(testSendRecipient.appliedPaymentRequestCalls, applications)
             BitcoinUri.releasePublications()

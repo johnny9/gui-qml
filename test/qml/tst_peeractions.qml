@@ -213,7 +213,7 @@ TestCase {
         compare(nodeModel.disconnectPeerCalls, 1)
         compare(peerTableModel.refreshCalls, 1)
         compare(banListModel.refreshCalls, 1)
-        wrong.retire()
+        wrong.close()
     }
 
     function test_unrelated_legacy_notification_has_no_typed_refresh_owner() {
@@ -240,7 +240,7 @@ TestCase {
         compare(peerTableModel.refreshCalls, 2)
         compare(banListModel.refreshCalls, 2)
         compare(nodeModel.disconnectPeerCalls, 2)
-        wrong.retire()
+        wrong.close()
     }
 
     function test_non_rejected_uncertain_outcomes_refresh_authoritative_inventories_data() {
@@ -935,20 +935,20 @@ TestCase {
         physicallyClick(close)
         tryCompare(findChild(page, "peerActionErrorPopup"), "visible", false)
         page.details = otherPeerDetailsModel
-        const reconcile = findChild(page, "peerCommandReconcileButton")
+        const reconcile = findChild(page, "peerCommandRecheckButton")
         verify(reconcile !== null)
         compare(reconcile.visible, true)
         physicallyClick(reconcile)
         compare(original.queryPending, true)
         compare(original.pending, true)
         compare(nodeModel.peerQueryCalls, 1)
-        verify(!original.reconcile())
+        verify(!original.recheck())
         compare(nodeModel.banPeerCalls, 1)
         nodeModel.completePeerQuery(original.operationId, false, true, "")
         compare(original.queryPending, false)
         compare(original.result.outcome, PeerCommandOperation.Uncertain)
         compare(original.outcomeKnown, false)
-        compare(original.result.observationAvailable, true)
+        compare(original.result.statusAvailable, true)
         compare(original.result.targetConnected, false)
         compare(original.result.targetBanned, true)
         compare(original.result.connectionId, testPeerDetailsModel.connectionId)
@@ -965,12 +965,12 @@ TestCase {
         const original = page.operation
         verify(original.confirm())
         nodeModel.completePeerOperationWithOutcome(original.operationId, PeerCommandOperation.Uncertain, "Original outcome unavailable")
-        verify(original.reconcile())
+        verify(original.recheck())
         nodeModel.completePeerQuery(original.operationId, false, false, "Original state could not be read")
         compare(original.result.outcome, PeerCommandOperation.Uncertain)
         compare(original.errorText, "Original outcome unavailable")
         compare(original.queryError, "Original state could not be read")
-        compare(original.result.observationAvailable, false)
+        compare(original.result.statusAvailable, false)
         compare(original.outcomeKnown, false)
         compare(nodeModel.disconnectPeerCalls, 1)
         compare(nodeModel.peerQueryCalls, 1)

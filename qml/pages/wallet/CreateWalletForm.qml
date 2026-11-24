@@ -19,7 +19,7 @@ OnboardingView {
     readonly property WalletCreationModel editor: WalletCreationModel {
         creation: ApplicationModels.walletController ? ApplicationModels.walletController.creation : null
     }
-    property WalletOperationModel operation: editor ? editor.operation : null
+    property WalletLifecycleOperation operation: editor ? editor.operation : null
     readonly property string nameError: editor ? editor.name.error : qsTr("Wallet creation is unavailable.")
     readonly property bool validXpub: editor && !editor.pendingValidation && editor.extendedPublicKey.error.length === 0
         && editor.extendedPublicKey.text.length > 0
@@ -32,7 +32,7 @@ OnboardingView {
             : root.fieldsView.unencryptedWalletAcknowledged)
 
     signal cancel()
-    signal operationSubmitted(WalletOperationModel operation)
+    signal operationSubmitted(WalletLifecycleOperation operation)
 
     function submit() {
         if (!canCreate) return
@@ -76,9 +76,9 @@ OnboardingView {
         xpubChecked: root.editor !== null && !root.editor.pendingValidation
         operation: root.operation
         submissionError: root.editor ? root.editor.error.message : ""
-        onNameIntent: function(value) { if (root.editor) root.editor.name.edit(value) }
-        onKeyIntent: function(value) { if (root.editor) root.editor.extendedPublicKey.edit(value) }
-        onEncryptionIntent: function(value) { if (root.editor) root.editor.setEncryptRequested(value) }
+        onNameInputEdited: function(value) { if (root.editor) root.editor.name.edit(value) }
+        onKeyEdited: function(value) { if (root.editor) root.editor.extendedPublicKey.edit(value) }
+        onEncryptionToggled: function(value) { if (root.editor) root.editor.setEncryptRequested(value) }
         onSubmitRequested: root.submit()
     }
 }

@@ -23,19 +23,17 @@ struct Draft {
     QString address, label, message, note, address_type;
     CAmount amount{0};
 };
-/** Plain original-attempt identity. A password question retains no Wallet,
- * Action lease or secret, and cannot become a later view's address intent. */
-struct AddressIntent {
+struct AddressRequest {
     const walletopening::Opening opening;
-    const uint64_t token, view, view_revision;
+    const uint64_t reservation_id, view, view_revision;
     const Draft draft;
     const bool next, explicit_type, create, select;
     const bool remember_type{false};
-    // Bounded revocation ingress. Store still owns generation/bind decisions
-    // and the actual outcome of a write admitted before revocation.
+    // Bounded revocation incoming. Store still owns generation/bind decisions
+    // and the actual outcome of a write accepted before revocation.
     const std::shared_ptr<std::atomic_bool> revoked{std::make_shared<std::atomic_bool>(false)};
 };
-inline void RevokeAddressIntent(const std::shared_ptr<const AddressIntent>& intent)
+inline void RevokeAddressRequest(const std::shared_ptr<const AddressRequest>& intent)
 {
     if (intent) intent->revoked->store(true);
 }
@@ -46,13 +44,12 @@ struct ReservedAddress {
 };
 struct StoredAddress {
     QString address;
-    bool retired{false}, ok{true};
+    bool disposed{false}, ok{true};
 };
-/** All callbacks run on Native with the original public Wallet. */
 struct ReservationStorage {
     std::function<StoredAddress(interfaces::Wallet&, const QString&)> read;
     std::function<bool(interfaces::Wallet&, const QString&)> write;
-    std::function<bool(interfaces::Wallet&, const QString&)> retire;
+    std::function<bool(interfaces::Wallet&, const QString&)> dispose;
     std::function<bool(interfaces::Wallet&, const QString&)> clear;
 };
 ReservationStorage SettingsReservationStorage(std::optional<QString> canonical_identity = {});

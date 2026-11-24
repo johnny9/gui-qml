@@ -9,10 +9,10 @@
         <file>tst_bitcoinamountinputfield.qml</file>
         <file>tst_blockclock.qml</file>
         <file>tst_texteditmenu.qml</file>
-        <file>tst_r10_address_intents.qml</file>
-        <file>tst_r10_paste_boundaries.qml</file>
-        <file>tst_r10_coins.qml</file>
-        <file>tst_r10_windows.qml</file>
+        <file>tst_addressintents.qml</file>
+        <file>tst_pasteboundaries.qml</file>
+        <file>tst_coins.qml</file>
+        <file>tst_windows.qml</file>
         <file>tst_buttonkeyactivation.qml</file>
         <file>tst_contextmenubutton.qml</file>
         <file>tst_contextmenudivider.qml</file>

@@ -10,60 +10,60 @@ import "../controls"
 Pane {
     id: root
     objectName: "desktopRequestsBar"
-    property DesktopIntentModel mailbox: null
+    property DesktopRequestModel desktopRequests: null
     property bool continuationAvailable: false
     signal continueRequested()
-    visible: mailbox !== null && (mailbox.pendingCount > 0 || mailbox.hasInspection || mailbox.error.length > 0)
+    visible: desktopRequests !== null && (desktopRequests.pendingCount > 0 || desktopRequests.hasPendingRequest || desktopRequests.error.length > 0)
     padding: 12
     contentItem: ColumnLayout {
         spacing: 8
         CoreText {
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: root.mailbox && root.mailbox.hasInspection
-                ? root.mailbox.inspectionText
-                : qsTr("Desktop requests waiting: %1").arg(root.mailbox ? root.mailbox.pendingCount : 0)
+            text: root.desktopRequests && root.desktopRequests.hasPendingRequest
+                ? root.desktopRequests.pendingRequestText
+                : qsTr("Desktop requests waiting: %1").arg(root.desktopRequests ? root.desktopRequests.pendingCount : 0)
             wrapMode: Text.WordWrap
         }
         CoreText {
             Layout.fillWidth: true
             textFormat: Text.PlainText
             visible: text.length > 0
-            text: root.mailbox ? root.mailbox.error : ""
+            text: root.desktopRequests ? root.desktopRequests.error : ""
             wrapMode: Text.WordWrap
         }
         RowLayout {
             Button {
                 objectName: "desktopRequestInspect"
                 text: qsTr("Inspect")
-                visible: root.mailbox !== null && !root.mailbox.hasInspection
-                enabled: root.mailbox !== null && root.mailbox.canInspect
-                onClicked: root.mailbox.inspectNext()
+                visible: root.desktopRequests !== null && !root.desktopRequests.hasPendingRequest
+                enabled: root.desktopRequests !== null && root.desktopRequests.canInspect
+                onClicked: root.desktopRequests.inspectNext()
             }
             Button {
                 objectName: "desktopRequestContinue"
                 text: qsTr("Use in selected wallet")
-                visible: root.mailbox !== null && root.mailbox.hasInspection
-                enabled: root.continuationAvailable && root.mailbox !== null && root.mailbox.canContinue
+                visible: root.desktopRequests !== null && root.desktopRequests.hasPendingRequest
+                enabled: root.continuationAvailable && root.desktopRequests !== null && root.desktopRequests.canContinue
                 onClicked: root.continueRequested()
             }
             Button {
                 objectName: "desktopRequestCloseInspection"
                 text: qsTr("Close inspection")
-                visible: root.mailbox !== null && root.mailbox.hasInspection
-                onClicked: root.mailbox.closeInspection()
+                visible: root.desktopRequests !== null && root.desktopRequests.hasPendingRequest
+                onClicked: root.desktopRequests.closePendingRequest()
             }
             Button {
                 objectName: "desktopRequestDismiss"
-                text: root.mailbox && root.mailbox.pendingCount > 0 ? qsTr("Dismiss queued request") : qsTr("Dismiss message")
-                enabled: root.mailbox !== null && root.mailbox.canDismiss
-                onClicked: root.mailbox.dismiss()
+                text: root.desktopRequests && root.desktopRequests.pendingCount > 0 ? qsTr("Dismiss queued request") : qsTr("Dismiss message")
+                enabled: root.desktopRequests !== null && root.desktopRequests.canDismiss
+                onClicked: root.desktopRequests.dismiss()
             }
             Button {
-                objectName: "desktopRequestReconcile"
+                objectName: "desktopRequestRecheck"
                 text: qsTr("Check status")
-                visible: root.mailbox !== null && root.mailbox.canReconcile
-                onClicked: root.mailbox.reconcile()
+                visible: root.desktopRequests !== null && root.desktopRequests.canRecheck
+                onClicked: root.desktopRequests.recheck()
             }
         }
     }

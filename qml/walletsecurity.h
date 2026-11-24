@@ -27,7 +27,7 @@ struct Request {
 struct Result {
     Error error{Error::None};
     bool encrypted{false}, locked{false}, state_known{false};
-    bool publication_failed{false};
+    bool update_failed{false};
 };
 std::optional<Error> Validate(Kind kind, bool current_empty, bool replacement_empty);
 Result Execute(interfaces::Wallet& wallet, Request request);
@@ -43,7 +43,7 @@ public:
         : m_opening(std::move(opening)), m_kind(kind), m_notify(std::move(notify)) {}
     execution::SubmitResult start(Request request);
     std::optional<Result> result() const;
-    void retryPublication();
+    void retryUpdate();
     Kind kind() const { return m_kind; }
 private:
     void complete(Result result);

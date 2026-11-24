@@ -158,21 +158,21 @@ struct Patch {
     QList<int> roles;
     int transaction_delta{0}, request_delta{0}, destination{0};
 };
-/** Full immutable rows are for Domain filtering/export. Presentation values may
+/** Full immutable rows are for Domain filtering/export. UI values may
  * use bounded previews; neither consumer reaches into a QObject or Core. */
 struct Snapshot {
     quint64 revision{0};
     int display_unit{0};
-    std::shared_ptr<const void> detail_source; // Original immutable Native domain frame; never exposed to QML.
+    std::shared_ptr<const void> detail_source;
     std::shared_ptr<const void> opening;
-    std::shared_ptr<const void> request_context; // Original immutable request association inputs.
-    std::shared_ptr<const void> presentation_context; // Original Domain filter policy, never exposed to QML.
+    std::shared_ptr<const void> request_context;
+    std::shared_ptr<const void> display_context;
     std::function<QString(const QString&)> canonical_address; // Bounded Native address codec, evaluated on Domain
     std::function<QString(const QString&)> raw; // Native-only immutable document codec
     Map<SharedRow> rows;
     std::map<QString, int> source_positions;
     Map<QString> order_keys;
-    Tree presentation;
+    Tree tree;
     Map<std::shared_ptr<const QVariantMap>> details;
     std::map<QString, QString> request_uris;
     QString selected_txid;
@@ -188,12 +188,12 @@ struct Snapshot {
     bool statistics_valid{false};
     size_t transformed_rows{0}; // Native work accounting, not a GUI role.
 };
-/** Cleanup was reserved before the underlying value was admitted. Drop GUI
- * references before its lease so native cleanup owns every large last ref. */
+/** Cleanup was reserved before the underlying value was accepted. Drop GUI
+ * references before its hold so native cleanup owns every large last ref. */
 struct Hold {
     std::shared_ptr<const Snapshot> snapshot;
-    std::shared_ptr<void> lease;
-    ~Hold() { snapshot.reset(); lease.reset(); }
+    std::shared_ptr<void> hold_guard;
+    ~Hold() { snapshot.reset(); hold_guard.reset(); }
 };
 class Source {
 public:

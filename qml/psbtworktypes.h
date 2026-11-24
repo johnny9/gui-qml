@@ -13,12 +13,12 @@
 #include <QStringList>
 #include <memory>
 
-// Immutable request/result data shared by the Domain owner and Native ports.
+// Immutable request/result data shared by the backend service and Callbacks.
 // The Native effect API stays in psbtwork.h and does not enter the owner.
 namespace psbtwork {
 enum class Kind { Inspect, Load, Sign, Broadcast, Clipboard };
 enum class Error { None, Invalid, Unavailable, NeedsUnlock, IncorrectPassphrase, Changed, Fee, Core, Uncertain, Relock, UnverifiedSignatures };
-struct InspectionFacts {
+struct InspectionInfo {
     bool wallet_available{false}, signer_available{false};
     QString requested_status;
 };
@@ -56,9 +56,9 @@ struct Snapshot {
     bool can_sign{false}, can_broadcast{false}, complete{false};
     bool metadata_failed{false};
     int unsigned_inputs{0}, could_sign{0};
-    InspectionFacts facts;
+    InspectionInfo info;
     SignatureState signature_state{SignatureState::Unverified};
-    psbtpolicy::Facts node_facts;
+    psbtpolicy::TxInfo node_info;
     psbtpolicy::State node_state{psbtpolicy::State::Unknown};
 };
 struct Result {

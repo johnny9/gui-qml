@@ -22,12 +22,12 @@ Page {
     property Item popupParent: null
     property string selectedConnectionId: ""
     property PeerDetailsModel contextPeerDetails: null
-    PeerCommandController { id: commands; objectName: "peerListCommandController"; presenting: peerListBanConfirmation.visible || peerListDisconnectConfirmation.visible }
+    PeerCommandController { id: commands; objectName: "peerListCommandController"; active: peerListBanConfirmation.visible || peerListDisconnectConfirmation.visible }
     readonly property PeerCommandOperation operation: commands.operation
     readonly property bool confirmationVisible: commands.prompt !== PeerCommandController.None
     readonly property bool actionPending: operation !== null && operation.pending
     readonly property string operationError: commands.errorText
-    readonly property string observationText: operation !== null && operation.resultPresent && operation.result.observationAvailable
+    readonly property string statusText: operation !== null && operation.resultPresent && operation.result.statusAvailable
         ? operation.result.targetConnected ? qsTr("This peer is still connected.") : qsTr("This peer is no longer connected.") : ""
 
     readonly property var directionOptions: [
@@ -113,8 +113,6 @@ Page {
         peerRowActionsMenu.open()
     }
     function requestContextPeerBan(duration) { commands.banPeer(contextPeerDetails, duration) }
-    function confirmContextPeerBan() { commands.confirm() }
-    function disconnectContextPeer() { commands.confirm() }
     function requestContextPeerDisconnect() { commands.disconnectPeer(contextPeerDetails) }
 
     Component.onCompleted: ApplicationModels.peerListModelProxy.searchText = ""
@@ -540,13 +538,13 @@ Page {
         parent: root.popupParent ? root.popupParent : root
         title: qsTr("Peer action failed")
         messageObjectName: "peerListActionErrorMessage"
-        message: root.operationError + (root.observationText.length > 0 ? "\n" + root.observationText : "")
+        message: root.operationError + (root.statusText.length > 0 ? "\n" + root.statusText : "")
         AlertAction {
             text: qsTr("Refresh peer status")
-            buttonObjectName: "peerListCommandReconcileButton"
+            buttonObjectName: "peerListCommandRecheckButton"
             closesPopup: false
             enabled: root.operation !== null && root.operation.resultPresent && !root.operation.outcomeKnown && !root.operation.pending
-            onTriggered: commands.reconcile()
+            onTriggered: commands.recheck()
         }
         AlertAction {
             text: qsTr("OK")

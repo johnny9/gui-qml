@@ -15,7 +15,7 @@
 #include <utility>
 
 namespace persistentedit {
-enum class Phase { Loading, Editing, Checking, Saving, Conflict, Uncertain, Retiring, Closed };
+enum class Phase { Loading, Editing, Checking, Saving, Conflict, Uncertain, Closing, Closed };
 enum class Outcome { Saved, Rejected, Failed, Unknown, Partial };
 enum class CloseChoice { Save, Discard, KeepEditing };
 struct Identity {
@@ -24,8 +24,8 @@ struct Identity {
 };
 
 /** Pure per-editor intent/merge decisions. The consumer owns source identity,
- * validation, persistence and readback on its existing background lanes. This
- * reducer neither reads Core nor supplies Core/RPC conditional-write semantics.
+ * validation, persistence and readback on its existing background queues. This
+ * state machine neither reads Core nor supplies Core/RPC conditional-write semantics.
  */
 template <typename Value, size_t Fields>
 class Editor
@@ -35,26 +35,25 @@ public:
     using Mask = std::bitset<Fields>;
     struct Attempt {
         Identity identity;
-        uint64_t token, base_revision, edit_revision;
+        uint64_t attempt_id, base_revision, edit_revision;
         Values base, values;
         Mask dirty;
         std::array<uint64_t, Fields> edits;
         bool operator==(const Attempt&) const = default;
     };
 
-    struct Observation {
+    struct ReadState {
         Values values;
         uint64_t revision;
-        // Only a physically post-write read may identify its original attempt.
         uint64_t after_attempt{0};
     };
-    struct Receipt {
+    struct SaveResult {
         Attempt attempt;
         Outcome outcome;
         // Confirmed writes, including partial writes before an exception.
         Mask persisted;
         Values values;
-        std::optional<Observation> observed;
+        std::optional<ReadState> observed;
     };
     explicit Editor(Identity identity = {}) : m_identity(std::move(identity)) {}
     const Identity& identity() const { return m_identity; }
@@ -64,18 +63,18 @@ public:
     const Mask& conflicts() const { return m_conflicts; }
     const Mask& dirtyFields() const { return m_dirty; }
     bool dirty() const { return m_dirty.any(); }
-    bool busy() const { return m_phase == Phase::Checking || m_phase == Phase::Saving || m_phase == Phase::Retiring; }
-    bool closeQuestion() const { return m_close_question; }
-    uint64_t closeToken() const { return m_close_token; }
-    bool canSave() const { return m_phase == Phase::Editing && dirty() && m_conflicts.none() && !m_close_question && m_token != UINT64_MAX; }
+    bool busy() const { return m_phase == Phase::Checking || m_phase == Phase::Saving || m_phase == Phase::Closing; }
+    bool hasClosePrompt() const { return m_close_prompt; }
+    uint64_t closePromptId() const { return m_close_prompt_id; }
+    bool canSave() const { return m_phase == Phase::Editing && dirty() && m_conflicts.none() && !m_close_prompt && m_tag != UINT64_MAX; }
     bool canDiscard() const { return !busy() && m_phase != Phase::Loading && m_phase != Phase::Closed && m_phase != Phase::Uncertain; }
-    uint64_t editRevision() const { return m_edit_revision; }
-    const std::optional<Receipt>& result() const { return m_result; }
-    uint64_t baseRevision() const { return m_base_revision; }
+    uint64_t editVersion() const { return m_edit_revision; }
+    const std::optional<SaveResult>& result() const { return m_result; }
+    uint64_t baseVersion() const { return m_base_revision; }
 
     bool observe(Values values, uint64_t revision)
     {
-        if (m_phase == Phase::Closed || m_phase == Phase::Retiring || revision <= m_base_revision) return false;
+        if (m_phase == Phase::Closed || m_phase == Phase::Closing || revision <= m_base_revision) return false;
         const bool loading = m_phase == Phase::Loading;
         for (size_t i = 0; i < Fields; ++i) {
             const bool changed = values[i] != m_base[i];
@@ -94,7 +93,7 @@ public:
 
     bool edit(size_t field, Value value)
     {
-        if (field >= Fields || m_phase == Phase::Loading || m_phase == Phase::Closed || m_phase == Phase::Retiring || m_edit_revision == UINT64_MAX) return false;
+        if (field >= Fields || m_phase == Phase::Loading || m_phase == Phase::Closed || m_phase == Phase::Closing || m_edit_revision == UINT64_MAX) return false;
         if (m_draft[field] == value) return true;
         m_draft[field] = std::move(value);
         m_edits[field] = ++m_edit_revision;
@@ -126,16 +125,16 @@ public:
     std::optional<Attempt> check()
     {
         if (!canSave()) { refuseSave(); return {}; }
-        m_active = Attempt{m_identity, ++m_token, m_base_revision, m_edit_revision, m_base, m_draft, m_dirty, m_edits};
+        m_active = Attempt{m_identity, ++m_tag, m_base_revision, m_edit_revision, m_base, m_draft, m_dirty, m_edits};
         m_phase = Phase::Checking;
         return m_active;
     }
 
-    bool validated(uint64_t token, bool valid)
+    bool validated(uint64_t attempt_id, bool valid)
     {
-        if (!m_active || token != m_active->token || m_phase != Phase::Checking) return false;
+        if (!m_active || attempt_id != m_active->attempt_id || m_phase != Phase::Checking) return false;
         if (!valid || m_active->edits != m_edits || m_conflicts.any()) {
-            m_result = Receipt{*m_active, Outcome::Rejected, {}, {}, {}};
+            m_result = SaveResult{*m_active, Outcome::Rejected, {}, {}, {}};
             m_active.reset(); m_close_after_save = false;
             settle();
             return false;
@@ -149,47 +148,47 @@ public:
 
     std::optional<Attempt> active() const { return m_active; }
 
-    bool finished(Receipt receipt)
+    bool finished(SaveResult save_result)
     {
-        if (!m_active || receipt.attempt.identity != m_identity || receipt.attempt.token != m_active->token ||
-            (m_phase != Phase::Saving && m_phase != Phase::Retiring && m_phase != Phase::Uncertain && m_phase != Phase::Closed)) return false;
-        if (receipt.attempt != *m_active) return false;
-        if (receipt.observed && receipt.observed->after_attempt != receipt.attempt.token) return false;
-        const bool retiring = m_phase == Phase::Retiring || m_phase == Phase::Closed;
+        if (!m_active || save_result.attempt.identity != m_identity || save_result.attempt.attempt_id != m_active->attempt_id ||
+            (m_phase != Phase::Saving && m_phase != Phase::Closing && m_phase != Phase::Uncertain && m_phase != Phase::Closed)) return false;
+        if (save_result.attempt != *m_active) return false;
+        if (save_result.observed && save_result.observed->after_attempt != save_result.attempt.attempt_id) return false;
+        const bool disposing = m_phase == Phase::Closing || m_phase == Phase::Closed;
         const auto attempt = *m_active;
         // Read revision order is not write causality. Confirmed physical writes
-        // supersede any pre-write read, even a numerically newer observation.
-        for (size_t i{0}; i < Fields; ++i) if (receipt.persisted[i]) m_base[i] = receipt.values[i];
-        if (receipt.observed) {
-            m_base = receipt.observed->values;
-            m_base_revision = std::max(m_base_revision, receipt.observed->revision);
+        // supersede any pre-write read, even a numerically newer status check.
+        for (size_t i{0}; i < Fields; ++i) if (save_result.persisted[i]) m_base[i] = save_result.values[i];
+        if (save_result.observed) {
+            m_base = save_result.observed->values;
+            m_base_revision = std::max(m_base_revision, save_result.observed->revision);
         }
         for (size_t i{0}; i < Fields; ++i) {
-            if (receipt.persisted[i] && m_edits[i] == attempt.edits[i]) m_draft[i] = m_base[i];
+            if (save_result.persisted[i] && m_edits[i] == attempt.edits[i]) m_draft[i] = m_base[i];
             m_dirty[i] = m_draft[i] != m_base[i];
-            m_conflicts[i] = m_dirty[i] && m_base[i] != attempt.base[i] && (!receipt.persisted[i] || m_base[i] != receipt.values[i]);
+            m_conflicts[i] = m_dirty[i] && m_base[i] != attempt.base[i] && (!save_result.persisted[i] || m_base[i] != save_result.values[i]);
         }
-        m_result = std::move(receipt);
+        m_result = std::move(save_result);
         if (m_result->outcome != Outcome::Unknown) m_active.reset();
-        if (retiring) m_phase = Phase::Closed;
+        if (disposing) m_phase = Phase::Closed;
         else if (m_result->outcome == Outcome::Unknown) m_phase = Phase::Uncertain;
         else if (m_close_after_save && !dirty() && m_result->outcome == Outcome::Saved) m_phase = Phase::Closed;
         else { m_close_after_save = false; settle(); }
         return true;
     }
     // Matching readback cannot establish an unknown write's durability. The
-    // adapter must query the retained actual outcome, never retry the mutation.
-    bool reconciled(Receipt receipt)
+    // caller must query the retained actual outcome, never retry the mutation.
+    bool rechecked(SaveResult save_result)
     {
         if ((m_phase != Phase::Uncertain && m_phase != Phase::Closed) || !m_active) return false;
-        return finished(std::move(receipt));
+        return finished(std::move(save_result));
     }
     bool discard()
     {
         if (!canDiscard() || m_edit_revision > UINT64_MAX - Fields) return false;
         m_draft = m_base; m_dirty.reset(); m_conflicts.reset();
         for (auto& edit : m_edits) edit = ++m_edit_revision;
-        m_close_question = false; m_close_after_save = false; settle();
+        m_close_prompt = false; m_close_after_save = false; settle();
         return true;
     }
     bool requestClose()
@@ -197,30 +196,30 @@ public:
         if (m_phase == Phase::Closed) return true;
         if (busy()) return false;
         if (m_phase == Phase::Loading || m_phase == Phase::Uncertain || !dirty()) { m_phase = Phase::Closed; return true; }
-        if (!m_close_question) {
-            if (m_close_token == UINT64_MAX) return false;
-            m_close_question = true; refreshPrompt();
+        if (!m_close_prompt) {
+            if (m_close_prompt_id == UINT64_MAX) return false;
+            m_close_prompt = true; refreshPrompt();
         }
         return false;
     }
-    bool answerClose(uint64_t token, CloseChoice choice)
+    bool answerClose(uint64_t attempt_id, CloseChoice choice)
     {
-        if (!m_close_question || token != m_close_token || busy() || m_phase == Phase::Closed ||
+        if (!m_close_prompt || attempt_id != m_close_prompt_id || busy() || m_phase == Phase::Closed ||
             m_prompt_base != m_base_revision || m_prompt_edit != m_edit_revision) return false;
         if (choice == CloseChoice::Discard) {
             if (!discard()) return false;
             m_phase = Phase::Closed;
         } else {
-            m_close_question = false;
+            m_close_prompt = false;
             if (choice == CloseChoice::Save) m_close_after_save = true;
         }
         return true;
     }
-    void retire()
+    void dispose()
     {
-        m_close_question = false; m_close_after_save = false;
-        if (m_phase == Phase::Closed || m_phase == Phase::Retiring) return;
-        if (m_phase == Phase::Saving) m_phase = Phase::Retiring;
+        m_close_prompt = false; m_close_after_save = false;
+        if (m_phase == Phase::Closed || m_phase == Phase::Closing) return;
+        if (m_phase == Phase::Saving) m_phase = Phase::Closing;
         else {
             if (m_phase != Phase::Uncertain) m_active.reset();
             m_phase = Phase::Closed;
@@ -230,9 +229,9 @@ public:
 private:
     void refreshPrompt()
     {
-        if (!m_close_question) return;
-        if (m_close_token == UINT64_MAX) { m_close_question = false; return; }
-        ++m_close_token; m_prompt_base = m_base_revision; m_prompt_edit = m_edit_revision;
+        if (!m_close_prompt) return;
+        if (m_close_prompt_id == UINT64_MAX) { m_close_prompt = false; return; }
+        ++m_close_prompt_id; m_prompt_base = m_base_revision; m_prompt_edit = m_edit_revision;
     }
     void settle() { m_phase = m_conflicts.any() ? Phase::Conflict : Phase::Editing; }
     const Identity m_identity;
@@ -240,10 +239,10 @@ private:
     Values m_base{}, m_draft{};
     Mask m_dirty, m_conflicts;
     std::array<uint64_t, Fields> m_edits{};
-    uint64_t m_base_revision{0}, m_token{0}, m_edit_revision{0}, m_close_token{0}, m_prompt_base{0}, m_prompt_edit{0};
-    bool m_close_question{false}, m_close_after_save{false};
+    uint64_t m_base_revision{0}, m_tag{0}, m_edit_revision{0}, m_close_prompt_id{0}, m_prompt_base{0}, m_prompt_edit{0};
+    bool m_close_prompt{false}, m_close_after_save{false};
     std::optional<Attempt> m_active;
-    std::optional<Receipt> m_result;
+    std::optional<SaveResult> m_result;
 };
 } // namespace persistentedit
 #endif // BITCOIN_QML_PERSISTENTEDITOR_H

@@ -4,9 +4,9 @@
 #include <qml/models/activitydetailmodel.h>
 #include <qml/models/transactionactivitymodel.h>
 #include <qml/models/transactionflow.h>
-#include <qml/models/walletqmlmodel.h>
-#include <qml/flowpresentation.h>
-#include <qml/guipresentation.h>
+#include <qml/models/walletmodel.h>
+#include <qml/flowformat.h>
+#include <qml/guithread.h>
 #include <qml/retainedvalue.h>
 #include <qml/walletrequests.h>
 #include <core_io.h>
@@ -19,8 +19,8 @@
 #include <utility>
 
 struct ActivityDetailModel::Input {
-    std::shared_ptr<const activitystore::Snapshot> core, result;
-    std::shared_ptr<void> core_lease;
+    std::shared_ptr<const activityreader::Snapshot> core, result;
+    std::shared_ptr<void> core_hold;
     std::shared_ptr<const activityview::Hold> previous;
     std::shared_ptr<const walletrequests::Snapshot> requests;
     activityview::Hold hold;
@@ -69,7 +69,7 @@ void ActivityDetailController::setActive(bool active)
 
 ActivityDetailModel::ActivityDetailModel(TransactionActivityModel& source, QObject* owner)
 : QObject(owner), m_source(&source), m_opening(source.m_opening),
-m_post(presentation::ReliablePost(source.m_services.post)),
+m_post(guithread::ReliablePost(source.m_services.post)),
 m_inputs(std::make_unique<ActivityValueListModel>(ActivityValueListModel::Kind::Inputs, this)),
 m_outputs(std::make_unique<ActivityValueListModel>(ActivityValueListModel::Kind::Outputs, this)),
 m_actions(std::make_unique<ActivityValueListModel>(ActivityValueListModel::Kind::Actions, this)),
@@ -88,8 +88,8 @@ m_document(std::make_unique<ActivityValueListModel>(ActivityValueListModel::Kind
         }
     });
     connect(&source, &QObject::destroyed, this, &ActivityDetailModel::close);
-    connect(source.m_wallet_model, &WalletQmlModel::availableChanged, this, [this] {
-        if (!m_opening || !m_opening->observationOpen()) close();
+    connect(source.m_wallet_model, &WalletModel::availableChanged, this, [this] {
+        if (!m_opening || !m_opening->updatesOpen()) close();
     });
 }
 ActivityDetailModel::~ActivityDetailModel() { close(); }
@@ -157,7 +157,7 @@ void ActivityDetailModel::close()
 void ActivityDetailModel::refresh()
 {
     if (m_closed) return;
-    if (!m_opening || !m_opening->observationOpen()) { close();
+    if (!m_opening || !m_opening->updatesOpen()) { close();
         return; }
     if (m_publishing) {
         ++m_generation;
@@ -203,7 +203,7 @@ std::shared_ptr<ActivityDetailModel::Input> ActivityDetailModel::captureInput()
         const auto frame = std::static_pointer_cast<const TransactionActivityModel::DetailSource>(result->previous->snapshot->detail_source);
         if (!frame) return std::unique_ptr<Input>{};
         result->core = frame->core;
-        result->core_lease = result->previous->lease;
+        result->core_hold = result->previous->hold_guard;
         result->requests = frame->requests;
         result->txid = observer->m_txid;
         result->unit = result->previous->snapshot->display_unit;
@@ -212,7 +212,7 @@ std::shared_ptr<ActivityDetailModel::Input> ActivityDetailModel::captureInput()
     });
     return input;
 }
-ActivityDetailModel::Projection ActivityDetailModel::prepare(const std::shared_ptr<Input>& input)
+ActivityDetailModel::Snapshot ActivityDetailModel::prepare(const std::shared_ptr<Input>& input)
 {
     if (input->result->detail_missing) throw std::runtime_error("This transaction is no longer available in this wallet.");
     auto view = std::make_shared<activityview::Snapshot>();
@@ -228,18 +228,18 @@ ActivityDetailModel::Projection ActivityDetailModel::prepare(const std::shared_p
     QSet<QString> fulfilled;
     auto row = TransactionActivityModel::buildTransactionRow(*found,{},input->unit,fulfilled).second;
     if (input->previous && input->previous->snapshot) {
-        const auto original = input->previous->snapshot->rows.find(QStringLiteral("tx:")+input->txid);
-        if (original != input->previous->snapshot->rows.end()) row = *original->second;
+        const auto found_prev = input->previous->snapshot->rows.find(QStringLiteral("tx:")+input->txid);
+        if (found_prev != input->previous->snapshot->rows.end()) row = *found_prev->second;
     }
     TransactionActivityModel::prepareDetails(*view,TransactionActivityModel::buildDetails(input->txid,row,*input->result,input->requests,input->unit,true),input->unit,row);
     input->hold.snapshot = std::move(view);
     // The completed observer retains its selected record/document,
     // not an obsolete version of the complete shared history.
     input->core.reset();
-    input->core_lease.reset();
+    input->core_hold.reset();
     input->previous.reset();
     input->requests.reset();
-    return Projection{input->generation, input->result->transaction_revision,
+    return Snapshot{input->generation, input->result->transaction_revision,
         std::shared_ptr<const activityview::Hold>{input,&input->hold}};
 }
 void ActivityDetailModel::startPreview()
@@ -248,14 +248,14 @@ void ActivityDetailModel::startPreview()
     const auto generation=m_generation;
     auto input=captureInput();
     if (!observer || m_closed || !input || generation!=m_generation) return;
-    auto command=std::make_shared<execution::OwnedCommand<Projection>>([post=m_post,observer] {
+    auto command=std::make_shared<execution::AsyncCommand<Snapshot>>([post=m_post,observer] {
         post([observer] {if(observer)observer->publishPreview();});
     });
     m_preview_operation=command;
     const auto project = [input] {
         const auto found=input->core->records.constFind(input->txid);
         if(found==input->core->records.cend())throw std::runtime_error("This transaction is no longer available in this wallet.");
-        activitystore::Snapshot state;
+        activityreader::Snapshot state;
         state.history_loaded=true;
         state.detail_txid=input->txid;
         state.records.insert(input->txid,*found);
@@ -267,13 +267,13 @@ void ActivityDetailModel::startPreview()
         cached.txout_is_change=found->outputs_change;
         state.flow=BuildTransactionFlow(cached,{},true);
         state.transaction_revision = input->core->transaction_revision;
-        input->result=std::make_shared<const activitystore::Snapshot>(std::move(state));
+        input->result=std::make_shared<const activityreader::Snapshot>(std::move(state));
         return prepare(input);
     };
-    const auto admitted = command->startWith([opening = m_opening, project](auto done, auto failed) {
+    const auto accepted = command->startWith([opening = m_opening, project](auto done, auto failed) {
         return opening->postDomain(project, std::move(done), std::move(failed));
     });
-    if(observer&&!admitted&&m_preview_operation==command)m_preview_operation.reset();
+    if(observer&&!accepted&&m_preview_operation==command)m_preview_operation.reset();
 }
 void ActivityDetailModel::publishPreview()
 {
@@ -281,7 +281,7 @@ void ActivityDetailModel::publishPreview()
     const auto result=m_preview_operation->result();
     if(!result)return;
     m_preview_operation.reset();
-    if(!active()||!m_pending||!m_opening->observationOpen()||result->error||!result->value||result->value->generation!=m_generation)return;
+    if(!active()||!m_pending||!m_opening->updatesOpen()||result->error||!result->value||result->value->generation!=m_generation)return;
     m_hold=result->value->hold;
     if(!publishRows())return;
     Q_EMIT transactionDetailsChanged();
@@ -306,7 +306,7 @@ void ActivityDetailModel::start()
     }
     m_operation_native_revision = m_opening->transactionRevision();
     if (input->core->transaction_revision != m_operation_native_revision) return;
-    auto command = std::make_shared<execution::OwnedCommand<Projection>>([post=m_post,observer] {
+    auto command = std::make_shared<execution::AsyncCommand<Snapshot>>([post=m_post,observer] {
         post([observer] { if (observer) observer->publish(); });
     });
     m_operation = command;
@@ -314,17 +314,17 @@ void ActivityDetailModel::start()
     const auto submitted = command->startWith([input,opening=m_opening,native_revision](auto done,auto failed) {
         const auto failure = failed;
         return opening->read([input, native_revision](interfaces::Wallet& wallet) {
-            activitystore::Snapshot state;
+            activityreader::Snapshot state;
             state.history_loaded = true;
             state.detail_txid = input->txid;
             const auto selected = input->core->records.constFind(input->txid);
             if (selected != input->core->records.cend()) state.records.insert(input->txid,*selected);
-            activitystore::Work work;
+            activityreader::Work work;
             work.details = true;
             const std::atomic_bool cancelled{false};
             work.revisions = input->core->revisions;
-            input->result = std::make_shared<const activitystore::Snapshot>(
-                activitystore::Reader::read(wallet, std::move(state), work, cancelled, native_revision));
+            input->result = std::make_shared<const activityreader::Snapshot>(
+                activityreader::Reader::read(wallet, std::move(state), work, cancelled, native_revision));
             return true;
         },[input,done=std::move(done),failure](bool) {
             try {
@@ -334,7 +334,7 @@ void ActivityDetailModel::start()
     });
     if (!observer || m_closed || m_operation != command) return;
     if (!submitted) { m_operation.reset();
-        m_again = false; // Coalesced observations share this admission failure.
+        m_again = false; // Coalesced status updates share this start failure.
         m_pending = false;
         m_error = tr("Transaction details could not be loaded right now. Try again after pending operations finish."); }
 }
@@ -359,7 +359,7 @@ void ActivityDetailModel::publish()
     const auto result = m_operation->result();
     if (!result) return;
     m_operation.reset();
-    if (!m_opening->observationOpen()) { close();
+    if (!m_opening->updatesOpen()) { close();
         return; }
     if (m_again || (result->value && result->value->generation != m_generation)) {
         m_again = false;
@@ -407,28 +407,28 @@ quint64 ActivityDetailModel::requestEntryDetails(const QString& side,int row)
         return value; });
     if (!observer || !active() || !m_error.isEmpty() || m_entry_generation != generation) return 0;
     if (!input) return 0;
-    auto command=std::make_shared<execution::OwnedCommand<Projection>>([post=m_post,observer] {post([observer] {if(observer)observer->publishEntry();});});
+    auto command=std::make_shared<execution::AsyncCommand<Snapshot>>([post=m_post,observer] {post([observer] {if(observer)observer->publishEntry();});});
     m_entry_operation=command;
     m_entry_error.clear();
-    const auto ticket=++m_ticket;
+    const auto copy_id=++m_copy_id;
     const auto project = [input, side, row] {
         const auto& snapshot=*input->previous->snapshot;
         const auto rows=side==QLatin1String("inputs")?snapshot.full_inputs:side==QLatin1String("outputs")?snapshot.full_outputs:snapshot.full_actions;
         auto view=std::make_shared<activityview::Snapshot>();
         view->entry_document=std::make_shared<const QVariantList>(FlowEntryDocument(rows->at(row)));
         input->hold.snapshot=std::move(view);
-        return Projection{input->generation, 0, std::shared_ptr<const activityview::Hold>{input,&input->hold}};
+        return Snapshot{input->generation, 0, std::shared_ptr<const activityview::Hold>{input,&input->hold}};
     };
-    const auto admitted = command->startWith([opening = m_opening, project](auto done, auto failed) {
+    const auto accepted = command->startWith([opening = m_opening, project](auto done, auto failed) {
         return opening->postDomain(project, std::move(done), std::move(failed));
     });
     if (!observer || !active() || !m_error.isEmpty() || m_entry_generation != generation || m_entry_operation != command) return 0;
-    if(!admitted){m_entry_operation.reset();
+    if(!accepted){m_entry_operation.reset();
         m_entry_error=tr("Entry details could not be loaded right now. Try again after pending operations finish.");
         Q_EMIT entryDetailsChanged();
         return 0;}
     Q_EMIT entryDetailsChanged();
-    return ticket;
+    return copy_id;
 }
 void ActivityDetailModel::publishEntry()
 {
@@ -436,7 +436,7 @@ void ActivityDetailModel::publishEntry()
     const auto result=m_entry_operation->result();
     if(!result)return;
     m_entry_operation.reset();
-    if(!active()||!m_opening->observationOpen())return;
+    if(!active()||!m_opening->updatesOpen())return;
     if(result->value&&result->value->generation!=m_entry_generation)return;
     const QPointer<ActivityDetailModel> observer{this};
     if(result->error)m_entry_error=tr("Entry details could not be loaded right now. Try again after pending operations finish.");
@@ -446,15 +446,15 @@ void ActivityDetailModel::publishEntry()
 bool ActivityDetailModel::copyRawTransaction()
 {
     m_copy_error.clear();
-    m_copy_ticket = startCopy();
-    if (!m_copy_ticket) m_copy_error = tr("The raw transaction could not be copied.");
+    m_copy_handle = startCopy();
+    if (!m_copy_handle) m_copy_error = tr("The raw transaction could not be copied.");
     Q_EMIT copyChanged();
-    return m_copy_ticket != 0;
+    return m_copy_handle != 0;
 }
-void ActivityDetailModel::finishCopy(quint64 ticket, bool copied)
+void ActivityDetailModel::finishCopy(quint64 copy_id, bool copied)
 {
-    if (ticket != m_copy_ticket) return;
-    m_copy_ticket = 0;
+    if (copy_id != m_copy_handle) return;
+    m_copy_handle = 0;
     m_copy_error = copied ? QString{} : tr("The raw transaction could not be copied.");
     const QPointer<ActivityDetailModel> observer{this};
     Q_EMIT copyChanged();
@@ -462,8 +462,8 @@ void ActivityDetailModel::finishCopy(quint64 ticket, bool copied)
 }
 void ActivityDetailModel::clearCopy()
 {
-    if (!m_copy_ticket && m_copy_error.isEmpty()) return;
-    m_copy_ticket = 0;
+    if (!m_copy_handle && m_copy_error.isEmpty()) return;
+    m_copy_handle = 0;
     m_copy_error.clear();
     Q_EMIT copyChanged();
 }
@@ -482,18 +482,15 @@ quint64 ActivityDetailModel::startCopy()
     });
     if (!observer || !active() || m_generation != generation) return 0;
     if(!copy)return 0;
-    const auto ticket=++m_ticket;
-    const auto complete=[copy,observer,ticket](bool prepared) {
-        QMetaObject::invokeMethod(QCoreApplication::instance(),[copy,observer,ticket,prepared] {
+    const auto copy_id=++m_copy_id;
+    const auto complete=[copy,observer,copy_id](bool prepared) {
+        QMetaObject::invokeMethod(QCoreApplication::instance(),[copy,observer,copy_id,prepared] {
             const bool copied=prepared&&!copy->text.isEmpty()&&QGuiApplication::clipboard();
             if(copied)QGuiApplication::clipboard()->setText(copy->text);
-            if(observer&&observer->active()&&observer->m_opening->observationOpen())observer->finishCopy(ticket,copied);
+            if(observer&&observer->active()&&observer->m_opening->updatesOpen())observer->finishCopy(copy_id,copied);
         },Qt::QueuedConnection);
     };
-    const auto admitted=m_opening->postDomain([copy,txid] {copy->text=copy->hold->snapshot->raw(txid);
+    const auto accepted=m_opening->postDomain([copy,txid] {copy->text=copy->hold->snapshot->raw(txid);
         return true;},complete,[complete](std::exception_ptr) {complete(false);},execution::WorkClass::Action);
-    return admitted?ticket:0;
+    return accepted?copy_id:0;
 }
-void ActivityDetailModel::retryPublications() { publishPreview();
-    publish();
-    publishEntry(); }

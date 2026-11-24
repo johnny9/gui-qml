@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/models/addresslistmodel.h>
 
 #include <addresstype.h>
@@ -10,7 +10,7 @@
 #include <key_io.h>
 #include <qml/bitcoinunits.h>
 #include <qml/models/bitcoinaddress.h>
-#include <qml/models/walletqmlmodel.h>
+#include <qml/models/walletmodel.h>
 #include <qml/retainedvalue.h>
 #include <wallet/types.h>
 
@@ -65,7 +65,7 @@ struct AddressListModel::Node {
     const Node* right{nullptr};
     int height{1}, size{1};
 };
-struct AddressListModel::Projection {
+struct AddressListModel::Snapshot {
     enum class Kind { Insert, Remove, Change };
     struct Step { Kind kind; int row; const Node* root; RowSlot* slot; const AddressEntry* entry; QList<int> roles; };
     std::deque<Node> nodes;
@@ -232,15 +232,13 @@ struct AddressListModel::Projection {
     }
 };
 
-// One original-opening metadata read, then bounded pure Domain preparation.
-// Both the job and its output reserve Native retirement before acquiring values.
 struct AddressListModel::LabelJob {
     struct CloneWork { const Node* node; bool expanded; };
     enum class Stage { Addresses, Clone, Labels } stage{Stage::Addresses};
     std::shared_ptr<walletopening::Session> opening;
-    std::shared_ptr<const Projection> previous;
+    std::shared_ptr<const Snapshot> previous;
     const Node* root{nullptr};
-    std::shared_ptr<Projection> projection;
+    std::shared_ptr<Snapshot> snapshot;
     std::vector<interfaces::WalletAddress> addresses;
     std::map<QString, QString> labels;
     std::vector<CloneWork> clone;
@@ -249,13 +247,13 @@ struct AddressListModel::LabelJob {
     int row{0};
     std::atomic_bool closed{false};
     bool finished{false};
-    std::function<void(std::shared_ptr<const Projection>, std::exception_ptr)> notify;
+    std::function<void(std::shared_ptr<const Snapshot>, std::exception_ptr)> notify;
 
     static void Finish(const std::shared_ptr<LabelJob>& self, std::exception_ptr error = {})
     {
         if (std::exchange(self->finished, true)) return;
-        std::shared_ptr<const Projection> projection = error ? nullptr : self->projection;
-        self->notify(std::move(projection), std::move(error));
+        std::shared_ptr<const Snapshot> snapshot = error ? nullptr : self->snapshot;
+        self->notify(std::move(snapshot), std::move(error));
     }
     static void Schedule(const std::shared_ptr<LabelJob>& self)
     {
@@ -265,29 +263,29 @@ struct AddressListModel::LabelJob {
     static void Advance(const std::shared_ptr<LabelJob>& self)
     {
         if (self->finished) return;
-        if (self->closed.load() || !self->opening->observationOpen()) {
+        if (self->closed.load() || !self->opening->updatesOpen()) {
             Finish(self, std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled})); return;
         }
         try {
-            int budget{128};
-            while (budget > 0 && self->stage == Stage::Addresses && self->address_index < self->addresses.size()) {
-                --budget;
+            int size_limit{128};
+            while (size_limit > 0 && self->stage == Stage::Addresses && self->address_index < self->addresses.size()) {
+                --size_limit;
                 const auto& address = self->addresses[self->address_index++];
                 self->labels[QString::fromStdString(EncodeDestination(address.dest))] = QString::fromStdString(address.name);
             }
             if (self->stage == Stage::Addresses && self->address_index == self->addresses.size()) {
-                self->clone.reserve(2 * Projection::Height(self->root) + 1);
-                self->built.reserve(Projection::Height(self->root) + 1);
+                self->clone.reserve(2 * Snapshot::Height(self->root) + 1);
+                self->built.reserve(Snapshot::Height(self->root) + 1);
                 self->clone.push_back({self->root, false}); self->stage = Stage::Clone;
             }
-            while (budget > 0 && self->stage == Stage::Clone && !self->clone.empty()) {
-                --budget;
+            while (size_limit > 0 && self->stage == Stage::Clone && !self->clone.empty()) {
+                --size_limit;
                 const auto work = self->clone.back(); self->clone.pop_back();
                 if (!work.node) self->built.push_back(nullptr);
                 else if (work.expanded) {
                     const auto* right = self->built.back(); self->built.pop_back();
                     const auto* left = self->built.back(); self->built.pop_back();
-                    self->built.push_back(self->projection->Make(work.node->row, left, right));
+                    self->built.push_back(self->snapshot->Make(work.node->row, left, right));
                 } else {
                     self->clone.push_back({work.node, true});
                     self->clone.push_back({work.node->right, false});
@@ -295,48 +293,48 @@ struct AddressListModel::LabelJob {
                 }
             }
             if (self->stage == Stage::Clone && self->clone.empty()) {
-                self->projection->initial = self->built.back();
-                self->projection->final = self->projection->initial;
+                self->snapshot->initial = self->built.back();
+                self->snapshot->final = self->snapshot->initial;
                 self->stage = Stage::Labels;
             }
-            while (budget > 0 && self->stage == Stage::Labels && self->row < Projection::Size(self->root)) {
-                --budget;
+            while (size_limit > 0 && self->stage == Stage::Labels && self->row < Snapshot::Size(self->root)) {
+                --size_limit;
                 const int row = self->row++;
-                const auto* old = Projection::At(self->root, row);
+                const auto* old = Snapshot::At(self->root, row);
                 const auto found = self->labels.find(old->row.entry->address);
                 if (found == self->labels.end() || found->second == old->row.entry->label) continue;
                 auto entry = *old->row.entry; entry.label = found->second;
-                const auto next = self->projection->Fresh(entry, &old->row);
-                self->projection->final = self->projection->Replace(self->projection->final, row, next);
-                self->projection->steps.push_back({Projection::Kind::Change, row, self->projection->final,
+                const auto next = self->snapshot->Fresh(entry, &old->row);
+                self->snapshot->final = self->snapshot->Replace(self->snapshot->final, row, next);
+                self->snapshot->steps.push_back({Snapshot::Kind::Change, row, self->snapshot->final,
                     next.slot, next.entry, {LabelRole}});
             }
-            if (self->stage == Stage::Labels && self->row == Projection::Size(self->root)) Finish(self);
+            if (self->stage == Stage::Labels && self->row == Snapshot::Size(self->root)) Finish(self);
             else Schedule(self);
         } catch (...) { Finish(self, std::current_exception()); }
     }
     static void Start(const std::shared_ptr<LabelJob>& self)
     {
-        const auto admitted = self->opening->read([self](interfaces::Wallet& wallet) {
-            if (self->closed.load() || !self->opening->observationOpen())
+        const auto accepted = self->opening->read([self](interfaces::Wallet& wallet) {
+            if (self->closed.load() || !self->opening->updatesOpen())
                 throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
             return wallet.getAddresses();
         },
             [self](std::vector<interfaces::WalletAddress> addresses) {
                 self->addresses = std::move(addresses); Schedule(self);
             }, [self](std::exception_ptr error) { Finish(self, std::move(error)); });
-        if (!admitted) Finish(self, std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
+        if (!accepted) Finish(self, std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
     }
 };
 
-AddressListModel::AddressListModel(WalletQmlModel* parent)
+AddressListModel::AddressListModel(WalletModel* parent)
     : QAbstractListModel(parent)
     , m_wallet_model(parent)
 {
     if (m_wallet_model) {
-        connect(m_wallet_model, &WalletQmlModel::addressInventoryChanged, this, &AddressListModel::refresh);
-        connect(m_wallet_model, &WalletQmlModel::addressLabelsChanged, this, &AddressListModel::refreshLabels);
-        connect(m_wallet_model, &WalletQmlModel::walletContentsChanged, this, &AddressListModel::refresh);
+        connect(m_wallet_model, &WalletModel::addressInventoryChanged, this, &AddressListModel::refresh);
+        connect(m_wallet_model, &WalletModel::addressLabelsChanged, this, &AddressListModel::refreshLabels);
+        connect(m_wallet_model, &WalletModel::walletContentsChanged, this, &AddressListModel::refresh);
     }
     refresh();
 }
@@ -344,18 +342,18 @@ AddressListModel::AddressListModel(WalletQmlModel* parent)
 int AddressListModel::rowCount(const QModelIndex& parent) const
 {
     if (parent.isValid()) return 0;
-    return Projection::Size(m_root);
+    return Snapshot::Size(m_root);
 }
 
 int AddressListModel::count() const
 {
-    return Projection::Size(m_root);
+    return Snapshot::Size(m_root);
 }
 
 QModelIndex AddressListModel::index(int row, int column, const QModelIndex& parent) const
 {
     if (parent.isValid() || column != 0 || row < 0 || row >= count()) return {};
-    return createIndex(row, column, Projection::At(m_root, row)->row.slot);
+    return createIndex(row, column, Snapshot::At(m_root, row)->row.slot);
 }
 QVariant AddressListModel::data(const QModelIndex& index, int role) const
 {
@@ -500,14 +498,14 @@ ReceiveRequestOperation* AddressListModel::setAddressLabel(const QString& addres
     return m_wallet_model->setAddressLabel(address, label);
 }
 
-TextEditSessionModel* AddressListModel::labelEditor(const QString& address) const
+TextEditorModel* AddressListModel::labelEditor(const QString& address) const
 {
     return m_label_editors.value(address);
 }
-TextEditSessionModel* AddressListModel::editLabel(const QString& address)
+TextEditorModel* AddressListModel::editLabel(const QString& address)
 {
     if (m_stopping || !m_wallet_model || address.isEmpty() || address.size() > 128) return nullptr;
-    if (auto* held = labelEditor(address); held && held->phase() != TextEditSessionModel::Closed) return held;
+    if (auto* held = labelEditor(address); held && held->phase() != TextEditorModel::Closed) return held;
     // addressId is the exact canonical identity published by this reader.
     // Lookup is bounded by the balanced tree height and never parses Core data.
     const Node* found = m_root;
@@ -515,12 +513,12 @@ TextEditSessionModel* AddressListModel::editLabel(const QString& address)
         found = address < found->row.entry->address ? found->left : found->right;
     if (!found || !found->row.entry->can_edit_label) return nullptr;
     for (auto it = m_label_editors.begin(); it != m_label_editors.end();) {
-        if (!it.value() || it.value()->phase() == TextEditSessionModel::Closed) {
+        if (!it.value() || it.value()->phase() == TextEditorModel::Closed) {
             if (it.value()) it.value()->deleteLater();
             it = m_label_editors.erase(it);
         } else ++it;
     }
-    // Keep dirty drafts instead of evicting them to admit another editor.
+    // Keep dirty drafts instead of evicting them to accept another editor.
     if (m_label_editors.size() >= 32) return nullptr;
     auto* editor = m_wallet_model->editAddressLabel(address, this);
     if (editor) {
@@ -536,24 +534,24 @@ TextEditSessionModel* AddressListModel::editLabel(const QString& address)
 
 QString AddressListModel::addressAt(int row) const
 {
-    const auto* node = row < 0 || row >= count() ? nullptr : Projection::At(m_root, row);
+    const auto* node = row < 0 || row >= count() ? nullptr : Snapshot::At(m_root, row);
     return node ? node->row.entry->address : QString{};
 }
 AddressListModel::~AddressListModel() { closeImpl(false); }
-void AddressListModel::configureSession(std::shared_ptr<walletopening::Session> opening, presentation::Post post)
+void AddressListModel::configureSession(std::shared_ptr<walletopening::Session> opening, guithread::Post post)
 {
     attachSession(std::move(opening), std::move(post));
     rebuild();
 }
-void AddressListModel::attachSession(std::shared_ptr<walletopening::Session> opening, presentation::Post post)
+void AddressListModel::attachSession(std::shared_ptr<walletopening::Session> opening, guithread::Post post)
 {
     Q_ASSERT(!m_query && !m_visible);
     m_opening = std::move(opening); m_post = std::move(post);
     if (!m_post) {
-        m_bridge = presentation::MakeGuiObject();
+        m_bridge = guithread::MakeGuiObject();
         m_post = [bridge = m_bridge](auto turn) { QMetaObject::invokeMethod(bridge.get(), std::move(turn), Qt::QueuedConnection); };
     }
-    m_post = presentation::ReliablePost(std::move(m_post));
+    m_post = guithread::ReliablePost(std::move(m_post));
 }
 void AddressListModel::close()
 {
@@ -562,13 +560,11 @@ void AddressListModel::close()
 void AddressListModel::closeImpl(bool notify)
 {
     if (std::exchange(m_stopping, true)) return;
-    for (const auto& editor : m_label_editors) if (editor) editor->retire();
+    for (const auto& editor : m_label_editors) if (editor) editor->dispose();
     ++m_query_generation;
     if (m_query) m_query->close();
     cancelLabelJob(); m_dirty = false; m_labels_dirty = false; m_pending_labels = false;
     m_query.reset(); m_pending.reset();
-    // Qt must observe the original row count throughout an open structural
-    // notification. The active apply turn owns its frame until endRows.
     if (!m_notifying) { m_root = nullptr; m_visible.reset(); }
     if (notify) notifyRefreshState();
     else m_refresh_pending = false;
@@ -578,9 +574,6 @@ void AddressListModel::rebuild()
     if (m_stopping) return;
     if (m_notifying) return;
     if (!m_opening && m_wallet_model) {
-        // A standalone wallet facade creates its child models before its
-        // opening. Native ownership is established by initializeOpening(),
-        // which refreshes this model after installing that original session.
         const auto opening = m_wallet_model->opening();
         if (!m_wallet_model->available() || !opening) return;
         attachSession(opening, {});
@@ -592,21 +585,21 @@ void AddressListModel::rebuild()
     m_dirty = false; m_labels_dirty = false; m_pending_labels = false;
     const auto generation = ++m_query_generation;
     const QPointer<AddressListModel> observer{this};
-    m_query = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const Projection>>>(
+    m_query = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const Snapshot>>>(
         [opening = m_opening, previous = m_visible, root = m_root, category = m_category, show_used = m_show_used, unit = m_display_unit] {
             (void)previous; // Retains immutable source roots throughout Native planning.
             auto wallet = opening->borrow();
             if (!wallet) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-            auto projection = walletopening::RetainValues<Projection>(opening, [&] {
-                auto value = std::make_unique<Projection>();
+            auto snapshot = walletopening::RetainValues<Snapshot>(opening, [&] {
+                auto value = std::make_unique<Snapshot>();
                 value->Build(root, collectEntries(*wallet, category, show_used, unit));
                 return value;
             });
-            if (!projection) throw std::runtime_error("Address projection is unavailable");
-            return std::shared_ptr<const Projection>{std::move(projection)};
+            if (!snapshot) throw std::runtime_error("Address list view is unavailable");
+            return std::shared_ptr<const Snapshot>{std::move(snapshot)};
         }, [post = m_post, observer, generation] {
             post([observer, generation] { if (observer && observer->m_query_generation == generation) observer->publishSnapshot(); });
-        }, m_opening->observationPost());
+        }, m_opening->statusPost());
     const auto query = m_query;
     query->request();
     if (!observer || m_stopping || generation != m_query_generation) return;
@@ -622,12 +615,12 @@ void AddressListModel::rebuildLabels()
     const auto* root = m_root;
     const auto post = m_post;
     auto job = walletopening::RetainValues<LabelJob>(opening, [] { return std::make_unique<LabelJob>(); });
-    auto projection = walletopening::RetainValues<Projection>(opening, [] { return std::make_unique<Projection>(); });
-    if (!job || !projection) {
-        if (prepareLabelPublication(generation, true)) notifyRefreshState();
+    auto snapshot = walletopening::RetainValues<Snapshot>(opening, [] { return std::make_unique<Snapshot>(); });
+    if (!job || !snapshot) {
+        if (prepareLabelUpdate(generation, true)) notifyRefreshState();
         return;
     }
-    job->opening = opening; job->previous = previous; job->root = root; job->projection = std::move(projection);
+    job->opening = opening; job->previous = previous; job->root = root; job->snapshot = std::move(snapshot);
     job->notify = [observer, generation, post](auto value, std::exception_ptr error) {
         post([observer, generation, value = std::move(value), error = std::move(error)]() mutable {
             if (observer) observer->publishLabels(std::move(value), std::move(error), generation);
@@ -638,9 +631,9 @@ void AddressListModel::rebuildLabels()
     if (!observer || m_stopping || generation != m_query_generation) return;
     notifyRefreshState();
 }
-bool AddressListModel::prepareLabelPublication(quint64 generation, bool failed)
+bool AddressListModel::prepareLabelUpdate(quint64 generation, bool failed)
 {
-    if (m_stopping || generation != m_query_generation || !m_opening || !m_opening->observationOpen()) return false;
+    if (m_stopping || generation != m_query_generation || !m_opening || !m_opening->updatesOpen()) return false;
     const QPointer<AddressListModel> observer{this};
     m_label_job.reset();
     if (!observer || m_stopping || generation != m_query_generation) return false;
@@ -648,7 +641,7 @@ bool AddressListModel::prepareLabelPublication(quint64 generation, bool failed)
     // publish the superseded label snapshot or clear that successor's pending.
     if (m_dirty || m_labels_dirty) {
         // Preserve the dirty successor as pending, but start it on a fresh
-        // presentation turn instead of recursing through capacity callbacks.
+        // UI turn instead of recursing through capacity callbacks.
         m_post([observer, generation] {
             if (observer && !observer->m_stopping && observer->m_query_generation == generation) observer->rebuild();
         });
@@ -659,18 +652,18 @@ bool AddressListModel::prepareLabelPublication(quint64 generation, bool failed)
     if (m_read_error != error) { m_read_error = error; Q_EMIT readErrorChanged(); }
     return observer && !m_stopping && generation == m_query_generation;
 }
-void AddressListModel::publishLabels(std::shared_ptr<const Projection> projection, std::exception_ptr failure, quint64 generation)
+void AddressListModel::publishLabels(std::shared_ptr<const Snapshot> snapshot, std::exception_ptr failure, quint64 generation)
 {
-    if (!prepareLabelPublication(generation, bool(failure))) return;
-    if (projection) {
-        m_pending = std::move(projection); m_pending_step = 0; m_pending_labels = true;
+    if (!prepareLabelUpdate(generation, bool(failure))) return;
+    if (snapshot) {
+        m_pending = std::move(snapshot); m_pending_step = 0; m_pending_labels = true;
         m_root = m_pending->initial; m_visible = m_pending;
         applyTurn(generation);
     } else notifyRefreshState();
 }
 void AddressListModel::publishSnapshot()
 {
-    if (m_stopping || !m_query || (m_opening && !m_opening->observationOpen())) return;
+    if (m_stopping || !m_query || (m_opening && !m_opening->updatesOpen())) return;
     const auto generation = m_query_generation;
     const auto result = m_query->take(); if (!result) return;
     m_query.reset();
@@ -688,18 +681,18 @@ void AddressListModel::publishSnapshot()
 }
 void AddressListModel::applyTurn(quint64 generation)
 {
-    if (m_stopping || generation != m_query_generation || !m_pending || (m_opening && !m_opening->observationOpen())) return;
+    if (m_stopping || generation != m_query_generation || !m_pending || (m_opening && !m_opening->updatesOpen())) return;
     const QPointer<AddressListModel> observer{this};
     const auto pending = m_pending;
     const int before = count();
-    for (int budget = 0; budget < 32 && m_pending_step < pending->steps.size(); ++budget) {
+    for (int size_limit = 0; size_limit < 32 && m_pending_step < pending->steps.size(); ++size_limit) {
         const auto& step = pending->steps[m_pending_step++];
         m_notifying = true;
-        if (step.kind == Projection::Kind::Insert) {
+        if (step.kind == Snapshot::Kind::Insert) {
             beginInsertRows({}, step.row, step.row); if (!observer) return;
             step.slot->value = step.entry; m_root = step.root;
             endInsertRows();
-        } else if (step.kind == Projection::Kind::Remove) {
+        } else if (step.kind == Snapshot::Kind::Remove) {
             beginRemoveRows({}, step.row, step.row); if (!observer) return;
             m_root = step.root; endRemoveRows();
         } else {
@@ -723,7 +716,7 @@ void AddressListModel::applyTurn(quint64 generation)
     }
     else {
         try { m_post([observer, generation] { if (observer) observer->applyTurn(generation); }); }
-        catch (...) { m_read_error = tr("Address presentation could not be delivered. Refresh to retry."); Q_EMIT readErrorChanged(); }
+        catch (...) { m_read_error = tr("Address list could not be updated. Refresh to retry."); Q_EMIT readErrorChanged(); }
     }
 }
 

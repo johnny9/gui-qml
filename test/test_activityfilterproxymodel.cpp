@@ -10,7 +10,7 @@
 #include <map>
 #include <set>
 #include <qml/asyncjoin.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/retainedvalue.h>
 #include <test/mocks/manualnodeobservations.h>
 #include <test/mocks/manualstartupexecution.h>
@@ -117,7 +117,7 @@ public:
     }
     InputWork export_work;
     const std::shared_ptr<execution::SerialQueue> export_queue =
-        std::make_shared<execution::SerialQueue>(export_work.worker.executor().makeQueue(execution::Lane::Utility));
+        std::make_shared<execution::SerialQueue>(export_work.worker.executor().makeQueue(execution::Queue::Utility));
     void controlFiles(activityexport::Files files) { m_files = std::move(files); }
     void controlRawTransaction(std::function<QString(const QString&)> read) { m_raw = std::move(read); }
     int activityRowForId(const QString& id) const override {
@@ -253,7 +253,7 @@ private:
             if (changed) value->changed_ids.push_back(id);
             const bool request = prepared->value(TransactionActivityModel::IsPendingRequestRole).toBool();
             const auto amount = prepared->value(TransactionActivityModel::NetAmountSatRole).toLongLong();
-            value->presentation = activityview::Insert(value->presentation, id, prepared,
+            value->tree = activityview::Insert(value->tree, id, prepared,
                 {request ? 0 : 1, request ? 1 : 0, !request && prepared->value(TransactionActivityModel::IsPendingRole).toBool() ? amount : 0, amount < 0 ? -amount : amount});
         }
         if (m_snapshot) for (const auto& [id, row] : m_snapshot->snapshot->rows) {
@@ -261,7 +261,7 @@ private:
         }
         *anchor = value;
         auto hold = std::make_shared<activityview::Hold>(); hold->snapshot = std::move(value);
-        hold->lease = std::move(submitted); m_snapshot = std::move(hold);
+        hold->hold_guard = std::move(submitted); m_snapshot = std::move(hold);
         Q_EMIT preparedChanged();
     }
     std::shared_ptr<execution::Executor> m_executor;
@@ -308,7 +308,7 @@ ActivityRow MakeRow(QString label, int type, qint64 timestamp, QString txid = {}
 bool WaitForProxy(const ActivityFilterProxyModel& proxy) { return QTest::qWaitFor([&proxy] { return !proxy.busy(); }, 30'000) && proxy.error().isEmpty(); }
 bool Export(ActivityFilterProxyModel& proxy, const QString& path) {
     if (!WaitForProxy(proxy)) return false;
-    const auto ticket = proxy.requestExportCsv(path); if (!ticket) return false;
+    const auto export_id = proxy.requestExportCsv(path); if (!export_id) return false;
     return QTest::qWaitFor([&proxy] { return !proxy.exportBusy(); }, 5000) && proxy.exportError().isEmpty();
 }
 bool ContainsLabel(const ActivityFilterProxyModel& proxy, const QString& label)
@@ -529,8 +529,8 @@ void ActivityFilterProxyModelTests::terminalExportReceiptSurvivesReentrantObserv
         successor = proxy.requestExportCsv(QStringLiteral("successor.csv"));
     });
     std::vector<std::pair<quint64, QString>> terminal;
-    connect(&proxy, &ActivityFilterProxyModel::exportFinished, &proxy, [&](quint64 ticket, bool saved, const QString& path, const QString& error) {
-        QVERIFY(saved); QVERIFY(error.isEmpty()); terminal.emplace_back(ticket, path);
+    connect(&proxy, &ActivityFilterProxyModel::exportFinished, &proxy, [&](quint64 export_id, bool saved, const QString& path, const QString& error) {
+        QVERIFY(saved); QVERIFY(error.isEmpty()); terminal.emplace_back(export_id, path);
     });
     const auto original = proxy.requestExportCsv(QStringLiteral("original.csv")); QVERIFY(original);
     source.export_work.worker.drain(); env.drain(); env.publishAll(); QVERIFY(replaced); QVERIFY(successor > original); QCOMPARE(terminal.size(), size_t{1});
@@ -579,17 +579,17 @@ void ActivityFilterProxyModelTests::csvOwnershipRefusalPublishesItsOriginalFailu
     QCOMPARE(reservations, 1); QCOMPARE(effects, 0); QCOMPARE(terminal.count(), 1);
     QVERIFY(proxy.exportOperation()); QVERIFY(proxy.exportResult().present); QVERIFY(!proxy.exportResult().saved);
     QVERIFY(!proxy.exportResult().errorText.isEmpty()); QCOMPARE(proxy.exportResult().errorText, proxy.exportOperation()->error());
-    QCOMPARE(proxy.exportResult().operationId, proxy.exportOperation()->operationId()); QVERIFY(!proxy.exportResult().snapshotRevision.isEmpty());
+    QCOMPARE(proxy.exportResult().operationId, proxy.exportOperation()->operationId()); QVERIFY(!proxy.exportResult().snapshotVersion.isEmpty());
     proxy.close(); env.drain(); env.publishAll(); QCOMPARE(effects, 0); QVERIFY(env.turnsIdle() && env.publicationsIdle());
 }
 
 void ActivityFilterProxyModelTests::chooserCaptureKeepsTheOriginalSnapshotAndUnitAcrossLiveChanges()
 {
-    using execution::Lane;
+    using execution::Queue;
     ManualNodeObservations gui;
     ManualStartupExecution worker;
-    const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Lane::Core));
-    const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Lane::Utility));
+    const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Core));
+    const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
     auto opening = std::make_shared<walletopening::Session>(
         std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
         std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -631,7 +631,7 @@ void ActivityFilterProxyModelTests::chooserCaptureKeepsTheOriginalSnapshotAndUni
     proxy.setSourceModel(&source);
     const auto advance = [&] {
         QCoreApplication::processEvents();
-        QVERIFY(!worker.step(Lane::Core));
+        QVERIFY(!worker.step(Queue::Core));
         worker.drain();
         gui.publishAll();
     };
@@ -731,13 +731,13 @@ void ActivityFilterProxyModelTests::heldPatchRetirementKeepsOwnerCleanupReserved
 
     // Applying the final patch schedules disposal of its transient roots.
     // Hold that task while the GUI drops its last committed snapshot lease.
-    auto retirement = env.take(execution::Lane::Utility);
-    QVERIFY(retirement);
+    auto cleanup_queue = env.take(execution::Queue::Utility);
+    QVERIFY(cleanup_queue);
     proxy.reset();
     QVERIFY(env.turnsIdle());
-    retirement();
-    retirement = {};
-    QVERIFY(env.hasWork(execution::Lane::Utility));
+    cleanup_queue();
+    cleanup_queue = {};
+    QVERIFY(env.hasWork(execution::Queue::Utility));
     env.drain();
     env.publishAll();
     QVERIFY(env.turnsIdle());
@@ -808,7 +808,7 @@ void ActivityFilterProxyModelTests::exportWritesItsCapturedRowsAndEndsWithItsPro
     services.write = [&](const auto& request) { ++writes; exported_label = request.snapshot->snapshot->rows.begin()->second->value(TransactionActivityModel::LabelRole).toString(); return ActivityFilterProxyModel::CsvResult{true, request.path, {}}; };
     auto proxy = std::make_unique<ActivityFilterProxyModel>(services); proxy->setSourceModel(&source);
     QCoreApplication::processEvents(); source.export_work.worker.drain(); env.drain(); env.publishAll(); QCoreApplication::processEvents(); QVERIFY(!proxy->busy());
-    const auto ticket = proxy->requestExportCsv("retained.csv"); QVERIFY(ticket); QCOMPARE(writes, 0); QVERIFY(proxy->exportBusy());
+    const auto export_id = proxy->requestExportCsv("retained.csv"); QVERIFY(export_id); QCOMPARE(writes, 0); QVERIFY(proxy->exportBusy());
     source.setRows({MakeRow("Replacement", Transaction::SendToAddress, 20, "replacement")});
     // The export writes the rows it captured, not the source's later rows.
     QCOMPARE(writes, 0); source.export_work.worker.drain(); env.drain(); env.publishAll();
@@ -829,11 +829,11 @@ void ActivityFilterProxyModelTests::nativeExportLeavesGuiResponsiveAndReportsFai
     ActivityFilterProxyModel proxy{services}; proxy.setSourceModel(&source); QVERIFY(WaitForProxy(proxy));
     const auto unblock = qScopeGuard([writer] { writer->release.release(); });
     QSignalSpy completed(&proxy, &ActivityFilterProxyModel::exportFinished);
-    const auto ticket = proxy.requestExportCsv("blocked.csv"); QVERIFY(ticket); QTRY_VERIFY(writer->entered.available() > 0);
+    const auto export_id = proxy.requestExportCsv("blocked.csv"); QVERIFY(export_id); QTRY_VERIFY(writer->entered.available() > 0);
     bool heartbeat{false}; QTimer::singleShot(0, [&] { heartbeat = true; }); QTRY_VERIFY(heartbeat);
     QVERIFY(proxy.exportBusy()); QCOMPARE(completed.size(), 0); QVERIFY(!writer->on_gui);
     writer->release.release(); QTRY_VERIFY(!proxy.exportBusy()); QCOMPARE(completed.size(), 1);
-    QCOMPARE(completed.first()[0].toULongLong(), ticket); QVERIFY(!completed.first()[1].toBool());
+    QCOMPARE(completed.first()[0].toULongLong(), export_id); QVERIFY(!completed.first()[1].toBool());
     QCOMPARE(proxy.exportError(), QStringLiteral("The Activity CSV could not be written.")); QVERIFY(proxy.exportedPath().isEmpty());
 }
 void ActivityFilterProxyModelTests::persistentTreePreservesRanksAcrossRotationsAndRemoval()

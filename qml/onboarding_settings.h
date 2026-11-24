@@ -51,12 +51,11 @@ struct ProfileResult {
     bool cleanup_completed{false};
     bool uncertain{false};
     QString error;
-    // Native-only exact original attempt; no QObject or GUI projection.
     std::shared_ptr<ProfileRecovery> recovery;
 };
 ProfileResult PersistProfile(ArgsManager& args, const ApplyRequest& request);
-ProfileResult QueryProfile(ArgsManager& args, const ProfileResult& original);
-ProfileResult CompleteProfile(ArgsManager& args, const ProfileResult& original);
+ProfileResult QueryProfile(ArgsManager& args, const ProfileResult& prior);
+ProfileResult CompleteProfile(ArgsManager& args, const ProfileResult& prior);
 
 struct ProfileSummary {
     bool existing_profile{false};
@@ -100,8 +99,8 @@ PreviewResult Preview(const std::vector<std::string>& argv, bool can_listen_ipc,
 PreviewResult Preview(const std::vector<std::string>& argv, bool can_listen_ipc, const QString& data_dir);
 bool SetQmlOnboarded(ArgsManager& args,bool completed,QString* error=nullptr);
 bool MarkQmlOnboarded(ArgsManager& args, QString* error = nullptr);
-bool ApplyToArgs(ArgsManager& args, const DataDirSelection& data_dir, const QSet<QString>& touched_settings, const QmlCoreSettings::Values& values, QString* error = nullptr, bool accept_redownload = false, bool mark_completed = true, ProfileResult* receipt = nullptr, const UiPreferencesNamespace* identity = nullptr);
-bool ApplyToArgs(ArgsManager& args, const QString& data_dir, const QSet<QString>& touched_settings, const QmlCoreSettings::Values& values, QString* error = nullptr, bool accept_redownload = false, bool mark_completed = true, ProfileResult* receipt = nullptr, const UiPreferencesNamespace* identity = nullptr);
+bool ApplyToArgs(ArgsManager& args, const DataDirSelection& data_dir, const QSet<QString>& touched_settings, const QmlCoreSettings::Values& values, QString* error = nullptr, bool accept_redownload = false, bool mark_completed = true, ProfileResult* status = nullptr, const UiPreferencesNamespace* identity = nullptr);
+bool ApplyToArgs(ArgsManager& args, const QString& data_dir, const QSet<QString>& touched_settings, const QmlCoreSettings::Values& values, QString* error = nullptr, bool accept_redownload = false, bool mark_completed = true, ProfileResult* status = nullptr, const UiPreferencesNamespace* identity = nullptr);
 
 } // namespace QmlOnboardingSettings
 

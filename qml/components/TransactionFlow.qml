@@ -27,20 +27,20 @@ FormSection {
     property color feeColor: Theme.color.info
     property color dataColor: Theme.color.neutral8
     property color unknownColor: Theme.color.neutral6
-    readonly property var presentation: flow.presentation || ({})
-    readonly property var inputEntries: presentation.inputs || []
-    readonly property bool canCollapseOutputs: !!presentation.canCollapseOutputs
+    readonly property var summary: flow.summary || ({})
+    readonly property var inputEntries: summary.inputs || []
+    readonly property bool canCollapseOutputs: !!summary.canCollapseOutputs
     readonly property var outputEntries: (canCollapseOutputs && !outputsExpanded
-        ? presentation.collapsedOutputs : presentation.expandedOutputs) || []
-    readonly property var presentationFacts: (canCollapseOutputs && !outputsExpanded
-        ? presentation.collapsedFacts : presentation.expandedFacts) || ({})
+        ? summary.collapsedOutputs : summary.expandedOutputs) || []
+    readonly property var visibleOutputs: (canCollapseOutputs && !outputsExpanded
+        ? summary.collapsedStats : summary.expandedStats) || ({})
     readonly property real diagramWidth: Math.max(560, width - 48)
     readonly property real inputCardWidth: diagramWidth * 0.35
     readonly property real outputCardWidth: diagramWidth * 0.35
     property var nodeMeasurements: ({ inputs: [], outputs: [] })
     property var ribbonObjects: []
     readonly property var geometry: FlowLayout.calculate(inputEntries, outputEntries,
-        nodeMeasurements.inputs, nodeMeasurements.outputs, diagramWidth, presentationFacts)
+        nodeMeasurements.inputs, nodeMeasurements.outputs, diagramWidth, visibleOutputs)
     signal paymentRequestRequested(string requestId)
     onTransactionIdChanged: outputsExpanded = false
     Component.onDestruction: ribbonInstantiator.active = false
@@ -72,20 +72,20 @@ FormSection {
     description: (inputCount === 1 ? qsTr("1 input") : qsTr("%1 inputs").arg(inputCount)) + " · "
         + (outputCount === 1 ? qsTr("1 output") : qsTr("%1 outputs").arg(outputCount))
     descriptionObjectName: "transactionFlowCounts"
-    // Counts describe the whole transaction; the bounded presentation may group entries.
-    readonly property int inputCount: root.presentation.inputCount || 0
-    readonly property int outputCount: root.presentation.outputCount || 0
+    // Counts describe the whole transaction; the bounded UI may group entries.
+    readonly property int inputCount: root.summary.inputCount || 0
+    readonly property int outputCount: root.summary.outputCount || 0
     headerTrailingItem: LinkButton {
         objectName: "transactionFlowOutputsToggle"
         visible: root.canCollapseOutputs
         text: root.outputsExpanded ? qsTr("Collapse non-wallet outputs")
-            : root.presentation.presentationLimited ? qsTr("Expand output preview") : qsTr("Show all outputs")
+            : root.summary.previewLimited ? qsTr("Expand output preview") : qsTr("Show all outputs")
         onClicked: root.outputsExpanded = !root.outputsExpanded
     }
 
     CoreText {
         objectName: "transactionFlowPreviewNotice"
-        visible: !!root.presentation.presentationLimited
+        visible: !!root.summary.previewLimited
         Layout.fillWidth: true
         text: qsTr("This diagram groups additional entries. Full inputs and outputs are listed in transaction details.")
         color: Theme.color.neutral7

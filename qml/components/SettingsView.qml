@@ -355,15 +355,15 @@ Page {
                 anchors.fill: parent
                 active: AppMode.walletEnabled && !root.walletSettingsProvided
                 source: active ? "../pages/wallet/WalletSettingsHost.qml" : ""
-                readonly property WalletSettingsPort port: item as WalletSettingsPort
+                readonly property WalletSettingsPlaceholder placeholder: item as WalletSettingsPlaceholder
                 Binding {
-                    target: ownWalletSettings.port
+                    target: ownWalletSettings.placeholder
                     property: "wallet"
                     value: root.wallet
                     when: ownWalletSettings.status === Loader.Ready
                 }
                 Connections {
-                    target: ownWalletSettings.port
+                    target: ownWalletSettings.placeholder
                     function onSelectWalletRequested() { root.selectWalletRequested() }
                 }
             }
@@ -371,7 +371,7 @@ Page {
             Connections {
                 target: root
                 function onWalletSettingsResetRequested() {
-                    if (ownWalletSettings.port) ownWalletSettings.port.resetRequested()
+                    if (ownWalletSettings.placeholder) ownWalletSettings.placeholder.resetRequested()
                 }
             }
         }

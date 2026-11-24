@@ -9,7 +9,7 @@
 #include <qml/walletrequestdata.h>
 #include <qml/walletrequesterror.h>
 #include <qml/walletreservationdata.h>
-#include <qml/observationretirement.h>
+#include <qml/snapshotcleanup.h>
 #include <qml/secretinput.h>
 #include <support/allocators/secure.h>
 
@@ -18,7 +18,7 @@
 #include <deque>
 #include <set>
 
-namespace walletreceipts { struct Snapshot; }
+namespace walletpayments { struct Snapshot; }
 
 namespace walletrequests {
 enum class Kind { Reload, Create, Edit, Erase, Label, ReserveAddress, ResumeAddress, SelectAddress, ForgetAddress, SentLabels };
@@ -39,7 +39,7 @@ struct Command {
     bool consume_address{false};
     uint64_t view{1}, view_revision{0};
     bool next{false}, explicit_type{false}, clear_reservation{false}, remember_type{false};
-    std::shared_ptr<const AddressIntent> resume, reservation;
+    std::shared_ptr<const AddressRequest> resume, reservation;
     std::shared_ptr<SecureString> secret;
     secretinput::Captured captured_secret;
     secretinput::Error secret_capture_error{secretinput::Error::None};
@@ -50,7 +50,7 @@ struct Result {
     bool request_saved{false}, request_loaded{false}, erased{false}, label_saved{false};
     std::optional<QString> current_label;
     bool reservation_released{false};
-    bool publication_failed{false};
+    bool update_failed{false};
     bool preference_requested{false}, preference_saved{false};
     size_t records_saved{0}, records_total{0};
     std::shared_ptr<const Record> record;
@@ -59,18 +59,16 @@ struct Result {
     Txid sent_transaction;
     size_t notes_total{0}, notes_saved{0}, notes_unchanged{0}, notes_failed{0};
 };
-/** Retained terminal outcome of one original-opening command. GUI lifetime is
- * not required for consuming a Native result or updating authoritative state. */
 class Operation
 {
 public:
-    Operation(walletopening::Opening opening, uint64_t token, Kind kind, std::function<void()> notify,
-              std::shared_ptr<const AddressIntent> intent = {}, std::function<void(const Result&)> result_notify = {})
-        : opening(std::move(opening)), token(token), kind(kind), address_intent(std::move(intent)), m_notify(std::move(notify)), m_result_notify(std::move(result_notify)) {}
+    Operation(walletopening::Opening opening, uint64_t operation_id, Kind kind, std::function<void()> notify,
+              std::shared_ptr<const AddressRequest> intent = {}, std::function<void(const Result&)> result_notify = {})
+        : opening(std::move(opening)), operation_id(operation_id), kind(kind), address_request(std::move(intent)), m_notify(std::move(notify)), m_result_notify(std::move(result_notify)) {}
     const walletopening::Opening opening;
-    const uint64_t token;
+    const uint64_t operation_id;
     const Kind kind;
-    const std::shared_ptr<const AddressIntent> address_intent;
+    const std::shared_ptr<const AddressRequest> address_request;
     std::optional<Result> result() const;
 private:
     friend class Store;
@@ -80,12 +78,12 @@ private:
     mutable std::mutex m_mutex;
     std::optional<Result> m_result;
 };
-struct Admission {
+struct StartCheck {
     std::shared_ptr<Operation> operation;
     execution::Rejection rejection{execution::Rejection::None};
     explicit operator bool() const { return operation && rejection == execution::Rejection::None; }
 };
-struct Publication {
+struct Update {
     std::shared_ptr<const Snapshot> snapshot;
     Error error{Error::None};
     bool loaded{false}, busy{false};
@@ -93,11 +91,11 @@ struct Publication {
 struct Inspection {
     Error error{Error::None};
     SharedRecord record;
-    std::shared_ptr<const AddressIntent> reservation;
+    std::shared_ptr<const AddressRequest> reservation;
     std::optional<ReservedAddress> address;
     std::optional<QString> current_label;
     bool loaded{false}, current{false}, closed{false}, used{false};
-    uint64_t revision{0}, receipt_epoch{0}, native_revision{0};
+    uint64_t revision{0}, payment_epoch{0}, native_revision{0};
     std::function<bool()> permission;
 };
 
@@ -114,34 +112,32 @@ public:
     using Decoder = std::function<std::optional<QmlRecentRequestEntry>(std::string_view)>;
     using Prepare = std::function<SharedRecord(Record)>; // Pure immutable row preparation on Domain
     using Encoder = std::function<std::string(const QmlRecentRequestEntry&)>; // Domain value effect, injectable for work accounting
-    using Watch = std::function<void(QSet<QString>)>; // Domain -> retained receipt owner
-    using Ready = std::function<bool()>; // Bounded cached readiness, also safe for presentation queries
+    using Watch = std::function<void(QSet<QString>)>; // Domain -> retained result owner
+    using Ready = std::function<bool()>; // Bounded cached readiness, also safe for UI queries
     using Release = std::function<bool(interfaces::Wallet&, const QString&)>; // Native, after confirmed create
     Store(std::shared_ptr<walletopening::Session> opening, Notify notify, Watch watch = {},
           Now now = QDateTime::currentDateTimeUtc, Ready ready = [] { return true; }, Release release = {},
           ReservationStorage storage = {}, Encoder encoder = Encode, Decoder decoder = DecodeOne, Prepare prepare = FreezeRecord);
     ~Store();
-    Admission submit(Command command, Notify complete = {});
-    Admission submitResult(Command command, std::function<void(const Result&)> complete, std::shared_ptr<const walletopening::Session::Action> action = {});
-    // An already-admitted original-opening capability, captured before the
-    // transaction commit, lets its metadata drain even if that opening closes.
-    Admission submitSentLabels(std::shared_ptr<const walletopening::Session::Action> action, const Txid& transaction,
+    StartCheck submit(Command command, Notify complete = {});
+    StartCheck submitResult(Command command, std::function<void(const Result&)> complete, std::shared_ptr<const walletopening::Session::Action> action = {});
+    StartCheck submitSentLabels(std::shared_ptr<const walletopening::Session::Action> action, const Txid& transaction,
                                QMap<QString, QString> labels, Notify complete = {});
     // Complete, monotonic Reader snapshots for this opening, delivered on
-    // Domain independently of GUI. Pending inputs coalesce; facts never regress.
-    void observed(const std::shared_ptr<const walletreceipts::Snapshot>& snapshot);
+    // Domain independently of GUI. Pending inputs coalesce; details never regress.
+    void observed(const std::shared_ptr<const walletpayments::Snapshot>& snapshot);
     execution::SubmitResult interest(uint64_t view, QString address);
     void close();
-    std::optional<Publication> take();
+    std::optional<Update> take();
     // Domain-only inspection of the same authoritative writer state. No GUI
-    // reader consumes another view's publication or scans Core collections.
+    // reader consumes another view's update or scans Core collections.
     execution::SubmitResult inspect(int64_t id, uint64_t view, std::function<void(Inspection)> done);
     uint64_t revision() const { return m_revision.load(); }
-    bool presentationCurrent() const {
-        return !m_closed.load() && !m_mutating.load() && !m_uncertain.load() && m_receipts_ready.load() && m_ready() && !m_observation_pending.load() && m_snapshot_ready.load() &&
+    bool displayCurrent() const {
+        return !m_closed.load() && !m_mutating.load() && !m_uncertain.load() && m_payments_ready.load() && m_ready() && !m_status_pending.load() && m_snapshot_ready.load() &&
             m_published_revision.load() == m_revision.load() && m_checked_revision.load() == m_opening->transactionRevision();
     }
-    void retire(std::shared_ptr<const Snapshot> old_snapshot);
+    void dispose(std::shared_ptr<const Snapshot> old_snapshot);
 private:
     struct Queued {
         Command command;
@@ -152,9 +148,9 @@ private:
     struct Effect;
     struct AddressWork;
     struct Loading;
-    struct Observation;
+    struct ObservedData;
     struct SentLabels;
-    Admission submitImpl(Command command, Notify complete, std::shared_ptr<const walletopening::Session::Action> action, std::function<void(const Result&)> result_notify = {});
+    StartCheck submitImpl(Command command, Notify complete, std::shared_ptr<const walletopening::Session::Action> action, std::function<void(const Result&)> result_notify = {});
     void advanceSentLabels(const std::shared_ptr<SentLabels>& work);
     void scheduleSentLabels(const std::shared_ptr<SentLabels>& work);
     execution::SubmitResult schedule(const std::shared_ptr<const walletopening::Session::Action>& action);
@@ -164,7 +160,7 @@ private:
     void scanAddress(const std::shared_ptr<AddressWork>& work);
     void allocateAddress(const std::shared_ptr<AddressWork>& work, bool reuse);
     void addressReady(const std::shared_ptr<AddressWork>& work, ReservedAddress address, Error error);
-    bool currentAddressIntent(const std::shared_ptr<const AddressIntent>& intent);
+    bool currentAddressRequest(const std::shared_ptr<const AddressRequest>& intent);
     static void clearSecret(const std::shared_ptr<SecureString>& secret);
     void loaded(std::vector<std::string> blobs, std::vector<interfaces::WalletAddress> addresses,
                 const std::shared_ptr<Operation>& operation,
@@ -183,8 +179,8 @@ private:
     void stopPreparation(Error error);
     void finishPrepared(const std::shared_ptr<Operation>& operation, Result result);
     void updateWatch();
-    void advanceObservation();
-    void stopObservation(Error error);
+    void advanceStatus();
+    void stopWatch(Error error);
     void flushPaid();
     void noteNativePayment(const QString& address);
 
@@ -198,26 +194,26 @@ private:
     const Ready m_ready;
     const Release m_release;
     const ReservationStorage m_storage;
-    const execution::ObservationRetirement<Snapshot> m_retirement;
-    const execution::ObservationRetirement<SnapshotPreparation> m_preparation_retirement;
-    const execution::ObservationRetirement<Loading> m_loading_retirement;
-    const execution::ObservationRetirement<walletreceipts::Snapshot> m_observation_retirement;
+    const execution::SnapshotCleanup<Snapshot> m_cleanup;
+    const execution::SnapshotCleanup<SnapshotPreparation> m_preparation_cleanup;
+    const execution::SnapshotCleanup<Loading> m_loading_cleanup;
+    const execution::SnapshotCleanup<walletpayments::Snapshot> m_status_cleanup;
     std::atomic_bool m_closed{false};
     const std::shared_ptr<ChangeCounter> m_source_epoch{std::make_shared<ChangeCounter>()};
     std::atomic<uint64_t> m_checked_revision{0};
-    std::atomic<uint64_t> m_receipt_epoch{0};
-    std::mutex m_mutex; // bounded ingress/publication only; never held across effects
+    std::atomic<uint64_t> m_payment_epoch{0};
+    std::mutex m_mutex; // bounded incoming/update only; never held across effects
     std::deque<Queued> m_queue;
     uint64_t m_next_operation{1};
     bool m_scheduled{false};
     std::map<uint64_t, uint64_t> m_latest_address_intent;
-    std::optional<Publication> m_latest;
+    std::optional<Update> m_latest;
     bool m_notice_pending{false};
 
-    // Domain-only authority below.
+    // Domain-only source of truth below.
     bool m_active{false}, m_loaded{false}, m_previous_paid_batch{false};
     std::atomic<uint64_t> m_revision{0}, m_published_revision{0};
-    std::atomic_bool m_snapshot_ready{false}, m_mutating{false}, m_receipts_ready{false}, m_observation_pending{false}, m_uncertain{false};
+    std::atomic_bool m_snapshot_ready{false}, m_mutating{false}, m_payments_ready{false}, m_status_pending{false}, m_uncertain{false};
     std::shared_ptr<SnapshotPreparation> m_preparing;
     std::shared_ptr<Loading> m_loading;
     std::shared_ptr<Operation> m_loading_operation;
@@ -233,18 +229,18 @@ private:
     // deleted or the GUI that requested it disappears. Explicit sibling
     // requests do not consume a receiving reservation.
     std::map<QString, int64_t> m_consumed_addresses;
-    struct Reservation { std::shared_ptr<const AddressIntent> intent; ReservedAddress address; };
+    struct Reservation { std::shared_ptr<const AddressRequest> intent; ReservedAddress address; };
     std::map<uint64_t, Reservation> m_reservations;
-    std::map<uint64_t, std::shared_ptr<const AddressIntent>> m_address_questions;
+    std::map<uint64_t, std::shared_ptr<const AddressRequest>> m_address_questions;
     std::set<uint64_t> m_fresh_address_views;
     std::set<QString> m_observed, m_native_paid_repairs;
-    std::unique_ptr<Observation> m_observing;
-    std::shared_ptr<const walletreceipts::Snapshot> m_pending_observation;
-    std::shared_ptr<const walletopening::Session::Action> m_observation_action;
+    std::unique_ptr<ObservedData> m_observing;
+    std::shared_ptr<const walletpayments::Snapshot> m_pending_status;
+    std::shared_ptr<const walletopening::Session::Action> m_status_action;
     std::optional<QString> m_incomplete_paid_address;
-    size_t m_accepted_observed_size{0}, m_reconciled_observed_size{0};
-    uint64_t m_observation_native_revision{0};
-    Error m_observation_error{Error::None};
+    size_t m_accepted_observed_size{0}, m_rechecked_size{0};
+    uint64_t m_status_native_version{0};
+    Error m_status_error{Error::None};
     std::set<int64_t> m_paid_dirty;
     std::shared_ptr<const walletopening::Session::Action> m_paid_action;
     Error m_persistence_error{Error::None}, m_preparation_error{Error::None};
@@ -252,7 +248,7 @@ private:
     QSet<QString> m_watched;
     std::map<uint64_t, QString> m_interests;
     std::weak_ptr<const Snapshot> m_watch_snapshot;
-    bool m_watch_started{false}, m_interests_dirty{true}, m_reload_needs_receipts{false};
+    bool m_watch_started{false}, m_interests_dirty{true}, m_reload_needs_payments{false};
 };
 } // namespace walletrequests
 

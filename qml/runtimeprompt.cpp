@@ -57,10 +57,10 @@ bool AnswerCell::complete(Completion completion, uint32_t button)
     return true;
 }
 
-Disposition AnswerCell::answer(uint32_t button)
+Status AnswerCell::answer(uint32_t button)
 {
-    if (!Allowed(button, m_buttons)) return Disposition::InvalidButton;
-    return complete(Completion::Answered, button) ? Disposition::Accepted : Disposition::AlreadyCompleted;
+    if (!Allowed(button, m_buttons)) return Status::InvalidButton;
+    return complete(Completion::Answered, button) ? Status::Accepted : Status::AlreadyCompleted;
 }
 
 bool AnswerCell::cancel()
@@ -103,25 +103,25 @@ std::shared_ptr<const Prompt> Queue::active() const
     return m_entries.front().prompt;
 }
 
-Admission Queue::enqueue(std::shared_ptr<const Request> request)
+StartCheck Queue::enqueue(std::shared_ptr<const Request> request)
 {
     // A duplicate intake must never cancel a request already owned by this or
-    // another queue. A pre-completed request has no new continuation to admit.
-    if (!request || request->answer->bound() || request->answer->result()) return {Disposition::InvalidRequest, 0};
-    const auto reject = [&](Disposition reason) {
+    // another queue. A pre-completed request has no new continuation to accept.
+    if (!request || request->answer->bound() || request->answer->result()) return {Status::InvalidRequest, 0};
+    const auto reject = [&](Status reason) {
         request->answer->cancel();
-        return Admission{reason, 0};
+        return StartCheck{reason, 0};
     };
-    if (closed()) return reject(Disposition::Closed);
-    if (m_entries.size() >= m_limits.prompts) return reject(Disposition::Overflow);
+    if (closed()) return reject(Status::Closed);
+    if (m_entries.size() >= m_limits.prompts) return reject(Status::Overflow);
     const auto summary_characters = static_cast<size_t>(request->summary.size());
-    if (summary_characters > MAX_SUMMARY_CHARACTERS) return reject(Disposition::InvalidRequest);
+    if (summary_characters > MAX_SUMMARY_CHARACTERS) return reject(Status::InvalidRequest);
     const auto details_characters = request->details ? static_cast<size_t>(request->details->size()) : size_t{0};
     if (details_characters > m_limits.diagnostic_characters
-        || summary_characters > m_limits.diagnostic_characters - details_characters) return reject(Disposition::DiagnosticCapacity);
+        || summary_characters > m_limits.diagnostic_characters - details_characters) return reject(Status::DiagnosticCapacity);
     const auto characters = summary_characters + details_characters;
-    if (characters > m_limits.diagnostic_characters - m_retained_characters) return reject(Disposition::DiagnosticCapacity);
-    if (!m_next_id) return reject(Disposition::IdExhausted);
+    if (characters > m_limits.diagnostic_characters - m_retained_characters) return reject(Status::DiagnosticCapacity);
+    if (!m_next_id) return reject(Status::IdExhausted);
 
     const auto id = m_next_id;
     const auto prompt = std::make_shared<const Prompt>(Prompt{
@@ -129,77 +129,77 @@ Admission Queue::enqueue(std::shared_ptr<const Request> request)
     m_entries.push_back({prompt, characters});
     if (!request->answer->bind(id)) {
         m_entries.pop_back();
-        return {Disposition::InvalidRequest, 0};
+        return {Status::InvalidRequest, 0};
     }
     m_next_id = id == std::numeric_limits<Id>::max() ? 0 : id + 1;
     m_retained_characters += characters;
-    if (m_state == State::Idle) m_state = State::Presenting;
-    return {Disposition::Accepted, id};
+    if (m_state == State::Idle) m_state = State::Showing;
+    return {Status::Accepted, id};
 }
 
-Disposition Queue::current(Id id) const
+Status Queue::current(Id id) const
 {
-    if (closed()) return Disposition::Closed;
-    if (m_entries.empty() || id != m_entries.front().prompt->descriptor.id) return Disposition::StaleToken;
-    return Disposition::Accepted;
+    if (closed()) return Status::Closed;
+    if (m_entries.empty() || id != m_entries.front().prompt->descriptor.id) return Status::StaleId;
+    return Status::Accepted;
 }
 
-Disposition Queue::visible(Id id)
+Status Queue::visible(Id id)
 {
     const auto check = current(id);
-    if (check != Disposition::Accepted) return check;
-    if (m_state != State::Presenting && m_state != State::AwaitingAnswer) return Disposition::NotReady;
+    if (check != Status::Accepted) return check;
+    if (m_state != State::Showing && m_state != State::AwaitingAnswer) return Status::NotReady;
     if (m_entries.front().prompt->request->answer->result()) {
         m_state = State::Completing;
-        return Disposition::AlreadyCompleted;
+        return Status::AlreadyCompleted;
     }
     m_state = State::AwaitingAnswer;
-    return Disposition::Accepted;
+    return Status::Accepted;
 }
 
-Disposition Queue::answer(Id id, uint32_t button)
+Status Queue::answer(Id id, uint32_t button)
 {
     const auto check = current(id);
-    if (check != Disposition::Accepted) return check;
-    if (m_state != State::AwaitingAnswer) return Disposition::NotReady;
+    if (check != Status::Accepted) return check;
+    if (m_state != State::AwaitingAnswer) return Status::NotReady;
     const auto outcome = m_entries.front().prompt->request->answer->answer(button);
-    if (outcome == Disposition::Accepted || outcome == Disposition::AlreadyCompleted) m_state = State::Completing;
+    if (outcome == Status::Accepted || outcome == Status::AlreadyCompleted) m_state = State::Completing;
     return outcome;
 }
 
-Disposition Queue::dismiss(Id id)
+Status Queue::dismiss(Id id)
 {
     const auto check = current(id);
-    if (check != Disposition::Accepted) return check;
-    if (m_state != State::Presenting && m_state != State::AwaitingAnswer) return Disposition::AlreadyCompleted;
+    if (check != Status::Accepted) return check;
+    if (m_state != State::Showing && m_state != State::AwaitingAnswer) return Status::AlreadyCompleted;
     const bool canceled = m_entries.front().prompt->request->answer->cancel();
     m_state = State::Completing;
-    return canceled ? Disposition::Accepted : Disposition::AlreadyCompleted;
+    return canceled ? Status::Accepted : Status::AlreadyCompleted;
 }
 
-Disposition Queue::unavailable(Id id)
+Status Queue::unavailable(Id id)
 {
     const auto check = current(id);
-    if (check != Disposition::Accepted) return check;
-    if (m_state != State::Presenting) return Disposition::NotReady;
+    if (check != Status::Accepted) return check;
+    if (m_state != State::Showing) return Status::NotReady;
     return dismiss(id);
 }
 
-Disposition Queue::delivered(Id id)
+Status Queue::delivered(Id id)
 {
-    if (m_state == State::Stopped) return Disposition::Closed;
+    if (m_state == State::Stopped) return Status::Closed;
     auto entry = std::find_if(m_entries.begin(), m_entries.end(), [id](const auto& value) { return value.prompt->descriptor.id == id; });
-    if (entry == m_entries.end()) return Disposition::StaleToken;
-    if (!entry->prompt->request->answer->result()) return Disposition::NotReady;
+    if (entry == m_entries.end()) return Status::StaleId;
+    if (!entry->prompt->request->answer->result()) return Status::NotReady;
     const bool was_active = entry == m_entries.begin();
     m_retained_characters -= entry->characters;
     m_entries.erase(entry);
     if (m_state == State::Stopping) {
         if (m_entries.empty()) m_state = State::Stopped;
     } else if (was_active) {
-        m_state = m_entries.empty() ? State::Idle : State::Presenting;
+        m_state = m_entries.empty() ? State::Idle : State::Showing;
     }
-    return Disposition::Accepted;
+    return Status::Accepted;
 }
 
 void Queue::close()

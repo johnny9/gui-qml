@@ -5,7 +5,7 @@
 #include <qml/models/paymentrequesteditormodel.h>
 #include <qml/models/requestimageexportoperation.h>
 #include <qml/models/requestsharingmodel.h>
-#include <qml/models/walletqmlmodel.h>
+#include <qml/models/walletmodel.h>
 #include <qml/models/walletreceivemodel.h>
 #include <qml/walletsettings.h>
 #include <test/mocks/walletmodelservices.h>
@@ -79,9 +79,9 @@ struct Wallet : StubWallet {
 };
 struct Fixture {
     QJsonArray trace;
-    ManualNodeObservations env{[this](execution::Lane lane) { trace.append(int(lane)); }};
+    ManualNodeObservations env{[this](execution::Queue queue_kind) { trace.append(int(queue_kind)); }};
     std::shared_ptr<Wallet> wallet{std::make_shared<Wallet>()};
-    std::unique_ptr<WalletQmlModel> model{new WalletQmlModel{
+    std::unique_ptr<WalletModel> model{new WalletModel{
         WalletWithQueues(wallet, env.executor(), {}, "request-consumer"), nullptr,
         FeeReadServices{}, psbtfee::Services{}, backup::Services{}}};
     Fixture()
@@ -106,9 +106,9 @@ struct Fixture {
     PaymentRequestEditorModel* open(const QString& id)
     {
         QObject owner;
-        const QPointer<RequestOpenOperation> operation{model->receive()->openRequest(id, &owner)};
+        const QPointer<PaymentRequestOpenOperation> operation{model->receive()->openRequest(id, &owner)};
         for (int round{0}; round < 16 && operation && operation->pending(); ++round) settle();
-        return operation && operation->state() == RequestOpenOperation::State::Opened ? operation->editor() : nullptr;
+        return operation && operation->state() == PaymentRequestOpenOperation::State::Opened ? operation->editor() : nullptr;
     }
     //! The Receive page's draft once its address is reserved.
     PaymentRequestEditorModel* draft()
@@ -172,7 +172,7 @@ private Q_SLOTS:
         f.settle();
         QCOMPARE(f.model->receiveRequests()->count(), 1);
         QCOMPARE(f.model->receiveRequests()->firstRequestIdForAddress(Address()), QStringLiteral("1"));
-        QVERIFY(!f.model->receiveRequestReconciliationPending());
+        QVERIFY(!f.model->receiveRequestRefreshPending());
     }
     void qrExportWritesTheSavedRequestAndStopsWhenTheViewHides()
     {
@@ -206,7 +206,7 @@ private Q_SLOTS:
         draft->publicLabel()->edit("another"); f.settle();
         draft->save();
         QVERIFY(draft->busy()); QCOMPARE(f.wallet->writes, 0); QVERIFY(draft->requestId().isEmpty());
-        while (f.env.step(execution::Lane::Utility)) {}
+        while (f.env.step(execution::Queue::Utility)) {}
         QCOMPARE(f.wallet->writes, 0);
         f.env.drain();
         QCOMPARE(f.wallet->writes, 1);
@@ -255,11 +255,11 @@ private Q_SLOTS:
     {
         Fixture f; f.settle(); QVERIFY(f.wallet->transaction);
         f.wallet->transaction(Txid::FromUint256(uint256::ONE), CT_UPDATED);
-        QVERIFY(f.model->receiveRequestReconciliationPending());
+        QVERIFY(f.model->receiveRequestRefreshPending());
         // Deliver backend work first, then consume GUI publications without a
         // poll. Separate arrival-order tests still need controlled GUI ports.
         f.env.drain(); f.settle();
-        QVERIFY(!f.model->receiveRequestReconciliationPending());
+        QVERIFY(!f.model->receiveRequestRefreshPending());
     }
     void explicitSelectionWaitsForNativeValidationAndGuiDelivery()
     {
@@ -270,7 +270,7 @@ private Q_SLOTS:
         auto* receive = f.model->receive();
         QVERIFY(receive->useAddress(address));
         QCOMPARE(f.wallet->address_reads, 0); QCOMPARE(f.wallet->generated, 0);
-        while (f.env.step(execution::Lane::Utility)) {}
+        while (f.env.step(execution::Queue::Utility)) {}
         QCOMPARE(f.wallet->address_reads, 0);
         f.settle();
         QVERIFY(f.wallet->address_reads > 0); QCOMPARE(f.wallet->generated, 0);

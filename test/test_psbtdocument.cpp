@@ -28,7 +28,7 @@ std::shared_ptr<psbtwork::Snapshot> Analysis(bool known = true, CAmount output =
     auto snapshot = std::make_shared<psbtwork::Snapshot>();
     snapshot->document = std::make_shared<const PartiallySignedTransaction>(std::move(document));
     snapshot->proof = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(*snapshot->document));
-    snapshot->facts = {true, true, {}};
+    snapshot->info = {true, true, {}};
     snapshot->unsigned_inputs = snapshot->could_sign = 1;
     return snapshot;
 }
@@ -62,17 +62,17 @@ private Q_SLOTS:
         QFETCH(bool, known);
         QFETCH(CAmount, output);
         QFETCH(bool, authorized);
-        auto facts = Analysis(known, output);
-        const auto original = psbtwork::SerializeRaw(*facts->document);
-        facts->can_sign = facts->can_broadcast = true;
-        psbtdocument::Qualify(*facts);
-        QCOMPARE(facts->can_sign, authorized);
-        QVERIFY(!facts->can_broadcast);
-        QCOMPARE(facts->proof->amount.has_value(), authorized);
-        QCOMPARE(facts->signature_state, authorized ? psbtwork::SignatureState::Incomplete : psbtwork::SignatureState::Unverified);
-        if (authorized) QCOMPARE(*facts->proof->amount, CAmount{2'000 - output});
-        else QVERIFY(!facts->error.isEmpty());
-        QCOMPARE(psbtwork::SerializeRaw(*facts->document), original);
+        auto info = Analysis(known, output);
+        const auto original = psbtwork::SerializeRaw(*info->document);
+        info->can_sign = info->can_broadcast = true;
+        psbtdocument::Qualify(*info);
+        QCOMPARE(info->can_sign, authorized);
+        QVERIFY(!info->can_broadcast);
+        QCOMPARE(info->proof->amount.has_value(), authorized);
+        QCOMPARE(info->signature_state, authorized ? psbtwork::SignatureState::Incomplete : psbtwork::SignatureState::Unverified);
+        if (authorized) QCOMPARE(*info->proof->amount, CAmount{2'000 - output});
+        else QVERIFY(!info->error.isEmpty());
+        QCOMPARE(psbtwork::SerializeRaw(*info->document), original);
     }
 
     void nodePolicyIsIndependentFromVerifiedCompletion_data()
@@ -100,15 +100,15 @@ private Q_SLOTS:
         snapshot->document = std::make_shared<const PartiallySignedTransaction>(document);
         snapshot->assessment = snapshot->document;
         snapshot->complete = true;
-        snapshot->node_facts.observed = (scenario != 0 && scenario < 7) || scenario == 9;
-        snapshot->node_facts.missing_inputs = scenario == 2 || scenario == 9;
-        snapshot->node_facts.immature_inputs = scenario == 3;
-        snapshot->node_facts.final = scenario != 4;
-        snapshot->node_facts.sufficient_fee = scenario != 5;
-        snapshot->node_facts.chain_limits = scenario != 6;
-        if (scenario == 7) snapshot->node_facts.admission = psbtpolicy::Admission::Allowed;
-        if (scenario == 8 || scenario == 9) snapshot->node_facts.admission = psbtpolicy::Admission::Rejected;
-        if (scenario == 8) snapshot->node_facts.admission_error = QStringLiteral("txn-mempool-conflict");
+        snapshot->node_info.observed = (scenario != 0 && scenario < 7) || scenario == 9;
+        snapshot->node_info.missing_inputs = scenario == 2 || scenario == 9;
+        snapshot->node_info.immature_inputs = scenario == 3;
+        snapshot->node_info.final = scenario != 4;
+        snapshot->node_info.sufficient_fee = scenario != 5;
+        snapshot->node_info.chain_limits = scenario != 6;
+        if (scenario == 7) snapshot->node_info.mempool_status = psbtpolicy::MempoolStatus::Allowed;
+        if (scenario == 8 || scenario == 9) snapshot->node_info.mempool_status = psbtpolicy::MempoolStatus::Rejected;
+        if (scenario == 8) snapshot->node_info.start_error = QStringLiteral("txn-mempool-conflict");
         const auto raw = psbtwork::SerializeRaw(document);
         psbtdocument::Qualify(*snapshot);
         QVERIFY(snapshot->complete);
@@ -123,12 +123,12 @@ private Q_SLOTS:
 
     void loadFailureClearsOneCoherentTuple()
     {
-        psbtdocument::Owner owner{9};
-        auto facts = Analysis();
-        const auto first = owner.consume(1, psbtwork::Kind::Load, Result(facts));
+        psbtdocument::Store owner{9};
+        auto info = Analysis();
+        const auto first = owner.consume(1, psbtwork::Kind::Load, Result(info));
         QVERIFY(first.snapshot);
         QVERIFY(owner.snapshot().analysis->can_sign);
-        facts->could_sign = 0;
+        info->could_sign = 0;
         QCOMPARE(owner.snapshot().analysis->could_sign, 1);
         psbtwork::Result failure;
         failure.code = psbtwork::Error::Invalid;
@@ -144,24 +144,24 @@ private Q_SLOTS:
 
     void olderOutcomeCannotMixWithTheCurrentAnalysis()
     {
-        psbtdocument::Owner owner{11};
+        psbtdocument::Store owner{11};
         const auto current = owner.consume(2, psbtwork::Kind::Load, Result(Analysis()));
         const auto accepted = owner.snapshot().analysis;
         QVERIFY(current.snapshot);
         auto old = Result(Analysis(false));
         old.submitted = true;
         old.path = QStringLiteral("original.psbt");
-        const auto retired = owner.consume(1, psbtwork::Kind::Inspect, std::move(old));
-        QVERIFY(!retired.snapshot);
-        QVERIFY(retired.submitted);
-        QCOMPARE(retired.path, QStringLiteral("original.psbt"));
+        const auto disposed = owner.consume(1, psbtwork::Kind::Inspect, std::move(old));
+        QVERIFY(!disposed.snapshot);
+        QVERIFY(disposed.submitted);
+        QCOMPARE(disposed.path, QStringLiteral("original.psbt"));
         QCOMPARE(owner.snapshot().analysis, accepted);
         QCOMPARE(owner.snapshot().sequence, std::uint64_t{1});
     }
 
     void withdrawnOwnerKeepsEffectReceiptWithoutRetargeting()
     {
-        psbtdocument::Owner owner{12};
+        psbtdocument::Store owner{12};
         owner.withdraw();
         auto completed = Result(Analysis());
         completed.submitted = true;
@@ -177,9 +177,9 @@ private Q_SLOTS:
     void nativeFactsAreConsumedOnTheRealDomainWorker()
     {
         execution::Executor executor{execution::Executor::Config{}};
-        auto core = executor.makeQueue(execution::Lane::Core);
-        auto utility = executor.makeQueue(execution::Lane::Utility);
-        auto owner = std::make_shared<psbtdocument::Owner>(3);
+        auto core = executor.makeQueue(execution::Queue::Core);
+        auto utility = executor.makeQueue(execution::Queue::Utility);
+        auto owner = std::make_shared<psbtdocument::Store>(3);
         const auto gui = QThread::currentThread();
         std::atomic<QThread*> native_thread{nullptr}, domain_thread{nullptr};
         std::atomic_bool qualified{false};

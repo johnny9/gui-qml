@@ -9,7 +9,7 @@ import QtQuick.Layouts 1.15
 import "../controls"
 
 // Shown for errors before any other window exists. The summary follows the
-// startup diagnostics projection, which can still change after the window opens.
+// startup diagnostics snapshot, which can still change after the window opens.
 ApplicationWindow {
     id: root
     property bool showCompleteDiagnostics: false

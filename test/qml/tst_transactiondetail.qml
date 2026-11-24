@@ -417,7 +417,7 @@ TestCase {
             {tag: "conflicted", record: FeeBumpOperation.WalletRecordRecorded, submission: FeeBumpOperation.WalletSubmissionConflicted, text: "conflicts with another transaction"},
             {tag: "abandoned", record: FeeBumpOperation.WalletRecordRecorded, submission: FeeBumpOperation.WalletSubmissionAbandoned, text: "was abandoned"},
             {tag: "recorded-unknown-status", record: FeeBumpOperation.WalletRecordRecorded, submission: FeeBumpOperation.WalletSubmissionUnknown, text: "is saved in the wallet"},
-            {tag: "absent-record", record: FeeBumpOperation.WalletRecordAbsentAtObservation, submission: FeeBumpOperation.WalletSubmissionUnknown, text: "does not show the replacement"},
+            {tag: "absent-record", record: FeeBumpOperation.WalletRecordNotFound, submission: FeeBumpOperation.WalletSubmissionUnknown, text: "does not show the replacement"},
             {tag: "unknown-record", record: FeeBumpOperation.WalletRecordUnknown, submission: FeeBumpOperation.WalletSubmissionUnknown, text: "may not have been saved or sent"}
         ]
     }

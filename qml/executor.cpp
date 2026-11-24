@@ -81,22 +81,22 @@ private:
 struct Workers {
     Worker core, priority, rpc, io, signer, cleanup;
 
-    bool post(Lane lane, UtilityWorker utility, Callback callback)
+    bool post(Queue queue_kind, UtilityWorker utility, Callback callback)
     {
-        switch (lane) {
-        case Lane::Core: return core.post(std::move(callback));
-        case Lane::Priority: return priority.post(std::move(callback));
-        case Lane::Rpc: return rpc.post(std::move(callback));
-        case Lane::Utility:
+        switch (queue_kind) {
+        case Queue::Core: return core.post(std::move(callback));
+        case Queue::Priority: return priority.post(std::move(callback));
+        case Queue::Rpc: return rpc.post(std::move(callback));
+        case Queue::Utility:
             switch (utility) {
             case UtilityWorker::IO: return io.post(std::move(callback));
             case UtilityWorker::Signer: return signer.post(std::move(callback));
             case UtilityWorker::Cleanup: return cleanup.post(std::move(callback));
             }
             return false;
-        case Lane::Domain:
-        case Lane::Control:
-        case Lane::Cleanup: return false;
+        case Queue::Domain:
+        case Queue::Control:
+        case Queue::Cleanup: return false;
         }
         return false;
     }
@@ -110,14 +110,14 @@ struct Workers {
 } // namespace
 
 struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
-    State(Executor::Dispatch dispatch, Lane lane, UtilityWorker utility)
-        : dispatch(std::move(dispatch)), lane(lane), utility(utility) {}
+    State(Executor::Dispatch dispatch, Queue queue_kind, UtilityWorker utility)
+        : dispatch(std::move(dispatch)), queue_kind(queue_kind), utility(utility) {}
 
     void run()
     {
         {
             std::lock_guard lock{mutex};
-            admission = nullptr;
+            pending_start = nullptr;
         }
         changed.notify_all();
 
@@ -151,12 +151,12 @@ struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
             auto* previous = std::exchange(posting, this);
             bool accepted{};
             try {
-                accepted = dispatch(lane, utility, [self = shared_from_this()] {
+                accepted = dispatch(queue_kind, utility, [self = shared_from_this()] {
                     if (posting == self.get()) posting = nullptr;
                     else self->run();
                 });
             } catch (...) {
-                // Already admitted work still needs to run on rejection.
+                // Already accepted work still needs to run on rejection.
             }
             const bool ran_inline = !std::exchange(posting, previous);
             if (accepted && !ran_inline) return;
@@ -166,15 +166,15 @@ struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
     void notify(std::vector<Callback> ready)
     {
         if (ready.empty()) return;
-        // An idle queue can finish while some other queue is holding its lane.
+        // An idle queue can finish while some other queue is holding its queue.
         const auto deliver = [ready = std::move(ready)] {
             for (const auto& callback : ready) callback();
         };
         bool accepted{false};
         try {
-            accepted = dispatch(Lane::Utility, UtilityWorker::IO, deliver);
+            accepted = dispatch(Queue::Utility, UtilityWorker::IO, deliver);
         } catch (...) {
-            // A transport failure still leaves this drain receipt deliverable.
+            // A transport failure still leaves this drain result deliverable.
         }
         if (!accepted) deliver();
     }
@@ -183,7 +183,7 @@ struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
     std::vector<Callback> takeListeners()
     {
         std::vector<Callback> ready;
-        if (closed && !active && retiring == 0 && reservations == 0) ready.swap(listeners);
+        if (closed && !active && disposing == 0 && reservations == 0) ready.swap(listeners);
         return ready;
     }
 
@@ -195,25 +195,25 @@ struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
             std::unique_lock lock{mutex};
             // Do not accept a second task until dispatch accepts the first.
             // run() releases the wait before invoking work for inline dispatch.
-            changed.wait(lock, [this, reserved] { return (!reserved && closed) || !admission; });
+            changed.wait(lock, [this, reserved] { return (!reserved && closed) || !pending_start; });
             if (closed && !reserved) return false;
             if (reserved) --reservations;
             tasks.push_back(std::move(task));
             if (active) return true;
             active = true;
-            admission = &attempt;
+            pending_start = &attempt;
         }
 
         bool accepted{false};
         try {
-            accepted = dispatch(lane, utility, [self = shared_from_this()] { self->run(); });
+            accepted = dispatch(queue_kind, utility, [self = shared_from_this()] { self->run(); });
         } catch (...) {
             // A failed submission follows the same rollback as rejection.
         }
         if (accepted) {
             {
                 std::lock_guard lock{mutex};
-                if (admission == &attempt) admission = nullptr;
+                if (pending_start == &attempt) pending_start = nullptr;
             }
             changed.notify_all();
             return true;
@@ -224,8 +224,8 @@ struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
             task = std::move(tasks.front());
             tasks.pop_front();
             active = false;
-            admission = nullptr;
-            ++retiring;
+            pending_start = nullptr;
+            ++disposing;
         }
         changed.notify_all();
         task = {};
@@ -233,7 +233,7 @@ struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
         std::vector<Callback> ready;
         {
             std::lock_guard lock{mutex};
-            --retiring;
+            --disposing;
             ready = takeListeners();
         }
         changed.notify_all();
@@ -258,7 +258,7 @@ struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
         if (!done) return;
         {
             std::lock_guard lock{mutex};
-            if (!closed || active || retiring != 0 || reservations != 0) {
+            if (!closed || active || disposing != 0 || reservations != 0) {
                 listeners.push_back(std::move(done));
                 return;
             }
@@ -269,11 +269,11 @@ struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
     void waitIdle()
     {
         std::unique_lock lock{mutex};
-        changed.wait(lock, [this] { return !active && retiring == 0 && reservations == 0; });
+        changed.wait(lock, [this] { return !active && disposing == 0 && reservations == 0; });
     }
 
     const Executor::Dispatch dispatch;
-    const Lane lane;
+    const Queue queue_kind;
     const UtilityWorker utility;
     std::mutex mutex;
     std::condition_variable changed;
@@ -281,8 +281,8 @@ struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
     std::vector<Callback> listeners;
     bool closed{false};
     bool active{false};
-    const char* admission{nullptr};
-    unsigned retiring{0};
+    const char* pending_start{nullptr};
+    unsigned disposing{0};
     size_t reservations{0};
 };
 
@@ -342,14 +342,14 @@ struct Executor::State {
 Executor::Executor(Config) : m_state(std::make_unique<State>())
 {
     m_state->workers = std::make_shared<Workers>();
-    m_state->dispatch = [workers = m_state->workers](Lane lane, UtilityWorker utility, Callback callback) {
-        return workers->post(lane, utility, std::move(callback));
+    m_state->dispatch = [workers = m_state->workers](Queue queue_kind, UtilityWorker utility, Callback callback) {
+        return workers->post(queue_kind, utility, std::move(callback));
     };
 }
 
 Executor::Executor(Dispatch dispatch) : m_state(std::make_unique<State>())
 {
-    m_state->dispatch = [dispatch = std::move(dispatch)](Lane lane, UtilityWorker worker, Callback task) {
+    m_state->dispatch = [dispatch = std::move(dispatch)](Queue queue_kind, UtilityWorker worker, Callback task) {
         struct Turn {
             std::atomic_flag claimed{};
             Callback task;
@@ -357,7 +357,7 @@ Executor::Executor(Dispatch dispatch) : m_state(std::make_unique<State>())
         auto turn = std::make_shared<Turn>();
         turn->task = std::move(task);
         try {
-            if (dispatch(lane, worker, [turn] {
+            if (dispatch(queue_kind, worker, [turn] {
                 if (turn->claimed.test_and_set()) return;
                 auto run = std::move(turn->task);
                 run();
@@ -373,9 +373,9 @@ Executor::Executor(Dispatch dispatch) : m_state(std::make_unique<State>())
 
 Executor::~Executor() { stopAndJoin(); }
 
-SerialQueue Executor::makeQueue(Lane lane, UtilityWorker utility)
+SerialQueue Executor::makeQueue(Queue queue_kind, UtilityWorker utility)
 {
-    auto queue = std::make_shared<SerialQueue::State>(m_state->dispatch, lane, utility);
+    auto queue = std::make_shared<SerialQueue::State>(m_state->dispatch, queue_kind, utility);
     std::lock_guard lock{m_state->mutex};
     if (m_state->stopped) queue->close();
     else {

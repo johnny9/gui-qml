@@ -99,12 +99,12 @@ Snapshot Project(ArgsManager& current, const common::Settings& source, const std
         const auto argument = std::string{"-"} + name.toStdString();
         const auto status = QmlCoreSettings::CoreSettingStatus(current, name);
         const auto stored = source.rw_settings.find(name.toStdString());
-        const auto provenance = status.value("source").toString();
+        const auto source_name = status.value("source").toString();
         Field field{key,Type(key),Scalar(key,current.GetSetting(argument)),Scalar(key,current.GetSetting(argument)),Scalar(key,next->GetSetting(argument))};
         field.has_override = stored != source.rw_settings.end() && !stored->second.isNull();
         if (field.has_override) field.committed = Scalar(key, stored->second);
         field.editable = status.value("canEdit").toBool();
-        field.provenance = provenance == "command_line" ? Provenance::CommandLine : provenance == "startup" ? Provenance::Startup : provenance == "settings_json" ? Provenance::Persistent : provenance == "bitcoin_conf" ? Provenance::Configuration : Provenance::Default;
+        field.source = source_name == "command_line" ? Source::CommandLine : source_name == "startup" ? Source::Startup : source_name == "settings_json" ? Source::Persistent : source_name == "bitcoin_conf" ? Source::Configuration : Source::Default;
         field.applicability = key == Key::Natpmp || key == Key::Signer ? Applicability::Live : Applicability::Restart;
         field.information = status.value("infoText").toString().left(4096);
         if (field.applicability == Applicability::Live && field.editable) field.information = Text("This setting is applied to the running application after a confirmed save.");
@@ -134,19 +134,19 @@ int64_t Integer(const Snapshot& snapshot, Key key) { const auto* field = Find(sn
 QString String(const Snapshot& snapshot, Key key) { const auto* field = Find(snapshot,key); return field && std::holds_alternative<QString>(field->next_start) ? std::get<QString>(field->next_start) : QString{}; }
 Validation Shape(const Snapshot& candidate, const Batch& batch)
 {
-    if (!candidate.ready || batch.edits.empty() || batch.edits.size() > KEYS.size()) return {{{Key::Listen, Text("The complete settings batch is unavailable or exceeds its field budget.")}}, false};
+    if (!candidate.ready || batch.edits.empty() || batch.edits.size() > KEYS.size()) return {{{Key::Listen, Text("The complete settings batch is unavailable or exceeds its field limit.")}}, false};
     Validation result; std::set<Key> seen;
     for(const auto& edit:batch.edits) {
         const auto* field=Find(candidate,edit.key);
-        if(!candidate.persistence_available||!field||(!field->editable && !(edit.intent == Intent::RemoveOverride && field->provenance != Provenance::CommandLine))) { result.errors[edit.key]=Text("This setting is not editable in the current configuration.");continue; }
+        if(!candidate.persistence_available||!field||(!field->editable && !(edit.intent == Intent::RemoveOverride && field->source != Source::CommandLine))) { result.errors[edit.key]=Text("This setting is not editable in the current configuration.");continue; }
         if(!seen.insert(edit.key).second) { result.errors[edit.key]=Text("The settings batch contains a duplicate field.");continue; }
         if(edit.intent==Intent::RemoveOverride)continue;
         const bool typed = Type(edit.key)==Kind::Boolean ? std::holds_alternative<bool>(edit.value) : Type(edit.key)==Kind::Integer ? std::holds_alternative<int64_t>(edit.value) : std::holds_alternative<QString>(edit.value);
         if(!typed) { result.errors[edit.key]=Text("The setting has the wrong value type.");continue; }
-        if(const auto* text=std::get_if<QString>(&edit.value);text&&(text->size()>32768||text->contains(QChar::Null)))result.errors[edit.key]=Text("The setting text exceeds its budget or contains an invalid character.");
+        if(const auto* text=std::get_if<QString>(&edit.value);text&&(text->size()>32768||text->contains(QChar::Null)))result.errors[edit.key]=Text("The setting text exceeds its size limit or contains an invalid character.");
         if (edit.remembered) {
             if (edit.remembered->index() != edit.value.index()) result.errors[edit.key] = Text("The remembered setting has the wrong value type.");
-            if (const auto* text = std::get_if<QString>(&*edit.remembered); text && (text->size() > 32768 || text->contains(QChar::Null))) result.errors[edit.key] = Text("The remembered setting exceeds its text budget.");
+            if (const auto* text = std::get_if<QString>(&*edit.remembered); text && (text->size() > 32768 || text->contains(QChar::Null))) result.errors[edit.key] = Text("The remembered setting exceeds its text limit.");
         }
     }
     return result;
@@ -205,7 +205,7 @@ Validation Policy(const Snapshot& candidate,const Batch& batch,const Constraints
     if(prune>0&&(constraints.indexes||constraints.reindex_chainstate))result.errors[Key::Prune]=Text("Pruning conflicts with the effective index or reindex-chainstate configuration.");
     if(prune==0&&constraints.pruned_chain) {result.requires_redownload=true;if(!batch.accept_redownload)result.errors[Key::Prune]=Text("Returning to full storage after pruning may require rebuilding and downloading the blockchain again. Confirm this recovery requirement before saving.");}
     if(Integer(candidate,Key::Mempool)<0||(Integer(candidate,Key::Mempool)>0&&Integer(candidate,Key::Mempool)<constraints.minimum_mempool_mb))result.errors[Key::Mempool]=Text("The mempool limit is smaller than the effective cluster policy permits.");
-    // These preserve the pinned Core scalar representations, not RAM budgets.
+    // These preserve the pinned Core scalar representations, not RAM limits.
     if(Integer(candidate,Key::Mempool)>std::numeric_limits<int64_t>::max()/1'000'000)result.errors[Key::Mempool]=Text("The mempool size exceeds its byte representation.");
     if(prune>static_cast<int64_t>(std::numeric_limits<uint64_t>::max()/(1024*1024)))result.errors[Key::Prune]=Text("The pruning target exceeds its byte representation.");
     if(Integer(candidate,Key::Threads)<std::numeric_limits<int>::min()||Integer(candidate,Key::Threads)>std::numeric_limits<int>::max())result.errors[Key::Threads]=Text("The thread setting is too large.");
@@ -339,7 +339,7 @@ Result Commit(interfaces::Node& node,ArgsManager& args,const Snapshot& original,
         for (const auto& [name,value] : writes) {
             const auto it = actual.rw_settings.find(name);
             const bool matches = value ? it != actual.rw_settings.end() && it->second.write() == value->write() : it == actual.rw_settings.end();
-            if (!matches) throw std::runtime_error("Another writer changed the batch before its receipt. Refresh before retrying.");
+            if (!matches) throw std::runtime_error("Another writer changed the settings before saving finished. Refresh before retrying.");
             const auto stored = disk.find(name);
             const bool on_disk = value ? stored != disk.end() && stored->second.write() == value->write() : stored == disk.end();
             if (!on_disk) throw std::runtime_error("The settings file no longer contains the whole captured batch. Refresh before retrying.");

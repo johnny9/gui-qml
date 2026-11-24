@@ -71,18 +71,18 @@ std::optional<Result> Operation::result() const
 void Operation::complete(Result result)
 {
     { std::lock_guard lock{m_mutex}; if (m_result) return; m_result = std::move(result); }
-    retryPublication();
+    retryUpdate();
 }
 
-void Operation::retryPublication()
+void Operation::retryUpdate()
 {
     const auto lifetime = shared_from_this();
     { std::lock_guard lock{m_mutex}; if (!m_result) return; }
     try {
         m_notify();
-        std::lock_guard lock{m_mutex}; m_result->publication_failed = false;
+        std::lock_guard lock{m_mutex}; m_result->update_failed = false;
     } catch (...) {
-        std::lock_guard lock{m_mutex}; m_result->publication_failed = true;
+        std::lock_guard lock{m_mutex}; m_result->update_failed = true;
     }
 }
 } // namespace walletsecurity

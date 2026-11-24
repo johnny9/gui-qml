@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/initexecutor.h>
 #include <qml/asyncjoin.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #ifdef ENABLE_TEST_AUTOMATION
 #include <common/args.h>
 #endif
@@ -33,7 +33,7 @@ struct NativeLifecycle {
     bool closed{false};
     void record(QmlInitExecutor::StartupOutcome value)noexcept{try{if(outcome)outcome(value);}catch(...){if(loss)*loss=true;}}
     void recordExit(int status)noexcept{try{if(shutdown_outcome)shutdown_outcome(status);}catch(...){if(loss)*loss=true;}}
-    void retireSubscription(){subscription.reset();pending_subscription_factory={};}
+    void closeSubscription(){subscription.reset();pending_subscription_factory={};}
 
     bool post(std::shared_ptr<execution::Task> task)
     {
@@ -68,7 +68,7 @@ struct NativeLifecycle {
             task->execute();
             task->deliver();
         }
-        retireSubscription();
+        closeSubscription();
     }
 };
 QString PrepareRunawayException(std::exception_ptr error,const std::shared_ptr<std::atomic_bool>& loss) noexcept
@@ -97,7 +97,7 @@ QmlInitExecutor::QmlInitExecutor(interfaces::Node& node, std::shared_ptr<executi
     auto native=std::make_shared<NativeLifecycle>();
     native->pending_subscription_factory=std::move(subscribe);native->outcome=std::move(outcome);
     native->shutdown_outcome=std::move(shutdown_outcome);native->loss=m_diagnostic_loss;
-    nodelifecycle::Effects effects;
+    nodelifecycle::Callbacks effects;
     effects.initialize=[node=&node,native](const std::atomic_bool& stopping){
         try{
             nodelifecycle::NativeInitialization result;
@@ -131,13 +131,13 @@ QmlInitExecutor::QmlInitExecutor(interfaces::Node& node, std::shared_ptr<executi
 #ifdef ENABLE_TEST_AUTOMATION
         if(gArgs.IsArgSet("-test-automation")&&gArgs.GetArg("-test-fatal-exception","")=="shutdown")throw std::runtime_error("Test fatal exception before shutdown");
 #endif
-        native->retireSubscription();node->appShutdown();
+        native->closeSubscription();node->appShutdown();
         const int status=node->getExitStatus();native->recordExit(status);return status;
     };
     effects.describe=[loss=m_diagnostic_loss](std::exception_ptr error){return PrepareRunawayException(error,loss);};
-    effects.retire = [native] { native->close(); };
-    const QPointer<QmlInitExecutor> observer{this};const auto post=presentation::ReliablePost(presentation::QueuedPost());
-    m_driver=std::make_unique<nodelifecycle::Driver>(
+    effects.dispose = [native] { native->close(); };
+    const QPointer<QmlInitExecutor> observer{this};const auto post=guithread::ReliablePost(guithread::QueuedPost());
+    m_service=std::make_unique<nodelifecycle::Service>(
         [native](auto task) { return native->post(std::move(task)); },
         [priority = std::move(priority)](auto task) {
             return priority->post([task = std::move(task)] {
@@ -145,10 +145,10 @@ QmlInitExecutor::QmlInitExecutor(interfaces::Node& node, std::shared_ptr<executi
                 task->deliver();
             });
         }, std::move(effects),
-        [observer,post,receipt=m_lifecycle_failed,closed=m_closed](nodelifecycle::Projection value){
-            // This process receipt survives a missing GUI observer and performs
-            // no Core/settings work. Native settings receipts remain separate.
-            if(value.phase==nodelifecycle::Phase::StartupFailed||value.phase==nodelifecycle::Phase::Fatal)receipt->store(true);
+        [observer,post,failed=m_lifecycle_failed,closed=m_closed](nodelifecycle::Snapshot value){
+            // This process result survives a missing GUI observer and performs
+            // no Core/settings work. Native settings results remain separate.
+            if(value.phase==nodelifecycle::Phase::StartupFailed||value.phase==nodelifecycle::Phase::Fatal)failed->store(true);
             switch(value.phase){
             case nodelifecycle::Phase::StartupFailed:
             case nodelifecycle::Phase::Stopping:
@@ -166,60 +166,60 @@ QmlInitExecutor::QmlInitExecutor(interfaces::Node& node, std::shared_ptr<executi
 QmlInitExecutor::~QmlInitExecutor()
 {
     m_closed->store(true);
-    m_driver.reset();
+    m_service.reset();
     joinWorker();
 }
 void QmlInitExecutor::close(){m_closed->store(true);publishAcceptingRequests();}
-void QmlInitExecutor::initialize(){if(m_initialize_requested||!acceptingRequests())return;m_initialize_requested=true;if(!m_driver||!m_driver->initialize())diagnosticTransportFailed();}
+void QmlInitExecutor::initialize(){if(m_initialize_requested||!acceptingRequests())return;m_initialize_requested=true;if(!m_service||!m_service->initialize())diagnosticTransportFailed();}
 void QmlInitExecutor::interrupt()
 {
-    // Direct shutdown already owns its interruption and final receipt. A late
+    // Direct shutdown already owns its interruption and final result. A late
     // GUI control request cannot turn an already drained node into a failure.
     if(m_interrupt_requested||m_shutdown_requested||m_runaway_exception)return;
     m_interrupt_requested=true;
     const QPointer<QmlInitExecutor> observer{this};close();if(!observer)return;
-    if(!m_driver||!m_driver->interrupt())diagnosticTransportFailed();
+    if(!m_service||!m_service->interrupt())diagnosticTransportFailed();
 }
 void QmlInitExecutor::shutdown()
 {
     if(m_shutdown_requested||m_runaway_exception)return;
     m_shutdown_requested=true;
     const QPointer<QmlInitExecutor> observer{this};close();if(!observer)return;
-    if(!m_driver||!m_driver->shutdown())diagnosticTransportFailed();
+    if(!m_service||!m_service->shutdown())diagnosticTransportFailed();
 }
 void QmlInitExecutor::publishAcceptingRequests()
 {
     const bool open=acceptingRequests();
-    if(m_accepting_projection==open)return;
-    m_accepting_projection=open;Q_EMIT acceptingRequestsChanged();
+    if(m_accepting_snapshot==open)return;
+    m_accepting_snapshot=open;Q_EMIT acceptingRequestsChanged();
 }
-void QmlInitExecutor::publish(nodelifecycle::Projection value)
+void QmlInitExecutor::publish(nodelifecycle::Snapshot value)
 {
     if(m_runaway_exception)return;
     if(value.event==nodelifecycle::Event::Shutdown){
         m_app_shutdown_complete = true;
-        m_driver.reset();
+        m_service.reset();
         joinWorker();
         return;
     }
     const QPointer<QmlInitExecutor> observer{this};
-    // A queued Ready frame cannot cross an already admitted GUI stop intent.
-    // Domain owns the eventual Stopping frame; this fence owns only readiness
-    // admission while that frame is in transit.
-    const bool fenced_ready=value.phase==nodelifecycle::Phase::Ready&&!acceptingRequests();
-    if(!fenced_ready&&m_phase!=value.phase){m_phase=value.phase;Q_EMIT phaseChanged();if(!observer)return;}
+    // A queued Ready frame cannot cross an already accepted GUI stop intent.
+    // Domain owns the eventual Stopping frame; this boundary owns only readiness
+    // start while that frame is in transit.
+    const bool bounded_ready=value.phase==nodelifecycle::Phase::Ready&&!acceptingRequests();
+    if(!bounded_ready&&m_phase!=value.phase){m_phase=value.phase;Q_EMIT phaseChanged();if(!observer)return;}
     publishAcceptingRequests();if(!observer)return;
     switch(value.event){
     case nodelifecycle::Event::Initialized:
         if(value.initialization){
-            m_initialization=std::move(value.initialization);Q_EMIT initializationChanged();if(!observer)return;
+            m_initialization=std::move(value.initialization);
             const auto result=*m_initialization;
             const bool stopping=!acceptingRequests()||m_phase!=nodelifecycle::Phase::Ready;
             Q_EMIT initializeResult(result.success&&!stopping,result.tip,result.initial_block_download,result.shutdown_requested||stopping);
         }break;
     case nodelifecycle::Event::Interrupted:Q_EMIT interruptResult();break;
     case nodelifecycle::Event::Fatal:
-        m_driver.reset();
+        m_service.reset();
         handleRunawayException(value.diagnostic?*value.diagnostic:tr("A node startup message could not be shown."));break;
     case nodelifecycle::Event::State:
     case nodelifecycle::Event::Shutdown:break;
@@ -237,7 +237,7 @@ void QmlInitExecutor::handleRunawayException(const QString& message)
 void QmlInitExecutor::diagnosticTransportFailed()
 {
     m_lifecycle_failed->store(true);
-    m_driver.reset();
+    m_service.reset();
     handleRunawayException(tr("The node action could not start."));
 }
 void QmlInitExecutor::joinWorker()

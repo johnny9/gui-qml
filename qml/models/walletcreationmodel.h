@@ -3,8 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #ifndef BITCOIN_QML_MODELS_WALLETCREATIONMODEL_H
 #define BITCOIN_QML_MODELS_WALLETCREATIONMODEL_H
-#include <qml/models/walletoperationmodel.h>
-#include <qml/models/walletprovisioningcheck.h>
+#include <qml/models/walletlifecycleoperation.h>
+#include <qml/models/walletvalidationmodel.h>
 #include <QObject>
 #include <QPointer>
 
@@ -38,27 +38,21 @@ class WalletCreationModel : public QObject {
     //! form and binds this once; the controller supplies its services.
     Q_PROPERTY(WalletCreationController* creation READ creation WRITE setCreation NOTIFY creationChanged)
     Q_PROPERTY(QString editorId READ editorId CONSTANT)
-    Q_PROPERTY(quint64 revision READ revision NOTIFY changed)
     Q_PROPERTY(bool pending READ pending NOTIFY changed)
     Q_PROPERTY(bool ready READ ready NOTIFY changed)
-    Q_PROPERTY(WalletOperationError error READ error NOTIFY changed)
-    Q_PROPERTY(FactoryPhase factoryPhase READ factoryPhase NOTIFY changed)
-    Q_PROPERTY(WalletOperationError factoryError READ factoryError NOTIFY changed)
+    Q_PROPERTY(WalletLifecycleOperationError error READ error NOTIFY changed)
     Q_PROPERTY(WalletCreationText* name READ name CONSTANT)
     Q_PROPERTY(WalletCreationText* extendedPublicKey READ extendedPublicKey CONSTANT)
     Q_PROPERTY(Kind kind READ kind NOTIFY changed)
-    Q_PROPERTY(QString selectedSignerId READ selectedSignerId NOTIFY changed)
-    Q_PROPERTY(bool encryptRequested READ encryptRequested NOTIFY changed)
     Q_PROPERTY(bool pendingValidation READ pendingValidation NOTIFY changed)
     Q_PROPERTY(bool canCreate READ canCreate NOTIFY changed)
-    Q_PROPERTY(WalletOperationModel* operation READ operation NOTIFY changed)
+    Q_PROPERTY(WalletLifecycleOperation* operation READ operation NOTIFY changed)
 public:
     enum Kind { Software, WatchOnly, ExternalSigner };
     Q_ENUM(Kind)
-    enum FactoryPhase { FactoryRequested, FactoryReady, FactoryRejected, FactoryCancelled };
-    Q_ENUM(FactoryPhase)
+    enum SetupPhase { SetupRequested, SetupReady, SetupRejected, SetupCancelled };
     struct Services {
-        WalletOperationModel::Services operation;
+        WalletLifecycleOperation::Services operation;
         std::function<walletcreation::SignerSnapshot()> signer;
     };
     explicit WalletCreationModel(QObject* parent = nullptr);
@@ -68,32 +62,30 @@ public:
     //! Defined with WalletCreationController, which supplies the services.
     void setCreation(WalletCreationController* creation);
     QString editorId() const { return m_editor_id; }
-    quint64 revision() const { return m_revision; }
-    FactoryPhase factoryPhase() const;
-    bool pending() const { return factoryPhase() == FactoryRequested; }
-    bool ready() const { return factoryPhase() == FactoryReady; }
-    WalletOperationError factoryError() const;
-    WalletOperationError error() const { return m_command_error.empty() ? factoryError() : m_command_error; }
+    quint64 version() const { return m_revision; }
+    SetupPhase setupPhase() const;
+    bool pending() const { return setupPhase() == SetupRequested; }
+    bool ready() const { return setupPhase() == SetupReady; }
+    WalletLifecycleOperationError setupError() const;
+    WalletLifecycleOperationError error() const { return m_command_error.empty() ? setupError() : m_command_error; }
     WalletCreationText* name() { return &m_name; }
     WalletCreationText* extendedPublicKey() { return &m_key; }
     Kind kind() const { return m_kind; }
     QString selectedSignerId() const;
-    bool encryptRequested() const { return m_encrypt; }
     bool pendingValidation() const { return m_check && m_check->pending(); }
     bool canCreate() const;
-    WalletOperationModel* operation() const { return m_operation; }
+    WalletLifecycleOperation* operation() const { return m_operation; }
     Q_INVOKABLE void chooseKind(Kind kind);
-    Q_INVOKABLE void chooseSigner(const QString& id);
     Q_INVOKABLE void setEncryptRequested(bool encrypt);
-    Q_INVOKABLE WalletOperationModel* create(const QString& passphrase, const QString& confirmation);
+    Q_INVOKABLE WalletLifecycleOperation* create(const QString& passphrase, const QString& confirmation);
     Q_INVOKABLE void discard();
     void refreshCapabilities();
-    // C++ compatibility adapters only; the new editor always validates exact text.
+    // C++ compatibility wrappers only; the new editor always validates exact text.
 Q_SIGNALS:
     void creationChanged();
     void changed();
-    void operationCreated(WalletOperationModel* operation);
-    void commandRejected(const QString& command_id, const WalletOperationError& error);
+    void operationCreated(WalletLifecycleOperation* operation);
+    void commandRejected(const QString& command_id, const WalletLifecycleOperationError& error);
 private:
     friend class WalletCreationController;
     //! Supplies the services once; later calls are ignored.
@@ -106,12 +98,11 @@ private:
     const QString m_editor_id;
     quint64 m_revision{0};
     WalletCreationText m_name{this}, m_key{this, 4096};
-    std::unique_ptr<WalletProvisioningCheck> m_check;
+    std::unique_ptr<WalletValidationModel> m_check;
     Kind m_kind{Software};
-    QString m_signer;
     bool m_encrypt{true}, m_closed{false};
-    FactoryPhase m_factory_phase{FactoryRequested};
-    WalletOperationError m_command_error;
-    QPointer<WalletOperationModel> m_operation;
+    SetupPhase m_setup_phase{SetupRequested};
+    WalletLifecycleOperationError m_command_error;
+    QPointer<WalletLifecycleOperation> m_operation;
 };
 #endif // BITCOIN_QML_MODELS_WALLETCREATIONMODEL_H

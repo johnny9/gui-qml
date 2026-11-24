@@ -33,7 +33,7 @@ AlertPopup {
             ? qsTr("The replacement was abandoned.")
         : root.walletRecordState === FeeBumpOperation.WalletRecordRecorded
             ? qsTr("The replacement is saved in the wallet. It is not known yet whether it is in the mempool or has reached other nodes. Check Activity for updates.")
-        : root.walletRecordState === FeeBumpOperation.WalletRecordAbsentAtObservation
+        : root.walletRecordState === FeeBumpOperation.WalletRecordNotFound
             ? qsTr("The wallet does not show the replacement, so it may not have been sent. Check Activity before trying again.")
             : qsTr("The replacement may not have been saved or sent. Check Activity before trying again.")
     messageObjectName: "speedUpOutcomeText"

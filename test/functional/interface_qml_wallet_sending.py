@@ -294,7 +294,7 @@ def legacy_fee_matrix(harness, checkpoint, version, confirmed=True):
                   "can_send": gui.get_property("sendTransactionReviewPage", "canSend"),
                   "can_broadcast": gui.get_property("sendTransactionReviewPage", "canBroadcast")}), flush=True)
             assert gui.get_property("sendTransactionReviewPage", "wallet.recipients.count") == 1
-            # R21 imported reviews bind every output and deliberately leave
+            # Imported reviews bind every output and deliberately leave
             # change intent unknown. Retain the independent Core classification
             # oracle without inferring intent from wallet ownership in the DTO.
             assert {output["index"] for output in full_outputs} == set(range(len(outputs)))

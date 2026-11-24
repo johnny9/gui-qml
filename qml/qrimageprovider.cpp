@@ -36,18 +36,18 @@ class Response final : public QQuickImageResponse
     };
     mutable State m_state;
     const std::shared_ptr<execution::SerialQueue> m_queue;
-    bool m_finished{false}, m_engine_retired{false};
+    bool m_finished{false}, m_engine_closed{false};
 public:
     Response(std::shared_ptr<execution::SerialQueue> queue, QRImageProvider::Render render, QString id, QObject* engine_lifetime)
         : m_queue(std::move(queue))
     {
         // Qt's per-engine image thread can stop before an outstanding response
-        // completes. Use the application's presentation loop for this bounded
-        // native handoff, and explicitly release orphaned responses only after
+        // completes. Use the application's UI loop for this bounded
+        // native transfer, and explicitly release orphaned responses only after
         // the engine has destroyed its reader and all rendering has finished.
         moveToThread(QCoreApplication::instance()->thread());
         if (engine_lifetime) QObject::connect(engine_lifetime, &QObject::destroyed, this, [this] {
-            m_engine_retired = true;
+            m_engine_closed = true;
             if (m_finished) deleteLater();
         });
         if (id.size() > MAX_SOURCE_CHARS) {
@@ -86,7 +86,7 @@ private:
                 m_state.error = std::move(error);
             }
             m_finished = true;
-            if (m_engine_retired) deleteLater();
+            if (m_engine_closed) deleteLater();
             Q_EMIT finished();
         }, Qt::QueuedConnection);
     }

@@ -354,7 +354,7 @@ DialogPopup {
                     // it explicitly so `visibleActions[index]` resolves.
                     required property int index
 
-                    // Null while a shrinking action list retires this delegate.
+                    // Null while a shrinking action list closes this delegate.
                     readonly property AlertAction alertAction: index < root.visibleActions.length ? root.visibleActions[index] : null
                     readonly property bool neutralAction: alertAction !== null && (alertAction.role === AlertAction.Cancel
                         || alertAction.role === AlertAction.Neutral)

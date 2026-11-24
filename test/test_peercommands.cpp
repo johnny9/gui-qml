@@ -38,7 +38,7 @@ struct Fixture {
     std::vector<NodeId> disconnected_ids;
     std::unique_ptr<PeerCommandModel> commands;
     std::unique_ptr<PeerListModel> source;
-    std::unique_ptr<PeerListSortProxy> proxy;
+    std::unique_ptr<PeerListProxyModel> proxy;
     Fixture()
     {
         peers.emplace_back(Peer(7, "10.0.0.7:8333"), true, CNodeStateStats{});
@@ -48,7 +48,7 @@ struct Fixture {
         node.disconnect_by_id_fn = [&](NodeId id) { ++disconnects; disconnected_ids.push_back(id); return true; };
         node.ban_fn = [&](const CNetAddr&, int64_t) { ++ban_writes; return true; };
         node.disconnect_by_address_fn = [&](const CNetAddr&) { ++address_disconnects; return true; };
-        const presentation::Post post = [&](auto turn) { gui.push_back(std::move(turn)); };
+        const guithread::Post post = [&](auto turn) { gui.push_back(std::move(turn)); };
         commands = std::make_unique<PeerCommandModel>(node, post, [&] { return ready; }, nullptr,
             [this](std::shared_ptr<execution::Task> packet) {
                 const bool accepted = execution.core.post([this, packet = std::move(packet)] {
@@ -60,7 +60,7 @@ struct Fixture {
         source = std::make_unique<PeerListModel>(node, nullptr, true, post,
             [] { return NodeClock::now(); }, NativeListQueues(execution.executor()));
         source->setCommands(commands.get());
-        proxy = std::make_unique<PeerListSortProxy>(nullptr); proxy->setSourceModel(source.get());
+        proxy = std::make_unique<PeerListProxyModel>(nullptr); proxy->setSourceModel(source.get());
     }
     bool publish()
     {
@@ -102,8 +102,8 @@ private Q_SLOTS:
         QSignalSpy terminal{f.commands.get(), &PeerCommandModel::finished};
         QVERIFY(operation->confirm()); QVERIFY(operation->pending()); QVERIFY(f.commands->pending());
         QVERIFY(selection.select(second)); QCOMPARE(selection.selectedDetails(), second); QCOMPARE(f.disconnects, 0);
-        QVERIFY(f.execution.step(execution::Lane::Core)); QCOMPARE(f.disconnected_ids, std::vector<NodeId>{7});
-        QVERIFY(f.execution.step(execution::Lane::Utility)); QVERIFY(operation->pending()); QVERIFY(!operation->resultPresent());
+        QVERIFY(f.execution.step(execution::Queue::Core)); QCOMPARE(f.disconnected_ids, std::vector<NodeId>{7});
+        QVERIFY(f.execution.step(execution::Queue::Utility)); QVERIFY(operation->pending()); QVERIFY(!operation->resultPresent());
         QVERIFY(f.commands->pending()); QVERIFY(!f.commands->lastResult().present);
         QVERIFY(!f.commands->requestDisconnectPeer(8)); // No idle window before original receipt publication.
         QVERIFY(f.publish()); QVERIFY(!f.commands->pending()); QCOMPARE(terminal.size(), 1);
@@ -148,9 +148,9 @@ private Q_SLOTS:
         QVERIFY(f.settle()); QVERIFY(operation->resultPresent()); QVERIFY(!operation->outcomeKnown());
         QCOMPARE(operation->result().outcome, PeerCommandOperation::Outcome::Uncertain); QVERIFY(operation->result().mutationAttempted);
         QVERIFY(!operation->confirm()); QCOMPARE(f.disconnects, 1); const auto reads = f.node.calls.getNodesStats.load();
-        QVERIFY(operation->reconcile()); QVERIFY(operation->queryPending()); QVERIFY(!operation->reconcile());
+        QVERIFY(operation->recheck()); QVERIFY(operation->queryPending()); QVERIFY(!operation->recheck());
         QVERIFY(f.settle()); QCOMPARE(f.disconnects, 1); QCOMPARE(f.node.calls.getNodesStats.load(), reads + 1);
-        QVERIFY(operation->result().observationAvailable); QVERIFY(!operation->result().targetConnected);
+        QVERIFY(operation->result().statusAvailable); QVERIFY(!operation->result().targetConnected);
         QVERIFY(!operation->outcomeKnown()); QCOMPARE(operation->result().outcome, PeerCommandOperation::Outcome::Uncertain);
         QVERIFY(operation->queryError().isEmpty()); QCOMPARE(operation->result().nodeIdText, QStringLiteral("7"));
     }
@@ -190,8 +190,8 @@ private Q_SLOTS:
             : fault == 4 ? PeerCommandOperation::Outcome::Uncertain : PeerCommandOperation::Outcome::PartiallyApplied);
         QVERIFY(!operation->confirm()); QCOMPARE(f.ban_writes, 1);
         if (fault >= 3) {
-            QVERIFY(operation->reconcile()); QVERIFY(f.settle()); QCOMPARE(f.ban_writes, 1);
-            QVERIFY(operation->result().banObservationAvailable); QVERIFY(operation->result().targetBanned);
+            QVERIFY(operation->recheck()); QVERIFY(f.settle()); QCOMPARE(f.ban_writes, 1);
+            QVERIFY(operation->result().banStatusAvailable); QVERIFY(operation->result().targetBanned);
             QCOMPARE(operation->result().banApplied, actual.banApplied); QVERIFY(!operation->outcomeKnown());
         }
     }
@@ -211,7 +211,7 @@ private Q_SLOTS:
         else {
             if (choice == 1) f.commands->close();
             if (choice == 2) f.execution.core.close();
-            const bool admitted = operation->confirm(); QCOMPARE(admitted,choice >= 3); QVERIFY(!operation->confirm());
+            const bool started = operation->confirm(); QCOMPARE(started,choice >= 3); QVERIFY(!operation->confirm());
         }
         QVERIFY(f.settle()); QVERIFY(operation->resultPresent()); QVERIFY(operation->outcomeKnown()); QVERIFY(!operation->pending());
         QCOMPARE(operation->result().operationId,id); QCOMPARE(f.disconnects,choice == 4 ? 1 : 0); QCOMPARE(f.ban_writes,0);
@@ -225,12 +225,12 @@ private Q_SLOTS:
         f.node.disconnect_by_id_fn = [&](NodeId) -> bool { ++f.disconnects; throw std::runtime_error("controlled unknown"); };
         std::unique_ptr<PeerCommandOperation> operation{detail->prepareDisconnect()}; QVERIFY(operation && operation->confirm());
         QVERIFY(f.settle()); const auto original = operation->result(); QVERIFY(!original.outcomeKnown); const auto reads = f.node.calls.getNodesStats.load();
-        f.execution.reject_core = true; QVERIFY(!operation->reconcile()); QVERIFY(f.settle());
+        f.execution.reject_core = true; QVERIFY(!operation->recheck()); QVERIFY(f.settle());
         QVERIFY(!operation->queryPending()); QVERIFY(!operation->pending()); QVERIFY(!operation->queryError().isEmpty());
         QCOMPARE(operation->result().operationId,original.operationId); QCOMPARE(operation->result().outcome,original.outcome);
         QCOMPARE(f.disconnects,1); QCOMPARE(f.node.calls.getNodesStats.load(),reads);
-        QVERIFY(operation->reconcile()); QVERIFY(f.settle()); QCOMPARE(f.node.calls.getNodesStats.load(),reads + 1);
-        QVERIFY(operation->queryError().isEmpty()); QVERIFY(operation->result().observationAvailable);
+        QVERIFY(operation->recheck()); QVERIFY(f.settle()); QCOMPARE(f.node.calls.getNodesStats.load(),reads + 1);
+        QVERIFY(operation->queryError().isEmpty()); QVERIFY(operation->result().statusAvailable);
         QVERIFY(operation->result().targetConnected); QVERIFY(!operation->outcomeKnown()); QCOMPARE(f.disconnects,1);
     }
     void independentSelectionsAndReentrantFallbackKeepTheirExactFacades()
@@ -258,8 +258,8 @@ private Q_SLOTS:
         QCOMPARE(disconnected.size(),0); QVERIFY(original->connected()); QCOMPARE(original->connectionId(),identity);
         QCOMPARE(original->sessionId(),QStringLiteral("established-session"));
         std::get<0>(f.peers.front()).m_connected += std::chrono::seconds{1};
-        f.source->refresh(); QVERIFY(f.execution.step(execution::Lane::Core));
-        while (f.execution.step(execution::Lane::Utility)) {}
+        f.source->refresh(); QVERIFY(f.execution.step(execution::Queue::Core));
+        while (f.execution.step(execution::Queue::Utility)) {}
         QVERIFY(f.publish()); QCOMPARE(disconnected.size(),1);
         QVERIFY(!f.proxy->peerDetailsAt(f.proxy->indexOfNodeId(7))); // Old proxy row cannot construct the replacement.
         PeerDetailsModel delayed{held,f.source.get()}; QVERIFY(!delayed.connected()); QVERIFY(!delayed.canDisconnect());
@@ -273,9 +273,9 @@ private Q_SLOTS:
         ManualStartupExecution worker;
         f.execution.core.close();
         std::weak_ptr<peercommands::Store> retained;
-        std::vector<peercommands::Result> receipts;
+        std::vector<peercommands::Result> results;
         auto store = std::make_shared<peercommands::Store>(f.node, [&] {
-            if (auto original = retained.lock()) { const auto snapshot = original->snapshot(); if (snapshot.mutation) receipts.push_back(*snapshot.mutation); }
+            if (auto original = retained.lock()) { const auto snapshot = original->snapshot(); if (snapshot.mutation) results.push_back(*snapshot.mutation); }
         }, [&](std::shared_ptr<execution::Task> task) {
             const bool accepted = worker.core.post([&, task = std::move(task)] {
                 task->execute();
@@ -284,28 +284,28 @@ private Q_SLOTS:
             return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
         });
         retained = store;
-        std::unique_ptr<PeerCommandOperation> projection{new NodePeerCommandOperation(store,request,
+        std::unique_ptr<PeerCommandOperation> operation{new NodePeerCommandOperation(store,request,
             [&](auto callback) { f.gui.push_back(std::move(callback)); },[] { return true; },[] {})};
         const auto finish_original = qScopeGuard([&] {
-            projection.reset(); if (store) store->close(); store.reset(); worker.drain(); f.execution.drain(); while (f.publish()) {} f.execution.drain();
+            operation.reset(); if (store) store->close(); store.reset(); worker.drain(); f.execution.drain(); while (f.publish()) {} f.execution.drain();
         });
-        QVERIFY(projection->confirm()); projection.reset(); store->close(); store.reset();
+        QVERIFY(operation->confirm()); operation.reset(); store->close(); store.reset();
         worker.core.close(); QCOMPARE(f.disconnects,0);
-        QVERIFY(worker.step(execution::Lane::Core)); QCOMPARE(f.disconnected_ids,std::vector<NodeId>{7});
-        QVERIFY(receipts.empty());
-        QVERIFY(worker.step(execution::Lane::Utility)); QCOMPARE(receipts.size(),size_t{1});
-        QCOMPARE(receipts.front().request.id,request.id); QCOMPARE(receipts.front().outcome,peercommands::Outcome::Succeeded);
-        QVERIFY(receipts.front().disconnect_confirmed); f.execution.drain(); QVERIFY(retained.expired());
+        QVERIFY(worker.step(execution::Queue::Core)); QCOMPARE(f.disconnected_ids,std::vector<NodeId>{7});
+        QVERIFY(results.empty());
+        QVERIFY(worker.step(execution::Queue::Utility)); QCOMPARE(results.size(),size_t{1});
+        QCOMPARE(results.front().request.id,request.id); QCOMPARE(results.front().outcome,peercommands::Outcome::Succeeded);
+        QVERIFY(results.front().disconnect_confirmed); f.execution.drain(); QVERIFY(retained.expired());
         QVERIFY(f.settle()); QCOMPARE(f.disconnects,1); f.stop(); QVERIFY(f.execution.quiescent());
     }
     void realThreadWriteKeepsGuiResponsiveAndAccountsBeforeProjection()
     {
         MockNode node;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
-        const auto retirement = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
-        PresentationServices values{{{}, [retirement](auto work) { return retirement->post(std::move(work)); }, {}, utility}};
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto cleanup_queue = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        UiServices values{{{}, [cleanup_queue](auto work) { return cleanup_queue->post(std::move(work)); }, {}, utility}};
         std::atomic<bool> off_gui{true};
         std::atomic<int> mutations{0};
         QSemaphore entered,release; bool heartbeat{false};
@@ -324,9 +324,9 @@ private Q_SLOTS:
                 utility->close();
                 utility->whenDrained([drained] { *drained = true; });
             });
-            const bool retired = QTest::qWaitFor([&] { return drained->load() && values.pendingRetirements() == 0; }, 5000);
+            const bool disposed = QTest::qWaitFor([&] { return drained->load() && values.pendingCleanups() == 0; }, 5000);
             executor.stopAndJoin();
-            QVERIFY2(retired, "Original native work must drain before fixture destruction");
+            QVERIFY2(disposed, "Original native work must drain before fixture destruction");
         });
         node.get_nodes_stats_fn = [&](auto& result) {
             if (QThread::currentThread() == qApp->thread()) off_gui = false;
@@ -337,7 +337,7 @@ private Q_SLOTS:
             if (id != 7) return false;
             entered.release(); release.acquire(); ++mutations; return true;
         };
-        commands = std::make_unique<PeerCommandModel>(node, presentation::Post{}, [] { return true; }, nullptr,
+        commands = std::make_unique<PeerCommandModel>(node, guithread::Post{}, [] { return true; }, nullptr,
             [core, utility](std::shared_ptr<execution::Task> packet) {
                 const bool accepted = core->post([utility, packet = std::move(packet)] {
                     packet->execute();
@@ -346,8 +346,8 @@ private Q_SLOTS:
                 });
                 return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
             });
-        source = std::make_unique<PeerListModel>(node, nullptr, true, presentation::Post{},
-            [] { return NodeClock::now(); }, NativeListModel::Queues{core, utility, values.valueRetirement(), {}});
+        source = std::make_unique<PeerListModel>(node, nullptr, true, guithread::Post{},
+            [] { return NodeClock::now(); }, NativeListModel::Queues{core, utility, values.valueCleanup(), {}});
         source->setCommands(commands.get());
         QTRY_COMPARE(source->rowCount(),1);
         detail = std::make_unique<PeerDetailsModel>(source->data(source->index(0),PeerListModel::StatsRole).value<PeerStatsHandle>(),source.get());
@@ -369,7 +369,7 @@ private Q_SLOTS:
         std::unique_ptr<PeerCommandOperation> operation{detail->prepareDisconnect()}; QVERIFY(operation);
         QSignalSpy notices{operation.get(),&PeerCommandOperation::changed}; QSignalSpy finished{f.commands.get(),&PeerCommandModel::finished};
         QVERIFY(operation->confirm()); const auto admitted_notices = notices.size(); QVERIFY(admitted_notices > 0);
-        if (parent_closes) f.commands->close(); else operation->retire();
+        if (parent_closes) f.commands->close(); else operation->close();
         QCOMPARE(notices.size(),admitted_notices); QVERIFY(f.settle());
         QCOMPARE(f.disconnects,1); QVERIFY(operation->resultPresent()); QCOMPARE(operation->result().outcome,PeerCommandOperation::Outcome::Succeeded);
         QVERIFY(operation->outcomeKnown()); QCOMPARE(notices.size(),admitted_notices);

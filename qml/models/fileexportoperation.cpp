@@ -44,12 +44,12 @@ struct FileExportRequest::State {
         void clear()
         {
             // Releasing this alias only activates its reserved Cleanup turn.
-            std::shared_ptr<std::shared_ptr<const PartiallySignedTransaction>> retired;
+            std::shared_ptr<std::shared_ptr<const PartiallySignedTransaction>> disposed;
             {
                 std::lock_guard lock{mutex};
-                retired = std::move(document);
+                disposed = std::move(document);
             }
-            retired.reset();
+            disposed.reset();
         }
     };
 
@@ -66,7 +66,7 @@ FileExportRequest::~FileExportRequest()
     const auto state = m_state;
     // Once an accepted continuation has started, its operation owns the
     // retained source and cleanup path even if its last GUI-facing handle is
-    // released with the facade.
+    // released with the model.
     if (state && state->started.load() && state->continuation->load()) return;
     abandon();
 }
@@ -114,28 +114,28 @@ void FileExportRequest::abandon()
     if (!state) return;
     state->continuation->store(false);
     if (state->started.load()) {
-        state->operation->retire();
+        state->operation->dispose();
         return; // The worker releases the source at its terminal outcome.
     } else if (state->operation) state->operation->abandonBeforeStart();
     state->source->clear();
 }
 
-void FileExportRequest::retireFromProjection()
+void FileExportRequest::removeFromSnapshot()
 {
     const auto state = m_state;
     if (!state) return;
     // Preparation may still be producing the PSBT. Remember that no
-    // overwrite can be confirmed after the projection goes away. A fresh
-    // destination or an already admitted write can still complete.
+    // overwrite can be confirmed after the snapshot goes away. A fresh
+    // destination or an already accepted write can still complete.
     if (state->continuation->load() && state->operation) {
-        state->operation->retireIfAwaitingConfirmation();
+        state->operation->closeIfAwaitingConfirmation();
         return;
     }
-    if (state->started.load() && state->operation) state->operation->retire();
+    if (state->started.load() && state->operation) state->operation->dispose();
     else abandon();
 }
 
-FileExportOperationModel::FileExportOperationModel(QString rawPath, backup::Services services, QObject* parent)
+FileExportOperation::FileExportOperation(QString rawPath, backup::Services services, QObject* parent)
     : FileSaveOperation(parent)
 {
     auto state = std::make_shared<FileExportRequest::State>();
@@ -144,7 +144,7 @@ FileExportOperationModel::FileExportOperationModel(QString rawPath, backup::Serv
     const auto make_document = [] { return std::make_unique<Document>(); };
     if (!hold && services.utility) {
         auto cleanup = std::make_shared<execution::ValueCleanupQueue>(services.utility);
-        hold = [cleanup](auto retire) { return cleanup->hold(std::move(retire)); };
+        hold = [cleanup](auto dispose) { return cleanup->hold(std::move(dispose)); };
     }
     if (hold) state->source->document = execution::RetainValues<Document>(hold, make_document);
     if (!state->source->document) m_start_error = tr("PSBT export cleanup is unavailable.");
@@ -154,14 +154,14 @@ FileExportOperationModel::FileExportOperationModel(QString rawPath, backup::Serv
         if (continuation->load()) return true;
         return !previous_available || previous_available();
     };
-    if (!services.coordinator) services.coordinator = std::make_shared<backup::InstallCoordinator>();
-    const auto coordinator = services.coordinator;
+    if (!services.guard) services.guard = std::make_shared<backup::FileGuard>();
+    const auto guard = services.guard;
     const auto source = state->source;
     services.wallet_name = [] { return std::string{"transaction"}; };
-    services.inspect = [coordinator](const std::string& raw, const std::string&) {
-        return backup::Screen(backup::Inspect(raw, "transaction", ".psbt"), *coordinator);
+    services.inspect = [guard](const std::string& raw, const std::string&) {
+        return backup::Screen(backup::Inspect(raw, "transaction", ".psbt"), *guard);
     };
-    services.write = [source, coordinator](const backup::Proposal& target, bool replace) {
+    services.write = [source, guard](const backup::Proposal& target, bool replace) {
         return backup::Write(target, replace, [source](const std::string& stagedPath) {
             const auto document = source->take();
             if (!document) return false;
@@ -171,7 +171,7 @@ FileExportOperationModel::FileExportOperationModel(QString rawPath, backup::Serv
             QFile file{path};
             if (!file.open(QIODevice::WriteOnly)) return false;
             return file.write(bytes) == bytes.size() && file.flush();
-        }, *coordinator);
+        }, *guard);
     };
     const auto previous_outcome = std::move(services.outcome);
     services.outcome = [source, previous_outcome](backup::Snapshot snapshot) {
@@ -189,9 +189,9 @@ FileExportOperationModel::FileExportOperationModel(QString rawPath, backup::Serv
     connect(m_operation, &FileSaveOperation::changed, this, &FileSaveOperation::changed);
 }
 
-FileExportOperationModel::FileExportOperationModel(QString rawPath,
+FileExportOperation::FileExportOperation(QString rawPath,
     const std::shared_ptr<const PartiallySignedTransaction>& document, backup::Services services, QObject* parent)
-    : FileExportOperationModel(std::move(rawPath), std::move(services), parent)
+    : FileExportOperation(std::move(rawPath), std::move(services), parent)
 {
     if (!document) {
         m_start_error = tr("No captured PSBT is available to export.");
@@ -201,43 +201,43 @@ FileExportOperationModel::FileExportOperationModel(QString rawPath,
     if (!state || !state->source->set(document)) m_start_error = tr("PSBT export cleanup is unavailable.");
 }
 
-FileExportOperationModel::~FileExportOperationModel()
+FileExportOperation::~FileExportOperation()
 {
-    retire();
-    if (m_operation) m_operation->detachRetirement();
+    dispose();
+    if (m_operation) m_operation->detachCleanup();
 }
 
-bool FileExportOperationModel::busy() const
+bool FileExportOperation::busy() const
 {
     return m_operation && m_operation->busy();
 }
 
-bool FileExportOperationModel::confirmationRequired() const
+bool FileExportOperation::confirmationRequired() const
 {
     return m_operation && m_operation->confirmationRequired();
 }
 
-bool FileExportOperationModel::replacing() const
+bool FileExportOperation::replacing() const
 {
     return m_operation && m_operation->replacing();
 }
 
-bool FileExportOperationModel::saved() const
+bool FileExportOperation::saved() const
 {
     return m_operation && m_operation->saved();
 }
 
-QString FileExportOperationModel::finalPath() const
+QString FileExportOperation::finalPath() const
 {
     return m_operation ? m_operation->finalPath() : QString{};
 }
 
-QString FileExportOperationModel::error() const
+QString FileExportOperation::error() const
 {
     if (!m_start_error.isEmpty()) return m_start_error;
     if (!m_operation || m_operation->busy() || m_operation->saved()) return {};
     if (m_operation->phase() == BackupFileOperation::Phase::Declined) return tr("PSBT export was cancelled.");
-    if (m_operation->phase() == BackupFileOperation::Phase::Retired) return tr("PSBT export ended before the file was written.");
+    if (m_operation->phase() == BackupFileOperation::Phase::Closed) return tr("PSBT export ended before the file was written.");
     switch (m_operation->errorCode()) {
     case backup::Error::None: return tr("The PSBT could not be saved.");
     case backup::Error::InvalidPath: return tr("Choose a valid local PSBT destination.");
@@ -254,10 +254,10 @@ QString FileExportOperationModel::error() const
     return tr("The PSBT may not have been saved.");
 }
 
-bool FileExportOperationModel::start()
+bool FileExportOperation::start()
 {
     if (std::exchange(m_started, true)) return false;
-    const QPointer<FileExportOperationModel> observer{this};
+    const QPointer<FileExportOperation> observer{this};
     if (!m_start_error.isEmpty() || !m_request) {
         Q_EMIT changed();
         return false;
@@ -270,32 +270,32 @@ bool FileExportOperationModel::start()
     }
     bool expected{false};
     if (!state->started.compare_exchange_strong(expected, true)) return false;
-    const bool admitted = m_operation->start();
-    if (!observer) return admitted;
-    if (!admitted && !busy()) {
+    const bool started = m_operation->start();
+    if (!observer) return started;
+    if (!started && !busy()) {
         state->source->clear();
         Q_EMIT changed();
     }
-    return admitted;
+    return started;
 }
 
-std::shared_ptr<FileExportRequest> FileExportOperationModel::requestForAcceptedContinuation()
+std::shared_ptr<FileExportRequest> FileExportOperation::requestForAcceptedContinuation()
 {
     if (m_request) m_request->retainAcceptedContinuation();
     return m_request;
 }
 
-bool FileExportOperationModel::confirm()
+bool FileExportOperation::confirm()
 {
     return m_operation && m_operation->confirm();
 }
 
-bool FileExportOperationModel::cancel()
+bool FileExportOperation::cancel()
 {
     return m_operation && m_operation->cancel();
 }
 
-void FileExportOperationModel::retire()
+void FileExportOperation::dispose()
 {
-    if (m_request) m_request->retireFromProjection();
+    if (m_request) m_request->removeFromSnapshot();
 }

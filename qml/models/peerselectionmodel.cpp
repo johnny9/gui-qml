@@ -10,26 +10,26 @@ void PeerSelectionModel::detach()
     for (const auto& connection : m_detail_connections) disconnect(connection);
     m_detail_connections.clear(); m_selected.clear();
 }
-void PeerSelectionModel::setSource(PeerListSortProxy* source)
+void PeerSelectionModel::setSource(PeerListProxyModel* source)
 {
     if (m_source == source || m_phase == Phase::Stopped || m_revision == std::numeric_limits<quint64>::max()) return;
     for (const auto& connection : m_source_connections) disconnect(connection);
     m_source_connections.clear(); detach(); m_target = {}; m_phase = Phase::NoSelection; m_source = source;
     if (source) {
-        m_source_connections.push_back(connect(source, &NativeListModel::snapshotReady, this, &PeerSelectionModel::reconcile));
-        m_source_connections.push_back(connect(source, &PeerListSortProxy::admissionClosed, this, &PeerSelectionModel::stop));
+        m_source_connections.push_back(connect(source, &NativeListModel::snapshotReady, this, &PeerSelectionModel::recheck));
+        m_source_connections.push_back(connect(source, &PeerListProxyModel::startClosed, this, &PeerSelectionModel::stop));
         m_source_connections.push_back(connect(source, &QObject::destroyed, this, &PeerSelectionModel::stop));
     }
     const auto revision = ++m_revision;
     const QPointer<PeerSelectionModel> guard{this};
     Q_EMIT sourceChanged(); if (!guard || m_revision != revision) return;
-    Q_EMIT changed(); if (guard && m_revision == revision) reconcile();
+    Q_EMIT changed(); if (guard && m_revision == revision) recheck();
 }
 void PeerSelectionModel::setAutoSelectFirst(bool value)
 {
     if (m_auto == value || m_phase == Phase::Stopped) return;
     m_auto = value; const auto revision = m_revision; const QPointer<PeerSelectionModel> guard{this};
-    Q_EMIT autoSelectFirstChanged(); if (guard && m_revision == revision) reconcile();
+    Q_EMIT autoSelectFirstChanged(); if (guard && m_revision == revision) recheck();
 }
 bool PeerSelectionModel::select(PeerDetailsModel* details)
 {
@@ -38,8 +38,8 @@ bool PeerSelectionModel::select(PeerDetailsModel* details)
     if (row < 0 || m_source->peerDetailsAt(row) != details) return false;
     if (m_selected == details && m_phase == Phase::Connected) return true;
     detach(); m_selected = details; m_target = details->commandTarget(); m_phase = Phase::Connected; ++m_revision;
-    m_detail_connections.push_back(connect(details, &PeerDetailsModel::dataChanged, this, [this, original = QPointer<PeerDetailsModel>{details}] {
-        if (m_selected != original || !original || original->connected() || m_phase == Phase::Disconnected) return;
+    m_detail_connections.push_back(connect(details, &PeerDetailsModel::dataChanged, this, [this, details_ref = QPointer<PeerDetailsModel>{details}] {
+        if (m_selected != details_ref || !details_ref || details_ref->connected() || m_phase == Phase::Disconnected) return;
         m_phase = Phase::Disconnected; if (m_revision < std::numeric_limits<quint64>::max()) ++m_revision;
         Q_EMIT changed();
     }));
@@ -57,9 +57,9 @@ void PeerSelectionModel::clear()
     if (m_revision < std::numeric_limits<quint64>::max()) ++m_revision;
     Q_EMIT changed();
 }
-void PeerSelectionModel::reconcile()
+void PeerSelectionModel::recheck()
 {
-    if (m_phase == Phase::Stopped || m_revision == std::numeric_limits<quint64>::max() || !m_source || m_source->projectionPending()) return;
+    if (m_phase == Phase::Stopped || m_revision == std::numeric_limits<quint64>::max() || !m_source || m_source->updatePending()) return;
     if (connected()) {
         const auto row = m_source->indexOfNodeId(m_target.node_id);
         if (row >= 0 && m_source->peerDetailsAt(row) == m_selected) return;

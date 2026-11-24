@@ -13,7 +13,7 @@ namespace walletopening {
 struct Identity {};
 using Opening = std::shared_ptr<const Identity>;
 enum class Phase { Open, Closing, Closed };
-struct Question {
+struct ClosePrompt {
     Opening opening;
     uint64_t number;
     uint64_t consequences;
@@ -26,14 +26,14 @@ class State
 public:
     explicit State(Opening opening) : m_opening(std::move(opening)) {}
     Phase phase() const { return m_phase; }
-    const std::optional<Question>& question() const { return m_question; }
+    const std::optional<ClosePrompt>& question() const { return m_question; }
     bool requestClose(uint64_t consequences)
     {
         if (m_phase != Phase::Open) return false;
-        m_question = Question{m_opening, ++m_next_question, consequences};
+        m_question = ClosePrompt{m_opening, ++m_next_question, consequences};
         return true;
     }
-    Answer answer(const Question& question, uint64_t consequences, bool accept)
+    Answer answer(const ClosePrompt& question, uint64_t consequences, bool accept)
     {
         if (m_phase != Phase::Open || !m_question || question.opening != m_opening || question.number != m_question->number) return Answer::Ignored;
         if (!accept) { m_question.reset(); return Answer::Dismissed; }
@@ -41,10 +41,10 @@ public:
             requestClose(consequences);
             return Answer::Changed;
         }
-        retire();
+        dispose();
         return Answer::Close;
     }
-    void retire()
+    void dispose()
     {
         m_phase = Phase::Closing;
         m_question.reset();
@@ -53,7 +53,7 @@ private:
     const Opening m_opening;
     Phase m_phase{Phase::Open};
     uint64_t m_next_question{0};
-    std::optional<Question> m_question;
+    std::optional<ClosePrompt> m_question;
 };
 } // namespace walletopening
 

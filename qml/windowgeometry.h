@@ -14,7 +14,7 @@
 #include <span>
 
 namespace windowgeometry {
-/** Bounded presentation policy. Screen rectangles come from Qt on GUI. This
+/** Bounded UI policy. Screen rectangles come from Qt on GUI. This
  * value function performs no settings, Core, I/O, or platform window effects. */
 inline QRect Restore(QRectF saved, QSize minimum, std::span<const QRect> screens, QRect fallback)
 {

@@ -23,7 +23,7 @@
 #include <deque>
 #include <stdexcept>
 namespace {
-using execution::Lane;
+using execution::Queue;
 using signerdiscovery::Error;
 QString Executable() { return QCoreApplication::applicationFilePath(); }
 signerdiscovery::Result Healthy(QString config = QStringLiteral("config-a"), QString fingerprint = QStringLiteral("00000001"), QString name = QStringLiteral("Same model"))
@@ -45,10 +45,10 @@ struct Fixture {
         auto post = [this](auto callback) { gui.push_back(std::move(callback)); };
         services.executor = executor ? executor : &worker.executor();
         services.discovery_post = post; services.configuration_post = post;
-        services.retire = post;
-        services.ports.configuration = [this] { return result.configuration; };
-        services.ports.enumerate = [this](const auto&) { ++reads; if (result.error != Error::None) throw std::runtime_error(result.message.toStdString()); return result.devices; };
-        services.ports.save = [this](const QString& command) {
+        services.dispose = post;
+        services.callbacks.configuration = [this] { return result.configuration; };
+        services.callbacks.enumerate = [this](const auto&) { ++reads; if (result.error != Error::None) throw std::runtime_error(result.message.toStdString()); return result.devices; };
+        services.callbacks.save = [this](const QString& command) {
             ++writes; if (throw_save) throw std::runtime_error("settings result lost");
             auto saved = result; saved.configuration.command = command; saved.configuration.id = QStringLiteral("saved"); for (auto& device : saved.devices) device.id = saved.configuration.id + QLatin1Char(':') + device.fingerprint; saved.persisted = true; result = saved; return saved;
         };
@@ -61,7 +61,7 @@ struct Fixture {
     bool settle()
     {
         for (int i{0}; i < 2048; ++i) {
-            if (worker.step(Lane::Utility) || worker.step(Lane::Core) || worker.step(Lane::Utility, execution::UtilityWorker::Signer) || publish()) continue;
+            if (worker.step(Queue::Utility) || worker.step(Queue::Core) || worker.step(Queue::Utility, execution::UtilityWorker::Signer) || publish()) continue;
             return worker.quiescent();
         }
         return false;
@@ -94,8 +94,8 @@ private Q_SLOTS:
         QCOMPARE(edited.count(), 2); QCOMPARE(changed.count(), 2); QCOMPARE(f.reads, 1); QCOMPARE(f.writes, 0);
     }
     void configurationChangeWhileDiscoveryOwnsOnlyOneSuccessor() {
-        Fixture f; f.model->refresh(); while (f.worker.step(Lane::Utility)) {}
-        auto held = f.worker.take(Lane::Utility, execution::UtilityWorker::Signer); QVERIFY(held);
+        Fixture f; f.model->refresh(); while (f.worker.step(Queue::Utility)) {}
+        auto held = f.worker.take(Queue::Utility, execution::UtilityWorker::Signer); QVERIFY(held);
         f.result = Healthy("config-b", "00000002");
         for (int i{0}; i < 256; ++i) f.model->refresh();
         held(); QVERIFY(f.settle());
@@ -103,16 +103,16 @@ private Q_SLOTS:
         QCOMPARE(f.model->uniqueSignerId(), QStringLiteral("config-b:00000002")); QVERIFY(f.model->fresh());
     }
     void obsoleteFailureCannotReplaceCurrentIdentity() {
-        Fixture f; f.model->refresh(); while (f.worker.step(Lane::Utility)) {}
+        Fixture f; f.model->refresh(); while (f.worker.step(Queue::Utility)) {}
         f.result.error = Error::Backend; f.result.message = "Locked device";
-        QVERIFY(f.worker.step(Lane::Utility, execution::UtilityWorker::Signer));
+        QVERIFY(f.worker.step(Queue::Utility, execution::UtilityWorker::Signer));
         f.result = Healthy("config-b", "00000002"); f.model->refresh();
         QVERIFY(f.settle()); QCOMPARE(f.reads, 2); QVERIFY(f.model->fresh());
         QCOMPARE(f.model->error().code, SignerDiscoveryError::None); QCOMPARE(f.model->uniqueSignerId(), QStringLiteral("config-b:00000002"));
     }
     void configurationMetadataRemainsResponsiveWhileTheProcessIsHeld() {
-        Fixture f; f.model->refresh(); while (f.worker.step(Lane::Utility)) {}
-        auto held = f.worker.take(Lane::Utility, execution::UtilityWorker::Signer); QVERIFY(held);
+        Fixture f; f.model->refresh(); while (f.worker.step(Queue::Utility)) {}
+        auto held = f.worker.take(Queue::Utility, execution::UtilityWorker::Signer); QVERIFY(held);
         QVERIFY(!f.model->configurationKnown()); f.worker.drain(); while (f.publish()) {}
         QVERIFY(f.model->configurationKnown()); QCOMPARE(f.model->effectivePath(), Executable()); QVERIFY(f.model->editable());
         f.model->editPath(Executable() + " --next"); QVERIFY(f.model->canApply());
@@ -120,12 +120,12 @@ private Q_SLOTS:
         held(); QVERIFY(f.settle());
     }
     void timeoutDoesNotCancelOrStartAnotherProcess() {
-        Fixture f; f.model->refresh(); while (f.worker.step(Lane::Utility)) {}
-        auto held = f.worker.take(Lane::Utility, execution::UtilityWorker::Signer); QVERIFY(held);
+        Fixture f; f.model->refresh(); while (f.worker.step(Queue::Utility)) {}
+        auto held = f.worker.take(Queue::Utility, execution::UtilityWorker::Signer); QVERIFY(held);
         while (f.publish()) {}
-        f.advance(std::chrono::milliseconds{29999}); QVERIFY(!f.worker.take(Lane::Utility, execution::UtilityWorker::Signer));
+        f.advance(std::chrono::milliseconds{29999}); QVERIFY(!f.worker.take(Queue::Utility, execution::UtilityWorker::Signer));
         QVERIFY(f.model->pending()); f.advance(std::chrono::milliseconds{1});
-        while (f.worker.step(Lane::Utility)) {} while (f.publish()) {}
+        while (f.worker.step(Queue::Utility)) {} while (f.publish()) {}
         QCOMPARE(f.model->error().code, SignerDiscoveryError::Timeout); QVERIFY(!f.model->pending()); QVERIFY(f.model->invocationActive()); QVERIFY(!f.model->canRefresh());
         QCOMPARE(f.reads, 0); held(); QVERIFY(f.settle());
         QCOMPARE(f.reads, 1); QVERIFY(!f.model->invocationActive()); QVERIFY(f.model->canRefresh()); QVERIFY(!f.model->fresh());
@@ -142,14 +142,14 @@ private Q_SLOTS:
         std::function<void()> configuration;
         int decisions{0};
         bool rejected{false};
-        execution::Executor executor{[&](Lane lane, execution::UtilityWorker worker, auto turn) {
+        execution::Executor executor{[&](Queue queue_kind, execution::UtilityWorker worker, auto turn) {
             // Hold the configuration read so its result cannot occupy the
             // decision queue when discovery requests admission.
-            if (lane == Lane::Core && !rejected) {
+            if (queue_kind == Queue::Core && !rejected) {
                 configuration = std::move(turn);
                 return true;
             }
-            const bool discovery_decision = lane == Lane::Utility && worker == execution::UtilityWorker::IO && ++decisions == 2;
+            const bool discovery_decision = queue_kind == Queue::Utility && worker == execution::UtilityWorker::IO && ++decisions == 2;
             if (!rejected && (domain ? discovery_decision : worker == execution::UtilityWorker::Signer)) {
                 rejected = true;
                 return false;
@@ -191,7 +191,7 @@ private Q_SLOTS:
         QCOMPARE(f.writes, 1); QCOMPARE(f.model->effectivePath(), Executable() + " --new"); QCOMPARE(f.model->editedPath(), QStringLiteral("/later/draft")); QVERIFY(!f.model->saving()); QVERIFY(f.model->fresh());
     }
     void configurationSaveAndDiscoveryAreIndependentLanes() {
-        Fixture f; f.model->refresh(); while (f.worker.step(Lane::Utility)) {} auto held = f.worker.take(Lane::Utility, execution::UtilityWorker::Signer); QVERIFY(held);
+        Fixture f; f.model->refresh(); while (f.worker.step(Queue::Utility)) {} auto held = f.worker.take(Queue::Utility, execution::UtilityWorker::Signer); QVERIFY(held);
         f.worker.drain(); while (f.publish()) {}
         f.model->editPath(Executable() + " --configuration"); QVERIFY(f.model->apply()); f.worker.drain(); while (f.publish()) {}
         QCOMPARE(f.writes, 1); QCOMPARE(f.model->effectivePath(), Executable() + " --configuration"); QCOMPARE(f.reads, 0);
@@ -213,7 +213,7 @@ private Q_SLOTS:
         QCOMPARE(f.writes, 0); QCOMPARE(f.model->editError().code, SignerDiscoveryError::InvalidPath);
     }
     void closeRetainsPhysicalCompletionAndRejectsLatePublication() {
-        Fixture f; f.model->refresh(); while (f.worker.step(Lane::Utility)) {} auto held = f.worker.take(Lane::Utility, execution::UtilityWorker::Signer); QVERIFY(held);
+        Fixture f; f.model->refresh(); while (f.worker.step(Queue::Utility)) {} auto held = f.worker.take(Queue::Utility, execution::UtilityWorker::Signer); QVERIFY(held);
         f.model->close(); QVERIFY(!f.model->drained()); QSignalSpy finished{f.model.get(), &SignerDiscoveryModel::shutdownFinished};
         held(); QVERIFY(f.settle()); QCOMPARE(f.reads, 1); QVERIFY(f.model->drained()); QCOMPARE(finished.count(), 1);
         QCOMPARE(f.model->rowCount(), 0); QVERIFY(!f.model->fresh());
@@ -228,7 +228,7 @@ private Q_SLOTS:
         QFETCH(int, kind); QFETCH(bool, valid); QTemporaryDir directory; QVERIFY(directory.isValid());
         const auto path = directory.filePath("test-signer"); QFile file{path}; QVERIFY(file.open(QIODevice::WriteOnly)); file.write("test fixture"); file.close();
         QVERIFY(file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | (kind == 4 ? QFile::Permissions{} : QFile::ExeOwner)));
-        const QString command = kind == 0 || kind == 4 ? path : kind == 1 ? '"' + path + "\" --test" : kind == 2 ? directory.filePath("missing") : kind == 3 ? directory.path() : kind == 5 ? QStringLiteral("this-signer-executable-does-not-exist-r15") : QString{};
+        const QString command = kind == 0 || kind == 4 ? path : kind == 1 ? '"' + path + "\" --test" : kind == 2 ? directory.filePath("missing") : kind == 3 ? directory.path() : kind == 5 ? QStringLiteral("this-signer-executable-does-not-exist") : QString{};
         QCOMPARE(signerdiscovery::PathError(command).isEmpty(), valid);
     }
     void publicRpcIdentityAndDeviceError_data() { QTest::addColumn<int>("kind"); for (int i{0}; i < 5; ++i) QTest::newRow(qPrintable(QString::number(i))) << i; }
@@ -242,7 +242,7 @@ private Q_SLOTS:
             if (!response.read(kind == 2 ? R"({"signers":[{"fingerprint":"bad","name":"Model"}]})" : kind == 3 ? R"({"signers":[{"fingerprint":"00000001","name":"A"},{"fingerprint":"00000001","name":"B"}]})" : kind == 4 ? R"({"other":[]})" : R"({"signers":[{"fingerprint":"AbCd0123","name":"Model"}]})")) throw std::runtime_error("Invalid test JSON");
             return response;
         };
-        const auto result = signerdiscovery::Discover(signerdiscovery::PersistentPorts(node));
+        const auto result = signerdiscovery::Discover(signerdiscovery::PersistentCallbacks(node));
         QCOMPARE(node.calls.executeRpc.load(), 1); QCOMPARE(node.calls.forceSetting.load(), 0);
         if (kind == 0) { QCOMPARE(result.error, Error::None); QCOMPARE(result.devices.size(), size_t{1}); QCOMPARE(result.devices.front().fingerprint, QStringLiteral("abcd0123")); QVERIFY(result.devices.front().id.endsWith(":abcd0123")); }
         else if (kind == 1) { QCOMPARE(result.error, Error::Backend); QCOMPARE(result.message, QStringLiteral("Unlock using promptpin then sendpin.")); }
@@ -257,7 +257,7 @@ private Q_SLOTS:
         const char* argv[]{"signer-test", literal.c_str()}; std::string error; QVERIFY(args.ParseParameters(2, argv, error));
         MockNode node; node.SetPersistentSetting("signer", std::string{"/missing/persistent-command"});
         node.execute_rpc_fn = [](const auto&, const auto&, const auto&) { UniValue result; if (!result.read(R"({"signers":[{"fingerprint":"00000001","name":"CLI signer"}]})")) throw std::runtime_error("Bad fixture"); return result; };
-        auto ports = signerdiscovery::PublicPorts(node, args);
+        auto ports = signerdiscovery::PublicCallbacks(node, args);
         QCOMPARE(ports.configuration().command, disabled ? QString{} : Executable()); QVERIFY(!ports.configuration().editable);
         const auto result = signerdiscovery::Discover(ports);
         QCOMPARE(result.error, disabled ? Error::Unconfigured : Error::None); QCOMPARE(node.calls.executeRpc.load(), disabled ? 0 : 1);
@@ -267,8 +267,8 @@ private Q_SLOTS:
         QCOMPARE(node.getPersistentSetting("signer").get_str(), std::string{"/missing/persistent-command"});
     }
     void invalidEffectiveExecutableNeverReachesTheProcess() {
-        MockNode node; node.SetPersistentSetting("signer", std::string{"this-signer-executable-does-not-exist-r15"});
-        const auto result = signerdiscovery::Discover(signerdiscovery::PersistentPorts(node));
+        MockNode node; node.SetPersistentSetting("signer", std::string{"this-signer-executable-does-not-exist"});
+        const auto result = signerdiscovery::Discover(signerdiscovery::PersistentCallbacks(node));
         QCOMPARE(result.error, Error::InvalidPath); QCOMPARE(node.calls.executeRpc.load(), 0); QCOMPARE(node.calls.forceSetting.load(), 0);
     }
     void successfulPersistenceSurvivesRuntimeOverrideFailure_data() {
@@ -280,7 +280,7 @@ private Q_SLOTS:
         args.ForceSetArg("-datadir", directory.path().toStdString()); args.ForceSetArg("-settings", path.toStdString()); args.SelectConfigNetwork("regtest");
         MockNode node; node.get_persistent_setting_fn = [&](const auto& name) { return args.GetPersistentSetting(name); };
         node.force_setting_fn = [nonstandard](const auto&, const auto&) { if (nonstandard) throw 7; throw std::runtime_error("Runtime override failed after persistence"); };
-        auto ports = signerdiscovery::PublicPorts(node, args);
+        auto ports = signerdiscovery::PublicCallbacks(node, args);
         const auto result = ports.save(Executable());
         QVERIFY(result.persisted); QCOMPARE(result.error, Error::Persistence); QVERIFY(result.message.contains("was saved"));
         QCOMPARE(args.GetPersistentSetting("signer").get_str(), Executable().toStdString());
@@ -297,7 +297,7 @@ private Q_SLOTS:
         QCOMPARE(node.calls.forceSetting.load(), 2);
     }
     void configurationChangingInsideTheProcessDiscardsItsIdentity() {
-        signerdiscovery::Ports ports; auto result = Healthy();
+        signerdiscovery::Callbacks ports; auto result = Healthy();
         ports.configuration = [&] { return result.configuration; };
         ports.enumerate = [&](const auto&) { auto old = result.devices; result = Healthy("config-b", "00000002"); return old; };
         const auto actual = signerdiscovery::Discover(ports); QCOMPARE(actual.error, Error::ConfigurationChanged);
@@ -305,7 +305,7 @@ private Q_SLOTS:
     }
     void closeWhileConfigurationIsHeldRetainsItsEffectAndDrain() {
         Fixture f; f.model->refresh(); QVERIFY(f.settle()); f.model->editPath(Executable() + " --new"); QVERIFY(f.model->apply());
-        auto held = f.worker.take(Lane::Core); QVERIFY(held);
+        auto held = f.worker.take(Queue::Core); QVERIFY(held);
         f.model->close(); while (f.publish()) {} QVERIFY(!f.model->drained()); QCOMPARE(f.writes, 0);
         held(); QVERIFY(f.settle());
         QCOMPARE(f.writes, 1); QVERIFY(f.model->drained()); QVERIFY(!f.model->pending());
@@ -316,8 +316,8 @@ private Q_SLOTS:
     void changedSignerVersionRejectsQueuedCreationBeforeCoreEntry() {
         QFETCH(int, change); Fixture f; f.model->refresh(); QVERIFY(f.settle());
         walletcreation::Request request; request.kind = walletcreation::Kind::ExternalSigner;
-        request.signer.version = f.model->versionGate(); request.signer.admitted_version = f.model->admissionVersion();
-        QVERIFY(request.signer.admitted_version);
+        request.signer.version = f.model->versionGate(); request.signer.accepted_version = f.model->startVersion();
+        QVERIFY(request.signer.accepted_version);
         MockNode node;
         ManualStartupExecution native;
         std::optional<walletcreation::NativeResult> result;
@@ -328,7 +328,7 @@ private Q_SLOTS:
         if (change == 0) f.model->refresh();
         else if (change == 1) { f.model->editPath(Executable() + " --changed"); QVERIFY(f.model->apply()); }
         else f.model->close();
-        QVERIFY(native.step(Lane::Core));
+        QVERIFY(native.step(Queue::Core));
         QVERIFY(result);
         QVERIFY(!result->effect_started); QVERIFY(!result->created); QVERIFY(!result->uncertain); QVERIFY(!wallet);
         QVERIFY(result->error.contains("configuration changed")); QCOMPARE(node.calls.walletLoader.load(), 0); QVERIFY(native.quiescent());
@@ -336,8 +336,8 @@ private Q_SLOTS:
     void sharedExecutorSeparatesSettingsFromDiscoveryAndWaitsForTheProcess()
     {
         execution::Executor executor{execution::Executor::Config{}};
-        auto core = executor.makeQueue(Lane::Core);
-        auto signer = executor.makeQueue(Lane::Utility, execution::UtilityWorker::Signer);
+        auto core = executor.makeQueue(Queue::Core);
+        auto signer = executor.makeQueue(Queue::Utility, execution::UtilityWorker::Signer);
         std::atomic<QThread*> core_thread{nullptr}, signer_thread{nullptr}, enumeration_thread{nullptr}, save_thread{nullptr};
         QVERIFY(core.post([&] { core_thread = QThread::currentThread(); }));
         QVERIFY(signer.post([&] { signer_thread = QThread::currentThread(); }));
@@ -349,17 +349,17 @@ private Q_SLOTS:
         std::atomic_int enumerations{0};
         SignerDiscoveryModel::Services services;
         services.executor = &executor;
-        services.ports.configuration = [&] {
+        services.callbacks.configuration = [&] {
             auto configuration = Healthy().configuration;
             if (settings_saved.load()) configuration.command = command;
             return configuration;
         };
-        services.ports.enumerate = [&](const auto&) {
+        services.callbacks.enumerate = [&](const auto&) {
             enumeration_thread = QThread::currentThread();
             if (++enumerations == 1) release.acquire();
             return Healthy().devices;
         };
-        services.ports.save = [&](const QString& value) {
+        services.callbacks.save = [&](const QString& value) {
             save_thread = QThread::currentThread();
             auto result = Healthy();
             result.configuration.command = value;
@@ -396,8 +396,8 @@ private Q_SLOTS:
         execution::Executor executor{execution::Executor::Config{}};
         SignerDiscoveryModel::Services services;
         services.executor = &executor;
-        services.ports.configuration = [&] { native_config = QThread::currentThread() != gui; return Healthy().configuration; };
-        services.ports.enumerate = [&](const auto&) { native_process = QThread::currentThread() != gui; return Healthy().devices; };
+        services.callbacks.configuration = [&] { native_config = QThread::currentThread() != gui; return Healthy().configuration; };
+        services.callbacks.enumerate = [&](const auto&) { native_process = QThread::currentThread() != gui; return Healthy().devices; };
         SignerDiscoveryModel model{std::move(services)}; model.refresh(); QTRY_VERIFY(model.fresh());
         QVERIFY(native_config.load()); QVERIFY(native_process.load()); model.close(); QTRY_VERIFY(model.drained());
     }

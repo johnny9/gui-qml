@@ -25,7 +25,6 @@ class SignerDiscoveryModel final : public QAbstractListModel {
     Q_PROPERTY(ReaderPhase phase READ phase NOTIFY changed)
     Q_PROPERTY(bool fresh READ fresh NOTIFY changed)
     Q_PROPERTY(bool pending READ pending NOTIFY changed)
-    Q_PROPERTY(bool invocationActive READ invocationActive NOTIFY changed)
     Q_PROPERTY(bool canRefresh READ canRefresh NOTIFY changed)
     Q_PROPERTY(bool canApply READ canApply NOTIFY changed)
     Q_PROPERTY(bool editable READ editable NOTIFY changed)
@@ -34,12 +33,10 @@ class SignerDiscoveryModel final : public QAbstractListModel {
     Q_PROPERTY(bool lastSavePersisted READ lastSavePersisted NOTIFY changed)
     Q_PROPERTY(QString editedPath READ editedPath NOTIFY editedChanged)
     Q_PROPERTY(QString effectivePath READ effectivePath NOTIFY changed)
-    Q_PROPERTY(QString effectiveConfigurationId READ effectiveConfigurationId NOTIFY changed)
     Q_PROPERTY(QString configurationSource READ configurationSource NOTIFY changed)
     Q_PROPERTY(QString uniqueSignerId READ uniqueSignerId NOTIFY changed)
     Q_PROPERTY(QString uniqueSignerName READ uniqueSignerName NOTIFY changed)
     Q_PROPERTY(QString suggestedWalletName READ suggestedWalletName NOTIFY changed)
-    Q_PROPERTY(int deviceCount READ deviceCount NOTIFY changed)
     Q_PROPERTY(SignerDiscoveryError error READ error NOTIFY changed)
     Q_PROPERTY(SignerDiscoveryError editError READ editError NOTIFY editedChanged)
 public:
@@ -50,12 +47,12 @@ public:
     struct Services {
         std::function<void(std::function<void()>)> discovery_post;
         std::function<void(std::function<void()>)> configuration_post;
-        signerdiscovery::Ports ports;
+        signerdiscovery::Callbacks callbacks;
         // Deadline transport only; the callback enqueues a Domain decision.
         std::function<void(std::chrono::milliseconds, std::function<void()>)> arm;
         std::function<void()> stop;
-        // Physical retirement is independent of held/lost view publication.
-        std::function<void(std::function<void()>)> retire;
+        // Physical cleanup is independent of held/lost view update.
+        std::function<void(std::function<void()>)> dispose;
         execution::Executor* executor{nullptr};
     };
     explicit SignerDiscoveryModel(Services services, QObject* parent = nullptr);
@@ -69,7 +66,7 @@ public:
     bool invocationActive() const { return m_invocation; }
     bool canRefresh() const { return !m_closed && !m_saving && !m_invocation; }
     bool canApply() const { return !m_closed && !m_saving && !m_save_unknown && m_configuration_known && editable() && m_edited != m_effective; }
-    bool editable() const { return m_editable && m_services.ports.available; }
+    bool editable() const { return m_editable && m_services.callbacks.available; }
     bool configurationKnown() const { return m_configuration_known; }
     bool saving() const { return m_saving; }
     bool lastSavePersisted() const { return m_last_save_persisted; }
@@ -84,13 +81,13 @@ public:
     SignerDiscoveryError error() const { return m_error; }
     SignerDiscoveryError editError() const { return m_edit_error; }
     Q_INVOKABLE void editPath(const QString& text);
-    Q_INVOKABLE void discardChanges();
+    void discardChanges();
     Q_INVOKABLE bool apply();
     Q_INVOKABLE void refresh();
     void close();
     bool drained() const { return m_drained; }
     std::shared_ptr<const std::atomic<quint64>> versionGate() const { return m_version_gate; }
-    quint64 admissionVersion() const { return m_version_gate->load(); }
+    quint64 startVersion() const { return m_version_gate->load(); }
 Q_SIGNALS:
     void changed();
     void editedChanged();
@@ -109,7 +106,7 @@ private:
     std::shared_ptr<QObject> m_bridge;
     std::shared_ptr<signerdiscovery::Reader> m_reader;
     std::shared_ptr<signerdiscovery::Reader> m_configuration_reader;
-    std::shared_ptr<execution::OwnedCommand<signerdiscovery::Result>> m_save;
+    std::shared_ptr<execution::AsyncCommand<signerdiscovery::Result>> m_save;
     struct ConfigurationDrain { std::function<void()> notify; ~ConfigurationDrain(); };
     std::shared_ptr<ConfigurationDrain> m_configuration_drain;
     std::vector<signerdiscovery::Device> m_devices;

@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/executor.h>
-#include <qml/ownedwork.h>
+#include <qml/taskledger.h>
 #include <qml/snapshotquery.h>
 #include <qml/retainedvalue.h>
 #include <qml/asyncjoin.h>
@@ -48,13 +48,13 @@ private Q_SLOTS:
         using namespace execution;
         const auto executor = std::make_shared<Executor>(Executor::Config{});
         const auto values = std::make_shared<ValueCleanupQueue>(
-            std::make_shared<SerialQueue>(executor->makeQueue(Lane::Utility)));
+            std::make_shared<SerialQueue>(executor->makeQueue(Queue::Utility)));
         const auto gui = QThread::currentThread();
         const auto retired_off_gui = std::make_shared<std::atomic_bool>(false);
         auto held = values->hold([retired_off_gui, gui] { *retired_off_gui = QThread::currentThread() != gui; });
         QVERIFY(held);
         if (routed) {
-            auto core = executor->makeQueue(Lane::Core);
+            auto core = executor->makeQueue(Queue::Core);
             auto ran = std::make_shared<QSemaphore>();
             QVERIFY(core.post([ran] { ran->release(); }));
             QVERIFY(ran->tryAcquire(1, TIMEOUT));
@@ -76,9 +76,9 @@ private Q_SLOTS:
     {
         using namespace execution;
         const auto executor = std::make_shared<Executor>(Executor::Config{});
-        auto rpc = executor->makeQueue(Lane::Rpc);
-        auto core = executor->makeQueue(Lane::Core);
-        const auto outcome = std::make_shared<SerialQueue>(executor->makeQueue(Lane::Utility));
+        auto rpc = executor->makeQueue(Queue::Rpc);
+        auto core = executor->makeQueue(Queue::Core);
+        const auto outcome = std::make_shared<SerialQueue>(executor->makeQueue(Queue::Utility));
         const auto gate = std::make_shared<Gate>();
         const auto release = qScopeGuard([gate] { gate->release.release(); });
         struct Probe {
@@ -116,9 +116,9 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto utility = executor.makeQueue(Lane::Utility);
+        auto utility = executor.makeQueue(Queue::Utility);
         const auto values = std::make_shared<ValueCleanupQueue>(
-            std::make_shared<SerialQueue>(executor.makeQueue(Lane::Utility)));
+            std::make_shared<SerialQueue>(executor.makeQueue(Queue::Utility)));
         const auto gui = QThread::currentThread();
         struct Value {
             QThread* gui;
@@ -126,7 +126,7 @@ private Q_SLOTS:
             ~Value() { destroyed_off_gui = QThread::currentThread() != gui; }
         };
         std::atomic_bool destroyed_off_gui{false};
-        auto owner = std::make_unique<OwnedWork>(executor);
+        auto owner = std::make_unique<TaskLedger>(executor);
         const auto stop = qScopeGuard([&] {
             owner.reset();
             executor.stopAndJoin();
@@ -155,15 +155,15 @@ private Q_SLOTS:
     {
         using namespace execution;
         const auto executor = std::make_shared<Executor>(Executor::Config{});
-        auto core = executor->makeQueue(Lane::Core);
-        auto priority = executor->makeQueue(Lane::Priority);
-        const auto utility = std::make_shared<SerialQueue>(executor->makeQueue(Lane::Utility));
+        auto core = executor->makeQueue(Queue::Core);
+        auto priority = executor->makeQueue(Queue::Priority);
+        const auto utility = std::make_shared<SerialQueue>(executor->makeQueue(Queue::Utility));
         const auto gate = std::make_shared<Gate>();
         const auto release = qScopeGuard([gate] { gate->release.release(); });
         struct Probe {
             std::atomic<QThread*> core{nullptr}, priority{nullptr}, utility{nullptr};
             std::atomic_int written{0}, consumed{0};
-            QSemaphore interrupted, retired;
+            QSemaphore interrupted, disposed;
         };
         const auto probe = std::make_shared<Probe>();
         QVERIFY(core.post([gate, probe, utility] {
@@ -182,10 +182,10 @@ private Q_SLOTS:
         }));
         QVERIFY(utility->post([probe] {
             probe->utility = QThread::currentThread();
-            probe->retired.release();
+            probe->disposed.release();
         }));
         QVERIFY(probe->interrupted.tryAcquire(1, TIMEOUT));
-        QVERIFY(probe->retired.tryAcquire(1, TIMEOUT));
+        QVERIFY(probe->disposed.tryAcquire(1, TIMEOUT));
         QCOMPARE(probe->written.load(), 0);
         const auto gui = QThread::currentThread();
         for (auto* worker : {probe->core.load(), probe->priority.load(), probe->utility.load()}) {
@@ -212,14 +212,14 @@ private Q_SLOTS:
     {
         using namespace execution;
         const auto executor = std::make_shared<Executor>(Executor::Config{});
-        const auto core = std::make_shared<SerialQueue>(executor->makeQueue(Lane::Core));
-        auto priority = executor->makeQueue(Lane::Priority);
+        const auto core = std::make_shared<SerialQueue>(executor->makeQueue(Queue::Core));
+        auto priority = executor->makeQueue(Queue::Priority);
         const auto values = std::make_shared<ValueCleanupQueue>(core);
         const auto gate = std::make_shared<Gate>();
         const auto release = qScopeGuard([gate] { gate->release.release(); });
         struct Probe {
             std::atomic<QThread*> core{nullptr}, cleanup{nullptr}, priority{nullptr};
-            std::atomic_int retired{0};
+            std::atomic_int disposed{0};
             QSemaphore read, interrupted;
         };
         const auto probe = std::make_shared<Probe>();
@@ -232,7 +232,7 @@ private Q_SLOTS:
             probe->cleanup = QThread::currentThread();
             gate->entered.release();
             gate->release.acquire();
-            ++probe->retired;
+            ++probe->disposed;
         });
         QVERIFY(held);
         held.reset();
@@ -252,20 +252,20 @@ private Q_SLOTS:
         QTimer::singleShot(0, &receiver, [&] { heartbeat = true; });
         QTRY_VERIFY(heartbeat);
         QVERIFY(!drained);
-        QCOMPARE(probe->retired.load(), 0);
+        QCOMPARE(probe->disposed.load(), 0);
         gate->release.release();
         QTRY_VERIFY(drained);
-        QCOMPARE(probe->retired.load(), 1);
+        QCOMPARE(probe->disposed.load(), 1);
     }
     void routedOwningOutcomeSurvivesDestroyedGuiOwner()
     {
         using namespace execution;
         auto executor = std::make_shared<Executor>(Executor::Config{});
-        auto core = executor->makeQueue(Lane::Core);
-        const auto utility = std::make_shared<SerialQueue>(executor->makeQueue(Lane::Utility));
+        auto core = executor->makeQueue(Queue::Core);
+        const auto utility = std::make_shared<SerialQueue>(executor->makeQueue(Queue::Utility));
         auto observer = std::make_unique<QObject>();
         const QPointer<QObject> view{observer.get()};
-        const auto post = presentation::QueuedPost();
+        const auto post = guithread::QueuedPost();
         const auto publications = std::make_shared<int>(0);
         auto gate = std::make_shared<Gate>();
         const auto release = qScopeGuard([gate] { gate->release.release(); });
@@ -315,13 +315,13 @@ private Q_SLOTS:
     void domainCompletionDoesNotNeedGuiTurn() {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        OwnedWork owner{executor};
+        TaskLedger owner{executor};
         auto post = owner.queuePost();
         struct Probe { QSemaphore completed; std::atomic_bool worker_ok{false}, completion_ok{false}; };
         const auto probe = std::make_shared<Probe>();
-        bool admitted{false};
+        bool started{false};
         std::thread submitter{[&] {
-            admitted = post(Lane::Domain, MakeTask([probe] {
+            started = post(Queue::Domain, MakeTask([probe] {
                 probe->worker_ok = QThread::currentThread() != qApp->thread();
                 return 17;
             }, [probe](int value) {
@@ -330,7 +330,7 @@ private Q_SLOTS:
             }, {}));
         }};
         submitter.join();
-        QVERIFY(admitted);
+        QVERIFY(started);
         QVERIFY(probe->completed.tryAcquire(1, TIMEOUT));
         QVERIFY(probe->worker_ok);
         QVERIFY(probe->completion_ok);
@@ -340,12 +340,12 @@ private Q_SLOTS:
     void acceptedDomainOutcomeSurvivesOwnerDestruction() {
         using namespace execution;
         auto executor = std::make_shared<Executor>(Executor::Config{});
-        auto owner = std::make_unique<OwnedWork>(*executor);
+        auto owner = std::make_unique<TaskLedger>(*executor);
         auto post = owner->queuePost();
         auto gate = std::make_shared<Gate>();
         const auto release = qScopeGuard([gate] { gate->release.release(); });
         const auto consumed = std::make_shared<std::atomic_int>(0);
-        QVERIFY(post(Lane::Domain, MakeTask([gate] {
+        QVERIFY(post(Queue::Domain, MakeTask([gate] {
             gate->entered.release();
             gate->release.acquire();
             return 3;
@@ -516,7 +516,7 @@ void BackendExecutorTests::finalDrainIncludesDestroyedValueOwners()
     auto gate = std::make_shared<Gate>();
     const auto finished = std::make_shared<std::atomic_bool>(false);
     auto executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-    auto queue = std::make_unique<execution::SerialQueue>(executor->makeQueue(execution::Lane::Utility));
+    auto queue = std::make_unique<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility));
     const auto release = qScopeGuard([gate] { gate->release.release(); });
     QVERIFY(queue->post([gate, finished] {
         gate->entered.release();
@@ -547,7 +547,7 @@ void BackendExecutorTests::finalDrainIncludesDestroyedValueOwners()
 void BackendExecutorTests::serialWorkPublishesOwnedResultsOnGui()
 {
     execution::Executor executor{execution::Executor::Config{}};
-    execution::OwnedWork owner{executor};
+    execution::TaskLedger owner{executor};
     const auto gui_thread = QThread::currentThread();
     auto sequence = std::make_shared<std::vector<int>>();
     std::vector<int> results;
@@ -576,7 +576,7 @@ void BackendExecutorTests::serialWorkPublishesOwnedResultsOnGui()
 void BackendExecutorTests::failureDoesNotStopLaterCommands()
 {
     execution::Executor executor{execution::Executor::Config{}};
-    execution::OwnedWork owner{executor};
+    execution::TaskLedger owner{executor};
     bool failed{false};
     bool succeeded{false};
     bool wrong_completion{false};
@@ -600,8 +600,8 @@ void BackendExecutorTests::failureDoesNotStopLaterCommands()
 void BackendExecutorTests::receiverDestructionDiscardsCompletion()
 {
     execution::Executor executor{execution::Executor::Config{}};
-    execution::OwnedWork successor{executor};
-    auto receiver = std::make_unique<execution::OwnedWork>(executor);
+    execution::TaskLedger successor{executor};
+    auto receiver = std::make_unique<execution::TaskLedger>(executor);
     auto gate = std::make_shared<Gate>();
     const auto unblock = qScopeGuard([gate] { gate->release.release(); });
     bool called{false};
@@ -625,7 +625,7 @@ void BackendExecutorTests::receiverDestructionDiscardsCompletion()
 void BackendExecutorTests::shutdownDrainsWithoutWaitingAndDiscardsResults()
 {
     execution::Executor executor{execution::Executor::Config{}};
-    execution::OwnedWork owner{executor};
+    execution::TaskLedger owner{executor};
     auto gate = std::make_shared<Gate>();
     const auto unblock = qScopeGuard([gate] { gate->release.release(); });
     auto commands = std::make_shared<std::atomic<int>>(0);
@@ -655,7 +655,7 @@ void BackendExecutorTests::shutdownDrainsWithoutWaitingAndDiscardsResults()
 void BackendExecutorTests::destructionReleasesBackendCapturesOnWorker()
 {
     execution::Executor executor{execution::Executor::Config{}};
-    auto owner = std::make_unique<execution::OwnedWork>(executor);
+    auto owner = std::make_unique<execution::TaskLedger>(executor);
     auto gate = std::make_shared<Gate>();
     const auto unblock = qScopeGuard([gate] { gate->release.release(); });
     const auto gui_thread = QThread::currentThread();
@@ -688,7 +688,7 @@ void BackendExecutorTests::discardedOwningResultIsDestroyedOnWorker()
 {
     for (const bool shutdown : {false, true}) {
         execution::Executor executor{execution::Executor::Config{}};
-        auto owner = std::make_unique<execution::OwnedWork>(executor);
+        auto owner = std::make_unique<execution::TaskLedger>(executor);
         auto gate = std::make_shared<Gate>();
         const auto unblock = qScopeGuard([gate] { gate->release.release(); });
         auto destroyed = std::make_shared<std::atomic_bool>(false);
@@ -715,7 +715,7 @@ void BackendExecutorTests::completionCanDestroyExecutor()
 {
     for (bool fail : {false, true}) {
         auto executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        auto owner = std::make_unique<execution::OwnedWork>(*executor);
+        auto owner = std::make_unique<execution::TaskLedger>(*executor);
         bool completed{false};
         const auto destroy_owner = [&] {
             owner->whenQueuesDrained(JoinThreadAfterDrain([worker = executor] { worker->stopAndJoin(); }, this, [] {}));
@@ -740,7 +740,7 @@ void BackendExecutorTests::ownerDestructionAfterResultOrException()
 {
     for (int attempt = 0; attempt < 32; ++attempt) {
         auto executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        auto owner = std::make_unique<execution::OwnedWork>(*executor);
+        auto owner = std::make_unique<execution::TaskLedger>(*executor);
         bool completed{false};
         const bool fail = attempt % 2;
         QVERIFY(owner->submit([fail] {
@@ -760,11 +760,11 @@ void BackendExecutorTests::taskOutcomesAreDeliveredOnGui()
 {
     using namespace execution;
     Executor executor{Executor::Config{}};
-    OwnedWork owner{executor};
+    TaskLedger owner{executor};
     const auto send = owner.queuePost();
     const auto gui_thread = QThread::currentThread();
     const auto worker_thread = std::make_shared<std::atomic<QThread*>>(nullptr);
-    const auto post = presentation::QueuedPost();
+    const auto post = guithread::QueuedPost();
     auto completed = std::make_shared<std::vector<int>>();
     const auto guard = std::make_unique<QObject>();
     const QPointer<QObject> view{guard.get()};
@@ -775,15 +775,15 @@ void BackendExecutorTests::taskOutcomesAreDeliveredOnGui()
             completed->push_back(value);
         });
     };
-    QVERIFY(send(Lane::Core, MakeTask([worker_thread] {
+    QVERIFY(send(Queue::Core, MakeTask([worker_thread] {
         *worker_thread = QThread::currentThread();
         return 42;
     }, [expect](int value) { expect(value == 42 ? 1 : -1); }, {})));
-    QVERIFY(send(Lane::Core, MakeTask([] {}, [expect] { expect(2); }, {})));
-    QVERIFY(send(Lane::Core, MakeTask([value = std::make_unique<int>(7)]() mutable {
+    QVERIFY(send(Queue::Core, MakeTask([] {}, [expect] { expect(2); }, {})));
+    QVERIFY(send(Queue::Core, MakeTask([value = std::make_unique<int>(7)]() mutable {
         return std::move(value);
     }, [expect](std::unique_ptr<int> value) { expect(value && *value == 7 ? 3 : -3); }, {})));
-    QVERIFY(send(Lane::Core, MakeTask([]() -> int { throw std::runtime_error{"backend error"}; },
+    QVERIFY(send(Queue::Core, MakeTask([]() -> int { throw std::runtime_error{"backend error"}; },
         [expect](int) { expect(-4); }, [expect](std::exception_ptr error) {
             try { std::rethrow_exception(error); }
             catch (const std::runtime_error& failure) { expect(std::string_view{failure.what()} == "backend error" ? 4 : -4); }
@@ -813,7 +813,7 @@ void BackendExecutorTests::queuedTaskCancellationSkipsWork()
     QFETCH(bool, destroy_executor);
     using namespace execution;
     auto executor = std::make_shared<Executor>(Executor::Config{});
-    const auto core = std::make_shared<SerialQueue>(executor->makeQueue(Lane::Core));
+    const auto core = std::make_shared<SerialQueue>(executor->makeQueue(Queue::Core));
     auto gate = std::make_shared<Gate>();
     const auto unblock = qScopeGuard([gate] { gate->release.release(); });
     QVERIFY(core->post([gate] { gate->entered.release(); gate->release.acquire(); }));
@@ -873,7 +873,7 @@ void BackendExecutorTests::runningTaskCancellation()
     QFETCH(bool, fail);
     using namespace execution;
     Executor executor{Executor::Config{}};
-    OwnedWork owner{executor};
+    TaskLedger owner{executor};
     auto gate = std::make_shared<Gate>();
     const auto unblock = qScopeGuard([gate] { gate->release.release(); });
     auto effects = std::make_shared<std::atomic_int>(0);
@@ -917,12 +917,12 @@ void BackendExecutorTests::cancellationAfterWorkFinishesKeepsOutcome()
 {
     using namespace execution;
     Executor executor{Executor::Config{}};
-    auto core = executor.makeQueue(Lane::Core);
+    auto core = executor.makeQueue(Queue::Core);
     auto observer = std::make_unique<QObject>();
     const QPointer<QObject> view{observer.get()};
-    const auto post = presentation::QueuedPost();
+    const auto post = guithread::QueuedPost();
     const auto completions = std::make_shared<int>(0);
-    const auto command = std::make_shared<OwnedCommand<int>>([view, post, completions] {
+    const auto command = std::make_shared<AsyncCommand<int>>([view, post, completions] {
         post([view, completions] { if (view) ++*completions; });
     });
     QVERIFY(command->startWith([&core](auto done, auto failed) {
@@ -956,8 +956,8 @@ void BackendExecutorTests::rejectedTaskCompletesAsynchronously()
 {
     QFETCH(bool, already_drained);
     using namespace execution;
-    Executor executor{[](Lane, UtilityWorker, auto) { return false; }};
-    OwnedWork owner{executor};
+    Executor executor{[](Queue, UtilityWorker, auto) { return false; }};
+    TaskLedger owner{executor};
     if (already_drained) executor.stopAndJoin();
     const auto ran = std::make_shared<std::atomic_bool>(false);
     int completions{0};
@@ -976,15 +976,15 @@ void BackendExecutorTests::taskShutdownPreservesOutcomesAndCleanup()
 {
     using namespace execution;
     auto executor = std::make_shared<Executor>(Executor::Config{});
-    auto core = executor->makeQueue(Lane::Core);
-    const auto utility = std::make_shared<SerialQueue>(executor->makeQueue(Lane::Utility));
+    auto core = executor->makeQueue(Queue::Core);
+    const auto utility = std::make_shared<SerialQueue>(executor->makeQueue(Queue::Utility));
     auto gate = std::make_shared<Gate>();
     const auto unblock = qScopeGuard([gate] { gate->release.release(); });
     const auto effects = std::make_shared<std::atomic_int>(0);
     const auto completed = std::make_shared<std::vector<int>>();
     QObject receiver;
     const QPointer<QObject> view{&receiver};
-    const auto post = presentation::QueuedPost();
+    const auto post = guithread::QueuedPost();
     const auto enqueue = [&](std::function<int()> work) {
         return core.post([utility, work = std::move(work), post, view, completed] {
             const int result = work();
@@ -1000,7 +1000,7 @@ void BackendExecutorTests::taskShutdownPreservesOutcomesAndCleanup()
         return 1;
     }));
     QVERIFY(enqueue([effects] { ++*effects; return 2; }));
-    OwnedWork owner{*executor};
+    TaskLedger owner{*executor};
     bool view_called{false};
     QVERIFY(owner.submit([effects] { ++*effects; return 3; }, [&](int) { view_called = true; },
         [](std::exception_ptr) { QFAIL("An accepted operation failed"); }));
@@ -1025,15 +1025,15 @@ void BackendExecutorTests::taskCompletionSurvivesExecutorDestruction()
 {
     using namespace execution;
     auto executor = std::make_shared<Executor>(Executor::Config{});
-    auto owner = std::make_unique<OwnedWork>(*executor);
+    auto owner = std::make_unique<TaskLedger>(*executor);
     const auto enqueue = owner->queuePost();
     const auto gate = std::make_shared<Gate>();
     const auto unblock = qScopeGuard([gate] { gate->release.release(); });
-    const auto post = presentation::QueuedPost();
+    const auto post = guithread::QueuedPost();
     QObject receiver;
     const QPointer<QObject> view{&receiver};
     auto completions = std::make_shared<int>(0);
-    QVERIFY(enqueue(Lane::Core, MakeTask([gate] {
+    QVERIFY(enqueue(Queue::Core, MakeTask([gate] {
         gate->entered.release();
         gate->release.acquire();
         return 42;
@@ -1065,7 +1065,7 @@ void BackendExecutorTests::taskCompletionCanDestroyOwners()
     using namespace execution;
     for (const bool fail : {false, true}) {
         auto executor = std::make_shared<Executor>(Executor::Config{});
-        auto owner = std::make_unique<OwnedWork>(*executor);
+        auto owner = std::make_unique<TaskLedger>(*executor);
         auto receiver = std::make_unique<QObject>();
         int completions{0};
         const auto finish = [&] {
@@ -1110,10 +1110,10 @@ void BackendExecutorTests::taskDrainWaitsForCompletionCleanup()
     QFETCH(bool, bounded);
     using namespace execution;
     auto executor = std::make_shared<Executor>(Executor::Config{});
-    auto retire = std::make_shared<SerialQueue>(executor->makeQueue(Lane::Utility));
-    auto probe = bounded ? executor->makeQueue(Lane::Core) : executor->makeQueue(Lane::Utility);
-    const auto values = std::make_shared<ValueCleanupQueue>(retire);
-    auto owner = std::make_unique<OwnedWork>(*executor);
+    auto dispose = std::make_shared<SerialQueue>(executor->makeQueue(Queue::Utility));
+    auto probe = bounded ? executor->makeQueue(Queue::Core) : executor->makeQueue(Queue::Utility);
+    const auto values = std::make_shared<ValueCleanupQueue>(dispose);
+    auto owner = std::make_unique<TaskLedger>(*executor);
     const auto gui = QThread::currentThread();
     struct State {
         std::atomic_bool result_off_gui{false}, completion_on_gui{false}, completion_released{false};
@@ -1181,7 +1181,7 @@ void BackendExecutorTests::discardedTaskResultIsDestroyedOnWorker()
     QFETCH(bool, destroy_executor);
     using namespace execution;
     auto executor = std::make_shared<Executor>(Executor::Config{});
-    auto owner = std::make_unique<OwnedWork>(*executor);
+    auto owner = std::make_unique<TaskLedger>(*executor);
     auto gate = std::make_shared<Gate>();
     const auto unblock = qScopeGuard([gate] { gate->release.release(); });
     const auto destroyed_on_worker = std::make_shared<std::atomic_bool>(false);
@@ -1224,7 +1224,7 @@ void BackendExecutorTests::drainCallbacksAreQueuedAndLifetimeGuarded()
     QFETCH(bool, bounded);
     using namespace execution;
     auto executor = std::make_shared<Executor>(Executor::Config{});
-    auto queue = executor->makeQueue(bounded ? Lane::Core : Lane::Utility);
+    auto queue = executor->makeQueue(bounded ? Queue::Core : Queue::Utility);
     const auto completed = std::make_shared<std::atomic_bool>(false);
     QVERIFY(queue.post([completed] { *completed = true; }));
     QObject receiver;
@@ -1259,8 +1259,8 @@ void BackendExecutorTests::groupedDrainWaitsForIndependentCoreAndOwnedTask()
 {
     using namespace execution;
     auto executor = std::make_shared<Executor>(Executor::Config{});
-    auto core = executor->makeQueue(Lane::Core);
-    auto utility = executor->makeQueue(Lane::Utility);
+    auto core = executor->makeQueue(Queue::Core);
+    auto utility = executor->makeQueue(Queue::Utility);
     const auto gate = std::make_shared<Gate>();
     const auto unblock = qScopeGuard([gate] { gate->release.release(); });
     const auto consumed = std::make_shared<std::atomic_int>(0);
@@ -1270,7 +1270,7 @@ void BackendExecutorTests::groupedDrainWaitsForIndependentCoreAndOwnedTask()
         *consumed = 17;
     }));
     QVERIFY(gate->entered.tryAcquire(1, TIMEOUT));
-    const auto post = presentation::QueuedPost();
+    const auto post = guithread::QueuedPost();
     QObject receiver;
     const auto completions = std::make_shared<int>(0);
     QVERIFY(utility.post([post, view = QPointer<QObject>{&receiver}, completions] {

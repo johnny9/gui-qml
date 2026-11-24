@@ -880,7 +880,7 @@ private Q_SLOTS:
         WorkWallet wallet;
         wallet.keys_disabled = true; wallet.external_signer = external_signer; wallet.owned_inputs = true;
         const auto result = psbtwork::PrepareReview(wallet, source, {});
-        QCOMPARE(result.disposition, psbtwork::ImportResult::Disposition::Review);
+        QCOMPARE(result.status, psbtwork::ImportResult::Status::Review);
         QVERIFY(result.review); QVERIFY(result.document);
         QCOMPARE(result.review->can_send, external_signer); QCOMPARE(result.key_can_send, external_signer);
         QVERIFY(result.can_commit_complete); QVERIFY(!result.key_can_broadcast);
@@ -1056,7 +1056,7 @@ private Q_SLOTS:
         QCOMPARE(Bytes(*source), original);
         QCOMPARE(wallet.sign_calls, 0);
         QCOMPARE(wallet.unlock_calls, 0);
-        QCOMPARE(result.disposition, psbtwork::ImportResult::Disposition::Known);
+        QCOMPARE(result.status, psbtwork::ImportResult::Status::Known);
         QCOMPARE(result.txid, QString::fromStdString(recorded->GetHash().ToString()));
         QVERIFY(!result.review);
     }
@@ -1213,7 +1213,7 @@ private Q_SLOTS:
         const auto result = psbtwork::PrepareReview(wallet, source, {});
         QCOMPARE(Bytes(*source), original);
         QCOMPARE(wallet.sign_calls, 0);
-        QCOMPARE(result.disposition, psbtwork::ImportResult::Disposition::Review);
+        QCOMPARE(result.status, psbtwork::ImportResult::Status::Review);
         QVERIFY(result.review);
         QCOMPARE(result.review->recipients.size(), 1);
         QCOMPARE(result.review->recipients.front().amount, CAmount{1'500});
@@ -1251,7 +1251,7 @@ private Q_SLOTS:
         const auto original = Bytes(*source);
         const auto result = psbtwork::PrepareReview(wallet, source, {});
         QCOMPARE(Bytes(*source), original);
-        QVERIFY(result.disposition != psbtwork::ImportResult::Disposition::Review);
+        QVERIFY(result.status != psbtwork::ImportResult::Status::Review);
         QVERIFY(!result.review);
         QVERIFY(!result.message.isEmpty());
         QCOMPARE(wallet.sign_calls, 0);
@@ -1328,9 +1328,9 @@ private Q_SLOTS:
         QCOMPARE(wallet.sign_calls, 0); QCOMPARE(wallet.unlock_calls, 0); QCOMPARE(wallet.lock_calls, 0);
         QCOMPARE(lookups, mode == 17 ? 1 : 0);
         const bool review = mode == 6 || mode == 9 || mode == 10 || (mode >= 13 && mode <= 20 && mode != 18);
-        const auto disposition = mode == 3 ? psbtwork::ImportResult::Disposition::Known
-            : review ? psbtwork::ImportResult::Disposition::Review : psbtwork::ImportResult::Disposition::Unsupported;
-        QCOMPARE(result.disposition, disposition);
+        const auto status = mode == 3 ? psbtwork::ImportResult::Status::Known
+            : review ? psbtwork::ImportResult::Status::Review : psbtwork::ImportResult::Status::Unsupported;
+        QCOMPARE(result.status, status);
         QCOMPARE(wallet.inspect_calls, mode == 0 || mode == 1 || mode == 2 || mode == 3 || mode == 7 || mode == 18 || mode == 21 ? 0 : 1);
         if (mode == 3) {
             QVERIFY(!result.review); QVERIFY(result.message.isEmpty()); QCOMPARE(wallet.inspect_calls,0);
@@ -1355,7 +1355,7 @@ private Q_SLOTS:
             } else if (mode == 20) QCOMPARE(result.message, QStringLiteral("This transaction requires 2 of 2 signatures."));
             else if (mode == 9 || mode == 10 || mode == 14 || mode == 16) QVERIFY(result.message.isEmpty());
             else QCOMPARE(result.message, QStringLiteral("This wallet does not have the keys to sign this transaction."));
-            QVERIFY(!result.review->presentation.empty()); QVERIFY(!result.review->flow.empty());
+            QVERIFY(!result.review->formatted.empty()); QVERIFY(!result.review->flow.empty());
         } else {
             QVERIFY(!result.review); QVERIFY(!result.document);
             QString expected;
@@ -1444,7 +1444,7 @@ private Q_SLOTS:
         QCOMPARE(flow.value(QStringLiteral("feeKnown")).toBool(),fee_known);
         if (fee_known) QCOMPARE(flow.value(QStringLiteral("feeSat")).toLongLong(),qint64{FEE});
         else QVERIFY(!flow.value(QStringLiteral("feeSat")).isValid());
-        QVERIFY(!flow.value(QStringLiteral("presentation")).toMap().empty());
+        QVERIFY(!flow.value(QStringLiteral("summary")).toMap().empty());
     }
 
     void uppercaseCanonicalRecipientIsNotClassifiedAsChange()

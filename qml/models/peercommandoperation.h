@@ -51,10 +51,10 @@ public:
     //! Drops a command that still waits for its confirmation.
     Q_INVOKABLE virtual bool cancel() = 0;
     //! Checks the node again after an uncertain outcome.
-    Q_INVOKABLE virtual bool reconcile() = 0;
+    Q_INVOKABLE virtual bool recheck() = 0;
     Q_INVOKABLE virtual void refresh() = 0;
-    //! Ends this projection's interest; an unconfirmed command is cancelled.
-    Q_INVOKABLE virtual void retire() = 0;
+    //! Ends this snapshot's interest; an unconfirmed command is cancelled.
+    Q_INVOKABLE virtual void close() = 0;
 Q_SIGNALS:
     void changed();
 protected:
@@ -72,17 +72,15 @@ class PeerCommandResult {
     Q_PROPERTY(bool present MEMBER present)
     Q_PROPERTY(bool outcomeKnown MEMBER outcomeKnown)
     Q_PROPERTY(bool mutationAttempted MEMBER mutationAttempted)
-    Q_PROPERTY(bool banApplied MEMBER banApplied)
     Q_PROPERTY(bool disconnectConfirmed MEMBER disconnectConfirmed)
-    Q_PROPERTY(bool observationAvailable MEMBER observationAvailable)
+    Q_PROPERTY(bool statusAvailable MEMBER statusAvailable)
     Q_PROPERTY(bool targetConnected MEMBER targetConnected)
-    Q_PROPERTY(bool banObservationAvailable MEMBER banObservationAvailable)
     Q_PROPERTY(bool targetBanned MEMBER targetBanned)
 public:
     QString operationId, connectionId, nodeIdText, address, errorText, queryError;
     PeerCommandOperation::Outcome outcome{PeerCommandOperation::Outcome::Rejected};
     bool present{false}, outcomeKnown{false}, mutationAttempted{false}, banApplied{false}, disconnectConfirmed{false};
-    bool observationAvailable{false}, targetConnected{false}, banObservationAvailable{false}, targetBanned{false};
+    bool statusAvailable{false}, targetConnected{false}, banStatusAvailable{false}, targetBanned{false};
 };
 Q_DECLARE_METATYPE(PeerCommandResult)
 #endif // BITCOIN_QML_MODELS_PEERCOMMANDOPERATION_H

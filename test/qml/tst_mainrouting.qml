@@ -376,7 +376,7 @@ TestCase {
         // answer is projected. A native menu must not use that interval.
         actions.nodeView.trigger()
         compare(settings.visible, true)
-        tryCompare(settings.navigation.editor, "closeQuestion", true)
+        tryCompare(settings.navigation.editor, "hasClosePrompt", true)
         const original = settings.navigation.editor
         const consent = original.closePrompt
         verify(consent !== null)
@@ -391,7 +391,7 @@ TestCase {
         compare(optionsModel.settingsWritesForTest(), 0)
         compare(actions.nodeView.enabled, false)
         consent.answer(TextEditClosePrompt.KeepEditing)
-        tryCompare(original, "closeQuestion", false)
+        tryCompare(original, "hasClosePrompt", false)
         tryCompare(actions.nodeView, "enabled", true)
         actions.nodeView.trigger()
         if (data.wallet) compare(findChild(window, "blockClockTabButton").checked, true)

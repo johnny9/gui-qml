@@ -7,7 +7,7 @@
 #include <QPointer>
 #include <QQuickTextDocument>
 #include <QString>
-/** Necessary bounded native-text handoff. QTextDocument::toPlainText replaces
+/** Necessary bounded native-text transfer. QTextDocument::toPlainText replaces
  * NBSP with ASCII space; signed messages require the document's real content.
  * Native paragraph boundaries represent entered newlines, not rich formatting.
  */

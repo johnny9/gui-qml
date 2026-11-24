@@ -21,7 +21,7 @@ private Q_SLOTS:
             ~Value() { ++*destroyed; }
         };
         auto destroyed = std::make_shared<std::atomic_int>(0);
-        ownership::AtomicSharedPtr<const Value> slot{std::make_shared<Value>(1, destroyed)};
+        execution::AtomicSharedPtr<const Value> slot{std::make_shared<Value>(1, destroyed)};
         auto held = slot.load(std::memory_order_acquire);
         std::weak_ptr<const Value> original{held};
         std::atomic_bool finished{false};
@@ -44,15 +44,15 @@ private Q_SLOTS:
     void concurrentReadersObserveCompleteImmutablePublications()
     {
         struct Value { int generation;std::vector<int> rows; };
-        ownership::AtomicSharedPtr<const Value> slot;
+        execution::AtomicSharedPtr<const Value> slot;
         std::atomic_bool finished{false}, coherent{true};
-        std::atomic_int observations{0};
+        std::atomic_int reads{0};
         std::thread reader{[&] {
             do {
                 if (const auto value = slot.load(std::memory_order_acquire)) {
                     if (value->rows.size() != 128) coherent = false;
                     for (int entry : value->rows) if (entry != value->generation) coherent = false;
-                    ++observations;
+                    ++reads;
                 }
             } while (!finished.load(std::memory_order_acquire));
         }};
@@ -60,14 +60,14 @@ private Q_SLOTS:
             for (int generation = 1; generation <= 1024; ++generation) {
                 auto value = std::make_shared<Value>();value->generation = generation;value->rows.assign(128, generation);
                 slot.store(std::move(value), std::memory_order_release);
-                if (generation == 1) while (observations.load() == 0) std::this_thread::yield();
+                if (generation == 1) while (reads.load() == 0) std::this_thread::yield();
                 if (generation % 16 == 0) std::this_thread::yield();
             }
             finished.store(true, std::memory_order_release);
         }};
         const bool completed = QTest::qWaitFor([&] { return finished.load(std::memory_order_acquire); });
         publisher.join();reader.join();QVERIFY(completed);
-        QVERIFY(coherent.load());QVERIFY(observations.load() > 0);
+        QVERIFY(coherent.load());QVERIFY(reads.load() > 0);
         const auto final = slot.load(std::memory_order_acquire);QVERIFY(final);QCOMPARE(final->generation, 1024);
         QCOMPARE(final->rows, std::vector<int>(128, 1024));
     }

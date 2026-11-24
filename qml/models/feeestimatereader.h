@@ -11,7 +11,7 @@
 #include <optional>
 namespace execution { class SerialQueue; }
 namespace feeestimate {
-struct Publication {
+struct Snapshot {
     quint64 revision{0};
     Dependencies dependencies;
     Phase phase{Phase::Idle};
@@ -20,7 +20,7 @@ struct Publication {
     Dependencies observed_dependencies{};
     quint64 source_revision{0};
 };
-/** One bounded replaceable estimate lane. Core effects own immutable input;
+/** One bounded replaceable estimate queue. Core effects own immutable input;
  * Utility serializes phases, freshness and follow-up work. */
 class Reader : public std::enable_shared_from_this<Reader> {
 public:
@@ -32,25 +32,25 @@ public:
     execution::SubmitResult request(quint64 revision, FeeReadInput input);
     void close();
     void invalidate(quint64 revision, bool scheduled = false);
-    std::optional<Publication> take();
+    std::optional<Snapshot> take();
 private:
     struct Drain { std::function<void()> notify; ~Drain(); };
     std::shared_ptr<Drain> m_drain;
-    struct Intent { quint64 revision; FeeReadInput input; };
+    struct Request { quint64 revision; FeeReadInput input; };
     execution::SubmitResult queueWake();
     void consume();
-    void complete(Intent intent, FeeReadResult result);
-    void publish(Publication value);
+    void complete(Request intent, FeeReadResult result);
+    void publish(Snapshot value);
     void rejected(QString message);
     const Post m_core, m_outcomes;
     const Read m_read;
     const std::function<void()> m_notify;
     std::mutex m_mutex;
-    std::optional<Intent> m_desired;
-    std::optional<Publication> m_latest;
+    std::optional<Request> m_desired;
+    std::optional<Snapshot> m_latest;
     bool m_wake{false}, m_notified{false}, m_closed{false};
     // Owned by the serial outcome queue.
-    std::optional<Intent> m_active;
+    std::optional<Request> m_active;
     // Preserve a successful result with the dependencies that produced it.
     std::optional<FeeReadResult> m_retained_result;
     Dependencies m_retained_dependencies;

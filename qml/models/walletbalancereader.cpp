@@ -78,7 +78,7 @@ void Reader::complete(const std::shared_ptr<Attempt>& attempt, Result result)
 {
     bool repeat{false};
     std::shared_ptr<Drain> drain;
-    // Keep admission occupied until this outcome has been published. A later
+    // Keep start occupied until this outcome has been published. A later
     // rejection cannot overtake it, including a reentrant refresh from Notify.
     publish(std::move(result));
     {

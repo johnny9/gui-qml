@@ -2,22 +2,22 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <qml/models/texteditsessionmodel.h>
+#include <qml/models/texteditormodel.h>
 #include <qml/models/activityexportoperation.h>
 #include <qml/models/filesaveoperation.h>
 #include <qml/receivetyperegistration.h>
-#include <qml/components/ownedqrimage.h>
+#include <qml/components/qrimageitem.h>
 #include <qml/models/exacttextdocument.h>
 #include <qml/models/messagesigningprompt.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <QUuid>
 #include <QPointer>
 #include <QtQuickTest/quicktest.h>
 #include <qml/models/bumptransactionmodel.h>
 #include <qml/models/monospaceoutputmodel.h>
 #include <qml/models/bitcoinaddress.h>
-#include <qml/flowpresentation.h>
-#include <qml/models/walletoperationpresentationmodel.h>
+#include <qml/flowformat.h>
+#include <qml/models/walletlifecyclequeuemodel.h>
 #include <qml/models/uipreferences.h>
 #include <qml/models/signerdiscoverymodel.h>
 #include <qml/models/settingseditormodel.h>
@@ -27,16 +27,16 @@
 #include <test/mocks/manualexecutionenvironment.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/receiveqmlfixture.h>
-#include <qml/models/sendimportmodel.h>
+#include <qml/models/sendimportcontroller.h>
 #include <qml/models/preparationoperation.h>
 #include <qml/models/psbtoperation.h>
-#include <qml/models/requestdeletecontroller.h>
-#include <qml/models/requestviewcontroller.h>
+#include <qml/models/paymentrequestdeletecontroller.h>
+#include <qml/models/paymentrequestviewcontroller.h>
 #include <qml/models/peercommandcontroller.h>
 #include <qml/models/peercommandoperation.h>
-#include <qml/models/peercommandtarget.h>
+#include <qml/models/peeractionsinterface.h>
 #include <qml/models/securityoperation.h>
-#include <qml/models/settingseditorsource.h>
+#include <qml/models/settingseditorfactoryinterface.h>
 #include <qml/models/settingsnavigationcontroller.h>
 #include <qml/models/senddraftcontroller.h>
 #include <qml/models/feebumpcontroller.h>
@@ -101,7 +101,7 @@
 #include <qml/bitcoinamount.h>
 #include <qml/buttonkeyactivation.h>
 #include <qml/components/blockclockdial.h>
-#include <qml/presentationservices.h>
+#include <qml/uiservices.h>
 #include <qml/controls/linegraph.h>
 #include <qml/qrimageprovider.h>
 #include <qml/globalsettings.h>
@@ -187,27 +187,27 @@ public:
     PeerCommandResult result() const override;
     bool confirm() override;
     bool cancel() override;
-    bool reconcile() override;
+    bool recheck() override;
     void refresh() override;
-    void retire() override;
+    void close() override;
 private:
     bool cancelOriginal();
     QPointer<MockNodeModel> m_node;
     std::shared_ptr<MockPeerOperationState> m_original;
-    bool m_retired{false};
+    bool m_stopped{false};
 };
 
 struct MockPeerOperationState {
     QString id, connection, node_id, raw_address, address;
     int duration{0};
-    quint64 ticket{0};
+    quint64 request_id{0};
     QPointer<MockPeerDetailsModel> target;
     PeerCommandResult result;
     bool confirmed{false}, pending{false}, query_pending{false};
     std::function<void()> notify;
 };
 
-class MockPeerDetailsModel : public PeerCommandTarget
+class MockPeerDetailsModel : public PeerActionsInterface
 {
     Q_OBJECT
     Q_PROPERTY(qint64 nodeId MEMBER m_node_id NOTIFY dataChanged)
@@ -248,7 +248,7 @@ class MockPeerDetailsModel : public PeerCommandTarget
     Q_PROPERTY(QString timeOffset MEMBER m_time_offset NOTIFY dataChanged)
 
 public:
-    explicit MockPeerDetailsModel(QObject* parent = nullptr) : PeerCommandTarget(parent) {}
+    explicit MockPeerDetailsModel(QObject* parent = nullptr) : PeerActionsInterface(parent) {}
     QString nodeIdText() const { return QString::number(m_node_id); }
     QString connectionId() const { return m_connection_id; }
     bool connected() const { return m_connected; }
@@ -316,13 +316,11 @@ class MockBitcoinAddress : public QObject
     Q_OBJECT
     Q_PROPERTY(QString address READ address NOTIFY addressChanged)
     Q_PROPERTY(QString formattedAddress READ formattedAddress NOTIFY formattedAddressChanged)
-    Q_PROPERTY(QString ellipsesAddress READ ellipsesAddress NOTIFY ellipsesAddressChanged)
     Q_PROPERTY(int normalizedCursor MEMBER m_cursor NOTIFY formattedAddressChanged)
 
 public:
     QString address() const { return m_address; }
     QString formattedAddress() const { return m_address; }
-    QString ellipsesAddress() const { return m_address; }
     Q_INVOKABLE int pasteAddress(const QString& text, int start, int end) {
         start = std::clamp(start, 0, static_cast<int>(m_address.size()));
         end = std::clamp(end, start, static_cast<int>(m_address.size()));
@@ -353,8 +351,7 @@ public:
             m_address = sanitized;
             Q_EMIT addressChanged();
             Q_EMIT formattedAddressChanged();
-            Q_EMIT ellipsesAddressChanged();
-        } else if (address != sanitized) {
+            } else if (address != sanitized) {
             Q_EMIT formattedAddressChanged();
         }
         return sanitized_cursor;
@@ -363,7 +360,6 @@ public:
 Q_SIGNALS:
     void addressChanged();
     void formattedAddressChanged();
-    void ellipsesAddressChanged();
 
 private:
     int m_cursor{0};
@@ -375,29 +371,17 @@ class MockReceiveRequestOperation : public QObject
     Q_OBJECT
     Q_PROPERTY(bool pending MEMBER m_pending NOTIFY changed)
     Q_PROPERTY(bool requestSaved MEMBER m_saved NOTIFY changed)
-    Q_PROPERTY(bool requestLoaded MEMBER m_loaded NOTIFY changed)
-    Q_PROPERTY(bool erased MEMBER m_erased NOTIFY changed)
-    Q_PROPERTY(bool labelSaved MEMBER m_label_saved NOTIFY changed)
     Q_PROPERTY(QString requestId MEMBER m_id NOTIFY changed)
     Q_PROPERTY(QString errorText MEMBER m_error NOTIFY changed)
-    Q_PROPERTY(bool addressReady MEMBER m_address_ready NOTIFY changed)
-    Q_PROPERTY(QString addressToken MEMBER m_token NOTIFY changed)
-    Q_PROPERTY(quint64 viewRevision MEMBER m_view_revision NOTIFY changed)
     Q_PROPERTY(Error error MEMBER m_error_code NOTIFY changed)
 public:
     enum Error { None, NeedsUnlock, IncorrectPassphrase, ReservationPersistence };
     Q_ENUM(Error)
     Error m_error_code{None};
-    bool m_address_ready{false}, m_next{false};
-    quint64 m_view_revision{0};
-    QString m_token, m_type;
+    QString m_type;
     explicit MockReceiveRequestOperation(QObject* parent = nullptr) : QObject(parent) {}
-    bool m_pending{false}, m_saved{false}, m_loaded{false}, m_erased{false}, m_label_saved{false};
+    bool m_pending{false}, m_saved{false}, m_erased{false}, m_label_saved{false};
     QString m_id, m_error;
-    Q_INVOKABLE void publishSelection(bool address_ready, bool request_loaded, const QString& id, const QString& error) {
-        m_address_ready = address_ready; m_loaded = request_loaded; m_id = id; m_error = error; m_pending = false;
-        Q_EMIT changed();
-    }
     Q_INVOKABLE void complete(bool saved, bool erased, const QString& error) {
         m_pending = false; m_saved = saved; m_erased = erased; m_error = error; Q_EMIT changed();
     }
@@ -441,29 +425,29 @@ public:
     {
         m_label_values->close([executor = m_label_executor] { executor->stopAndJoin(); });
     }
-    Q_INVOKABLE TextEditSessionModel* labelEditor(const QString& address) const { return m_editors.value(address); }
-    Q_INVOKABLE TextEditSessionModel* editLabel(const QString& address) {
-        if (auto* held = labelEditor(address); held && held->phase() != TextEditSessionModel::Closed) return held;
+    Q_INVOKABLE TextEditorModel* labelEditor(const QString& address) const { return m_editors.value(address); }
+    Q_INVOKABLE TextEditorModel* editLabel(const QString& address) {
+        if (auto* held = labelEditor(address); held && held->phase() != TextEditorModel::Closed) return held;
         if (!m_notes->contains(address)) return nullptr;
-        TextEditSessionModel::Ports ports;
+        TextEditorModel::Callbacks ports;
         ports.postWork = [queue = m_label_queue](auto work) { return queue->post(std::move(work)); };
         ports.value_cleanup = [values = m_label_values](auto cleanup) { return values->hold(std::move(cleanup)); };
         ports.validate = [](const QString& value) { return value.size() <= 16384; };
         ports.read = [notes = m_notes, queue = m_label_queue, address](auto done) {
             const bool accepted = queue->post([notes, address, done = std::move(done)] {
-                done(TextEditSessionModel::Read{notes->value(address), {}});
+                done(TextEditorModel::Read{notes->value(address), {}});
             });
             return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Closed};
         };
         const QPointer<MockAddressListModel> observer{this};
         ports.write = [notes = m_notes, address, observer, queue = m_label_queue](const auto& attempt, auto done) {
             const auto effect = execution::MakeTask([notes, address, attempt, observer] {
-                TextEditSessionModel::Write value; value.value = attempt.values[0];
+                TextEditorModel::Write value; value.value = attempt.values[0];
                 if (!observer || !observer->m_set_address_label_succeeds) {
                     value.error = {TextEditError::Persistence, "The address note could not be saved."}; return value;
                 }
                 if (notes->value(address) != attempt.base[0]) {
-                    value.error = {TextEditError::Changed, "The note changed."}; value.current = TextEditSessionModel::Read{notes->value(address), {}}; return value;
+                    value.error = {TextEditError::Changed, "The note changed."}; value.current = TextEditorModel::Read{notes->value(address), {}}; return value;
                 }
                 notes->insert(address, value.value); value.persisted = true; value.outcome = persistentedit::Outcome::Saved;
                 return value;
@@ -477,7 +461,7 @@ public:
             });
             return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Closed};
         };
-        auto* editor = new TextEditSessionModel(address, std::move(ports), this);
+        auto* editor = new TextEditorModel(address, std::move(ports), this);
         m_editors.insert(address, editor); return editor;
     }
     void projectNote(const QString& address, const QString& label) {
@@ -588,7 +572,7 @@ public:
     }
     Q_INVOKABLE void resetForTest()
     {
-        for (const auto& editor : m_editors) if (editor) { editor->retire(); editor->deleteLater(); }
+        for (const auto& editor : m_editors) if (editor) { editor->dispose(); editor->deleteLater(); }
         m_editors.clear();
         beginResetModel();
         m_rows.clear();
@@ -622,17 +606,17 @@ private:
     }
 
     std::vector<Entry> m_rows;
-    const std::shared_ptr<QObject> m_label_bridge{presentation::MakeGuiObject()};
+    const std::shared_ptr<QObject> m_label_bridge{guithread::MakeGuiObject()};
     const std::shared_ptr<execution::Executor> m_label_executor{std::make_shared<execution::Executor>(
-        [bridge = m_label_bridge](execution::Lane, execution::UtilityWorker, auto turn) {
+        [bridge = m_label_bridge](execution::Queue, execution::UtilityWorker, auto turn) {
             return QMetaObject::invokeMethod(bridge.get(), std::move(turn), Qt::QueuedConnection);
         })};
     const std::shared_ptr<execution::SerialQueue> m_label_queue{
-        std::make_shared<execution::SerialQueue>(m_label_executor->makeQueue(execution::Lane::Utility))};
+        std::make_shared<execution::SerialQueue>(m_label_executor->makeQueue(execution::Queue::Utility))};
     const std::shared_ptr<execution::ValueCleanupQueue> m_label_values{
         std::make_shared<execution::ValueCleanupQueue>(m_label_queue)};
     const std::shared_ptr<QMap<QString, QString>> m_notes{std::make_shared<QMap<QString, QString>>()};
-    QHash<QString, QPointer<TextEditSessionModel>> m_editors;
+    QHash<QString, QPointer<TextEditorModel>> m_editors;
     int m_refresh_calls{0};
     Category m_category{SingleUse};
     bool m_show_used{false};
@@ -829,7 +813,7 @@ class MockSendRecipient : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(AmountMode amountMode MEMBER m_amount_mode NOTIFY amountModeChanged)
-    Q_PROPERTY(QString inputBudgetError READ inputBudgetError CONSTANT)
+    Q_PROPERTY(QString inputLimitError READ inputLimitError CONSTANT)
     Q_PROPERTY(QObject* address READ address CONSTANT)
     Q_PROPERTY(QString addressError MEMBER m_address_error NOTIFY addressErrorChanged)
     Q_PROPERTY(QObject* amount READ amount CONSTANT)
@@ -839,7 +823,7 @@ class MockSendRecipient : public QObject
     Q_PROPERTY(bool hasPaymentRequest MEMBER m_has_request NOTIFY paymentRequestChanged)
     Q_PROPERTY(QString label MEMBER m_label NOTIFY labelChanged)
     Q_PROPERTY(bool isValid MEMBER m_is_valid NOTIFY isValidChanged)
-    Q_PROPERTY(quint64 validationRevision MEMBER m_validation_revision NOTIFY isValidChanged)
+    Q_PROPERTY(quint64 validationVersion MEMBER m_validation_revision NOTIFY isValidChanged)
     Q_PROPERTY(int appliedPaymentRequestCalls READ appliedPaymentRequestCalls NOTIFY paymentRequestChanged)
     Q_PROPERTY(bool validationPending MEMBER m_validation_pending NOTIFY isValidChanged)
 
@@ -847,7 +831,7 @@ public:
     enum AmountMode { Fixed, Maximum };
     Q_ENUM(AmountMode)
     AmountMode m_amount_mode{Fixed};
-    QString inputBudgetError() const { return {}; }
+    QString inputLimitError() const { return {}; }
     Q_INVOKABLE bool editPrivateNote(const QString& value) { if (value.size() > 256) return false; if (m_label != value) { m_label = value; Q_EMIT labelChanged(); } return true; }
     void setAmountMode(AmountMode mode) { if (m_amount_mode != mode) { m_amount_mode = mode; Q_EMIT amountModeChanged(); } }
     MockSendRecipient()
@@ -898,10 +882,10 @@ Q_SIGNALS:
 class MockRecipientsModel : public QAbstractListModel
 {
     Q_OBJECT
-    Q_PROPERTY(QString revision READ revision NOTIFY revisionChanged)
+    Q_PROPERTY(QString version READ version NOTIFY versionChanged)
     Q_PROPERTY(bool importPending MEMBER m_import_pending NOTIFY validationChanged)
     Q_PROPERTY(bool canAddRecipient READ canAddRecipient NOTIFY countChanged)
-    Q_PROPERTY(QString budgetError READ budgetError CONSTANT)
+    Q_PROPERTY(QString limitError READ limitError CONSTANT)
     Q_PROPERTY(bool validationPending READ validationPending CONSTANT)
     Q_PROPERTY(QObject* current READ current NOTIFY currentChanged)
     Q_PROPERTY(int currentIndex READ currentIndex WRITE setCurrentIndex NOTIFY currentIndexChanged)
@@ -912,10 +896,10 @@ class MockRecipientsModel : public QAbstractListModel
 
 public:
     bool m_import_pending{false};
-    QString revision() const { return QString::number(m_revision); }
-    void editRevision() { ++m_revision; Q_EMIT revisionChanged(); }
+    QString version() const { return QString::number(m_revision); }
+    void editVersion() { ++m_revision; Q_EMIT versionChanged(); }
     bool canAddRecipient() const { return count() < 25; }
-    QString budgetError() const { return {}; }
+    QString limitError() const { return {}; }
     bool validationPending() const { return false; }
     enum Roles {
         AddressRole = Qt::UserRole + 1,
@@ -972,13 +956,13 @@ public:
         m_revision_connections.clear();
         m_current = recipient;
         if (auto* editor = qobject_cast<MockSendRecipient*>(recipient)) {
-            m_revision_connections.push_back(connect(&editor->m_amount, &BitcoinAmount::valueEdited, this, &MockRecipientsModel::editRevision));
-            m_revision_connections.push_back(connect(&editor->m_address, &MockBitcoinAddress::addressChanged, this, &MockRecipientsModel::editRevision));
-            m_revision_connections.push_back(connect(editor, &MockSendRecipient::labelChanged, this, &MockRecipientsModel::editRevision));
-            m_revision_connections.push_back(connect(editor, &MockSendRecipient::paymentRequestChanged, this, &MockRecipientsModel::editRevision));
-            m_revision_connections.push_back(connect(editor, &MockSendRecipient::amountModeChanged, this, &MockRecipientsModel::editRevision));
+            m_revision_connections.push_back(connect(&editor->m_amount, &BitcoinAmount::valueEdited, this, &MockRecipientsModel::editVersion));
+            m_revision_connections.push_back(connect(&editor->m_address, &MockBitcoinAddress::addressChanged, this, &MockRecipientsModel::editVersion));
+            m_revision_connections.push_back(connect(editor, &MockSendRecipient::labelChanged, this, &MockRecipientsModel::editVersion));
+            m_revision_connections.push_back(connect(editor, &MockSendRecipient::paymentRequestChanged, this, &MockRecipientsModel::editVersion));
+            m_revision_connections.push_back(connect(editor, &MockSendRecipient::amountModeChanged, this, &MockRecipientsModel::editVersion));
         }
-        editRevision();
+        editVersion();
         Q_EMIT currentChanged();
         Q_EMIT currentRecipientChanged();
     }
@@ -1068,7 +1052,7 @@ public:
     }
 
 Q_SIGNALS:
-    void revisionChanged();
+    void versionChanged();
     void currentChanged();
     void currentRecipientChanged();
     void currentIndexChanged();
@@ -1131,12 +1115,10 @@ public:
     Q_PROPERTY(QString groupBy MEMBER m_group NOTIFY viewChanged)
     Q_PROPERTY(bool sortDescending MEMBER m_descending NOTIFY viewChanged)
     Q_PROPERTY(int selectedCoinsCount READ selectedCoinsCount NOTIFY selectedCoinsCountChanged)
-    Q_PROPERTY(QString selectionToken READ selectionToken NOTIFY selectionSnapshotChanged)
     Q_PROPERTY(bool selectionPending MEMBER m_selection_pending NOTIFY selectionSnapshotChanged)
     Q_PROPERTY(bool manualInputSelection READ manualInputSelection NOTIFY selectionSnapshotChanged)
-    Q_PROPERTY(bool selectionReconciliationRequired MEMBER m_selection_reconciliation_required NOTIFY selectionSnapshotChanged)
+    Q_PROPERTY(bool selectionNeedsRefresh MEMBER m_selection_reconciliation_required NOTIFY selectionSnapshotChanged)
     Q_PROPERTY(int coinCount READ coinCount NOTIFY coinCountChanged)
-    Q_PROPERTY(QString totalSelected READ totalSelected NOTIFY totalSelectedChanged)
 
 public:
     enum Roles {
@@ -1279,13 +1261,9 @@ public:
         if (!lockCoins(ids,locked,true)) return false;
         clearMarks(); return true;
     }
-    QString selectionToken() const { return QString::number(m_selection_revision); }
+    QString selectionId() const { return QString::number(m_selection_revision); }
     int coinCount() const { return rowCount(); }
 
-    QString totalSelected() const
-    {
-        return QStringLiteral("%1 selected").arg(selectedCoinsCount());
-    }
 
     Q_INVOKABLE void toggleCoinSelection(int index)
     {
@@ -1417,9 +1395,6 @@ class MockSignVerifyMessageModel : public QObject
     Q_PROPERTY(bool canVerify READ canVerify NOTIFY verificationChanged)
     Q_PROPERTY(TextEditInput* address READ address CONSTANT)
     Q_PROPERTY(TextEditInput* message READ message CONSTANT)
-    Q_PROPERTY(TextEditInput* verificationAddressInput READ verificationAddressInput CONSTANT)
-    Q_PROPERTY(TextEditInput* verificationMessageInput READ verificationMessageInput CONSTANT)
-    Q_PROPERTY(TextEditInput* candidateSignature READ candidateSignature CONSTANT)
     Q_PROPERTY(QString signature READ signature WRITE setSignature NOTIFY signatureChanged)
     Q_PROPERTY(QString signingError READ signingError WRITE setSigningError NOTIFY signingStateChanged)
     Q_PROPERTY(bool signingNeedsUnlock READ signingNeedsUnlock WRITE setNeedsUnlock NOTIFY signingStateChanged)
@@ -1450,19 +1425,13 @@ public:
     explicit MockSignVerifyMessageModel(QObject* parent = nullptr) : QObject(parent) {
         connect(&m_address_text, &TextEditInput::edited, this, &MockSignVerifyMessageModel::setSigningAddress);
         connect(&m_message_text, &TextEditInput::edited, this, &MockSignVerifyMessageModel::setSigningMessage);
-        connect(&m_verify_address_text, &TextEditInput::edited, this, &MockSignVerifyMessageModel::setVerificationAddress);
-        connect(&m_verify_message_text, &TextEditInput::edited, this, &MockSignVerifyMessageModel::setVerificationMessage);
-        connect(&m_verify_signature_text, &TextEditInput::edited, this, &MockSignVerifyMessageModel::setVerificationSignature);
     }
     TextEditInput* address() { return &m_address_text; }
     TextEditInput* message() { return &m_message_text; }
-    TextEditInput* verificationAddressInput() { return &m_verify_address_text; }
-    TextEditInput* verificationMessageInput() { return &m_verify_message_text; }
-    TextEditInput* candidateSignature() { return &m_verify_signature_text; }
     bool canSign() const { return signingAddressValid() && !m_sign_busy; }
     bool canVerify() const { return verificationAddressValid() && !m_verify_busy; }
     Q_INVOKABLE QString sign() { const auto id = requestSignMessage(m_address_text.text(), m_message_text.text()); return id ? QString::number(id) : QString{}; }
-    Q_INVOKABLE QString verify(const QString& signature) { const auto id = requestVerifyMessage(m_verify_address_text.text(), m_verify_message_text.text(), signature); return id ? QString::number(id) : QString{}; }
+    Q_INVOKABLE QString verify(const QString& signature) { const auto id = requestVerifyMessage(m_verify_address, m_verify_message, signature); return id ? QString::number(id) : QString{}; }
     QString signature() const { return m_signature; }
     QString signingError() const { return m_signing_error; }
     bool signingNeedsUnlock() const { return m_needs_unlock; }
@@ -1481,9 +1450,9 @@ public:
     void setNeedsUnlock(bool value) { m_needs_unlock = value; updatePrompt(); Q_EMIT signingStateChanged(); }
     void setSigningAddress(const QString& value) { if (m_sign_address == value) return; m_sign_address = value; m_address_text.project(value); invalidateSign(); Q_EMIT inputsChanged(); }
     void setSigningMessage(const QString& value) { if (m_sign_message == value) return; m_sign_message = value; m_message_text.project(value); invalidateSign(); Q_EMIT inputsChanged(); }
-    void setVerificationAddress(const QString& value) { if (m_verify_address == value) return; m_verify_address = value; m_verify_address_text.project(value); clearVerification(); Q_EMIT inputsChanged(); }
-    void setVerificationMessage(const QString& value) { if (m_verify_message == value) return; m_verify_message = value; m_verify_message_text.project(value); clearVerification(); Q_EMIT inputsChanged(); }
-    void setVerificationSignature(const QString& value) { if (m_verify_signature == value) return; m_verify_signature = value; m_verify_signature_text.project(value); clearVerification(); Q_EMIT inputsChanged(); }
+    void setVerificationAddress(const QString& value) { if (m_verify_address == value) return; m_verify_address = value; clearVerification(); Q_EMIT inputsChanged(); }
+    void setVerificationMessage(const QString& value) { if (m_verify_message == value) return; m_verify_message = value; clearVerification(); Q_EMIT inputsChanged(); }
+    void setVerificationSignature(const QString& value) { if (m_verify_signature == value) return; m_verify_signature = value; clearVerification(); Q_EMIT inputsChanged(); }
     Q_INVOKABLE void clear() { clearSigningStatus(); clearVerification(); }
     Q_INVOKABLE void clearSigningStatus() { if (!m_sign_busy) invalidateSign(); }
     Q_INVOKABLE void clearVerification() { ++m_verify_revision; m_verify_valid = false; m_verify_text.clear(); Q_EMIT verificationChanged(); }
@@ -1571,7 +1540,7 @@ private:
     int m_sign_calls{0}, m_passphrase_calls{0}, m_verify_calls{0};
     quint64 m_sign_id{0}, m_verify_id{0}, m_sign_revision{0}, m_verify_revision{0}, m_prompt_revision{0};
     std::optional<Pending> m_pending_sign, m_pending_verify;
-    TextEditInput m_address_text{this}, m_message_text{this}, m_verify_address_text{this}, m_verify_message_text{this}, m_verify_signature_text{this};
+    TextEditInput m_address_text{this}, m_message_text{this};
     MessageSigningPrompt* m_prompt{nullptr};
 };
 
@@ -1617,9 +1586,9 @@ public:
     Q_INVOKABLE bool requestEntryDetails(const QString& side, int row, QObject* context) {
         if (context != m_context || row < 0) return false;
         const auto values = side == "recipients" ? m_full_recipients : m_flow.value(side).toList(); if (row >= values.size()) return false;
-        const auto& input = values[row]; const auto ticket = ++m_ticket, revision = m_revision; m_document_pending = true; Q_EMIT entryDetailsChanged();
-        QTimer::singleShot(0, this, [this, input, ticket, revision] {
-            if (ticket != m_ticket || revision != m_revision) return;
+        const auto& input = values[row]; const auto request_id = ++m_request_id, revision = m_revision; m_document_pending = true; Q_EMIT entryDetailsChanged();
+        QTimer::singleShot(0, this, [this, input, request_id, revision] {
+            if (request_id != m_request_id || revision != m_revision) return;
             m_document.set(FlowEntryDocument(input)); m_document_pending = false; Q_EMIT entryDetailsChanged();
         }); return true;
     }
@@ -1627,7 +1596,7 @@ Q_SIGNALS:
     void snapshotChanged(); void entryDetailsChanged();
 private:
     QPointer<QObject> m_context;
-    quint64 m_revision{0}, m_ticket{0}; bool m_document_pending{false};
+    quint64 m_revision{0}, m_request_id{0}; bool m_document_pending{false};
     QVariantMap m_flow; QVariantList m_full_recipients;
     MockFlowRows m_inputs{this}, m_outputs{this}, m_recipients{this}, m_document{this};
 };
@@ -1651,7 +1620,7 @@ private:QString m_error,m_matched_txid;
 };
 
 namespace {
-PresentationServices*& MockPresentationServices() { static PresentationServices* value{nullptr}; return value; }
+UiServices*& MockUiServices() { static UiServices* value{nullptr}; return value; }
 std::vector<QPointer<FeeSelectionModel>>& MockFeeOwners() { static std::vector<QPointer<FeeSelectionModel>> value; return value; }
 }
 class MockSecurityOperation : public SecurityOperation
@@ -1760,12 +1729,12 @@ class MockWalletQmlModel;
 class MockBumpTransactionModel;
 class MockFeeBumps;
 //! A wallet's close question. Answering a replaced question does nothing.
-class MockWalletCloseQuestion : public QObject
+class MockWalletClosePrompt : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QObject* wallet READ wallet CONSTANT)
 public:
-    explicit MockWalletCloseQuestion(QObject* wallet) : QObject(wallet), m_wallet(wallet) {}
+    explicit MockWalletClosePrompt(QObject* wallet) : QObject(wallet), m_wallet(wallet) {}
     QObject* wallet() const { return m_wallet; }
     Q_INVOKABLE void accept() { answer(true); }
     Q_INVOKABLE void decline() { answer(false); }
@@ -1779,14 +1748,12 @@ class MockWalletQmlModel : public QObject
     Q_OBJECT
     Q_PROPERTY(FeeSelectionModel* fees READ fees CONSTANT)
     Q_PROPERTY(QString backupFileName READ backupFileName NOTIFY nameChanged)
-    Q_PROPERTY(bool recipientLabelsPending READ recipientLabelsPending NOTIFY recipientLabelsChanged)
     Q_PROPERTY(QString recipientLabelsError READ recipientLabelsError NOTIFY recipientLabelsChanged)
-    Q_PROPERTY(QString recipientLabelsTransactionId READ recipientLabelsTransactionId NOTIFY recipientLabelsChanged)
-    Q_PROPERTY(qint64 estimatedFeeSatoshi READ estimatedFeeSatoshi NOTIFY feeEstimateRevisionChanged)
-    Q_PROPERTY(QString estimatedFeeRate READ estimatedFeeRate NOTIFY feeEstimateRevisionChanged)
-    Q_PROPERTY(int estimatedInputCount READ estimatedInputCount NOTIFY feeEstimateRevisionChanged)
-    Q_PROPERTY(qint64 sendTotalSatoshi READ sendTotalSatoshi NOTIFY feeEstimateRevisionChanged)
-    Q_PROPERTY(qint64 coinSelectionTargetSatoshi READ sendTotalSatoshi NOTIFY feeEstimateRevisionChanged)
+    Q_PROPERTY(qint64 estimatedFeeSatoshi READ estimatedFeeSatoshi NOTIFY feeEstimateVersionChanged)
+    Q_PROPERTY(QString estimatedFeeRate READ estimatedFeeRate NOTIFY feeEstimateVersionChanged)
+    Q_PROPERTY(int estimatedInputCount READ estimatedInputCount NOTIFY feeEstimateVersionChanged)
+    Q_PROPERTY(qint64 sendTotalSatoshi READ sendTotalSatoshi NOTIFY feeEstimateVersionChanged)
+    Q_PROPERTY(qint64 coinSelectionTargetSatoshi READ sendTotalSatoshi NOTIFY feeEstimateVersionChanged)
     Q_PROPERTY(qint64 availableSendBalanceSatoshi READ availableSendBalanceSatoshi NOTIFY balanceChanged)
     Q_PROPERTY(QObject* maximumRecipient READ maximumRecipient NOTIFY maximumRecipientChanged)
     Q_PROPERTY(QString name MEMBER m_name NOTIFY nameChanged)
@@ -1794,7 +1761,7 @@ class MockWalletQmlModel : public QObject
     Q_PROPERTY(QString displayName MEMBER m_name NOTIFY nameChanged)
     Q_PROPERTY(bool available MEMBER m_available NOTIFY availableChanged)
     Q_PROPERTY(bool capabilitiesKnown MEMBER m_capabilities_known NOTIFY walletInfoChanged)
-    Q_PROPERTY(MockWalletCloseQuestion* closeQuestion MEMBER m_close_question NOTIFY closeQuestionChanged)
+    Q_PROPERTY(MockWalletClosePrompt* closePrompt MEMBER m_close_prompt NOTIFY closePromptChanged)
     Q_PROPERTY(QString balance MEMBER m_balance NOTIFY balanceChanged)
     Q_PROPERTY(bool balanceKnown MEMBER m_balance_known NOTIFY balanceChanged)
     Q_PROPERTY(qint64 balanceSatoshi MEMBER m_balance_satoshi NOTIFY balanceChanged)
@@ -1807,7 +1774,6 @@ class MockWalletQmlModel : public QObject
     Q_PROPERTY(QObject* currentTransactionFlowDetails READ currentTransactionFlowDetails CONSTANT)
     Q_PROPERTY(QVariantMap currentTransactionFlow READ currentTransactionFlow WRITE setCurrentTransactionFlow NOTIFY currentTransactionChanged)
     Q_PROPERTY(bool currentTransactionIsImportedPsbt MEMBER m_current_transaction_is_imported_psbt NOTIFY currentTransactionChanged)
-    Q_PROPERTY(QString importedReviewToken MEMBER m_imported_review_token NOTIFY currentTransactionChanged)
     Q_PROPERTY(bool currentTransactionCanSend MEMBER m_current_transaction_can_send NOTIFY currentTransactionChanged)
     Q_PROPERTY(bool currentTransactionCanSignOnly MEMBER m_current_transaction_can_sign_only NOTIFY currentTransactionChanged)
     Q_PROPERTY(bool currentTransactionNeedsRevalidation MEMBER m_current_transaction_needs_revalidation NOTIFY preparationChanged)
@@ -1815,20 +1781,15 @@ class MockWalletQmlModel : public QObject
     Q_PROPERTY(bool currentTransactionCanBroadcast MEMBER m_current_transaction_can_broadcast NOTIFY currentTransactionChanged)
     Q_PROPERTY(QString currentTransactionReviewMessage MEMBER m_current_transaction_review_message NOTIFY currentTransactionChanged)
     Q_PROPERTY(QObject* receiveRequests READ receiveRequests CONSTANT)
-    Q_PROPERTY(bool receiveRequestReconciliationPending MEMBER m_receive_request_reconciliation_pending NOTIFY receiveRequestReconciliationPendingChanged)
-    Q_PROPERTY(QString receiveRequestReconciliationError MEMBER m_receive_reconciliation_error NOTIFY receiveRequestReconciliationPendingChanged)
-    Q_PROPERTY(int receiveRequestReloadCalls MEMBER m_receive_reload_calls NOTIFY receiveRequestReconciliationPendingChanged)
+    Q_PROPERTY(bool receiveRequestRefreshPending MEMBER m_receive_request_reconciliation_pending NOTIFY receiveRequestRefreshPendingChanged)
     Q_PROPERTY(MockAddressListModel* addressListModel READ addressListModel CONSTANT)
     Q_PROPERTY(bool hasExternalSigner MEMBER m_has_external_signer NOTIFY walletInfoChanged)
     Q_PROPERTY(int displayUnit MEMBER m_display_unit NOTIFY displayUnitChanged)
     Q_PROPERTY(int targetBlocks READ targetBlocks WRITE setTargetBlocks NOTIFY targetBlocksChanged)
-    Q_PROPERTY(QString estimatedFee READ estimatedFee NOTIFY feeEstimateRevisionChanged)
     Q_PROPERTY(bool customFeeEnabled READ customFeeEnabled WRITE setCustomFeeEnabled NOTIFY customFeeEnabledChanged)
     Q_PROPERTY(QString customFeeRate READ customFeeRate WRITE setCustomFeeRate NOTIFY customFeeRateChanged)
-    Q_PROPERTY(bool customFeeRateValid READ customFeeRateValid NOTIFY customFeeRateValidChanged)
     Q_PROPERTY(double minimumCustomFeeRate READ minimumCustomFeeRate WRITE setMinimumCustomFeeRate NOTIFY customFeeRateValidChanged)
     Q_PROPERTY(bool feeEstimatePending MEMBER m_fee_estimate_pending NOTIFY feeEstimatePendingChanged)
-    Q_PROPERTY(int feeEstimateRevision MEMBER m_fee_estimate_revision NOTIFY feeEstimateRevisionChanged)
     Q_PROPERTY(bool sendAmountExhaustsBalance READ sendAmountExhaustsBalance WRITE setSendAmountExhaustsBalance NOTIFY sendAmountExhaustsBalanceChanged)
     Q_PROPERTY(bool prepareTransactionResult MEMBER m_prepare_transaction_result NOTIFY prepareTransactionResultChanged)
     Q_PROPERTY(bool sendTransactionResult MEMBER m_send_transaction_result NOTIFY sendTransactionResultChanged)
@@ -1836,8 +1797,6 @@ class MockWalletQmlModel : public QObject
     Q_PROPERTY(int preparationState MEMBER m_preparation_state NOTIFY preparationChanged)
     Q_PROPERTY(quint64 preparationId MEMBER m_preparation_ticket NOTIFY preparationChanged)
     Q_PROPERTY(bool preparationBusy READ preparationBusy NOTIFY preparationChanged)
-    Q_PROPERTY(bool customFeeTargetPending READ customFeeTargetPending CONSTANT)
-    Q_PROPERTY(bool coinSelectionPending READ coinSelectionPending CONSTANT)
     Q_PROPERTY(bool coinSelectionBlocked READ coinSelectionBlocked NOTIFY coinSelectionChanged)
     Q_PROPERTY(bool holdPreparationForTest MEMBER m_hold_preparation)
     Q_PROPERTY(int scheduleFeeEstimatesCalls READ scheduleFeeEstimatesCalls NOTIFY scheduleFeeEstimatesCallsChanged)
@@ -1846,19 +1805,15 @@ class MockWalletQmlModel : public QObject
     Q_PROPERTY(int sendState READ sendState NOTIFY sendOperationChanged)
     Q_PROPERTY(TransactionReviewInterface* transactionReview READ transactionReview CONSTANT)
     Q_PROPERTY(SendDraftInterface* sendDraft READ sendDraft CONSTANT)
-    Q_PROPERTY(bool sendSignOnly MEMBER m_send_sign_only NOTIFY sendOperationChanged)
-    Q_PROPERTY(quint64 sendOperationId MEMBER m_send_operation_id NOTIFY sendOperationChanged)
     Q_PROPERTY(int signerApprovalState MEMBER m_approval_state NOTIFY signerApprovalChanged)
-    Q_PROPERTY(QString signerUnverifiedResultToken MEMBER m_unverified_signer_token NOTIFY signerApprovalChanged)
+    Q_PROPERTY(QString signerUnverifiedResultId MEMBER m_unverified_signer_token NOTIFY signerApprovalChanged)
     Q_PROPERTY(QString signerApprovalError MEMBER m_approval_error NOTIFY signerApprovalChanged)
     Q_PROPERTY(bool signerApprovalSignerNotFound MEMBER m_approval_signer_not_found NOTIFY signerApprovalChanged)
     Q_PROPERTY(bool sendBusy READ sendBusy NOTIFY sendOperationChanged)
-    Q_PROPERTY(QString sendResultTxid READ sendResultTxid NOTIFY sendOperationChanged)
     Q_PROPERTY(int sendSubmission MEMBER m_send_submission NOTIFY sendOperationChanged)
-    Q_PROPERTY(int sendRecordState MEMBER m_send_record_state NOTIFY sendOperationChanged)
     Q_PROPERTY(bool holdSendForTest MEMBER m_hold_send)
     Q_PROPERTY(int sendTransactionWithPassphraseCalls MEMBER m_send_transaction_with_passphrase_calls NOTIFY sendTransactionCallsChanged)
-    Q_PROPERTY(bool sendDraftSweepsWallet MEMBER m_send_draft_sweeps_wallet NOTIFY feeEstimateRevisionChanged)
+    Q_PROPERTY(bool sendDraftSweepsWallet MEMBER m_send_draft_sweeps_wallet NOTIFY feeEstimateVersionChanged)
     Q_PROPERTY(bool currentTransactionSweepsWallet MEMBER m_current_transaction_sweeps_wallet NOTIFY currentTransactionChanged)
     Q_PROPERTY(int useMaximumCalls MEMBER m_use_maximum_calls NOTIFY walletInfoChanged)
     Q_PROPERTY(int broadcastCurrentTransactionCalls READ broadcastCurrentTransactionCalls NOTIFY broadcastCurrentTransactionCallsChanged)
@@ -1867,9 +1822,7 @@ class MockWalletQmlModel : public QObject
     Q_PROPERTY(quint64 psbtActionId READ psbtActionId NOTIFY psbtActionChanged)
     Q_PROPERTY(bool psbtActionBusy READ psbtActionBusy NOTIFY psbtActionChanged)
     Q_PROPERTY(PsbtImportResult psbtImportResult READ psbtImportResult NOTIFY psbtActionChanged)
-    Q_PROPERTY(QString psbtActionError READ psbtActionError NOTIFY psbtActionChanged)
     Q_PROPERTY(QString psbtSavedPath READ psbtSavedPath NOTIFY psbtActionChanged)
-    Q_PROPERTY(QString psbtSubmittedTxid READ psbtSubmittedTxid NOTIFY psbtActionChanged)
     Q_PROPERTY(QObject* importedPsbt READ importedPsbt CONSTANT)
     Q_PROPERTY(bool holdPsbtPublicationForTest MEMBER m_hold_psbt_publication)
     Q_PROPERTY(bool failNextPsbtSaveForTest MEMBER m_fail_next_psbt_save_for_test)
@@ -1886,9 +1839,7 @@ class MockWalletQmlModel : public QObject
     Q_PROPERTY(QString settingsError MEMBER m_settings_error NOTIFY settingsErrorChanged)
     Q_PROPERTY(MockWalletSecurity* security READ security CONSTANT)
     Q_PROPERTY(WalletReceiveModel* receive READ receive NOTIFY receiveChanged)
-    Q_PROPERTY(int securityState MEMBER m_security_state NOTIFY securityOperationChanged)
     Q_PROPERTY(bool securityBusy READ securityBusy NOTIFY securityOperationChanged)
-    Q_PROPERTY(QString securityError MEMBER m_settings_error NOTIFY securityOperationChanged)
     Q_PROPERTY(WalletBackupInterface* backups READ backups CONSTANT)
     Q_PROPERTY(FileSaveOperation* fileExportOperation MEMBER m_file_export_operation NOTIFY psbtActionChanged)
     Q_PROPERTY(QString lastBackupPath READ lastBackupPath NOTIFY backupWalletCallsChanged)
@@ -1896,9 +1847,6 @@ class MockWalletQmlModel : public QObject
     Q_PROPERTY(QString transactionError MEMBER m_transaction_error NOTIFY transactionErrorChanged)
     Q_PROPERTY(bool transactionNeedsUnlock MEMBER m_transaction_needs_unlock NOTIFY transactionNeedsUnlockChanged)
 
-    Q_PROPERTY(bool receiveRequestsLoaded MEMBER m_requests_loaded NOTIFY receiveRequestStorageChanged)
-    Q_PROPERTY(bool receiveRequestsBusy MEMBER m_requests_busy NOTIFY receiveRequestStorageChanged)
-    Q_PROPERTY(QString receiveRequestStorageError MEMBER m_requests_error NOTIFY receiveRequestStorageChanged)
 public:
     Q_INVOKABLE quint64 requestRecheckCurrentTransaction() { ++m_recheck_calls; return quint64(m_recheck_calls); }
     Q_INVOKABLE int recheckTransactionCalls() const { return m_recheck_calls; }
@@ -1914,22 +1862,22 @@ public:
     explicit MockWalletQmlModel(QObject* parent = nullptr) : QObject(parent), m_fees(new FeeSelectionModel(this))
     {
         m_security.walletAvailable = [this] { return m_available; };
-        connect(this, &MockWalletQmlModel::availableChanged, &m_security, &WalletInterface::availableChanged);
+        connect(this, &MockWalletQmlModel::availableChanged, &m_security, &WalletAvailabilityInterface::availableChanged);
         m_backups.walletAvailable = [this] { return m_available; };
         m_backups.started = [this](const QString& path) {
             m_last_backup_path = path; ++m_backup_wallet_calls; Q_EMIT backupWalletCallsChanged();
         };
-        connect(this, &MockWalletQmlModel::availableChanged, &m_backups, &WalletInterface::availableChanged);
+        connect(this, &MockWalletQmlModel::availableChanged, &m_backups, &WalletAvailabilityInterface::availableChanged);
         connect(this, &MockWalletQmlModel::currentTransactionChanged, this, [this] {
             ++m_flow_revision;
             m_flow_details.setSource(m_current_transaction_flow, m_current_transaction ? m_current_transaction->property("reviewedRecipients").toList() : QVariantList{}, m_current_transaction, m_flow_revision);
         });
         MockFeeOwners().emplace_back(m_fees);
-        if (const auto* presentation = MockPresentationServices()) {
-            m_fees->setServices(presentation->ports().post, presentation->observationPost());
+        if (const auto* ui_services = MockUiServices()) {
+            m_fees->setServices(ui_services->callbacks().post, ui_services->statusPost());
         }
         m_fees->observe(100, {{2, 2500}, {3, 2500}, {4, 2500}, {6, 2500}, {10, 2500}, {25, 2500}, {50, 2500}});
-        connect(m_fees, &FeeSelectionModel::policyChanged, this, [this] {
+        connect(m_fees, &FeeSelectionModel::selectionChanged, this, [this] {
             const bool mode_changed = m_custom_fee_enabled != (m_fees->mode() == FeeSelectionModel::Manual);
             const bool target_changed = m_target_blocks != m_fees->targetBlocks();
             const bool rate_changed = m_custom_fee_rate != m_fees->customRate()->text();
@@ -1939,21 +1887,20 @@ public:
             if (target_changed) Q_EMIT targetBlocksChanged();
             if (rate_changed) Q_EMIT customFeeRateChanged();
             Q_EMIT customFeeRateValidChanged();
-            if (m_fees->policyPending()) {
-                m_custom_fee_estimate.clear(); ++m_fee_estimate_revision;
-                Q_EMIT feeEstimateRevisionChanged(); return;
+            if (m_fees->selectionPending()) {
+                m_custom_fee_estimate.clear();
+                Q_EMIT feeEstimateVersionChanged(); return;
             }
             FeeReadResult result;
-            result.estimates.insert(2, SendFeePreview{750, 1, 2500, {}, false, feeestimate::Provenance::Estimated, 2});
-            result.estimates.insert(6, SendFeePreview{500, 1, 2500, {}, false, feeestimate::Provenance::Estimated, 6});
-            result.estimates.insert(10, SendFeePreview{250, 1, 2500, {}, false, feeestimate::Provenance::Estimated, 10});
+            result.estimates.insert(2, SendFeePreview{750, 1, 2500, {}, false, feeestimate::FeeSource::Estimated, 2});
+            result.estimates.insert(6, SendFeePreview{500, 1, 2500, {}, false, feeestimate::FeeSource::Estimated, 6});
+            result.estimates.insert(10, SendFeePreview{250, 1, 2500, {}, false, feeestimate::FeeSource::Estimated, 10});
             // Preserve the existing fixture's fixed 400-sat Native outcome;
             // the actual fee-selection domain owns validity and rate intent.
-            if (m_fees->ratePerKvB()) result.custom = SendFeePreview{400, 1, *m_fees->ratePerKvB(), {}, false, feeestimate::Provenance::Manual, 0};
+            if (m_fees->ratePerKvB()) result.custom = SendFeePreview{400, 1, *m_fees->ratePerKvB(), {}, false, feeestimate::FeeSource::Manual, 0};
             m_custom_fee_estimate = m_fees->ratePerKvB() ? QStringLiteral("0.00000400 BTC") : QString{};
-            ++m_fee_estimate_revision;
-            m_fees->publishEstimate(feeestimate::Phase::Current, std::move(result), true);
-            Q_EMIT feeEstimateRevisionChanged();
+                m_fees->publishEstimate(feeestimate::Phase::Current, std::move(result), true);
+            Q_EMIT feeEstimateVersionChanged();
         });
     }
 
@@ -1966,12 +1913,10 @@ Q_SIGNALS:
 public:
     QPointer<WalletReceiveModel> m_receive;
 
-    QVariantMap currentTransactionFlow() const { return {{"presentation", PrepareTransactionFlowPresentation(m_current_transaction_flow)}}; }
+    QVariantMap currentTransactionFlow() const { return {{"summary", FormatTransactionFlow(m_current_transaction_flow)}}; }
     void setCurrentTransactionFlow(const QVariantMap& flow) { m_current_transaction_flow = flow; Q_EMIT currentTransactionChanged(); }
 
-    bool recipientLabelsPending() const { return false; }
     QString recipientLabelsError() const { return m_recipient_labels_error; }
-    QString recipientLabelsTransactionId() const { return {}; }
     Q_INVOKABLE void setRecipientLabelsErrorForTest(const QString& error) { m_recipient_labels_error = error; Q_EMIT recipientLabelsChanged(); }
     Q_INVOKABLE void setCurrentTransactionNeedsRevalidationForTest(bool value)
     {
@@ -1981,12 +1926,10 @@ public:
     }
 
 
-    bool m_requests_loaded{true}, m_requests_busy{false};
-    QString m_requests_error;
 
     enum SendSubmission { SubmissionUnknown, SubmissionMempool, SubmissionConfirmed, SubmissionNotInMempool, SubmissionConflicted, SubmissionAbandoned, SubmissionAccepted };
     Q_ENUM(SendSubmission)
-    enum SendRecord { SendRecordUnknown, SendRecordAbsentAtObservation, SendRecordRecorded };
+    enum SendRecord { SendRecordUnknown, SendRecordNotFound, SendRecordRecorded };
     Q_ENUM(SendRecord)
     int m_send_submission{SubmissionMempool};
     int m_send_record_state{2};
@@ -2003,7 +1946,7 @@ public:
     bool coinSelectionBlocked() const
     {
         auto* coins = qobject_cast<MockCoinsListModel*>(m_coins_list_model);
-        return coins && (coins->property("selectionReconciliationRequired").toBool() ||
+        return coins && (coins->property("selectionNeedsRefresh").toBool() ||
             (coins->manualInputSelection() && coins->selectedCoinsCount() == 0));
     }
     Q_INVOKABLE quint64 requestPrepareTransaction()
@@ -2011,12 +1954,12 @@ public:
         if (preparationBusy() || psbtActionBusy()) return 0;
         m_pending_preparation_success = prepareTransaction();
         m_preparation_state = PreparationPending;
-        const auto ticket = ++m_preparation_ticket;
+        const auto request_id = ++m_preparation_ticket;
         Q_EMIT preparationChanged();
-        if (!m_hold_preparation) QTimer::singleShot(0, this, [this, ticket] {
-            if (ticket == m_preparation_ticket) finishPreparationForTest();
+        if (!m_hold_preparation) QTimer::singleShot(0, this, [this, request_id] {
+            if (request_id == m_preparation_ticket) finishPreparationForTest();
         });
-        return ticket;
+        return request_id;
     }
     Q_INVOKABLE quint64 requestPrepareTransactionWithPassphrase(const QString&) { return requestPrepareTransaction(); }
     Q_INVOKABLE void finishPreparationForTest()
@@ -2130,7 +2073,7 @@ public:
     Q_ENUM(PsbtActionState)
     enum class PsbtKind { Import,Save,Broadcast };
     struct PsbtPacket {
-        PsbtKind kind;quint64 ticket{0},review_revision{0};QPointer<QObject> review;
+        PsbtKind kind;quint64 request_id{0},review_revision{0};QPointer<QObject> review;
         QString path,txid,error;PsbtImportResult imported{PsbtImportResult::PsbtUnsupported};
         PsbtActionState terminal{PsbtActionState::PsbtFailed};bool allowed{false},ready{false},saved{false},submitted{false};
     };
@@ -2149,8 +2092,8 @@ public:
     }
     Q_INVOKABLE quint64 requestImportPsbtFromFile(const QString& path){return requestPsbtAction(PsbtKind::Import,path);}
     Q_INVOKABLE quint64 requestSaveCurrentTransactionAsPsbt(const QString& path){return requestPsbtAction(PsbtKind::Save,path);}
-    Q_INVOKABLE quint64 requestSaveUnverifiedSignerResult(const QString& token, const QString& path) {
-        return !token.isEmpty() && token == m_unverified_signer_token ? requestPsbtAction(PsbtKind::Save, path) : 0;
+    Q_INVOKABLE quint64 requestSaveUnverifiedSignerResult(const QString& item_id, const QString& path) {
+        return !item_id.isEmpty() && item_id == m_unverified_signer_token ? requestPsbtAction(PsbtKind::Save, path) : 0;
     }
     Q_INVOKABLE quint64 requestBroadcastCurrentTransaction(){return requestPsbtAction(PsbtKind::Broadcast,{});}
     Q_INVOKABLE void completePsbtWorkForTest(){if(m_psbt_operation)completePsbtPacket(m_psbt_operation);}
@@ -2173,7 +2116,7 @@ public:
     quint64 requestPsbtAction(PsbtKind kind,const QString& path){
         if(!m_available||sendBusy()||preparationBusy()||(psbtActionBusy()&&!(kind==PsbtKind::Import&&m_psbt_operation&&m_psbt_operation->kind==PsbtKind::Import)))return 0;
         const QPointer<MockWalletQmlModel> observer{this};
-        auto packet=std::make_shared<PsbtPacket>();packet->kind=kind;packet->ticket=++m_psbt_action_id;packet->review_revision=m_review_revision;
+        auto packet=std::make_shared<PsbtPacket>();packet->kind=kind;packet->request_id=++m_psbt_action_id;packet->review_revision=m_review_revision;
         packet->review=m_current_transaction;packet->path=path;packet->txid=kind==PsbtKind::Import&&!m_imported_psbt.matchedTxid().isEmpty()?m_imported_psbt.matchedTxid():m_current_transaction?m_current_transaction->property("txid").toString():QString{};
         packet->imported=kind==PsbtKind::Import?m_next_psbt_import_result:PsbtImportResult::PsbtUnsupported;
         const bool reject_save = kind == PsbtKind::Save && std::exchange(m_fail_next_psbt_save_for_test, false);
@@ -2188,9 +2131,9 @@ public:
             if(observer&&packet->kind==PsbtKind::Broadcast){++observer->m_broadcast_current_transaction_calls;if(observer->m_available)Q_EMIT observer->broadcastCurrentTransactionCallsChanged();}
             QTimer::singleShot(0,QCoreApplication::instance(),[packet,observer]{if(observer&&!observer->m_hold_psbt_publication)observer->publishPsbtPacket(packet);});
         });
-        if(kind==PsbtKind::Save){Q_EMIT lastSavedPsbtPathChanged();if(!observer)return packet->ticket;}
+        if(kind==PsbtKind::Save){Q_EMIT lastSavedPsbtPathChanged();if(!observer)return packet->request_id;}
         if(m_available&&m_psbt_operation==packet)Q_EMIT psbtActionChanged();
-        return packet->ticket;
+        return packet->request_id;
     }
     void publishPsbtPacket(const std::shared_ptr<PsbtPacket>& packet){
         if(m_psbt_operation!=packet||!packet->ready)return;
@@ -2217,10 +2160,8 @@ public:
     qint64 m_balance_satoshi{100'000'000}; // matches m_balance
     QString m_send_draft_revision;
     bool m_available{true};
-    Q_INVOKABLE void closeBeforeAvailabilityNotificationForTest() { m_available = false; }
-    Q_INVOKABLE void checkBeforeReconciliationNotificationForTest() { m_receive_request_reconciliation_pending = true; }
     //! The current question. Replaced questions stay alive but inert.
-    QPointer<MockWalletCloseQuestion> m_close_question;
+    QPointer<MockWalletClosePrompt> m_close_prompt;
     quint64 m_close_sequence{0};
     QObject* m_transaction_activity_model{nullptr};
     MockFeeBumps* m_fee_bumps{nullptr};
@@ -2233,11 +2174,7 @@ public:
     MockReceiveRequests m_receive_requests{};
     bool m_has_external_signer{false};
     int m_display_unit{0};
-    QString m_default_receive_address_type{QStringLiteral("bech32")};
     bool m_receive_request_reconciliation_pending{false};
-    QString m_receive_reconciliation_error;
-    int m_receive_reload_calls{0};
-    Q_INVOKABLE void reloadReceiveRequests() { ++m_receive_reload_calls; Q_EMIT receiveRequestReconciliationPendingChanged(); }
     int m_target_blocks{2};
     bool m_prepare_transaction_result{true};
     bool m_current_transaction_can_send{true};
@@ -2258,7 +2195,6 @@ public:
     QObject* coinsListModel() const { return m_coins_list_model; }
     QObject* currentTransaction() const { return m_current_transaction; }
     bool m_capabilities_known{true};
-    Q_INVOKABLE QString receiveAddressTypeLabel(const QString& type) const { return type; }
     QObject* receiveRequests() { return &m_receive_requests; }
     MockAddressListModel* addressListModel() { return &m_address_list_model; }
     Q_INVOKABLE QVariantList availableReceiveAddressTypes() const
@@ -2286,7 +2222,6 @@ public:
             },
         };
     }
-    Q_INVOKABLE QString defaultReceiveAddressType() const { return m_default_receive_address_type; }
     qint64 estimatedFeeSatoshi() const { return m_custom_fee_enabled ? 600 : m_target_blocks == 2 ? 750 : m_target_blocks == 6 ? 500 : 250; }
     QString estimatedFeeRate() const { return m_custom_fee_enabled ? m_custom_fee_rate : QStringLiteral("2.5"); }
     int estimatedInputCount() const { return 1; }
@@ -2322,7 +2257,6 @@ public:
         }
         Q_EMIT walletInfoChanged();
     }
-    Q_INVOKABLE void setCustomFeeTarget(int target) { m_fees->chooseCustomTarget(target); }
     int targetBlocks() const { return m_fees->targetBlocks(); }
     QString estimatedFee() const
     {
@@ -2420,7 +2354,6 @@ public:
     MockWalletSecurity* security() { return &m_security; }
     bool securityBusy() const { return m_security_state == SecurityPending; }
     Q_INVOKABLE bool encryptWallet(const QString&) { return startSecurityForTest(); }
-    Q_INVOKABLE bool changeWalletPassphrase(const QString&, const QString&) { return startSecurityForTest(); }
     bool startSecurityForTest()
     {
         if (securityBusy() || !m_available) return false;
@@ -2441,21 +2374,21 @@ public:
     {
         if (!m_available) return;
         ++m_close_sequence;
-        m_close_question = new MockWalletCloseQuestion(this);
-        Q_EMIT closeQuestionChanged();
+        m_close_prompt = new MockWalletClosePrompt(this);
+        Q_EMIT closePromptChanged();
     }
-    void answerCloseQuestion(const MockWalletCloseQuestion* question, bool accept)
+    void answerClosePrompt(const MockWalletClosePrompt* question, bool accept)
     {
-        if (!m_available || !question || question != m_close_question) return;
-        m_close_question = nullptr;
-        Q_EMIT closeQuestionChanged();
+        if (!m_available || !question || question != m_close_prompt) return;
+        m_close_prompt = nullptr;
+        Q_EMIT closePromptChanged();
         if (accept) Q_EMIT closeConfirmed();
     }
-    Q_INVOKABLE void clearCloseQuestionForTest()
+    Q_INVOKABLE void clearClosePromptForTest()
     {
-        if (!m_close_question) return;
-        m_close_question = nullptr;
-        Q_EMIT closeQuestionChanged();
+        if (!m_close_prompt) return;
+        m_close_prompt = nullptr;
+        Q_EMIT closePromptChanged();
     }
     Q_INVOKABLE bool prepareTransactionWithPassphrase(const QString&)
     {
@@ -2475,7 +2408,7 @@ public:
         FeeReadResult result;
         if (error.isEmpty()) {
             for (unsigned int target : {2U, 6U, 10U}) result.estimates.insert(target,
-                SendFeePreview{500, 1, 2500, {}, false, static_cast<feeestimate::Provenance>(source), source == int(feeestimate::Provenance::Estimated) ? int(target) : 0});
+                SendFeePreview{500, 1, 2500, {}, false, static_cast<feeestimate::FeeSource>(source), source == int(feeestimate::FeeSource::Estimated) ? int(target) : 0});
         } else { result.error = feeestimate::Error::Backend; result.message = error; }
         m_fees->publishEstimate(error.isEmpty() ? feeestimate::Phase::Current : feeestimate::Phase::Failed, std::move(result), error.isEmpty());
     }
@@ -2486,14 +2419,12 @@ public:
         } else {
             m_fee_estimates.insert(target, estimate);
         }
-        ++m_fee_estimate_revision;
-        Q_EMIT feeEstimateRevisionChanged();
+        Q_EMIT feeEstimateVersionChanged();
     }
     Q_INVOKABLE void clearFeeEstimates()
     {
         m_fee_estimates.clear();
-        ++m_fee_estimate_revision;
-        Q_EMIT feeEstimateRevisionChanged();
+        Q_EMIT feeEstimateVersionChanged();
     }
     Q_INVOKABLE bool sendTransaction()
     {
@@ -2580,9 +2511,8 @@ public:
 Q_SIGNALS:
     void psbtActionChanged();
     void recipientLabelsChanged();
-    void receiveRequestStorageChanged();
     void securityOperationChanged();
-    void closeQuestionChanged();
+    void closePromptChanged();
     void closeConfirmed();
     void availableChanged();
     void nameChanged();
@@ -2593,7 +2523,7 @@ Q_SIGNALS:
     void customFeeRateChanged();
     void customFeeRateValidChanged();
     void feeEstimatePendingChanged();
-    void feeEstimateRevisionChanged();
+    void feeEstimateVersionChanged();
     void maximumRecipientChanged();
     void sendAmountExhaustsBalanceChanged();
     void prepareTransactionResultChanged();
@@ -2619,7 +2549,7 @@ Q_SIGNALS:
     void transactionErrorChanged();
     void transactionNeedsUnlockChanged();
     void displayUnitChanged();
-    void receiveRequestReconciliationPendingChanged();
+    void receiveRequestRefreshPendingChanged();
 
 private:
     FeeSelectionModel* m_fees;
@@ -2668,7 +2598,6 @@ private:
     int m_backup_wallet_calls{0};
     QString m_transaction_error;
     bool m_transaction_needs_unlock{false};
-    int m_fee_estimate_revision{1};
     int m_prepare_transaction_calls{0};
     int m_schedule_fee_estimates_calls{0};
     int m_send_transaction_calls{0};
@@ -2678,9 +2607,9 @@ private:
     MockAddressListModel m_address_list_model;
 };
 
-void MockWalletCloseQuestion::answer(bool accept)
+void MockWalletClosePrompt::answer(bool accept)
 {
-    if (auto* wallet = qobject_cast<MockWalletQmlModel*>(m_wallet)) wallet->answerCloseQuestion(this, accept);
+    if (auto* wallet = qobject_cast<MockWalletQmlModel*>(m_wallet)) wallet->answerClosePrompt(this, accept);
 }
 
 class MockWalletQmlModelTransaction : public QObject
@@ -2736,7 +2665,7 @@ Q_SIGNALS:
 };
 
 //! Follows the mock wallet's send simulation the way WalletSendOperation
-//! follows its walletsend::Operation.
+//! follows its walletsend::SendTask.
 class MockSendOperation final : public SendOperation
 {
     Q_OBJECT
@@ -2793,7 +2722,7 @@ private:
 };
 
 //! Follows the mock wallet's PSBT action slot the way WalletPsbtOperation
-//! follows WalletQmlModel's.
+//! follows WalletModel's.
 class MockPsbtOperation final : public PsbtOperation
 {
     Q_OBJECT
@@ -2819,11 +2748,11 @@ private:
         switch (m_wallet->psbtActionState()) {
         case A::PsbtIdle:
         case A::PsbtPending: return;
-        case A::PsbtImported: publish(State::Imported, {}, {}, {}, int(m_wallet->psbtImportResult())); return;
-        case A::PsbtKnown: publish(State::Known, {}, {}, {}, int(m_wallet->psbtImportResult())); return;
-        case A::PsbtSaved: publish(State::Saved, {}, m_wallet->psbtSavedPath()); return;
-        case A::PsbtSubmitted: publish(State::Submitted, {}, {}, m_wallet->psbtSubmittedTxid()); return;
-        case A::PsbtFailed: publish(State::Failed, m_wallet->psbtActionError(), {}, {}, int(m_wallet->psbtImportResult())); return;
+        case A::PsbtImported: publish(State::Imported, {}, {}, int(m_wallet->psbtImportResult())); return;
+        case A::PsbtKnown: publish(State::Known, {}, {}, int(m_wallet->psbtImportResult())); return;
+        case A::PsbtSaved: publish(State::Saved); return;
+        case A::PsbtSubmitted: publish(State::Submitted, {}, m_wallet->psbtSubmittedTxid()); return;
+        case A::PsbtFailed: publish(State::Failed, m_wallet->psbtActionError(), {}, int(m_wallet->psbtImportResult())); return;
         case A::PsbtUncertain: publish(State::Uncertain, m_wallet->psbtActionError()); return;
         case A::PsbtStale:
         case A::PsbtClosed: publish(State::Stale); return;
@@ -2888,7 +2817,7 @@ private:
 };
 
 //! Follows the mock wallet's preparation the way WalletPreparationOperation
-//! follows WalletQmlModel's.
+//! follows WalletModel's.
 class MockPreparationOperation final : public PreparationOperation
 {
     Q_OBJECT
@@ -2955,21 +2884,21 @@ public:
         connect(&wallet, &MockWalletQmlModel::customFeeEnabledChanged, this, &SendDraftInterface::draftReadyChanged);
         connect(&wallet, &MockWalletQmlModel::customFeeRateValidChanged, this, &SendDraftInterface::draftReadyChanged);
         connect(&wallet, &MockWalletQmlModel::psbtActionChanged, this, &SendDraftInterface::draftReadyChanged);
-        connect(wallet.fees(), &FeeSelectionModel::policyChanged, this, &SendDraftInterface::draftReadyChanged);
+        connect(wallet.fees(), &FeeSelectionModel::selectionChanged, this, &SendDraftInterface::draftReadyChanged);
         connect(wallet.fees(), &FeeSelectionModel::estimateChanged, this, &SendDraftInterface::draftReadyChanged);
         connect(&wallet, &MockWalletQmlModel::coinSelectionChanged, this, &SendDraftInterface::draftChanged);
         if (auto* recipients = qobject_cast<MockRecipientsModel*>(wallet.m_recipients)) {
-            connect(recipients, &MockRecipientsModel::revisionChanged, this, &SendDraftInterface::draftChanged);
+            connect(recipients, &MockRecipientsModel::versionChanged, this, &SendDraftInterface::draftChanged);
             connect(recipients, &MockRecipientsModel::validationChanged, this, &SendDraftInterface::draftReadyChanged);
         }
     }
     bool available() const override { return m_wallet && m_wallet->m_available; }
-    QString draftRevision() const override
+    QString draftVersion() const override
     {
         if (!m_wallet) return {};
         const auto* recipients = qobject_cast<MockRecipientsModel*>(m_wallet->m_recipients);
         const auto* coins = qobject_cast<MockCoinsListModel*>(m_wallet->m_coins_list_model);
-        return (recipients ? recipients->revision() : QString{}) + QLatin1Char(':') + (coins ? coins->selectionToken() : QString{});
+        return (recipients ? recipients->version() : QString{}) + QLatin1Char(':') + (coins ? coins->selectionId() : QString{});
     }
     bool selectionPending() const override
     {
@@ -2981,7 +2910,7 @@ public:
         if (!m_wallet) return false;
         const auto* recipients = qobject_cast<MockRecipientsModel*>(m_wallet->m_recipients);
         const auto* fees = m_wallet->fees();
-        return recipients && recipients->allValid() && !fees->policyPending() &&
+        return recipients && recipients->allValid() && !fees->selectionPending() &&
             !m_wallet->feeEstimatePending() && !m_wallet->preparationBusy() &&
             !m_wallet->customFeeTargetPending() && !m_wallet->coinSelectionPending() && !m_wallet->coinSelectionBlocked() &&
             !m_wallet->sendAmountExhaustsBalance() && (!m_wallet->maximumRecipient() || fees->errorText().isEmpty()) &&
@@ -3041,27 +2970,25 @@ class MockPaymentImportOperation : public ImportOperation
     Q_PROPERTY(bool pending READ pending NOTIFY changed)
     Q_PROPERTY(bool canApply MEMBER m_can_apply NOTIFY changed)
     Q_PROPERTY(bool canReview MEMBER m_can_review NOTIFY changed)
-    Q_PROPERTY(quint64 promptToken READ promptToken NOTIFY changed)
-    Q_PROPERTY(QString resultToken READ resultToken NOTIFY changed)
+    Q_PROPERTY(quint64 promptId READ promptId NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QString address MEMBER m_address NOTIFY changed)
     Q_PROPERTY(QString publicLabel MEMBER m_label NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(bool hasAmount MEMBER m_has_amount NOTIFY changed)
     Q_PROPERTY(qint64 amount MEMBER m_amount NOTIFY changed)
-    Q_PROPERTY(bool matchesExistingRequest READ matchesExistingRequest NOTIFY changed)
     Q_PROPERTY(QString selectedPath MEMBER m_selected_path NOTIFY changed)
     Q_PROPERTY(QObject* originalWallet READ originalWallet NOTIFY changed)
 
 public:
-    enum class State { Empty, Reading, Analyzing, Inspecting, AwaitingReplacement, Applying, CreatingReview, Reconciling, Applied, ReviewOpened, Failed, Closing, Closed };
+    enum class State { Empty, Reading, Analyzing, Inspecting, AwaitingReplacement, Applying, CreatingReview, Rechecking, Applied, ReviewOpened, Failed, Closing, Closed };
     Q_ENUM(State)
     enum class SourceKind { UnknownSource, PaymentSource, PsbtSource };
     Q_ENUM(SourceKind)
 
     MockPaymentImportOperation(quint64 id, MockBitcoinUri* uri, MockWalletQmlModel* wallet, MockSendRecipient* recipient, QObject* owner)
         : ImportOperation(owner), m_request_id{id}, m_uri{uri}, m_wallet{wallet}, m_recipient{recipient},
-          m_revision{wallet ? recipientsOf(wallet)->revision() : QString{}} {}
+          m_revision{wallet ? recipientsOf(wallet)->version() : QString{}} {}
 
     State state() const { return m_state; }
     SourceKind sourceKind() const
@@ -3084,18 +3011,18 @@ public:
     {
         return m_state == State::Inspecting && sourceKind() == SourceKind::PaymentSource && m_can_apply && !matchesExistingRequest();
     }
-    quint64 promptToken() const override { return m_prompt; }
-    QString resultToken() const override { return m_result_id ? QString::number(m_request_id) + QLatin1Char(':') + QString::number(m_result_id) : QString{}; }
+    quint64 promptId() const override { return m_prompt; }
+    QString resultKey() const override { return m_result_id ? QString::number(m_request_id) + QLatin1Char(':') + QString::number(m_result_id) : QString{}; }
     QString error() const override { return m_error; }
     QString message() const override { return m_message; }
 
     void prepare(QVariantMap outcome, bool held)
     {
         m_candidate = std::move(outcome);
-        if (!held) QMetaObject::invokeMethod(this, &MockPaymentImportOperation::retryPublication, Qt::QueuedConnection);
+        if (!held) QMetaObject::invokeMethod(this, &MockPaymentImportOperation::retryUpdate, Qt::QueuedConnection);
     }
     void startEmpty() { m_state = State::Empty; m_pending = false; m_input_started = false; }
-    Q_INVOKABLE void retryPublication()
+    Q_INVOKABLE void retryUpdate()
     {
         if (m_closed || m_ready) return;
         m_ready = true;
@@ -3119,7 +3046,7 @@ public:
         if (m_closed) return;
         m_wallet = wallet;
         m_recipient = recipient;
-        m_revision = wallet ? recipientsOf(wallet)->revision() : QString{};
+        m_revision = wallet ? recipientsOf(wallet)->version() : QString{};
         if (m_ready && !m_pending) {
             m_can_apply = m_candidate.value("success").toBool() && !m_candidate.value("psbt").toBool() && walletAvailable();
             m_can_review = m_candidate.value("psbt").toBool() && walletAvailable();
@@ -3136,7 +3063,7 @@ public:
     Q_INVOKABLE void apply()
     {
         if (m_closed || !m_can_apply || !walletAvailable() || !m_recipient) return;
-        if (recipientsOf(m_wallet)->revision() != m_revision) { cancel(); return; }
+        if (recipientsOf(m_wallet)->version() != m_revision) { cancel(); return; }
         const int field = m_candidate.value("field", -1).toInt();
         const bool conflicts = (field != 0 && !m_recipient->m_address.address().isEmpty() && m_recipient->m_address.address() != m_address)
             || (m_has_amount && (m_recipient->m_amount_mode == MockSendRecipient::Maximum
@@ -3164,14 +3091,14 @@ public:
     }
     Q_INVOKABLE void openReview()
     {
-        if (m_closed || !m_can_review || !walletAvailable() || recipientsOf(m_wallet)->revision() != m_revision) return;
+        if (m_closed || !m_can_review || !walletAvailable() || recipientsOf(m_wallet)->version() != m_revision) return;
         m_can_review = false;
         m_result_id = m_request_id;
         m_wallet->adoptImportReviewForTest(m_request_id, m_result_id);
         m_state = State::ReviewOpened;
         Q_EMIT changed();
     }
-    Q_INVOKABLE void reconcile() {}
+    Q_INVOKABLE void recheck() {}
     Q_INVOKABLE void cancel() override
     {
         m_closed = true;
@@ -3248,7 +3175,7 @@ public:
     {
         m_hold = false;
         Q_EMIT controlsChanged();
-        for (const auto& operation : std::exchange(m_held, {})) if (operation) operation->retryPublication();
+        for (const auto& operation : std::exchange(m_held, {})) if (operation) operation->retryUpdate();
     }
     Q_INVOKABLE bool isPaymentUri(const QString& text) const { return text.trimmed().startsWith(QLatin1String{"bitcoin:"}, Qt::CaseInsensitive); }
     Q_INVOKABLE QString pastedPaymentUri(const QString& previous, const QString& current, const QString& clipboard) const
@@ -3364,16 +3291,16 @@ bool MockPaymentImportOperation::requestFile(const QUrl& file)
     return true;
 }
 
-/** The wallet fixture's send draft as an ImportTarget, registered as
- * WalletImportTarget so SendCreate runs the real SendImportModel. */
-class MockWalletImportTarget : public ImportTarget
+/** The wallet fixture's send draft as an SendImportInterface, registered as
+ * WalletSendImport so SendCreate runs the real SendImportController. */
+class MockWalletSendImport : public SendImportInterface
 {
     Q_OBJECT
     Q_PROPERTY(MockWalletQmlModel* wallet READ wallet WRITE setWallet NOTIFY walletChanged)
     Q_PROPERTY(MockBitcoinUri* uri READ uri WRITE setUri NOTIFY uriChanged)
 
 public:
-    using ImportTarget::ImportTarget;
+    using SendImportInterface::SendImportInterface;
     MockWalletQmlModel* wallet() const { return m_wallet; }
     void setWallet(MockWalletQmlModel* wallet)
     {
@@ -3381,11 +3308,11 @@ public:
         if (m_wallet) { disconnect(m_wallet, nullptr, this, nullptr); if (recipients()) disconnect(recipients(), nullptr, this, nullptr); }
         m_wallet = wallet;
         if (wallet) {
-            connect(wallet, &MockWalletQmlModel::availableChanged, this, &ImportTarget::availableChanged);
-            connect(wallet, &MockWalletQmlModel::currentTransactionChanged, this, &ImportTarget::importedReviewChanged);
+            connect(wallet, &MockWalletQmlModel::availableChanged, this, &SendImportInterface::availableChanged);
+            connect(wallet, &MockWalletQmlModel::currentTransactionChanged, this, &SendImportInterface::importedReviewChanged);
             if (auto* list = recipients()) {
-                connect(list, &MockRecipientsModel::revisionChanged, this, &ImportTarget::draftRevisionChanged);
-                connect(list, &MockRecipientsModel::validationChanged, this, &ImportTarget::importPendingChanged);
+                connect(list, &MockRecipientsModel::versionChanged, this, &SendImportInterface::draftVersionChanged);
+                connect(list, &MockRecipientsModel::validationChanged, this, &SendImportInterface::importPendingChanged);
                 connect(list, &MockRecipientsModel::currentRecipientChanged, this, [this] { watchRecipient(); Q_EMIT currentRecipientChanged(); });
             }
         }
@@ -3398,10 +3325,10 @@ public:
     void setUri(MockBitcoinUri* uri) { if (m_uri == uri) return; m_uri = uri; Q_EMIT uriChanged(); Q_EMIT availableChanged(); }
 
     bool available() const override { return m_wallet && m_uri && m_wallet->m_available; }
-    QString draftRevision() const override { return recipients() ? recipients()->revision() : QString{}; }
+    QString draftVersion() const override { return recipients() ? recipients()->version() : QString{}; }
     bool importPending() const override { return recipients() && recipients()->m_import_pending; }
     bool recipientAddressEmpty() const override { return !current() || current()->m_address.address().isEmpty(); }
-    QString importedReviewToken() const override { return m_wallet ? m_wallet->m_imported_review_token : QString{}; }
+    QString importedReviewKey() const override { return m_wallet ? m_wallet->m_imported_review_token : QString{}; }
     ImportOperation* importText(const QString& text, QObject* owner) override
     {
         return m_uri && m_wallet && current() ? m_uri->requestImportText(text, m_wallet, current(), owner) : nullptr;
@@ -3423,7 +3350,7 @@ public:
     {
         return m_uri && m_wallet ? m_uri->captureImport(m_wallet, current(), owner) : nullptr;
     }
-    bool adopt(ImportOperation* operation) override
+    bool attachEntry(ImportOperation* operation) override
     {
         auto* original = qobject_cast<MockPaymentImportOperation*>(operation);
         if (!original || !current() || !available()) return false;
@@ -3458,7 +3385,7 @@ private:
     QList<QMetaObject::Connection> m_recipient_connections;
 };
 
-class MockWalletProvisioningCheck : public QObject
+class MockWalletValidationModel : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QString name READ name WRITE setName NOTIFY inputChanged)
@@ -3467,20 +3394,15 @@ class MockWalletProvisioningCheck : public QObject
     Q_PROPERTY(bool pending READ pending NOTIFY changed)
     Q_PROPERTY(bool ready READ ready NOTIFY changed)
     Q_PROPERTY(QString nameError READ nameError NOTIFY changed)
-    Q_PROPERTY(bool xpubValid READ xpubValid NOTIFY changed)
-    Q_PROPERTY(bool pathExists READ pathExists NOTIFY changed)
-    Q_PROPERTY(QString normalizedPath READ path NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
 public:
-    explicit MockWalletProvisioningCheck(QObject* parent = nullptr) : QObject(parent) { refresh(); }
+    explicit MockWalletValidationModel(QObject* parent = nullptr) : QObject(parent) { refresh(); }
     QString name() const { return m_name; }
     QString xpub() const { return m_xpub; }
     QString path() const { return m_path; }
     bool pending() const { return m_pending; }
     bool ready() const { return !m_pending && !m_closed; }
     QString nameError() const { return m_name.trimmed().isEmpty() ? QStringLiteral("Enter a wallet name.") : QString{}; }
-    bool xpubValid() const { const auto key = m_xpub.trimmed(); return ready() && key.size() >= 100 && (key.startsWith("xpub") || key.startsWith("tpub")); }
-    bool pathExists() const { return ready() && !m_path.isEmpty(); }
     QString error() const { return {}; }
     void setName(const QString& value) { if (m_name == value) return; m_name = value; refresh(); Q_EMIT inputChanged(); }
     void setXpub(const QString& value) { if (m_xpub == value) return; m_xpub = value; refresh(); Q_EMIT inputChanged(); }
@@ -3560,7 +3482,7 @@ Q_SIGNALS:
 private:
     QString m_text, m_error;
 };
-class MockWalletOperationPrompt final : public QObject
+class MockWalletLifecycleOperationPrompt final : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QString promptId READ promptId CONSTANT)
@@ -3573,17 +3495,17 @@ class MockWalletOperationPrompt final : public QObject
 public:
     enum Kind { Confirmation, Passphrase }; Q_ENUM(Kind)
     enum Response { Decline, Confirm }; Q_ENUM(Response)
-    using Answer = std::function<WalletCreationReceipt(const QString&, const QString&, bool)>;
-    MockWalletOperationPrompt(QString operation, QString id, Kind kind, Answer answer, QObject* parent)
+    using Answer = std::function<WalletActionResult(const QString&, const QString&, bool)>;
+    MockWalletLifecycleOperationPrompt(QString operation, QString id, Kind kind, Answer answer, QObject* parent)
         : QObject(parent), m_id(std::move(id)), m_operation(std::move(operation)), m_kind(kind), m_answer(std::move(answer)) {}
     QString promptId() const { return m_id; }
     QString title() const { return m_kind == Confirmation ? QStringLiteral("Wallet update required") : QStringLiteral("Enter wallet password"); }
     QString message() const { return QStringLiteral("Original wallet operation ") + m_operation; }
     QVariantMap error() const { return {{QStringLiteral("message"), m_error}}; }
-    Q_INVOKABLE WalletCreationReceipt confirm() { return invoke(m_id, {}, false); }
-    Q_INVOKABLE WalletCreationReceipt submit(const QString& secret) { return invoke(m_id, secret, false); }
-    Q_INVOKABLE WalletCreationReceipt decline() { return invoke(m_id, {}, true); }
-    WalletCreationReceipt invoke(const QString& id, const QString& secret, bool decline) {
+    Q_INVOKABLE WalletActionResult confirm() { return invoke(m_id, {}, false); }
+    Q_INVOKABLE WalletActionResult submit(const QString& secret) { return invoke(m_id, secret, false); }
+    Q_INVOKABLE WalletActionResult decline() { return invoke(m_id, {}, true); }
+    WalletActionResult invoke(const QString& id, const QString& secret, bool decline) {
         if (id != m_id || m_busy) return {id, false, {QStringLiteral("StalePrompt"), QStringLiteral("Wrong original prompt"), {}, {}}};
         return m_answer(id, secret, decline);
     }
@@ -3597,33 +3519,32 @@ private:
     QString m_error;
     bool m_busy{false};
 };
-class MockWalletOperationModel : public QObject, public WalletOperationPresentation
+class MockWalletLifecycleOperation : public QObject, public WalletLifecycleOperationInterface
 {
     Q_OBJECT
-    Q_INTERFACES(WalletOperationPresentation)
+    Q_INTERFACES(WalletLifecycleOperationInterface)
     Q_PROPERTY(OperationKind kind READ operationKind CONSTANT)
     Q_PROPERTY(QString targetWalletId MEMBER m_name CONSTANT)
     Q_PROPERTY(QString errorTitle READ errorTitle NOTIFY changed)
     Q_PROPERTY(QString errorDescription READ errorDescription NOTIFY changed)
-    Q_PROPERTY(MockWalletOperationPrompt* prompt READ prompt NOTIFY changed)
-    Q_PROPERTY(QQmlListProperty<MockWalletOperationPrompt> prompts READ prompts NOTIFY promptsChanged)
-    Q_PROPERTY(MockWalletOperationPrompt* confirmationPrompt READ confirmationPrompt NOTIFY promptsChanged)
-    Q_PROPERTY(MockWalletOperationPrompt* passphrasePrompt READ passphrasePrompt NOTIFY promptsChanged)
+    Q_PROPERTY(MockWalletLifecycleOperationPrompt* prompt READ prompt NOTIFY changed)
+    Q_PROPERTY(QQmlListProperty<MockWalletLifecycleOperationPrompt> prompts READ prompts NOTIFY promptsChanged)
+    Q_PROPERTY(MockWalletLifecycleOperationPrompt* confirmationPrompt READ confirmationPrompt NOTIFY promptsChanged)
+    Q_PROPERTY(MockWalletLifecycleOperationPrompt* passphrasePrompt READ passphrasePrompt NOTIFY promptsChanged)
     Q_PROPERTY(QQmlListProperty<MockWalletQmlModel> resultWallets READ resultWallets NOTIFY changed)
     Q_PROPERTY(QString operationId MEMBER m_id CONSTANT)
     Q_PROPERTY(QString submittedName MEMBER m_name CONSTANT)
-    Q_PROPERTY(quint64 editorRevision MEMBER m_revision CONSTANT)
     Q_PROPERTY(Kind creationKind MEMBER m_kind CONSTANT)
     Q_PROPERTY(Phase phase READ phase NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool terminal READ terminal NOTIFY changed)
-    Q_PROPERTY(bool acceptedForDelivery MEMBER m_accepted CONSTANT)
+    Q_PROPERTY(bool accepted MEMBER m_accepted CONSTANT)
     Q_PROPERTY(bool outcomeKnown READ terminal NOTIFY changed)
     Q_PROPERTY(bool encrypted MEMBER m_encrypted CONSTANT)
     Q_PROPERTY(QString keyScheme READ keyScheme NOTIFY changed)
     Q_PROPERTY(MockWalletQmlModel* resultWallet READ resultWallet NOTIFY changed)
     Q_PROPERTY(bool canOpenResult READ canOpenResult NOTIFY changed)
-    Q_PROPERTY(bool canReconcile READ canReconcile CONSTANT)
+    Q_PROPERTY(bool canRecheck READ canRecheck CONSTANT)
     Q_PROPERTY(QVariantMap error READ error NOTIFY changed)
     Q_PROPERTY(QVariantMap result READ result NOTIFY changed)
     Q_PROPERTY(QAbstractItemModel* errorDetails READ errorDetails CONSTANT)
@@ -3631,51 +3552,49 @@ class MockWalletOperationModel : public QObject, public WalletOperationPresentat
 public:
     enum OperationKind { Create, Restore, Migrate, Open }; Q_ENUM(OperationKind)
     enum Kind { Software, WatchOnly, ExternalSigner }; Q_ENUM(Kind)
-    enum Phase { Requested, Validating, Creating, SettingUp, Publishing, Succeeded, Failed, Partial, Uncertain, Rejected, Cancelled, AwaitingConfirmation, AwaitingPassphrase }; Q_ENUM(Phase)
-    MockWalletOperationModel(QString id, QString name, quint64 revision, Kind kind, bool encrypted, bool accepted, QObject* parent)
-        : QObject(parent), m_id(std::move(id)), m_name(std::move(name)), m_revision(revision), m_kind(kind), m_accepted(accepted), m_encrypted(encrypted), m_phase(accepted ? Creating : Rejected) { if (!accepted) m_error = QStringLiteral("Transport refused. No wallet was created."); }
+    enum Phase { Requested, Validating, Creating, SettingUp, Opening, Succeeded, Failed, Partial, Uncertain, Rejected, Cancelled, AwaitingConfirmation, AwaitingPassphrase }; Q_ENUM(Phase)
+    MockWalletLifecycleOperation(QString id, QString name, Kind kind, bool encrypted, bool accepted, QObject* parent)
+        : QObject(parent), m_id(std::move(id)), m_name(std::move(name)), m_kind(kind), m_accepted(accepted), m_encrypted(encrypted), m_phase(accepted ? Creating : Rejected) { if (!accepted) m_error = QStringLiteral("Transport refused. No wallet was created."); }
     Phase phase() const { return m_phase; }
-    bool busy() const { return m_phase <= Publishing; }
-    bool terminal() const { return !busy() && m_phase != AwaitingConfirmation && m_phase != AwaitingPassphrase; }
+    bool busy() const override { return m_phase <= Opening; }
+    bool terminal() const override { return !busy() && m_phase != AwaitingConfirmation && m_phase != AwaitingPassphrase; }
     OperationKind operationKind() const { return m_operation_kind; }
     void setOperationKind(OperationKind kind) { m_operation_kind = kind; }
     QString errorTitle() const { return m_error.isEmpty() ? QString{} : QStringLiteral("Core could not complete this wallet operation"); }
     QString errorDescription() const { return m_error; }
-    MockWalletOperationPrompt* prompt() const { return m_phase == AwaitingConfirmation || m_phase == AwaitingPassphrase ? m_prompt : nullptr; }
-    QQmlListProperty<MockWalletOperationPrompt> prompts() { return {this, &m_prompts}; }
-    MockWalletOperationPrompt* confirmationPrompt() const { return m_confirmation_prompt; }
-    MockWalletOperationPrompt* passphrasePrompt() const { return m_passphrase_prompt; }
+    MockWalletLifecycleOperationPrompt* prompt() const { return m_phase == AwaitingConfirmation || m_phase == AwaitingPassphrase ? m_prompt : nullptr; }
+    QQmlListProperty<MockWalletLifecycleOperationPrompt> prompts() { return {this, &m_prompts}; }
+    MockWalletLifecycleOperationPrompt* confirmationPrompt() const { return m_confirmation_prompt; }
+    MockWalletLifecycleOperationPrompt* passphrasePrompt() const { return m_passphrase_prompt; }
     QQmlListProperty<MockWalletQmlModel> resultWallets() { return {this, this,
-        [](QQmlListProperty<MockWalletQmlModel>* value) -> qsizetype { return static_cast<MockWalletOperationModel*>(value->data)->m_wallet ? 1 : 0; },
-        [](QQmlListProperty<MockWalletQmlModel>* value, qsizetype index) -> MockWalletQmlModel* { return index == 0 ? static_cast<MockWalletOperationModel*>(value->data)->m_wallet.data() : nullptr; }}; }
-    QString presentationId() const override { return m_id; }
-    bool presentationBusy() const override { return busy(); }
-    bool presentationTerminal() const override { return terminal(); }
-    bool presentationHasPrompt() const override { return prompt() != nullptr; }
-    const QObject* presentationPrompt() const override { return prompt(); }
-    WalletCreationReceipt dismissPresentation() override {
+        [](QQmlListProperty<MockWalletQmlModel>* value) -> qsizetype { return static_cast<MockWalletLifecycleOperation*>(value->data)->m_wallet ? 1 : 0; },
+        [](QQmlListProperty<MockWalletQmlModel>* value, qsizetype index) -> MockWalletQmlModel* { return index == 0 ? static_cast<MockWalletLifecycleOperation*>(value->data)->m_wallet.data() : nullptr; }}; }
+    QString operationId() const override { return m_id; }
+    bool hasPrompt() const override { return prompt() != nullptr; }
+    const QObject* activePrompt() const override { return prompt(); }
+    WalletActionResult dismiss() override {
         if (busy()) return {m_id, false, {QStringLiteral("Busy"), QStringLiteral("Original effect still running"), {}, {}}};
         if (!terminal()) { m_phase = Cancelled; Q_EMIT changed(); }
         return {m_id, true, {}};
     }
-    QMetaObject::Connection observePresentation(QObject* context, std::function<void()> changed) override { return connect(this, &MockWalletOperationModel::changed, context, std::move(changed)); }
+    QMetaObject::Connection observe(QObject* context, std::function<void()> changed) override { return connect(this, &MockWalletLifecycleOperation::changed, context, std::move(changed)); }
     std::function<void(const QString&)> promptAccepted;
     void requestPrompt(bool passphrase, const QString& error = {}) {
         m_error = error; m_errors.setText(error); m_phase = passphrase ? AwaitingPassphrase : AwaitingConfirmation;
         const QString id = m_id + QLatin1Char(':') + QString::number(m_prompts.size() + 1);
-        m_prompt = new MockWalletOperationPrompt(m_id, id, passphrase ? MockWalletOperationPrompt::Passphrase : MockWalletOperationPrompt::Confirmation,
-            [this, id](const QString& token, const QString& secret, bool decline) -> WalletCreationReceipt {
-                if (token != id || !prompt() || m_prompt->promptId() != id) return {token, false, {QStringLiteral("StalePrompt"), QStringLiteral("Wrong original prompt"), {}, {}}};
-                if (decline) { m_phase = Cancelled; Q_EMIT changed(); return {token, true, {}}; }
-                m_phase = Creating; Q_EMIT changed(); if (promptAccepted) promptAccepted(secret); return {token, true, {}};
+        m_prompt = new MockWalletLifecycleOperationPrompt(m_id, id, passphrase ? MockWalletLifecycleOperationPrompt::Passphrase : MockWalletLifecycleOperationPrompt::Confirmation,
+            [this, id](const QString& item_id, const QString& secret, bool decline) -> WalletActionResult {
+                if (item_id != id || !prompt() || m_prompt->promptId() != id) return {item_id, false, {QStringLiteral("StalePrompt"), QStringLiteral("Wrong original prompt"), {}, {}}};
+                if (decline) { m_phase = Cancelled; Q_EMIT changed(); return {item_id, true, {}}; }
+                m_phase = Creating; Q_EMIT changed(); if (promptAccepted) promptAccepted(secret); return {item_id, true, {}};
             }, this);
         if (passphrase) m_passphrase_prompt = m_prompt; else m_confirmation_prompt = m_prompt;
         m_prompt->setError(error); m_prompts.push_back(m_prompt); Q_EMIT promptsChanged(); Q_EMIT changed();
     }
     QString keyScheme() const { if (!m_key_scheme.isEmpty()) return m_key_scheme; return m_kind == WatchOnly ? QStringLiteral("Watch-only") : m_kind == ExternalSigner ? QStringLiteral("External signer") : QStringLiteral("Software wallet"); }
     MockWalletQmlModel* resultWallet() const { return m_wallet; }
-    bool canReconcile() const { return false; }
-    Q_INVOKABLE void reconcile() {}
+    bool canRecheck() const { return false; }
+    Q_INVOKABLE void recheck() {}
     bool canOpenResult() const { return m_phase == Succeeded && m_wallet && m_wallet->m_available; }
     QVariantMap error() const { return {{QStringLiteral("message"), m_error.left(1024)}, {QStringLiteral("code"), m_error.isEmpty() ? QString{} : QStringLiteral("FixtureFailure")}, {QStringLiteral("field"), QString{}}, {QStringLiteral("recovery"), m_recovery}}; }
     QVariantMap result() const { return {{QStringLiteral("resultId"), m_id + QStringLiteral(":result")}, {QStringLiteral("warnings"), m_warnings.isEmpty() ? QStringList{} : QStringList{m_warnings.left(1024)}}, {QStringLiteral("warningsTruncated"), m_warnings.size() > 1024}, {QStringLiteral("recoveryPaths"), m_recovery_paths}}; }
@@ -3697,12 +3616,11 @@ public:
     QString m_key_scheme;
 private:
     OperationKind m_operation_kind{Create};
-    MockWalletOperationPrompt* m_prompt{nullptr};
-    MockWalletOperationPrompt* m_confirmation_prompt{nullptr};
-    MockWalletOperationPrompt* m_passphrase_prompt{nullptr};
-    QList<MockWalletOperationPrompt*> m_prompts;
+    MockWalletLifecycleOperationPrompt* m_prompt{nullptr};
+    MockWalletLifecycleOperationPrompt* m_confirmation_prompt{nullptr};
+    MockWalletLifecycleOperationPrompt* m_passphrase_prompt{nullptr};
+    QList<MockWalletLifecycleOperationPrompt*> m_prompts;
     QString m_id, m_name;
-    quint64 m_revision;
     Kind m_kind;
     bool m_accepted, m_encrypted;
     Phase m_phase;
@@ -3719,13 +3637,12 @@ class MockWalletCreationModel : public QObject
     Q_PROPERTY(MockWalletCreationText* extendedPublicKey READ extendedPublicKey CONSTANT)
     Q_PROPERTY(QVariantMap error READ error NOTIFY changed)
     Q_PROPERTY(Kind kind READ kind NOTIFY changed)
-    Q_PROPERTY(bool encryptRequested READ encryptRequested NOTIFY changed)
     Q_PROPERTY(bool pendingValidation READ pendingValidation NOTIFY changed)
     Q_PROPERTY(bool canCreate READ canCreate NOTIFY changed)
-    Q_PROPERTY(MockWalletOperationModel* operation READ operation NOTIFY changed)
+    Q_PROPERTY(MockWalletLifecycleOperation* operation READ operation NOTIFY changed)
 public:
     enum Kind { Software, WatchOnly, ExternalSigner }; Q_ENUM(Kind)
-    using Submit = std::function<MockWalletOperationModel*(const QString&, const QString&, Kind, bool, quint64)>;
+    using Submit = std::function<MockWalletLifecycleOperation*(const QString&, const QString&, Kind, bool, quint64)>;
     explicit MockWalletCreationModel(QObject* parent = nullptr) : QObject(parent) {
         connect(&m_name, &MockWalletCreationText::edited, this, &MockWalletCreationModel::refresh);
         connect(&m_key, &MockWalletCreationText::edited, this, &MockWalletCreationModel::refresh);
@@ -3735,21 +3652,19 @@ public:
     MockWalletCreationText* extendedPublicKey() { return &m_key; }
     Kind kind() const { return m_kind; }
     QVariantMap error() const { return {{QStringLiteral("message"), m_error.value(QStringLiteral("message")).toString()}, {QStringLiteral("code"), m_error.value(QStringLiteral("code")).toString()}}; }
-    bool encryptRequested() const { return m_encrypt; }
     bool pendingValidation() const { return m_pending; }
     QObject* creation() const { return m_creation; }
     void setCreation(QObject* creation);
     void setPorts(Submit submit, std::function<bool()> available) { m_submit = std::move(submit); m_available = std::move(available); refresh(); }
     bool canCreate() const { return !m_closed && !m_pending && m_available && m_available() && m_name.error().isEmpty() && (m_kind != WatchOnly || (!m_key.text().isEmpty() && m_key.error().isEmpty())); }
-    MockWalletOperationModel* operation() const { return m_operation; }
+    MockWalletLifecycleOperation* operation() const { return m_operation; }
     Q_INVOKABLE void chooseKind(Kind kind) { m_kind = kind; refresh(); }
-    Q_INVOKABLE void chooseSigner(const QString&) {}
     Q_INVOKABLE void setEncryptRequested(bool value) { m_encrypt = value; ++m_revision; Q_EMIT changed(); }
     Q_INVOKABLE void discard() { m_closed = true; ++m_revision; ++m_validation_revision; Q_EMIT changed(); }
-    Q_INVOKABLE MockWalletOperationModel* create(const QString&, const QString&) {
+    Q_INVOKABLE MockWalletLifecycleOperation* create(const QString&, const QString&) {
         if (m_closed || !m_submit) return nullptr;
         auto* submitted = m_submit(m_name.text(), m_key.text(), m_kind, m_encrypt, m_revision);
-        if (submitted->phase() == MockWalletOperationModel::Rejected) m_error = submitted->error();
+        if (submitted->phase() == MockWalletLifecycleOperation::Rejected) m_error = submitted->error();
         else { m_operation = submitted; m_error.clear(); }
         Q_EMIT changed(); return submitted;
     }
@@ -3773,7 +3688,7 @@ private:
     Submit m_submit;
     std::function<bool()> m_available;
     MockWalletCreationText m_name{this}, m_key{this};
-    QPointer<MockWalletOperationModel> m_operation;
+    QPointer<MockWalletLifecycleOperation> m_operation;
     Kind m_kind{Software};
     bool m_encrypt{true}, m_pending{false}, m_closed{false};
     quint64 m_revision{0}, m_validation_revision{0};
@@ -3789,15 +3704,12 @@ class MockWalletNamesController : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QUrl homeUrl READ homeUrl CONSTANT)
-    Q_PROPERTY(bool locationPending READ locationPending CONSTANT)
     Q_PROPERTY(QString locationError READ locationError NOTIFY locationChanged)
     Q_PROPERTY(QObject* lastLocationWallet MEMBER m_last_wallet NOTIFY locationChanged)
-    Q_PROPERTY(int openLocationCalls MEMBER m_open_calls NOTIFY locationChanged)
 public:
     using QObject::QObject;
     QUrl homeUrl() const { return QUrl::fromLocalFile(QStringLiteral("/tmp")); }
     Q_INVOKABLE QString homePath() const { return QStringLiteral("/tmp"); }
-    bool locationPending() const { return false; }
     QString locationError() const { return m_location_error; }
     Q_INVOKABLE void setOpenLocationResult(bool result, const QString& error = QString()) { m_open_result = result; m_open_error = error; }
     Q_INVOKABLE bool openLocation(QObject* wallet)
@@ -3845,33 +3757,31 @@ class MockWalletController : public QObject
     Q_PROPERTY(QList<QObject*> openWallets READ openWallets NOTIFY openWalletsChanged)
     Q_PROPERTY(QObject* openedWallet MEMBER m_opened_wallet NOTIFY openWalletsChanged)
     Q_PROPERTY(MockWalletNamesController* names READ names CONSTANT)
-    Q_PROPERTY(int closePaymentRequestDetailRequests MEMBER m_close_payment_request_detail_requests NOTIFY closePaymentRequestDetailRequestsChanged)
-    Q_PROPERTY(int openReceiveRequests MEMBER m_open_receive_requests NOTIFY openReceiveRequestsChanged)
 
 public:
     bool m_hold_creation{false}, m_refuse_creation{false};
     int m_creation_calls{0};
     quint64 m_creation_sequence{0};
     QString m_creation_name, m_creation_warnings;
-    QPointer<MockWalletOperationModel> m_pending_creation;
+    QPointer<MockWalletLifecycleOperation> m_pending_creation;
     explicit MockWalletController(QObject* parent = nullptr) : QObject(parent) {
         SignerDiscoveryModel::Services services;
         services.executor = &m_signer_worker.executor();
-        const auto facts = m_signer_facts;
-        services.ports.configuration = [facts] { return facts->configuration; };
-        services.ports.enumerate = [facts](const signerdiscovery::Configuration& config) {
-            ++facts->reads;
-            if (!facts->error.isEmpty()) throw std::runtime_error(facts->error.toStdString());
+        const auto signer_facts = m_signer_facts;
+        services.callbacks.configuration = [signer_facts] { return signer_facts->configuration; };
+        services.callbacks.enumerate = [signer_facts](const signerdiscovery::Configuration& config) {
+            ++signer_facts->reads;
+            if (!signer_facts->error.isEmpty()) throw std::runtime_error(signer_facts->error.toStdString());
             std::vector<signerdiscovery::Device> devices;
-            if (!facts->fingerprint.isEmpty()) devices.push_back({config.id + QLatin1Char(':') + facts->fingerprint, facts->name, facts->fingerprint, true});
+            if (!signer_facts->fingerprint.isEmpty()) devices.push_back({config.id + QLatin1Char(':') + signer_facts->fingerprint, signer_facts->name, signer_facts->fingerprint, true});
             return devices;
         };
-        services.ports.save = [facts](const QString& command) -> signerdiscovery::Result {
-            if (const auto error = signerdiscovery::PathError(command); !error.isEmpty()) return {facts->configuration, {}, signerdiscovery::Error::InvalidPath, error};
-            if (!facts->save_error.isEmpty()) return {facts->configuration, {}, signerdiscovery::Error::Persistence, facts->save_error};
-            ++facts->writes; facts->configuration.command = command;
-            facts->configuration.id = QString::fromLatin1(QCryptographicHash::hash(command.toUtf8(), QCryptographicHash::Sha256).toHex());
-            return {facts->configuration, {}, signerdiscovery::Error::None, {}};
+        services.callbacks.save = [signer_facts](const QString& command) -> signerdiscovery::Result {
+            if (const auto error = signerdiscovery::PathError(command); !error.isEmpty()) return {signer_facts->configuration, {}, signerdiscovery::Error::InvalidPath, error};
+            if (!signer_facts->save_error.isEmpty()) return {signer_facts->configuration, {}, signerdiscovery::Error::Persistence, signer_facts->save_error};
+            ++signer_facts->writes; signer_facts->configuration.command = command;
+            signer_facts->configuration.id = QString::fromLatin1(QCryptographicHash::hash(command.toUtf8(), QCryptographicHash::Sha256).toHex());
+            return {signer_facts->configuration, {}, signerdiscovery::Error::None, {}};
         };
         m_signers = new SignerDiscoveryModel(std::move(services), this);
         connect(m_signers, &SignerDiscoveryModel::changed, this, &MockWalletController::externalSignerStatusChanged);
@@ -3894,21 +3804,12 @@ public:
         m_signer_facts->fingerprint = fingerprint; m_signer_facts->name = name; m_signer_facts->error = error;
         if (refresh) m_signers->refresh();
     }
-    Q_INVOKABLE void setSignerSaveErrorForTest(const QString& error) { m_signer_facts->save_error = error; }
     Q_INVOKABLE void advanceSignerForTest() { m_signer_worker.drain(); }
-    Q_INVOKABLE bool holdSignerProcessForTest() {
-        if (!m_held_signer) {
-            while (m_signer_worker.step(execution::Lane::Utility)) {}
-            m_held_signer = m_signer_worker.take(execution::Lane::Utility, execution::UtilityWorker::Signer);
-        }
-        return bool(m_held_signer);
-    }
-    Q_INVOKABLE void releaseSignerProcessForTest() { if (m_held_signer) std::exchange(m_held_signer, {})(); advanceSignerForTest(); }
     void adoptCreation(MockWalletCreationModel& editor) {
-        editor.setPorts([this](const QString& name, const QString&, MockWalletCreationModel::Kind kind, bool encrypt, quint64 revision) {
+        editor.setPorts([this](const QString& name, const QString&, MockWalletCreationModel::Kind kind, bool encrypt, quint64) {
             const bool accepted = (!m_pending_creation || !m_pending_creation->busy()) && !std::exchange(m_refuse_creation, false);
-            auto* operation = new MockWalletOperationModel(QString::number(++m_creation_sequence), name, revision,
-                static_cast<MockWalletOperationModel::Kind>(kind), kind == MockWalletCreationModel::Software && encrypt, accepted, this);
+            auto* operation = new MockWalletLifecycleOperation(QString::number(++m_creation_sequence), name,
+                static_cast<MockWalletLifecycleOperation::Kind>(kind), kind == MockWalletCreationModel::Software && encrypt, accepted, this);
             if (!accepted) return operation;
             m_pending_creation = operation; m_creation_name = name; ++m_creation_calls;
             m_wallet_load_in_progress = true; Q_EMIT walletLoadInProgressChanged();
@@ -3922,7 +3823,6 @@ public:
         operation->complete(qobject_cast<MockWalletQmlModel*>(reportedWallet()), m_creation_warnings, error, created_artifact);
         m_wallet_load_in_progress = false; Q_EMIT walletLoadInProgressChanged();
     }
-    Q_INVOKABLE MockWalletProvisioningCheck* createProvisioningCheck() { return new MockWalletProvisioningCheck(this); }
     bool m_initialized{true};
     bool m_is_wallet_loaded{true};
     bool m_no_wallets_found{false};
@@ -3953,18 +3853,18 @@ public:
     Q_INVOKABLE void refreshSigners() { m_signers->refresh(); }
     //! The mock controller also stands in for its creation controller.
     Q_PROPERTY(QObject* creation READ creation CONSTANT)
-    Q_PROPERTY(MockWalletOperationModel* loadFailure READ loadFailure NOTIFY loadFailureChanged)
-    MockWalletOperationModel* loadFailure() const { return m_load_failure; }
+    Q_PROPERTY(MockWalletLifecycleOperation* loadFailure READ loadFailure NOTIFY loadFailureChanged)
+    MockWalletLifecycleOperation* loadFailure() const { return m_load_failure; }
     Q_INVOKABLE void dismissLoadFailure() { if (m_load_failure) m_load_failure->deleteLater(); m_load_failure = nullptr; Q_EMIT loadFailureChanged(); }
     //! Reports that opening \p name failed with \p message.
     Q_INVOKABLE void failLoadForTest(const QString& name, const QString& message) {
-        auto* failure = new MockWalletOperationModel(QString::number(++m_notice_operation), name, 0, MockWalletOperationModel::Software, false, true, this);
-        failure->setOperationKind(MockWalletOperationModel::Open);
+        auto* failure = new MockWalletLifecycleOperation(QString::number(++m_notice_operation), name, MockWalletLifecycleOperation::Software, false, true, this);
+        failure->setOperationKind(MockWalletLifecycleOperation::Open);
         failure->complete(nullptr, {}, message, false);
         if (m_load_failure) m_load_failure->deleteLater();
         m_load_failure = failure; Q_EMIT loadFailureChanged();
     }
-    QPointer<MockWalletOperationModel> m_load_failure;
+    QPointer<MockWalletLifecycleOperation> m_load_failure;
     QObject* creation() { return this; }
     Q_INVOKABLE void clearWalletLoadStatus()
     {
@@ -3977,31 +3877,29 @@ public:
     Q_PROPERTY(bool holdMigration MEMBER m_hold_migration NOTIFY provisioningChanged)
     Q_PROPERTY(QString nextRestoreError MEMBER m_restore_error NOTIFY provisioningChanged)
     Q_PROPERTY(QString nextRestoreWarnings MEMBER m_restore_warnings NOTIFY provisioningChanged)
-    Q_PROPERTY(MockWalletOperationModel* lastRestore READ lastRestore NOTIFY provisioningChanged)
-    Q_PROPERTY(MockWalletOperationModel* lastMigration READ lastMigration NOTIFY provisioningChanged)
-    MockWalletOperationModel* lastRestore() const { return m_restore; }
-    MockWalletOperationModel* lastMigration() const { return m_migration; }
-    Q_INVOKABLE MockWalletOperationModel* restore(const QUrl& source) {
-        auto* operation = new MockWalletOperationModel(QString::number(++m_creation_sequence), m_last_imported_wallet_name.isEmpty() ? QFileInfo(source.toLocalFile()).completeBaseName() : m_last_imported_wallet_name,
-            0, MockWalletOperationModel::Software, false, !m_wallet_load_in_progress, this);
-        operation->setOperationKind(MockWalletOperationModel::Restore); operation->m_key_scheme = m_last_imported_wallet_key_scheme;
+    Q_PROPERTY(MockWalletLifecycleOperation* lastMigration READ lastMigration NOTIFY provisioningChanged)
+    MockWalletLifecycleOperation* lastMigration() const { return m_migration; }
+    Q_INVOKABLE MockWalletLifecycleOperation* restore(const QUrl& source) {
+        auto* operation = new MockWalletLifecycleOperation(QString::number(++m_creation_sequence), m_last_imported_wallet_name.isEmpty() ? QFileInfo(source.toLocalFile()).completeBaseName() : m_last_imported_wallet_name,
+            MockWalletLifecycleOperation::Software, false, !m_wallet_load_in_progress, this);
+        operation->setOperationKind(MockWalletLifecycleOperation::Restore); operation->m_key_scheme = m_last_imported_wallet_key_scheme;
         m_restore = operation; m_restore_source = source.toLocalFile(); ++m_restore_calls;
-        if (operation->phase() != MockWalletOperationModel::Rejected) {
+        if (operation->phase() != MockWalletLifecycleOperation::Rejected) {
             m_wallet_load_in_progress = true; Q_EMIT walletLoadInProgressChanged();
             if (!m_hold_restore) QTimer::singleShot(0, operation, [this, operation] { if (m_restore == operation) finishRestore(); });
         }
         Q_EMIT provisioningChanged(); return operation;
     }
-    Q_INVOKABLE MockWalletOperationModel* restoreLocalFile(const QString& path) { return restore(QUrl::fromLocalFile(path)); }
+    Q_INVOKABLE MockWalletLifecycleOperation* restoreLocalFile(const QString& path) { return restore(QUrl::fromLocalFile(path)); }
     Q_INVOKABLE void finishRestore(const QString& error = {}, bool copied = false) {
         if (!m_restore || !m_restore->busy()) return;
         const auto failure = error.isEmpty() ? std::exchange(m_restore_error, {}) : error;
         m_restore->complete(qobject_cast<MockWalletQmlModel*>(reportedWallet()), m_restore_warnings, failure, copied);
         m_wallet_load_in_progress = false; Q_EMIT walletLoadInProgressChanged();
     }
-    Q_INVOKABLE MockWalletOperationModel* migrate(const QString& path) {
-        auto* operation = new MockWalletOperationModel(QString::number(++m_creation_sequence), path, 0, MockWalletOperationModel::Software, false, true, this);
-        operation->setOperationKind(MockWalletOperationModel::Migrate); m_migration = operation;
+    Q_INVOKABLE MockWalletLifecycleOperation* migrate(const QString& path) {
+        auto* operation = new MockWalletLifecycleOperation(QString::number(++m_creation_sequence), path, MockWalletLifecycleOperation::Software, false, true, this);
+        operation->setOperationKind(MockWalletLifecycleOperation::Migrate); m_migration = operation;
         operation->promptAccepted = [this, operation](const QString&) {
             m_wallet_load_in_progress = true; Q_EMIT walletLoadInProgressChanged();
             if (!m_hold_migration) QTimer::singleShot(0, operation, [this, operation] { if (m_migration == operation) finishMigration(); });
@@ -4062,7 +3960,7 @@ public:
         auto* model = qobject_cast<MockWalletQmlModel*>(wallet);
         if (!model || !wallet->property("available").toBool() || !m_open_wallets.contains(wallet)) return;
         QObject::disconnect(m_close_connection);
-        if (m_close_target && m_close_target != wallet) QMetaObject::invokeMethod(m_close_target, "clearCloseQuestionForTest");
+        if (m_close_target && m_close_target != wallet) QMetaObject::invokeMethod(m_close_target, "clearClosePromptForTest");
         m_close_target = wallet;
         m_close_connection = connect(model, &MockWalletQmlModel::closeConfirmed, this, [this, model] { closeWallet(model->property("name").toString()); });
         Q_EMIT closeTargetChanged();
@@ -4102,7 +4000,7 @@ public:
 
         m_pending_creation.clear(); m_hold_creation = false; m_refuse_creation = false; m_creation_calls = 0; m_creation_name.clear(); m_creation_warnings.clear();
         QObject::disconnect(m_close_connection);
-        if (m_close_target) QMetaObject::invokeMethod(m_close_target, "clearCloseQuestionForTest");
+        if (m_close_target) QMetaObject::invokeMethod(m_close_target, "clearClosePromptForTest");
         m_close_target = nullptr;
         Q_EMIT closeTargetChanged();
         setOpenWallets({});
@@ -4145,7 +4043,7 @@ Q_SIGNALS:
     void isWalletLoadedChanged();
     void noWalletsFoundChanged();
     void walletLoadInProgressChanged();
-    void walletLoadWarningsOffered(MockWalletOperationModel* operation);
+    void walletLoadWarningsOffered(MockWalletLifecycleOperation* operation);
     void lastImportedWalletInfoChanged();
     void externalSignerStatusChanged();
     void lastSelectedWalletNameChanged();
@@ -4161,7 +4059,7 @@ Q_SIGNALS:
     void walletLoadSucceeded(QObject* wallet);
     void walletLoadStateChanged(const QString& name, int state, const QString& error);
     void loadFailureChanged();
-    void migrationOffered(MockWalletOperationModel* operation);
+    void migrationOffered(MockWalletLifecycleOperation* operation);
     void provisioningChanged();
 private:
     const std::shared_ptr<SignerPresentationFacts> m_signer_facts{std::make_shared<SignerPresentationFacts>()};
@@ -4169,7 +4067,7 @@ private:
     SignerDiscoveryModel* m_signers{nullptr};
     std::function<void()> m_held_signer;
 
-    QPointer<MockWalletOperationModel> m_restore, m_migration;
+    QPointer<MockWalletLifecycleOperation> m_restore, m_migration;
     QString m_restore_source, m_restore_error, m_restore_warnings;
     int m_restore_calls{0};
     bool m_hold_restore{false}, m_hold_migration{false};
@@ -4232,7 +4130,6 @@ private:
 class MockCoreSettingsModel : public QObject
 {
     Q_OBJECT
-    Q_PROPERTY(QVariantMap statuses READ statuses NOTIFY statusesChanged)
 
 public:
     enum StorageChoice {FullStorage,ReducedStorage,CustomStorage};Q_ENUM(StorageChoice)
@@ -4257,15 +4154,8 @@ public:
     enum OperationState {Idle,Pending,Applied,Rejected,Stale,Failed,Closed};
     Q_ENUM(OperationState)
     explicit MockCoreSettingsModel(QObject* parent = nullptr) : QObject{parent} {}
-    Q_PROPERTY(bool holdProxyEffectsForTest MEMBER m_hold_proxy_effects)
-    Q_PROPERTY(bool refuseProxyAdmissionForTest MEMBER m_refuse_proxy_admission)
-    Q_PROPERTY(int proxyApplyStateForTest MEMBER m_proxy_apply_state)
     Q_PROPERTY(int proxyApplyCallsForTest READ proxyApplyCallsForTest)
     int proxyApplyCallsForTest() const { return m_proxy_apply_calls; }
-    Q_INVOKABLE bool deliverProxyEffectForTest() {
-        if (m_proxy_effects.empty()) return false;
-        auto turn = std::move(m_proxy_effects.front()); m_proxy_effects.pop_front(); turn(); return true;
-    }
     void queueProxyEffect(std::function<void()> effect) {
         ++m_proxy_apply_calls;
         if (m_hold_proxy_effects) m_proxy_effects.push_back(std::move(effect));
@@ -4546,7 +4436,7 @@ QString MockCoreSettingEntryModel::defaultAddress() const
     return m_model.defaultAddress();
 }
 
-class MockOptionsTransactionLinks : public QAbstractListModel
+class MockSettingsTransactionLinks : public QAbstractListModel
 {
     Q_OBJECT
     Q_PROPERTY(QObject* source READ source WRITE setSource NOTIFY sourceChanged)
@@ -4555,7 +4445,7 @@ class MockOptionsTransactionLinks : public QAbstractListModel
     Q_PROPERTY(bool pending READ pending NOTIFY resultChanged)
     Q_PROPERTY(QString error READ error NOTIFY resultChanged)
 public:
-    explicit MockOptionsTransactionLinks(QObject* parent = nullptr) : QAbstractListModel(parent) {}
+    explicit MockSettingsTransactionLinks(QObject* parent = nullptr) : QAbstractListModel(parent) {}
     QObject* source() const { return m_source; }
     void setSource(QObject* source);
     QString txid() const { return m_txid; }
@@ -4615,15 +4505,13 @@ std::atomic_size_t& MockSettingsPending()
     return pending;
 }
 }
-class MockOptionsModel : public SettingsEditorSource
+class MockOptionsModel : public SettingsEditorFactoryInterface
 {
     Q_OBJECT
     Q_PROPERTY(bool settingsReady MEMBER m_settings_ready NOTIFY settingsReadyChanged)
     Q_PROPERTY(bool settingsPending MEMBER m_settings_pending NOTIFY settingsPendingChanged)
     Q_PROPERTY(QString settingsError MEMBER m_settings_error NOTIFY settingsErrorChanged)
     Q_PROPERTY(bool validationPending MEMBER m_validation_pending NOTIFY validationPendingChanged)
-    Q_PROPERTY(bool signerPathValidationPending MEMBER m_signer_path_validation_pending NOTIFY signerPathValidationChanged)
-    Q_PROPERTY(QString signerPathError MEMBER m_signer_path_error NOTIFY signerPathValidationChanged)
     Q_PROPERTY(bool listen READ listen WRITE setListen NOTIFY listenChanged)
     Q_PROPERTY(bool natpmp READ natpmp WRITE setNatpmp NOTIFY natpmpChanged)
     Q_PROPERTY(bool server READ server WRITE setServer NOTIFY serverChanged)
@@ -4634,15 +4522,12 @@ class MockOptionsModel : public SettingsEditorSource
     Q_PROPERTY(int minScriptThreads MEMBER m_min_script_threads CONSTANT)
     Q_PROPERTY(int maxScriptThreads MEMBER m_max_script_threads CONSTANT)
     Q_PROPERTY(int maxMempoolSizeMB READ maxMempoolSizeMB WRITE setMaxMempoolSizeMB NOTIFY maxMempoolSizeMBChanged)
-    Q_PROPERTY(int maxMaxMempoolSizeMB MEMBER m_max_max_mempool_size_mb CONSTANT)
-    Q_PROPERTY(int minMaxMempoolSizeMB MEMBER m_min_max_mempool_size_mb CONSTANT)
     Q_PROPERTY(bool prune READ prune WRITE setPrune NOTIFY pruneChanged)
     Q_PROPERTY(int pruneSizeGB READ pruneSizeGB WRITE setPruneSizeGB NOTIFY pruneSizeGBChanged)
     Q_PROPERTY(QString dataDir MEMBER m_data_dir NOTIFY dataDirChanged)
     Q_PROPERTY(QString getDefaultDataDirString READ getDefaultDataDirString CONSTANT)
     Q_PROPERTY(int displayUnit READ displayUnit WRITE setDisplayUnit NOTIFY displayUnitChanged)
     Q_PROPERTY(QString displayUnitLabel READ displayUnitLabel NOTIFY displayUnitChanged)
-    Q_PROPERTY(QString languageSummary READ languageSummary NOTIFY languageChanged)
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY languageChanged)
     Q_PROPERTY(QStringList availableLanguages READ availableLanguages CONSTANT)
     Q_PROPERTY(bool connectionSettingsDirty MEMBER m_connection_settings_dirty NOTIFY connectionSettingsDirtyChanged)
@@ -4660,17 +4545,13 @@ class MockOptionsModel : public SettingsEditorSource
     Q_PROPERTY(int assumedChainstateSize MEMBER m_assumed_chainstate_size NOTIFY assumedSizesChanged)
     Q_PROPERTY(bool existingProfile READ existingProfile WRITE setExistingProfile NOTIFY storageStatusChanged)
     Q_PROPERTY(bool storageCheckPending MEMBER m_storage_check_pending NOTIFY storageStatusChanged)
-    Q_PROPERTY(QString storageStatus READ storageStatus NOTIFY storageStatusChanged)
     Q_PROPERTY(int storageAvailableGB MEMBER m_storage_available_gb NOTIFY storageStatusChanged)
     Q_PROPERTY(QString storageAvailableText READ storageAvailableText NOTIFY storageStatusChanged)
-    Q_PROPERTY(QString storagePathMessage MEMBER m_storage_path_message NOTIFY storageStatusChanged)
     Q_PROPERTY(QString storageWarningText MEMBER m_storage_warning_text NOTIFY storageStatusChanged)
     Q_PROPERTY(QString storageErrorText MEMBER m_storage_error_text NOTIFY storageStatusChanged)
     Q_PROPERTY(int storageMinimumRequiredGB READ storageMinimumRequiredGB NOTIFY storageStatusChanged)
     Q_PROPERTY(int fullStorageRequiredGB READ fullStorageRequiredGB NOTIFY storageStatusChanged)
-    Q_PROPERTY(int prunedStorageRequiredGB READ prunedStorageRequiredGB NOTIFY storageStatusChanged)
     Q_PROPERTY(int reducedStorageRequiredGB READ reducedStorageRequiredGB NOTIFY storageStatusChanged)
-    Q_PROPERTY(int selectedStorageRequiredGB READ selectedStorageRequiredGB NOTIFY storageStatusChanged)
     Q_PROPERTY(bool storageEnoughForSelected READ storageEnoughForSelected NOTIFY storageStatusChanged)
     Q_PROPERTY(bool storageEnoughForFull READ storageEnoughForFull NOTIFY storageStatusChanged)
     Q_PROPERTY(bool storageEnoughForReduced READ storageEnoughForReduced NOTIFY storageStatusChanged)
@@ -4692,12 +4573,6 @@ public:
     QString m_signer_path_error;
     Q_PROPERTY(bool holdSignerPathValidationForTest MEMBER m_hold_signer_validation)
     bool m_hold_signer_validation{false};
-    Q_INVOKABLE void requestExternalSignerPathValidation(const QString&)
-    {
-        m_signer_path_validation_pending = m_hold_signer_validation;
-        m_signer_path_error.clear();
-        Q_EMIT signerPathValidationChanged();
-    }
     Q_INVOKABLE void finishSignerPathValidationForTest(const QString& error)
     {
         m_signer_path_validation_pending = false;
@@ -4714,8 +4589,6 @@ public:
     int m_min_script_threads{-8};
     int m_max_script_threads{15};
     int m_max_mempool_size_mb{300};
-    int m_max_max_mempool_size_mb{99999};
-    int m_min_max_mempool_size_mb{1};
     bool m_prune{true};
     int m_prune_size_gb{2};
     QString m_data_dir{QStringLiteral("/tmp/bitcoin-default")};
@@ -4733,7 +4606,6 @@ public:
     bool m_existing_profile{false};
     bool m_storage_check_pending{false};
     int m_storage_available_gb{123};
-    QString m_storage_path_message{QStringLiteral("Directory already exists.")};
     QString m_storage_warning_text;
     QString m_storage_error_text;
     QString m_third_party_transaction_urls;
@@ -4768,7 +4640,6 @@ public:
     Q_INVOKABLE void retrySetupChecks(){++m_setup_rechecks;}
     Q_INVOKABLE int setupQueriesForTest()const{return m_setup_queries;}
     Q_INVOKABLE int setupCompletionsForTest()const{return m_setup_completions;}
-    Q_INVOKABLE int setupRechecksForTest()const{return m_setup_rechecks;}
     Q_INVOKABLE void projectSetupForTest(const QString& phase){
         m_setup_pending=phase==QStringLiteral("pending");m_setup_committed=phase==QStringLiteral("completed");
         m_setup_partial=phase==QStringLiteral("partial");m_setup_uncertain=phase==QStringLiteral("uncertain");
@@ -4789,7 +4660,7 @@ public:
         return true;
     }
     Q_INVOKABLE bool stepControlledSettingsDomainForTest() {
-        return m_controlled_settings && m_controlled_settings->transport.step(execution::Lane::Utility);
+        return m_controlled_settings && m_controlled_settings->transport.step(execution::Queue::Utility);
     }
     Q_INVOKABLE bool publishControlledSettingsForTest() {
         if (!m_controlled_settings) return false;
@@ -4803,7 +4674,7 @@ public:
         if (!m_controlled_settings) return false;
         auto& state = *m_controlled_settings;
         for (int turn = 0; turn < 4096; ++turn) {
-            if (state.transport.step(execution::Lane::Core) || state.transport.step(execution::Lane::Utility)) continue;
+            if (state.transport.step(execution::Queue::Core) || state.transport.step(execution::Queue::Utility)) continue;
             if (!state.gui.empty()) { auto callback = std::move(state.gui.front()); state.gui.pop_front(); callback(); continue; }
             return state.transport.quiescent();
         }
@@ -4822,9 +4693,9 @@ public:
     Q_INVOKABLE void rejectSettingsForTest(const QString& error){if(!m_settings_store)m_settings_store=std::make_shared<MockSettingsStore>();std::lock_guard lock{m_settings_store->mutex};m_settings_store->rejected=error;}
     SettingsEditorModel* createSettingsEditor() override{
         using namespace effectivesettings;if(!m_settings_store)m_settings_store=std::make_shared<MockSettingsStore>();const auto store=m_settings_store;
-        if(m_settings_signer){const auto config=m_settings_signer->signerConfigurationForTest();std::lock_guard lock{store->mutex};auto& field=store->snapshot.fields[size_t(Key::Signer)];field.committed=field.effective=field.next_start=config.command;field.editable=config.editable;field.provenance=config.editable?Provenance::Persistent:Provenance::CommandLine;}
-        SettingsEditorModel::Ports ports;
-        if (const auto* presentation = MockPresentationServices()) ports.post = presentation->ports().post;
+        if(m_settings_signer){const auto config=m_settings_signer->signerConfigurationForTest();std::lock_guard lock{store->mutex};auto& field=store->snapshot.fields[size_t(Key::Signer)];field.committed=field.effective=field.next_start=config.command;field.editable=config.editable;field.source=config.editable?Source::Persistent:Source::CommandLine;}
+        SettingsEditorModel::Callbacks ports;
+        if (const auto* ui_services = MockUiServices()) ports.post = ui_services->callbacks().post;
         ports.executor = &m_executor;
         if (const auto controlled = m_controlled_settings) {
             ports.post = [controlled](auto turn) { controlled->gui.push_back(std::move(turn)); };
@@ -4844,7 +4715,7 @@ public:
                     auto& field=store->snapshot.fields[size_t(edit.key)]; field.has_override=edit.intent==Intent::ExplicitOverride;
                     field.committed=field.has_override?edit.value:store->configured[size_t(edit.key)]; field.next_start=field.committed;
                     if (field.applicability == Applicability::Live) field.effective=field.committed;
-                    field.provenance=field.has_override?Provenance::Persistent:Provenance::Default;
+                    field.source=field.has_override?Source::Persistent:Source::Default;
                     result.persisted_values[edit.key]=field.has_override?std::make_optional(field.committed):std::nullopt;
                     if (edit.key == Key::Signer) applied_signer=std::get<QString>(field.committed);
                 }
@@ -4857,7 +4728,7 @@ public:
             return result;
         };
         ++MockSettingsPending();
-        ports.retired = [] { --MockSettingsPending(); };
+        ports.disposed = [] { --MockSettingsPending(); };
         auto* editor=new SettingsEditorModel(std::move(ports),this);
         if (m_controlled_settings) m_controlled_settings_owners.emplace_back(editor);
         MockSettingsOwners().removeIf([](const auto& item){return !item;});MockSettingsOwners().push_back(editor);connect(editor,&SettingsEditorModel::closed,editor,[editor]{editor->close();editor->deleteLater();});return editor;
@@ -4894,13 +4765,6 @@ public:
     }
     QString getDefaultDataDirString() const { return QStringLiteral("/tmp/bitcoin-default"); }
     bool canFinish() const { return m_preview_error.isEmpty() && !m_storage_check_pending && m_storage_error_text.isEmpty() && pruneTargetError().isEmpty() && storageEnoughForSelected(); }
-    QString storageStatus() const
-    {
-        if (m_storage_check_pending) return QStringLiteral("checking");
-        if (!m_storage_error_text.isEmpty()) return QStringLiteral("error");
-        if (!m_storage_warning_text.isEmpty()) return QStringLiteral("warning");
-        return QStringLiteral("ok");
-    }
     QString storageAvailableText() const
     {
         return m_storage_check_pending ? QStringLiteral("Checking available storage…") : QStringLiteral("%1GB available").arg(m_storage_available_gb);
@@ -4919,17 +4783,12 @@ public:
     void setPrune(bool value) { m_core_settings.setPrune(value); }
     int pruneSizeGB() const { return m_core_settings.pruneSizeGB(); }
     void setPruneSizeGB(int value) { m_core_settings.setPruneSizeGB(value); }
-    int prunedStorageRequiredGB() const { return storageChoices().pruned_required_gb; }
     int reducedStorageRequiredGB()const{return storageChoices().reduced_required_gb;}
-    int selectedStorageRequiredGB() const { return storageChoices().selected_required_gb; }
     bool storageEnoughForSelected() const { return storageChoices().enough_for_selected; }
     bool storageEnoughForFull() const { return storageChoices().enough_for_full; }
     QmlOnboardingStorage::Info storageChoices()const{QmlOnboardingStorage::State state;state.result_valid=!m_storage_check_pending&&m_storage_error_text.isEmpty();state.available_bytes=static_cast<uint64_t>(std::max(0,m_storage_available_gb))*GB_BYTES;state.assumed_blockchain_size_gb=m_assumed_blockchain_size;state.assumed_chainstate_size_gb=m_assumed_chainstate_size;state.prune=prune();state.prune_size_gb=pruneSizeGB();state.existing_profile=m_existing_profile;state.manual_pruning=m_core_settings.m_target_mib==1;state.custom_manual_pruning=m_core_settings.customTarget()==1;state.custom_prune_size_gb=m_core_settings.customStorageSizeGB();return QmlOnboardingStorage::Evaluate(state);}
     bool storageEnoughForReduced()const{return storageChoices().enough_for_reduced;}
     bool storageEnoughForCustom()const{return storageChoices().enough_for_custom;}
-    Q_INVOKABLE QString getCustomDataDirString() const { return m_custom_data_dir; }
-    Q_INVOKABLE void setCustomDataDirString(const QString& dir) { m_custom_data_dir = dir; }
-    Q_INVOKABLE void setCustomDataDirArgs(const QString& dir) { selectCustomDataDir(dir); }
     Q_INVOKABLE QString validateCustomDataDir(const QString&) const { return {}; }
     Q_INVOKABLE bool selectCustomDataDir(const QString& dir) { m_custom_data_dir = dir; m_data_dir = dir; Q_EMIT dataDirChanged(); return true; }
     Q_INVOKABLE void useDefaultDataDir() { m_data_dir = getDefaultDataDirString(); Q_EMIT dataDirChanged(); }
@@ -4941,11 +4800,7 @@ public:
         Q_EMIT storageStatusChanged();
         Q_EMIT canFinishChanged();
     }
-    Q_INVOKABLE QString validateProxyLocation(const QString& location) const { return location.length() > 0 ? QString{} : QStringLiteral("Proxy location is required."); }
-    Q_INVOKABLE bool commitProxyLocation(const QString&) { return true; }
-    Q_INVOKABLE bool commitTorLocation(const QString&) { return true; }
     Q_INVOKABLE QString defaultProxyAddress() const { return QStringLiteral("127.0.0.1:9050"); }
-    Q_INVOKABLE QString externalSignerPathValidationError(const QString&) const { return {}; }
     QObject* coreSettings() { return &m_core_settings; }
     QVariantMap coreSettingStatuses() const {
         QVariantMap statuses;
@@ -5037,7 +4892,6 @@ public:
     void setLanguage(const QString& l) {
         if (l != m_language) { m_language = l; Q_EMIT languageChanged(); }
     }
-    QString languageSummary() const { return m_language.isEmpty() ? "System default" : m_language; }
     QStringList availableLanguages() const { return {"", "de", "es", "fr"}; }
     QFont moneyFont() const { return QFont(QStringLiteral("Roboto Mono")); }
     Q_INVOKABLE QString languageLabel(const QString& tag) const {
@@ -5114,14 +4968,14 @@ private:
     QString m_language;
 };
 
-void MockOptionsTransactionLinks::setSource(QObject* source)
+void MockSettingsTransactionLinks::setSource(QObject* source)
 {
     if (m_source == source) return;
     if (m_source) disconnect(m_source, nullptr, this, nullptr);
     m_source = source; ++m_revision;
     auto* options = qobject_cast<MockOptionsModel*>(source);
     m_read = options ? std::function<QVariantList(const QString&)>{[options = QPointer<MockOptionsModel>{options}](const QString& txid) { return options ? options->preparedTransactionLinks(txid) : QVariantList{}; }} : nullptr;
-    if (options) connect(options, &MockOptionsModel::thirdPartyTransactionUrlsChanged, this, &MockOptionsTransactionLinks::refresh);
+    if (options) connect(options, &MockOptionsModel::thirdPartyTransactionUrlsChanged, this, &MockSettingsTransactionLinks::refresh);
     beginResetModel(); m_links.clear(); endResetModel();
     Q_EMIT sourceChanged();
     if (!m_txid.isEmpty()) refresh();
@@ -5150,7 +5004,7 @@ class MockBlockClockModel : public QObject
     Q_PROPERTY(bool historyPending READ historyPending CONSTANT)
 
 public:
-    QVariant blockSnapshot() const { auto value = std::make_shared<blockclock::Projection>(); value->fractions = m_block_time_fractions; m_snapshot = std::move(value); return QVariant::fromValue(blockclock::WeakSnapshot{m_snapshot}); }
+    QVariant blockSnapshot() const { auto value = std::make_shared<blockclock::State>(); value->fractions = m_block_time_fractions; m_snapshot = std::move(value); return QVariant::fromValue(blockclock::WeakSnapshot{m_snapshot}); }
     QString historyError() const { return {}; }
     bool historyPending() const { return false; }
     Q_INVOKABLE void refreshHistory() {}
@@ -5200,8 +5054,6 @@ class MockNodeModel : public QObject
     Q_PROPERTY(QVariantList runtimePrompts READ runtimePrompts NOTIFY runtimeDialogChanged)
     Q_PROPERTY(int lifecyclePhase MEMBER m_lifecycle_phase NOTIFY lifecyclePhaseChanged)
     Q_PROPERTY(bool networkActionReady MEMBER m_network_action_ready NOTIFY networkActionReadyChanged)
-    Q_PROPERTY(bool networkActionPending MEMBER m_network_action_pending NOTIFY networkActionPendingChanged)
-    Q_PROPERTY(QString networkActionError MEMBER m_network_action_error NOTIFY networkActionErrorChanged)
     Q_PROPERTY(bool pause MEMBER m_pause NOTIFY pauseChanged)
     Q_PROPERTY(int numPeers MEMBER m_num_peers NOTIFY numPeersChanged)
     Q_PROPERTY(int numInboundPeers MEMBER m_num_inbound_peers NOTIFY numInboundPeersChanged)
@@ -5216,18 +5068,12 @@ class MockNodeModel : public QObject
     Q_PROPERTY(double headerSyncProgress MEMBER m_header_sync_progress NOTIFY headerSyncChanged)
     Q_PROPERTY(bool faulted MEMBER m_faulted NOTIFY faultedChanged)
     Q_PROPERTY(QAbstractItemModel* startupDiagnostics READ startupDiagnostics CONSTANT)
-    Q_PROPERTY(QAbstractItemModel* runtimeDialogDiagnostics READ runtimeDialogDiagnostics NOTIFY runtimeDialogChanged)
     Q_PROPERTY(QString startupError MEMBER m_startup_error NOTIFY startupErrorChanged)
     Q_PROPERTY(bool fatalException MEMBER m_fatal_exception NOTIFY fatalExceptionChanged)
     Q_PROPERTY(QString warnings MEMBER m_warnings NOTIFY warningsChanged)
     Q_PROPERTY(QStringList warningList MEMBER m_warning_list NOTIFY warningsChanged)
     Q_PROPERTY(bool hasWarnings READ hasWarnings NOTIFY warningsChanged)
     Q_PROPERTY(bool runtimeDialogVisible MEMBER m_runtime_dialog_visible NOTIFY runtimeDialogChanged)
-    Q_PROPERTY(QString runtimeDialogTitle MEMBER m_runtime_dialog_title NOTIFY runtimeDialogChanged)
-    Q_PROPERTY(QString runtimeDialogMessage MEMBER m_runtime_dialog_message NOTIFY runtimeDialogChanged)
-    Q_PROPERTY(QString runtimeDialogIcon MEMBER m_runtime_dialog_icon NOTIFY runtimeDialogChanged)
-    Q_PROPERTY(unsigned int runtimeDialogButtons MEMBER m_runtime_dialog_buttons NOTIFY runtimeDialogChanged)
-    Q_PROPERTY(bool runtimeDialogQuestion MEMBER m_runtime_dialog_question NOTIFY runtimeDialogChanged)
     Q_PROPERTY(unsigned int lastRuntimeDialogAnswer MEMBER m_last_runtime_dialog_answer NOTIFY runtimeDialogChanged)
     Q_PROPERTY(int blockTipHeight MEMBER m_block_tip_height NOTIFY blockTipHeightChanged)
     Q_PROPERTY(int mempoolTransactionCount MEMBER m_mempool_transaction_count NOTIFY mempoolInfoChanged)
@@ -5251,15 +5097,12 @@ public:
     enum class PeerActionOutcome { Succeeded, Rejected, PartiallyApplied, Uncertain };
     Q_ENUM(PeerActionOutcome)
     QAbstractItemModel* startupDiagnostics() const { return nullptr; }
-    QAbstractItemModel* runtimeDialogDiagnostics() const { return nullptr; }
 
     int m_lifecycle_phase{MockNodeLifecycle::Constructed};
     MockRuntimePrompt* m_runtime_prompt{nullptr};
     MockRuntimePrompt* runtimePrompt()const{return m_runtime_prompt;}
     QVariantList runtimePrompts()const{return m_runtime_prompt?QVariantList{QVariant::fromValue(m_runtime_prompt)}:QVariantList{};}
     bool m_network_action_ready{true};
-    bool m_network_action_pending{false};
-    QString m_network_action_error;
     int m_last_disconnected_node_id{-1};
     QString m_last_banned_address;
     bool m_pause{false};
@@ -5306,27 +5149,27 @@ public:
     bool confirmPeerCommand(std::shared_ptr<MockPeerOperationState> original);
     Q_INVOKABLE void completePeerOperation(const QString& id) {
         const auto original = m_typed_peer_operations.value(id);
-        if (original && original->ticket) completePeerAction(original->ticket);
+        if (original && original->request_id) completePeerAction(original->request_id);
     }
     Q_INVOKABLE void completePeerOperationWithOutcome(const QString& id, int outcome, const QString& error) {
         const auto original = m_typed_peer_operations.value(id);
-        if (original && original->ticket) completePeerActionWithOutcome(original->ticket, outcome, error);
+        if (original && original->request_id) completePeerActionWithOutcome(original->request_id, outcome, error);
     }
     Q_INVOKABLE void completePeerQuery(const QString& id, bool connected, bool banned, const QString& error) {
         const auto original = m_typed_peer_operations.value(id);
         if (!original || !original->query_pending) return;
         original->query_pending = false; original->pending = false;
         original->result.queryError = error;
-        original->result.observationAvailable = error.isEmpty(); original->result.targetConnected = connected;
-        original->result.banObservationAvailable = error.isEmpty(); original->result.targetBanned = banned;
+        original->result.statusAvailable = error.isEmpty(); original->result.targetConnected = connected;
+        original->result.banStatusAvailable = error.isEmpty(); original->result.targetBanned = banned;
         m_typed_peer_pending = false;
         if (original->notify) original->notify();
         Q_EMIT peerCommandStateChanged();
     }
     Q_INVOKABLE void repeatPeerOperationNotification(const QString& id) {
         const auto original = m_typed_peer_operations.value(id);
-        if (!original || !original->ticket || !original->result.present) return;
-        Q_EMIT peerActionFinished(original->ticket, static_cast<int>(original->result.outcome), original->result.errorText);
+        if (!original || !original->request_id || !original->result.present) return;
+        Q_EMIT peerActionFinished(original->request_id, static_cast<int>(original->result.outcome), original->result.errorText);
     }
     bool reconcilePeerCommand(std::shared_ptr<MockPeerOperationState> original) {
         if (original->pending || !original->result.present || original->result.outcomeKnown) return false;
@@ -5447,14 +5290,6 @@ public:
         Q_EMIT peerActionCallsChanged();
     }
     Q_INVOKABLE QString defaultProxyAddress() const { return QStringLiteral("127.0.0.1:9050"); }
-    Q_INVOKABLE bool validateProxyAddress(const QString& value) const
-    {
-        // Minimal test stub to emulate host:port and [ipv6]:port acceptance.
-        static const QRegularExpression pattern{
-            QStringLiteral(R"(^(\[[0-9A-Fa-f:.]+\]|[0-9]{1,3}(\.[0-9]{1,3}){3}):([0-9]{1,5})$)")
-        };
-        return pattern.match(value).hasMatch();
-    }
     Q_INVOKABLE bool disconnectPeer(int node_id)
     {
         m_last_disconnected_node_id = node_id;
@@ -5474,14 +5309,14 @@ public:
     }
     quint64 queuePeerOutcome(bool success, QString error)
     {
-        const auto ticket = ++m_peer_ticket;
-        m_peer_outcomes.insert(ticket, {success ? PeerActionOutcome::Succeeded : PeerActionOutcome::Rejected, std::move(error)});
-        if (m_auto_complete_peer_action) QTimer::singleShot(0, this, [this, ticket] { completePeerAction(ticket); });
-        return ticket;
+        const auto request_id = ++m_peer_ticket;
+        m_peer_outcomes.insert(request_id, {success ? PeerActionOutcome::Succeeded : PeerActionOutcome::Rejected, std::move(error)});
+        if (m_auto_complete_peer_action) QTimer::singleShot(0, this, [this, request_id] { completePeerAction(request_id); });
+        return request_id;
     }
-    Q_INVOKABLE void completePeerAction(quint64 ticket)
+    Q_INVOKABLE void completePeerAction(quint64 request_id)
     {
-        const auto found = m_peer_outcomes.find(ticket);
+        const auto found = m_peer_outcomes.find(request_id);
         if (found == m_peer_outcomes.end()) return;
         auto result = std::move(found.value());
         m_peer_outcomes.erase(found);
@@ -5489,7 +5324,7 @@ public:
         // drives composition refresh. Arbitrary legacy signals have no owner.
         std::shared_ptr<MockPeerOperationState> original;
         for (const auto& candidate : std::as_const(m_typed_peer_operations)) {
-            if (candidate->ticket == ticket && !candidate->result.present) { original = candidate; break; }
+            if (candidate->request_id == request_id && !candidate->result.present) { original = candidate; break; }
         }
         if (original) {
             auto& value = original->result;
@@ -5505,14 +5340,14 @@ public:
             if (original->notify) original->notify();
             Q_EMIT peerCommandStateChanged();
         }
-        Q_EMIT peerActionFinished(ticket, static_cast<int>(result.outcome), result.error);
+        Q_EMIT peerActionFinished(request_id, static_cast<int>(result.outcome), result.error);
     }
-    Q_INVOKABLE void completePeerActionWithOutcome(quint64 ticket, int outcome, const QString& error)
+    Q_INVOKABLE void completePeerActionWithOutcome(quint64 request_id, int outcome, const QString& error)
     {
-        const auto found = m_peer_outcomes.find(ticket);
+        const auto found = m_peer_outcomes.find(request_id);
         if (found == m_peer_outcomes.end() || outcome < 0 || outcome > static_cast<int>(PeerActionOutcome::Uncertain)) return;
         found->outcome = static_cast<PeerActionOutcome>(outcome); found->error = error;
-        completePeerAction(ticket);
+        completePeerAction(request_id);
     }
     Q_INVOKABLE bool banPeer(const QString& raw_address, qint64 ban_duration)
     {
@@ -5526,10 +5361,8 @@ public:
 Q_SIGNALS:
     void peerCommandStateChanged();
     void lifecyclePhaseChanged();
-    void peerActionFinished(quint64 ticket, int outcome, const QString& error);
+    void peerActionFinished(quint64 request_id, int outcome, const QString& error);
     void networkActionReadyChanged();
-    void networkActionPendingChanged();
-    void networkActionErrorChanged();
     void requestedShutdown();
     void pauseChanged();
     void numPeersChanged();
@@ -5559,7 +5392,7 @@ QString MockPeerCommandOperation::connectionId() const { return m_original->conn
 QString MockPeerCommandOperation::nodeIdText() const { return m_original->node_id; }
 QString MockPeerCommandOperation::address() const { return m_original->address; }
 int MockPeerCommandOperation::banDuration() const { return m_original->duration; }
-bool MockPeerCommandOperation::confirmationRequired() const { return !m_retired && !m_original->confirmed; }
+bool MockPeerCommandOperation::confirmationRequired() const { return !m_stopped && !m_original->confirmed; }
 bool MockPeerCommandOperation::pending() const { return m_original->pending; }
 bool MockPeerCommandOperation::queryPending() const { return m_original->query_pending; }
 bool MockPeerCommandOperation::resultPresent() const { return m_original->result.present; }
@@ -5567,8 +5400,8 @@ bool MockPeerCommandOperation::outcomeKnown() const { return m_original->result.
 QString MockPeerCommandOperation::errorText() const { return m_original->result.errorText; }
 QString MockPeerCommandOperation::queryError() const { return m_original->result.queryError; }
 PeerCommandResult MockPeerCommandOperation::result() const { return m_original->result; }
-void MockPeerCommandOperation::refresh() { if (!m_retired && m_node && !m_node->m_peer_commands_closed) Q_EMIT changed(); }
-void MockPeerCommandOperation::retire() { if (m_retired) return; m_retired = true; cancelOriginal(); }
+void MockPeerCommandOperation::refresh() { if (!m_stopped && m_node && !m_node->m_peer_commands_closed) Q_EMIT changed(); }
+void MockPeerCommandOperation::close() { if (m_stopped) return; m_stopped = true; cancelOriginal(); }
 MockPeerCommandOperation::MockPeerCommandOperation(MockNodeModel* node, std::shared_ptr<MockPeerOperationState> original)
     : PeerCommandOperation(nullptr), m_node(node), m_original(std::move(original))
 {
@@ -5578,7 +5411,7 @@ MockPeerCommandOperation::MockPeerCommandOperation(MockNodeModel* node, std::sha
 }
 bool MockPeerCommandOperation::confirm()
 {
-    if (m_retired || m_original->confirmed) return false;
+    if (m_stopped || m_original->confirmed) return false;
     return m_node && m_node->confirmPeerCommand(m_original);
 }
 bool MockPeerCommandOperation::cancelOriginal()
@@ -5592,10 +5425,10 @@ bool MockPeerCommandOperation::cancelOriginal()
 }
 bool MockPeerCommandOperation::cancel()
 {
-    if (m_retired || !cancelOriginal()) return false;
+    if (m_stopped || !cancelOriginal()) return false;
     refresh(); return true;
 }
-bool MockPeerCommandOperation::reconcile() { return !m_retired && m_node && m_node->reconcilePeerCommand(m_original); }
+bool MockPeerCommandOperation::recheck() { return !m_stopped && m_node && m_node->reconcilePeerCommand(m_original); }
 MockPeerCommandOperation* MockNodeModel::preparePeerCommand(MockPeerDetailsModel* details, int duration)
 {
     if (!details || !details->connected()) return nullptr;
@@ -5623,7 +5456,7 @@ bool MockNodeModel::confirmPeerCommand(std::shared_ptr<MockPeerOperationState> o
     }
     original->pending = m_typed_peer_pending = true;
     // Reuse the fixture's existing single mutation/effect and outcome ledger.
-    original->ticket = original->duration > 0 ? requestBanPeer(original->raw_address, original->duration)
+    original->request_id = original->duration > 0 ? requestBanPeer(original->raw_address, original->duration)
         : requestDisconnectPeer(original->node_id.toLongLong());
     if (original->notify) original->notify();
     Q_EMIT peerCommandStateChanged();
@@ -5735,12 +5568,9 @@ Q_SIGNALS:
 class MockNetworkStatusModel : public QObject
 {
     Q_OBJECT
-    Q_PROPERTY(bool reachabilityAvailable MEMBER m_reachability_available NOTIFY reachabilityChanged)
     Q_PROPERTY(bool networkOffline MEMBER m_network_offline NOTIFY reachabilityChanged)
-    Q_PROPERTY(QString reachability MEMBER m_reachability NOTIFY reachabilityChanged)
 
 public:
-    bool m_reachability_available{true};
     bool m_network_offline{false};
     QString m_reachability{QStringLiteral("Online")};
 
@@ -5910,13 +5740,13 @@ public:
         if (m_source) disconnect(m_source, nullptr, this, nullptr);
         clear(); m_source = value;
         if (value) {
-            connect(value, &MockPeerListModelProxy::countChanged, this, &MockPeerSelectionModel::reconcile);
+            connect(value, &MockPeerListModelProxy::countChanged, this, &MockPeerSelectionModel::recheck);
             connect(value, &QObject::destroyed, this, [this] { clear(); m_source = nullptr; m_phase = Stopped; Q_EMIT changed(); });
         }
-        Q_EMIT sourceChanged(); reconcile();
+        Q_EMIT sourceChanged(); recheck();
     }
     bool autoSelectFirst() const { return m_auto; }
-    void setAutoSelectFirst(bool value) { if (m_auto == value) return; m_auto = value; Q_EMIT autoSelectFirstChanged(); reconcile(); }
+    void setAutoSelectFirst(bool value) { if (m_auto == value) return; m_auto = value; Q_EMIT autoSelectFirstChanged(); recheck(); }
     MockPeerDetailsModel* selectedDetails() const { return m_selected; }
     QString connectionId() const { return m_connection; }
     QString nodeIdText() const { return m_node_id < 0 ? QString{} : QString::number(m_node_id); }
@@ -5941,7 +5771,7 @@ Q_SIGNALS:
     void autoSelectFirstChanged();
     void changed();
 private:
-    void reconcile() {
+    void recheck() {
         if (!m_source || m_phase == Stopped) return;
         const int row = m_source->indexOfNodeId(m_node_id);
         if (connected() && row >= 0 && m_source->peerDetailsAt(row) == m_selected) return;
@@ -6363,7 +6193,7 @@ FeeBumpInterface* MockWalletQmlModel::feeBumps()
     if (!m_fee_bumps) {
         m_fee_bumps = new MockFeeBumps(this);
         m_fee_bumps->walletAvailable = [this] { return m_available; };
-        connect(this, &MockWalletQmlModel::availableChanged, m_fee_bumps, &WalletInterface::availableChanged);
+        connect(this, &MockWalletQmlModel::availableChanged, m_fee_bumps, &WalletAvailabilityInterface::availableChanged);
     }
     return m_fee_bumps;
 }
@@ -6421,7 +6251,7 @@ public:
         const QList<QByteArray> names{
             "activityId", "activityType", "txid", "requestId", "label", "address", "amount", "netAmountSat", "timestamp",
             "status", "depth", "blocksToMaturity", "statusKnown", "isInactive", "isPending", "isPendingRequest",
-            "replacedByTxid", "hasPaymentRequest", "actions", "type", "paymentRequests", "canBump", "presentationLimited", "paymentRequestCount"};
+            "replacedByTxid", "hasPaymentRequest", "actions", "type", "paymentRequests", "canBump", "previewLimited", "paymentRequestCount"};
         for (int i = 0; i < names.size(); ++i) roles.insert(Qt::UserRole + 500 + i, names[i]);
         return roles;
     }
@@ -6455,9 +6285,9 @@ public:
     }
     Q_INVOKABLE quint64 requestCopyRawTransaction(const QString& txid) {
         const auto text = rawTransaction(txid); if (text.isEmpty()) return 0;
-        const auto ticket = ++m_copy_ticket;
+        const auto request_id = ++m_copy_handle;
         const QPointer<MockTransactionActivityModel> observer{this};
-        QTimer::singleShot(0, QCoreApplication::instance(), [observer, ticket, text] { const bool copied = QGuiApplication::clipboard(); if (copied) QGuiApplication::clipboard()->setText(text); if(observer)Q_EMIT observer->copyFinished(ticket, copied, {}); }); return ticket;
+        QTimer::singleShot(0, QCoreApplication::instance(), [observer, request_id, text] { const bool copied = QGuiApplication::clipboard(); if (copied) QGuiApplication::clipboard()->setText(text); if(observer)Q_EMIT observer->copyFinished(request_id, copied, {}); }); return request_id;
     }
     Q_INVOKABLE quint64 requestEntryDetails(const QString& side, int row) {
         const auto details = transactionDetails(m_requested_txid, true); const auto flow = details.value("flow").toMap();
@@ -6466,7 +6296,6 @@ public:
         flatten = [&](QString field, QVariant value) { if (value.metaType().id() == QMetaType::QVariantMap) { const auto map = value.toMap(); for (auto item = map.cbegin(); item != map.cend(); ++item) flatten(field.isEmpty() ? item.key() : field + "." + item.key(), item.value()); } else if (value.metaType().id() == QMetaType::QVariantList) { const auto list = value.toList(); for (int i = 0; i < list.size(); ++i) flatten(field + QStringLiteral("[%1]").arg(i), list[i]); } else { const auto text = value.toString(); for (qsizetype offset = 0; offset < std::max(qsizetype(1), text.size()); offset += 1024) lines.append(QVariantMap{{"field", field}, {"content", text.mid(offset, 1024)}}); } };
         flatten({}, values[row]); m_document.setValues(lines); Q_EMIT entryDetailsChanged(); return 1;
     }
-    Q_INVOKABLE QString requestedTransaction() const { return m_requested_txid; }
     Q_INVOKABLE QString rawTransaction(const QString& txid) const { return transactionDetails(txid).value("rawTransaction").toString(); }
     Q_INVOKABLE QString paymentRequestUri(const QString& request_id) const
     {
@@ -6477,7 +6306,7 @@ public:
     {
         Q_UNUSED(include_flow);
         for (const auto& row : m_rows) if (row.toMap().value("txid").toString() == txid) {
-            auto value = row.toMap(); auto flow = value.value("flow").toMap(); if (!flow.isEmpty()) { flow["presentation"] = PrepareTransactionFlowPresentation(flow); value["flow"] = flow; } return value;
+            auto value = row.toMap(); auto flow = value.value("flow").toMap(); if (!flow.isEmpty()) { flow["summary"] = FormatTransactionFlow(flow); value["flow"] = flow; } return value;
         }
         return {};
     }
@@ -6485,10 +6314,10 @@ Q_SIGNALS:
     void countChanged();
     void transactionDetailsChanged();
     void entryDetailsChanged();
-    void copyFinished(quint64 ticket, bool copied, const QString& error);
+    void copyFinished(quint64 request_id, bool copied, const QString& error);
 private:
     MockActivityValueModel m_inputs{this}, m_outputs{this}, m_actions{this}, m_raw{this}, m_document{this};
-    quint64 m_copy_ticket{0};
+    quint64 m_copy_handle{0};
     QVariantList m_rows;
     bool m_loading{false};
     QString m_load_error;
@@ -6509,23 +6338,23 @@ public:
     enum State { Inactive, Idle, Loading, Ready, Failed, Closed };
     Q_ENUM(State)
     State state() const {return !m_active?Inactive:m_txid.isEmpty()?Idle:Ready;}
-    bool copyPending() const {return m_copy_ticket!=0;}
+    bool copyPending() const {return m_copy_handle!=0;}
     QString copyError() const {return m_copy_error;}
     // The clipboard write is the copy's effect and always happens; only the
     // acknowledgement belongs to the transaction the copy started for.
     Q_INVOKABLE bool copyRawTransaction() {
         m_copy_error.clear();
         const auto text=m_active?rawTransaction(m_txid):QString{};
-        m_copy_ticket=text.isEmpty()?0:++m_copy_sequence;
-        if(!m_copy_ticket)m_copy_error=QStringLiteral("The raw transaction could not be copied.");
+        m_copy_handle=text.isEmpty()?0:++m_copy_sequence;
+        if(!m_copy_handle)m_copy_error=QStringLiteral("The raw transaction could not be copied.");
         Q_EMIT copyChanged();
-        if(!m_copy_ticket)return false;
+        if(!m_copy_handle)return false;
         const QPointer<MockActivityDetailModel> self{this};
-        QTimer::singleShot(0,QCoreApplication::instance(),[self,ticket=m_copy_ticket,text] {
+        QTimer::singleShot(0,QCoreApplication::instance(),[self,request_id=m_copy_handle,text] {
             const bool copied=QGuiApplication::clipboard();
             if(copied)QGuiApplication::clipboard()->setText(text);
-            if(!self||self->m_copy_ticket!=ticket)return;
-            self->m_copy_ticket=0;
+            if(!self||self->m_copy_handle!=request_id)return;
+            self->m_copy_handle=0;
             Q_EMIT self->copyChanged();
             if(copied)Q_EMIT self->rawTransactionCopied();
         });
@@ -6548,10 +6377,10 @@ Q_SIGNALS:
     void copyChanged();
     void rawTransactionCopied();
 private:
-    void clearCopy() {if(!m_copy_ticket&&m_copy_error.isEmpty())return;m_copy_ticket=0;m_copy_error.clear();Q_EMIT copyChanged();}
+    void clearCopy() {if(!m_copy_handle&&m_copy_error.isEmpty())return;m_copy_handle=0;m_copy_error.clear();Q_EMIT copyChanged();}
     QString m_txid;
     bool m_active{false};
-    quint64 m_copy_ticket{0},m_copy_sequence{0};
+    quint64 m_copy_handle{0},m_copy_sequence{0};
     QString m_copy_error;
 };
 MockActivityDetailModel* MockTransactionActivityModel::createDetailView(QObject* owner)
@@ -6603,18 +6432,13 @@ class MockActivityFilterProxyModel : public QSortFilterProxyModel
     Q_PROPERTY(bool busy READ busy NOTIFY sourceStateChanged)
     Q_PROPERTY(QString error READ error NOTIFY sourceStateChanged)
     Q_PROPERTY(FileSaveOperation* exportOperation READ exportOperation NOTIFY exportChanged)
-    Q_PROPERTY(bool exportChoosing READ exportChoosing NOTIFY exportChanged)
     Q_PROPERTY(bool exportBusy READ exportBusy NOTIFY exportChanged)
-    Q_PROPERTY(bool exportRejected READ exportRejected NOTIFY exportChanged)
-    Q_PROPERTY(QString exportError READ exportError NOTIFY exportChanged)
-    Q_PROPERTY(QString exportedPath READ exportedPath NOTIFY exportChanged)
     Q_PROPERTY(bool exportResultShown READ exportResultShown NOTIFY exportChanged)
     Q_PROPERTY(bool exportSucceeded READ exportSucceeded NOTIFY exportChanged)
     Q_PROPERTY(QString exportResultTitle READ exportResultTitle NOTIFY exportChanged)
     Q_PROPERTY(QString exportResultText READ exportResultText NOTIFY exportChanged)
     Q_PROPERTY(QString searchText READ searchText WRITE setSearchText NOTIFY searchTextChanged)
     Q_PROPERTY(DateFilter dateFilter READ dateFilter WRITE setDateFilter NOTIFY dateFilterChanged)
-    Q_PROPERTY(TypeFilter typeFilter READ typeFilter WRITE setTypeFilter NOTIFY typeFilterChanged)
     Q_PROPERTY(QList<int> typeFilters READ typeFilters WRITE setTypeFilters NOTIFY typeFiltersChanged)
     Q_PROPERTY(int displayUnit READ displayUnit WRITE setDisplayUnit NOTIFY displayUnitChanged)
     Q_PROPERTY(qint64 minAmount READ minAmount WRITE setMinAmount NOTIFY minAmountChanged)
@@ -6794,9 +6618,7 @@ public:
         Q_EMIT countChanged();
     }
 
-    TypeFilter typeFilter() const { return m_type_filters.isEmpty() ? TypeAll : static_cast<TypeFilter>(m_type_filters.first()); }
     QList<int> typeFilters() const { return m_type_filters; }
-    void setTypeFilter(TypeFilter type) { setTypeFilters(type == TypeAll ? QList<int>{} : QList<int>{type}); }
     void setTypeFilters(const QList<int>& types)
     {
         QList<int> normalized;
@@ -6815,7 +6637,6 @@ public:
 #else
         invalidateFilter();
 #endif
-        Q_EMIT typeFilterChanged();
         Q_EMIT typeFiltersChanged();
         Q_EMIT countChanged();
     }
@@ -6910,33 +6731,30 @@ public:
     }
     FileSaveOperation* exportOperation() const { return nullptr; }
     Q_INVOKABLE void clearDateFilter() { setDateFilter(DateAll); }
-    bool exportChoosing() const { return !m_chooser_token.isEmpty(); }
+    bool exportChoosing() const { return !m_chooser_id.isEmpty(); }
     bool exportBusy() const { return m_export_busy || exportChoosing(); }
     Q_INVOKABLE bool beginExport() {
         m_result_shown = false;
         if (exportBusy() || busy() || !sourceModel()) { Q_EMIT exportChanged(); return false; }
-        m_chooser_token = QString::number(++m_chooser_sequence); m_chooser_source = sourceModel(); Q_EMIT exportChanged(); return true;
+        m_chooser_id = QString::number(++m_chooser_sequence); m_chooser_source = sourceModel(); Q_EMIT exportChanged(); return true;
     }
     Q_INVOKABLE void cancelExport() {
-        if (m_chooser_token.isEmpty()) return;
-        m_chooser_token.clear(); m_chooser_source.clear(); Q_EMIT exportChanged();
+        if (m_chooser_id.isEmpty()) return;
+        m_chooser_id.clear(); m_chooser_source.clear(); Q_EMIT exportChanged();
     }
     Q_INVOKABLE bool chooseExportFile(const QString& path) {
-        if (m_chooser_token.isEmpty() || m_chooser_source != sourceModel()) { showResult(false); return false; }
-        m_chooser_token.clear(); m_chooser_source.clear(); return requestExportCsv(path) != 0;
+        if (m_chooser_id.isEmpty() || m_chooser_source != sourceModel()) { showResult(false); return false; }
+        m_chooser_id.clear(); m_chooser_source.clear(); return requestExportCsv(path) != 0;
     }
     Q_INVOKABLE void dismissExportResult() { if (m_result_shown) { m_result_shown = false; Q_EMIT exportChanged(); } }
     bool exportResultShown() const { return m_result_shown; }
     bool exportSucceeded() const { return m_succeeded; }
     QString exportResultTitle() const { return m_succeeded ? QStringLiteral("Export complete") : QStringLiteral("Export failed"); }
     QString exportResultText() const { return m_succeeded ? QStringLiteral("Your Activity CSV has been saved.") : QStringLiteral("The Activity CSV could not be saved. Check the file path and try again."); }
-    bool exportRejected() const { return false; }
-    QString exportError() const { return {}; }
-    QString exportedPath() const { return m_export_path; }
     Q_INVOKABLE quint64 requestExportCsv(const QString& path) {
         if (m_export_busy || path.isEmpty()) { showResult(false); return 0; }
-        m_export_busy = true; m_export_path.clear(); const auto ticket = ++m_ticket; Q_EMIT exportChanged();
-        QTimer::singleShot(0, this, [this, path, ticket] { m_export_busy = false; m_export_path = path; m_result_shown = true; m_succeeded = true; Q_EMIT exportChanged(); Q_EMIT exportFinished(ticket, true, path, {}); }); return ticket;
+        m_export_busy = true; m_export_path.clear(); const auto request_id = ++m_request_id; Q_EMIT exportChanged();
+        QTimer::singleShot(0, this, [this, path, request_id] { m_export_busy = false; m_export_path = path; m_result_shown = true; m_succeeded = true; Q_EMIT exportChanged(); Q_EMIT exportFinished(request_id, true, path, {}); }); return request_id;
     }
     void showResult(bool succeeded) { m_result_shown = true; m_succeeded = succeeded; Q_EMIT exportChanged(); }
     Q_INVOKABLE bool openRowMenu(int row) { if (row < 0 || row >= rowCount()) return false; m_context_txid = namedData(mapToSource(index(row, 0)), "txid").toString(); return true; }
@@ -6994,11 +6812,10 @@ protected:
 
 Q_SIGNALS:
     void exportChanged();
-    void exportFinished(quint64 ticket, bool saved, const QString& path, const QString& error);
+    void exportFinished(quint64 request_id, bool saved, const QString& path, const QString& error);
     void sourceStateChanged();
     void searchTextChanged();
     void dateFilterChanged();
-    void typeFilterChanged();
     void typeFiltersChanged();
     void displayUnitChanged();
     void minAmountChanged();
@@ -7011,10 +6828,10 @@ Q_SIGNALS:
     void pendingBalanceChanged();
 
 private:
-    QString m_chooser_token; quint64 m_chooser_sequence{0}; QPointer<QAbstractItemModel> m_chooser_source;
+    QString m_chooser_id; quint64 m_chooser_sequence{0}; QPointer<QAbstractItemModel> m_chooser_source;
     bool m_result_shown{false}, m_succeeded{false};
     bool m_export_busy{false};
-    quint64 m_ticket{0};
+    quint64 m_request_id{0};
     QString m_export_path, m_context_txid;
     QString m_search_text;
     GroupBy m_group_by{Month};
@@ -7103,7 +6920,6 @@ class MockDebugLogModel : public QAbstractListModel
     Q_PROPERTY(bool logAvailable READ logAvailable NOTIFY logAvailableChanged)
     Q_PROPERTY(bool fileLoggingEnabled READ fileLoggingEnabled NOTIFY fileLoggingEnabledChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
-    Q_PROPERTY(int loadMoreCalls READ loadMoreCalls NOTIFY loadMoreCallsChanged)
     Q_PROPERTY(int openLogFileCalls READ openLogFileCalls NOTIFY openLogFileCallsChanged)
 
 public:
@@ -7183,7 +6999,6 @@ public:
         m_warnings_and_errors_only = warnings_and_errors_only;
         Q_EMIT warningsAndErrorsOnlyChanged();
     }
-    int loadMoreCalls() const { return m_load_more_calls; }
     int openLogFileCalls() const { return m_open_log_file_calls; }
 
     Q_INVOKABLE void refresh(bool = false) {}
@@ -7456,7 +7271,6 @@ class MockRpcConsoleModel : public QObject
     Q_PROPERTY(bool completionBusy READ completionBusy CONSTANT)
     Q_PROPERTY(QString completionError READ completionError CONSTANT)
     Q_PROPERTY(bool executing READ executing CONSTANT)
-    Q_PROPERTY(QStringList availableCommands READ availableCommands CONSTANT)
     Q_PROPERTY(QObject* outputModel READ outputModel CONSTANT)
     Q_PROPERTY(QColor requestColor MEMBER m_request_color)
     Q_PROPERTY(QColor replyColor MEMBER m_reply_color)
@@ -7468,7 +7282,6 @@ public:
     QString lastTarget() const { return m_last_target; }
     QString lastWalletName() const { return m_last_wallet_name; }
     bool executing() const { return false; }
-    QStringList availableCommands() const { return {}; }
     QStringList completionSuggestions() const { return m_suggestions; }
     int clearCount() const { return m_clear_count; }
     Q_INVOKABLE void setCompletionSuggestionsForTest(const QStringList& suggestions) { m_suggestions = suggestions; Q_EMIT completionChanged(); }
@@ -7553,10 +7366,10 @@ private:
 class MockStartupDiagnostics : public QAbstractListModel
 {
     Q_OBJECT
-    Q_PROPERTY(int count READ rowCount NOTIFY projectionChanged)
-    Q_PROPERTY(bool busy READ busy NOTIFY projectionChanged)
-    Q_PROPERTY(QString summary READ summary NOTIFY projectionChanged)
-    Q_PROPERTY(bool present READ present NOTIFY projectionChanged)
+    Q_PROPERTY(int count READ rowCount NOTIFY stateChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
+    Q_PROPERTY(QString summary READ summary NOTIFY stateChanged)
+    Q_PROPERTY(bool present READ present NOTIFY stateChanged)
 public:
     explicit MockStartupDiagnostics(QObject* parent = nullptr) : QAbstractListModel(parent) {}
     int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : int(m_rows.size()); }
@@ -7571,10 +7384,10 @@ public:
     Q_INVOKABLE QString contentAt(int row) const { return row >= 0 && row < m_rows.size() ? m_rows.at(row) : QString{}; }
     Q_INVOKABLE void project(const QString& summary, const QStringList& rows, bool present, bool pending) {
         beginResetModel(); m_rows = rows; m_summary = summary; m_present = present; m_busy = pending; endResetModel();
-        Q_EMIT projectionChanged();
+        Q_EMIT stateChanged();
     }
 Q_SIGNALS:
-    void projectionChanged();
+    void stateChanged();
 private:
     QStringList m_rows; QString m_summary; bool m_present{false}, m_busy{false};
 };
@@ -7585,7 +7398,7 @@ class MockApplicationModels : public QObject
     Q_PROPERTY(MockNodeModel* nodeModel READ nodeModel CONSTANT)
     Q_PROPERTY(MockChainModel* chainModel READ chainModel CONSTANT)
     Q_PROPERTY(MockBlockClockModel* blockClockModel READ blockClockModel CONSTANT)
-    Q_PROPERTY(PresentationServices* presentationServices READ presentationServices CONSTANT)
+    Q_PROPERTY(UiServices* uiServices READ uiServices CONSTANT)
     Q_PROPERTY(MockOptionsModel* optionsModel READ optionsModel NOTIFY settingsModelsChanged)
     Q_PROPERTY(MockNetworkTrafficTower* networkTrafficTower READ networkTrafficTower CONSTANT)
     Q_PROPERTY(MockNetworkStatusModel* networkStatusModel READ networkStatusModel CONSTANT)
@@ -7598,7 +7411,7 @@ class MockApplicationModels : public QObject
     Q_PROPERTY(SignerDiscoveryModel* signers READ signers CONSTANT)
     Q_PROPERTY(MockWalletListModel* walletListModel READ walletListModel CONSTANT)
     Q_PROPERTY(MockDesktopWindowBehaviorModel* desktopWindowBehaviorModel READ desktopWindowBehaviorModel CONSTANT)
-    Q_PROPERTY(QObject* desktopIntentModel READ desktopIntentModel CONSTANT)
+    Q_PROPERTY(QObject* desktopRequestModel READ desktopRequestModel CONSTANT)
     Q_PROPERTY(QObject* desktopTrayIconController READ desktopTrayIconController CONSTANT)
     Q_PROPERTY(MockOptionsModel* onboardingOptionsModel READ onboardingOptionsModel NOTIFY settingsModelsChanged)
     Q_PROPERTY(bool testAutomationEnabled READ testAutomationEnabled CONSTANT)
@@ -7612,13 +7425,13 @@ public:
     bool startupErrorPending() const { auto* source = diagnostics(); return source && source->busy(); }
 
     explicit MockApplicationModels(QQmlEngine* engine) : QObject(engine), m_context(engine->rootContext()) {
-        if (auto* source = diagnostics()) connect(source, &MockStartupDiagnostics::projectionChanged, this, &MockApplicationModels::startupErrorChanged);
+        if (auto* source = diagnostics()) connect(source, &MockStartupDiagnostics::stateChanged, this, &MockApplicationModels::startupErrorChanged);
     }
 
     MockNodeModel* nodeModel() const { return m_context->contextProperty(QStringLiteral("nodeModel")).value<MockNodeModel*>(); }
     MockChainModel* chainModel() const { return m_context->contextProperty(QStringLiteral("chainModel")).value<MockChainModel*>(); }
     MockBlockClockModel* blockClockModel() const { return m_context->contextProperty(QStringLiteral("blockClockModel")).value<MockBlockClockModel*>(); }
-    PresentationServices* presentationServices() const { return m_context->contextProperty(QStringLiteral("presentationServices")).value<PresentationServices*>(); }
+    UiServices* uiServices() const { return m_context->contextProperty(QStringLiteral("uiServices")).value<UiServices*>(); }
     MockOptionsModel* optionsModel() const { return m_preinit ? nullptr : m_context->contextProperty(QStringLiteral("optionsModel")).value<MockOptionsModel*>(); }
     MockNetworkTrafficTower* networkTrafficTower() const { return m_context->contextProperty(QStringLiteral("networkTrafficTower")).value<MockNetworkTrafficTower*>(); }
     MockNetworkStatusModel* networkStatusModel() const { return m_context->contextProperty(QStringLiteral("networkStatusModel")).value<MockNetworkStatusModel*>(); }
@@ -7631,7 +7444,7 @@ public:
     MockWalletController* walletController() const { return m_context->contextProperty(QStringLiteral("walletController")).value<MockWalletController*>(); }
     MockWalletListModel* walletListModel() const { return m_context->contextProperty(QStringLiteral("walletListModel")).value<MockWalletListModel*>(); }
     MockDesktopWindowBehaviorModel* desktopWindowBehaviorModel() const { return m_context->contextProperty(QStringLiteral("desktopWindowBehaviorModel")).value<MockDesktopWindowBehaviorModel*>(); }
-    QObject* desktopIntentModel() const { return m_context->contextProperty(QStringLiteral("desktopIntentModel")).value<QObject*>(); }
+    QObject* desktopRequestModel() const { return m_context->contextProperty(QStringLiteral("desktopRequestModel")).value<QObject*>(); }
     QObject* desktopTrayIconController() const { return m_context->contextProperty(QStringLiteral("desktopTrayIconController")).value<QObject*>(); }
     MockOptionsModel* onboardingOptionsModel() const { return !m_preinit ? nullptr : m_context->contextProperty(QStringLiteral("optionsModel")).value<MockOptionsModel*>(); }
     bool testAutomationEnabled() const { return m_context->contextProperty(QStringLiteral("testAutomationEnabled")).toBool(); }
@@ -7654,14 +7467,14 @@ private:
 // A fixture can observe physical deletion without keeping its QML objects alive.
 // Include visual children: a Repeater delegate need not have the visual parent
 // as its QObject parent.
-class DestructionReceipt : public QObject
+class DestructionTracker : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(int pending READ pending NOTIFY pendingChanged)
     Q_PROPERTY(int count READ count CONSTANT)
 
 public:
-    DestructionReceipt(QObject* root, QObject* parent) : QObject(parent)
+    DestructionTracker(QObject* root, QObject* parent) : QObject(parent)
     {
         QList<QObject*> queue;
         if (root) queue.push_back(root);
@@ -7774,10 +7587,10 @@ public:
 public Q_SLOTS:
     QString localeName() const { return QLocale{}.name(); }
     void setLocale(const QString& name) { QLocale::setDefault(QLocale{name}); }
-    QObject* watchDestruction(QObject* root) { return new DestructionReceipt(root, this); }
-    void releaseDestructionWatch(QObject* receipt)
+    QObject* watchDestruction(QObject* root) { return new DestructionTracker(root, this); }
+    void releaseDestructionWatch(QObject* watched_object)
     {
-        if (receipt && receipt->parent() == this) delete qobject_cast<DestructionReceipt*>(receipt);
+        if (watched_object && watched_object->parent() == this) delete qobject_cast<DestructionTracker*>(watched_object);
     }
     int namedChildCount(QObject* object, const QString& name) const { return object ? object->findChildren<QObject*>(name).size() : 0; }
     QObject* findVisualDescendant(QObject* root, const QString& name) const
@@ -7809,7 +7622,7 @@ public Q_SLOTS:
     QString nativeClipboardText() const { return QGuiApplication::clipboard()->text(); }
     void setNativeClipboardText(const QString& text) { QGuiApplication::clipboard()->setText(text); }
     QVariantMap prepareTransactionFlow(const QVariantMap& input) {
-        auto flow = input; flow["presentation"] = PrepareTransactionFlowPresentation(flow); return flow;
+        auto flow = input; flow["summary"] = FormatTransactionFlow(flow); return flow;
     }
     bool replaceText(QObject* object, const QString& text)
     {
@@ -7850,17 +7663,17 @@ public Q_SLOTS:
         qmlRegisterUncreatableMetaObject(SettingsSaveResult::staticMetaObject,"org.bitcoincore.qt",1,0,"SettingsSaveResult","Retained settings outcome");
         qRegisterMetaType<SettingsSaveResult>();
         qmlRegisterUncreatableType<SettingsEditorModel>("org.bitcoincore.qt",1,0,"SettingsEditorModel","Actual controlled editor");
-        qmlRegisterUncreatableType<SettingsEditorSource>("org.bitcoincore.qt",1,0,"SettingsEditorSource","The options");
+        qmlRegisterUncreatableType<SettingsEditorFactoryInterface>("org.bitcoincore.qt",1,0,"SettingsEditorFactoryInterface","The options");
         qmlRegisterType<SettingsNavigationController>("org.bitcoincore.qt",1,0,"SettingsNavigationController");
         qmlRegisterUncreatableType<SettingsEntryModel>("org.bitcoincore.qt",1,0,"SettingsEntryModel","Actual controlled setting");
         qmlRegisterUncreatableType<FeeSelectionModel>("org.bitcoincore.qt", 1, 0, "FeeSelectionModel", "Owned fee policy");
         qmlRegisterUncreatableType<FeeRateEntry>("org.bitcoincore.qt", 1, 0, "FeeRateEntry", "Owned fee input");
-        const auto retirement = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Lane::Utility));
-        m_presentation_services = std::make_unique<PresentationServices>(PresentationServices::Ports{
+        const auto cleanup_queue = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility));
+        m_ui_services = std::make_unique<UiServices>(UiServices::Callbacks{
             [this](std::function<void()> work) { QMetaObject::invokeMethod(this, std::move(work), Qt::QueuedConnection); },
-            [retirement](std::function<void()> work) { return retirement->post(std::move(work)); }, {},
-            std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Lane::Utility))});
-        MockPresentationServices() = m_presentation_services.get();
+            [cleanup_queue](std::function<void()> work) { return cleanup_queue->post(std::move(work)); }, {},
+            std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility))});
+        MockUiServices() = m_ui_services.get();
         qmlRegisterType<MonospaceOutputModel>("org.bitcoincore.qt", 1, 0, "MonospaceOutputModel");
         static ButtonKeyActivation button_key_activation;
         // Exercise the same customizable controls used by the application.
@@ -7879,12 +7692,12 @@ public Q_SLOTS:
         fixture->original = engine->rootContext()->contextProperty(QStringLiteral("uiPreferencesStore")).value<UiPreferencesStore*>();
         UiPreferencesNamespace identity; identity.file = fixture->directory.filePath(QStringLiteral("preferences.ini"));
         auto* state = fixture.get();
-        fixture->store = new UiPreferencesStore{&fixture->transport.executor(), execution::Lane::Core,
+        fixture->store = new UiPreferencesStore{&fixture->transport.executor(), execution::Queue::Core,
             [state](auto turn) { state->gui.push_back(std::move(turn)); }, identity, engine};
         QObject::connect(fixture->store, &UiPreferencesStore::stateChanged, fixture->store, [state] {
-            const auto receipt = state->store->lastWriteReceipt();
-            if (receipt && receipt != state->last_write) {
-                state->last_write = receipt;
+            const auto watched_object = state->store->lastWriteStatus();
+            if (watched_object && watched_object != state->last_write) {
+                state->last_write = watched_object;
                 ++state->write_count;
             }
         });
@@ -7892,14 +7705,6 @@ public Q_SLOTS:
         if (refuse_read) fixture->transport.reject_core = true;
         m_controlled_preferences = std::move(fixture); m_controlled_preferences->store->start();
         return m_controlled_preferences->store;
-    }
-    Q_INVOKABLE bool stepControlledPreferences(const QString& lane) {
-        if (!m_controlled_preferences) return false;
-        auto& fixture = *m_controlled_preferences;
-        if (lane == QStringLiteral("core")) return fixture.transport.step(execution::Lane::Core);
-        if (lane == QStringLiteral("domain")) return fixture.transport.step(execution::Lane::Utility);
-        if (lane != QStringLiteral("gui") || fixture.gui.empty()) return false;
-        auto turn = std::move(fixture.gui.front()); fixture.gui.pop_front(); turn(); return true;
     }
     Q_INVOKABLE bool runControlledPreferenceWork() {
         if (!m_controlled_preferences) return false;
@@ -7929,13 +7734,13 @@ public Q_SLOTS:
         const bool closed = settleControlledPreferences();
         if (fixture.engine) fixture.engine->rootContext()->setContextProperty(QStringLiteral("uiPreferencesStore"), fixture.original.data());
         delete fixture.store.data(); fixture.store = nullptr;
-        const bool retired = settleControlledPreferences(); const bool drained = fixture.transport.quiescent(); m_controlled_preferences.reset();
-        return closed && retired && drained;
+        const bool disposed = settleControlledPreferences(); const bool drained = fixture.transport.quiescent(); m_controlled_preferences.reset();
+        return closed && disposed && drained;
     }
 
     Q_INVOKABLE QVariant blockClockSnapshot(const QList<qreal>& fractions) const
     {
-        auto frame = std::make_shared<blockclock::Projection>(); frame->fractions = fractions;
+        auto frame = std::make_shared<blockclock::State>(); frame->fractions = fractions;
         m_block_clock_fixture = std::move(frame);
         return QVariant::fromValue(blockclock::WeakSnapshot{m_block_clock_fixture});
     }
@@ -7959,11 +7764,11 @@ public Q_SLOTS:
             m_had_warnings = true;
             std::cerr << "Settings editors did not drain\n";
         }
-        MockPresentationServices() = nullptr;
-        bool retired{false};
-        m_presentation_services->close();
-        m_presentation_services->whenRetired(&loop, [&] { retired = true; loop.quit(); });
-        while (!retired) loop.exec();
+        MockUiServices() = nullptr;
+        bool disposed{false};
+        m_ui_services->close();
+        m_ui_services->whenClosed(&loop, [&] { disposed = true; loop.quit(); });
+        while (!disposed) loop.exec();
         bool drained{false};
         WaitForThreadJoins(&loop, [&] { drained = true; loop.quit(); });
         while (!drained) loop.exec();
@@ -7986,8 +7791,8 @@ public Q_SLOTS:
         });
 #endif
         engine->rootContext()->setContextProperty(QStringLiteral("testStartupDiagnostics"), new MockStartupDiagnostics(engine));
-        auto* preferences=new UiPreferencesStore{m_executor.get(),execution::Lane::Core,
-            presentation::QueuedPost(),UiPreferencesNamespace::Capture(),engine};
+        auto* preferences=new UiPreferencesStore{m_executor.get(),execution::Queue::Core,
+            guithread::QueuedPost(),UiPreferencesNamespace::Capture(),engine};
         m_preferences_stores.emplace_back(preferences);
         engine->rootContext()->setContextProperty(QStringLiteral("uiPreferencesStore"),preferences);
         preferences->start();
@@ -7996,7 +7801,7 @@ public Q_SLOTS:
         while(!preferences->ready()&&preferences->error().isEmpty())preferences_loop.exec();
         engine->rootContext()->setContextProperty(QStringLiteral("testSetup"), this);
         engine->addImageProvider(QStringLiteral("images"), new TestIconProvider);
-        auto queue = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Lane::Utility));
+        auto queue = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility));
         engine->addImageProvider(QStringLiteral("qr"), new QRImageProvider{std::move(queue), QRImageProvider::RenderImage, engine});
         engine->addImportPath(QStringLiteral(BITCOINQML_QML_TEST_MOCKS_DIR));
         static MockAppMode app_mode;
@@ -8086,7 +7891,7 @@ public Q_SLOTS:
             "Test stub type"
         );
         qmlRegisterUncreatableType<PeerCommandOperation>("org.bitcoincore.qt", 1, 0, "PeerCommandOperation", "Captured peer operation");
-        qmlRegisterUncreatableType<PeerCommandTarget>("org.bitcoincore.qt", 1, 0, "PeerCommandTarget", "A peer");
+        qmlRegisterUncreatableType<PeerActionsInterface>("org.bitcoincore.qt", 1, 0, "PeerActionsInterface", "A peer");
         qmlRegisterType<PeerCommandController>("org.bitcoincore.qt", 1, 0, "PeerCommandController");
         qmlRegisterType<MockPeerSelectionModel>("org.bitcoincore.qt", 1, 0, "PeerSelectionModel");
         qRegisterMetaType<PeerCommandResult>();
@@ -8095,7 +7900,7 @@ public Q_SLOTS:
         qmlRegisterType<BitcoinAmount>("org.bitcoincore.qt", 1, 0, "BitcoinAmount");
         RegisterReceiveTypes();
         qmlRegisterType<ReceiveQmlFixture>("org.bitcoincore.qt", 1, 0, "ControlledReceiveFixture");
-        qmlRegisterType<OwnedQrImage>("org.bitcoincore.qt", 1, 0, "OwnedQrImage");
+        qmlRegisterType<QrImageItem>("org.bitcoincore.qt", 1, 0, "QrImageItem");
         qmlRegisterType<MockBitcoinAddress>("org.bitcoincore.qt", 1, 0, "BitcoinAddress");
         qmlRegisterType<MockActivityFilterProxyModel>("org.bitcoincore.qt", 1, 0, "ActivityFilterProxyModel");
         qmlRegisterUncreatableType<MockTransactionActivityModel>("org.bitcoincore.qt", 1, 0, "TransactionActivityModel", "Test fixture");
@@ -8104,11 +7909,11 @@ public Q_SLOTS:
         qmlRegisterType<AppPreferences>("org.bitcoincore.qt",1,0,"AppPreferences");
         qmlRegisterUncreatableType<MockCoreSettingsModel>("org.bitcoincore.qt",1,0,"CoreSettingsModel","Test fixture");
         qmlRegisterType<MockCoreProxyDraft>("org.bitcoincore.qt",1,0,"CoreProxyDraft");
-        qmlRegisterType<MockOptionsTransactionLinks>("org.bitcoincore.qt", 1, 0, "OptionsTransactionLinks");
+        qmlRegisterType<MockSettingsTransactionLinks>("org.bitcoincore.qt", 1, 0, "SettingsTransactionLinks");
         qmlRegisterType<MockSignVerifyMessageModel>("org.bitcoincore.qt", 1, 0, "SignVerifyMessageModel");
         qmlRegisterUncreatableType<MessageSigningPrompt>("org.bitcoincore.qt", 1, 0, "MessageSigningPrompt", "Owned by signing attempt");
         qmlRegisterType<ExactTextDocument>("org.bitcoincore.qt", 1, 0, "ExactTextDocument");
-        qmlRegisterUncreatableType<TextEditSessionModel>("org.bitcoincore.qt", 1, 0, "TextEditSessionModel", "Owned by editor factory");
+        qmlRegisterUncreatableType<TextEditorModel>("org.bitcoincore.qt", 1, 0, "TextEditorModel", "Owned by editor factory");
         qmlRegisterUncreatableType<TextEditInput>("org.bitcoincore.qt", 1, 0, "TextEditInput", "Owned by editor");
         qmlRegisterUncreatableType<TextEditClosePrompt>("org.bitcoincore.qt", 1, 0, "TextEditClosePrompt", "Owned by editor");
         qRegisterMetaType<TextEditError>(); qRegisterMetaType<TextEditSaveResult>(); qRegisterMetaType<TextEditConflict>(); qRegisterMetaType<QList<TextEditConflict>>();
@@ -8129,9 +7934,9 @@ public Q_SLOTS:
         qmlRegisterType<WalletPasswordController>("org.bitcoincore.qt", 1, 0, "WalletPasswordController");
         qmlRegisterUncreatableType<WalletBackupInterface>("org.bitcoincore.qt", 1, 0, "WalletBackupInterface", "A wallet");
         qmlRegisterType<WalletBackupController>("org.bitcoincore.qt", 1, 0, "WalletBackupController");
-        qmlRegisterUncreatableType<MockWalletQmlModel>("org.bitcoincore.qt", 1, 0, "WalletQmlModel", "Test stub type");
+        qmlRegisterUncreatableType<MockWalletQmlModel>("org.bitcoincore.qt", 1, 0, "WalletModel", "Test stub type");
         qmlRegisterUncreatableType<MockWalletNamesController>("org.bitcoincore.qt", 1, 0, "WalletNamesController", "Test stub type");
-        qmlRegisterUncreatableType<MockWalletCloseQuestion>("org.bitcoincore.qt", 1, 0, "WalletCloseQuestion", "Test stub type");
+        qmlRegisterUncreatableType<MockWalletClosePrompt>("org.bitcoincore.qt", 1, 0, "WalletClosePrompt", "Test stub type");
         qmlRegisterSingletonInstance<MockBitcoinUri>("org.bitcoincore.qt", 1, 0, "BitcoinUri", &bitcoin_uri);
         qmlRegisterUncreatableType<ImportOperation>("org.bitcoincore.qt", 1, 0, "ImportOperation", "Test stub type");
         qmlRegisterUncreatableType<SendOperation>("org.bitcoincore.qt", 1, 0, "SendOperation", "Started by a wallet");
@@ -8139,30 +7944,30 @@ public Q_SLOTS:
         qmlRegisterUncreatableType<PreparationOperation>("org.bitcoincore.qt", 1, 0, "PreparationOperation", "Started by a wallet");
         qmlRegisterUncreatableType<SendDraftInterface>("org.bitcoincore.qt", 1, 0, "SendDraftInterface", "A wallet");
         qmlRegisterType<SendDraftController>("org.bitcoincore.qt", 1, 0, "SendDraftController");
-        qmlRegisterType<RequestViewController>("org.bitcoincore.qt", 1, 0, "RequestViewController");
-        qmlRegisterType<RequestDeleteController>("org.bitcoincore.qt", 1, 0, "RequestDeleteController");
+        qmlRegisterType<PaymentRequestViewController>("org.bitcoincore.qt", 1, 0, "PaymentRequestViewController");
+        qmlRegisterType<PaymentRequestDeleteController>("org.bitcoincore.qt", 1, 0, "PaymentRequestDeleteController");
         qmlRegisterUncreatableType<TransactionReviewInterface>("org.bitcoincore.qt", 1, 0, "TransactionReviewInterface", "A wallet");
         qmlRegisterType<TransactionReviewController>("org.bitcoincore.qt", 1, 0, "TransactionReviewController");
-        qmlRegisterUncreatableType<ImportTarget>("org.bitcoincore.qt", 1, 0, "ImportTarget", "Test stub type");
+        qmlRegisterUncreatableType<SendImportInterface>("org.bitcoincore.qt", 1, 0, "SendImportInterface", "Test stub type");
         qmlRegisterUncreatableType<MockPaymentImportOperation>("org.bitcoincore.qt", 1, 0, "PaymentImportOperation", "Test stub type");
-        qmlRegisterType<MockWalletImportTarget>("org.bitcoincore.qt", 1, 0, "WalletImportTarget");
-        qmlRegisterType<SendImportModel>("org.bitcoincore.qt", 1, 0, "SendImportModel");
+        qmlRegisterType<MockWalletSendImport>("org.bitcoincore.qt", 1, 0, "WalletSendImport");
+        qmlRegisterType<SendImportController>("org.bitcoincore.qt", 1, 0, "SendImportController");
         qmlRegisterType<MockWalletCreationModel>("org.bitcoincore.qt", 1, 0, "WalletCreationModel");
         qmlRegisterUncreatableType<MockWalletCreationText>("org.bitcoincore.qt", 1, 0, "WalletCreationText", "Test creation input");
         qmlRegisterUncreatableType<SignerDiscoveryModel>("org.bitcoincore.qt", 1, 0, "SignerDiscoveryModel", "Actual controlled signer projection");
         qmlRegisterUncreatableMetaObject(SignerDiscoveryError::staticMetaObject, "org.bitcoincore.qt", 1, 0, "SignerDiscoveryError", "Error value");
     qRegisterMetaType<SignerDiscoveryError>();
-        qmlRegisterUncreatableType<MockWalletOperationModel>("org.bitcoincore.qt", 1, 0, "WalletOperationModel", "Test immutable operation");
-        qmlRegisterUncreatableType<MockWalletOperationPrompt>("org.bitcoincore.qt", 1, 0, "WalletOperationPrompt", "Test original prompt");
-        qmlRegisterType<WalletOperationPresentationModel>("org.bitcoincore.qt", 1, 0, "WalletOperationPresentationModel");
-        qRegisterMetaType<WalletCreationReceipt>(); qRegisterMetaType<WalletOperationError>();
-        qmlRegisterUncreatableType<MockWalletProvisioningCheck>("org.bitcoincore.qt", 1, 0, "WalletProvisioningCheck", "Test stub type");
+        qmlRegisterUncreatableType<MockWalletLifecycleOperation>("org.bitcoincore.qt", 1, 0, "WalletLifecycleOperation", "Test immutable operation");
+        qmlRegisterUncreatableType<MockWalletLifecycleOperationPrompt>("org.bitcoincore.qt", 1, 0, "WalletLifecycleOperationPrompt", "Test original prompt");
+        qmlRegisterType<WalletLifecycleQueueModel>("org.bitcoincore.qt", 1, 0, "WalletLifecycleQueueModel");
+        qRegisterMetaType<WalletActionResult>(); qRegisterMetaType<WalletLifecycleOperationError>();
+        qmlRegisterUncreatableType<MockWalletValidationModel>("org.bitcoincore.qt", 1, 0, "WalletValidationModel", "Test stub type");
         qmlRegisterUncreatableType<MockWalletListModel>("org.bitcoincore.qt", 1, 0, "WalletListModel", "Test stub type");
         qmlRegisterUncreatableType<MockWalletQmlModelTransaction>(
             "org.bitcoincore.qt",
             1,
             0,
-            "WalletQmlModelTransaction",
+            "TransactionReviewModel",
             "Test stub type"
         );
         qmlRegisterUncreatableType<MockDebugLogModel>(
@@ -8174,12 +7979,12 @@ public Q_SLOTS:
         );
         qmlRegisterType<MockFileDialog>("org.bitcoincore.qt", 1, 0, "AppFileDialog");
         qmlRegisterType<BlockClockDial>("org.bitcoincore.qt", 1, 0, "BlockClockDial");
-        qmlRegisterUncreatableType<PresentationServices>("org.bitcoincore.qt", 1, 0, "PresentationServices", "Owned by the test application");
+        qmlRegisterUncreatableType<UiServices>("org.bitcoincore.qt", 1, 0, "UiServices", "Owned by the test application");
         qmlRegisterType<LineGraph>("org.bitcoincore.qt", 1, 0, "LineGraph");
         engine->rootContext()->setContextProperty(QStringLiteral("optionsModel"), &options_model);
         engine->rootContext()->setContextProperty(QStringLiteral("chainModel"), &chain_model);
         engine->rootContext()->setContextProperty(QStringLiteral("blockClockModel"), &block_clock_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("presentationServices"), m_presentation_services.get());
+        engine->rootContext()->setContextProperty(QStringLiteral("uiServices"), m_ui_services.get());
         engine->rootContext()->setContextProperty(QStringLiteral("nodeModel"), &node_model);
         engine->rootContext()->setContextProperty(QStringLiteral("debugLogModel"), &debug_log_model);
         engine->rootContext()->setContextProperty(QStringLiteral("testUrlOpener"), &url_opener);
@@ -8227,7 +8032,7 @@ private:
     std::vector<QPointer<UiPreferencesStore>> m_preferences_stores;
     mutable blockclock::Snapshot m_block_clock_fixture;
     std::unique_ptr<execution::Executor> m_executor;
-    std::unique_ptr<PresentationServices> m_presentation_services;
+    std::unique_ptr<UiServices> m_ui_services;
     QTemporaryDir m_settings;
     bool m_had_warnings{false};
 };

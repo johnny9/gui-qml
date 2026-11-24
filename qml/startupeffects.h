@@ -6,7 +6,7 @@
 
 #include <qml/snapshotquery.h>
 #include <qml/asyncjoin.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/executor.h>
 #include <QCoreApplication>
 #include <QEvent>
@@ -24,33 +24,33 @@ namespace startup {
  * This phase runner is never used by model getters, actions or destructors.
  */
 template <typename Work>
-auto Run(execution::SerialQueue* core, execution::SerialQueue* outcomes, Work work, presentation::Post post = {})
+auto Run(execution::SerialQueue* core, execution::SerialQueue* outcomes, Work work, guithread::Post post = {})
 {
     using Value = std::invoke_result_t<Work>;
     if (!core || !outcomes) throw std::invalid_argument{"Startup execution services are unavailable"};
     QEventLoop phase;
     const QPointer<QEventLoop> observer{&phase};
-    auto operation = std::make_shared<execution::OwnedCommand<Value>>(
-        [post = std::move(post), fallback = presentation::QueuedPost(), observer] {
+    auto operation = std::make_shared<execution::AsyncCommand<Value>>(
+        [post = std::move(post), fallback = guithread::QueuedPost(), observer] {
             const auto wake = [observer] { if (observer) observer->quit(); };
-            // Enqueue ports must either retain the turn or throw; silent drops
-            // violate the port contract. A throwing primary cannot strand this
+            // Enqueue callbacks must either retain the turn or throw; silent drops
+            // violate the observer contract. A throwing primary cannot strand this
             // borrowed startup phase after its actual outcome exists.
             try { if (post) post(wake); else fallback(wake); }
             catch (...) { fallback(wake); }
         });
-    const auto admitted = operation->startWith([core, outcomes, work = std::move(work)](auto done, auto failed) mutable {
+    const auto started = operation->startWith([core, outcomes, work = std::move(work)](auto done, auto failed) mutable {
         auto packet = execution::MakeTask(std::move(work), std::move(done), std::move(failed));
         const bool accepted = core->post([outcomes, packet = std::move(packet)]() mutable {
             packet->execute();
             auto deliver = [packet = std::move(packet)] { packet->deliver(); };
-            // Even if Utility refuses the handoff, the accepted result must
+            // Even if Utility refuses the transfer, the accepted result must
             // release the startup phase waiting for it on Qt.
             if (!outcomes->post(deliver)) deliver();
         });
         return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
     });
-    if (!admitted) throw std::runtime_error{"Startup work could not be queued"};
+    if (!started) throw std::runtime_error{"Startup work could not be queued"};
     auto result = operation->result();
     while (!result) { phase.exec(); result = operation->result(); }
     if (result->error) std::rethrow_exception(result->error);
@@ -58,8 +58,8 @@ auto Run(execution::SerialQueue* core, execution::SerialQueue* outcomes, Work wo
     return std::move(*result->value);
 }
 /** Application lifecycle only: interfaces outlive every producer and join. */
-template <typename Retire, typename StopWorkers>
-void DrainThenRetire(Retire retire, StopWorkers stop_workers)
+template <typename Dispose, typename StopWorkers>
+void DrainThenClose(Dispose dispose, StopWorkers stop_workers)
 {
     // Final view destruction can enqueue cleanup on a queue that is still open.
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -67,18 +67,18 @@ void DrainThenRetire(Retire retire, StopWorkers stop_workers)
     bool finished{false};
     WaitForThreadJoins(&loop, [&] { finished = true; loop.quit(); });
     while (!finished) loop.exec();
-    presentation::FlushRetirements();
+    guithread::FlushCleanups();
 
     // The main engine and its models are gone. Keep Qt receiving events
     // during both joins, including thread-local cleanup on either worker.
     finished = false;
     std::exception_ptr failure;
-    std::thread joiner{[stop_workers = std::move(stop_workers), retire = std::move(retire), &loop, &finished, &failure]() mutable {
+    std::thread joiner{[stop_workers = std::move(stop_workers), dispose = std::move(dispose), &loop, &finished, &failure]() mutable {
         try {
             stop_workers();
-            std::thread worker{[retire = std::move(retire), &failure]() mutable {
+            std::thread worker{[dispose = std::move(dispose), &failure]() mutable {
                 try {
-                    retire();
+                    dispose();
                 } catch (...) {
                     failure = std::current_exception();
                 }

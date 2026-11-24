@@ -12,7 +12,7 @@ Pane {
     property WalletReceiveModel receive: null
     property PaymentRequestEditorModel editor: null
     readonly property PaymentRequestEditorModel deleteEditor: deletion.deletion
-    RequestDeleteController {
+    PaymentRequestDeleteController {
         id: deletion
         objectName: "savedRequestDeleteController"
         receive: root.receive
@@ -28,7 +28,7 @@ Pane {
     signal deleted(string id)
     BitcoinAmount {
         id: receivedAmount
-        satoshi: root.editor ? root.editor.receipts.receivedAmountSatoshi : 0
+        satoshi: root.editor ? root.editor.payments.receivedAmountSatoshi : 0
         unit: ApplicationModels.optionsModel.displayUnit
     }
     padding: 16
@@ -37,31 +37,31 @@ Pane {
     contentItem: ColumnLayout {
         spacing: 20
         CoreText {
-            objectName: "savedRequestReceiptStatus"
+            objectName: "savedRequestPaymentStatus"
             Layout.fillWidth: true
             visible: root.editor !== null && root.editor.requestId.length > 0
-            text: !root.editor ? "" : !root.editor.receipts.fresh
-                ? root.editor.receipts.phase === ReceiptReconciliationModel.Closed ? qsTr("Wallet closed")
-                    : root.editor.receipts.errorText.length > 0 ? root.editor.receipts.errorText : qsTr("Checking payments…")
-                : root.editor.receipts.receiptState === RequestReceiptModel.Received ? qsTr("Payment received") : qsTr("Awaiting payment")
+            text: !root.editor ? "" : !root.editor.payments.fresh
+                ? root.editor.payments.phase === ReceivedPaymentsModel.Closed ? qsTr("Wallet closed")
+                    : root.editor.payments.errorText.length > 0 ? root.editor.payments.errorText : qsTr("Checking payments…")
+                : root.editor.payments.paymentState === RequestPaymentModel.Received ? qsTr("Payment received") : qsTr("Awaiting payment")
         }
         CoreText {
             objectName: "savedRequestReceivedAmount"
             Layout.fillWidth: true
-            visible: root.editor !== null && root.editor.receipts.fresh && root.editor.receipts.receiptState === RequestReceiptModel.Received
+            visible: root.editor !== null && root.editor.payments.fresh && root.editor.payments.paymentState === RequestPaymentModel.Received
             text: qsTr("%1 received").arg(receivedAmount.displayWithUnit)
         }
         CoreText {
             objectName: "savedRequestHistoricalUseNotice"
             Layout.fillWidth: true
-            visible: root.editor !== null && root.editor.receipts.fresh && root.editor.receipts.historicallyUsed && root.editor.receipts.receiptState === RequestReceiptModel.Awaiting
+            visible: root.editor !== null && root.editor.payments.fresh && root.editor.payments.historicallyUsed && root.editor.payments.paymentState === RequestPaymentModel.Awaiting
             text: qsTr("No payment is currently credited. This address remains used; request again to share a fresh address.")
         }
         NeutralButton {
             objectName: "savedRequestRetryPaymentsButton"
             text: qsTr("Check payments again")
-            visible: root.editor !== null && root.editor.receipts.errorText.length > 0
-            onClicked: root.editor.receipts.retry()
+            visible: root.editor !== null && root.editor.payments.errorText.length > 0
+            onClicked: root.editor.payments.retry()
         }
         // A different editor identity destroys the old native text/undo
         // context. Amount canonical state remains in that editor's model.
@@ -106,7 +106,7 @@ Pane {
                 onClicked: deletion.request(root.editor.requestId)
             }
         }
-        ReceiveEditorCloseQuestion { Layout.fillWidth: true; editor: root.deleteEditor }
+        ReceiveEditorClosePrompt { Layout.fillWidth: true; editor: root.deleteEditor }
         CoreText { Layout.fillWidth: true; text: deletion.error; visible: text.length > 0; color: Theme.color.dangerText }
         NeutralButton { objectName: "savedRequestCloseButton"; visible: root.closable; text: qsTr("Close"); enabled: root.editor !== null; onClicked: root.editor.requestClose() }
     }

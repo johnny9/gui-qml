@@ -29,8 +29,8 @@ void SendDraftController::setDraftInterface(SendDraftInterface* draft_interface)
         connect(m_interface, &SendDraftInterface::draftChanged, this, [this] {
             // A result answers for the draft it was started for.
             if (!m_interface) return;
-            if (m_interface->draftRevision() != m_sweep_draft) cancelSweepConsent();
-            if (m_interface->draftRevision() != m_draft) dropAll();
+            if (m_interface->draftVersion() != m_sweep_draft) cancelSweepConsent();
+            if (m_interface->draftVersion() != m_draft) dropAll();
         });
         connect(m_interface, &SendDraftInterface::availableChanged, this, [this] {
             const QPointer<SendDraftController> guard{this};
@@ -85,7 +85,7 @@ void SendDraftController::prepare()
     if (!m_interface || !m_active || !m_interface->available() || preparing()) return;
     dropPreparation();
     auto* started = m_interface->startPreparation(std::nullopt);
-    m_draft = m_interface->draftRevision();
+    m_draft = m_interface->draftVersion();
     m_preparation_refused = !started;
     if (started) {
         started->setParent(this);
@@ -109,7 +109,7 @@ void SendDraftController::unlock(const QString& passphrase)
     delete m_preparation.data();
     started->setParent(this);
     m_preparation = started;
-    m_draft = m_interface->draftRevision();
+    m_draft = m_interface->draftVersion();
     connect(started, &PreparationOperation::changed, this, &SendDraftController::preparationChanged);
     Q_EMIT preparationChanged();
 }
@@ -133,7 +133,7 @@ void SendDraftController::importPsbt(const QString& path)
     dropImport();
     auto* started = m_interface->startImport(path);
     if (!started) return;
-    m_draft = m_interface->draftRevision();
+    m_draft = m_interface->draftVersion();
     started->setParent(this);
     m_import = started;
     connect(started, &PsbtOperation::changed, this, &SendDraftController::importChangedState);
@@ -154,14 +154,14 @@ void SendDraftController::askSweepConsent()
 {
     if (!m_interface || !m_active || m_sweep_consent) return;
     m_sweep_consent = true;
-    m_sweep_draft = m_interface->draftRevision();
+    m_sweep_draft = m_interface->draftVersion();
     Q_EMIT sweepConsentChanged();
 }
 
 void SendDraftController::confirmSweepConsent()
 {
     if (!m_sweep_consent) return;
-    const bool same_draft = m_interface && m_interface->draftRevision() == m_sweep_draft;
+    const bool same_draft = m_interface && m_interface->draftVersion() == m_sweep_draft;
     cancelSweepConsent();
     if (same_draft) prepare();
 }

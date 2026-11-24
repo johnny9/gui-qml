@@ -6,7 +6,7 @@
 #define BITCOIN_QML_MODELS_PEERCOMMANDCONTROLLER_H
 
 #include <qml/models/peercommandoperation.h>
-#include <qml/models/peercommandtarget.h>
+#include <qml/models/peeractionsinterface.h>
 
 #include <QObject>
 #include <QPointer>
@@ -30,7 +30,7 @@ class PeerCommandController : public QObject
     Q_PROPERTY(bool errorShown READ errorShown NOTIFY changed)
     //! The page still shows a confirmation, such as during its exit
     //! transition; no command starts until it is gone.
-    Q_PROPERTY(bool presenting READ presenting WRITE setPresenting NOTIFY presentingChanged)
+    Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
 public:
     enum class Prompt { None, Disconnect, Ban };
     Q_ENUM(Prompt)
@@ -44,32 +44,32 @@ public:
     QString errorText() const;
     QString banDurationText() const;
     bool errorShown() const { return m_error_shown; }
-    bool presenting() const { return m_presenting; }
-    void setPresenting(bool presenting);
+    bool active() const { return m_active; }
+    void setActive(bool showing_ui);
 
     //! Asks to disconnect \p peer.
-    Q_INVOKABLE bool disconnectPeer(PeerCommandTarget* peer);
+    Q_INVOKABLE bool disconnectPeer(PeerActionsInterface* peer);
     //! Asks to ban \p peer for \p duration.
-    Q_INVOKABLE bool banPeer(PeerCommandTarget* peer, PeerCommandOperation::BanDuration duration);
+    Q_INVOKABLE bool banPeer(PeerActionsInterface* peer, PeerCommandOperation::BanDuration duration);
     Q_INVOKABLE void confirm();
     Q_INVOKABLE void cancel();
-    Q_INVOKABLE void reconcile();
+    Q_INVOKABLE void recheck();
     Q_INVOKABLE void dismissError();
 
 Q_SIGNALS:
     void changed();
-    void presentingChanged();
+    void activeChanged();
 
 private:
     bool start(PeerCommandOperation* operation, Prompt kind);
     void follow();
-    //! Retires \p operation and returns it to QML, which may still hold it.
+    //! Closes \p operation and returns it to QML, which may still hold it.
     void release(PeerCommandOperation* operation);
 
     QPointer<PeerCommandOperation> m_operation;
     Prompt m_kind{Prompt::None};
     bool m_error_shown{false};
-    bool m_presenting{false};
+    bool m_active{false};
 };
 
 #endif // BITCOIN_QML_MODELS_PEERCOMMANDCONTROLLER_H

@@ -48,7 +48,6 @@ class DebugLogModel : public QAbstractListModel
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool hasMoreLines READ hasMoreLines NOTIFY hasMoreLinesChanged)
     Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
-    Q_PROPERTY(int  loadLimit   READ loadLimit    WRITE setLoadLimit   NOTIFY loadLimitChanged)
     Q_PROPERTY(QString filter   READ filter       WRITE setFilter      NOTIFY filterChanged)
     Q_PROPERTY(bool warningsAndErrorsOnly READ warningsAndErrorsOnly WRITE setWarningsAndErrorsOnly NOTIFY warningsAndErrorsOnlyChanged)
     Q_PROPERTY(QString openError READ openError   NOTIFY openErrorChanged)
@@ -85,7 +84,7 @@ public:
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    bool busy() const { return m_read_in_flight || m_waiting_retirement; }
+    bool busy() const { return m_read_in_flight || m_waiting_cleanup; }
     bool hasMoreLines() const { return m_has_more_lines; }
 
     bool active() const { return m_active; }
@@ -114,7 +113,7 @@ public:
     //!
     //! The action error wins while it is set, because it answers the question
     //! the user just asked.
-    QString openError() const { return !m_external_open_error.isEmpty() ? m_external_open_error : !m_retirement_error.isEmpty() ? m_retirement_error : m_open_error; }
+    QString openError() const { return !m_external_open_error.isEmpty() ? m_external_open_error : !m_cleanup_error.isEmpty() ? m_cleanup_error : m_open_error; }
 
     //! False while the log cannot be read. Controls that only make sense
     //! against readable log content (searching it, opening it in another
@@ -220,7 +219,7 @@ private:
 
     struct State;
     struct Update;
-    struct Mailbox;
+    struct SharedState;
     struct DrainState;
     DebugLogModel(const fs::path& path, bool log_to_file, execution::Executor* executor,
                   std::function<void(std::function<void()>)> post, QObject* parent);
@@ -229,7 +228,7 @@ private:
     void applyUpdate();
     void finishDrain();
     void finishStop();
-    static void retireValue(const std::shared_ptr<Mailbox>& mailbox, std::shared_ptr<const void> value, bool retry = false);
+    static void cleanupValue(const std::shared_ptr<SharedState>& shared_state, std::shared_ptr<const void> value, bool retry = false);
     void connectFileWatcher();
     void watchLogPath();
     void buildDisplayLines(bool force_reset = false);
@@ -247,7 +246,7 @@ private:
     //! Native-owned retained state; never inspected or reduced by the GUI.
     std::shared_ptr<State> m_state;
 
-    //! Bounded presentation records, kept in a deque for bounded delta edits.
+    //! Bounded UI records, kept in a deque for bounded delta edits.
     std::deque<LogLine> m_display_lines;
 
     QString m_filter;
@@ -262,7 +261,7 @@ private:
     //! kept separate from m_open_error, which the background reader owns and
     //! clears on any successful read.
     QString m_external_open_error;
-    QString m_retirement_error;
+    QString m_cleanup_error;
 
     //! Whether the last background read could open the log. Initially unknown
     //! availability is represented as false; GUI never performs a stat.
@@ -272,12 +271,12 @@ private:
 
     QString m_watch_file, m_watch_parent;
     std::shared_ptr<execution::Executor> m_owned_executor;
-    std::shared_ptr<Mailbox> m_mailbox;
+    std::shared_ptr<SharedState> m_shared;
     std::shared_ptr<DrainState> m_drain_state;
     std::shared_ptr<Update> m_update;
     QTimer m_apply_timer;
     int m_apply_stage{0}, m_apply_position{0};
-    bool m_projection_pending{false}, m_force_reset_pending{false}, m_waiting_retirement{false};
+    bool m_update_pending{false}, m_force_reset_pending{false}, m_waiting_cleanup{false};
     bool m_join_pending{false};
     bool m_drained{false};
     bool m_shutdown_started{false};
