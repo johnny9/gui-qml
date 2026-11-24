@@ -206,11 +206,6 @@ target_link_libraries(bitcoinqml_unit_tests
     Qt6::Widgets
 )
 
-if(APPLE)
-  # The native Dock regression deliberately links both app and Core metaobjects.
-  target_link_libraries(bitcoinqml_unit_tests PRIVATE bitcoinqt)
-endif()
-
 add_test(NAME bitcoinqml_unit_tests COMMAND bitcoinqml_unit_tests -platform minimal)
 add_test(NAME bitcoinqml_unit_targeting
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/test_qml_unit_targeting.py
