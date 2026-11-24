@@ -49,7 +49,7 @@ public:
      */
     void setChangedCallback(std::function<void()> callback);
     quint64 installChangedCallback(std::function<void()> callback);
-    void clearChangedCallback(quint64 token);
+    void clearChangedCallback(quint64 callback_id);
 
     /** Discard timestamps before this boundary, retaining current/future blocks. */
     void setRetentionStart(qint64 retention_start);
@@ -66,7 +66,7 @@ public:
     std::optional<std::pair<QList<qint64>, quint64>> takeSnapshotWithGeneration(bool force = false);
     quint64 generation() const { return m_generation.load(); }
 
-    /** Install the initial snapshot and reconcile notifications received meanwhile. */
+    /** Install the initial snapshot and recheck notifications received meanwhile. */
     void initialize(Blocks blocks);
 
     void blockConnected(const kernel::ChainstateRole& role, const interfaces::BlockInfo& block) override;
@@ -77,9 +77,9 @@ private:
 
     std::mutex m_mutex;
     std::function<void()> m_changed;
-    quint64 m_callback_token{0};
+    quint64 m_callback_id{0};
     Blocks m_blocks;
-    // Only the last event for each hash matters when reconciling a snapshot.
+    // Only the last event for each hash matters when rechecking a snapshot.
     std::map<uint256, std::optional<int64_t>> m_pending;
     qint64 m_retention_start{0};
     std::atomic<qint64> m_requested_retention{0};
@@ -109,7 +109,7 @@ private:
 
 /**
  * Register before loading the initial snapshot, on the initialization worker.
- * The returned token must be released there before Core shutdown. Exceptions
+ * The returned ID must be released there before Core shutdown. Exceptions
  * and shutdown during the snapshot automatically stop and unregister the local
  * subscription. Live notifications never query the node or chain interfaces.
  */

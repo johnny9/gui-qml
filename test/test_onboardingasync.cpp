@@ -99,19 +99,19 @@ void OnboardingAsyncTests::manualPreparationOwnershipAndSignalOrder()
     args.ForceSetArg("-regtest","1");args.ForceSetArg("-datadir",directory.path().toStdString());
     OnboardingOptionsModel model{Arguments(directory.path()),false,nullptr,[&](auto turn){gui.push_back(std::move(turn));}, &transport.executor()};
     auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
-    auto settle=[&]{for(int turn=0;turn<100;++turn){if(transport.step(execution::Lane::Core) || transport.step(execution::Lane::Utility))continue;if(publish())continue;return true;}return false;};
+    auto settle=[&]{for(int turn=0;turn<100;++turn){if(transport.step(execution::Queue::Core) || transport.step(execution::Queue::Utility))continue;if(publish())continue;return true;}return false;};
     QVERIFY(settle());QVERIFY(!model.validationPending());
     model.configureSettingsCommit(args);QVERIFY(model.canFinish());model.commitSettings();QVERIFY(settle());QVERIFY(model.setupCommitted());
     QStringList signals;connect(&model,&OnboardingOptionsModel::nodePrepared,this,[&]{signals<<"prepared";});
     connect(&model,&OnboardingOptionsModel::shutdownFinished,this,[&]{signals<<"shutdown";});
     int calls{0};model.prepareNode(args,[&]{++calls;if(outcome=="exception")throw std::runtime_error("owned preparation failure");return outcome=="success";});
     QCOMPARE(model.preparationState(),OnboardingOptionsModel::PreparationPending);QCOMPARE(calls,0);
-    QVERIFY(transport.step(execution::Lane::Utility));
+    QVERIFY(transport.step(execution::Queue::Utility));
     model.beginShutdown();QVERIFY(signals.empty());
-    QVERIFY(transport.step(execution::Lane::Core));QCOMPARE(calls,1);QVERIFY(signals.empty());
+    QVERIFY(transport.step(execution::Queue::Core));QCOMPARE(calls,1);QVERIFY(signals.empty());
     QCOMPARE(model.preparationState(),outcome=="success"?OnboardingOptionsModel::PreparationSucceeded:
         outcome=="failure"?OnboardingOptionsModel::PreparationFailed:OnboardingOptionsModel::PreparationUncertain);
-    QVERIFY(transport.step(execution::Lane::Utility));QVERIFY(signals.empty());
+    QVERIFY(transport.step(execution::Queue::Utility));QVERIFY(signals.empty());
     QVERIFY(settle());QCOMPARE(signals,QStringList({"prepared","shutdown"}));QCOMPARE(calls,1);
     transport.drain();QVERIFY(transport.quiescent());
 }
@@ -121,16 +121,16 @@ void OnboardingAsyncTests::manualSelectionAndDefaultGettersAreOwned()
     QTemporaryDir first,second;QVERIFY(first.isValid());QVERIFY(second.isValid());
     OnboardingOptionsModel model{Arguments(first.path()),false,nullptr,[&](auto turn){gui.push_back(std::move(turn));}, &transport.executor()};
     auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
-    auto settle=[&]{for(int turn=0;turn<150;++turn){if(transport.step(execution::Lane::Core) || transport.step(execution::Lane::Utility))continue;if(publish())continue;return true;}return false;};
+    auto settle=[&]{for(int turn=0;turn<150;++turn){if(transport.step(execution::Queue::Core) || transport.step(execution::Queue::Utility))continue;if(publish())continue;return true;}return false;};
     QVERIFY(model.getDefaultDataDirString().isEmpty());QVERIFY(model.getDefaultDataDirectory().isEmpty());
-    QVERIFY(transport.step(execution::Lane::Core));QVERIFY(model.getDefaultDataDirString().isEmpty());
+    QVERIFY(transport.step(execution::Queue::Core));QVERIFY(model.getDefaultDataDirString().isEmpty());
     // Settings initialization has independent Domain decisions ahead of the
     // Native startup result. Hold every GUI publication while they complete.
     transport.drain();QVERIFY(model.getDefaultDataDirString().isEmpty());
     for(int turn=0;turn<16&&model.getDefaultDataDirString().isEmpty();++turn)QVERIFY(publish());
     QVERIFY(!model.getDefaultDataDirString().isEmpty());
     QVERIFY(settle());QVERIFY(model.selectCustomDataDir(first.path()));
-    QVERIFY(transport.step(execution::Lane::Core));QVERIFY(transport.step(execution::Lane::Utility));
+    QVERIFY(transport.step(execution::Queue::Core));QVERIFY(transport.step(execution::Queue::Utility));
     QVERIFY(model.selectCustomDataDir(second.path()));QVERIFY(publish());
     QVERIFY(settle());QCOMPARE(model.dataDir(),second.path());QVERIFY(!model.validationPending());
     QVERIFY(!model.storageCheckPending());
@@ -296,7 +296,7 @@ void OnboardingAsyncTests::destroyedStandaloneOnboardingDrainsPreparationWithGui
     const auto drain = qScopeGuard(WaitForOnboardingThreadJoins);
     const auto preparation = std::make_shared<Preparation>();
     auto model = std::make_unique<OnboardingOptionsModel>(Arguments(directory.path()), false, nullptr,
-        [preparation, post = presentation::QueuedPost()](auto turn) {
+        [preparation, post = guithread::QueuedPost()](auto turn) {
             if (!preparation->hold_publication) {
                 post(std::move(turn));
                 return;
@@ -334,7 +334,7 @@ void OnboardingAsyncTests::destroyedStandaloneOnboardingDrainsPreparationWithGui
         held.swap(preparation->publications);
     }
     QVERIFY(!held.empty());
-    for (const auto& publication : held) publication();
+    for (const auto& callback : held) callback();
 }
 
 void OnboardingAsyncTests::previewReadsOwnNetworkWithoutChangingGlobalParams()

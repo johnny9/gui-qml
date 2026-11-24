@@ -79,13 +79,13 @@ private Q_SLOTS:
             if (stage == 0) {
                 ++stage; QVERIFY(!finished); QCOMPARE(effects, 0);
                 if (quit_before_effect) quit();
-                QVERIFY(environment.step(execution::Lane::Core));
+                QVERIFY(environment.step(execution::Queue::Core));
                 QCOMPARE(effects, 1); QCOMPARE(observed, borrowed);
                 QVERIFY(publications.empty()); QVERIFY(!finished);
                 if (!quit_before_effect) quit();
             } else if (stage == 1) {
                 ++stage; QVERIFY(!finished);
-                QVERIFY(environment.step(execution::Lane::Utility));
+                QVERIFY(environment.step(execution::Queue::Utility));
                 QCOMPARE(publications.size(), size_t{1}); QVERIFY(!finished);
             } else if (stage == 2) {
                 ++stage; driver.stop();
@@ -115,8 +115,8 @@ private Q_SLOTS:
     void throwingPrimaryPostCannotStrandAnActualDomainOutcome() {
         QFETCH(bool, failure);
         execution::Executor executor{execution::Executor::Config{}};
-        auto core = executor.makeQueue(execution::Lane::Core);
-        auto outcomes = executor.makeQueue(execution::Lane::Utility);
+        auto core = executor.makeQueue(execution::Queue::Core);
+        auto outcomes = executor.makeQueue(execution::Queue::Utility);
         std::atomic<QThread*> native{nullptr}; std::atomic<int> effects{0}, posts{0};
         const auto post = [&](auto) { ++posts; throw std::runtime_error("Primary presentation post rejected"); };
         bool failed{false};
@@ -146,7 +146,7 @@ private Q_SLOTS:
         ManualStartupExecution environment; std::deque<std::function<void()>> retained;
         int effects{0}, posts{0}, stage{0}; QString returned, error;
         const QString borrowed = QString::fromUtf8("fallback-startup-\xe2\x82\xac");
-        presentation::Post post;
+        guithread::Post post;
         if (enqueued_then_threw) post = [&](auto wake) {
             ++posts; retained.push_back(std::move(wake));
             throw std::runtime_error("primary retained its wake before rejection");
@@ -154,10 +154,10 @@ private Q_SLOTS:
         QTimer driver;
         connect(&driver, &QTimer::timeout, this, [&] {
             if (stage == 0) {
-                ++stage; QCOMPARE(effects, 0); QVERIFY(environment.step(execution::Lane::Core));
+                ++stage; QCOMPARE(effects, 0); QVERIFY(environment.step(execution::Queue::Core));
                 QCOMPARE(effects, 1); QCOMPARE(posts, 0);
             } else if (stage == 1) {
-                ++stage; driver.stop(); QVERIFY(environment.step(execution::Lane::Utility));
+                ++stage; driver.stop(); QVERIFY(environment.step(execution::Queue::Utility));
                 QCOMPARE(posts, enqueued_then_threw ? 1 : 0);
             }
         });
@@ -187,8 +187,8 @@ private Q_SLOTS:
         ManualStartupExecution environment; int stage{0}, effects{0};
         QTimer driver;
         connect(&driver, &QTimer::timeout, this, [&] {
-            if (stage == 0) { ++stage; QVERIFY(environment.step(execution::Lane::Core)); QCOMPARE(effects, 1); }
-            else if (stage == 1) { ++stage; driver.stop(); QVERIFY(environment.step(execution::Lane::Utility)); }
+            if (stage == 0) { ++stage; QVERIFY(environment.step(execution::Queue::Core)); QCOMPARE(effects, 1); }
+            else if (stage == 1) { ++stage; driver.stop(); QVERIFY(environment.step(execution::Queue::Utility)); }
         });
         driver.start(0);
         const auto result = startup::Run(&environment.core, &environment.outcomes, [&]() -> std::optional<QString> {
@@ -211,7 +211,7 @@ private Q_SLOTS:
         int effects{0};
         QTimer::singleShot(0, this, [&] {
             environment.outcomes.close();
-            QVERIFY(environment.step(execution::Lane::Core));
+            QVERIFY(environment.step(execution::Queue::Core));
         });
         QString error;
         int value{0};

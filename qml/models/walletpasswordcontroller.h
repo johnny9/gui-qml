@@ -60,7 +60,7 @@ private:
 
     QPointer<WalletSecurityInterface> m_security;
     QPointer<SecurityOperation> m_operation;
-    QString m_admission_error;
+    QString m_start_error;
     bool m_reported{false};
 };
 

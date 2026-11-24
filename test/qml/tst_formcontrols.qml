@@ -855,7 +855,7 @@ TestCase {
             height: focusSink.y + focusSink.height
             LabeledTextField {
                 id: control
-                objectName: "r10FormField"
+                objectName: "testFormField"
                 width: frame.width
                 height: implicitHeight
                 label: "Original label"
@@ -875,7 +875,7 @@ TestCase {
             }
             NeutralButton {
                 id: focusSink
-                objectName: "r10FormFieldFocusSink"
+                objectName: "testFormFieldFocusSink"
                 y: control.height + 16
                 width: 200
                 height: 40
@@ -902,7 +902,7 @@ TestCase {
             height: focusSink.y + focusSink.height
             LabeledTextView {
                 id: control
-                objectName: "r10FormView"
+                objectName: "testFormView"
                 width: frame.width
                 height: implicitHeight
                 fieldHeight: 90
@@ -921,7 +921,7 @@ TestCase {
             }
             NeutralButton {
                 id: focusSink
-                objectName: "r10FormViewFocusSink"
+                objectName: "testFormViewFocusSink"
                 y: control.height + 16
                 width: 200
                 height: 40
@@ -988,8 +988,8 @@ TestCase {
         const frame = createFormHarness(formFieldHarnessComponent)
         const control = frame.control
         const field = control.field
-        const surface = findChild(control, "r10FormFieldSurface")
-        const border = findChild(control, "r10FormFieldFieldBorder")
+        const surface = findChild(control, "testFormFieldSurface")
+        const border = findChild(control, "testFormFieldFieldBorder")
         verify(surface !== null && border !== null)
         compare(surface.visible, true)
         compare(surface.radius, control.fieldCornerRadius)
@@ -997,7 +997,7 @@ TestCase {
         compare(control.showFieldBorder, false)
         compare(border.visible, false)
         const edits = frame.editCalls
-        const clipboard = Clipboard.revision
+        const clipboard = Clipboard.version
         clickFormControl(field)
         tryCompare(field, "activeFocus", true)
         compare(control.fieldFocused, true)
@@ -1016,17 +1016,17 @@ TestCase {
         compare(frame.editCalls, edits)
         compare(frame.copyCalls, 0)
         compare(frame.actionCalls, 0)
-        compare(Clipboard.revision, clipboard)
+        compare(Clipboard.version, clipboard)
     }
 
     function test_field_surface_error_outlives_focus_and_clears() {
         const frame = createFormHarness(formFieldHarnessComponent)
         const control = frame.control
         const field = control.field
-        const border = findChild(control, "r10FormFieldFieldBorder")
-        const message = findChild(control, "r10FormFieldMessage")
+        const border = findChild(control, "testFormFieldFieldBorder")
+        const message = findChild(control, "testFormFieldMessage")
         const edits = frame.editCalls
-        const clipboard = Clipboard.revision
+        const clipboard = Clipboard.version
         control.errorText = "The caller rejected this value."
         compare(control.showFieldBorder, true)
         compare(control.activeBorderColor, control.errorBorderColor)
@@ -1053,7 +1053,7 @@ TestCase {
         compare(field.Accessible.description, "Original supporting text")
         compare(frame.copyCalls, 0)
         compare(frame.actionCalls, 0)
-        compare(Clipboard.revision, clipboard)
+        compare(Clipboard.version, clipboard)
     }
 
     function test_text_view_focus_border_preserves_error_accessibility() {
@@ -1061,7 +1061,7 @@ TestCase {
         const control = frame.control
         const field = control.field
         const edits = frame.editCalls
-        const clipboard = Clipboard.revision
+        const clipboard = Clipboard.version
         const ring = findChild(field, field.objectName + "FocusRing")
         verify(ring !== null)
         compare(ring.visible, false)
@@ -1086,16 +1086,16 @@ TestCase {
         compare(control.text, "Original textx")
         compare(frame.copyCalls, 0)
         compare(frame.actionCalls, 0)
-        compare(Clipboard.revision, clipboard)
+        compare(Clipboard.version, clipboard)
     }
 
     function test_disabled_field_owner_blocks_all_intents_and_reenables() {
         const frame = createFormHarness(formFieldHarnessComponent)
         const control = frame.control
-        const copy = findChild(control, "r10FormFieldCopyButton")
-        const action = findChild(control, "r10FormFieldActionButton")
+        const copy = findChild(control, "testFormFieldCopyButton")
+        const action = findChild(control, "testFormFieldActionButton")
         const edits = frame.editCalls
-        const clipboard = Clipboard.revision
+        const clipboard = Clipboard.version
         control.enabled = false
         compare(control.labelColor, Theme.color.neutral4)
         compare(control.supportingTextColor, Theme.color.neutral4)
@@ -1109,7 +1109,7 @@ TestCase {
         compare(frame.editCalls, edits)
         compare(frame.copyCalls, 0)
         compare(frame.actionCalls, 0)
-        compare(Clipboard.revision, clipboard)
+        compare(Clipboard.version, clipboard)
         control.enabled = true
         compare(control.labelColor, Theme.color.neutral8)
         compare(control.supportingTextColor, Theme.color.neutral7)
@@ -1119,25 +1119,25 @@ TestCase {
         compare(frame.copyCalls, 1)
         compare(frame.lastCopiedText, "Original text")
         compare(Clipboard.currentText, "Original text")
-        compare(Clipboard.revision, clipboard + 1)
+        compare(Clipboard.version, clipboard + 1)
         clickFormControl(action)
         compare(frame.actionCalls, 1)
         compare(frame.lastActionText, "Original text")
         compare(frame.copyCalls, 1)
-        compare(Clipboard.revision, clipboard + 1)
+        compare(Clipboard.version, clipboard + 1)
     }
 
     function test_disabled_copy_retains_action_and_editor_intents() {
         const frame = createFormHarness(formFieldHarnessComponent)
         const control = frame.control
-        const copy = findChild(control, "r10FormFieldCopyButton")
-        const action = findChild(control, "r10FormFieldActionButton")
+        const copy = findChild(control, "testFormFieldCopyButton")
+        const action = findChild(control, "testFormFieldActionButton")
         const edits = frame.editCalls
-        const clipboard = Clipboard.revision
+        const clipboard = Clipboard.version
         control.copyButtonEnabled = false
         clickFormControl(copy, false)
         compare(frame.copyCalls, 0)
-        compare(Clipboard.revision, clipboard)
+        compare(Clipboard.version, clipboard)
         clickFormControl(action)
         compare(frame.actionCalls, 1)
         compare(frame.lastActionText, "Original text")
@@ -1148,23 +1148,23 @@ TestCase {
         keyClick("x")
         compare(frame.editCalls, edits + 1)
         compare(frame.lastEditedText, "Original textx")
-        compare(Clipboard.revision, clipboard)
+        compare(Clipboard.version, clipboard)
         control.copyButtonEnabled = true
         clickFormControl(copy)
         compare(frame.copyCalls, 1)
         compare(frame.lastCopiedText, "Original textx")
         compare(Clipboard.currentText, "Original textx")
-        compare(Clipboard.revision, clipboard + 1)
+        compare(Clipboard.version, clipboard + 1)
         compare(frame.actionCalls, 1)
     }
 
     function test_disabled_action_retains_copy_and_multiline_editor_intents() {
         const frame = createFormHarness(formViewHarnessComponent)
         const control = frame.control
-        const copy = findChild(control, "r10FormViewCopyButton")
-        const action = findChild(control, "r10FormViewActionButton")
+        const copy = findChild(control, "testFormViewCopyButton")
+        const action = findChild(control, "testFormViewActionButton")
         const edits = frame.editCalls
-        const clipboard = Clipboard.revision
+        const clipboard = Clipboard.version
         control.enabled = false
         compare(control.field.color, Theme.color.neutral4)
         compare(control.field.placeholderTextColor, Theme.color.neutral4)
@@ -1177,7 +1177,7 @@ TestCase {
         clickFormControl(copy)
         compare(frame.copyCalls, 1)
         compare(frame.lastCopiedText, "Original text")
-        compare(Clipboard.revision, clipboard + 1)
+        compare(Clipboard.version, clipboard + 1)
         clickFormControl(control.field)
         tryCompare(control.field, "activeFocus", true)
         control.field.cursorPosition = control.field.text.length
@@ -1190,14 +1190,14 @@ TestCase {
         compare(frame.actionCalls, 1)
         compare(frame.lastActionText, "Original textx")
         compare(frame.copyCalls, 1)
-        compare(Clipboard.revision, clipboard + 1)
+        compare(Clipboard.version, clipboard + 1)
     }
 
     function test_copy_only_header_hides_and_reveals_without_losing_editor() {
         const frame = createFormHarness(formFieldHarnessComponent)
         const control = frame.control
         const field = control.field
-        const copy = findChild(control, "r10FormFieldCopyButton")
+        const copy = findChild(control, "testFormFieldCopyButton")
         const header = copy.parent
         control.label = ""
         control.actionText = ""
@@ -1206,14 +1206,14 @@ TestCase {
         verify(waitForRendering(control))
         compare(header.visible, false)
         const withoutHeader = control.implicitHeight
-        const clipboard = Clipboard.revision
+        const clipboard = Clipboard.version
         control.showCopyButton = true
         tryVerify(function() { return control.implicitHeight > withoutHeader })
         compare(header.visible, true)
         clickFormControl(copy)
         compare(frame.copyCalls, 1)
         compare(Clipboard.currentText, "Original text")
-        compare(Clipboard.revision, clipboard + 1)
+        compare(Clipboard.version, clipboard + 1)
         control.visible = false
         compare(header.visible, false)
         control.visible = true
@@ -1222,7 +1222,7 @@ TestCase {
         compare(control.text, "Original text")
         compare(frame.copyCalls, 1)
         compare(frame.actionCalls, 0)
-        compare(Clipboard.revision, clipboard + 1)
+        compare(Clipboard.version, clipboard + 1)
         control.showCopyButton = false
         compare(header.visible, false)
         tryCompare(control, "implicitHeight", withoutHeader)
@@ -1231,7 +1231,7 @@ TestCase {
     function test_action_only_header_keeps_intent_separate_from_text() {
         const frame = createFormHarness(formViewHarnessComponent)
         const control = frame.control
-        const action = findChild(control, "r10FormViewActionButton")
+        const action = findChild(control, "testFormViewActionButton")
         const header = action.parent
         control.label = ""
         control.showCopyButton = false
@@ -1239,14 +1239,14 @@ TestCase {
         control.supportingText = ""
         compare(header.visible, false)
         const edits = frame.editCalls
-        const clipboard = Clipboard.revision
+        const clipboard = Clipboard.version
         control.actionText = "Review note"
         compare(header.visible, true)
         clickFormControl(action)
         compare(frame.actionCalls, 1)
         compare(frame.lastActionText, "Original text")
         compare(frame.copyCalls, 0)
-        compare(Clipboard.revision, clipboard)
+        compare(Clipboard.version, clipboard)
         control.actionText = ""
         compare(header.visible, false)
         clickFormControl(control.field)
@@ -1259,17 +1259,17 @@ TestCase {
         compare(frame.actionCalls, 1)
         compare(frame.copyCalls, 0)
         compare(Clipboard.currentText, "Owned by another control")
-        compare(Clipboard.revision, clipboard)
+        compare(Clipboard.version, clipboard)
     }
 
     function test_field_custom_names_keep_editor_and_validation_owned() {
         const frame = createFormHarness(formFieldHarnessComponent)
         const control = frame.control
         const field = control.field
-        const label = findChild(control, "r10FormFieldLabel")
-        const message = findChild(control, "r10FormFieldMessage")
-        const action = findChild(control, "r10FormFieldActionButton")
-        const copy = findChild(control, "r10FormFieldCopyButton")
+        const label = findChild(control, "testFormFieldLabel")
+        const message = findChild(control, "testFormFieldMessage")
+        const action = findChild(control, "testFormFieldActionButton")
+        const copy = findChild(control, "testFormFieldCopyButton")
         control.labelObjectName = "callerFieldLabel"
         control.messageObjectName = "callerFieldMessage"
         control.actionObjectName = "callerFieldAction"
@@ -1280,7 +1280,7 @@ TestCase {
         compare(findChild(control, "callerFieldAction"), action)
         compare(findChild(control, "callerFieldCopy"), copy)
         compare(findChild(control, "callerFieldInput"), field)
-        compare(findChild(control, "r10FormFieldField"), null)
+        compare(findChild(control, "testFormFieldField"), null)
         control.label = "Caller-owned label"
         control.errorText = "The caller still owns validation."
         compare(label.text, "Caller-owned label")
@@ -1288,7 +1288,7 @@ TestCase {
         compare(field.Accessible.name, "Caller-owned label")
         compare(field.Accessible.description, control.errorText)
         const edits = frame.editCalls
-        const clipboard = Clipboard.revision
+        const clipboard = Clipboard.version
         clickFormControl(field)
         field.cursorPosition = field.text.length
         keyClick("x")
@@ -1300,7 +1300,7 @@ TestCase {
         clickFormControl(copy)
         compare(frame.copyCalls, 1)
         compare(Clipboard.currentText, "Original textx")
-        compare(Clipboard.revision, clipboard + 1)
+        compare(Clipboard.version, clipboard + 1)
         control.objectName = ""
         compare(field.objectName, "callerFieldInput")
         compare(label.objectName, "callerFieldLabel")
@@ -1333,7 +1333,7 @@ TestCase {
         control.labelObjectName = "callerNotesLabel"
         control.messageObjectName = "callerNotesMessage"
         compare(findChild(control, "callerNotesInput"), field)
-        compare(findChild(control, "r10FormViewField"), null)
+        compare(findChild(control, "testFormViewField"), null)
         control.objectName = ""
         compare(field.objectName, "callerNotesInput")
         control.fieldObjectName = ""
@@ -1346,7 +1346,7 @@ TestCase {
         compare(field.Accessible.description, control.errorText)
         compare(findChild(control, "callerNotesMessage").text, control.errorText)
         const edits = frame.editCalls
-        const clipboard = Clipboard.revision
+        const clipboard = Clipboard.version
         clickFormControl(field)
         tryCompare(field, "activeFocus", true)
         field.selectAll()
@@ -1365,7 +1365,7 @@ TestCase {
         compare(frame.lastCopiedText, "n")
         compare(frame.actionCalls, 0)
         compare(Clipboard.currentText, "n")
-        compare(Clipboard.revision, clipboard + 1)
+        compare(Clipboard.version, clipboard + 1)
     }
 
 }

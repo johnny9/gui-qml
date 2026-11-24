@@ -4,20 +4,20 @@
 
 #include <qml/walletlifecyclestate.h>
 
-namespace walletlife {
-std::optional<Publication> State::apply(Event event)
+namespace walletlifecycle {
+std::optional<UpdateKind> State::apply(Event event)
 {
     switch (event) {
     case Event::Registered:
         if (m_phase != Phase::Registering) return {};
         m_phase = Phase::Active;
-        return Publication::Ready;
+        return UpdateKind::Ready;
     case Event::RegistrationFailed:
         if (m_phase != Phase::Registering && m_phase != Phase::Active) return {};
         m_phase = Phase::Failed;
-        return Publication::Failed;
+        return UpdateKind::Failed;
     case Event::Notification:
-        if (m_phase == Phase::Active) return Publication::Changed;
+        if (m_phase == Phase::Active) return UpdateKind::Changed;
         return {};
     case Event::Close:
         if (m_phase != Phase::Closed) m_phase = Phase::Closing;
@@ -25,8 +25,8 @@ std::optional<Publication> State::apply(Event event)
     case Event::CleanupFinished:
         if (m_phase != Phase::Closing) return {};
         m_phase = Phase::Closed;
-        return Publication::Retired;
+        return UpdateKind::Closed;
     }
     return {};
 }
-} // namespace walletlife
+} // namespace walletlifecycle

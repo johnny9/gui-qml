@@ -98,7 +98,7 @@ BitcoinUriParseResult BitcoinUri::Parse(const QString& uri_text)
     return result;
 }
 
-bool BitcoinUri::PasteProvenance(const QString& previous, const QString& current, const QString& clipboard)
+bool BitcoinUri::MatchesPastedClipboard(const QString& previous, const QString& current, const QString& clipboard)
 {
     if (clipboard.isEmpty() || previous == current || current.size() < clipboard.size()) return false;
     const auto unchanged = current.size() - clipboard.size();

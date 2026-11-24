@@ -263,7 +263,7 @@ bool SaveDataDirSelection(const QString& local_path, QString* error, bool consum
         return false;
     }
     // Known successful replacement remains known even if obsolete-source
-    // cleanup cannot be confirmed. Onboarding owns its separate typed receipt.
+    // cleanup cannot be confirmed. Onboarding owns its separate typed result.
     if (error) error->clear();
     if (consume_legacy) QmlLegacySettings::CompleteLegacyGuiDataDir(cleanup,error);
     return true;

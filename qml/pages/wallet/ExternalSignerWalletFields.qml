@@ -13,8 +13,8 @@ ColumnLayout {
     required property string nameError
     required property bool creatingWallet
     signal nameEdited()
-    signal nameIntent(string value)
-    property WalletOperationModel operation: null
+    signal nameInputEdited(string value)
+    property WalletLifecycleOperation operation: null
     property string submissionError: ""
     property alias walletName: nameEntry.text
     property bool showOperationErrorDetails: false
@@ -43,7 +43,7 @@ ColumnLayout {
         enabled: true
         onTextEdited: {
             fields.nameEdited()
-            fields.nameIntent(nameEntry.text)
+            fields.nameInputEdited(nameEntry.text)
         }
     }
 
@@ -58,7 +58,7 @@ ColumnLayout {
         horizontalAlignment: Text.AlignLeft
     }
 
-    WalletOperationWarnings {
+    WalletLifecycleOperationWarnings {
         Layout.fillWidth: true
         operation: fields.operation
         summaryObjectName: "externalWalletWarningText"

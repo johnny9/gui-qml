@@ -14,7 +14,7 @@
 #include <QStringList>
 #include <mutex>
 
-namespace psbtdocument { class Owner; }
+namespace psbtdocument { class Store; }
 namespace interfaces { class Node; }
 
 class PsbtQmlModel : public QObject
@@ -24,25 +24,13 @@ class PsbtQmlModel : public QObject
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QStringList summary READ summary NOTIFY changed)
-    Q_PROPERTY(int summaryCount READ summaryCount NOTIFY changed)
-    Q_PROPERTY(int summaryOffset READ summaryOffset NOTIFY changed)
-    Q_PROPERTY(bool summaryPending READ summaryPending NOTIFY changed)
-    Q_PROPERTY(QString summaryError READ summaryError NOTIFY changed)
     Q_PROPERTY(bool canSign READ canSign NOTIFY changed)
     Q_PROPERTY(bool canBroadcast READ canBroadcast NOTIFY changed)
     Q_PROPERTY(bool complete READ complete NOTIFY changed)
-    Q_PROPERTY(bool signaturesVerified READ signaturesVerified NOTIFY changed)
-    Q_PROPERTY(NodeReadiness nodeReadiness READ nodeReadiness NOTIFY changed)
-    Q_PROPERTY(int unsignedInputCount READ unsignedInputCount NOTIFY changed)
-    Q_PROPERTY(int couldSignInputCount READ couldSignInputCount NOTIFY changed)
     Q_PROPERTY(QString matchedTxid READ matchedTxid NOTIFY changed)
     Q_PROPERTY(Phase phase READ phase NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
-    Q_PROPERTY(quint64 operationId READ operationId NOTIFY changed)
-    Q_PROPERTY(quint64 documentGeneration READ documentGeneration NOTIFY changed)
-    Q_PROPERTY(QString submittedTxid READ submittedTxid NOTIFY changed)
     Q_PROPERTY(bool submitted READ submitted NOTIFY changed)
-    Q_PROPERTY(QString unverifiedResultToken READ unverifiedResultToken NOTIFY changed)
 public:
     enum class Phase { Idle, Pending, Ready, Failed, NeedsUnlock, Uncertain, Stale, Closed, Unverified };
     Q_ENUM(Phase)
@@ -80,23 +68,23 @@ public:
     quint64 documentGeneration() const { return m_generation; }
     QString submittedTxid() const;
     bool submitted() const;
-    Q_INVOKABLE quint64 requestLoadFromFile(const QString& path);
-    QString unverifiedResultToken() const;
-    Q_INVOKABLE quint64 requestSign();
-    Q_INVOKABLE quint64 requestSignWithPassphrase(const QString& passphrase);
-    Q_INVOKABLE quint64 requestBroadcast();
-    Q_INVOKABLE quint64 requestCopyToClipboard();
-    Q_INVOKABLE void requestSummaryWindow(int offset, int count = 128);
+    quint64 requestLoadFromFile(const QString& path);
+    QString unverifiedResultId() const;
+    quint64 requestSign();
+    quint64 requestSignWithPassphrase(const QString& passphrase);
+    quint64 requestBroadcast();
+    quint64 requestCopyToClipboard();
+    void requestSummaryWindow(int offset, int count = 128);
     Q_INVOKABLE void clear();
-    Q_INVOKABLE void sign() { requestSign(); }
-    Q_INVOKABLE void broadcast() { requestBroadcast(); }
+    void sign() { requestSign(); }
+    void broadcast() { requestBroadcast(); }
     void refreshState(const QString& status_override = {});
-    void retryPublication();
+    void retryUpdate();
     const PartiallySignedTransaction* psbt() const { return m_snapshot ? m_snapshot->document.get() : nullptr; }
     std::shared_ptr<const PartiallySignedTransaction> document() const
     {
         if (!m_snapshot || !m_snapshot->document) return {};
-        if (m_snapshot_lease) return {m_snapshot_lease, m_snapshot->document.get()};
+        if (m_snapshot_hold) return {m_snapshot_hold, m_snapshot->document.get()};
         return m_snapshot->document;
     }
     void setError(const QString& error);
@@ -115,15 +103,15 @@ private:
     void publish(quint64 operation, quint64 generation);
     void releaseSnapshot();
     void releaseQuarantine();
-    void retireDocumentOwner();
-    void retireSummaryQuery();
+    void closeDocumentOwner();
+    void closeSummaryQuery();
     void ensureServices();
     void prepareSummaryPaging();
     void ensureSummaryQuery();
     void publishSummaryPage(quint64 generation, quint64 epoch);
     struct SummaryRequestState;
-    using Operation = execution::OwnedCommand<psbtwork::Result>;
-    struct Receipt {
+    using Operation = execution::AsyncCommand<psbtwork::Result>;
+    struct ActionStatus {
         std::mutex mutex;
         bool ready{false}, submitted{false};
         QString path, txid, error;
@@ -133,7 +121,7 @@ private:
             path = result.path; txid = result.txid; error = result.error;
         }
     };
-    std::shared_ptr<Receipt> m_receipt, m_submission_receipt;
+    std::shared_ptr<ActionStatus> m_action_status, m_submission_status;
     std::shared_ptr<walletopening::Session> m_opening;
     psbtfee::Services m_services;
     std::shared_ptr<QObject> m_bridge;
@@ -142,13 +130,13 @@ private:
     interfaces::Node* m_node{nullptr};
     bool m_wallet_expected{false}, m_closed{false};
     std::shared_ptr<Operation> m_active;
-    std::shared_ptr<void> m_active_lease, m_snapshot_lease, m_quarantine_lease;
+    std::shared_ptr<void> m_active_hold, m_snapshot_hold, m_quarantine_hold;
     std::shared_ptr<const PartiallySignedTransaction> m_quarantined_document;
     quint64 m_quarantined_operation{0}, m_quarantined_generation{0};
     std::shared_ptr<const psbtwork::Snapshot> m_snapshot;
     std::shared_ptr<SummaryRequestState> m_summary_request_state;
     std::shared_ptr<execution::SnapshotQuery<psbtwork::SummaryPage>> m_summary_query;
-    std::shared_ptr<psbtdocument::Owner> m_document_owner;
+    std::shared_ptr<psbtdocument::Store> m_document_owner;
     quint64 m_operation_id{0}, m_generation{0}, m_active_generation{0};
     quint64 m_summary_epoch{0}, m_summary_request_id{0};
     psbtwork::Kind m_active_kind{psbtwork::Kind::Inspect};

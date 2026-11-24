@@ -5,7 +5,7 @@
 import QtQuick 2.15
 
 // The Loader owns an Item so the popup has the containing window immediately.
-WalletCreationPort {
+WalletCreationPlaceholder {
     id: root
     modalVisible: modal.visible
     onOpenRequested: modal.open()

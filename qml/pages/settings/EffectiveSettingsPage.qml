@@ -56,7 +56,7 @@ SettingsPage {
         value: root.visible
         restoreMode: Binding.RestoreBindingOrValue
     }
-    // Qt may destroy the binding without a final visible=false publication.
+    // Qt may destroy the binding without a final visible=false update.
     Component.onDestruction: if (section === "mempool") ApplicationModels.nodeModel.mempoolInfoPollingActive = false
     // Keep repeated rows in a Column positioner, not SettingsPage's ColumnLayout:
     // a Repeater inside a Quick Layout crashes on Qt 6.4 (QTBUG-111792).

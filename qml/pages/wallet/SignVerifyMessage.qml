@@ -16,15 +16,15 @@ SettingsPage {
     id: root
     objectName: "signVerifyMessagePage"
 
-    property WalletQmlModel wallet: null
+    property WalletModel wallet: null
     property SignVerifyMessageModel signVerifyModel: wallet ? wallet.signVerifyMessageModel : null
     readonly property string verifyResultText: signVerifyModel ? signVerifyModel.verificationText : ""
     readonly property bool verifyResultSuccess: signVerifyModel ? signVerifyModel.verificationValid : false
     property int initialTab: SignVerifyMessage.SignTab
     property int selectedMode: root.initialTab
-    onVisibleChanged: if (!root.visible && signPassphrasePopup && signPassphrasePopup.context) signPassphrasePopup.context.retire()
+    onVisibleChanged: if (!root.visible && signPassphrasePopup && signPassphrasePopup.context) signPassphrasePopup.context.close()
     onSignVerifyModelChanged: if (signPassphrasePopup && signPassphrasePopup.context
-            && (!root.signVerifyModel || root.signVerifyModel.signingPrompt !== signPassphrasePopup.context)) signPassphrasePopup.context.retire()
+            && (!root.signVerifyModel || root.signVerifyModel.signingPrompt !== signPassphrasePopup.context)) signPassphrasePopup.context.close()
 
     enum Tabs { SignTab, VerifyTab }
     readonly property bool signingComplete: !!root.signVerifyModel

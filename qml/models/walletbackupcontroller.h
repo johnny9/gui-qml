@@ -14,7 +14,7 @@
 /** The wallet settings page's backup: the save it started, and why one could
  * not start. Declared by WalletSectionPage. When the page is hidden or its
  * wallet can no longer be used, a backup whose write the backend has not
- * admitted ends without writing; an admitted write finishes and its outcome
+ * accepted ends without writing; an accepted write finishes and its outcome
  * stays here until dismissed. */
 class WalletBackupController : public WalletPageController
 {

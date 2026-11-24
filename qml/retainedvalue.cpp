@@ -77,7 +77,7 @@ SubmitResult ValueCleanupQueue::postWithOutcome(SerialQueue& worker, std::shared
     });
     if (!accepted) {
         // Core never ran. Consume the unused reservation even if the dispatcher
-        // also refuses Utility work. There is no completed task to retire.
+        // also refuses Utility work. There is no completed task to close.
         delivery->owner.reset();
         m_queue->cancelReservedCleanup();
         release();

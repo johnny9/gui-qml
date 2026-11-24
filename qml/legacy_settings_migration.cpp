@@ -525,10 +525,6 @@ bool CompleteLegacyGuiDataDir(const std::shared_ptr<DirectoryCleanup>& cleanup, 
     cleanup->completed=true;
     return true;
 }
-bool ClearLegacyGuiDataDir(QString* error)
-{
-    return CompleteLegacyGuiDataDir(CaptureLegacyGuiDataDir(),error);
-}
 
 MigrationResult MigrateCoreSettings(ArgsManager& args, MigrationMode mode)
 {
@@ -613,7 +609,7 @@ bool CommitTargetFile(const fs::path& target, QString* error)
     const bool committed = FlushFileBuffers(file) != 0;
     CloseHandle(file);
     // Windows' replacement uses Core's atomic file rename. A directory flush
-    // is not a supported separate Win32 receipt; do not manufacture one.
+    // is not a supported separate Win32 result; do not manufacture one.
     if (committed && error) error->clear();
     return committed;
 #else

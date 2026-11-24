@@ -7,7 +7,7 @@
 #include <qml/psbtsignatures.h>
 #include <qml/models/signertransaction.h>
 #include <qml/models/transactionflow.h>
-#include <qml/flowpresentation.h>
+#include <qml/flowformat.h>
 #include <qml/bitcoinunits.h>
 #include <qml/psbtpolicy.h>
 #include <interfaces/node.h>
@@ -223,7 +223,7 @@ std::shared_ptr<const Snapshot> Inspect(interfaces::Wallet* wallet, std::shared_
     snapshot->complete = complete;
     snapshot->could_sign = could_sign;
     snapshot->unsigned_inputs = CountPSBTUnsignedInputs(candidate);
-    snapshot->facts = {wallet != nullptr, wallet && (!wallet->privateKeysDisabled() || wallet->hasExternalSigner()), status};
+    snapshot->info = {wallet != nullptr, wallet && (!wallet->privateKeysDisabled() || wallet->hasExternalSigner()), status};
     if (snapshot->error.isEmpty()) snapshot->error = fill_error ? ErrorText(*fill_error)
         : !snapshot->proof->amount ? Tr("The transaction fee is missing or invalid.") : QString{};
     snapshot->assessment = std::make_shared<const PartiallySignedTransaction>(std::move(candidate));
@@ -233,7 +233,7 @@ std::shared_ptr<const Snapshot> Inspect(interfaces::Wallet* wallet, std::shared_
     if (context.policy && complete && snapshot->proof->amount && !snapshot->metadata_failed) {
         auto analyzed = *snapshot->assessment;
         CMutableTransaction extracted;
-        if (FinalizeAndExtractPSBT(analyzed, extracted)) snapshot->node_facts = context.policy(MakeTransactionRef(std::move(extracted)), *snapshot->proof->amount);
+        if (FinalizeAndExtractPSBT(analyzed, extracted)) snapshot->node_info = context.policy(MakeTransactionRef(std::move(extracted)), *snapshot->proof->amount);
     }
     psbtdocument::Qualify(*snapshot);
     if (assessment) *assessment = snapshot->assessment;
@@ -439,7 +439,7 @@ Result Execute(interfaces::Wallet* wallet, Request request, const Context& conte
             }
             request.document = std::make_shared<const PartiallySignedTransaction>(std::move(candidate));
             // Retain legitimate partial signatures even when the signer reports
-            // an error or a later presentation read fails. Never adopt changed
+            // an error or a later UI read fails. Never attach changed
             // unsigned terms or changed authenticated fee metadata.
             auto retained = std::make_shared<Snapshot>();
             retained->document = request.document;
@@ -592,7 +592,7 @@ QVariantMap CollectReviewFlow(interfaces::Wallet& wallet, CTransactionRef transa
         flow.insert(side, rows);
     }
     if (flow.value(QStringLiteral("feeKnown")).toBool()) flow.insert(QStringLiteral("feeAmount"), format(flow.value(QStringLiteral("feeSat")).toLongLong()));
-    flow.insert(QStringLiteral("presentation"), PrepareTransactionFlowPresentation(flow));
+    flow.insert(QStringLiteral("summary"), FormatTransactionFlow(flow));
     return flow;
 }
 
@@ -613,14 +613,14 @@ ImportResult PrepareReview(interfaces::Wallet& wallet, std::shared_ptr<const Par
         const auto identity = FinalizeAndExtractPSBT(identity_document, finalized)
             ? finalized.GetHash() : original->GetHash();
         result.txid = QString::fromStdString(identity.ToString());
-        if (wallet.getTx(identity)) { result.disposition = ImportResult::Disposition::Known; return result; }
+        if (wallet.getTx(identity)) { result.status = ImportResult::Status::Known; return result; }
         std::shared_ptr<const PartiallySignedTransaction> assessment;
         const auto snapshot = Inspect(&wallet, document, {}, context, {}, &assessment);
         if (!snapshot->document || !assessment || !snapshot->proof || !snapshot->proof->outputs_valid) {
             result.message = Tr("The transaction fee is missing or invalid."); return result;
         }
-        // A failed metadata fill is not signing authority. Preserve the exact
-        // imported document for a later explicit retry rather than adopting it.
+        // A failed metadata fill is not signing source of truth. Preserve the exact
+        // imported document for a later explicit retry rather than attaching it.
         if (snapshot->metadata_failed) { result.message = snapshot->error; return result; }
         const auto tx = assessment->GetUnsignedTx();
         if (!tx || !MatchesUnsignedTransaction(*original, *tx)) { result.message = Tr("The wallet changed the reviewed transaction."); return result; }
@@ -629,7 +629,7 @@ ImportResult PrepareReview(interfaces::Wallet& wallet, std::shared_ptr<const Par
         if (snapshot->signature_state == SignatureState::Verified && !extracted) { result.message = Tr("The analyzed transaction could not be extracted."); return result; }
         if (extracted && finalized.GetHash() != identity) {
             result.txid = QString::fromStdString(finalized.GetHash().ToString());
-            if (wallet.getTx(finalized.GetHash())) { result.disposition = ImportResult::Disposition::Known; return result; }
+            if (wallet.getTx(finalized.GetHash())) { result.status = ImportResult::Status::Known; return result; }
         }
         const bool owned_inputs = std::all_of(tx->vin.begin(), tx->vin.end(), [&](const CTxIn& input) { return wallet.txinIsMine(input); });
         // Track whether this wallet owns every remaining unsigned input so a
@@ -657,12 +657,12 @@ ImportResult PrepareReview(interfaces::Wallet& wallet, std::shared_ptr<const Par
         review->transaction = snapshot->signature_state == SignatureState::Verified ? MakeTransactionRef(finalized) : MakeTransactionRef(*tx);
         review->assessment = assessment;
         review->node_policy_blocked = snapshot->node_state == psbtpolicy::State::Blocked;
-        if (snapshot->signature_state == SignatureState::Verified) review->node_policy_status = psbtpolicy::Evaluate(snapshot->node_facts).explanation;
+        if (snapshot->signature_state == SignatureState::Verified) review->node_policy_status = psbtpolicy::Evaluate(snapshot->node_info).explanation;
         review->proof = snapshot->proof;
         review->fee = snapshot->proof->amount.value_or(0);
         review->display_unit = display_unit;
         review->can_send = snapshot->proof->amount.has_value() && may_send
-            && psbtpolicy::Evaluate(snapshot->node_facts).state != psbtpolicy::State::Blocked;
+            && psbtpolicy::Evaluate(snapshot->node_info).state != psbtpolicy::State::Blocked;
         for (const auto& output : tx->vout) {
             CTxDestination destination;
             if (!ExtractDestination(output.scriptPubKey, destination)) {
@@ -684,7 +684,7 @@ ImportResult PrepareReview(interfaces::Wallet& wallet, std::shared_ptr<const Par
         if (review->recipients.empty()) { result.message = Tr("The PSBT does not have any recipient outputs to review."); return result; }
         if (review->recipients.size() > 25) { result.message = Tr("The PSBT has more recipients than this send flow supports."); return result; }
         if (review->amount <= 0) { result.message = Tr("The PSBT does not send a positive amount."); return result; }
-        review->presentation = walletreview::FormatRecipients(review->recipients, display_unit);
+        review->formatted = walletreview::FormatRecipients(review->recipients, display_unit);
         review->flow = CollectReviewFlow(wallet, review->transaction, assessment, snapshot->proof, review->destinations, display_unit, review->notes);
         auto output_rows = review->flow.value(QStringLiteral("outputs")).toList();
         for (auto& value : output_rows) {
@@ -693,7 +693,7 @@ ImportResult PrepareReview(interfaces::Wallet& wallet, std::shared_ptr<const Par
             value = row;
         }
         review->flow.insert(QStringLiteral("outputs"), output_rows);
-        review->flow.insert(QStringLiteral("presentation"), PrepareTransactionFlowPresentation(review->flow));
+        review->flow.insert(QStringLiteral("summary"), FormatTransactionFlow(review->flow));
         if (!snapshot->proof->amount) result.message = Tr("The transaction fee is missing or invalid. Add valid input information before broadcasting.");
         else if (multisig) result.message = Tr("This transaction requires %1 of %2 signatures.").arg(multisig->first).arg(multisig->second);
         else if (!review->can_send && !snapshot->complete) {
@@ -707,7 +707,7 @@ ImportResult PrepareReview(interfaces::Wallet& wallet, std::shared_ptr<const Par
         }
         result.document = snapshot->document;
         result.review = std::move(review);
-        result.disposition = ImportResult::Disposition::Review;
+        result.status = ImportResult::Status::Review;
     } catch (...) { result.message = Tr("The PSBT could not be reviewed."); }
     return result;
 }

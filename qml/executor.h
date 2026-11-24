@@ -9,7 +9,7 @@
 #include <memory>
 
 namespace execution {
-enum class Lane;
+enum class Queue;
 enum class UtilityWorker { IO, Signer, Cleanup };
 
 class Executor;
@@ -45,7 +45,7 @@ public:
     // An accepted dispatch must run the callback exactly once. A rejected
     // dispatch or transport exception must leave it uncalled. The callback
     // may also run inline. Callbacks handle their own failures.
-    using Dispatch = std::function<bool(Lane, UtilityWorker, std::function<void()>)>;
+    using Dispatch = std::function<bool(Queue, UtilityWorker, std::function<void()>)>;
 
     explicit Executor(Config);
     explicit Executor(Dispatch dispatch);
@@ -54,7 +54,7 @@ public:
     Executor(const Executor&) = delete;
     Executor& operator=(const Executor&) = delete;
 
-    SerialQueue makeQueue(Lane lane, UtilityWorker utility = UtilityWorker::IO);
+    SerialQueue makeQueue(Queue queue_kind, UtilityWorker utility = UtilityWorker::IO);
 
     // Call from outside executor work and drain callbacks, one caller at a time.
     // The app finishes feature cleanup before closing the remaining queues.

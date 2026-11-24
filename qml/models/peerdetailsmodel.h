@@ -5,16 +5,16 @@
 #ifndef BITCOIN_QML_MODELS_PEERDETAILSMODEL_H
 #define BITCOIN_QML_MODELS_PEERDETAILSMODEL_H
 
-#include <qml/models/peercommandtarget.h>
+#include <qml/models/peeractionsinterface.h>
 #include <qml/models/peerrecord.h>
-#include <qml/peercommandport.h>
+#include <qml/peercommandinterface.h>
 
 #include <QObject>
 #include <QPointer>
 
 class PeerListModel;
 
-class PeerDetailsModel : public PeerCommandTarget, public PeerPresentationObserver
+class PeerDetailsModel : public PeerActionsInterface, public PeerDetailsObserver
 {
     Q_OBJECT
     Q_PROPERTY(qint64 nodeId READ nodeId NOTIFY dataChanged)
@@ -97,7 +97,7 @@ public:
     QString mappedAS() const { return m_cache.mappedAS; }
     QString permission() const { return m_cache.permission; }
     QObject* observerObject() override { return this; }
-    void update(const PeerPresentation& value, bool available) override;
+    void update(const PeerSnapshot& value, bool available) override;
     void markDisconnected() override;
 Q_SIGNALS:
     void dataChanged();
@@ -105,7 +105,7 @@ Q_SIGNALS:
 private:
     qint64 m_node_id{-1};
     QPointer<PeerListModel> m_model;
-    PeerPresentation m_cache;
+    PeerSnapshot m_cache;
     PeerConnection m_connection;
     bool m_disconnected{true};
 };

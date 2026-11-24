@@ -17,11 +17,11 @@ namespace execution {
 /** Accepted effects own their outcome independently of GUI delivery. Dropping
  * the observer neither cancels the effect nor rewrites a completed mutation. */
 template <typename Value>
-class OwnedCommand final : public std::enable_shared_from_this<OwnedCommand<Value>>
+class AsyncCommand final : public std::enable_shared_from_this<AsyncCommand<Value>>
 {
 public:
-    struct Result { std::optional<Value> value; std::exception_ptr error; bool publication_failed{false}; };
-    explicit OwnedCommand(std::function<void()> notify)
+    struct Result { std::optional<Value> value; std::exception_ptr error; bool update_failed{false}; };
+    explicit AsyncCommand(std::function<void()> notify)
         : m_notify(std::move(notify)) {}
     template <typename Starter>
     SubmitResult startWith(Starter starter)
@@ -48,10 +48,10 @@ private:
             if (m_result) return;
             m_result = std::move(result);
         }
-        // Publication failure cannot erase or re-execute the actual effect.
+        // Update failure cannot erase or re-execute the actual effect.
         try { m_notify(); } catch (...) {
             std::lock_guard lock{m_mutex};
-            m_result->publication_failed = true;
+            m_result->update_failed = true;
         }
     }
     const std::function<void()> m_notify;
@@ -59,9 +59,9 @@ private:
     bool m_started{false};
     std::optional<Result> m_result;
 };
-/** A coalesced observation with Core work and Domain outcome ownership.
- * Notify only enqueues a presentation turn. A failed read retains the last
- * successful snapshot in the facade; it never masquerades as an empty read.
+/** A coalesced status check with Core work and Domain outcome ownership.
+ * Notify only enqueues a UI turn. A failed read retains the last
+ * successful snapshot in the model; it never masquerades as an empty read.
  * Requests arriving during a read cause one follow-up, without an idle loop.
  */
 template <typename Snapshot>
@@ -94,9 +94,9 @@ public:
             return std::make_shared<const Snapshot>(self->m_read());
         }, [self](std::shared_ptr<const Snapshot> snapshot) { self->complete({std::move(snapshot), {}}); },
         [self](std::exception_ptr error) { self->complete({{}, error}); }));
-        // Requests coalesced during a rejected admission share that failure.
+        // Requests coalesced during a rejected start share that failure.
         // Retrying inline cannot restore transport capacity and could recurse
-        // indefinitely while another caller keeps the observation dirty.
+        // indefinitely while another caller keeps the status check dirty.
         if (!submitted) recordResult({{}, std::make_exception_ptr(NotStarted{NotStarted::Cause::Transport})});
     }
 
@@ -107,9 +107,9 @@ public:
         return std::exchange(m_latest, {});
     }
 
-    /** Drop only an unvalued observation failure before requesting a newer
+    /** Drop only an unvalued status check failure before requesting a newer
      * origin. Context-bearing success/failure snapshots remain available to
-     * their normal revision fence. This API never owns action outcomes. */
+     * their normal revision boundary. This API never owns action outcomes. */
     void discardReadFailure()
     {
         std::lock_guard lock{m_mutex};

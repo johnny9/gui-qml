@@ -98,7 +98,7 @@ TestCase {
             walletController.setOpenWallets([testSecondWalletModel])
             walletController.setSelectedWalletObject(testSecondWalletModel)
             testSecondWalletModel.requestClose()
-            const replacementQuestion = testSecondWalletModel.closeQuestion
+            const replacementQuestion = testSecondWalletModel.closePrompt
             verify(replacementQuestion !== null)
             compare(popup.targetWallet, testWalletModel)
             compare(popup.question, originalQuestion)
@@ -110,15 +110,15 @@ TestCase {
             mouseClick(confirm)
             tryCompare(popup, "visible", false)
             compare(walletController.closeWalletCalls, 0)
-            compare(testSecondWalletModel.closeQuestion, replacementQuestion)
+            compare(testSecondWalletModel.closePrompt, replacementQuestion)
             compare(testSecondWalletModel.available, true)
             compare(walletController.selectedWallet, testSecondWalletModel)
         } finally {
             walletController.reset()
             testWalletModel.available = true
-            testWalletModel.clearCloseQuestionForTest()
+            testWalletModel.clearClosePromptForTest()
             testSecondWalletModel.available = true
-            testSecondWalletModel.clearCloseQuestionForTest()
+            testSecondWalletModel.clearClosePromptForTest()
             testSecondWalletModel.name = replacementName
         }
     }
@@ -154,7 +154,7 @@ TestCase {
         const original = walletController.lastMigration
         const confirmation = original.prompt
         if (data.passphrase) {
-            verify(confirmation.confirm().acceptedForDelivery)
+            verify(confirmation.confirm().accepted)
             walletController.requestMigrationPassphrase()
         }
         const prompt = original.prompt
@@ -162,11 +162,11 @@ TestCase {
         const successor = walletController.lastMigration
         verify(successor !== original)
         const receipt = prompt.decline()
-        verify(receipt.acceptedForDelivery)
-        tryCompare(original, "phase", WalletOperationModel.Cancelled)
+        verify(receipt.accepted)
+        tryCompare(original, "phase", WalletLifecycleOperation.Cancelled)
         const stale = prompt.submit("old original password")
-        verify(!stale.acceptedForDelivery)
-        compare(successor.phase, WalletOperationModel.AwaitingConfirmation)
+        verify(!stale.accepted)
+        compare(successor.phase, WalletLifecycleOperation.AwaitingConfirmation)
         compare(successor.targetWalletId, "successor-wallet")
         compare(walletController.selectedWallet, testWalletModel)
     }
@@ -176,7 +176,7 @@ TestCase {
         walletController.migrate("legacy-original")
         const operation = walletController.lastMigration
         const prompt = operation.prompt
-        verify(prompt.confirm().acceptedForDelivery)
+        verify(prompt.confirm().accepted)
         walletController.setOpenWallets([testWalletModel, testSecondWalletModel])
         walletController.openedWallet = testSecondWalletModel
         walletController.finishMigration()

@@ -567,16 +567,16 @@ bool SetQmlOnboarded(ArgsManager& args,bool completed,QString* error)
 
 bool MarkQmlOnboarded(ArgsManager& args,QString* error){return SetQmlOnboarded(args,true,error);}
 
-bool ApplyToArgs(ArgsManager& args, const DataDirSelection& data_dir_selection, const QSet<QString>& touched_settings, const QmlCoreSettings::Values& values, QString* error, bool accept_redownload, bool mark_completed, ProfileResult* receipt, const UiPreferencesNamespace* identity)
+bool ApplyToArgs(ArgsManager& args, const DataDirSelection& data_dir_selection, const QSet<QString>& touched_settings, const QmlCoreSettings::Values& values, QString* error, bool accept_redownload, bool mark_completed, ProfileResult* status, const UiPreferencesNamespace* identity)
 {
     if (error) error->clear();
-    ProfileResult local_receipt;
-    if (!receipt) receipt = &local_receipt;
-    *receipt = {};
-    receipt->recovery = std::make_shared<ProfileRecovery>();
-    const auto recovery = receipt->recovery;
+    ProfileResult local_ack;
+    if (!status) status = &local_ack;
+    *status = {};
+    status->recovery = std::make_shared<ProfileRecovery>();
+    const auto recovery = status->recovery;
     recovery->settings_namespace=identity?*identity:UiPreferencesNamespace::Capture();
-    const auto record_error = qScopeGuard([&] { if (error) receipt->error = *error; });
+    const auto record_error = qScopeGuard([&] { if (error) status->error = *error; });
 
     const QString data_dir = NormalizedDataDirPath(data_dir_selection);
     const bool explicit_datadir = HasExplicitDataDirArg(args);
@@ -652,22 +652,22 @@ bool ApplyToArgs(ArgsManager& args, const DataDirSelection& data_dir_selection, 
         args.LockSettings([&](const common::Settings& settings) { recovery->expected = settings.rw_settings; });
         return true;
     });
-    receipt->replacement_written = persistence.persisted;
+    status->replacement_written = persistence.persisted;
     if (!persistence.completed) {
         if (error) *error = persistence.error.isEmpty() ? QStringLiteral("The setup settings could not be saved.") : persistence.error;
         return false;
     }
-    // This is an ordered handoff, not a cross-file transaction. Once the Core
-    // replacement is known, retries may finish only this captured handoff.
-    auto finished = CompleteProfile(args, *receipt);
-    *receipt = std::move(finished);
-    if (error) *error = receipt->error;
-    return receipt->completed;
+    // This is an ordered transfer, not a cross-file transaction. Once the Core
+    // replacement is known, retries may finish only this captured transfer.
+    auto finished = CompleteProfile(args, *status);
+    *status = std::move(finished);
+    if (error) *error = status->error;
+    return status->completed;
 }
 
-ProfileResult QueryProfile(ArgsManager& args, const ProfileResult& original)
+ProfileResult QueryProfile(ArgsManager& args, const ProfileResult& prior)
 {
-    auto result = original;
+    auto result = prior;
     const auto fail = [&](const QString& message) { result.completed = false; result.error = message; return result; };
     if (!result.recovery || !result.replacement_written) return result;
     fs::path target;
@@ -687,7 +687,7 @@ ProfileResult QueryProfile(ArgsManager& args, const ProfileResult& original)
     if (recovery.persist_directory) {
         const auto saved = QmlDataDir::ReadGuiDataDirWithSource(&recovery.settings_namespace);
         const bool matches=saved.stored&&saved.error.isEmpty()&&QmlDataDir::NormalizeLocalPath(saved.path)==recovery.directory.path;
-        result.directory_saved = matches && (original.directory_saved || original.uncertain);
+        result.directory_saved = matches && (prior.directory_saved || prior.uncertain);
     } else result.directory_saved = true;
     result.completed = result.directory_saved && result.cleanup_completed;
     result.uncertain = false;
@@ -695,9 +695,9 @@ ProfileResult QueryProfile(ArgsManager& args, const ProfileResult& original)
     return result;
 }
 
-ProfileResult CompleteProfile(ArgsManager& args, const ProfileResult& original)
+ProfileResult CompleteProfile(ArgsManager& args, const ProfileResult& prior)
 {
-    auto result = QueryProfile(args, original);
+    auto result = QueryProfile(args, prior);
     if (!result.replacement_written || !result.recovery || result.uncertain || !result.error.isEmpty()) return result;
     const auto& recovery = *result.recovery;
     if (!QmlLegacySettings::CommitTargetFile(recovery.target, &result.error)) return result;
@@ -733,9 +733,9 @@ ProfileResult PersistProfile(ArgsManager& args, const ApplyRequest& request)
     return result;
 }
 
-bool ApplyToArgs(ArgsManager& args, const QString& data_dir, const QSet<QString>& touched_settings, const QmlCoreSettings::Values& values, QString* error, bool accept_redownload, bool mark_completed, ProfileResult* receipt, const UiPreferencesNamespace* identity)
+bool ApplyToArgs(ArgsManager& args, const QString& data_dir, const QSet<QString>& touched_settings, const QmlCoreSettings::Values& values, QString* error, bool accept_redownload, bool mark_completed, ProfileResult* status, const UiPreferencesNamespace* identity)
 {
-    return ApplyToArgs(args, DataDirSelection{data_dir, DataDirSource::UserSelection}, touched_settings, values, error, accept_redownload, mark_completed, receipt,identity);
+    return ApplyToArgs(args, DataDirSelection{data_dir, DataDirSource::UserSelection}, touched_settings, values, error, accept_redownload, mark_completed, status,identity);
 }
 
 } // namespace QmlOnboardingSettings

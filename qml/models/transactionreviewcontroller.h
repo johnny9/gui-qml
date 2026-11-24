@@ -31,19 +31,17 @@ class TransactionReviewController : public QObject
     Q_PROPERTY(bool signOnly READ signOnly NOTIFY sendChanged)
     Q_PROPERTY(QString sendError READ sendError NOTIFY sendChanged)
     Q_PROPERTY(QString txid READ txid NOTIFY sendChanged)
-    //! WalletQmlModel::SendSubmission and SendRecord values.
+    //! WalletModel::SendSubmission and SendRecord values.
     Q_PROPERTY(int submission READ submission NOTIFY sendChanged)
     Q_PROPERTY(int record READ record NOTIFY sendChanged)
     //! The latest PSBT action on this page: save, broadcast or recheck.
     Q_PROPERTY(PsbtOperation::Kind psbtKind READ psbtKind NOTIFY psbtChanged)
     Q_PROPERTY(PsbtOperation::State psbtState READ psbtState NOTIFY psbtChanged)
-    Q_PROPERTY(bool psbtBusy READ psbtBusy NOTIFY psbtChanged)
     Q_PROPERTY(QString psbtError READ psbtError NOTIFY psbtChanged)
     Q_PROPERTY(QString psbtTxid READ psbtTxid NOTIFY psbtChanged)
     //! The review has an unverified signer result that can be saved.
     Q_PROPERTY(bool signerResultAvailable READ signerResultAvailable NOTIFY signerResultChanged)
     //! A save is waiting for the user to choose its file.
-    Q_PROPERTY(bool savePending READ savePending NOTIFY psbtChanged)
     Q_PROPERTY(bool saveSignerResult READ saveSignerResult NOTIFY psbtChanged)
     Q_PROPERTY(int signerApprovalState READ signerApprovalState NOTIFY reviewDetailsChanged)
     Q_PROPERTY(QString signerApprovalError READ signerApprovalError NOTIFY reviewDetailsChanged)

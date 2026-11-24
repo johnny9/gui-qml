@@ -13,8 +13,8 @@ WalletBackupController::~WalletBackupController()
 {
     if (m_operation) disconnect(m_operation, nullptr, this, nullptr);
     stop();
-    // The operation is a child: destroying it retires a save that has not
-    // been admitted; an admitted write finishes in the backend.
+    // The operation is a child: destroying it closes a save that has not
+    // been accepted; an accepted write finishes in the backend.
 }
 
 void WalletBackupController::setBackups(WalletBackupInterface* backups)
@@ -74,9 +74,9 @@ void WalletBackupController::dismiss()
 
 void WalletBackupController::stop()
 {
-    // The backend decides: before its write is admitted the save ends and
+    // The backend decides: before its write is accepted the save ends and
     // nothing is written; after, it finishes and the outcome stays here.
-    if (m_operation && m_operation->busy()) m_operation->retireBeforeWrite();
+    if (m_operation && m_operation->busy()) m_operation->closeBeforeWrite();
 }
 
 void WalletBackupController::replace(FileSaveOperation* operation)

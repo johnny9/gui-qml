@@ -27,6 +27,11 @@ add_test(NAME bitcoinqml_design_system_checks
 )
 set_tests_properties(bitcoinqml_design_system_checks PROPERTIES LABELS unit)
 
+add_test(NAME bitcoinqml_cmake_wallet_guard
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/test_qml_cmake_wallet_guard.py
+)
+set_tests_properties(bitcoinqml_cmake_wallet_guard PROPERTIES LABELS unit)
+
 add_executable(bitcoinqml_bootstrap_tests
   test_bootstrap.cpp
   ../qml/executor.cpp
@@ -40,16 +45,16 @@ set_tests_properties(bitcoinqml_bootstrap_tests PROPERTIES TIMEOUT 30)
 add_executable(bitcoinqml_unit_tests
   test_unit_tests_main.cpp
   test_persistenteditor.cpp
-  test_texteditsessionmodel.cpp
+  test_texteditormodel.cpp
   test_amountparse.cpp
   test_appmode.cpp
   test_backendexecutor.cpp
-  test_backuppolicy.cpp
-  test_backuppolicyoperation.cpp
+  test_backupstate.cpp
+  test_backupfileoperation.cpp
   test_fileexportoperation.cpp
   test_execution.cpp
   test_executor.cpp
-  test_guipresentation.cpp
+  test_guithread.cpp
   test_atomicsharedptr.cpp
   test_persistenttrees.cpp
   test_core_settings_model.cpp
@@ -60,20 +65,20 @@ add_executable(bitcoinqml_unit_tests
   test_setupcommit.cpp
   test_prunedraft.cpp
   test_uipreferences.cpp
-  test_flowpresentation.cpp
+  test_flowformat.cpp
   test_flowdetailsmodel.cpp
   test_startupeffects.cpp
-  test_startuppolicy.cpp
+  test_startupdiagnostics.cpp
   test_startuppreparation.cpp
   test_startuproleprofile.cpp
-  test_qtlogsink.cpp
+  test_qtloghandler.cpp
   test_bitcoinaddress.cpp
   test_blockclockdial.cpp
   test_blockclockhistory.cpp
   test_blockclockmodel.cpp
   test_bitcoinuri.cpp
   test_bitcoinurimodel.cpp
-  test_sendimportmodel.cpp
+  test_sendimportcontroller.cpp
   test_transactionreviewcontroller.cpp
   test_senddraftcontroller.cpp
   test_qmlfiledialog.cpp
@@ -91,9 +96,9 @@ add_executable(bitcoinqml_unit_tests
   test_qmlengine.cpp
   test_nodemodel.cpp
   test_nodelifecycle.cpp
-  test_nodelifecycleworker.cpp
+  test_nodelifecycleservice.cpp
   test_runtimeprompt.cpp
-  test_runtimepromptworker.cpp
+  test_runtimepromptservice.cpp
   test_networkcommand.cpp
   test_startupdiagnosticsmodel.cpp
   test_secretinput.cpp
@@ -103,8 +108,8 @@ add_executable(bitcoinqml_unit_tests
   test_qmlinitexecutor_api.cpp
   test_shutdownproducers.cpp
   test_guiargs.cpp
-  test_desktopintent.cpp
-  test_desktopintenttransport.cpp
+  test_desktoprequest.cpp
+  test_desktoprequesttransport.cpp
   test_options_model.cpp
   test_async_options.cpp
   test_onboarding_storage.cpp
@@ -166,11 +171,11 @@ if(ENABLE_WALLET)
     test_walletprepare.cpp
     test_transactionattempt.cpp
     test_wallettransaction.cpp
-    test_walletreceipts.cpp
+    test_walletpayments.cpp
     test_walletrequests.cpp
     test_walletreservations.cpp
     test_walletsettings.cpp
-    test_walletbalanceadapter.cpp
+    test_walletbalanceread.cpp
     test_walletbalancereader.cpp
   )
 endif()
@@ -249,9 +254,9 @@ add_executable(bitcoinqml_qmltests
   qml/qml_tests_main.cpp
   mocks/receiveqmlfixture.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/messagesigningprompt.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/sendimportports.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/sendimportmodel.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/sendimportmodel.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/sendimportinterface.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/sendimportcontroller.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/sendimportcontroller.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/sendoperation.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/psbtoperation.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/preparationoperation.h
@@ -262,7 +267,7 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/walletsecurityinterface.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/walletpasswordcontroller.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/walletpasswordcontroller.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/walletinterface.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/walletavailabilityinterface.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/walletpagecontroller.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/walletpagecontroller.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/walletbackupinterface.h
@@ -277,36 +282,36 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/transactionreviewinterface.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/exacttextdocument.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/exacttextdocument.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/texteditsessionmodel.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/texteditsessionmodel.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/texteditormodel.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/texteditormodel.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/paymentrequesteditormodel.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/paymentrequesteditormodel.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/receiptreconciliationmodel.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/receiptreconciliationmodel.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/receivereservationmodel.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/receivereservationmodel.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/receivedpaymentsmodel.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/receivedpaymentsmodel.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/addressreservationmodel.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/addressreservationmodel.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/walletreceivemodel.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/walletreceivemodel.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/requestdeletecontroller.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/requestdeletecontroller.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/requestviewcontroller.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/requestviewcontroller.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/paymentrequestdeletecontroller.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/paymentrequestdeletecontroller.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/paymentrequestviewcontroller.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/paymentrequestviewcontroller.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/requestsharingmodel.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/requestsharingmodel.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/requestimageexportoperation.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/requestimageexportoperation.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/activityexportoperation.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/activityexportoperation.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/backuppolicyoperation.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/backuppolicyoperation.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/backupfileoperation.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/backupfileoperation.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/filesaveoperation.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/backuppolicy.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/backupstate.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/walletrequesterror.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/walletrequesterror.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/requestsharing.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/requestsharing.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/components/ownedqrimage.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/components/ownedqrimage.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/components/qrimageitem.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/components/qrimageitem.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/feeselectionmodel.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/feeselectionmodel.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/signerdiscovery.cpp
@@ -314,19 +319,19 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/settingsvalues.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/settingssession.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/settingseditormodel.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/settingseditorsource.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/settingseditorfactoryinterface.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/settingsnavigationcontroller.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/settingsnavigationcontroller.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/peercommandoperation.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/peercommandtarget.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/peeractionsinterface.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/peercommandcontroller.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/peercommandcontroller.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/signerconfiguration.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/signerdiscoverymodel.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/walletcreation.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/walletoperationpresentationmodel.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/walletoperationpresentationmodel.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/flowpresentation.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/walletlifecyclequeuemodel.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/walletlifecyclequeuemodel.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/flowformat.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/monospaceoutputmodel.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/monospaceoutputmodel.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/bitcoinaddress.cpp
@@ -338,8 +343,8 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/bitcoinunits.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/buttonkeyactivation.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/components/blockclockdial.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/presentationservices.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/presentationservices.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/uiservices.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/uiservices.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/controls/linegraph.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/executor.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/retainedvalue.cpp

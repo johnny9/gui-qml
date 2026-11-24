@@ -37,7 +37,7 @@
 #include <limits>
 
 namespace {
-// Automation observes cached scalar/row ports. Each request traverses a bounded
+// Automation observes cached scalar/row callbacks. Each request traverses a bounded
 // QObject path and, for model data, serializes only one bounded role value.
 QObject* propertyObject(QObject* root, const QString& path)
 {
@@ -57,8 +57,6 @@ QObject* propertyObject(QObject* root, const QString& path)
 void insertTypedValue(QJsonObject& response, const QVariant& value)
 {
     if (value.metaType() == QMetaType::fromType<quint64>()) {
-        // JSON doubles cannot identify every original uint64 action. Keep the
-        // decimal representation lossless; the driver restores a Python int.
         response[QStringLiteral("valueType")] = QStringLiteral("quint64");
         response[QStringLiteral("value")] = QString::number(value.toULongLong());
     } else response[QStringLiteral("value")] = QJsonValue::fromVariant(value);
@@ -691,25 +689,25 @@ QByteArray TestBridge::cmdGetModelRow(const QJsonObject& command)
     quint64 model_id = m_observed_models.value(model.data());
     if (!model_id) {
         if (m_observed_models.size() >= 128 || m_next_model_id == std::numeric_limits<quint64>::max())
-            return errorResponse(QStringLiteral("Model observation inventory is full"));
+            return errorResponse(QStringLiteral("Model inspection table is full"));
         model_id = ++m_next_model_id;
-        auto* const original_model = model.data();
-        m_observed_models.insert(original_model, model_id);
-        connect(original_model, &QObject::destroyed, this, [this, original_model] { m_observed_models.remove(original_model); });
+        auto* const observed_model = model.data();
+        m_observed_models.insert(observed_model, model_id);
+        connect(observed_model, &QObject::destroyed, this, [this, observed_model] { m_observed_models.remove(observed_model); });
     }
     if (command.contains(QStringLiteral("modelId"))) {
         bool valid{false}; const auto id_text = command.value(QStringLiteral("modelId")).toString();
         const auto expected_model = id_text.toULongLong(&valid);
         if (!valid || id_text.size() > 20 || expected_model != model_id)
-            return errorResponse(QStringLiteral("Original model identity changed"));
+            return errorResponse(QStringLiteral("Model identity changed"));
     }
     const auto revision_path = command.value(QStringLiteral("revisionProperty")).toString();
     bool revision_ok{false};
     const auto revision_text = command.value(QStringLiteral("revision")).toString();
     const quint64 expected_revision = revision_text.toULongLong(&revision_ok);
     if (!revision_path.isEmpty() && (!revision_ok || revision_text.size() > 20 || revision_path.size() > 512))
-        return errorResponse(QStringLiteral("Original model revision is invalid"));
-    const auto original = [&] {
+        return errorResponse(QStringLiteral("Model revision is invalid"));
+    const auto matches_expected = [&] {
         if (!root || !model || propertyObject(root, path) != model.data()) return false;
         if (revision_path.isEmpty()) return true;
         const auto dot = revision_path.lastIndexOf('.');
@@ -720,25 +718,25 @@ QByteArray TestBridge::cmdGetModelRow(const QJsonObject& command)
         bool valid{false}; const auto revision = value.toULongLong(&valid);
         return root && owner && model && valid && revision == expected_revision;
     };
-    if (!original()) return errorResponse(QStringLiteral("Original model revision no longer matches"));
+    if (!matches_expected()) return errorResponse(QStringLiteral("Model revision no longer matches"));
     const int count = model->rowCount();
     const int expected_count = command.value(QStringLiteral("expectedRows")).toInt(-1);
-    if (!original() || (expected_count >= 0 && count != expected_count)) return errorResponse(QStringLiteral("Original model row count changed"));
+    if (!matches_expected() || (expected_count >= 0 && count != expected_count)) return errorResponse(QStringLiteral("Model row count changed"));
     const int row = command.value(QStringLiteral("row")).toInt(-1);
-    if (row < -1 || row >= count) return errorResponse(QStringLiteral("Model row is outside the original inventory"));
+    if (row < -1 || row >= count) return errorResponse(QStringLiteral("Model row is out of range"));
     QVariant value;
     if (row >= 0) {
         const auto role_name = command.value(QStringLiteral("role")).toString().toUtf8();
         if (role_name.isEmpty() || role_name.size() > 128) return errorResponse(QStringLiteral("Model role is invalid"));
         const auto roles = model->roleNames();
-        if (!original() || roles.size() > 64) return errorResponse(QStringLiteral("Model role inventory is unavailable"));
+        if (!matches_expected() || roles.size() > 64) return errorResponse(QStringLiteral("Model role inventory is unavailable"));
         const auto role = std::find_if(roles.cbegin(), roles.cend(), [&](const auto& name) { return name == role_name; });
         if (role == roles.cend()) return errorResponse(QStringLiteral("Model role does not exist"));
         const auto index = model->index(row, 0);
-        if (!original()) return errorResponse(QStringLiteral("Original model changed before observation"));
+        if (!matches_expected()) return errorResponse(QStringLiteral("Model changed before inspection"));
         value = model->data(index, role.key());
-        if (!original() || model->rowCount() != count) return errorResponse(QStringLiteral("Original model changed during observation"));
-        if (!boundedRoleValue(value)) return errorResponse(QStringLiteral("Model role exceeds bounded observation limits"));
+        if (!matches_expected() || model->rowCount() != count) return errorResponse(QStringLiteral("Model changed during inspection"));
+        if (!boundedRoleValue(value)) return errorResponse(QStringLiteral("Model role exceeds bounded inspection limits"));
     }
     QJsonObject response;
     response[QStringLiteral("modelId")] = QString::number(model_id);
@@ -876,13 +874,13 @@ QByteArray TestBridge::cmdInvokePropertyObject(const QString& object_name, const
 
     const QMetaMethod meta_method = meta->method(idx);
     const bool returns_bool = meta_method.returnMetaType() == QMetaType::fromType<bool>();
-    const bool returns_ticket = meta_method.returnMetaType() == QMetaType::fromType<quint64>();
+    const bool returns_req_id = meta_method.returnMetaType() == QMetaType::fromType<quint64>();
     bool bool_result{false};
-    quint64 ticket_result{0};
+    quint64 req_result{0};
     bool invoked{false};
     if (args.isEmpty()) {
         if (returns_bool) invoked = meta_method.invoke(property_object, Qt::DirectConnection, Q_RETURN_ARG(bool, bool_result));
-        else if (returns_ticket) invoked = meta_method.invoke(property_object, Qt::DirectConnection, Q_RETURN_ARG(quint64, ticket_result));
+        else if (returns_req_id) invoked = meta_method.invoke(property_object, Qt::DirectConnection, Q_RETURN_ARG(quint64, req_result));
         else invoked = meta_method.invoke(property_object, Qt::DirectConnection);
     } else {
         if (meta_method.parameterCount() != 1) return errorResponse(QStringLiteral("Method does not accept one supported argument"));
@@ -890,12 +888,12 @@ QByteArray TestBridge::cmdInvokePropertyObject(const QString& object_name, const
         if (type == QMetaType::fromType<QString>()) {
             const QString arg = args.at(0).toString();
             if (returns_bool) invoked = meta_method.invoke(property_object, Qt::DirectConnection, Q_RETURN_ARG(bool, bool_result), Q_ARG(QString, arg));
-            else if (returns_ticket) invoked = meta_method.invoke(property_object, Qt::DirectConnection, Q_RETURN_ARG(quint64, ticket_result), Q_ARG(QString, arg));
+            else if (returns_req_id) invoked = meta_method.invoke(property_object, Qt::DirectConnection, Q_RETURN_ARG(quint64, req_result), Q_ARG(QString, arg));
             else invoked = meta_method.invoke(property_object, Qt::DirectConnection, Q_ARG(QString, arg));
         } else if (type == QMetaType::fromType<QUrl>()) {
             const QUrl arg{args.at(0).toString()};
             if (returns_bool) invoked = meta_method.invoke(property_object, Qt::DirectConnection, Q_RETURN_ARG(bool, bool_result), Q_ARG(QUrl, arg));
-            else if (returns_ticket) invoked = meta_method.invoke(property_object, Qt::DirectConnection, Q_RETURN_ARG(quint64, ticket_result), Q_ARG(QUrl, arg));
+            else if (returns_req_id) invoked = meta_method.invoke(property_object, Qt::DirectConnection, Q_RETURN_ARG(quint64, req_result), Q_ARG(QUrl, arg));
             else invoked = meta_method.invoke(property_object, Qt::DirectConnection, Q_ARG(QUrl, arg));
         } else return errorResponse(QStringLiteral("Method argument is not QString or QUrl"));
     }
@@ -906,7 +904,7 @@ QByteArray TestBridge::cmdInvokePropertyObject(const QString& object_name, const
     QJsonObject resp = QJsonDocument::fromJson(okResponse()).object();
     if (returns_bool) {
         resp[QStringLiteral("value")] = bool_result;
-    } else if (returns_ticket) insertTypedValue(resp, QVariant::fromValue(ticket_result));
+    } else if (returns_req_id) insertTypedValue(resp, QVariant::fromValue(req_result));
     return QJsonDocument(resp).toJson(QJsonDocument::Compact);
 }
 

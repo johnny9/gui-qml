@@ -28,7 +28,7 @@ OnboardingView {
     primaryButtonText: qsTr("Start")
     primaryButtonObjectName: "onboardingConnectionButton"
     onBackClicked: root.back()
-    // Pre-init setup can only finish once its model admits the commit;
+    // Pre-init setup can only finish once its model accepts the commit;
     // otherwise a click would be dropped silently.
     primaryButtonEnabled: root.settingsModel.canFinish !== false
     onPrimaryClicked: root.next()

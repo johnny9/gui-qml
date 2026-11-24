@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/peerlistmodel.h>
 #include <qml/peerstatsutil.h>
-#include <qml/peercommandport.h>
+#include <qml/peercommandinterface.h>
 #include <interfaces/node.h>
 #include <QTimer>
 #include <QPointer>
@@ -14,9 +14,9 @@ QString PresentText(const std::string& value, qsizetype limit = 512)
 {
     return QString::fromUtf8(value.data(), qsizetype(std::min(value.size(), size_t(limit) * 4))).left(limit);
 }
-PeerPresentation Present(const CNodeCombinedStats& stats, NodeClock::time_point now)
+PeerSnapshot Present(const CNodeCombinedStats& stats, NodeClock::time_point now)
 {
-    PeerPresentation result;
+    PeerSnapshot result;
     result.rawAddress = [&]() -> QString { return QString::fromStdString(stats.nodeStats.addr.ToStringAddr()); }();
     result.address = PresentText(stats.nodeStats.m_addr_name);
     result.addressLocal = PresentText(stats.nodeStats.addrLocal);
@@ -68,13 +68,13 @@ bool SamePeerRecord(const void* lhs, const void* rhs)
         a.connection == b.connection && a.snapshot == b.snapshot;
 }
 }
-struct PeerListModel::DetailRegistry { std::map<qint64, std::set<PeerPresentationObserver*>> listeners; };
+struct PeerListModel::DetailListeners { std::map<qint64, std::set<PeerDetailsObserver*>> listeners; };
 PeerListModel::PeerListModel(interfaces::Node& node, QObject* parent, bool backend_ready,
-                           presentation::Post post, std::function<NodeClock::time_point()> clock, Queues queues)
+                           guithread::Post post, std::function<NodeClock::time_point()> clock, Queues queues)
     : NativeListModel(std::move(post), parent, std::move(queues)), m_backend_ready(backend_ready)
 {
-    if (!this->queues().retire && !this->queues().hold) configureServices({});
-    m_details = this->queues().retain<DetailRegistry>([] { return std::make_unique<DetailRegistry>(); });
+    if (!this->queues().dispose && !this->queues().hold) configureServices({});
+    m_details = this->queues().retain<DetailListeners>([] { return std::make_unique<DetailListeners>(); });
     setRead([node = &node, queues = this->queues(), clock = std::move(clock)] {
         interfaces::Node::NodesStats stats;
         if (!node->getNodesStats(stats)) throw std::runtime_error("Peer statistics unavailable");
@@ -84,8 +84,8 @@ PeerListModel::PeerListModel(interfaces::Node& node, QObject* parent, bool backe
             for (auto& entry : stats) {
                 auto record = std::make_shared<PeerRecord>();
                 record->raw = {std::move(std::get<0>(entry)), std::move(std::get<2>(entry)), std::get<1>(entry)};
-                record->presentation = Present(record->raw, now);
-                const auto& raw = record->raw.nodeStats; const auto& view = record->presentation;
+                record->snapshot = Present(record->raw, now);
+                const auto& raw = record->raw.nodeStats; const auto& view = record->snapshot;
                 record->connection = {
                     QStringLiteral("%1/%2/%3").arg(qint64(raw.nodeid)).arg(qint64(raw.m_connected.time_since_epoch().count()))
                         .arg(QString::fromStdString(raw.addr.ToStringAddrPort())),
@@ -127,8 +127,8 @@ void PeerListModel::close() {
     if (!m_destroying) Q_EMIT commandsChanged();
 }
 void PeerListModel::refresh() { if (m_backend_ready) refreshNative(); }
-PeerCommandPort* PeerListModel::commands() const { return !stopping() && m_commands_object ? m_commands : nullptr; }
-void PeerListModel::setCommands(PeerCommandPort* commands)
+PeerCommandInterface* PeerListModel::commands() const { return !stopping() && m_commands_object ? m_commands : nullptr; }
+void PeerListModel::setCommands(PeerCommandInterface* commands)
 {
     if (stopping() || !commands || !commands->observerObject() || m_commands_object) return;
     disconnect(m_commands_change); disconnect(m_commands_destroyed);
@@ -149,7 +149,7 @@ QHash<int, QByteArray> PeerListModel::roleNames() const {
         {ConnectionType, "connectionType"}, {Network, "network"}, {Ping, "ping"}, {Sent, "sent"}, {Received, "received"},
         {Subversion, "subversion"}, {Transport, "transport"}, {ConnectionId, "connectionId"}, {NodeIdText, "nodeIdText"}};
 }
-void PeerListModel::watchDetails(qint64 id, PeerPresentationObserver* details) {
+void PeerListModel::watchDetails(qint64 id, PeerDetailsObserver* details) {
     if (!m_details || stopping() || !details || !details->observerObject()) return;
     m_details->listeners[id].insert(details);
     connect(details->observerObject(), &QObject::destroyed, this, [this, id, details] {
@@ -160,18 +160,18 @@ void PeerListModel::watchDetails(qint64 id, PeerPresentationObserver* details) {
 }
 void PeerListModel::rowUpdated(const QString& key, const NativeRowHandle&) { notifyDetails(key.toLongLong(),false); }
 void PeerListModel::rowRemoved(const QString& key) { notifyDetails(key.toLongLong(),true); }
-void PeerListModel::notifyDetails(qint64 id, bool removed, PeerPresentationObserver* after)
+void PeerListModel::notifyDetails(qint64 id, bool removed, PeerDetailsObserver* after)
 {
-    const auto registry=m_details; if(!registry||stopping())return;
+    const auto manager=m_details; if(!manager||stopping())return;
     const auto row=removed?NativeRowHandle{}:rowForKey(QString::number(id)); if(!removed&&!row)return;
     const auto* record=row?static_cast<const PeerRecord*>(row->payload.get()):nullptr;
     const QPointer<PeerListModel> guard{this}; auto* previous=after;
-    for(int budget=0;budget<32;++budget) {
-        auto found=registry->listeners.find(id);if(found==registry->listeners.end())return;
+    for(int size_limit=0;size_limit<32;++size_limit) {
+        auto found=manager->listeners.find(id);if(found==manager->listeners.end())return;
         const auto next=previous?found->second.upper_bound(previous):found->second.begin();if(next==found->second.end())return;
         previous=*next;
         if(removed) { found->second.erase(next);previous->markDisconnected(); }
-        else previous->update(record->presentation,record->raw.fNodeStateStatsAvailable);
+        else previous->update(record->snapshot,record->raw.fNodeStateStatsAvailable);
         if(!guard||stopping())return;
     }
     // A continuation retains only identity and a GUI observer, never Native payload.

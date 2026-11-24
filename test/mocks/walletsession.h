@@ -8,12 +8,12 @@
 #include <qml/executor.h>
 #include <qml/walletopening.h>
 
-inline walletopening::Session::Queues WalletSessionQueues(execution::Executor& executor, execution::Executor& retirement)
+inline walletopening::Session::Queues WalletSessionQueues(execution::Executor& executor, execution::Executor& cleanup_queue)
 {
-    using execution::Lane;
-    auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Core));
-    auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility));
-    auto cleanup = std::make_shared<execution::SerialQueue>(retirement.makeQueue(Lane::Utility));
+    using execution::Queue;
+    auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
+    auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+    auto cleanup = std::make_shared<execution::SerialQueue>(cleanup_queue.makeQueue(Queue::Utility));
     return {cleanup, [core, utility](auto done) {
         core->close();
         core->whenDrained([utility, done = std::move(done)] {

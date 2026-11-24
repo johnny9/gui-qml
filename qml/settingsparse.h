@@ -17,9 +17,9 @@ inline int StorageGB(int64_t mib)
     return (mib*1024*1024+GB_BYTES-1)/GB_BYTES;
 }
 /** Domain-only exact scalar parsing; no numeric prefixes or floating rounding. */
-inline std::optional<int64_t> Integer(const QString& raw,qsizetype budget=32768)
+inline std::optional<int64_t> Integer(const QString& raw,qsizetype size_limit=32768)
 {
-    if(raw.size()>budget||raw.contains(QChar::Null))return {};
+    if(raw.size()>size_limit||raw.contains(QChar::Null))return {};
     const auto text=raw.trimmed().toLatin1();if(text.isEmpty())return {};
     int64_t value{0};const char* begin=text.constData();if(*begin=='+')++begin;
     if(begin==text.constData()+text.size())return {};

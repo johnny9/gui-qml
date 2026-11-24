@@ -12,7 +12,7 @@ Pane {
     property WalletReceiveModel receive: null
     property PaymentRequestEditorModel editor: null
     readonly property PaymentRequestEditorModel deleteEditor: deletion.deletion
-    RequestDeleteController {
+    PaymentRequestDeleteController {
         id: deletion
         objectName: "savedRequestDeleteController"
         receive: root.receive
@@ -25,13 +25,13 @@ Pane {
     property bool modalView: closable
     readonly property RequestSharingModel sharing: receive && editor && editor.requestId.length > 0 ? receive.sharing(editor, root) : null
     readonly property bool isSavedRequest: editor !== null && editor.requestId.length > 0
-    readonly property bool paymentReceived: isSavedRequest && editor.receipts.fresh && editor.receipts.receiptState === RequestReceiptModel.Received
+    readonly property bool paymentReceived: isSavedRequest && editor.payments.fresh && editor.payments.paymentState === RequestPaymentModel.Received
     signal closeRequested()
     signal requestAgain(string id)
     signal deleted(string id)
     BitcoinAmount {
         id: receivedAmount
-        satoshi: root.editor ? root.editor.receipts.receivedAmountSatoshi : 0
+        satoshi: root.editor ? root.editor.payments.receivedAmountSatoshi : 0
         unit: ApplicationModels.optionsModel.displayUnit
     }
     padding: modalView ? 24 : 0
@@ -111,17 +111,17 @@ Pane {
             width: cardColumn.width
             spacing: Theme.space.xs
             CoreText {
-                objectName: "savedRequestReceiptStatus"
+                objectName: "savedRequestPaymentStatus"
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignLeft
                 textStyle: Theme.text.subheading
                 color: root.paymentReceived ? Theme.color.txIncoming
-                    : root.editor && root.editor.receipts.errorText.length > 0 ? Theme.color.dangerText
+                    : root.editor && root.editor.payments.errorText.length > 0 ? Theme.color.dangerText
                     : Theme.color.neutral7
-                text: !root.editor ? "" : !root.editor.receipts.fresh
-                    ? root.editor.receipts.phase === ReceiptReconciliationModel.Closed ? qsTr("Wallet closed")
-                        : root.editor.receipts.errorText.length > 0 ? root.editor.receipts.errorText : qsTr("Checking payments…")
-                    : root.editor.receipts.receiptState === RequestReceiptModel.Received ? qsTr("Payment received") : qsTr("Awaiting payment")
+                text: !root.editor ? "" : !root.editor.payments.fresh
+                    ? root.editor.payments.phase === ReceivedPaymentsModel.Closed ? qsTr("Wallet closed")
+                        : root.editor.payments.errorText.length > 0 ? root.editor.payments.errorText : qsTr("Checking payments…")
+                    : root.editor.payments.paymentState === RequestPaymentModel.Received ? qsTr("Payment received") : qsTr("Awaiting payment")
             }
             CoreText {
                 objectName: "savedRequestReceivedAmount"
@@ -138,15 +138,15 @@ Pane {
                 horizontalAlignment: Text.AlignLeft
                 textStyle: Theme.text.caption
                 color: Theme.color.neutral7
-                visible: root.editor !== null && root.editor.receipts.fresh && root.editor.receipts.historicallyUsed && root.editor.receipts.receiptState === RequestReceiptModel.Awaiting
+                visible: root.editor !== null && root.editor.payments.fresh && root.editor.payments.historicallyUsed && root.editor.payments.paymentState === RequestPaymentModel.Awaiting
                 text: qsTr("No payment is currently credited. This address remains used; request again to share a fresh address.")
             }
             NeutralButton {
                 objectName: "savedRequestRetryPaymentsButton"
                 Layout.alignment: Qt.AlignLeft
                 text: qsTr("Check payments again")
-                visible: root.editor !== null && root.editor.receipts.errorText.length > 0
-                onClicked: root.editor.receipts.retry()
+                visible: root.editor !== null && root.editor.payments.errorText.length > 0
+                onClicked: root.editor.payments.retry()
             }
         }
         Column {
@@ -194,7 +194,7 @@ Pane {
                 }
             }
         }
-        ReceiveEditorCloseQuestion { editor: root.deleteEditor }
+        ReceiveEditorClosePrompt { editor: root.deleteEditor }
         CoreText {
             width: cardColumn.width
             horizontalAlignment: Text.AlignLeft

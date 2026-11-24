@@ -36,12 +36,12 @@ private Q_SLOTS:
     {
         transactionattempt::Preparation attempt;
         const auto opening = NewOpening();
-        const auto ticket = attempt.begin(opening, 11);
-        QVERIFY(ticket.id != 0);
+        const auto attempt_id = attempt.begin(opening, 11);
+        QVERIFY(attempt_id.id != 0);
         QVERIFY(attempt.phase() == transactionattempt::Phase::Preparing);
 
         auto review = std::make_shared<const walletreview::Snapshot>();
-        const auto installed = attempt.install(ticket, {opening, 11, true}, review, 12);
+        const auto installed = attempt.install(attempt_id, {opening, 11, true}, review, 12);
         QVERIFY(installed == transactionattempt::Transition::Accepted);
         QVERIFY(attempt.phase() == transactionattempt::Phase::Reviewing);
         QVERIFY(attempt.candidate() == review);
@@ -55,7 +55,7 @@ private Q_SLOTS:
         transactionattempt::Preparation attempt;
         const auto opening = NewOpening();
         const auto first = attempt.begin(opening, 3);
-        attempt.intentChanged();
+        attempt.draftChanged();
         auto stale_review = std::make_shared<const walletreview::Snapshot>();
 
         QVERIFY(attempt.install(first, {opening, 3, true}, stale_review, 4) == transactionattempt::Transition::Stale);
@@ -75,7 +75,7 @@ private Q_SLOTS:
         transactionattempt::Preparation attempt;
         const auto opening = NewOpening();
         const auto older = attempt.begin(opening, 4);
-        attempt.intentChanged();
+        attempt.draftChanged();
         const auto newer = attempt.begin(opening, 4);
         QVERIFY(attempt.fail(older, {opening, 4, true}, transactionattempt::Phase::Failed) == transactionattempt::Transition::Ignored);
         QVERIFY(attempt.phase() == transactionattempt::Phase::Preparing);
@@ -88,8 +88,8 @@ private Q_SLOTS:
         transactionattempt::Preparation attempt;
         const auto opening = NewOpening();
         const auto other = NewOpening();
-        const auto ticket = attempt.begin(opening, 21);
-        QVERIFY(attempt.assess(ticket, {other, 21, true}) == transactionattempt::Transition::Stale);
+        const auto attempt_id = attempt.begin(opening, 21);
+        QVERIFY(attempt.assess(attempt_id, {other, 21, true}) == transactionattempt::Transition::Stale);
         QVERIFY(attempt.phase() == transactionattempt::Phase::NeedsRevalidation);
 
         const auto successor = attempt.begin(opening, 21);
@@ -101,13 +101,13 @@ private Q_SLOTS:
     {
         transactionattempt::Preparation attempt;
         const auto opening = NewOpening();
-        const auto ticket = attempt.begin(opening, 8);
+        const auto attempt_id = attempt.begin(opening, 8);
         auto review = std::make_shared<const walletreview::Snapshot>();
-        QVERIFY(attempt.install(ticket, {opening, 8, true}, review, 9) == transactionattempt::Transition::Accepted);
+        QVERIFY(attempt.install(attempt_id, {opening, 8, true}, review, 9) == transactionattempt::Transition::Accepted);
 
         // Display-unit updates are presentation-only and deliberately do not
         // send an intent-change event or change the reviewed candidate identity.
-        QVERIFY(attempt.assess(ticket, {opening, 8, true}) == transactionattempt::Transition::Ignored);
+        QVERIFY(attempt.assess(attempt_id, {opening, 8, true}) == transactionattempt::Transition::Ignored);
         QVERIFY(attempt.candidateCurrent(9));
         QVERIFY(attempt.phase() == transactionattempt::Phase::Reviewing);
     }
@@ -125,7 +125,7 @@ private Q_SLOTS:
         QVERIFY(attempt.phase() == transactionattempt::Phase::Preparing);
         QVERIFY(attempt.candidateCurrent(7));
 
-        attempt.intentChanged();
+        attempt.draftChanged();
         QVERIFY(!attempt.candidateCurrent(7));
     }
 
@@ -133,39 +133,39 @@ private Q_SLOTS:
     {
         transactionattempt::Preparation attempt;
         const auto opening = NewOpening();
-        const auto ticket = attempt.begin(opening, 2);
+        const auto attempt_id = attempt.begin(opening, 2);
         auto review = std::make_shared<const walletreview::Snapshot>();
-        QVERIFY(attempt.install(ticket, {opening, 2, true}, review, 3) == transactionattempt::Transition::Accepted);
+        QVERIFY(attempt.install(attempt_id, {opening, 2, true}, review, 3) == transactionattempt::Transition::Accepted);
         attempt.close();
         QVERIFY(attempt.phase() == transactionattempt::Phase::Closed);
         QVERIFY(!attempt.candidate());
-        QVERIFY(attempt.install(ticket, {opening, 2, true}, review, 4) == transactionattempt::Transition::Ignored);
+        QVERIFY(attempt.install(attempt_id, {opening, 2, true}, review, 4) == transactionattempt::Transition::Ignored);
         QVERIFY(attempt.phase() == transactionattempt::Phase::Closed);
     }
 
     void ownerRunsAdmissionAndOutcomeOnlyOnControlledDomainTurns()
     {
         ManualStartupExecution transport;
-        auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Lane::Utility));
-        transactionattempt::Owner owner{utility};
+        auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        transactionattempt::Store owner{utility};
         const auto opening = NewOpening();
         transactionattempt::StartInput input;
         input.id = 1;
         input.intent_revision = 0;
-        input.facts = {opening, 4, true};
+        input.current_state = {opening, 4, true};
         input.draft = NewReadyDraft();
         input.draft_current = true;
 
         bool began{false};
         transactionattempt::Result begin_result;
-        const auto admitted = owner.begin(input, [&](auto result) {
+        const auto accepted = owner.begin(input, [&](auto result) {
             began = true;
             begin_result = std::move(result);
         });
-        QVERIFY(admitted);
+        QVERIFY(accepted);
         QVERIFY(!began);
-        QVERIFY(!transport.step(execution::Lane::Core));
-        QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(!transport.step(execution::Queue::Core));
+        QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(began);
         QCOMPARE(begin_result.snapshot.id, std::uint64_t{1});
         QVERIFY(begin_result.snapshot.phase == transactionattempt::Phase::Preparing);
@@ -173,12 +173,12 @@ private Q_SLOTS:
         auto candidate = std::make_shared<const walletreview::Snapshot>();
         bool resolved{false};
         transactionattempt::Result resolution;
-        const auto ticket = begin_result.snapshot.ticket;
-        QVERIFY(owner.resolve(ticket, input.facts, walletprepare::Error::None, candidate, 5,
+        const auto attempt_id = begin_result.snapshot.attempt_id;
+        QVERIFY(owner.resolve(attempt_id, input.current_state, walletprepare::Error::None, candidate, 5,
             [&](auto result) { resolved = true; resolution = std::move(result); }));
         QVERIFY(!resolved);
         QVERIFY(!resolved);
-        QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(resolved);
         QVERIFY(resolution.transition == transactionattempt::Transition::Accepted);
         QVERIFY(resolution.snapshot.phase == transactionattempt::Phase::Reviewing);
@@ -186,24 +186,24 @@ private Q_SLOTS:
         QVERIFY(resolution.snapshot.candidate_current);
         QCOMPARE(resolution.snapshot.current_review, transactionattempt::ReviewId{5});
         QVERIFY(owner.close());
-        QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(transport.quiescent());
     }
 
     void ownerDrainsAcceptedPreparationOnUtilityWithSchedulerClosed()
     {
-        using execution::Lane;
+        using execution::Queue;
         using transactionattempt::Phase;
         std::vector<Phase> phases;
         bool candidate_retired{false};
-        transactionattempt::Ticket ticket;
+        transactionattempt::AttemptId attempt_id;
         ManualStartupExecution worker;
-        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Lane::Utility));
-        transactionattempt::Owner owner{utility};
+        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
+        transactionattempt::Store owner{utility};
 
         transactionattempt::StartInput input;
         input.id = 1;
-        input.facts = {NewOpening(), 3, true};
+        input.current_state = {NewOpening(), 3, true};
         input.draft = NewReadyDraft();
         input.draft_current = true;
         const auto record = [&](transactionattempt::Result result) {
@@ -211,14 +211,14 @@ private Q_SLOTS:
             phases.push_back(result.snapshot.phase);
         };
         QVERIFY(owner.begin(input, [&](auto result) {
-            ticket = result.snapshot.ticket;
+            attempt_id = result.snapshot.attempt_id;
             record(std::move(result));
         }));
         QVERIFY(phases.empty());
-        QVERIFY(!worker.step(Lane::Core));
-        QVERIFY(worker.step(Lane::Utility));
+        QVERIFY(!worker.step(Queue::Core));
+        QVERIFY(worker.step(Queue::Utility));
         QCOMPARE(phases, std::vector<Phase>{Phase::Preparing});
-        QCOMPARE(ticket.session, input.facts.session);
+        QCOMPARE(attempt_id.session, input.current_state.session);
 
         auto candidate = std::shared_ptr<const walletreview::Snapshot>{new walletreview::Snapshot{},
             [&](const walletreview::Snapshot* value) {
@@ -226,14 +226,14 @@ private Q_SLOTS:
                 delete value;
             }};
         const auto original = candidate.get();
-        QVERIFY(owner.resolve(ticket, input.facts, walletprepare::Error::None, std::move(candidate), 4,
+        QVERIFY(owner.resolve(attempt_id, input.current_state, walletprepare::Error::None, std::move(candidate), 4,
             [&](auto result) {
                 QCOMPARE(result.snapshot.candidate.get(), original);
                 QCOMPARE(result.snapshot.current_review, transactionattempt::ReviewId{4});
                 QVERIFY(result.snapshot.candidate_current);
                 record(std::move(result));
             }));
-        QVERIFY(owner.intentChanged(1, [&](auto result) {
+        QVERIFY(owner.draftChanged(1, [&](auto result) {
             QVERIFY(!result.snapshot.candidate_current);
             record(std::move(result));
         }));
@@ -241,7 +241,7 @@ private Q_SLOTS:
         utility->close();
         QVERIFY(!owner.begin(input, record));
         QVERIFY(!candidate_retired);
-        QVERIFY(!worker.step(Lane::Core));
+        QVERIFY(!worker.step(Queue::Core));
         worker.drain();
         const std::vector<Phase> expected{Phase::Preparing, Phase::Reviewing, Phase::NeedsRevalidation, Phase::Closed};
         QCOMPARE(phases, expected);
@@ -252,32 +252,32 @@ private Q_SLOTS:
     void ownerRejectsHeldResultAfterIntentRevisionAdvances()
     {
         ManualStartupExecution transport;
-        auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Lane::Utility));
-        transactionattempt::Owner owner{utility};
+        auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        transactionattempt::Store owner{utility};
         const auto opening = NewOpening();
         transactionattempt::StartInput input;
         input.id = 1;
-        input.facts = {opening, 7, true};
+        input.current_state = {opening, 7, true};
         input.draft = NewReadyDraft();
         input.draft_current = true;
         transactionattempt::Result begin_result;
         QVERIFY(owner.begin(input, [&](auto result) { begin_result = std::move(result); }));
-        QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(transport.step(execution::Queue::Utility));
 
         bool invalidated{false};
-        QVERIFY(owner.intentChanged(1, [&](auto result) {
+        QVERIFY(owner.draftChanged(1, [&](auto result) {
             invalidated = result.snapshot.intent_revision == 1;
         }));
         QVERIFY(!invalidated);
-        QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(invalidated);
 
         auto stale_candidate = std::make_shared<const walletreview::Snapshot>();
         transactionattempt::Result held_result;
         bool resolved{false};
-        QVERIFY(owner.resolve(begin_result.snapshot.ticket, input.facts, walletprepare::Error::None,
+        QVERIFY(owner.resolve(begin_result.snapshot.attempt_id, input.current_state, walletprepare::Error::None,
             stale_candidate, 8, [&](auto result) { resolved = true; held_result = std::move(result); }));
-        QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(resolved);
         QVERIFY(held_result.transition == transactionattempt::Transition::Stale);
         QVERIFY(held_result.snapshot.phase == transactionattempt::Phase::NeedsRevalidation);
@@ -296,8 +296,8 @@ private Q_SLOTS:
     {
         QFETCH(bool, ordinary);
         ManualStartupExecution transport;
-        auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Lane::Utility));
-        transactionattempt::Owner owner{utility};
+        auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        transactionattempt::Store owner{utility};
         const auto opening = NewOpening();
         const QString original{64, QLatin1Char{'a'}};
         transactionattempt::ReplacementStart input{7, 3, {opening, 0, true}, original};
@@ -306,7 +306,7 @@ private Q_SLOTS:
         transport.drain();
         if (ordinary) {
             transactionattempt::StartInput replay;
-            replay.id = 7; replay.intent_revision = 3; replay.facts = input.facts;
+            replay.id = 7; replay.intent_revision = 3; replay.current_state = input.current_state;
             QVERIFY(owner.begin(replay, [&](auto value) { rejected = std::move(value); }));
         } else {
             input.original_txid = QString(64, QLatin1Char{'b'});
@@ -314,7 +314,7 @@ private Q_SLOTS:
         }
         transport.drain();
         QVERIFY(rejected.transition == transactionattempt::Transition::Ignored);
-        QCOMPARE(rejected.snapshot.ticket, started.snapshot.ticket);
+        QCOMPARE(rejected.snapshot.attempt_id, started.snapshot.attempt_id);
         QCOMPARE(rejected.snapshot.phase, started.snapshot.phase);
         QCOMPARE(rejected.snapshot.kind, transactionattempt::Kind::Replacement);
         QCOMPARE(rejected.snapshot.original_txid, original);
@@ -323,8 +323,8 @@ private Q_SLOTS:
     void replacementOwnerRetainsOriginalAndApprovedCandidateAcrossTransitions()
     {
         ManualStartupExecution transport;
-        auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Lane::Utility));
-        transactionattempt::Owner owner{utility};
+        auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        transactionattempt::Store owner{utility};
         const auto opening = NewOpening();
         const QString original_txid{QString(64, QLatin1Char{'a'})};
         transactionattempt::ReplacementStart input{1, 1, {opening, 0, true}, original_txid};
@@ -332,7 +332,7 @@ private Q_SLOTS:
         bool did_begin{false};
         QVERIFY(owner.beginReplacement(input, [&](auto result) { did_begin = true; begun_result = std::move(result); }));
         QVERIFY(!did_begin);
-        QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(did_begin);
         QVERIFY(begun_result.snapshot.kind == transactionattempt::Kind::Replacement);
         QCOMPARE(begun_result.snapshot.original_txid, original_txid);
@@ -341,9 +341,9 @@ private Q_SLOTS:
         auto candidate = std::make_shared<const walletreview::Snapshot>();
         transactionattempt::Result installed;
         bool installed_value{false};
-        QVERIFY(owner.install(begun_result.snapshot.ticket, input.facts, candidate, 9,
+        QVERIFY(owner.install(begun_result.snapshot.attempt_id, input.current_state, candidate, 9,
             [&](auto result) { installed_value = true; installed = std::move(result); }));
-        QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(installed_value);
         QVERIFY(installed.snapshot.phase == transactionattempt::Phase::Reviewing);
         QVERIFY(installed.snapshot.candidate == candidate);
@@ -351,11 +351,11 @@ private Q_SLOTS:
 
         transactionattempt::Result submitting;
         bool submitting_value{false};
-        const transactionattempt::CurrentFacts reviewed{opening, 9, true};
-        QVERIFY(owner.advance(installed.snapshot.ticket, reviewed, transactionattempt::Phase::Reviewing,
+        const transactionattempt::CurrentState reviewed{opening, 9, true};
+        QVERIFY(owner.advance(installed.snapshot.attempt_id, reviewed, transactionattempt::Phase::Reviewing,
             transactionattempt::Phase::Submitting,
             [&](auto result) { submitting_value = true; submitting = std::move(result); }));
-        QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(submitting_value);
         QVERIFY(submitting.snapshot.phase == transactionattempt::Phase::Submitting);
         QCOMPARE(submitting.snapshot.original_txid, original_txid);
@@ -363,17 +363,17 @@ private Q_SLOTS:
 
         transactionattempt::Result stale;
         bool stale_value{false};
-        QVERIFY(owner.advance(submitting.snapshot.ticket, {opening, 9, false}, transactionattempt::Phase::Submitting,
+        QVERIFY(owner.advance(submitting.snapshot.attempt_id, {opening, 9, false}, transactionattempt::Phase::Submitting,
             transactionattempt::Phase::NeedsRevalidation,
             [&](auto result) { stale_value = true; stale = std::move(result); }));
-        QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(stale_value);
         QVERIFY(stale.snapshot.phase == transactionattempt::Phase::NeedsRevalidation);
         QCOMPARE(stale.snapshot.original_txid, original_txid);
         QVERIFY(!stale.snapshot.candidate);
         QVERIFY(!stale.snapshot.candidate_current);
         QVERIFY(owner.close());
-        QVERIFY(transport.step(execution::Lane::Utility));
+        QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(transport.quiescent());
     }
 
@@ -383,11 +383,11 @@ private Q_SLOTS:
         std::atomic<QThread*> owner_thread{nullptr};
         QSemaphore completed, drained;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
-        transactionattempt::Owner owner{utility};
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        transactionattempt::Store owner{utility};
         transactionattempt::StartInput input;
         input.id = 1;
-        input.facts = {NewOpening(), 2, true};
+        input.current_state = {NewOpening(), 2, true};
         input.draft = NewReadyDraft();
         input.draft_current = true;
         QVERIFY(owner.begin(std::move(input), [&](auto result) {

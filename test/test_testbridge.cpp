@@ -25,15 +25,15 @@ class BridgeActionPort final : public QObject
 public:
     enum class Phase { Waiting, Ready };
     Q_ENUM(Phase)
-    quint64 ticket{0};
+    quint64 operation_id{0};
     int requests{0}, boolean_calls{0}, void_calls{0};
     QString original_path;
     QUrl original_url;
     int url_calls{0}, unsupported_calls{0};
-    quint64 operationId() const { return ticket; }
+    quint64 operationId() const { return operation_id; }
     Phase phase() const { return Phase::Ready; }
-    Q_INVOKABLE quint64 request(const QString& path) { ++requests; original_path = path; return ticket; }
-    Q_INVOKABLE quint64 requestOriginal() { ++requests; return ticket; }
+    Q_INVOKABLE quint64 request(const QString& path) { ++requests; original_path = path; return operation_id; }
+    Q_INVOKABLE quint64 requestOriginal() { ++requests; return operation_id; }
     Q_INVOKABLE bool choose(const QUrl& url) { ++url_calls; original_url = url; return url.isValid() && url.isLocalFile(); }
     Q_INVOKABLE void unsupported(int) { ++unsupported_calls; }
     Q_INVOKABLE bool accepted() { ++boolean_calls; return true; }
@@ -89,23 +89,23 @@ class TestBridgeTests : public QObject
     Q_OBJECT
 private Q_SLOTS:
     void originalActionTicketsRemainLossless_data() {
-        QTest::addColumn<quint64>("ticket");
+        QTest::addColumn<quint64>("operation_id");
         QTest::newRow("refused-zero") << quint64{0};
         QTest::newRow("full-uint64") << std::numeric_limits<quint64>::max();
     }
     void originalActionTicketsRemainLossless() {
-        QFETCH(quint64, ticket); BridgeFixture f; QVERIFY(f.valid); f.port.ticket = ticket;
+        QFETCH(quint64, operation_id); BridgeFixture f; QVERIFY(f.valid); f.port.operation_id = operation_id;
         for (const auto& method : {QStringLiteral("request"), QStringLiteral("requestOriginal")}) {
             QJsonObject command{{"cmd", "invoke_property_object"}, {"objectName", "root"}, {"prop", "port"}, {"method", method}};
             if (method == QLatin1String("request")) command["args"] = QJsonArray{QStringLiteral("owned-path")};
             const auto result = f.request(command); QVERIFY(!result.contains("error"));
             QCOMPARE(result.value("valueType").toString(), QStringLiteral("quint64"));
-            QCOMPARE(result.value("value").toString(), QString::number(ticket));
+            QCOMPARE(result.value("value").toString(), QString::number(operation_id));
         }
         QCOMPARE(f.port.requests, 2); QCOMPARE(f.port.original_path, QStringLiteral("owned-path"));
         const auto observed = f.request({{"cmd", "get_property"}, {"objectName", "root"}, {"prop", "port.operationId"}});
         QCOMPARE(observed.value("valueType").toString(), QStringLiteral("quint64"));
-        QCOMPARE(observed.value("value").toString(), QString::number(ticket));
+        QCOMPARE(observed.value("value").toString(), QString::number(operation_id));
         const auto boolean = f.request({{"cmd", "invoke_property_object"}, {"objectName", "root"}, {"prop", "port"}, {"method", "accepted"}});
         QVERIFY(boolean.value("value").isBool()); QVERIFY(boolean.value("value").toBool()); QCOMPARE(f.port.boolean_calls, 1);
         const auto nothing = f.request({{"cmd", "invoke_property_object"}, {"objectName", "root"}, {"prop", "port"}, {"method", "unchanged"}});
@@ -118,7 +118,7 @@ private Q_SLOTS:
         QTest::newRow("unsupported-type-rejected") << 4; QTest::newRow("invalid-url-original-refusal") << 5;
     }
     void propertyActionsPreserveTypedArguments() {
-        QFETCH(int, kind); BridgeFixture f; QVERIFY(f.valid); f.port.ticket = 7;
+        QFETCH(int, kind); BridgeFixture f; QVERIFY(f.valid); f.port.operation_id = 7;
         const auto original = QUrl::fromLocalFile(QStringLiteral("/original path/caf\u00e9.png"));
         QJsonObject command{{"cmd", "invoke_property_object"}, {"objectName", "root"}, {"prop", "port"},
             {"method", kind == 1 ? "choose(QUrl)" : kind == 2 ? "request" : kind == 4 ? "unsupported(int)" : "choose"},

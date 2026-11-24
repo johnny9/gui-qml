@@ -12,7 +12,7 @@ struct InputWork {
     ManualStartupExecution worker;
     const std::shared_ptr<execution::ValueCleanupQueue> cleanup =
         std::make_shared<execution::ValueCleanupQueue>(
-            std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Lane::Utility)));
+            std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility)));
 
     execution::ValueCleanup hold() const
     {

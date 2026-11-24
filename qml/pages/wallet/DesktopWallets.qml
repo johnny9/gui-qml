@@ -35,7 +35,7 @@ WalletShellPage {
     readonly property SettingsView settingsView: settingsLoader.item as SettingsView
     modalNavigationBlocked: settingsView !== null
         && (settingsView.navigation.pending
-            || (settingsView.navigation.editor !== null && settingsView.navigation.editor.closeQuestion))
+            || (settingsView.navigation.editor !== null && settingsView.navigation.editor.hasClosePrompt))
     readonly property alias walletViews: walletViews
 
     ButtonGroup { id: navigationTabs }
@@ -54,8 +54,8 @@ WalletShellPage {
     onNetworkTrafficRequested: root.openNetworkTraffic()
     onPeersRequested: root.openPeers()
     onSettingsRequested: function(section) { root.openSettings(section) }
-    onPresentWalletRequested: function(wallet) { root.openWallet(wallet as WalletQmlModel) }
-    onContinueImportRequested: function(mailbox) { root.continueDesktopImport(mailbox) }
+    onPresentWalletRequested: function(wallet) { root.openWallet(wallet as WalletModel) }
+    onContinueImportRequested: function(desktopRequests) { root.continueDesktopImport(desktopRequests) }
 
     function viewForWallet(wallet) {
         if (!wallet) return null
@@ -156,12 +156,12 @@ WalletShellPage {
         if (root.activeView) root.showWalletTab(WalletView.Send)
     }
 
-    function continueDesktopImport(mailbox: DesktopIntentModel): bool {
-        const original = root.activeView
-        if (!original || !original.wallet || !original.wallet.available) return false
+    function continueDesktopImport(desktopRequests: DesktopRequestModel): bool {
+        const view = root.activeView
+        if (!view || !view.wallet || !view.wallet.available) return false
         root.showWalletTab(WalletView.Send)
-        if (root.activeView !== original || !original.active) return false
-        return original.sendPage.acceptDesktopImport(mailbox)
+        if (root.activeView !== view || !view.active) return false
+        return view.sendPage.acceptDesktopImport(desktopRequests)
     }
 
     function openReceive() {
@@ -215,11 +215,11 @@ WalletShellPage {
 
     Connections {
         target: ApplicationModels.walletController
-        function onWalletLoadWarningsOffered(operation) { migrationPresentations.offer(operation) }
+        function onWalletLoadWarningsOffered(operation) { migrationQueue.offer(operation) }
     }
     Connections {
         target: ApplicationModels.walletController ? ApplicationModels.walletController.creation : null
-        function onMigrationOffered(operation) { migrationPresentations.offer(operation) }
+        function onMigrationOffered(operation) { migrationQueue.offer(operation) }
     }
 
     header: NavigationBar2 {
@@ -498,19 +498,19 @@ WalletShellPage {
         }
     }
 
-    WalletOperationPresentationModel { id: migrationPresentations }
+    WalletLifecycleQueueModel { id: migrationQueue }
     CoreText {
         anchors.bottom: parent.bottom
         width: parent.width
-        text: migrationPresentations.error.message
+        text: migrationQueue.error.message
         visible: text.length > 0
         wrapMode: Text.WordWrap
         color: Theme.color.dangerText
     }
     Repeater {
-        model: migrationPresentations
-        delegate: WalletOperationDialog {
-            presenter: migrationPresentations
+        model: migrationQueue
+        delegate: WalletLifecycleOperationDialog {
+            queue: migrationQueue
             maximumWidth: Math.min(420, root.width - 40)
         }
     }
@@ -519,7 +519,7 @@ WalletShellPage {
         id: loadErrorPopup
         objectName: "walletLoadErrorPopup"
         // The failed open reports its own target and bounded message.
-        readonly property WalletOperationModel failure: ApplicationModels.walletController ? ApplicationModels.walletController.loadFailure : null
+        readonly property WalletLifecycleOperation failure: ApplicationModels.walletController ? ApplicationModels.walletController.loadFailure : null
         readonly property string walletName: failure ? failure.targetWalletId : ""
         message: failure ? failure.error.message : ""
         shown: failure !== null
@@ -536,12 +536,12 @@ WalletShellPage {
 
     Repeater {
         objectName: "walletCloseQuestions"
-        // One presentation instance per immutable opening/question pair.
+        // One UI instance per immutable opening/question pair.
         // Old buttons and native callbacks cannot resolve a newer target.
         model: {
             const wallet = ApplicationModels.walletController.closeTarget
-            return wallet && wallet.closeQuestion
-                ? [{wallet: wallet, question: wallet.closeQuestion}] : []
+            return wallet && wallet.closePrompt
+                ? [{wallet: wallet, question: wallet.closePrompt}] : []
         }
         delegate: Item {
             id: questionContext
@@ -549,8 +549,8 @@ WalletShellPage {
             readonly property alias confirmation: closeConfirmationPopup
             AlertPopup {
                 id: closeConfirmationPopup
-                readonly property WalletQmlModel targetWallet: questionContext.modelData.wallet
-                readonly property WalletCloseQuestion question: questionContext.modelData.question
+                readonly property WalletModel targetWallet: questionContext.modelData.wallet
+                readonly property WalletClosePrompt question: questionContext.modelData.question
                 readonly property string walletName: targetWallet ? targetWallet.displayName : ""
                 objectName: "walletCloseConfirmationPopup"
                 // Keeps the overlay when the page leaves the window. A popup whose parent

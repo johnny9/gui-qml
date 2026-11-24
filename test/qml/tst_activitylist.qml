@@ -116,7 +116,7 @@ TestCase {
         testTransactionActivityModel.loading = false
         testTransactionActivityModel.loadError = ""
         testTransactionActivityModel.setRows(rows())
-        testWalletModel.receiveRequestReconciliationPending = false
+        testWalletModel.receiveRequestRefreshPending = false
         testWalletModel.setRecipientLabelsErrorForTest("")
     }
     function test_outgoing_note_error_is_bound_to_the_original_wallet() {
@@ -250,7 +250,7 @@ TestCase {
         const original = menu.requestSharing.lastOperation
         verify(original !== null)
         compare(original.result.requestId, "17")
-        compare(original.result.admitted, false)
+        compare(original.result.accepted, false)
         compare(fixture.clipboardWrites, 0)
         if (data.payment) fixture.markSavedUsed()
         fixture.settle()
@@ -269,7 +269,7 @@ TestCase {
         testWalletModel.setReceive(null)
     }
     function test_request_copy_waits_for_payment_scan() {
-        testWalletModel.receiveRequestReconciliationPending = true
+        testWalletModel.receiveRequestRefreshPending = true
         const page = createPage()
         const item = findChild(page, "activityRequest_invoice")
         mouseClick(item, item.width / 2, item.height / 2, Qt.RightButton)
@@ -277,7 +277,7 @@ TestCase {
         tryCompare(menu, "opened", true)
         const copy = findChild(menu.contentItem, "activityCopyPaymentRequest")
         verify(!copy.enabled)
-        testWalletModel.receiveRequestReconciliationPending = false
+        testWalletModel.receiveRequestRefreshPending = false
         tryCompare(copy, "enabled", true)
     }
 

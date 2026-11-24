@@ -15,14 +15,12 @@
 namespace paymentimport {
 enum class Kind { Unknown, Payment, Psbt };
 enum class Phase { Empty, Reading, Analyzing, Inspecting, AwaitingReplacement, Applying,
-                   CreatingReview, Reconciling, Applied, ReviewOpened, Failed, Closing, Closed };
+                   CreatingReview, Rechecking, Applied, ReviewOpened, Failed, Closing, Closed };
 enum class Error { None, Source, Target, Rejected, Stale, Query, IdentityExhausted };
 enum class ChildKind { Apply, CreateReview };
 enum class Outcome { Applied, ReviewOpened, Rejected, Stale, Unknown };
 enum class PromptReason { ConflictingIntent, ChangedRevision };
 
-/** Facts supplied by the original target actor, independently of source reads.
- * A revision identifies intent, including same-value amount-mode changes. */
 struct Target {
     walletopening::Opening opening;
     uint64_t draft{0}, revision{0}, recipient{0};
@@ -43,15 +41,12 @@ struct Prompt {
     PromptReason reason{PromptReason::ConflictingIntent};
     bool operator==(const Prompt&) const = default;
 };
-struct Receipt {
+struct Result {
     Child child;
     Outcome outcome{Outcome::Unknown};
     uint64_t result{0}, revision{0};
 };
 
-/** Domain-confined M26 decisions. The asynchronous owner retains source values
- * and the original child's ledger with existing OwnedCommand/cleanup services.
- * A missing acknowledgment authorizes a query, never another mutation/factory. */
 class Flow
 {
 public:
@@ -62,7 +57,7 @@ public:
     const std::optional<Target>& target() const { return m_target; }
     const std::optional<Prompt>& prompt() const { return m_prompt; }
     const std::optional<Child>& child() const { return m_child; }
-    const std::optional<Receipt>& result() const { return m_result; }
+    const std::optional<Result>& result() const { return m_result; }
     bool pending() const { return m_read_pending || bool(m_child); }
     bool canApply() const {
         return !m_child && m_phase == Phase::Inspecting && m_kind == Kind::Payment && usableTarget()
@@ -75,17 +70,17 @@ public:
         return m_kind == Kind::Psbt && (m_phase == Phase::Inspecting || m_phase == Phase::ReviewOpened ||
             m_phase == Phase::Failed);
     }
-    bool canReconcile() const {
-        return m_child && !m_query_pending && (m_phase == Phase::Reconciling || m_phase == Phase::Closing ||
+    bool canRecheck() const {
+        return m_child && !m_query_pending && (m_phase == Phase::Rechecking || m_phase == Phase::Closing ||
             (m_result && m_result->outcome != Outcome::Unknown));
     }
 
     std::optional<uint64_t> inspect() {
         if ((m_phase != Phase::Empty && m_phase != Phase::Failed) || pending()) return {};
-        const auto token = next(); if (!token) return {};
-        m_source = *token; m_kind = Kind::Unknown; m_error = Error::None;
+        const auto next_id = next(); if (!next_id) return {};
+        m_source = *next_id; m_kind = Kind::Unknown; m_error = Error::None;
         m_prompt.reset(); m_result.reset(); m_read_pending = true; m_phase = Phase::Reading;
-        return token;
+        return next_id;
     }
     bool parsed(uint64_t source, Kind kind) {
         if (source != m_source || !m_read_pending) return false;
@@ -143,13 +138,13 @@ public:
             return true;
         }
         if (!m_child || *m_child != child || (m_phase != Phase::Applying &&
-            m_phase != Phase::CreatingReview && m_phase != Phase::Closing && m_phase != Phase::Reconciling)) return false;
+            m_phase != Phase::CreatingReview && m_phase != Phase::Closing && m_phase != Phase::Rechecking)) return false;
         m_query_pending = false;
-        if (!m_closing) m_phase = Phase::Reconciling;
+        if (!m_closing) m_phase = Phase::Rechecking;
         return true;
     }
     bool beginQuery() {
-        if (!canReconcile()) return false;
+        if (!canRecheck()) return false;
         m_query_pending = true; m_error = Error::None;
         return true;
     }
@@ -158,21 +153,21 @@ public:
         m_query_pending = false; m_error = Error::Query;
         return true;
     }
-    bool finished(Receipt receipt, std::optional<Target> revised_target = {}) {
-        if (!m_child || receipt.child != *m_child) return false;
+    bool finished(Result result, std::optional<Target> revised_target = {}) {
+        if (!m_child || result.child != *m_child) return false;
         // A late callback/query cannot rewrite an already established effect.
         if (m_result && m_result->outcome != Outcome::Unknown) return false;
-        if ((receipt.outcome == Outcome::Applied && receipt.child.kind != ChildKind::Apply) ||
-            (receipt.outcome == Outcome::ReviewOpened && receipt.child.kind != ChildKind::CreateReview)) return false;
-        if ((receipt.outcome == Outcome::Applied || receipt.outcome == Outcome::ReviewOpened) && !receipt.result) return false;
+        if ((result.outcome == Outcome::Applied && result.child.kind != ChildKind::Apply) ||
+            (result.outcome == Outcome::ReviewOpened && result.child.kind != ChildKind::CreateReview)) return false;
+        if ((result.outcome == Outcome::Applied || result.outcome == Outcome::ReviewOpened) && !result.result) return false;
         m_query_pending = false;
-        if (receipt.outcome == Outcome::Unknown) {
-            m_result = std::move(receipt);
-            if (!m_closing) m_phase = Phase::Reconciling;
+        if (result.outcome == Outcome::Unknown) {
+            m_result = std::move(result);
+            if (!m_closing) m_phase = Phase::Rechecking;
             return true;
         }
-        const auto original = *m_child;
-        m_result = std::move(receipt); m_error = Error::None;
+        const auto child = *m_child;
+        m_result = std::move(result); m_error = Error::None;
         if (m_closing) { settleClose(); return true; }
         switch (m_result->outcome) {
         case Outcome::Applied: m_phase = Phase::Applied; break;
@@ -180,8 +175,8 @@ public:
         case Outcome::Rejected: m_phase = Phase::Failed; m_error = Error::Rejected; break;
         case Outcome::Stale:
             m_error = Error::Stale; m_phase = Phase::Inspecting;
-            if (revised_target && revised_target->opening == original.target.opening &&
-                revised_target->draft == original.target.draft && revised_target->recipient == original.target.recipient) {
+            if (revised_target && revised_target->opening == child.target.opening &&
+                revised_target->draft == child.target.draft && revised_target->recipient == child.target.recipient) {
                 m_target = std::move(revised_target);
                 if (m_kind == Kind::Payment && usableTarget()) requireReplacement(PromptReason::ChangedRevision);
             } else if (m_target) m_target->available = false;
@@ -213,13 +208,13 @@ private:
         return ++m_sequence;
     }
     void requireReplacement(PromptReason reason = PromptReason::ConflictingIntent) {
-        const auto token = next(); if (!token || !m_target) return;
-        m_prompt = Prompt{*token, m_source, *m_target, reason}; m_phase = Phase::AwaitingReplacement;
+        const auto next_id = next(); if (!next_id || !m_target) return;
+        m_prompt = Prompt{*next_id, m_source, *m_target, reason}; m_phase = Phase::AwaitingReplacement;
     }
     std::optional<Child> beginChild(ChildKind kind, bool replace_existing = false) {
         if (m_child) return {};
-        const auto token = next(); if (!token || !m_target) return {};
-        m_child = Child{*token, m_source, kind, *m_target, replace_existing}; m_prompt.reset(); m_result.reset();
+        const auto next_id = next(); if (!next_id || !m_target) return {};
+        m_child = Child{*next_id, m_source, kind, *m_target, replace_existing}; m_prompt.reset(); m_result.reset();
         m_phase = kind == ChildKind::Apply ? Phase::Applying : Phase::CreatingReview;
         return m_child;
     }
@@ -232,7 +227,7 @@ private:
     std::optional<Target> m_target;
     std::optional<Prompt> m_prompt;
     std::optional<Child> m_child;
-    std::optional<Receipt> m_result;
+    std::optional<Result> m_result;
 };
 } // namespace paymentimport
 #endif // BITCOIN_QML_PAYMENTIMPORTFLOW_H

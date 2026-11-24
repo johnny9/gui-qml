@@ -10,7 +10,7 @@
 
 #include <chainparams.h>
 #include <qml/asyncjoin.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <test/qt_test_registry.h>
 #include <util/translation.h>
 #include <cstdio>
@@ -112,6 +112,6 @@ int main(int argc, char* argv[])
     bool drained{false};
     WaitForThreadJoins(&loop, [&] { drained = true; loop.quit(); });
     while (!drained) loop.exec();
-    presentation::FlushRetirements();
+    guithread::FlushCleanups();
     return ran ? status : 1;
 }

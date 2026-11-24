@@ -26,7 +26,7 @@ class FakeImport : public PsbtOperation
 {
 public:
     FakeImport() : PsbtOperation(Kind::Import, nullptr) {}
-    void set(State state, int result) { publish(state, {}, {}, {}, result); }
+    void set(State state, int result) { publish(state, {}, {}, result); }
     void cancel() override { publish(State::Cancelled); }
 };
 
@@ -34,7 +34,7 @@ class FakeDraft : public SendDraftInterface
 {
 public:
     bool available() const override { return is_available; }
-    QString draftRevision() const override { return revision; }
+    QString draftVersion() const override { return revision; }
     bool selectionPending() const override { return selection_pending; }
     bool draftReady() const override { return ready; }
     bool sweepsWallet() const override { return sweep; }

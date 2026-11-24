@@ -16,7 +16,7 @@
 
 namespace senddraft {
 enum class AmountMode { Fixed, Maximum };
-enum class State { Empty, Editing, Ready, Retired };
+enum class State { Empty, Editing, Ready, Closed };
 struct Limits {
     int recipients{25};
     static constexpr qsizetype note{256}, message{2048};
@@ -28,7 +28,7 @@ struct PaymentRequest {
     bool replace_private_note{false};
 };
 struct Recipient {
-    quint64 token{0}, revision{0}, amount_intent_revision{0};
+    quint64 recipient_id{0}, revision{0}, amount_intent_revision{0};
     QString address, label, message, request_label, request_address, address_error, amount_error, input_error;
     AmountMode mode{AmountMode::Fixed};
     bool clear_amount{false};
@@ -54,47 +54,47 @@ struct Snapshot {
     std::shared_ptr<const AppliedImport> applied_import;
 };
 
-// Confined to the Domain lane. GUI editors submit values and explicit mode
-// events; the projection never decides mode from numeric equality. A late
+// Confined to the Domain queue. GUI editors submit values and explicit mode
+// events; the snapshot never decides mode from numeric equality. A late
 // validation echo cannot restore the computed remainder cleared at handover.
 class Draft {
 public:
     struct InputRevision { quint64 validation{0}, amount_intent{0}; };
-    using InputFence = std::map<quint64, InputRevision>;
+    using InputSnapshot = std::map<quint64, InputRevision>;
     explicit Draft(Limits limits = {}) : m_limits(limits) {}
     const std::map<quint64, Recipient>& recipients() const { return m_recipients; }
     quint64 maximum() const { return m_maximum; }
     void clear() { m_recipients.clear(); m_cleared.clear(); m_intents.clear(); m_maximum = 0; }
-    void remove(quint64 token) {
-        m_recipients.erase(token); m_cleared.erase(token); m_intents.erase(token);
-        if (m_maximum == token) m_maximum = 0;
+    void remove(quint64 recipient_id) {
+        m_recipients.erase(recipient_id); m_cleared.erase(recipient_id); m_intents.erase(recipient_id);
+        if (m_maximum == recipient_id) m_maximum = 0;
     }
     bool update(Recipient value) {
-        const auto token = value.token;
-        if (!token || (!m_recipients.contains(token) && m_recipients.size() >= static_cast<size_t>(m_limits.recipients))) return false;
-        if (const auto found = m_recipients.find(token); found != m_recipients.end() && found->second.revision > value.revision) return false;
-        if (value.amount_intent_revision > m_intents[token]) {
-            m_intents[token] = value.amount_intent_revision;
-            m_cleared.erase(token); // Only an explicit new amount may replace the cleared remainder.
-            if (m_maximum == token) m_maximum = 0;
+        const auto recipient_id = value.recipient_id;
+        if (!recipient_id || (!m_recipients.contains(recipient_id) && m_recipients.size() >= static_cast<size_t>(m_limits.recipients))) return false;
+        if (const auto found = m_recipients.find(recipient_id); found != m_recipients.end() && found->second.revision > value.revision) return false;
+        if (value.amount_intent_revision > m_intents[recipient_id]) {
+            m_intents[recipient_id] = value.amount_intent_revision;
+            m_cleared.erase(recipient_id); // Only an explicit new amount may replace the cleared remainder.
+            if (m_maximum == recipient_id) m_maximum = 0;
         }
-        value.mode = token == m_maximum ? AmountMode::Maximum : AmountMode::Fixed;
-        if (const auto cleared = m_cleared.find(token); cleared != m_cleared.end()) {
+        value.mode = recipient_id == m_maximum ? AmountMode::Maximum : AmountMode::Fixed;
+        if (const auto cleared = m_cleared.find(recipient_id); cleared != m_cleared.end()) {
             if (value.revision > cleared->second && !value.amount_set && value.amount == 0) m_cleared.erase(cleared);
             else clearAmount(value);
         }
-        m_recipients.insert_or_assign(token, std::move(value)); return true;
+        m_recipients.insert_or_assign(recipient_id, std::move(value)); return true;
     }
-    bool choose(quint64 token, AmountMode mode, quint64 amount_intent_revision, const InputFence& inputs) {
-        auto target = m_recipients.find(token);
+    bool choose(quint64 recipient_id, AmountMode mode, quint64 amount_intent_revision, const InputSnapshot& inputs) {
+        auto target = m_recipients.find(recipient_id);
         if (target == m_recipients.end()) return false;
-        m_intents[token] = std::max(m_intents[token], amount_intent_revision);
+        m_intents[recipient_id] = std::max(m_intents[recipient_id], amount_intent_revision);
         if (mode == AmountMode::Fixed) {
             target->second.mode = mode;
-            if (m_maximum == token) m_maximum = 0;
+            if (m_maximum == recipient_id) m_maximum = 0;
             return true;
         }
-        if (m_maximum && m_maximum != token) {
+        if (m_maximum && m_maximum != recipient_id) {
             auto& previous = m_recipients.at(m_maximum);
             const auto submitted = inputs.find(m_maximum);
             const auto input = submitted == inputs.end() ? InputRevision{previous.revision, previous.amount_intent_revision} : submitted->second;
@@ -108,8 +108,8 @@ public:
                 clearAmount(previous);
             }
         }
-        m_cleared.erase(token); target->second.clear_amount = false;
-        m_maximum = token; target->second.mode = mode; return true;
+        m_cleared.erase(recipient_id); target->second.clear_amount = false;
+        m_maximum = recipient_id; target->second.mode = mode; return true;
     }
 private:
     static void clearAmount(Recipient& value) {
@@ -129,7 +129,7 @@ inline std::optional<CAmount> GrossRemainder(const Snapshot& draft, quint64 maxi
     if (!maximum || !MoneyRange(available) || !draft.positions.contains(maximum)) return std::nullopt;
     CAmount other{0};
     for (const auto& recipient : draft.recipients) {
-        if (recipient.token == maximum) continue;
+        if (recipient.recipient_id == maximum) continue;
         if (!recipient.valid || recipient.validation_pending || !MoneyRange(recipient.amount) || recipient.amount > MAX_MONEY - other) return std::nullopt;
         other += recipient.amount;
     }

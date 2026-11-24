@@ -17,8 +17,8 @@
 namespace interfaces { class Wallet; }
 namespace feeestimate {
 void ApplyAutomaticPolicy(interfaces::Wallet& wallet, wallet::CCoinControl& control);
-enum class Provenance { Unknown, Estimated, Fallback, Required, Static, Manual };
-Provenance ProvenanceFor(FeeReason reason);
+enum class FeeSource { Unknown, Estimated, Fallback, Required, Static, Manual };
+FeeSource FeeSourceFor(FeeReason reason);
 enum class Error { None, Unavailable, Rejected, Backend, Closed, Invalid };
 enum class Phase { Idle, Scheduled, Reading, ReadingWithPendingWork, Applying, Current, Failed, Stopping, Stopped };
 struct Dependencies {
@@ -32,7 +32,7 @@ struct SendFeePreview {
     CAmount rate_per_kvb{0};
     std::optional<CAmount> maximum_amount;
     bool sweeps_wallet{false};
-    feeestimate::Provenance provenance{feeestimate::Provenance::Unknown};
+    feeestimate::FeeSource feeSource{feeestimate::FeeSource::Unknown};
     int observed_target{0};
     bool operator==(const SendFeePreview&) const = default;
 };
@@ -44,9 +44,8 @@ struct FeeReadInput {
     std::shared_ptr<const std::set<COutPoint>> selected;
     int remainder_index{-1};
     bool custom_fee_enabled{false};
-    QString custom_fee_rate;
     std::shared_ptr<const senddraft::Snapshot> draft;
-    quint64 maximum_token{0};
+    quint64 maximum_id{0};
     feeestimate::Dependencies dependencies;
     std::optional<CAmount> custom_rate_per_kvb;
     bool eligible{true};

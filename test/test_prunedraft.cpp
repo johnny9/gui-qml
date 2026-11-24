@@ -17,9 +17,9 @@ bool Settle(ManualStartupExecution& transport, std::deque<std::function<void()>>
     for (int turn = 0; turn < 4096; ++turn) {
         transport.drain();
         if (gui.empty()) return transport.quiescent();
-        auto publication = std::move(gui.front());
+        auto callback = std::move(gui.front());
         gui.pop_front();
-        publication();
+        callback();
     }
     return false;
 }
@@ -45,7 +45,7 @@ private Q_SLOTS:
             QVERIFY(model.changePruneTargetText("0550"));
             QCOMPARE(model.pruneTargetText(), QStringLiteral("550"));
             QVERIFY(model.pending());
-            QVERIFY(transport.step(execution::Lane::Utility));
+            QVERIFY(transport.step(execution::Queue::Utility));
             QCOMPARE(model.pruneTargetText(), QStringLiteral("550"));
             QVERIFY(Settle(transport, gui));
             QCOMPARE(model.pruneTargetText(), QStringLiteral("0550"));
@@ -64,7 +64,7 @@ private Q_SLOTS:
             std::function<void(CoreSettingsModel::EffectResult)> complete;
             QmlCoreSettings::Values persisted;
             int admissions{0};
-            model.setEffectPort([&](const QmlCoreSettings::Change& change, auto, auto, auto done, auto) {
+            model.setEffectCallback([&](const QmlCoreSettings::Change& change, auto, auto, auto done, auto) {
                 if (!change.accepted) {
                     done(CoreSettingsModel::EffectResult{});
                     return;

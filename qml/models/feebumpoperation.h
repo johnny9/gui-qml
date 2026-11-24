@@ -18,7 +18,7 @@ class FeeBumpOperation : public QObject
 public:
     enum State { Idle, Preparing, NeedsConfirmation, Committing, Succeeded, Failed, Discarding, Uncertain, NeedsRevalidation, Closed };
     Q_ENUM(State)
-    enum WalletRecordState { WalletRecordUnknown, WalletRecordAbsentAtObservation, WalletRecordRecorded };
+    enum WalletRecordState { WalletRecordUnknown, WalletRecordNotFound, WalletRecordRecorded };
     Q_ENUM(WalletRecordState)
     enum WalletSubmissionState { WalletSubmissionUnknown, WalletSubmissionMempool, WalletSubmissionConfirmed,
                                  WalletSubmissionNotInMempool, WalletSubmissionConflicted, WalletSubmissionAbandoned };
@@ -27,8 +27,6 @@ public:
     Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
     Q_PROPERTY(QString oldFee READ oldFee NOTIFY resultChanged)
     Q_PROPERTY(QString newFee READ newFee NOTIFY resultChanged)
-    Q_PROPERTY(QString feeIncrease READ feeIncrease NOTIFY resultChanged)
-    Q_PROPERTY(QString oldTxid READ oldTxid NOTIFY resultChanged)
     Q_PROPERTY(QString newTxid READ newTxid NOTIFY resultChanged)
     Q_PROPERTY(WalletRecordState walletRecordState READ walletRecordState NOTIFY resultChanged)
     Q_PROPERTY(WalletSubmissionState walletSubmissionState READ walletSubmissionState NOTIFY resultChanged)
@@ -66,7 +64,7 @@ public:
     virtual void discard() = 0;
     //! Configuration the wallet forwards to every attempt.
     virtual void setDisplayUnit(int) {}
-    virtual void retryPublications() {}
+    virtual void retryUpdates() {}
     virtual void close() {}
 
 Q_SIGNALS:

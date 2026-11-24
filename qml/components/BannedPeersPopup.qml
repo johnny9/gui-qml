@@ -22,7 +22,7 @@ DialogPopup {
         }
     }
 
-    // Admission succeeds before the node applies the unban; report a late failure.
+    // The request is accepted before the node applies the unban; report a late failure.
     Connections {
         target: root.model
         function onUnbanFinished(success) {

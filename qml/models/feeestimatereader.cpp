@@ -47,7 +47,7 @@ execution::SubmitResult Reader::request(quint64 revision, FeeReadInput input)
         std::lock_guard lock{m_mutex};
         if (m_closed) return {{}, execution::Rejection::Closed};
         if (m_desired && revision <= m_desired->revision) return {{}, execution::Rejection::Invalid};
-        m_desired = Intent{revision, std::move(input)};
+        m_desired = Request{revision, std::move(input)};
     }
     return queueWake();
 }
@@ -71,7 +71,7 @@ execution::SubmitResult Reader::queueWake()
 }
 void Reader::rejected(QString message)
 {
-    std::optional<Intent> desired;
+    std::optional<Request> desired;
     {
         std::lock_guard lock{m_mutex};
         m_wake = false;
@@ -86,7 +86,7 @@ void Reader::rejected(QString message)
 }
 void Reader::consume()
 {
-    std::optional<Intent> desired;
+    std::optional<Request> desired;
     {
         std::lock_guard lock{m_mutex};
         m_wake = false;
@@ -116,11 +116,8 @@ void Reader::consume()
         drain = m_drain;
     }
     auto read = [self, drain, input = intent.input]() mutable {
-        // Core admission owns this captured observation independently of the
-        // facade. Closing prevents later work/publications; accepted work and
-        // its actual outcome still drain through the original owner.
         if (input.draft) {
-            const auto maximum = input.draft->positions.find(input.maximum_token);
+            const auto maximum = input.draft->positions.find(input.maximum_id);
             input.remainder_index = maximum == input.draft->positions.end() ? -1 : static_cast<int>(maximum->second);
             input.recipients.reserve(input.draft->recipients.size());
             for (const auto& recipient : input.draft->recipients) input.recipients.push_back({recipient.address.toStdString(), recipient.amount});
@@ -141,12 +138,12 @@ void Reader::consume()
         publish({intent.revision, intent.input.dependencies, Phase::Failed, std::move(failure), false});
     }
 }
-void Reader::complete(Intent intent, FeeReadResult result)
+void Reader::complete(Request intent, FeeReadResult result)
 {
     if (!m_active || m_active->revision != intent.revision) return;
     m_active.reset();
     m_completed = intent.revision;
-    std::optional<Intent> desired;
+    std::optional<Request> desired;
     {
         std::lock_guard lock{m_mutex};
         if (m_closed) return;
@@ -182,9 +179,6 @@ void Reader::complete(Intent intent, FeeReadResult result)
         if (result.message.isEmpty()) result.message = QStringLiteral("Fee estimation is unavailable. Choose Custom to enter a rate.");
     }
     if (desired->revision != intent.revision || desired->input.dependencies != intent.input.dependencies) {
-        // Preserve independently valid progress with its original provenance,
-        // explicitly stale. Unknown external wallet changes prevent promoting
-        // an earlier observation to fresh authority for a new request.
         if (result.error == Error::None) {
             m_retained_result = result;
             m_retained_dependencies = intent.input.dependencies;
@@ -207,7 +201,7 @@ void Reader::complete(Intent intent, FeeReadResult result)
     }
     publish({intent.revision, intent.input.dependencies, success ? Phase::Current : Phase::Failed, std::move(result), success, intent.input.dependencies, intent.revision});
 }
-void Reader::publish(Publication value)
+void Reader::publish(Snapshot value)
 {
     bool notify;
     {
@@ -218,7 +212,7 @@ void Reader::publish(Publication value)
     }
     if (notify) try { m_notify(); } catch (...) { std::lock_guard lock{m_mutex}; m_notified = false; }
 }
-std::optional<Publication> Reader::take()
+std::optional<Snapshot> Reader::take()
 {
     std::lock_guard lock{m_mutex};
     m_notified = false;
@@ -240,6 +234,6 @@ void Reader::close()
         m_desired.reset();
         drain = std::move(m_drain);
     }
-    drain.reset(); // Notification may reenter; never release it under the mailbox mutex.
+    drain.reset(); // Notification may reenter; never release it under the shared state mutex.
 }
 }

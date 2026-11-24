@@ -10,25 +10,25 @@ import "../../components"
 OnboardingView {
     id: root
     objectName: "walletCreationOutcomePage"
-    required property WalletOperationModel operation
+    required property WalletLifecycleOperation operation
     showNavigationBar: false
     usesSharedNavigation: true
     navigationBackEnabled: false
-    heading: operation.kind === WalletOperationModel.Create ? (operation.phase === WalletOperationModel.Uncertain ? qsTr("Check whether the wallet was created") : qsTr("Wallet creation needs attention")) : operation.errorTitle
+    heading: operation.kind === WalletLifecycleOperation.Create ? (operation.phase === WalletLifecycleOperation.Uncertain ? qsTr("Check whether the wallet was created") : qsTr("Wallet creation needs attention")) : operation.errorTitle
     subheading: operation.error.message
     showBackButton: false
     showCloseButton: false
-    primaryButtonText: operation.canReconcile ? qsTr("Check wallet status") : ""
-    primaryButtonEnabled: operation.canReconcile
+    primaryButtonText: operation.canRecheck ? qsTr("Check wallet status") : ""
+    primaryButtonEnabled: operation.canRecheck
     secondaryButtonText: qsTr("Done")
     secondaryButtonObjectName: "walletCreationOutcomeDoneButton"
     signal done()
-    signal openRequested(WalletQmlModel wallet)
-    onPrimaryClicked: operation.reconcile()
+    signal openRequested(WalletModel wallet)
+    onPrimaryClicked: operation.recheck()
     onSecondaryClicked: root.done()
     childView: ColumnLayout {
         LinkButton {
-            objectName: "walletOperationOpenOriginalResultButton"
+            objectName: "walletOperationOpenResultButton"
             Layout.fillWidth: true
             visible: root.operation.canOpenResult
             text: qsTr("Open the wallet")
@@ -45,7 +45,7 @@ OnboardingView {
                 id: resultWalletsRepeater
                 model: root.operation.resultWallets
                 delegate: LinkButton {
-                    required property WalletQmlModel modelData
+                    required property WalletModel modelData
                     width: resultWalletsColumn.width
                     text: qsTr("Open %1").arg(modelData.displayName)
                     visible: modelData !== root.operation.resultWallet
@@ -80,6 +80,6 @@ OnboardingView {
             horizontalAlignment: Text.AlignLeft
             wrapMode: Text.WordWrap
         }
-        WalletOperationWarnings { Layout.fillWidth: true; operation: root.operation }
+        WalletLifecycleOperationWarnings { Layout.fillWidth: true; operation: root.operation }
     }
 }

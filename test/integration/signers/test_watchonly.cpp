@@ -5,13 +5,13 @@
 #include <test/mocks/walletcreationtest.h>
 #include <test/mocks/sendtest.h>
 #include <test/mocks/preparationtest.h>
-#include <test/mocks/provisioningtest.h>
+#include <test/mocks/walletvalidationtest.h>
 #include <test/mocks/psbtactiontest.h>
 #include <test/integration/runner/test_cases.h>
 #include <test/integration/fixture/test_wallet.h>
 #include <qml/models/psbtqmlmodel.h>
 #include <qml/models/signertransaction.h>
-#include <qml/models/options_model.h>
+#include <qml/models/settingsmodel.h>
 #include <key_io.h>
 #include <pubkey.h>
 #include <rpc/util.h>
@@ -80,7 +80,7 @@ elif command == "enumerate":
     if state["error"]:
         print(json.dumps([{"fingerprint": state["fingerprint"], "error": state["error"]}]))
     else:
-        print(json.dumps([{"fingerprint": state["fingerprint"], "model": "R15 device"}]))
+        print(json.dumps([{"fingerprint": state["fingerprint"], "model": "Test signer device"}]))
 else:
     raise RuntimeError("Unexpected fixture command")
 )py"};
@@ -165,8 +165,8 @@ private Q_SLOTS:
     void commandLineSignerPreservesEffectiveConfiguration()
     {
         QFETCH(bool, conflict); QFETCH(bool, disabled);
-        if (conflict) qmltest::Call(m_app, &interfaces::Node::updateRwSetting, std::string{"signer"}, common::SettingsValue{std::string{"/missing/r15-persistent-override"}});
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController"); QVERIFY(controller);
+        if (conflict) qmltest::Call(m_app, &interfaces::Node::updateRwSetting, std::string{"signer"}, common::SettingsValue{std::string{"/missing/signer-persistent-override"}});
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
         controller->creation()->refreshSigners(); QTRY_VERIFY(!SignerPending(controller->creation()));
         QCOMPARE(controller->creation()->canCreateExternalSignerWallet(), !disabled);
         if (!disabled) {
@@ -175,12 +175,12 @@ private Q_SLOTS:
             QCOMPARE(result.find_value("signers").size(), size_t{1});
             QCOMPARE(result.find_value("signers")[0].find_value("fingerprint").get_str(), std::string{"00000001"});
         }
-        if (conflict) QCOMPARE(qmltest::Call(m_app, &interfaces::Node::getPersistentSetting, std::string{"signer"}).get_str(), std::string{"/missing/r15-persistent-override"});
+        if (conflict) QCOMPARE(qmltest::Call(m_app, &interfaces::Node::getPersistentSetting, std::string{"signer"}).get_str(), std::string{"/missing/signer-persistent-override"});
     }
     void actualSignerProcessPreservesErrorsAndRefreshesWithoutReentry()
     {
         SignerProcessFixture fixture;
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController"); QVERIFY(controller);
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
         auto* discovery = controller->creation()->signers(); QVERIFY(discovery); QTRY_VERIFY(discovery->configurationKnown());
         discovery->editPath(fixture.command()); QVERIFY(discovery->apply());
         QTRY_VERIFY(!discovery->pending()); QVERIFY2(discovery->fresh(), qPrintable(discovery->error().message));
@@ -193,11 +193,11 @@ private Q_SLOTS:
         QVERIFY(!discovery->error().message.contains("Check that the path is correct"));
         fixture.set(false, "00000001", {}); discovery->refresh(); QTRY_VERIFY(!discovery->pending());
         QVERIFY(discovery->fresh()); QCOMPARE(discovery->uniqueSignerId(), original); QCOMPARE(fixture.calls(), 3);
-        discovery->editPath("this-signer-executable-does-not-exist-r15"); QVERIFY(discovery->apply());
+        discovery->editPath("this-signer-executable-does-not-exist"); QVERIFY(discovery->apply());
         QTRY_VERIFY(!discovery->saving()); QCOMPARE(discovery->editError().code, SignerDiscoveryError::InvalidPath);
         QCOMPARE(discovery->effectivePath(), fixture.command()); QCOMPARE(fixture.calls(), 3);
-        auto* legacy = qmltest::Model<OptionsQmlModel>(m_app, "optionsModel"); QVERIFY(legacy);
-        legacy->setExternalSignerPath("another-missing-signer-executable-r15");
+        auto* legacy = qmltest::Model<SettingsModel>(m_app, "optionsModel"); QVERIFY(legacy);
+        legacy->setExternalSignerPath("another-missing-signer-executable");
         QTRY_VERIFY(!legacy->settingsPending()); QVERIFY(!legacy->settingsError().isEmpty());
         QCOMPARE(legacy->externalSignerPath(), discovery->effectivePath()); QCOMPARE(fixture.calls(), 3);
     }
@@ -205,14 +205,14 @@ private Q_SLOTS:
     {
         auto* first = qmltest::CreateWallet(m_app, "first-software"); QVERIFY(first);
         auto* second = qmltest::CreateWallet(m_app, "second-software"); QVERIFY(second);
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController"); QVERIFY(controller); QVERIFY(controller->selectWallet(first));
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller); QVERIFY(controller->selectWallet(first));
         auto* discovery = controller->creation()->signers(); QVERIFY(discovery); QTRY_VERIFY(discovery->configurationKnown());
         SignerProcessFixture fixture; fixture.set(true, "00000001", {});
         bool released{false}; const auto cleanup = qScopeGuard([&] { if (!released && QFileInfo::exists(fixture.entered)) fixture.release(); });
         discovery->editPath(fixture.command()); QVERIFY(discovery->apply());
         QTRY_VERIFY(QFileInfo::exists(fixture.entered)); QVERIFY(discovery->pending());
-        auto* catalog = qmltest::Model<WalletListModel>(m_app, "walletListModel"); QVERIFY(catalog);
-        catalog->refresh(); QTRY_VERIFY(!catalog->projectionPending()); QVERIFY(catalog->fresh());
+        auto* wallet_list = qmltest::Model<WalletListModel>(m_app, "walletListModel"); QVERIFY(wallet_list);
+        wallet_list->refresh(); QTRY_VERIFY(!wallet_list->updatePending()); QVERIFY(wallet_list->fresh());
         QVERIFY(qmltest::Click(m_app, "walletBadge")); QVERIFY(qmltest::WaitForVisible(m_app, "walletSelectPopup"));
         QVERIFY(qmltest::Click(m_app, "walletSelectItem_second_software"));
         QVERIFY(qmltest::WaitForWallet(m_app, second->name()));
@@ -232,14 +232,14 @@ private Q_SLOTS:
     {
         auto* first = qmltest::CreateWallet(m_app, "picker-first"); QVERIFY(first);
         auto* second = qmltest::CreateWallet(m_app, "picker-second"); QVERIFY(second);
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController"); QVERIFY(controller); QVERIFY(controller->selectWallet(first));
-        auto* options = qmltest::Model<OptionsQmlModel>(m_app, "optionsModel"); QVERIFY(options);
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller); QVERIFY(controller->selectWallet(first));
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel"); QVERIFY(options);
         SignerProcessFixture fixture; fixture.set(true, "00000001", {});
         bool released{false}; const auto cleanup = qScopeGuard([&] { if (!released && QFileInfo::exists(fixture.entered)) fixture.release(); });
         options->setExternalSignerPath(fixture.command()); QTRY_VERIFY(!options->settingsPending()); QVERIFY(options->settingsError().isEmpty());
         controller->creation()->refreshSigners(); QTRY_VERIFY(QFileInfo::exists(fixture.entered)); QVERIFY(SignerPending(controller->creation()));
-        auto* catalog = qmltest::Model<WalletListModel>(m_app, "walletListModel"); QVERIFY(catalog);
-        catalog->refresh(); QTRY_VERIFY(!catalog->projectionPending()); QVERIFY(catalog->fresh());
+        auto* wallet_list = qmltest::Model<WalletListModel>(m_app, "walletListModel"); QVERIFY(wallet_list);
+        wallet_list->refresh(); QTRY_VERIFY(!wallet_list->updatePending()); QVERIFY(wallet_list->fresh());
         QVERIFY(qmltest::Click(m_app, "walletBadge")); QVERIFY(qmltest::WaitForVisible(m_app, "walletSelectPopup"));
         QVERIFY(qmltest::Click(m_app, "walletSelectItem_picker_second")); QVERIFY(qmltest::WaitForWallet(m_app, second->name()));
         QCOMPARE(controller->selectedWallet(), second); QVERIFY(SignerPending(controller->creation()));
@@ -263,7 +263,7 @@ private Q_SLOTS:
         const auto family_a = ReadDescriptorFamily(m_app, keys_a->name()), family_b = ReadDescriptorFamily(m_app, keys_b->name());
         QVERIFY(family_a.strings != family_b.strings);
         QVERIFY2(family_a.fingerprint != family_b.fingerprint, "This fixture needs two distinct protocol hints; fingerprints are not assumed unique wallet/device identifiers.");
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController"); QVERIFY(controller);
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
         auto* discovery = controller->creation()->signers(); QVERIFY(discovery); QTRY_VERIFY(discovery->configurationKnown());
         SignerProcessFixture fixture; fixture.receive = family_a.receive; fixture.internal = family_a.internal;
         fixture.set(false, family_a.fingerprint, {}, scenario == 1 || scenario == 2);
@@ -275,7 +275,7 @@ private Q_SLOTS:
         // exists here to collect a JavaScript-owned editor after the flow.
         const std::unique_ptr<WalletCreationModel> editor{controller->creation()->newCreation()};
         QVERIFY(editor); editor->chooseKind(WalletCreationModel::ExternalSigner); editor->name()->edit("bound-operation");
-        QTRY_VERIFY(editor->canCreate()); auto* operation = editor->create({}, {}); QVERIFY(operation); QVERIFY(operation->acceptedForDelivery());
+        QTRY_VERIFY(editor->canCreate()); auto* operation = editor->create({}, {}); QVERIFY(operation); QVERIFY(operation->accepted());
         if (scenario == 1 || scenario == 2) {
             QTRY_VERIFY(QFileInfo::exists(fixture.entered));
             QFile entered{fixture.entered}; QVERIFY(entered.open(QIODevice::ReadOnly)); const auto captured = QJsonDocument::fromJson(entered.readAll()).object();
@@ -293,14 +293,14 @@ private Q_SLOTS:
             // Core throws after beginning creation. A test's independent
             // directory observation cannot turn that receipt into a known
             // successful/failed effect or authorize an automatic replay.
-            QVERIFY(artifact); QCOMPARE(operation->phase(), WalletOperationModel::Uncertain);
-            QCOMPARE(operation->result().effect, WalletOperationResult::PossibleEffect); QVERIFY(!operation->outcomeKnown());
+            QVERIFY(artifact); QCOMPARE(operation->phase(), WalletLifecycleOperation::Uncertain);
+            QCOMPARE(operation->result().effect, WalletLifecycleOperationResult::PossibleEffect); QVERIFY(!operation->outcomeKnown());
             QVERIFY(!operation->canRetry()); QVERIFY(operation->error().message.contains("may not have"));
             QVERIFY(operation->error().message.contains("wallet directory"));
             const auto loaded = qmltest::Rpc(m_app, "listwallets");
             for (const auto& name : loaded.getValues()) QVERIFY(name.get_str() != "bound-operation");
         } else {
-            QCOMPARE(operation->phase(), WalletOperationModel::Succeeded); auto* created = operation->resultWallet(); QVERIFY(created); QVERIFY(operation->canOpenResult());
+            QCOMPARE(operation->phase(), WalletLifecycleOperation::Succeeded); auto* created = operation->resultWallet(); QVERIFY(created); QVERIFY(operation->canOpenResult());
             const auto expected = scenario == 0 ? family_b.strings : family_a.strings;
             QCOMPARE(ReadDescriptorFamily(m_app, created->name()).strings, expected);
             if (scenario == 3) {
@@ -338,7 +338,7 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "createWalletReadyDoneButton"));
         auto* wallet = qmltest::WaitForWallet(m_app, "watchonly");
         QVERIFY(wallet);
-        QCOMPARE(wallet->keySchemeKind(), WalletQmlModel::KeyScheme::WatchOnly);
+        QCOMPARE(wallet->keySchemeKind(), WalletModel::KeyScheme::WatchOnly);
         QVERIFY(!wallet->canManagePassphrase());
         QVERIFY(!qmltest::Rpc(m_app, "getwalletinfo", {}, wallet->name()).find_value("private_keys_enabled").get_bool());
         // Keep one mature input and one immature reward without 99 unused rewards.
@@ -380,12 +380,12 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "sendTransactionReviewSaveButton"));
         QTRY_VERIFY(QFileInfo{path}.size() > 0);
         // The file can land before the save outcome is published; wait for it.
-        QTRY_COMPARE(wallet->psbtActionState(), WalletQmlModel::PsbtActionState::PsbtSaved);
+        QTRY_COMPARE(wallet->psbtActionState(), WalletModel::PsbtActionState::PsbtSaved);
         QCOMPARE(wallet->psbtSavedPath(), path);
         QVERIFY(!AwaitCommittedSend(*wallet));
         const auto broadcast = wallet->requestBroadcastCurrentTransaction();
         QVERIFY(AwaitPsbtAction(*wallet, broadcast));
-        QCOMPARE(wallet->psbtActionState(), WalletQmlModel::PsbtActionState::PsbtFailed);
+        QCOMPARE(wallet->psbtActionState(), WalletModel::PsbtActionState::PsbtFailed);
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
         PartiallySignedTransaction psbt{CMutableTransaction{}, /*version=*/2};
         QCOMPARE(PsbtQmlModel::LoadPsbtFromFile(path, psbt), QString{});
@@ -417,7 +417,7 @@ private Q_SLOTS:
         const auto underivable = QString::fromStdString(EncodeExtPubKey(key));
         QVERIFY(DecodeExtPubKey(underivable.toStdString()).pubkey.IsValid());
 
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController"); QVERIFY(controller);
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
         const QDir wallet_dir{QString::fromStdString(qmltest::Call(m_app, [](interfaces::Node* node) { return node->walletLoader().getWalletDir(); }))};
         const QString name{QStringLiteral("xpub-import-fails")};
         const auto path = wallet_dir.filePath(name);
@@ -427,13 +427,13 @@ private Q_SLOTS:
         editor->chooseKind(WalletCreationModel::WatchOnly);
         editor->name()->edit(name); editor->extendedPublicKey()->edit(underivable);
         QTRY_VERIFY(editor->canCreate());
-        auto* operation = editor->create({}, {}); QVERIFY(operation); QVERIFY(operation->acceptedForDelivery());
+        auto* operation = editor->create({}, {}); QVERIFY(operation); QVERIFY(operation->accepted());
         QTRY_VERIFY_WITH_TIMEOUT(operation->terminal(), 30'000);
 
         // The report: storage was created, setup did not finish, do not retry.
-        QCOMPARE(operation->phase(), WalletOperationModel::Partial);
+        QCOMPARE(operation->phase(), WalletLifecycleOperation::Partial);
         QVERIFY(operation->outcomeKnown());
-        QCOMPARE(operation->result().effect, WalletOperationResult::SetupIncomplete);
+        QCOMPARE(operation->result().effect, WalletLifecycleOperationResult::SetupIncomplete);
         QCOMPARE(operation->error().code, QStringLiteral("SetupIncomplete"));
         QVERIFY2(operation->error().message.contains("Failed to import descriptors"), qPrintable(operation->error().message));
         QVERIFY(!operation->error().recovery.isEmpty());
@@ -462,7 +462,7 @@ private Q_SLOTS:
 
     void invalidXpubDoesNotCreateWallet()
     {
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController");
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController");
         QVERIFY(controller);
         OutcomeSpy created{controller->creation(), OutcomeSpy::Kind::Created};
 
@@ -481,7 +481,7 @@ private Q_SLOTS:
         QVERIFY(!create_button->property("enabled").toBool());
 
         // Bypassing the UI guard must also fail cleanly.
-        const QPointer<WalletOperationModel> operation{controller->creation()->create(WalletCreationModel::WatchOnly, "invalid", "not an extended public key")}; QVERIFY(operation);
+        const QPointer<WalletLifecycleOperation> operation{controller->creation()->create(WalletCreationModel::WatchOnly, "invalid", "not an extended public key")}; QVERIFY(operation);
         QTRY_VERIFY(operation->terminal()); QVERIFY(!operation->errorText().isEmpty());
         QTRY_VERIFY(!controller->walletLoadInProgress());
         QCOMPARE(created.count(), 0);

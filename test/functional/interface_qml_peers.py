@@ -43,7 +43,7 @@ from qml_test_harness import (
 
 
 # ── Port allocation ───────────────────────────────────────────────────────────
-# Ports are laid out as consecutive pairs (P2P, RPC) per node, indexed from 0:
+# Callbacks are laid out as consecutive pairs (P2P, RPC) per node, indexed from 0:
 #   Node 0 (GUI):   P2P = base+0, RPC = base+1
 #   Node 1 (peer):  P2P = base+2, RPC = base+3
 #   Node 2 (peer2): P2P = base+4, RPC = base+5
@@ -539,19 +539,19 @@ def test_displayed_peer_id_search(gui, harness, node_id):
         gui.wait_for_property("peerListView", "model.searchText", text)
         # A visible delegate alone could still belong to the previous query.
         # Wait for this query's Domain projection before inspecting its rows.
-        gui.wait_for_property("peerListView", "model.projectionPending", False)
+        gui.wait_for_property("peerListView", "model.updatePending", False)
         gui.wait_for_property("peerListView", "model.count", expected_count)
 
     search(str(node_id), 1)
     gui.wait_for_property(f"peerListItem_{node_id}", "visible", True)
-    search("r39-no-connected-peer-matches", 0)
+    search("no-connected-peer-matches", 0)
     search(f"#{node_id}", 1)
     gui.wait_for_property(f"peerListItem_{node_id}", "visible", True)
     assert {peer["id"] for peer in harness.rpc_call("getpeerinfo")} == original_ids, \
         "Searching must not disconnect or replace a Core connection"
     gui.set_text("peerSearchField", "")
     gui.wait_for_property("peerListView", "model.searchText", "")
-    gui.wait_for_property("peerListView", "model.projectionPending", False)
+    gui.wait_for_property("peerListView", "model.updatePending", False)
 
 
 def run_displayed_peer_id_search():

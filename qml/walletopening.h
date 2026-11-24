@@ -5,7 +5,7 @@
 #ifndef BITCOIN_QML_WALLETOPENING_H
 #define BITCOIN_QML_WALLETOPENING_H
 
-#include <qml/sourceepoch.h>
+#include <qml/changecounter.h>
 
 #include <qml/execution.h>
 #include <qml/walletopeningstate.h>
@@ -50,8 +50,6 @@ struct NativeEvents {
     }
 };
 
-/** Shared application admission/observation fence. An accepted Action owns its
- * original permit; this fence never cancels that action or its outcome. */
 class ClosedFlag {
 public:
     ClosedFlag() = default;
@@ -83,13 +81,9 @@ struct Update {
     std::map<Txid, ChangeType> transactions;
     bool addresses{false}, status{false}, rescan{false}, unloaded{false}, failed{false};
     Phase phase{Phase::Open};
-    std::optional<Question> question;
+    std::optional<ClosePrompt> question;
 };
 
-/** One retained owner per opening. No Qt objects or private Core access.
- * Each application opening uses a Core queue on the shared executor, with
- * Utility retiring its original wallet and handlers.
- */
 class Session : public std::enable_shared_from_this<Session>
 {
 public:
@@ -118,22 +112,22 @@ public:
     // Leaves both handles in place if the opening cannot take ownership.
     Start start(std::unique_ptr<interfaces::Wallet>& wallet, std::unique_ptr<interfaces::Handler>& unload_handler);
     Start start(Source& source, std::unique_ptr<interfaces::Handler>& unload_handler);
-    // Retire a handoff that start did not acquire, before requesting stop.
-    void retireUnclaimed(Source& source, std::unique_ptr<interfaces::Handler>& unload_handler);
+    // Close a transfer that start did not acquire, before requesting stop.
+    void cleanupUnclaimed(Source& source, std::unique_ptr<interfaces::Handler>& unload_handler);
     // A counted public-interface borrower. The final interface and handler
-    // release runs on the retirement worker.
+    // release runs on the cleanup worker.
     std::shared_ptr<interfaces::Wallet> borrow() const;
     Opening identity() const { return m_identity; }
     std::shared_ptr<execution::SerialQueue> coreQueue() const { return m_core_queue; }
     std::shared_ptr<execution::SerialQueue> utilityQueue() const { return m_outcomes; }
     std::shared_ptr<execution::SerialQueue> cleanupQueue() const { return m_cleanup_queue; }
-    std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> observationPost(
-        execution::Lane lane = execution::Lane::Core);
+    std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> statusPost(
+        execution::Queue queue_kind = execution::Queue::Core);
     std::shared_ptr<std::atomic_bool> closedFlag() const { return m_closed; }
-    bool observationOpen() const { return !m_closed->load() && (!m_shutdown_gate || !m_shutdown_gate->load()) && (!m_native_events.unloaded || !m_native_events.unloaded->load()); }
-    bool available() const { return !m_actions_closed.load() && observationOpen(); }
+    bool updatesOpen() const { return !m_closed->load() && (!m_shutdown_gate || !m_shutdown_gate->load()) && (!m_native_events.unloaded || !m_native_events.unloaded->load()); }
+    bool available() const { return !m_actions_closed.load() && updatesOpen(); }
     void close();
-    bool admitAction();
+    bool acceptAction();
     class Action {
     public:
         ~Action();
@@ -146,40 +140,40 @@ public:
         const Opening m_identity;
         std::shared_ptr<Session> m_owner;
     };
-    // App-side admission/lifetime only, not a Core/RPC authorization lease.
+    // App-side start/lifetime only, not a Core/RPC authorization hold.
     std::shared_ptr<const Action> startAction();
     void requestClose();
-    void refreshMetadata() { ingress(4); }
+    void refreshMetadata() { enqueueEvent(4); }
     void retryNotifications() { scheduleRefresh(); }
-    execution::SubmitResult postDomain(std::function<void()> work, execution::WorkClass kind = execution::WorkClass::Observation);
+    execution::SubmitResult postDomain(std::function<void()> work, execution::WorkClass kind = execution::WorkClass::Read);
     execution::SubmitResult postDomainTask(std::shared_ptr<execution::Task> packet, execution::WorkClass kind);
     // Value work with a completion reports its outcome once accepted.
     template <typename Work, typename Done>
     execution::SubmitResult postDomain(Work work, Done done, std::function<void(std::exception_ptr)> failed,
-                                       execution::WorkClass kind = execution::WorkClass::Observation)
+                                       execution::WorkClass kind = execution::WorkClass::Read)
     {
         return postDomainTask(execution::MakeTask(std::move(work), std::move(done), std::move(failed)), kind);
     }
     // Value teardown runs on Utility and needs no GUI delivery.
-    execution::SubmitResult retireValues(std::function<void()> work);
+    execution::SubmitResult cleanupValues(std::function<void()> work);
     // Reserve value teardown before retaining a shared input. The returned
-    // lease gates cleanup through rejection/closure, without a GUI completion.
+    // hold gates cleanup through rejection/closure, without a GUI completion.
     std::shared_ptr<void> holdValues(std::function<void()> cleanup);
     uint64_t transactionRevision() const;
-    // Captured atomic facts only: no Session/Wallet lifetime or GUI Core read.
-    std::function<bool()> observationGuard() const;
+    // Captured atomic details only: no Session/Wallet lifetime or GUI Core read.
+    std::function<bool()> statusGuard() const;
     execution::SubmitResult planAction(const std::shared_ptr<const Action>& action,
                                     std::function<void()> work);
     using Transactions = std::function<void(uint64_t, std::map<Txid, ChangeType>, bool)>;
-    // Install the opening's backend receipt consumer, not a GUI subscription.
+    // Install the opening's backend result consumer, not a GUI subscription.
     // Its callback is invoked on Domain; it must retain only a weak owner.
     void onTransactions(Transactions consumer);
-    execution::SubmitResult setReceivePreference(std::string type, std::shared_ptr<const Action> original = {}, std::function<void(bool)> done = {});
+    execution::SubmitResult setReceivePreference(std::string type, std::shared_ptr<const Action> action = {}, std::function<void(bool)> done = {});
     // Native-only preference read; selecting a template never writes it.
     OutputType preferredReceiveType(interfaces::Wallet& wallet) const;
     uint64_t preferenceRevision() const { return m_preference_revision.load(); }
-    void answerClose(Question question, bool accept);
-    void retire(bool remove_wallet = false);
+    void answerClose(ClosePrompt question, bool accept);
+    void dispose(bool remove_wallet = false);
     //! Closes the opening and acknowledges native cleanup once it finishes.
     //! The callback enqueues delivery to the caller's owning thread.
     void stop(bool remove_wallet, Notify done);
@@ -201,7 +195,7 @@ public:
 
 
     template <typename Work, typename Done>
-    execution::SubmitResult read(Work work, Done done, std::function<void(std::exception_ptr)> failed = {}, execution::WorkClass kind = execution::WorkClass::Observation)
+    execution::SubmitResult read(Work work, Done done, std::function<void(std::exception_ptr)> failed = {}, execution::WorkClass kind = execution::WorkClass::Read)
     {
         if (kind == execution::WorkClass::Action) {
             const auto action = startAction();
@@ -221,7 +215,7 @@ private:
     interfaces::Wallet& nativeWallet() const;
     execution::SubmitResult postCore(std::shared_ptr<execution::Task> packet);
     Start startWith(const std::function<void(Resources&)>& acquire);
-    void ingress(int kind, const Txid& txid = {}, ChangeType change = CT_UPDATED);
+    void enqueueEvent(int kind, const Txid& txid = {}, ChangeType change = CT_UPDATED);
     void scheduleRefresh();
     void refreshed(Metadata metadata, Update events);
     void refreshFailed(bool transactions);
@@ -247,7 +241,7 @@ private:
     std::shared_ptr<Resources> m_resources;
     State m_state{m_identity}; // Shared command Domain only
     std::atomic<uint64_t> m_preference_revision{0};
-    std::atomic<uint64_t> m_consequences{0}; // transport admission, not Core authority
+    std::atomic<uint64_t> m_consequences{0}; // transport start, not Core source of truth
     std::atomic_bool m_transactions_pending{false}, m_drained{false};
     bool m_started{false};
     mutable std::mutex m_mutex;

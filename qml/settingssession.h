@@ -22,25 +22,25 @@ struct Cell {
         return intent == effectivesettings::Intent::RemoveOverride || (value == other.value && remembered == other.remembered);
     }
 };
-using Reducer = persistentedit::Editor<Cell,FIELDS>;
+using Editor = persistentedit::Editor<Cell,FIELDS>;
 struct Save {
-    Reducer::Attempt attempt;
+    Editor::Attempt attempt;
     effectivesettings::Snapshot original;
     effectivesettings::Batch batch;
     std::array<uint64_t,FIELDS> inputs;
 };
 struct SaveResult {
-    uint64_t token{0};
+    uint64_t attempt_id{0};
     bool present{false}, write_completed{false}, persisted{false}, known{true};
     QString error{};
     QString actual_values{};
 };
-/** Settings consumer of the shared editor. Run on Domain. Native ports supply
- * actual settings/write facts; this class has no Core, file, clock or QObject. */
+/** Settings consumer of the shared editor. Run on Domain. Callbacks supply
+ * actual settings/write details; this class has no Core, file, clock or QObject. */
 class Session {
 public:
-    Session(persistentedit::Identity identity,Reducer::Mask allowed);
-    const Reducer& editor() const { return m_editor; }
+    Session(persistentedit::Identity identity,Editor::Mask allowed);
+    const Editor& editor() const { return m_editor; }
     const effectivesettings::Snapshot& snapshot() const { return m_snapshot; }
     const SaveResult& result() const { return m_result; }
     const QString& error() const { return m_error; }
@@ -56,15 +56,15 @@ public:
     bool useConfiguration(effectivesettings::Key key);
     bool useValue(effectivesettings::Key key,effectivesettings::Value value);
     std::optional<Save> check();
-    bool validated(uint64_t token,bool valid,QString error={},std::map<effectivesettings::Key,QString> fields={});
+    bool validated(uint64_t attempt_id,bool valid,QString error={},std::map<effectivesettings::Key,QString> fields={});
     std::optional<Save> active() const { return m_active; }
-    bool finished(const effectivesettings::Result& result,bool causal_observation);
-    bool reconciled(const effectivesettings::Result& result);
+    bool finished(const effectivesettings::Result& result,bool post_write_read);
+    bool rechecked(const effectivesettings::Result& result);
     bool discard();
     bool requestClose();
-    bool answerClose(uint64_t token,persistentedit::CloseChoice choice);
+    bool answerClose(uint64_t attempt_id,persistentedit::CloseChoice choice);
     bool resolve(effectivesettings::Key key,bool keep_edit);
-    void retire();
+    void dispose();
     void clearFieldError(effectivesettings::Key key){m_fields.erase(key);m_error={};}
     bool needsRefresh() const { return m_needs_refresh; }
     void clearRefreshRequest() { m_needs_refresh=false; }
@@ -72,16 +72,16 @@ public:
 private:
     bool edit(effectivesettings::Key key,Cell cell,QString literal);
     bool acceptedKey(effectivesettings::Key key) const;
-    Reducer::Values Values(const effectivesettings::Snapshot& snapshot) const;
-    effectivesettings::Batch Batch(const Reducer::Attempt& attempt) const;
-    bool complete(const effectivesettings::Result& result,bool causal,bool reconcile);
+    Editor::Values Values(const effectivesettings::Snapshot& snapshot) const;
+    effectivesettings::Batch Batch(const Editor::Attempt& attempt) const;
+    bool complete(const effectivesettings::Result& result,bool causal,bool recheckState);
     void projectUntouchedLiterals();
-    Reducer m_editor;
-    const Reducer::Mask m_allowed;
+    Editor m_editor;
+    const Editor::Mask m_allowed;
     effectivesettings::Snapshot m_snapshot;
     std::array<QString,FIELDS> m_literals;
     std::array<uint64_t,FIELDS> m_inputs{};
-    uint64_t m_observation{0},m_next_input{0};
+    uint64_t m_observation_revision{0},m_next_input{0};
     bool m_fresh{false},m_needs_refresh{false};
     QString m_error;
     std::map<effectivesettings::Key,QString> m_fields;

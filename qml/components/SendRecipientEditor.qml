@@ -101,7 +101,7 @@ ColumnLayout {
         messageObjectName: "sendAmountStatusText"
         fieldSurface: true
         fieldFocused: amountField.field.activeFocus
-        errorText: root.recipient ? root.recipient.inputBudgetError || root.recipient.amountError : ""
+        errorText: root.recipient ? root.recipient.inputLimitError || root.recipient.amountError : ""
         //: Send-form action that fills the amount with the selected coins' total minus fees.
         //: Without a selection, it selects all available coins first.
         actionText: root.selectedCoins
@@ -122,7 +122,7 @@ ColumnLayout {
             unitToggleObjectName: "sendAmountUnitToggle"
             unitLabelObjectName: "sendAmountUnitLabel"
             amount: root.recipient ? root.recipient.amount : null
-            errorText: root.recipient ? root.recipient.inputBudgetError || root.recipient.amountError : ""
+            errorText: root.recipient ? root.recipient.inputLimitError || root.recipient.amountError : ""
             // An imported payment request replaces the amount; typing would be lost.
             readOnly: root.importPending
             interceptPaste: true
@@ -148,7 +148,7 @@ ColumnLayout {
         interceptPaste: true
         placeholderText: qsTr("Add a note for yourself")
         paymentUriRestoreText: root.recipient ? root.recipient.label : ""
-        errorText: root.recipient ? root.recipient.inputBudgetError : ""
+        errorText: root.recipient ? root.recipient.inputLimitError : ""
         onTextEdited: { if (root.recipient && !root.recipient.editPrivateNote(exactTextValid ? exactText : text)) noteField.field.syncFromModel(); root.edited() }
         onPaymentUriPasted: (text) => root.paymentUriPasted(BitcoinUri.PrivateNoteField, text)
     }

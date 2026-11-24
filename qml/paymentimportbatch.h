@@ -39,13 +39,13 @@ inline bool MatchesPaymentRequest(const senddraft::Recipient& current, const sen
 }
 
 /** Prepare the complete revisioned input batch on Domain. The target actor
- * guards its opening/draft revision and commits this value as one ledger entry;
+ * guards its opening/draft version and commits this value as one batch entry;
  * it then runs ordinary recipient validation and applies the existing explicit
  * Fixed/Maximum command where amount_changed is true. GUI projects the result.
  * No absent URI field can silently replace a private note or Maximum intent. */
 inline BatchResult PreparePaymentBatch(const senddraft::Recipient& current, const PaymentBatch& batch)
 {
-    if (!batch.recipient || current.token != batch.recipient) return {BatchStatus::Missing, {}, false, false};
+    if (!batch.recipient || current.recipient_id != batch.recipient) return {BatchStatus::Missing, {}, false, false};
     if (current.revision != batch.expected_revision || current.amount_intent_revision != batch.expected_amount_intent)
         return {BatchStatus::Stale, {}, false, false};
     const auto& request = batch.payment;

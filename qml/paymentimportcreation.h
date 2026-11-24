@@ -7,11 +7,11 @@
 #include <cstdint>
 
 namespace paymentimport {
-/** One pre-reserved factory call. This receipt accounts for Source admission,
- * independently of its QObject projection, parsing result or later effects.
- * An uncertain caller reads this same receipt; it never calls the factory again.
+/** One pre-reserved factory call. This result accounts for Source start,
+ * independently of its QObject snapshot, parsing result or later effects.
+ * An uncertain caller reads this same result; it never calls the factory again.
  */
-class CreationReceipt final {
+class CreationResult final {
 public:
     enum class State { Reserved, Creating, Accepted, NotAccepted };
     bool begin() {

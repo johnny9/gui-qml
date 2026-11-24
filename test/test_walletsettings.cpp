@@ -195,8 +195,8 @@ private Q_SLOTS:
             QCoreApplication::setApplicationName(application);
         });
         QSettings::setDefaultFormat(static_cast<QSettings::Format>(backend_format));
-        QCoreApplication::setOrganizationName("BitcoinCoreGuiQmlR14");
-        QCoreApplication::setOrganizationDomain("r42-reservations-" + QFileInfo(directory.path()).fileName() + ".invalid");
+        QCoreApplication::setOrganizationName("BitcoinCoreGuiQmlReservations");
+        QCoreApplication::setOrganizationDomain("reservations-" + QFileInfo(directory.path()).fileName() + ".invalid");
         QCoreApplication::setApplicationName("migration-" + QFileInfo(directory.path()).fileName());
         struct NamedWallet final : StubWallet { std::string getWalletName() override { return "./Ledger"; } } wallet;
         const auto storage = walletrequests::SettingsReservationStorage(QStringLiteral("Ledger"));
@@ -207,7 +207,7 @@ private Q_SLOTS:
         settings.sync();
         QCOMPARE(settings.status(), QSettings::NoError);
         QCOMPARE(storage.read(wallet, {}).address, QStringLiteral("legacy-address"));
-        QVERIFY(storage.read(wallet, "paid-address").retired);
+        QVERIFY(storage.read(wallet, "paid-address").disposed);
         QVERIFY(!settings.contains("walletSettings/v2/reservations/w4c6564676572"));
         QVERIFY(storage.write(wallet, "new-address"));
         settings.sync();
@@ -222,7 +222,7 @@ private Q_SLOTS:
         qInfo().noquote() << native_types;
         const auto paid_after_write = storage.read(wallet, "paid-address");
         QVERIFY2(paid_after_write.ok, qPrintable(native_types));
-        QVERIFY(paid_after_write.retired);
+        QVERIFY(paid_after_write.disposed);
         // Native settings may widen an integer and return a property-list
         // array as QVariantList. Preserve exact version/value semantics.
         for (const QVariant& version : {QVariant{2}, QVariant::fromValue<qlonglong>(2)}) {
@@ -234,7 +234,7 @@ private Q_SLOTS:
             settings.setValue("walletSettings/v2/reservations/w4c6564676572", native_shape);
             settings.sync();
             const auto retained = storage.read(wallet, "paid-address");
-            QVERIFY(retained.ok); QVERIFY(retained.retired);
+            QVERIFY(retained.ok); QVERIFY(retained.disposed);
             QCOMPARE(storage.read(wallet, {}).address, QStringLiteral("new-address"));
         }
         for (const QVariant& invalid_version : {QVariant{QStringLiteral("2")}, QVariant{2.0}, QVariant{true}}) {
@@ -259,7 +259,7 @@ private Q_SLOTS:
         QCOMPARE(storage.read(wallet, {}).address, QStringLiteral("new-address"));
         QVERIFY(storage.clear(wallet, "new-address"));
         QVERIFY(storage.read(wallet, {}).address.isEmpty());
-        QVERIFY(storage.read(wallet, "paid-address").retired);
+        QVERIFY(storage.read(wallet, "paid-address").disposed);
         settings.sync();
         QVERIFY(settings.value("receiveAddressTypes/./Ledger/address").toString().isEmpty());
         const auto committed = settings.value("walletSettings/v2/reservations/w4c6564676572");

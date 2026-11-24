@@ -5,7 +5,7 @@
 #include <qml/atomicsharedptr.h>
 #include <qml/models/blockclockmodel.h>
 #include <qml/models/blockclockhistory.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/retainedsnapshot.h>
 #include <algorithm>
 #include <QPointer>
@@ -19,30 +19,30 @@ struct BlockClockModel::Native {
     const std::shared_ptr<Wake> wake{std::make_shared<Wake>()};
     std::atomic<qint64> period{0};
     std::atomic<quint64> revision{0}, interest{0};
-    ownership::AtomicSharedPtr<const blockclock::Projection> published;
+    execution::AtomicSharedPtr<const blockclock::State> published;
     QList<qint64> timestamps;
     bool registered{false}, have_snapshot{false};
-    quint64 callback_token{0};
+    quint64 callback_id{0};
     quint64 next_serial{0}, captured_generation{0};
-    ~Native() { if (registered) history->clearChangedCallback(callback_token); }
+    ~Native() { if (registered) history->clearChangedCallback(callback_id); }
 };
 
-BlockClockModel::BlockClockModel(std::shared_ptr<BlockClockHistory> history, PresentationServices& services,
+BlockClockModel::BlockClockModel(std::shared_ptr<BlockClockHistory> history, UiServices& services,
                                  bool start_timer, CurrentTimeProvider current_time_provider, QObject* parent)
     : QObject{parent},
-      m_post{presentation::ReliablePost(services.ports().post)},
-      m_observation_post{services.observationPost()},
-      m_retire_value{services.valueRetirement()},
+      m_post{guithread::ReliablePost(services.callbacks().post)},
+      m_status_post{services.statusPost()},
+      m_cleanup_value{services.valueCleanup()},
       m_current_time_provider{std::move(current_time_provider)}, m_clock_timer{this}
 {
-    connect(&services, &PresentationServices::closed, this, &BlockClockModel::close);
+    connect(&services, &UiServices::closed, this, &BlockClockModel::close);
     if (services.isClosed()) {
         close();
         return;
     }
     if (!m_current_time_provider) m_current_time_provider = [] { return QDateTime::currentDateTime(); };
     if (!history) history = std::make_shared<BlockClockHistory>();
-    m_native = m_observation_post ? execution::RetainSnapshot<Native>(m_retire_value, [&] {
+    m_native = m_status_post ? execution::RetainSnapshot<Native>(m_cleanup_value, [&] {
         auto value = std::make_unique<Native>(); value->history = history; return value;
     }) : nullptr;
     if (!m_native) m_error = tr("Block history background services are unavailable.");
@@ -67,7 +67,7 @@ void BlockClockModel::stop()
 void BlockClockModel::close()
 {
     stop();
-    m_projection.reset(); m_native.reset();
+    m_snapshot.reset(); m_native.reset();
 }
 qint64 BlockClockModel::PeriodStartFor(const QDateTime& current_time)
 {
@@ -109,14 +109,14 @@ void BlockClockModel::refreshHistory()
         const auto state = m_native;
         const auto wake = state->wake;
         const auto post = m_post;
-        m_query = std::make_shared<execution::SnapshotQuery<blockclock::Snapshot>>([state, wake, observer, post, retire = m_retire_value] {
+        m_query = std::make_shared<execution::SnapshotQuery<blockclock::Snapshot>>([state, wake, observer, post, dispose = m_cleanup_value] {
                 if (wake->closed.load()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
                 const auto revision = state->revision.load();
                 const auto period = state->period.load();
                 const auto interest = state->interest.load();
                 try {
                     if (!state->registered) {
-                        state->callback_token = state->history->installChangedCallback([wake, observer, post] {
+                        state->callback_id = state->history->installChangedCallback([wake, observer, post] {
                             if (wake->closed.load() || wake->pending.exchange(true)) return;
                             try { post([wake, observer] {
                                 wake->pending.store(false);
@@ -131,11 +131,11 @@ void BlockClockModel::refreshHistory()
                     state->history->applyRequestedRetention();
                     if (auto snapshot = state->history->takeSnapshotWithGeneration(!state->have_snapshot)) { state->timestamps = std::move(snapshot->first); state->captured_generation = snapshot->second; state->have_snapshot = true; }
                     const auto previous = state->published.load();
-                    auto frame = execution::RetainSnapshot<blockclock::Projection>(retire, [&] {
-                        auto value = std::make_unique<blockclock::Projection>();
+                    auto frame = execution::RetainSnapshot<blockclock::State>(dispose, [&] {
+                        auto value = std::make_unique<blockclock::State>();
                         const auto count = std::count_if(state->timestamps.cbegin(), state->timestamps.cend(), [period](auto timestamp) { return timestamp >= period && timestamp < period + PERIOD_SECONDS; });
                         const auto bytes = size_t(count) * sizeof(qreal);
-                        if (bytes > 8 * 1024 * 1024) throw std::length_error("Block history presentation is too large");
+                        if (bytes > 8 * 1024 * 1024) throw std::length_error("Block history display is too large");
                         value->fractions.reserve(count);
                         value->period = period; value->revision = revision; value->interest = interest;
                         value->history_generation = state->captured_generation;
@@ -146,14 +146,14 @@ void BlockClockModel::refreshHistory()
                         value->changed = previous ? previous->fractions != value->fractions : !value->fractions.empty();
                         return value;
                     });
-                    if (!frame) throw std::runtime_error("Block history projection retention unavailable");
+                    if (!frame) throw std::runtime_error("Block history snapshot retention unavailable");
                     return blockclock::Snapshot{std::move(frame)};
                 } catch (...) {
-                    auto failed = std::make_shared<blockclock::Projection>(); failed->failed = true; failed->revision = revision; failed->period = period;
+                    auto failed = std::make_shared<blockclock::State>(); failed->failed = true; failed->revision = revision; failed->period = period;
                     failed->interest = interest;
                     return blockclock::Snapshot{std::move(failed)};
                 }
-            }, [observer, post] { post([observer] { if (observer) observer->publishHistory(); }); }, m_observation_post);
+            }, [observer, post] { post([observer] { if (observer) observer->publishHistory(); }); }, m_status_post);
     }
     const bool changed = !std::exchange(m_pending, true);
     m_native->interest.fetch_add(1);
@@ -173,9 +173,9 @@ void BlockClockModel::publishHistory()
     if (frame->revision != m_revision || frame->period != m_period_start || frame->interest != m_native->interest.load()) return;
     if (frame->failed) { m_pending = false; m_error = tr("Block history could not be loaded. Try again in a moment."); Q_EMIT historyStateChanged(); return; }
     if (frame->history_generation != m_native->history->generation()) { m_query->request(); return; }
-    if (frame->previous_serial != (m_projection ? m_projection->serial : 0)) { m_query->request(); return; }
-    const bool source_changed = frame->changed || !m_projection || m_projection->period != frame->period;
-    m_projection = frame; m_native->published.store(frame); m_pending = false; m_error.clear();
+    if (frame->previous_serial != (m_snapshot ? m_snapshot->serial : 0)) { m_query->request(); return; }
+    const bool source_changed = frame->changed || !m_snapshot || m_snapshot->period != frame->period;
+    m_snapshot = frame; m_native->published.store(frame); m_pending = false; m_error.clear();
     const QPointer<BlockClockModel> observer{this};
     if (source_changed) { Q_EMIT blockSnapshotChanged(); if (!observer || m_stopped) return; }
     if (frame->changed) { Q_EMIT blockTimeFractionsChanged(); if (!observer || m_stopped) return; }

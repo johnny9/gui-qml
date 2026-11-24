@@ -16,7 +16,7 @@
 #include <limits>
 #include <stdexcept>
 namespace {
-using execution::Lane;
+using execution::Queue;
 
 struct PolicyFixture {
     ManualStartupExecution worker;
@@ -43,22 +43,22 @@ struct PolicyFixture {
     }
 };
 FeeReadInput Input(CAmount amount) { FeeReadInput value; value.recipients.push_back({"captured", amount}); value.dependencies = {quint64(amount), 2, 3, 4, 5}; return value; }
-FeeReadResult Estimate(CAmount fee = 700) { FeeReadResult value; value.estimates.insert(6, SendFeePreview{fee, 1, 2500, {}, false, feeestimate::Provenance::Estimated, 6}); return value; }
+FeeReadResult Estimate(CAmount fee = 700) { FeeReadResult value; value.estimates.insert(6, SendFeePreview{fee, 1, 2500, {}, false, feeestimate::FeeSource::Estimated, 6}); return value; }
 struct ReaderQueues {
     std::deque<std::function<void()>> effects, outcomes;
-    std::optional<Lane> reject_next;
+    std::optional<Queue> reject_next;
     size_t core_submissions{0};
-    execution::Executor executor{[this](Lane lane, execution::UtilityWorker, std::function<void()> work) {
-        if (reject_next == lane) {
+    execution::Executor executor{[this](Queue queue_kind, execution::UtilityWorker, std::function<void()> work) {
+        if (reject_next == queue_kind) {
             reject_next.reset();
             return false;
         }
-        if (lane == Lane::Core) ++core_submissions;
-        (lane == Lane::Core ? effects : outcomes).push_back(std::move(work));
+        if (queue_kind == Queue::Core) ++core_submissions;
+        (queue_kind == Queue::Core ? effects : outcomes).push_back(std::move(work));
         return true;
     }};
-    std::shared_ptr<execution::SerialQueue> core{std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Core))};
-    std::shared_ptr<execution::SerialQueue> utility{std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility))};
+    std::shared_ptr<execution::SerialQueue> core{std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core))};
+    std::shared_ptr<execution::SerialQueue> utility{std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility))};
 
     static bool step(std::deque<std::function<void()>>& queue)
     {
@@ -94,8 +94,8 @@ private Q_SLOTS:
     void manualRateSurvivesReselectionAndObservedDefaults() {
         PolicyFixture f; f.model.chooseCustom(); f.finish(); QCOMPARE(f.model.customRate()->text(), QStringLiteral("1.000"));
         f.model.customRate()->edit("17"); f.finish(); QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
-        const auto revision = f.model.revision(); f.model.chooseCustom(); f.model.chooseCustomTarget(6);
-        QCOMPARE(f.model.revision(), revision); QVERIFY(f.worker.quiescent());
+        const auto revision = f.model.version(); f.model.chooseCustom(); f.model.chooseCustomTarget(6);
+        QCOMPARE(f.model.version(), revision); QVERIFY(f.worker.quiescent());
         f.model.observe(100, {{2, 2000}, {3, 2000}, {4, 2000}, {6, 2000}, {10, 2000}, {25, 2000}, {50, 2000}}); f.finish();
         QCOMPARE(f.model.customRate()->text(), QStringLiteral("17")); QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
         f.model.choosePreset(2); f.finish(); QCOMPARE(f.model.mode(), FeeSelectionModel::Automatic);
@@ -104,25 +104,25 @@ private Q_SLOTS:
     void customActivationNormalizesTheTargetOnDomain()
     {
         PolicyFixture f; f.model.captureTarget(42); f.finish(); QCOMPARE(f.model.targetBlocks(), 42);
-        f.model.chooseCustom(); QVERIFY(f.model.policyPending()); QCOMPARE(f.model.targetBlocks(), 42);
+        f.model.chooseCustom(); QVERIFY(f.model.selectionPending()); QCOMPARE(f.model.targetBlocks(), 42);
         f.finish(); QCOMPARE(f.model.targetBlocks(), 50); QCOMPARE(f.model.targetIndex(), 6);
         QCOMPARE(f.model.customRate()->text(), QStringLiteral("1.000"));
     }
     void defaultPendingDoesNotDisableExplicitRateValidation()
     {
-        PolicyFixture f; f.model.chooseCustom(); QVERIFY(f.model.customDefaultPending()); QVERIFY(f.model.policyPending());
-        f.model.customRate()->edit("17"); QVERIFY(!f.model.customDefaultPending()); QVERIFY(f.model.policyPending());
+        PolicyFixture f; f.model.chooseCustom(); QVERIFY(f.model.customDefaultPending()); QVERIFY(f.model.selectionPending());
+        f.model.customRate()->edit("17"); QVERIFY(!f.model.customDefaultPending()); QVERIFY(f.model.selectionPending());
         f.finish(); QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
-        f.model.observe(1000, {{2, 2000}, {6, 2000}}); QVERIFY(f.model.policyPending()); QVERIFY(!f.model.customDefaultPending());
+        f.model.observe(1000, {{2, 2000}, {6, 2000}}); QVERIFY(f.model.selectionPending()); QVERIFY(!f.model.customDefaultPending());
         f.finish(); QCOMPARE(f.model.customRate()->text(), QStringLiteral("17"));
     }
     void lateTargetDefaultCannotOverwriteManualRate() {
         PolicyFixture f;
         f.model.chooseCustomTarget(3);
-        QVERIFY(f.worker.step(Lane::Utility));
+        QVERIFY(f.worker.step(Queue::Utility));
         QVERIFY(!f.gui.empty());
         f.model.customRate()->edit("17"); f.publish(); QCOMPARE(f.model.customRate()->text(), QStringLiteral("17"));
-        QVERIFY(f.model.policyPending()); f.finish(); QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
+        QVERIFY(f.model.selectionPending()); f.finish(); QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
         QCOMPARE(f.worker.coreSubmissions(), size_t{0});
         QVERIFY(f.worker.quiescent());
     }
@@ -135,7 +135,7 @@ private Q_SLOTS:
         QTest::newRow("zero") << QStringLiteral("0") << qint64{-1};
         QTest::newRow("below-minimum") << QStringLiteral("0.099") << qint64{-1};
         QTest::newRow("negative") << QStringLiteral("-1") << qint64{-1};
-        QTest::newRow("original265-wrap-window") << QStringLiteral("18446744073709552") << qint64{-1};
+        QTest::newRow("uint64-wrap-window") << QStringLiteral("18446744073709552") << qint64{-1};
         QTest::newRow("maximum-exact") << QStringLiteral("9223372036854775.807") << std::numeric_limits<qint64>::max();
         QTest::newRow("scaled-sum-overflow") << QStringLiteral("9223372036854775.808") << qint64{-1};
         QTest::newRow("scaled-whole-overflow") << QStringLiteral("9223372036854776") << qint64{-1};
@@ -148,7 +148,7 @@ private Q_SLOTS:
     void exactRateTransport() {
         QFETCH(QString, text); QFETCH(qint64, rate); PolicyFixture f;
         f.model.chooseCustom(); f.finish(); f.model.customRate()->edit(text);
-        QVERIFY(f.model.policyPending()); QVERIFY(!f.model.ratePerKvB()); f.finish();
+        QVERIFY(f.model.selectionPending()); QVERIFY(!f.model.ratePerKvB()); f.finish();
         QCOMPARE(f.model.customRate()->text(), text.left(33));
         QCOMPARE(f.model.customRate()->valid(), rate >= 0);
         if (rate >= 0) QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{rate});
@@ -158,11 +158,11 @@ private Q_SLOTS:
     {
         PolicyFixture f; f.model.chooseCustom(); f.finish(); f.worker.reject_utility = true;
         f.model.customRate()->edit("17"); f.finish(); QVERIFY(!f.model.customRate()->valid());
-        QVERIFY(!f.model.customRate()->error().isEmpty()); QVERIFY(!f.model.policyPending());
-        const auto intent = f.model.revision(); f.model.chooseCustom(); f.model.customRate()->edit("17");
+        QVERIFY(!f.model.customRate()->error().isEmpty()); QVERIFY(!f.model.selectionPending());
+        const auto intent = f.model.version(); f.model.chooseCustom(); f.model.customRate()->edit("17");
         QVERIFY(f.worker.quiescent()); QVERIFY(!f.model.customRate()->valid());
-        f.model.refresh(); QVERIFY(f.model.policyPending()); f.finish();
-        QCOMPARE(f.model.revision(), intent); QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
+        f.model.refresh(); QVERIFY(f.model.selectionPending()); f.finish();
+        QCOMPARE(f.model.version(), intent); QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
     }
     void failedEstimateRetainsVisibleStaleDataWithoutAuthority() {
         PolicyFixture f; f.model.publishEstimate(feeestimate::Phase::Current, Estimate(), true, {1, 2, 3, 4, 5});
@@ -173,18 +173,18 @@ private Q_SLOTS:
         f.model.publishEstimate(feeestimate::Phase::Failed, std::move(failed), false);
         QVERIFY(!f.model.estimateFresh()); QCOMPARE(f.model.estimatedFeeSatoshi(), qint64{700});
         QCOMPARE(f.model.errorText(), QStringLiteral("original backend cause")); QVERIFY(!f.model.selectedPreview());
-        QCOMPARE(f.model.estimateDraftRevision(), QStringLiteral("1"));
+        QCOMPARE(f.model.estimateDraftVersion(), QStringLiteral("1"));
     }
     void partialFailureRetainsSelectedPreviousData()
     {
         PolicyFixture f; f.model.choosePreset(2); f.finish();
-        auto first = Estimate(); first.estimates.insert(2, SendFeePreview{700, 1, 2500, {}, false, feeestimate::Provenance::Estimated, 2});
+        auto first = Estimate(); first.estimates.insert(2, SendFeePreview{700, 1, 2500, {}, false, feeestimate::FeeSource::Estimated, 2});
         f.model.publishEstimate(feeestimate::Phase::Current, first, true, {1, 2, 3, 4, 5});
         FeeReadResult partial; partial.estimates.insert(6, SendFeePreview{600, 1, 2000, {}, false}); partial.errors.insert(2, "Original priority fee limit.");
         f.model.publishEstimate(feeestimate::Phase::Current, partial, true, {2, 2, 3, 4, 5});
         QCOMPARE(f.model.estimateState(), FeeSelectionModel::Failed); QCOMPARE(f.model.error(), FeeSelectionModel::Unavailable);
         QVERIFY(!f.model.selectedPreview()); QVERIFY(f.model.hasPreviousEstimate()); QCOMPARE(f.model.estimatedFeeSatoshi(), qint64{700});
-        QCOMPARE(f.model.estimateDraftRevision(), QStringLiteral("1")); QCOMPARE(f.model.errorText(), QStringLiteral("Original priority fee limit."));
+        QCOMPARE(f.model.estimateDraftVersion(), QStringLiteral("1")); QCOMPARE(f.model.errorText(), QStringLiteral("Original priority fee limit."));
     }
     void readerPartialFailureCannotReplaceTheLastSelectedSuccess()
     {
@@ -195,7 +195,7 @@ private Q_SLOTS:
             else { value.estimates.insert(6, SendFeePreview{600, 1, 2000, {}, false}); value.errors.insert(2, "Original priority fee limit."); }
             return value;
         }, [] {});
-        const auto retire = qScopeGuard([&] { reader->close(); queues.drain(); });
+        const auto dispose = qScopeGuard([&] { reader->close(); queues.drain(); });
         auto first = Input(1); first.coin_control.m_confirm_target = 2;
         QVERIFY(reader->request(1, first)); queues.drain(); const auto good = reader->take(); QVERIFY(good && good->fresh);
         auto second = Input(2); second.coin_control.m_confirm_target = 2;
@@ -238,8 +238,8 @@ private Q_SLOTS:
         QTest::addColumn<bool>("domain"); QTest::newRow("Domain") << true; QTest::newRow("Core") << false;
     }
     void rejectedAdmissionHasNoEffectAndCanRecover() {
-        QFETCH(bool, domain); ReaderFixture f; f.queues.reject_next = domain ? Lane::Utility : Lane::Core;
-        const auto admitted = f.reader->request(1, Input(1)); QCOMPARE(bool(admitted), !domain); f.queues.drain();
+        QFETCH(bool, domain); ReaderFixture f; f.queues.reject_next = domain ? Queue::Utility : Queue::Core;
+        const auto started = f.reader->request(1, Input(1)); QCOMPARE(bool(started), !domain); f.queues.drain();
         QVERIFY(f.effects.empty()); const auto failed = f.reader->take(); QVERIFY(failed);
         QCOMPARE(failed->phase, feeestimate::Phase::Failed); QCOMPARE(failed->result.error, feeestimate::Error::Rejected);
         QVERIFY(f.queues.quiescent()); QVERIFY(f.reader->request(2, Input(2))); f.queues.drain();
@@ -271,7 +271,7 @@ private Q_SLOTS:
             if (kind == 3) preview.inputs = -1;
             return result;
         }, [] {});
-        const auto retire = qScopeGuard([&] { reader->close(); queues.drain(); });
+        const auto dispose = qScopeGuard([&] { reader->close(); queues.drain(); });
         QVERIFY(reader->request(1, Input(1))); queues.drain(); const auto result = reader->take(); QVERIFY(result);
         QCOMPARE(result->phase, feeestimate::Phase::Failed); QCOMPARE(result->result.error, feeestimate::Error::Invalid); QVERIFY(!result->fresh);
         reader->close(); queues.drain(); QVERIFY(queues.quiescent());
@@ -306,22 +306,22 @@ private Q_SLOTS:
     }
     void equalRatesDoNotInventEstimatorProvenance_data() {
         QTest::addColumn<int>("source");
-        QTest::newRow("actual-fallback") << int(feeestimate::Provenance::Fallback);
-        QTest::newRow("actual-estimator-same-rate") << int(feeestimate::Provenance::Estimated);
-        QTest::newRow("static-same-rate") << int(feeestimate::Provenance::Static);
+        QTest::newRow("actual-fallback") << int(feeestimate::FeeSource::Fallback);
+        QTest::newRow("actual-estimator-same-rate") << int(feeestimate::FeeSource::Estimated);
+        QTest::newRow("static-same-rate") << int(feeestimate::FeeSource::Static);
     }
     void equalRatesDoNotInventEstimatorProvenance() {
         QFETCH(int, source); PolicyFixture f; auto result = Estimate();
-        auto& selected = result.estimates[6]; selected.provenance = static_cast<feeestimate::Provenance>(source); selected.observed_target = source == int(feeestimate::Provenance::Estimated) ? 6 : 0;
+        auto& selected = result.estimates[6]; selected.feeSource = static_cast<feeestimate::FeeSource>(source); selected.observed_target = source == int(feeestimate::FeeSource::Estimated) ? 6 : 0;
         result.estimates.insert(2, selected); result.estimates.insert(10, selected);
         f.model.publishEstimate(feeestimate::Phase::Current, result, true);
-        QCOMPARE(f.model.provenance(), static_cast<FeeSelectionModel::Provenance>(source));
-        QCOMPARE(f.model.hasEstimatorTarget(), source == int(feeestimate::Provenance::Estimated));
+        QCOMPARE(f.model.feeSource(), static_cast<FeeSelectionModel::FeeSource>(source));
+        QCOMPARE(f.model.hasEstimatorTarget(), source == int(feeestimate::FeeSource::Estimated));
         QCOMPARE(f.model.estimatedRate(), QStringLiteral("2.500"));
     }
     void stoppedPolicyCannotPublishHeldValidation() {
         PolicyFixture f; f.model.chooseCustomTarget(3); f.worker.drain();
-        QSignalSpy changes{&f.model, &FeeSelectionModel::policyChanged}; f.model.close();
+        QSignalSpy changes{&f.model, &FeeSelectionModel::selectionChanged}; f.model.close();
         f.publish(); QCOMPARE(changes.size(), 0); QVERIFY(!f.model.ratePerKvB());
         QCOMPARE(f.model.estimateState(), FeeSelectionModel::Stopping);
         QVERIFY(f.worker.quiescent()); f.model.finishStop(); QCOMPARE(f.model.estimateState(), FeeSelectionModel::Stopped);
@@ -344,13 +344,13 @@ private Q_SLOTS:
             std::atomic<QThread*> drained_on{nullptr};
         };
         const auto state = std::make_shared<State>();
-        QObject receiver; QThread* native_thread{nullptr}; std::optional<feeestimate::Publication> result;
+        QObject receiver; QThread* native_thread{nullptr}; std::optional<feeestimate::Snapshot> result;
         std::shared_ptr<feeestimate::Reader> reader;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
         // Drain Core with the outcome queue available, including on assertion failure.
-        const auto retire = qScopeGuard([&] {
+        const auto dispose = qScopeGuard([&] {
             state->release.release();
             if (reader) reader->close();
             const auto drained = std::make_shared<std::atomic_bool>(false);

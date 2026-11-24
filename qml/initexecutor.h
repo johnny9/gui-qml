@@ -6,7 +6,7 @@
 
 #include <interfaces/node.h>
 #include <qml/executor.h>
-#include <qml/nodelifecycleworker.h>
+#include <qml/nodelifecycleservice.h>
 #include <atomic>
 #include <exception>
 #include <functional>
@@ -15,16 +15,12 @@
 #include <QObject>
 
 namespace interfaces { class Handler; }
-/** Qt projection and native adapter for the node lifecycle.
+/** Qt snapshot and native wrapper for the node lifecycle.
  * Node outlives the physical worker drain; GUI never joins or calls Core. */
 class QmlInitExecutor : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(nodelifecycle::Phase phase READ phase NOTIFY phaseChanged)
-    Q_PROPERTY(bool acceptingRequests READ acceptingRequests NOTIFY acceptingRequestsChanged)
-    Q_PROPERTY(bool initializationAttempted READ initializationAttempted NOTIFY initializationChanged)
-    Q_PROPERTY(bool initializationSucceeded READ initializationSucceeded NOTIFY initializationChanged)
-    Q_PROPERTY(bool initializationCancelled READ initializationCancelled NOTIFY initializationChanged)
 public:
     enum class StartupOutcome { Ready, Failed, Cancelled, Uncertain };
     using StartupOutcomePort=std::function<void(StartupOutcome)>;
@@ -37,7 +33,7 @@ public:
     ~QmlInitExecutor() override;
     nodelifecycle::Phase phase() const { return m_phase; }
     // Constructed/Initializing may accept bounded intents for later readiness.
-    // A stop/failure closes ingress immediately; it never reopens this owner.
+    // A stop/failure stops accepting new requests immediately; this service is never reopened.
     bool acceptingRequests() const { return !m_closed->load(); }
     std::shared_ptr<const std::atomic_bool> closedFlag() const { return m_closed; }
     const std::optional<nodelifecycle::NativeInitialization>& initializationOutcome() const { return m_initialization; }
@@ -56,9 +52,8 @@ Q_SIGNALS:
     void runawayException(const QString& message);
     void phaseChanged();
     void acceptingRequestsChanged();
-    void initializationChanged();
 private:
-    void publish(nodelifecycle::Projection projection);
+    void publish(nodelifecycle::Snapshot snapshot);
     void handleRunawayException(const QString& message);
     void diagnosticTransportFailed();
     void joinWorker();
@@ -67,12 +62,12 @@ private:
     std::shared_ptr<std::atomic_bool> m_diagnostic_loss,m_lifecycle_failed;
     const std::shared_ptr<std::atomic_bool> m_closed{std::make_shared<std::atomic_bool>(false)};
     std::thread m_thread;
-    std::unique_ptr<nodelifecycle::Driver> m_driver;
+    std::unique_ptr<nodelifecycle::Service> m_service;
     nodelifecycle::Phase m_phase{nodelifecycle::Phase::Constructed};
     std::optional<nodelifecycle::NativeInitialization> m_initialization;
-    // Ingress idempotence and physical-delivery receipts, never Core outcomes.
+    // Incoming idempotence and physical-delivery results, never Core outcomes.
     bool m_initialize_requested{false},m_interrupt_requested{false},m_shutdown_requested{false};
     bool m_app_shutdown_complete{false},m_shutdown_result_emitted{false},m_runaway_exception{false};
-    bool m_accepting_projection{true};
+    bool m_accepting_snapshot{true};
 };
 #endif // BITCOIN_QML_INITEXECUTOR_H

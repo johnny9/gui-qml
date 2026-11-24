@@ -6,7 +6,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import org.bitcoincore.qt 1.0
 
-// Virtualized presentation over bounded, background-projected text chunks.
+// Virtualized UI over bounded, background-formatted text chunks.
 // Search reads immutable model data, including rows with no live delegate.
 Item {
     id: root
@@ -40,10 +40,10 @@ Item {
     property color selectionColor:    Theme.color.selection
     property color selectedTextColor: Theme.color.selectedText
     property string searchText: ""
-    readonly property int searchResultCount: projection.searchResultCount
-    readonly property int currentSearchResultIndex: projection.currentSearchResultIndex
-    readonly property bool searchBusy: projection.searchBusy
-    readonly property bool searchLimited: projection.searchLimited
+    readonly property int searchResultCount: outputModel.searchResultCount
+    readonly property int currentSearchResultIndex: outputModel.currentSearchResultIndex
+    readonly property bool searchBusy: outputModel.searchBusy
+    readonly property bool searchLimited: outputModel.searchLimited
     property bool _followingTail: true
 
     // ── Layout metrics ───────────────────────────────────────────────────
@@ -76,34 +76,34 @@ Item {
     readonly property bool atBottom: outputList.atYEnd
     readonly property bool atTop: outputList.atYBeginning
     readonly property real contentY: outputList.contentY
-    readonly property int count: projection.count
+    readonly property int count: outputModel.count
     readonly property int instantiatedRowCount: outputList.contentItem.children.length
 
-    function copyAll() { projection.copyAll() }
+    function copyAll() { outputModel.copyAll() }
     signal copyFinished(bool copied)
     function scrollToBottom() {
         _followingTail = true
         outputList.forcePositionAtEnd()
     }
     function scrollToTop() { _followingTail = false; outputList.positionViewAtBeginning() }
-    function showNextSearchResult() { projection.nextSearchResult() }
-    function showPreviousSearchResult() { projection.previousSearchResult() }
+    function showNextSearchResult() { outputModel.nextSearchResult() }
+    function showPreviousSearchResult() { outputModel.previousSearchResult() }
     function revealMatch(top, bottom) {
         if (top < outputList.contentY) outputList.contentY = top
         else if (bottom > outputList.contentY + outputList.height) outputList.contentY = bottom - outputList.height
         outputList.returnToBounds()
     }
     function positionCurrentMatch() {
-        if (projection.currentSearchRow < 0) return
-        outputList.positionViewAtIndex(projection.currentSearchRow, ListView.Contain)
-        const item = outputList.itemAtIndex(projection.currentSearchRow) as MonospaceOutputRow
+        if (outputModel.currentSearchRow < 0) return
+        outputList.positionViewAtIndex(outputModel.currentSearchRow, ListView.Contain)
+        const item = outputList.itemAtIndex(outputModel.currentSearchRow) as MonospaceOutputRow
         if (item) item.scheduleSearchSelection()
     }
     signal scrolled(real y)
 
     MonospaceOutputModel {
-        id: projection
-        services: ApplicationModels.presentationServices
+        id: outputModel
+        services: ApplicationModels.uiServices
         sourceModel: root.listModel
         contentRole: root.contentRole
         leftRole: root.leftColumnRole
@@ -136,7 +136,7 @@ Item {
         objectName: root.objectName.length > 0 ? root.objectName + "_list" : ""
         anchors.fill: parent
         clip: true
-        model: projection
+        model: outputModel
         reuseItems: true
         cacheBuffer: 0
         topMargin: root.topPadding
@@ -167,9 +167,9 @@ Item {
             Loader { width: parent.width; sourceComponent: root.header }
             Text {
                 width: parent.width
-                visible: projection.truncated || projection.searchLimited || projection.error.length > 0
-                text: projection.error.length > 0 ? projection.error
-                    : projection.searchLimited ? qsTr("Search reached the viewer match limit. Refine the search to see additional results.")
+                visible: outputModel.truncated || outputModel.searchLimited || outputModel.error.length > 0
+                text: outputModel.error.length > 0 ? outputModel.error
+                    : outputModel.searchLimited ? qsTr("Search reached the viewer match limit. Refine the search to see additional results.")
                     : qsTr("Some output is too long to show here. Use debug.log or bitcoin-cli for the full text.")
                 wrapMode: Text.Wrap
                 color: root.errorContentColor
@@ -208,9 +208,9 @@ Item {
                     viewSelectedTextColor: root.selectedTextColor
                     viewSelectionColor: root.selectionColor
                     viewTextLineHeight: root.textLineHeight
-                    viewSearchRow: projection.currentSearchRow
-                    viewSearchStart: projection.currentSearchStart
-                    viewSearchEnd: projection.currentSearchEnd
+                    viewSearchRow: outputModel.currentSearchRow
+                    viewSearchStart: outputModel.currentSearchStart
+                    viewSearchEnd: outputModel.currentSearchEnd
                     onMatchPositionReady: (top, bottom) => root.revealMatch(top, bottom)
                     measuredLeftWidth: leftMetrics.width
                     measuredRightWidth: rightMetrics.width

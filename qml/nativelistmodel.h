@@ -3,8 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #ifndef BITCOIN_QML_NATIVELISTMODEL_H
 #define BITCOIN_QML_NATIVELISTMODEL_H
-#include <qml/guipresentation.h>
-#include <qml/presentationservices.h>
+#include <qml/guithread.h>
+#include <qml/uiservices.h>
 #include <qml/retainedsnapshot.h>
 #include <qml/retainedvalue.h>
 #include <qml/snapshotquery.h>
@@ -31,23 +31,23 @@ using NativeVersionHandle = std::shared_ptr<const NativeListVersion>;
 class NativeListModel : public QAbstractProxyModel
 {
     Q_OBJECT
-    Q_PROPERTY(bool projectionPending READ projectionPending NOTIFY projectionChanged)
+    Q_PROPERTY(bool updatePending READ updatePending NOTIFY stateChanged)
     Q_PROPERTY(QString readError READ readError NOTIFY readErrorChanged)
 public:
     using Read = std::function<std::vector<NativeRowHandle>()>;
     struct Queues {
         std::shared_ptr<execution::SerialQueue> core, utility;
-        PresentationServices::RetireValue retire;
+        UiServices::CleanupValue dispose;
         execution::ValueCleanup hold;
 
         template <typename T, typename Factory>
         std::shared_ptr<T> retain(Factory factory) const
         {
             if (hold) return execution::RetainValues<T>(hold, std::move(factory));
-            return execution::RetainSnapshot<T>(retire, std::move(factory));
+            return execution::RetainSnapshot<T>(dispose, std::move(factory));
         }
     };
-    explicit NativeListModel(presentation::Post post, QObject* parent = nullptr, Queues queues = {});
+    explicit NativeListModel(guithread::Post post, QObject* parent = nullptr, Queues queues = {});
     ~NativeListModel() override;
     QModelIndex parent(const QModelIndex&) const override { return {}; }
     int columnCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : 1; }
@@ -58,10 +58,10 @@ public:
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     Qt::ItemFlags flags(const QModelIndex& index) const override { return index.isValid() ? Qt::ItemIsEnabled | Qt::ItemIsSelectable : Qt::NoItemFlags; }
     bool hasChildren(const QModelIndex& parent = {}) const override { return !parent.isValid() && rowCount() > 0; }
-    bool projectionPending() const { return m_pending; }
+    bool updatePending() const { return m_pending; }
     QString readError() const { return m_error; }
     virtual void close();
-    presentation::Post post() const { return m_post; }
+    guithread::Post post() const { return m_post; }
     Queues queues() const { return m_queues; }
     NativeVersionHandle completedSnapshot() const { return m_completed; }
     NativeRowHandle rowHandle(const QModelIndex& index) const;
@@ -70,22 +70,22 @@ public:
     // Worker/test-setup only. GUI must never materialize a whole inventory.
     static std::vector<NativeRowHandle> Rows(const NativeVersionHandle& version);
 Q_SIGNALS:
-    void projectionChanged();
+    void stateChanged();
     void readErrorChanged();
     void snapshotReady();
 protected:
-    void configureServices(presentation::Post post, Queues queues = {});
-    void setRead(Read read, execution::Lane lane = execution::Lane::Core);
+    void configureServices(guithread::Post post, Queues queues = {});
+    void setRead(Read read, execution::Queue queue_kind = execution::Queue::Core);
     template <typename Value, typename Work>
-    execution::SubmitResult startCommand(execution::OwnedCommand<Value>& command, Work work, execution::Lane lane = execution::Lane::Core) const
+    execution::SubmitResult startCommand(execution::AsyncCommand<Value>& command, Work work, execution::Queue queue_kind = execution::Queue::Core) const
     {
-        auto submit = postNative(lane);
+        auto submit = postNative(queue_kind);
         return command.startWith([&](auto done, auto failed) {
             return submit(execution::MakeTask(std::move(work), std::move(done), std::move(failed)));
         });
     }
     void refreshNative();
-    void invalidateProjection();
+    void invalidateSnapshot();
     bool stopping() const { return m_stopping; }
     virtual void rowUpdated(const QString&, const NativeRowHandle&) {}
     virtual void rowRemoved(const QString&) {}
@@ -94,7 +94,7 @@ private:
     struct View;
     struct Plan;
     using PlanHandle = std::shared_ptr<const Plan>;
-    execution::SnapshotQuery<PlanHandle>::Post postNative(execution::Lane lane) const;
+    execution::SnapshotQuery<PlanHandle>::Post postNative(execution::Queue queue_kind) const;
     void publishQuery();
     void acceptPlan(PlanHandle plan);
     bool stagePlan(PlanHandle plan);
@@ -105,17 +105,17 @@ private:
     std::shared_ptr<Input> m_input;
     std::shared_ptr<View> m_view;
     std::shared_ptr<execution::SnapshotQuery<PlanHandle>> m_query;
-    std::shared_ptr<execution::OwnedCommand<PlanHandle>> m_rebase;
+    std::shared_ptr<execution::AsyncCommand<PlanHandle>> m_rebase;
     PlanHandle m_plan, m_deferred;
     NativeVersionHandle m_version, m_completed;
-    presentation::Post m_post;
+    guithread::Post m_post;
     Queues m_queues;
     std::shared_ptr<execution::Executor> m_owned_executor;
     std::shared_ptr<execution::ValueCleanupQueue> m_owned_cleanup;
     bool m_owns_dispatch{false};
     std::shared_ptr<QObject> m_bridge;
     Read m_read;
-    execution::Lane m_lane{execution::Lane::Core};
+    execution::Queue m_queue{execution::Queue::Core};
     QString m_error;
     quint64 m_generation{0};
     size_t m_step{0};

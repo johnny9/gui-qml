@@ -28,17 +28,17 @@ struct Result {
     std::optional<Snapshot> snapshot;
 };
 
-/** One opening's replaceable observation, not a wallet/session authority.
+/** One opening's replaceable status check, not a wallet/session source of truth.
  * The read runs on Core. Utility consumes its result before the GUI takes an
- * owned value from a bounded single-slot publication mailbox.
+ * owned value from a bounded single-slot update shared state.
  */
 class Reader : public std::enable_shared_from_this<Reader>
 {
 public:
     using Read = std::function<Result()>;
     // Only enqueue a GUI wakeup. May be called from any submitting thread.
-    // The optional retirement notification must not throw; its transport stays
-    // alive until every admitted effect/outcome capture has been released.
+    // The optional cleanup notification must not throw; its transport stays
+    // alive until every accepted effect/outcome capture has been released.
     using Notify = std::function<void()>;
     using Post = std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)>;
     Reader(Post post, Read read, Notify notify,
@@ -50,7 +50,7 @@ public:
     std::optional<Result> take();
 
 private:
-    // Ownership lease, not a second task ledger. An admitted packet retains
+    // Ownership hold, not a second task ledger. An accepted packet retains
     // this until its effect and outcome captures have been released.
     struct Drain {
         Notify notify;

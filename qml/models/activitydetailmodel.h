@@ -5,7 +5,7 @@
 #define BITCOIN_QML_MODELS_ACTIVITYDETAILMODEL_H
 
 #include <qml/models/activitysnapshot.h>
-#include <qml/models/activitystore.h>
+#include <qml/models/activityreader.h>
 #include <qml/snapshotquery.h>
 #include <QAbstractItemModel>
 #include <QPointer>
@@ -14,8 +14,6 @@
 class TransactionActivityModel;
 class ActivityValueListModel;
 
-/** One observer's detail interest; history and authority belong to the original
-* opening. Closing a view never changes another observer's selection. */
 class ActivityDetailModel final : public QObject
 {
     Q_OBJECT
@@ -62,13 +60,12 @@ public:
     QString entryDetailsError() const { return m_entry_error; }
     Q_INVOKABLE void reload();
     Q_INVOKABLE quint64 requestEntryDetails(const QString& side, int row);
-    bool copyPending() const { return m_copy_ticket != 0; }
+    bool copyPending() const { return m_copy_handle != 0; }
     QString copyError() const { return m_copy_error; }
     //! Copies this view's raw transaction to the clipboard. Another
     //! transaction or a hidden view clears the copy state.
     Q_INVOKABLE bool copyRawTransaction();
     void close();
-    void retryPublications();
 Q_SIGNALS:
     void transactionIdChanged();
     void activeChanged();
@@ -78,18 +75,18 @@ Q_SIGNALS:
     void rawTransactionCopied();
 private:
     struct Input;
-    struct Projection { quint64 generation{0}; quint64 transaction_revision{0};
+    struct Snapshot { quint64 generation{0}; quint64 transaction_revision{0};
         std::shared_ptr<const activityview::Hold> hold;
         std::weak_ptr<const activityview::Snapshot> source_snapshot; };
     void onSourceSnapshotChanged();
     void refresh(bool preserve_rows = false);
     void clearCopy();
-    void finishCopy(quint64 ticket, bool copied);
+    void finishCopy(quint64 copy_id, bool copied);
     quint64 startCopy();
     void start();
     void startPreview();
     std::shared_ptr<Input> captureInput();
-    static Projection prepare(const std::shared_ptr<Input>& input);
+    static Snapshot prepare(const std::shared_ptr<Input>& input);
     void publish();
     void publishPreview();
     void publishEntry();
@@ -99,18 +96,18 @@ private:
         return m_hold && m_hold->snapshot && m_hold->snapshot->selected_txid == m_txid;
     }
     QPointer<TransactionActivityModel> m_source;
-    quint64 m_copy_ticket{0};
+    quint64 m_copy_handle{0};
     QString m_copy_error;
     const std::shared_ptr<walletopening::Session> m_opening;
     const std::function<void(std::function<void()>)> m_post;
-    std::shared_ptr<execution::OwnedCommand<Projection>> m_operation;
-    std::shared_ptr<execution::OwnedCommand<Projection>> m_preview_operation;
-    std::shared_ptr<execution::OwnedCommand<Projection>> m_entry_operation;
+    std::shared_ptr<execution::AsyncCommand<Snapshot>> m_operation;
+    std::shared_ptr<execution::AsyncCommand<Snapshot>> m_preview_operation;
+    std::shared_ptr<execution::AsyncCommand<Snapshot>> m_entry_operation;
     std::shared_ptr<const activityview::Hold> m_hold;
     std::weak_ptr<const activityview::Snapshot> m_source_snapshot;
     std::unique_ptr<ActivityValueListModel> m_inputs, m_outputs, m_actions, m_raw, m_document;
     QString m_txid, m_error, m_entry_error;
-    quint64 m_generation{0}, m_entry_generation{0}, m_ticket{0}, m_operation_native_revision{0};
+    quint64 m_generation{0}, m_entry_generation{0}, m_copy_id{0}, m_operation_native_revision{0};
     bool m_closed{false}, m_active_interest{false}, m_pending{false}, m_full{false}, m_had_full{false}, m_again{false}, m_publishing{false}, m_refresh_queued{false};
 };
 /** A transaction detail page's view of one wallet's activity. The page

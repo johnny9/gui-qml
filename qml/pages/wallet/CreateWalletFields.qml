@@ -15,15 +15,14 @@ ColumnLayout {
     required property bool xpubChecked
     required property bool validXpub
     signal nameEdited()
-    signal nameIntent(string value)
-    signal keyIntent(string value)
-    signal encryptionIntent(bool value)
-    property WalletOperationModel operation: null
+    signal nameInputEdited(string value)
+    signal keyEdited(string value)
+    signal encryptionToggled(bool value)
+    property WalletLifecycleOperation operation: null
     property string submissionError: ""
     signal submitRequested()
     property bool showOperationErrorDetails: false
     property alias walletName: nameEntry.text
-    property alias xpubText: xpubEntry.text
     property alias encryptWallet: encryptCheck.checked
     property alias passwordText: passwordEntry.text
     property alias confirmText: confirmEntry.text
@@ -54,7 +53,7 @@ ColumnLayout {
         fieldBackgroundColor: Theme.color.surface2
         onTextEdited: {
             fields.nameEdited()
-            fields.nameIntent(nameEntry.text)
+            fields.nameInputEdited(nameEntry.text)
         }
     }
 
@@ -82,7 +81,7 @@ ColumnLayout {
         description: qsTr("Recommended")
         checked: true
         onCheckedChanged: {
-            fields.encryptionIntent(checked)
+            fields.encryptionToggled(checked)
             if (!checked) acknowledgement.checked = false
             if (checked) unencryptedAcknowledgement.checked = false
         }
@@ -151,7 +150,7 @@ ColumnLayout {
         fieldBackgroundColor: Theme.color.surface2
         errorText: text.trim().length > 0 && fields.xpubChecked && !fields.validXpub
             ? qsTr("Enter a valid extended public key (xpub)") : ""
-        onTextEdited: fields.keyIntent(xpubEntry.text)
+        onTextEdited: fields.keyEdited(xpubEntry.text)
     }
 
     CoreText {
@@ -166,7 +165,7 @@ ColumnLayout {
         horizontalAlignment: Text.AlignLeft
     }
 
-    WalletOperationWarnings {
+    WalletLifecycleOperationWarnings {
         Layout.fillWidth: true
         operation: fields.operation
         summaryObjectName: "createWalletFormWarningText"

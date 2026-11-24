@@ -17,7 +17,7 @@ WalletOpenOperation::WalletOpenOperation(QString target, QString error, QObject*
     m_frozen.state = State::WalletOperationFailed;
     m_frozen.target = std::move(target);
     m_frozen.error = std::move(error);
-    m_frozen.adoption = Adoption::AdoptionUnavailable;
+    m_frozen.open_state = OpenState::OpenUnavailable;
 }
 
 void WalletOpenOperation::freeze()
@@ -27,7 +27,7 @@ void WalletOpenOperation::freeze()
         m_frozen.state = m_live.state(); m_frozen.target = m_live.target();
         m_frozen.error = m_live.error(); m_frozen.warnings = m_live.warnings();
         m_frozen.result = m_live.result(); m_frozen.can_open = m_live.can_open();
-        m_frozen.adoption = m_live.adoption(); m_frozen.adoption_error = m_live.adoption_error();
+        m_frozen.open_state = m_live.open_state(); m_frozen.open_error = m_live.open_error();
     }
     m_following = false;
     m_live = {};

@@ -5,7 +5,7 @@
 #ifndef BITCOIN_QML_MODELS_DESKTOPWINDOWBEHAVIORMODEL_H
 #define BITCOIN_QML_MODELS_DESKTOPWINDOWBEHAVIORMODEL_H
 
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/preferenceswatch.h>
 #include <qml/snapshotquery.h>
 
@@ -44,7 +44,7 @@ public:
               std::function<preferences::WatchPaths()> watch_paths = {})
             : read(std::move(read)), write(std::move(write)), write_fields(std::move(write_fields)), watch_paths(std::move(watch_paths)) {}
     };
-    DesktopWindowBehaviorModel(bool desktop_platform, presentation::Post post, Store store = {}, QObject* parent = nullptr,
+    DesktopWindowBehaviorModel(bool desktop_platform, guithread::Post post, Store store = {}, QObject* parent = nullptr,
                                std::shared_ptr<execution::SerialQueue> utility = {});
     ~DesktopWindowBehaviorModel() override;
     void close();
@@ -84,12 +84,12 @@ private:
     void finishRefresh();
     void publish(quint64 id, bool load);
     void apply(Values values);
-    presentation::Post m_post;
+    guithread::Post m_post;
     Store m_store;
     std::shared_ptr<execution::Executor> m_owned_executor;
     std::shared_ptr<execution::SerialQueue> m_utility;
     struct Result { Values values; preferences::WatchPaths watch; };
-    struct Pending { bool load; std::shared_ptr<execution::OwnedCommand<Result>> command; };
+    struct Pending { bool load; std::shared_ptr<execution::AsyncCommand<Result>> command; };
     std::map<quint64, Pending> m_operations;
     quint64 m_next_id{0}, m_state_id{0};
     QString m_error;

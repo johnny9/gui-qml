@@ -127,11 +127,11 @@ class UnitTargetingTests(unittest.TestCase):
     def test_discovery_needs_no_application_or_test_objects(self):
         for legacy in (None, "", ",,"):
             with self.subTest(legacy=legacy):
-                environment = {"QT_QPA_PLATFORM": "r10-invalid-platform-for-targeting"}
+                environment = {"QT_QPA_PLATFORM": "invalid-platform-for-targeting"}
                 if legacy is not None:
                     environment["BITCOIN_QML_TEST_CLASSES"] = legacy
                 result, _ = self.run_binary([
-                    "--list-test-classes", "-platform", "r10-invalid-platform-for-targeting",
+                    "--list-test-classes", "-platform", "invalid-platform-for-targeting",
                 ], environment)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(result.stderr, "")
@@ -185,23 +185,23 @@ class UnitTargetingTests(unittest.TestCase):
         )
         for arguments, environment, diagnostic in cases:
             with self.subTest(arguments=arguments, environment=environment):
-                environment = dict(environment, QT_QPA_PLATFORM="r10-invalid-platform-for-targeting")
+                environment = dict(environment, QT_QPA_PLATFORM="invalid-platform-for-targeting")
                 result, output = self.run_binary([
-                    *arguments, "-o", "must-not-exist.xml,xml", "-platform", "r10-invalid-platform-for-targeting",
+                    *arguments, "-o", "must-not-exist.xml,xml", "-platform", "invalid-platform-for-targeting",
                 ], environment)
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertEqual(result.stdout, "")
                 self.assertIn(diagnostic, result.stderr)
-                self.assertNotIn("r10-invalid-platform-for-targeting", result.stderr)
+                self.assertNotIn("invalid-platform-for-targeting", result.stderr)
                 self.assertFalse((output / "must-not-exist.xml").exists())
 
     def test_invalid_platform_control_rejects_real_application_startup(self):
         result, output = self.run_binary([
             "--test-class=AmountParseTests", "defaultResultRejectsAnAmount",
-            "-o", "must-not-exist.xml,xml", "-platform", "r10-invalid-platform-for-targeting",
-        ], {"QT_QPA_PLATFORM": "r10-invalid-platform-for-targeting"})
+            "-o", "must-not-exist.xml,xml", "-platform", "invalid-platform-for-targeting",
+        ], {"QT_QPA_PLATFORM": "invalid-platform-for-targeting"})
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("r10-invalid-platform-for-targeting", result.stderr)
+        self.assertIn("invalid-platform-for-targeting", result.stderr)
         self.assertNotIn("Totals:", result.stdout)
         self.assertFalse((output / "must-not-exist.xml").exists())
         for diagnostic in (

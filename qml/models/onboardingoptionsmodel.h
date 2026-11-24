@@ -6,8 +6,8 @@
 #define BITCOIN_QML_MODELS_ONBOARDINGOPTIONSMODEL_H
 
 #include <qml/core_settings.h>
-#include <qml/guipresentation.h>
-#include <qml/ownedwork.h>
+#include <qml/guithread.h>
+#include <qml/taskledger.h>
 #include <qml/models/core_settings_model.h>
 #include <qml/onboarding_settings.h>
 #include <qml/onboardingflow.h>
@@ -37,7 +37,6 @@ class OnboardingOptionsModel : public QObject
     Q_OBJECT
     Q_PROPERTY(QString dataDir READ dataDir NOTIFY dataDirChanged)
     Q_PROPERTY(QString getDefaultDataDirString READ getDefaultDataDirString NOTIFY dataDirDefaultsChanged)
-    Q_PROPERTY(QUrl getDefaultDataDirectory READ getDefaultDataDirectory NOTIFY dataDirDefaultsChanged)
     Q_PROPERTY(QString pruneTargetText READ pruneTargetText NOTIFY pruneTargetInputChanged)
     Q_PROPERTY(QString pruneTargetError READ pruneTargetError NOTIFY pruneTargetInputChanged)
     Q_PROPERTY(bool prune READ prune WRITE setPrune NOTIFY pruneChanged)
@@ -64,17 +63,13 @@ class OnboardingOptionsModel : public QObject
     Q_PROPERTY(int assumedChainstateSize READ assumedChainstateSize NOTIFY assumedSizesChanged)
     Q_PROPERTY(bool existingProfile READ existingProfile NOTIFY storageStatusChanged)
     Q_PROPERTY(bool storageCheckPending READ storageCheckPending NOTIFY storageStatusChanged)
-    Q_PROPERTY(QString storageStatus READ storageStatus NOTIFY storageStatusChanged)
     Q_PROPERTY(int storageAvailableGB READ storageAvailableGB NOTIFY storageStatusChanged)
     Q_PROPERTY(QString storageAvailableText READ storageAvailableText NOTIFY storageStatusChanged)
-    Q_PROPERTY(QString storagePathMessage READ storagePathMessage NOTIFY storageStatusChanged)
     Q_PROPERTY(QString storageWarningText READ storageWarningText NOTIFY storageStatusChanged)
     Q_PROPERTY(QString storageErrorText READ storageErrorText NOTIFY storageStatusChanged)
     Q_PROPERTY(int storageMinimumRequiredGB READ storageMinimumRequiredGB NOTIFY storageStatusChanged)
     Q_PROPERTY(int fullStorageRequiredGB READ fullStorageRequiredGB NOTIFY storageStatusChanged)
-    Q_PROPERTY(int prunedStorageRequiredGB READ prunedStorageRequiredGB NOTIFY storageStatusChanged)
     Q_PROPERTY(int reducedStorageRequiredGB READ reducedStorageRequiredGB NOTIFY storageStatusChanged)
-    Q_PROPERTY(int selectedStorageRequiredGB READ selectedStorageRequiredGB NOTIFY storageStatusChanged)
     Q_PROPERTY(bool storageEnoughForSelected READ storageEnoughForSelected NOTIFY storageStatusChanged)
     Q_PROPERTY(bool storageEnoughForFull READ storageEnoughForFull NOTIFY storageStatusChanged)
     Q_PROPERTY(bool storageEnoughForReduced READ storageEnoughForReduced NOTIFY storageStatusChanged)
@@ -82,7 +77,7 @@ class OnboardingOptionsModel : public QObject
 
 public:
     explicit OnboardingOptionsModel(std::vector<std::string> argv, bool can_listen_ipc, QObject* parent = nullptr,
-                                    presentation::Post post = {}, execution::Executor* executor = nullptr);
+                                    guithread::Post post = {}, execution::Executor* executor = nullptr);
     ~OnboardingOptionsModel() override;
 
     enum PreparationState {PreparationIdle,PreparationPending,PreparationSucceeded,PreparationFailed,PreparationUncertain,PreparationForwarded};
@@ -91,27 +86,26 @@ public:
     PreparationState preparationState() const {return PreparationState(m_preparation_state->load());}
 
     enum SetupCommit {SetupIdle,SetupPending,SetupCommitted,SetupFailed,SetupUncertain};Q_ENUM(SetupCommit)
-    using CommitPort=std::function<std::pair<bool,QString>(const QmlOnboardingSettings::ApplyRequest&)>;
+    using CommitCallback=std::function<std::pair<bool,QString>(const QmlOnboardingSettings::ApplyRequest&)>;
     void configureSettingsCommit(ArgsManager& args);
-    void setSettingsCommitPort(CommitPort port);
-    void setProfilePorts(onboarding::Ports ports) { m_profile_ports = std::move(ports); }
+    void setSettingsCommitCallback(CommitCallback port);
+    void setProfileCallbacks(onboarding::Callbacks callbacks) { m_profile_callbacks = std::move(callbacks); }
     Q_INVOKABLE void querySetupOutcome();
     Q_INVOKABLE void retrySetupChecks() { notifyCanFinish(); }
     Q_INVOKABLE void completeSavedSetup();
     Q_PROPERTY(bool setupPartial READ setupPartial NOTIFY setupCommitChanged)
     Q_PROPERTY(bool setupUncertain READ setupUncertain NOTIFY setupCommitChanged)
-    Q_PROPERTY(QString setupAttemptId READ setupAttemptId NOTIFY setupCommitChanged)
-    bool setupPartial() const { return m_flow_projection.profile_written && !m_flow_projection.profile_complete; }
-    bool setupUncertain() const { return m_flow_projection.phase == onboarding::Phase::Reconciling || m_flow_projection.profile_unknown; }
-    QString setupAttemptId() const { return QString::number(m_flow_projection.attempt); }
+    bool setupPartial() const { return m_flow_state.profile_written && !m_flow_state.profile_complete; }
+    bool setupUncertain() const { return m_flow_state.phase == onboarding::Phase::Rechecking || m_flow_state.profile_unknown; }
+    QString setupAttemptId() const { return QString::number(m_flow_state.attempt); }
     Q_INVOKABLE void commitSettings();
-    QString unpruneConsentToken()const;
+    QString unpruneConsentKey()const;
     //! Accepts unpruning for the current settings and data directory.
     Q_INVOKABLE void confirmUnpruning();
     bool setupCommitPending()const{return m_flow_command_pending||m_setup_commit->load()==SetupPending;}
-    bool setupCommitted()const{return m_flow_projection.profile_complete;}
+    bool setupCommitted()const{return m_flow_state.profile_complete;}
     QString setupCommitError()const{return m_setup_error;}
-    std::shared_ptr<const std::atomic<int>> setupCommitReceipt()const{return m_setup_commit;}
+    std::shared_ptr<const std::atomic<int>> setupCommitStatus()const{return m_setup_commit;}
     // Keep args and the preparation callback's dependencies alive until nodePrepared.
     void prepareNode(ArgsManager& args, std::function<bool()> prepare_node);
     // Bounded commands into a stable asynchronous preparation owner. Native
@@ -120,12 +114,12 @@ public:
 
     void beginShutdown();
     void close();
-    bool presentationOpen() const {return !m_stopping;}
+    bool uiOpen() const {return !m_stopping;}
     bool validationPending() const { return m_preview_pending; }
     QString dataDir() const { return m_data_dir; }
     QString getDefaultDataDirString() const;
     QUrl getDefaultDataDirectory() const;
-    Q_INVOKABLE QString getCustomDataDirString() const;
+    QString getCustomDataDirString() const;
     Q_INVOKABLE QString validateCustomDataDir(const QString& path) const;
     Q_INVOKABLE bool selectCustomDataDir(const QString& path);
     Q_INVOKABLE void useDefaultDataDir();
@@ -161,8 +155,7 @@ public:
     int assumedBlockchainSize() const { return m_assumed_blockchain_size; }
     int assumedChainstateSize() const { return m_assumed_chainstate_size; }
     bool existingProfile() const { return m_profile.existing_profile; }
-    bool storageCheckPending() const { return m_storage_check_pending||m_storage_projection_pending; }
-    QString storageStatus() const;
+    bool storageCheckPending() const { return m_storage_check_pending||m_storage_sync_pending; }
     int storageAvailableGB() const;
     QString storageAvailableText() const;
     QString storagePathMessage() const { return m_storage_path_message; }
@@ -178,7 +171,7 @@ public:
     bool storageEnoughForReduced()const{return m_storage_info.enough_for_reduced;}
     bool storageEnoughForCustom()const{return m_storage_info.enough_for_custom;}
 
-    Q_INVOKABLE QString defaultProxyAddress() const;
+    QString defaultProxyAddress() const;
 
     QmlOnboardingSettings::ApplyRequest applyRequest() const;
 
@@ -216,7 +209,7 @@ private:
     void drainReaders();
     void joinOwnedExecutor();
     void finishDrain();
-    void publishFlow(onboarding::Projection value);
+    void publishFlow(onboarding::Snapshot value);
     void finishNodePreparation(bool success, const QString& error);
     void setDataDir(const QString& path);
     void refreshPreview();
@@ -232,16 +225,16 @@ private:
     QmlCoreSettings::Values coreValues() const;
     QmlOnboardingStorage::State storageState() const;
     QmlOnboardingStorage::Info storageInfo() const {return m_storage_info;}
-    void queueStorageProjection();
-    void startStorageProjection();
+    void queueStorageSync();
+    void startStorageSync();
     void publishShutdown();
     void setPreviewError(const QString& error);
 
-    struct FlowMailbox;
-    std::shared_ptr<FlowMailbox> m_flow_mailbox;
-    std::unique_ptr<onboarding::Coordinator> m_flow;
-    onboarding::Ports m_profile_ports;
-    onboarding::Projection m_flow_projection;
+    struct FlowState;
+    std::shared_ptr<FlowState> m_flow_shared;
+    std::unique_ptr<onboarding::Service> m_flow;
+    onboarding::Callbacks m_profile_callbacks;
+    onboarding::Snapshot m_flow_state;
     quint64 m_flow_revision{0};
     bool m_flow_ready{false}, m_flow_command_pending{false}, m_flow_drained{false}, m_readers_drained{false};
     bool m_readers_draining{false};
@@ -252,16 +245,16 @@ private:
     QString m_setup_error;
     QString m_unprune_consent;
     std::shared_ptr<execution::Executor> m_owned_executor;
-    presentation::Post m_post;
-    std::unique_ptr<execution::OwnedWork> m_work;
+    guithread::Post m_post;
+    std::unique_ptr<execution::TaskLedger> m_work;
     QString m_default_data_dir;
     QUrl m_default_data_directory;
     bool m_preparation_started{false},m_preparation_terminal_pending{false},m_preparation_published{false},m_shutdown_published{false};
     quint64 m_path_revision{0};
     QString m_path_source;
     QmlOnboardingStorage::Info m_storage_info;
-    quint64 m_storage_projection_revision{0};
-    bool m_storage_projection_pending{false},m_storage_projection_inflight{false};
+    quint64 m_storage_sync_version{0};
+    bool m_storage_sync_pending{false},m_storage_sync_inflight{false};
     std::shared_ptr<std::atomic<int>> m_preparation_state{std::make_shared<std::atomic<int>>(PreparationIdle)};
     bool m_preparing{false};
     bool m_stopping{false};

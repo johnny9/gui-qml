@@ -31,7 +31,7 @@ QString GraphicsApi(QQuickWindow* window);
 struct QtScreenInfo { QString name; int width{0}, height{0}; qreal pixel_ratio{1}; };
 struct QtInfo { QString platform, controls_style; QList<QtScreenInfo> screens; };
 // Capture only the necessary GUI-affine platform objects, then log/read host
-// facts on Native. The diagnostic writer never dereferences QScreen objects.
+// details on Native. The diagnostic writer never dereferences QScreen objects.
 QtInfo CaptureQtInfo();
 void LogQtInfo(const QtInfo& info);
 

@@ -33,7 +33,7 @@ inline void ApplyInputPolicy(wallet::CCoinControl& control, const InputMode mode
     control.m_avoid_address_reuse = true;
 }
 
-// Deterministic intent reducer for the temporary coin-selection editor. It
+// Deterministic selection state machine for the temporary coin-selection editor. It
 // owns no wallet or GUI objects; the caller supplies the value-retention
 // boundary used by an opening session.
 class Session
@@ -42,7 +42,7 @@ public:
     using Selection = std::set<COutPoint>;
     using Snapshot = std::shared_ptr<const Selection>;
     using Retain = std::function<Snapshot(Selection)>;
-    enum class Intent { Select, Unselect, Toggle, Replace, Begin, Apply, Cancel, ChooseAutomatic, ChooseManual };
+    enum class Action { Select, Unselect, Toggle, Replace, Begin, Apply, Cancel, ChooseAutomatic, ChooseManual };
     struct Transition { Snapshot selection; std::uint64_t revision{0}; InputMode mode{InputMode::Automatic}; bool failed{false}; bool changed{false}; };
     struct MarkChange { Snapshot marks; std::uint64_t revision{0}; bool failed{false}; };
 
@@ -57,26 +57,26 @@ public:
     Snapshot marks() const { return m_marks; }
     std::uint64_t revision() const { return m_revision; }
     std::uint64_t marksRevision() const { return m_marks_revision; }
-    std::uint64_t catalogVersion() const { return m_catalog_version; }
+    std::uint64_t walletListVersion() const { return m_wallet_list_version; }
     InputMode inputMode() const { return m_mode; }
     const Selection& missing() const { return m_missing; }
     bool editing() const { return bool(m_baseline); }
 
-    Transition apply(Intent intent, std::optional<COutPoint> outpoint = {}, Snapshot replacement = {})
+    Transition apply(Action intent, std::optional<COutPoint> outpoint = {}, Snapshot replacement = {})
     {
         if (!ready()) return result(true, false);
-        if (intent == Intent::Begin) {
+        if (intent == Action::Begin) {
             if (!m_baseline) m_baseline = m_selection;
             return result(false, false);
         }
-        if (intent == Intent::Apply) {
+        if (intent == Action::Apply) {
             m_baseline.reset();
-            if (!m_catalog_known) return result(false, false);
+            if (!m_wallet_list_known) return result(false, false);
             Selection retained;
-            std::set_intersection(m_selection->begin(), m_selection->end(), m_catalog.begin(), m_catalog.end(), std::inserter(retained, retained.end()));
+            std::set_intersection(m_selection->begin(), m_selection->end(), m_wallet_list.begin(), m_wallet_list.end(), std::inserter(retained, retained.end()));
             return replaceSelection(std::move(retained));
         }
-        if (intent == Intent::Cancel) {
+        if (intent == Action::Cancel) {
             if (!m_baseline) return result(false, false);
             auto restored = m_baseline;
             m_baseline.reset();
@@ -86,8 +86,8 @@ public:
             ++m_revision;
             return result(false, true);
         }
-        if (intent == Intent::ChooseAutomatic || intent == Intent::ChooseManual) {
-            const auto mode = intent == Intent::ChooseManual ? InputMode::Manual : InputMode::Automatic;
+        if (intent == Action::ChooseAutomatic || intent == Action::ChooseManual) {
+            const auto mode = intent == Action::ChooseManual ? InputMode::Manual : InputMode::Automatic;
             if (m_mode == mode && (mode == InputMode::Manual || m_selection->empty())) return result(false, false);
             if (mode == InputMode::Automatic && !m_selection->empty()) {
                 auto empty = m_retain({});
@@ -102,12 +102,12 @@ public:
         }
 
         Selection next;
-        if (intent == Intent::Replace) {
+        if (intent == Action::Replace) {
             if (replacement) next = *replacement;
         } else {
             next = *m_selection;
             if (outpoint) {
-                if (intent == Intent::Unselect || (intent == Intent::Toggle && next.contains(*outpoint))) next.erase(*outpoint);
+                if (intent == Action::Unselect || (intent == Action::Toggle && next.contains(*outpoint))) next.erase(*outpoint);
                 else next.insert(*outpoint);
             }
         }
@@ -136,22 +136,22 @@ public:
         return {m_marks, m_marks_revision, false};
     }
 
-    bool reconcileCatalog(const Selection& catalog)
+    bool recheckWalletList(const Selection& wallet_list)
     {
-        if (m_catalog_known && catalog == m_catalog) return false;
-        m_catalog = catalog;
-        m_catalog_known = true;
-        ++m_catalog_version;
+        if (m_wallet_list_known && wallet_list == m_wallet_list) return false;
+        m_wallet_list = wallet_list;
+        m_wallet_list_known = true;
+        ++m_wallet_list_version;
         updateMissing();
         return true;
     }
 
-    // Bulk marks name outputs of the current catalog only. A spent output
+    // Bulk marks name outputs of the current wallet list only. A spent output
     // must not keep a stale count or become a later Lock/Unlock target.
-    bool retainMarks(const Selection& catalog)
+    bool retainMarks(const Selection& wallet_list)
     {
         Selection next;
-        std::set_intersection(m_marks->begin(), m_marks->end(), catalog.begin(), catalog.end(), std::inserter(next, next.end()));
+        std::set_intersection(m_marks->begin(), m_marks->end(), wallet_list.begin(), wallet_list.end(), std::inserter(next, next.end()));
         if (next == *m_marks) return true;
         auto retained = m_retain(std::move(next));
         if (!retained) return false;
@@ -188,7 +188,7 @@ public:
         }
         m_baseline = std::move(baseline);
         if (marks != m_marks) { m_marks = std::move(marks); ++m_marks_revision; }
-        // Success means that the actual results were reconciled, including a
+        // Success means that the actual results were rechecked, including a
         // no-op for an input that was never selected or marked here.
         return true;
     }
@@ -208,7 +208,7 @@ private:
     bool updateMissing()
     {
         Selection missing;
-        if (m_catalog_known) std::set_difference(m_selection->begin(), m_selection->end(), m_catalog.begin(), m_catalog.end(), std::inserter(missing, missing.end()));
+        if (m_wallet_list_known) std::set_difference(m_selection->begin(), m_selection->end(), m_wallet_list.begin(), m_wallet_list.end(), std::inserter(missing, missing.end()));
         const bool changed = missing != m_missing;
         m_missing = std::move(missing);
         return changed;
@@ -216,10 +216,10 @@ private:
 
     Retain m_retain;
     Snapshot m_empty, m_selection, m_baseline, m_marks;
-    Selection m_catalog, m_missing;
-    std::uint64_t m_revision{0}, m_marks_revision{0}, m_catalog_version{0};
+    Selection m_wallet_list, m_missing;
+    std::uint64_t m_revision{0}, m_marks_revision{0}, m_wallet_list_version{0};
     InputMode m_mode{InputMode::Automatic};
-    bool m_catalog_known{false};
+    bool m_wallet_list_known{false};
 };
 
 } // namespace coinselection

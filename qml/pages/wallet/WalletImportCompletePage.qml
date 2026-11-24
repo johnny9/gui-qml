@@ -13,7 +13,7 @@ OnboardingView {
     objectName: "importWalletSuccessPage"
     showNavigationBar: false
     usesSharedNavigation: true
-    required property WalletOperationModel operation
+    required property WalletLifecycleOperation operation
     signal done()
 
     title: ""
@@ -53,7 +53,7 @@ OnboardingView {
             valueWrap: true
             showDivider: false
         }
-        WalletOperationWarnings { Layout.fillWidth: true; operation: root.operation }
+        WalletLifecycleOperationWarnings { Layout.fillWidth: true; operation: root.operation }
         CoreText { Layout.fillWidth: true; text: root.operation.result.recoveryPaths.join("\n"); textFormat: Text.PlainText; wrapMode: Text.WordWrap }
     }
 }

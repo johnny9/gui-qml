@@ -21,7 +21,7 @@
 #include <outputtype.h>
 #include <primitives/transaction.h>
 #include <qml/models/addresslistmodel.h>
-#include <qml/models/walletqmlmodel.h>
+#include <qml/models/walletmodel.h>
 #include <qml/models/transactionactivitymodel.h>
 #include <test/mocks/manualwalletdrain.h>
 #include <test/mocks/receiverequesttest.h>
@@ -133,7 +133,7 @@ struct ManualAddressFixture {
     const std::shared_ptr<std::atomic_bool> shutdown_gate{std::make_shared<std::atomic_bool>(false)};
     const std::shared_ptr<walletopening::Session> opening;
     std::unique_ptr<AddressListModel> model;
-    bool admitted{false};
+    bool accepted{false};
     ManualAddressFixture()
         : opening(std::make_shared<walletopening::Session>(shutdown_gate, [] {},
               walletopening::Session::Preferences{}, std::chrono::steady_clock::now, nullptr,
@@ -141,7 +141,7 @@ struct ManualAddressFixture {
     {
         for (uint8_t seed{1}; seed <= 96; ++seed)
             wallet->m_addresses.emplace_back(TestDestination(seed), true, wallet::AddressPurpose::RECEIVE, "original");
-        admitted = bool(opening->start(wallet));
+        accepted = bool(opening->start(wallet));
         worker.drain();
         opening->take();
         model = std::make_unique<AddressListModel>();
@@ -225,7 +225,7 @@ void AddressListModelTests::receiveAddressesHideUsedUntilEnabled()
     };
 
     wallet->m_txs.insert(WalletTxFor({used}, {COIN}, {false}));
-    WalletQmlModel wallet_model{std::move(wallet)};
+    WalletModel wallet_model{std::move(wallet)};
     AddressListModel* model{wallet_model.addressListModel()};
     model->refresh();
 
@@ -247,7 +247,7 @@ void AddressListModelTests::labelsCanBeEdited()
     wallet->m_addresses = {
         {dest, true, wallet::AddressPurpose::RECEIVE, "first label"},
     };
-    WalletQmlModel wallet_model{std::move(wallet)};
+    WalletModel wallet_model{std::move(wallet)};
     const auto native_drained = WatchWalletNativeDrain(wallet_model);
     const auto cleanup = qScopeGuard([&] {
         wallet_model.beginShutdown();
@@ -260,8 +260,8 @@ void AddressListModelTests::labelsCanBeEdited()
     const QString address{QString::fromStdString(EncodeDestination(dest))};
     QTRY_COMPARE(model->rowCount(), 1);
     QCOMPARE(model->data(model->index(0), AddressListModel::LabelRole).toString(), QStringLiteral("first label"));
-    QTRY_VERIFY(wallet_model.property("receiveRequestsLoaded").toBool() &&
-                !wallet_model.receiveRequestReconciliationPending());
+    QTRY_VERIFY(wallet_model.receiveRequestsLoaded() &&
+                !wallet_model.receiveRequestRefreshPending());
     QTRY_VERIFY(!wallet_model.transactionActivityModel()->loading());
     QTRY_VERIFY(!model->refreshPending());
     const auto native_ready = std::make_shared<std::atomic_bool>(false);
@@ -271,9 +271,9 @@ void AddressListModelTests::labelsCanBeEdited()
     const auto history_before = all_history_reads->load();
 
     QSignalSpy resets{model, &QAbstractItemModel::modelReset};
-    QSignalSpy refreshed{&wallet_model, &WalletQmlModel::addressListChanged};
-    QSignalSpy label_refresh{&wallet_model, &WalletQmlModel::addressLabelsChanged};
-    QSignalSpy inventory_refresh{&wallet_model, &WalletQmlModel::addressInventoryChanged};
+    QSignalSpy refreshed{&wallet_model, &WalletModel::addressListChanged};
+    QSignalSpy label_refresh{&wallet_model, &WalletModel::addressLabelsChanged};
+    QSignalSpy inventory_refresh{&wallet_model, &WalletModel::addressInventoryChanged};
     const QPersistentModelIndex stable{model->index(0)};
     const std::unique_ptr<ReceiveRequestOperation> operation{model->setAddressLabel(address, QStringLiteral("updated label"))};
     QVERIFY(operation);
@@ -320,7 +320,7 @@ void AddressListModelTests::changeAddressesComeFromUnspentChangeOutputs()
 
     wallet->m_txs.insert(change_tx);
     wallet->m_coins[receive].emplace_back(COutPoint{txid, 1}, change_out);
-    WalletQmlModel wallet_model{std::move(wallet)};
+    WalletModel wallet_model{std::move(wallet)};
     AddressListModel* model{wallet_model.addressListModel()};
     model->setCategory(AddressListModel::Change);
 
@@ -350,7 +350,7 @@ void AddressListModelTests::labelEditorInventoryKeepsDirtyOriginalsAndDrainsBefo
 {
     auto wallet = std::make_unique<TestAddressWallet>(); auto* backend_wallet = wallet.get();
     for (uint8_t seed{1}; seed <= 96; ++seed) wallet->m_addresses.emplace_back(TestDestination(seed), true, wallet::AddressPurpose::RECEIVE, "original");
-    WalletQmlModel wallet_model{std::move(wallet)};
+    WalletModel wallet_model{std::move(wallet)};
     const auto native_drained = WatchWalletNativeDrain(wallet_model);
     const auto cleanup = qScopeGuard([&] {
         wallet_model.beginShutdown();
@@ -361,11 +361,11 @@ void AddressListModelTests::labelEditorInventoryKeepsDirtyOriginalsAndDrainsBefo
     QTRY_VERIFY(!addresses->refreshPending() && addresses->count() >= 96);
     QVERIFY(!addresses->editLabel({})); QVERIFY(!addresses->editLabel("foreign address"));
     QVERIFY(!addresses->editLabel(addresses->addressAt(0).toUpper()));
-    std::vector<QPointer<TextEditSessionModel>> editors;
+    std::vector<QPointer<TextEditorModel>> editors;
     for (int row{0}; row < 32; ++row) {
         auto* editor = addresses->editLabel(addresses->addressAt(row)); QVERIFY(editor);
         QCOMPARE(addresses->editLabel(addresses->addressAt(row)), editor);
-        QTRY_COMPARE(editor->phase(), TextEditSessionModel::Editing);
+        QTRY_COMPARE(editor->phase(), TextEditorModel::Editing);
         editor->text()->edit(QStringLiteral("draft %1").arg(row)); QTRY_VERIFY(editor->dirty());
         editors.emplace_back(editor);
     }
@@ -374,14 +374,14 @@ void AddressListModelTests::labelEditorInventoryKeepsDirtyOriginalsAndDrainsBefo
     QCOMPARE(backend_wallet->label_writes.load(), 0);
     editors.front()->requestClose(); QTRY_VERIFY(editors.front()->closePrompt());
     editors.front()->closePrompt()->answer(TextEditClosePrompt::Discard);
-    QTRY_COMPARE(editors.front()->phase(), TextEditSessionModel::Closed);
+    QTRY_COMPARE(editors.front()->phase(), TextEditorModel::Closed);
     auto* next = addresses->editLabel(addresses->addressAt(32)); QVERIFY(next);
-    QTRY_COMPARE(next->phase(), TextEditSessionModel::Editing);
+    QTRY_COMPARE(next->phase(), TextEditorModel::Editing);
     QVERIFY(editors[1]); QCOMPARE(editors[1]->text()->text(), QStringLiteral("draft 1")); QVERIFY(editors[1]->dirty());
     wallet_model.beginShutdown();
     QTRY_VERIFY(wallet_model.shutdownComplete() && *native_drained);
     // The wallet facade and its remaining editor QObjects still exist here.
-    QVERIFY(editors[1]); QCOMPARE(editors[1]->phase(), TextEditSessionModel::Closed);
+    QVERIFY(editors[1]); QCOMPARE(editors[1]->phase(), TextEditorModel::Closed);
 }
 
 void AddressListModelTests::labelEditorRoundTripsItsSupportedUnicodeBoundary_data()
@@ -397,7 +397,7 @@ void AddressListModelTests::labelEditorRoundTripsItsSupportedUnicodeBoundary()
     auto wallet = std::make_unique<TestAddressWallet>(); auto* native = wallet.get();
     const auto destination = TestDestination(1);
     wallet->m_addresses.emplace_back(destination, true, wallet::AddressPurpose::RECEIVE, "original");
-    WalletQmlModel model{std::move(wallet)};
+    WalletModel model{std::move(wallet)};
     const auto native_drained = WatchWalletNativeDrain(model);
     const auto cleanup = qScopeGuard([&] {
         model.beginShutdown();
@@ -406,14 +406,14 @@ void AddressListModelTests::labelEditorRoundTripsItsSupportedUnicodeBoundary()
     });
     auto* addresses = model.addressListModel(); QTRY_COMPARE(addresses->count(), 1);
     auto* editor = addresses->editLabel(addresses->addressAt(0)); QVERIFY(editor);
-    QTRY_COMPARE(editor->phase(), TextEditSessionModel::Editing);
+    QTRY_COMPARE(editor->phase(), TextEditorModel::Editing);
     editor->text()->edit(note); editor->save(); QTRY_VERIFY(editor->saveResult().present);
     QVERIFY2(editor->saveResult().persisted, qPrintable(editor->saveResult().error.message));
     QTRY_VERIFY(!editor->busy() && editor->valid() && editor->error().code == TextEditError::None);
     QCOMPARE(editor->text()->text(), note); QCOMPARE(editor->committedText(), note);
     QCOMPARE(native->label_writes.load(), 1);
     { std::lock_guard lock{native->m_mutex}; QCOMPARE(QString::fromStdString(native->m_labels.at(destination)), note); }
-    QSignalSpy refreshed{editor, &TextEditSessionModel::changed}; editor->refresh(); QTRY_VERIFY(!refreshed.isEmpty());
+    QSignalSpy refreshed{editor, &TextEditorModel::changed}; editor->refresh(); QTRY_VERIFY(!refreshed.isEmpty());
     QVERIFY(editor->valid()); QCOMPARE(editor->text()->text(), note);
 }
 
@@ -460,13 +460,13 @@ void AddressListModelTests::manualProjectionBudgetsAndPersistentIdentity()
     QSignalSpy resets{&model, &QAbstractItemModel::modelReset};
     model.configureSession(opening, [&](auto turn) { QVERIFY(gui.outcomes.post(std::move(turn))); });
     QCOMPARE(wallet->reads.load(), 0); QCOMPARE(model.count(), 0);
-    QVERIFY(worker.step(execution::Lane::Core)); // Public wallet reads and formatting.
+    QVERIFY(worker.step(execution::Queue::Core)); // Public wallet reads and formatting.
     QCOMPARE(wallet->reads.load(), 1); QCOMPARE(model.count(), 0);
-    QVERIFY(worker.step(execution::Lane::Utility)); // Utility owns the immutable delta plan.
+    QVERIFY(worker.step(execution::Queue::Utility)); // Utility owns the immutable delta plan.
     QCOMPARE(model.count(), 0);
-    QVERIFY(gui.step(execution::Lane::Utility)); QCOMPARE(model.count(), 32); QCOMPARE(inserted.size(), 32);
-    QVERIFY(gui.step(execution::Lane::Utility)); QCOMPARE(model.count(), 64); QCOMPARE(inserted.size(), 64);
-    QVERIFY(gui.step(execution::Lane::Utility)); QCOMPARE(model.count(), 96); QCOMPARE(inserted.size(), 96);
+    QVERIFY(gui.step(execution::Queue::Utility)); QCOMPARE(model.count(), 32); QCOMPARE(inserted.size(), 32);
+    QVERIFY(gui.step(execution::Queue::Utility)); QCOMPARE(model.count(), 64); QCOMPARE(inserted.size(), 64);
+    QVERIFY(gui.step(execution::Queue::Utility)); QCOMPARE(model.count(), 96); QCOMPARE(inserted.size(), 96);
     const auto reads = wallet->reads.load();
     const QPersistentModelIndex stable{model.index(60)};
     const auto address = stable.data(AddressListModel::AddressRole).toString();
@@ -533,7 +533,7 @@ void AddressListModelTests::manualStaleFailureAndQuietClose()
         worker.drain(); gui.drain();
         QCOMPARE(wallet->reads.load(), 2); QCOMPARE(model.count(), 0); QCOMPARE(inserted.size(), 0);
     } else if (scenario == 3) {
-        QVERIFY(gui.step(execution::Lane::Utility)); QCOMPARE(model.count(), 32);
+        QVERIFY(gui.step(execution::Queue::Utility)); QCOMPARE(model.count(), 32);
         const auto notices = inserted.size(); const auto counts = count_changed.size(); const auto failures = errors.size();
         model.close();
         QCOMPARE(inserted.size(), notices); QCOMPARE(count_changed.size(), counts); QCOMPARE(errors.size(), failures);
@@ -572,7 +572,7 @@ void AddressListModelTests::labelRefreshPreservesInventoryAndOriginalInterest()
 {
     QFETCH(int, boundary);
     ManualAddressFixture f;
-    QVERIFY(f.admitted);
+    QVERIFY(f.accepted);
     f.settle();
     QCOMPARE(f.model->count(), 96);
     QVERIFY(!f.model->refreshPending());
@@ -724,7 +724,7 @@ void AddressListModelTests::labelRefreshFailureKeepsOriginalRowsAndRetry()
 {
     QFETCH(int, failure);
     ManualAddressFixture f;
-    QVERIFY(f.admitted);
+    QVERIFY(f.accepted);
     f.settle();
     QCOMPARE(f.model->count(), 96);
     QVERIFY(!f.model->refreshPending());
@@ -745,7 +745,7 @@ void AddressListModelTests::labelRefreshFailureKeepsOriginalRowsAndRetry()
     f.model->refreshLabels();
     QVERIFY(f.model->refreshPending());
     if (failure == 2) {
-        QVERIFY(f.worker.step(execution::Lane::Core)); // Actual public getAddresses completes.
+        QVERIFY(f.worker.step(execution::Queue::Core)); // Actual public getAddresses completes.
         QCOMPARE(f.wallet->reads.load(), addresses_before + 1);
         QCOMPARE(changes.size(), 0);
         f.shutdown_gate->store(true); // Refuse the subsequent Domain planning admission.
@@ -794,7 +794,7 @@ void AddressListModelTests::labelRefreshFailureKeepsOriginalRowsAndRetry()
 void AddressListModelTests::labelSuccessCannotHideFailedInventoryRefresh()
 {
     ManualAddressFixture f;
-    QVERIFY(f.admitted);
+    QVERIFY(f.accepted);
     f.settle();
     QCOMPARE(f.model->count(), 96);
     QVERIFY(!f.model->refreshPending());
@@ -864,7 +864,7 @@ void AddressListModelTests::labelReservationsKeepOriginalViewDuringReentrancy()
     QFETCH(bool, read_completed);
     QFETCH(int, action);
     ManualAddressFixture f;
-    QVERIFY(f.admitted);
+    QVERIFY(f.accepted);
     f.settle();
     QCOMPARE(f.model->count(), 96);
     QVERIFY(!f.model->refreshPending());
@@ -885,7 +885,7 @@ void AddressListModelTests::labelReservationsKeepOriginalViewDuringReentrancy()
     QSignalSpy changes{f.model.get(), &QAbstractItemModel::dataChanged};
     QSignalSpy errors{f.model.get(), &AddressListModel::readErrorChanged};
     f.model->refreshLabels();
-    if (read_completed) QVERIFY(f.worker.step(execution::Lane::Core));
+    if (read_completed) QVERIFY(f.worker.step(execution::Queue::Core));
     const auto expected_reads = addresses_before + int(read_completed);
     QCOMPARE(f.wallet->reads.load(), expected_reads);
     if (action == 0) f.model->close();
@@ -936,7 +936,7 @@ void AddressListModelTests::closeInsideStructuralChangeKeepsBalancedOriginalRows
     QFETCH(bool, insert);
     int about{0}, completed{0}, before_close{-1}, after_close{-1}, completed_rows{-1};
     ManualAddressFixture f;
-    QVERIFY(f.admitted);
+    QVERIFY(f.accepted);
     f.settle();
     QCOMPARE(f.model->count(), 96);
     {

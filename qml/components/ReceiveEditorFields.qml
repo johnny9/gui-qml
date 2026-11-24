@@ -141,13 +141,13 @@ ColumnLayout {
                 NeutralButton {
                     text: qsTr("Use current")
                     surfaceLevel: root.surfaceLevel
-                    onClicked: root.editor.resolveConflict(conflictRow.modelData.fieldId, TextEditSessionModel.UseCurrent)
+                    onClicked: root.editor.resolveConflict(conflictRow.modelData.fieldId, TextEditorModel.UseCurrent)
                 }
                 NeutralButton {
                     text: qsTr("Keep edit")
                     surfaceLevel: root.surfaceLevel
                     enabled: root.editor !== null && (root.editor.publicFieldsEditable || conflictRow.modelData.fieldId === "note")
-                    onClicked: root.editor.resolveConflict(conflictRow.modelData.fieldId, TextEditSessionModel.KeepEdit)
+                    onClicked: root.editor.resolveConflict(conflictRow.modelData.fieldId, TextEditorModel.KeepEdit)
                 }
             }
         }
@@ -183,5 +183,5 @@ ColumnLayout {
             onClicked: root.editor.save()
         }
     }
-    ReceiveEditorCloseQuestion { editor: root.editor }
+    ReceiveEditorClosePrompt { editor: root.editor }
 }

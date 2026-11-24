@@ -5,9 +5,9 @@
 #ifndef BITCOIN_QML_MODELS_BLOCKCLOCKMODEL_H
 #define BITCOIN_QML_MODELS_BLOCKCLOCKMODEL_H
 
-#include <qml/blockclockprojection.h>
-#include <qml/guipresentation.h>
-#include <qml/presentationservices.h>
+#include <qml/blockclocksnapshot.h>
+#include <qml/guithread.h>
+#include <qml/uiservices.h>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -21,7 +21,7 @@
 class BlockClockHistory;
 
 /**
- * Maintains block-clock time and history independently of its presentation.
+ * Maintains block-clock time and history independently of its UI.
  *
  * This model remains current while the dial is hidden. currentTimeFraction is
  * refreshed at minute boundaries and when a block arrives. It is separate
@@ -33,8 +33,8 @@ class BlockClockHistory;
  * to NodeModel.
  *
  * History comes from a local notification cache. A callback only schedules
- * one pending GUI refresh. Native owns complete history projection and cleanup;
- * the GUI minute timer updates bounded scalar presentation only. This model
+ * one pending GUI refresh. Native owns complete history snapshot and cleanup;
+ * the GUI minute timer updates bounded scalar UI only. This model
  * never calls the node or chain interfaces.
  * Block updates wake the GUI even while the clock is hidden, without polling.
  */
@@ -53,15 +53,15 @@ public:
     static constexpr int CLOCK_UPDATE_INTERVAL_MS{60 * 1000};
     using CurrentTimeProvider = std::function<QDateTime()>;
 
-    BlockClockModel(std::shared_ptr<BlockClockHistory> history, PresentationServices& services, bool start_timer = true,
+    BlockClockModel(std::shared_ptr<BlockClockHistory> history, UiServices& services, bool start_timer = true,
                     CurrentTimeProvider current_time_provider = {}, QObject* parent = nullptr);
     ~BlockClockModel() override;
     void close();
 
     qint64 periodStart() const { return m_period_start; }
     qreal currentTimeFraction() const { return m_current_time_fraction; }
-    QList<qreal> blockTimeFractions() const { return m_projection ? m_projection->fractions : QList<qreal>{}; }
-    QVariant blockSnapshot() const { return QVariant::fromValue(blockclock::WeakSnapshot{m_projection && m_projection->period == m_period_start ? m_projection : blockclock::Snapshot{}}); }
+    QList<qreal> blockTimeFractions() const { return m_snapshot ? m_snapshot->fractions : QList<qreal>{}; }
+    QVariant blockSnapshot() const { return QVariant::fromValue(blockclock::WeakSnapshot{m_snapshot && m_snapshot->period == m_period_start ? m_snapshot : blockclock::Snapshot{}}); }
     bool historyPending() const { return m_pending; }
     QString historyError() const { return m_error; }
     bool timerActive() const { return m_clock_timer.isActive(); }
@@ -90,12 +90,12 @@ private:
     void scheduleNextClockUpdate(const QDateTime& current_time);
     void publishHistory();
     qreal fractionForTimestamp(qint64 timestamp) const;
-    presentation::Post m_post;
-    execution::SnapshotQuery<blockclock::Snapshot>::Post m_observation_post;
-    PresentationServices::RetireValue m_retire_value;
+    guithread::Post m_post;
+    execution::SnapshotQuery<blockclock::Snapshot>::Post m_status_post;
+    UiServices::CleanupValue m_cleanup_value;
     std::shared_ptr<Native> m_native;
     std::shared_ptr<execution::SnapshotQuery<blockclock::Snapshot>> m_query;
-    blockclock::Snapshot m_projection;
+    blockclock::Snapshot m_snapshot;
     CurrentTimeProvider m_current_time_provider;
     QTimer m_clock_timer;
     qint64 m_period_start{0};

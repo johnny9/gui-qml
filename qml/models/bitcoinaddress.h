@@ -17,13 +17,12 @@ class BitcoinAddress : public QObject
     Q_OBJECT
     Q_PROPERTY(QString address READ address NOTIFY addressChanged)
     Q_PROPERTY(QString formattedAddress READ formattedAddress NOTIFY formattedAddressChanged)
-    Q_PROPERTY(QString ellipsesAddress READ ellipsesAddress NOTIFY ellipsesAddressChanged)
     Q_PROPERTY(int normalizedCursor READ normalizedCursor NOTIFY normalizationChanged)
 public:
     explicit BitcoinAddress(QObject* parent = nullptr);
     BitcoinAddress(const QString& address, QObject* parent = nullptr);
     // The canonical value and formatting were prepared off GUI. This only
-    // publishes bounded presentation.
+    // publishes bounded UI.
     void projectAddress(QString address, QString formatted);
     int normalizedCursor() const { return m_cursor; }
     /** Replace the characters from start to end of the formatted address
@@ -41,7 +40,6 @@ public:
 Q_SIGNALS:
     void addressChanged();
     void formattedAddressChanged();
-    void ellipsesAddressChanged();
     void normalizationChanged();
 private:
     struct Normalized { QString address, formatted; int cursor{0}; };

@@ -5,8 +5,8 @@
 #define BITCOIN_QML_MODELS_PAYMENTREQUESTEDITORMODEL_H
 
 #include <qml/bitcoinamount.h>
-#include <qml/models/texteditsessionmodel.h>
-#include <qml/models/receiptreconciliationmodel.h>
+#include <qml/models/texteditormodel.h>
+#include <qml/models/receivedpaymentsmodel.h>
 #include <qml/retainedvalue.h>
 #include <qml/walletrequests.h>
 
@@ -24,8 +24,6 @@ struct Value {
 using Editor = persistentedit::Editor<Value, Fields>;
 struct Input { Value value; uint64_t sequence; };
 using Inputs = std::array<std::optional<Input>, 4>;
-/** Prepared by the single request/reservation writer on Domain. No Wallet or
- * live GUI object is retained in this original source capability. */
 struct Source {
     int64_t id{0};
     uint64_t revision{0}, view{0};
@@ -33,14 +31,14 @@ struct Source {
     QDateTime created;
     std::optional<QString> current_label;
     Editor::Values values{};
-    std::shared_ptr<const walletrequests::AddressIntent> reservation;
+    std::shared_ptr<const walletrequests::AddressRequest> reservation;
     walletrequests::Error error{walletrequests::Error::None};
     bool loaded{false}, current{false}, exists{false}, used{false}, closed{false};
-    // Optional value-only freshness capability for delayed view admission.
+    // Optional value-only freshness capability for delayed view start.
     std::function<bool()> permission;
 };
 Source PrepareSource(const walletrequests::SharedRecord& record, uint64_t view);
-struct Intent {
+struct EditRequest {
     Editor::Attempt edit;
     Source source;
     bool erase{false};
@@ -56,9 +54,6 @@ class RequestSaveResult {
     Q_PROPERTY(bool present MEMBER present)
     Q_PROPERTY(bool outcomeKnown MEMBER outcomeKnown)
     Q_PROPERTY(bool requestSaved MEMBER requestSaved)
-    Q_PROPERTY(bool erased MEMBER erased)
-    Q_PROPERTY(bool labelSaved MEMBER labelSaved)
-    Q_PROPERTY(QString operationId MEMBER operationId)
     Q_PROPERTY(QString editorId MEMBER editorId)
     Q_PROPERTY(QString requestId MEMBER requestId)
     Q_PROPERTY(ReceiveError::Code error MEMBER error)
@@ -70,16 +65,13 @@ public:
 };
 Q_DECLARE_METATYPE(RequestSaveResult)
 
-/** Bounded typed presentation of the shared persistent-editor protocol.
+/** Bounded typed UI of the shared persistent-editor protocol.
  * Source, validation, conflict and persistence decisions run on Domain.
- * Destroying this object never cancels or releases an admitted native write. */
+ * Destroying this object never cancels or releases an accepted native write. */
 class PaymentRequestEditorModel final : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QString editorId READ editorId CONSTANT)
-    Q_PROPERTY(QString entityId READ entityId CONSTANT)
-    Q_PROPERTY(QString baseRevision READ baseRevision NOTIFY changed)
-    Q_PROPERTY(QString editRevision READ editRevision NOTIFY changed)
     Q_PROPERTY(Phase phase READ phase NOTIFY changed)
     Q_PROPERTY(bool available READ available NOTIFY changed)
     Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
@@ -100,33 +92,29 @@ class PaymentRequestEditorModel final : public QObject
     Q_PROPERTY(QString requestId READ requestId NOTIFY changed)
     Q_PROPERTY(QString address READ address NOTIFY changed)
     Q_PROPERTY(QString addressType READ addressType NOTIFY changed)
-    Q_PROPERTY(QString reservationId READ reservationId NOTIFY changed)
     //! When the saved request was created; invalid for an unsaved draft.
     Q_PROPERTY(QDateTime created READ created NOTIFY changed)
     Q_PROPERTY(QString paymentUri READ paymentUri NOTIFY changed)
     Q_PROPERTY(bool historicallyUsed READ historicallyUsed NOTIFY changed)
-    Q_PROPERTY(RequestReceiptModel* receipts READ receipts CONSTANT)
+    Q_PROPERTY(RequestPaymentModel* payments READ payments CONSTANT)
 public:
-    enum Phase { Loading, Editing, Checking, Saving, Conflict, Uncertain, Retiring, Closed };
+    enum Phase { Loading, Editing, Checking, Saving, Conflict, Uncertain, Closing, Closed };
     Q_ENUM(Phase)
     enum MutationKind { Create, Update, Delete };
     Q_ENUM(MutationKind)
-    using Writer = std::function<execution::SubmitResult(const requestedit::Intent&, std::function<void(requestedit::Write)>)>;
-    struct Ports {
-        presentation::Post post;
+    using Writer = std::function<execution::SubmitResult(const requestedit::EditRequest&, std::function<void(requestedit::Write)>)>;
+    struct Callbacks {
+        guithread::Post post;
         std::function<bool(std::function<void()>)> postWork;
         std::function<execution::SubmitResult(int64_t, uint64_t, std::function<void(requestedit::Source)>)> read;
-        std::function<Writer()> admitWrite;
-        std::function<execution::SubmitResult(const requestedit::Intent&, std::function<void(requestedit::Write)>)> query;
+        std::function<Writer()> beginWrite;
+        std::function<execution::SubmitResult(const requestedit::EditRequest&, std::function<void(requestedit::Write)>)> query;
         execution::ValueCleanup value_cleanup;
     };
-    PaymentRequestEditorModel(int64_t request_id, uint64_t view, bool erase, Ports ports,
+    PaymentRequestEditorModel(int64_t request_id, uint64_t view, bool erase, Callbacks callbacks,
                               std::optional<requestedit::Editor::Values> initial = {}, QObject* parent = nullptr);
     ~PaymentRequestEditorModel() override;
     QString editorId() const { return m_editor_id; }
-    QString entityId() const { return m_entity_id; }
-    QString baseRevision() const;
-    QString editRevision() const;
     Phase phase() const;
     bool available() const;
     bool dirty() const;
@@ -148,46 +136,45 @@ public:
     QString address() const;
     QDateTime created() const;
     QString addressType() const;
-    QString reservationId() const;
     QString paymentUri() const;
     bool historicallyUsed() const;
-    RequestReceiptModel* receipts() { return &m_receipts; }
-    void setReceiptReconciler(ReceiptReconciliationModel* reader) { m_receipts.setReader(reader); }
+    RequestPaymentModel* payments() { return &m_payments; }
+    void setReceivedPayments(ReceivedPaymentsModel* reader) { m_payments.setReader(reader); }
     std::shared_ptr<std::atomic_bool> sharingInputGuard() const { return m_sharing_input; }
     std::shared_ptr<ChangeCounter> sharingInputEpoch() const { return m_sharing_epoch; }
     Q_INVOKABLE void save();
     Q_INVOKABLE void discard();
     Q_INVOKABLE void requestClose();
-    Q_INVOKABLE void resolveConflict(const QString& field, TextEditSessionModel::ConflictChoice choice);
+    Q_INVOKABLE void resolveConflict(const QString& field, TextEditorModel::ConflictChoice choice);
     Q_INVOKABLE void refresh();
-    Q_INVOKABLE void reconcile();
-    void retire();
+    Q_INVOKABLE void recheck();
+    void dispose();
     void reservationChanged();
 Q_SIGNALS:
     void changed();
     void closed(const QString& editor_id);
-    void keptEditing(const QString& editor_id, const QString& close_token);
+    void keptEditing(const QString& editor_id, const QString& close_id);
     void commandRejected(const QString& command_id, const TextEditError& error);
     void persisted(const RequestSaveResult& result);
 private:
     struct State;
-    struct Projection;
-    struct Mailbox;
+    struct Snapshot;
+    struct SharedState;
     void publish();
     void edit(size_t field, requestedit::Value value);
     bool submit(std::function<void(State&)> command, const QString& name);
-    void saveCommand(std::optional<uint64_t> close_token = {});
-    void answerClose(const QString& token, TextEditClosePrompt::Choice choice);
+    void saveCommand(std::optional<uint64_t> close_id = {});
+    void answerClose(const QString& prompt_id, TextEditClosePrompt::Choice choice);
     bool reject(const QString& command, TextEditError error);
-    const QString m_editor_id, m_entity_id;
-    presentation::Post m_post;
+    const QString m_editor_id, m_target_id;
+    guithread::Post m_post;
     TextEditInput m_label{this}, m_message{this}, m_note{this};
     BitcoinAmount m_amount{this};
-    RequestReceiptModel m_receipts{this};
+    RequestPaymentModel m_payments{this};
     std::weak_ptr<State> m_state;
     std::shared_ptr<std::shared_ptr<State>> m_owner;
-    std::shared_ptr<Mailbox> m_mailbox;
-    std::shared_ptr<const Projection> m_projection;
+    std::shared_ptr<SharedState> m_shared;
+    std::shared_ptr<const Snapshot> m_snapshot;
     TextEditClosePrompt* m_prompt{nullptr};
     TextEditError m_immediate_error;
     const std::shared_ptr<std::atomic_bool> m_sharing_input{std::make_shared<std::atomic_bool>(false)};
@@ -196,7 +183,7 @@ private:
     requestedit::Inputs m_inputs;
     uint64_t m_input{0}, m_pending_save{0}, m_next_save{0}, m_seen_rejection{0}, m_seen_result{0}, m_seen_keep{0};
     uint64_t m_pending_reset{0}, m_reset_amount_at{0};
-    bool m_retired{false}, m_projecting{false}, m_publishing{false}, m_publish_again{false};
+    bool m_stopped{false}, m_projecting{false}, m_publishing{false}, m_publish_again{false};
     bool m_invalid_input{false}, m_amount_edit_intent{false}, m_closed_notified{false};
 };
 

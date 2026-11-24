@@ -7,7 +7,7 @@
 #include <interfaces/wallet.h>
 #include <qml/models/coinselection.h>
 #include <qml/snapshotquery.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/walletopening.h>
 #include <QAbstractListModel>
 #include <QDateTime>
@@ -16,16 +16,13 @@
 #include <set>
 #include <vector>
 
-class WalletQmlModel;
+class WalletModel;
 
 class CoinsListModel : public QAbstractListModel
 {
     Q_OBJECT
-    Q_PROPERTY(int lockedCoinsCount READ lockedCoinsCount NOTIFY coinCountChanged)
     Q_PROPERTY(int selectedCoinsCount READ selectedCoinsCount NOTIFY selectedCoinsCountChanged)
     Q_PROPERTY(int coinCount READ coinCount NOTIFY coinCountChanged)
-    Q_PROPERTY(int visibleCount READ rowCount NOTIFY viewChanged)
-    Q_PROPERTY(QString totalSelected READ totalSelected NOTIFY selectedCoinsCountChanged)
     Q_PROPERTY(qint64 totalSelectedSatoshi READ totalSelectedSatoshi NOTIFY selectedCoinsCountChanged)
     Q_PROPERTY(qint64 totalSatoshi READ totalSatoshi NOTIFY coinCountChanged)
     Q_PROPERTY(qint64 lockedSatoshi READ lockedSatoshi NOTIFY coinCountChanged)
@@ -43,11 +40,8 @@ class CoinsListModel : public QAbstractListModel
     Q_PROPERTY(bool lockPending READ lockPending NOTIFY lockOperationChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY viewChanged)
     Q_PROPERTY(bool selectionPending READ selectionPending NOTIFY selectionSnapshotChanged)
-    Q_PROPERTY(quint64 selectionRevision READ selectionRevision NOTIFY selectionSnapshotChanged)
-    Q_PROPERTY(QString selectionToken READ selectionToken NOTIFY selectionSnapshotChanged)
     Q_PROPERTY(bool manualInputSelection READ manualInputSelection NOTIFY selectionSnapshotChanged)
-    Q_PROPERTY(bool selectionReconciliationRequired READ selectionReconciliationRequired NOTIFY selectionSnapshotChanged)
-    Q_PROPERTY(int missingSelectedCoins READ missingSelectedCoins NOTIFY selectionSnapshotChanged)
+    Q_PROPERTY(bool selectionNeedsRefresh READ selectionNeedsRefresh NOTIFY selectionSnapshotChanged)
     //! Why the last coin selected by id could not be selected, or empty.
     Q_PROPERTY(QString selectionError READ selectionError NOTIFY selectionSnapshotChanged)
     Q_PROPERTY(int markedCount READ markedCount NOTIFY marksChanged)
@@ -65,22 +59,22 @@ public:
     struct LockOutcome { bool failed{false}, uncertain{false}; size_t requested{0}, changed{0}; std::shared_ptr<const Selection> selection; quint64 selection_revision{0}; std::shared_ptr<const Selection> marks; quint64 marks_revision{0}; std::vector<LockItemOutcome> items; bool already_locked{false}; };
     struct MarkOutcome { std::shared_ptr<const Selection> marks; quint64 revision{0}; bool failed{false}; };
     struct SelectionOutcome { std::shared_ptr<const Selection> selection; quint64 revision{0}; bool failed{false}; coinselection::InputMode input_mode{coinselection::InputMode::Automatic}; bool editing{false}; };
-    std::shared_ptr<const execution::OwnedCommand<LockOutcome>> lockOperation() const { return m_last_lock; }
-    std::shared_ptr<const execution::OwnedCommand<SelectionOutcome>> selectionOperation() const { return m_last_selection; }
-    explicit CoinsListModel(WalletQmlModel* parent = nullptr);
+    std::shared_ptr<const execution::AsyncCommand<LockOutcome>> lockOperation() const { return m_last_lock; }
+    std::shared_ptr<const execution::AsyncCommand<SelectionOutcome>> selectionOperation() const { return m_last_selection; }
+    explicit CoinsListModel(WalletModel* parent = nullptr);
     ~CoinsListModel() override;
-    void setOpening(std::shared_ptr<walletopening::Session> opening, presentation::Post post);
+    void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post);
     void close();
-    void retryPublications();
+    void retryUpdates();
     QString readError() const { return m_read_error; }
     QString lockError() const { return m_lock_error; }
     bool lockPending() const { return !m_lock_commands.empty(); }
     bool loading() const { return m_loading || m_incomplete || bool(m_target); }
     bool selectionPending() const { return m_selection_commands != 0 || lockPending(); }
-    quint64 selectionRevision() const { return m_selection_revision; }
-    QString selectionToken() const { return QString::number(m_selection_revision); }
+    quint64 selectionVersion() const { return m_selection_revision; }
+    QString selectionId() const { return QString::number(m_selection_revision); }
     bool manualInputSelection() const { return m_input_mode == coinselection::InputMode::Manual; }
-    bool selectionReconciliationRequired() const { return m_missing_selected_coins != 0; }
+    bool selectionNeedsRefresh() const { return m_missing_selected_coins != 0; }
     int missingSelectedCoins() const { return m_missing_selected_coins; }
     int markedCount() const { return m_marked_count; }
     bool marksPending() const { return !m_mark_operations.empty(); }
@@ -97,7 +91,6 @@ public:
     int lockedCoinsCount() const { return m_locked_count; }
     int selectedCoinsCount() const { return m_selected_count; }
     int coinCount() const { return m_coin_count; }
-    QString totalSelected() const { return m_selected_text; }
     qint64 totalSelectedSatoshi() const { return m_selected_total; }
     qint64 totalSatoshi() const { return m_total; }
     qint64 lockedSatoshi() const { return m_locked_total; }
@@ -118,7 +111,6 @@ public:
     void setMinAmount(qint64 value);
     void setMaxAmount(qint64 value);
     Q_INVOKABLE void update();
-    Q_INVOKABLE void refreshSelection();
     Q_INVOKABLE void toggleCoinSelection(int index);
     Q_INVOKABLE bool toggleCoinSelectionById(const QString& coin_id);
     Q_INVOKABLE bool toggleMarkById(const QString& coin_id);
@@ -128,10 +120,9 @@ public:
     Q_INVOKABLE void applySelection();
     Q_INVOKABLE void cancelSelection();
     Q_INVOKABLE bool setManualInputSelection(bool manual);
-    // Admission receipt only; lockPending/lockError and lockOperation own the outcome.
+    // Start result only; lockPending/lockError and lockOperation own the outcome.
     Q_INVOKABLE bool setCoinsLocked(const QStringList& coin_ids, bool locked);
 Q_SIGNALS:
-    void lockedCoinsCountChanged();
     void selectedCoinsCountChanged();
     void coinCountChanged();
     void viewChanged();
@@ -146,38 +137,38 @@ private:
     struct View;
     struct Backend;
     struct Rows;
-    struct Retired;
-    void retireValues();
+    struct Disposed;
+    void cleanupValues();
     bool m_changing_rows{false};
     using LockResult = LockOutcome;
     using SelectionResult = SelectionOutcome;
-    struct LockCommand { std::shared_ptr<execution::OwnedCommand<LockResult>> operation; };
+    struct LockCommand { std::shared_ptr<execution::AsyncCommand<LockResult>> operation; };
     std::deque<LockCommand> m_lock_commands;
-    std::deque<std::shared_ptr<execution::OwnedCommand<MarkOutcome>>> m_mark_operations;
-    std::shared_ptr<execution::OwnedCommand<LockResult>> m_last_lock;
-    std::shared_ptr<execution::OwnedCommand<SelectionResult>> m_last_selection;
-    std::deque<std::shared_ptr<execution::OwnedCommand<SelectionResult>>> m_selection_operations;
+    std::deque<std::shared_ptr<execution::AsyncCommand<MarkOutcome>>> m_mark_operations;
+    std::shared_ptr<execution::AsyncCommand<LockResult>> m_last_lock;
+    std::shared_ptr<execution::AsyncCommand<SelectionResult>> m_last_selection;
+    std::deque<std::shared_ptr<execution::AsyncCommand<SelectionResult>>> m_selection_operations;
     std::shared_ptr<Backend> m_backend;
-    std::shared_ptr<Retired> m_retired;
+    std::shared_ptr<Disposed> m_stopped;
     std::shared_ptr<Rows> m_rows;
     std::shared_ptr<const View> m_target, m_published_view;
     std::shared_ptr<const Selection> m_selection{std::make_shared<const Selection>()};
     std::shared_ptr<walletopening::Session> m_opening;
-    presentation::Post m_post;
-    WalletQmlModel* m_wallet_model;
+    guithread::Post m_post;
+    WalletModel* m_wallet_model;
     bool m_stopping{false}, m_loading{false}, m_incomplete{false}, m_descending{true};
     bool m_selection_editing{false};
     int m_coin_count{0}, m_locked_count{0}, m_selected_count{0}, m_selection_commands{0}, m_marked_count{0};
     int m_missing_selected_coins{0};
     qint64 m_total{0}, m_locked_total{0}, m_selected_total{0}, m_available_min{0}, m_available_max{0};
-    quint64 m_mark_revision{0}, m_view_revision{0}, m_selection_revision{0}, m_selection_ticket{0}, m_reconcile_turn{0}, m_setup_revision{0};
+    quint64 m_mark_revision{0}, m_view_revision{0}, m_selection_revision{0}, m_selection_handle{0}, m_recheck_turn{0}, m_setup_revision{0};
     coinselection::InputMode m_input_mode{coinselection::InputMode::Automatic};
     int m_insert_cursor{0};
-    QString m_read_error, m_lock_error, m_mark_error, m_selection_error, m_selected_text;
+    QString m_read_error, m_lock_error, m_mark_error, m_selection_error;
     QString m_search, m_sort{"date"}, m_filter{"all"}, m_group{"date"};
     qint64 m_min_amount{-1}, m_max_amount{-1};
     void publishView();
-    void reconcile(quint64 turn);
+    void recheck(quint64 turn);
     void publishLocks();
     void publishSelections();
     void publishMarks();

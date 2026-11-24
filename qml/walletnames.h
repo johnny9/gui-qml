@@ -6,6 +6,6 @@
 #include <QString>
 #include <mutex>
 #include <set>
-// Observed open names only; never an operation admission/reservation owner.
-struct WalletNameRegistry { std::mutex mutex; std::set<QString> names; };
+// Observed open names only; never an operation start/reservation owner.
+struct WalletNameList { std::mutex mutex; std::set<QString> names; };
 #endif // BITCOIN_QML_WALLETNAMES_H

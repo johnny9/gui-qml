@@ -120,12 +120,12 @@ Inspection AnalyzeSource(const Inspection& source, const psbtfee::Lookup& lookup
     return result;
 }
 
-struct Owner::Reply {
+struct Service::Reply {
     std::optional<Target> target;
     std::optional<ChildReply> child;
     std::exception_ptr error;
 };
-struct Owner::Delivery {
+struct Service::Delivery {
     struct Cell {
         std::mutex mutex;
         bool ready{false};
@@ -150,33 +150,33 @@ struct Owner::Delivery {
         release.reset();
     }
 };
-struct Owner::State {
+struct Service::State {
     Flow flow;
     std::shared_ptr<const Input> input;
     std::shared_ptr<const Inspection> inspection;
-    std::shared_ptr<const TargetPort> target;
+    std::shared_ptr<const TargetCallbacks> target;
     std::shared_ptr<const ChildReply> result;
     std::map<uint64_t, std::shared_ptr<Delivery>> deliveries;
     uint64_t sequence{0}, target_sequence{0}, delivery_sequence{0}, query_delivery{0};
     size_t native_jobs{0};
     QString error;
-    bool closing{false}, retired{false}, wake_pending{false}, use_requested{false};
+    bool closing{false}, disposed{false}, wake_pending{false}, use_requested{false};
     std::chrono::steady_clock::time_point retry_at{};
 };
-Owner::Owner(uint64_t identity, Services services, Notify notify, Retired retired, std::shared_ptr<State> state)
+Service::Service(uint64_t identity, Services services, Notify notify, Disposed disposed, std::shared_ptr<State> state)
     : m_identity(identity), m_services(std::move(services)),
       m_outcomes(std::make_shared<execution::ValueCleanupQueue>(m_services.outcomes)), m_notify(std::move(notify)),
-      m_retired(std::move(retired)), m_state(std::move(state)) {}
+      m_stopped(std::move(disposed)), m_state(std::move(state)) {}
 
-std::shared_ptr<Owner> Owner::Create(uint64_t identity, Services services, Notify notify, Retired retired)
+std::shared_ptr<Service> Service::Create(uint64_t identity, Services services, Notify notify, Disposed disposed)
 {
     if (!identity || !services.reads || !services.outcomes) return {};
     if (!services.read) services.read = ReadSource;
     if (!services.analyze) services.analyze = [](const Inspection& source) { return AnalyzeSource(source); };
     if (!services.now) services.now = std::chrono::steady_clock::now;
-    auto owner = std::shared_ptr<Owner>{new Owner(identity, std::move(services), std::move(notify),
-        std::move(retired), std::make_shared<State>())};
-    auto closing = std::make_shared<std::shared_ptr<Owner>>();
+    auto owner = std::shared_ptr<Service>{new Service(identity, std::move(services), std::move(notify),
+        std::move(disposed), std::make_shared<State>())};
+    auto closing = std::make_shared<std::shared_ptr<Service>>();
     auto reservation = owner->m_outcomes->hold([closing] {
         if (*closing) (*closing)->closeOnQueue();
     });
@@ -188,7 +188,7 @@ std::shared_ptr<Owner> Owner::Create(uint64_t identity, Services services, Notif
     return owner;
 }
 
-execution::SubmitResult Owner::submit(std::function<void()> decision)
+execution::SubmitResult Service::submit(std::function<void()> decision)
 {
     auto run = [self = shared_from_this(), decision = std::move(decision)] {
         decision(); self->publish();
@@ -197,30 +197,30 @@ execution::SubmitResult Owner::submit(std::function<void()> decision)
     return {{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 
-void Owner::publish()
+void Service::publish()
 {
     auto& state = *m_state;
     Snapshot snapshot;
     snapshot.sequence = ++state.sequence; snapshot.owner = m_identity; snapshot.source = state.flow.source();
-    snapshot.phase = state.flow.phase(); snapshot.kind = state.flow.kind(); snapshot.error_code = state.flow.error();
+    snapshot.phase = state.flow.phase(); snapshot.kind = state.flow.kind();
     snapshot.error = state.error; snapshot.target = state.flow.target(); snapshot.prompt = state.flow.prompt();
     snapshot.result = state.flow.result(); snapshot.inspection = state.inspection; snapshot.child_result = state.result;
     snapshot.pending = state.flow.pending() || state.native_jobs || !state.deliveries.empty();
     if (snapshot.phase == Phase::Closed && snapshot.pending) snapshot.phase = Phase::Closing;
     snapshot.can_apply = state.flow.canApply(); snapshot.can_review = state.flow.canReview();
-    snapshot.can_export = state.flow.canExport(); snapshot.can_reconcile = state.flow.canReconcile();
+    snapshot.can_export = state.flow.canExport(); snapshot.can_recheck = state.flow.canRecheck();
     try { if (m_notify) m_notify(std::move(snapshot)); } catch (...) {}
-    if (state.flow.phase() == Phase::Closed && !state.native_jobs && state.deliveries.empty() && !state.retired) {
-        state.retired = true;
+    if (state.flow.phase() == Phase::Closed && !state.native_jobs && state.deliveries.empty() && !state.disposed) {
+        state.disposed = true;
         state.target.reset();
         state.result.reset();
         state.input.reset();
         state.inspection.reset();
-        if (m_retired) m_retired(m_identity);
+        if (m_stopped) m_stopped(m_identity);
     }
 }
 
-execution::SubmitResult Owner::inspect(Input input)
+execution::SubmitResult Service::inspect(Input input)
 {
     if (input.value.size() > MAX_TEXT) return {{}, execution::Rejection::Capacity};
     auto retained = std::make_shared<Input>(std::move(input));
@@ -233,7 +233,7 @@ execution::SubmitResult Owner::inspect(Input input)
     });
 }
 
-execution::SubmitResult Owner::retry()
+execution::SubmitResult Service::retry()
 {
     return submit([self = shared_from_this()] {
         auto& state = *self->m_state;
@@ -246,7 +246,7 @@ execution::SubmitResult Owner::retry()
 }
 
 template <bool Analysis>
-void Owner::consumed(uint64_t source, std::shared_ptr<const Inspection> output, std::exception_ptr error)
+void Service::consumed(uint64_t source, std::shared_ptr<const Inspection> output, std::exception_ptr error)
 {
     auto& state = *m_state;
     if (source != state.flow.source()) return;
@@ -265,26 +265,26 @@ void Owner::consumed(uint64_t source, std::shared_ptr<const Inspection> output, 
 }
 
 template <bool Analysis>
-void Owner::read(uint64_t source)
+void Service::read(uint64_t source)
 {
     auto output = std::make_shared<Inspection>();
     const auto input = m_state->input;
-    const auto original = m_state->inspection;
+    const auto inspection = m_state->inspection;
     ++m_state->native_jobs;
     const auto completed = [self = shared_from_this(), output, source](std::exception_ptr error) {
         --self->m_state->native_jobs;
         self->consumed<Analysis>(source, output, error);
         self->cancelObsolete(); self->publish();
     };
-    auto task = execution::MakeTask([output, input, original, services = m_services, presentation_allowed = m_presentation_allowed] {
-        *output = Analysis ? services.analyze(*original) : services.read(*input);
-        output->presentation_allowed = presentation_allowed;
+    auto task = execution::MakeTask([output, input, inspection, services = m_services, ui_allowed = m_ui_allowed] {
+        *output = Analysis ? services.analyze(*inspection) : services.read(*input);
+        output->ui_allowed = ui_allowed;
     }, [completed] { completed({}); }, completed);
     const auto submitted = m_outcomes->postWithOutcome(*m_services.reads, std::move(task));
     if (!submitted) completed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
 }
 
-std::shared_ptr<Owner::Delivery> Owner::reserve(ReplyKind kind, std::optional<Child> child)
+std::shared_ptr<Service::Delivery> Service::reserve(ReplyKind kind, std::optional<Child> child)
 {
     auto& state = *m_state;
     if (state.delivery_sequence == std::numeric_limits<uint64_t>::max()) return {};
@@ -319,34 +319,34 @@ std::shared_ptr<Owner::Delivery> Owner::reserve(ReplyKind kind, std::optional<Ch
     return delivery;
 }
 
-execution::SubmitResult Owner::chooseTarget(std::shared_ptr<const TargetPort> target)
+execution::SubmitResult Service::chooseTarget(std::shared_ptr<const TargetCallbacks> target)
 {
     return submit([self = shared_from_this(), target = std::move(target)] {
         auto& state = *self->m_state;
-        const auto facts = target ? std::optional<Target>{{target->opening, target->draft, 0, target->recipient, false, false, false}} : std::nullopt;
-        if (!state.flow.chooseTarget(facts)) return;
+        const auto candidate_target = target ? std::optional<Target>{{target->opening, target->draft, 0, target->recipient, false, false, false}} : std::nullopt;
+        if (!state.flow.chooseTarget(candidate_target)) return;
         state.target = target; ++state.target_sequence;
         self->cancelObsolete(); self->observe();
     });
 }
 
-void Owner::observe()
+void Service::observe()
 {
     auto& state = *m_state;
     if (state.closing || !state.target || !state.target->observe || !state.inspection) return;
     const auto delivery = reserve(ReplyKind::Observe);
-    if (!delivery) { state.error = QStringLiteral("Target observation is unavailable."); return; }
+    if (!delivery) { state.error = QStringLiteral("Target status is unavailable."); return; }
     const auto done = [delivery](Target target) { delivery->complete(Reply{std::move(target), {}, {}}); };
     const auto failed = [delivery](std::exception_ptr error) { delivery->complete(Reply{{}, {}, error}); };
     try { if (!state.target->observe(state.inspection, done, failed)) failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport})); }
     catch (...) { failed(std::current_exception()); }
 }
 
-execution::SubmitResult Owner::use()
+execution::SubmitResult Service::use()
 {
     return submit([self = shared_from_this()] { self->m_state->use_requested = true; self->useReady(); });
 }
-void Owner::useReady()
+void Service::useReady()
 {
     auto& state = *m_state;
     if (!state.use_requested || state.closing || state.flow.phase() != Phase::Inspecting ||
@@ -355,12 +355,12 @@ void Owner::useReady()
     const auto child = state.flow.kind() == Kind::Payment ? state.flow.apply() : state.flow.openReview();
     if (child) dispatch(*child);
 }
-execution::SubmitResult Owner::apply() { return submit([self = shared_from_this()] { if (const auto child = self->m_state->flow.apply()) self->dispatch(*child); }); }
-execution::SubmitResult Owner::replace(uint64_t prompt) { return submit([self = shared_from_this(), prompt] { if (const auto child = self->m_state->flow.replace(prompt)) self->dispatch(*child); }); }
-execution::SubmitResult Owner::keepDraft(uint64_t prompt) { return submit([self = shared_from_this(), prompt] { self->m_state->flow.keepDraft(prompt); }); }
-execution::SubmitResult Owner::openReview() { return submit([self = shared_from_this()] { if (const auto child = self->m_state->flow.openReview()) self->dispatch(*child); }); }
+execution::SubmitResult Service::apply() { return submit([self = shared_from_this()] { if (const auto child = self->m_state->flow.apply()) self->dispatch(*child); }); }
+execution::SubmitResult Service::replace(uint64_t prompt) { return submit([self = shared_from_this(), prompt] { if (const auto child = self->m_state->flow.replace(prompt)) self->dispatch(*child); }); }
+execution::SubmitResult Service::keepDraft(uint64_t prompt) { return submit([self = shared_from_this(), prompt] { self->m_state->flow.keepDraft(prompt); }); }
+execution::SubmitResult Service::openReview() { return submit([self = shared_from_this()] { if (const auto child = self->m_state->flow.openReview()) self->dispatch(*child); }); }
 
-void Owner::dispatch(Child child)
+void Service::dispatch(Child child)
 {
     auto& state = *m_state;
     const auto delivery = reserve(ReplyKind::Dispatch, child);
@@ -378,10 +378,10 @@ void Owner::dispatch(Child child)
     wake();
 }
 
-void Owner::finish(Reply reply, ReplyKind kind, uint64_t source, uint64_t target, std::optional<Child> child, uint64_t delivery)
+void Service::finish(Reply reply, ReplyKind kind, uint64_t source, uint64_t target, std::optional<Child> child, uint64_t delivery)
 {
     auto& state = *m_state;
-    const bool established = reply.child && reply.child->receipt.outcome != Outcome::Unknown;
+    const bool established = reply.child && reply.child->result.outcome != Outcome::Unknown;
     if (kind == ReplyKind::Query && delivery != state.query_delivery && !established) { cancelObsolete(); publish(); return; }
     if (kind == ReplyKind::Observe) {
         if (!state.closing && source == state.flow.source() && target == state.target_sequence) {
@@ -392,14 +392,14 @@ void Owner::finish(Reply reply, ReplyKind kind, uint64_t source, uint64_t target
         }
     } else if (child && state.flow.child() && *child == *state.flow.child() &&
                (!state.flow.result() || state.flow.result()->outcome == Outcome::Unknown)) {
-        if (reply.child && reply.child->receipt.child == *child) {
-            state.flow.finished(reply.child->receipt, reply.child->current_target);
-            if (reply.child->receipt.outcome == Outcome::Rejected)
+        if (reply.child && reply.child->result.child == *child) {
+            state.flow.finished(reply.child->result, reply.child->current_target);
+            if (reply.child->result.outcome == Outcome::Rejected)
                 state.error = reply.child->review && !reply.child->review->message.isEmpty()
                     ? reply.child->review->message.left(4096) : QStringLiteral("The draft did not accept this import.");
-            else if (reply.child->receipt.outcome == Outcome::Stale)
+            else if (reply.child->result.outcome == Outcome::Stale)
                 state.error = QStringLiteral("The draft changed. Review the replacement again.");
-            else if (reply.child->receipt.outcome != Outcome::Unknown) state.error.clear();
+            else if (reply.child->result.outcome != Outcome::Unknown) state.error.clear();
             state.result = std::make_shared<const ChildReply>(std::move(*reply.child));
         } else {
             const bool not_started{execution::NotStartedCause(reply.error)};
@@ -417,7 +417,7 @@ void Owner::finish(Reply reply, ReplyKind kind, uint64_t source, uint64_t target
     useReady(); account(); cancelObsolete(); publish();
 }
 
-void Owner::account()
+void Service::account()
 {
     auto& state = *m_state;
     if (!state.flow.child() || !state.flow.result() || state.flow.result()->outcome == Outcome::Unknown) return;
@@ -430,7 +430,7 @@ void Owner::account()
     if (state.flow.child()) { state.retry_at = m_services.now() + RETRY; wake(); }
 }
 
-void Owner::query()
+void Service::query()
 {
     auto& state = *m_state;
     if (!state.flow.child()) return;
@@ -448,7 +448,7 @@ void Owner::query()
     catch (...) { failed(std::current_exception()); }
 }
 
-void Owner::cancelObsolete()
+void Service::cancelObsolete()
 {
     const auto& state = *m_state;
     std::vector<std::shared_ptr<Delivery>> obsolete;
@@ -458,17 +458,17 @@ void Owner::cancelObsolete()
              (state.flow.result() && state.flow.result()->outcome != Outcome::Unknown))))
             obsolete.push_back(delivery);
     }
-    for (const auto& delivery : obsolete) delivery->complete(Reply{{}, {}, std::make_exception_ptr(std::runtime_error{"Retired import delivery"})});
+    for (const auto& delivery : obsolete) delivery->complete(Reply{{}, {}, std::make_exception_ptr(std::runtime_error{"Closed import delivery"})});
 }
 
-void Owner::wake()
+void Service::wake()
 {
     if (m_state->wake_pending || !m_services.wake || !m_state->flow.child()) return;
     m_state->wake_pending = true;
     try { m_services.wake(RETRY, [self = shared_from_this()] { self->tick(); }); }
     catch (...) { m_state->wake_pending = false; m_state->flow.acknowledgmentLost(*m_state->flow.child()); }
 }
-void Owner::poll()
+void Service::poll()
 {
     auto& state = *m_state;
     state.wake_pending = false;
@@ -483,11 +483,11 @@ void Owner::poll()
     }
     wake(); cancelObsolete();
 }
-execution::SubmitResult Owner::tick() { return submit([self = shared_from_this()] { self->poll(); }); }
-execution::SubmitResult Owner::reconcile() { return submit([self = shared_from_this()] { self->query(); }); }
-execution::SubmitResult Owner::close()
+execution::SubmitResult Service::tick() { return submit([self = shared_from_this()] { self->poll(); }); }
+execution::SubmitResult Service::recheck() { return submit([self = shared_from_this()] { self->query(); }); }
+execution::SubmitResult Service::close()
 {
-    m_presentation_allowed->store(false);
+    m_ui_allowed->store(false);
     if (!m_close_requested.exchange(true)) {
         auto post = std::move(m_post_close);
         m_post_close = {};
@@ -496,14 +496,14 @@ execution::SubmitResult Owner::close()
     }
     return {{}, execution::Rejection::None};
 }
-void Owner::closeOnQueue()
+void Service::closeOnQueue()
 {
     auto& state = *m_state;
     state.closing = true;
-    if (state.result && state.result->presentation_allowed) state.result->presentation_allowed->store(false);
-    if (state.flow.child() && state.target && state.target->retire) {
-        try { state.target->retire({m_identity, state.flow.child()->id}, *state.flow.child()); }
-        catch (...) { /* An admitted child still belongs to its original query. */ }
+    if (state.result && state.result->ui_allowed) state.result->ui_allowed->store(false);
+    if (state.flow.child() && state.target && state.target->dispose) {
+        try { state.target->dispose({m_identity, state.flow.child()->id}, *state.flow.child()); }
+        catch (...) {}
     }
     state.flow.close();
     if (state.flow.child()) { state.flow.acknowledgmentLost(*state.flow.child()); query(); }

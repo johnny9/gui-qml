@@ -59,7 +59,7 @@ private Q_SLOTS:
                 .arg(shell ? QString::fromLatin1(shell->metaObject()->className()) : QStringLiteral("null"),
                      item ? QString::fromLatin1(item->metaObject()->className()) : QStringLiteral("null"),
                      m_app.window()->property("menuNavigationEnabled").toString(),
-                     shell ? shell->property("settingsPresentationPending").toString() : QStringLiteral("unavailable"),
+                     shell ? shell->property("pendingSettingsOpen").toString() : QStringLiteral("unavailable"),
                      shell ? shell->property("settingsInstantiated").toString() : QStringLiteral("unavailable"));
         };
         QTRY_VERIFY2(qmltest::Find(m_app, "settingsView"), qPrintable(route_state()));

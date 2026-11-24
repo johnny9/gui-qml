@@ -19,7 +19,7 @@
 #include <QPointer>
 #include <qml/models/activitysnapshot.h>
 #include <qml/models/activityexportoperation.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <QString>
 
 #include <optional>
@@ -31,11 +31,7 @@ class ActivityFilterProxyModel : public QAbstractProxyModel
     Q_PROPERTY(bool hasApplied READ hasApplied NOTIFY stateChanged)
     Q_PROPERTY(QString error READ error NOTIFY stateChanged)
     Q_PROPERTY(FileSaveOperation* exportOperation READ exportOperation NOTIFY exportChanged)
-    Q_PROPERTY(bool exportChoosing READ exportChoosing NOTIFY exportChanged)
     Q_PROPERTY(bool exportBusy READ exportBusy NOTIFY exportChanged)
-    Q_PROPERTY(bool exportRejected READ exportRejected NOTIFY exportChanged)
-    Q_PROPERTY(QString exportError READ exportError NOTIFY exportChanged)
-    Q_PROPERTY(QString exportedPath READ exportedPath NOTIFY exportChanged)
     // The last export the user asked for, until the result is dismissed.
     Q_PROPERTY(bool exportResultShown READ exportResultShown NOTIFY exportChanged)
     Q_PROPERTY(bool exportSucceeded READ exportSucceeded NOTIFY exportChanged)
@@ -43,7 +39,6 @@ class ActivityFilterProxyModel : public QAbstractProxyModel
     Q_PROPERTY(QString exportResultText READ exportResultText NOTIFY exportChanged)
     Q_PROPERTY(QString searchText READ searchText WRITE setSearchText NOTIFY searchTextChanged)
     Q_PROPERTY(DateFilter dateFilter READ dateFilter WRITE setDateFilter NOTIFY dateFilterChanged)
-    Q_PROPERTY(TypeFilter typeFilter READ typeFilter WRITE setTypeFilter NOTIFY typeFilterChanged)
     Q_PROPERTY(QList<int> typeFilters READ typeFilters WRITE setTypeFilters NOTIFY typeFiltersChanged)
     Q_PROPERTY(int displayUnit READ displayUnit WRITE setDisplayUnit NOTIFY displayUnitChanged)
     Q_PROPERTY(qint64 minAmount READ minAmount WRITE setMinAmount NOTIFY minAmountChanged)
@@ -90,7 +85,7 @@ public:
     using CsvResult = activityexport::Result;
     using CsvRequest = activityexport::Request;
     struct Services {
-        presentation::Post post;
+        guithread::Post post;
         std::function<QDate()> today;
         std::function<CsvResult(const CsvRequest&)> write;
         std::function<QLocale()> locale{};
@@ -117,7 +112,7 @@ public:
     void close();
     struct WorkReport { size_t examined{0}, prepared{0}, patches{0}, turns{0}, largestTurn{0}; bool delta{false}; };
     WorkReport lastWork() const { return m_last_work; }
-    // Bounded clock handoff; manual clocks call this explicitly.
+    // Bounded clock transfer; manual clocks call this explicitly.
     void refreshDate();
     Q_INVOKABLE void clearDateFilter();
     int rowCount(const QModelIndex& parent = {}) const override;
@@ -193,11 +188,10 @@ public:
 Q_SIGNALS:
     void stateChanged();
     void exportChanged();
-    void exportFinished(quint64 ticket, bool saved, const QString& path, const QString& error);
+    void exportFinished(quint64 export_id, bool saved, const QString& path, const QString& error);
     void copyFinished(bool copied, const QString& error);
     void searchTextChanged();
     void dateFilterChanged();
-    void typeFilterChanged();
     void typeFiltersChanged();
     void displayUnitChanged();
     void minAmountChanged();
@@ -210,9 +204,9 @@ Q_SIGNALS:
 
 private:
     struct Parameters;
-    struct Owner;
+    struct State;
     struct Job;
-    struct Mailbox;
+    struct SharedState;
     quint64 startExport(const QString& path, std::shared_ptr<const activityview::Hold> snapshot, int unit, bool captured);
     void reload();
     void start();
@@ -221,7 +215,7 @@ private:
     void finishClose();
     void sourceChanged();
     static void step(const std::shared_ptr<Job>& job);
-    static void patchRow(Owner& owner, const QString& id, activityview::SharedRow row);
+    static void patchRow(State& state, const QString& id, activityview::SharedRow row);
     static bool typeMatches(const activityview::Row& row, TypeFilter type);
     static bool dateMatches(qint64 timestamp, const Parameters& parameters);
     static bool matches(const activityview::Row& row, const Parameters& parameters);
@@ -229,7 +223,7 @@ private:
     static QString typeLabel(const activityview::Row& row);
     static activityview::Row present(const activityview::Row& row, const Parameters& parameters);
     Services m_services;
-    std::shared_ptr<Mailbox> m_mailbox;
+    std::shared_ptr<SharedState> m_shared;
     std::shared_ptr<Job> m_job;
     std::shared_ptr<const activityview::Hold> m_current, m_input, m_applied_input;
     activityview::Tree m_root;
@@ -247,14 +241,14 @@ private:
     CAmount m_pending_total{0};
     QString m_pending_text;
     QPointer<ActivityExportOperation> m_export_operation;
-    quint64 m_export_ticket{0};
+    quint64 m_export_req_id{0};
     QString m_export_error, m_exported_path;
     bool m_export_rejected{false};
     bool m_export_result_shown{false}, m_export_succeeded{false};
     ActivityExportResult m_export_result;
     std::shared_ptr<const activityview::Hold> m_chooser_snapshot;
     QPointer<QAbstractItemModel> m_chooser_source;
-    QString m_chooser_token;
+    QString m_chooser_id;
     quint64 m_chooser_sequence{0};
     int m_chooser_unit{0};
     std::shared_ptr<const activityview::Hold> m_context;

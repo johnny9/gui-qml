@@ -8,7 +8,7 @@
 #include <node/interface_ui.h>
 #include <qml/asyncjoin.h>
 #include <qml/executor.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/models/banlistmodel.h>
 #include <qml/models/blockclockmodel.h>
 #include <qml/models/blockclockhistory.h>
@@ -165,9 +165,9 @@ class ShutdownProducersTests : public QObject
         const auto cleanup = std::make_shared<WorkerCleanup>();
         auto* const gui_thread = QThread::currentThread();
         auto log = std::make_unique<DebugLogModel>(fs::PathFromString(path.toStdString()), true,
-            [cleanup, gui_thread, post = presentation::QueuedPost()](auto publication) {
+            [cleanup, gui_thread, post = guithread::QueuedPost()](auto callback) {
                 if (QThread::currentThread() != gui_thread) WorkerCleanup::arm(cleanup);
-                post(std::move(publication));
+                post(std::move(callback));
             });
         log->setActive(true);
         checkWorkerCleanup(log, &DebugLogModel::stop, &DebugLogModel::drained, cleanup, destroy_owner);
@@ -239,15 +239,15 @@ private Q_SLOTS:
         int64_t milliseconds{0};
         std::vector<std::function<void()>> deadlines;
         auto services = environment.services();
-        const auto retirement = services.network_retirement;
+        const auto network_cleanup = services.network_cleanup;
         const auto post = services.post;
         const auto queues = [&] {
-            using execution::Lane;
+            using execution::Queue;
             auto& executor = environment.executor();
             return NativeListModel::Queues{
-                std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Core)),
-                std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility)),
-                retirement, {},
+                std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core)),
+                std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility)),
+                network_cleanup, {},
             };
         };
         services.wall_seconds = [] { return int64_t{100'000}; };
@@ -326,8 +326,8 @@ private Q_SLOTS:
         PeerListModel peers(node, nullptr);
         BanListModel bans(node);
         ManualStartupExecution worker;
-        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Lane::Utility));
-        PresentationServices services{{{}, [&](auto turn) { return worker.outcomes.post(std::move(turn)); }, {}, utility}};
+        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+        UiServices services{{{}, [&](auto turn) { return worker.outcomes.post(std::move(turn)); }, {}, utility}};
         auto history = std::make_shared<BlockClockHistory>();
         BlockClockModel clock(history, services);
         history->initialize({});
@@ -356,7 +356,7 @@ private Q_SLOTS:
         worker.drain();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
         worker.drain();
-        QCOMPARE(services.pendingRetirements(), size_t{0});
+        QCOMPARE(services.pendingCleanups(), size_t{0});
     }
 
     void nodeHandlersRetireOffGuiBeforeDrain()

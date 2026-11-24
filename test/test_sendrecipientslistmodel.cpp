@@ -122,7 +122,7 @@ private Q_SLOTS:
         auto& model = f.model;
         const QPointer<SendRecipient> original{model->currentRecipient()};
         model->setOpening(f.opening, [&](auto turn) { ++original_posts; f.env.post()(std::move(turn)); });
-        if (stage >= 1) QVERIFY(f.env.step(execution::Lane::Utility));
+        if (stage >= 1) QVERIFY(f.env.step(execution::Queue::Utility));
         if (stage == 2) f.env.drain();
         if (outcome == 0) model->close();
         else if (outcome == 1) model.reset();
@@ -173,10 +173,10 @@ private Q_SLOTS:
     }
     void initTestCase()
     {
-        using execution::Lane;
+        using execution::Queue;
         m_executor = std::make_unique<execution::Executor>(execution::Executor::Config{});
-        const auto core = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(Lane::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(Queue::Utility));
         m_opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -197,10 +197,10 @@ private Q_SLOTS:
     }
     void invalidDraftAndAddressHaveIndependentAdmissionReasons()
     {
-        using execution::Lane;
+        using execution::Queue;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},

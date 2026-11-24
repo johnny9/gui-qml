@@ -14,11 +14,11 @@
 
 class QmlInitExecutor;
 
-class QmlShutdownCoordinator : public QObject
+class ShutdownCoordinator : public QObject
 {
     Q_OBJECT
 public:
-    explicit QmlShutdownCoordinator(QmlInitExecutor& executor, QObject* parent = nullptr);
+    explicit ShutdownCoordinator(QmlInitExecutor& executor, QObject* parent = nullptr);
 
     template <typename Sender, typename Signal>
     void addParticipant(Sender* sender, Signal finished, std::function<void()> begin)
@@ -33,16 +33,16 @@ public:
     }
 
     void requestShutdown();
-    // Acknowledge actual asynchronous retirement before interrupting Core.
+    // Acknowledge actual asynchronous cleanup before interrupting Core.
     // The completion may arrive from any thread and is consumed once on GUI.
     void addBeforeInterruptTask(std::function<void(std::function<void()>)> begin);
     void addAfterInterruptTask(std::function<void(std::function<void()>)> begin);
-    // These callbacks only close admission. They must not emit UI signals or
-    // start draining: all producers must be fenced before focus can change.
-    void addStopHook(std::function<void()> fence)
+    // These callbacks only close start. They must not emit UI signals or
+    // start draining: all producers must be bounded before focus can change.
+    void addStopHook(std::function<void()> cutoff_guard)
     {
         Q_ASSERT(!m_shutdown_requested);
-        m_stop_hooks.push_back(std::move(fence));
+        m_stop_hooks.push_back(std::move(cutoff_guard));
     }
     bool isStopping() const { return m_shutdown_requested; }
 

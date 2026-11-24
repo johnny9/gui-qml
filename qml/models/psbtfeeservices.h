@@ -36,7 +36,7 @@ struct Resolution {
     CTransactionRef transaction{};
     QString node_policy_status{};
 };
-using FeeRequest = execution::OwnedCommand<Resolution>;
+using FeeRequest = execution::AsyncCommand<Resolution>;
 
 /** Node must retain its application lifetime until the owning queues drain. */
 Lookup NodeLookup(interfaces::Node* node);

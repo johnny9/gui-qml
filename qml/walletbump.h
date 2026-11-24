@@ -28,7 +28,7 @@ struct Prepared {
     QString old_txid;
 };
 enum class Error { None, Invalid, InvalidId, Ineligible, Unavailable, Create, NeedsUnlock, IncorrectPassphrase, Sign, Changed, InvalidSignature, Policy, RelockFailed, Commit, Uncertain };
-enum class Record { Unknown, AbsentAtObservation, Recorded };
+enum class Record { Unknown, NotFound, Recorded };
 enum class Submission { Unknown, Mempool, Confirmed, NotInMempool, Conflicted, Abandoned };
 enum class Relay { Unknown };
 struct Preparation { Error error{Error::None}; QString message; std::shared_ptr<const Prepared> review; };
@@ -47,9 +47,9 @@ struct Commit {
     bool commit_attempted{false};
 };
 struct Services {
-    // Advisory exact-candidate admission observation. Unknown does not replace
+    // Advisory exact-candidate start status check. Unknown does not replace
     // the authoritative wallet commit check.
-    psbtpolicy::Read admission;
+    psbtpolicy::Read policy_read;
 };
 Preparation Prepare(interfaces::Wallet& wallet, const QString& txid, unsigned int target,
                     std::shared_ptr<Prepared> review);

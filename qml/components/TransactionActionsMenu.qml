@@ -20,7 +20,7 @@ ContextMenu {
     property bool copyRawTransactionEnabled: true
     property string itemObjectNamePrefix: "transaction"
     property var clipboard: Clipboard
-    readonly property OptionsTransactionLinks transactionLinks: OptionsTransactionLinks {
+    readonly property SettingsTransactionLinks transactionLinks: SettingsTransactionLinks {
         source: ApplicationModels.optionsModel
         txid: root.txid
     }

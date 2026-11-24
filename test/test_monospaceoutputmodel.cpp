@@ -58,17 +58,17 @@ public:
     }
     QHash<int, QByteArray> roleNames() const override { return {{Qt::UserRole, "content"}}; }
 };
-struct Ports {
+struct Callbacks {
     ManualNodeObservations env;
     std::deque<std::function<void()>> releases, retries;
     bool reject_retirement{false};
-    std::shared_ptr<execution::SerialQueue> utility{std::make_shared<execution::SerialQueue>(env.executor().makeQueue(execution::Lane::Utility))};
-    std::unique_ptr<PresentationServices> presentation;
-    PresentationServices* services() {
-        if (!presentation) presentation = std::make_unique<PresentationServices>(ports());
-        return presentation.get();
+    std::shared_ptr<execution::SerialQueue> utility{std::make_shared<execution::SerialQueue>(env.executor().makeQueue(execution::Queue::Utility))};
+    std::unique_ptr<UiServices> ui_services;
+    UiServices* services() {
+        if (!ui_services) ui_services = std::make_unique<UiServices>(ports());
+        return ui_services.get();
     }
-    PresentationServices::Ports ports() {
+    UiServices::Callbacks ports() {
         return {env.post(),
             [&](auto release) { if (reject_retirement) return false; releases.push_back(std::move(release)); return true; },
             [&](auto retry) { retries.push_back(std::move(retry)); }, utility};
@@ -91,16 +91,16 @@ private Q_SLOTS:
     {
         execution::Executor executor{execution::Executor::Config{}};
         const auto trace = std::make_shared<AffinityTrace>();
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
-        const auto retirement = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto cleanup_queue = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
         AffinitySource source{trace};
-        PresentationServices services{{
+        UiServices services{{
             [this, trace](auto callback) {
                 if (QThread::currentThread() != trace->gui) ++trace->deliveries;
                 QMetaObject::invokeMethod(this, std::move(callback), Qt::QueuedConnection);
             },
-            [retirement, trace](auto release) {
-                return retirement->post([trace, release = std::move(release)] {
+            [cleanup_queue, trace](auto release) {
+                return cleanup_queue->post([trace, release = std::move(release)] {
                     if (QThread::currentThread() == trace->gui) ++trace->cleanup_on_gui;
                     release();
                     ++trace->cleanup_effects;
@@ -117,9 +117,9 @@ private Q_SLOTS:
             services.close();
             const auto drained = std::make_shared<std::atomic_bool>(false);
             utility->whenDrained([drained] { *drained = true; });
-            const bool retired = QTest::qWaitFor([&] { return drained->load() && services.pendingRetirements() == 0; }, 10'000);
+            const bool disposed = QTest::qWaitFor([&] { return drained->load() && services.pendingCleanups() == 0; }, 10'000);
             executor.stopAndJoin();
-            QVERIFY(retired);
+            QVERIFY(disposed);
         });
         QVERIFY(utility->post([&] {
             worker_thread = QThread::currentThread();
@@ -145,18 +145,18 @@ private Q_SLOTS:
         QCOMPARE(presentation_off_gui.load(), 0);
         QCOMPARE(model.data(model.index(129, 0), MonospaceOutputModel::PlainContentRole).toString(), QStringLiteral("worker needle 129"));
         model.close();
-        QTRY_COMPARE_WITH_TIMEOUT(services.pendingRetirements(), size_t{0}, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(services.pendingCleanups(), size_t{0}, 10000);
         QVERIFY(trace->cleanup_effects.load() > 0);
         QCOMPARE(trace->cleanup_on_gui.load(), 0);
     }
 
     void configuredRolesPreserveLineMetadataAndModelBounds()
     {
-        Ports ports;
+        Callbacks ports;
         RoleSource source;
         MonospaceOutputModel model;
         model.setServices(ports.services());
-        const auto cleanup = qScopeGuard([&] { model.close(); ports.settle(); ports.services()->retryRetirements(); });
+        const auto cleanup = qScopeGuard([&] { model.close(); ports.settle(); ports.services()->retryCleanups(); });
         QSignalSpy source_changed(&model, &MonospaceOutputModel::sourceModelChanged);
         model.setContentRole(QStringLiteral("body"));
         model.setLeftRole(QStringLiteral("left"));
@@ -204,15 +204,15 @@ private Q_SLOTS:
     void deactivateAtHeldBoundary()
     {
         QFETCH(int, stage);
-        Ports ports;
+        Callbacks ports;
         Source source; source.lines = {QStringLiteral("needle")};
         MonospaceOutputModel model;
         model.setServices(ports.services()); model.setSourceModel(&source);
-        const auto cleanup = qScopeGuard([&] { model.close(); ports.settle(); ports.services()->retryRetirements(); });
+        const auto cleanup = qScopeGuard([&] { model.close(); ports.settle(); ports.services()->retryCleanups(); });
         QCoreApplication::processEvents();
         QVERIFY(model.busy()); QCOMPARE(model.rowCount(), 0);
         std::function<void()> held_publication;
-        if (stage >= 1) { QVERIFY(ports.env.step(execution::Lane::Utility)); QCOMPARE(model.rowCount(), 0); }
+        if (stage >= 1) { QVERIFY(ports.env.step(execution::Queue::Utility)); QCOMPARE(model.rowCount(), 0); }
         if (stage == 1) { held_publication = ports.env.takePublicationBack(); QVERIFY(held_publication); }
         if (stage == 2) QVERIFY(!ports.env.publicationsIdle());
         if (stage >= 3) { ports.env.publishAll(); QCOMPARE(model.rowCount(), 1); }
@@ -236,12 +236,12 @@ private Q_SLOTS:
 
     void multiTurnCaptureSearchNavigationAndSourceReplacement()
     {
-        Ports ports;
+        Callbacks ports;
         Source source;
         for (int i = 0; i < 130; ++i) source.lines.append(QStringLiteral("needle %1 needle").arg(i));
         MonospaceOutputModel model;
         model.setServices(ports.services()); model.setSourceModel(&source);
-        const auto cleanup = qScopeGuard([&] { model.close(); ports.settle(); ports.services()->retryRetirements(); });
+        const auto cleanup = qScopeGuard([&] { model.close(); ports.settle(); ports.services()->retryCleanups(); });
         QCoreApplication::processEvents();
         QCOMPARE(source.reads, 32); // Each GUI turn captures at most32 source rows.
         ports.env.drain();
@@ -288,11 +288,11 @@ private Q_SLOTS:
     void inactiveViewDiscardsHeldPublication()
     {
         QFETCH(int, kind);
-        Ports ports;
+        Callbacks ports;
         Source source; source.lines = {QStringLiteral("needle")};
         MonospaceOutputModel model;
         model.setServices(ports.services()); model.setSourceModel(&source);
-        const auto cleanup = qScopeGuard([&] { model.close(); ports.settle(); ports.services()->retryRetirements(); });
+        const auto cleanup = qScopeGuard([&] { model.close(); ports.settle(); ports.services()->retryCleanups(); });
         QCoreApplication::processEvents();
         if (kind != 0) { ports.settle(); QCOMPARE(model.rowCount(), 1); }
         QSignalSpy copied(&model, &MonospaceOutputModel::copyFinished);
@@ -305,32 +305,32 @@ private Q_SLOTS:
         ports.settle();
         QCOMPARE(model.rowCount(), 0); QCOMPARE(model.searchResultCount(), 0); QCOMPARE(copied.size(), 0);
         QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("before inactive result"));
-        QCOMPARE(ports.services()->pendingRetirements(), size_t{0});
+        QCOMPARE(ports.services()->pendingCleanups(), size_t{0});
         QVERIFY(ports.env.turnsIdle() && ports.env.publicationsIdle());
     }
 
     void retirementRefusalWaitsForManualRetry()
     {
-        Ports ports;
+        Callbacks ports;
         Source source; source.lines = {QStringLiteral("retained output")};
         MonospaceOutputModel model;
         model.setServices(ports.services()); model.setSourceModel(&source);
-        const auto cleanup = qScopeGuard([&] { ports.reject_retirement = false; model.close(); ports.settle(); ports.services()->retryRetirements(); });
+        const auto cleanup = qScopeGuard([&] { ports.reject_retirement = false; model.close(); ports.settle(); ports.services()->retryCleanups(); });
         QCoreApplication::processEvents(); ports.settle(); QCOMPARE(model.rowCount(), 1);
         ports.reject_retirement = true;
         model.setActive(false); model.setActive(true);
         QCoreApplication::processEvents();
         QCOMPARE(model.rowCount(), 0); QVERIFY(ports.env.turnsIdle());
-        QVERIFY(ports.services()->pendingRetirements() > 0); QCOMPARE(ports.retries.size(), size_t{1});
+        QVERIFY(ports.services()->pendingCleanups() > 0); QCOMPARE(ports.retries.size(), size_t{1});
         auto refused = std::move(ports.retries.front()); ports.retries.pop_front(); refused();
         QCoreApplication::processEvents();
         QCOMPARE(model.rowCount(), 0); QVERIFY(ports.env.turnsIdle()); QCOMPARE(ports.retries.size(), size_t{1});
         ports.reject_retirement = false;
-        auto admitted = std::move(ports.retries.front()); ports.retries.pop_front(); admitted();
+        auto accepted = std::move(ports.retries.front()); ports.retries.pop_front(); accepted();
         QVERIFY(ports.retries.empty()); QVERIFY(!ports.releases.empty());
-        QVERIFY(ports.services()->pendingRetirements() > 0); // Enqueuing disposal does not release its values.
+        QVERIFY(ports.services()->pendingCleanups() > 0); // Enqueuing disposal does not release its values.
         ports.releaseAll(); ports.env.publishAll();
-        QCOMPARE(ports.services()->pendingRetirements(), size_t{0});
+        QCOMPARE(ports.services()->pendingCleanups(), size_t{0});
         QCoreApplication::processEvents(); ports.settle();
         QCOMPARE(model.rowCount(), 1); QVERIFY(!model.busy()); QVERIFY(ports.env.turnsIdle() && ports.env.publicationsIdle());
     }
@@ -338,8 +338,8 @@ private Q_SLOTS:
     void projectionAndSearchWaitForWorkerAndPresentation()
     {
         ManualStartupExecution worker;
-        Ports ports;
-        ports.utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Lane::Utility));
+        Callbacks ports;
+        ports.utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
         Source source; source.lines = {"first line<br>İstanbul SAVINGS", "last .*+?"};
         MonospaceOutputModel model;
         model.setServices(ports.services()); model.setRichText(true); model.setSourceModel(&source);
@@ -349,7 +349,7 @@ private Q_SLOTS:
             ports.releaseAll();
             ports.env.publishAll();
         };
-        const auto cleanup = qScopeGuard([&] { model.close(); settle(); ports.services()->retryRetirements(); });
+        const auto cleanup = qScopeGuard([&] { model.close(); settle(); ports.services()->retryCleanups(); });
         QCoreApplication::processEvents(); // Bounded GUI role capture only.
         QCOMPARE(model.rowCount(), 0);
         QVERIFY(!worker.quiescent());
@@ -384,8 +384,8 @@ private Q_SLOTS:
     void retirementWaitsForAcceptedUtilityWorkAfterViewClose()
     {
         ManualStartupExecution worker;
-        Ports ports;
-        ports.utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Lane::Utility));
+        Callbacks ports;
+        ports.utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
         Source source;
         source.lines = {QStringLiteral("original output")};
         MonospaceOutputModel model;
@@ -404,27 +404,27 @@ private Q_SLOTS:
         QVERIFY(!ports.utility->post([] {}));
         ports.releaseAll();
         ports.env.publishAll();
-        QCOMPARE(ports.services()->pendingRetirements(), size_t{0});
+        QCOMPARE(ports.services()->pendingCleanups(), size_t{0});
 
-        bool retired{false};
+        bool disposed{false};
         QObject observer;
-        ports.services()->whenRetired(&observer, [&] { retired = true; });
+        ports.services()->whenClosed(&observer, [&] { disposed = true; });
         QCoreApplication::processEvents();
-        QVERIFY(!retired);
+        QVERIFY(!disposed);
         QVERIFY(!ports.retries.empty());
         worker.drain();
         auto retry = std::move(ports.retries.front());
         ports.retries.pop_front();
         retry();
         ports.env.publishAll();
-        QVERIFY(retired);
+        QVERIFY(disposed);
         QCOMPARE(copied.size(), 0);
         QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("held clipboard"));
     }
 
     void retirementGateRetainsRejectedHandoffAndWaitsForActualRelease()
     {
-        Ports ports;
+        Callbacks ports;
         Source source; source.lines = {QString(5000, QLatin1Char('x'))};
         auto model = std::make_unique<MonospaceOutputModel>();
         model->setServices(ports.services());
@@ -433,10 +433,10 @@ private Q_SLOTS:
         QCOMPARE(model->rowCount(), 5);
         ports.reject_retirement = true;
         ports.services()->close(); // Closes the model through closed().
-        QVERIFY(!ports.services()->retryRetirements());
-        QVERIFY(ports.services()->pendingRetirements() > 0);
+        QVERIFY(!ports.services()->retryCleanups());
+        QVERIFY(ports.services()->pendingCleanups() > 0);
         bool done{false};
-        ports.services()->whenRetired(this, [&] { done = true; });
+        ports.services()->whenClosed(this, [&] { done = true; });
         QCoreApplication::processEvents();
         QVERIFY(!done); QVERIFY(!ports.retries.empty());
         model.reset(); // The services keep the mailbox with rejected large references.
@@ -451,18 +451,18 @@ private Q_SLOTS:
         ports.retries.pop_front();
         next();
         ports.env.publishAll();
-        QVERIFY(done); QCOMPARE(ports.services()->pendingRetirements(), size_t{0});
+        QVERIFY(done); QCOMPARE(ports.services()->pendingCleanups(), size_t{0});
     }
 
     void incrementalAppendShiftAndEditPreservePersistentIndexesWithoutReset()
     {
-        Ports ports;
+        Callbacks ports;
         Source source;
         source.lines = {QStringLiteral("line 0"), QStringLiteral("line 1"), QStringLiteral("line 2")};
         MonospaceOutputModel model;
         model.setServices(ports.services());
         model.setSourceModel(&source);
-        const auto cleanup = qScopeGuard([&] { model.close(); ports.settle(); ports.services()->retryRetirements(); });
+        const auto cleanup = qScopeGuard([&] { model.close(); ports.settle(); ports.services()->retryCleanups(); });
         QCoreApplication::processEvents();
         ports.settle();
         QCOMPARE(model.rowCount(), 3);

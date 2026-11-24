@@ -17,7 +17,7 @@
 namespace activityview {
 /** Immutable ordered Activity values. Snapshot copies share one root; Domain
  * edits allocate only the search/rebalance paths. GUI may perform bounded
- * lookups while the snapshot's existing Native cleanup lease owns the root. */
+ * lookups while the snapshot's existing Native cleanup hold owns the root. */
 template <typename Value>
 class Map
 {

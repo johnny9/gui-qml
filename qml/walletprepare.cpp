@@ -43,7 +43,7 @@ Result Execute(interfaces::Wallet& wallet, Request request)
         }
         if (request.draft) {
             if (!request.draft->all_valid) { result.error = Error::Invalid; return finish(); }
-            const auto maximum = request.draft->positions.find(request.maximum_token);
+            const auto maximum = request.draft->positions.find(request.maximum_id);
             request.remainder = maximum == request.draft->positions.end() ? -1 : static_cast<int>(maximum->second);
             for (const auto& recipient : request.draft->recipients) {
                 request.recipients.append({recipient.address, recipient.label, recipient.amount, recipient.payment_request});
@@ -73,13 +73,11 @@ Result Execute(interfaces::Wallet& wallet, Request request)
             for (const auto& output : *request.selected) {
                 if (wallet.isLockedCoin(output)) {
                     result.error = Error::InsufficientSelectedBalance;
-                    result.message = QCoreApplication::translate("WalletQmlModel", "Some selected inputs are locked. Unlock or replace them and prepare again.");
+                    result.message = QCoreApplication::translate("WalletModel", "Some selected inputs are locked. Unlock or replace them and prepare again.");
                     return finish();
                 }
             }
         }
-        // A captured acknowledged balance is an early refusal, not authority
-        // to spend. Core still validates the original inputs at construction.
         if (request.remainder < 0 && request.available_balance && total > *request.available_balance) {
             result.error = request.input_mode == coinselection::InputMode::Manual ? Error::InsufficientSelectedBalance : Error::InsufficientBalance;
             return finish();
@@ -105,7 +103,7 @@ Result Execute(interfaces::Wallet& wallet, Request request)
         auto review = std::make_shared<walletreview::Snapshot>();
         review->transaction = created->tx;
         review->fee = created->fee;
-        review->fee_source = request.automatic_fee && Params().GetChainType() == ChainType::REGTEST ? feeestimate::Provenance::Static : feeestimate::ProvenanceFor(created->fee_reason);
+        review->fee_source = request.automatic_fee && Params().GetChainType() == ChainType::REGTEST ? feeestimate::FeeSource::Static : feeestimate::FeeSourceFor(created->fee_reason);
         review->proof = std::make_shared<const psbtfee::Analysis>(psbtfee::Prepared(*created->tx, created->fee));
         if (review->proof->state != psbtfee::State::Known || !MoneyRange(created->fee)) {
             result.error = Error::Invalid; return finish();
@@ -121,7 +119,7 @@ Result Execute(interfaces::Wallet& wallet, Request request)
         review->sweeps = *sweeps;
         review->target_blocks = request.target_blocks;
         review->display_unit = request.display_unit;
-        // An earlier preview is not authority for the fee rate of this transaction.
+        // An earlier preview is not source of truth for the fee rate of this transaction.
         // Explicit policy is known from this very Core request; the public
         // result otherwise exposes the actual fee/reason but no nominal rate.
         if (request.control.m_feerate) review->fee_rate = QString::number(request.control.m_feerate->GetFeePerK() / 1000)
@@ -146,7 +144,7 @@ Result Execute(interfaces::Wallet& wallet, Request request)
             if (!recipient.label.trimmed().isEmpty()) review->notes.insert(recipient.address, recipient.label);
             if (row == request.remainder) review->maximum = amount;
         }
-        review->presentation = walletreview::FormatRecipients(review->recipients, request.display_unit);
+        review->formatted = walletreview::FormatRecipients(review->recipients, request.display_unit);
         review->flow = psbtwork::CollectReviewFlow(wallet, review->transaction, {}, review->proof, review->destinations, request.display_unit, review->notes);
         result.review = std::move(review);
     } catch (...) { result.error = Error::Failed; }

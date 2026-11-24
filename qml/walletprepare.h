@@ -19,7 +19,7 @@ enum class Error { None, Invalid, InsufficientBalance, InsufficientSelectedBalan
 struct Request {
     QList<walletreview::Recipient> recipients;
     std::shared_ptr<const senddraft::Snapshot> draft;
-    quint64 maximum_token{0};
+    quint64 maximum_id{0};
     wallet::CCoinControl control;
     std::shared_ptr<const std::set<COutPoint>> selected;
     coinselection::InputMode input_mode{coinselection::InputMode::Automatic};

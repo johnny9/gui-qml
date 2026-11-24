@@ -25,7 +25,7 @@
 namespace {
 class ManualList final : public NativeListModel {
 public:
-    ManualList(presentation::Post post, Queues queues, std::vector<NativeRowHandle>& rows, int& reads)
+    ManualList(guithread::Post post, Queues queues, std::vector<NativeRowHandle>& rows, int& reads)
         : NativeListModel(std::move(post), nullptr, std::move(queues)) { setRead([&rows, &reads] { ++reads; return rows; }); }
     void refresh() { refreshNative(); }
     std::function<void()> updated;
@@ -66,7 +66,7 @@ private Q_SLOTS:
     void nativeStandaloneJoinWaitsForRetainedVersion()
     {
         struct Cleanup {
-            std::atomic_bool retired{false}, off_gui{false};
+            std::atomic_bool disposed{false}, off_gui{false};
         };
         const auto cleanup = std::make_shared<Cleanup>();
         auto row = std::make_shared<NativeListRow>();
@@ -75,11 +75,11 @@ private Q_SLOTS:
         row->payload = std::shared_ptr<int>{new int{0}, [cleanup, gui = QThread::currentThread()](int* value) {
             delete value;
             cleanup->off_gui = QThread::currentThread() != gui;
-            cleanup->retired = true;
+            cleanup->disposed = true;
         }};
         std::vector<NativeRowHandle> rows{std::move(row)};
         int reads{0};
-        auto model = std::make_unique<ManualList>(presentation::Post{}, NativeListModel::Queues{}, rows, reads);
+        auto model = std::make_unique<ManualList>(guithread::Post{}, NativeListModel::Queues{}, rows, reads);
         model->refresh();
         QTRY_COMPARE(model->rowCount(), 1);
         auto held = model->completedSnapshot();
@@ -93,7 +93,7 @@ private Q_SLOTS:
         WaitForThreadJoins(&receiver, [&] { joined = true; });
         QCoreApplication::sendPostedEvents(&receiver, QEvent::MetaCall);
         QVERIFY(!joined);
-        QVERIFY(!cleanup->retired);
+        QVERIFY(!cleanup->disposed);
         {
             const auto retained = NativeListModel::Rows(held);
             QCOMPARE(retained.size(), size_t{1});
@@ -101,7 +101,7 @@ private Q_SLOTS:
         }
         held.reset();
         QTRY_VERIFY(joined);
-        QVERIFY(cleanup->retired);
+        QVERIFY(cleanup->disposed);
         QVERIFY(cleanup->off_gui);
     }
 
@@ -209,7 +209,7 @@ private Q_SLOTS:
         else fixture.model.updated = replace;
         fixture.model.refresh(); fixture.env.drain(); QVERIFY(fixture.publishOne());
         QVERIFY(replaced); QCOMPARE(inserted.size(), 1); QVERIFY(ready.empty());
-        for (int turn = 0; turn < 128 && fixture.model.projectionPending(); ++turn) {
+        for (int turn = 0; turn < 128 && fixture.model.updatePending(); ++turn) {
             fixture.env.drain(); const auto before = inserted.size() + removed.size() + moved.size();
             if (!fixture.publishOne()) break;
             QVERIFY(inserted.size() + removed.size() + moved.size() - before <= 32);
@@ -257,7 +257,7 @@ private Q_SLOTS:
             while (fixture.publishOne()) {}
         });
         fixture.model.refresh(); fixture.settle();
-        QCOMPARE(ready, 2); QVERIFY(!fixture.model.projectionPending()); QCOMPARE(fixture.model.rowCount(), 2);
+        QCOMPARE(ready, 2); QVERIFY(!fixture.model.updatePending()); QCOMPARE(fixture.model.rowCount(), 2);
         const auto retained = NativeListModel::Rows(original); QCOMPARE(retained.size(), size_t{1});
         QCOMPARE(retained.front()->values.value(Qt::DisplayRole).toInt(), 7);
     }

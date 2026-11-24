@@ -8,7 +8,7 @@
 #include <qml/asyncjoin.h>
 #include <qml/guiconstants.h>
 #include <common/settings.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <QQmlEngine>
 #include <QPointer>
 #include <map>
@@ -39,7 +39,7 @@ QVariant CoreSettingEntryModel::value() const
 
 void CoreSettingEntryModel::setValue(const QVariant& value)
 {
-    // This presentation port accepts only the typed scalar carried by its role.
+    // This snapshot callback accepts only the typed scalar carried by its role.
     // Do not coerce arbitrary strings/containers on the GUI thread.
     const auto type=value.metaType().id();
     if (m_key == QStringLiteral("listen") && type==QMetaType::Bool) {
@@ -133,7 +133,7 @@ QString CoreSettingEntryModel::defaultAddress() const
 
 namespace {
 }
-struct CoreSettingsProjection {
+struct CoreSettingsSnapshot {
     QmlCoreSettings::Values values;
     QSet<QString> touched,editable;
     QVariantMap statuses;
@@ -155,8 +155,8 @@ struct CoreSettingsModel::State {
     QmlCoreSettings::Session& nativeSession(){if(!session)session.emplace(std::move(initial_values),std::move(initial_statuses));return *session;}
 };
 namespace {
-std::shared_ptr<CoreSettingsProjection> Project(const QmlCoreSettings::Session& session,QmlCoreSettings::Change change,quint64 revision,bool stale=false){
-    auto result=std::make_shared<CoreSettingsProjection>();result->values=session.values();result->touched=session.touchedSettings();
+std::shared_ptr<CoreSettingsSnapshot> Project(const QmlCoreSettings::Session& session,QmlCoreSettings::Change change,quint64 revision,bool stale=false){
+    auto result=std::make_shared<CoreSettingsSnapshot>();result->values=session.values();result->touched=session.touchedSettings();
     result->statuses=session.statuses();result->change=std::move(change);result->values_changed=QmlCoreSettings::ValuesChanged(result->change);
     result->statuses_changed=QmlCoreSettings::StatusesChanged(result->change);
     const auto& value=result->change;
@@ -196,23 +196,23 @@ QmlCoreSettings::Change Observe(QmlCoreSettings::Session& session){
 }
 }
 CoreSettingsModel::CoreSettingsModel(QObject* parent):QObject(parent){}
-CoreSettingsModel::CoreSettingsModel(QmlCoreSettings::Values values,QmlCoreSettings::StatusProjection statuses,QObject* parent)
+CoreSettingsModel::CoreSettingsModel(QmlCoreSettings::Values values,QmlCoreSettings::StatusSnapshot statuses,QObject* parent)
     :QObject(parent),m_initial_values(std::move(values)),m_initial_statuses(std::move(statuses.values)){}
 CoreSettingsModel::~CoreSettingsModel() { close(); }
-void CoreSettingsModel::configureServices(presentation::Post post, execution::Executor* executor, execution::Lane lane){
+void CoreSettingsModel::configureServices(guithread::Post post, execution::Executor* executor, execution::Queue queue_kind){
     if(m_work||m_stopping)return;
-    initializeServices(std::move(post), executor, lane);
+    initializeServices(std::move(post), executor, queue_kind);
     if(!m_native)return;
     mutate(ChangeOrigin::Preview,Observe,{},{},{});
 }
-void CoreSettingsModel::initializeServices(presentation::Post post, execution::Executor* executor, execution::Lane lane){
+void CoreSettingsModel::initializeServices(guithread::Post post, execution::Executor* executor, execution::Queue queue_kind){
     if(m_work||m_stopping)return;
     if (!executor) {
         m_owned_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
         executor = m_owned_executor.get();
     }
-    m_post=presentation::ReliablePost(std::move(post));
-    m_work=std::make_unique<execution::OwnedWork>(*executor, m_post, lane);
+    m_post=guithread::ReliablePost(std::move(post));
+    m_work=std::make_unique<execution::TaskLedger>(*executor, m_post, queue_kind);
     m_native = std::make_shared<State>();
     m_native->initial_values = m_initial_values;
     m_native->initial_statuses = m_initial_statuses;
@@ -221,19 +221,17 @@ void CoreSettingsModel::setEffect(Effect effect, std::function<EffectContext()> 
                                   std::function<void(EffectContext, const EffectResult&)> publish,
                                   std::function<void(EffectContext)> abort)
 {
-    setEffectPort([effect = std::move(effect)](const auto& change, EffectContext context,
-                                               const execution::OwnedWork::QueuePost& post, auto done, auto failed) {
+    setEffectCallback([effect = std::move(effect)](const auto& change, EffectContext context,
+                                               const execution::TaskLedger::QueuePost& post, auto done, auto failed) {
         auto work = [effect, change, context] { return effect(change, context); };
         if (!change.accepted || (!QmlCoreSettings::ValuesChanged(change) && !change.force_write)) {
-            // No persistence is needed. Preserve the original outcome without
-            // adding a Core turn for unchanged or refused settings.
             done(work());
-        } else if (!post(execution::Lane::Core, execution::MakeTask(std::move(work), done, failed))) {
+        } else if (!post(execution::Queue::Core, execution::MakeTask(std::move(work), done, failed))) {
             failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
         }
     }, std::move(capture), std::move(publish), std::move(abort));
 }
-void CoreSettingsModel::setAdmissionReady(bool ready){if(m_stopping||m_admission_ready==ready)return;m_admission_ready=ready;notifyStatusesChanged();}
+void CoreSettingsModel::setReadyToStart(bool ready){if(m_stopping||m_ready_to_start==ready)return;m_ready_to_start=ready;notifyStatusesChanged();}
 void CoreSettingsModel::close()
 {
     m_stopping = true;
@@ -248,36 +246,36 @@ void CoreSettingsModel::close()
             m_work->whenQueuesDrained(std::move(join));
         }
     }
-    if (m_projection) {
-        m_initial_values = m_projection->values;
-        m_initial_statuses = m_projection->statuses;
-        m_empty_touched = m_projection->touched;
+    if (m_snapshot) {
+        m_initial_values = m_snapshot->values;
+        m_initial_statuses = m_snapshot->statuses;
+        m_empty_touched = m_snapshot->touched;
     }
-    m_projection.reset();
+    m_snapshot.reset();
     m_native.reset();
 }
-const QmlCoreSettings::Values& CoreSettingsModel::values() const{return m_projection?m_projection->values:m_initial_values;}
-const QSet<QString>& CoreSettingsModel::touchedSettings() const{return m_projection?m_projection->touched:m_empty_touched;}
-QVariantMap CoreSettingsModel::statuses() const{return m_projection?m_projection->statuses:m_initial_statuses;}
+const QmlCoreSettings::Values& CoreSettingsModel::values() const{return m_snapshot?m_snapshot->values:m_initial_values;}
+const QSet<QString>& CoreSettingsModel::touchedSettings() const{return m_snapshot?m_snapshot->touched:m_empty_touched;}
+QVariantMap CoreSettingsModel::statuses() const{return m_snapshot?m_snapshot->statuses:m_initial_statuses;}
 QVariantMap CoreSettingsModel::status(const QString& name) const{return statuses().value(name).toMap();}
-bool CoreSettingsModel::canEdit(const QString& name) const{return !m_stopping&&m_admission_ready&&m_error.isEmpty()&&m_projection&&m_projection->editable.contains(name);}
+bool CoreSettingsModel::canEdit(const QString& name) const{return !m_stopping&&m_ready_to_start&&m_error.isEmpty()&&m_snapshot&&m_snapshot->editable.contains(name);}
 bool CoreSettingsModel::isTouched(const QString& name) const{return touchedSettings().contains(name);}
 
-QmlCoreSettings::Change CoreSettingsModel::publishedChange() const{return m_projection?m_projection->change:QmlCoreSettings::Change{};}
-CoreSettingsModel::StorageChoice CoreSettingsModel::storageChoice()const{return m_projection?m_projection->storage_choice:FullStorage;}
-bool CoreSettingsModel::showCustomStorage()const{return m_projection&&m_projection->custom_target>0;}
-QString CoreSettingsModel::customStorageDescription()const{return m_projection?m_projection->custom_description:QString{};}
-int64_t CoreSettingsModel::customStorageTarget()const{return m_projection?m_projection->custom_target:-1;}
-int CoreSettingsModel::customStorageSizeGB()const{return m_projection?m_projection->custom_size_gb:0;}
+QmlCoreSettings::Change CoreSettingsModel::publishedChange() const{return m_snapshot?m_snapshot->change:QmlCoreSettings::Change{};}
+CoreSettingsModel::StorageChoice CoreSettingsModel::storageChoice()const{return m_snapshot?m_snapshot->storage_choice:FullStorage;}
+bool CoreSettingsModel::showCustomStorage()const{return m_snapshot&&m_snapshot->custom_target>0;}
+QString CoreSettingsModel::customStorageDescription()const{return m_snapshot?m_snapshot->custom_description:QString{};}
+int64_t CoreSettingsModel::customStorageTarget()const{return m_snapshot?m_snapshot->custom_target:-1;}
+int CoreSettingsModel::customStorageSizeGB()const{return m_snapshot?m_snapshot->custom_size_gb:0;}
 void CoreSettingsModel::discardPruneInput(){mutate(ChangeOrigin::User,[](auto& session){return session.discardPruneInput();});}
 void CoreSettingsModel::chooseStorage(StorageChoice choice){if(choice<FullStorage||choice>CustomStorage)return;mutate(ChangeOrigin::User,[choice](auto& session){return session.chooseStorage(static_cast<QmlCoreSettings::StorageChoice>(choice));});}
-QString CoreSettingsModel::pruneTargetText()const{return m_projection?m_projection->prune_input:QString{};}
-QString CoreSettingsModel::pruneTargetError()const{return m_projection?m_projection->prune_error:QString{};}
-QString CoreSettingsModel::defaultProxyAddress() const{return m_projection?m_projection->default_address:QString{};}
+QString CoreSettingsModel::pruneTargetText()const{return m_snapshot?m_snapshot->prune_input:QString{};}
+QString CoreSettingsModel::pruneTargetError()const{return m_snapshot?m_snapshot->prune_error:QString{};}
+QString CoreSettingsModel::defaultProxyAddress() const{return m_snapshot?m_snapshot->default_address:QString{};}
 void CoreSettingsModel::refresh(){mutate(ChangeOrigin::Preview,Observe);}
 QObject* CoreSettingsModel::entry(const QString& key){if(!m_work)configureServices({});return ensureEntry(key);}
 quint64 CoreSettingsModel::mutate(ChangeOrigin origin,Mutation mutation,Completion completion,std::optional<quint64> expected_user,std::optional<quint64> expected_context){
-    if(m_stopping||(origin==ChangeOrigin::User&&!m_admission_ready))return 0;
+    if(m_stopping||(origin==ChangeOrigin::User&&!m_ready_to_start))return 0;
     if(!m_work)initializeServices({});
     if(!m_native)return 0;
     const auto queue_post = m_work->queuePost();
@@ -285,14 +283,14 @@ quint64 CoreSettingsModel::mutate(ChangeOrigin origin,Mutation mutation,Completi
     ++m_pending;m_operation_state=Pending;const bool had_error=!m_error.isEmpty();m_error.clear();const QPointer<CoreSettingsModel> observer{this};
     const auto context=origin==ChangeOrigin::User&&m_capture_effect?m_capture_effect():EffectContext{};
     const auto effect_control=std::make_shared<std::atomic<bool>>(false);const auto abort=m_abort_effect;
-    const bool admitted=m_work->submitAsync<std::shared_ptr<const CoreSettingsProjection>>(
-        [state=m_native,queue_post,mutation=std::move(mutation),fence=m_context,expected_user,expected_context,
+    const bool started=m_work->submitAsync<std::shared_ptr<const CoreSettingsSnapshot>>(
+        [state=m_native,queue_post,mutation=std::move(mutation),cutoff_guard=m_context,expected_user,expected_context,
          origin,user_revision,effect=m_effect,context,observer,post=m_post,abort,effect_control](auto finish,auto failed){
             const auto failure=[abort,context,failed](std::exception_ptr error){if(abort)abort(context);failed(error);};
-            const bool admitted=queue_post(execution::Lane::Domain, execution::MakeTask([state,mutation,fence,expected_user,expected_context,origin,user_revision,plans_effect=bool(effect)]{
+            const bool started=queue_post(execution::Queue::Domain, execution::MakeTask([state,mutation,cutoff_guard,expected_user,expected_context,origin,user_revision,plans_effect=bool(effect)]{
                 const bool superseded=origin==ChangeOrigin::User&&user_revision<state->consumed_user_revision;
                 if(origin==ChangeOrigin::User)state->consumed_user_revision=std::max(state->consumed_user_revision,user_revision);
-                const bool stale=superseded||(expected_context&&fence->load()!=*expected_context)
+                const bool stale=superseded||(expected_context&&cutoff_guard->load()!=*expected_context)
                     ||(expected_user&&(state->consumed_user_revision!=*expected_user||state->effects));
                 auto candidate=state->nativeSession();QmlCoreSettings::Change change;
                 if(!stale){if(state->uncertain&&(origin==ChangeOrigin::User||!expected_user))throw std::runtime_error("The settings outcome requires an authoritative refresh");change=mutation(candidate);}
@@ -301,24 +299,24 @@ quint64 CoreSettingsModel::mutate(ChangeOrigin origin,Mutation mutation,Completi
                     for(const auto& key:keys)if(state->pending_keys[key])change.force_write=true;
                 }
                 const bool writes=plans_effect&&origin==ChangeOrigin::User&&change.accepted&&(QmlCoreSettings::ValuesChanged(change)||change.force_write);
-                auto projection=Project(candidate,std::move(change),state->consumed_user_revision,stale);
-                if(!projection)throw std::runtime_error("Settings projection capacity unavailable");
+                auto decision=Project(candidate,std::move(change),state->consumed_user_revision,stale);
+                if(!decision)throw std::runtime_error("Settings snapshot capacity unavailable");
                 // Committing a candidate and registering its planned effect is one
-                // Domain decision. Outcome delivery and Core admission may be held.
-                if(!stale){state->nativeSession()=std::move(candidate);if(origin==ChangeOrigin::User&&projection->change.accepted){state->user_revision=user_revision;for(const auto& key:keys)state->requested[key]=user_revision;}
+                // Domain decision. Outcome delivery and Core start may be held.
+                if(!stale){state->nativeSession()=std::move(candidate);if(origin==ChangeOrigin::User&&decision->change.accepted){state->user_revision=user_revision;for(const auto& key:keys)state->requested[key]=user_revision;}
                     if(expected_user)state->uncertain=false;
                     if(plans_effect&&origin==ChangeOrigin::User)++state->effects;
-                    if(writes){projection->planned_keys=keys;for(const auto& key:keys)++state->pending_keys[key];}}
-                return projection;
-            },[state,queue_post,origin,user_revision,effect,context,finish,failed=failure,observer,post,abort,effect_control](std::shared_ptr<CoreSettingsProjection> projection){
-                if(!effect||origin!=ChangeOrigin::User||projection->stale){if(projection->stale&&origin==ChangeOrigin::User&&abort)abort(context);finish(projection);return;}
+                    if(writes){decision->planned_keys=keys;for(const auto& key:keys)++state->pending_keys[key];}}
+                return decision;
+            },[state,queue_post,origin,user_revision,effect,context,finish,failed=failure,observer,post,abort,effect_control](std::shared_ptr<CoreSettingsSnapshot> decision){
+                if(!effect||origin!=ChangeOrigin::User||decision->stale){if(decision->stale&&origin==ChangeOrigin::User&&abort)abort(context);finish(decision);return;}
                 const auto& effect_done=effect_control;
-                const auto effect_failed=[state,failed,effect_done,projection](std::exception_ptr error){if(effect_done->exchange(true))return;--state->effects;for(const auto& key:projection->planned_keys)--state->pending_keys[key];state->uncertain=true;failed(error);};
-                try {effect(projection->change,context,queue_post,[state,user_revision,projection,finish,failed,effect_done](EffectResult result){
+                const auto effect_failed=[state,failed,effect_done,decision](std::exception_ptr error){if(effect_done->exchange(true))return;--state->effects;for(const auto& key:decision->planned_keys)--state->pending_keys[key];state->uncertain=true;failed(error);};
+                try {effect(decision->change,context,queue_post,[state,user_revision,decision,finish,failed,effect_done](EffectResult result){
                     if(effect_done->exchange(true))return;
-                    --state->effects;for(const auto& key:projection->planned_keys)--state->pending_keys[key];
+                    --state->effects;for(const auto& key:decision->planned_keys)--state->pending_keys[key];
                     try {
-                        auto change=projection->change;
+                        auto change=decision->change;
                         if(result.values){
                             auto merged=state->nativeSession().values();
                             for(const auto& name:QmlCoreSettings::OnboardingCoreSettingNames())if(state->requested[name]<=user_revision)CopySettingGroup(merged,*result.values,name);
@@ -327,36 +325,36 @@ quint64 CoreSettingsModel::mutate(ChangeOrigin origin,Mutation mutation,Completi
                             auto completed=Project(state->nativeSession(),change,state->consumed_user_revision);
                             if(!completed)throw std::runtime_error("Settings effect outcome capacity unavailable");
                             completed->effect=std::move(result);finish(completed);
-                        } else {auto completed=std::make_shared<CoreSettingsProjection>(*projection);
+                        } else {auto completed=std::make_shared<CoreSettingsSnapshot>(*decision);
                             if(!completed)throw std::runtime_error("Settings outcome capacity unavailable");
                             completed->effect=std::move(result);finish(completed);}
                     }catch(...){failed(std::current_exception());}
                 },effect_failed);
-                    if(!effect_done->load()) {const std::weak_ptr<const CoreSettingsProjection> desired{projection};
+                    if(!effect_done->load()) {const std::weak_ptr<const CoreSettingsSnapshot> desired{decision};
                         try{post([observer,desired]{if(observer)if(const auto snapshot=desired.lock())observer->publishDecision(snapshot);});}catch(...){}
                     }
                 }catch(...){effect_failed(std::current_exception());}
             },failure));
-            return admitted;
-    },[observer,id,origin,completion,context](std::shared_ptr<const CoreSettingsProjection> projection){
+            return started;
+    },[observer,id,origin,completion,context](std::shared_ptr<const CoreSettingsSnapshot> decision){
         if(!observer||observer->m_stopping)return;
-        --observer->m_pending;const bool accepted=!projection->stale&&projection->change.accepted&&(!projection->effect||projection->effect->error.isEmpty());
-        const auto outcome=projection->stale?Stale:projection->effect&&!projection->effect->error.isEmpty()?Failed:accepted?Applied:Rejected;
+        --observer->m_pending;const bool accepted=!decision->stale&&decision->change.accepted&&(!decision->effect||decision->effect->error.isEmpty());
+        const auto outcome=decision->stale?Stale:decision->effect&&!decision->effect->error.isEmpty()?Failed:accepted?Applied:Rejected;
         if(id==observer->m_next)observer->m_operation_state=outcome;
-        if(!projection->stale&&projection->user_revision>=observer->m_published_user_revision){
-            auto presentation=projection->change;presentation.before=observer->values();presentation.before_statuses=observer->statuses();
-            presentation.after=projection->values;presentation.after_statuses=projection->statuses;
-            const auto before=observer->m_before_change;if(projection->change.accepted&&before)before(origin);if(!observer||observer->m_stopping)return;
-            observer->m_projection=projection;observer->m_published_user_revision=projection->user_revision;observer->m_published_values_changed=projection->values_changed;
-            if(projection->effect&&id==observer->m_next){const bool availability=!observer->m_error.isEmpty()||!projection->effect->error.isEmpty();observer->m_error=projection->effect->error;
+        if(!decision->stale&&decision->user_revision>=observer->m_published_user_revision){
+            auto snapshot=decision->change;snapshot.before=observer->values();snapshot.before_statuses=observer->statuses();
+            snapshot.after=decision->values;snapshot.after_statuses=decision->statuses;
+            const auto before=observer->m_before_change;if(decision->change.accepted&&before)before(origin);if(!observer||observer->m_stopping)return;
+            observer->m_snapshot=decision;observer->m_published_user_revision=decision->user_revision;observer->m_published_values_changed=decision->values_changed;
+            if(decision->effect&&id==observer->m_next){const bool availability=!observer->m_error.isEmpty()||!decision->effect->error.isEmpty();observer->m_error=decision->effect->error;
                 if(availability)observer->notifyStatusesChanged();
                 if(!observer||observer->m_stopping)return;
                 }
             if(!observer||observer->m_stopping)return;
-            observer->notifyChange(presentation);if(!observer||observer->m_stopping)return;
-            const auto after=observer->m_after_change;if(projection->change.accepted&&after)after(presentation,origin);if(!observer||observer->m_stopping)return;
+            observer->notifyChange(snapshot);if(!observer||observer->m_stopping)return;
+            const auto after=observer->m_after_change;if(decision->change.accepted&&after)after(snapshot,origin);if(!observer||observer->m_stopping)return;
         }
-        if(projection->effect&&observer->m_publish_effect)observer->m_publish_effect(context,*projection->effect);
+        if(decision->effect&&observer->m_publish_effect)observer->m_publish_effect(context,*decision->effect);
         if(!observer||observer->m_stopping)return;
         if(completion)completion(accepted);
         if(observer&&!observer->m_stopping)Q_EMIT observer->operationFinished(id,outcome);
@@ -374,21 +372,21 @@ quint64 CoreSettingsModel::mutate(ChangeOrigin origin,Mutation mutation,Completi
         if(observer&&!observer->m_stopping)Q_EMIT observer->operationFinished(id,Failed);
         if(observer&&!observer->m_stopping)Q_EMIT observer->operationChanged();
     });
-    if(!admitted&&abort)abort(context);
-    if(observer&&admitted&&origin==ChangeOrigin::User)m_user_revision=std::max(m_user_revision,user_revision);
+    if(!started&&abort)abort(context);
+    if(observer&&started&&origin==ChangeOrigin::User)m_user_revision=std::max(m_user_revision,user_revision);
     if(observer&&!m_stopping&&had_error)notifyStatusesChanged();
     if(observer&&!m_stopping)Q_EMIT operationChanged();
-    return admitted?id:0;
+    return started?id:0;
 }
 void CoreSettingsModel::markTouched(const QString& name){mutate(ChangeOrigin::Preview,[name](auto& session){auto change=Observe(session);session.markTouched(name);change.accepted=true;return change;});}
 void CoreSettingsModel::clearTouched(const QString& name){mutate(ChangeOrigin::Preview,[name](auto& session){auto change=Observe(session);session.clearTouched(name);change.accepted=true;return change;});}
 void CoreSettingsModel::clearTouchedSettings(){mutate(ChangeOrigin::Preview,[](auto& session){auto change=Observe(session);session.clearTouchedSettings();change.accepted=true;return change;});}
 void CoreSettingsModel::setTouchedSettings(const QSet<QString>& touched){mutate(ChangeOrigin::Preview,[touched](auto& session){auto change=Observe(session);session.setTouchedSettings(touched);change.accepted=true;return change;});}
-void CoreSettingsModel::setStatuses(const QmlCoreSettings::StatusProjection& statuses){
+void CoreSettingsModel::setStatuses(const QmlCoreSettings::StatusSnapshot& statuses){
     if((statuses.identity&&statuses.identity==m_requested_status_identity)||(!statuses.identity&&statuses.values.isEmpty()))return;
-    const QPointer<CoreSettingsModel> guard{this};const auto ticket=mutate(ChangeOrigin::Preview,[statuses](auto& session){auto change=Observe(session);session.setStatuses(statuses.values);change.after_statuses=session.statuses();change.accepted=true;return change;},{},{},{});if(guard&&ticket)m_requested_status_identity=statuses.identity;
+    const QPointer<CoreSettingsModel> guard{this};const auto operation_id=mutate(ChangeOrigin::Preview,[statuses](auto& session){auto change=Observe(session);session.setStatuses(statuses.values);change.after_statuses=session.statuses();change.accepted=true;return change;},{},{},{});if(guard&&operation_id)m_requested_status_identity=statuses.identity;
 }
-quint64 CoreSettingsModel::applyPreviewValuesPreservingTouched(const QmlCoreSettings::Values& values,const QmlCoreSettings::StatusProjection& statuses,Completion completion,bool reset_touched,std::optional<quint64> expected_user,std::optional<quint64> expected_context){
+quint64 CoreSettingsModel::applyPreviewValuesPreservingTouched(const QmlCoreSettings::Values& values,const QmlCoreSettings::StatusSnapshot& statuses,Completion completion,bool reset_touched,std::optional<quint64> expected_user,std::optional<quint64> expected_context){
     return mutate(ChangeOrigin::Preview,[values,statuses,reset_touched](auto& session){if(reset_touched)session.clearTouchedSettings();return session.applyPreviewValuesPreservingTouched(values,statuses.values);},std::move(completion),expected_user,expected_context);
 }
 quint64 CoreSettingsModel::changeListen(bool value){return mutate(ChangeOrigin::User,[value](auto& session){auto change=session.changeListen(value);if(!change.accepted&&session.canEdit(QStringLiteral("listen"))&&session.values().listen==value)change.accepted=true;return change;});}
@@ -421,17 +419,17 @@ void CoreSettingsModel::notifyStatusesChanged(){
         if(!observer||m_stopping)return;
     }
 }
-void CoreSettingsModel::publishDecision(std::shared_ptr<const CoreSettingsProjection> projection){
-    if(m_stopping||projection->stale||projection->user_revision<m_published_user_revision)return;
-    auto presentation=projection->change;presentation.before=values();presentation.before_statuses=statuses();
+void CoreSettingsModel::publishDecision(std::shared_ptr<const CoreSettingsSnapshot> decision){
+    if(m_stopping||decision->stale||decision->user_revision<m_published_user_revision)return;
+    auto snapshot=decision->change;snapshot.before=values();snapshot.before_statuses=statuses();
     const QPointer<CoreSettingsModel> observer{this};const auto before=m_before_change;if(before)before(ChangeOrigin::User);if(!observer||m_stopping)return;
-    m_projection=projection;m_published_user_revision=projection->user_revision;m_published_values_changed=projection->values_changed;
-    notifyChange(presentation);if(!observer||m_stopping)return;const auto after=m_after_change;if(after)after(presentation,ChangeOrigin::User);
+    m_snapshot=decision;m_published_user_revision=decision->user_revision;m_published_values_changed=decision->values_changed;
+    notifyChange(snapshot);if(!observer||m_stopping)return;const auto after=m_after_change;if(after)after(snapshot,ChangeOrigin::User);
 }
 void CoreSettingsModel::notifyChange(const QmlCoreSettings::Change& change){
-    // Six fixed presentation entries: compare the actual GUI projection with
+    // Six fixed snapshot entries: compare the actual QML model with
     // the immutable desired/actual Native snapshot. No Session decision or
-    // effect admission depends on these Qt notification choices.
+    // effect start depends on these Qt notification choices.
     const QPointer<CoreSettingsModel> observer{this};
     if(QmlCoreSettings::StatusesChanged(change))notifyStatusesChanged();
     if(!observer||m_stopping)return;
@@ -451,9 +449,9 @@ void CoreSettingsModel::notifyChange(const QmlCoreSettings::Change& change){
 }
 
 namespace {
-struct ProxyDraftProjection {QString proxy_error,tor_error;bool valid{false},dirty{false};};
-ProxyDraftProjection EvaluateProxyDraft(const QmlCoreSettings::Session& session,bool enabled,const QString& address,bool tor,const QString& onion){
-    ProxyDraftProjection result;result.proxy_error=address.size()>32768?QObject::tr("The proxy location is too long."):session.validateProxyLocation(address);
+struct ProxyDraftState {QString proxy_error,tor_error;bool valid{false},dirty{false};};
+ProxyDraftState EvaluateProxyDraft(const QmlCoreSettings::Session& session,bool enabled,const QString& address,bool tor,const QString& onion){
+    ProxyDraftState result;result.proxy_error=address.size()>32768?QObject::tr("The proxy location is too long."):session.validateProxyLocation(address);
     result.tor_error=onion.size()>32768?QObject::tr("The proxy location is too long."):session.validateProxyLocation(onion);
     result.valid=(!enabled||result.proxy_error.isEmpty())&&(!tor||result.tor_error.isEmpty());
     const auto& values=session.values();const auto display=[&](const QString& value){return value.isEmpty()?session.defaultProxyAddress():value;};
@@ -479,52 +477,52 @@ void CoreProxyDraft::setSource(CoreSettingsModel* source){
     if(m_source)reset();else Q_EMIT changed();
 }
 void CoreProxyDraft::reset(){
-    if(!m_source||!m_source->presentationOpen()||!m_source->m_native)return;
+    if(!m_source||!m_source->uiOpen()||!m_source->m_native)return;
     ++m_revision;m_pending=true;m_ready=false;m_reset_pending=true;m_error.clear();const QPointer<CoreProxyDraft> observer{this};
     if(!m_reset_inflight)startReset();
     if(observer)Q_EMIT changed();
 }
 void CoreProxyDraft::startReset(){
     if(m_reset_inflight||!m_reset_pending)return;
-    if(!m_source||!m_source->presentationOpen()||!m_source->m_native)return;
+    if(!m_source||!m_source->uiOpen()||!m_source->m_native)return;
     m_reset_inflight=true;
     const auto revision=m_revision;const QPointer<CoreProxyDraft> observer{this};const QPointer<CoreSettingsModel> source=m_source;
     m_source->m_work->submit([state=m_source->m_native]{auto values=state->nativeSession().values();if(values.proxy_address.isEmpty())values.proxy_address=state->nativeSession().defaultProxyAddress();if(values.tor_address.isEmpty())values.tor_address=state->nativeSession().defaultProxyAddress();return values;},
-        [observer,source,revision](const QmlCoreSettings::Values& values){if(!observer||!source||!source->presentationOpen())return;
+        [observer,source,revision](const QmlCoreSettings::Values& values){if(!observer||!source||!source->uiOpen())return;
             observer->m_reset_inflight=false;if(observer->m_revision!=revision){if(observer->m_reset_pending)source->m_post([observer]{if(observer)observer->startReset();});return;}
             observer->m_reset_pending=false;observer->m_ready=true;
             observer->m_proxy_enabled=values.proxy_enabled;observer->m_proxy_address=values.proxy_address;observer->m_tor_enabled=values.tor_enabled;observer->m_tor_address=values.tor_address;
-            observer->evaluate();},[observer,source,revision](std::exception_ptr){if(!observer||!source||!source->presentationOpen())return;
+            observer->evaluate();},[observer,source,revision](std::exception_ptr){if(!observer||!source||!source->uiOpen())return;
             observer->m_reset_inflight=false;if(observer->m_revision!=revision){if(observer->m_reset_pending)source->m_post([observer]{if(observer)observer->startReset();});return;}
             observer->m_reset_pending=false;observer->m_pending=false;observer->m_ready=false;observer->m_error=tr("The proxy draft could not be opened.");Q_EMIT observer->changed();},
-        execution::Lane::Domain);
+        execution::Queue::Domain);
 }
 void CoreProxyDraft::setProxyEnabled(bool value){if(!m_ready)return;if(m_proxy_enabled==value)return;m_proxy_enabled=value;evaluate();}
 void CoreProxyDraft::setProxyAddress(const QString& value){if(!m_ready)return;if(value.size()<=32768&&m_proxy_address==value)return;m_proxy_address=value;evaluate();}
 void CoreProxyDraft::setTorEnabled(bool value){if(!m_ready)return;if(m_tor_enabled==value)return;m_tor_enabled=value;evaluate();}
 void CoreProxyDraft::setTorAddress(const QString& value){if(!m_ready)return;if(value.size()<=32768&&m_tor_address==value)return;m_tor_address=value;evaluate();}
 void CoreProxyDraft::evaluate(){
-    if(!m_source||!m_source->presentationOpen()||!m_source->m_native||m_reset_pending||!m_ready)return;
+    if(!m_source||!m_source->uiOpen()||!m_source->m_native||m_reset_pending||!m_ready)return;
     ++m_revision;m_pending=true;m_valid=false;const QPointer<CoreProxyDraft> observer{this};
     if(!m_validation_inflight)startEvaluation();
     if(observer)Q_EMIT changed();
 }
 void CoreProxyDraft::startEvaluation(){
     if(m_validation_inflight)return;
-    if(!m_source||!m_source->presentationOpen()||!m_source->m_native||m_reset_pending||!m_ready)return;
+    if(!m_source||!m_source->uiOpen()||!m_source->m_native||m_reset_pending||!m_ready)return;
     m_validation_inflight=true;
     const auto revision=m_revision;const QPointer<CoreProxyDraft> observer{this};const QPointer<CoreSettingsModel> source=m_source;
     m_source->m_work->submit([state=m_source->m_native,enabled=m_proxy_enabled,address=m_proxy_address,tor=m_tor_enabled,onion=m_tor_address]{return EvaluateProxyDraft(state->nativeSession(),enabled,address,tor,onion);},
-        [observer,source,revision](const ProxyDraftProjection& result){if(!observer||!source||!source->presentationOpen())return;
+        [observer,source,revision](const ProxyDraftState& result){if(!observer||!source||!source->uiOpen())return;
             observer->m_validation_inflight=false;if(observer->m_revision!=revision){source->m_post([observer]{if(observer)observer->startEvaluation();});return;}
             observer->m_pending=false;observer->m_proxy_error=result.proxy_error;observer->m_tor_error=result.tor_error;observer->m_valid=result.valid;observer->m_dirty=result.dirty;Q_EMIT observer->changed();},
-        [observer,source,revision](std::exception_ptr){if(!observer||!source||!source->presentationOpen())return;
+        [observer,source,revision](std::exception_ptr){if(!observer||!source||!source->uiOpen())return;
             observer->m_validation_inflight=false;if(observer->m_revision!=revision){source->m_post([observer]{if(observer)observer->startEvaluation();});return;}
             observer->m_pending=false;observer->m_valid=false;observer->m_error=tr("The proxy draft could not be checked.");Q_EMIT observer->changed();},
-        execution::Lane::Domain);
+        execution::Queue::Domain);
 }
 bool CoreProxyDraft::requestApply(){
-    if(!m_source||!m_source->presentationOpen()||!canApply())return false;
+    if(!m_source||!m_source->uiOpen()||!canApply())return false;
     const bool enabled=m_proxy_enabled,tor=m_tor_enabled;const auto address=m_proxy_address,onion=m_tor_address;
     m_operation_state=CoreSettingsModel::Pending;m_error.clear();const QPointer<CoreProxyDraft> observer{this};
     const auto id=m_source->mutate(CoreSettingsModel::ChangeOrigin::User,[enabled,tor,address,onion](QmlCoreSettings::Session& session){

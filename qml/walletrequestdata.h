@@ -22,10 +22,6 @@
 namespace walletrequests {
 QString FormatAmountBtc(CAmount amount_sats);
 QString BuildBitcoinUri(const QString& address, CAmount amount_sats, const QString& label, const QString& message);
-struct PayloadInput {
-    QString address, label, message;
-    CAmount amount{0};
-};
 struct Decoded {
     std::vector<QmlRecentRequestEntry> entries;
     size_t malformed{0};
@@ -58,7 +54,7 @@ using SharedRecord = std::shared_ptr<const Record>;
 using SharedRecords = std::map<int64_t, SharedRecord>;
 /** Build one immutable row on Domain. Every later snapshot shares it until a
  * logical change replaces that row; serialized strings are never recopied by
- * preparing another presentation of unchanged history. */
+ * preparing another UI of unchanged history. */
 SharedRecord FreezeRecord(Record record);
 /** Prepared on Domain. GUI lookups do not sort or rebuild an index. */
 struct Snapshot {
@@ -81,7 +77,7 @@ class SnapshotPreparation
 public:
     SnapshotPreparation(walletopening::Opening opening, const SharedRecords& records,
                         const std::map<QString, QString>& labels, size_t malformed);
-    bool step(size_t budget);
+    bool step(size_t size_limit);
     void replace(const SharedRecord& record);
     std::shared_ptr<const Snapshot> take(uint64_t revision);
 private:

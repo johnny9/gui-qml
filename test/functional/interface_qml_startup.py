@@ -57,14 +57,14 @@ def desktop_payment(label, amount="0.01000000"):
 
 def desktop_mailbox(gui, count):
     gui.wait_for_object("desktopRequestsBar", timeout_ms=30000)
-    gui.wait_for_property("desktopRequestsBar", "mailbox.pendingCount", count, timeout_ms=10000)
-    assert not gui.get_property("desktopRequestsBar", "mailbox.hasInspection"), "Ingress must not create a Source inspection"
-    assert not gui.get_property("desktopRequestsBar", "mailbox.canContinue"), "Ingress must not authorize a wallet action"
+    gui.wait_for_property("desktopRequestsBar", "desktopRequests.pendingCount", count, timeout_ms=10000)
+    assert not gui.get_property("desktopRequestsBar", "desktopRequests.hasPendingRequest"), "Ingress must not create a Source inspection"
+    assert not gui.get_property("desktopRequestsBar", "desktopRequests.canContinue"), "Ingress must not authorize a wallet action"
 
 
 def desktop_transfer(stdout, status, count, allow_inspected=False):
     """Inspect the gated Native startup observation, never inventing a receipt."""
-    prefix = "R40_TRANSFER_JSON "
+    prefix = "DESKTOP_TRANSFER_JSON "
     lines = [line[len(prefix):] for line in stdout.decode("utf8", errors="strict").splitlines() if line.startswith(prefix)]
     assert len(lines) == 1, lines
     record = json.loads(lines[0])
@@ -80,10 +80,10 @@ def desktop_transfer(stdout, status, count, allow_inspected=False):
         assert keys[index].endswith(f":{index}"), record
         assert int(receipt["delivery"]) == index + 1, record
         assert type(receipt["disposition"]) is int, record
-        if allow_inspected and receipt["disposition"] == 1:  # Version1 Disposition::Accepted.
+        if allow_inspected and receipt["disposition"] == 1:  # Version1 Status::Accepted.
             assert int(receipt["inspection"]) > 0, record
         else:
-            assert receipt["disposition"] == 0 and receipt["inspection"] == "0", record  # Version1 Disposition::Queued.
+            assert receipt["disposition"] == 0 and receipt["inspection"] == "0", record  # Version1 Status::Queued.
     return record
 
 
@@ -104,26 +104,26 @@ def desktop_intent_primary_arguments():
         # waits until that presentation retires; neither selects a wallet target.
         original_sources = set()
         for remaining, label, amount in [(1, "uri-source", 1000000), (0, "file-source", 2000000)]:
-            gui.wait_for_property("desktopRequestsBar", "mailbox.hasInspection", True, timeout_ms=10000)
-            gui.wait_for_property("desktopRequestsBar", "mailbox.inspection.publicLabel", label, timeout_ms=10000)
-            gui.wait_for_property("desktopRequestsBar", "mailbox.inspectionPending", False, timeout_ms=10000)
-            gui.wait_for_property("desktopRequestsBar", "mailbox.pendingCount", remaining, timeout_ms=10000)
-            assert gui.get_property("desktopRequestsBar", "mailbox.inspection.error") == ""
-            assert gui.get_property("desktopRequestsBar", "mailbox.inspection.address") == DESKTOP_PAYMENT_ADDRESS
-            assert gui.get_property("desktopRequestsBar", "mailbox.inspection.publicLabel") == label
-            assert gui.get_property("desktopRequestsBar", "mailbox.inspection.amount") == amount
-            assert gui.get_enum_property("desktopRequestsBar", "mailbox.inspection.state")["key"] == "Inspecting"
-            assert gui.get_enum_property("desktopRequestsBar", "mailbox.inspection.sourceKind")["key"] == "PaymentSource"
-            assert gui.get_enum_property("desktopRequestsBar", "mailbox.inspection.outcome")["key"] == "NoOutcome"
-            original = gui.get_property("desktopRequestsBar", "mailbox.inspection.requestId")
+            gui.wait_for_property("desktopRequestsBar", "desktopRequests.hasPendingRequest", True, timeout_ms=10000)
+            gui.wait_for_property("desktopRequestsBar", "desktopRequests.pendingRequest.publicLabel", label, timeout_ms=10000)
+            gui.wait_for_property("desktopRequestsBar", "desktopRequests.pendingRequestLoading", False, timeout_ms=10000)
+            gui.wait_for_property("desktopRequestsBar", "desktopRequests.pendingCount", remaining, timeout_ms=10000)
+            assert gui.get_property("desktopRequestsBar", "desktopRequests.pendingRequest.error") == ""
+            assert gui.get_property("desktopRequestsBar", "desktopRequests.pendingRequest.address") == DESKTOP_PAYMENT_ADDRESS
+            assert gui.get_property("desktopRequestsBar", "desktopRequests.pendingRequest.publicLabel") == label
+            assert gui.get_property("desktopRequestsBar", "desktopRequests.pendingRequest.amount") == amount
+            assert gui.get_enum_property("desktopRequestsBar", "desktopRequests.pendingRequest.state")["key"] == "Inspecting"
+            assert gui.get_enum_property("desktopRequestsBar", "desktopRequests.pendingRequest.sourceKind")["key"] == "PaymentSource"
+            assert gui.get_enum_property("desktopRequestsBar", "desktopRequests.pendingRequest.outcome")["key"] == "NoOutcome"
+            original = gui.get_property("desktopRequestsBar", "desktopRequests.pendingRequest.requestId")
             assert original > 0 and original not in original_sources
             original_sources.add(original)
-            assert not gui.get_property("desktopRequestsBar", "mailbox.inspection.canApply")
-            assert not gui.get_property("desktopRequestsBar", "mailbox.inspection.canReview")
+            assert not gui.get_property("desktopRequestsBar", "desktopRequests.pendingRequest.canApply")
+            assert not gui.get_property("desktopRequestsBar", "desktopRequests.pendingRequest.canReview")
             assert not gui.get_property("desktopRequestContinue", "enabled")
             gui.click("desktopRequestCloseInspection")
             if remaining == 0:
-                gui.wait_for_property("desktopRequestsBar", "mailbox.hasInspection", False, timeout_ms=10000)
+                gui.wait_for_property("desktopRequestsBar", "desktopRequests.hasPendingRequest", False, timeout_ms=10000)
         assert rpc_call(harness.rpc_port, "listwallets") == []
         assert rpc_call(harness.rpc_port, "getrawmempool") == []
         gui.request_quit()
@@ -141,10 +141,10 @@ def desktop_intent_profile_isolation():
         with gui_process(no_listen_arg=False, extra_args=["-disablewallet", "-nolisten", desktop_payment("second-profile-a"), desktop_payment("second-profile-b")]) as second:
             desktop_mailbox(second.driver, 2)
             assert first.process.poll() is None
-            assert first.driver.get_property("desktopRequestsBar", "mailbox.pendingCount") == 1
+            assert first.driver.get_property("desktopRequestsBar", "desktopRequests.pendingCount") == 1
             second.driver.click("desktopRequestDismiss")
-            second.driver.wait_for_property("desktopRequestsBar", "mailbox.pendingCount", 1, timeout_ms=10000)
-            assert first.driver.get_property("desktopRequestsBar", "mailbox.pendingCount") == 1
+            second.driver.wait_for_property("desktopRequestsBar", "desktopRequests.pendingCount", 1, timeout_ms=10000)
+            assert first.driver.get_property("desktopRequestsBar", "desktopRequests.pendingCount") == 1
         assert first.process.poll() is None
 
 
@@ -157,7 +157,7 @@ def desktop_intent_secondary_forwarding(wallet_enabled=False):
         if not wallet_enabled:
             assert_node_shell_visible(gui)
         else:
-            wait_until(lambda: gui.get_enum_property("desktopRequestsBar", "mailbox.state")["key"] == "Ready", "original desktop receiver readiness")
+            wait_until(lambda: gui.get_enum_property("desktopRequestsBar", "desktopRequests.state")["key"] == "Ready", "original desktop receiver readiness")
         shared_settings = Path(primary.datadir) / "regtest" / "settings.json"
         assert shared_settings.is_file(), "The primary must finish its real settings commit before this barrier"
         original_settings = shared_settings.read_bytes()
@@ -168,7 +168,7 @@ def desktop_intent_secondary_forwarding(wallet_enabled=False):
             organization = config / "BitcoinCore"
             organization.mkdir(parents=True)
             for name in ("BitcoinCore-App", "BitcoinCore-App-regtest"):
-                (organization / f"{name}.conf").write_text("[General]\nr40_preserved=original-value\n", encoding="utf8")
+                (organization / f"{name}.conf").write_text("[General]\npreserved_setting=original-value\n", encoding="utf8")
             before = {str(path.relative_to(config)): path.read_bytes() for path in config.rglob("*") if path.is_file()}
             home = directory / "home"
             home.mkdir()
@@ -188,7 +188,7 @@ def desktop_intent_secondary_forwarding(wallet_enabled=False):
             try:
                 stdout, stderr = secondary.communicate(timeout=30)
             except subprocess.TimeoutExpired as expired:
-                print(f"R40_SECONDARY_WATCHDOG pid={secondary.pid} timeout=30 exit={secondary.poll()}", flush=True)
+                print(f"SECONDARY_WATCHDOG pid={secondary.pid} timeout=30 exit={secondary.poll()}", flush=True)
                 print("Secondary watchdog stdout:\n" + (expired.output or b"").decode("utf8", errors="replace"), flush=True)
                 print("Secondary watchdog stderr:\n" + (expired.stderr or b"").decode("utf8", errors="replace"), flush=True)
                 print("Secondary watchdog paths: " + json.dumps({str(path): path.exists() for path in [bridge, *local_effects]}), flush=True)
@@ -201,7 +201,7 @@ def desktop_intent_secondary_forwarding(wallet_enabled=False):
                     except subprocess.TimeoutExpired:
                         secondary.kill()
                         cleanup_stdout, cleanup_stderr = secondary.communicate(timeout=10)
-                    print(f"R40_SECONDARY_CLEANUP pid={secondary.pid} exit={secondary.returncode}", flush=True)
+                    print(f"SECONDARY_CLEANUP pid={secondary.pid} exit={secondary.returncode}", flush=True)
                     print("Secondary cleanup stdout:\n" + cleanup_stdout.decode("utf8", errors="replace"), flush=True)
                     print("Secondary cleanup stderr:\n" + cleanup_stderr.decode("utf8", errors="replace"), flush=True)
             text = stdout.decode("utf8", errors="replace")
@@ -211,12 +211,12 @@ def desktop_intent_secondary_forwarding(wallet_enabled=False):
             desktop_transfer(stdout, "forwarded", 2, allow_inspected=wallet_enabled)
             if wallet_enabled:
                 gui.wait_for_object("desktopRequestsBar", timeout_ms=30000)
-                gui.wait_for_property("desktopRequestsBar", "mailbox.inspection.publicLabel", "secondary-uri", timeout_ms=10000)
-                gui.wait_for_property("desktopRequestsBar", "mailbox.inspectionPending", False, timeout_ms=10000)
-                gui.wait_for_property("desktopRequestsBar", "mailbox.pendingCount", 1, timeout_ms=10000)
-                assert gui.get_enum_property("desktopRequestsBar", "mailbox.inspection.outcome")["key"] == "NoOutcome"
-                assert not gui.get_property("desktopRequestsBar", "mailbox.inspection.canApply")
-                assert not gui.get_property("desktopRequestsBar", "mailbox.inspection.canReview")
+                gui.wait_for_property("desktopRequestsBar", "desktopRequests.pendingRequest.publicLabel", "secondary-uri", timeout_ms=10000)
+                gui.wait_for_property("desktopRequestsBar", "desktopRequests.pendingRequestLoading", False, timeout_ms=10000)
+                gui.wait_for_property("desktopRequestsBar", "desktopRequests.pendingCount", 1, timeout_ms=10000)
+                assert gui.get_enum_property("desktopRequestsBar", "desktopRequests.pendingRequest.outcome")["key"] == "NoOutcome"
+                assert not gui.get_property("desktopRequestsBar", "desktopRequests.pendingRequest.canApply")
+                assert not gui.get_property("desktopRequestsBar", "desktopRequests.pendingRequest.canReview")
                 assert not gui.get_property("desktopRequestContinue", "enabled")
                 assert rpc_call(primary.rpc_port, "listwallets") == []
                 assert rpc_call(primary.rpc_port, "getrawmempool") == []
@@ -309,7 +309,7 @@ def runtime_block_write_failure_exit_status():
         text = stderr.decode("utf8", errors="replace")
         print("Runtime storage-failure stdout:\n" + stdout.decode("utf8", errors="replace"), flush=True)
         print("Runtime storage-failure stderr:\n" + text, flush=True)
-        print(f"R36_RUNTIME_FATAL app_exit={harness.process.returncode} rpc={result!r}", flush=True)
+        print(f"RUNTIME_FATAL app_exit={harness.process.returncode} rpc={result!r}", flush=True)
         assert harness.process.returncode == 1, (harness.process.returncode, text)
         unexpected = unexpected_gui_stderr(text, socket_path=harness.socket_path)
         assert unexpected and all("Failed to write block." in line for line in unexpected), unexpected

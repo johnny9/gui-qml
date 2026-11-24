@@ -19,7 +19,7 @@ TestCase {
     function init() {
         testWalletModel.minimumCustomFeeRate = 0.1
         testWalletModel.resetFeePolicyForTest()
-        tryCompare(testWalletModel.fees, "policyPending", false)
+        tryCompare(testWalletModel.fees, "selectionPending", false)
         testWalletModel.targetBlocks = 6
         testWalletModel.feeEstimatePending = false
     }

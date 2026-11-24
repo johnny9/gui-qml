@@ -5,7 +5,7 @@
 #ifndef BITCOIN_QML_MODELS_BITCOINURIMODEL_H
 #define BITCOIN_QML_MODELS_BITCOINURIMODEL_H
 
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 #ifdef ENABLE_WALLET
 #include <qml/models/paymentimportoperation.h>
@@ -19,7 +19,7 @@ namespace execution { class Executor; }
 
 struct BitcoinUriOperations;
 class BitcoinUriModel;
-class WalletQmlModel;
+class WalletModel;
 class SendRecipient;
 
 /** Recognizes pasted payment URIs and starts payment request and PSBT
@@ -33,7 +33,7 @@ public:
     Q_ENUM(InputField)
     explicit BitcoinUriModel(QObject* parent = nullptr);
     ~BitcoinUriModel() override;
-    void setServices(presentation::Post post, execution::Executor* executor = nullptr);
+    void setServices(guithread::Post post, execution::Executor* executor = nullptr);
     void close();
     void whenDrained(std::function<void()> done);
     //! Whether pasted text is a payment URI. Decided by its scheme, so a paste
@@ -43,23 +43,23 @@ public:
     //! from \p clipboard, or an empty string.
     Q_INVOKABLE QString pastedPaymentUri(const QString& previous, const QString& current, const QString& clipboard) const;
 #ifdef ENABLE_WALLET
-    void setExportCoordinator(std::shared_ptr<backup::InstallCoordinator> coordinator);
-    Q_INVOKABLE PaymentImportOperation* requestImportText(const QString& text, WalletQmlModel* wallet, SendRecipient* recipient, QObject* owner);
-    Q_INVOKABLE PaymentImportOperation* requestImportFile(const QString& path, WalletQmlModel* wallet, SendRecipient* recipient, QObject* owner);
-    Q_INVOKABLE PaymentImportOperation* captureImport(WalletQmlModel* wallet, SendRecipient* recipient, QObject* owner);
-    Q_INVOKABLE PaymentImportOperation* requestImportDrop(int urlCount, const QUrl& firstUrl, const QString& text, WalletQmlModel* wallet, SendRecipient* recipient, QObject* owner);
-    Q_INVOKABLE PaymentImportOperation* requestImportPaste(const QString& text, InputField field, WalletQmlModel* wallet, SendRecipient* recipient, QObject* owner);
-    PaymentImportOperation* requestImport(paymentimport::Input input, std::shared_ptr<const paymentimport::TargetPort> target, QObject* owner,
-                                          std::shared_ptr<paymentimport::CreationReceipt> creation = {});
+    void setExportGuard(std::shared_ptr<backup::FileGuard> guard);
+    Q_INVOKABLE PaymentImportOperation* requestImportText(const QString& text, WalletModel* wallet, SendRecipient* recipient, QObject* owner);
+    PaymentImportOperation* requestImportFile(const QString& path, WalletModel* wallet, SendRecipient* recipient, QObject* owner);
+    PaymentImportOperation* captureImport(WalletModel* wallet, SendRecipient* recipient, QObject* owner);
+    PaymentImportOperation* requestImportDrop(int urlCount, const QUrl& firstUrl, const QString& text, WalletModel* wallet, SendRecipient* recipient, QObject* owner);
+    PaymentImportOperation* requestImportPaste(const QString& text, InputField field, WalletModel* wallet, SendRecipient* recipient, QObject* owner);
+    PaymentImportOperation* requestImport(paymentimport::Input input, std::shared_ptr<const paymentimport::TargetCallbacks> target, QObject* owner,
+                                          std::shared_ptr<paymentimport::CreationResult> creation = {});
 #endif
 private:
 #ifdef ENABLE_WALLET
-    PaymentImportOperation* createImport(std::optional<paymentimport::Input> input, std::shared_ptr<const paymentimport::TargetPort> target, QObject* owner,
-                                         std::shared_ptr<paymentimport::CreationReceipt> creation = {});
+    PaymentImportOperation* createImport(std::optional<paymentimport::Input> input, std::shared_ptr<const paymentimport::TargetCallbacks> target, QObject* owner,
+                                         std::shared_ptr<paymentimport::CreationResult> creation = {});
 #endif
-    presentation::Post m_post;
+    guithread::Post m_post;
     const std::shared_ptr<BitcoinUriOperations> m_operations;
-    const std::shared_ptr<std::atomic_bool> m_admission{std::make_shared<std::atomic_bool>(false)};
+    const std::shared_ptr<std::atomic_bool> m_start_guard{std::make_shared<std::atomic_bool>(false)};
     quint64 m_sequence{0};
     bool m_closed{false};
 };

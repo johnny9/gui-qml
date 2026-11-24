@@ -9,8 +9,8 @@
 #include <utility>
 #include <version>
 
-namespace ownership {
-/** Atomic ownership publication, including libc++ versions without the C++20
+namespace execution {
+/** Atomic ownership update, including libc++ versions without the C++20
  * atomic<shared_ptr> specialization. The standard fallback can use internal
  * synchronization, just like the specialization; neither is claimed lock-free.
  * Values retain their existing Native cleanup owners independently of this slot.
@@ -54,5 +54,5 @@ private:
     std::shared_ptr<T> m_value;
 #endif
 };
-} // namespace ownership
+} // namespace execution
 #endif // BITCOIN_QML_ATOMICSHAREDPTR_H

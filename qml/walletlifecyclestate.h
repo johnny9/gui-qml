@@ -7,21 +7,21 @@
 
 #include <optional>
 
-namespace walletlife {
+namespace walletlifecycle {
 enum class Phase { Registering, Active, Failed, Closing, Closed };
 enum class Event { Registered, RegistrationFailed, Notification, Close, CleanupFinished };
-enum class Publication { Ready, Changed, Failed, Retired, InitialHandoff };
-enum class FailureReason { None, Backend, IngressCapacity };
-struct Update { Publication kind; bool cleanup_failed{false}; FailureReason reason{FailureReason::None}; };
+enum class UpdateKind { Ready, Changed, Failed, Closed, InitialLoad };
+enum class FailureReason { None, Backend, QueueFull };
+struct Update { UpdateKind kind; bool cleanup_failed{false}; FailureReason reason{FailureReason::None}; };
 
 class State
 {
 public:
-    std::optional<Publication> apply(Event event);
+    std::optional<UpdateKind> apply(Event event);
     Phase phase() const { return m_phase; }
 private:
     Phase m_phase{Phase::Registering};
 };
-} // namespace walletlife
+} // namespace walletlifecycle
 
 #endif // BITCOIN_QML_WALLETLIFECYCLESTATE_H

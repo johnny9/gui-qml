@@ -6,7 +6,7 @@
 #include <qml/startupdialog.h>
 #include <qml/startupeffects.h>
 #include <qml/executor.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <test/mocks/manualstartupexecution.h>
 
 #include <QApplication>
@@ -66,9 +66,9 @@ void BootstrapBeforeExecTests::dismissedStartupDialogAllowsFinalDrain()
     ExecStartupDialog(engine, window, quit_handler);
     std::atomic_bool work_finished{false};
     execution::Executor executor{execution::Executor::Config{}};
-    auto queue = executor.makeQueue(execution::Lane::Core);
+    auto queue = executor.makeQueue(execution::Queue::Core);
     QVERIFY(queue.post([&] { work_finished = true; }));
-    startup::DrainThenRetire([] {}, [&] { executor.stopAndJoin(); });
+    startup::DrainThenClose([] {}, [&] { executor.stopAndJoin(); });
     QVERIFY(work_finished.load());
     QVERIFY(!queue.post([] {}));
 }
@@ -85,13 +85,13 @@ void BootstrapBeforeExecTests::repeatedNativeQuitAllowsOnboardingExitAndFinalDra
     QSemaphore release;
     std::atomic_bool work_finished{false};
     execution::Executor executor{execution::Executor::Config{}};
-    auto queue = executor.makeQueue(execution::Lane::Core);
+    auto queue = executor.makeQueue(execution::Queue::Core);
     QVERIFY(queue.post([&] { release.acquire(); work_finished = true; }));
     QTimer::singleShot(0, this, [&] {
         SendApplicationQuitEvent();
         QTimer::singleShot(0, this, [&] { release.release(); });
     });
-    startup::DrainThenRetire([] {}, [&] { executor.stopAndJoin(); });
+    startup::DrainThenClose([] {}, [&] { executor.stopAndJoin(); });
     QVERIFY(!queue.post([] {}));
     QVERIFY(work_finished.load());
     QCOMPARE(requested.size(), 2);
@@ -104,8 +104,8 @@ void BootstrapBeforeExecTests::startupPhaseUsesActualDomainOutcome()
     bool native_finished{false}, saw_unconsumed{false};
     QTimer driver;
     connect(&driver, &QTimer::timeout, this, [&] {
-        if (env.step(execution::Lane::Core)) { saw_unconsumed = native_finished && publications.empty(); return; }
-        if (env.step(execution::Lane::Utility)) return;
+        if (env.step(execution::Queue::Core)) { saw_unconsumed = native_finished && publications.empty(); return; }
+        if (env.step(execution::Queue::Utility)) return;
         if (!publications.empty()) { auto work = std::move(publications.front()); publications.pop_front(); work(); }
     });
     driver.start(0);
@@ -139,8 +139,8 @@ void BootstrapBeforeExecTests::startupPhaseReportsAdmissionAndNativeFailures()
 void BootstrapBeforeExecTests::startupPhaseKeepsGuiResponsiveOnRealWorker()
 {
     execution::Executor executor{execution::Executor::Config{}};
-    auto core = executor.makeQueue(execution::Lane::Core);
-    auto outcomes = executor.makeQueue(execution::Lane::Utility);
+    auto core = executor.makeQueue(execution::Queue::Core);
+    auto outcomes = executor.makeQueue(execution::Queue::Utility);
     QSemaphore release;
     std::atomic_bool entered{false}, off_gui{false};
     auto* gui_thread = QThread::currentThread();
@@ -182,9 +182,9 @@ void BootstrapBeforeExecTests::nativeInterfacesRetireAfterActorsAndKeepGuiRespon
     std::atomic_bool worker_exit_entered{false}, worker_exit_released{false};
     std::atomic_bool view_cleanup_finished{false};
     execution::Executor executor{execution::Executor::Config{}};
-    auto queue = executor.makeQueue(execution::Lane::Core);
-    auto outcomes = executor.makeQueue(execution::Lane::Utility);
-    auto actor = executor.makeQueue(execution::Lane::Utility);
+    auto queue = executor.makeQueue(execution::Queue::Core);
+    auto outcomes = executor.makeQueue(execution::Queue::Utility);
+    auto actor = executor.makeQueue(execution::Queue::Utility);
     startup::Run(&queue, &outcomes, [&] {
         holder->init = std::make_unique<Token>("init", &order, &threads, nullptr, nullptr);
         holder->node = std::make_unique<Token>("node", &order, &threads, nullptr, nullptr);
@@ -233,7 +233,7 @@ void BootstrapBeforeExecTests::nativeInterfacesRetireAfterActorsAndKeepGuiRespon
         }
     });
     heartbeat.start(0);
-    startup::DrainThenRetire([&] {
+    startup::DrainThenClose([&] {
         struct ThreadExit {
             std::atomic_bool& entered;
             QSemaphore& release;

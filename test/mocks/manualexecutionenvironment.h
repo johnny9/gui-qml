@@ -57,10 +57,10 @@ public:
     {
         std::shared_ptr<std::function<void()>> retained;
         if (expired) retained = std::make_shared<std::function<void()>>(std::move(expired));
-        std::shared_ptr<std::function<void()>> retired;
+        std::shared_ptr<std::function<void()>> disposed;
         {
             std::lock_guard<std::mutex> lock{m_state->mutex};
-            retired.swap(m_state->expired);
+            disposed.swap(m_state->expired);
             m_state->expired = std::move(retained);
             m_state->due = m_state->now + std::chrono::milliseconds{250};
             m_state->trace.emplace_back("deadline:" + manualexecution_detail::Number(m_state->due.count()));
@@ -68,10 +68,10 @@ public:
     }
     void stop() override
     {
-        std::shared_ptr<std::function<void()>> retired;
+        std::shared_ptr<std::function<void()>> disposed;
         {
             std::lock_guard<std::mutex> lock{m_state->mutex};
-            retired.swap(m_state->expired);
+            disposed.swap(m_state->expired);
             m_state->trace.emplace_back("stop-timer");
         }
     }
@@ -91,23 +91,23 @@ public:
         }
         if (expired) { Running running{state, [expired = std::move(expired)] { (*expired)(); }}; running.callback(); }
     }
-    void post(std::function<void()> publication)
+    void post(std::function<void()> callback)
     {
-        auto retained = std::make_shared<std::function<void()>>(std::move(publication));
+        auto retained = std::make_shared<std::function<void()>>(std::move(callback));
         std::lock_guard<std::mutex> lock{m_state->mutex};
         m_state->trace.emplace_back("post");
         m_state->publications.push_back(std::move(retained));
     }
     std::function<void()> takePublicationBack()
     {
-        std::shared_ptr<std::function<void()>> publication;
+        std::shared_ptr<std::function<void()>> callback;
         {
             std::lock_guard<std::mutex> lock{m_state->mutex};
             if (m_state->publications.empty()) return {};
-            publication = std::move(m_state->publications.back());
+            callback = std::move(m_state->publications.back());
             m_state->publications.pop_back();
         }
-        return [publication = std::move(publication)] { (*publication)(); };
+        return [callback = std::move(callback)] { (*callback)(); };
     }
     bool duplicateFirstPublication()
     {
@@ -129,26 +129,26 @@ public:
     bool publishNext()
     {
         const auto state = m_state;
-        std::shared_ptr<std::function<void()>> publication;
+        std::shared_ptr<std::function<void()>> callback;
         {
             std::lock_guard<std::mutex> lock{state->mutex};
             if (state->publications.empty()) return false;
-            publication = std::move(state->publications.front());
+            callback = std::move(state->publications.front());
             state->publications.pop_front();
             state->trace.emplace_back("publish");
             ++state->running;
         }
-        Running running{state, [publication = std::move(publication)] { (*publication)(); }};
+        Running running{state, [callback = std::move(callback)] { (*callback)(); }};
         running.callback();
         return true;
     }
     void publishAll() { while (publishNext()) {} }
-    size_t publicationCount() const
+    size_t loadCount() const
     {
         std::lock_guard<std::mutex> lock{m_state->mutex};
         return m_state->publications.size();
     }
-    bool publicationsIdle() const { return publicationCount() == 0; }
+    bool publicationsIdle() const { return loadCount() == 0; }
     // Live caches retain cleanup leases. No helper lock crosses pending(),
     // since ledger admission invokes the dispatcher while holding its own lock.
     bool transportIdle() const

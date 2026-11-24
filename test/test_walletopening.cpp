@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/executor.h>
-#include <qml/models/walletqmlmodel.h>
+#include <qml/models/walletmodel.h>
 #include <qml/retainedvalue.h>
 #include <qml/snapshotquery.h>
 #include <qml/walletopening.h>
@@ -28,7 +28,7 @@
 #include <thread>
 
 namespace {
-using execution::Lane;
+using execution::Queue;
 using walletopening::Phase;
 struct Wallet final : StubWallet {
     std::string getWalletName() override { ++reads; if (fail_read) throw std::runtime_error("synthetic metadata failure"); return name; }
@@ -54,18 +54,18 @@ struct Wallet final : StubWallet {
     AddressBookChangedFn address;
 };
 struct Fixture {
-    ManualStartupExecution commands, retirement;
+    ManualStartupExecution commands, cleanup_queue;
     std::shared_ptr<Wallet> wallet{std::make_shared<Wallet>()};
     int wakes{0};
     std::shared_ptr<walletopening::Session> session{std::make_shared<walletopening::Session>(
         std::make_shared<std::atomic_bool>(false), [this] { ++wakes; },
         walletopening::Session::Preferences{}, std::chrono::steady_clock::now, nullptr,
-        walletopening::NativeEvents{}, WalletSessionQueues(commands.executor(), retirement.executor()))};
+        walletopening::NativeEvents{}, WalletSessionQueues(commands.executor(), cleanup_queue.executor()))};
     ~Fixture()
     {
         if (session) session->stop(false, {});
         commands.drain();
-        retirement.drain();
+        cleanup_queue.drain();
     }
     void start()
     {
@@ -73,7 +73,7 @@ struct Fixture {
         commands.drain();
         QVERIFY(session->take()->metadata.has_value());
     }
-    walletopening::Question question()
+    walletopening::ClosePrompt question()
     {
         session->requestClose();
         commands.drain();
@@ -106,7 +106,7 @@ private Q_SLOTS:
         fixture.commands.drain();
         QCOMPARE(callbacks, 0);
 
-        fixture.retirement.drain();
+        fixture.cleanup_queue.drain();
         QCOMPARE(callbacks, 2);
         QVERIFY(wallet.expired());
         fixture.session->stop(false, done);
@@ -142,7 +142,7 @@ private Q_SLOTS:
         bool drained{false};
         fixture.session->stop(false, [&] { drained = true; });
         fixture.commands.drain();
-        fixture.retirement.drain();
+        fixture.cleanup_queue.drain();
         QVERIFY(drained);
         QVERIFY(!ran);
     }
@@ -174,14 +174,14 @@ private Q_SLOTS:
             ~Packet() override { destroyed = std::this_thread::get_id(); }
         };
         std::function<void()> core;
-        execution::Executor executor{[&](Lane lane, execution::UtilityWorker, std::function<void()> turn) {
-            if (lane == Lane::Core) core = std::move(turn);
+        execution::Executor executor{[&](Queue queue_kind, execution::UtilityWorker, std::function<void()> turn) {
+            if (queue_kind == Queue::Core) core = std::move(turn);
             else std::thread(std::move(turn)).join();
             return true;
         }};
         auto opening = MakeWalletSession(executor, [] {});
         std::thread::id delivered, destroyed;
-        const auto post = opening->observationPost(Lane::Core);
+        const auto post = opening->statusPost(Queue::Core);
         QVERIFY(post);
         QVERIFY(post(std::make_shared<Packet>(delivered, destroyed)));
         QVERIFY(core);
@@ -227,7 +227,7 @@ private Q_SLOTS:
         QVERIFY(opening->perform(opening->startAction(), [&, held = std::move(held)](interfaces::Wallet&) {
             return release_core.tryAcquire(1, 10000) ? 42 : 0;
         }, [&](int value) { result = value; delivered = std::this_thread::get_id(); }));
-        auto last = executor.makeQueue(Lane::Utility);
+        auto last = executor.makeQueue(Queue::Utility);
         last.whenDrained([&] {
             utility = std::this_thread::get_id();
             release_core.release();
@@ -253,11 +253,11 @@ private Q_SLOTS:
             const std::shared_ptr<std::atomic<QThread*>> destroyed;
         };
         execution::Executor executor{execution::Executor::Config{}};
-        const auto cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility));
+        const auto cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
         const auto make_opening = [&]() {
             const auto ready = std::make_shared<QSemaphore>();
-            const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Core));
-            const auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility));
+            const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
+            const auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
             auto opening = std::make_shared<walletopening::Session>(
                 std::make_shared<std::atomic_bool>(false), [ready] { ready->release(); },
                 walletopening::Session::Preferences{}, std::chrono::steady_clock::now, nullptr,
@@ -333,8 +333,8 @@ private Q_SLOTS:
         };
 
         execution::Executor executor{execution::Executor::Config{}};
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility));
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -393,8 +393,8 @@ private Q_SLOTS:
         };
 
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(true), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -423,7 +423,7 @@ private Q_SLOTS:
         QVERIFY(std::get<std::unique_ptr<interfaces::Wallet>>(source));
         QVERIFY(handler);
 
-        session->retireUnclaimed(source, handler);
+        session->cleanupUnclaimed(source, handler);
         QVERIFY(!std::get<std::unique_ptr<interfaces::Wallet>>(source));
         QVERIFY(!handler);
         session->stop(false, [trace] { trace->drained = true; });
@@ -434,6 +434,78 @@ private Q_SLOTS:
         QVERIFY(trace->destroyed_on.load());
         QVERIFY(trace->destroyed_on.load() != QThread::currentThread());
         QVERIFY(trace->destroyed_on.load() == trace->disconnected_on.load());
+    }
+
+    void unloadedBeforeStartLeavesWalletUnclaimed()
+    {
+        struct Trace {
+            std::atomic_bool disconnected{false}, destroyed{false}, drained{false};
+        };
+        struct NativeWallet final : StubWallet {
+            explicit NativeWallet(std::shared_ptr<Trace> trace) : trace(std::move(trace)) {}
+            ~NativeWallet() override { trace->destroyed = true; }
+            const std::shared_ptr<Trace> trace;
+        };
+        struct Handler final : interfaces::Handler {
+            explicit Handler(std::shared_ptr<Trace> trace) : trace(std::move(trace)) {}
+            void disconnect() override { trace->disconnected = true; }
+            const std::shared_ptr<Trace> trace;
+        };
+
+        ManualStartupExecution commands;
+        auto unloaded = std::make_shared<std::atomic<uint64_t>>(1);
+        auto session = std::make_shared<walletopening::Session>(
+            std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
+            std::chrono::steady_clock::now, nullptr,
+            walletopening::NativeEvents{std::make_shared<walletopening::NativeEventClock>(), unloaded},
+            WalletSessionQueues(commands.executor(), commands.executor()));
+
+        const auto trace = std::make_shared<Trace>();
+        std::unique_ptr<interfaces::Wallet> original = std::make_unique<NativeWallet>(trace);
+        walletopening::Source source{std::move(original)};
+        std::unique_ptr<interfaces::Handler> handler = std::make_unique<Handler>(trace);
+        const auto started = session->start(source, handler);
+        QCOMPARE(started.submitted.rejection, execution::Rejection::Closed);
+        QVERIFY(!started.borrower);
+        QVERIFY(std::get<std::unique_ptr<interfaces::Wallet>>(source));
+        QVERIFY(handler);
+
+        session->cleanupUnclaimed(source, handler);
+        QVERIFY(!std::get<std::unique_ptr<interfaces::Wallet>>(source));
+        QVERIFY(!handler);
+        session->stop(false, [trace] { trace->drained = true; });
+        commands.drain();
+        QVERIFY(trace->drained.load());
+        QVERIFY(trace->disconnected.load());
+        QVERIFY(trace->destroyed.load());
+        QVERIFY(commands.quiescent());
+    }
+
+    void rejectedStartPublishesFailureAndDrains()
+    {
+        ManualStartupExecution commands;
+        auto queues = WalletSessionQueues(commands.executor(), commands.executor());
+        queues.core->close();
+        int wakes{0};
+        auto session = std::make_shared<walletopening::Session>(
+            std::make_shared<std::atomic_bool>(false), [&] { ++wakes; }, walletopening::Session::Preferences{},
+            std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{}, std::move(queues));
+
+        auto native = std::make_shared<Wallet>();
+        auto started = session->start(native);
+        QCOMPARE(started.submitted.rejection, execution::Rejection::Transport);
+        QVERIFY(started.borrower);
+        QVERIFY(!session->available());
+        QCOMPARE(wakes, 1);
+        const auto update = session->take();
+        QVERIFY(update && update->failed && update->phase == Phase::Closing);
+        bool drained{false};
+        session->stop(false, [&] { drained = true; });
+        started.borrower.reset();
+        commands.drain();
+        QVERIFY(drained);
+        QCOMPARE(native.use_count(), 1L);
+        QVERIFY(commands.quiescent());
     }
 
     void nativeCleanupDoesNotBlockUtilityIo()
@@ -458,9 +530,9 @@ private Q_SLOTS:
         const auto trace = std::make_shared<Trace>();
         const auto unblock = qScopeGuard([trace] { trace->remove_release.release(); });
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility, execution::UtilityWorker::IO));
-        const auto native_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility, execution::UtilityWorker::Cleanup));
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility, execution::UtilityWorker::IO));
+        const auto native_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility, execution::UtilityWorker::Cleanup));
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -504,9 +576,9 @@ private Q_SLOTS:
     {
         QFETCH(bool, reject_core);
         struct TrackedValue {
-            explicit TrackedValue(bool& retired) : retired(retired) {}
-            ~TrackedValue() { retired = true; }
-            bool& retired;
+            explicit TrackedValue(bool& disposed) : disposed(disposed) {}
+            ~TrackedValue() { disposed = true; }
+            bool& disposed;
         };
         struct NativeWallet final : StubWallet {
             explicit NativeWallet(bool& destroyed) : m_destroyed(destroyed) {}
@@ -517,13 +589,13 @@ private Q_SLOTS:
 
         std::deque<std::function<void()>> effects, outcomes;
         bool reject_next_core{false};
-        execution::Executor executor{[&](Lane lane, execution::UtilityWorker, std::function<void()> task) {
-            if (lane == Lane::Core && std::exchange(reject_next_core, false)) return false;
-            (lane == Lane::Core ? effects : outcomes).push_back(std::move(task));
+        execution::Executor executor{[&](Queue queue_kind, execution::UtilityWorker, std::function<void()> task) {
+            if (queue_kind == Queue::Core && std::exchange(reject_next_core, false)) return false;
+            (queue_kind == Queue::Core ? effects : outcomes).push_back(std::move(task));
             return true;
         }};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
         const auto step = [](auto& queue) {
             if (queue.empty()) return false;
             auto task = std::move(queue.front());
@@ -547,7 +619,7 @@ private Q_SLOTS:
             walletopening::Session::Queues{utility, [&](auto done) {
                 work_drained = std::move(done);
             }, core, utility});
-        const auto retire = qScopeGuard([&] {
+        const auto dispose = qScopeGuard([&] {
             session->stop(false, {});
             while (step(effects) || step(outcomes)) {}
             if (auto complete = std::exchange(work_drained, {})) complete();
@@ -564,7 +636,7 @@ private Q_SLOTS:
         if (!reject_core) {
             int reads{0}, notices{0};
             const auto query = std::make_shared<execution::SnapshotQuery<int>>([&] { return ++reads; }, [&] { ++notices; },
-                session->observationPost());
+                session->statusPost());
             query->request();
             query->request();
             QVERIFY(step(effects));
@@ -618,7 +690,7 @@ private Q_SLOTS:
         });
         QCOMPARE(posted.rejection, reject_core ? execution::Rejection::Transport : execution::Rejection::None);
         if (!reject_core) {
-            QVERIFY(session->retireValues([&] { values_retired = true; }));
+            QVERIFY(session->cleanupValues([&] { values_retired = true; }));
             QVERIFY(session->postDomain([&] { domain_observation_ran = true; }));
             QVERIFY(session->postDomain([] { return 42; }, [&](int value) { domain_value = value; }, {}));
             QVERIFY(session->postDomain([] { throw std::runtime_error{"value work failed"}; }, [] {},
@@ -725,25 +797,25 @@ private Q_SLOTS:
         fixture.session->acknowledgeTransactions();
         QVERIFY(fixture.session->notificationsPending());
         const auto failed = fixture.session->take(); QVERIFY(failed && failed->failed);
-        fixture.session->retire();
+        fixture.session->dispose();
         fixture.session->retryNotifications(); fixture.commands.drain();
         QVERIFY(fixture.commands.quiescent());
     }
     void callbackRacingShutdownCannotRefreshTheClosingOpening()
     {
-        ManualStartupExecution commands, retirement;
+        ManualStartupExecution commands, cleanup_queue;
         const auto gate = std::make_shared<std::atomic_bool>(false);
         const auto native = std::make_shared<Wallet>();
         const auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, gate, walletopening::NativeEvents{},
-            WalletSessionQueues(commands.executor(), retirement.executor()));
-        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); retirement.drain(); });
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor()));
+        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); cleanup_queue.drain(); });
         QVERIFY(session->start(native));
         commands.drain();
         session->take();
         native->status();
-        QVERIFY(commands.hasWork(Lane::Core));
+        QVERIFY(commands.hasWork(Queue::Core));
         gate->store(true);
         commands.drain();
         QVERIFY(!session->available());
@@ -789,11 +861,11 @@ private Q_SLOTS:
     void retirementBeforeStartRejectsEveryNativeAction()
     {
         Fixture fixture;
-        fixture.session->retire();
+        fixture.session->dispose();
         QVERIFY(!fixture.session->available()); QVERIFY(!fixture.session->borrow());
         QVERIFY(!fixture.session->startAction());
         QCOMPARE(fixture.session->read([](auto&) { return 1; }, [](int) {}).rejection, execution::Rejection::Closed);
-        QVERIFY(fixture.commands.quiescent()); QVERIFY(fixture.retirement.quiescent());
+        QVERIFY(fixture.commands.quiescent()); QVERIFY(fixture.cleanup_queue.quiescent());
     }
     void unavailableNativeHandleNeverExecutesRead()
     {
@@ -819,21 +891,21 @@ private Q_SLOTS:
         const auto question = fixture.question();
         fixture.commands.reject_utility = true; fixture.session->answerClose(question, true); fixture.commands.drain();
         QVERIFY(fixture.session->take()->failed); QVERIFY(fixture.session->available());
-        fixture.session->retire();
+        fixture.session->dispose();
         fixture.session->answerClose(question, true); fixture.session->requestClose(); fixture.commands.drain();
         const auto closed = fixture.session->take();
         QVERIFY(closed); QCOMPARE(closed->phase, Phase::Closing); QVERIFY(!closed->question);
     }
     void shutdownGateCancelsQueuedObservationAndConsumesAnAbsentErrorObserver()
     {
-        ManualStartupExecution commands, retirement;
+        ManualStartupExecution commands, cleanup_queue;
         auto gate = std::make_shared<std::atomic_bool>(false);
         auto native = std::make_shared<Wallet>();
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             [] { return std::chrono::steady_clock::now(); }, gate, walletopening::NativeEvents{},
-            WalletSessionQueues(commands.executor(), retirement.executor()));
-        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); retirement.drain(); });
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor()));
+        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); cleanup_queue.drain(); });
         QVERIFY(session->start(native)); commands.drain(); session->take();
         int effects{0}, outcomes{0};
         QVERIFY(session->read([&](auto&) { return ++effects; }, [&](int) { ++outcomes; }));
@@ -853,7 +925,7 @@ private Q_SLOTS:
     void unsupportedOrUnconfirmedPreferenceNeverClaimsPersistence()
     {
         QFETCH(bool, addresses); QFETCH(bool, write_ok); QFETCH(bool, taproot);
-        ManualStartupExecution commands, retirement;
+        ManualStartupExecution commands, cleanup_queue;
         auto native = std::make_shared<Wallet>(); native->addresses = addresses; native->taproot = taproot;
         int writes{0};
         auto session = std::make_shared<walletopening::Session>(
@@ -861,8 +933,8 @@ private Q_SLOTS:
                 [](const auto&) { return std::string{"bech32"}; },
                 [&](const auto&, const auto&) { ++writes; return write_ok; }},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
-            WalletSessionQueues(commands.executor(), retirement.executor()));
-        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); retirement.drain(); });
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor()));
+        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); cleanup_queue.drain(); });
         QVERIFY(session->start(native)); commands.drain(); session->take();
         QVERIFY(session->setReceivePreference(taproot ? "legacy" : "bech32m")); commands.drain();
         const auto result = session->take();
@@ -870,14 +942,14 @@ private Q_SLOTS:
         QVERIFY(!*result->preference_saved);
         QCOMPARE(result->metadata->receive_preference, std::string{"bech32"});
         QCOMPARE(result->metadata->can_get_addresses, addresses);
-        // R30 separates temporary aggregate keypool/unlock availability from
+        // Separate temporary aggregate keypool/unlock availability from
         // per-type support. Unconfirmed readback never claims success; a known
         // unsupported Taproot request still must not call the write port.
         QCOMPARE(result->preference_revision, uint64_t{1}); QCOMPARE(writes, taproot ? 1 : 0);
     }
     void temporaryAddressUnavailabilityStillRequiresExactPreferenceReadback()
     {
-        ManualStartupExecution commands, retirement;
+        ManualStartupExecution commands, cleanup_queue;
         auto native = std::make_shared<Wallet>(); native->addresses = false;
         std::string saved{"bech32"}; int writes{0};
         auto session = std::make_shared<walletopening::Session>(
@@ -885,8 +957,8 @@ private Q_SLOTS:
                 [&](const auto&) { return saved; },
                 [&](const auto&, const auto& type) { ++writes; saved = type; return true; }},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
-            WalletSessionQueues(commands.executor(), retirement.executor()));
-        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); retirement.drain(); });
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor()));
+        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); cleanup_queue.drain(); });
         QVERIFY(session->start(native)); commands.drain(); session->take();
         QVERIFY(session->setReceivePreference("legacy")); commands.drain();
         const auto result = session->take(); QVERIFY(result && result->metadata && result->preference_saved);
@@ -974,24 +1046,24 @@ private Q_SLOTS:
             void remove() override { ++removes; if (remove_fails) throw std::runtime_error{"Remove failed"}; }
             int disconnects{0}, removes{0}; bool disconnect_fails{false}, remove_fails{false};
         };
-        ManualStartupExecution commands, retirement;
+        ManualStartupExecution commands, cleanup_queue;
         auto native = std::make_shared<Native>();
         native->disconnect_fails = disconnect_fails; native->remove_fails = remove_fails;
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
-            WalletSessionQueues(commands.executor(), retirement.executor()));
-        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); retirement.drain(); });
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor()));
+        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); cleanup_queue.drain(); });
         auto started = session->start(native); QVERIFY(started); started.borrower.reset();
         commands.drain(); session->take();
-        session->retire(true); session->stop(false, {});
+        session->dispose(true); session->stop(false, {});
         QCOMPARE(native->disconnects, 0); QCOMPARE(native->removes, 0);
-        commands.drain(); retirement.drain();
+        commands.drain(); cleanup_queue.drain();
         const auto result = session->take();
         QVERIFY(result); QCOMPARE(result->phase, Phase::Closed);
         QCOMPARE(result->failed, disconnect_fails || remove_fails);
         QCOMPARE(native->disconnects, 1); QCOMPARE(native->removes, 1);
-        QVERIFY(retirement.quiescent()); QVERIFY(commands.quiescent());
+        QVERIFY(cleanup_queue.quiescent()); QVERIFY(commands.quiescent());
         QVERIFY(!session->borrow());
     }
     void unloadClockSaturationStillFencesTheOriginalOpening()
@@ -1068,13 +1140,13 @@ private Q_SLOTS:
         QVERIFY(update && update->addresses && update->metadata);
         QCOMPARE(update->metadata->name, std::string{"original"});
         std::weak_ptr<walletopening::Session> old = fixture.session;
-        fixture.session->stop(false, {}); fixture.commands.drain(); fixture.retirement.drain();
+        fixture.session->stop(false, {}); fixture.commands.drain(); fixture.cleanup_queue.drain();
         fixture.session.reset(); QVERIFY(old.expired());
         const auto wakes = fixture.wakes;
         address({}, "late", false, wallet::AddressPurpose{}, CT_UPDATED);
         status(); capability(); transaction(Txid{}, CT_DELETED); unload();
         QCOMPARE(fixture.wakes, wakes);
-        QVERIFY(fixture.commands.quiescent()); QVERIFY(fixture.retirement.quiescent());
+        QVERIFY(fixture.commands.quiescent()); QVERIFY(fixture.cleanup_queue.quiescent());
     }
     void invalidPersistentMetadataCannotEscapeTheBoundedSnapshot_data()
     {
@@ -1089,14 +1161,14 @@ private Q_SLOTS:
     void invalidPersistentMetadataCannotEscapeTheBoundedSnapshot()
     {
         QFETCH(QString, preference); QFETCH(QString, expected);
-        ManualStartupExecution commands, retirement;
+        ManualStartupExecution commands, cleanup_queue;
         auto native = std::make_shared<Wallet>();
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{
                 [preference](const std::string&) { return preference.toStdString(); }, {}},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
-            WalletSessionQueues(commands.executor(), retirement.executor()));
-        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); retirement.drain(); });
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor()));
+        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); cleanup_queue.drain(); });
         QVERIFY(session->start(native)); commands.drain();
         const auto update = session->take();
         QVERIFY(update && update->metadata && !update->failed);
@@ -1113,7 +1185,7 @@ private Q_SLOTS:
         QVERIFY(failure && failure->failed && !failure->metadata);
         QVERIFY(!fixture.session->available());
         fixture.session->stop(false, {});
-        fixture.commands.drain(); fixture.retirement.drain();
+        fixture.commands.drain(); fixture.cleanup_queue.drain();
         const auto closed = fixture.session->take();
         QVERIFY(closed && closed->phase == Phase::Closed && !closed->metadata);
     }
@@ -1126,7 +1198,7 @@ private Q_SLOTS:
     void preferenceExceptionReportsTheOriginalRevision()
     {
         QFETCH(bool, fail_write);
-        ManualStartupExecution commands, retirement;
+        ManualStartupExecution commands, cleanup_queue;
         auto native = std::make_shared<Wallet>();
         bool fail_read{false}; int attempts{0}; std::string persisted;
         auto session = std::make_shared<walletopening::Session>(
@@ -1138,8 +1210,8 @@ private Q_SLOTS:
                     persisted = value; fail_read = true; return true;
                 }},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
-            WalletSessionQueues(commands.executor(), retirement.executor()));
-        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); retirement.drain(); });
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor()));
+        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); cleanup_queue.drain(); });
         QVERIFY(session->start(native)); commands.drain(); session->take();
         QVERIFY(session->setReceivePreference("legacy"));
         const auto revision = session->preferenceRevision();
@@ -1196,12 +1268,12 @@ private Q_SLOTS:
     void closedOpeningDiscardsQueuedObservationButConsumesAdmittedDomainAction()
     {
         Fixture fixture; fixture.start();
-        int observations{0}, actions{0};
-        QVERIFY(fixture.session->postDomain([&] { ++observations; }));
+        int domain_runs{0}, actions{0};
+        QVERIFY(fixture.session->postDomain([&] { ++domain_runs; }));
         QVERIFY(fixture.session->postDomain([&] { ++actions; }, execution::WorkClass::Action));
         fixture.session->close();
         fixture.commands.drain();
-        QCOMPARE(observations, 0); QCOMPARE(actions, 1);
+        QCOMPARE(domain_runs, 0); QCOMPARE(actions, 1);
         QCOMPARE(fixture.session->postDomain([] {}).rejection, execution::Rejection::Closed);
         QCOMPARE(fixture.session->postDomain([] {}, execution::WorkClass::Action).rejection, execution::Rejection::Closed);
     }
@@ -1224,22 +1296,22 @@ private Q_SLOTS:
         first.session->stop(false, {});
         first.commands.drain(); QCOMPARE(effects, 1); QCOMPARE(outcomes, 0); QCOMPARE(errors, 1);
         QVERIFY(first.session->perform(action, [](auto&) -> int { throw std::runtime_error{"Unobserved original failure"}; }, [](int) {}));
-        first.commands.drain(); action.reset(); first.commands.drain(); first.retirement.drain();
-        QVERIFY(first.retirement.quiescent());
+        first.commands.drain(); action.reset(); first.commands.drain(); first.cleanup_queue.drain();
+        QVERIFY(first.cleanup_queue.quiescent());
     }
     void cancelledTransportLetsResourceCleanupProgress()
     {
         Fixture fixture;
         fixture.start();
-        int reads{0}, failures{0}, retired{0};
+        int reads{0}, failures{0}, disposed{0};
         bool stopped{false};
         const auto finish = qScopeGuard([&] {
             fixture.commands.drain();
-            fixture.retirement.drain();
+            fixture.cleanup_queue.drain();
             fixture.commands.drain();
-            fixture.retirement.drain();
+            fixture.cleanup_queue.drain();
         });
-        auto held = fixture.session->holdValues([&] { ++retired; });
+        auto held = fixture.session->holdValues([&] { ++disposed; });
         QVERIFY(held);
         QVERIFY(fixture.session->read([&, held = std::move(held)](interfaces::Wallet&) {
             ++reads;
@@ -1248,7 +1320,7 @@ private Q_SLOTS:
             QCOMPARE(execution::NotStartedCause(error), std::make_optional(execution::NotStarted::Cause::Cancelled));
             ++failures;
         }));
-        auto original = fixture.commands.take(Lane::Core);
+        auto original = fixture.commands.take(Queue::Core);
         QVERIFY(original);
         fixture.session->stop(false, [&] { stopped = true; });
         original();
@@ -1256,18 +1328,18 @@ private Q_SLOTS:
         QCOMPARE(failures, 0);
         fixture.commands.drain();
         QCOMPARE(failures, 1);
-        QCOMPARE(retired, 0);
-        fixture.retirement.drain();
+        QCOMPARE(disposed, 0);
+        fixture.cleanup_queue.drain();
         fixture.commands.drain();
-        fixture.retirement.drain();
-        QCOMPARE(retired, 1);
+        fixture.cleanup_queue.drain();
+        QCOMPARE(disposed, 1);
         QVERIFY(stopped);
         original();
         QCOMPARE(reads, 0);
         QCOMPARE(failures, 1);
-        QCOMPARE(retired, 1);
+        QCOMPARE(disposed, 1);
         QVERIFY(fixture.commands.quiescent());
-        QVERIFY(fixture.retirement.quiescent());
+        QVERIFY(fixture.cleanup_queue.quiescent());
     }
     void admittedActionCompletesDependentStagesAfterFullClose()
     {
@@ -1286,9 +1358,9 @@ private Q_SLOTS:
             output.reset();
             fixture.commands.drain();
             observed.reset();
-            fixture.retirement.drain();
+            fixture.cleanup_queue.drain();
             fixture.commands.drain();
-            fixture.retirement.drain();
+            fixture.cleanup_queue.drain();
         });
         QVERIFY(session->planAction(action, [&, action, output = std::move(output)] {
             QVERIFY(session->perform(action, [&, output](interfaces::Wallet&) {
@@ -1300,20 +1372,20 @@ private Q_SLOTS:
         action.reset();
         session->stop(false, [&] { stopped = true; });
         QVERIFY(!session->startAction());
-        QVERIFY(fixture.commands.step(Lane::Utility));
+        QVERIFY(fixture.commands.step(Queue::Utility));
         QCOMPARE(effects, 0);
-        QVERIFY(fixture.commands.step(Lane::Core));
+        QVERIFY(fixture.commands.step(Queue::Core));
         QCOMPARE(effects, 1);
         QVERIFY(!observed);
         fixture.commands.drain();
         QVERIFY(observed);
         QCOMPARE(*observed, 42);
-        fixture.retirement.drain();
+        fixture.cleanup_queue.drain();
         QVERIFY(!stopped);
         observed.reset();
-        fixture.retirement.drain();
+        fixture.cleanup_queue.drain();
         fixture.commands.drain();
-        fixture.retirement.drain();
+        fixture.cleanup_queue.drain();
         QVERIFY(stopped);
     }
     void originalActionScopeCompletesDependentEffectsAfterFullQueueClosure()
@@ -1338,13 +1410,13 @@ private Q_SLOTS:
         fixture.session->stop(false, {});
         QVERIFY(!fixture.session->startAction());
         action.reset();
-        QVERIFY(!fixture.retirement.step(Lane::Utility)); // Original accepted action still pins its native wallet.
+        QVERIFY(!fixture.cleanup_queue.step(Queue::Utility)); // Original accepted action still pins its native wallet.
         QCOMPARE(trace.size(), size_t{0});
         fixture.commands.drain();
         QCOMPARE(trace, std::vector<QString>({"plan-before-write", "commit", "actual-commit-outcome", "plan-original-notes", "notes-write", "actual-notes-outcome"}));
-        fixture.retirement.drain();
+        fixture.cleanup_queue.drain();
         QCOMPARE(fixture.session->take()->phase, Phase::Closed);
-        QVERIFY(fixture.commands.quiescent()); QVERIFY(fixture.retirement.quiescent());
+        QVERIFY(fixture.commands.quiescent()); QVERIFY(fixture.cleanup_queue.quiescent());
     }
     void facadeSeparatesSecurityAdmissionEffectOutcomeAndPublication()
     {
@@ -1357,7 +1429,7 @@ private Q_SLOTS:
         };
         ManualStartupExecution commands;
         auto native = std::make_shared<Native>();
-        WalletQmlModel model{WalletWithQueues(native, commands.executor()), nullptr,
+        WalletModel model{WalletWithQueues(native, commands.executor()), nullptr,
                              FeeReadServices{}, psbtfee::Services{}, backup::Services{}};
         ManualWalletDrain cleanup{commands, &model};
         for (int n{0}; n < 4; ++n) { commands.drain(); QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall); }
@@ -1365,14 +1437,14 @@ private Q_SLOTS:
         QVERIFY(model.encryptWallet("secret"));
         QVERIFY(!model.encryptWallet("duplicate"));
         QCOMPARE(native->effects, 0);
-        QCOMPARE(model.securityState(), WalletQmlModel::SecurityState::SecurityPending);
-        while (!native->effects && commands.step(Lane::Core)) {}
+        QCOMPARE(model.securityState(), WalletModel::SecurityState::SecurityPending);
+        while (!native->effects && commands.step(Queue::Core)) {}
         QCOMPARE(native->effects, 1);
         QVERIFY(!model.isEncrypted());
-        while (commands.step(Lane::Utility)) {}
-        QCOMPARE(model.securityState(), WalletQmlModel::SecurityState::SecurityPending);
+        while (commands.step(Queue::Utility)) {}
+        QCOMPARE(model.securityState(), WalletModel::SecurityState::SecurityPending);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        QCOMPARE(model.securityState(), WalletQmlModel::SecurityState::SecuritySucceeded);
+        QCOMPARE(model.securityState(), WalletModel::SecurityState::SecuritySucceeded);
         // Only Session metadata can update observed security; consume its
         // fresh Native read after the operation's historical outcome.
         commands.drain(); QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
@@ -1388,12 +1460,12 @@ private Q_SLOTS:
         };
         ManualStartupExecution commands;
         auto native = std::make_shared<Native>();
-        WalletQmlModel model{WalletWithQueues(native, commands.executor()), nullptr,
+        WalletModel model{WalletWithQueues(native, commands.executor()), nullptr,
                              FeeReadServices{}, psbtfee::Services{}, backup::Services{}};
         ManualWalletDrain cleanup{commands, &model};
         for (int n{0}; n < 4; ++n) { commands.drain(); QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall); }
         model.requestClose(); commands.drain(); QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        const QPointer<WalletCloseQuestion> original_question{model.closeQuestion()};
+        const QPointer<WalletClosePrompt> original_question{model.closePrompt()};
         QVERIFY(original_question);
         QVERIFY(model.available());
         QVERIFY(model.encryptWallet("secret"));
@@ -1401,8 +1473,8 @@ private Q_SLOTS:
         commands.drain(); QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
         QCOMPARE(native->effects, 1);
         QVERIFY(model.available());
-        QVERIFY(model.closeQuestion());
-        QVERIFY(model.closeQuestion() != original_question);
+        QVERIFY(model.closePrompt());
+        QVERIFY(model.closePrompt() != original_question);
         if (original_question) original_question->accept();
         commands.drain();
         QVERIFY(model.available());
@@ -1432,24 +1504,24 @@ private Q_SLOTS:
         struct BrokenWallet final : StubWallet {
             std::string getWalletName() override { throw std::runtime_error("synthetic startup capture failure"); }
         };
-        ManualStartupExecution commands, retirement;
+        ManualStartupExecution commands, cleanup_queue;
         auto native = std::make_shared<BrokenWallet>();
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
-            WalletSessionQueues(commands.executor(), retirement.executor()));
-        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); retirement.drain(); });
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor()));
+        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); cleanup_queue.drain(); });
         auto started = session->start(native);
         QVERIFY(started);
         QVERIFY(started.borrower);
         commands.drain();
         QVERIFY(!session->available());
         session->stop(false, {}); commands.drain();
-        QVERIFY(!retirement.step(Lane::Utility));
+        QVERIFY(!cleanup_queue.step(Queue::Utility));
         QCOMPARE(started.borrower.get(), native.get());
         started.borrower.reset();
-        retirement.drain();
-        QVERIFY(retirement.quiescent());
+        cleanup_queue.drain();
+        QVERIFY(cleanup_queue.quiescent());
     }
     void duplicateOpeningStartDoesNotRetireItsLiveResource()
     {
@@ -1465,11 +1537,11 @@ private Q_SLOTS:
         QCOMPARE(f.wallet->reads, 0);
         QVERIFY(!f.wallet->status);
         QVERIFY(!f.session->take());
-        QVERIFY(f.commands.step(Lane::Core));
+        QVERIFY(f.commands.step(Queue::Core));
         QCOMPARE(f.wallet->reads, 1);
         QVERIFY(f.wallet->status);
         QCOMPARE(f.wakes, 0);
-        QVERIFY(f.commands.step(Lane::Utility));
+        QVERIFY(f.commands.step(Queue::Utility));
         QCOMPARE(f.wakes, 1);
         const auto update = f.session->take();
         QVERIFY(update && update->metadata);
@@ -1499,7 +1571,7 @@ private Q_SLOTS:
         walletopening::Session::Preferences preferences{
             [&](const std::string&) { return saved; },
             [&](const std::string&, const std::string& type) { saved = type; ++writes; return true; }};
-        WalletQmlModel model{WalletWithQueues(native, commands.executor(), std::move(preferences)), nullptr,
+        WalletModel model{WalletWithQueues(native, commands.executor(), std::move(preferences)), nullptr,
                              FeeReadServices{}, psbtfee::Services{}, backup::Services{}};
         ManualWalletDrain cleanup{commands, &model};
         for (int n{0}; n < 4; ++n) { commands.drain(); QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall); }
@@ -1507,28 +1579,28 @@ private Q_SLOTS:
         QVERIFY(model.setDefaultReceiveAddressType("bech32"));
         QCOMPARE(writes, 0);
         const auto write = [&](int expected) {
-            while (writes < expected && (commands.step(Lane::Core) || commands.step(Lane::Utility))) {}
+            while (writes < expected && (commands.step(Queue::Core) || commands.step(Queue::Utility))) {}
             return writes == expected;
         };
         const auto consume = [&] {
             bool delivered{false};
             if (!model.opening()->utilityQueue()->post([&] { delivered = true; })) return false;
-            while (!delivered && commands.step(Lane::Utility)) {}
+            while (!delivered && commands.step(Queue::Utility)) {}
             return delivered;
         };
         QVERIFY(write(1));
         QVERIFY(consume());
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
         QCOMPARE(writes, 1);
-        QVERIFY(model.property("receivePreferencePending").toBool());
+        QVERIFY(model.receivePreferencePending());
         QVERIFY(write(2));
         // Metadata publication can enqueue other Domain work. Native success
         // alone cannot settle pending: consume the exact second write outcome.
-        QVERIFY(model.property("receivePreferencePending").toBool());
+        QVERIFY(model.receivePreferencePending());
         QVERIFY(consume());
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
         QCOMPARE(writes, 2);
-        QVERIFY(!model.property("receivePreferencePending").toBool());
+        QVERIFY(!model.receivePreferencePending());
         QCOMPARE(saved, std::string{"bech32"});
         QCOMPARE(model.defaultReceiveAddressType(), QString{"bech32"});
     }
@@ -1554,13 +1626,13 @@ private Q_SLOTS:
         } settings;
         settings.write_ok = write_ok;
         settings.values.pushKV("other-wallet", "bech32");
-        ManualStartupExecution commands, retirement;
+        ManualStartupExecution commands, cleanup_queue;
         auto native = std::make_shared<Wallet>();
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::ChainPreferences(settings),
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
-            WalletSessionQueues(commands.executor(), retirement.executor()));
-        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); retirement.drain(); });
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor()));
+        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); cleanup_queue.drain(); });
         QVERIFY(session->start(native)); commands.drain(); session->take();
         QVERIFY(session->setReceivePreference("legacy"));
         QCOMPARE(settings.writes, 0);
@@ -1574,7 +1646,7 @@ private Q_SLOTS:
     }
     void receivePreferenceSeparatesEffectOutcomeAndCachesReadback()
     {
-        ManualStartupExecution commands, retirement;
+        ManualStartupExecution commands, cleanup_queue;
         auto native = std::make_shared<Wallet>();
         std::string saved;
         int writes{0};
@@ -1583,16 +1655,16 @@ private Q_SLOTS:
                 [&](const std::string&) { return saved; },
                 [&](const std::string& name, const std::string& type) { if (name != "original") QTest::qFail("Preference retargeted", __FILE__, __LINE__); saved = type; ++writes; return true; }},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
-            WalletSessionQueues(commands.executor(), retirement.executor()));
-        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); retirement.drain(); });
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor()));
+        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); cleanup_queue.drain(); });
         QVERIFY(session->start(native)); commands.drain(); session->take();
         QCOMPARE(session->setReceivePreference("invalid").rejection, execution::Rejection::Invalid);
         QVERIFY(session->setReceivePreference("p2sh-segwit"));
         QCOMPARE(writes, 0);
-        QVERIFY(commands.step(Lane::Core));
+        QVERIFY(commands.step(Queue::Core));
         QCOMPARE(writes, 1); QCOMPARE(saved, std::string{"p2sh-segwit"});
         QVERIFY(!session->take());
-        QVERIFY(commands.step(Lane::Utility));
+        QVERIFY(commands.step(Queue::Utility));
         auto update = session->take();
         QVERIFY(update && update->preference_saved && *update->preference_saved && update->metadata);
         QCOMPARE(update->metadata->receive_preference, saved);
@@ -1607,7 +1679,7 @@ private Q_SLOTS:
         Fixture f; f.start();
         const auto before = f.question();
         QVERIFY(f.session->available());
-        QVERIFY(f.session->admitAction());
+        QVERIFY(f.session->acceptAction());
         f.session->answerClose(before, true);
         f.commands.drain();
         QVERIFY(f.session->available());
@@ -1633,16 +1705,16 @@ private Q_SLOTS:
         QVERIFY(!f.session->available());
         f.session->stop(true, {});
         f.commands.drain();
-        QVERIFY(!f.session->admitAction());
+        QVERIFY(!f.session->acceptAction());
         QVERIFY(!f.session->borrow());
-        QVERIFY(!f.retirement.step(Lane::Utility));
+        QVERIFY(!f.cleanup_queue.step(Queue::Utility));
         const auto before_outcome = f.session->take();
         QVERIFY(before_outcome && before_outcome->phase == Phase::Closing);
         held.reset();
-        QVERIFY(f.retirement.step(Lane::Utility));
+        QVERIFY(f.cleanup_queue.step(Queue::Utility));
         const auto closed = f.session->take();
         QVERIFY(closed && closed->phase == Phase::Closed && !closed->question);
-        QVERIFY(f.retirement.quiescent());
+        QVERIFY(f.cleanup_queue.quiescent());
     }
     void rejectedLatePreferenceCannotReopenClosingPublication()
     {
@@ -1655,13 +1727,13 @@ private Q_SLOTS:
         QVERIFY(update && update->phase == Phase::Closing && !update->question);
         f.session->stop(true, {});
         f.commands.drain();
-        held.reset(); f.retirement.drain();
+        held.reset(); f.cleanup_queue.drain();
         QCOMPARE(f.session->take()->phase, Phase::Closed);
     }
     void oldQuestionCannotCloseReopenedWalletWithSameName()
     {
         Fixture old; old.start(); const auto question = old.question();
-        old.session->stop(false, {}); old.commands.drain(); old.retirement.drain();
+        old.session->stop(false, {}); old.commands.drain(); old.cleanup_queue.drain();
         Fixture reopened; reopened.start();
         QVERIFY(old.session->identity() != reopened.session->identity());
         reopened.question();
@@ -1678,7 +1750,7 @@ private Q_SLOTS:
         f.session->answerClose(question, true);
         f.commands.drain();
         f.session->stop(false, {});
-        f.commands.drain(); f.retirement.drain();
+        f.commands.drain(); f.cleanup_queue.drain();
         const auto update = f.session->take();
         QVERIFY(update && update->unloaded && update->phase == Phase::Closed && !update->question);
     }
@@ -1687,32 +1759,32 @@ private Q_SLOTS:
         Fixture f; f.start();
         int outcomes{0};
         QVERIFY(f.session->read([](interfaces::Wallet&) { return 42; }, [&](int value) { QCOMPARE(value, 42); ++outcomes; }));
-        QVERIFY(f.commands.step(Lane::Core));
+        QVERIFY(f.commands.step(Queue::Core));
         f.session->stop(false, {});
-        QVERIFY(!f.retirement.step(Lane::Utility));
+        QVERIFY(!f.cleanup_queue.step(Queue::Utility));
         QCOMPARE(outcomes, 0);
-        QVERIFY(f.commands.step(Lane::Utility));
+        QVERIFY(f.commands.step(Queue::Utility));
         QCOMPARE(outcomes, 1);
-        f.retirement.drain();
-        QVERIFY(f.retirement.quiescent());
+        f.cleanup_queue.drain();
+        QVERIFY(f.cleanup_queue.quiescent());
     }
     void rejectedNoticeRetainsReconciliationAndUsesControlledBackoff()
     {
-        ManualStartupExecution commands, retirement;
+        ManualStartupExecution commands, cleanup_queue;
         auto native = std::make_shared<Wallet>();
         std::chrono::steady_clock::time_point now{};
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{}, [&] { return now; }, nullptr, walletopening::NativeEvents{},
-            WalletSessionQueues(commands.executor(), retirement.executor()));
-        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); retirement.drain(); });
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor()));
+        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); cleanup_queue.drain(); });
         QVERIFY(session->start(native)); commands.drain(); session->take();
         commands.reject_core = true;
         native->transaction(Txid::FromUint256(uint256::ONE), CT_NEW);
         QCOMPARE(native->reads, 1);
         QVERIFY(session->notificationsPending());
         QVERIFY(session->take()->failed);
-        QVERIFY(!commands.hasWork(Lane::Core));
-        while (commands.step(Lane::Utility)) {} // Retire the rejected read's reserved outcome.
+        QVERIFY(!commands.hasWork(Queue::Core));
+        while (commands.step(Queue::Utility)) {} // Retire the rejected read's reserved outcome.
         QVERIFY(commands.quiescent());
         for (int n{0}; n < 100; ++n) { session->retryNotifications(); native->status(); }
         QVERIFY(commands.quiescent());

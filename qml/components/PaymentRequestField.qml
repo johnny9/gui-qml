@@ -46,10 +46,6 @@ FormRow {
         }
     }
 
-    function acceptEdits() {
-        if (amountEntry) amountEntry.format()
-        else textDirty = false
-    }
 
     enabled: editable
     showDivider: false

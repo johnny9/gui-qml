@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #ifndef BITCOIN_QML_MODELS_FLOWDETAILSMODEL_H
 #define BITCOIN_QML_MODELS_FLOWDETAILSMODEL_H
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/retainedvalue.h>
 #include <qml/snapshotquery.h>
 #include <QAbstractListModel>
@@ -12,8 +12,7 @@
 #include <atomic>
 
 struct FlowDetailSnapshot;
-struct FlowDetailInput;
-struct FlowDetailProjection { quint64 generation{0}; std::shared_ptr<const FlowDetailSnapshot> snapshot; };
+struct FlowDetailResult { quint64 generation{0}; std::shared_ptr<const FlowDetailSnapshot> snapshot; };
 class FlowDetailRowsModel final : public QAbstractListModel
 {
 public:
@@ -32,8 +31,6 @@ private:
     std::shared_ptr<const FlowDetailSnapshot> m_snapshot;
 };
 
-/** Original review adapter. Root composition passes opaque native owners; QML
- * receives only bounded rows and virtualized complete-entry documents. */
 class FlowDetailsModel final : public QObject
 {
     Q_OBJECT
@@ -50,13 +47,13 @@ class FlowDetailsModel final : public QObject
 public:
     explicit FlowDetailsModel(QObject* parent = nullptr);
     ~FlowDetailsModel() override;
-    void setServices(presentation::Post publish, execution::SnapshotQuery<FlowDetailProjection>::Post submit,
+    void setServices(guithread::Post publish, execution::SnapshotQuery<FlowDetailResult>::Post submit,
                      execution::ValueCleanup hold);
     void publishSource(const QVariantMap& flow, const QVariantList& recipients, QObject* context,
-                       quint64 revision, std::shared_ptr<const void> original_anchor = {}, int display_unit = 0);
+                       quint64 revision, std::shared_ptr<const void> anchor = {}, int display_unit = 0);
     void clearSource();
     void close();
-    void retryPublications();
+    void retryUpdates();
     QObject* context() const { return m_context; }
     quint64 revision() const { return m_revision; }
     bool pending() const { return !*m_closed && m_pending; }
@@ -78,12 +75,12 @@ private:
     void publishDocument();
     void clearRows(bool quiet);
     const std::shared_ptr<std::atomic_bool> m_closed{std::make_shared<std::atomic_bool>(false)};
-    presentation::Post m_publish;
-    execution::SnapshotQuery<FlowDetailProjection>::Post m_submit;
+    guithread::Post m_publish;
+    execution::SnapshotQuery<FlowDetailResult>::Post m_submit;
     execution::ValueCleanup m_hold;
     std::shared_ptr<State> m_state;
-    std::shared_ptr<execution::SnapshotQuery<FlowDetailProjection>> m_query;
-    std::shared_ptr<execution::OwnedCommand<std::shared_ptr<const FlowDetailSnapshot>>> m_document_command;
+    std::shared_ptr<execution::SnapshotQuery<FlowDetailResult>> m_query;
+    std::shared_ptr<execution::AsyncCommand<std::shared_ptr<const FlowDetailSnapshot>>> m_document_command;
     std::shared_ptr<const FlowDetailSnapshot> m_snapshot;
     FlowDetailRowsModel m_inputs{FlowDetailRowsModel::Kind::Inputs, m_closed, this};
     FlowDetailRowsModel m_outputs{FlowDetailRowsModel::Kind::Outputs, m_closed, this};

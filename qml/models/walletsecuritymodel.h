@@ -16,15 +16,11 @@
 #include <functional>
 #include <memory>
 
-/** An original opening's credential question and immutable mutation outcome.
- * No credential is a readable property; the Native owner outlives this view. */
-class SecurityOperationModel : public SecurityOperation
+class WalletSecurityOperation : public SecurityOperation
 {
     Q_OBJECT
-    Q_PROPERTY(QString operationId READ operationId CONSTANT)
-    Q_PROPERTY(bool backupRecommended READ backupRecommended NOTIFY changed)
 public:
-    SecurityOperationModel(std::shared_ptr<walletopening::Session> opening, Kind kind,
+    WalletSecurityOperation(std::shared_ptr<walletopening::Session> opening, Kind kind,
                            std::shared_ptr<QObject> bridge, std::function<bool()> submitted,
                            QObject* parent = nullptr);
     QString operationId() const { return m_id; }
@@ -44,21 +40,19 @@ private:
     const QString m_id;
     const std::shared_ptr<walletopening::Session> m_opening;
     const std::shared_ptr<QObject> m_bridge;
-    const std::function<bool()> m_admission;
+    const std::function<bool()> m_start_guard;
     std::shared_ptr<walletsecurity::Operation> m_owner;
     bool m_closed{false};
 };
 
-/** Sole GUI projection of Session security observations. Capabilities describe
- * presentation; Session/public Wallet still enforce command admission. */
+/** Sole QML model of Session security status updates. Capabilities describe
+ * UI; Session/public Wallet still enforce command start. */
 class WalletSecurityModel : public WalletSecurityInterface
 {
     Q_OBJECT
-    Q_PROPERTY(ObservedState observedState READ observedState NOTIFY observedChanged)
     Q_PROPERTY(bool isEncrypted READ isEncrypted NOTIFY observedChanged)
-    Q_PROPERTY(bool isLocked READ isLocked NOTIFY observedChanged)
     Q_PROPERTY(bool canManagePassphrase READ canManagePassphrase NOTIFY observedChanged)
-    Q_PROPERTY(SecurityOperationModel* activeOperation READ activeOperation NOTIFY operationChanged)
+    Q_PROPERTY(WalletSecurityOperation* activeOperation READ activeOperation NOTIFY operationChanged)
 public:
     enum class ObservedState { Unknown, Unencrypted, Locked, Unlocked, Closed };
     Q_ENUM(ObservedState)
@@ -77,19 +71,19 @@ public:
     bool canChangePassphrase() const override { return canBegin() && canManagePassphrase() && m_encrypted; }
     bool busy() const override { return m_active && m_active->busy(); }
     bool available() const override { return !m_closed && m_opening && m_opening->available(); }
-    SecurityOperationModel* activeOperation() const { return m_active; }
-    SecurityOperationModel* beginEncryption() override;
-    SecurityOperationModel* beginPassphraseChange() override;
+    WalletSecurityOperation* activeOperation() const { return m_active; }
+    WalletSecurityOperation* beginEncryption() override;
+    WalletSecurityOperation* beginPassphraseChange() override;
 Q_SIGNALS:
     void observedChanged();
     void operationChanged();
 private:
     bool canBegin() const;
-    SecurityOperationModel* begin(SecurityOperationModel::Kind kind);
+    WalletSecurityOperation* begin(WalletSecurityOperation::Kind kind);
     std::shared_ptr<walletopening::Session> m_opening;
     std::shared_ptr<QObject> m_bridge;
-    std::function<bool()> m_admission;
-    QPointer<SecurityOperationModel> m_active;
+    std::function<bool()> m_start_guard;
+    QPointer<WalletSecurityOperation> m_active;
     unsigned int m_live_operations{0};
     bool m_known{false}, m_encrypted{false}, m_locked{false}, m_no_keys{false}, m_closed{false};
 };

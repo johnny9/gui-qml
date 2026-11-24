@@ -20,7 +20,7 @@ struct CNodeCombinedStats {
 };
 using PeerStatsHandle = std::shared_ptr<const CNodeCombinedStats>;
 Q_DECLARE_METATYPE(PeerStatsHandle)
-struct PeerPresentation {
+struct PeerSnapshot {
     QString rawAddress;
     QString address;
     QString addressLocal;
@@ -53,9 +53,6 @@ struct PeerPresentation {
     QString permission;
     bool operator==(const PeerSnapshot&) const = default;
 };
-/** Public connection facts, copied while the immutable peer row is prepared.
- * A numeric ID alone is not authority to act on a later connection. An empty
- * transport session can become populated during the original handshake. */
 struct PeerConnection {
     QString key;
     qint64 node_id{-1};
@@ -77,16 +74,16 @@ inline bool SamePeerConnection(const CNodeStats& expected, const CNodeStats& cur
     return expected.nodeid == current.nodeid && expected.m_connected == current.m_connected && expected.addr == current.addr &&
         (expected.m_session_id.empty() || expected.m_session_id == current.m_session_id);
 }
-struct PeerRecord { CNodeCombinedStats raw; PeerPresentation presentation; PeerConnection connection; };
+struct PeerRecord { CNodeCombinedStats raw; PeerSnapshot snapshot; PeerConnection connection; };
 
-/** GUI presentation subscription. The receiver owns this port and remains
- * valid until observerObject() emits destroyed; no Native work uses the port. */
-class PeerPresentationObserver
+/** GUI UI subscription. The receiver owns this observer and remains
+ * valid until observerObject() emits destroyed; no Native work uses the observer. */
+class PeerDetailsObserver
 {
 public:
-    virtual ~PeerPresentationObserver() = default;
+    virtual ~PeerDetailsObserver() = default;
     virtual QObject* observerObject() = 0;
-    virtual void update(const PeerPresentation& value, bool available) = 0;
+    virtual void update(const PeerSnapshot& value, bool available) = 0;
     virtual void markDisconnected() = 0;
 };
 

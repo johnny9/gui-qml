@@ -22,43 +22,43 @@ QString LegacyKey(const QString& name)
 }
 struct Reservation {
     QString address;
-    QStringList retired;
+    QStringList disposed;
 };
 Reservation ReadReservation(QSettings& settings, const QString& id, const QString& legacy_name)
 {
     if (const auto value = walletsettings::Read(settings, walletsettings::Area::Reservations, id)) {
         const auto address = value->value(QStringLiteral("address"));
-        const auto retired = value->value(QStringLiteral("retired"));
+        const auto disposed = value->value(QStringLiteral("retired"));
         if (address.metaType().id() != QMetaType::QString) {
             throw std::runtime_error("The receive reservation entry is incomplete");
         }
-        QStringList retired_addresses;
-        if (retired.metaType().id() == QMetaType::QStringList) {
-            retired_addresses = retired.toStringList();
-        } else if (retired.metaType().id() == QMetaType::QVariantList) {
+        QStringList used_addresses;
+        if (disposed.metaType().id() == QMetaType::QStringList) {
+            used_addresses = disposed.toStringList();
+        } else if (disposed.metaType().id() == QMetaType::QVariantList) {
             // Native property-list dictionaries return arrays as QVariantList.
             // Check each element so invalid values cannot be coerced to strings.
-            for (const auto& value : retired.toList()) {
+            for (const auto& value : disposed.toList()) {
                 if (value.metaType().id() != QMetaType::QString) {
                     throw std::runtime_error("The receive reservation entry is incomplete");
                 }
-                retired_addresses.push_back(value.toString());
+                used_addresses.push_back(value.toString());
             }
         } else {
             throw std::runtime_error("The receive reservation entry is incomplete");
         }
-        return {address.toString(), std::move(retired_addresses)};
+        return {address.toString(), std::move(used_addresses)};
     }
     Reservation value{settings.value(LegacyKey(legacy_name) + QStringLiteral("address")).toString(), {}};
     settings.beginGroup(LegacyKey(legacy_name) + QStringLiteral("retired"));
     const auto leave = qScopeGuard([&] { settings.endGroup(); });
-    for (const auto& address : settings.childKeys()) if (settings.value(address, false).toBool()) value.retired.push_back(address);
+    for (const auto& address : settings.childKeys()) if (settings.value(address, false).toBool()) value.disposed.push_back(address);
     return value;
 }
 bool SaveReservation(QSettings& settings, const QString& id, const Reservation& value)
 {
     walletsettings::Stage(settings, walletsettings::Area::Reservations, id,
-        {{QStringLiteral("address"), value.address}, {QStringLiteral("retired"), value.retired}});
+        {{QStringLiteral("address"), value.address}, {QStringLiteral("retired"), value.disposed}});
     settings.sync();
     return settings.status() == QSettings::NoError;
 }
@@ -86,7 +86,7 @@ ReservationStorage SettingsReservationStorage(std::optional<QString> canonical_i
                 const auto name = QString::fromStdString(wallet.getWalletName());
                 const auto value = ReadReservation(settings, canonical_identity.value_or(walletidentity::Canonical(name)), name);
                 const auto address = candidate.isEmpty() ? value.address : candidate;
-                return StoredAddress{address, value.retired.contains(address), settings.status() == QSettings::NoError};
+                return StoredAddress{address, value.disposed.contains(address), settings.status() == QSettings::NoError};
             } catch (const std::runtime_error&) { return StoredAddress{{}, false, false}; }
         },
         [canonical_identity](interfaces::Wallet& wallet, const QString& address) {
@@ -106,7 +106,7 @@ ReservationStorage SettingsReservationStorage(std::optional<QString> canonical_i
                 const auto name = QString::fromStdString(wallet.getWalletName());
                 const auto id = canonical_identity.value_or(walletidentity::Canonical(name));
                 auto value = ReadReservation(settings, id, name);
-                if (!value.retired.contains(address)) value.retired.push_back(address);
+                if (!value.disposed.contains(address)) value.disposed.push_back(address);
                 settings.setValue(LegacyKey(name) + QStringLiteral("retired/") + address, true);
                 return SaveReservation(settings, id, value);
             } catch (const std::runtime_error&) { return false; }
@@ -129,7 +129,7 @@ ReservationStorage SettingsReservationStorage(std::optional<QString> canonical_i
 
 struct Store::AddressWork {
     Queued queued;
-    std::shared_ptr<const AddressIntent> intent;
+    std::shared_ptr<const AddressRequest> intent;
     std::optional<OutputType> requested_type;
     OutputType type{OutputType::BECH32};
     StoredAddress stored;
@@ -142,12 +142,12 @@ struct Store::AddressWork {
     size_t output{0};
 };
 
-bool Store::currentAddressIntent(const std::shared_ptr<const AddressIntent>& intent)
+bool Store::currentAddressRequest(const std::shared_ptr<const AddressRequest>& intent)
 {
     if (!intent || intent->revoked->load() || intent->opening != m_opening->identity()) return false;
     std::lock_guard lock{m_mutex};
     const auto found = m_latest_address_intent.find(intent->view);
-    return found != m_latest_address_intent.end() && found->second == intent->token;
+    return found != m_latest_address_intent.end() && found->second == intent->reservation_id;
 }
 
 void Store::clearSecret(const std::shared_ptr<SecureString>& secret)
@@ -157,7 +157,7 @@ void Store::clearSecret(const std::shared_ptr<SecureString>& secret)
 
 void Store::reserve(Queued queued)
 {
-    const auto intent = queued.operation->address_intent;
+    const auto intent = queued.operation->address_request;
     const auto reject = [&](Error error) { clearSecret(queued.command.secret); fail(queued.operation, error); };
     if (!intent || intent->opening != m_opening->identity()) { reject(Error::Changed); return; }
     if (!m_loaded) { reject(Error::Loading); return; }
@@ -169,14 +169,14 @@ void Store::reserve(Queued queued)
         m_address_questions.erase(intent->view); m_reservations.erase(intent->view); m_interests.erase(intent->view);
         updateWatch();
         if (!queued.command.clear_reservation) { finish(queued.operation, {}); return; }
-        const auto admitted = m_opening->perform(queued.action, [self, intent](interfaces::Wallet& wallet) {
+        const auto accepted = m_opening->perform(queued.action, [self, intent](interfaces::Wallet& wallet) {
             return self->m_storage.clear && self->m_storage.clear(wallet, intent->draft.address);
         }, [self, operation = queued.operation](bool saved) { self->fail(operation, saved ? Error::None : Error::ReservationPersistence); },
         [self, operation = queued.operation](std::exception_ptr error) { self->fail(operation, TransportError(error)); });
-        if (!admitted) fail(queued.operation, Error::Rejected);
+        if (!accepted) fail(queued.operation, Error::Rejected);
         return;
     }
-    if (!currentAddressIntent(intent)) { reject(Error::Changed); return; }
+    if (!currentAddressRequest(intent)) { reject(Error::Changed); return; }
     // Selection opens the authoritative saved row when a preceding command
     // already created it. The GUI's address-list snapshot is only a hint.
     if (intent->select && m_current) {
@@ -211,7 +211,7 @@ void Store::reserve(Queued queued)
             work->force_reuse = resume;
         }
     }
-    // Capture Core/storage facts only. Reuse, type and payment decisions are
+    // Capture Core/storage details only. Reuse, type and payment decisions are
     // reduced on Domain in bounded record/output turns below.
     struct Capture {
         StoredAddress stored;
@@ -222,10 +222,10 @@ void Store::reserve(Queued queued)
         std::string label;
         std::set<interfaces::WalletTx> history;
     };
-    const auto admitted = m_opening->perform(work->queued.action, [self, work, candidate](interfaces::Wallet& wallet) {
+    const auto accepted = m_opening->perform(work->queued.action, [self, work, candidate](interfaces::Wallet& wallet) {
         Capture capture;
         if (!self->m_opening->available()) { capture.error = Error::Closed; return capture; }
-        if (!self->currentAddressIntent(work->intent)) { capture.error = Error::Changed; return capture; }
+        if (!self->currentAddressRequest(work->intent)) { capture.error = Error::Changed; return capture; }
         capture.type = work->requested_type ? *work->requested_type : self->m_opening->preferredReceiveType(wallet);
         // Aggregate keypool availability is not per-type support. The actual
         // requested generation may need unlocking; never classify it as an
@@ -255,7 +255,7 @@ void Store::reserve(Queued queued)
         work->used = self->m_consumed_addresses.contains(work->stored.address);
         const auto current = self->m_reservations.find(work->intent->view);
         const bool same_owner = current != self->m_reservations.end() && current->second.address.address == work->stored.address;
-        if (work->stored.retired && !same_owner) work->used = true;
+        if (work->stored.disposed && !same_owner) work->used = true;
         for (const auto& [view, reservation] : self->m_reservations) {
             if (view != work->intent->view && reservation.address.address == work->stored.address) work->used = true;
         }
@@ -264,14 +264,14 @@ void Store::reserve(Queued queued)
         if (work->intent->create) { work->used = false; work->paid = false; }
         self->scanAddress(work);
     }, [self, work](std::exception_ptr error) { self->addressReady(work, {}, TransportError(error)); });
-    if (!admitted) addressReady(work, {}, Error::Rejected);
+    if (!accepted) addressReady(work, {}, Error::Rejected);
 }
 
 void Store::scanAddress(const std::shared_ptr<AddressWork>& work)
 {
-    size_t budget{256};
-    while (budget > 0 && !work->paid && work->transaction != work->history.cend()) {
-        --budget;
+    size_t size_limit{256};
+    while (size_limit > 0 && !work->paid && work->transaction != work->history.cend()) {
+        --size_limit;
         const auto& tx = *work->transaction;
         if (!tx.tx || work->output == tx.tx->vout.size()) { ++work->transaction; work->output = 0; continue; }
         const size_t index = work->output++;
@@ -301,11 +301,11 @@ void Store::allocateAddress(const std::shared_ptr<AddressWork>& work, bool reuse
     const auto secret = std::exchange(work->queued.command.secret, {});
     auto captured_secret = std::exchange(work->queued.command.captured_secret, {});
     const std::string label = work->intent->create ? work->intent->draft.note.toStdString() : std::string{};
-    const auto admitted = m_opening->perform(work->queued.action, [self, work, secret, captured_secret = std::move(captured_secret), reuse, label](interfaces::Wallet& wallet) mutable {
+    const auto accepted = m_opening->perform(work->queued.action, [self, work, secret, captured_secret = std::move(captured_secret), reuse, label](interfaces::Wallet& wallet) mutable {
         const auto wipe = qScopeGuard([secret] { clearSecret(secret); });
         Generated generated;
         if (!self->m_opening->available()) { generated.error = Error::Closed; return generated; }
-        if (!self->currentAddressIntent(work->intent)) { generated.error = Error::Changed; return generated; }
+        if (!self->currentAddressRequest(work->intent)) { generated.error = Error::Changed; return generated; }
         bool relock{false};
         try {
             const bool has_secret = secret || captured_secret;
@@ -326,7 +326,7 @@ void Store::allocateAddress(const std::shared_ptr<AddressWork>& work, bool reuse
             }
             SecureString{}.swap(materialized);
             clearSecret(secret);
-            if (work->paid && self->m_storage.retire && !self->m_storage.retire(wallet, work->stored.address)) {
+            if (work->paid && self->m_storage.dispose && !self->m_storage.dispose(wallet, work->stored.address)) {
                 generated.error = Error::ReservationPersistence;
             } else if (reuse) generated.destination = work->candidate;
             else {
@@ -354,22 +354,22 @@ void Store::allocateAddress(const std::shared_ptr<AddressWork>& work, bool reuse
             std::move(address_type),
             reuse ? QString::fromStdString(work->label) : QString{}, work->intent->create};
         if (generated.error != Error::None || work->intent->create) { self->addressReady(work, std::move(address), generated.error); return; }
-        const auto admitted = self->m_opening->perform(work->queued.action, [self, address](interfaces::Wallet& wallet) {
+        const auto accepted = self->m_opening->perform(work->queued.action, [self, address](interfaces::Wallet& wallet) {
             return self->m_storage.write && self->m_storage.write(wallet, address.address);
         }, [self, work, address](bool saved) mutable {
             address.persisted = saved;
             self->addressReady(work, std::move(address), saved ? Error::None : Error::ReservationPersistence);
         }, [self, work, address](std::exception_ptr error) { self->addressReady(work, address, TransportError(error)); });
-        if (!admitted) self->addressReady(work, std::move(address), Error::Rejected);
+        if (!accepted) self->addressReady(work, std::move(address), Error::Rejected);
     }, [self, work, secret](std::exception_ptr error) { clearSecret(secret); self->addressReady(work, {}, TransportError(error)); });
-    if (!admitted) { clearSecret(secret); addressReady(work, {}, Error::Rejected); }
+    if (!accepted) { clearSecret(secret); addressReady(work, {}, Error::Rejected); }
 }
 
 void Store::addressReady(const std::shared_ptr<AddressWork>& work, ReservedAddress address, Error error)
 {
     clearSecret(work->queued.command.secret);
     const auto& intent = work->intent;
-    const bool current = currentAddressIntent(intent) && !m_closed.load();
+    const bool current = currentAddressRequest(intent) && !m_closed.load();
     const bool has_address = !address.address.isEmpty();
     if (error == Error::Uncertain) m_uncertain = true;
     if (current && (error == Error::NeedsUnlock || error == Error::LockedAttemptFailed || error == Error::IncorrectPassphrase || error == Error::ReservationPersistence || error == Error::PreferencePersistence)) {
@@ -394,9 +394,9 @@ void Store::addressReady(const std::shared_ptr<AddressWork>& work, ReservedAddre
     if (current && has_address && address.persisted && error == Error::None && intent->remember_type && !work->preference_attempted) {
         work->preference_attempted = true;
         const auto self = shared_from_this();
-        const auto admitted = m_opening->setReceivePreference(address.address_type.toStdString(), work->queued.action,
+        const auto accepted = m_opening->setReceivePreference(address.address_type.toStdString(), work->queued.action,
             [self, work, address](bool saved) { work->preference_saved = saved; self->addressReady(work, address, saved ? Error::None : Error::PreferencePersistence); });
-        if (admitted) return;
+        if (accepted) return;
         error = Error::PreferencePersistence;
         m_address_questions[intent->view] = intent;
     }

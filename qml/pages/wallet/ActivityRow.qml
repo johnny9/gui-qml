@@ -35,7 +35,7 @@ Item {
     readonly property bool compact: width < 560
     readonly property bool hasChildren: actions.length > 1
     readonly property bool showChildren: hasChildren && !isCompact
-    // Group headings are presentation only; they never become a stored note
+    // Group headings are UI only; they never become a stored note
     // or the label passed to transaction details.
     readonly property string displayLabel: {
         if (label.trim().length > 0) return label

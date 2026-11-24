@@ -6,9 +6,9 @@
 #define BITCOIN_QML_TEST_MOCKS_MANUALNODEOBSERVATIONS_H
 
 #include <qml/executor.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/models/nodemodel.h>
-#include <qml/presentationservices.h>
+#include <qml/uiservices.h>
 
 #include <algorithm>
 #include <deque>
@@ -24,85 +24,85 @@
 class ManualNodeObservations
 {
     using Turn = std::function<void()>;
-    using Lane = execution::Lane;
+    using Queue = execution::Queue;
     mutable std::mutex m_mutex;
     std::deque<Turn> m_gui;
-    std::map<Lane, std::deque<Turn>> m_work;
+    std::map<Queue, std::deque<Turn>> m_work;
     size_t m_core_submissions{0};
-    std::optional<Lane> m_reject_lane;
-    const std::function<void(Lane)> m_before_dispatch;
-    execution::Executor m_workers{[this](Lane lane, execution::UtilityWorker, Turn turn) {
-        if (m_before_dispatch) m_before_dispatch(lane);
+    std::optional<Queue> m_reject_lane;
+    const std::function<void(Queue)> m_before_dispatch;
+    execution::Executor m_workers{[this](Queue queue_kind, execution::UtilityWorker, Turn turn) {
+        if (m_before_dispatch) m_before_dispatch(queue_kind);
         std::lock_guard lock{m_mutex};
-        if (lane == Lane::Core) ++m_core_submissions;
-        if (m_reject_lane == lane) {
+        if (queue_kind == Queue::Core) ++m_core_submissions;
+        if (m_reject_lane == queue_kind) {
             m_reject_lane.reset();
             return false;
         }
-        m_work[lane].push_back(std::move(turn));
+        m_work[queue_kind].push_back(std::move(turn));
         return true;
     }};
-    const presentation::Post m_post = [this](Turn turn) {
+    const guithread::Post m_post = [this](Turn turn) {
         std::lock_guard lock{m_mutex};
         m_gui.push_back(std::move(turn));
     };
-    const std::shared_ptr<execution::SerialQueue> m_retirement =
-        std::make_shared<execution::SerialQueue>(m_workers.makeQueue(execution::Lane::Utility));
-    PresentationServices m_diagnostics{{
-        m_post, [queue = m_retirement](auto retire) { return queue->post(std::move(retire)); },
-        {}, std::make_shared<execution::SerialQueue>(m_workers.makeQueue(execution::Lane::Utility)),
+    const std::shared_ptr<execution::SerialQueue> m_cleanup =
+        std::make_shared<execution::SerialQueue>(m_workers.makeQueue(execution::Queue::Utility));
+    UiServices m_diagnostics{{
+        m_post, [queue = m_cleanup](auto dispose) { return queue->post(std::move(dispose)); },
+        {}, std::make_shared<execution::SerialQueue>(m_workers.makeQueue(execution::Queue::Utility)),
     }};
 
 public:
-    explicit ManualNodeObservations(std::function<void(Lane)> before_dispatch = {})
+    explicit ManualNodeObservations(std::function<void(Queue)> before_dispatch = {})
         : m_before_dispatch(std::move(before_dispatch)) {}
 
     execution::Executor& executor() { return m_workers; }
-    const presentation::Post& post() const { return m_post; }
+    const guithread::Post& post() const { return m_post; }
 
     NodeModel::Services services()
     {
         NodeModel::Services ports;
         ports.post = m_post;
-        ports.observation_executor = &m_workers;
+        ports.status_executor = &m_workers;
         ports.diagnostics = &m_diagnostics;
-        ports.network_retirement = m_diagnostics.valueRetirement();
+        ports.network_cleanup = m_diagnostics.valueCleanup();
         ports.schedule = [](auto, auto, auto) {};
         ports.cancel = [](auto) {};
         return ports;
     }
 
-    void rejectNext(Lane lane)
+    void rejectNext(Queue queue_kind)
     {
         std::lock_guard lock{m_mutex};
-        m_reject_lane = lane;
+        m_reject_lane = queue_kind;
     }
-    bool hasWork(Lane lane) const
+    bool hasWork(Queue queue_kind) const
     {
         std::lock_guard lock{m_mutex};
-        const auto found = m_work.find(lane);
+        const auto found = m_work.find(queue_kind);
         return found != m_work.end() && !found->second.empty();
     }
 
-    Turn take(Lane lane)
+    Turn take(Queue queue_kind)
     {
         std::lock_guard lock{m_mutex};
-        auto& work = m_work[lane];
+        auto& work = m_work[queue_kind];
         if (work.empty()) return {};
         auto turn = std::move(work.front());
         work.pop_front();
         return turn;
     }
-    bool step(Lane lane)
+    bool step(Queue queue_kind)
     {
-        auto turn = take(lane);
+        auto turn = take(queue_kind);
         if (!turn) return false;
         turn();
         return true;
     }
     void drain()
     {
-        while (step(Lane::Core) || step(Lane::Priority) || step(Lane::Utility)) {}
+        while (step(Queue::Core) || step(Queue::Priority) || step(Queue::Utility)) {}
     }
     bool turnsIdle() const
     {

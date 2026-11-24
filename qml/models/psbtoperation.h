@@ -18,9 +18,8 @@ class PsbtOperation : public QObject
     Q_PROPERTY(PsbtOperation::Kind kind READ kind CONSTANT)
     Q_PROPERTY(PsbtOperation::State state READ state NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
-    Q_PROPERTY(QString savedPath READ savedPath NOTIFY changed)
     Q_PROPERTY(QString txid READ txid NOTIFY changed)
-    //! For an import: WalletQmlModel::PsbtImportResult.
+    //! For an import: WalletModel::PsbtImportResult.
     Q_PROPERTY(int importResult READ importResult NOTIFY changed)
 
 public:
@@ -36,7 +35,6 @@ public:
     bool pending() const { return m_state == State::Pending; }
     bool finished() const { return m_state != State::None && m_state != State::Pending; }
     QString error() const { return m_error; }
-    QString savedPath() const { return m_saved_path; }
     QString txid() const { return m_txid; }
     int importResult() const { return m_import_result; }
 
@@ -49,13 +47,12 @@ Q_SIGNALS:
 protected:
     PsbtOperation(Kind kind, QObject* parent) : QObject(parent), m_kind{kind} {}
     //! Publishes where the action is; a final state is kept.
-    void publish(State state, QString error = {}, QString saved_path = {}, QString txid = {}, int import_result = 0)
+    void publish(State state, QString error = {}, QString txid = {}, int import_result = 0)
     {
         if (finished() || state == State::None) return;
         m_import_result = import_result;
         m_state = state;
         m_error = std::move(error);
-        m_saved_path = std::move(saved_path);
         m_txid = std::move(txid);
         Q_EMIT changed();
     }
@@ -63,7 +60,7 @@ protected:
 private:
     const Kind m_kind;
     State m_state{State::Pending};
-    QString m_error, m_saved_path, m_txid;
+    QString m_error, m_txid;
     int m_import_result{0};
 };
 

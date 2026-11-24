@@ -6,7 +6,7 @@
 #include <test/integration/fixture/test_wallet.h>
 #include <test/mocks/preparationtest.h>
 #include <test/mocks/sendtest.h>
-#include <qml/models/sendimportmodel.h>
+#include <qml/models/sendimportcontroller.h>
 
 #include <QClipboard>
 #include <QFile>
@@ -19,26 +19,26 @@
 #include <algorithm>
 
 namespace {
-SendImportModel* Imports(QObject* page) { return page ? page->property("imports").value<SendImportModel*>() : nullptr; }
+SendImportController* Imports(QObject* page) { return page ? page->property("imports").value<SendImportController*>() : nullptr; }
 } // namespace
 
 class PaymentImportIntegrationTests : public QObject
 {
     Q_OBJECT
     BitcoinQmlApplication& m_app;
-    WalletQmlModel* m_wallet{nullptr};
+    WalletModel* m_wallet{nullptr};
     QString m_address;
     QString importDiagnostic(QObject* original) const {
         auto* page = qmltest::Find(m_app, "walletSendPage");
-        QStringList facts{QStringLiteral("Import diagnostic:")};
+        QStringList lines{QStringLiteral("Import diagnostic:")};
         if (page) {
-            facts << QStringLiteral("active=") + QString::number(Imports(page)->operation() != nullptr)
-                  << QStringLiteral("draft=") + m_wallet->sendRecipientList()->revision()
+            lines << QStringLiteral("active=") + QString::number(Imports(page)->operation() != nullptr)
+                  << QStringLiteral("draft=") + m_wallet->sendRecipientList()->version()
                   << QStringLiteral("importPending=") + QString::number(m_wallet->sendRecipientList()->importPending());
         }
-        if (original) for (const auto* name : {"state", "pending", "canApply", "promptToken", "outcome", "error"})
-            facts << QString::fromLatin1(name) + QLatin1Char('=') + original->property(name).toString();
-        return facts.join(QLatin1Char(' '));
+        if (original) for (const auto* name : {"state", "pending", "canApply", "promptId", "outcome", "error"})
+            lines << QString::fromLatin1(name) + QLatin1Char('=') + original->property(name).toString();
+        return lines.join(QLatin1Char(' '));
     }
 
 public:
@@ -86,7 +86,7 @@ private Q_SLOTS:
         recipient->editPrivateNote(QStringLiteral("Private bookkeeping"));
         const QString uri = "bitcoin:" + m_address + "?amount=0.01234567&label=Public%20invoice&message=Merchant%20message";
         auto* page = qmltest::Find(m_app, "walletSendPage"); QVERIFY(page);
-        QVERIFY(Imports(page)); Imports(page)->importText(uri, SendImportModel::Source::ManualEntry);
+        QVERIFY(Imports(page)); Imports(page)->importText(uri, SendImportController::Source::ManualEntry);
         auto* source = Imports(page)->operation(); QVERIFY(source);
         QVERIFY2(QTest::qWaitFor([&] { return recipient->amount()->satoshi() == 1'234'567; }, 5000), qPrintable(importDiagnostic(source)));
         QCOMPARE(recipient->label(), QStringLiteral("Private bookkeeping"));
@@ -102,7 +102,7 @@ private Q_SLOTS:
         auto* recipient = m_wallet->sendRecipientList()->currentRecipient(); QVERIFY(recipient);
         const QString uri = "bitcoin:" + m_address + "?amount=0.001&label=Shop&message=Invoice%2042";
         auto* page = qmltest::Find(m_app, "walletSendPage"); QVERIFY(page);
-        QVERIFY(Imports(page)); Imports(page)->importText(uri, SendImportModel::Source::ManualEntry);
+        QVERIFY(Imports(page)); Imports(page)->importText(uri, SendImportController::Source::ManualEntry);
         auto* source = Imports(page)->operation(); QVERIFY(source);
         QVERIFY2(QTest::qWaitFor([&] { return recipient->amount()->satoshi() == 100'000 && recipient->hasPaymentRequest(); }, 5000), qPrintable(importDiagnostic(source)));
         QCOMPARE(recipient->paymentRequestLabel(), QStringLiteral("Shop")); QCOMPARE(recipient->message(), QStringLiteral("Invoice 42"));
@@ -129,7 +129,7 @@ private Q_SLOTS:
         auto* page = qmltest::Find(m_app, "walletSendPage"); QVERIFY(page);
         QVERIFY(Imports(page)); Imports(page)->importFile(path);
         QTRY_VERIFY(m_wallet->currentTransaction()); QVERIFY(m_wallet->currentTransactionIsImportedPsbt());
-        QVERIFY(m_wallet->importedReviewOwner() > 0); QVERIFY(m_wallet->importedReviewChild() > 0);
+        QVERIFY(m_wallet->importedReviewRequestId() > 0); QVERIFY(m_wallet->importedReviewResultId() > 0);
         QVERIFY(m_wallet->currentTransaction()->feeKnown());
         const auto document = m_wallet->currentTransaction()->assessedPsbt(); QVERIFY(document);
         QVERIFY(qmltest::Call(m_app, [document](interfaces::Node*) {
@@ -201,7 +201,7 @@ private Q_SLOTS:
         QVERIFY2(QTest::qWaitFor([&] { return confirm->property("opened").toBool(); }, 5000), qPrintable(importDiagnostic(nullptr)));
         auto* page = qmltest::Find(m_app, "walletSendPage"); QVERIFY(page);
         QPointer<QObject> pasted{Imports(page)->operation()}; QVERIFY(pasted);
-        QTRY_VERIFY(pasted->property("promptToken").toULongLong() != 0);
+        QTRY_VERIFY(pasted->property("promptId").toULongLong() != 0);
         QSignalSpy closed{confirm, SIGNAL(aboutToHide())};
         auto* actions = qmltest::Find(m_app, "desktopMenuActions"); QVERIFY(actions);
         auto* open_uri = actions->property("openUri").value<QObject*>(); QVERIFY(open_uri); QVERIFY(open_uri->property("enabled").toBool());
@@ -252,7 +252,7 @@ private Q_SLOTS:
         QVERIFY(qmltest::SetText(m_app, "sendAddressInput", m_address));
         QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "0.01"));
         QTRY_VERIFY(!m_wallet->sendRecipientList()->validationPending() && m_wallet->sendRecipientList()->allValid());
-        QTRY_VERIFY(!m_wallet->feeEstimatePending() && !m_wallet->fees()->policyPending());
+        QTRY_VERIFY(!m_wallet->feeEstimatePending() && !m_wallet->fees()->selectionPending());
         QVERIFY(qmltest::Click(m_app, "sendReviewButton")); QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
         QVERIFY(qmltest::Click(m_app, "sendTransactionReviewSendButton"));
         QVERIFY(qmltest::WaitForVisible(m_app, "sendCompletePage"));
@@ -376,7 +376,7 @@ private Q_SLOTS:
 
     void lockedWalletImportsOnlyLocalDraftValues() {
         QVERIFY(m_wallet->encryptWallet(QStringLiteral("local-import-only")));
-        QTRY_COMPARE_WITH_TIMEOUT(m_wallet->securityState(), WalletQmlModel::SecurityState::SecuritySucceeded, qmltest::kSecurityStateTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(m_wallet->securityState(), WalletModel::SecurityState::SecuritySucceeded, qmltest::kSecurityStateTimeoutMs);
         QTRY_VERIFY(m_wallet->isLocked());
         auto* recipient = m_wallet->sendRecipientList()->currentRecipient();
         QVERIFY(recipient->editPrivateNote(QStringLiteral("Private locked note")));
@@ -396,7 +396,7 @@ private Q_SLOTS:
         auto* recipient = m_wallet->sendRecipientList()->currentRecipient();
         const QString original = "bitcoin:" + m_address + "?amount=0.007&label=Public&message=Original";
         auto* page = qmltest::Find(m_app, "walletSendPage"); QVERIFY(page);
-        QVERIFY(Imports(page)); Imports(page)->importText(original, SendImportModel::Source::ManualEntry);
+        QVERIFY(Imports(page)); Imports(page)->importText(original, SendImportController::Source::ManualEntry);
         QTRY_COMPARE(recipient->message(), QStringLiteral("Original"));
         QVERIFY(recipient->editPrivateNote(QStringLiteral("Private bookkeeping")));
         const QString reordered = "BITCOIN:" + m_address + "?message=%4Friginal&label=Public&amount=0.00700000";

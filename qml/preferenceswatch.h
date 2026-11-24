@@ -14,7 +14,7 @@
 
 namespace preferences {
 struct WatchPaths { QString file, directory; };
-/** Native-lane facts from the same settings instance as the read. Registry
+/** Native-queue details from the same settings instance as the read. Manager
  * settings have no filesystem notification; activation refresh is portable. */
 inline WatchPaths Paths(const QSettings& settings)
 {
@@ -29,7 +29,7 @@ inline WatchPaths Paths(const QSettings& settings)
     return {file.absoluteFilePath(), {}};
 }
 /** One bounded Qt native watcher per application preference owner. Qt watcher
- * registration is a necessary GUI/native handoff; settings reads stay Native.
+ * registration is a necessary GUI/native transfer; settings reads stay Native.
  * Watching the directory also observes replacement and deletion. */
 class Watch final {
 public:

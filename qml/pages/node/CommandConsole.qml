@@ -20,7 +20,7 @@ Page {
 
     // Theme-aware palette for model-generated inline spans (welcome links and
     // JSON keys). Row-level colours are applied by QML so the
-    // output follows the design-system tokens.
+    // output follows the design-system IDs.
     readonly property color consoleRequestColor: Theme.color.infoText
     readonly property color consoleReplyColor:   Theme.color.neutral9
     readonly property color consoleTimeColor:    Theme.color.neutral7
@@ -195,7 +195,7 @@ Page {
         onClosed: if (root.filteredCommands.length > 0) root.completionDismissed = true
 
         // Qt's CloseOnEscape popup blocks WindowShortcuts outside its content,
-        // even with focus:false. Keep this one intent inside the active menu;
+        // even with focus:false. Keep this one action inside the active menu;
         // the mutually exclusive outer shortcut owns the ordinary view case.
         Shortcut {
             enabled: root.visible && autocompletePopup.visible
@@ -344,7 +344,7 @@ Page {
 
                 // Autocomplete keeps focus in the draft. Popup.CloseOnEscape
                 // only handles Escape with popup focus, so route this local
-                // presentation intent from the focused field as well.
+                // UI edits from the focused field as well.
                 Keys.onEscapePressed: (event) => {
                     if (autocompletePopup.visible)
                         autocompletePopup.close()
@@ -382,7 +382,7 @@ Page {
     }
 
     // Matching is owned by the background model. The view owns dismissal and
-    // keyboard selection; no full command-catalog scan happens in JavaScript.
+    // keyboard selection; no full command-wallet list scan happens in JavaScript.
     property bool completionDismissed: false
     readonly property var filteredCommands: completionDismissed || ApplicationModels.rpcConsoleModel.completionBusy
         ? [] : ApplicationModels.rpcConsoleModel.completionSuggestions
@@ -434,7 +434,7 @@ Page {
     }
 
     // Resolve an explicit keyboard selection without changing the draft before
-    // admission. A busy/refused Enter preserves exactly what the user typed.
+    // start. A busy/refused Enter preserves exactly what the user typed.
     function runHighlightedOrSubmit() {
         const command = autocompletePopup.visible && completionSelected && filteredCommands.length > 0
             ? filteredCommands[root.autocompleteIndex] : inputField.text

@@ -520,10 +520,10 @@ TestCase {
         verify(mockSignVerifyModel.completeSigningForTest("success", ""))
         compare(page.signingComplete, true)
         Clipboard.currentText = "Previous clipboard value"
-        const revision = Clipboard.revision
+        const revision = Clipboard.version
         clickVisible(page, data.button)
         compare(Clipboard.currentText, data.expected)
-        compare(Clipboard.revision, revision + 1)
+        compare(Clipboard.version, revision + 1)
         compare(mockSignVerifyModel.signCalls, 1)
         compare(mockSignVerifyModel.passphraseCalls, 0)
         compare(mockSignVerifyModel.verifyCalls, 0)

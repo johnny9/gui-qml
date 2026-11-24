@@ -9,7 +9,7 @@ when a change already touches it; don't rename for its own sake.
 | Term | Meaning |
 |---|---|
 | **Model** | Data-backed: domain data, item rows or drafts, with change notifications. It lives as long as its data and holds no page state. |
-| **Controller** | State and actions for one use case. QML binds to its state and calls its actions. An *app controller* coordinates across the application (`WalletQmlController`); a *page controller* belongs to one page and is declared by it. |
+| **Controller** | State and actions for one use case. QML binds to its state and calls its actions. An *app controller* coordinates across the application (`WalletController`); a *page controller* belongs to one page and is declared by it. |
 | **Operation** | One domain request with a lifecycle. It keeps its final state once finished. |
 | **Interface** | An abstract class a controller depends on to reach the wallet or node. Production code implements it; tests use a fake. Name it with an `Interface` suffix. |
 
@@ -23,25 +23,25 @@ The QML pages and components are the views.
 
 ```
 ApplicationModels                      composition root
-├─ app controllers                     WalletQmlController, DesktopTrayIconController
-│   └─ WalletQmlController             the wallet list: opening, selecting, closing
+├─ app controllers                     WalletController, DesktopTrayIconController
+│   └─ WalletController             the wallet list: opening, selecting, closing
 │       ├─ creation                    WalletCreationController: create, restore, migrate
 │       └─ names                       WalletNamesController: display names, wallet folder
-├─ app models                          NodeModel, ChainModel, PeerListModel, OptionsQmlModel, …
-└─ WalletQmlModel (one per wallet)     wallet data; implements the wallet interfaces
+├─ app models                          NodeModel, ChainModel, PeerListModel, SettingsModel, …
+└─ WalletModel (one per wallet)     wallet data; implements the wallet interfaces
     ├─ data models                     activity, addresses, coins, receive requests
     ├─ drafts                          send recipients, fee selection
     └─ wallet-wide state               balances, the busy state, effects after a commit
 
 QML page
 └─ page controller                     declared by the page
-    ├─ uses interfaces                 implemented by WalletQmlModel or NodeModel
+    ├─ uses interfaces                 implemented by WalletModel or NodeModel
     └─ owns operations                 the requests its page starts
 ```
 
 ## Execution and shutdown
 
-The application owns one `execution::Executor`. Each owner uses its own
+The application owns one `execution::Executor`. Each model, service, or store uses its own
 `SerialQueue`s on the shared workers. Core runs ordinary node and wallet
 work. Priority runs node interruption, shutdown polling, and an explicit
 console stop. Rpc runs ordinary console commands. Utility handles outcomes,
@@ -51,10 +51,10 @@ releasing native wallets, which can wait for Core.
 `QmlInitExecutor` owns one thread for `appInitMain()`, its subscription
 cleanup, and `appShutdown()`. This leaves Core available for accepted
 settings writes during initialization. The payment-link transport owns one
-Qt thread for its local server, sockets, and timers. Its request owner uses
+Qt thread for its local server, sockets, and timers. Its request service uses
 shared Utility.
 
-On quit, the application closes admission and cancels waiting prompts.
+On quit, the application stops accepting new work and cancels waiting prompts.
 It waits for settings and startup work and joins the payment-link thread
 before interrupting the node on Priority. Settings use Priority and UI
 preferences use Utility, so neither waits for a wallet load that holds Core
@@ -71,7 +71,7 @@ on a final thread. Qt continues processing events during the final joins.
    or page state.
 2. **Each kind of state has one home.** Data and drafts live in models.
    A page's state lives in its controller: the current request, prompts,
-   errors and results. QML holds only presentation: layout, focus, animation.
+   errors and results. QML holds only view state: layout, focus, animation.
 3. **Controllers own the operations their page starts.** A controller has at
    most one active operation of each kind; starting another replaces it.
    Hiding the page or changing its wallet cancels it. Work past the point of
@@ -98,12 +98,12 @@ Every page belongs to one scope: a wallet, the node, or the app.
 2. **A wallet page's controller derives from `WalletPageController`.** It is
    `active` while its page is shown and `available` while its wallet can be
    used. When either turns false, or the controller is destroyed, it stops:
-   prompts and work the backend has not admitted end; admitted work finishes
+   prompts and work the backend has not started end; started work finishes
    on its wallet and keeps its outcome until the page dismisses it. A
    controller is bound to one wallet; a second binding is rejected and
    disables it until its page is recreated.
 3. **The wallet exposes data and wallet-wide state, never an operation shared
-   between pages.** Its interfaces (`WalletInterface` subclasses) start a new
+   between pages.** Its interfaces (`WalletAvailabilityInterface` subclasses) start a new
    operation for the controller that asks. Wallet-wide limits and unresolved
    effects (a backup still writing, a fee bump whose outcome is unknown) are
    kept by the wallet until the backend resolves them, not by the page, so
@@ -112,7 +112,7 @@ Every page belongs to one scope: a wallet, the node, or the app.
 4. **Loading or unloading one wallet never recreates another wallet's
    pages.**
 
-`WalletQmlModelSurfaceTests` checks that `WalletQmlModel` gains no new wallet
+`WalletQmlModelSurfaceTests` checks that `WalletModel` gains no new wallet
 actions: its list of invokables and operation properties only shrinks.
 
 ## Declarative QML
@@ -146,9 +146,9 @@ prompt's visibility can be a binding to a controller's state.
 ## Example: sending a reviewed transaction
 
 ```
-WalletQmlModel
+WalletModel
  ├─ draft                 SendRecipientsListModel, fees
- └─ currentReview         TransactionReview (model)
+ └─ currentReview         TransactionReviewModel (model)
 
 SendDraftController       preparation or PSBT import produces a new review
 TransactionReviewController
@@ -157,8 +157,8 @@ TransactionReviewController
                                           broadcast, recheck, signer approval
 ```
 
-A `TransactionReview` holds the reviewed transaction, its PSBT, fee proof,
-source and the draft revision it was built from, and derives `canSend`,
+A `TransactionReviewModel` holds the reviewed transaction, its PSBT, fee proof,
+source and the draft version it was built from, and derives `canSend`,
 `canBroadcast` and `stale`. Only signing and signer approval change a
 review's contents; any other change makes a new review. The review controller
 reacts in one place when `currentReview` changes: an operation of the old

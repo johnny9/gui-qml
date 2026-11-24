@@ -29,9 +29,9 @@ private Q_SLOTS:
             match = std::string(secure.begin(), secure.end()) == expected.toStdString();
             commands.worker.outcomes.post([&] { outcome = match; });
         }));
-        QVERIFY(!native); QVERIFY(!outcome); QVERIFY(commands.worker.step(execution::Lane::Core));
+        QVERIFY(!native); QVERIFY(!outcome); QVERIFY(commands.worker.step(execution::Queue::Core));
         QVERIFY(native); QVERIFY(match); QVERIFY(!outcome);
-        QVERIFY(commands.worker.step(execution::Lane::Utility)); QVERIFY(outcome);
+        QVERIFY(commands.worker.step(execution::Queue::Utility)); QVERIFY(outcome);
         captured.input.reset(); commands.worker.drain(); QVERIFY(commands.worker.quiescent());
     }
     void emptyLiteralIsDistinctFromMissingAndNullIsTypedFailure() {
@@ -66,10 +66,10 @@ private Q_SLOTS:
     }
     void realMaterializationAndRetirementUseSharedNativeWorkers() {
         execution::Executor executor{execution::Executor::Config{}};
-        auto native = executor.makeQueue(execution::Lane::Core);
-        auto utility = executor.makeQueue(execution::Lane::Utility);
+        auto native = executor.makeQueue(execution::Queue::Core);
+        auto utility = executor.makeQueue(execution::Queue::Utility);
         const auto cleanup = std::make_shared<execution::ValueCleanupQueue>(
-            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility)));
+            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)));
         std::atomic<QThread*> native_thread{nullptr}, cleanup_thread{nullptr};
         std::atomic_int cleanups{0};
         std::atomic_bool match{false}, done{false};
@@ -83,9 +83,9 @@ private Q_SLOTS:
         auto captured = secretinput::Capture(hold, QString(40'000, QChar{'p'}));
         const auto join = qScopeGuard([&] {
             captured.input.reset();
-            QSemaphore retired;
-            cleanup->close([&] { retired.release(); });
-            retired.acquire();
+            QSemaphore disposed;
+            cleanup->close([&] { disposed.release(); });
+            disposed.acquire();
             executor.stopAndJoin();
         });
         QVERIFY(captured);

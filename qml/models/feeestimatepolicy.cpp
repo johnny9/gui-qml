@@ -7,15 +7,15 @@
 #include <policy/feerate.h>
 #include <algorithm>
 namespace feeestimate {
-Provenance ProvenanceFor(FeeReason reason)
+FeeSource FeeSourceFor(FeeReason reason)
 {
     switch (reason) {
-    case FeeReason::FEE_RATE_ESTIMATOR: return Provenance::Estimated;
-    case FeeReason::MEMPOOL_MIN: case FeeReason::REQUIRED: return Provenance::Required;
-    case FeeReason::USER_SPECIFIED: return Provenance::Manual;
-    case FeeReason::FALLBACK: return Provenance::Fallback;
+    case FeeReason::FEE_RATE_ESTIMATOR: return FeeSource::Estimated;
+    case FeeReason::MEMPOOL_MIN: case FeeReason::REQUIRED: return FeeSource::Required;
+    case FeeReason::USER_SPECIFIED: return FeeSource::Manual;
+    case FeeReason::FALLBACK: return FeeSource::Fallback;
     }
-    return Provenance::Unknown;
+    return FeeSource::Unknown;
 }
 void ApplyAutomaticPolicy(interfaces::Wallet& wallet, wallet::CCoinControl& control)
 {

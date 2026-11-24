@@ -8,10 +8,10 @@
 #include <QPointer>
 #include <stdexcept>
 namespace { struct BanRows { std::vector<NativeListRow> rows; }; }
-BanListModel::BanListModel(interfaces::Node& node, QObject* parent, bool backend_ready, presentation::Post post, Queues queues)
+BanListModel::BanListModel(interfaces::Node& node, QObject* parent, bool backend_ready, guithread::Post post, Queues queues)
     : NativeListModel(std::move(post), parent, std::move(queues)), m_node(node), m_backend_ready(backend_ready)
 {
-    if (!this->queues().retire && !this->queues().hold) configureServices({});
+    if (!this->queues().dispose && !this->queues().hold) configureServices({});
     setRead([node = &node, queues = this->queues()] {
         banmap_t banned; if (!node->getBanned(banned)) throw std::runtime_error("Ban list unavailable");
         const QLocale locale;
@@ -38,9 +38,8 @@ QHash<int,QByteArray> BanListModel::roleNames() const { return {{int(BanRoles::A
 bool BanListModel::unbanAt(int position) {
     if(stopping()||!m_backend_ready||m_unban_command)return false;
     const auto row=rowHandle(index(position)); if(!row)return false;
-    // Own the original immutable row rather than copying/destructing native payload on GUI.
     const QPointer<BanListModel> guard{this};
-    auto command=std::make_shared<execution::OwnedCommand<bool>>([guard,post=post()] { post([guard] { if(guard)guard->publishCommand(); }); });
+    auto command=std::make_shared<execution::AsyncCommand<bool>>([guard,post=post()] { post([guard] { if(guard)guard->publishCommand(); }); });
     m_unban_command=command;
     if(!startCommand(*command, [node=&m_node,row] { return node->unban(static_cast<const BanListEntry*>(row->payload.get())->subnet); })) { m_unban_command.reset();return false; }
     return true;

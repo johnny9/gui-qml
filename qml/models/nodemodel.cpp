@@ -7,7 +7,7 @@
 #include <qml/models/nodemodel.h>
 #include <qml/asyncjoin.h>
 #include <qml/executor.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/retainedvalue.h>
 
 #include <common/args.h>
@@ -74,7 +74,7 @@ QVariant InformationRow(const QString& label, const QString& value, bool mono = 
 }
 } // namespace
 
-// Core callbacks share a bounded mailbox and coalesce changes into one pending
+// Core callbacks share a bounded shared state and coalesce changes into one pending
 // GUI delivery. The mutex also protects the receiver until shutdown detaches it.
 struct NodeModel::Notifications : std::enable_shared_from_this<Notifications> {
     struct Block { SynchronizationState state; interfaces::BlockTip tip; double progress; uint64_t generation; };
@@ -82,8 +82,8 @@ struct NodeModel::Notifications : std::enable_shared_from_this<Notifications> {
     std::mutex mutex;
     NodeModel* receiver{nullptr};
     std::shared_ptr<std::atomic_bool> diagnostic_loss;
-    std::shared_ptr<startupdiagnostics::TextBudget> text_budget;
-    PresentationServices::RetireValue retire_diagnostic;
+    std::shared_ptr<startupdiagnostics::TextLimit> text_limit;
+    UiServices::CleanupValue cleanup_diagnostic;
     std::function<void(std::function<void()>)> post;
     bool delivery_pending{false};
     bool ready{false}, runtime_enabled{false};
@@ -98,7 +98,7 @@ struct NodeModel::Notifications : std::enable_shared_from_this<Notifications> {
         if(gui&&question)return false;
         bool runtime;
         {std::lock_guard lock{mutex};if(!receiver)return false;runtime=runtime_enabled;}
-        auto details=startupdiagnostics::RetainText(text_budget,message,retire_diagnostic);
+        auto details=startupdiagnostics::RetainText(text_limit,message,cleanup_diagnostic);
         QString summary=message.left(16'384);
         if(message.size()>16'384)summary+=QStringLiteral(" ")+QObject::tr("[additional message text omitted]");
         if(!details){if(diagnostic_loss)*diagnostic_loss=true;summary+=QStringLiteral(" ")+QObject::tr("[full message not available: too many messages]");}
@@ -179,17 +179,17 @@ struct NodeModel::Subscriptions {
 };
 struct NodeModel::ShutdownSnapshot { bool requested{false}; };
 
-struct NodeModel::ObservationQueues {
-    explicit ObservationQueues(execution::Executor& executor)
-        : core(executor.makeQueue(execution::Lane::Core)),
-          priority(executor.makeQueue(execution::Lane::Priority)),
-          outcomes(executor.makeQueue(execution::Lane::Utility)),
-          retirement(executor.makeQueue(execution::Lane::Utility)) {}
+struct NodeModel::StatusQueues {
+    explicit StatusQueues(execution::Executor& executor)
+        : core(executor.makeQueue(execution::Queue::Core)),
+          priority(executor.makeQueue(execution::Queue::Priority)),
+          outcomes(executor.makeQueue(execution::Queue::Utility)),
+          cleanup_queue(executor.makeQueue(execution::Queue::Utility)) {}
 
     execution::SerialQueue core;
     execution::SerialQueue priority;
     execution::SerialQueue outcomes;
-    execution::SerialQueue retirement;
+    execution::SerialQueue cleanup_queue;
 };
 
 struct NodeModel::LocalDrain {
@@ -219,43 +219,42 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
         m_services.monotonic_milliseconds = [start] { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count(); };
     }
     const QPointer<NodeModel> observer{this};
-    if (!m_services.post) m_services.post = presentation::QueuedPost();
+    if (!m_services.post) m_services.post = guithread::QueuedPost();
     const auto post = m_services.post;
-    if (m_services.diagnostics) m_notifications->retire_diagnostic = m_services.diagnostics->valueRetirement();
-    if (!m_services.observation_executor) {
+    if (m_services.diagnostics) m_notifications->cleanup_diagnostic = m_services.diagnostics->valueCleanup();
+    if (!m_services.status_executor) {
         m_owned_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        m_services.observation_executor = m_owned_executor.get();
+        m_services.status_executor = m_owned_executor.get();
     }
-    auto& executor = *m_services.observation_executor;
-    if (!m_notifications->retire_diagnostic || !m_services.network_retirement) {
-        m_local_retirement = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
-        m_local_diagnostics = std::make_shared<PresentationServices>(PresentationServices::Ports{
-            post, [queue = m_local_retirement](auto release) { return queue->post(std::move(release)); },
-            {}, std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility))});
-        if (!m_notifications->retire_diagnostic) {
+    auto& executor = *m_services.status_executor;
+    if (!m_notifications->cleanup_diagnostic || !m_services.network_cleanup) {
+        m_local_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        m_local_diagnostics = std::make_shared<UiServices>(UiServices::Callbacks{
+            post, [queue = m_local_cleanup](auto release) { return queue->post(std::move(release)); },
+            {}, std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))});
+        if (!m_notifications->cleanup_diagnostic) {
             m_services.diagnostics = m_local_diagnostics.get();
-            m_notifications->retire_diagnostic = m_local_diagnostics->valueRetirement();
+            m_notifications->cleanup_diagnostic = m_local_diagnostics->valueCleanup();
         }
-        if (!m_services.network_retirement) m_services.network_retirement = m_local_diagnostics->valueRetirement();
+        if (!m_services.network_cleanup) m_services.network_cleanup = m_local_diagnostics->valueCleanup();
     }
     if (m_owned_executor || m_local_diagnostics) m_local_drain = std::make_shared<LocalDrain>();
-    m_observations = std::make_shared<ObservationQueues>(executor);
+    m_watchers = std::make_shared<StatusQueues>(executor);
     m_notifications->post = post;
     m_peer_actions = new PeerCommandModel(node, post, [this] {
         return networkBackendAvailable();
-    }, this, postNative(execution::Lane::Core));
+    }, this, postNative(execution::Queue::Core));
     connect(this, &NodeModel::networkBackendAvailabilityChanged, m_peer_actions, [this] {
         if (m_closed || m_workers_stopping || m_shutdown_requested) m_peer_actions->close();
         else m_peer_actions->readinessChanged();
     });
     m_notifications->diagnostic_loss = m_services.diagnostic_loss;
-    m_notifications->text_budget = m_dialog_text_budget;
+    m_notifications->text_limit = m_dialog_text_limit;
     m_startup_diagnostics = new StartupDiagnosticsModel(post, *m_services.diagnostics, this);
-    connect(m_startup_diagnostics, &StartupDiagnosticsModel::changed, this, &NodeModel::startupDiagnosticsChanged);
     connect(m_startup_diagnostics, &StartupDiagnosticsModel::finished, this, &NodeModel::finishStartupDiagnostics);
     runtimeprompt::Service::Queues prompt_queues{
-        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility)),
-        m_notifications->retire_diagnostic,
+        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)),
+        m_notifications->cleanup_diagnostic,
     };
     m_prompt_service = std::make_shared<runtimeprompt::Service>(std::move(prompt_queues),
         [observer, post] { post([observer] { if (observer) observer->publishRuntimePrompt(); }); },
@@ -268,26 +267,22 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
             });
         });
     m_notifications->prompts=m_prompt_service;
-    NetworkModel::Ports network_ports;
-    network_ports.post = post;
-    if (m_local_drain) network_ports.native_drained = [drain = m_local_drain] { drain->finish(); };
-    network_ports.queues = {
-        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Core)),
-        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility)),
-        m_services.network_retirement,
+    NetworkModel::Callbacks network_callbacks;
+    network_callbacks.post = post;
+    if (m_local_drain) network_callbacks.native_drained = [drain = m_local_drain] { drain->finish(); };
+    network_callbacks.queues = {
+        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core)),
+        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)),
+        m_services.network_cleanup,
     };
-    network_ports.observe=[node=&m_node,state=m_notifications]{
-        // Capture a conservative ingress frontier before the public read.
-        // Never hold a GUI-shared mailbox mutex across Core work: a delayed
-        // read must not block a later notice or its GUI publication. A newer
-        // notification then supersedes this original read in Domain.
+    network_callbacks.observe=[node=&m_node,state=m_notifications]{
         uint64_t generation;
         { std::lock_guard lock{state->mutex}; generation=state->network_generation; }
-        return networkcommand::Observation{node->getNetworkActive(),generation};
+        return networkcommand::Status{node->getNetworkActive(),generation};
     };
-    network_ports.set_active=[node=&m_node](bool active){node->setNetworkActive(active);};
-    network_ports.generation=[state=m_notifications]{std::lock_guard lock{state->mutex};return state->network_generation;};
-    m_network_model=new NetworkModel(std::move(network_ports),this);
+    network_callbacks.set_active=[node=&m_node](bool active){node->setNetworkActive(active);};
+    network_callbacks.generation=[state=m_notifications]{std::lock_guard lock{state->mutex};return state->network_generation;};
+    m_network_model=new NetworkModel(std::move(network_callbacks),this);
     connect(m_network_model,&NetworkModel::changed,this,&NodeModel::publishNetworkAction);
     connect(m_network_model,&NetworkModel::shutdownFinished,this,&NodeModel::finishDrain);
     connect(this,&NodeModel::networkBackendAvailabilityChanged,this,&NodeModel::updateNetworkAvailability);
@@ -318,16 +313,13 @@ void NodeModel::close()
     if(!observer)return;
     if (m_runtime_diagnostics && m_runtime_diagnostics != m_startup_diagnostics) m_runtime_diagnostics->close();
     if(!observer)return;
-    m_observations->core.close();
+    m_watchers->core.close();
 }
 
 void NodeModel::beginShutdown()
 {
     const QPointer<NodeModel> observer{this};
     if (m_workers_stopping) {
-        // An original admitted lifecycle operation may publish its fatal
-        // diagnostic after worker shutdown. A repeated terminal close must
-        // also retire that newly retained presentation while the facade lives.
         if (m_startup_diagnostics) m_startup_diagnostics->close();
         if (!observer) return;
         if (m_runtime_diagnostics && m_runtime_diagnostics != m_startup_diagnostics) m_runtime_diagnostics->close();
@@ -337,14 +329,14 @@ void NodeModel::beginShutdown()
     if (m_local_drain) joinLocalExecution();
     const auto gui_closed = qScopeGuard([drain = m_local_drain] { if (drain) drain->finish(); });
     // Detach the notification receiver and arrange cleanup before a signal can
-    // destroy the facade. A queued registration may still own its handlers.
+    // destroy the model. A queued registration may still own its handlers.
     detachNotifications();
     if (m_status_query) m_status_query->close();
     if (m_mempool_query) m_mempool_query->close();
     if (m_shutdown_query) m_shutdown_query->close();
-    closeObservations();
+    closeWatchers();
     if(m_network_model){
-        if(m_destroying)m_network_model->retire();
+        if(m_destroying)m_network_model->dispose();
         else m_network_model->close();
     }
     if(!observer)return;
@@ -366,10 +358,10 @@ void NodeModel::beginShutdown()
     if (observer) finishDrain();
 }
 
-std::function<bool(std::function<void()>)> NodeModel::valueRetirement() const
+std::function<bool(std::function<void()>)> NodeModel::valueCleanup() const
 {
-    return [queues = m_observations](std::function<void()> release) {
-        return queues->retirement.post([release = std::move(release)] {
+    return [queues = m_watchers](std::function<void()> release) {
+        return queues->cleanup_queue.post([release = std::move(release)] {
             try { release(); } catch (...) {}
         });
     };
@@ -377,17 +369,17 @@ std::function<bool(std::function<void()>)> NodeModel::valueRetirement() const
 
 void NodeModel::finishDrain()
 {
-    if (!m_workers_stopping || m_drained || m_join_pending || !m_observations_drained ||
+    if (!m_workers_stopping || m_drained || m_join_pending || !m_watchers_drained ||
         !m_network_model->drained() || !m_prompt_drained) return;
     m_drained = true;
     Q_EMIT workDrained();
 }
 
-std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> NodeModel::postNative(execution::Lane lane) const
+std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> NodeModel::postNative(execution::Queue queue_kind) const
 {
-    if (lane != execution::Lane::Core && lane != execution::Lane::Priority) return {};
-    auto* worker = lane == execution::Lane::Priority ? &m_observations->priority : &m_observations->core;
-    return [worker, queues = m_observations](std::shared_ptr<execution::Task> packet) {
+    if (queue_kind != execution::Queue::Core && queue_kind != execution::Queue::Priority) return {};
+    auto* worker = queue_kind == execution::Queue::Priority ? &m_watchers->priority : &m_watchers->core;
+    return [worker, queues = m_watchers](std::shared_ptr<execution::Task> packet) {
         if (!packet) return execution::SubmitResult{{}, execution::Rejection::Invalid};
         const bool accepted = worker->post([queues, packet = std::move(packet)]() mutable {
             packet->execute();
@@ -402,7 +394,7 @@ void NodeModel::joinLocalExecution()
 {
     m_join_pending = true;
     auto* const app = QCoreApplication::instance();
-    JoinThreadAsync([app, executor = std::move(m_owned_executor), values = m_local_diagnostics, cleanup = m_local_retirement,
+    JoinThreadAsync([app, executor = std::move(m_owned_executor), values = m_local_diagnostics, cleanup = m_local_cleanup,
                      native_ready = m_local_drain->ready.get_future().share()]() mutable {
         native_ready.wait();
         if (values) {
@@ -410,7 +402,7 @@ void NodeModel::joinLocalExecution()
             auto ready = drained->get_future();
             QMetaObject::invokeMethod(app, [app, values = std::move(values), cleanup = std::move(cleanup), drained] {
                 values->close();
-                values->whenRetired(app, [values, cleanup, drained] {
+                values->whenClosed(app, [values, cleanup, drained] {
                     cleanup->close();
                     cleanup->whenDrained([drained] { drained->set_value(); });
                 });
@@ -424,18 +416,18 @@ void NodeModel::joinLocalExecution()
     });
 }
 
-void NodeModel::closeObservations()
+void NodeModel::closeWatchers()
 {
-    const auto queues = m_observations;
-    const auto done = [observer = QPointer<NodeModel>{this}, post = presentation::ReliablePost(m_services.post), drain = m_local_drain] {
+    const auto queues = m_watchers;
+    const auto done = [observer = QPointer<NodeModel>{this}, post = guithread::ReliablePost(m_services.post), drain = m_local_drain] {
         if (drain) drain->finish();
         post([observer] {
             if (!observer) return;
-            observer->m_observations_drained = true;
+            observer->m_watchers_drained = true;
             observer->finishDrain();
         });
     };
-    const auto workers = {&queues->core, &queues->priority, &queues->retirement};
+    const auto workers = {&queues->core, &queues->priority, &queues->cleanup_queue};
     const auto close_outcomes = [queues, subscriptions = std::move(m_subscriptions), remaining = std::make_shared<std::atomic_size_t>(workers.size()), done] {
         // Accepted Core work can still hand off its result to Utility. Core has
         // also stopped using the handler collection by the time Utility drains.
@@ -485,7 +477,7 @@ void NodeModel::publishNotifications()
         bans = std::exchange(m_notifications->bans, false);
     }
     // A public getter sampled after these Native callbacks may already have
-    // supplied newer facts. Do not replay an older retained GUI notification.
+    // supplied newer details. Do not replay an older retained GUI notification.
     if (header) {
         m_seen_header_tip = true;
         if (header->generation <= m_chain_read_generation) header.reset();
@@ -512,7 +504,7 @@ void NodeModel::publishNotifications()
                 if (!current()) return;
             }
             // Getter readback covers height/time, not these independent
-            // observations. A delayed callback still owns its sync/progress.
+            // status updates. A delayed callback still owns its sync/progress.
             setVerificationProgress(block->progress);
             if (!current()) return;
             setBlockSyncActive(block->state != SynchronizationState::POST_INIT);
@@ -548,7 +540,7 @@ void NodeModel::publishNotifications()
             if (!current()) return;
         }
     }
-    if (runtime_overflow) { m_status_error = tr("Some node messages exceeded the dialog queue limit."); Q_EMIT observationErrorChanged(); }
+    if (runtime_overflow) { m_status_error = tr("Some node messages exceeded the dialog queue limit."); Q_EMIT statusErrorChanged(); }
     if (!current()) return;
     for(const auto& request:dialogs){
         if(request->style&CClientUIInterface::ICON_WARNING)
@@ -563,8 +555,8 @@ void NodeModel::publishNotifications()
     if (network_active && m_network_model) {
         m_network_model->observe(*network_active, network_generation);
         // This bounded legacy property projects the actual captured Core fact.
-        // Domain still owns intent reconciliation. A delayed Domain frame may
-        // not overwrite a newer native notification during readiness handoff.
+        // Domain still owns intent recheck. A delayed Domain frame may
+        // not overwrite a newer native notification during readiness transfer.
         if(network_generation>=m_pause_generation){
             m_pause_generation = network_generation;
             m_network_known = true;
@@ -580,7 +572,7 @@ void NodeModel::publishNotifications()
     if (block || header || peers || warnings || network_active) Q_EMIT nodeInformationChanged();
 }
 
-QString NodeModel::observationError() const
+QString NodeModel::statusError() const
 {
     QStringList errors{m_status_error, m_mempool_error, m_shutdown_error};
     errors.removeAll(QString{});
@@ -625,7 +617,7 @@ void NodeModel::refreshStatus()
                 }
                 return result;
             }, [observer, post = m_services.post] { post([observer] { if (observer) observer->publishStatus(); }); },
-            postNative(execution::Lane::Core));
+            postNative(execution::Queue::Core));
     }
     m_status_query->request();
 }
@@ -637,9 +629,9 @@ void NodeModel::publishStatus()
     const auto result = m_status_query->take();
     if (!current() || !result) return;
     const auto error = result->error ? tr("Node information could not be refreshed.") : QString{};
-    if (m_status_error != error) { m_status_error = error; Q_EMIT observationErrorChanged(); }
+    if (m_status_error != error) { m_status_error = error; Q_EMIT statusErrorChanged(); }
     if (!current()) return;
-    if (!result->snapshot) return; // A failed read preserves the previous facts.
+    if (!result->snapshot) return; // A failed read preserves the previous details.
     const auto& snapshot = *result->snapshot;
     bool network_current, chain_current;
     std::optional<int> total;
@@ -655,7 +647,7 @@ void NodeModel::publishStatus()
     m_information_user_agent = snapshot.user_agent;
     if (snapshot.chain_known && chain_current) {
         // InvalidateBlock can lower Core's best header without a header-tip
-        // callback. Reuse this already admitted public read instead of keeping
+        // callback. Reuse this already accepted public read instead of keeping
         // a historical maximum in either information or synchronization state.
         m_chain_read_generation = snapshot.tip_generation;
         const bool time_changed = m_block_tip_time != snapshot.block_time || m_block_tip_height != snapshot.block_height;
@@ -665,7 +657,7 @@ void NodeModel::publishStatus()
             const auto applying = qScopeGuard([observer, previous] { if (observer) observer->m_applying_sync_snapshot = previous; });
             setHeaderSyncState(snapshot.header_height, snapshot.header_time, /*presync=*/false);
             if (!current()) return;
-            // A public header projection signal can reenter GUI delivery and
+            // A public header snapshot signal can reenter GUI delivery and
             // consume a newer Native block notification before this setter.
             bool block_current;
             { std::lock_guard lock{m_notifications->mutex}; block_current = snapshot.tip_generation == m_notifications->tip_generation; }
@@ -795,7 +787,7 @@ void NodeModel::requestMempoolInfoRefresh()
         const QPointer<NodeModel> observer{this};
         m_mempool_query = std::make_shared<execution::SnapshotQuery<MempoolInfo>>([node = &m_node] { return MempoolInfo{int(node->getMempoolSize()), node->getMempoolDynamicUsage() / 1'000'000.0, node->getMempoolMaxUsage() / 1'000'000.0}; },
             [observer, post = m_services.post] { post([observer] { if (observer) observer->publishMempoolInfo(); }); },
-            postNative(execution::Lane::Core));
+            postNative(execution::Queue::Core));
     }
     m_mempool_query->request();
 }
@@ -805,7 +797,7 @@ void NodeModel::publishMempoolInfo()
     const auto result = m_mempool_query->take();
     if (!result || m_workers_stopping || m_shutdown_requested) return;
     const auto error = result->error ? tr("Mempool information could not be refreshed.") : QString{};
-    if (m_mempool_error != error) { m_mempool_error = error; Q_EMIT observationErrorChanged(); }
+    if (m_mempool_error != error) { m_mempool_error = error; Q_EMIT statusErrorChanged(); }
     if (result->snapshot) applyMempoolInfo(*result->snapshot);
 }
 
@@ -899,7 +891,7 @@ void NodeModel::updateSyncCompletion()
     if (m_applying_sync_snapshot || m_workers_stopping || m_shutdown_requested || m_closed) return;
     if (m_initial_sync_complete) {
         // Ignore ordinary header-first block announcements, but resume the
-        // sync presentation after falling substantially behind (e.g. sleep).
+        // sync UI after falling substantially behind (e.g. sleep).
         if (int64_t{m_header_tip_height} - m_block_tip_height > HEADER_HEIGHT_DELTA_SYNC) {
             m_initial_sync_complete = false;
             Q_EMIT initialSyncCompleteChanged();
@@ -915,9 +907,9 @@ void NodeModel::updateSyncCompletion()
         return;
     }
 
-    // After startup or renewed catch-up, stay in the sync presentation until
+    // After startup or renewed catch-up, stay in the sync UI until
     // the active chain reaches the best known header, even inside the gap
-    // threshold above. This avoids flickering between the two presentations.
+    // threshold above. This avoids flickering between the two UI views.
     m_initial_sync_complete = true;
     Q_EMIT initialSyncCompleteChanged();
 }
@@ -937,15 +929,14 @@ void NodeModel::publishNetworkAction()
 {
     if(!m_network_model||m_destroying)return;
     const QPointer<NodeModel> observer{this};
-    const bool current_observation=m_network_model->known()&&m_network_model->observedGeneration()>=m_pause_generation;
-    if(current_observation){m_network_known=true;m_pause_generation=m_network_model->observedGeneration();}
-    if(current_observation && m_pause==m_network_model->observedActive()){
+    const bool current_status=m_network_model->known()&&m_network_model->observedGeneration()>=m_pause_generation;
+    if(current_status){m_network_known=true;m_pause_generation=m_network_model->observedGeneration();}
+    if(current_status && m_pause==m_network_model->observedActive()){
         m_pause=!m_network_model->observedActive();Q_EMIT pauseChanged(m_pause);if(!observer)return;
     }
     const bool pending=m_network_model->pending();
     if(m_network_action_pending!=pending){m_network_action_pending=pending;Q_EMIT networkActionPendingChanged();if(!observer)return;}
-    const auto error=m_network_model->error();
-    if(m_network_action_error!=error){m_network_action_error=error;Q_EMIT networkActionErrorChanged();if(!observer)return;}
+    m_network_action_error=m_network_model->error();
     const bool ready=networkActionReady();
     if(m_network_ready_snapshot!=ready){m_network_ready_snapshot=ready;Q_EMIT networkActionReadyChanged();if(!observer)return;}
     Q_EMIT nodeInformationChanged();
@@ -975,7 +966,7 @@ void NodeModel::setStartupError(const QString& error)
 void NodeModel::diagnosticLost(const QString& error)
 {
     if (m_services.diagnostic_loss) *m_services.diagnostic_loss = true;
-    m_status_error = error; Q_EMIT observationErrorChanged();
+    m_status_error = error; Q_EMIT statusErrorChanged();
 }
 
 void NodeModel::addStartupWarnings(const QStringList& warnings)
@@ -985,7 +976,7 @@ void NodeModel::addStartupWarnings(const QStringList& warnings)
 
 void NodeModel::addStartupWarnings(std::shared_ptr<const startupdiagnostics::Collection> warnings)
 {
-    if (!m_startup_diagnostics->adopt(std::move(warnings))) diagnosticLost(tr("Startup warnings could not be shown."));
+    if (!m_startup_diagnostics->attachEntry(std::move(warnings))) diagnosticLost(tr("Startup warnings could not be shown."));
 }
 
 bool NodeModel::showStartupWarnings()
@@ -1056,8 +1047,8 @@ void NodeModel::initializeResult(bool success, interfaces::BlockAndHeaderTipInfo
         m_runtime_dialogs_enabled = true;
         std::lock_guard lock{m_notifications->mutex};m_notifications->runtime_enabled=true;
     }
-    const bool admitted = m_startup_diagnostics->project(success, tr("Node initialization failed."), tr("Startup warnings:"));
-    if (observer && !admitted) finishStartupDiagnostics();
+    const bool started = m_startup_diagnostics->project(success, tr("Node initialization failed."), tr("Startup warnings:"));
+    if (observer && !started) finishStartupDiagnostics();
 }
 
 void NodeModel::finishStartupDiagnostics()
@@ -1083,7 +1074,7 @@ void NodeModel::finishInitialization(bool success, interfaces::BlockAndHeaderTip
     const QPointer<NodeModel> observer{this};
     const auto current = [&] { return observer && !observer->m_workers_stopping && !observer->m_fatal_exception && !observer->m_closed && !observer->m_shutdown_requested; };
     if (m_workers_stopping || m_fatal_exception || m_closed) return;
-    // Consume startup notifications before changing their presentation phase.
+    // Consume startup notifications before changing their UI phase.
     publishNotifications();
     if (!observer || m_workers_stopping || m_fatal_exception || m_closed) return;
     if (success && (m_shutdown_requested || shutdown_requested)) {
@@ -1198,7 +1189,7 @@ void NodeModel::startShutdownPolling()
         const QPointer<NodeModel> observer{this};
         m_shutdown_query = std::make_shared<execution::SnapshotQuery<ShutdownSnapshot>>([node = &m_node] { return ShutdownSnapshot{node->shutdownRequested()}; },
             [observer, post = m_services.post] { post([observer] { if (observer) observer->publishShutdownStatus(); }); },
-            postNative(execution::Lane::Priority));
+            postNative(execution::Queue::Priority));
     }
     m_shutdown_polling = true; schedulePoll(Poll::Shutdown);
 }
@@ -1214,7 +1205,7 @@ void NodeModel::publishShutdownStatus()
     const auto result = m_shutdown_query->take();
     if (!result || m_workers_stopping || m_shutdown_requested) return;
     const auto error = result->error ? tr("The node shutdown state could not be checked.") : QString{};
-    if (m_shutdown_error != error) { m_shutdown_error = error; Q_EMIT observationErrorChanged(); }
+    if (m_shutdown_error != error) { m_shutdown_error = error; Q_EMIT statusErrorChanged(); }
     if (result->snapshot && result->snapshot->requested && !m_fatal_exception) requestShutdown();
 }
 
@@ -1267,7 +1258,7 @@ void NodeModel::initializeSubscriptions()
     };
     const auto registered = [done] { done(true); };
     const auto failed = [done](std::exception_ptr) { done(false, QObject::tr("Node notification handlers could not be installed.")); };
-    const auto post = postNative(execution::Lane::Core);
+    const auto post = postNative(execution::Queue::Core);
     if (!post(execution::MakeTask(register_handlers, registered, failed))) {
         done(false, tr("Node notifications could not be set up."));
     }
@@ -1309,7 +1300,7 @@ bool NodeModel::showRuntimeDialogOnGuiThread(const QString& message,unsigned int
         if(style&CClientUIInterface::ICON_WARNING){recordStartupWarningMessage(message);return false;}
         if(!(style&CClientUIInterface::MODAL)){if(style&CClientUIInterface::ICON_ERROR)recordStartupErrorMessage(message);return false;}
     }
-    auto details=startupdiagnostics::RetainText(m_dialog_text_budget,message,m_notifications->retire_diagnostic);
+    auto details=startupdiagnostics::RetainText(m_dialog_text_limit,message,m_notifications->cleanup_diagnostic);
     QString summary=message.left(16'384);
     if(!details){if(m_services.diagnostic_loss)*m_services.diagnostic_loss=true;summary+=QStringLiteral(" ")+tr("[full message not available: too many messages]");}
     const bool complete=bool(details);
@@ -1320,7 +1311,7 @@ bool NodeModel::showRuntimeDialogOnGuiThread(const QString& message,unsigned int
     if(startup_summary)m_startup_warning_answer=request->answer;
     if(!m_prompt_service->enqueue(request,false,unused)){
         if(startup_summary)m_startup_warning_answer.reset();
-        m_status_error=tr("A node dialog could not be shown because the dialog queue is full.");Q_EMIT observationErrorChanged();
+        m_status_error=tr("A node dialog could not be shown because the dialog queue is full.");Q_EMIT statusErrorChanged();
         return false;
     }
     return true;
@@ -1332,14 +1323,14 @@ QVariantList NodeModel::runtimePrompts()const
 void NodeModel::publishRuntimePrompt()
 {
     if(m_closed||m_shutdown_requested||m_workers_stopping)return;
-    const auto projection=m_prompt_service->projection();
+    const auto snapshot=m_prompt_service->snapshot();
     const QPointer<NodeModel> observer{this};
-    if(projection.rejected>m_prompt_rejections){
-        m_prompt_rejections=projection.rejected;
+    if(snapshot.rejected>m_prompt_rejections){
+        m_prompt_rejections=snapshot.rejected;
         m_status_error=tr("A node message could not be shown because too many are waiting.");
-        Q_EMIT observationErrorChanged();if(!observer||m_shutdown_requested||m_workers_stopping)return;
+        Q_EMIT statusErrorChanged();if(!observer||m_shutdown_requested||m_workers_stopping)return;
     }
-    const auto active=projection.state==runtimeprompt::State::Presenting||projection.state==runtimeprompt::State::AwaitingAnswer?projection.active:nullptr;
+    const auto active=snapshot.state==runtimeprompt::State::Showing||snapshot.state==runtimeprompt::State::AwaitingAnswer?snapshot.active:nullptr;
     if(m_runtime_prompt&&active&&m_runtime_prompt->id()==active->descriptor.id){
         completeStartupWarning(active->request->answer==m_startup_warning_answer);
         return;
@@ -1356,7 +1347,7 @@ void NodeModel::publishRuntimePrompt()
         }
         m_runtime_prompt=new RuntimePromptModel(active,m_prompt_service,m_runtime_diagnostics,this);
         m_runtime_dialog_title=m_runtime_prompt->title();m_runtime_dialog_message=m_runtime_prompt->message();
-        m_runtime_dialog_icon=m_runtime_prompt->icon();m_runtime_dialog_buttons=m_runtime_prompt->buttons();m_runtime_dialog_question=m_runtime_prompt->question();
+        m_runtime_dialog_buttons=m_runtime_prompt->buttons();m_runtime_dialog_question=m_runtime_prompt->question();
         if(request.origin==runtimeprompt::Origin::Startup&&(request.question||(request.style&CClientUIInterface::ICON_ERROR)))m_startup_failure_dialog_shown=true;
         m_runtime_dialog_visible=true;
     }
@@ -1373,7 +1364,7 @@ void NodeModel::completeStartupWarning(bool presented)
     m_startup_warning_answer.reset();
     if(!presented){
         m_status_error=tr("The startup warning could not be presented. Its diagnostics remain available.");
-        Q_EMIT observationErrorChanged();
+        Q_EMIT statusErrorChanged();
         if(!observer||m_shutdown_requested||m_workers_stopping||m_closed)return;
     }
     finishReadyInitialization();
@@ -1383,10 +1374,10 @@ void NodeModel::clearRuntimeDialogs(bool notify)
     const QPointer<NodeModel> observer{this};
     auto* prompt=std::exchange(m_runtime_prompt,nullptr);
     const QPointer<StartupDiagnosticsModel> details{std::exchange(m_runtime_diagnostics,nullptr)};
-    const bool retire=details&&details!=m_startup_diagnostics;
+    const bool dispose=details&&details!=m_startup_diagnostics;
     const bool visible=std::exchange(m_runtime_dialog_visible,false);
     if(prompt)prompt->deleteLater();
-    if(retire){details->close();if(details)details->deleteLater();}
+    if(dispose){details->close();if(details)details->deleteLater();}
     if(observer&&notify&&visible)Q_EMIT runtimeDialogChanged();
 }
 void NodeModel::answerRuntimeDialog(unsigned int button)
@@ -1399,7 +1390,7 @@ void NodeModel::answerRuntimeDialog(unsigned int button)
 #ifdef ENABLE_TEST_AUTOMATION
 void NodeModel::showRuntimeDialogForTest(const QString& message,unsigned int style,bool question)
 {
-    auto details=startupdiagnostics::RetainText(m_dialog_text_budget,message,m_notifications->retire_diagnostic);
+    auto details=startupdiagnostics::RetainText(m_dialog_text_limit,message,m_notifications->cleanup_diagnostic);
     const auto request=std::make_shared<const runtimeprompt::Request>(runtimeprompt::Origin::Runtime,style,question,message.left(16384),std::move(details));
     std::shared_ptr<runtimeprompt::Continuation> unused;m_prompt_service->enqueue(request,false,unused);
 }

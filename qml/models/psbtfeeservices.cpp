@@ -65,9 +65,9 @@ psbtfee::Resolution psbtfee::Resolve(const PartiallySignedTransaction& document,
         CMutableTransaction transaction;
         if (FinalizeAndExtractPSBT(analyzed, transaction)) {
             result.transaction = MakeTransactionRef(std::move(transaction));
-            if (policy) snapshot->node_facts = policy(result.transaction, *snapshot->proof->amount);
+            if (policy) snapshot->node_info = policy(result.transaction, *snapshot->proof->amount);
             psbtdocument::Qualify(*snapshot);
-            result.node_policy_status = psbtpolicy::Evaluate(snapshot->node_facts).explanation;
+            result.node_policy_status = psbtpolicy::Evaluate(snapshot->node_info).explanation;
         } else {
             snapshot->can_broadcast = false;
             snapshot->metadata_failed = true;
@@ -82,7 +82,7 @@ execution::SubmitResult psbtfee::Request(const Services& services, std::shared_p
                                          const std::shared_ptr<walletopening::Session>& opening)
 {
     if (!services.lookup || !services.post) return {{}, execution::Rejection::Transport};
-    const auto submit = opening ? opening->observationPost() : nullptr;
+    const auto submit = opening ? opening->statusPost() : nullptr;
     if (!opening && (!services.core || !services.utility || !services.value_cleanup)) return {{}, execution::Rejection::Transport};
     if (opening && (!submit || !opening->available())) return {{}, execution::Rejection::Closed};
     // A retained result owns the PSBT, authenticated output map and raw

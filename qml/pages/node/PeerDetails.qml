@@ -20,12 +20,12 @@ Page {
     property bool compact: SizeClass.isCompact(width)
     property Item popupParent: null
     property int sectionIndex: 0
-    PeerCommandController { id: commands; objectName: "peerDetailsCommandController"; presenting: banConfirmation.visible || disconnectConfirmation.visible }
+    PeerCommandController { id: commands; objectName: "peerDetailsCommandController"; active: banConfirmation.visible || disconnectConfirmation.visible }
     readonly property PeerCommandOperation operation: commands.operation
     readonly property bool confirmationVisible: commands.prompt !== PeerCommandController.None
     readonly property bool actionPending: operation !== null && operation.pending
     readonly property string operationError: commands.errorText
-    readonly property string observationText: operation !== null && operation.resultPresent && operation.result.observationAvailable
+    readonly property string statusText: operation !== null && operation.resultPresent && operation.result.statusAvailable
         ? operation.result.targetConnected ? qsTr("This peer is still connected.") : qsTr("This peer is no longer connected.") : ""
     property real maximumContentWidth: 840
     property real contentHorizontalPadding: Theme.space.pagePadding(width)
@@ -100,7 +100,6 @@ Page {
     function requestDisconnect() { commands.disconnectPeer(details) }
     function requestBan(duration) { commands.banPeer(details, duration) }
     function disconnectPeer() { commands.confirm() }
-    function confirmBan() { commands.confirm() }
     Connections {
         target: root.details
         function onDisconnected() {
@@ -198,21 +197,21 @@ Page {
                 color: Theme.color.neutral7
             }
             CoreText {
-                objectName: "peerCommandObservation"
+                objectName: "peerCommandStatus"
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignLeft
-                visible: root.observationText.length > 0
-                text: root.observationText
+                visible: root.statusText.length > 0
+                text: root.statusText
                 font: Theme.text.description.font
                 color: Theme.color.neutral7
             }
             LinkButton {
-                objectName: "peerCommandReconcileButton"
+                objectName: "peerCommandRecheckButton"
                 Layout.alignment: Qt.AlignLeft
                 visible: root.operation !== null && root.operation.resultPresent && !root.operation.outcomeKnown
                 enabled: root.operation !== null && !root.operation.pending
                 text: qsTr("Refresh peer status")
-                onClicked: commands.reconcile()
+                onClicked: commands.recheck()
             }
 
             SegmentedPicker {

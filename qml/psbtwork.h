@@ -27,12 +27,12 @@ struct BroadcastResult {
     QString error;
 };
 // Composition retains Node until the owning scheduler drains. The callable is
-// invoked only on Core; it never looks up a GUI facade or selected wallet.
+// invoked only on Core; it never looks up a GUI model or selected wallet.
 using Broadcast = std::function<BroadcastResult(CTransactionRef)>;
 Broadcast NodeBroadcast(interfaces::Node* node);
-// Summary pages are deterministic projections of Native-captured immutable
+// Summary pages are deterministic snapshots of Native-captured immutable
 // values. Capture calls the public Wallet ownership query and must run on Core;
-// page formatting is pure and may run on the Domain lane.
+// page formatting is pure and may run on the Domain queue.
 std::shared_ptr<const SummarySource> CaptureSummarySource(
     std::shared_ptr<const PartiallySignedTransaction> assessment,
     std::shared_ptr<const psbtfee::Analysis> proof,
@@ -60,12 +60,10 @@ struct Request {
     std::optional<SecureString> passphrase; // Native/test callers only.
     secretinput::Captured captured_passphrase;
 };
-// All helpers below are worker/test-setup utilities. Callers retain the original
-// Session Action/borrow throughout effects, outcomes and native result release.
 Result Execute(interfaces::Wallet* wallet, Request request, const Context& context);
 QString LocalFilePath(const QString& path);
-// Narrow Native I/O port. LoadFile keeps the default QFile on the worker stack
-// and delegates its policy to this driver.
+// Narrow Native I/O callback. LoadFile keeps the default QFile on the worker stack
+// and delegates its policy to this service.
 class FileReader
 {
 public:
@@ -89,8 +87,8 @@ QVariantMap CollectReviewFlow(interfaces::Wallet& wallet, CTransactionRef transa
     std::shared_ptr<const psbtfee::Analysis> proof = {}, const QSet<QString>& recipients = {}, int display_unit = 0,
     const QMap<QString, QString>& reviewed_notes = {});
 struct ImportResult {
-    enum class Disposition { Review, Known, Unsupported };
-    Disposition disposition{Disposition::Unsupported};
+    enum class Status { Review, Known, Unsupported };
+    Status status{Status::Unsupported};
     std::shared_ptr<const walletreview::Snapshot> review;
     std::shared_ptr<const PartiallySignedTransaction> document;
     QString message, txid;

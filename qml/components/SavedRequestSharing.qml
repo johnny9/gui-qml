@@ -20,7 +20,7 @@ ColumnLayout {
     Binding { target: root.sharing; property: "active"; value: root.visible && root.interested; when: root.sharing !== null }
     onVisibleChanged: if (!visible) { saveDialog.close(); qrMenu.close() }
     onInterestedChanged: if (!interested) { saveDialog.close(); qrMenu.close() }
-    Component.onDestruction: if (sharing) sharing.retire()
+    Component.onDestruction: if (sharing) sharing.close()
     Rectangle {
         id: qrFrame
         objectName: "savedRequestQrFrame"
@@ -117,8 +117,8 @@ ColumnLayout {
         contextObject: root.exportOperation
         enabled: root.visible && root.interested && root.sharing !== null && root.sharing.active
         onChosen: function(context, file) {
-            const original = context as RequestImageExportOperation
-            if (original) original.choose(file)
+            const operation = context as RequestImageExportOperation
+            if (operation) operation.choose(file)
         }
         onRejected: if (root.exportOperation) root.exportOperation.cancel()
     }

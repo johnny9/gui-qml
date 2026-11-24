@@ -47,7 +47,6 @@ int BitcoinAddress::apply(Normalized value, bool force)
     const QPointer<BitcoinAddress> guard{this};
     if (changed) { Q_EMIT addressChanged(); if (!guard) return value.cursor; }
     if (changed || force) { Q_EMIT formattedAddressChanged(); if (!guard) return value.cursor; }
-    if (changed) { Q_EMIT ellipsesAddressChanged(); if (!guard) return value.cursor; }
     Q_EMIT normalizationChanged();
     return value.cursor;
 }

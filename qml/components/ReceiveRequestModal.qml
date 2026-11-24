@@ -9,11 +9,11 @@ import "../controls"
 Popup {
     id: root
     objectName: "paymentRequestModal"
-    property WalletQmlModel wallet: null
+    property WalletModel wallet: null
     property bool contextActive: true
     // Opens the saved request this modal shows. Another wallet or an inactive
     // context cancels an open in progress.
-    RequestViewController {
+    PaymentRequestViewController {
         id: requestView
         objectName: "receiveRequestView"
         receive: root.wallet ? root.wallet.receive : null
@@ -72,8 +72,8 @@ Popup {
             onCloseRequested: root.close()
             onDeleted: function(id) { if (root.openedEditor && root.openedEditor.requestId === id) root.close() }
             onRequestAgain: function(id) {
-                const original = requestView.editorReceive
-                if (original && root.wallet && root.wallet.receive === original && original.requestAgain(root.openedEditor)) {
+                const receive = requestView.editorReceive
+                if (receive && root.wallet && root.wallet.receive === receive && receive.requestAgain(root.openedEditor)) {
                     ApplicationModels.walletController.requestOpenReceive(root.wallet)
                 }
             }

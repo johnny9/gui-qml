@@ -12,9 +12,9 @@ import "../../components"
 Page {
     id: root
     objectName: "activityDetailsPage"
-    property WalletQmlModel wallet: null
+    property WalletModel wallet: null
     readonly property bool actionContextAvailable: root.visible && root.wallet !== null && root.wallet.available
-    onActionContextAvailableChanged: if (!actionContextAvailable) root.retireDialogs()
+    onActionContextAvailableChanged: if (!actionContextAvailable) root.closeDialogs()
     property string transactionId: ""
     ActivityDetailController {
         id: detailView
@@ -28,7 +28,7 @@ Page {
     property int outputIndex: -1
     property bool walletViewActive: true
     property bool detailsExpanded: false
-    onTxidChanged: { detailsExpanded = false; root.retireDialogs() }
+    onTxidChanged: { detailsExpanded = false; root.closeDialogs() }
     readonly property string txid: transactionData.txid || ""
     readonly property bool detailsLoading: !!transactionData.detailsLoading
     readonly property string detailsError: transactionData.detailsError || ""
@@ -301,12 +301,12 @@ Page {
         errorText: root.activityModel ? root.activityModel.entryDetailsError : ""
         document: root.activityModel ? root.activityModel.entryDocument : null
     }
-    function retireDialogs() {
+    function closeDialogs() {
         if (entryPopup) entryPopup.close()
         if (speedUpOverlay) speedUpOverlay.close()
         if (speedUpComplete) speedUpComplete.close()
     }
-    onWalletChanged: root.retireDialogs()
+    onWalletChanged: root.closeDialogs()
 
     SpeedUpOverlay {
         id: speedUpOverlay
@@ -328,7 +328,7 @@ Page {
     SpeedUpComplete {
         id: speedUpComplete
         parent: Overlay.overlay
-        // Another wallet or a hidden page closes this (retireDialogs).
+        // Another wallet or a hidden page closes this (closeDialogs).
         onDone: close()
         onViewNewTransaction: function(txid) {
             close()

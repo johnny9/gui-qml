@@ -3,8 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/sendrecipient.h>
-#include <qml/guipresentation.h>
-#include <qml/models/walletqmlmodel.h>
+#include <qml/guithread.h>
+#include <qml/models/walletmodel.h>
 #include <qml/retainedvalue.h>
 #include <key_io.h>
 #include <policy/feerate.h>
@@ -25,13 +25,13 @@ struct SendRecipient::Input {
     CAmount balance{0};
     CFeeRate dust{DUST_RELAY_TX_FEE};
 };
-struct SendRecipient::Retired {
+struct SendRecipient::Disposed {
     std::shared_ptr<Input> input;
     std::shared_ptr<execution::SnapshotQuery<std::shared_ptr<const Snapshot>>> query;
     std::shared_ptr<const Snapshot> validated;
     QString address_error, amount_error, label, message, request_label, request_address;
 };
-SendRecipient::SendRecipient(WalletQmlModel* wallet, QObject* parent)
+SendRecipient::SendRecipient(WalletModel* wallet, QObject* parent)
     : QObject(parent), m_wallet(wallet), m_identity(++NEXT_RECIPIENT), m_input(std::make_shared<Input>()),
       m_address(new BitcoinAddress(this)), m_amount(new BitcoinAmount(this))
 {
@@ -45,37 +45,37 @@ SendRecipient::SendRecipient(WalletQmlModel* wallet, QObject* parent)
         if (closed()) return;
         const QPointer<SendRecipient> guard{this};
         // The address field also requests canonical formatting on blur. An
-        // unchanged address is presentation, not a new user intent. Changes
+        // unchanged address is UI, not a new user intent. Changes
         // during a payment import belong to the import.
         const auto address = m_address->address();
         const bool input_changed = address != m_address_intent_value;
         m_address_intent_value = address;
-        if (input_changed && !m_batching && !inputLocked()) Q_EMIT inputIntentSubmitted();
+        if (input_changed && !m_batching && !inputLocked()) Q_EMIT inputEdited();
         if (guard && !closed()) requestValidation();
     });
-    connect(m_amount, &BitcoinAmount::valueEdited, this, &SendRecipient::captureAmountIntent);
+    connect(m_amount, &BitcoinAmount::valueEdited, this, &SendRecipient::recordAmountEdit);
     connect(m_amount, &BitcoinAmount::amountChanged, this, &SendRecipient::requestValidation);
     connect(m_amount, &BitcoinAmount::inputChanged, this, &SendRecipient::requestValidation);
     if (m_wallet) {
-        connect(m_wallet, &WalletQmlModel::balanceChanged, this, &SendRecipient::requestValidation);
-        connect(m_wallet, &WalletQmlModel::balanceObservationChanged, this, &SendRecipient::requestValidation);
-        connect(m_wallet, &WalletQmlModel::sendFactsChanged, this, &SendRecipient::requestValidation);
+        connect(m_wallet, &WalletModel::balanceChanged, this, &SendRecipient::requestValidation);
+        connect(m_wallet, &WalletModel::balanceStatusChanged, this, &SendRecipient::requestValidation);
+        connect(m_wallet, &WalletModel::sendLimitsChanged, this, &SendRecipient::requestValidation);
     }
 }
 SendRecipient::~SendRecipient() { close(); }
 bool SendRecipient::inputLocked() const { return m_closed || (m_importing && m_importing->load()); }
-void SendRecipient::setOpening(std::shared_ptr<walletopening::Session> opening, presentation::Post post)
+void SendRecipient::setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post)
 {
     if (closed() || (m_opening && m_opening != opening) || m_query) return;
     m_opening = std::move(opening);
     const auto setup = ++m_setup_revision;
     const QPointer<SendRecipient> observer{this};
-    if (!post) post = presentation::QueuedPost();
+    if (!post) post = guithread::QueuedPost();
     if (!m_opening) return;
     const auto input = m_input;
-    auto retired = walletopening::RetainValues<Retired>(m_opening, [] { return std::make_unique<Retired>(); });
-    if (!retired) { m_addressError = tr("Recipient cleanup is unavailable."); return; }
-    m_retired = std::move(retired);
+    auto disposed = walletopening::RetainValues<Disposed>(m_opening, [] { return std::make_unique<Disposed>(); });
+    if (!disposed) { m_addressError = tr("Recipient cleanup is unavailable."); return; }
+    m_stopped = std::move(disposed);
     m_query = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const Snapshot>>>(
         [input, opening = m_opening] {
             Snapshot draft; bool amount_set, wallet, balance_known; CAmount balance; CFeeRate dust;
@@ -109,7 +109,7 @@ void SendRecipient::setOpening(std::shared_ptr<walletopening::Session> opening, 
             if (!value) throw std::runtime_error{"Recipient validation cleanup unavailable"};
             return std::shared_ptr<const Snapshot>{std::move(value)};
         }, [post = std::move(post), observer, setup] { post([observer, setup] { if (observer && observer->m_setup_revision == setup) observer->publishValidation(); }); },
-        m_opening->observationPost(execution::Lane::Domain));
+        m_opening->statusPost(execution::Queue::Domain));
     { std::lock_guard lock{input->mutex}; input->initialized = false; }
     requestValidation();
 }
@@ -117,14 +117,14 @@ void SendRecipient::close()
 {
     if (m_closed) return;
     m_closed = true; if (m_query) m_query->close();
-    if (auto retired = std::move(m_retired)) {
-        retired->input = std::move(m_input); retired->query = std::move(m_query); retired->validated = std::move(m_validated);
-        retired->address_error = std::move(m_addressError); retired->amount_error = std::move(m_amountError);
-        retired->label = std::move(m_label); retired->message = std::move(m_message);
-        retired->request_label = std::move(m_request_label); retired->request_address = std::move(m_request_address);
+    if (auto disposed = std::move(m_stopped)) {
+        disposed->input = std::move(m_input); disposed->query = std::move(m_query); disposed->validated = std::move(m_validated);
+        disposed->address_error = std::move(m_addressError); disposed->amount_error = std::move(m_amountError);
+        disposed->label = std::move(m_label); disposed->message = std::move(m_message);
+        disposed->request_label = std::move(m_request_label); disposed->request_address = std::move(m_request_address);
     }
 }
-void SendRecipient::retryPublications()
+void SendRecipient::retryUpdates()
 {
     if (closed()) return;
     const QPointer<SendRecipient> guard{this};
@@ -145,12 +145,12 @@ SendRecipient::Snapshot SendRecipient::draft() const
 }
 SendRecipient::Snapshot SendRecipient::editorDraft() const
 {
-    Snapshot value; value.token = m_identity; value.revision = m_revision; value.amount_intent_revision = m_amount_intent_revision; value.address = m_address->address();
+    Snapshot value; value.recipient_id = m_identity; value.revision = m_revision; value.amount_intent_revision = m_amount_intent_revision; value.address = m_address->address();
     value.label = m_label; value.message = m_message; value.request_label = m_request_label; value.request_address = m_request_address; value.payment_request = hasPaymentRequest();
     value.mode = m_amount_mode == AmountMode::Maximum ? senddraft::AmountMode::Maximum : senddraft::AmountMode::Fixed;
     value.amount_set = m_amount->isSet();
     value.validation_pending = validationPending();
-    value.amount = m_amount->satoshi(); value.input_acceptable = m_amount->inputAcceptable() && m_budget_error.isEmpty(); value.input_error = m_budget_error.isEmpty() ? m_amount->inputError() : m_budget_error;
+    value.amount = m_amount->satoshi(); value.input_acceptable = m_amount->inputAcceptable() && m_limit_error.isEmpty(); value.input_error = m_limit_error.isEmpty() ? m_amount->inputError() : m_limit_error;
     return value;
 }
 void SendRecipient::requestValidation()
@@ -194,12 +194,12 @@ void SendRecipient::publishValidation()
     if (value && value->revision != m_revision) return;
     if (!m_pending && value && m_validated && value->revision == m_validated->revision) return;
     m_pending = false; m_validated = value;
-    const bool provenance_changed = value && (m_request_address != value->request_address || m_request_label != value->request_label || m_message != value->message);
+    const bool source_changed = value && (m_request_address != value->request_address || m_request_label != value->request_label || m_message != value->message);
     if (value) { m_request_address = value->request_address; m_request_label = value->request_label; m_message = value->message; }
     m_addressError = value ? value->address_error : tr("Recipient validation could not be completed.");
     m_amountError = value ? value->amount_error : QString{};
     const QPointer<SendRecipient> guard{this};
-    if (provenance_changed) { Q_EMIT paymentRequestChanged(); if (!guard || closed()) return; Q_EMIT messageChanged(); if (!guard || closed()) return; }
+    if (source_changed) { Q_EMIT paymentRequestChanged(); if (!guard || closed()) return; Q_EMIT messageChanged(); if (!guard || closed()) return; }
     Q_EMIT addressErrorChanged(); if (!guard || closed()) return;
     Q_EMIT amountErrorChanged(); if (!guard || closed()) return;
     Q_EMIT draftChanged(); if (guard && !closed()) Q_EMIT isValidChanged();
@@ -218,41 +218,39 @@ bool SendRecipient::editPrivateNote(const QString& value)
 void SendRecipient::setLabel(const QString& label)
 {
     if (inputLocked()) return;
-    if (label.size() > senddraft::Limits::note) { m_budget_error = tr("Private note exceeds the 256-character limit."); const QPointer<SendRecipient> guard{this}; Q_EMIT inputIntentSubmitted(); if (guard && !inputLocked()) requestValidation(); return; }
-    const bool changed = !SameText(m_label, label), had_error = !m_budget_error.isEmpty();
-    m_budget_error.clear(); if (!changed && !had_error) return;
+    if (label.size() > senddraft::Limits::note) { m_limit_error = tr("Private note exceeds the 256-character limit."); const QPointer<SendRecipient> guard{this}; Q_EMIT inputEdited(); if (guard && !inputLocked()) requestValidation(); return; }
+    const bool changed = !SameText(m_label, label), had_error = !m_limit_error.isEmpty();
+    m_limit_error.clear(); if (!changed && !had_error) return;
     m_label = label; const QPointer<SendRecipient> guard{this};
-    if (!m_batching) Q_EMIT inputIntentSubmitted();
+    if (!m_batching) Q_EMIT inputEdited();
     if (!guard || inputLocked()) return;
     if (changed) Q_EMIT labelChanged();
     if (guard && !inputLocked()) requestValidation();
 }
 BitcoinAmount* SendRecipient::amount() const { return m_amount; }
-void SendRecipient::setAmount(const QString& amount) { if (!inputLocked()) m_amount->fromDisplay(amount); }
 QString SendRecipient::amountError() const { return m_amount->inputAcceptable() ? m_amountError : m_amount->inputError(); }
-void SendRecipient::setAmountError(const QString& error) { if (!closed() && m_amountError != error) { m_amountError = error; Q_EMIT amountErrorChanged(); } }
 QString SendRecipient::message() const { return m_message; }
 void SendRecipient::setMessage(const QString& message)
 {
     if (inputLocked()) return;
-    if (message.size() > senddraft::Limits::message) { m_budget_error = tr("Payment message exceeds the 2048-character limit."); requestValidation(); return; }
-    m_budget_error.clear(); if (SameText(m_message, message)) { requestValidation(); return; }
+    if (message.size() > senddraft::Limits::message) { m_limit_error = tr("Payment message exceeds the 2048-character limit."); requestValidation(); return; }
+    m_limit_error.clear(); if (SameText(m_message, message)) { requestValidation(); return; }
     m_message = message; const QPointer<SendRecipient> guard{this};
-    if (!m_batching) Q_EMIT inputIntentSubmitted();
+    if (!m_batching) Q_EMIT inputEdited();
     if (!guard || inputLocked()) return;
     Q_EMIT messageChanged();
     if (guard && !inputLocked()) requestValidation();
 }
 CAmount SendRecipient::cAmount() const { return m_amount->satoshi(); }
-void SendRecipient::captureAmountIntent()
+void SendRecipient::recordAmountEdit()
 {
     if (inputLocked()) return;
     ++m_amount_intent_revision;
-    if (!m_batching) Q_EMIT inputIntentSubmitted();
+    if (!m_batching) Q_EMIT inputEdited();
 }
 void SendRecipient::chooseFixedAmount()
 {
-    const QPointer<SendRecipient> guard{this}; captureAmountIntent();
+    const QPointer<SendRecipient> guard{this}; recordAmountEdit();
     if (guard && !closed()) requestValidation();
 }
 void SendRecipient::chooseMaximum()
@@ -269,7 +267,7 @@ void SendRecipient::clearImportedMetadata()
 {
     if (inputLocked()) return;
     m_request_address.clear(); m_request_label.clear(); m_message.clear();
-    const QPointer<SendRecipient> guard{this}; Q_EMIT inputIntentSubmitted();
+    const QPointer<SendRecipient> guard{this}; Q_EMIT inputEdited();
     if (!guard || inputLocked()) return;
     Q_EMIT paymentRequestChanged();
     if (!guard || inputLocked()) return;
@@ -282,11 +280,11 @@ void SendRecipient::applyPaymentRequest(const QString& address, const QString& p
 void SendRecipient::projectImportedPayment(const Snapshot& value, const QString& formatted_address,
                                           bool amount_changed, bool private_note_changed)
 {
-    if (closed() || value.token != m_identity) return;
+    if (closed() || value.recipient_id != m_identity) return;
     const QPointer<SendRecipient> guard{this};
     ++m_import_sequence;
     m_batching = true;
-    if (private_note_changed) m_budget_error.clear();
+    if (private_note_changed) m_limit_error.clear();
     m_request_address = value.request_address; m_request_label = value.request_label;
     m_message = value.message; m_label = value.label;
     m_amount_intent_revision = value.amount_intent_revision;
@@ -309,11 +307,11 @@ void SendRecipient::applyImportedPayment(const senddraft::PaymentRequest& reques
     if (request.label.size() > senddraft::Limits::note || request.message.size() > senddraft::Limits::message ||
         request.private_note.size() > senddraft::Limits::note || request.address.size() > 1024 ||
         (request.amount && !MoneyRange(*request.amount))) {
-        m_budget_error = tr("The payment request exceeds the Send draft input limits."); requestValidation(); return;
+        m_limit_error = tr("The payment request exceeds the Send draft input limits."); requestValidation(); return;
     }
     const QPointer<SendRecipient> guard{this};
     const auto sequence = ++m_import_sequence;
-    m_batching = true; m_budget_error.clear();
+    m_batching = true; m_limit_error.clear();
     if (request.amount) chooseFixedAmount();
     if (!guard || inputLocked() || m_import_sequence != sequence) return;
     const auto amount_intent = m_amount_intent_revision;
@@ -328,7 +326,7 @@ void SendRecipient::applyImportedPayment(const senddraft::PaymentRequest& reques
     if (request.amount && m_amount_intent_revision == amount_intent) m_amount->setSatoshi(*request.amount, BitcoinAmount::Origin::Model);
     if (!guard || inputLocked() || m_import_sequence != sequence) return;
     m_batching = false;
-    Q_EMIT inputIntentSubmitted(); if (!guard || inputLocked()) return;
+    Q_EMIT inputEdited(); if (!guard || inputLocked()) return;
     Q_EMIT paymentRequestChanged(); if (!guard || inputLocked()) return;
     Q_EMIT messageChanged(); if (!guard || inputLocked()) return;
     if (note_changed) Q_EMIT labelChanged();
@@ -348,14 +346,13 @@ void SendRecipient::applyParsedPaymentRequest(const QVariantMap& parsed, bool re
 void SendRecipient::clear()
 {
     if (inputLocked()) return;
-    m_request_address.clear(); m_request_label.clear(); m_label.clear(); m_message.clear(); m_budget_error.clear();
+    m_request_address.clear(); m_request_label.clear(); m_label.clear(); m_message.clear(); m_limit_error.clear();
     ++m_import_sequence; m_batching = true; const QPointer<SendRecipient> guard{this};
     m_address->setAddress("", 0); if (!guard || inputLocked()) return;
     m_amount->clear(); if (!guard || inputLocked()) return;
-    m_batching = false; Q_EMIT inputIntentSubmitted(); if (!guard || inputLocked()) return;
+    m_batching = false; Q_EMIT inputEdited(); if (!guard || inputLocked()) return;
     Q_EMIT paymentRequestChanged(); if (!guard || inputLocked()) return;
     Q_EMIT labelChanged(); if (!guard || inputLocked()) return;
     Q_EMIT messageChanged(); if (guard && !inputLocked()) requestValidation();
 }
-void SendRecipient::validateAddress() { requestValidation(); }
 bool SendRecipient::isValid() const { return !closed() && (!m_wallet || m_wallet->available()) && !validationPending() && m_validated && m_validated->revision == m_revision && m_validated->valid; }

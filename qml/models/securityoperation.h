@@ -21,7 +21,6 @@ class SecurityOperation : public QObject
     Q_PROPERTY(bool terminal READ terminal NOTIFY changed)
     Q_PROPERTY(bool outcomeKnown READ outcomeKnown NOTIFY changed)
     Q_PROPERTY(bool canSubmit READ canSubmit NOTIFY changed)
-    Q_PROPERTY(bool canCancel READ canSubmit NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
 public:
     enum class Kind { Encrypt, ChangePassphrase };

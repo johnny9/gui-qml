@@ -90,7 +90,7 @@ std::optional<bool> Sweeps(interfaces::Wallet& wallet, const CTransaction& trans
         if (!MoneyRange(available) || available < *selected) return {};
         return available == *selected;
     } catch (...) {
-        return {}; // A failed public observation is unknown, never a safe negative.
+        return {}; // A failed public status check is unknown, never a safe negative.
     }
 }
 

@@ -6,7 +6,7 @@
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/walletsession.h>
 #include <test/qt_test_registry.h>
-#include <qml/models/walletqmlmodel.h>
+#include <qml/models/walletmodel.h>
 #include <key_io.h>
 #include <util/string.h>
 #include <addresstype.h>
@@ -71,7 +71,7 @@ public:
     }
 };
 struct ManualCoins {
-    ManualStartupExecution commands, retirement;
+    ManualStartupExecution commands, cleanup_queue;
     std::shared_ptr<CoinWallet> wallet{std::make_shared<CoinWallet>()};
     std::shared_ptr<walletopening::Session> opening;
     std::deque<std::function<void()>> publications;
@@ -81,7 +81,7 @@ struct ManualCoins {
         opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
-            WalletSessionQueues(commands.executor(), retirement.executor()));
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor()));
         opening->start(wallet); commands.drain(); opening->take();
         model = std::make_unique<CoinsListModel>();
         model->setOpening(opening, [this](std::function<void()> turn) { publications.push_back(std::move(turn)); });
@@ -93,7 +93,7 @@ struct ManualCoins {
         stopAndDrain();
         opening.reset();
         commands.drain();
-        retirement.drain();
+        cleanup_queue.drain();
     }
     void stopAndDrain() {
         auto stopped = std::make_shared<bool>(false);
@@ -101,11 +101,11 @@ struct ManualCoins {
         // Releasing the last value on retirement can start the Core drain.
         do {
             commands.drain();
-            retirement.drain();
-        } while (!commands.quiescent() || !retirement.quiescent());
+            cleanup_queue.drain();
+        } while (!commands.quiescent() || !cleanup_queue.quiescent());
         QVERIFY(*stopped);
         QVERIFY(commands.quiescent());
-        QVERIFY(retirement.quiescent());
+        QVERIFY(cleanup_queue.quiescent());
     }
     bool publishOne() {
         if (publications.empty()) return false;
@@ -133,34 +133,34 @@ private Q_SLOTS:
         const COutPoint first{Txid::FromUint256(uint256::ONE), 0};
         const COutPoint second{Txid::FromUint256(uint256::ONE), 1};
         const COutPoint third{Txid::FromUint256(uint256::ONE), 2};
-        auto manual = session.apply(coinselection::Session::Intent::ChooseManual);
+        auto manual = session.apply(coinselection::Session::Action::ChooseManual);
         QVERIFY(manual.changed); QCOMPARE(manual.mode, coinselection::InputMode::Manual);
-        auto selected = session.apply(coinselection::Session::Intent::Select, first);
+        auto selected = session.apply(coinselection::Session::Action::Select, first);
         QVERIFY(selected.changed); QVERIFY(session.selection()->contains(first));
 
-        session.apply(coinselection::Session::Intent::Begin);
-        session.apply(coinselection::Session::Intent::Toggle, second);
+        session.apply(coinselection::Session::Action::Begin);
+        session.apply(coinselection::Session::Action::Toggle, second);
         QVERIFY(session.selection()->contains(first)); QVERIFY(session.selection()->contains(second));
-        auto canceled = session.apply(coinselection::Session::Intent::Cancel);
+        auto canceled = session.apply(coinselection::Session::Action::Cancel);
         QVERIFY(canceled.changed); QCOMPARE(session.selection()->size(), size_t{1});
         QVERIFY(session.selection()->contains(first));
 
-        QVERIFY(session.reconcileCatalog({first, second}));
-        const auto catalog_version = session.catalogVersion();
-        QVERIFY(session.reconcileCatalog({second}));
-        QCOMPARE(session.catalogVersion(), catalog_version + 1);
+        QVERIFY(session.recheckWalletList({first, second}));
+        const auto catalog_version = session.walletListVersion();
+        QVERIFY(session.recheckWalletList({second}));
+        QCOMPARE(session.walletListVersion(), catalog_version + 1);
         QVERIFY(session.selection()->contains(first));
         QVERIFY(session.missing().contains(first));
 
-        session.apply(coinselection::Session::Intent::Begin);
-        auto applied = session.apply(coinselection::Session::Intent::Apply);
+        session.apply(coinselection::Session::Action::Begin);
+        auto applied = session.apply(coinselection::Session::Action::Apply);
         QVERIFY(applied.changed);
         QVERIFY(session.selection()->empty());
         QVERIFY(session.missing().empty());
         QCOMPARE(session.inputMode(), coinselection::InputMode::Manual);
 
-        session.apply(coinselection::Session::Intent::Select, first);
-        session.apply(coinselection::Session::Intent::Select, second);
+        session.apply(coinselection::Session::Action::Select, first);
+        session.apply(coinselection::Session::Action::Select, second);
         session.toggleMark(first); session.toggleMark(second);
         session.toggleMark(); // A marked batch consumes its admission snapshot.
         session.toggleMark(third); // A concurrent user mark must survive completion.
@@ -171,7 +171,7 @@ private Q_SLOTS:
         QVERIFY(session.marks()->contains(second));
         QVERIFY(session.marks()->contains(third));
 
-        auto automatic = session.apply(coinselection::Session::Intent::ChooseAutomatic);
+        auto automatic = session.apply(coinselection::Session::Action::ChooseAutomatic);
         QVERIFY(automatic.changed); QCOMPARE(automatic.mode, coinselection::InputMode::Automatic);
         QVERIFY(session.selection()->empty());
     }
@@ -201,7 +201,7 @@ private Q_SLOTS:
             return std::make_shared<const coinselection::Session::Selection>(std::move(values));
         }};
         const COutPoint selected{Txid::FromUint256(uint256::ONE), 0};
-        QVERIFY(session.apply(coinselection::Session::Intent::Select, selected).changed);
+        QVERIFY(session.apply(coinselection::Session::Action::Select, selected).changed);
         const auto revision = session.revision();
 
         reject_next_retention = true;
@@ -236,14 +236,14 @@ private Q_SLOTS:
     {
         ManualCoins fixture{1}; auto& coins = *fixture.model;
         const auto id = coins.data(coins.index(0), CoinsListModel::CoinIdRole).toString();
-        const auto initial_revision = coins.selectionRevision();
+        const auto initial_revision = coins.selectionVersion();
         QVERIFY(coins.setManualInputSelection(true));
         QVERIFY(coins.selectionPending());
         QVERIFY(!coins.manualInputSelection()); // Admission does not publish the new policy.
-        QCOMPARE(coins.selectionRevision(), initial_revision);
+        QCOMPARE(coins.selectionVersion(), initial_revision);
         fixture.finish();
         QVERIFY(coins.manualInputSelection());
-        QCOMPARE(coins.selectionRevision(), initial_revision + 1);
+        QCOMPARE(coins.selectionVersion(), initial_revision + 1);
         QVERIFY(coins.selectionSnapshot()->empty());
 
         QVERIFY(coins.toggleCoinSelectionById(id)); fixture.finish();
@@ -252,7 +252,7 @@ private Q_SLOTS:
         coins.update(); fixture.finish();
         QVERIFY(coins.manualInputSelection());
         QCOMPARE(coins.selectedCoinsCount(), 1);
-        QVERIFY(coins.selectionReconciliationRequired());
+        QVERIFY(coins.selectionNeedsRefresh());
         QCOMPARE(coins.missingSelectedCoins(), 1);
         QVERIFY(coins.selectionSnapshot()->contains(COutPoint{Txid{}, 0}));
 
@@ -261,7 +261,7 @@ private Q_SLOTS:
         QVERIFY(coins.setManualInputSelection(false)); fixture.finish();
         QVERIFY(!coins.manualInputSelection());
         QCOMPARE(coins.selectedCoinsCount(), 0);
-        QVERIFY(!coins.selectionReconciliationRequired());
+        QVERIFY(!coins.selectionNeedsRefresh());
         QCOMPARE(coins.missingSelectedCoins(), 0);
     }
 
@@ -272,7 +272,7 @@ private Q_SLOTS:
         QVERIFY(coins.setManualInputSelection(true)); fixture.finish();
         QVERIFY(coins.toggleCoinSelectionById(id)); fixture.finish();
         fixture.wallet->clearCoins(); coins.update(); fixture.finish();
-        QVERIFY(coins.selectionReconciliationRequired());
+        QVERIFY(coins.selectionNeedsRefresh());
         QCOMPARE(coins.missingSelectedCoins(), 1);
 
         coins.beginSelection();
@@ -280,14 +280,14 @@ private Q_SLOTS:
         fixture.finish();
         QVERIFY(coins.manualInputSelection());
         QVERIFY(coins.selectionSnapshot()->empty());
-        QVERIFY(!coins.selectionReconciliationRequired());
+        QVERIFY(!coins.selectionNeedsRefresh());
     }
 
     void newerInventoryReconcilesCatalogBeforeAnOlderSelectionReadCanPublish()
     {
         ManualCoins fixture{0}; auto& coins = *fixture.model;
         QCOMPARE(coins.rowCount(), 0);
-        const auto original_revision = coins.selectionRevision();
+        const auto original_revision = coins.selectionVersion();
         const auto reads = fixture.wallet->read_calls.load();
         for (int i{0}; i < 3; ++i)
             fixture.wallet->add(i, 1000 + i, 1700000000 + i, 1, "new coin");
@@ -297,11 +297,11 @@ private Q_SLOTS:
         // Capture the newer inventory at the old selection epoch. The Manual
         // intent is ahead of its outcome on Domain, so that intent settles
         // before the snapshot is consumed. Keep the requested Core retry held.
-        QVERIFY(fixture.commands.step(execution::Lane::Core));
+        QVERIFY(fixture.commands.step(execution::Queue::Core));
         QCOMPARE(fixture.wallet->read_calls.load(), reads + 1);
         const auto domain_and_gui = [&] {
             for (int turn{0}; turn < 128; ++turn) {
-                bool progressed = fixture.commands.step(execution::Lane::Utility);
+                bool progressed = fixture.commands.step(execution::Queue::Utility);
                 while (fixture.publishOne()) progressed = true;
                 if (!progressed) return true;
             }
@@ -311,8 +311,8 @@ private Q_SLOTS:
         QCOMPARE(coins.rowCount(), 3);
         QVERIFY(coins.manualInputSelection());
         QVERIFY(!coins.selectionPending());
-        QCOMPARE(coins.selectionRevision(), original_revision + 1);
-        QVERIFY(fixture.commands.hasWork(execution::Lane::Core));
+        QCOMPARE(coins.selectionVersion(), original_revision + 1);
+        QVERIFY(fixture.commands.hasWork(execution::Queue::Core));
         QCOMPARE(fixture.commands.queuedCount(), size_t{1});
         QCOMPARE(fixture.wallet->read_calls.load(), reads + 1);
 
@@ -327,9 +327,9 @@ private Q_SLOTS:
         QCOMPARE(coins.selectionSnapshot()->size(), size_t{1});
         QVERIFY(coins.selectionSnapshot()->contains(original));
         QCOMPARE(coins.totalSelectedSatoshi(), qint64{1000});
-        QVERIFY(!coins.selectionReconciliationRequired());
+        QVERIFY(!coins.selectionNeedsRefresh());
         QCOMPARE(fixture.wallet->read_calls.load(), reads + 1);
-        QVERIFY(fixture.commands.hasWork(execution::Lane::Core));
+        QVERIFY(fixture.commands.hasWork(execution::Queue::Core));
         QCOMPARE(fixture.commands.queuedCount(), size_t{1});
         QVERIFY(fixture.wallet->lockCalls().empty());
     }
@@ -487,7 +487,7 @@ private Q_SLOTS:
         QCOMPARE(result.items[0].state, CoinsListModel::LockItemOutcome::State::AlreadyLocked);
         QVERIFY(fixture.wallet->lockCalls().empty());
         QCOMPARE(coins.markedCount(), 1); QVERIFY(coins.manualInputSelection());
-        QCOMPARE(coins.selectedCoinsCount(), 1); QVERIFY(coins.selectionReconciliationRequired());
+        QCOMPARE(coins.selectedCoinsCount(), 1); QVERIFY(coins.selectionNeedsRefresh());
         QVERIFY(coins.lockError().contains(QStringLiteral("already locked")));
     }
 
@@ -512,7 +512,7 @@ private Q_SLOTS:
         QVERIFY(turns >= 157);
         QVERIFY(!fixture.model->loading());
         QCOMPARE(fixture.model->totalSatoshi(), qint64{5000 * 1000 + 4999LL * 5000 / 2});
-        qInfo().nospace() << "R18 synthetic 5000-coin trace: worker_ns=" << worker_ns
+        qInfo().nospace() << "Synthetic 5000-coin trace: worker_ns=" << worker_ns
                          << " publication_turns=" << turns << " maximum_turn_ns=" << maximum_turn_ns
                          << " total_ns=" << total.nsecsElapsed();
     }
@@ -523,13 +523,13 @@ private Q_SLOTS:
             return std::make_shared<const coinselection::Session::Selection>(std::move(value));
         }};
         const COutPoint locked{Txid{}, 0}, untouched{Txid{}, 1}, temporary{Txid{}, 2};
-        session.apply(coinselection::Session::Intent::ChooseManual);
-        session.apply(coinselection::Session::Intent::Select, locked);
-        session.apply(coinselection::Session::Intent::Select, untouched);
-        session.apply(coinselection::Session::Intent::Begin);
-        session.apply(coinselection::Session::Intent::Select, temporary);
+        session.apply(coinselection::Session::Action::ChooseManual);
+        session.apply(coinselection::Session::Action::Select, locked);
+        session.apply(coinselection::Session::Action::Select, untouched);
+        session.apply(coinselection::Session::Action::Begin);
+        session.apply(coinselection::Session::Action::Select, temporary);
         QVERIFY(session.applyLockResults({locked}, {}));
-        session.apply(coinselection::Session::Intent::Cancel);
+        session.apply(coinselection::Session::Action::Cancel);
         QCOMPARE(*session.selection(), (coinselection::Session::Selection{untouched}));
         QCOMPARE(session.inputMode(), coinselection::InputMode::Manual);
     }
@@ -570,9 +570,9 @@ private Q_SLOTS:
         QVERIFY(coins.lockMarkedCoins(true));
         const auto operation = coins.lockOperation(); QVERIFY(operation);
         for (int turn{0}; fixture.commands.coreSubmissions() == calls && turn < 16; ++turn)
-            QVERIFY(fixture.commands.step(execution::Lane::Utility));
+            QVERIFY(fixture.commands.step(execution::Queue::Utility));
         QVERIFY(fixture.commands.coreSubmissions() > calls);
-        if (effect_completed) QVERIFY(fixture.commands.step(execution::Lane::Core));
+        if (effect_completed) QVERIFY(fixture.commands.step(execution::Queue::Core));
         // These are the production picker close semantics. Closing is not
         // cancellation of an already admitted lock operation.
         coins.cancelSelection();
@@ -669,7 +669,7 @@ private Q_SLOTS:
     }
     void selectionAndMarksUseSessionQueueWithSchedulerClosed()
     {
-        using execution::Lane;
+        using execution::Queue;
         ManualStartupExecution worker;
         const auto opening = MakeWalletSession(worker.executor(), [] {});
         std::deque<std::function<void()>> publications;
@@ -855,7 +855,7 @@ private Q_SLOTS:
         auto* coins=fixture.model.get();
         const auto id=coins->data(coins->index(0),CoinsListModel::CoinIdRole).toString();
         QVERIFY(coins->setCoinsLocked({id},true));
-        std::weak_ptr<const execution::OwnedCommand<CoinsListModel::LockOutcome>> completed;
+        std::weak_ptr<const execution::AsyncCommand<CoinsListModel::LockOutcome>> completed;
         {
             const auto owner=coins->lockOperation();QVERIFY(owner);completed=owner;
             fixture.finish();
@@ -878,8 +878,8 @@ private Q_SLOTS:
         QVERIFY(coins.setCoinsLocked(ids, true));
         const auto owner = coins.lockOperation(); QVERIFY(owner);
         QCOMPARE(fixture.wallet->lockCalls().size(), size_t{0});
-        QVERIFY(fixture.commands.step(execution::Lane::Utility));
-        QVERIFY(fixture.commands.step(execution::Lane::Core));
+        QVERIFY(fixture.commands.step(execution::Queue::Utility));
+        QVERIFY(fixture.commands.step(execution::Queue::Core));
         QCOMPARE(fixture.wallet->lockCalls().size(), size_t{32});
         fixture.model->close(); fixture.model.reset(); fixture.opening->close();
         fixture.commands.drain();
@@ -892,8 +892,8 @@ private Q_SLOTS:
         ManualCoins fixture{97}; auto& coins = *fixture.model;
         QStringList ids; for (int i = 0; i < coins.rowCount(); ++i) ids.push_back(coins.data(coins.index(i), CoinsListModel::CoinIdRole).toString());
         QVERIFY(coins.setCoinsLocked(ids, true)); const auto owner = coins.lockOperation();
-        while (fixture.commands.step(execution::Lane::Utility)) {}
-        QVERIFY(fixture.commands.step(execution::Lane::Core));
+        while (fixture.commands.step(execution::Queue::Utility)) {}
+        QVERIFY(fixture.commands.step(execution::Queue::Core));
         QCOMPARE(fixture.wallet->lockCalls().size(), size_t{32});
         fixture.commands.reject_core = true;
         fixture.finish();
@@ -905,7 +905,7 @@ private Q_SLOTS:
         auto wallet = std::make_unique<CoinWallet>();
         auto* source = wallet.get();
         wallet->add(0, 1000, 1700000000, 1, "First");
-        WalletQmlModel model{std::move(wallet)};
+        WalletModel model{std::move(wallet)};
         auto* coins = model.coinsListModel();
         QTRY_COMPARE(coins->coinCount(), 1);
         const auto id = coins->data(coins->index(0), CoinsListModel::CoinIdRole).toString();
@@ -931,7 +931,7 @@ private Q_SLOTS:
         QVERIFY(coins.toggleMarkById(id)); QVERIFY(coins.markError().isEmpty()); fixture.finish();
         QCOMPARE(coins.markedCount(), 1);
         // A closing wallet refuses each action, and each reports it in its own slot.
-        fixture.opening->retire(); fixture.commands.drain();
+        fixture.opening->dispose(); fixture.commands.drain();
         QVERIFY(!coins.clearMarks());
         QCOMPARE(coins.markError(), QStringLiteral("Coin marks could not be cleared. Try again."));
         QVERIFY(!coins.setCoinsLocked({id}, true));
@@ -945,7 +945,7 @@ private Q_SLOTS:
         auto* source = wallet.get();
         wallet->add(0, 1000, 1700000000, 1, "First");
         wallet->add(1, 2000, 1700000010, 2, "Second");
-        WalletQmlModel model{std::move(wallet)};
+        WalletModel model{std::move(wallet)};
         auto* coins = model.coinsListModel();
         QTRY_COMPARE(coins->coinCount(), 2);
         coins->setSortBy("amount");
@@ -965,7 +965,7 @@ private Q_SLOTS:
         QVERIFY(!coins->toggleCoinSelectionById(coin_id));
         QCOMPARE(coins->selectionError(), QStringLiteral("This coin is no longer available. Try again."));
         QTRY_COMPARE(coins->selectedCoinsCount(), 1);
-        QVERIFY(coins->selectionReconciliationRequired());
+        QVERIFY(coins->selectionNeedsRefresh());
         QVERIFY(coins->setCoinsLocked({coin_id}, true));
         const auto stale_lock = coins->lockOperation(); QVERIFY(stale_lock);
         QTRY_VERIFY(!coins->lockPending());
@@ -977,14 +977,14 @@ private Q_SLOTS:
         QVERIFY(source->lockCalls().empty());
         QVERIFY(coins->setManualInputSelection(false));
         QTRY_COMPARE(coins->selectedCoinsCount(), 0);
-        QVERIFY(!coins->selectionReconciliationRequired());
+        QVERIFY(!coins->selectionNeedsRefresh());
     }
 
     void filteringKeepsHiddenSelectionAndCancelRestoresInputs() {
         auto wallet = std::make_unique<CoinWallet>();
         wallet->add(0, 1000, 1700000000, 1, "Rent");
         wallet->add(1, 2000, 1700000010, 2, "Savings");
-        WalletQmlModel model{std::move(wallet)};
+        WalletModel model{std::move(wallet)};
         auto* coins = model.coinsListModel();
         QTRY_COMPARE(coins->coinCount(), 2);
         coins->setSortDescending(false);
@@ -1022,7 +1022,7 @@ private Q_SLOTS:
         wallet->add(0, 3000, 1700000000, 1, "Zulu");
         wallet->add(1, 1000, 1700000010, 1, "Zulu");
         wallet->add(2, 2000, 1700000020, 2, "Alpha");
-        WalletQmlModel model{std::move(wallet)};
+        WalletModel model{std::move(wallet)};
         auto* coins = model.coinsListModel();
         QTRY_COMPARE(coins->coinCount(), 3);
         coins->setGroupBy("date");

@@ -75,8 +75,8 @@ TestCase {
         const reasons = {
             "singleton": ["Theme", "SizeClass"],
             "not drawn by itself": ["AlertAction", "AppSettings", "MenuCommand", "AppFolderDialog",
-                "DesktopMenuActions", "DesktopNativeMenuBar", "TextEditMenu", "WalletSettingsPort",
-                "WalletCreationPort", "WalletCreationHost"],
+                "DesktopMenuActions", "DesktopNativeMenuBar", "TextEditMenu", "WalletSettingsPlaceholder",
+                "WalletCreationPlaceholder", "WalletCreationHost"],
             "base type or part of a shown control": ["BitcoinAmountDigit", "BitcoinAmountDigitBase",
                 "BitcoinAmountDisplayLabelBase", "LabeledField", "FieldBorderRings", "SurfaceGradientBorder",
                 "TransactionFlowRibbon", "BitcoinAmountColumn", "BitcoinAmountUnitGlyph", "MonospaceOutputRow",
@@ -92,11 +92,11 @@ TestCase {
                 "SendCoinSelection", "SendFeeSelection", "SendForm", "SendRecipientEditor", "ExternalSignerReviewActions",
                 "TransactionFlow", "WalletCreationModal", "WalletMigrationPopup", "WalletPassphrasePopup",
                 "BannedPeersPopup", "NodeFatalErrorPopup", "NodeInformationPopup", "NodeRuntimeDialog",
-                "NodeWarningsPopup", "OnboardingSettingsPopup", "WalletOperationWarnings", "WalletShellPage",
-                "DesktopRequestsBar", "EffectiveSettingRow", "ReceiveEditorCloseQuestion",
+                "NodeWarningsPopup", "OnboardingSettingsPopup", "WalletLifecycleOperationWarnings", "WalletShellPage",
+                "DesktopRequestsBar", "EffectiveSettingRow", "ReceiveEditorClosePrompt",
                 "ReceiveEditorFields", "ReceiveRequestEditorCard", "ReceiveRequestModal", "SavedRequestSharing",
                 "SendRecipientCard", "SettingsEditorBar", "TransactionEntriesList", "TransactionEntryPopup",
-                "WalletOperationDialog"]
+                "WalletLifecycleOperationDialog"]
         }
         const exemptions = {}
         for (const reason in reasons) {

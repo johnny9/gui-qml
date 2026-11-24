@@ -6,8 +6,8 @@
 #include <qml/asyncjoin.h>
 #include <qml/executor.h>
 #include <qml/util.h>
-#include <qml/ownedwork.h>
-#include <qml/guipresentation.h>
+#include <qml/taskledger.h>
+#include <qml/guithread.h>
 #include <qml/psbtdocument.h>
 #include <qml/retainedvalue.h>
 #include <limits>
@@ -100,12 +100,12 @@ bool PsbtQmlModel::IsMultisigPsbtInput(const PartiallySignedTransaction& documen
 
 struct PsbtQmlModel::OwnedQueues {
     std::shared_ptr<execution::Executor> executor{std::make_shared<execution::Executor>(execution::Executor::Config{})};
-    std::shared_ptr<execution::SerialQueue> core{std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Lane::Core))};
-    std::shared_ptr<execution::SerialQueue> utility{std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Lane::Utility))};
+    std::shared_ptr<execution::SerialQueue> core{std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Core))};
+    std::shared_ptr<execution::SerialQueue> utility{std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility))};
     std::shared_ptr<execution::ValueCleanupQueue> values{std::make_shared<execution::ValueCleanupQueue>(
-        std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Lane::Utility)))};
+        std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility)))};
 
-    void retire()
+    void dispose()
     {
         auto stopped = JoinThreadAfterDrain([executor = std::move(executor)] { executor->stopAndJoin(); },
             QCoreApplication::instance(), [] {});
@@ -126,7 +126,7 @@ PsbtQmlModel::PsbtQmlModel(bool wallet_expected, interfaces::Node* node, QObject
 PsbtQmlModel::~PsbtQmlModel()
 {
     close();
-    if (m_owned_queues) m_owned_queues->retire();
+    if (m_owned_queues) m_owned_queues->dispose();
 }
 
 void PsbtQmlModel::configureSession(std::shared_ptr<walletopening::Session> opening, psbtfee::Services services)
@@ -137,10 +137,9 @@ void PsbtQmlModel::configureSession(std::shared_ptr<walletopening::Session> open
 }
 void PsbtQmlModel::setFeeServices(psbtfee::Services services)
 {
-    // In-flight work retains its original services and Native lifetime.
-    retireDocumentOwner();
+    closeDocumentOwner();
     m_services = std::move(services);
-    m_services.post=presentation::ReliablePost(std::move(m_services.post));
+    m_services.post=guithread::ReliablePost(std::move(m_services.post));
 }
 void PsbtQmlModel::ensureServices()
 {
@@ -155,39 +154,39 @@ void PsbtQmlModel::ensureServices()
         }
     }
     if (!m_services.post) {
-        m_bridge = presentation::MakeGuiObject();
+        m_bridge = guithread::MakeGuiObject();
         m_services.post = [bridge = m_bridge](std::function<void()> turn) {
             QMetaObject::invokeMethod(bridge.get(), std::move(turn), Qt::QueuedConnection);
         };
     }
     if (!m_document_owner) {
-        m_document_owner = RetainValue<psbtdocument::Owner>(m_services, m_opening,
-            [generation = m_generation] { return std::make_unique<psbtdocument::Owner>(generation); });
+        m_document_owner = RetainValue<psbtdocument::Store>(m_services, m_opening,
+            [generation = m_generation] { return std::make_unique<psbtdocument::Store>(generation); });
     }
 }
 void PsbtQmlModel::setNode(interfaces::Node* node)
 {
     if (m_node == node) return;
     m_node = node;
-    m_services.policy = {}; // A replacement Node needs a newly composed read port.
-    retireDocumentOwner();
+    m_services.policy = {}; // A replacement Node needs a newly composed read callback.
+    closeDocumentOwner();
     ++m_generation; // Late results from the old public Node context cannot publish.
     // Keep the immutable summary, but replace the query whose notifier owns
-    // the retired generation before admitting another page request.
-    retireSummaryQuery();
+    // the closed generation before starting another page request.
+    closeSummaryQuery();
     if (!busy() && m_snapshot && !m_closed) refreshState();
 }
 void PsbtQmlModel::close()
 {
     m_closed = true;
     m_phase = Phase::Closed;
-    retireDocumentOwner();
+    closeDocumentOwner();
     // Closing GUI delivery cannot hold the service drain hostage. Native work
-    // retains its own operation and bounded scalar receipt through its outcome.
+    // retains its own operation and bounded scalar result through its outcome.
     releaseSnapshot();
     releaseQuarantine();
     m_active.reset();
-    m_active_lease.reset();
+    m_active_hold.reset();
 }
 void PsbtQmlModel::detachWallet()
 {
@@ -195,7 +194,7 @@ void PsbtQmlModel::detachWallet()
     ++m_generation;
     Q_EMIT changed();
 }
-void PsbtQmlModel::retireSummaryQuery()
+void PsbtQmlModel::closeSummaryQuery()
 {
     ++m_summary_epoch;
     if (m_summary_query) m_summary_query->close();
@@ -205,29 +204,29 @@ void PsbtQmlModel::retireSummaryQuery()
 }
 void PsbtQmlModel::releaseSnapshot()
 {
-    retireSummaryQuery();
+    closeSummaryQuery();
     m_snapshot.reset();
     m_summary_window.clear();
     m_summary_offset = 0;
     m_summary_size = 128;
     m_summary_request_id = 0;
     m_summary_error.clear();
-    m_snapshot_lease.reset();
+    m_snapshot_hold.reset();
 }
 void PsbtQmlModel::releaseQuarantine()
 {
     m_quarantined_document.reset();
-    m_quarantine_lease.reset();
+    m_quarantine_hold.reset();
     m_quarantined_operation = m_quarantined_generation = 0;
 }
-void PsbtQmlModel::retireDocumentOwner()
+void PsbtQmlModel::closeDocumentOwner()
 {
     if (m_document_owner) m_document_owner->withdraw();
     m_document_owner.reset();
 }
 void PsbtQmlModel::clear()
 {
-    retireDocumentOwner();
+    closeDocumentOwner();
     releaseQuarantine();
     ++m_generation;
     releaseSnapshot();
@@ -238,7 +237,7 @@ void PsbtQmlModel::clear()
 }
 void PsbtQmlModel::setError(const QString& error)
 {
-    retireDocumentOwner();
+    closeDocumentOwner();
     releaseQuarantine();
     ++m_generation;
     releaseSnapshot();
@@ -250,11 +249,11 @@ void PsbtQmlModel::setError(const QString& error)
 }
 void PsbtQmlModel::setMatchedTxid(const QString& txid) { m_matched_txid = txid; Q_EMIT changed(); }
 QString PsbtQmlModel::error() const {
-    if (m_closed && m_receipt) { std::lock_guard lock{m_receipt->mutex}; if (m_receipt->ready) return m_receipt->error; }
+    if (m_closed && m_action_status) { std::lock_guard lock{m_action_status->mutex}; if (m_action_status->ready) return m_action_status->error; }
     return m_error;
 }
-bool PsbtQmlModel::submitted() const { if (!m_submission_receipt) return m_submitted; std::lock_guard lock{m_submission_receipt->mutex}; return m_submission_receipt->ready && m_submission_receipt->submitted; }
-QString PsbtQmlModel::submittedTxid() const { if (!m_submission_receipt) return m_submitted_txid; std::lock_guard lock{m_submission_receipt->mutex}; return m_submission_receipt->ready ? m_submission_receipt->txid : m_submitted_txid; }
+bool PsbtQmlModel::submitted() const { if (!m_submission_status) return m_submitted; std::lock_guard lock{m_submission_status->mutex}; return m_submission_status->ready && m_submission_status->submitted; }
+QString PsbtQmlModel::submittedTxid() const { if (!m_submission_status) return m_submitted_txid; std::lock_guard lock{m_submission_status->mutex}; return m_submission_status->ready ? m_submission_status->txid : m_submitted_txid; }
 void PsbtQmlModel::prepareSummaryPaging()
 {
     m_summary_window = m_snapshot ? m_snapshot->initial_summary_page.rows : QStringList{};
@@ -285,7 +284,7 @@ void PsbtQmlModel::ensureSummaryQuery()
     execution::SnapshotQuery<psbtwork::SummaryPage>::Post submit;
     if (m_opening) {
         submit = [opening = m_opening](auto task) {
-            return opening->postDomainTask(std::move(task), execution::WorkClass::Observation);
+            return opening->postDomainTask(std::move(task), execution::WorkClass::Read);
         };
     } else if (m_services.utility) {
         submit = [utility = m_services.utility](auto task) { return PostTask(*utility, std::move(task), utility); };
@@ -351,11 +350,9 @@ quint64 PsbtQmlModel::requestLoadFromFile(const QString& path)
 {
     if (busy()) {
         if (m_active_kind != psbtwork::Kind::Load && m_active_kind != psbtwork::Kind::Inspect) return 0;
-        // A replaceable read may finish on its own original inputs. Its result
-        // is retired on Native/Domain and cannot publish into the new document.
-        m_active.reset(); m_active_lease.reset();
+        m_active.reset(); m_active_hold.reset();
     }
-    retireDocumentOwner();
+    closeDocumentOwner();
     releaseQuarantine();
     ++m_generation;
     releaseSnapshot();
@@ -363,7 +360,7 @@ quint64 PsbtQmlModel::requestLoadFromFile(const QString& path)
     return start(std::move(request));
 }
 quint64 PsbtQmlModel::requestSign() { psbtwork::Request request; request.kind = psbtwork::Kind::Sign; return start(std::move(request)); }
-QString PsbtQmlModel::unverifiedResultToken() const
+QString PsbtQmlModel::unverifiedResultId() const
 {
     if (m_closed || !m_quarantined_document || m_quarantined_generation != m_generation ||
         (m_opening && !m_opening->available())) return {};
@@ -398,23 +395,23 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
     if (request.kind == psbtwork::Kind::Sign && !canSign()) return 0;
     if (request.kind == psbtwork::Kind::Broadcast && !canBroadcast()) return 0;
     if (request.kind != psbtwork::Kind::Load && !loaded()) return 0;
-    const auto ticket = ++m_operation_id;
+    const auto operation_id = ++m_operation_id;
     if (m_wallet_expected && !m_opening) {
-        m_phase = Phase::Failed; m_error = tr("The wallet session is unavailable."); Q_EMIT changed(); return ticket;
+        m_phase = Phase::Failed; m_error = tr("The wallet session is unavailable."); Q_EMIT changed(); return operation_id;
     }
     const QPointer<PsbtQmlModel> observer{this};
     ensureServices();
-    if (!observer || m_closed) return ticket;
+    if (!observer || m_closed) return operation_id;
     if (!m_document_owner) {
-        m_phase = Phase::Failed; m_error = tr("PSBT result is unavailable."); Q_EMIT changed(); return ticket;
+        m_phase = Phase::Failed; m_error = tr("PSBT result is unavailable."); Q_EMIT changed(); return operation_id;
     }
     const auto generation = m_generation;
     // Reserve Native destruction before capturing document/assessment aliases.
-    // Even a rejected admission or a reentrant close must release them off GUI.
+    // Even a rejected start or a reentrant close must release them off GUI.
     const auto opening = m_opening;
     auto input = RetainValue<psbtwork::Request>(m_services, opening, [] { return std::make_unique<psbtwork::Request>(); });
-    if (!observer || m_closed || generation != m_generation) return ticket;
-    if (!input) { m_phase = Phase::Failed; m_error = tr("PSBT input is unavailable."); Q_EMIT changed(); return ticket; }
+    if (!observer || m_closed || generation != m_generation) return operation_id;
+    if (!input) { m_phase = Phase::Failed; m_error = tr("PSBT input is unavailable."); Q_EMIT changed(); return operation_id; }
     *input = std::move(request);
     if (m_snapshot) {
         if (!input->document) input->document = m_snapshot->document;
@@ -422,51 +419,51 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
         input->proof = m_snapshot->proof;
         input->approved_fee = m_snapshot->proof ? m_snapshot->proof->amount : std::nullopt;
     }
-    auto receipt = std::make_shared<Receipt>();
+    auto action_status = std::make_shared<ActionStatus>();
     auto operation_ref = std::make_shared<std::weak_ptr<Operation>>();
-    auto operation = std::make_shared<Operation>([post = m_services.post, observer, ticket, generation, receipt, operation_ref] {
+    auto operation = std::make_shared<Operation>([post = m_services.post, observer, operation_id, generation, action_status, operation_ref] {
         if (const auto operation = operation_ref->lock()) if (const auto result = operation->result()) {
-            if (result->value) receipt->record(*result->value);
+            if (result->value) action_status->record(*result->value);
             else {
                 psbtwork::Result failed;
                 failed.code = psbtwork::Error::Uncertain;
                 failed.error = tr("The PSBT action may not have finished. Check its status before trying again.");
-                receipt->record(failed);
+                action_status->record(failed);
             }
         }
-        post([observer, ticket, generation] { if (observer) observer->publish(ticket, generation); });
+        post([observer, operation_id, generation] { if (observer) observer->publish(operation_id, generation); });
     });
     *operation_ref = operation;
-    m_receipt = receipt;
-    if (input->kind == psbtwork::Kind::Broadcast) m_submission_receipt = receipt;
+    m_action_status = action_status;
+    if (input->kind == psbtwork::Kind::Broadcast) m_submission_status = action_status;
     {
         // Every action result retains Native destruction, including an accepted
         // raw transaction or a large clipboard value. Reserve before dispatch.
         auto held = RetainValue<std::shared_ptr<Operation>>(m_services, opening,
             [&operation] { return std::make_unique<std::shared_ptr<Operation>>(operation); });
-        if (!held) { m_phase = Phase::Failed; m_error = tr("PSBT result is unavailable."); Q_EMIT changed(); return ticket; }
-        m_active_lease = std::move(held);
+        if (!held) { m_phase = Phase::Failed; m_error = tr("PSBT result is unavailable."); Q_EMIT changed(); return operation_id; }
+        m_active_hold = std::move(held);
     }
     m_active = operation; m_active_generation = generation; m_active_kind = input->kind;
     psbtwork::Context context{m_services.lookup ? m_services.lookup : psbtfee::NodeLookup(m_node), psbtwork::NodeBroadcast(m_node)};
     context.policy = m_services.policy;
-    const auto consume = [owner = m_document_owner, ticket, kind = input->kind](auto done, auto failed) {
+    const auto consume = [owner = m_document_owner, operation_id, kind = input->kind](auto done, auto failed) {
         // Opening/Submit deliver Native outcomes on Domain. Analysis ownership
-        // is resolved there before OwnedCommand posts its GUI notification.
-        return [owner, ticket, kind, done = std::move(done), failed = std::move(failed)](psbtwork::Result result) mutable {
-            try { done(owner->consume(ticket, kind, std::move(result))); }
+        // is resolved there before AsyncCommand posts its GUI notification.
+        return [owner, operation_id, kind, done = std::move(done), failed = std::move(failed)](psbtwork::Result result) mutable {
+            try { done(owner->consume(operation_id, kind, std::move(result))); }
             catch (...) { failed(std::current_exception()); }
         };
     };
     execution::SubmitResult started;
     if (m_opening) {
-        const bool observation = input->kind == psbtwork::Kind::Load || input->kind == psbtwork::Kind::Inspect;
-        const auto action = observation ? nullptr : m_opening->startAction();
+        const bool read_only = input->kind == psbtwork::Kind::Load || input->kind == psbtwork::Kind::Inspect;
+        const auto action = read_only ? nullptr : m_opening->startAction();
         if (const auto utility = m_opening->utilityQueue(); input->kind == psbtwork::Kind::Load && utility) {
             started = operation->startWith([opening = m_opening, utility, input, context, consume](auto done, auto failed) {
                 auto analyzed = consume(std::move(done), failed);
                 const bool accepted = utility->post([opening, input, context, analyzed = std::move(analyzed), failed]() mutable {
-                    if (!opening->observationOpen()) {
+                    if (!opening->updatesOpen()) {
                         failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled}));
                         return;
                     }
@@ -490,11 +487,11 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
                 });
                 return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
             });
-        } else if (observation) started = operation->startWith([opening = m_opening, input, context,consume](auto done, auto failed) {
+        } else if (read_only) started = operation->startWith([opening = m_opening, input, context,consume](auto done, auto failed) {
             auto analyzed = consume(std::move(done), failed);
             return opening->read([input, context](interfaces::Wallet& wallet) {
                 return psbtwork::Execute(&wallet, std::move(*input), context);
-            }, std::move(analyzed), std::move(failed),execution::WorkClass::Observation);
+            }, std::move(analyzed), std::move(failed),execution::WorkClass::Read);
         });
         else if (action) started = operation->startWith([opening = m_opening, action, input, context,consume](auto done, auto failed) {
             auto analyzed = consume(std::move(done), failed);
@@ -530,21 +527,21 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
         });
     }
     if (!started) {
-        m_active.reset(); m_active_lease.reset();
-        m_phase = Phase::Failed; m_error = tr("The PSBT action could not start. Try again."); Q_EMIT changed(); return ticket;
+        m_active.reset(); m_active_hold.reset();
+        m_phase = Phase::Failed; m_error = tr("The PSBT action could not start. Try again."); Q_EMIT changed(); return operation_id;
     }
     m_error.clear(); m_phase = Phase::Pending;
     Q_EMIT changed();
-    return ticket;
+    return operation_id;
 }
 
-void PsbtQmlModel::retryPublication()
+void PsbtQmlModel::retryUpdate()
 {
     if (m_active) publish(m_operation_id, m_active_generation);
 }
-void PsbtQmlModel::publish(quint64 ticket, quint64 generation)
+void PsbtQmlModel::publish(quint64 operation_id, quint64 generation)
 {
-    if (!m_active || ticket != m_operation_id) return;
+    if (!m_active || operation_id != m_operation_id) return;
     auto outcome = m_active->result();
     if (!outcome) return;
     QString clipboard;
@@ -567,16 +564,16 @@ void PsbtQmlModel::publish(quint64 ticket, quint64 generation)
             if (result.quarantined_document) {
                 releaseQuarantine();
                 m_quarantined_document = result.quarantined_document;
-                m_quarantined_operation = ticket;
+                m_quarantined_operation = operation_id;
                 m_quarantined_generation = generation;
-                if (m_active_lease) m_quarantine_lease = std::move(m_active_lease);
+                if (m_active_hold) m_quarantine_hold = std::move(m_active_hold);
                 m_signing_blocked = true;
                 m_broadcast_blocked = true;
             }
             if (result.snapshot) {
                 releaseSnapshot();
                 m_snapshot = result.snapshot;
-                if (m_active_lease) m_snapshot_lease = std::move(m_active_lease);
+                if (m_active_hold) m_snapshot_hold = std::move(m_active_hold);
                 prepareSummaryPaging();
                 m_status = result.snapshot->status; m_error = result.snapshot->error;
                 if (m_active_kind == psbtwork::Kind::Load) { m_broadcast_blocked = false; m_signing_blocked = false; }
@@ -594,10 +591,10 @@ void PsbtQmlModel::publish(quint64 ticket, quint64 generation)
         } else m_phase = m_closed ? Phase::Closed : Phase::Stale;
     }
     // Release GUI aliases before activating native structural teardown.
-    outcome.reset(); m_active.reset(); m_active_lease.reset();
+    outcome.reset(); m_active.reset(); m_active_hold.reset();
     const QPointer<PsbtQmlModel> observer{this};
     if (!clipboard.isEmpty()) QGuiApplication::clipboard()->setText(clipboard);
     if (!observer) return;
     Q_EMIT changed();
-    if (observer) Q_EMIT finished(ticket, generation);
+    if (observer) Q_EMIT finished(operation_id, generation);
 }

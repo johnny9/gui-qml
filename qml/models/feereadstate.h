@@ -16,7 +16,7 @@ struct FeeReadRevision {
     auto operator<=>(const FeeReadRevision&) const = default;
 };
 
-/** Deterministic guards owned exclusively by the serial Domain lane.
+/** Deterministic guards owned exclusively by the serial Domain queue.
  * Native effects carry immutable inputs and return results; they never inspect
  * or mutate this decision state. */
 class FeeReadState

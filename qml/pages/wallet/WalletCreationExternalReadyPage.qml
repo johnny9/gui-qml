@@ -12,7 +12,7 @@ OnboardingView {
     objectName: "externalWalletCreatedPage"
     showNavigationBar: false
     usesSharedNavigation: true
-    property WalletOperationModel operation: null
+    property WalletLifecycleOperation operation: null
     signal done()
 
     title: ""
@@ -26,7 +26,7 @@ OnboardingView {
     secondaryButtonObjectName: "externalWalletCreatedDoneButton"
     onSecondaryClicked: root.done()
 
-    childView: WalletOperationWarnings { operation: root.operation }
+    childView: WalletLifecycleOperationWarnings { operation: root.operation }
 
     imageView: WalletSuccessBadge {
         objectName: "externalWalletSuccessBadge"

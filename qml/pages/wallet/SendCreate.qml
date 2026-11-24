@@ -15,7 +15,7 @@ PageStack {
     objectName: "sendPage"
     vertical: true
 
-    property WalletQmlModel wallet: null
+    property WalletModel wallet: null
     property SendRecipient recipient: wallet ? wallet.recipients.current : null
     // A preparation failure, until the draft changes or the page dismisses it.
     readonly property string prepareTransactionErrorText: draftController.preparationState === PreparationOperation.Stale
@@ -28,7 +28,7 @@ PageStack {
     readonly property bool manualCoinSelection: root.wallet !== null
         && root.wallet.coinsListModel !== null && root.wallet.coinsListModel.manualInputSelection
     readonly property bool externalSignerWallet: wallet !== null && wallet.hasExternalSigner
-    readonly property string recipientValidationError: wallet ? wallet.recipients.budgetError || wallet.recipients.validationError : ""
+    readonly property string recipientValidationError: wallet ? wallet.recipients.limitError || wallet.recipients.validationError : ""
     readonly property bool selectedInputsActive: wallet !== null
         && wallet.coinsListModel !== null
         && (wallet.coinsListModel.manualInputSelection || wallet.coinsListModel.selectedCoinsCount > 0)
@@ -47,7 +47,7 @@ PageStack {
     readonly property string formErrorText: wallet && wallet.fees && !wallet.fees.estimatePending && wallet.fees.errorText.length > 0
         ? wallet.fees.errorText : recipientValidationError.length > 0
         ? recipientValidationError
-        : (wallet && wallet.coinsListModel && wallet.coinsListModel.selectionReconciliationRequired
+        : (wallet && wallet.coinsListModel && wallet.coinsListModel.selectionNeedsRefresh
            ? qsTr("Some selected coins are no longer available. Choose Automatic inputs or update the selection.")
            : (feeBalanceErrorText.length > 0 ? feeBalanceErrorText : prepareTransactionErrorText))
 
@@ -102,13 +102,13 @@ PageStack {
         root.openWhileShown(sendPage.openPaymentRequestImport)
     }
 
-    function acceptDesktopImport(mailbox: DesktopIntentModel): bool {
+    function acceptDesktopImport(desktopRequests: DesktopRequestModel): bool {
         const imports = sendPage.imports
-        if (!mailbox || !imports.canAccept) return false
+        if (!desktopRequests || !imports.canAccept) return false
         // Taking the inspection can change the selection; the import then
         // belongs to no draft and is cancelled.
         const context = imports.context
-        return imports.acceptImport(mailbox.takeInspection(imports), context)
+        return imports.acceptImport(desktopRequests.takePendingRequest(imports), context)
     }
 
     function openPsbtFileImport() {
@@ -116,10 +116,10 @@ PageStack {
         root.openWhileShown(sendPage.openPsbtFileImport)
     }
 
-    // The draft owner stamps captured user intent. Validation echoes and
-    // automatic Maximum observations do not create another user revision.
-    readonly property string draftRevision: root.wallet ? root.wallet.recipients.revision : ""
-    onDraftRevisionChanged: if (sendPage && reviewSweepAlert) root.draftChanged()
+    // The draft owner stamps captured user edits. Validation echoes and
+    // automatic Maximum status updates do not create another user version.
+    readonly property string draftVersion: root.wallet ? root.wallet.recipients.version : ""
+    onDraftVersionChanged: if (sendPage && reviewSweepAlert) root.draftChanged()
 
     function draftChanged() {
         sendPage.imports.draftChanged()
@@ -189,8 +189,6 @@ PageStack {
             root.scheduleFeeEstimates()
         }
         function onTotalAmountChanged() {
-            // Only the bounded warning presentation follows this observation.
-            // A validation echo does not retire the original import intent.
             if (root.wallet && !root.wallet.maximumRecipient) draftController.cancelSweepConsent()
         }
         function onCurrentRecipientChanged() {
@@ -212,7 +210,7 @@ PageStack {
     Connections {
         target: root.wallet
         function onCurrentTransactionChanged() { draftController.cancelSweepConsent() }
-        // The form's own presentation follows the cleared draft.
+        // The form's own UI follows the cleared draft.
         function onSentDraftCleared() {
             sendPage.expandedRecipient = 0
             sendPage.imports.clearStatus()
@@ -250,14 +248,14 @@ PageStack {
 
         function handlePsbtImportResult(result) {
             sendOptionsPopup.close()
-            if (result === WalletQmlModel.WalletCanSign) {
+            if (result === WalletModel.WalletCanSign) {
                 root.openTransactionReview()
-            } else if (result === WalletQmlModel.WalletCannotSign || result === WalletQmlModel.ReviewPending) {
+            } else if (result === WalletModel.WalletCannotSign || result === WalletModel.ReviewPending) {
                 root.openTransactionReview()
-            } else if (result === WalletQmlModel.TransactionAlreadyKnown) {
+            } else if (result === WalletModel.TransactionAlreadyKnown) {
                 knownPsbtTxPopup.txid = root.wallet.importedPsbt.matchedTxid
                 knownPsbtTxPopup.open()
-            } else if (result === WalletQmlModel.PsbtUnsupported) {
+            } else if (result === WalletModel.PsbtUnsupported) {
                 unsupportedPsbtPopup.message = root.wallet.importedPsbt.error.length > 0
                     ? root.wallet.importedPsbt.error
                     : qsTr("This PSBT is not supported yet.")
@@ -329,7 +327,7 @@ PageStack {
                 }
             }
 
-            property WalletQmlModel reviewWallet: null
+            property WalletModel reviewWallet: null
             property bool importedReview: false
             // The completion page's actions. They run in the popup's context:
             // closing pops and destroys the completion page, so its own
@@ -469,9 +467,9 @@ PageStack {
         }
 
         // Payment request and PSBT imports into this wallet's draft.
-        readonly property SendImportModel imports: SendImportModel {
+        readonly property SendImportController imports: SendImportController {
             objectName: "sendImportModel"
-            target: WalletImportTarget { wallet: root.wallet; uri: BitcoinUri }
+            target: WalletSendImport { wallet: root.wallet; uri: BitcoinUri }
             active: root.visible
             clipboardText: Clipboard.currentText
             onReviewReady: root.openTransactionReview()
@@ -537,7 +535,7 @@ PageStack {
                 text: qsTr("Apply")
                 buttonObjectName: "sendUriImportApplyButton"
                 enabled: uriImportInput.text.trim().length > 0
-                onTriggered: sendPage.imports.importText(uriImportInput.text, SendImportModel.ManualEntry)
+                onTriggered: sendPage.imports.importText(uriImportInput.text, SendImportController.ManualEntry)
             }
         }
 
@@ -559,7 +557,7 @@ PageStack {
 
         property int expandedRecipient: root.wallet ? root.wallet.recipients.currentIndex - 1 : 0
         readonly property var currentEditor: {
-            const revision = root.wallet ? root.wallet.recipients.currentIndex : 0
+            const currentIndex = root.wallet ? root.wallet.recipients.currentIndex : 0
             const row = sendForm ? sendForm.recipientAt(expandedRecipient) : null
             return row ? row.editorItem : null
         }
@@ -729,7 +727,7 @@ PageStack {
                     Button {
                         objectName: "sendApplyDropUriButton"
                         visible: false
-                        onClicked: sendPage.imports.importText(dropUriInput.text, SendImportModel.DragAndDrop)
+                        onClicked: sendPage.imports.importText(dropUriInput.text, SendImportController.DragAndDrop)
                     }
 
                     // Exercises the DropArea hasUrls + file:// branch.
@@ -749,7 +747,7 @@ PageStack {
                             if (url.startsWith("file://")) {
                                 sendPage.imports.importFile(url)
                             } else {
-                                sendPage.imports.importText(url, SendImportModel.DragAndDrop)
+                                sendPage.imports.importText(url, SendImportController.DragAndDrop)
                             }
                         }
                     }

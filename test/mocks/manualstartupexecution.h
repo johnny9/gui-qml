@@ -20,45 +20,45 @@ class ManualStartupExecution
     mutable std::mutex m_mutex;
     std::deque<Turn> m_effects, m_outcomes, m_signer;
     size_t m_core_submissions{0};
-    execution::Executor m_executor{[this](execution::Lane lane, execution::UtilityWorker worker, Turn turn) {
+    execution::Executor m_executor{[this](execution::Queue queue_kind, execution::UtilityWorker worker, Turn turn) {
         std::lock_guard lock{m_mutex};
-        if (lane == execution::Lane::Core) {
+        if (queue_kind == execution::Queue::Core) {
             ++m_core_submissions;
             if (reject_core.exchange(false)) return false;
         } else if (reject_utility.exchange(false)) {
             return false;
         }
-        turns(lane, worker).push_back(std::move(turn));
+        turns(queue_kind, worker).push_back(std::move(turn));
         return true;
     }};
 
-    std::deque<Turn>& turns(execution::Lane lane, execution::UtilityWorker worker)
+    std::deque<Turn>& turns(execution::Queue queue_kind, execution::UtilityWorker worker)
     {
-        if (lane == execution::Lane::Utility && worker == execution::UtilityWorker::Signer) return m_signer;
-        return lane == execution::Lane::Core ? m_effects : m_outcomes;
+        if (queue_kind == execution::Queue::Utility && worker == execution::UtilityWorker::Signer) return m_signer;
+        return queue_kind == execution::Queue::Core ? m_effects : m_outcomes;
     }
 
 public:
     std::atomic_bool reject_core{false}, reject_utility{false};
-    execution::SerialQueue core = m_executor.makeQueue(execution::Lane::Core);
-    execution::SerialQueue outcomes = m_executor.makeQueue(execution::Lane::Utility);
+    execution::SerialQueue core = m_executor.makeQueue(execution::Queue::Core);
+    execution::SerialQueue outcomes = m_executor.makeQueue(execution::Queue::Utility);
 
     ~ManualStartupExecution() { drain(); }
 
     execution::Executor& executor() { return m_executor; }
 
-    std::function<void()> take(execution::Lane lane, execution::UtilityWorker worker = execution::UtilityWorker::IO)
+    std::function<void()> take(execution::Queue queue_kind, execution::UtilityWorker worker = execution::UtilityWorker::IO)
     {
         std::lock_guard lock{m_mutex};
-        auto& pending = turns(lane, worker);
+        auto& pending = turns(queue_kind, worker);
         if (pending.empty()) return {};
         auto turn = std::move(pending.front());
         pending.pop_front();
         return turn;
     }
-    bool step(execution::Lane lane, execution::UtilityWorker worker = execution::UtilityWorker::IO)
+    bool step(execution::Queue queue_kind, execution::UtilityWorker worker = execution::UtilityWorker::IO)
     {
-        auto turn = take(lane, worker);
+        auto turn = take(queue_kind, worker);
         if (!turn) return false;
         turn();
         return true;
@@ -66,7 +66,7 @@ public:
 
     void drain()
     {
-        while (step(execution::Lane::Core) || step(execution::Lane::Utility) || step(execution::Lane::Utility, execution::UtilityWorker::Signer)) {}
+        while (step(execution::Queue::Core) || step(execution::Queue::Utility) || step(execution::Queue::Utility, execution::UtilityWorker::Signer)) {}
     }
 
     size_t queuedCount() const
@@ -81,10 +81,10 @@ public:
         return m_core_submissions;
     }
 
-    bool hasWork(execution::Lane lane) const
+    bool hasWork(execution::Queue queue_kind) const
     {
         std::lock_guard lock{m_mutex};
-        return lane == execution::Lane::Core ? !m_effects.empty() : !m_outcomes.empty();
+        return queue_kind == execution::Queue::Core ? !m_effects.empty() : !m_outcomes.empty();
     }
     bool quiescent() const
     {

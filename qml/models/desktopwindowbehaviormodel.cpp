@@ -27,14 +27,14 @@ DesktopWindowBehaviorModel::DesktopWindowBehaviorModel(QObject* parent)
     : DesktopWindowBehaviorModel(DesktopPlatform(), {}, {}, parent) {}
 DesktopWindowBehaviorModel::DesktopWindowBehaviorModel(bool desktop_platform, QObject* parent)
     : DesktopWindowBehaviorModel(desktop_platform, {}, {}, parent) {}
-DesktopWindowBehaviorModel::DesktopWindowBehaviorModel(bool desktop_platform, presentation::Post post, Store store, QObject* parent,
+DesktopWindowBehaviorModel::DesktopWindowBehaviorModel(bool desktop_platform, guithread::Post post, Store store, QObject* parent,
                                                        std::shared_ptr<execution::SerialQueue> utility)
-    : QObject(parent), m_post(post ? std::move(post) : presentation::QueuedPost()), m_store(std::move(store)),
+    : QObject(parent), m_post(post ? std::move(post) : guithread::QueuedPost()), m_store(std::move(store)),
       m_utility(std::move(utility)), m_desktop_platform(desktop_platform)
 {
     if (!m_utility) {
         m_owned_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        m_utility = std::make_shared<execution::SerialQueue>(m_owned_executor->makeQueue(execution::Lane::Utility));
+        m_utility = std::make_shared<execution::SerialQueue>(m_owned_executor->makeQueue(execution::Queue::Utility));
     }
     const bool public_store = !m_store.read && !m_store.write && !m_store.write_fields;
     const auto identity=UiPreferencesNamespace::Capture();
@@ -119,7 +119,7 @@ bool DesktopWindowBehaviorModel::submit(Values values, bool load, unsigned field
         Q_EMIT settingsStateChanged(); return false;
     }
     const QPointer<DesktopWindowBehaviorModel> observer{this};
-    auto operation = std::make_shared<execution::OwnedCommand<Result>>(
+    auto operation = std::make_shared<execution::AsyncCommand<Result>>(
         [post = m_post, observer, id, load] {
             post([observer, id, load] { if (observer && !observer->m_stopping) observer->publish(id, load); });
         });
@@ -131,7 +131,7 @@ bool DesktopWindowBehaviorModel::submit(Values values, bool load, unsigned field
         else { store.write(values); actual = values; }
         return Result{actual, watch};
     };
-    const auto admitted = operation->startWith([&](auto done, auto failed) {
+    const auto started = operation->startWith([&](auto done, auto failed) {
         auto packet = execution::MakeTask(std::move(work), std::move(done), std::move(failed));
         const bool accepted = m_utility->post([packet = std::move(packet)] {
             packet->execute();
@@ -139,7 +139,7 @@ bool DesktopWindowBehaviorModel::submit(Values values, bool load, unsigned field
         });
         return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
     });
-    if (!admitted) {
+    if (!started) {
         m_error = tr("Desktop preferences could not be saved. Try again.");
         Q_EMIT settingsStateChanged();
         return false;

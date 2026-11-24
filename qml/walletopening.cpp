@@ -89,7 +89,7 @@ Session::Start Session::start(Source& source, std::unique_ptr<interfaces::Handle
     });
 }
 
-void Session::retireUnclaimed(Source& source, std::unique_ptr<interfaces::Handler>& unload_handler)
+void Session::cleanupUnclaimed(Source& source, std::unique_ptr<interfaces::Handler>& unload_handler)
 {
     struct UnclaimedWallet {
         Source source;
@@ -118,7 +118,7 @@ Session::Start Session::startWith(const std::function<void(Resources&)>& acquire
     {
         std::lock_guard lock{m_mutex};
         if (m_started) return {{{}, execution::Rejection::Invalid}, {}};
-        if (m_drained || m_closed->load()) return {{{}, execution::Rejection::Closed}, {}};
+        if (m_drained || !updatesOpen()) return {{{}, execution::Rejection::Closed}, {}};
         auto native = std::make_shared<Resources>();
         auto hold = m_native_cleanup->hold([self, native] {
             if (native->acquired) self->completeStop(self->cleanup(*native));
@@ -132,38 +132,46 @@ Session::Start Session::startWith(const std::function<void(Resources&)>& acquire
         m_started = true;
     }
     auto client = borrow();
-    const auto admitted = read([self](interfaces::Wallet& value) {
+    const auto started = read([self](interfaces::Wallet& value) {
         const auto weak = self->weak_from_this();
         auto& handlers = self->m_resources->handlers;
-        handlers.push_back(value.handleStatusChanged([weak] { if (const auto owner = weak.lock()) owner->ingress(0); }));
+        handlers.push_back(value.handleStatusChanged([weak] { if (const auto owner = weak.lock()) owner->enqueueEvent(0); }));
         handlers.push_back(value.handleAddressBookChanged([weak](const CTxDestination&, const std::string&, bool, wallet::AddressPurpose, ChangeType) {
-            if (const auto owner = weak.lock()) owner->ingress(1);
+            if (const auto owner = weak.lock()) owner->enqueueEvent(1);
         }));
         handlers.push_back(value.handleTransactionChanged([weak](const Txid& id, ChangeType change) {
-            if (const auto owner = weak.lock()) owner->ingress(2, id, change);
+            if (const auto owner = weak.lock()) owner->enqueueEvent(2, id, change);
         }));
-        handlers.push_back(value.handleCanGetAddressesChanged([weak] { if (const auto owner = weak.lock()) owner->ingress(0); }));
-        handlers.push_back(value.handleUnload([weak] { if (const auto owner = weak.lock()) owner->ingress(3); }));
-        // Ingress may have seen the only unload before this Session existed.
-        // Its retained observation closes the subscription-installation gap.
+        handlers.push_back(value.handleCanGetAddressesChanged([weak] { if (const auto owner = weak.lock()) owner->enqueueEvent(0); }));
+        handlers.push_back(value.handleUnload([weak] { if (const auto owner = weak.lock()) owner->enqueueEvent(3); }));
+        // Incoming may have seen the only unload before this Session existed.
+        // Its retained status check closes the subscription-installation gap.
         if (self->m_native_events.unloaded && self->m_native_events.unloaded->load()) {
-            self->ingress(3);
+            self->enqueueEvent(3);
             throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
         }
         return ReadMetadata(value, self->m_preferences);
     }, [self](Metadata metadata) { self->refreshed(std::move(metadata), {}); }, [self](std::exception_ptr) {
         { std::lock_guard lock{self->m_mutex}; self->m_refresh_pending = false; }
+        self->dispose();
         Update failed; failed.failed = true; self->publish(std::move(failed));
-        self->retire();
     });
-    if (!admitted) retire();
-    return {admitted, std::move(client)};
+    if (!started) {
+        { std::lock_guard lock{m_mutex}; m_refresh_pending = false; }
+        if (m_native_events.unloaded && m_native_events.unloaded->load()) {
+            enqueueEvent(3);
+        } else {
+            dispose();
+            Update failed; failed.failed = true; publish(std::move(failed));
+        }
+    }
+    return {started, std::move(client)};
 }
 
 std::shared_ptr<interfaces::Wallet> Session::borrow() const
 {
     std::lock_guard lock{m_mutex};
-    if (!observationOpen() || !m_resources || !m_resources->get()) return {};
+    if (!updatesOpen() || !m_resources || !m_resources->get()) return {};
     return {m_resources, m_resources->get()};
 }
 
@@ -174,7 +182,7 @@ void Session::close()
     m_source_epoch->closed.store(true);
 }
 
-bool Session::admitAction()
+bool Session::acceptAction()
 {
     std::lock_guard lock{m_mutex};
     if (!available()) return false;
@@ -189,7 +197,7 @@ bool Session::control(std::function<void()> effect)
 
 execution::SubmitResult Session::postDomain(std::function<void()> work, execution::WorkClass kind)
 {
-    if (kind == execution::WorkClass::Action ? !admitAction() : !available()) return {{}, execution::Rejection::Closed};
+    if (kind == execution::WorkClass::Action ? !acceptAction() : !available()) return {{}, execution::Rejection::Closed};
     const auto self = shared_from_this();
     auto run = [self, work = std::move(work), kind] {
         // Accepted command planning must consume its outcome even after close.
@@ -200,25 +208,25 @@ execution::SubmitResult Session::postDomain(std::function<void()> work, executio
 
 execution::SubmitResult Session::postDomainTask(std::shared_ptr<execution::Task> packet, execution::WorkClass)
 {
-    if (!observationOpen()) return {{}, execution::Rejection::Closed};
+    if (!updatesOpen()) return {{}, execution::Rejection::Closed};
     return PostUtility(*m_outcomes, [packet = std::move(packet)] {
         packet->execute();
         packet->deliver();
     });
 }
 
-std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> Session::observationPost(
-    execution::Lane lane)
+std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> Session::statusPost(
+    execution::Queue queue_kind)
 {
-    assert(lane == execution::Lane::Core || lane == execution::Lane::Domain);
-    return [self = shared_from_this(), lane](std::shared_ptr<execution::Task> packet) {
-        if (lane == execution::Lane::Domain) return self->postDomainTask(std::move(packet), execution::WorkClass::Observation);
-        if (!self->observationOpen()) return execution::SubmitResult{{}, execution::Rejection::Closed};
+    assert(queue_kind == execution::Queue::Core || queue_kind == execution::Queue::Domain);
+    return [self = shared_from_this(), queue_kind](std::shared_ptr<execution::Task> packet) {
+        if (queue_kind == execution::Queue::Domain) return self->postDomainTask(std::move(packet), execution::WorkClass::Read);
+        if (!self->updatesOpen()) return execution::SubmitResult{{}, execution::Rejection::Closed};
         return self->postCore(std::move(packet));
     };
 }
 
-execution::SubmitResult Session::retireValues(std::function<void()> work)
+execution::SubmitResult Session::cleanupValues(std::function<void()> work)
 {
     return PostUtility(*m_outcomes, std::move(work));
 }
@@ -226,13 +234,13 @@ execution::SubmitResult Session::retireValues(std::function<void()> work)
 std::shared_ptr<void> Session::holdValues(std::function<void()> cleanup)
 {
     // A rejected callback can release an action and reenter releaseWork().
-    // Keep its captures alive until the admission lock has been released.
-    auto retire = std::make_shared<Notify>(std::move(cleanup));
+    // Keep its captures alive until the start lock has been released.
+    auto dispose = std::make_shared<Notify>(std::move(cleanup));
     std::lock_guard lock{m_mutex};
     if (m_stop_requested) return {};
-    auto held = m_value_cleanup->hold([self = shared_from_this(), retire] {
-        try { (*retire)(); } catch (...) {}
-        *retire = {};
+    auto held = m_value_cleanup->hold([self = shared_from_this(), dispose] {
+        try { (*dispose)(); } catch (...) {}
+        *dispose = {};
         self->releaseWork();
     });
     if (held) ++m_work_references;
@@ -245,12 +253,12 @@ uint64_t Session::transactionRevision() const
     return m_transaction_revision;
 }
 
-std::function<bool()> Session::observationGuard() const
+std::function<bool()> Session::statusGuard() const
 {
     const auto epoch = m_source_epoch;
     const auto expected = epoch->value.load();
-    return [epoch, expected, admitted = available(), closed = m_closed, shutdown = m_shutdown_gate, unloaded = m_native_events.unloaded] {
-        return admitted && epoch->current(expected) && !closed->load() && (!shutdown || !shutdown->load()) && (!unloaded || !unloaded->load());
+    return [epoch, expected, started = available(), closed = m_closed, shutdown = m_shutdown_gate, unloaded = m_native_events.unloaded] {
+        return started && epoch->current(expected) && !closed->load() && (!shutdown || !shutdown->load()) && (!unloaded || !unloaded->load());
     };
 }
 
@@ -291,7 +299,7 @@ interfaces::Wallet& Session::nativeWallet() const
 
 execution::SubmitResult Session::postCore(std::shared_ptr<execution::Task> packet)
 {
-    // Reserve Utility delivery before admitting Core work. A rejected Core
+    // Reserve Utility delivery before starting Core work. A rejected Core
     // submission releases the reservation with no completed packet.
     return m_outcome_delivery->postWithOutcome(*m_core_queue, std::move(packet));
 }
@@ -314,7 +322,7 @@ void Session::onTransactions(Transactions consumer)
         if (m_latest) seed.transactions = m_latest->transactions;
     }
     // Covers an event between native subscription and consumer installation,
-    // including a Domain publication that had already copied the old consumer.
+    // including a Domain update that had already copied the old consumer.
     if (consumer && seed.transaction_revision && !postDomain([consumer = std::move(consumer), seed] {
         consumer(seed.transaction_revision, seed.transactions, true);
     })) {
@@ -337,7 +345,7 @@ void Session::requestClose()
     })) { Update failed; failed.failed = true; publish(std::move(failed)); }
 }
 
-void Session::answerClose(Question question, bool accept)
+void Session::answerClose(ClosePrompt question, bool accept)
 {
     const auto self = shared_from_this();
     if (!control([self, question = std::move(question), accept] {
@@ -348,15 +356,15 @@ void Session::answerClose(Question question, bool accept)
             answer = self->m_state.answer(question, self->m_consequences.load(), accept);
             if (answer == Answer::Close) self->m_closed->store(true);
         }
-        if (answer == Answer::Close) self->retire(true);
+        if (answer == Answer::Close) self->dispose(true);
         self->publishState();
     })) { Update failed; failed.failed = true; publish(std::move(failed)); }
 }
 
-void Session::retire(bool remove_wallet)
+void Session::dispose(bool remove_wallet)
 {
-    // Native ingress can report an unload while the facade still needs to
-    // stop its producers. The facade calls stop() after that handoff.
+    // Native incoming can report an unload while the model still needs to
+    // stop its producers. The model calls stop() after that transfer.
     std::lock_guard lock{m_mutex};
     m_closed->store(true);
     m_remove |= remove_wallet;
@@ -423,7 +431,6 @@ bool Session::cleanup(Resources& resources)
     bool remove;
     { std::lock_guard lock{m_mutex}; remove = m_remove; }
     try { if (auto* wallet = resources.get(); wallet && remove) wallet->remove(); } catch (...) { failed = true; }
-    // The original load observation records the removal before disconnecting.
     try { if (resources.unload_handler) resources.unload_handler->disconnect(); } catch (...) { failed = true; }
     resources.unload_handler.reset();
     resources.wallet.reset();
@@ -431,7 +438,7 @@ bool Session::cleanup(Resources& resources)
     return failed;
 }
 
-void Session::ingress(int kind, const Txid& txid, ChangeType change)
+void Session::enqueueEvent(int kind, const Txid& txid, ChangeType change)
 {
     m_source_epoch->advance();
     if (kind == 3) m_native_events.observeUnload();
@@ -441,12 +448,12 @@ void Session::ingress(int kind, const Txid& txid, ChangeType change)
         resources = m_resources;
     }
     if (kind == 3) {
-        retire();
+        dispose();
         Update closing; closing.unloaded = true; closing.phase = Phase::Closing;
         publish(std::move(closing));
         const auto self = shared_from_this();
         control([self] {
-            self->m_state.retire();
+            self->m_state.dispose();
             Update update; update.unloaded = true;
             update.phase = self->m_state.phase();
             self->publish(std::move(update));
@@ -454,12 +461,12 @@ void Session::ingress(int kind, const Txid& txid, ChangeType change)
         return;
     }
     if (!resources) {
-        if (available()) { retire(); Update failed; failed.failed = true; publish(std::move(failed)); }
+        if (available()) { dispose(); Update failed; failed.failed = true; publish(std::move(failed)); }
         return;
     }
     {
         std::lock_guard lock{m_mutex};
-        if (!observationOpen()) return;
+        if (!updatesOpen()) return;
         if (kind == 4) m_metadata_dirty = true;
         else if (kind == 0) m_pending.status = true;
         else if (kind == 1) m_pending.addresses = true;
@@ -478,7 +485,7 @@ void Session::scheduleRefresh()
     Update events;
     {
         std::lock_guard lock{m_mutex};
-        if (!observationOpen() || m_refresh_pending || m_clock() < m_retry_after) return;
+        if (!updatesOpen() || m_refresh_pending || m_clock() < m_retry_after) return;
         if (!m_metadata_dirty && !m_pending.status && !m_pending.addresses && !m_pending.rescan && m_pending.transactions.empty()) return;
         m_refresh_pending = true;
         events = std::exchange(m_pending, {});
@@ -486,10 +493,10 @@ void Session::scheduleRefresh()
     }
     const auto self = shared_from_this();
     const bool transactions = events.rescan || !events.transactions.empty();
-    const auto admitted = read([self](interfaces::Wallet& wallet) { return ReadMetadata(wallet, self->m_preferences); },
+    const auto started = read([self](interfaces::Wallet& wallet) { return ReadMetadata(wallet, self->m_preferences); },
         [self, events = std::move(events)](Metadata metadata) mutable { self->refreshed(std::move(metadata), std::move(events)); },
-        [self, transactions](std::exception_ptr) { self->refreshFailed(transactions); }, execution::WorkClass::Observation);
-    if (!admitted) refreshFailed(transactions);
+        [self, transactions](std::exception_ptr) { self->refreshFailed(transactions); }, execution::WorkClass::Read);
+    if (!started) refreshFailed(transactions);
 }
 
 void Session::refreshFailed(bool transactions)
@@ -497,10 +504,10 @@ void Session::refreshFailed(bool transactions)
     {
         std::lock_guard lock{m_mutex};
         m_refresh_pending = false;
-        if (!observationOpen()) return;
-        // Reconcile a failed/undelivered notice instead of dropping its
+        if (!updatesOpen()) return;
+        // Recheck a failed/undelivered notice instead of dropping its
         // consequences. Retry only after the bounded backoff, on a new notice
-        // or an explicit clock tick; never spin on admission failure.
+        // or an explicit clock tick; never spin on start failure.
         m_pending.status = m_pending.addresses = true;
         m_pending.rescan |= transactions;
         if (transactions) m_pending.transaction_revision = m_transaction_revision;
@@ -517,10 +524,10 @@ OutputType Session::preferredReceiveType(interfaces::Wallet& wallet) const
     return parsed ? *parsed : wallet.getDefaultAddressType();
 }
 
-execution::SubmitResult Session::setReceivePreference(std::string type, std::shared_ptr<const Action> original, std::function<void(bool)> done)
+execution::SubmitResult Session::setReceivePreference(std::string type, std::shared_ptr<const Action> action, std::function<void(bool)> done)
 {
     if (type != "bech32m" && type != "bech32" && type != "p2sh-segwit" && type != "legacy") return {{}, execution::Rejection::Invalid};
-    if (original && original->identity() != identity()) return {{}, execution::Rejection::Invalid};
+    if (action && action->identity() != identity()) return {{}, execution::Rejection::Invalid};
     const auto revision = ++m_preference_revision;
     const auto self = shared_from_this();
     const auto work = [self, type](interfaces::Wallet& wallet) {
@@ -543,7 +550,7 @@ execution::SubmitResult Session::setReceivePreference(std::string type, std::sha
         self->publish(std::move(update));
         try { if (done) done(false); } catch (...) { }
     };
-    const auto submitted = original ? perform(original, work, complete, failed)
+    const auto submitted = action ? perform(action, work, complete, failed)
                                     : read(work, complete, failed, execution::WorkClass::Action);
     if (!submitted) {
         Update update; update.preference_saved = false; update.preference_revision = revision;

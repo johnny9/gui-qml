@@ -10,7 +10,7 @@ import "../../controls"
 
 Page {
     id: root
-    property WalletQmlModel wallet: null
+    property WalletModel wallet: null
     property bool walletViewActive: true
     readonly property WalletReceiveModel receive: wallet ? wallet.receive : null
     // Without a loaded wallet there is nothing to receive into.
@@ -156,7 +156,7 @@ Page {
                     objectName: "receiveRetryAddressButton"
                     Layout.alignment: Qt.AlignLeft
                     text: qsTr("Retry address")
-                    visible: root.receive !== null && (root.receive.reservation.phase === ReceiveReservationModel.Failed || root.receive.reservation.phase === ReceiveReservationModel.Cancelled)
+                    visible: root.receive !== null && (root.receive.reservation.phase === AddressReservationModel.Failed || root.receive.reservation.phase === AddressReservationModel.Cancelled)
                     onClicked: root.receive.reservation.retry()
                 }
                 ReceiveRequestEditorCard {
@@ -198,10 +198,10 @@ Page {
         function onExistingRequestRequested(id) { if (root.visible && root.walletViewActive) createdRequest.openRequest(id) }
         function onRequestPersisted(result) {
             if (!root.visible || !root.walletViewActive || !result.requestSaved || !root.receive || !root.receive.editor || root.receive.editor.editorId !== result.editorId) return
-            const original = root.wallet
+            const wallet = root.wallet
             const owner = root.receive
             root.paymentRequestCreated()
-            if (root && root.wallet === original && root.receive === owner) createdRequest.openRequest(result.requestId)
+            if (root && root.wallet === wallet && root.receive === owner) createdRequest.openRequest(result.requestId)
         }
     }
     ReceiveRequestModal { id: createdRequest; wallet: root.wallet; contextActive: root.walletViewActive }

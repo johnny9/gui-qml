@@ -19,7 +19,7 @@
 #include <vector>
 
 namespace async_join_detail {
-struct ThreadJoinRegistry {
+struct ThreadJoinList {
     int pending_joins{0};
     std::vector<std::pair<QPointer<QObject>, std::function<void()>>> drain_callbacks;
 
@@ -34,32 +34,32 @@ struct ThreadJoinRegistry {
     }
 };
 
-inline ThreadJoinRegistry& GetRegistry()
+inline ThreadJoinList& GetJoinList()
 {
-    static ThreadJoinRegistry registry;
-    return registry;
+    static ThreadJoinList manager;
+    return manager;
 }
 }
 
 inline void WaitForThreadJoins(QObject* receiver, std::function<void()> done)
 {
     Q_ASSERT(QThread::currentThread() == QCoreApplication::instance()->thread());
-    auto& registry = async_join_detail::GetRegistry();
-    registry.drain_callbacks.emplace_back(receiver, std::move(done));
-    registry.notifyIfDrained();
+    auto& manager = async_join_detail::GetJoinList();
+    manager.drain_callbacks.emplace_back(receiver, std::move(done));
+    manager.notifyIfDrained();
 }
 
 inline void JoinThreadAsync(std::function<void()> join, QObject* receiver, std::function<void()> done)
 {
     Q_ASSERT(QThread::currentThread() == QCoreApplication::instance()->thread());
-    ++async_join_detail::GetRegistry().pending_joins;
+    ++async_join_detail::GetJoinList().pending_joins;
     std::thread([join = std::move(join), app = QCoreApplication::instance(),
                  receiver_guard = QPointer<QObject>{receiver}, done = std::move(done)]() mutable {
         join();
         QMetaObject::invokeMethod(app, [receiver_guard, done = std::move(done)] {
-            --async_join_detail::GetRegistry().pending_joins;
+            --async_join_detail::GetJoinList().pending_joins;
             if (receiver_guard) done();
-            async_join_detail::GetRegistry().notifyIfDrained();
+            async_join_detail::GetJoinList().notifyIfDrained();
         }, Qt::QueuedConnection);
     }).detach();
 }
@@ -82,15 +82,15 @@ inline void JoinThreadAsync(QThread* worker_thread, QObject* receiver, std::func
     Q_ASSERT(QThread::currentThread() == QCoreApplication::instance()->thread());
     worker_thread->setParent(nullptr);
     qDebug() << __func__ << ": Joining thread" << worker_thread;
-    ++async_join_detail::GetRegistry().pending_joins;
+    ++async_join_detail::GetJoinList().pending_joins;
     std::thread([worker_thread, app = QCoreApplication::instance(), receiver_guard = QPointer<QObject>{receiver}, done = std::move(done)]() mutable {
         if (!worker_thread->wait()) return;
         QMetaObject::invokeMethod(app, [worker_thread, receiver_guard, done = std::move(done)] {
             qDebug() << "JoinThreadAsync: Stopped thread" << worker_thread;
             delete worker_thread;
-            --async_join_detail::GetRegistry().pending_joins;
+            --async_join_detail::GetJoinList().pending_joins;
             if (receiver_guard) done();
-            async_join_detail::GetRegistry().notifyIfDrained();
+            async_join_detail::GetJoinList().notifyIfDrained();
         }, Qt::QueuedConnection);
     }).detach();
 }

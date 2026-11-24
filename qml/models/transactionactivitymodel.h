@@ -7,7 +7,7 @@
 
 #include <qml/models/transaction.h>
 #include <qml/models/activitysnapshot.h>
-#include <qml/models/activitystore.h>
+#include <qml/models/activityreader.h>
 #include <qml/walletopening.h>
 #include <qml/models/transactionactivity.h>
 
@@ -21,11 +21,11 @@
 
 #include <optional>
 
-class WalletQmlModel;
+class WalletModel;
 class ActivityDetailModel;
 Q_MOC_INCLUDE("qml/models/activitydetailmodel.h")
 namespace walletrequests { struct Snapshot; }
-namespace backup { struct InstallCoordinator; }
+namespace backup { struct FileGuard; }
 
 /** Virtualized views read one bounded, already-prepared entry at a time. */
 class ActivityValueListModel final : public QAbstractListModel
@@ -59,7 +59,6 @@ class TransactionActivityModel : public QAbstractListModel, public activityview:
     Q_INTERFACES(activityview::Source)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
     Q_PROPERTY(bool initialLoading READ initialLoading NOTIFY loadingChanged)
-    Q_PROPERTY(bool refreshing READ refreshing NOTIFY loadingChanged)
     Q_PROPERTY(QString loadError READ loadError NOTIFY loadingChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(int transactionCount READ transactionCount NOTIFY countChanged)
@@ -117,7 +116,7 @@ public:
         BlocksToMaturityRole,
         CanBumpRole,
         PaymentRequestCountRole,
-        PresentationLimitedRole,
+        PreviewLimitedRole,
     };
 
     struct Services {
@@ -125,8 +124,8 @@ public:
         std::function<void(std::chrono::milliseconds, std::function<void()>)> schedule_poll;
         std::function<void()> cancel_poll;
     };
-    explicit TransactionActivityModel(WalletQmlModel* wallet_model);
-    TransactionActivityModel(WalletQmlModel* wallet_model, Services services);
+    explicit TransactionActivityModel(WalletModel* wallet_model);
+    TransactionActivityModel(WalletModel* wallet_model, Services services);
     ~TransactionActivityModel() override;
     bool loading() const { return m_loading; }
     bool initialLoading() const { return m_loading && !m_published; }
@@ -165,7 +164,7 @@ public:
     Q_INVOKABLE QString paymentRequestUri(const QString& request_id) const;
     Q_INVOKABLE void reload();
     // Status reads are cached. A busy wallet never changes a row to failed.
-    Q_INVOKABLE void refreshStatuses();
+    void refreshStatuses();
     //! A detail model for one view; ActivityDetailController owns it for QML.
     ActivityDetailModel* createDetailView(QObject* owner);
     // Both getters use cached state. requestTransactionDetails resolves the
@@ -177,13 +176,13 @@ public:
     void stop();
     void close();
     activityexport::Files activityFiles() const override;
-    // Pure Domain projection shared by immutable activity consumers.
-    static activityview::Row presentationRow(const activityview::Row& row);
+    // Pure Domain snapshot shared by immutable activity consumers.
+    static activityview::Row displayRow(const activityview::Row& row);
 
 Q_SIGNALS:
     void loadingChanged();
     void snapshotChanged();
-    void copyFinished(quint64 ticket, bool copied, const QString& error);
+    void copyFinished(quint64 copy_id, bool copied, const QString& error);
     void entryDetailsChanged();
     void countChanged();
     // Full details can change without changing any high-level activity role
@@ -192,12 +191,12 @@ Q_SIGNALS:
 
 private:
     friend class ActivityDetailModel;
-    using Record = activitystore::Record;
+    using Record = activityreader::Record;
     using Row = QMap<int, QVariant>;
 
     void updateTransaction(const QString& txid, int change);
-    using Work = activitystore::Work;
-    using Snapshot = activitystore::Snapshot;
+    using Work = activityreader::Work;
+    using Snapshot = activityreader::Snapshot;
     struct DetailSource {
         std::shared_ptr<const Snapshot> core;
         std::shared_ptr<const walletrequests::Snapshot> requests;
@@ -213,9 +212,9 @@ private:
     static void prepareDetails(activityview::Snapshot& view, QVariantMap details, int unit, const Row& original_row);
     static QVariantMap buildDetails(const QString& txid, const Row& row, const Snapshot& snapshot,
                                    const std::shared_ptr<const walletrequests::Snapshot>& requests, int unit, bool full);
-    struct Owner;
+    struct State;
     struct Job;
-    struct Mailbox;
+    struct SharedState;
     static void planned(const std::shared_ptr<Job>& job);
     static void readCompleted(const std::shared_ptr<Job>& job);
     static void project(const std::shared_ptr<Job>& job);
@@ -226,19 +225,19 @@ private:
     void schedulePreview();
     bool publishDetailModels();
 
-    WalletQmlModel* const m_wallet_model;
+    WalletModel* const m_wallet_model;
     int m_display_unit{0};
     const std::shared_ptr<walletopening::Session> m_opening;
     Services m_services;
-    const std::shared_ptr<backup::InstallCoordinator> m_export_installs;
-    std::shared_ptr<Mailbox> m_mailbox;
+    const std::shared_ptr<backup::FileGuard> m_export_installs;
+    std::shared_ptr<SharedState> m_shared;
     std::shared_ptr<Job> m_active, m_entry_active;
-    quint64 m_entry_ticket{0};
+    quint64 m_entry_handle{0};
     QString m_entry_error;
     std::shared_ptr<const Snapshot> m_core_state;
-    activitystore::Revisions m_reader_revisions;
-    std::shared_ptr<void> m_core_lease;
-    quint64 m_projection_generation{0}, m_work_revision{0};
+    activityreader::Revisions m_reader_revisions;
+    std::shared_ptr<void> m_core_hold;
+    quint64 m_snapshot_generation{0}, m_work_revision{0};
     std::shared_ptr<const activityview::Hold> m_published;
     activityview::Tree m_root;
     QTimer m_timer, m_apply_timer;
@@ -253,13 +252,12 @@ private:
     ActivityValueListModel m_raw_lines{ActivityValueListModel::Kind::Raw, this};
     ActivityValueListModel m_entry_document{ActivityValueListModel::Kind::EntryDocument, this};
     bool m_details_loading{false};
-    quint64 m_copy_ticket{0};
+    quint64 m_copy_handle{0};
     Work m_pending;
     bool m_work_pending{false};
     std::shared_ptr<std::atomic_bool> m_cancelled{std::make_shared<std::atomic_bool>(false)};
     quint64 m_generation{0}, m_detail_generation{0};
     bool m_scheduled{false}, m_stopped{false}, m_loading{false}, m_poll_only{false}, m_in_model_update{false};
-    bool m_request_rebuild_pending{false};
     QString m_load_error;
 };
 

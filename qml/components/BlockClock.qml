@@ -17,7 +17,7 @@ Item {
     property real parentWidth: 600
     property real parentHeight: 600
     property bool showNetworkIndicator: true
-    // Backing models remain current while false; only presentation work stops.
+    // Backing models remain current while false; only UI work stops.
     property bool renderingActive: true
     property var nodeModelRef: typeof nodeModel !== "undefined" ? ApplicationModels.nodeModel : null
     property var chainModelRef: typeof chainModel !== "undefined" ? ApplicationModels.chainModel : null
@@ -27,7 +27,7 @@ Item {
         root.Window.window.visible &&
         root.Window.window.visibility !== Window.Hidden &&
         root.Window.window.visibility !== Window.Minimized
-    readonly property bool presentationActive: root.renderingActive && root.visible && root.windowVisible
+    readonly property bool displayActive: root.renderingActive && root.visible && root.windowVisible
 
     width: dial.width
     height: dial.height + (networkIndicator.visible ? networkIndicator.height + networkIndicator.anchors.topMargin : 0)
@@ -56,7 +56,7 @@ Item {
     BlockClockDial {
         id: dial
         objectName: "blockClockDial"
-        services: ApplicationModels.presentationServices
+        services: ApplicationModels.uiServices
         anchors.horizontalCenter: root.horizontalCenter
         scale: Theme.blockclocksize
         width: Math.max(0, Math.max(Math.min(200, Math.min(root.parentWidth - 30, root.parentHeight - 30)),
@@ -72,7 +72,7 @@ Item {
         backgroundColor: Theme.color.surface2
         timeTickColor: Theme.color.neutral5
         confirmationColors: Theme.color.confirmationColors
-        renderingActive: root.presentationActive
+        renderingActive: root.displayActive
         animateDial: Theme.motion.decorativeLoops
 
         Behavior on backgroundColor {
@@ -148,7 +148,7 @@ Item {
         SequentialAnimation {
             id: estimatingTime
             objectName: "blockClockEstimatingAnimation"
-            running: root.presentationActive && subText.estimating && Theme.motion.decorativeLoops
+            running: root.displayActive && subText.estimating && Theme.motion.decorativeLoops
             loops: Animation.Infinite
             ColorAnimation { target: subText; property: "color"; from: Theme.color.neutral4; to: Theme.color.neutral6; duration: 1000 }
             ColorAnimation { target: subText; property: "color"; from: Theme.color.neutral6; to: Theme.color.neutral4; duration: 1000 }
@@ -166,7 +166,7 @@ Item {
         indicatorDimensions: dial.width * (3/200)
         indicatorSpacing: dial.width / 40
         paused: root.paused || root.faulted
-        active: root.presentationActive
+        active: root.displayActive
     }
 
     NetworkIndicator {

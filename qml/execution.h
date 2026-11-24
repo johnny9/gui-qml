@@ -29,8 +29,8 @@ struct TaskId {
     auto operator<=>(const TaskId&) const = default;
 };
 enum class Rejection { None, Closed, Transport, Capacity, Invalid };
-enum class Lane { Domain, Core, Control, Cleanup, Priority, Rpc, Utility };
-enum class WorkClass { Action, Observation };
+enum class Queue { Domain, Core, Control, Cleanup, Priority, Rpc, Utility };
+enum class WorkClass { Action, Read };
 struct SubmitResult {
     TaskId id;
     Rejection rejection{Rejection::None};

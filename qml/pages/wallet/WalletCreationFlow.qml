@@ -15,15 +15,15 @@ Item {
     property bool modalView: false
     property bool onboardingEntry: false
     property bool waitForWalletDiscovery: false
-    property WalletOperationModel operation: null
+    property WalletLifecycleOperation operation: null
     readonly property bool creatingWallet: operation !== null && operation.busy
-    readonly property bool importingWallet: operation !== null && operation.kind === WalletOperationModel.Restore && !operation.terminal
-    readonly property bool completedWatchOnly: operation !== null && operation.creationKind === WalletOperationModel.WatchOnly
+    readonly property bool importingWallet: operation !== null && operation.kind === WalletLifecycleOperation.Restore && !operation.terminal
+    readonly property bool completedWatchOnly: operation !== null && operation.creationKind === WalletLifecycleOperation.WatchOnly
     readonly property bool completedEncrypted: operation !== null && operation.encrypted
     property bool readyPending: false
     // The wallet just created or imported. The completion pages act on it,
     // even if another wallet is selected meanwhile.
-    readonly property WalletQmlModel completedWallet: operation !== null ? operation.resultWallet : null
+    readonly property WalletModel completedWallet: operation !== null ? operation.resultWallet : null
     readonly property alias currentItem: pages.currentItem
     readonly property OnboardingView currentOnboardingPage: pages.currentItem as OnboardingView
     readonly property alias depth: pages.depth
@@ -32,7 +32,7 @@ Item {
     readonly property alias navigationBar: navigationBar
     readonly property bool walletDiscoveryReady: ApplicationModels.walletController.initialized
         && (!waitForWalletDiscovery || ApplicationModels.walletListModel.walletDirLoaded)
-    signal finished(bool openActivity, WalletQmlModel wallet)
+    signal finished(bool openActivity, WalletModel wallet)
 
     function showingCompletion() {
         const page = root.currentItem ? root.currentItem.objectName : ""
@@ -62,19 +62,19 @@ Item {
     function showOperationResult() {
         if (root.busy) return
         if (!root.operation || !root.operation.terminal || root.showingCompletion()) return
-        if (root.operation.phase === WalletOperationModel.Partial || root.operation.phase === WalletOperationModel.Uncertain) {
+        if (root.operation.phase === WalletLifecycleOperation.Partial || root.operation.phase === WalletLifecycleOperation.Uncertain) {
             if (!root.currentItem || root.currentItem.objectName !== "walletCreationOutcomePage") root.push(outcomePage, { "operation": root.operation }, StackView.Immediate)
             return
         }
-        if (root.operation.kind === WalletOperationModel.Restore) {
-            if (root.operation.phase === WalletOperationModel.Succeeded) root.push(importSuccess, { "operation": root.operation }, StackView.Immediate)
-            else if (root.operation.phase === WalletOperationModel.Failed || root.operation.phase === WalletOperationModel.Rejected) {
+        if (root.operation.kind === WalletLifecycleOperation.Restore) {
+            if (root.operation.phase === WalletLifecycleOperation.Succeeded) root.push(importSuccess, { "operation": root.operation }, StackView.Immediate)
+            else if (root.operation.phase === WalletLifecycleOperation.Failed || root.operation.phase === WalletLifecycleOperation.Rejected) {
                 if (!root.currentItem || root.currentItem.objectName !== "walletImportErrorPage") root.push(importError, { "operation": root.operation }, StackView.Immediate)
             }
             return
         }
-        if (root.operation.phase !== WalletOperationModel.Succeeded) return
-        if (root.operation.creationKind === WalletOperationModel.ExternalSigner) root.push(externalConfirm, { "operation": root.operation }, StackView.Immediate)
+        if (root.operation.phase !== WalletLifecycleOperation.Succeeded) return
+        if (root.operation.creationKind === WalletLifecycleOperation.ExternalSigner) root.push(externalConfirm, { "operation": root.operation }, StackView.Immediate)
         else root.showReady()
     }
 
@@ -109,15 +109,15 @@ Item {
     function importFile(path) {
         if (!path || root.importingWallet || root.showingCompletion()) return
         root.operation = ApplicationModels.walletController.creation.restoreLocalFile(path)
-        importPresentations.offer(root.operation)
+        importQueue.offer(root.operation)
         root.showOperationResult()
     }
 
-    WalletOperationPresentationModel { id: importPresentations; showTerminalResults: false }
+    WalletLifecycleQueueModel { id: importQueue; showTerminalResults: false }
     Repeater {
-        model: importPresentations
-        delegate: WalletOperationDialog {
-            presenter: importPresentations
+        model: importQueue
+        delegate: WalletLifecycleOperationDialog {
+            queue: importQueue
             showResult: false
             maximumWidth: Math.min(420, root.width - 40)
         }
@@ -136,7 +136,7 @@ Item {
         onAccepted: {
             if (selectedFile.toString().length > 0 && !root.importingWallet) {
                 root.operation = ApplicationModels.walletController.creation.restore(selectedFile)
-                importPresentations.offer(root.operation)
+                importQueue.offer(root.operation)
                 root.showOperationResult()
             }
         }
@@ -288,8 +288,8 @@ Item {
     Component {
         id: importSuccess
         WalletImportCompletePage {
-            id: originalImportResult
-            onDone: root.finished(originalImportResult.operation.canOpenResult, originalImportResult.operation.resultWallet)
+            id: importResult
+            onDone: root.finished(importResult.operation.canOpenResult, importResult.operation.resultWallet)
         }
     }
     Component {
@@ -306,8 +306,8 @@ Item {
     Component {
         id: externalConfirm
         WalletCreationExternalReadyPage {
-            id: originalExternalResult
-            onDone: root.finished(originalExternalResult.operation.canOpenResult, originalExternalResult.operation.resultWallet)
+            id: externalResult
+            onDone: root.finished(externalResult.operation.canOpenResult, externalResult.operation.resultWallet)
         }
     }
 }

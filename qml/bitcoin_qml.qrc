@@ -52,12 +52,12 @@
         <file>components/ReceiveRequestModal.qml</file>
         <file>components/ReceiveRequestEditorCard.qml</file>
         <file>components/ReceiveEditorFields.qml</file>
-        <file>components/ReceiveEditorCloseQuestion.qml</file>
+        <file>components/ReceiveEditorClosePrompt.qml</file>
         <file>components/SavedRequestSharing.qml</file>
         <file>components/OnboardingSettingsPopup.qml</file>
         <file>components/WalletCreationModal.qml</file>
         <file>components/WalletCreationHost.qml</file>
-        <file>components/WalletCreationPort.qml</file>
+        <file>components/WalletCreationPlaceholder.qml</file>
         <file>components/WalletSuccessBadge.qml</file>
         <file>components/PaymentRequestField.qml</file>
         <file>controls/SearchBar.qml</file>
@@ -76,7 +76,7 @@
         <file>components/TransactionFlowLayout.js</file>
         <file>controls/LabeledBitcoinAddressField.qml</file>
         <file>components/WalletMigrationPopup.qml</file>
-        <file>components/WalletOperationDialog.qml</file>
+        <file>components/WalletLifecycleOperationDialog.qml</file>
         <file>components/WalletPassphrasePopup.qml</file>
         <file>controls/AppFolderDialog.qml</file>
         <file>controls/CaretRightIcon.qml</file>
@@ -125,7 +125,7 @@
         <file>controls/PageHeading.qml</file>
         <file>controls/PageStack.qml</file>
         <file>controls/WalletShellPage.qml</file>
-        <file>controls/WalletSettingsPort.qml</file>
+        <file>controls/WalletSettingsPlaceholder.qml</file>
         <file>controls/PasswordTextField.qml</file>
         <file>controls/PopupPicker.qml</file>
         <file>controls/QRImage.qml</file>
@@ -150,7 +150,7 @@
         <file>controls/Theme.qml</file>
         <file>controls/utils.js</file>
         <file>controls/ValueRow.qml</file>
-        <file>controls/WalletOperationWarnings.qml</file>
+        <file>controls/WalletLifecycleOperationWarnings.qml</file>
         <file>components/WalletCreationTypeRow.qml</file>
         <file>pages/initerrormessage.qml</file>
         <file>pages/MainWindow.qml</file>

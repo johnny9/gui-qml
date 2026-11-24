@@ -623,7 +623,7 @@ TestCase {
         compare(clock.renderingActive, true)
         compare(clock.visible, true)
         compare(clock.windowVisible, true)
-        compare(clock.presentationActive, true)
+        compare(clock.displayActive, true)
         compare(clock.estimating, true)
         tryCompare(estimatingAnimation, "running", true)
 
@@ -652,13 +652,13 @@ TestCase {
         compare(dial.blockTimeFractions[2], 0.4)
 
         clock.visible = false
-        compare(clock.presentationActive, false)
+        compare(clock.displayActive, false)
         compare(dial.renderingActive, false)
         compare(peers.active, false)
         tryCompare(estimatingAnimation, "running", false)
 
         clock.visible = true
-        compare(clock.presentationActive, true)
+        compare(clock.displayActive, true)
         compare(dial.renderingActive, true)
         compare(peers.active, true)
         tryCompare(estimatingAnimation, "running", true)
@@ -725,25 +725,25 @@ TestCase {
         verify(miniDial !== null)
         verify(estimatingAnimation !== null)
         verify(peers !== null)
-        tryCompare(clock, "presentationActive", true)
-        tryCompare(miniClock, "presentationActive", true)
+        tryCompare(clock, "displayActive", true)
+        tryCompare(miniClock, "displayActive", true)
         compare(miniDial.renderingActive, true)
         tryCompare(estimatingAnimation, "running", true)
 
         presentationWindow.visible = false
-        tryCompare(clock, "presentationActive", false)
-        tryCompare(miniClock, "presentationActive", false)
+        tryCompare(clock, "displayActive", false)
+        tryCompare(miniClock, "displayActive", false)
         compare(dial.renderingActive, false)
         compare(miniDial.renderingActive, false)
-        compare(peers.presentationActive, false)
+        compare(peers.displayActive, false)
         tryCompare(estimatingAnimation, "running", false)
 
         presentationWindow.visible = true
-        tryCompare(clock, "presentationActive", true)
-        tryCompare(miniClock, "presentationActive", true)
+        tryCompare(clock, "displayActive", true)
+        tryCompare(miniClock, "displayActive", true)
         compare(dial.renderingActive, true)
         compare(miniDial.renderingActive, true)
-        compare(peers.presentationActive, true)
+        compare(peers.displayActive, true)
         tryCompare(estimatingAnimation, "running", true)
         presentationWindow.visible = false
     }

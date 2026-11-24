@@ -68,24 +68,22 @@ Result Execute(interfaces::Node& node, const Request& request)
     }
     return result;
 }
-Result Observe(interfaces::Node& node, Result original)
+Result Observe(interfaces::Node& node, Result result)
 {
     try {
         interfaces::Node::NodesStats stats;
-        if (!node.getNodesStats(stats)) { original.query_error = QObject::tr("Peer status could not be refreshed."); return original; }
-        original.observation_available = true; original.target_connected = Present(original.request, stats);
-        if (original.request.kind == Kind::Ban) {
-            const auto address = LookupHost(original.request.target.raw_address.toStdString(), false);
+        if (!node.getNodesStats(stats)) { result.query_error = QObject::tr("Peer status could not be refreshed."); return result; }
+        result.status_available = true; result.target_connected = Present(result.request, stats);
+        if (result.request.kind == Kind::Ban) {
+            const auto address = LookupHost(result.request.target.raw_address.toStdString(), false);
             banmap_t bans;
-            if (!address || !node.getBanned(bans)) { original.query_error = QObject::tr("The ban list could not be refreshed."); return original; }
-            original.ban_observation_available = true;
-            original.target_banned = std::any_of(bans.begin(), bans.end(), [&](const auto& entry) { return entry.first.Match(*address); });
+            if (!address || !node.getBanned(bans)) { result.query_error = QObject::tr("The ban list could not be refreshed."); return result; }
+            result.ban_status_available = true;
+            result.target_banned = std::any_of(bans.begin(), bans.end(), [&](const auto& entry) { return entry.first.Match(*address); });
         }
-        original.query_error.clear();
-        // Observation is not proof of this command's causality. Preserve the
-        // original unknown/partial receipt; there is no mutation retry here.
-    } catch (...) { original.query_error = QObject::tr("Peer status could not be refreshed."); }
-    return original;
+        result.query_error.clear();
+    } catch (...) { result.query_error = QObject::tr("Peer status could not be refreshed."); }
+    return result;
 }
 void Notify(const std::function<void()>& callback) { if (callback) { try { callback(); } catch (...) { } } }
 } // namespace
@@ -94,9 +92,9 @@ peercommands::Store::Store(interfaces::Node& node, std::function<void()> notify,
     : m_node(node), m_post_native(std::move(post_native)),
       m_notify(std::move(notify)) {}
 peercommands::Store::Snapshot peercommands::Store::snapshot() const { std::lock_guard lock{m_mutex}; return m_snapshot; }
-execution::SubmitResult peercommands::Store::submit(const std::shared_ptr<Operation>& operation) { return admit(operation, false); }
-execution::SubmitResult peercommands::Store::reconcile(const std::shared_ptr<Operation>& operation) { return admit(operation, true); }
-execution::SubmitResult peercommands::Store::admit(const std::shared_ptr<Operation>& operation, bool query)
+execution::SubmitResult peercommands::Store::submit(const std::shared_ptr<Operation>& operation) { return acceptWork(operation, false); }
+execution::SubmitResult peercommands::Store::recheck(const std::shared_ptr<Operation>& operation) { return acceptWork(operation, true); }
+execution::SubmitResult peercommands::Store::acceptWork(const std::shared_ptr<Operation>& operation, bool query)
 {
     if (!operation) return {{}, execution::Rejection::Invalid};
     {
@@ -122,13 +120,13 @@ execution::SubmitResult peercommands::Store::admit(const std::shared_ptr<Operati
         m_active = operation; m_snapshot.pending = true;
     }
     const std::weak_ptr<Operation> weak{operation};
-    auto command = std::make_shared<execution::OwnedCommand<Result>>([self = shared_from_this(), weak, query] {
-        if (auto original = weak.lock()) self->complete(original, query);
+    auto command = std::make_shared<execution::AsyncCommand<Result>>([self = shared_from_this(), weak, query] {
+        if (auto op = weak.lock()) self->complete(op, query);
     });
     { std::lock_guard lock{operation->mutex}; operation->command = command; operation->query_pending = query; }
-    const auto original = query ? operation->result() : std::optional<Result>{};
+    const auto prior = query ? operation->result() : std::optional<Result>{};
     const auto request = operation->request;
-    auto work = [node = &m_node, request, original, query] { return query ? Observe(*node, *original) : Execute(*node, request); };
+    auto work = [node = &m_node, request, prior, query] { return query ? Observe(*node, *prior) : Execute(*node, request); };
     const auto submitted = command->startWith([&](auto done, auto failed) {
         return m_post_native(execution::MakeTask(std::move(work), std::move(done), std::move(failed)));
     });
@@ -141,7 +139,7 @@ execution::SubmitResult peercommands::Store::admit(const std::shared_ptr<Operati
 }
 void peercommands::Store::complete(const std::shared_ptr<Operation>& operation, bool query)
 {
-    std::shared_ptr<execution::OwnedCommand<Result>> command;
+    std::shared_ptr<execution::AsyncCommand<Result>> command;
     { std::lock_guard lock{operation->mutex}; command = operation->command; }
     const auto completed = command ? command->result() : std::nullopt;
     if (!completed) return;

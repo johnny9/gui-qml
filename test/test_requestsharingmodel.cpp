@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/executor.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <test/mocks/receiveeditortest.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
@@ -13,9 +13,9 @@
 #include <QQmlContext>
 
 namespace {
-using execution::Lane;
+using execution::Queue;
 struct Fixture {
-    ReceiveEditorPorts ports;
+    ReceiveEditorCallbacks ports;
     std::unique_ptr<RequestSharingModel> context;
     Fixture() : context(std::make_unique<RequestSharingModel>(17, ports.sharing())) { context->setActive(true); ports.drain(); }
     ~Fixture() { context.reset(); ports.drain(); QVERIFY(ports.execution.quiescent()); }
@@ -26,9 +26,9 @@ struct Fixture {
     void toHeldWrite(RequestImageExportOperation& operation)
     {
         QVERIFY(operation.choose(QUrl::fromLocalFile("/controlled/request.png")));
-        while (ports.execution.step(Lane::Utility)) {}
-        QVERIFY(ports.execution.step(Lane::Core));
-        while (ports.execution.step(Lane::Utility)) {}
+        while (ports.execution.step(Queue::Utility)) {}
+        QVERIFY(ports.execution.step(Queue::Core));
+        while (ports.execution.step(Queue::Utility)) {}
         QCOMPARE(operation.phase(), RequestImageExportOperation::Writing); QCOMPARE(ports.file_writes, 0);
     }
 };
@@ -44,7 +44,7 @@ private Q_SLOTS:
     }
     void externallyRetainedOperationOutlivesItsSharingProjection()
     {
-        QFETCH(bool, delivered); ReceiveEditorPorts ports; QQmlEngine engine;
+        QFETCH(bool, delivered); ReceiveEditorCallbacks ports; QQmlEngine engine;
         auto context = std::make_unique<RequestSharingModel>(17, ports.sharing()); context->setActive(true); ports.drain();
         QQmlEngine::setObjectOwnership(context.get(), QQmlEngine::CppOwnership);
         QQmlEngine::setContextForObject(context.get(), engine.rootContext());
@@ -62,7 +62,7 @@ private Q_SLOTS:
     }
     void currentCopyOutcomeSurvivesAnIgnoredQmlReturnAndGarbageCollection()
     {
-        ReceiveEditorPorts ports; RequestSharingModel context{17, ports.sharing()}; context.setActive(true); ports.drain();
+        ReceiveEditorCallbacks ports; RequestSharingModel context{17, ports.sharing()}; context.setActive(true); ports.drain();
         QQmlEngine engine; QQmlEngine::setObjectOwnership(&context, QQmlEngine::CppOwnership);
         QQmlEngine::setContextForObject(&context, engine.rootContext());
         engine.globalObject().setProperty(QStringLiteral("sharing"), engine.newQObject(&context));
@@ -71,96 +71,96 @@ private Q_SLOTS:
         ports.drain(); QCOMPARE(ports.clipboard, 1); QVERIFY(context.lastOperation());
         QVERIFY(context.lastOperation()->result().performed);
         context.setActive(false); engine.collectGarbage(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        QVERIFY(context.lastOperation()); QVERIFY(context.lastOperation()->result().performed); context.retire(); ports.drain();
+        QVERIFY(context.lastOperation()); QVERIFY(context.lastOperation()->result().performed); context.close(); ports.drain();
     }
     void qrCopyRendersAndDeliversTheExactOriginalOwnedPayload()
     {
-        ReceiveEditorPorts ports; auto services = ports.sharing(); QStringList rendered;
+        ReceiveEditorCallbacks ports; auto services = ports.sharing(); QStringList rendered;
         services.render = [&rendered](const QString& payload) { rendered.push_back(payload); return requestshare::RenderQr(payload); };
         RequestSharingModel context{17, services}; context.setActive(true); ports.drain(); QVERIFY(context.canCopyQr());
-        auto operation = std::unique_ptr<ShareOperationModel>{context.copyQr()}; ports.drain();
+        auto operation = std::unique_ptr<ShareOperation>{context.copyQr()}; ports.drain();
         const QString expected{QStringLiteral("bitcoin:bcrt1q-original?amount=0.000001&message=original%20message")};
         QCOMPARE(rendered, QStringList({expected, expected})); QCOMPARE(ports.clipboard, 1);
         QVERIFY(operation->result().performed); QCOMPARE(ports.clipboard_image, context.image());
-        QVERIFY(ports.clipboard_image.width() > 1); context.retire(); ports.drain();
+        QVERIFY(ports.clipboard_image.width() > 1); context.close(); ports.drain();
     }
     void freshSavedPayloadCopiesOnlyAfterTheNativeGuiHandoff()
     {
         Fixture f; QVERIFY(f.context->canCopyUri());
-        auto operation = std::unique_ptr<ShareOperationModel>{f.context->copyUri()}; f.ports.execution.drain();
+        auto operation = std::unique_ptr<ShareOperation>{f.context->copyUri()}; f.ports.execution.drain();
         QCOMPARE(f.ports.clipboard, 0); QVERIFY(f.ports.execution.quiescent());
-        QCOMPARE(operation->phase(), ShareOperationModel::Authorizing); QVERIFY(!operation->result().admitted);
-        f.ports.publish(); QCOMPARE(f.ports.clipboard, 1); QCOMPARE(operation->phase(), ShareOperationModel::Completed);
-        QVERIFY(operation->result().admitted); QVERIFY(operation->result().performed);
+        QCOMPARE(operation->phase(), ShareOperation::Authorizing); QVERIFY(!operation->result().accepted);
+        f.ports.publish(); QCOMPARE(f.ports.clipboard, 1); QCOMPARE(operation->phase(), ShareOperation::Completed);
+        QVERIFY(operation->result().accepted); QVERIFY(operation->result().performed);
         QCOMPARE(f.ports.clipboard_text, QStringLiteral("bitcoin:bcrt1q-original?amount=0.000001&message=original%20message"));
     }
     void hiddenViewCannotDeliverAnAlreadyQueuedClipboardJob()
     {
-        Fixture f; auto operation = std::unique_ptr<ShareOperationModel>{f.context->copyUri()}; f.ports.execution.drain();
+        Fixture f; auto operation = std::unique_ptr<ShareOperation>{f.context->copyUri()}; f.ports.execution.drain();
         f.context->setActive(false); f.ports.publish();
-        QCOMPARE(f.ports.clipboard, 0); QVERIFY(operation->result().present); QVERIFY(!operation->result().admitted); QVERIFY(!operation->result().performed);
+        QCOMPARE(f.ports.clipboard, 0); QVERIFY(operation->result().present); QVERIFY(!operation->result().accepted); QVERIFY(!operation->result().performed);
     }
     void reactivatedViewDoesNotRevalidateItsOldGrant()
     {
-        Fixture f; auto operation = std::unique_ptr<ShareOperationModel>{f.context->copyQr()}; f.ports.execution.drain();
+        Fixture f; auto operation = std::unique_ptr<ShareOperation>{f.context->copyQr()}; f.ports.execution.drain();
         f.context->setActive(false); f.context->setActive(true); f.ports.drain();
         QCOMPARE(f.ports.clipboard, 0); QVERIFY(!operation->result().performed); QVERIFY(f.context->canCopyQr());
     }
     void twoViewsHaveIndependentPresentationInterest()
     {
         Fixture f; RequestSharingModel second{17, f.ports.sharing()}; second.setActive(true); f.ports.drain();
-        auto first = std::unique_ptr<ShareOperationModel>{f.context->copyUri()}; auto other = std::unique_ptr<ShareOperationModel>{second.copyUri()};
+        auto first = std::unique_ptr<ShareOperation>{f.context->copyUri()}; auto other = std::unique_ptr<ShareOperation>{second.copyUri()};
         f.ports.execution.drain(); f.context->setActive(false); f.ports.publish();
         QCOMPARE(f.ports.clipboard, 1); QVERIFY(!first->result().performed); QVERIFY(other->result().performed);
     }
     void nativeUseBeforeGuiPublicationFencesTheOriginalPayload()
     {
-        Fixture f; auto operation = std::unique_ptr<ShareOperationModel>{f.context->copyUri()}; f.ports.execution.drain();
+        Fixture f; auto operation = std::unique_ptr<ShareOperation>{f.context->copyUri()}; f.ports.execution.drain();
         f.ports.useSaved(17); f.ports.publish();
         QCOMPARE(f.ports.clipboard, 0); QVERIFY(!operation->result().performed); QVERIFY(!f.context->canCopyUri());
         f.context->refresh(); f.ports.drain(); QCOMPARE(f.context->error(), requestshare::Error::Used);
     }
     void changedRecordCannotBeSilentlyReboundAtPreparation()
     {
-        Fixture f; auto operation = std::unique_ptr<ShareOperationModel>{f.context->copyUri()};
+        Fixture f; auto operation = std::unique_ptr<ShareOperation>{f.context->copyUri()};
         ++f.ports.records.at(17).revision; f.ports.epoch->advance(); f.ports.drain();
         QCOMPARE(f.ports.clipboard, 0); QCOMPARE(operation->error(), requestshare::Error::Changed);
     }
     void firstInputRevocationPreventsCopyBeforeTheEditedProjectionArrives()
     {
-        ReceiveEditorPorts ports; PaymentRequestEditorModel editor{17, 2, false, ports.editors()}; ports.drain();
+        ReceiveEditorCallbacks ports; PaymentRequestEditorModel editor{17, 2, false, ports.editors()}; ports.drain();
         RequestSharingModel context{17, ports.sharing(), editor.sharingInputGuard()}; context.setActive(true); ports.drain();
         QVERIFY(context.canCopyUri()); editor.message()->edit("unpublished input"); QVERIFY(!context.canCopyUri());
-        auto operation = std::unique_ptr<ShareOperationModel>{context.copyUri()}; ports.drain();
-        QCOMPARE(ports.clipboard, 0); QVERIFY(!operation->result().performed); editor.retire(); context.retire(); ports.drain();
+        auto operation = std::unique_ptr<ShareOperation>{context.copyUri()}; ports.drain();
+        QCOMPARE(ports.clipboard, 0); QVERIFY(!operation->result().performed); editor.dispose(); context.close(); ports.drain();
     }
     void discardedInputCannotRearmAnOlderQueuedClipboardGrant()
     {
-        ReceiveEditorPorts ports; PaymentRequestEditorModel editor{17, 2, false, ports.editors()}; ports.drain();
+        ReceiveEditorCallbacks ports; PaymentRequestEditorModel editor{17, 2, false, ports.editors()}; ports.drain();
         RequestSharingModel context{17, ports.sharing(), editor.sharingInputGuard(), nullptr, editor.sharingInputEpoch()};
         context.setActive(true); ports.drain();
-        auto original = std::unique_ptr<ShareOperationModel>{context.copyUri()}; ports.execution.drain();
-        QCOMPARE(original->phase(), ShareOperationModel::Authorizing); QVERIFY(!ports.gui.empty());
+        auto original = std::unique_ptr<ShareOperation>{context.copyUri()}; ports.execution.drain();
+        QCOMPARE(original->phase(), ShareOperation::Authorizing); QVERIFY(!ports.gui.empty());
         // Hold only the final native GUI handoff; let independent presentation
         // notifications and the explicit edit/discard complete normally.
-        auto handoff = std::move(ports.gui.back()); ports.gui.pop_back();
+        auto callback = std::move(ports.gui.back()); ports.gui.pop_back();
         editor.message()->edit("temporary input"); ports.drain(); editor.discard(); ports.drain();
-        QVERIFY(!editor.dirty()); QVERIFY(context.canCopyUri()); handoff(); ports.publish();
+        QVERIFY(!editor.dirty()); QVERIFY(context.canCopyUri()); callback(); ports.publish();
         QCOMPARE(ports.clipboard, 0); QVERIFY(!original->result().performed);
-        auto successor = std::unique_ptr<ShareOperationModel>{context.copyUri()}; ports.drain();
+        auto successor = std::unique_ptr<ShareOperation>{context.copyUri()}; ports.drain();
         QCOMPARE(ports.clipboard, 1); QVERIFY(successor->result().performed);
-        editor.retire(); context.retire(); ports.drain();
+        editor.dispose(); context.close(); ports.drain();
     }
     void disappearingProjectionDoesNotKeepAnActionLeaseUntilGuiAcknowledgement()
     {
-        Fixture f; auto operation = std::unique_ptr<ShareOperationModel>{f.context->copyUri()}; f.ports.execution.drain();
+        Fixture f; auto operation = std::unique_ptr<ShareOperation>{f.context->copyUri()}; f.ports.execution.drain();
         QVERIFY(f.ports.execution.quiescent()); operation.reset(); f.ports.publish();
         QCOMPARE(f.ports.clipboard, 0); QVERIFY(f.ports.execution.quiescent());
     }
     void cancellationBeforePreparationHasAnExplicitNoEffectReceipt()
     {
-        Fixture f; auto operation = std::unique_ptr<ShareOperationModel>{f.context->copyUri()}; operation->cancel(); f.ports.drain();
-        QCOMPARE(operation->phase(), ShareOperationModel::Cancelled); QVERIFY(operation->result().outcomeKnown); QVERIFY(!operation->result().performed);
+        Fixture f; auto operation = std::unique_ptr<ShareOperation>{f.context->copyUri()}; operation->cancel(); f.ports.drain();
+        QCOMPARE(operation->phase(), ShareOperation::Cancelled); QVERIFY(operation->result().outcomeKnown); QVERIFY(!operation->result().performed);
         QCOMPARE(f.ports.clipboard, 0);
     }
     void clipboardRefusalAndUnknownRemainDifferentOutcomes_data()
@@ -171,19 +171,19 @@ private Q_SLOTS:
     void clipboardRefusalAndUnknownRemainDifferentOutcomes()
     {
         QFETCH(int, delivery); Fixture f; f.ports.delivery = static_cast<requestshare::Delivery>(delivery);
-        auto operation = std::unique_ptr<ShareOperationModel>{f.context->copyUri()}; f.ports.drain();
-        QVERIFY(operation->result().admitted); QVERIFY(!operation->result().performed);
+        auto operation = std::unique_ptr<ShareOperation>{f.context->copyUri()}; f.ports.drain();
+        QVERIFY(operation->result().accepted); QVERIFY(!operation->result().performed);
         QCOMPARE(operation->result().outcomeKnown, delivery != int(requestshare::Delivery::Unknown));
         f.context->refresh(); f.ports.drain(); QCOMPARE(f.ports.clipboard, 1); // Observation never replays the effect.
     }
     void unencodableQrDoesNotDisableUriCopyOrProduceABlankImage()
     {
-        ReceiveEditorPorts ports; auto services = ports.sharing(); services.render = [](const QString&) { return QImage{1, 1, QImage::Format_ARGB32}; };
+        ReceiveEditorCallbacks ports; auto services = ports.sharing(); services.render = [](const QString&) { return QImage{1, 1, QImage::Format_ARGB32}; };
         RequestSharingModel context{17, services}; context.setActive(true); ports.drain();
         QVERIFY(context.canCopyUri()); QVERIFY(!context.canCopyQr()); QVERIFY(context.image().isNull());
-        auto qr = std::unique_ptr<ShareOperationModel>{context.copyQr()}; ports.drain();
+        auto qr = std::unique_ptr<ShareOperation>{context.copyQr()}; ports.drain();
         QCOMPARE(qr->error(), requestshare::Error::QrEncoding); QCOMPARE(ports.clipboard, 0);
-        auto uri = std::unique_ptr<ShareOperationModel>{context.copyUri()}; ports.drain(); QVERIFY(uri->result().performed); QCOMPARE(ports.clipboard, 1);
+        auto uri = std::unique_ptr<ShareOperation>{context.copyUri()}; ports.drain(); QVERIFY(uri->result().performed); QCOMPARE(ports.clipboard, 1);
     }
     void qrRendererRejectsTheOriginal4250CharacterPayloadAndRecovers()
     {
@@ -195,7 +195,7 @@ private Q_SLOTS:
     }
     void viewAndSourceEpochExhaustionFailsClosed()
     {
-        auto view = std::make_shared<requestshare::View>(); view->token.store(UINT64_MAX);
+        auto view = std::make_shared<requestshare::View>(); view->view_id.store(UINT64_MAX);
         QVERIFY(!view->setActive(true)); QCOMPARE(view->interest.load(), requestshare::View::Interest::Closed);
         auto epoch = std::make_shared<ChangeCounter>(); epoch->value.store(UINT64_MAX); epoch->advance(); QVERIFY(epoch->closed.load());
     }
@@ -223,7 +223,7 @@ private Q_SLOTS:
     void paidSourceBeforeNativeInstallNeverWritesTheTarget()
     {
         Fixture f; auto operation = f.exportImage(); f.toHeldWrite(*operation); f.ports.useSaved(17); f.ports.drain();
-        QCOMPARE(operation->errorCode(), RequestImageExportError::Source); QVERIFY(!operation->result().admitted); QCOMPARE(f.ports.file_writes, 0);
+        QCOMPARE(operation->errorCode(), RequestImageExportError::Source); QVERIFY(!operation->result().accepted); QCOMPARE(f.ports.file_writes, 0);
     }
     void changedDestinationIsNotMisreportedAsSourceRevocation()
     {
@@ -238,7 +238,7 @@ private Q_SLOTS:
     }
     void writerWithoutAdmissionProofCannotClaimSuccessfulExport()
     {
-        ReceiveEditorPorts ports; auto services = ports.sharing(); auto files = std::make_shared<requestimageexport::Services>(*services.files);
+        ReceiveEditorCallbacks ports; auto services = ports.sharing(); auto files = std::make_shared<requestimageexport::Services>(*services.files);
         files->write = [](const auto&, bool, const auto&, const auto&) { return backup::WriteResult{}; }; services.files = files;
         RequestSharingModel context{17, services}; context.setActive(true); ports.drain();
         auto operation = QPointer<RequestImageExportOperation>{context.beginQrExport()}; ports.drain(); QVERIFY(operation->choosing());
@@ -248,15 +248,15 @@ private Q_SLOTS:
     }
     void writerThrowAfterAdmissionRetainsUnknownWithoutReplay()
     {
-        ReceiveEditorPorts ports; auto services = ports.sharing(); auto files = std::make_shared<requestimageexport::Services>(*services.files);
-        files->write = [&ports](const auto&, bool, const auto&, const std::shared_ptr<requestshare::Grant>& grant) -> backup::WriteResult {
-            if (!grant->admit()) return {backup::Error::Changed};
+        ReceiveEditorCallbacks ports; auto services = ports.sharing(); auto files = std::make_shared<requestimageexport::Services>(*services.files);
+        files->write = [&ports](const auto&, bool, const auto&, const std::shared_ptr<requestshare::Request>& share_request) -> backup::WriteResult {
+            if (!share_request->acceptWork()) return {backup::Error::Changed};
             ++ports.file_writes; throw std::runtime_error{"installation receipt lost"};
         }; services.files = files;
         RequestSharingModel context{17, services}; context.setActive(true); ports.drain();
         auto operation = QPointer<RequestImageExportOperation>{context.beginQrExport()}; ports.drain(); QVERIFY(operation->choosing());
         QVERIFY(operation->choose(QUrl::fromLocalFile("/controlled/unknown.png"))); ports.drain();
-        QCOMPARE(operation->phase(), RequestImageExportOperation::OutcomeUnknown); QVERIFY(operation->result().admitted); QVERIFY(!operation->result().outcomeKnown);
+        QCOMPARE(operation->phase(), RequestImageExportOperation::OutcomeUnknown); QVERIFY(operation->result().accepted); QVERIFY(!operation->result().outcomeKnown);
         QVERIFY(!operation->confirm()); context.refresh(); ports.drain(); QCOMPARE(ports.file_writes, 1);
     }
     void originalConsentCannotApproveADifferentOrCompletedTarget()
@@ -288,16 +288,16 @@ private Q_SLOTS:
     void realThreadCancellationAfterInstallAdmissionPreservesActualWrite()
     {
         const auto gui = QThread::currentThread();
-        QSemaphore admitted, release;
+        QSemaphore started, release;
         std::atomic_int writes{0};
         std::atomic<QThread*> writer_thread{nullptr};
         execution::Executor executor{execution::Executor::Config{}};
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility));
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
         const auto unblock = qScopeGuard([&] { release.release(); });
         auto view = std::make_shared<requestshare::View>();
         QVERIFY(view->setActive(true));
         requestshare::Services services;
-        services.post = presentation::QueuedPost();
+        services.post = guithread::QueuedPost();
         services.utility = utility;
         services.hold = [] { return std::make_shared<int>(); };
         const auto read = requestshare::WorkScope(services, /*retain=*/false);
@@ -310,15 +310,15 @@ private Q_SLOTS:
                 source.payload = "bitcoin:original";
                 source.current = [] { return true; };
                 return source;
-            }, std::move(done), {}, Lane::Domain);
+            }, std::move(done), {}, Queue::Domain);
         };
         services.render = [](const QString&) { QImage image{21, 21, QImage::Format_RGB32}; image.fill(Qt::black); return image; };
         auto files = std::make_shared<requestimageexport::Services>();
         files->inspect = [](const QUrl&) { return backup::Proposal{"/controlled/threaded.png", {}, false, false, backup::Error::None}; };
-        files->write = [&](const auto&, bool, const auto&, const std::shared_ptr<requestshare::Grant>& grant) {
+        files->write = [&](const auto&, bool, const auto&, const std::shared_ptr<requestshare::Request>& share_request) {
             writer_thread.store(QThread::currentThread());
-            if (!grant->admit()) return backup::WriteResult{backup::Error::Changed};
-            admitted.release();
+            if (!share_request->acceptWork()) return backup::WriteResult{backup::Error::Changed};
+            started.release();
             release.acquire();
             ++writes;
             return backup::WriteResult{};
@@ -327,12 +327,12 @@ private Q_SLOTS:
         auto operation = std::make_unique<RequestImageExportOperation>(17, services, view);
         QTRY_VERIFY(operation->choosing());
         QVERIFY(operation->choose(QUrl::fromLocalFile("/controlled/threaded.png")));
-        QVERIFY(admitted.tryAcquire(1, 5000));
+        QVERIFY(started.tryAcquire(1, 5000));
         operation->cancel();
         release.release();
         QTRY_COMPARE(operation->phase(), RequestImageExportOperation::Completed);
         QCOMPARE(writes.load(), 1);
-        QVERIFY(operation->result().admitted);
+        QVERIFY(operation->result().accepted);
         QVERIFY(operation->result().written);
         QVERIFY(writer_thread.load() != gui);
         operation.reset();

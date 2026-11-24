@@ -6,7 +6,7 @@
 #define BITCOIN_QML_MODELS_RPCCONSOLEMODEL_H
 
 #include <qml/executor.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/models/rpccommandexecutor.h>
 #include <qml/snapshotquery.h>
 
@@ -23,7 +23,7 @@ namespace interfaces {
 class Node;
 }
 
-struct RpcConsoleMailbox;
+struct RpcConsoleState;
 struct RpcConsoleDrainState;
 
 /**
@@ -82,8 +82,6 @@ private:
     qsizetype m_characters{0};
 };
 
-/** The factual result belongs to the accepted command, independently of the
- * observing view or its current output generation. No original input is stored. */
 struct RpcCommandResult {
     enum class Outcome { Succeeded, KnownError, NotStarted, Uncertain };
     quint64 command_id{0};
@@ -92,7 +90,7 @@ struct RpcCommandResult {
     Outcome outcome{Outcome::NotStarted};
     bool attempted{false};
 };
-using RpcCommandReceipt = execution::OwnedCommand<RpcCommandResult>;
+using RpcCommandHandle = execution::AsyncCommand<RpcCommandResult>;
 
 /**
  * Model for the RPC command console page.
@@ -123,9 +121,6 @@ class RpcConsoleModel : public QObject
     Q_PROPERTY(QString completionError READ completionError NOTIFY completionChanged)
     Q_PROPERTY(bool completionBusy READ completionBusy NOTIFY completionChanged)
     Q_PROPERTY(bool executing READ executing NOTIFY executingChanged)
-    Q_PROPERTY(quint64 commandId READ commandId NOTIFY executingChanged)
-    Q_PROPERTY(quint64 outputGeneration READ outputGeneration NOTIFY outputCleared)
-    Q_PROPERTY(QStringList availableCommands READ availableCommands NOTIFY availableCommandsChanged)
     Q_PROPERTY(RpcOutputListModel* outputModel READ outputModel CONSTANT)
     Q_PROPERTY(QColor requestColor MEMBER m_request_color)
     Q_PROPERTY(QColor replyColor   MEMBER m_reply_color)
@@ -141,7 +136,7 @@ public:
     Q_ENUM(MessageCategory)
 
     explicit RpcConsoleModel(interfaces::Node& node, QObject* parent = nullptr);
-    RpcConsoleModel(interfaces::Node& node, execution::Executor& executor, presentation::Post post, QObject* parent = nullptr);
+    RpcConsoleModel(interfaces::Node& node, execution::Executor& executor, guithread::Post post, QObject* parent = nullptr);
     ~RpcConsoleModel();
     void close();
     void beginShutdown();
@@ -154,7 +149,7 @@ public:
     bool executing() const { return m_executing; }
     quint64 commandId() const { return m_command_id; }
     quint64 outputGeneration() const { return m_output_generation; }
-    std::shared_ptr<const RpcCommandReceipt> commandReceipt() const { return m_command; }
+    std::shared_ptr<const RpcCommandHandle> commandStatus() const { return m_command; }
     static constexpr qsizetype kMaxInputCharacters = 65'536;
     QStringList availableCommands() const { return m_available_commands; }
     RpcOutputListModel* outputModel() { return &m_output_model; }
@@ -185,19 +180,17 @@ Q_SIGNALS:
     void drained();
     void executingChanged();
     void completionChanged();
-    void availableCommandsChanged();
-    void outputCleared();
 
 private Q_SLOTS:
     void onResultReady();
 
 private:
-    RpcConsoleModel(interfaces::Node& node, execution::Executor* executor, presentation::Post post, QObject* parent);
+    RpcConsoleModel(interfaces::Node& node, execution::Executor* executor, guithread::Post post, QObject* parent);
     void setExecuting(bool executing);
     bool submitCommandForContext(const QString& command, const RpcCommandContext& context);
     void finishDrain();
     void appendPendingRows();
-    void retireOutput(std::shared_ptr<const void> value);
+    void cleanupOutput(std::shared_ptr<const void> value);
 
     interfaces::Node& m_node;
     bool m_executing{false};
@@ -223,7 +216,7 @@ private:
     std::optional<RpcCommandContext> m_last_command_context{RpcCommandContext::ForNode()};
     RpcCommandContext m_command_context;
     quint64 m_next_command_id{0}, m_command_id{0}, m_command_generation{0}, m_output_generation{1};
-    std::shared_ptr<RpcCommandReceipt> m_command, m_stop_command;
+    std::shared_ptr<RpcCommandHandle> m_command, m_stop_command;
 
     bool m_stopping{false};
     bool m_shutdown_started{false};
@@ -231,7 +224,7 @@ private:
     bool m_drained{false};
     bool m_stop_pending{false};
     std::shared_ptr<execution::Executor> m_owned_executor;
-    std::shared_ptr<RpcConsoleMailbox> m_mailbox;
+    std::shared_ptr<RpcConsoleState> m_shared;
     std::shared_ptr<RpcConsoleDrainState> m_drain_state;
     QString m_completion_prefix, m_completion_error;
     QStringList m_completion_suggestions;

@@ -14,7 +14,7 @@
 #include <qml/bitcoinamount.h>
 #include <qml/models/sendrecipient.h>
 #include <qml/models/sendrecipientslistmodel.h>
-#include <qml/models/walletqmlmodeltransaction.h>
+#include <qml/models/transactionreviewmodel.h>
 #include <qml/retainedvalue.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/walletsession.h>
@@ -30,14 +30,14 @@ struct FrozenReview {
     std::deque<std::function<void()>> publications;
     std::shared_ptr<walletopening::Session> opening{MakeWalletSession(worker.executor(), [] {})};
 
-    std::unique_ptr<WalletQmlModelTransaction> create(walletreview::Snapshot snapshot)
+    std::unique_ptr<TransactionReviewModel> create(walletreview::Snapshot snapshot)
     {
         const bool accepted = worker.outcomes.post([&] {
-            snapshot.presentation = walletreview::FormatRecipients(snapshot.recipients, snapshot.display_unit);
+            snapshot.formatted = walletreview::FormatRecipients(snapshot.recipients, snapshot.display_unit);
         });
         if (!accepted) { QTest::qFail("Fixture preparation was rejected", __FILE__, __LINE__); return {}; }
         worker.drain();
-        return std::make_unique<WalletQmlModelTransaction>(snapshot, opening,
+        return std::make_unique<TransactionReviewModel>(snapshot, opening,
             [this](auto callback) { publications.push_back(std::move(callback)); });
     }
     void publishAll()
@@ -85,7 +85,7 @@ private Q_SLOTS:
         f.opening->cleanupQueue()->close();
         bool rejected{false};
         try {
-            auto review = std::make_unique<WalletQmlModelTransaction>(parent->snapshot, f.opening,
+            auto review = std::make_unique<TransactionReviewModel>(parent->snapshot, f.opening,
                 [&](auto callback) { f.publications.push_back(std::move(callback)); }, parent.get());
         } catch (const std::runtime_error& error) {
             rejected = true;
@@ -114,12 +114,12 @@ private Q_SLOTS:
         tx.vout.emplace_back(1000, CScript{});
         parent->snapshot.transaction = MakeTransactionRef(std::move(tx));
         const std::weak_ptr<const CTransaction> transaction = parent->snapshot.transaction;
-        QPointer<WalletQmlModelTransaction> review = new WalletQmlModelTransaction(parent->snapshot, f.opening,
-            [&](auto publication) { f.publications.push_back(std::move(publication)); }, parent.get());
+        QPointer<TransactionReviewModel> review = new TransactionReviewModel(parent->snapshot, f.opening,
+            [&](auto callback) { f.publications.push_back(std::move(callback)); }, parent.get());
         parent->snapshot.transaction.reset();
         QVERIFY(!transaction.expired());
         if (pending) {
-            connect(review.data(), &WalletQmlModelTransaction::presentationChanged, this, [&] { parent.reset(); });
+            connect(review.data(), &TransactionReviewModel::stateChanged, this, [&] { parent.reset(); });
             review->setDisplayUnit(3);
         } else {
             parent.reset();
@@ -127,7 +127,7 @@ private Q_SLOTS:
         QVERIFY(!review);
         QVERIFY(!parent);
         QVERIFY(!transaction.expired());
-        QVERIFY(f.worker.step(execution::Lane::Utility));
+        QVERIFY(f.worker.step(execution::Queue::Utility));
         if (pending) f.settle();
         QVERIFY(transaction.expired());
         QVERIFY(f.publications.empty());
@@ -143,20 +143,20 @@ private Q_SLOTS:
         auto original = f.create(AmountSnapshot(1000));
         original->setDisplayUnit(3);
         f.worker.drain();
-        QVERIFY(original->presentationPending());
+        QVERIFY(original->updatePending());
         auto parent = std::make_unique<QObject>();
-        QPointer<WalletQmlModelTransaction> clone = new WalletQmlModelTransaction(*original, 25, parent.get());
+        QPointer<TransactionReviewModel> clone = new TransactionReviewModel(*original, 25, parent.get());
         QVERIFY(clone);
-        QVERIFY(clone->presentationPending());
+        QVERIFY(clone->updatePending());
         QCOMPARE(clone->getTransactionFee(), CAmount{25});
         QVERIFY(f.worker.quiescent());
-        connect(clone.data(), &WalletQmlModelTransaction::presentationChanged, this, [&] { parent.reset(); });
+        connect(clone.data(), &TransactionReviewModel::stateChanged, this, [&] { parent.reset(); });
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
         QVERIFY(!clone);
         QVERIFY(!parent);
-        QVERIFY(f.worker.hasWork(execution::Lane::Utility));
+        QVERIFY(f.worker.hasWork(execution::Queue::Utility));
         f.settle();
-        QVERIFY(!original->presentationPending());
+        QVERIFY(!original->updatePending());
         QCOMPARE(original->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
     }
     void throwingPosterKeepsOriginalPresentation()
@@ -167,16 +167,16 @@ private Q_SLOTS:
         });
         QVERIFY(retained);
         std::deque<std::function<void()>> duplicates;
-        auto review = std::make_unique<WalletQmlModelTransaction>(std::move(retained), f.opening,
+        auto review = std::make_unique<TransactionReviewModel>(std::move(retained), f.opening,
             [&](auto callback) { if (enqueue) duplicates.push_back(std::move(callback)); throw std::runtime_error{"post failed"}; });
         const auto cleanup = qScopeGuard([&] { duplicates.clear(); if (review) review->close(); review.reset(); f.settle(); });
-        QSignalSpy changed{review.get(), &WalletQmlModelTransaction::reviewedRecipientsChanged};
+        QSignalSpy changed{review.get(), &TransactionReviewModel::reviewedRecipientsChanged};
         review->setDisplayUnit(3);
-        QVERIFY(f.worker.step(execution::Lane::Utility));
+        QVERIFY(f.worker.step(execution::Queue::Utility));
         f.worker.drain();
-        QVERIFY(f.worker.quiescent()); QVERIFY(review->presentationPending());
+        QVERIFY(f.worker.quiescent()); QVERIFY(review->updatePending());
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        QVERIFY(!review->presentationPending()); QVERIFY(review->presentationError().isEmpty()); QCOMPARE(changed.count(), 1);
+        QVERIFY(!review->updatePending()); QVERIFY(review->updateError().isEmpty()); QCOMPARE(changed.count(), 1);
         while (!duplicates.empty()) { auto callback = std::move(duplicates.front()); duplicates.pop_front(); callback(); }
         QCOMPARE(changed.count(), 1); review->close(); review.reset(); f.settle();
         QVERIFY(f.worker.quiescent());
@@ -187,8 +187,8 @@ private Q_SLOTS:
         auto& transaction = *review;
         QVERIFY(!transaction.feeKnown()); QVERIFY(!transaction.reviewedFee());
         QCOMPARE(transaction.fee(), QString("Unknown")); QCOMPARE(transaction.total(), QString("Unknown"));
-        QSignalSpy fee_changed{&transaction, &WalletQmlModelTransaction::feeChanged};
-        QSignalSpy total_changed{&transaction, &WalletQmlModelTransaction::totalChanged};
+        QSignalSpy fee_changed{&transaction, &TransactionReviewModel::feeChanged};
+        QSignalSpy total_changed{&transaction, &TransactionReviewModel::totalChanged};
         transaction.setTransactionFee(0);
         QVERIFY(transaction.feeKnown()); QCOMPARE(transaction.reviewedFee(), std::optional<CAmount>{0});
         QVERIFY(transaction.fee() != QString("Unknown")); QVERIFY(transaction.total() != QString("Unknown"));
@@ -236,9 +236,9 @@ void WalletQmlModelTransactionTests::presentationAdmissionKeepsOriginalReview()
     const std::weak_ptr<const CTransaction> original_transaction{snapshot.transaction};
     auto review = f.create(std::move(snapshot));
     QVERIFY(review);
-    const QPointer<WalletQmlModelTransaction> original{review.get()};
-    QSignalSpy changes{review.get(), &WalletQmlModelTransaction::presentationChanged};
-    QSignalSpy recipients{review.get(), &WalletQmlModelTransaction::reviewedRecipientsChanged};
+    const QPointer<TransactionReviewModel> original{review.get()};
+    QSignalSpy changes{review.get(), &TransactionReviewModel::stateChanged};
+    QSignalSpy recipients{review.get(), &TransactionReviewModel::reviewedRecipientsChanged};
     int changes_after{-1}, recipients_after{-1};
     auto change = [&] {
         if (action == 0) review->close();
@@ -248,7 +248,7 @@ void WalletQmlModelTransactionTests::presentationAdmissionKeepsOriginalReview()
         recipients_after = recipients.count();
     };
     if (!before_publication) {
-        connect(review.get(), &WalletQmlModelTransaction::presentationChanged, this, change, Qt::SingleShotConnection);
+        connect(review.get(), &TransactionReviewModel::stateChanged, this, change, Qt::SingleShotConnection);
     }
     review->setDisplayUnit(3);
     if (before_publication) {
@@ -263,8 +263,8 @@ void WalletQmlModelTransactionTests::presentationAdmissionKeepsOriginalReview()
     f.settle();
     if (action == 2) {
         QVERIFY(original);
-        QVERIFY(!review->presentationPending());
-        QVERIFY(review->presentationError().isEmpty());
+        QVERIFY(!review->updatePending());
+        QVERIFY(review->updateError().isEmpty());
         QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::BTC);
         QCOMPARE(review->amountAmount()->satoshi(), qint64{1000});
         QCOMPARE(review->reviewedRecipients().size(), qsizetype{1});
@@ -278,7 +278,7 @@ void WalletQmlModelTransactionTests::presentationAdmissionKeepsOriginalReview()
         QCOMPARE(changes.count(), changes_after);
         QCOMPARE(recipients.count(), recipients_after);
         if (original) {
-            QVERIFY(!review->presentationPending());
+            QVERIFY(!review->updatePending());
             QVERIFY(review->reviewedRecipients().isEmpty());
         }
     }
@@ -294,15 +294,15 @@ void WalletQmlModelTransactionTests::manualDisplayUnitProjectionRejectsStalePubl
 {
     FrozenReview fixture; auto snapshot = AmountSnapshot(1000); snapshot.recipients.append({QStringLiteral("address"), QStringLiteral("frozen note"), 1000, false});
     auto review = fixture.create(snapshot);
-    review->setDisplayUnit(3); QVERIFY(review->presentationPending()); QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::BTC);
+    review->setDisplayUnit(3); QVERIFY(review->updatePending()); QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::BTC);
     fixture.worker.drain(); QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::BTC); // Outcome is held before GUI delivery.
     review->setDisplayUnit(0); fixture.publishAll(); QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::BTC);
-    fixture.settle(); QVERIFY(!review->presentationPending()); QVERIFY(review->presentationError().isEmpty());
+    fixture.settle(); QVERIFY(!review->updatePending()); QVERIFY(review->updateError().isEmpty());
     QCOMPARE(review->reviewedRecipients().first().toMap().value("label").toString(), QStringLiteral("frozen note"));
     review->setDisplayUnit(3); fixture.worker.drain();
-    QSignalSpy quiet(review.get(), &WalletQmlModelTransaction::reviewedRecipientsChanged);
+    QSignalSpy quiet(review.get(), &TransactionReviewModel::reviewedRecipientsChanged);
     review->close(); fixture.publishAll();
-    QCOMPARE(quiet.size(), 0); QVERIFY(!review->presentationPending()); QVERIFY(review->reviewedRecipients().isEmpty());
+    QCOMPARE(quiet.size(), 0); QVERIFY(!review->updatePending()); QVERIFY(review->reviewedRecipients().isEmpty());
 }
 
 void WalletQmlModelTransactionTests::settledReviewAmountsFollowADisplayUnitChange()
@@ -313,7 +313,7 @@ void WalletQmlModelTransactionTests::settledReviewAmountsFollowADisplayUnitChang
     auto review = fixture.create(snapshot);
     QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::BTC);
     review->setDisplayUnit(3); fixture.settle();
-    QVERIFY(!review->presentationPending()); QVERIFY(review->presentationError().isEmpty());
+    QVERIFY(!review->updatePending()); QVERIFY(review->updateError().isEmpty());
     QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
     QCOMPARE(review->feeAmount()->unit(), BitcoinAmount::Unit::SAT);
     QCOMPARE(review->totalAmount()->unit(), BitcoinAmount::Unit::SAT);
@@ -444,7 +444,7 @@ void WalletQmlModelTransactionTests::txidTracksAssignedTransaction()
     const auto original = MakeTransactionRef(std::move(mutable_transaction));
     const auto retained = walletopening::RetainValues<CTransactionRef>(fixture.opening, [&] { return std::make_unique<CTransactionRef>(original); });
     const CTransactionRef wallet_transaction{retained, original.get()};
-    QSignalSpy txid_changed_spy{&transaction, &WalletQmlModelTransaction::txidChanged};
+    QSignalSpy txid_changed_spy{&transaction, &TransactionReviewModel::txidChanged};
 
     transaction.setWtx(wallet_transaction);
     QCOMPARE(transaction.txid(), QString::fromStdString(wallet_transaction->GetHash().ToString()));

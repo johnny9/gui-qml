@@ -119,25 +119,25 @@ bool QmlFileDialog::isVisible() const
     return m_active;
 }
 
-QFileDialog* QmlFileDialog::dialog(quint64 ticket)
+QFileDialog* QmlFileDialog::dialog(quint64 request_id)
 {
     m_dialog = new QFileDialog(nullptr);
-    // This native handoff must not become an application window whose close
+    // This native transfer must not become an application window whose close
     // requests node shutdown (notably with mixed Widgets/Quick on Qt 6.2).
     m_dialog->setAttribute(Qt::WA_QuitOnClose, false);
     const auto native = m_dialog;
-    connect(native, &QFileDialog::accepted, this, [this, ticket, native] { finish(ticket, native, true); });
-    connect(native, &QFileDialog::rejected, this, [this, ticket, native] { finish(ticket, native, false); });
+    connect(native, &QFileDialog::accepted, this, [this, request_id, native] { finish(request_id, native, true); });
+    connect(native, &QFileDialog::rejected, this, [this, request_id, native] { finish(request_id, native, false); });
     return m_dialog;
 }
 
 bool QmlFileDialog::open()
 {
-    if (!m_enabled || m_active || m_finishing || ActiveChooser || m_ticket == std::numeric_limits<quint64>::max()) return false;
+    if (!m_enabled || m_active || m_finishing || ActiveChooser || m_request_id == std::numeric_limits<quint64>::max()) return false;
     m_active = true;
     m_request_context = m_context;
     ActiveChooser = this;
-    QFileDialog* dlg = dialog(++m_ticket);
+    QFileDialog* dlg = dialog(++m_request_id);
     dlg->setWindowTitle(m_title);
     dlg->setNameFilters(m_name_filters);
     dlg->setDefaultSuffix(m_default_suffix);
@@ -217,9 +217,9 @@ void QmlFileDialog::dismiss(bool notify)
     }
 }
 
-void QmlFileDialog::finish(quint64 ticket, const QPointer<QFileDialog>& native, bool accepted)
+void QmlFileDialog::finish(quint64 request_id, const QPointer<QFileDialog>& native, bool accepted)
 {
-    if (!m_active || ticket != m_ticket || native != m_dialog) return;
+    if (!m_active || request_id != m_request_id || native != m_dialog) return;
     const QPointer<QmlFileDialog> guard{this};
     m_finishing = true;
     m_cancelled = false;
@@ -230,8 +230,8 @@ void QmlFileDialog::finish(quint64 ticket, const QPointer<QFileDialog>& native, 
     if (accepted) {
         setSelectedFile(native->selectedUrls().value(0));
         // A binding may close the view, replace its context or destroy this
-        // object during selectedFileChanged. That retires this same request.
-        if (!guard || !m_active || ticket != m_ticket || native != m_dialog) return;
+        // object during selectedFileChanged. That closes this same request.
+        if (!guard || !m_active || request_id != m_request_id || native != m_dialog) return;
     }
     m_active = false;
     m_dialog.clear();

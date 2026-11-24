@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/signerdiscoverymodel.h>
 #include <qml/executor.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <QRegularExpression>
 #include <QTimer>
 #include <mutex>
@@ -16,9 +16,9 @@ signerdiscovery::Reader::Submit SubmitToQueues(execution::SerialQueue worker, st
 {
     using namespace execution;
     return [worker = std::make_shared<SerialQueue>(std::move(worker)), outcomes = std::move(outcomes),
-            decision = std::make_shared<std::recursive_mutex>()](std::shared_ptr<Task> task, Lane lane) {
+            decision = std::make_shared<std::recursive_mutex>()](std::shared_ptr<Task> task, Queue queue_kind) {
         bool accepted;
-        if (lane == Lane::Domain) {
+        if (queue_kind == Queue::Domain) {
             accepted = outcomes->post([task = std::move(task), decision] {
                 std::lock_guard lock{*decision};
                 task->execute();
@@ -32,7 +32,7 @@ signerdiscovery::Reader::Submit SubmitToQueues(execution::SerialQueue worker, st
                     task->deliver();
                 };
                 // Preserve the actual outcome if the transport refuses its
-                // handoff. Decisions still run one at a time.
+                // transfer. Decisions still run one at a time.
                 if (!outcomes->post(deliver)) deliver();
             });
         }
@@ -42,36 +42,36 @@ signerdiscovery::Reader::Submit SubmitToQueues(execution::SerialQueue worker, st
 }
 SignerDiscoveryModel::ConfigurationDrain::~ConfigurationDrain() { if (notify) notify(); }
 SignerDiscoveryModel::SignerDiscoveryModel(Services services, QObject* parent)
-    : QAbstractListModel(parent), m_services(std::move(services)), m_bridge(presentation::MakeGuiObject())
+    : QAbstractListModel(parent), m_services(std::move(services)), m_bridge(guithread::MakeGuiObject())
 {
     if (!m_services.executor) throw std::invalid_argument{"Signer discovery requires an executor"};
     auto& executor = *m_services.executor;
-    auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
-    auto discovery_submit = SubmitToQueues(executor.makeQueue(execution::Lane::Utility, execution::UtilityWorker::Signer), outcomes);
-    m_configuration_submit = SubmitToQueues(executor.makeQueue(execution::Lane::Core), std::move(outcomes));
+    auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+    auto discovery_submit = SubmitToQueues(executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Signer), outcomes);
+    m_configuration_submit = SubmitToQueues(executor.makeQueue(execution::Queue::Core), std::move(outcomes));
     if (!m_services.discovery_post) m_services.discovery_post = [bridge = m_bridge](auto work) { QMetaObject::invokeMethod(bridge.get(), std::move(work), Qt::QueuedConnection); };
     if (!m_services.configuration_post) m_services.configuration_post = m_services.discovery_post;
-    m_services.discovery_post = presentation::ReliablePost(std::move(m_services.discovery_post));
-    m_services.configuration_post = presentation::ReliablePost(std::move(m_services.configuration_post));
-    if (!m_services.retire) m_services.retire = presentation::QueuedPost();
-    m_services.retire = presentation::ReliablePost(std::move(m_services.retire));
+    m_services.discovery_post = guithread::ReliablePost(std::move(m_services.discovery_post));
+    m_services.configuration_post = guithread::ReliablePost(std::move(m_services.configuration_post));
+    if (!m_services.dispose) m_services.dispose = guithread::QueuedPost();
+    m_services.dispose = guithread::ReliablePost(std::move(m_services.dispose));
     if (!m_services.arm) {
         auto* timer = new QTimer(this); timer->setSingleShot(true);
         m_services.arm = [timer](auto duration, auto callback) { timer->disconnect(); QObject::connect(timer, &QTimer::timeout, timer, std::move(callback)); timer->start(int(duration.count())); };
         m_services.stop = [timer] { timer->stop(); timer->disconnect(); };
     }
     const QPointer<SignerDiscoveryModel> observer{this};
-    m_configuration_drain = std::make_shared<ConfigurationDrain>([observer, post = m_services.retire] {
+    m_configuration_drain = std::make_shared<ConfigurationDrain>([observer, post = m_services.dispose] {
         post([observer] { if (observer) { observer->m_configuration_drained = true; observer->finishDrain(); } });
     });
     m_configuration_reader = std::make_shared<signerdiscovery::Reader>(m_configuration_submit,
-        [ports = m_services.ports, drain = m_configuration_drain]() -> signerdiscovery::Result {
+        [ports = m_services.callbacks, drain = m_configuration_drain]() -> signerdiscovery::Result {
             if (!ports.configuration) return {{}, {}, signerdiscovery::Error::Unavailable, tr("The effective signer configuration is unavailable.")};
             return {ports.configuration(), {}, signerdiscovery::Error::None, {}};
         }, [observer, drain = m_configuration_drain, post = m_services.configuration_post] { post([observer] { if (observer) observer->publishConfiguration(); }); });
-    m_reader = std::make_shared<signerdiscovery::Reader>(std::move(discovery_submit), [ports = m_services.ports] { return signerdiscovery::Discover(ports); },
+    m_reader = std::make_shared<signerdiscovery::Reader>(std::move(discovery_submit), [ports = m_services.callbacks] { return signerdiscovery::Discover(ports); },
         [observer, post = m_services.discovery_post] { post([observer] { if (observer) observer->publish(); }); },
-        [observer, post = m_services.retire] { post([observer] { if (observer) { observer->m_discovery_drained = true; observer->finishDrain(); } }); });
+        [observer, post = m_services.dispose] { post([observer] { if (observer) { observer->m_discovery_drained = true; observer->finishDrain(); } }); });
 }
 SignerDiscoveryModel::~SignerDiscoveryModel() { close(); }
 int SignerDiscoveryModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : int(m_devices.size()); }
@@ -116,7 +116,7 @@ void SignerDiscoveryModel::discardChanges()
 }
 bool SignerDiscoveryModel::apply()
 {
-    if (!canApply() || m_edited.size() > 32768 || !m_services.ports.save) {
+    if (!canApply() || m_edited.size() > 32768 || !m_services.callbacks.save) {
         reject(QStringLiteral("apply"), {m_closed ? SignerDiscoveryError::Closed : m_edited.size() > 32768 ? SignerDiscoveryError::InvalidPath : SignerDiscoveryError::Unavailable, tr("The signer configuration cannot be applied now.")}); return false;
     }
     m_saving = true; m_fresh = false; m_save_edit_revision = m_edit_revision;
@@ -125,15 +125,15 @@ bool SignerDiscoveryModel::apply()
     ++m_configuration_revision;
     const QPointer<SignerDiscoveryModel> observer{this};
     const auto drain = m_configuration_drain;
-    m_save = std::make_shared<execution::OwnedCommand<signerdiscovery::Result>>(
+    m_save = std::make_shared<execution::AsyncCommand<signerdiscovery::Result>>(
         [observer, drain, post = m_services.configuration_post] { post([observer] { if (observer) observer->saved(); }); });
-    const auto effect = [save = m_services.ports.save, command = m_edited, drain] { return save(command); };
-    const auto admitted = m_save->startWith([&](auto done, auto failed) {
-        return m_configuration_submit(execution::MakeTask(effect, std::move(done), std::move(failed)), execution::Lane::Core);
+    const auto effect = [save = m_services.callbacks.save, command = m_edited, drain] { return save(command); };
+    const auto started = m_save->startWith([&](auto done, auto failed) {
+        return m_configuration_submit(execution::MakeTask(effect, std::move(done), std::move(failed)), execution::Queue::Core);
     });
-    if (!admitted) { m_saving = false; m_fresh = m_read_fresh; m_save.reset(); reject(QStringLiteral("apply"), {SignerDiscoveryError::Rejected, tr("The signer setting could not be changed. Try again.")}); }
+    if (!started) { m_saving = false; m_fresh = m_read_fresh; m_save.reset(); reject(QStringLiteral("apply"), {SignerDiscoveryError::Rejected, tr("The signer setting could not be changed. Try again.")}); }
     if (observer && !m_closed) Q_EMIT changed();
-    return bool(admitted);
+    return bool(started);
 }
 void SignerDiscoveryModel::applyConfiguration(const signerdiscovery::Configuration& config)
 {

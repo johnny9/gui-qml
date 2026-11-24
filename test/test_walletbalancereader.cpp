@@ -16,14 +16,14 @@
 #include <stdexcept>
 
 namespace {
-using execution::Lane;
+using execution::Queue;
 using walletbalance::Result;
 using walletbalance::Status;
 
 struct Fixture {
     ManualStartupExecution env;
-    const std::shared_ptr<execution::SerialQueue> core{std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Lane::Core))};
-    const std::shared_ptr<execution::SerialQueue> utility{std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Lane::Utility))};
+    const std::shared_ptr<execution::SerialQueue> core{std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core))};
+    const std::shared_ptr<execution::SerialQueue> utility{std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility))};
     std::shared_ptr<std::atomic_bool> closed{std::make_shared<std::atomic_bool>(false)};
     int reads{0}, wakeups{0};
     Result result{Status::Ready, walletbalance::Snapshot{42, "first observed block"}};
@@ -67,12 +67,12 @@ private Q_SLOTS:
     {
         QFETCH(bool, finish_effect);
         std::deque<std::function<void()>> effects, outcomes;
-        execution::Executor executor{[&](Lane lane, execution::UtilityWorker, std::function<void()> task) {
-            (lane == Lane::Core ? effects : outcomes).push_back(std::move(task));
+        execution::Executor executor{[&](Queue queue_kind, execution::UtilityWorker, std::function<void()> task) {
+            (queue_kind == Queue::Core ? effects : outcomes).push_back(std::move(task));
             return true;
         }};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
         const auto step = [](auto& pending) {
             if (pending.empty()) return false;
             auto task = std::move(pending.front());
@@ -81,25 +81,25 @@ private Q_SLOTS:
             return true;
         };
         const auto closed = std::make_shared<std::atomic_bool>(false);
-        int reads{0}, retired{0};
+        int reads{0}, disposed{0};
         auto reader = std::make_shared<walletbalance::Reader>(core, utility, [&] {
             ++reads;
             return Result{Status::Ready, walletbalance::Snapshot{42, "held packet"}};
-        }, [] {}, closed, [&] { ++retired; });
+        }, [] {}, closed, [&] { ++disposed; });
         const auto drain = qScopeGuard([&] {
             while (step(effects) || step(outcomes)) {}
         });
         QCOMPARE(reader->refresh(), execution::Rejection::None);
         if (finish_effect) QVERIFY(step(effects));
         reader->close();
-        QCOMPARE(retired, 0);
+        QCOMPARE(disposed, 0);
         if (!finish_effect) QVERIFY(step(effects));
         QCOMPARE(reads, finish_effect ? 1 : 0);
-        QCOMPARE(retired, 0);
+        QCOMPARE(disposed, 0);
         QVERIFY(step(outcomes));
-        QCOMPARE(retired, 1);
+        QCOMPARE(disposed, 1);
         reader->close();
-        QCOMPARE(retired, 1);
+        QCOMPARE(disposed, 1);
         QVERIFY(effects.empty() && outcomes.empty());
     }
     void closingUtilityPreservesAdmittedBalanceOutcome()
@@ -107,68 +107,68 @@ private Q_SLOTS:
         Fixture f;
         f.refresh();
         f.utility->close();
-        QVERIFY(f.env.step(Lane::Core));
+        QVERIFY(f.env.step(Queue::Core));
         QCOMPARE(f.reads, 1);
         QCOMPARE(f.wakeups, 0);
-        QVERIFY(f.env.step(Lane::Utility));
+        QVERIFY(f.env.step(Queue::Utility));
         QCOMPARE(f.wakeups, 1);
         QCOMPARE(f.takeReady().trusted, int64_t{42});
     }
     void idleRetirementMayReenterWithoutHoldingReaderMutex()
     {
         ManualStartupExecution env;
-        const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Lane::Utility));
-        int retired{0};
+        const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility));
+        int disposed{0};
         std::shared_ptr<walletbalance::Reader> reader;
         reader = std::make_shared<walletbalance::Reader>(core, utility, [] { return Result{}; }, [] {},
             std::make_shared<std::atomic_bool>(false), [&] {
-                ++retired;
+                ++disposed;
                 QCOMPARE(reader->refresh(), execution::Rejection::Closed);
                 reader->close();
             });
         reader->close();
-        QCOMPARE(retired, 1);
+        QCOMPARE(disposed, 1);
         reader->close();
-        QCOMPARE(retired, 1);
+        QCOMPARE(disposed, 1);
         QVERIFY(env.quiescent());
     }
     void retirementAfterRejectedAdmissionStillRetires()
     {
         int rejected{0};
-        execution::Executor executor{[&](Lane lane, execution::UtilityWorker, std::function<void()>) {
-            if (lane == Lane::Core) ++rejected;
+        execution::Executor executor{[&](Queue queue_kind, execution::UtilityWorker, std::function<void()>) {
+            if (queue_kind == Queue::Core) ++rejected;
             return false;
         }};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility));
-        int retired{0}, reads{0};
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        int disposed{0}, reads{0};
         auto reader = std::make_shared<walletbalance::Reader>(core, utility, [&] { ++reads; return Result{}; }, [] {},
-            std::make_shared<std::atomic_bool>(false), [&] { ++retired; });
+            std::make_shared<std::atomic_bool>(false), [&] { ++disposed; });
         QCOMPARE(reader->refresh(), execution::Rejection::Transport);
         reader->close();
         QCOMPARE(reads, 0);
-        QCOMPARE(retired, 1);
+        QCOMPARE(disposed, 1);
         QCOMPARE(rejected, 1);
     }
     void retirementInsideReadWaitsForItsOutcomeRelease()
     {
         ManualStartupExecution env;
-        const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Lane::Utility));
-        int retired{0}, wakes{0};
+        const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility));
+        int disposed{0}, wakes{0};
         std::weak_ptr<walletbalance::Reader> weak;
         auto reader = std::make_shared<walletbalance::Reader>(core, utility, [&] {
             weak.lock()->close();
-            if (retired != 0) throw std::runtime_error("Retired before the active read returned");
+            if (disposed != 0) throw std::runtime_error("Retired before the active read returned");
             return Result{Status::Ready, walletbalance::Snapshot{42, "closed during read"}};
-        }, [&] { ++wakes; }, std::make_shared<std::atomic_bool>(false), [&] { ++retired; });
+        }, [&] { ++wakes; }, std::make_shared<std::atomic_bool>(false), [&] { ++disposed; });
         weak = reader;
         QCOMPARE(reader->refresh(), execution::Rejection::None);
-        QVERIFY(env.step(Lane::Core));
-        QCOMPARE(retired, 0);
-        QVERIFY(env.step(Lane::Utility));
-        QCOMPARE(retired, 1);
+        QVERIFY(env.step(Queue::Core));
+        QCOMPARE(disposed, 0);
+        QVERIFY(env.step(Queue::Utility));
+        QCOMPARE(disposed, 1);
         QCOMPARE(wakes, 0);
         QVERIFY(!reader->take());
         QVERIFY(env.quiescent());
@@ -176,32 +176,32 @@ private Q_SLOTS:
     void admittedPacketRetainsRetirementAfterObserverLoss()
     {
         ManualStartupExecution env;
-        const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Lane::Utility));
-        int retired{0};
+        const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility));
+        int disposed{0};
         auto reader = std::make_shared<walletbalance::Reader>(core, utility, [] { return Result{}; }, [] {},
-            std::make_shared<std::atomic_bool>(false), [&] { ++retired; });
+            std::make_shared<std::atomic_bool>(false), [&] { ++disposed; });
         const std::weak_ptr<walletbalance::Reader> weak{reader};
         QCOMPARE(reader->refresh(), execution::Rejection::None);
         reader->close();
         reader.reset();
-        QCOMPARE(retired, 0);
+        QCOMPARE(disposed, 0);
         QVERIFY(!weak.expired());
         env.drain();
-        QCOMPARE(retired, 1);
+        QCOMPARE(disposed, 1);
         QVERIFY(weak.expired());
         QVERIFY(env.quiescent());
     }
     void retirementOfOneReaderLeavesOtherOpeningUsable()
     {
         ManualStartupExecution env;
-        const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Lane::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility));
         int retired_a{0}, retired_b{0}, reads_b{0};
         auto a = std::make_shared<walletbalance::Reader>(core, utility, [] { return Result{}; }, [] {},
             std::make_shared<std::atomic_bool>(false), [&] { ++retired_a; });
-        const auto other_core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Lane::Core));
-        const auto other_utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Lane::Utility));
+        const auto other_core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core));
+        const auto other_utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility));
         auto b = std::make_shared<walletbalance::Reader>(other_core, other_utility, [&] {
             ++reads_b;
             return Result{Status::Ready, walletbalance::Snapshot{84, "other opening"}};
@@ -227,11 +227,11 @@ private Q_SLOTS:
         f.refresh();
         QVERIFY(!f.reader->take());
         QCOMPARE(f.reads, 0);
-        QVERIFY(f.env.step(Lane::Core));
+        QVERIFY(f.env.step(Queue::Core));
         QCOMPARE(f.reads, 1);
         QCOMPARE(f.wakeups, 0);
         QVERIFY(!f.reader->take());
-        QVERIFY(f.env.step(Lane::Utility));
+        QVERIFY(f.env.step(Queue::Utility));
         QCOMPARE(f.wakeups, 1);
         const auto value = f.reader->take();
         QVERIFY(value && value->snapshot);
@@ -264,11 +264,11 @@ private Q_SLOTS:
         Fixture f;
         f.throw_read = failed;
         f.refresh();
-        QVERIFY(f.env.step(Lane::Core));
+        QVERIFY(f.env.step(Queue::Core));
         f.throw_read = false;
         f.result.snapshot = walletbalance::Snapshot{99, "successor block"};
         for (int i = 0; i < 100; ++i) f.refresh();
-        QVERIFY(f.env.step(Lane::Utility));
+        QVERIFY(f.env.step(Queue::Utility));
         QCOMPARE(f.wakeups, 1);
         const auto earlier = f.reader->take();
         QVERIFY(earlier);
@@ -337,10 +337,10 @@ private Q_SLOTS:
         f.refresh();
         for (int i = 1; i <= 10; ++i) {
             f.result.snapshot->trusted = i;
-            QVERIFY(f.env.step(Lane::Core));
+            QVERIFY(f.env.step(Queue::Core));
             // A timer/notice arrives during every read, without a quiet turn.
             f.refresh();
-            QVERIFY(f.env.step(Lane::Utility));
+            QVERIFY(f.env.step(Queue::Utility));
             QCOMPARE(f.takeReady().trusted, int64_t{i});
         }
         QCOMPARE(f.reads, 10);
@@ -395,8 +395,8 @@ private Q_SLOTS:
         QFETCH(int, boundary);
         Fixture f;
         f.refresh();
-        if (boundary >= 1) QVERIFY(f.env.step(Lane::Core));
-        if (boundary >= 2) QVERIFY(f.env.step(Lane::Utility));
+        if (boundary >= 1) QVERIFY(f.env.step(Queue::Core));
+        if (boundary >= 2) QVERIFY(f.env.step(Queue::Utility));
         f.reader->close();
         QCOMPARE(f.reader->refresh(), execution::Rejection::Closed);
         f.env.drain();
@@ -460,10 +460,10 @@ private Q_SLOTS:
     {
         Fixture f;
         f.refresh();
-        QVERIFY(f.env.step(Lane::Core));
+        QVERIFY(f.env.step(Queue::Core));
         f.refresh();
         f.env.reject_core = true;
-        QVERIFY(f.env.step(Lane::Utility));
+        QVERIFY(f.env.step(Queue::Utility));
         const auto rejected = f.reader->take();
         QVERIFY(rejected && rejected->snapshot);
         QCOMPARE(rejected->status, Status::Rejected);
@@ -530,8 +530,8 @@ private Q_SLOTS:
         const auto state = std::make_shared<State>();
         execution::Executor executor{execution::Executor::Config{}};
         const auto release_on_exit = qScopeGuard([&] { state->release.release(); });
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Lane::Utility));
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
         const auto closed = std::make_shared<std::atomic_bool>(false);
         auto reader = std::make_shared<walletbalance::Reader>(core, utility, [state] {
             const int read = ++state->reads;

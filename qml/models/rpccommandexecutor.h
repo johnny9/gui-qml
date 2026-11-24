@@ -47,7 +47,7 @@ class RpcCommandExecutor
 public:
     struct Plan;
     /** Transient worker-owned syntax tree. Never store this secret-bearing value
-     * in history, output, a GUI publication, or a diagnostic. */
+     * in history, output, a GUI update, or a diagnostic. */
     class Prepared
     {
     public:

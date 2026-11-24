@@ -4,7 +4,7 @@
 #ifndef BITCOIN_QML_MODELS_REQUESTIMAGEEXPORTOPERATION_H
 #define BITCOIN_QML_MODELS_REQUESTIMAGEEXPORTOPERATION_H
 
-#include <qml/models/backuppolicy.h>
+#include <qml/models/backupstate.h>
 #include <qml/models/filesaveoperation.h>
 #include <qml/requestsharing.h>
 
@@ -20,19 +20,17 @@ public:
 namespace requestimageexport {
 struct Services {
     std::function<backup::Proposal(const QUrl&)> inspect;
-    // Native only. The adapter must call Grant::admit immediately before the
+    // Native only. The caller must call Request::accept immediately before the
     // final installation, after encoding and target-version validation.
-    std::function<backup::WriteResult(const backup::Proposal&, bool, const QImage&, const std::shared_ptr<requestshare::Grant>&)> write;
+    std::function<backup::WriteResult(const backup::Proposal&, bool, const QImage&, const std::shared_ptr<requestshare::Request>&)> write;
 };
 }
 //! What one QR image export ended with.
 struct RequestImageExportResult {
-    QString operationId, requestId, payloadRevision, finalPath;
-    bool present{false}, admitted{false}, written{false}, outcomeKnown{true};
+    QString operationId, requestId, finalPath;
+    bool present{false}, accepted{false}, written{false}, outcomeKnown{true};
 };
 
-/** Original request, payload and target consent. A chooser or confirmation
- * holds no action lease. Native preparation/install owns its actual result. */
 class RequestImageExportOperation final : public FileSaveOperation
 {
     Q_OBJECT

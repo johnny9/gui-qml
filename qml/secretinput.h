@@ -14,7 +14,7 @@
 namespace walletopening { class Session; }
 
 namespace secretinput {
-enum class Error { None, Unavailable, TransportBudget, Materialization };
+enum class Error { None, Unavailable, SizeLimit, Materialization };
 class Failure final : public std::exception {
 public:
     explicit Failure(Error error) : m_error(error) {}
@@ -23,8 +23,6 @@ public:
 private:
     Error m_error;
 };
-// Immutable Qt-native editor handoff. All UTF8 allocation/conversion, cleansing
-// and retirement run inside the original Native action, never on GUI.
 class Input final {
 public:
     Input(QString text, size_t bytes);
@@ -41,7 +39,7 @@ struct CaptureResult {
     size_t bytes{0};
     explicit operator bool() const { return bool(input) && error == Error::None; }
 };
-// O(1) metadata admission. result.bytes is the retained secret's accounted size.
+// O(1) metadata start. result.bytes is the retained secret's accounted size.
 CaptureResult Capture(const std::function<std::shared_ptr<void>(std::function<void()>)>& hold, const QString& text);
 CaptureResult Capture(const std::shared_ptr<walletopening::Session>& opening, const QString& text);
 size_t Bytes(const Captured& input);

@@ -108,7 +108,7 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("Fee rate")
         description: "sat/vB"
-        maximumLength: 33 // One invalid sentinel beyond the original 32-character budget.
+        maximumLength: 33 // One character beyond the 32-character limit so overflow is rejected.
         text: root.fees ? root.fees.customRate.text : ""
         //: Placeholder for the empty custom fee rate field, in sat/vB.
         placeholderText: qsTr("Enter custom fee")
@@ -132,7 +132,7 @@ ColumnLayout {
     NeutralButton {
         objectName: "feeRefreshButton"
         visible: root.fees && root.fees.errorText.length > 0
-        enabled: root.fees && !root.fees.policyPending && !root.fees.estimatePending
+        enabled: root.fees && !root.fees.selectionPending && !root.fees.estimatePending
         buttonSize: NeutralButton.Large
         textStyle: Theme.text.buttonStrong
         text: qsTr("Refresh estimate")
@@ -147,9 +147,9 @@ ColumnLayout {
         color: Theme.color.neutral7
     }
     CoreText {
-        objectName: "feeEstimateProvenanceText"
+        objectName: "feeEstimateSourceText"
         Layout.fillWidth: true
-        visible: root.fees && root.fees.estimateFresh && root.fees.provenance === FeeSelectionModel.Fallback
+        visible: root.fees && root.fees.estimateFresh && root.fees.feeSource === FeeSelectionModel.Fallback
         text: qsTr("Fee estimation is unavailable. The wallet fallback rate is shown; it has no confirmation target.")
         wrapMode: Text.WordWrap
     }

@@ -11,7 +11,7 @@ import org.bitcoincore.qt 1.0
 import "../controls"
 
 // Shows the node's message boxes. Each popup keeps the prompt it was created
-// for, so a delayed action can never answer a successor prompt.
+// for, so a delayed action can never answer a later prompt.
 AlertPopup {
     id: root
     objectName: "nodeRuntimeDialog"

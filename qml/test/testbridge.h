@@ -28,7 +28,7 @@
 ///   {"cmd": "get_context_property", "name": "<contextPropertyName>"}
 ///   {"cmd": "get_property", "objectName": "<name>", "prop": "<property>"}
 ///   {"cmd": "get_enum_property", "objectName": "<name>", "prop": "<enum-property-path>"}
-///   {"cmd": "get_model_row", "objectName": "<name>", "prop": "<model-path>", "row": <index-or-minus-one>, "role": "<role>", "modelId": "<optional-original-id>", "expectedRows": <optional-count>, "revisionProperty": "<optional-path>", "revision": "<original-uint64>"}
+///   {"cmd": "get_model_row", "objectName": "<name>", "prop": "<model-path>", "row": <index-or-minus-one>, "role": "<role>", "modelId": "<optional-model-id>", "expectedRows": <optional-count>, "revisionProperty": "<optional-path>", "revision": "<uint64>"}
 ///   {"cmd": "set_property", "objectName": "<name>", "prop": "<property>", "value": <json-value>}
 ///   {"cmd": "invoke", "objectName": "<name>", "method": "<method-or-signal-name>", "args": ["<arg>"]}
 ///   {"cmd": "invoke_property_object", "objectName": "<name>", "prop": "<QObject-property>", "method": "<method>", "args": ["<arg>"]}

@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <qml/models/texteditsessionmodel.h>
+#include <qml/models/texteditormodel.h>
 #include <qml/models/exacttextdocument.h>
 #include <qml/atomicsharedptr.h>
 #include <bitcoin-build-config.h> // IWYU pragma: keep
@@ -26,25 +26,25 @@
 #include <qml/appmode.h>
 #include <qml/applicationmodels.h>
 #include <qml/executor.h>
-#include <qml/components/ownedqrimage.h>
+#include <qml/components/qrimageitem.h>
 #include <qml/buttonkeyactivation.h>
 #include <qml/quithandler.h>
 #include <qml/shutdowncoordinator.h>
 #include <qml/startupdialog.h>
 #include <qml/startupeffects.h>
-#include <qml/startuppolicy.h>
+#include <qml/startupdiagnostics.h>
 #include <qml/startuppreparation.h>
-#include <qml/qtlogsink.h>
+#include <qml/qtloghandler.h>
 #include <qml/bitcoinamount.h>
 #include <qml/buildinfo.h>
 #include <qml/clipboard.h>
 #include <qml/datadir.h>
-#include <qml/desktopintentargs.h>
-#include <qml/desktopintenttransport.h>
+#include <qml/desktoprequestargs.h>
+#include <qml/desktoprequesttransport.h>
 #include <qml/globalsettings.h>
 #include <qml/motionpreference.h>
 #include <qml/guiargs.h>
-#include <qml/guipresentation.h>
+#include <qml/guithread.h>
 #include <qml/legacy_settings_migration.h>
 #include <qml/onboarding_settings.h>
 #include <qml/urlopener.h>
@@ -52,7 +52,7 @@
 #include <qml/androidnotifier.h>
 #endif
 #include <qml/components/blockclockdial.h>
-#include <qml/presentationservices.h>
+#include <qml/uiservices.h>
 #include <qml/controls/linegraph.h>
 #include <qml/guiconstants.h>
 #include <qml/imageprovider.h>
@@ -60,11 +60,11 @@
 #include <qml/models/banlistmodel.h>
 #include <qml/models/bitcoinaddress.h>
 #include <qml/models/bitcoinurimodel.h>
-#include <qml/models/sendimportmodel.h>
+#include <qml/models/sendimportcontroller.h>
 #include <qml/models/preparationoperation.h>
 #include <qml/models/psbtoperation.h>
-#include <qml/models/requestdeletecontroller.h>
-#include <qml/models/requestviewcontroller.h>
+#include <qml/models/paymentrequestdeletecontroller.h>
+#include <qml/models/paymentrequestviewcontroller.h>
 #include <qml/models/senddraftcontroller.h>
 #include <qml/models/feebumpcontroller.h>
 #include <qml/models/walletbackupcontroller.h>
@@ -78,7 +78,7 @@
 #include <qml/models/blockclockhistory.h>
 #include <qml/models/chainmodel.h>
 #include <qml/models/debuglogmodel.h>
-#include <qml/models/desktopintentmodel.h>
+#include <qml/models/desktoprequestmodel.h>
 #include <qml/models/flowdetailsmodel.h>
 #include <qml/models/networktraffictower.h>
 #include <qml/models/networkstatusmodel.h>
@@ -87,14 +87,14 @@
 #include <qml/models/desktoptrayiconcontroller.h>
 #include <qml/models/desktopwindowbehaviormodel.h>
 #include <qml/models/onboardingoptionsmodel.h>
-#include <qml/models/options_model.h>
+#include <qml/models/settingsmodel.h>
 #include <qml/models/uipreferences.h>
 #include <qml/models/peerdetailsmodel.h>
 #include <qml/models/peercommandmodel.h>
 #include <qml/models/peercommandcontroller.h>
 #include <qml/models/peercommandoperation.h>
 #include <qml/models/peerselectionmodel.h>
-#include <qml/models/peerlistsortproxy.h>
+#include <qml/models/peerlistproxymodel.h>
 #include <qml/models/peerlistmodel.h>
 #include <qml/models/rpcconsolemodel.h>
 #include <qml/models/settings_keys.h>
@@ -124,14 +124,14 @@
 #include <qml/models/walletlistmodel.h>
 #include <qml/models/walletselectionmodel.h>
 #include <qml/models/walletcreationmodel.h>
-#include <qml/models/walletoperationpresentationmodel.h>
+#include <qml/models/walletlifecyclequeuemodel.h>
 #include <qml/models/coinslistmodel.h>
 #include <qml/models/sendrecipientslistmodel.h>
-#include <qml/models/walletqmlmodel.h>
-#include <qml/models/walletimporttarget.h>
-#include <qml/models/walletqmlmodeltransaction.h>
+#include <qml/models/walletmodel.h>
+#include <qml/models/walletsendimport.h>
+#include <qml/models/transactionreviewmodel.h>
 #include <qml/models/fileexportoperation.h>
-#include <qml/walletqmlcontroller.h>
+#include <qml/walletcontroller.h>
 #endif
 
 #include <algorithm>
@@ -227,7 +227,7 @@ struct AutomationConfig {
     bool enabled{false};
     QString socket,settings_directory,error;
 };
-// Native-only capture; GUI receives bounded presentation/native-handoff data.
+// Native-only capture; GUI receives bounded UI/background-safe data.
 AutomationConfig ReadAutomationConfig(bool resolve_default_socket)
 {
     AutomationConfig result;
@@ -246,12 +246,12 @@ AutomationConfig ReadAutomationConfig(bool resolve_default_socket)
 #endif
     return result;
 }
-struct BootstrapPresentation {
+struct BootstrapUi {
     bool wallet_enabled{false};
     QString chain,language,error;
     AutomationConfig automation;
 };
-struct RuntimePresentation {
+struct RuntimeUi {
     bool wallet_enabled{false},log_enabled{false};
     QString chain,error;
     ChainType network{ChainType::MAIN};
@@ -290,14 +290,14 @@ bool StartupErrorInWindow(QQuickWindow& window, const QString& summary, QmlQuitH
 }
 
 bool InitErrorMessageBox(
-    const QString& summary, presentation::Post post,
-    execution::Executor& executor, execution::Lane preferences_lane,
+    const QString& summary, guithread::Post post,
+    execution::Executor& executor, execution::Queue preferences_queue,
     std::shared_ptr<const startupdiagnostics::Collection> full_message,
     QmlQuitHandler& quit_handler,
     const std::function<void(QQmlApplicationEngine&)>& engine_created,
-    PresentationServices& diagnostics, StartupDiagnosticsModel* existing_details = nullptr,
+    UiServices& diagnostics, StartupDiagnosticsModel* existing_details = nullptr,
     std::shared_ptr<std::atomic_bool> diagnostic_loss = {},bool wallet_enabled=false,
-    PresentationServices* presentation_services = nullptr, const QString& automation_socket = {})
+    UiServices* ui_services = nullptr, const QString& automation_socket = {})
 {
     static AppMode error_app_mode = SetupAppMode(wallet_enabled);
     error_app_mode.setWalletEnabled(wallet_enabled);
@@ -311,18 +311,18 @@ bool InitErrorMessageBox(
     startup::ErrorDetails details_owner;
     const auto engine = CreateInitErrorEngine();
     engine_created(*engine);
-    startup::InstallPreferences(*engine, executor, preferences_lane, post,
-        UiPreferencesNamespace::Capture(), startup::PreferencesPhase::ErrorHandoff);
+    startup::InstallPreferences(*engine, executor, preferences_queue, post,
+        UiPreferencesNamespace::Capture(), startup::PreferencesPhase::ErrorDialog);
     details_owner = startup::PrepareErrorDetails(std::move(post), summary, std::move(full_message), existing_details, diagnostic_loss, diagnostics);
     auto* details = details_owner.model;
     if (details_owner.replacement_message) engine->rootContext()->setContextProperty("message", *details_owner.replacement_message);
     if (engine->rootContext()->contextProperty("message").isNull()) engine->rootContext()->setContextProperty("message", summary);
     QObject::connect(details, &StartupDiagnosticsModel::finished, engine.get(), [details, diagnostic_loss] {
-        startup::RecordProjectionOutcome(*details, diagnostic_loss);
+        startup::RecordDisplayOutcome(*details, diagnostic_loss);
     });
     engine->rootContext()->setContextProperty("startupDiagnostics", details);
     // Without services, complete diagnostics report output as unavailable.
-    if (presentation_services) engine->rootContext()->setContextProperty("presentationServices", presentation_services);
+    if (ui_services) engine->rootContext()->setContextProperty("uiServices", ui_services);
     engine->load(QUrl(QStringLiteral("qrc:///qml/pages/initerrormessage.qml")));
     if (engine->rootObjects().isEmpty()) {
         return EXIT_FAILURE;
@@ -339,8 +339,8 @@ bool InitErrorMessageBox(
     return false;
 }
 
-ownership::AtomicSharedPtr<qtlog::Queue> g_qt_log_queue;
-ownership::AtomicSharedPtr<qtlog::FatalPolicy> g_qt_fatal_policy;
+execution::AtomicSharedPtr<qtlog::Queue> g_qt_log_queue;
+execution::AtomicSharedPtr<qtlog::FatalPolicy> g_qt_fatal_policy;
 
 bool WriteQtLog(const qtlog::Record& record)
 {
@@ -456,34 +456,34 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     });
     qmlRegisterType<QmlFileDialog>("org.bitcoincore.qt", 1, 0, "AppFileDialog");
     qmlRegisterType<BlockClockDial>("org.bitcoincore.qt", 1, 0, "BlockClockDial");
-    qmlRegisterType<OwnedQrImage>("org.bitcoincore.qt", 1, 0, "OwnedQrImage");
+    qmlRegisterType<QrImageItem>("org.bitcoincore.qt", 1, 0, "QrImageItem");
     qmlRegisterType<AppPreferences>("org.bitcoincore.qt", 1, 0, "AppPreferences");
     qmlRegisterUncreatableType<UiPreferencesStore>("org.bitcoincore.qt", 1, 0, "UiPreferencesStore", "Owned by the application engine");
-    qmlRegisterUncreatableType<PresentationServices>("org.bitcoincore.qt", 1, 0, "PresentationServices", "Owned by the application");
+    qmlRegisterUncreatableType<UiServices>("org.bitcoincore.qt", 1, 0, "UiServices", "Owned by the application");
     qmlRegisterType<LineGraph>("org.bitcoincore.qt", 1, 0, "LineGraph");
     qmlRegisterUncreatableType<PeerDetailsModel>("org.bitcoincore.qt", 1, 0, "PeerDetailsModel", "");
     qmlRegisterUncreatableType<PeerCommandModel>("org.bitcoincore.qt", 1, 0, "PeerCommandModel", "Application peer commands");
-    qmlRegisterUncreatableType<PeerCommandOperation>("org.bitcoincore.qt", 1, 0, "PeerCommandOperation", "Captured peer command");
-    qmlRegisterUncreatableType<PeerCommandTarget>("org.bitcoincore.qt", 1, 0, "PeerCommandTarget", "A peer");
+    qmlRegisterUncreatableType<PeerCommandOperation>("org.bitcoincore.qt", 1, 0, "PeerCommandOperation", "Created by a peer action");
+    qmlRegisterUncreatableType<PeerActionsInterface>("org.bitcoincore.qt", 1, 0, "PeerActionsInterface", "A peer");
     qmlRegisterType<PeerCommandController>("org.bitcoincore.qt", 1, 0, "PeerCommandController");
     qmlRegisterType<PeerSelectionModel>("org.bitcoincore.qt", 1, 0, "PeerSelectionModel");
     qRegisterMetaType<PeerCommandResult>();
-    qmlRegisterUncreatableMetaObject(PeerCommandResult::staticMetaObject, "org.bitcoincore.qt", 1, 0, "PeerCommandResult", "Retained peer result");
+    qmlRegisterUncreatableMetaObject(PeerCommandResult::staticMetaObject, "org.bitcoincore.qt", 1, 0, "PeerCommandResult", "Value type");
     qmlRegisterUncreatableType<NodeModel>("org.bitcoincore.qt", 1, 0, "NodeModel", "Provided by ApplicationModels");
-    qmlRegisterUncreatableType<DesktopIntentModel>("org.bitcoincore.qt", 1, 0, "DesktopIntentModel", "Owned by the application");
+    qmlRegisterUncreatableType<DesktopRequestModel>("org.bitcoincore.qt", 1, 0, "DesktopRequestModel", "Owned by the application");
     qmlRegisterUncreatableType<NetworkModel>("org.bitcoincore.qt",1,0,"NetworkModel","Owned by node");
-    qmlRegisterUncreatableType<RuntimePromptModel>("org.bitcoincore.qt",1,0,"RuntimePromptModel","Owned by original node prompt");
+    qmlRegisterUncreatableType<RuntimePromptModel>("org.bitcoincore.qt",1,0,"RuntimePromptModel","Owned by the node prompt");
     qmlRegisterUncreatableMetaObject(nodelifecycle::staticMetaObject,"org.bitcoincore.qt",1,0,"NodeLifecycle","Lifecycle phase");
     qmlRegisterAnonymousType<NativeListModel>("org.bitcoincore.qt", 1);
     qmlRegisterUncreatableMetaObject(SettingsSaveResult::staticMetaObject,"org.bitcoincore.qt",1,0,"SettingsSaveResult","Retained settings outcome");
     qRegisterMetaType<SettingsSaveResult>();
     qmlRegisterUncreatableType<SettingsEditorModel>("org.bitcoincore.qt",1,0,"SettingsEditorModel","Owned by the settings form");
-    qmlRegisterUncreatableType<SettingsEditorSource>("org.bitcoincore.qt",1,0,"SettingsEditorSource","The options");
+    qmlRegisterUncreatableType<SettingsEditorFactoryInterface>("org.bitcoincore.qt",1,0,"SettingsEditorFactoryInterface","The options");
     qmlRegisterType<SettingsNavigationController>("org.bitcoincore.qt",1,0,"SettingsNavigationController");
     qmlRegisterUncreatableType<SettingsEntryModel>("org.bitcoincore.qt",1,0,"SettingsEntryModel","Owned by a settings editor");
     qmlRegisterUncreatableType<CoreSettingsModel>("org.bitcoincore.qt",1,0,"CoreSettingsModel","Owned by settings");
     qmlRegisterType<CoreProxyDraft>("org.bitcoincore.qt",1,0,"CoreProxyDraft");
-    qmlRegisterType<OptionsTransactionLinks>("org.bitcoincore.qt", 1, 0, "OptionsTransactionLinks");
+    qmlRegisterType<SettingsTransactionLinks>("org.bitcoincore.qt", 1, 0, "SettingsTransactionLinks");
     qmlRegisterUncreatableType<FlowDetailsModel>("org.bitcoincore.qt", 1, 0, "FlowDetailsModel", "Owned by a transaction review");
     qmlRegisterUncreatableType<DebugLogModel>("org.bitcoincore.qt", 1, 0, "DebugLogModel", "");
     qmlRegisterUncreatableType<RpcConsoleModel>("org.bitcoincore.qt", 1, 0, "RpcConsoleModel", "");
@@ -491,8 +491,8 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterType<BitcoinAmount>("org.bitcoincore.qt", 1, 0, "BitcoinAmount");
     qmlRegisterType<BitcoinAddress>("org.bitcoincore.qt", 1, 0, "BitcoinAddress");
     qmlRegisterUncreatableType<ImportOperation>("org.bitcoincore.qt", 1, 0, "ImportOperation", "An import owned by its source");
-    qmlRegisterUncreatableType<ImportTarget>("org.bitcoincore.qt", 1, 0, "ImportTarget", "A send draft");
-    qmlRegisterType<SendImportModel>("org.bitcoincore.qt", 1, 0, "SendImportModel");
+    qmlRegisterUncreatableType<SendImportInterface>("org.bitcoincore.qt", 1, 0, "SendImportInterface", "A send draft");
+    qmlRegisterType<SendImportController>("org.bitcoincore.qt", 1, 0, "SendImportController");
     qmlRegisterUncreatableType<SendOperation>("org.bitcoincore.qt", 1, 0, "SendOperation", "Started by a wallet");
     qmlRegisterUncreatableType<PsbtOperation>("org.bitcoincore.qt", 1, 0, "PsbtOperation", "Started by a wallet");
     qmlRegisterUncreatableType<PreparationOperation>("org.bitcoincore.qt", 1, 0, "PreparationOperation", "Started by a wallet");
@@ -502,21 +502,21 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterType<TransactionReviewController>("org.bitcoincore.qt", 1, 0, "TransactionReviewController");
 #ifdef ENABLE_WALLET
     qmlRegisterUncreatableType<PaymentImportOperation>("org.bitcoincore.qt", 1, 0, "PaymentImportOperation", "Owned by an import request");
-    qmlRegisterType<WalletImportTarget>("org.bitcoincore.qt", 1, 0, "WalletImportTarget");
+    qmlRegisterType<WalletSendImport>("org.bitcoincore.qt", 1, 0, "WalletSendImport");
 #else
     qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "PaymentImportOperation", "Wallet support is not compiled");
-    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletImportTarget", "Wallet support is not compiled");
+    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletSendImport", "Wallet support is not compiled");
 #endif
     qmlRegisterType<ExactTextDocument>("org.bitcoincore.qt", 1, 0, "ExactTextDocument");
-    qmlRegisterUncreatableType<TextEditSessionModel>("org.bitcoincore.qt", 1, 0, "TextEditSessionModel", "Owned by an editor factory");
+    qmlRegisterUncreatableType<TextEditorModel>("org.bitcoincore.qt", 1, 0, "TextEditorModel", "Owned by an editor factory");
     qmlRegisterUncreatableType<TextEditInput>("org.bitcoincore.qt", 1, 0, "TextEditInput", "Owned by an editor");
     qmlRegisterUncreatableType<TextEditClosePrompt>("org.bitcoincore.qt", 1, 0, "TextEditClosePrompt", "Owned by an editor");
     qRegisterMetaType<TextEditError>(); qRegisterMetaType<TextEditSaveResult>(); qRegisterMetaType<TextEditConflict>(); qRegisterMetaType<QList<TextEditConflict>>();
 #ifdef ENABLE_WALLET
-    qmlRegisterType<RequestDeleteController>("org.bitcoincore.qt", 1, 0, "RequestDeleteController");
-    qmlRegisterType<RequestViewController>("org.bitcoincore.qt", 1, 0, "RequestViewController");
+    qmlRegisterType<PaymentRequestDeleteController>("org.bitcoincore.qt", 1, 0, "PaymentRequestDeleteController");
+    qmlRegisterType<PaymentRequestViewController>("org.bitcoincore.qt", 1, 0, "PaymentRequestViewController");
     qmlRegisterType<ActivityFilterProxyModel>("org.bitcoincore.qt", 1, 0, "ActivityFilterProxyModel");
-    qmlRegisterUncreatableType<TransactionActivityModel>("org.bitcoincore.qt", 1, 0, "TransactionActivityModel", "Owned by WalletQmlModel");
+    qmlRegisterUncreatableType<TransactionActivityModel>("org.bitcoincore.qt", 1, 0, "TransactionActivityModel", "Owned by WalletModel");
     qmlRegisterUncreatableType<ActivityDetailModel>("org.bitcoincore.qt", 1, 0, "ActivityDetailModel", "Owned by an Activity view");
     qmlRegisterType<ActivityDetailController>("org.bitcoincore.qt", 1, 0, "ActivityDetailController");
     qRegisterMetaType<MessageSigningError>(); qRegisterMetaType<MessageVerificationSnapshot>();
@@ -524,15 +524,15 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterUncreatableType<MessageSigningPrompt>("org.bitcoincore.qt", 1, 0, "MessageSigningPrompt", "Owned by a signing attempt");
     qmlRegisterUncreatableType<AddressListModel>("org.bitcoincore.qt", 1, 0, "AddressListModel", "");
     qmlRegisterUncreatableType<SignerDiscoveryModel>("org.bitcoincore.qt", 1, 0, "SignerDiscoveryModel", "Owned by application signer discovery");
-    qmlRegisterUncreatableMetaObject(SignerDiscoveryError::staticMetaObject, "org.bitcoincore.qt", 1, 0, "SignerDiscoveryError", "Error value");
+    qmlRegisterUncreatableMetaObject(SignerDiscoveryError::staticMetaObject, "org.bitcoincore.qt", 1, 0, "SignerDiscoveryError", "Value type");
     qRegisterMetaType<SignerDiscoveryError>();
     qmlRegisterType<WalletCreationModel>("org.bitcoincore.qt", 1, 0, "WalletCreationModel");
-    qmlRegisterUncreatableType<WalletCreationText>("org.bitcoincore.qt", 1, 0, "WalletCreationText", "Owned by a creation form");
-    qmlRegisterUncreatableType<WalletOperationModel>("org.bitcoincore.qt", 1, 0, "WalletOperationModel", "Owned by an immutable wallet operation");
-    qmlRegisterUncreatableType<WalletOperationPrompt>("org.bitcoincore.qt", 1, 0, "WalletOperationPrompt", "Owned by an immutable wallet operation");
-    qmlRegisterType<WalletOperationPresentationModel>("org.bitcoincore.qt", 1, 0, "WalletOperationPresentationModel");
-    qRegisterMetaType<WalletOperationError>(); qRegisterMetaType<WalletOperationResult>(); qRegisterMetaType<WalletCreationReceipt>();
-    qmlRegisterUncreatableType<WalletProvisioningCheck>("org.bitcoincore.qt", 1, 0, "WalletProvisioningCheck", "Owned by the wallet controller");
+    qmlRegisterUncreatableType<WalletCreationText>("org.bitcoincore.qt", 1, 0, "WalletCreationText", "Owned by a wallet creation form");
+    qmlRegisterUncreatableType<WalletLifecycleOperation>("org.bitcoincore.qt", 1, 0, "WalletLifecycleOperation", "Owned by an immutable wallet operation");
+    qmlRegisterUncreatableType<WalletLifecycleOperationPrompt>("org.bitcoincore.qt", 1, 0, "WalletLifecycleOperationPrompt", "Owned by an immutable wallet operation");
+    qmlRegisterType<WalletLifecycleQueueModel>("org.bitcoincore.qt", 1, 0, "WalletLifecycleQueueModel");
+    qRegisterMetaType<WalletLifecycleOperationError>(); qRegisterMetaType<WalletLifecycleOperationResult>(); qRegisterMetaType<WalletActionResult>();
+    qmlRegisterUncreatableType<WalletValidationModel>("org.bitcoincore.qt", 1, 0, "WalletValidationModel", "Owned by the wallet controller");
     qmlRegisterUncreatableType<WalletSelectionModel>("org.bitcoincore.qt", 1, 0, "WalletSelectionModel", "Owned by a window");
     qmlRegisterUncreatableType<WalletNamesController>("org.bitcoincore.qt", 1, 0, "WalletNamesController", "Owned by the wallet controller");
     qmlRegisterUncreatableType<WalletCreationController>("org.bitcoincore.qt", 1, 0, "WalletCreationController", "Owned by the wallet controller");
@@ -555,13 +555,13 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterUncreatableType<FeeBumpOperation>("org.bitcoincore.qt", 1, 0, "FeeBumpOperation", "Opened by a FeeBumpController");
     qmlRegisterUncreatableType<FeeBumpInterface>("org.bitcoincore.qt", 1, 0, "FeeBumpInterface", "A wallet");
     qmlRegisterType<FeeBumpController>("org.bitcoincore.qt", 1, 0, "FeeBumpController");
-    qmlRegisterUncreatableType<WalletSecurityModel>("org.bitcoincore.qt", 1, 0, "WalletSecurityModel", "Owned by a wallet opening");
-    qmlRegisterUncreatableType<SecurityOperationModel>("org.bitcoincore.qt", 1, 0, "SecurityOperationModel", "Owned by a security command");
-    qmlRegisterUncreatableType<WalletQmlModel>("org.bitcoincore.qt", 1, 0, "WalletQmlModel",
-                                               "WalletQmlModel cannot be instantiated from QML");
-    qmlRegisterUncreatableType<WalletCloseQuestion>("org.bitcoincore.qt", 1, 0, "WalletCloseQuestion", "Owned by a wallet");
-    qmlRegisterUncreatableType<WalletQmlModelTransaction>("org.bitcoincore.qt", 1, 0, "WalletQmlModelTransaction",
-                                                          "WalletQmlModelTransaction cannot be instantiated from QML");
+    qmlRegisterUncreatableType<WalletSecurityModel>("org.bitcoincore.qt", 1, 0, "WalletSecurityModel", "Owned by a wallet");
+    qmlRegisterUncreatableType<WalletSecurityOperation>("org.bitcoincore.qt", 1, 0, "WalletSecurityOperation", "Owned by a security command");
+    qmlRegisterUncreatableType<WalletModel>("org.bitcoincore.qt", 1, 0, "WalletModel",
+                                               "WalletModel cannot be instantiated from QML");
+    qmlRegisterUncreatableType<WalletClosePrompt>("org.bitcoincore.qt", 1, 0, "WalletClosePrompt", "Owned by a wallet");
+    qmlRegisterUncreatableType<TransactionReviewModel>("org.bitcoincore.qt", 1, 0, "TransactionReviewModel",
+                                                          "TransactionReviewModel cannot be instantiated from QML");
     qmlRegisterUncreatableType<WalletListModel>("org.bitcoincore.qt", 1, 0, "WalletListModel",
                                                 "WalletListModel cannot be instantiated from QML");
 #else
@@ -572,7 +572,7 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "SignVerifyMessageModel", "Wallet support is not compiled");
     qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "MessageSigningPrompt", "Wallet support is not compiled");
     qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "AddressListModel", "Wallet support is not compiled");
-    for (const auto* type : {"WalletReceiveModel", "RequestDeleteController", "RequestViewController", "PaymentRequestEditorModel", "ReceiveReservationModel", "ReceiveAuthorizationPrompt", "RequestSharingModel", "ShareOperationModel", "RequestImageExportOperation", "ReceiveError", "ReceiveTypeStatus", "SharingError", "RequestImageExportError"})
+    for (const auto* type : {"WalletReceiveModel", "PaymentRequestDeleteController", "PaymentRequestViewController", "PaymentRequestEditorModel", "AddressReservationModel", "ReceiveAuthorizationPrompt", "RequestSharingModel", "ShareOperation", "RequestImageExportOperation", "ReceiveError", "ReceiveTypeStatus", "SharingError", "RequestImageExportError"})
         qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, type, "Wallet support is not compiled");
     qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "ReceiveRequestOperation", "Wallet support is not compiled");
     qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "Transaction", "Wallet support is not compiled");
@@ -590,10 +590,10 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     for (const auto* type : {"FeeBumpOperation", "FeeBumpInterface", "FeeBumpController"})
         qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, type, "Wallet support is not compiled");
     qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletSecurityModel", "Wallet support is not compiled");
-    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "SecurityOperationModel", "Wallet support is not compiled");
-    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletQmlModel", "Wallet support is not compiled");
-    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletCloseQuestion", "Wallet support is not compiled");
-    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletQmlModelTransaction", "Wallet support is not compiled");
+    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletSecurityOperation", "Wallet support is not compiled");
+    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletModel", "Wallet support is not compiled");
+    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletClosePrompt", "Wallet support is not compiled");
+    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "TransactionReviewModel", "Wallet support is not compiled");
     qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletListModel", "Wallet support is not compiled");
     qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletSelectionModel", "Wallet support is not compiled");
     qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletNamesController", "Wallet support is not compiled");
@@ -601,9 +601,9 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "SignerDiscoveryModel", "Wallet support is not compiled");
     qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletCreationModel", "Wallet support is not compiled");
     qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletCreationText", "Wallet support is not compiled");
-    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletOperationModel", "Wallet support is not compiled");
-    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletOperationPrompt", "Wallet support is not compiled");
-    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletOperationPresentationModel", "Wallet support is not compiled");
+    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletLifecycleOperation", "Wallet support is not compiled");
+    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletLifecycleOperationPrompt", "Wallet support is not compiled");
+    qmlRegisterTypeNotAvailable("org.bitcoincore.qt", 1, 0, "WalletLifecycleQueueModel", "Wallet support is not compiled");
 #endif
 
     registered = true;
@@ -647,7 +647,7 @@ struct PreInitOnboardingContext {
 };
 
 PreInitOnboardingStatus RunPreInitOnboarding(PreInitOnboardingContext& context, const std::vector<std::string>& argv, bool can_listen_ipc, QmlQuitHandler& quit_handler,
-    const presentation::Post& post, execution::Executor& executor,
+    const guithread::Post& post, execution::Executor& executor,
     execution::SerialQueue& core, execution::SerialQueue& outcomes,
     const std::function<void(QQmlApplicationEngine&)>& engine_created,
     const std::function<void(QQmlApplicationEngine&)>& window_created,const AutomationConfig& automation)
@@ -681,7 +681,7 @@ PreInitOnboardingStatus RunPreInitOnboarding(PreInitOnboardingContext& context, 
 
     context.engine = CreatePreInitEngine(context.network_style.data());
     engine_created(*context.engine);
-    context.preferences = startup::InstallPreferences(*context.engine, executor, execution::Lane::Core,
+    context.preferences = startup::InstallPreferences(*context.engine, executor, execution::Queue::Core,
         post, UiPreferencesNamespace::Capture(), startup::PreferencesPhase::BeforeWindow);
     if (quit_handler.isQuitRequested()) return PreInitOnboardingStatus::CANCELED;
     context.engine->rootContext()->setContextProperty("optionsModel", context.onboarding_options_model.get());
@@ -716,12 +716,12 @@ PreInitOnboardingStatus RunPreInitOnboarding(PreInitOnboardingContext& context, 
 
     const bool completed = context.engine->rootObjects().first()->property("completed").toBool();
     if (!completed || quit_handler.isQuitRequested()) {
-        const auto receipt=context.onboarding_options_model->setupCommitReceipt();
+        const auto commit_status=context.onboarding_options_model->setupCommitStatus();
         QEventLoop drain;bool drained{false};
         QObject::connect(context.onboarding_options_model.get(),&OnboardingOptionsModel::shutdownFinished,&drain,[&]{drained=true;drain.quit();});
         context.onboarding_options_model->beginShutdown();
         while(!drained)drain.exec();
-        const auto outcome=receipt->load();
+        const auto outcome=commit_status->load();
         context.close();
         return outcome==OnboardingOptionsModel::SetupFailed||outcome==OnboardingOptionsModel::SetupUncertain?PreInitOnboardingStatus::FAILED:PreInitOnboardingStatus::CANCELED;
     }
@@ -747,7 +747,7 @@ int BitcoinQmlApplication::runFromCommandLine(int argc, char* argv[])
 
 namespace {
 // Core factories and destruction both run on Native. This owner deliberately
-// holds no executor lease: actor drain must finish before interface retirement.
+// holds no executor reference: actor drain must finish before interface cleanup.
 struct NativeApplicationInterfaces {
     std::unique_ptr<interfaces::Init> init;
     std::unique_ptr<interfaces::Node> node;
@@ -755,34 +755,34 @@ struct NativeApplicationInterfaces {
     bool can_listen_ipc{false};
     std::vector<std::string> arguments;
     std::vector<char*> argument_pointers;
-    void retire() { chain.reset(); node.reset(); init.reset(); argument_pointers.clear(); arguments.clear(); }
+    void dispose() { chain.reset(); node.reset(); init.reset(); argument_pointers.clear(); arguments.clear(); }
 };
 struct StartupArguments {
-    desktopintent::Arguments parsed;
+    desktoprequest::Arguments parsed;
     std::vector<std::string> options;
 };
-// Plain bounded transport facts can cross to GUI. Saved-profile recovery and
+// Plain bounded transport details can cross to GUI. Saved-profile recovery and
 // the preparation owner's full Native Result never enter this DTO.
 struct StartupPreparationSummary {
-    startup::preparation::Disposition disposition{startup::preparation::Disposition::Failed};
+    startup::preparation::Status status{startup::preparation::Status::Failed};
     bool closing{false},cancelled{false},request_dropped{false},error_reported{false};
     QString error;
-    std::optional<desktopintent::transport::StartResult> transport;
+    std::optional<desktoprequest::transport::StartResult> transport;
 };
 struct StartupProbeSummary {
-    desktopintent::transport::ProbeStatus status{desktopintent::transport::ProbeStatus::Rejected};
-    desktopintent::transport::StartResult transfer;
+    desktoprequest::transport::ProbeStatus status{desktoprequest::transport::ProbeStatus::Rejected};
+    desktoprequest::transport::StartResult transfer;
     bool request_dropped{false};
 };
-bool DroppedTransfer(const desktopintent::transport::StartResult& result)
+bool DroppedTransfer(const desktoprequest::transport::StartResult& result)
 {
     return std::any_of(result.receipts.begin(),result.receipts.end(),
-        [](const auto& receipt){return receipt.disposition==desktopintent::Disposition::DroppedOnStop;});
+        [](const auto& commit_status){return commit_status.status==desktoprequest::Status::DroppedOnStop;});
 }
 #ifdef ENABLE_TEST_AUTOMATION
-bool PrintStartupTransfer(const desktopintent::transport::StartResult& result)
+bool PrintStartupTransfer(const desktoprequest::transport::StartResult& result)
 {
-    using Status=desktopintent::transport::StartStatus;
+    using Status=desktoprequest::transport::StartStatus;
     QString status;
     switch(result.status){
     case Status::Primary:status=QStringLiteral("primary");break;
@@ -792,13 +792,13 @@ bool PrintStartupTransfer(const desktopintent::transport::StartResult& result)
     }
     QJsonArray keys,receipts;
     for(const auto& key:result.producer_keys)keys.append(key);
-    for(const auto& receipt:result.receipts)receipts.append(QJsonObject{
-        {QStringLiteral("delivery"),QString::number(receipt.delivery)},
-        {QStringLiteral("inspection"),QString::number(receipt.inspection)},
-        {QStringLiteral("disposition"),static_cast<int>(receipt.disposition)}});
+    for(const auto& commit_status:result.receipts)receipts.append(QJsonObject{
+        {QStringLiteral("delivery"),QString::number(commit_status.delivery)},
+        {QStringLiteral("inspection"),QString::number(commit_status.inspection)},
+        {QStringLiteral("disposition"),static_cast<int>(commit_status.status)}});
     const QJsonObject object{{QStringLiteral("version"),1},{QStringLiteral("status"),status},
         {QStringLiteral("producer_keys"),keys},{QStringLiteral("receipts"),receipts}};
-    const QByteArray line=QByteArray{"R40_TRANSFER_JSON "}+QJsonDocument{object}.toJson(QJsonDocument::Compact)+'\n';
+    const QByteArray line=QByteArray{"DESKTOP_TRANSFER_JSON "}+QJsonDocument{object}.toJson(QJsonDocument::Compact)+'\n';
     return std::fwrite(line.constData(),1,static_cast<size_t>(line.size()),stdout)==static_cast<size_t>(line.size())&&std::fflush(stdout)==0;
 }
 #endif
@@ -806,11 +806,11 @@ bool PrintStartupTransfer(const desktopintent::transport::StartResult& result)
 
 int BitcoinQmlApplication::run(int argc, char* argv[])
 {
-    // The process sink outlives QApplication, including destructor diagnostics.
+    // The process handler outlives QApplication, including destructor diagnostics.
     // Its only synchronous join occurs after GUI lifetime has ended.
-    qtlog::NativeSink qt_log_sink{WriteQtLog};
+    qtlog::QtLogHandler qt_log_handler{WriteQtLog};
     const auto diagnostic_loss = std::make_shared<std::atomic_bool>(false);
-    g_qt_log_queue.store(qt_log_sink.queue());
+    g_qt_log_queue.store(qt_log_handler.queue());
     g_qt_fatal_policy.store(qtlog::CaptureFatalPolicy());
     const auto previous_log_handler = qInstallMessageHandler(StartupDebugMessageHandler);
     bool logging_finished{false};
@@ -819,7 +819,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         qInstallMessageHandler(previous_log_handler);
         g_qt_log_queue.store({});
         g_qt_fatal_policy.store({});
-        qt_log_sink.finishAfterGui();
+        qt_log_handler.finishAfterGui();
     };
     const auto finish_logging_on_exception = qScopeGuard(finish_qt_logging);
     const auto startup_failed=std::make_shared<std::atomic_bool>(false);
@@ -850,33 +850,33 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         const auto native_interfaces = std::make_shared<NativeApplicationInterfaces>();
         execution::Executor executor{execution::Executor::Config{}};
         const auto drain_workers_before_application_destruction = qScopeGuard([native_interfaces, &executor] {
-            startup::DrainThenRetire([native_interfaces] { native_interfaces->retire(); },
+            startup::DrainThenClose([native_interfaces] { native_interfaces->dispose(); },
                                     [&executor] { executor.stopAndJoin(); });
         });
         QQuickStyle::setStyle(QStringLiteral("Basic"));
 
-        auto startup_core = executor.makeQueue(execution::Lane::Core);
-        auto startup_outcomes = executor.makeQueue(execution::Lane::Utility);
+        auto startup_core = executor.makeQueue(execution::Queue::Core);
+        auto startup_outcomes = executor.makeQueue(execution::Queue::Utility);
         const auto run_startup = [&](auto work) {
             return startup::Run(&startup_core, &startup_outcomes, std::move(work));
         };
-        const auto startup_post = presentation::QueuedPost();
+        const auto startup_post = guithread::QueuedPost();
         // A startup error can hold Core until the dialog closes.
-        const auto diagnostic_retirement = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
-        PresentationServices startup_diagnostics{{startup_post,
-            [diagnostic_retirement](auto work) { return diagnostic_retirement->post(std::move(work)); }, {},
-            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility))}};
-        const auto retire_diagnostic_value = startup_diagnostics.valueRetirement();
+        const auto diagnostic_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        UiServices startup_diagnostics{{startup_post,
+            [diagnostic_cleanup](auto work) { return diagnostic_cleanup->post(std::move(work)); }, {},
+            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))}};
+        const auto cleanup_diagnostic_value = startup_diagnostics.valueCleanup();
         // FileOpen can arrive in the very first startup::Run event loop.
         // Capture owned values now; factory/readiness follow actual Core init.
-        DesktopIntentModel desktop_intent_model{executor, startup_post, false};
-        desktop_intent_model.installFileOpenHandler();
-        std::shared_ptr<desktopintent::transport::Service> desktop_service;
-        std::shared_ptr<startup::preparation::Coordinator> startup_preparation;
-        std::shared_ptr<execution::OwnedCommand<StartupPreparationSummary>> preparation_summary;
-        const auto retire_startup_runtime=[&](std::function<void()> done){
+        DesktopRequestModel desktop_request_model{executor, startup_post, false};
+        desktop_request_model.installFileOpenHandler();
+        std::shared_ptr<desktoprequest::transport::Service> desktop_service;
+        std::shared_ptr<startup::preparation::Service> startup_preparation;
+        std::shared_ptr<execution::AsyncCommand<StartupPreparationSummary>> preparation_summary;
+        const auto cleanup_startup_runtime=[&](std::function<void()> done){
             startup_diagnostics.close();
-            desktop_intent_model.close();
+            desktop_request_model.close();
             auto service = std::exchange(desktop_service, {});
             if (service) service->close();
             if(startup_preparation)startup_preparation->close();
@@ -884,8 +884,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             preparation_summary.reset();
             auto finish = [&app, &startup_diagnostics, service = std::move(service), done = std::move(done)]() mutable {
                 QMetaObject::invokeMethod(&app, [&app, &startup_diagnostics, service = std::move(service), done = std::move(done)]() mutable {
-                    startup_diagnostics.whenRetired(&app, [&app, service = std::move(service), done = std::move(done)]() mutable {
-                        if (!service || service->retired()) {
+                    startup_diagnostics.whenClosed(&app, [&app, service = std::move(service), done = std::move(done)]() mutable {
+                        if (!service || service->disposed()) {
                             done();
                             return;
                         }
@@ -897,8 +897,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                     });
                 }, Qt::QueuedConnection);
             };
-            auto drain = [&desktop_intent_model, finish = std::move(finish)]() mutable {
-                desktop_intent_model.whenDrained(std::move(finish));
+            auto drain = [&desktop_request_model, finish = std::move(finish)]() mutable {
+                desktop_request_model.whenDrained(std::move(finish));
             };
             if (startup_preparation) {
                 startup_preparation->whenDrained(std::move(drain));
@@ -907,16 +907,16 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                 drain();
             }
         };
-        const auto retire_startup_before_exit=qScopeGuard([&]{
-            QEventLoop retirement;bool drained{false};
-            retire_startup_runtime([&]{drained=true;retirement.quit();});
-            while(!drained)retirement.exec();
+        const auto cleanup_startup_before_exit=qScopeGuard([&]{
+            QEventLoop loop;bool drained{false};
+            cleanup_startup_runtime([&]{drained=true;loop.quit();});
+            while(!drained)loop.exec();
         });
         run_startup([]{noui_connect();SetupEnvironment();return true;});
-        auto startup_warnings = startupdiagnostics::Create(retire_diagnostic_value);
+        auto startup_warnings = startupdiagnostics::Create(cleanup_diagnostic_value);
         if (!startup_warnings) { qCritical("Startup diagnostic retention is unavailable"); return EXIT_FAILURE; }
         const auto startup_error_reported=std::make_shared<std::atomic_bool>(false);
-        const auto wallet_presentation=std::make_shared<std::atomic_bool>(AppMode::walletCompiled());
+        const auto wallet_display=std::make_shared<std::atomic_bool>(AppMode::walletCompiled());
         bool startup_canceled{false};
         // Set while the onboarding window is open, so startup errors show inside it.
         QPointer<QQuickWindow> startup_error_window;
@@ -931,15 +931,15 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                 }
                 startup_error_reported->store(true);
                 const auto error = startup::PrepareError(message, origin, {
-                    [&] { return startupdiagnostics::Create(retire_diagnostic_value); },
+                    [&] { return startupdiagnostics::Create(cleanup_diagnostic_value); },
                     [](const QString& text) { qCritical().noquote() << text; }}, diagnostic_loss);
                 bool result{false};
                 const auto handle_message = [&] {
                     result = startup::DeliverError(startup_canceled, quit_handler.isQuitRequested(), [&] {
                         if (startup_error_window) return StartupErrorInWindow(*startup_error_window, error.summary, quit_handler);
                         return InitErrorMessageBox(error.summary, startup_post,
-                            executor, execution::Lane::Utility, error.details, quit_handler,
-                            [this](QQmlApplicationEngine& engine) { qmlEngineCreated(engine); }, startup_diagnostics, nullptr, diagnostic_loss, wallet_presentation->load(),
+                            executor, execution::Queue::Utility, error.details, quit_handler,
+                            [this](QQmlApplicationEngine& engine) { qmlEngineCreated(engine); }, startup_diagnostics, nullptr, diagnostic_loss, wallet_display->load(),
                             nullptr, startup_error_automation_socket);
                     });
                 };
@@ -961,7 +961,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 
         auto command_line=run_startup([native_interfaces, argc, argv] {
             StartupArguments captured;
-            captured.parsed=desktopintent::ParseArguments(argc,argv,
+            captured.parsed=desktoprequest::ParseArguments(argc,argv,
                 QStringLiteral("arguments:")+QUuid::createUuid().toString(QUuid::WithoutBraces),QDir::currentPath());
             if(!captured.parsed.error.isEmpty())return captured;
             auto& options=native_interfaces->arguments;
@@ -1020,7 +1020,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             return EXIT_FAILURE;
         }
         const auto bootstrap = run_startup([] {
-            BootstrapPresentation captured;
+            BootstrapUi captured;
             captured.wallet_enabled=WalletEnabledFromArgs();
             captured.automation=ReadAutomationConfig(false);
             captured.error=captured.automation.error;
@@ -1030,7 +1030,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             if(captured.language.size()>4096){captured.language.clear();captured.error=QStringLiteral("The startup language setting exceeds its supported size.");}
             return captured;
         });
-        wallet_presentation->store(bootstrap.wallet_enabled);
+        wallet_display->store(bootstrap.wallet_enabled);
         startup_error_automation_socket = bootstrap.automation.socket;
         if (!bootstrap.error.isEmpty()) {
             run_startup([&] { return InitError(Untranslated(bootstrap.error.toStdString())); });
@@ -1078,30 +1078,30 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             return EXIT_FAILURE;
         }
         if(quit_handler.isQuitRequested())return EXIT_SUCCESS;
-        desktop_service=desktopintent::transport::Service::Create(desktop_intent_model.owner());
+        desktop_service=desktoprequest::transport::Service::Create(desktop_request_model.service());
         if(!desktop_service){
             run_startup([]{return InitError(Untranslated("The request could not start. Try again."));});
             return EXIT_FAILURE;
         }
         if(role_profile.probe_eligible){
             QEventLoop probe_loop;const QPointer<QEventLoop> probe_observer{&probe_loop};
-            auto probe=std::make_shared<execution::OwnedCommand<StartupProbeSummary>>(
-                [post=presentation::ReliablePost(startup_post),probe_observer]{
+            auto probe=std::make_shared<execution::AsyncCommand<StartupProbeSummary>>(
+                [post=guithread::ReliablePost(startup_post),probe_observer]{
                     post([probe_observer]{if(probe_observer)probe_observer->quit();});
                 });
             probe->startWith([service=desktop_service,&role_profile,&command_line](auto done,auto){
                 try{
-                    const auto admitted=service->probeExisting(role_profile.network_data_dir,role_profile.network,
-                        command_line.parsed.intents,[done](desktopintent::transport::ProbeResult actual){
+                    const auto accepted=service->probeExisting(role_profile.network_data_dir,role_profile.network,
+                        command_line.parsed.requests,[done](desktoprequest::transport::ProbeResult actual){
                             const bool dropped=DroppedTransfer(actual.transfer);
                             done(StartupProbeSummary{actual.status,std::move(actual.transfer),dropped});
                         });
-                    if(!admitted)done(StartupProbeSummary{desktopintent::transport::ProbeStatus::Rejected,
-                        {desktopintent::transport::StartStatus::Rejected,QStringLiteral("Could not check for an app that is already running."),{}},false});
-                    return admitted;
+                    if(!accepted)done(StartupProbeSummary{desktoprequest::transport::ProbeStatus::Rejected,
+                        {desktoprequest::transport::StartStatus::Rejected,QStringLiteral("Could not check for an app that is already running."),{}},false});
+                    return accepted;
                 }catch(...){
-                    done(StartupProbeSummary{desktopintent::transport::ProbeStatus::Unknown,
-                        {desktopintent::transport::StartStatus::Unknown,QStringLiteral("The request may not have reached the running app. Check it before trying again."),{}},false});
+                    done(StartupProbeSummary{desktoprequest::transport::ProbeStatus::Unknown,
+                        {desktoprequest::transport::StartStatus::Unknown,QStringLiteral("The request may not have reached the running app. Check it before trying again."),{}},false});
                     return execution::SubmitResult{};
                 }
             });
@@ -1109,14 +1109,14 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             while(!actual){probe_loop.exec();actual=probe->result();}
             if(!actual->value)return EXIT_FAILURE;
             const auto outcome=std::move(*actual->value);
-            if(outcome.status!=desktopintent::transport::ProbeStatus::Missing){
-                desktop_service->close();desktop_intent_model.close();
+            if(outcome.status!=desktoprequest::transport::ProbeStatus::Missing){
+                desktop_service->close();desktop_request_model.close();
 #ifdef ENABLE_TEST_AUTOMATION
                 if(!run_startup([transfer=outcome.transfer]{
                     return !gArgs.IsArgSet("-test-automation")||PrintStartupTransfer(transfer);
                 }))*lifecycle_failed=true;
 #endif
-                if(outcome.status==desktopintent::transport::ProbeStatus::Forwarded&&!outcome.request_dropped)return EXIT_SUCCESS;
+                if(outcome.status==desktoprequest::transport::ProbeStatus::Forwarded&&!outcome.request_dropped)return EXIT_SUCCESS;
                 const QString error=outcome.request_dropped
                     ?QStringLiteral("The running application stopped before processing a desktop request. Check that application before trying again.")
                     :outcome.transfer.error.isEmpty()?QStringLiteral("The request may not have reached the running app. Check it before trying again."):outcome.transfer.error;
@@ -1147,7 +1147,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         auto& chain = native_interfaces->chain;
         const auto qt_info = QmlUtil::CaptureQtInfo();
         const auto prepare_node = [&, qt_info](const startup::preparation::Profile& expected_profile) {
-            const startup::PreparationPorts ports{
+            const startup::PreparationCallbacks callbacks{
                 [] {
                     const auto configured = common::InitConfig(gArgs, [](const bilingual_str& message, const std::vector<std::string>& details) {
                         return InitError(message, details);
@@ -1192,35 +1192,35 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                     const auto actual=startup::CurrentProfileIdentity(gArgs);
                     return actual.directory==expected_profile.directory&&actual.network==expected_profile.network;
                 }};
-            return startup::PrepareNode(ports);
+            return startup::PrepareNode(callbacks);
         };
 
         if(startup_canceled||quit_handler.isQuitRequested()){
             if(pre_init_onboarding_context.onboarding_options_model){
-                const auto saved=pre_init_onboarding_context.onboarding_options_model->setupCommitReceipt()->load();
+                const auto saved=pre_init_onboarding_context.onboarding_options_model->setupCommitStatus()->load();
                 if(saved==OnboardingOptionsModel::SetupFailed||saved==OnboardingOptionsModel::SetupUncertain)return EXIT_FAILURE;
             }
             return EXIT_SUCCESS; // No preparation request was submitted.
         }
-        startup::preparation::Ports preparation_ports;
-        preparation_ports.read_profile=[]{
+        startup::preparation::Callbacks preparation_callbacks;
+        preparation_callbacks.read_profile=[]{
             auto profile=startup::ReadProfileIdentity(gArgs);
             return startup::preparation::Profile{std::move(profile.directory),std::move(profile.network)};
         };
-        preparation_ports.start_transport = [service = desktop_service,
-                                             inputs = std::move(command_line.parsed.intents)](auto profile, auto done) mutable {
+        preparation_callbacks.start_transport = [service = desktop_service,
+                                             inputs = std::move(command_line.parsed.requests)](auto profile, auto done) mutable {
             return service->start(std::move(profile.directory), std::move(profile.network), std::move(inputs), std::move(done));
         };
-        preparation_ports.prepare_native=prepare_node;
-        preparation_ports.retire_transport = [service = desktop_service](auto done) {
+        preparation_callbacks.prepare_native=prepare_node;
+        preparation_callbacks.close_transport = [service = desktop_service](auto done) {
             return service->stop(std::move(done));
         };
-        preparation_ports.transport_retired=[service=desktop_service]{return service->retired();};
-        startup_preparation=std::make_shared<startup::preparation::Coordinator>(executor,std::move(preparation_ports));
+        preparation_callbacks.transport_closed=[service=desktop_service]{return service->disposed();};
+        startup_preparation=std::make_shared<startup::preparation::Service>(executor,std::move(preparation_callbacks));
         QEventLoop preparation_loop;
         const QPointer<QEventLoop> preparation_observer{&preparation_loop};
-        preparation_summary=std::make_shared<execution::OwnedCommand<StartupPreparationSummary>>(
-            [post=presentation::ReliablePost(startup_post),preparation_observer]{
+        preparation_summary=std::make_shared<execution::AsyncCommand<StartupPreparationSummary>>(
+            [post=guithread::ReliablePost(startup_post),preparation_observer]{
                 post([preparation_observer]{if(preparation_observer)preparation_observer->quit();});
             });
         const auto start_preparation=[weak_owner=std::weak_ptr{startup_preparation},weak_summary=std::weak_ptr{preparation_summary},startup_error_reported](startup::preparation::Context context,startup::preparation::CompleteResult complete){
@@ -1228,16 +1228,16 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             if(!owner||!summary)return execution::SubmitResult{{},execution::Rejection::Closed};
             return summary->startWith([owner,startup_error_reported,context=std::move(context),complete=std::move(complete)](auto done,auto)mutable{
                 try{
-                    const auto admitted=owner->start(std::move(context),[done,startup_error_reported,complete=std::move(complete)](auto actual){
+                    const auto accepted=owner->start(std::move(context),[done,startup_error_reported,complete=std::move(complete)](auto actual){
                         const bool dropped=actual->transport&&DroppedTransfer(*actual->transport);
-                        done(StartupPreparationSummary{actual->disposition,actual->closing,actual->cancelled,dropped,startup_error_reported->load(),actual->error,actual->transport});
+                        done(StartupPreparationSummary{actual->status,actual->closing,actual->cancelled,dropped,startup_error_reported->load(),actual->error,actual->transport});
                         if(complete)complete(std::move(actual));
                     });
-                    if(!admitted)done(StartupPreparationSummary{startup::preparation::Disposition::Failed,false,false,false,startup_error_reported->load(),
+                    if(!accepted)done(StartupPreparationSummary{startup::preparation::Status::Failed,false,false,false,startup_error_reported->load(),
                         QStringLiteral("Startup preparation could not start. Nothing was repeated."),{}});
-                    return admitted;
+                    return accepted;
                 }catch(...){
-                    done(StartupPreparationSummary{startup::preparation::Disposition::Uncertain,false,false,false,startup_error_reported->load(),
+                    done(StartupPreparationSummary{startup::preparation::Status::Uncertain,false,false,false,startup_error_reported->load(),
                         QStringLiteral("The request may not have reached the running app. Check it before trying again."),{}});
                     return execution::SubmitResult{};
                 }
@@ -1258,10 +1258,10 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                              &preparation_loop, [&](OnboardingOptionsModel::PreparationState outcome, const QString& error) {
                 // Rejection before the Flow reserves its external receiver
                 // legitimately never calls the stable preparation owner.
-                const auto saved=context.onboarding_options_model->setupCommitReceipt()->load();
+                const auto saved=context.onboarding_options_model->setupCommitStatus()->load();
                 unstarted_preparation=StartupPreparationSummary{
-                    outcome==OnboardingOptionsModel::PreparationUncertain||saved==OnboardingOptionsModel::SetupUncertain?startup::preparation::Disposition::Uncertain
-                        :startup::preparation::Disposition::Failed,
+                    outcome==OnboardingOptionsModel::PreparationUncertain||saved==OnboardingOptionsModel::SetupUncertain?startup::preparation::Status::Uncertain
+                        :startup::preparation::Status::Failed,
                     startup_canceled||quit_handler.isQuitRequested(),
                     false,false,startup_error_reported->load(),error,{}};
                 preparation_finished = true;
@@ -1288,14 +1288,14 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             })) *lifecycle_failed=true;
         }
 #endif
-        if(preparation.disposition==startup::preparation::Disposition::Forwarded){
+        if(preparation.status==startup::preparation::Status::Forwarded){
             if(preparation.request_dropped){
                 run_startup([]{return InitError(Untranslated("The running application stopped before processing a desktop request. Check that application before trying again."));});
                 return EXIT_FAILURE;
             }
             return EXIT_SUCCESS;
         }
-        if(preparation.disposition!=startup::preparation::Disposition::Ready){
+        if(preparation.status!=startup::preparation::Status::Ready){
             // Closing the onboarding window, including over a startup error, cancels startup.
             if(startup_canceled||(preparation.cancelled&&(preparation.closing||quit_handler.isQuitRequested())))return EXIT_SUCCESS;
             if(!preparation.closing&&!preparation.error_reported&&!preparation.error.isEmpty())run_startup([error=preparation.error]{return InitError(Untranslated(error.toStdString()));});
@@ -1303,7 +1303,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         }
         if(preparation.closing||startup_canceled||quit_handler.isQuitRequested())return EXIT_SUCCESS;
         const auto runtime=run_startup([]{
-            RuntimePresentation captured;
+            RuntimeUi captured;
             captured.wallet_enabled=WalletEnabledFromArgs();
             captured.chain=QString::fromStdString(gArgs.GetChainTypeString());
             captured.network=Params().GetChainType();
@@ -1315,7 +1315,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             }
             return captured;
         });
-        wallet_presentation->store(runtime.wallet_enabled);
+        wallet_display->store(runtime.wallet_enabled);
         if(!runtime.error.isEmpty()){
             run_startup([error=runtime.error]{return InitError(Untranslated(error.toStdString()));});return EXIT_FAILURE;
         }
@@ -1326,33 +1326,33 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 
         const bool wallet_enabled = runtime.wallet_enabled;
         app_mode.setWalletEnabled(wallet_enabled);
-        desktop_intent_model.setWalletEnabled(wallet_enabled);
+        desktop_request_model.setWalletEnabled(wallet_enabled);
 
         constexpr bool backend_ready{false};
-        const auto presentation_post = presentation::QueuedPost();
-        const auto node_retirement = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
+        const auto ui_post = guithread::QueuedPost();
+        const auto node_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
         // Fatal errors from interrupt or shutdown still need Utility after
         // startup services and ordinary node work have drained.
-        PresentationServices node_values{{presentation_post, [node_retirement](auto work) {
-            return node_retirement->post(std::move(work));
-        }, {}, std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility))}};
+        UiServices node_values{{ui_post, [node_cleanup](auto work) {
+            return node_cleanup->post(std::move(work));
+        }, {}, std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))}};
         NodeModel::Services node_services;
-        node_services.post = presentation_post;
+        node_services.post = ui_post;
         node_services.diagnostic_loss = diagnostic_loss;
-        node_services.observation_executor = &executor;
+        node_services.status_executor = &executor;
         node_services.diagnostics = &node_values;
-        node_services.network_retirement = node_values.valueRetirement();
+        node_services.network_cleanup = node_values.valueCleanup();
         NodeModel node_model{*node, backend_ready, std::move(node_services)};
-        // Background services for presentation objects that QML creates.
-        PresentationServices presentation_services{{presentation_post, node_model.valueRetirement(), {},
-            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility))}};
-        bitcoin_uri_model.setServices(presentation_post, wallet_enabled ? &executor : nullptr);
+        // Background services for UI objects that QML creates.
+        UiServices ui_services{{ui_post, node_model.valueCleanup(), {},
+            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))}};
+        bitcoin_uri_model.setServices(ui_post, wallet_enabled ? &executor : nullptr);
 #ifdef ENABLE_WALLET
-        if(wallet_enabled)desktop_intent_model.setFactory(&bitcoin_uri_model);
+        if(wallet_enabled)desktop_request_model.setFactory(&bitcoin_uri_model);
 #endif
         node_model.addStartupWarnings(std::move(startup_warnings));
         auto block_clock_history{std::make_shared<BlockClockHistory>()};
-        QmlInitExecutor init_executor{*node, std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Priority)),
+        QmlInitExecutor init_executor{*node, std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Priority)),
             [history = block_clock_history, node = node.get(), chain = chain.get()] {
             return SubscribeBlockClockHistory(*node, *chain, history);
         }, diagnostic_loss,[complete_setup=pre_init_onboarding_status==PreInitOnboardingStatus::COMPLETED,startup_failed,setup_record_failed](QmlInitExecutor::StartupOutcome outcome){
@@ -1369,55 +1369,55 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             }
         }, [core_exit_status](int status) { core_exit_status->store(status); }, lifecycle_failed};
         QObject::connect(&init_executor,&QmlInitExecutor::phaseChanged,&node_model,[&]{node_model.setLifecyclePhase(init_executor.phase());});
-        QmlShutdownCoordinator shutdown_coordinator{init_executor};
+        ShutdownCoordinator shutdown_coordinator{init_executor};
         QPointer<QQuickWindow> main_window;
         bool shutdown_requested{false};
         bool shutdown_finished{false};
-        desktop_intent_model.setClosedFlag(init_executor.closedFlag());
+        desktop_request_model.setClosedFlag(init_executor.closedFlag());
         const auto update_desktop_readiness=[&]{
-            desktop_intent_model.setReady(main_window&&!shutdown_requested&&init_executor.acceptingRequests()
+            desktop_request_model.setReady(main_window&&!shutdown_requested&&init_executor.acceptingRequests()
                 &&init_executor.phase()==nodelifecycle::Phase::Ready);
         };
-        QObject::connect(&init_executor,&QmlInitExecutor::phaseChanged,&desktop_intent_model,update_desktop_readiness);
-        QObject::connect(&init_executor,&QmlInitExecutor::acceptingRequestsChanged,&desktop_intent_model,update_desktop_readiness);
-        QObject::connect(&desktop_intent_model,&DesktopIntentModel::requestAttention,&app,[&]{
+        QObject::connect(&init_executor,&QmlInitExecutor::phaseChanged,&desktop_request_model,update_desktop_readiness);
+        QObject::connect(&init_executor,&QmlInitExecutor::acceptingRequestsChanged,&desktop_request_model,update_desktop_readiness);
+        QObject::connect(&desktop_request_model,&DesktopRequestModel::requestAttention,&app,[&]{
             if(main_window&&!shutdown_requested){main_window->show();main_window->raise();main_window->requestActivate();}
         });
-        const auto detach_desktop_presentation=qScopeGuard([&]{
+        const auto detach_desktop_display=qScopeGuard([&]{
             // These cached window/lifecycle locals die before the earlier
-            // executor and mailbox; no later destructor signal may read them.
-            QObject::disconnect(&init_executor,nullptr,&desktop_intent_model,nullptr);
-            QObject::disconnect(&desktop_intent_model,nullptr,&app,nullptr);
+            // executor and shared state; no later destructor signal may read them.
+            QObject::disconnect(&init_executor,nullptr,&desktop_request_model,nullptr);
+            QObject::disconnect(&desktop_request_model,nullptr,&app,nullptr);
         });
-        QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::finished, &app, [&] { shutdown_finished = true; });
+        QObject::connect(&shutdown_coordinator, &ShutdownCoordinator::finished, &app, [&] { shutdown_finished = true; });
         // Read the file the node actually writes, so -debuglogfile=<file> and
         // -nodebuglogfile are honoured rather than assuming <datadir>/debug.log.
-        DebugLogModel debug_log_model{runtime.log_file, runtime.log_enabled, executor, presentation_post};
+        DebugLogModel debug_log_model{runtime.log_file, runtime.log_enabled, executor, ui_post};
 #ifdef ENABLE_WALLET
-        std::unique_ptr<WalletQmlController> wallet_controller;
+        std::unique_ptr<WalletController> wallet_controller;
         if (wallet_enabled) {
-            WalletQmlController::Services wallet_services;
+            WalletController::Services wallet_services;
             wallet_services.executor = &executor;
-            wallet_services.post = presentation_post;
-            const auto wallet_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
+            wallet_services.post = ui_post;
+            const auto wallet_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
             const auto native_cleanup = std::make_shared<execution::SerialQueue>(
-                executor.makeQueue(execution::Lane::Utility, execution::UtilityWorker::Cleanup));
+                executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
             wallet_services.make_wallet_services = [&executor, wallet_cleanup, native_cleanup](bool) {
-                WalletQmlModel::Services services;
-                services.core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Core));
-                services.outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
+                WalletModel::Services services;
+                services.core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
+                services.outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
                 services.cleanup = wallet_cleanup;
                 services.native_cleanup = native_cleanup;
                 return services;
             };
-            wallet_controller = std::make_unique<WalletQmlController>(*node, walletopening::ChainPreferences(*chain),
+            wallet_controller = std::make_unique<WalletController>(*node, walletopening::ChainPreferences(*chain),
                 walletopening::FeePolicy{[chain = chain.get()] { return chain->relayMinFee().GetFeePerK(); }},
                 std::move(wallet_services));
-            bitcoin_uri_model.setExportCoordinator(wallet_controller->backupInstallCoordinator());
+            bitcoin_uri_model.setExportGuard(wallet_controller->backupFileGuard());
             wallet_controller->setPsbtPolicyRead(
                 psbtpolicy::ReadNode(node.get(), chain.get(), /*enforce_raw_fee_cap=*/true),
                 psbtpolicy::ReadNode(node.get(), chain.get(), /*enforce_raw_fee_cap=*/false));
-            wallet_controller->creation()->setSignerPorts(signerdiscovery::PublicPorts(*node, gArgs));
+            wallet_controller->creation()->setSignerCallbacks(signerdiscovery::PublicCallbacks(*node, gArgs));
             wallet_controller->creation()->setSignerExecutor(executor);
             QObject::connect(
                 &init_executor, &QmlInitExecutor::initializeResult, wallet_controller.get(),
@@ -1430,10 +1430,10 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 #endif
         QObject::connect(&node_model, &NodeModel::requestedInitialize, &init_executor, &QmlInitExecutor::initialize);
         QObject::connect(&node_model, &NodeModel::requestedShutdown,
-                         &shutdown_coordinator, &QmlShutdownCoordinator::requestShutdown);
+                         &shutdown_coordinator, &ShutdownCoordinator::requestShutdown);
         shutdown_coordinator.addStopHook([&] {
             if(desktop_service)desktop_service->close();
-            desktop_intent_model.close();
+            desktop_request_model.close();
         });
         shutdown_coordinator.addStopHook([&] { init_executor.close(); });
         shutdown_coordinator.addStopHook([&] { node_model.close(); });
@@ -1441,12 +1441,12 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         if (wallet_enabled) {
             shutdown_coordinator.addAfterInterruptTask([&](auto done) { bitcoin_uri_model.whenDrained(std::move(done)); });
         }
-        shutdown_coordinator.addBeforeInterruptTask(retire_startup_runtime);
-        shutdown_coordinator.addStopHook([&] { presentation_services.close(); });
+        shutdown_coordinator.addBeforeInterruptTask(cleanup_startup_runtime);
+        shutdown_coordinator.addStopHook([&] { ui_services.close(); });
         shutdown_coordinator.addBeforeInterruptTask([&](std::function<void()> done) {
-            presentation_services.whenRetired(&shutdown_coordinator, std::move(done));
+            ui_services.whenClosed(&shutdown_coordinator, std::move(done));
         });
-        QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted, &node_model, [&] {
+        QObject::connect(&shutdown_coordinator, &ShutdownCoordinator::shutdownStarted, &node_model, [&] {
             shutdown_requested = true;
             for (auto* window : QGuiApplication::allWindows()) {
                 if (auto* quick_window = qobject_cast<QQuickWindow*>(window)) quick_window->contentItem()->setEnabled(false);
@@ -1458,7 +1458,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 #ifdef ENABLE_WALLET
         if (wallet_controller) {
             shutdown_coordinator.addStopHook([&] { wallet_controller->close(); });
-            shutdown_coordinator.addParticipant(wallet_controller.get(), &WalletQmlController::walletsDrained,
+            shutdown_coordinator.addParticipant(wallet_controller.get(), &WalletController::walletsDrained,
                                                 [&] { wallet_controller->beginShutdown(); });
         }
 #endif
@@ -1467,16 +1467,16 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             if (main_window) main_window->contentItem()->setEnabled(true);
             node_model.handleRunawayException(message);
             if (!main_window) {
-                InitErrorMessageBox(QObject::tr("A fatal node error occurred."), presentation_post,
-                                    executor, execution::Lane::Core, {}, quit_handler,
+                InitErrorMessageBox(QObject::tr("A fatal node error occurred."), ui_post,
+                                    executor, execution::Queue::Core, {}, quit_handler,
                                     [this](QQmlApplicationEngine& engine) { qmlEngineCreated(engine); },
                                     node_values, static_cast<StartupDiagnosticsModel*>(node_model.startupDiagnostics()), diagnostic_loss, wallet_enabled,
-                                    &presentation_services);
+                                    &ui_services);
                 node_model.requestShutdown();
             }
         });
 
-        NetworkTrafficTower network_traffic_tower{*node, executor, 1000, presentation_post};
+        NetworkTrafficTower network_traffic_tower{*node, executor, 1000, ui_post};
         shutdown_coordinator.addStopHook([&] { network_traffic_tower.close(); });
         QObject::connect(&node_model, &NodeModel::chainStateReady,
                          &network_traffic_tower, &NetworkTrafficTower::startSampling);
@@ -1488,19 +1488,19 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 #endif
 
         ChainModel chain_model{runtime.chain};
-        BlockClockModel block_clock_model{block_clock_history, presentation_services};
+        BlockClockModel block_clock_model{block_clock_history, ui_services};
         setupChainQSettings(&app, chain_model.networkName());
 
 
 
-        const auto desktop_preferences = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
+        const auto desktop_preferences = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
         DesktopWindowBehaviorModel desktop_window_behavior_model{
 #ifdef Q_OS_ANDROID
             false,
 #else
             true,
 #endif
-            presentation_post, {}, nullptr, desktop_preferences};
+            ui_post, {}, nullptr, desktop_preferences};
         shutdown_coordinator.addStopHook([&] { desktop_window_behavior_model.close(); });
         shutdown_coordinator.addAfterInterruptTask([desktop_preferences](auto done) {
             desktop_preferences->whenDrained(std::move(done));
@@ -1514,39 +1514,39 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             node_model.requestShutdown();
         });
 
-        const auto list_outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
-        const auto list_retirement = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
-        PresentationServices list_values{{presentation_post, [list_retirement](auto work) {
-            return list_retirement->post(std::move(work));
+        const auto list_outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto list_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        UiServices list_values{{ui_post, [list_cleanup](auto work) {
+            return list_cleanup->post(std::move(work));
         }, {}, list_outcomes}};
         const NativeListModel::Queues list_queues{
-            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Core)),
-            list_outcomes, list_values.valueRetirement(), {},
+            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core)),
+            list_outcomes, list_values.valueCleanup(), {},
         };
-        shutdown_coordinator.addAfterInterruptTask([list_queues, &list_values, &shutdown_coordinator, presentation_post](std::function<void()> done) {
+        shutdown_coordinator.addAfterInterruptTask([list_queues, &list_values, &shutdown_coordinator, ui_post](std::function<void()> done) {
             const QPointer values{&list_values};
             const QPointer receiver{&shutdown_coordinator};
             list_queues.core->close();
-            list_queues.core->whenDrained([values, receiver, post = presentation_post, done = std::move(done)]() mutable {
+            list_queues.core->whenDrained([values, receiver, post = ui_post, done = std::move(done)]() mutable {
                 post([values, receiver, done = std::move(done)]() mutable {
                     if (!values || !receiver) return;
                     values->close();
-                    values->whenRetired(receiver, std::move(done));
+                    values->whenClosed(receiver, std::move(done));
                 });
             });
         });
-        PeerListModel peer_model{*node, nullptr, backend_ready, presentation_post,
+        PeerListModel peer_model{*node, nullptr, backend_ready, ui_post,
                                 [] { return NodeClock::now(); }, list_queues};
         peer_model.setCommands(node_model.peerCommands());
         shutdown_coordinator.addStopHook([&] { node_model.peerCommands()->close(); });
         shutdown_coordinator.addStopHook([&] { peer_model.close(); });
         QObject::connect(&node_model, &NodeModel::chainStateReady,
                          &peer_model, &PeerListModel::backendInitialized);
-        PeerListSortProxy peer_model_sort_proxy{nullptr};
+        PeerListProxyModel peer_model_sort_proxy{nullptr};
         shutdown_coordinator.addStopHook([&] { peer_model_sort_proxy.close(); });
         peer_model_sort_proxy.setSourceModel(&peer_model);
 
-        BanListModel ban_list_model{*node, nullptr, backend_ready, presentation_post, list_queues};
+        BanListModel ban_list_model{*node, nullptr, backend_ready, ui_post, list_queues};
         shutdown_coordinator.addStopHook([&] { ban_list_model.close(); });
         QObject::connect(&node_model, &NodeModel::bannedListChanged,
                          &ban_list_model, &BanListModel::refresh);
@@ -1558,7 +1558,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             peer_model.refresh(); ban_list_model.refresh();
         });
 
-        QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted, &peer_model, [&] {
+        QObject::connect(&shutdown_coordinator, &ShutdownCoordinator::shutdownStarted, &peer_model, [&] {
             peer_model.beginShutdown();
             ban_list_model.beginShutdown();
             block_clock_model.close();
@@ -1566,7 +1566,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             QObject::disconnect(&node_model, nullptr, &block_clock_model, nullptr);
         });
 
-        auto qr_queue = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Lane::Utility));
+        auto qr_queue = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
         shutdown_coordinator.addStopHook([qr_queue] { qr_queue->close(); });
         shutdown_coordinator.addAfterInterruptTask([qr_queue](std::function<void()> done) {
             qr_queue->whenDrained(std::move(done));
@@ -1577,13 +1577,11 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         auto engine = CreateMainEngine(network_style.data(), std::move(qr_queue));
         qmlEngineCreated(*engine);
 
-        // The pre-init engine can have written the same persisted keys. Finish
-        // those original writes before reading the final chain profile.
         pre_init_onboarding_context.finishPreferences();
         // Shutdown drains settings and preferences before interrupting Core. A
         // wallet load can hold Core until that interrupt, so they avoid it.
-        auto* ui_preferences = startup::InstallPreferences(*engine, executor, execution::Lane::Utility,
-            presentation_post, UiPreferencesNamespace::Capture(), startup::PreferencesPhase::BeforeWindow);
+        auto* ui_preferences = startup::InstallPreferences(*engine, executor, execution::Queue::Utility,
+            ui_post, UiPreferencesNamespace::Capture(), startup::PreferencesPhase::BeforeWindow);
         shutdown_coordinator.addStopHook([ui_preferences] { ui_preferences->close(); });
         shutdown_coordinator.addBeforeInterruptTask([ui_preferences](std::function<void()> done) {
             ui_preferences->whenDrained(std::move(done));
@@ -1594,14 +1592,14 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         engine->rootContext()->setContextProperty("nodeModel", &node_model);
         engine->rootContext()->setContextProperty("chainModel", &chain_model);
         engine->rootContext()->setContextProperty("blockClockModel", &block_clock_model);
-        engine->rootContext()->setContextProperty("presentationServices", &presentation_services);
+        engine->rootContext()->setContextProperty("uiServices", &ui_services);
         engine->rootContext()->setContextProperty("peerTableModel", &peer_model);
         engine->rootContext()->setContextProperty("peerListModelProxy", &peer_model_sort_proxy);
         engine->rootContext()->setContextProperty("banListModel", &ban_list_model);
         engine->rootContext()->setContextProperty("debugLogModel", &debug_log_model);
-        engine->rootContext()->setContextProperty("desktopIntentModel", &desktop_intent_model);
+        engine->rootContext()->setContextProperty("desktopRequestModel", &desktop_request_model);
 
-        RpcConsoleModel rpc_console_model{*node, executor, presentation_post};
+        RpcConsoleModel rpc_console_model{*node, executor, ui_post};
         shutdown_coordinator.addParticipant(&rpc_console_model, &RpcConsoleModel::drained,
                                             [&] { rpc_console_model.beginShutdown(); });
         shutdown_coordinator.addStopHook([&] { rpc_console_model.close(); });
@@ -1612,31 +1610,31 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 #ifdef ENABLE_WALLET
         std::unique_ptr<WalletListModel> wallet_list_model;
         if (wallet_enabled) {
-            wallet_list_model = std::make_unique<WalletListModel>(*node, executor, presentation_post);
+            wallet_list_model = std::make_unique<WalletListModel>(*node, executor, ui_post);
             wallet_list_model->setBackendAvailability(WalletListModel::BackendAvailability::Uninitialized);
             shutdown_coordinator.addStopHook([&] { wallet_list_model->close(); });
             shutdown_coordinator.addAfterInterruptTask([&](std::function<void()> done) {
-                wallet_list_model->whenRetired(std::move(done));
+                wallet_list_model->whenClosed(std::move(done));
             });
-            QObject::connect(wallet_controller.get(), &WalletQmlController::walletLoadStateChanged,
+            QObject::connect(wallet_controller.get(), &WalletController::walletLoadStateChanged,
                              wallet_list_model.get(), &WalletListModel::setWalletLoadState);
-            QObject::connect(wallet_controller.get(), &WalletQmlController::walletLoadStateChanged,
-                             wallet_list_model.get(), [controller = wallet_controller.get(), catalog = wallet_list_model.get()](const QString& id, WalletListModel::LoadState, const QString&) {
-                                 catalog->setOpenWallet(id, controller->walletForName(id));
+            QObject::connect(wallet_controller.get(), &WalletController::walletLoadStateChanged,
+                             wallet_list_model.get(), [controller = wallet_controller.get(), wallet_list = wallet_list_model.get()](const QString& id, WalletListModel::LoadState, const QString&) {
+                                 wallet_list->setOpenWallet(id, controller->walletForName(id));
                              });
-            QObject::connect(wallet_controller.get(), &WalletQmlController::walletOperationChanged,
-                             wallet_list_model.get(), [controller = wallet_controller.get(), catalog = wallet_list_model.get()] {
+            QObject::connect(wallet_controller.get(), &WalletController::walletOperationChanged,
+                             wallet_list_model.get(), [controller = wallet_controller.get(), wallet_list = wallet_list_model.get()] {
                                  const auto* opening = controller->commandOpening();
-                                 if (opening && opening->operationId()) catalog->setOperationId(opening->target(), opening->busy() ? QString::number(opening->operationId()) : QString{});
+                                 if (opening && opening->operationId()) wallet_list->setOperationId(opening->target(), opening->busy() ? QString::number(opening->operationId()) : QString{});
                              });
             QObject::connect(wallet_controller->creation(), &WalletCreationController::operationChanged,
-                             wallet_list_model.get(), [creation = wallet_controller->creation(), catalog = wallet_list_model.get()] {
+                             wallet_list_model.get(), [creation = wallet_controller->creation(), wallet_list = wallet_list_model.get()] {
                                  const auto* operation = creation->operation();
                                  if (!operation) return;
-                                 catalog->setOperationId(operation->targetWalletId(), operation->busy() ? QString::number(operation->sequence()) : QString{});
-                                 if (operation->terminal() && operation->result().effect != WalletOperationResult::NoEffect) catalog->listWalletDir();
+                                 wallet_list->setOperationId(operation->targetWalletId(), operation->busy() ? QString::number(operation->sequence()) : QString{});
+                                 if (operation->terminal() && operation->result().effect != WalletLifecycleOperationResult::NoEffect) wallet_list->listWalletDir();
                              });
-            QObject::connect(wallet_controller.get(), &WalletQmlController::walletInfoChanged,
+            QObject::connect(wallet_controller.get(), &WalletController::walletInfoChanged,
                              wallet_list_model.get(), &WalletListModel::setWalletInfo);
             QObject::connect(wallet_controller->names(), &WalletNamesController::namesChanged,
                              wallet_list_model.get(), &WalletListModel::refreshDisplayNames);
@@ -1649,8 +1647,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             // picker was ever opened) has nowhere to land. Re-publish open wallets'
             // info every time the model resets so newly created rows pick it up.
             QObject::connect(wallet_list_model.get(), &QAbstractItemModel::modelReset,
-                             wallet_controller.get(), &WalletQmlController::publishOpenWalletsInfo);
-            QObject::connect(wallet_controller.get(), &WalletQmlController::initializedChanged,
+                             wallet_controller.get(), &WalletController::publishOpenWalletsInfo);
+            QObject::connect(wallet_controller.get(), &WalletController::initializedChanged,
                              wallet_list_model.get(), [controller = wallet_controller.get(), list_model = wallet_list_model.get()]() {
                                  if (controller->initialized()) {
                                      list_model->setBackendAvailability(WalletListModel::BackendAvailability::Available);
@@ -1662,10 +1660,10 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         }
 #endif
 
-        OptionsQmlModel options_model(*node, gArgs, presentation_post, &executor, &presentation_services,
-                                    execution::Lane::Priority);
+        SettingsModel options_model(*node, gArgs, ui_post, &executor, &ui_services,
+                                    execution::Queue::Priority);
         shutdown_coordinator.addStopHook([&] { options_model.close(); });
-        shutdown_coordinator.addBeforeInterruptParticipant(&options_model, &OptionsQmlModel::shutdownFinished,
+        shutdown_coordinator.addBeforeInterruptParticipant(&options_model, &SettingsModel::shutdownFinished,
                                             [&] { options_model.beginShutdown(); });
 #ifdef ENABLE_WALLET
         if (wallet_controller) {
@@ -1675,7 +1673,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         }
         if (wallet_list_model) {
             wallet_list_model->setDisplayUnit(options_model.displayUnit());
-            QObject::connect(&options_model, &OptionsQmlModel::displayUnitChanged,
+            QObject::connect(&options_model, &SettingsModel::displayUnitChanged,
                              wallet_list_model.get(), &WalletListModel::setDisplayUnit);
         }
 #endif
@@ -1689,7 +1687,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         if (options_model.settingsReady()) install_language(options_model.language());
 
         // Retranslate the QML UI immediately when the user picks a new language.
-        QObject::connect(&options_model, &OptionsQmlModel::languageChanged, [&]() {
+        QObject::connect(&options_model, &SettingsModel::languageChanged, [&]() {
             install_language(options_model.language());
             engine->retranslate();
         });
@@ -1715,7 +1713,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         const auto shutdown_before_startup_return = [&] {
             pre_init_onboarding_context.close();
             QEventLoop loop;
-            QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::finished, &loop, &QEventLoop::quit);
+            QObject::connect(&shutdown_coordinator, &ShutdownCoordinator::finished, &loop, &QEventLoop::quit);
             node_model.requestShutdown();
             while (!shutdown_finished) loop.exec();
         };
@@ -1735,7 +1733,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             return EXIT_FAILURE;
         }
         update_desktop_readiness();
-        QObject::connect(main_window,&QObject::destroyed,&desktop_intent_model,[&]{desktop_intent_model.setReady(false);});
+        QObject::connect(main_window,&QObject::destroyed,&desktop_request_model,[&]{desktop_request_model.setReady(false);});
         desktop_tray_icon_controller.setMainWindow(main_window);
         if (pre_init_onboarding_context.window) {
             main_window->setGeometry(pre_init_onboarding_context.window->geometry());
@@ -1751,7 +1749,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         const auto exit_main_event_loop = [] {
             QCoreApplication::exit(0);
         };
-        QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::finished,
+        QObject::connect(&shutdown_coordinator, &ShutdownCoordinator::finished,
                          qGuiApp, exit_main_event_loop, Qt::QueuedConnection);
 
 #ifdef ENABLE_TEST_AUTOMATION
@@ -1790,8 +1788,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     // QApplication and every GUI owner have been destroyed. Flush and join the
     // process writer before deciding the actual externally visible exit status.
     finish_qt_logging();
-    const auto receipt = qt_log_sink.queue()->receipt();
-    return startupdiagnostics::FinalExitStatus(qtlog::FinalExitStatus(exit_code, receipt), diagnostic_loss->load());
+    const auto summary = qt_log_handler.queue()->summary();
+    return startupdiagnostics::FinalExitStatus(qtlog::FinalExitStatus(exit_code, summary), diagnostic_loss->load());
 }
 
 interfaces::Node& BitcoinQmlApplication::node() const
