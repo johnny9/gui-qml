@@ -10,5 +10,6 @@ Item {
     property bool modalVisible: false
     signal openRequested()
     signal onboardingOpenRequested()
+    signal restoreOpenRequested(QtObject operation)
     signal finished(bool openActivity, QtObject wallet)
 }

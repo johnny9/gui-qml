@@ -32,12 +32,15 @@ struct Input {
     walletlist::Availability availability{walletlist::Availability::Available};
     qint64 balance{0};
     int scheme{-1}, unit{0};
-    bool known{false};
+    // An Operation input's operation restores the wallet from a backup.
+    bool known{false}, restoring{false};
     quint64 revision{0}, directory_revision{0};
 };
 struct Row {
     QString name, format, display_name, balance_text, section, error, operation;
-    bool from_wallet_dir{false}, balance_known{false};
+    // The row's operation restores it from a backup. Until it finishes, the
+    // row is listed and loading even if it is not in the wallet directory.
+    bool from_wallet_dir{false}, balance_known{false}, restoring{false};
     qint64 balance{0};
     int key_scheme{-1};
     LoadState load_state{LoadState::Closed};

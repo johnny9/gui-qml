@@ -22,7 +22,7 @@ QList<int> RolesFor(unsigned fields)
     if (fields & walletlist::Information) roles.append({WalletListModel::BalanceRole, WalletListModel::BalanceSatoshiRole, WalletListModel::BalanceKnownRole, WalletListModel::KeySchemeKindRole});
     else if (fields & walletlist::BalanceText) roles.append(WalletListModel::BalanceRole);
     if (fields & walletlist::OpenWallet) roles.append(WalletListModel::OpenWalletRole);
-    if (fields & walletlist::Operation) roles.append(WalletListModel::OperationIdRole);
+    if (fields & walletlist::Operation) roles.append({WalletListModel::OperationIdRole, WalletListModel::RestoringRole});
     return roles;
 }
 } // namespace
@@ -111,9 +111,9 @@ void WalletListModel::setOpenWallet(const QString& walletId, WalletModel* wallet
     }
     walletlist::Input input{walletlist::Input::Kind::OpenWallet}; input.name = walletId; enqueue(std::move(input));
 }
-void WalletListModel::setOperationId(const QString& walletId, const QString& operationId)
+void WalletListModel::setOperationId(const QString& walletId, const QString& operationId, bool restoring)
 {
-    walletlist::Input input{walletlist::Input::Kind::Operation}; input.name = walletId; input.operation = operationId; enqueue(std::move(input));
+    walletlist::Input input{walletlist::Input::Kind::Operation}; input.name = walletId; input.operation = operationId; input.restoring = restoring && !operationId.isEmpty(); enqueue(std::move(input));
 }
 void WalletListModel::enqueue(walletlist::Input input)
 {
@@ -215,6 +215,7 @@ QVariant WalletListModel::data(const QModelIndex& index, int role) const
     case WalletSectionRole: return item.section;
     case KeySchemeKindRole: return item.key_scheme;
     case OperationIdRole: return item.operation;
+    case RestoringRole: return item.restoring;
     case OpenWalletRole: return QVariant::fromValue(m_open_wallets.value(item.name).wallet.data());
     }
     return {};
@@ -224,5 +225,5 @@ QHash<int, QByteArray> WalletListModel::roleNames() const
     return {{NameRole, "name"}, {FormatRole, "format"}, {DisplayNameRole, "displayName"}, {LoadStateRole, "loadState"},
         {ErrorMessageRole, "errorMessage"}, {BalanceRole, "balance"}, {BalanceSatoshiRole, "balanceSatoshi"},
         {BalanceKnownRole, "balanceKnown"}, {KeySchemeKindRole, "keySchemeKind"}, {WalletSectionRole, "walletSection"},
-        {WalletIdRole, "walletId"}, {OpenWalletRole, "openWallet"}, {OperationIdRole, "operationId"}, {RowErrorRole, "rowError"}};
+        {WalletIdRole, "walletId"}, {OpenWalletRole, "openWallet"}, {OperationIdRole, "operationId"}, {RowErrorRole, "rowError"}, {RestoringRole, "restoring"}};
 }

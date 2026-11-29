@@ -1643,7 +1643,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                              wallet_list_model.get(), [creation = wallet_controller->creation(), wallet_list = wallet_list_model.get()] {
                                  const auto* operation = creation->operation();
                                  if (!operation) return;
-                                 wallet_list->setOperationId(operation->targetWalletId(), operation->busy() ? QString::number(operation->sequence()) : QString{});
+                                 const bool restoring = operation == creation->restoring() && !operation->targetWalletId().isEmpty();
+                                 wallet_list->setOperationId(operation->targetWalletId(), operation->busy() ? QString::number(operation->sequence()) : QString{}, restoring);
                                  if (operation->terminal() && operation->result().effect != WalletLifecycleOperationResult::NoEffect) wallet_list->listWalletDir();
                              });
             QObject::connect(wallet_controller.get(), &WalletController::walletInfoChanged,

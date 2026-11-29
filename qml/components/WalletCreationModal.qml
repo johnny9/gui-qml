@@ -12,13 +12,25 @@ DialogPopup {
     objectName: "walletCreationModal"
     signal finished(bool openActivity, WalletModel wallet)
     property bool onboardingEntry: false
+    // The restore the dialog shows when it opens: one still running, or a
+    // finished one whose result the user asked to see.
+    property WalletLifecycleOperation entryOperation: null
 
     function openForOnboarding() {
         onboardingEntry = true
         open()
     }
 
-    onClosed: onboardingEntry = false
+    function openForRestore(operation: WalletLifecycleOperation) {
+        entryOperation = operation
+        open()
+    }
+
+    onAboutToShow: if (!entryOperation) entryOperation = ApplicationModels.walletController.creation.restoring
+    onClosed: {
+        onboardingEntry = false
+        entryOperation = null
+    }
 
     title: qsTr("Add wallet")
     sheet: true
@@ -29,7 +41,8 @@ DialogPopup {
     closesOnPressOutside: false
     readonly property var flow: creationLoader.item
     // Work in progress and result pages close only through their own actions.
-    dismissible: !(!!flow && (flow.creatingWallet || flow.importingWallet || flow.readyPending ||
+    // A restore continues in the background, so its progress can close.
+    dismissible: !(!!flow && ((flow.creatingWallet && !flow.importingWallet) || flow.readyPending ||
         (flow.currentItem && flow.currentItem.creatingWallet) ||
         (flow.currentItem && (flow.currentItem.objectName === "walletCreationReadyPage"
             || flow.currentItem.objectName === "externalWalletCreatedPage"))))
@@ -41,6 +54,7 @@ DialogPopup {
         sourceComponent: WalletCreationFlow {
             modalView: true
             onboardingEntry: root.onboardingEntry
+            operation: root.entryOperation
             onFinished: function(openActivity, wallet) {
                 root.close()
                 root.finished(openActivity, wallet)

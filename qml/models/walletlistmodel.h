@@ -67,6 +67,8 @@ public:
         OpenWalletRole,
         OperationIdRole,
         RowErrorRole,
+        //! The row's operation restores it from a backup.
+        RestoringRole,
     };
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
@@ -88,7 +90,7 @@ public Q_SLOTS:
     void refresh();
     void setBackendAvailability(BackendAvailability availability);
     void setOpenWallet(const QString& walletId, WalletModel* wallet);
-    void setOperationId(const QString& walletId, const QString& operationId);
+    void setOperationId(const QString& walletId, const QString& operationId, bool restoring = false);
 
 private:
     WalletListModel(interfaces::Node& node, execution::Executor* executor, guithread::Post post, QObject* parent);

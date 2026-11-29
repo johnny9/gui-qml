@@ -49,6 +49,11 @@ ApplicationWindow {
     property bool postOnboardingWalletRouteResolved: false
     property bool onboardingWalletPending: false
     property bool shutdownInProgress: false
+    // The restore that was still running when the add wallet dialog closed.
+    // Its result shows in a banner until the user acts on it.
+    property WalletLifecycleOperation backgroundRestore: null
+    readonly property WalletLifecycleOperation runningRestore: appWindow.menuWalletController !== null
+        ? appWindow.menuWalletController.creation.restoring : null
     footer: DesktopRequestsBar {
         desktopRequests: ApplicationModels.desktopRequestModel
         visible: !appWindow.shutdownInProgress && desktopRequests !== null
@@ -182,6 +187,20 @@ ApplicationWindow {
         else if (appWindow.nodeShell !== null) appWindow.nodeShell.openSettings(section)
     }
 
+    // Quitting stops a running restore, so the user confirms it first.
+    function requestQuit() {
+        if (appWindow.runningRestore === null || appWindow.shutdownInProgress || ApplicationModels.nodeModel.fatalException) {
+            ApplicationModels.nodeModel.requestShutdown()
+            return
+        }
+        // The tray can ask to quit while the window is hidden.
+        if (!appWindow.visible) ApplicationModels.desktopTrayIconController.showMainWindow()
+        if (appWindow.visibility === Window.Minimized) appWindow.showNormal()
+        appWindow.raise()
+        appWindow.requestActivate()
+        quitDuringRestorePopup.open()
+    }
+
     function openWalletCreation() {
         if (!appWindow.desktopWalletMode || !appWindow.menuNavigationEnabled) {
             return
@@ -302,8 +321,9 @@ ApplicationWindow {
                 && appWindow.menuWalletController.selectedWallet !== null
             : false
         walletBusy: appWindow.menuWalletController
-            ? appWindow.menuWalletController.walletLoadInProgress
+            ? appWindow.menuWalletController.walletLoadInProgress && appWindow.runningRestore === null
             : false
+        walletRestoring: appWindow.runningRestore !== null
         canUndo: appWindow.menuEditTarget
             && typeof appWindow.menuEditTarget.undo === "function"
             && appWindow.menuEditTarget.canUndo === true
@@ -328,7 +348,7 @@ ApplicationWindow {
         onSignMessageRequested: appWindow.routeToShell(MainWindow.RouteSignMessage)
         onVerifyMessageRequested: appWindow.routeToShell(MainWindow.RouteVerifyMessage)
         onLoadPsbtRequested: appWindow.routeToShell(MainWindow.RouteImportPsbt)
-        onExitRequested: ApplicationModels.nodeModel.requestShutdown()
+        onExitRequested: appWindow.requestQuit()
         onSettingsRequested: appWindow.openSettings("display")
         onUndoRequested: appWindow.invokeEditCommand("undo")
         onRedoRequested: appWindow.invokeEditCommand("redo")
@@ -370,7 +390,7 @@ ApplicationWindow {
         if (!ApplicationModels.nodeModel.fatalException && ApplicationModels.desktopWindowBehaviorModel.shouldMinimizeWindowOnClose()) {
             showMinimized()
         } else {
-            ApplicationModels.nodeModel.requestShutdown()
+            appWindow.requestQuit()
         }
     }
 
@@ -418,7 +438,7 @@ ApplicationWindow {
             ApplicationModels.desktopTrayIconController.hideMainWindow()
         }
         function onQuitRequested() {
-            ApplicationModels.nodeModel.requestShutdown()
+            appWindow.requestQuit()
         }
     }
 
@@ -432,7 +452,7 @@ ApplicationWindow {
         focus: true
         Keys.onReleased: (event) => {
             if (event.key == Qt.Key_Back) {
-                ApplicationModels.nodeModel.requestShutdown()
+                appWindow.requestQuit()
                 event.accepted = true
             }
         }
@@ -510,6 +530,99 @@ ApplicationWindow {
         source: active ? "../components/WalletCreationHost.qml" : ""
         function open() { if (item) (item as WalletCreationPlaceholder).openRequested() }
         function openForOnboarding() { if (item) (item as WalletCreationPlaceholder).onboardingOpenRequested() }
+        function openForRestore(operation: WalletLifecycleOperation) { if (item) (item as WalletCreationPlaceholder).restoreOpenRequested(operation) }
+    }
+
+    Connections {
+        target: appWindow.walletCreationHost
+        function onModalVisibleChanged() {
+            appWindow.backgroundRestore = appWindow.walletCreationHost.modalVisible ? null : appWindow.runningRestore
+        }
+    }
+
+    AlertPopup {
+        id: quitDuringRestorePopup
+        objectName: "quitDuringImportPopup"
+        parent: Overlay.overlay
+        //: Title of the confirmation shown when quitting while a wallet file is imported.
+        title: qsTr("Quit while importing?")
+        //: Message of the confirmation shown when quitting while a wallet file is imported.
+        //: %1 is the name of the wallet being imported.
+        message: qsTr("\"%1\" is still being imported. Quitting stops the import, and the wallet will not be available until it is imported again.")
+            .arg(appWindow.runningRestore !== null ? appWindow.runningRestore.targetWalletId : "")
+        messageObjectName: "quitDuringImportMessage"
+        // A finished import has nothing left to stop.
+        Connections {
+            target: appWindow
+            function onRunningRestoreChanged() { if (appWindow.runningRestore === null) quitDuringRestorePopup.close() }
+            function onShutdownInProgressChanged() { quitDuringRestorePopup.close() }
+        }
+        AlertAction {
+            //: Button in the quit confirmation that keeps the app running so the wallet import can finish.
+            text: qsTr("Keep importing")
+            role: AlertAction.Cancel
+            buttonObjectName: "quitDuringImportCancelButton"
+        }
+        AlertAction {
+            //: Button in the quit confirmation that quits the app and stops the wallet import.
+            text: qsTr("Quit")
+            role: AlertAction.Destructive
+            buttonObjectName: "quitDuringImportConfirmButton"
+            onTriggered: ApplicationModels.nodeModel.requestShutdown()
+        }
+    }
+
+    ToastBanner {
+        id: restoreFailedBanner
+        objectName: "walletImportFailedToast"
+        readonly property WalletLifecycleOperation restore: appWindow.backgroundRestore
+        readonly property string walletName: restore !== null ? restore.targetWalletId : ""
+        shown: restore !== null && restore.terminal && restore.phase !== WalletLifecycleOperation.Succeeded
+            && restore.phase !== WalletLifecycleOperation.Cancelled && !appWindow.shutdownInProgress
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 24
+        width: Math.min(480, parent.width - 32)
+        tone: ToastBanner.Error
+        text: walletName.length > 0
+            //: Banner shown when a wallet import running in the background fails. %1 is the name of the wallet.
+            ? qsTr("Wallet \"%1\" could not be imported.").arg(walletName)
+            //: Banner shown when a wallet import running in the background fails and the wallet name is unknown.
+            : qsTr("The wallet could not be imported.")
+        textObjectName: "walletImportFailedToastText"
+        //: Action in the failed import banner. It opens the page that explains why the import failed.
+        actionText: qsTr("Details")
+        actionEnabled: appWindow.menuNavigationEnabled
+        showsCloseButton: true
+        onActionTriggered: walletCreationModal.openForRestore(restore)
+        onDismissed: appWindow.backgroundRestore = null
+    }
+
+    ToastBanner {
+        id: restoreSucceededBanner
+        objectName: "walletImportSucceededToast"
+        readonly property WalletLifecycleOperation restore: appWindow.backgroundRestore
+        readonly property WalletModel wallet: restore !== null ? restore.resultWallet : null
+        shown: restore !== null && restore.phase === WalletLifecycleOperation.Succeeded && restore.canOpenResult
+            && wallet !== null && !appWindow.shutdownInProgress
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 24
+        width: Math.min(480, parent.width - 32)
+        tone: ToastBanner.Success
+        //: Banner shown when a wallet import running in the background finishes. %1 is the name of the wallet.
+        text: qsTr("Wallet \"%1\" was imported.").arg(wallet !== null ? wallet.displayName : "")
+        textObjectName: "walletImportSucceededToastText"
+        //: Action in the finished import banner. It switches to the imported wallet.
+        actionText: qsTr("Open")
+        actionEnabled: appWindow.menuNavigationEnabled
+        showsCloseButton: true
+        onActionTriggered: {
+            const wallet = restoreSucceededBanner.wallet
+            appWindow.backgroundRestore = null
+            appWindow.presentCreatedWallet(wallet)
+        }
+        onDismissed: appWindow.backgroundRestore = null
     }
 
     Connections {

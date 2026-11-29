@@ -1031,4 +1031,95 @@ TestCase {
         // not implement the platform window manager's hide/restore behavior.
         compare(findChild(window, "mainPageStack").currentItem, shell)
     }
+
+    function startBackgroundRestore(window) {
+        findChild(window, "desktopMenuActions").createWallet.trigger()
+        const modal = findChild(window, "walletCreationModal")
+        tryCompare(modal, "opened", true)
+        walletController.holdRestore = true
+        findChild(window, "createWalletWizard").importFile("/tmp/background.bak")
+        const restore = walletController.restoring
+        verify(restore !== null)
+        compare(findChild(window, "desktopMenuActions").createWallet.enabled, false)
+        return restore
+    }
+
+    function test_background_restore_reports_its_result_data() {
+        return [{tag: "succeeded", error: "", dialogOpen: false}, {tag: "failed", error: "Data is not in recognized format.", dialogOpen: false},
+            {tag: "finished-in-dialog", error: "", dialogOpen: true}]
+    }
+    function test_background_restore_reports_its_result(data) {
+        const window = createMain(true)
+        const modal = findChild(window, "walletCreationModal")
+        startBackgroundRestore(window)
+        const succeeded = findChild(window, "walletImportSucceededToast")
+        const failed = findChild(window, "walletImportFailedToast")
+        if (!data.dialogOpen) {
+            modal.close()
+            tryCompare(modal, "visible", false)
+        }
+        compare(succeeded.shown, false); compare(failed.shown, false)
+        walletController.finishRestore(data.error)
+        if (data.dialogOpen) {
+            tryVerify(function() { return findChild(window, "createWalletWizard").currentItem && findChild(window, "createWalletWizard").currentItem.objectName === "importWalletSuccessPage" })
+            compare(succeeded.shown, false); compare(failed.shown, false)
+            return
+        }
+        if (data.error === "") {
+            tryCompare(succeeded, "shown", true)
+            compare(failed.shown, false)
+            compare(findChild(succeeded, "walletImportSucceededToastText").text, "Wallet \"" + testWalletModel.displayName + "\" was imported.")
+            clickVisible(findChild(succeeded, "walletImportSucceededToastActionButton"))
+            compare(succeeded.shown, false)
+            tryCompare(findChild(window, "activityTabButton"), "checked", true)
+            compare(modal.visible, false)
+        } else {
+            tryCompare(failed, "shown", true)
+            compare(succeeded.shown, false)
+            compare(findChild(failed, "walletImportFailedToastText").text, "Wallet \"background\" could not be imported.")
+            clickVisible(findChild(failed, "walletImportFailedToastActionButton"))
+            tryCompare(modal, "opened", true)
+            tryVerify(function() { return findChild(window, "createWalletWizard").currentItem && findChild(window, "createWalletWizard").currentItem.objectName === "walletImportErrorPage" })
+            compare(failed.shown, false)
+        }
+        compare(walletController.restoreCalls, 1)
+    }
+
+    function test_quit_during_restore_asks_first_data() {
+        return [{tag: "keep-importing", confirm: false}, {tag: "quit", confirm: true}]
+    }
+    function test_quit_during_restore_asks_first(data) {
+        const window = createMain(true)
+        startBackgroundRestore(window)
+        const modal = findChild(window, "walletCreationModal")
+        modal.close()
+        tryCompare(modal, "visible", false)
+        // The open wallet stays usable while the restore runs.
+        const menu = findChild(window, "desktopMenuActions")
+        compare(menu.backupWallet.enabled, true)
+        compare(menu.closeWallet.enabled, true)
+        compare(menu.createWallet.enabled, false)
+        const prompt = findChild(window, "quitDuringImportPopup")
+        // Asking to quit raises the window to show the prompt, and a shutdown raises it again.
+        expectShutdownRaise()
+        desktopTrayIconController.quitRequested()
+        tryCompare(prompt, "opened", true)
+        compare(shutdownSpy.count, 0)
+        verify(findChild(prompt.contentItem, "quitDuringImportMessage").text.indexOf("\"background\"") >= 0)
+        if (data.confirm) expectShutdownRaise()
+        findChild(prompt.contentItem, data.confirm ? "quitDuringImportConfirmButton" : "quitDuringImportCancelButton").clicked()
+        tryCompare(prompt, "visible", false)
+        compare(shutdownSpy.count, data.confirm ? 1 : 0)
+        if (data.confirm) return
+        // A finished import has nothing left to confirm.
+        expectShutdownRaise()
+        findChild(window, "desktopMenuActions").exitRequested()
+        tryCompare(prompt, "opened", true)
+        walletController.finishRestore()
+        tryCompare(prompt, "visible", false)
+        compare(shutdownSpy.count, 0)
+        expectShutdownRaise()
+        findChild(window, "desktopMenuActions").exitRequested()
+        compare(shutdownSpy.count, 1)
+    }
 }

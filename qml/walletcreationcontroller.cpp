@@ -21,6 +21,11 @@ bool WalletCreationController::busy() const
     return m_host.creation_guard && m_host.creation_guard->creationPending();
 }
 
+WalletLifecycleOperation* WalletCreationController::restoring() const
+{
+    return m_operation && m_operation->kind() == WalletLifecycleOperation::Restore && m_operation->busy() ? m_operation.data() : nullptr;
+}
+
 bool WalletCreationController::canCreateExternalSignerWallet() const
 {
     return !m_closed && m_signers && !m_signers->pending() && m_signers->fresh() && !m_signers->uniqueSignerId().isEmpty() &&

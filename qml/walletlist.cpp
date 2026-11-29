@@ -31,7 +31,8 @@ struct State {
     struct Information { qint64 balance{0}; int scheme{-1}; bool known{false}; };
     Reader::Directory directory;
     std::map<QString, Information> information;
-    std::map<QString, QString> operations;
+    struct RowOperation { QString id; bool restoring{false}; };
+    std::map<QString, RowOperation> operations;
     std::map<QString, quint64> wallet_views;
     QSet<QString> open, observed_external;
     std::optional<QString> loading, failed;
@@ -50,7 +51,10 @@ struct State {
         case Input::Kind::Info: information[input.name] = {input.balance, input.scheme, input.known}; break;
         case Input::Kind::Availability: availability = input.availability; break;
         case Input::Kind::OpenWallet: wallet_views[input.name] = input.revision; break;
-        case Input::Kind::Operation: operations[input.name] = input.operation; break;
+        case Input::Kind::Operation:
+            if (input.operation.isEmpty()) operations.erase(input.name);
+            else operations[input.name] = {input.operation, input.restoring};
+            break;
         case Input::Kind::Load:
             if (input.load == LoadState::Loading) { loading = input.name; failed.reset(); row_error.clear(); }
             else if (input.load == LoadState::LoadError) { loading.reset(); failed = input.name; row_error = input.error; }
@@ -75,7 +79,8 @@ struct State {
                 Row item; item.name = walletidentity::Canonical(QString::fromStdString(path)); item.format = QString::fromStdString(format); item.from_wallet_dir = true;
                 listed.insert(item.name); result->rows.push_back(std::move(item));
             }
-            for (const auto& name : open | observed_external) if (!listed.contains(name)) { Row item; item.name = name; result->rows.push_back(std::move(item)); }
+            for (const auto& name : open | observed_external) if (!listed.contains(name)) { listed.insert(name); Row item; item.name = name; result->rows.push_back(std::move(item)); }
+            for (const auto& [name, operation] : operations) if (operation.restoring && !name.isEmpty() && !listed.contains(name)) { Row item; item.name = name; result->rows.push_back(std::move(item)); }
         }
         if (result->rows.size() > size_t(std::numeric_limits<int>::max())) throw std::length_error("Wallet list exceeds Qt row capacity");
         for (auto& item : result->rows) {
@@ -85,10 +90,10 @@ struct State {
             if (const auto found = information.find(item.name); found != information.end()) {
                 item.balance = found->second.balance; item.balance_known = found->second.known; item.key_scheme = found->second.scheme;
             }
-            if (const auto found = operations.find(item.name); found != operations.end()) item.operation = found->second;
+            if (const auto found = operations.find(item.name); found != operations.end()) { item.operation = found->second.id; item.restoring = found->second.restoring; }
             if (const auto found = wallet_views.find(item.name); found != wallet_views.end()) item.model_version = found->second;
             if (item.balance_known) item.balance_text = QmlBitcoinUnits::formatForDisplay(QmlBitcoinUnits::fromDisplayUnit(unit), item.balance);
-            item.load_state = failed == item.name ? LoadState::LoadError : loading == item.name ? LoadState::Loading : open.contains(item.name) ? LoadState::Open : LoadState::Closed;
+            item.load_state = failed == item.name ? LoadState::LoadError : loading == item.name || item.restoring ? LoadState::Loading : open.contains(item.name) ? LoadState::Open : LoadState::Closed;
             item.section = open.contains(item.name) ? QStringLiteral("open") : QStringLiteral("closed");
             if (failed == item.name) item.error = row_error;
         }
@@ -112,7 +117,7 @@ struct State {
             if (a.load_state != b.load_state) fields |= Load;
             if (a.section != b.section) fields |= Section;
             if (a.error != b.error) fields |= Error;
-            if (a.operation != b.operation) fields |= Operation;
+            if (a.operation != b.operation || a.restoring != b.restoring) fields |= Operation;
             if (a.model_version != b.model_version) fields |= OpenWallet;
             if (a.balance != b.balance || a.balance_known != b.balance_known || a.key_scheme != b.key_scheme) fields |= walletlist::Information;
             else if (a.balance_text != b.balance_text) fields |= BalanceText;

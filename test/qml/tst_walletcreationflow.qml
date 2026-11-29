@@ -769,6 +769,61 @@ TestCase {
         compare(walletController.selectedWallet, testSecondWalletModel)
         compare(walletController.restoreCalls, 1)
     }
+    function test_retry_from_the_import_error_shows_its_own_progress() {
+        const flow = createFlow()
+        walletController.nextRestoreError = "Data is not in recognized format."
+        flow.importFile("/tmp/invalid-wallet.bak")
+        tryVerify(function() { return flow.currentItem && flow.currentItem.objectName === "walletImportErrorPage" })
+        const failed = flow.operation
+        walletController.holdRestore = true
+        findChild(flow, "importWalletPathField").text = "/tmp/test-wallet.bak"
+        clickVisible(findChild(flow.currentItem, "importWalletChooseAnotherFileButton"))
+        verify(flow.operation !== failed)
+        verify(flow.importingWallet)
+        tryVerify(function() { return flow.currentItem && flow.currentItem.objectName === "walletCreationTypePage" })
+        tryVerify(function() { return findChild(flow, "walletImportErrorPage") === null })
+        compare(walletController.restoreCalls, 2)
+    }
+
+    function test_restore_progress_closes_and_reopens_with_the_running_restore() {
+        walletController.holdRestore = true
+        const modal = createTemporaryObject(modalComponent, this)
+        modal.open()
+        tryCompare(modal, "opened", true)
+        modal.flow.importFile("/tmp/background.bak")
+        const restore = modal.flow.operation
+        verify(modal.flow.importingWallet)
+        compare(modal.dismissible, true)
+        compare(findChild(modal.flow, "walletCreationNavigationBar").showCloseButton, true)
+        compare(modal.flow.currentItem.showCloseButton, true)
+        modal.close()
+        tryCompare(modal, "visible", false)
+        verify(restore.busy)
+
+        modal.open()
+        tryCompare(modal, "opened", true)
+        compare(modal.flow.operation, restore)
+        verify(modal.flow.importingWallet)
+        compare(modal.flow.currentItem.objectName, "walletCreationTypePage")
+        walletController.finishRestore()
+        tryVerify(function() { return modal.flow.currentItem && modal.flow.currentItem.objectName === "importWalletSuccessPage" })
+        compare(walletController.restoreCalls, 1)
+    }
+
+    function test_open_for_restore_shows_its_failure() {
+        walletController.nextRestoreError = "Data is not in recognized format."
+        const failed = walletController.restoreLocalFile("/tmp/invalid-wallet.bak")
+        tryCompare(failed, "phase", WalletLifecycleOperation.Failed)
+        const modal = createTemporaryObject(modalComponent, this)
+        modal.openForRestore(failed)
+        tryCompare(modal, "opened", true)
+        tryVerify(function() { return modal.flow.currentItem && modal.flow.currentItem.objectName === "walletImportErrorPage" })
+        compare(modal.flow.operation, failed)
+        modal.close()
+        tryCompare(modal, "visible", false)
+        compare(modal.entryOperation, null)
+    }
+
     function test_partial_restore_never_restarts_the_copy() {
         walletController.holdRestore = true
         const flow = createFlow()

@@ -21,6 +21,7 @@ TestCase {
     Component {
         id: bannerComponent
         ToastBanner {
+            objectName: "toast"
             width: 360
             shown: false
             text: "Incorrect password"
@@ -29,6 +30,21 @@ TestCase {
 
     function cleanup() {
         Theme.motion.resetMode()
+    }
+
+    function test_disabled_action_does_not_trigger() {
+        const banner = createTemporaryObject(bannerComponent, testWindow.contentItem, { shown: true, actionText: "Open", actionEnabled: false })
+        let triggered = 0
+        banner.actionTriggered.connect(function() { ++triggered })
+        const action = findChild(banner, "toastActionButton")
+        verify(action !== null)
+        tryCompare(banner, "opacity", 1)
+        compare(action.enabled, false)
+        mouseClick(action)
+        compare(triggered, 0)
+        banner.actionEnabled = true
+        mouseClick(action)
+        compare(triggered, 1)
     }
 
     function test_reshown_while_fading_out_fades_back_in() {

@@ -46,7 +46,7 @@ TestCase {
         const model = createTemporaryObject(typedWalletModel, this)
         model.append({ name: "testwallet", displayName: "Test wallet",
             format: "sqlite", loadState: 1, errorMessage: "",
-            balance: "0", balanceSatoshi: 0, balanceKnown: true, keySchemeKind: 0, walletSection: "open" })
+            balance: "0", balanceSatoshi: 0, balanceKnown: true, keySchemeKind: 0, walletSection: "open", restoring: false })
         const popup = createTemporaryObject(walletSelectComponent, this, { model: model })
         popup.open()
         tryCompare(popup, "opened", true)
@@ -82,7 +82,7 @@ TestCase {
         const model = createTemporaryObject(typedWalletModel, this)
         model.append({ name: "typedwallet", displayName: "Typed wallet",
             format: "sqlite", loadState: 1, errorMessage: "",
-            balance: "1.23", balanceSatoshi: 123000000, balanceKnown: true, keySchemeKind: data.kind, walletSection: "open" })
+            balance: "1.23", balanceSatoshi: 123000000, balanceKnown: true, keySchemeKind: data.kind, walletSection: "open", restoring: false })
         const popup = createTemporaryObject(walletSelectComponent, this, { model: model })
         popup.open()
         tryCompare(popup, "opened", true)
@@ -113,7 +113,7 @@ TestCase {
             model.append({ name: "wallet" + i, displayName: "Wallet " + i,
                 format: "sqlite", loadState: data.groups[i] === "open" ? 1 : 0,
                 errorMessage: "", balance: "1.23", balanceSatoshi: 123000000, balanceKnown: true, keySchemeKind: 0,
-                walletSection: data.groups[i] })
+                walletSection: data.groups[i], restoring: false })
         }
         const popup = createTemporaryObject(walletSelectComponent, this, { model: model })
         popup.open()
@@ -131,7 +131,7 @@ TestCase {
         const model = createTemporaryObject(typedWalletModel, this)
         model.append({ name: "unknown", displayName: "Unknown balance",
             format: "sqlite", loadState: 1, errorMessage: "",
-            balance: "0", balanceSatoshi: 0, balanceKnown: false, keySchemeKind: 0, walletSection: "open" })
+            balance: "0", balanceSatoshi: 0, balanceKnown: false, keySchemeKind: 0, walletSection: "open", restoring: false })
         const popup = createTemporaryObject(walletSelectComponent, this, { model: model })
         popup.open()
         tryCompare(popup, "opened", true)
@@ -296,6 +296,34 @@ TestCase {
         tryCompare(popup, "opened", false)
     }
 
+    function test_restore_keeps_open_wallets_selectable() {
+        walletController.holdRestore = true
+        const restore = walletController.restoreLocalFile("/backups/secondarywallet.bak")
+        verify(restore.busy)
+        compare(walletController.restoring, restore)
+        walletListModel.setRestoring("secondarywallet")
+        const popup = openWalletSelect()
+        const list = findChild(popup, "walletSelectList")
+        const open = list.itemAtIndex(0)
+        const restoring = list.itemAtIndex(1)
+        tryCompare(restoring, "statusText", "Importing…")
+        compare(restoring.enabled, false)
+        compare(findChild(restoring, "walletSelectActions_secondarywallet").visible, false)
+        compare(findChild(popup, "walletSelectAddWalletButton").enabled, false)
+        compare(open.enabled, true)
+        compare(findChild(open, "walletSelectActions_testwallet").enabled, true)
+        open.clicked()
+        compare(walletController.lastSelectedWalletName, "testwallet")
+
+        // Any other load still blocks every row.
+        walletController.finishRestore()
+        walletListModel.setRestoring("")
+        compare(walletController.restoring, null)
+        walletController.walletLoadInProgress = true
+        compare(open.enabled, false)
+        compare(findChild(open, "walletSelectActions_testwallet").enabled, false)
+    }
+
     function test_load_completion_keeps_the_picker_and_selection() {
         const popup = openWalletSelect()
         const original = walletController.selectedWallet
@@ -314,7 +342,7 @@ TestCase {
             const model = createTemporaryObject(typedWalletModel, this)
             model.append({ name: "", displayName: "Default wallet", format: "sqlite",
                 loadState: 1, errorMessage: "", balance: "0", balanceSatoshi: 0,
-                balanceKnown: true, keySchemeKind: 0, walletSection: "open" })
+                balanceKnown: true, keySchemeKind: 0, walletSection: "open", restoring: false })
             const popup = createTemporaryObject(walletSelectComponent, this, { model: model })
             popup.open()
             tryCompare(popup, "opened", true)

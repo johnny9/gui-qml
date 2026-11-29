@@ -151,6 +151,7 @@ private Q_SLOTS:
     void manualCatalogOwnsPhasesAndRetainsPriorRows_data();
     void manualCatalogOwnsPhasesAndRetainsPriorRows();
     void manualRefreshBurstReadsDirectoryOnce();
+    void restoreOperationListsItsLoadingTarget();
     void manualRejectedDiscoveryRetainsOrderedInputsForRetry();
     void manualRefreshDuringOwnedReadRetainsEvents();
     void manualReaderBackendIngressDuringGetterPreservesNewWork();
@@ -770,6 +771,50 @@ void WalletListModelTests::manualRefreshBurstReadsDirectoryOnce()
     QVERIFY(!model.updatePending()); QVERIFY(model.fresh());
     QCOMPARE(model.data(model.index(0), WalletListModel::BalanceSatoshiRole).toLongLong(), qint64{7});
     QCOMPARE(model.data(model.index(0), WalletListModel::OperationIdRole).toString(), QStringLiteral("operation-7"));
+    QVERIFY(environment.dispose(model));
+}
+
+void WalletListModelTests::restoreOperationListsItsLoadingTarget()
+{
+    CatalogExecution environment;
+    MockNode node; FakeWalletLoader loader;
+    loader.wallet_dir_entries = {{"alpha", "sqlite"}};
+    node.wallet_loader_fn = [&]() -> interfaces::WalletLoader& { return loader; };
+    WalletListModel model{node, environment.executor, environment.post()};
+    model.refresh(); environment.settle();
+    QCOMPARE(model.rowCount(), 1);
+    QCOMPARE(model.roleNames().value(WalletListModel::RestoringRole), QByteArray{"restoring"});
+    const auto row_of = [&](const QString& name) {
+        for (int row = 0; row < model.rowCount(); ++row) if (model.data(model.index(row), WalletListModel::WalletIdRole).toString() == name) return row;
+        return -1;
+    };
+    // A restore lists its target before the wallet directory has it, and the
+    // row loads until the restore finishes.
+    model.setOperationId("imported", "9", /*restoring=*/true);
+    model.setOperationId("alpha", "3");
+    environment.settle();
+    QCOMPARE(model.rowCount(), 2); QCOMPARE(loader.reads.load(), 1);
+    const int imported = row_of("imported"); QVERIFY(imported >= 0);
+    QCOMPARE(model.data(model.index(imported), WalletListModel::LoadStateRole).toInt(), int(WalletListModel::LoadState::Loading));
+    QCOMPARE(model.data(model.index(imported), WalletListModel::RestoringRole).toBool(), true);
+    QCOMPARE(model.data(model.index(imported), WalletListModel::OperationIdRole).toString(), QStringLiteral("9"));
+    QCOMPARE(model.data(model.index(row_of("alpha")), WalletListModel::RestoringRole).toBool(), false);
+    QCOMPARE(model.data(model.index(row_of("alpha")), WalletListModel::LoadStateRole).toInt(), int(WalletListModel::LoadState::Closed));
+    // A failed restore leaves nothing to list.
+    model.setOperationId("imported", {}, /*restoring=*/true); environment.settle();
+    QCOMPARE(model.rowCount(), 1); QCOMPARE(row_of("imported"), -1);
+    // A target already in the directory stays one row, loading only while
+    // the restore runs.
+    loader.wallet_dir_entries = {{"alpha", "sqlite"}, {"imported", "sqlite"}};
+    model.refresh(); environment.settle();
+    QCOMPARE(model.rowCount(), 2);
+    model.setOperationId("imported", "10", /*restoring=*/true); environment.settle();
+    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(model.data(model.index(row_of("imported")), WalletListModel::LoadStateRole).toInt(), int(WalletListModel::LoadState::Loading));
+    model.setOperationId("imported", {}); environment.settle();
+    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(model.data(model.index(row_of("imported")), WalletListModel::LoadStateRole).toInt(), int(WalletListModel::LoadState::Closed));
+    QCOMPARE(model.data(model.index(row_of("imported")), WalletListModel::RestoringRole).toBool(), false);
     QVERIFY(environment.dispose(model));
 }
 

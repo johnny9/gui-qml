@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
+import org.bitcoincore.qt 1.0
 
 // The Loader owns an Item so the popup has the containing window immediately.
 WalletCreationPlaceholder {
@@ -10,6 +11,7 @@ WalletCreationPlaceholder {
     modalVisible: modal.visible
     onOpenRequested: modal.open()
     onOnboardingOpenRequested: modal.openForOnboarding()
+    onRestoreOpenRequested: (operation) => modal.openForRestore(operation as WalletLifecycleOperation)
     function open() { modal.open() }
     function openForOnboarding() { modal.openForOnboarding() }
     WalletCreationModal {

@@ -3882,6 +3882,8 @@ public:
         Q_EMIT walletLoadInProgressChanged();
     }
     Q_PROPERTY(int restoreCalls MEMBER m_restore_calls NOTIFY provisioningChanged)
+    Q_PROPERTY(MockWalletLifecycleOperation* restoring READ restoring NOTIFY walletLoadInProgressChanged)
+    MockWalletLifecycleOperation* restoring() const { return m_restore && m_restore->busy() ? m_restore.data() : nullptr; }
     Q_PROPERTY(QString lastRestoreSource MEMBER m_restore_source NOTIFY provisioningChanged)
     Q_PROPERTY(bool holdRestore MEMBER m_hold_restore NOTIFY provisioningChanged)
     Q_PROPERTY(bool holdMigration MEMBER m_hold_migration NOTIFY provisioningChanged)
@@ -5995,6 +5997,7 @@ public:
         WalletSectionRole,
         BalanceSatoshiRole,
         BalanceKnownRole,
+        RestoringRole,
     };
 
     int rowCount(const QModelIndex& parent = QModelIndex{}) const override
@@ -6016,6 +6019,7 @@ public:
         if (role == BalanceKnownRole) return false;
         if (role == WalletSectionRole) return m_wallet_load_states.at(index.row()) == 1 ? QStringLiteral("open") : QStringLiteral("closed");
         if (role == KeySchemeKindRole) return 0;
+        if (role == RestoringRole) return m_wallet_names.at(index.row()) == m_restoring;
         return {};
     }
 
@@ -6032,6 +6036,7 @@ public:
             {WalletSectionRole, "walletSection"},
             {BalanceSatoshiRole, "balanceSatoshi"},
             {BalanceKnownRole, "balanceKnown"},
+            {RestoringRole, "restoring"},
         };
     }
 
@@ -6052,6 +6057,19 @@ public:
         Q_EMIT walletDirLoadedChanged();
         setWalletLoadState(QStringLiteral("testwallet"), 1);
         setWalletLoadState(QStringLiteral("secondarywallet"), 0);
+        setRestoring({});
+    }
+    //! Marks \p name as the target of a running restore, which loads it.
+    Q_INVOKABLE void setRestoring(const QString& name)
+    {
+        if (m_restoring == name) return;
+        const auto previous = std::exchange(m_restoring, name);
+        for (const auto& changed : {previous, name}) {
+            const int row = m_wallet_names.indexOf(changed);
+            if (row < 0) continue;
+            if (changed == name) m_wallet_load_states[row] = 2;
+            Q_EMIT dataChanged(index(row, 0), index(row, 0), {LoadStateRole, RestoringRole});
+        }
     }
     Q_INVOKABLE void setWalletDirLoaded(bool loaded)
     {
@@ -6077,6 +6095,7 @@ private:
     bool m_wallet_dir_loaded{false};
     QStringList m_wallet_names{QStringLiteral("testwallet"), QStringLiteral("secondarywallet")};
     QVector<int> m_wallet_load_states{1, 0};
+    QString m_restoring;
 };
 
 //! A fee bump attempt for QML tests; tests set its state directly.

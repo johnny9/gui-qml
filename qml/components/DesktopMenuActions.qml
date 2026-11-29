@@ -11,6 +11,9 @@ QtObject {
     property bool walletInitialized: false
     property bool walletLoaded: false
     property bool walletBusy: false
+    // A restore runs in the background. It blocks adding another wallet, not
+    // the wallets already open.
+    property bool walletRestoring: false
     property bool canUndo: false
     property bool canRedo: false
     property bool canCopy: false
@@ -64,7 +67,7 @@ QtObject {
     readonly property MenuCommand createWallet: MenuCommand {
         text: qsTr("&Add Wallet…")
         visible: root.walletMode
-        enabled: root.walletManagementEnabled
+        enabled: root.walletManagementEnabled && !root.walletRestoring
         onTriggered: root.createWalletRequested()
     }
     readonly property MenuCommand closeWallet: MenuCommand {

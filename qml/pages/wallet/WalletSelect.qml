@@ -164,6 +164,12 @@ Popup {
                 required property bool balanceKnown;
                 required property var balanceSatoshi;
                 required property int keySchemeKind;
+                required property bool restoring;
+                // A restore keeps running in the background, so the wallets
+                // already open stay selectable. Other loads block every row.
+                readonly property bool selectable: !ApplicationModels.walletController.walletLoadInProgress
+                    || (ApplicationModels.walletController.creation.restoring !== null
+                        && loadState === WalletListModel.Open && !restoring)
 
                 readonly property string iconSource: {
                     if (loadState !== WalletListModel.Open) return "image://images/wallet"
@@ -179,6 +185,8 @@ Popup {
                 readonly property string statusText: {
                     switch (loadState) {
                     case WalletListModel.Loading:
+                        //: Status of a wallet in the wallet selector while it is imported from a wallet file.
+                        if (restoring) return qsTr("Importing…")
                         return qsTr("Loading…")
                     case WalletListModel.LoadError:
                         return qsTr("Failed to open wallet")
@@ -203,7 +211,7 @@ Popup {
                 checked: loadState === WalletListModel.Open
                     && ApplicationModels.walletController.selectedWallet.available
                     && ApplicationModels.walletController.selectedWallet.name === name
-                enabled: !ApplicationModels.walletController.walletLoadInProgress
+                enabled: delegate.selectable
                 ButtonGroup.group: buttonGroup
                 focusPolicy: Qt.StrongFocus
                 leftPadding: 10
@@ -321,7 +329,7 @@ Popup {
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
                             visible: delegate.loadState !== WalletListModel.Loading
-                            enabled: visible && !ApplicationModels.walletController.walletLoadInProgress
+                            enabled: visible && delegate.selectable
                             size: Theme.size.controlSmall
                             iconColor: delegate.nameColor
                             activeIconColor: Theme.color.neutral9
@@ -406,7 +414,7 @@ Popup {
                 }
 
                 onClicked: {
-                    if (ApplicationModels.walletController.walletLoadInProgress) {
+                    if (!delegate.selectable) {
                         return
                     }
                     ApplicationModels.walletController.setSelectedWallet(name, format)

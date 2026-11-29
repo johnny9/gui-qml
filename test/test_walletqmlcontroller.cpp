@@ -614,6 +614,7 @@ private Q_SLOTS:
     void restorationCapturesExactSourceAndTarget();
     void restorationFailureReasonIsContextual_data();
     void restorationFailureReasonIsContextual();
+    void restoringKeepsOpenWalletsSelectable();
     void copiedPrunedWalletReconcilesWithoutRecopy_data();
     void copiedPrunedWalletReconcilesWithoutRecopy();
     void migrationPromptRejectsStaleOriginalAnswers();
@@ -950,6 +951,45 @@ void WalletQmlControllerTests::restorationFailureReasonIsContextual()
     QCOMPARE(operation->error().code, reason == 1 || reason == 2 ? QStringLiteral("TargetExists") : QStringLiteral("UnsupportedBackup"));
     QVERIFY(!operation->errorTitle().contains("legacy", Qt::CaseInsensitive)); QVERIFY(!operation->errorDescription().contains("migration", Qt::CaseInsensitive));
     QCOMPARE(loader.restore_wallet_calls, 0); QCOMPARE(loader.load_wallet_calls, 0); QCOMPARE(loader.migrate_wallet_calls, 0); QCOMPARE(ReadTestFile(path), original);
+}
+void WalletQmlControllerTests::restoringKeepsOpenWalletsSelectable()
+{
+    QTemporaryDir source, wallets; QVERIFY(source.isValid()); QVERIFY(wallets.isValid());
+    const auto backup = source.filePath("imported.bak"); QVERIFY(WriteDatabaseHint(backup));
+    FakeWallet::State first_state, second_state; MockNode node; FakeWalletLoader loader; loader.wallet_dir = wallets.path().toStdString();
+    ConfigureExpectedControllerInitialization(node, loader);
+    loader.get_wallets_fn = [&] {
+        std::vector<std::unique_ptr<interfaces::Wallet>> open;
+        open.push_back(std::make_unique<FakeWallet>("first", &first_state)); open.push_back(std::make_unique<FakeWallet>("second", &second_state));
+        return open;
+    };
+    ManualControllerGraph graph{node}; auto& controller = *graph.controller; controller.initialize(); QVERIFY(graph.until([&] { return controller.initialized(); }));
+    auto* first = controller.walletForName("first"); auto* second = controller.walletForName("second"); QVERIFY(first); QVERIFY(second);
+    QVERIFY(controller.selectWallet(first)); QVERIFY(!controller.creation()->restoring());
+    loader.restore_detailed_fn = [&](const auto&, const auto& name, auto&, bool load) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        if (load) throw std::runtime_error{"Combined restore/load is unsafe"};
+        const auto destination = wallets.filePath(QString::fromStdString(name)); if (!QDir{}.mkpath(destination) || !QFile::copy(backup, QDir(destination).filePath("wallet.dat"))) throw std::runtime_error{"Copy failed"};
+        loader.wallet_dir_entries.emplace_back(name, "sqlite"); return std::unique_ptr<interfaces::Wallet>{};
+    };
+    loader.load_wallet_fn = [&](const auto& name, auto&) -> util::Result<std::unique_ptr<interfaces::Wallet>> { return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, nullptr)}; };
+    QSignalSpy changes{controller.creation(), &WalletCreationController::operationChanged};
+    auto* operation = controller.creation()->restore(QUrl::fromLocalFile(backup)); QVERIFY(operation); QVERIFY(DriveCreationToCore(graph, *operation));
+    QCOMPARE(controller.creation()->restoring(), operation); QVERIFY(controller.walletLoadInProgress()); QVERIFY(changes.count() > 0);
+    // The restore runs in the background: open wallets stay selectable, but
+    // no other wallet opens until it finishes.
+    controller.setSelectedWallet("second"); QCOMPARE(controller.selectedWallet(), second);
+    controller.setSelectedWallet("closed"); QCOMPARE(controller.selectedWallet(), second);
+    QVERIFY(graph.until([&] { return operation->terminal() && !controller.walletLoadInProgress(); }));
+    QCOMPARE(loader.load_wallet_calls, 1);
+    QCOMPARE(operation->phase(), WalletLifecycleOperation::Succeeded); QVERIFY(!controller.creation()->restoring());
+    QCOMPARE(controller.creation()->operation(), operation); QCOMPARE(controller.selectedWallet(), second); QVERIFY(controller.walletForName("imported"));
+    // Only a restore is reported as one.
+    loader.create_wallet_fn = [](const auto& name, const SecureString&, uint64_t, auto&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, nullptr)};
+    };
+    auto* created = controller.creation()->create(WalletCreationModel::Software, "fresh"); QVERIFY(created); QVERIFY(created->accepted());
+    QVERIFY(DriveCreationToCore(graph, *created)); QVERIFY(created->busy()); QVERIFY(!controller.creation()->restoring());
+    QVERIFY(graph.until([&] { return created->terminal() && !controller.walletLoadInProgress(); }));
 }
 void WalletQmlControllerTests::copiedPrunedWalletReconcilesWithoutRecopy_data()
 {

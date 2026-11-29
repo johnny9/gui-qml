@@ -108,8 +108,14 @@ Item {
 
     function importFile(path) {
         if (!path || root.importingWallet || root.showingCompletion()) return
-        root.operation = ApplicationModels.walletController.creation.restoreLocalFile(path)
-        importQueue.offer(root.operation)
+        root.startRestore(ApplicationModels.walletController.creation.restoreLocalFile(path))
+    }
+
+    function startRestore(operation) {
+        root.operation = operation
+        importQueue.offer(operation)
+        // A retry shows its own progress or result, not the failure it replaces.
+        if (root.currentItem && root.currentItem.objectName === "walletImportErrorPage") pages.pop(StackView.Immediate)
         root.showOperationResult()
     }
 
@@ -135,9 +141,7 @@ Item {
         nameFilters: [qsTr("Wallet backup files (*.bak *.dat)"), qsTr("All files (*)")]
         onAccepted: {
             if (selectedFile.toString().length > 0 && !root.importingWallet) {
-                root.operation = ApplicationModels.walletController.creation.restore(selectedFile)
-                importQueue.offer(root.operation)
-                root.showOperationResult()
+                root.startRestore(ApplicationModels.walletController.creation.restore(selectedFile))
             }
         }
     }

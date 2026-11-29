@@ -33,6 +33,10 @@ class WalletCreationController final : public QObject
     Q_OBJECT
     //! The latest operation the controller started, or null.
     Q_PROPERTY(WalletLifecycleOperation* operation READ operation NOTIFY operationChanged)
+    //! The active operation while it restores a wallet, or null. Other wallet
+    //! actions wait for it; open wallets stay selectable and the add wallet
+    //! dialog can close while it runs.
+    Q_PROPERTY(WalletLifecycleOperation* restoring READ restoring NOTIFY operationChanged)
     Q_PROPERTY(SignerDiscoveryModel* signers READ signers NOTIFY signersChanged)
     //! One connected signer was found and can create a wallet.
 
@@ -57,6 +61,7 @@ public:
     WalletCreationController(Callbacks host, QObject* parent);
 
     WalletLifecycleOperation* operation() const { return m_operation; }
+    WalletLifecycleOperation* restoring() const;
     //! An accepted operation is still running.
     bool busy() const;
     //! Inside an start: the wallet list must not start a load.
