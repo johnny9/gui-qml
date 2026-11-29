@@ -41,14 +41,15 @@
 #include <qml/buildinfo.h>
 #include <qml/clipboard.h>
 #include <qml/datadir.h>
-#include <qml/datelocale.h>
 #include <qml/desktoprequestargs.h>
 #include <qml/desktoprequesttransport.h>
 #include <qml/globalsettings.h>
+#include <qml/fonts.h>
 #include <qml/motionpreference.h>
 #include <qml/guiargs.h>
 #include <qml/guithread.h>
 #include <qml/legacy_settings_migration.h>
+#include <qml/localeformat.h>
 #include <qml/onboarding_settings.h>
 #include <qml/urlopener.h>
 #ifdef __ANDROID__
@@ -252,6 +253,7 @@ AutomationConfig ReadAutomationConfig(bool resolve_default_socket)
 }
 struct BootstrapUi {
     bool wallet_enabled{false};
+    bool reverse_layout{false};
     QString chain,language,error;
     AutomationConfig automation;
 };
@@ -386,13 +388,6 @@ void setupChainQSettings(QGuiApplication* app, const QString& chain)
     app->setApplicationName(ChainQSettingsName(chain));
 }
 
-void LoadFontResource(const QString& path)
-{
-    if (QFontDatabase::addApplicationFont(path) < 0) {
-        qWarning() << "Failed to load font resource:" << path;
-    }
-}
-
 #ifdef ENABLE_TEST_AUTOMATION
 void ApplyTestSettingsDir(const QString& settings_dir)
 {
@@ -439,11 +434,11 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
         QQmlEngine::setObjectOwnership(build_info_instance, QQmlEngine::CppOwnership);
         return build_info_instance;
     });
-    qmlRegisterSingletonType<QmlAppLocale>("org.bitcoincore.qt", 1, 0, "AppLocale", [](QQmlEngine*, QJSEngine*) -> QObject* {
-        return new QmlAppLocale;
-    });
-    qmlRegisterSingletonType<DateLocale>("org.bitcoincore.qt", 1, 0, "DateLocale", [](QQmlEngine*, QJSEngine*) -> QObject* {
-        return new DateLocale;
+    // One process-wide instance serves every QML engine (pre-init, main and
+    // error windows); registerSingletonInstance would bind it to the first.
+    qmlRegisterSingletonType<LocaleFormat>("org.bitcoincore.qt", 1, 0, "LocaleFormat", [](QQmlEngine*, QJSEngine*) -> QObject* {
+        QQmlEngine::setObjectOwnership(&LocaleFormat::instance(), QQmlEngine::CppOwnership);
+        return &LocaleFormat::instance();
     });
     qmlRegisterSingletonType<Clipboard>("org.bitcoincore.qt", 1, 0, "Clipboard", [](QQmlEngine*, QJSEngine*) -> QObject* {
         QQmlEngine::setObjectOwnership(clipboard_instance, QQmlEngine::CppOwnership);
@@ -993,8 +988,13 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         const bool can_listen_ipc = native_interfaces->can_listen_ipc;
 
         QmlTranslations translations;
+        bool reverse_layout{false};
         const auto install_language = [&](const QString& lang) {
             translations.install(lang);
+            LocaleFormat::setLanguage(lang);
+            const bool rtl = (QmlNamesLocale().textDirection() == Qt::RightToLeft) != reverse_layout;
+            QGuiApplication::setLayoutDirection(rtl ? Qt::RightToLeft : Qt::LeftToRight);
+            LocaleFormat::setRightToLeft(rtl);
         };
 
         // Parse command-line options. We do this after qt in order to show an error if there are problems parsing these.
@@ -1014,6 +1014,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         const auto bootstrap = run_startup([] {
             BootstrapUi captured;
             captured.wallet_enabled=WalletEnabledFromArgs();
+            captured.reverse_layout=gArgs.GetBoolArg("-reverselayout", false);
             captured.automation=ReadAutomationConfig(false);
             captured.error=captured.automation.error;
             try {captured.chain=QString::fromStdString(gArgs.GetChainTypeString()).toUpper();}
@@ -1023,6 +1024,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             return captured;
         });
         wallet_display->store(bootstrap.wallet_enabled);
+        reverse_layout = bootstrap.reverse_layout;
         startup_error_automation_socket = bootstrap.automation.socket;
         if (!bootstrap.error.isEmpty()) {
             run_startup([&] { return InitError(Untranslated(bootstrap.error.toStdString())); });
@@ -1035,9 +1037,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         // A reset is one captured onboarding mutation after final profile/path
         // resolution. Do not empty settings or overwrite its backup at startup.
 
-        LoadFontResource(":/fonts/bitcoincoresans/regular");
-        LoadFontResource(":/fonts/bitcoincoresans/semibold");
-        LoadFontResource(":/fonts/robotomono/regular");
+        LoadBundledFonts();
 
         AppMode app_mode = SetupAppMode(bootstrap.wallet_enabled);
         BuildInfo build_info;

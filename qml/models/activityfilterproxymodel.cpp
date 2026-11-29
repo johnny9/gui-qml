@@ -5,6 +5,7 @@
 #include <qml/models/activityfilterproxymodel.h>
 #include <qml/applocale.h>
 #include <qml/datelocale.h>
+#include <qml/localeformat.h>
 #include <QCoreApplication>
 #include <QEvent>
 #include <qml/bitcoinunits.h>
@@ -637,13 +638,13 @@ Row ActivityFilterProxyModel::present(const Row& original, const Parameters& par
     const auto date = QDateTime::fromSecsSinceEpoch(row.value(A::TimestampRole).toLongLong(), parameters.timezone);
     const QLocale regional = QmlUtil::GregorianLocale(parameters.locale);
     const QLocale names = QmlUtil::GregorianLocale(parameters.names_locale);
-    const auto time = regional.toString(date.time(), QLocale::ShortFormat);
+    const auto time = LocaleFormat::latinDigits(regional.toString(date.time(), QLocale::ShortFormat), regional);
     row[DateTimeLabelRole] = parameters.group == Day && !pending ? time
-        : regional.toString(date, QLocale::ShortFormat);
+        : LocaleFormat::latinDigits(regional.toString(date, QLocale::ShortFormat), regional);
     row[SectionKeyRole] = pending ? QStringLiteral("pending") : date.toString(parameters.group == Day ? "yyyy-MM-dd" : "yyyy-MM");
-    row[SectionLabelRole] = pending ? tr("Pending") : names.toString(
+    row[SectionLabelRole] = pending ? tr("Pending") : LocaleFormat::latinDigits(names.toString(
         date.date(),
-        QmlWordDateFormat(parameters.group == Day ? QmlWordDate::Long : QmlWordDate::MonthYear, names, regional));
+        QmlWordDateFormat(parameters.group == Day ? QmlWordDate::Long : QmlWordDate::MonthYear, names, regional)), names);
     return row;
 }
 QString ActivityFilterProxyModel::typeLabel(const Row& row)

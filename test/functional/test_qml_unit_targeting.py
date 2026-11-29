@@ -172,6 +172,14 @@ class UnitTargetingTests(unittest.TestCase):
             "defaultResultRejectsAnAmount", xml_name="--test-class=opaque-filename.xml",
         )
 
+    def test_a_skipped_class_leaves_the_next_class_running(self):
+        # FontsTests skips under the minimal platform. The class after it must
+        # still run its functions in the same process.
+        result, _ = self.run_binary(["-platform", "minimal"], {"BITCOIN_QML_TEST_CLASSES": "FontsTests,GuiArgsTests"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("SKIP   : FontsTests::", result.stdout)
+        self.assertIn("PASS   : GuiArgsTests::qmlGuiArgsParseGuiOnlyFlags()", result.stdout)
+
     def test_invalid_selectors_fail_before_application_initialization(self):
         cases = (
             (["--test-class=NoSuchQtTestClass"], {}, "Unknown Qt test class: NoSuchQtTestClass"),

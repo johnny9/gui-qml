@@ -98,10 +98,10 @@ Page {
     // a clamp computed from stale geometry.
     function filterPopupX(button, popup) {
         const anchorX = button.mapToItem(root, 0, 0).x
-        const rightAligned = button.width - popup.width
+        const trailingAligned = button.mirrored ? 0 : button.width - popup.width
         const minX = -anchorX
         const maxX = root.width - popup.width - anchorX
-        return Math.max(minX, Math.min(rightAligned, maxX))
+        return Math.max(minX, Math.min(trailingAligned, maxX))
     }
 
     // A QDate read back from the model reaches QML as a JS Date at UTC
@@ -292,7 +292,7 @@ Page {
                     enabled: root.activeFilterCount > 0
                     opacity: activeFiltersSlot.reveal
                     scale: 0.8 + 0.2 * activeFiltersSlot.reveal
-                    transformOrigin: Item.Left
+                    transformOrigin: mirrored ? Item.Right : Item.Left
                     active: true
                     count: activeFiltersSlot.displayedCount
                     size: typeFilterButton.height
@@ -504,7 +504,7 @@ Page {
                                 if (!activityFilterProxy.openRowMenu(activityDelegate.index)) return
                                 activityRowMenu.txid = activityRow.txid
                             }
-                            menu.x = point.x
+                            menu.x = activityRow.LayoutMirroring.enabled ? point.x - menu.width : point.x
                             menu.y = point.y
                             menu.open()
                         }

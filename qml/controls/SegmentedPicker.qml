@@ -79,8 +79,8 @@ TabBar {
             checked: index === root.currentIndex
             text: root.optionText(modelData)
             Accessible.role: Accessible.PageTab
-            Keys.onLeftPressed: root.moveSelection(index - 1)
-            Keys.onRightPressed: root.moveSelection(index + 1)
+            Keys.onLeftPressed: root.moveSelection(index + (root.mirrored ? 1 : -1))
+            Keys.onRightPressed: root.moveSelection(index + (root.mirrored ? -1 : 1))
 
             onClicked: {
                 root.selected(index, modelData)

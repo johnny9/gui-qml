@@ -6,6 +6,7 @@
 
 #include <qml/models/nodemodel.h>
 #include <qml/asyncjoin.h>
+#include <qml/localeformat.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
 #include <qml/retainedvalue.h>
@@ -1285,8 +1286,9 @@ QVariantList NodeModel::nodeInformationRows()
     rows.push_back(InformationRow(tr("Network"), m_information_network));
     rows.push_back(InformationRow(tr("Block height"), QString::number(block_height)));
     rows.push_back(InformationRow(tr("Header height"), QString::number(header_height)));
-    rows.push_back(InformationRow(tr("Header time"), header_time > 0 ? QLocale{}.toString(QDateTime::fromSecsSinceEpoch(header_time), QLocale::ShortFormat) : tr("Unknown")));
-    rows.push_back(InformationRow(tr("Last block time"), last_block_time > 0 ? QLocale{}.toString(QDateTime::fromSecsSinceEpoch(last_block_time), QLocale::ShortFormat) : tr("Unknown")));
+    const QString time_pattern{LocaleFormat::locale().dateTimeFormat(QLocale::ShortFormat)};
+    rows.push_back(InformationRow(tr("Header time"), header_time > 0 ? LocaleFormat::format(QDateTime::fromSecsSinceEpoch(header_time), time_pattern) : tr("Unknown")));
+    rows.push_back(InformationRow(tr("Last block time"), last_block_time > 0 ? LocaleFormat::format(QDateTime::fromSecsSinceEpoch(last_block_time), time_pattern) : tr("Unknown")));
     rows.push_back(InformationRow(tr("Verification progress"), QStringLiteral("%1%").arg(QString::number(m_verification_progress * 100.0, 'f', 2))));
     rows.push_back(InformationRow(tr("Peers"), tr("%1 total (%2 inbound, %3 outbound)").arg(m_num_peers).arg(m_num_inbound_peers).arg(m_num_outbound_peers)));
     rows.push_back(InformationRow(tr("Network active"), m_network_known ? (!m_pause ? tr("Yes") : tr("No")) : tr("Unknown")));

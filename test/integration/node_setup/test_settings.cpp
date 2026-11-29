@@ -358,6 +358,28 @@ private Q_SLOTS:
         QTRY_COMPARE(language_row->property("title").toString(), QStringLiteral("Language"));
     }
 
+    void arabicMirrorsTheLayoutAndALeftToRightLanguageRestoresIt()
+    {
+        QVERIFY(qmltest::SelectSettings(m_app, "display"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "displaySettingsPage"));
+        QCOMPARE(qmltest::Find(m_app, "displayLanguageRow")->property("mirrored").toBool(), false);
+        const auto select = [&](const QString& search, const char* item) {
+            QVERIFY(qmltest::Click(m_app, "displayLanguageRow"));
+            QVERIFY(qmltest::SetText(m_app, "languageSearch", search));
+            QVERIFY(qmltest::Click(m_app, item));
+            QVERIFY(qmltest::WaitForVisible(m_app, "displayLanguageRow"));
+        };
+        const auto restore = qScopeGuard([&] { select(QString{}, "language_"); });
+
+        select(QStringLiteral("arabic"), "language_ar");
+        QTRY_VERIFY(qmltest::Find(m_app, "displayLanguageRow")->property("mirrored").toBool());
+        QTRY_COMPARE(qmltest::Find(m_app, "displayLanguageRow")->property("title").toString(), QString::fromUtf8("اللغة"));
+
+        select(QString::fromUtf8("español"), "language_es");
+        QTRY_VERIFY(!qmltest::Find(m_app, "displayLanguageRow")->property("mirrored").toBool());
+        QTRY_COMPARE(qmltest::Find(m_app, "displayLanguageRow")->property("title").toString(), QStringLiteral("Idioma"));
+    }
+
     void proxyValidationKeepsInvalidDraftsOutOfCoreSettings_data()
     {
         QTest::addColumn<bool>("tor");

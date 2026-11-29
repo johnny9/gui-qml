@@ -6,7 +6,6 @@
 #define BITCOIN_QML_APPLOCALE_H
 
 #include <QLocale>
-#include <QObject>
 #include <QString>
 #include <QTranslator>
 
@@ -32,15 +31,10 @@ enum class QmlWordDate { Long, MonthYear };
 QString QmlWordDateFormat(QmlWordDate kind, const QLocale& names = QmlNamesLocale(), const QLocale& regional = QLocale());
 QString QmlWordDateFormat(QmlWordDate kind, const QLocale& names, const QLocale& regional, const QString& regional_format);
 
-class QmlAppLocale : public QObject
-{
-    Q_OBJECT
-
-public:
-    using QObject::QObject;
-    Q_INVOKABLE QString wordDateFormat(const QString& names_locale, bool month_year) const;
-};
-
 QString QmlLocaleName(const QLocale& locale);
+
+// The locale of a translation tag. Tags such as sr@latin name the script
+// after '@', which QLocale ignores.
+QLocale QmlLanguageLocale(const QString& language);
 
 #endif // BITCOIN_QML_APPLOCALE_H

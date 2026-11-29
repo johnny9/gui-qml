@@ -4,6 +4,7 @@
 
 #include <test/integration/runner/test_cases.h>
 #include <test/integration/fixture/test_util.h>
+#include <qml/localeformat.h>
 #include <qml/models/rpcconsolemodel.h>
 #include <univalue.h>
 #include <node/interface_ui.h>
@@ -113,7 +114,9 @@ private Q_SLOTS:
             return model->blockTipHeight() == expected_height && model->initialSyncComplete() &&
                 information("Block height") == QString::number(expected_height) &&
                 information("Header height") == QString::number(expected_height) &&
-                information("Header time") == QLocale{}.toString(QDateTime::fromSecsSinceEpoch(expected_time), QLocale::ShortFormat) &&
+                // Times follow the app language's formats, not the system's
+                // (they differ on Windows, which keeps its own short date).
+                information("Header time") == LocaleFormat::format(QDateTime::fromSecsSinceEpoch(expected_time), LocaleFormat::locale().dateTimeFormat(QLocale::ShortFormat)) &&
                 displayed("Block height") == QString::number(expected_height) &&
                 displayed("Header height") == QString::number(expected_height) &&
                 displayed("Header time") == information("Header time") && clock->property("synced").toBool();

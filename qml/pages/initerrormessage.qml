@@ -21,6 +21,8 @@ ApplicationWindow {
     // Fit a long error and its actions, so Close stays inside the window.
     height: Math.max(minimumHeight, content.implicitHeight + Theme.space.xxl)
     color: Theme.color.background
+    LayoutMirroring.enabled: LocaleFormat.rightToLeft
+    LayoutMirroring.childrenInherit: true
     ColumnLayout {
         id: content
         spacing: Theme.space.xxl

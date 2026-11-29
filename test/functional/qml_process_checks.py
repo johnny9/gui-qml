@@ -11,7 +11,7 @@ import sys
 
 _EXPECTED_STDERR = (
     r"This plugin does not support application fonts",
-    r'Failed to load font resource: ":/fonts/(?:bitcoincoresans/(?:regular|semibold)|robotomono/regular)"',
+    r'Failed to load font resource: ":/fonts/(?:bitcoincoresans/(?:regular|semibold)|robotomono/regular|notosansarabic/(?:regular|semibold))"',
     r"(?:qt.core.qobject.connect: )?QObject::connect: No such signal QPlatformNativeInterface::systemTrayWindowChanged\(QScreen\*\)",
     r"Running initialization in thread",
     # Qt's offscreen platform asks for its generic default family "Sans Serif"

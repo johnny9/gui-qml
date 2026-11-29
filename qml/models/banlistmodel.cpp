@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/banlistmodel.h>
 #include <qml/datelocale.h>
+#include <qml/localeformat.h>
 #include <interfaces/node.h>
 #include <QDateTime>
 #include <QLocale>
@@ -20,7 +21,7 @@ BanListModel::BanListModel(interfaces::Node& node, QObject* parent, bool backend
             auto result=std::make_unique<BanRows>(); result->rows.reserve(banned.size());
             for (const auto& [subnet,entry]:banned) {
                 NativeListRow row; row.key=QString::fromStdString(subnet.ToString()); row.payload=std::make_shared<BanListEntry>(BanListEntry{subnet});
-                row.values={{int(BanRoles::AddressRole),row.key},{int(BanRoles::BanUntilRole),locale.toString(QDateTime::fromSecsSinceEpoch(entry.nBanUntil),QLocale::ShortFormat)}};
+                row.values={{int(BanRoles::AddressRole),row.key},{int(BanRoles::BanUntilRole),LocaleFormat::latinDigits(locale.toString(QDateTime::fromSecsSinceEpoch(entry.nBanUntil),QLocale::ShortFormat),locale)}};
                 result->rows.push_back(std::move(row));
             } return result;
         });

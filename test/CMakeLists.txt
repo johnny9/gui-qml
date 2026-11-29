@@ -77,6 +77,7 @@ add_executable(bitcoinqml_unit_tests
   test_uipreferences.cpp
   test_flowformat.cpp
   test_flowdetailsmodel.cpp
+  test_fonts.cpp
   test_startupeffects.cpp
   test_startupdiagnostics.cpp
   test_startuppreparation.cpp
@@ -355,6 +356,8 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/applocale.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/applocale.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/datelocale.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/localeformat.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/localeformat.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/bitcoinamount.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/qmlcachepolicy.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/bitcoinunits.cpp

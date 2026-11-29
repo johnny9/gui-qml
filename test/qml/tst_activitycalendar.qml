@@ -28,7 +28,7 @@ TestCase {
 
     function test_dates_use_the_gregorian_locale_by_default() {
         const calendar = createCalendar()
-        compare(calendar.dateLocale.name, DateLocale.gregorian.name)
+        compare(calendar.dateLocale.name, LocaleFormat.name)
     }
 
     function test_month_names_keep_the_locale_script() {

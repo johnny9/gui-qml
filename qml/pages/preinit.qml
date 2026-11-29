@@ -19,6 +19,8 @@ ApplicationWindow {
     width: minimumWidth
     height: minimumHeight
     color: Theme.color.background
+    LayoutMirroring.enabled: LocaleFormat.rightToLeft
+    LayoutMirroring.childrenInherit: true
     palette.highlight: Theme.color.selection
     palette.highlightedText: Theme.color.selectedText
     visible: true

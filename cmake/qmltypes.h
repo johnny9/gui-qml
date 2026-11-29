@@ -7,14 +7,13 @@
 
 
 #include <bitcoin-build-config.h> // IWYU pragma: keep
-#include <qml/applocale.h>
 #include <qml/appmode.h>
 #include <qml/applicationmodels.h>
 #include <qml/bitcoinamount.h>
 #include <qml/buildinfo.h>
 #include <qml/clipboard.h>
-#include <qml/datelocale.h>
 #include <qml/globalsettings.h>
+#include <qml/localeformat.h>
 #include <qml/motionpreference.h>
 #include <qml/components/blockclockdial.h>
 #include <qml/controls/linegraph.h>
@@ -754,17 +753,10 @@ struct OnboardingOptionsModelForeign {
 };
 
 
-struct QmlAppLocaleForeign {
+struct LocaleFormatForeign {
     Q_GADGET
-    QML_FOREIGN(QmlAppLocale)
-    QML_NAMED_ELEMENT(AppLocale)
-    QML_SINGLETON
-};
-
-struct DateLocaleForeign {
-    Q_GADGET
-    QML_FOREIGN(DateLocale)
-    QML_NAMED_ELEMENT(DateLocale)
+    QML_FOREIGN(LocaleFormat)
+    QML_NAMED_ELEMENT(LocaleFormat)
     QML_SINGLETON
 };
 

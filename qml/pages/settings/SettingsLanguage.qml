@@ -76,8 +76,11 @@ SettingsPage {
                     }
 
                     onClicked: {
-                        ApplicationModels.optionsModel.language = delegate.modelData
+                        // Retranslating rebuilds this list and destroys the delegate,
+                        // so leave the page before changing the language.
+                        const language = delegate.modelData
                         root.back()
+                        ApplicationModels.optionsModel.language = language
                     }
                 }
             }

@@ -630,7 +630,7 @@ PageStack {
                             onClicked: sendOptionsPopup.opened ? sendOptionsPopup.close() : sendOptionsPopup.open()
                             SendCreateOptionsPopup {
                                 id: sendOptionsPopup
-                                x: menuButton.width - width; y: menuButton.height + 6
+                                x: menuButton.mirrored ? 0 : menuButton.width - width; y: menuButton.height + 6
                                 onClearFormRequested: sendForm.resetRequested()
                                 onImportPsbtFromFileRequested: {
                                     if (psbtAutomationPathField.text.length > 0) {

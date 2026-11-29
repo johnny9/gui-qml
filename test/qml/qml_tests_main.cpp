@@ -9,8 +9,7 @@
 #include <qml/components/qrimageitem.h>
 #include <qml/models/exacttextdocument.h>
 #include <qml/models/messagesigningprompt.h>
-#include <qml/applocale.h>
-#include <qml/datelocale.h>
+#include <qml/localeformat.h>
 #include <qml/guithread.h>
 #include <qml/qmlcachepolicy.h>
 #include <QUuid>
@@ -7604,6 +7603,7 @@ public:
 public Q_SLOTS:
     QString localeName() const { return QLocale{}.name(); }
     void setLocale(const QString& name) { QLocale::setDefault(QLocale{name}); }
+    void setLanguage(const QString& language) { LocaleFormat::setLanguage(language); }
     QObject* watchDestruction(QObject* root) { return new DestructionTracker(root, this); }
     void releaseDestructionWatch(QObject* watched_object)
     {
@@ -7887,11 +7887,9 @@ public Q_SLOTS:
         qmlRegisterSingletonType<MotionPreference>("org.bitcoincore.qt", 1, 0, "MotionPreference", [](QQmlEngine*, QJSEngine*) -> QObject* {
             return new MotionPreference(QStringLiteral("off"));
         });
-        qmlRegisterSingletonType<QmlAppLocale>("org.bitcoincore.qt", 1, 0, "AppLocale", [](QQmlEngine*, QJSEngine*) -> QObject* {
-            return new QmlAppLocale;
-        });
-        qmlRegisterSingletonType<DateLocale>("org.bitcoincore.qt", 1, 0, "DateLocale", [](QQmlEngine*, QJSEngine*) -> QObject* {
-            return new DateLocale;
+        qmlRegisterSingletonType<LocaleFormat>("org.bitcoincore.qt", 1, 0, "LocaleFormat", [](QQmlEngine*, QJSEngine*) -> QObject* {
+            QQmlEngine::setObjectOwnership(&LocaleFormat::instance(), QQmlEngine::CppOwnership);
+            return &LocaleFormat::instance();
         });
         qmlRegisterUncreatableType<MockPeerDetailsModel>(
             "org.bitcoincore.qt",
@@ -8014,6 +8012,7 @@ public Q_SLOTS:
         engine->rootContext()->setContextProperty(QStringLiteral("testTransactionActivityModel"), &transaction_activity_model);
         engine->rootContext()->setContextProperty(QStringLiteral("testSendRecipient"), &send_recipient);
         engine->rootContext()->setContextProperty(QStringLiteral("testAutomationEnabled"), QVariant{false});
+        engine->rootContext()->setContextProperty(QStringLiteral("testLocale"), this);
         engine->rootContext()->setContextProperty(QStringLiteral("testRecipientsModel"), &recipients_model);
         engine->rootContext()->setContextProperty(QStringLiteral("testCoinsListModel"), &coins_list_model);
         engine->rootContext()->setContextProperty(QStringLiteral("testBumpModel"), &bump_model);

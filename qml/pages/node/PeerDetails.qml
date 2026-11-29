@@ -177,7 +177,7 @@ Page {
                         canBan: root.details !== null && root.details.canBan && !root.actionPending && !root.confirmationVisible
                         canDisconnect: root.details !== null && root.details.canDisconnect && !root.actionPending && !root.confirmationVisible
                         y: actionButton.height + 4
-                        x: actionButton.width - width
+                        x: actionButton.mirrored ? 0 : actionButton.width - width
                         onBanRequested: (duration) => root.requestBan(duration)
                         onDisconnectRequested: root.requestDisconnect()
                     }

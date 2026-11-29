@@ -117,6 +117,11 @@ QLocale QmlNamesLocale()
     return NamesLocale();
 }
 
+QLocale QmlLanguageLocale(const QString& language)
+{
+    return LanguageLocale(language);
+}
+
 QString QmlLocaleName(const QLocale& locale)
 {
     return QStringLiteral("%1_%2_%3").arg(QLocale::languageToCode(locale.language()),
@@ -144,13 +149,6 @@ QString QmlWordDateFormat(QmlWordDate kind, const QLocale& names, const QLocale&
     return fields.indexOf(QLatin1Char('y')) < fields.indexOf(QLatin1Char('M'))
         ? QStringLiteral("yyyy MMMM")
         : QStringLiteral("MMMM yyyy");
-}
-
-QString QmlAppLocale::wordDateFormat(const QString& names_locale, bool month_year) const
-{
-    return QmlWordDateFormat(month_year ? QmlWordDate::MonthYear : QmlWordDate::Long,
-                             names_locale.isEmpty() ? QmlUtil::GregorianLocale() : QmlUtil::GregorianLocale(QLocale(names_locale)),
-                             QmlUtil::GregorianLocale());
 }
 
 void QmlTranslations::install(const QString& language, const QLocale& system_locale)

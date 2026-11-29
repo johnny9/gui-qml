@@ -54,6 +54,10 @@ Item {
         if (moveFocus) (shownLoader.item || shownLoader).forceActiveFocus()
     }
 
+    function mirroredX(x, itemWidth) {
+        return LayoutMirroring.enabled ? root.width - x - itemWidth : x
+    }
+
     clip: true
 
     // States drive these plain flags rather than the loaders' own visible
@@ -69,8 +73,8 @@ Item {
         // Drive column x through plain QML properties: binding QQuickItem's
         // BINDABLE x inside PropertyChanges leaks QQmlPropertyBinding in Qt 6.4
         // when the state reverts.
-        property real primaryX: 0
-        property real detailX: root.isCompact ? 0 : primaryLoader.width + root.separatorWidth
+        property real primaryX: root.mirroredX(0, primaryLoader.width)
+        property real detailX: root.mirroredX(root.isCompact ? 0 : primaryLoader.width + root.separatorWidth, detailLoader.width)
     }
 
     Loader {
@@ -88,7 +92,7 @@ Item {
         id: separator
         objectName: "navigationSplitSeparator"
         visible: !root.isCompact && root.separatorWidth > 0
-        x: primaryLoader.width
+        x: root.mirroredX(primaryLoader.width, width)
         width: root.separatorWidth
         height: root.height
         color: root.separatorColor
@@ -121,7 +125,9 @@ Item {
             }
             PropertyChanges {
                 target: columns
-                detailX: root.width
+                // Compact columns are root.width wide. Use that rather than
+                // the loader's width, which Qt 6.2 may not have updated yet.
+                detailX: root.mirroredX(root.width, root.width)
                 detailActive: false
                 detailShown: false
             }
@@ -135,7 +141,7 @@ Item {
             }
             PropertyChanges {
                 target: columns
-                primaryX: -root.width
+                primaryX: root.mirroredX(-root.width, root.width)
                 primaryActive: false
                 primaryShown: false
             }

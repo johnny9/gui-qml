@@ -3,6 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/transaction.h>
+
+#include <qml/localeformat.h>
 #include <qml/datelocale.h>
 
 #include <chainparams.h>
@@ -75,6 +77,8 @@ private Q_SLOTS:
     void dateTimeString_usedAddressRequestKeepsDate();
     void updateStatus_setsCountsForBalance();
     void dateTimeString_localizesMonthNames();
+    void dateTimeString_followsAppLanguageWithLatinDigits();
+    void dateTimeString_followsLanguageScriptModifier();
     void gregorianLocale_keepsScriptAndTerritory();
     void gregorianLocale_followsTheTimeLocale();
 };
@@ -205,6 +209,20 @@ void TransactionTests::dateTimeString_localizesMonthNames()
     QVERIFY(localized.contains(QStringLiteral("2000")));
 }
 
+void TransactionTests::dateTimeString_followsAppLanguageWithLatinDigits()
+{
+    const QDateTime past{QDate{2000, 3, 15}, QTime{12, 0}};
+    Transaction tx{uint256{1}, past.toSecsSinceEpoch()};
+
+    LocaleFormat::setLanguage(QStringLiteral("ar"));
+    const QString localized{tx.dateTimeString()};
+    LocaleFormat::setLanguage(QString{});
+
+    QVERIFY2(localized.contains(QLocale{QLocale::Arabic}.monthName(3)), qPrintable(localized));
+    QVERIFY2(localized.contains(QStringLiteral("15")), qPrintable(localized));
+    QVERIFY2(localized.contains(QStringLiteral("2000")), qPrintable(localized));
+}
+
 void TransactionTests::gregorianLocale_keepsScriptAndTerritory()
 {
     const QDate date{2026, 11, 10};
@@ -276,6 +294,28 @@ void TransactionTests::coreApiTypedMetadata()
     QCOMPARE(rows[0]->replacesTxid, present ? QString(64, u'1') : QString{});
     QCOMPARE(rows[0]->replacedByTxid, present ? QString(64, u'2') : QString{});
     QCOMPARE(rows[0]->netAmount(), CAmount{incoming ? 1000 : -2000});
+}
+
+void TransactionTests::dateTimeString_followsLanguageScriptModifier()
+{
+    const QDateTime past{QDate{2000, 3, 15}, QTime{12, 0}};
+    Transaction tx{uint256{1}, past.toSecsSinceEpoch()};
+    const auto restore = qScopeGuard([] { LocaleFormat::setLanguage(QString{}); });
+
+    for (const QString& tag : {QStringLiteral("sr@latin"), QStringLiteral("sr@ijekavianlatin")}) {
+        LocaleFormat::setLanguage(tag);
+        QVERIFY2(tx.dateTimeString().contains(QLocale{QLocale::Serbian, QLocale::LatinScript, QLocale::Serbia}.monthName(3)), qPrintable(tx.dateTimeString()));
+        // QML rebuilds the locale from its name, which keeps the script.
+        QCOMPARE(QLocale{LocaleFormat::instance().name()}.script(), QLocale::LatinScript);
+    }
+
+    LocaleFormat::setLanguage(QStringLiteral("uz@Cyrl"));
+    QCOMPARE(LocaleFormat::locale().script(), QLocale::CyrillicScript);
+
+    // Qt has no Kazakh in Latin script. Like the app's other dates, these then
+    // follow English, the language of untranslated text.
+    LocaleFormat::setLanguage(QStringLiteral("kk@latin"));
+    QCOMPARE(LocaleFormat::locale().language(), QLocale::English);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

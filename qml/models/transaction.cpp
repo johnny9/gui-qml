@@ -6,6 +6,7 @@
 
 #include <qml/bitcoinunits.h>
 #include <qml/datelocale.h>
+#include <qml/localeformat.h>
 #include <interfaces/wallet.h>
 #include <key_io.h>
 #include <wallet/types.h>
@@ -81,15 +82,15 @@ QString Transaction::dateTimeString() const
         return hours == 1 ? tr("1 hour ago") : tr("%1 hours ago").arg(hours);
     }
 
-    // QLocale() is the system locale, which the in-app language setting does
-    // not change; Core's Widgets GUI formats its dates the same way.
+    // Month names follow the in-app language; digits stay Latin.
     int currentYear = QDate::currentDate().year();
+    const QLocale locale{LocaleFormat::locale()};
     if (dateTime.date().year() == currentYear) {
         //: Qt date format pattern for a current-year date; translators may reorder the fields for their locale
-        return QmlUtil::GregorianLocale().toString(dateTime, tr("MMMM d"));
+        return LocaleFormat::latinDigits(locale.toString(dateTime, tr("MMMM d")), locale);
     } else {
         //: Qt date format pattern for a date in an earlier year; translators may reorder the fields for their locale
-        return QmlUtil::GregorianLocale().toString(dateTime, tr("MMMM d, yyyy"));
+        return LocaleFormat::latinDigits(locale.toString(dateTime, tr("MMMM d, yyyy")), locale);
     }
 }
 

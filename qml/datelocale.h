@@ -6,7 +6,6 @@
 #define BITCOIN_QML_DATELOCALE_H
 
 #include <QLocale>
-#include <QObject>
 #include <QString>
 #include <QtGlobal>
 
@@ -45,17 +44,5 @@ inline QLocale GregorianLocale(const QLocale& locale = TimeLocale())
 }
 
 } // namespace QmlUtil
-
-//! Gives QML the same date locale as the C++ models.
-class DateLocale : public QObject
-{
-    Q_OBJECT
-    Q_PROPERTY(QLocale gregorian READ gregorian CONSTANT)
-
-public:
-    explicit DateLocale(QObject* parent = nullptr) : QObject(parent) {}
-
-    QLocale gregorian() const { return QmlUtil::GregorianLocale(); }
-};
 
 #endif // BITCOIN_QML_DATELOCALE_H
