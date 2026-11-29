@@ -30,6 +30,7 @@
 #include <QFileInfo>
 #include <QScopeGuard>
 
+#include <fstream>
 #include <map>
 #include <optional>
 #include <string>
@@ -51,6 +52,14 @@ struct ProfileRecovery {
 
 namespace {
 constexpr const char* QML_ONBOARDED_KEY{"qml_onboarded"};
+
+// Exposes ReadConfigStream so a preview can read an explicit -conf for a data
+// directory that does not exist yet.
+class PreviewArgsManager : public ArgsManager
+{
+public:
+    using ArgsManager::ReadConfigStream;
+};
 
 bool HasExplicitDataDirArg(const ArgsManager& args)
 {
@@ -171,6 +180,95 @@ bool ReadSettingsFileIfPresent(ArgsManager& args, QString* error)
     }
     if (error) error->clear();
     return true;
+}
+
+// Core's ReadConfigFiles requires an existing -datadir. Preview must not
+// create a selected directory, but an explicit -conf still applies to it.
+bool ReadConfigForNewDataDir(PreviewArgsManager& args, const QString& data_dir, QString* error)
+{
+    if (!args.IsArgSet("-conf")) {
+        args.SelectConfigNetwork(args.GetChainTypeString());
+        return true;
+    }
+
+    const fs::path config_path{(QmlDataDir::QStringToPath(data_dir) / args.GetPathArg("-conf")).lexically_normal()};
+
+    const auto read_file = [&](const fs::path& path) {
+        if (fs::is_directory(path)) {
+            if (error) {
+                //: Startup error shown when an onboarding configuration path names a directory. %1 is the path.
+                *error = QObject::tr("Configuration path %1 is a directory.").arg(QString::fromStdString(fs::PathToString(path)));
+            }
+            return false;
+        }
+        std::ifstream stream{path.std_path()};
+        std::string config_error;
+        if (!stream.good() || !args.ReadConfigStream(stream, fs::PathToString(path), config_error, /*ignore_invalid_keys=*/true)) {
+            if (error) {
+                //: Startup error shown when an onboarding configuration file cannot be opened. %1 is the file path.
+                *error = config_error.empty()
+                    ? QObject::tr("Configuration file %1 could not be read.").arg(QString::fromStdString(fs::PathToString(path)))
+                    : QString::fromStdString(config_error);
+            }
+            return false;
+        }
+        return true;
+    };
+
+    try {
+        args.SetConfigFilePath(config_path);
+        if (!read_file(config_path)) return false;
+        bool use_includes{true};
+        args.LockSettings([&](const common::Settings& settings) {
+            if (const auto* values = common::FindKey(settings.command_line_options, "includeconf")) {
+                use_includes = !common::SettingsSpan(*values).last_negated();
+            }
+        });
+        if (use_includes) {
+            std::vector<fs::path> includes;
+            const std::string chain{args.GetChainTypeString()};
+            args.LockSettings([&](const common::Settings& settings) {
+                for (const std::string& section : {chain, std::string{}}) {
+                    if (const auto* values = common::FindKey(settings.ro_config, section)) {
+                        if (const auto* files = common::FindKey(*values, "includeconf")) {
+                            for (size_t i = common::SettingsSpan(*files).negated(); i < files->size(); ++i) {
+                                fs::path include{fs::PathFromString((*files)[i].get_str())};
+                                // A relative include may leave the not-yet-created
+                                // directory (../shared.conf). Resolve that virtual
+                                // part without changing existing parent symlinks.
+                                if (!include.is_absolute()) {
+                                    include = fs::weakly_canonical(fsbridge::AbsPathJoin(QmlDataDir::QStringToPath(data_dir), include));
+                                }
+                                includes.push_back(std::move(include));
+                            }
+                        }
+                    }
+                }
+            });
+            for (const fs::path& path : includes) {
+                if (!read_file(path)) return false;
+            }
+        }
+        CreateChainParams(args, args.GetChainType());
+        args.SelectConfigNetwork(args.GetChainTypeString());
+    } catch (const std::exception& e) {
+        if (error) *error = QString::fromStdString(e.what());
+        return false;
+    }
+    if (error) error->clear();
+    return true;
+}
+
+QString SettingsPathForNewDataDir(ArgsManager& args, const QString& data_dir)
+{
+    const fs::path settings{args.GetPathArg("-settings", BITCOIN_SETTINGS_FILENAME)};
+    if (settings.empty()) return {};
+
+    fs::path network_data_dir{QmlDataDir::QStringToPath(data_dir)};
+    network_data_dir /= fs::PathFromString(CreateBaseChainParams(args, args.GetChainType())->DataDir());
+    return QmlDataDir::NormalizeLocalPath(
+        QString::fromStdString(
+            fs::PathToString(fsbridge::AbsPathJoin(network_data_dir, settings))));
 }
 
 bool PathExists(const fs::path& path)
@@ -356,6 +454,18 @@ OnboardingStartupStatus ResolveOnboardingStartupStatus(const std::vector<std::st
 
     const bool reset_gui_settings = preview_args.GetBoolArg("-resetguisettings", false);
     const bool explicit_datadir = HasExplicitDataDirArg(preview_args);
+    // -choosedatadir and -resetguisettings are the way out of a saved profile
+    // that cannot be read. Without them, an unreadable saved profile stops
+    // startup and never falls back to the default directory. A command-line
+    // -datadir still wins over both.
+    const bool chooser_escape = mode == StartupReadMode::Onboarding && !explicit_datadir &&
+        (reset_gui_settings || preview_args.GetBoolArg("-choosedatadir", false));
+    const auto open_chooser = [&status] {
+        status.ok = true;
+        status.qml_onboarded = false;
+        status.should_show_onboarding = true;
+        return status;
+    };
     if (explicit_datadir) {
         status.active_data_dir = ExplicitDataDirString(preview_args);
         status.data_dir_source = DataDirSource::ExplicitArg;
@@ -364,7 +474,15 @@ OnboardingStartupStatus ResolveOnboardingStartupStatus(const std::vector<std::st
         status.data_dir_source = DataDirSource::Default;
     } else {
         const QmlDataDir::GuiDataDir gui_data_dir = QmlDataDir::ReadGuiDataDirWithSource(identity);
-        if (!gui_data_dir.error.isEmpty()) { status.error = gui_data_dir.error; return status; }
+        if (!gui_data_dir.error.isEmpty()) {
+            if (chooser_escape) {
+                status.active_data_dir = QmlDataDir::DefaultDataDirString();
+                status.data_dir_source = DataDirSource::Default;
+                return open_chooser();
+            }
+            status.error = gui_data_dir.error;
+            return status;
+        }
         status.active_data_dir = gui_data_dir.path;
         status.data_dir_source = ToOnboardingDataDirSource(gui_data_dir.source);
     }
@@ -382,6 +500,7 @@ OnboardingStartupStatus ResolveOnboardingStartupStatus(const std::vector<std::st
     QString read_error;
     if (can_read_profile) {
         if (!ReadConfigAndSelectNetwork(preview_args, &read_error)) {
+            if (chooser_escape) return open_chooser();
             status.error = read_error;
             return status;
         }
@@ -393,7 +512,7 @@ OnboardingStartupStatus ResolveOnboardingStartupStatus(const std::vector<std::st
             }
         }
     } else {
-        if (status.data_dir_source == DataDirSource::GuiSetting || status.data_dir_source == DataDirSource::LegacyGuiSetting) {
+        if ((status.data_dir_source == DataDirSource::GuiSetting || status.data_dir_source == DataDirSource::LegacyGuiSetting) && !chooser_escape) {
             status.error = QCoreApplication::translate("Onboarding", "The saved data directory is not available: %1. Reconnect the drive or restore this directory, then start again. Your selection is kept.").arg(status.active_data_dir);
             return status;
         }
@@ -469,7 +588,7 @@ PreviewResult Preview(const std::vector<std::string>& argv, bool can_listen_ipc,
     PreviewResult result;
 
     const QString data_dir = NormalizedDataDirPath(data_dir_selection);
-    ArgsManager preview_args;
+    PreviewArgsManager preview_args;
     std::string parse_error;
     if (!PrepareArgs(preview_args, argv, can_listen_ipc, parse_error)) {
         result.error = QString::fromStdString(parse_error);
@@ -498,6 +617,9 @@ PreviewResult Preview(const std::vector<std::string>& argv, bool can_listen_ipc,
     if (explicit_datadir || !apply_datadir_before_config || custom_datadir_exists) {
         if (!ReadConfigAndSelectNetwork(preview_args,&result.error)) return result;
         config_file_path_available = true;
+        // bitcoin.conf can name another datadir; storage checks follow it.
+        const QString resolved = ActiveDataDirString(preview_args);
+        if (!resolved.isEmpty() && resolved != data_dir) result.resolved_data_dir = resolved;
         try {
             CreateChainParams(preview_args, preview_args.GetChainType());
             preview_args.SelectConfigNetwork(preview_args.GetChainTypeString());
@@ -521,8 +643,23 @@ PreviewResult Preview(const std::vector<std::string>& argv, bool can_listen_ipc,
             }
         }
     } else {
-        preview_args.SelectConfigNetwork(preview_args.GetChainTypeString());
-        if (!preview_args.GetBoolArg("-resetguisettings", false)) {
+        // The selected directory does not exist yet. Core cannot read its
+        // config, but an explicit -conf (with its includes) and an absolute
+        // -settings file still apply to the node that will use it.
+        if (!ReadConfigForNewDataDir(preview_args, data_dir, &result.error)) return result;
+        config_file_path_available = preview_args.GetPathArg("-conf").is_absolute();
+        const bool reset_gui_settings = preview_args.GetBoolArg("-resetguisettings", false);
+        const QString settings_path = SettingsPathForNewDataDir(preview_args, data_dir);
+        if (!reset_gui_settings && !settings_path.isEmpty() && QFileInfo::exists(settings_path)) {
+            std::map<std::string, common::SettingsValue> values;
+            std::vector<std::string> errors;
+            if (!common::ReadSettings(QmlDataDir::QStringToPath(settings_path), values, errors)) {
+                result.error = errors.empty() ? QObject::tr("Settings file could not be read.") : QString::fromStdString(errors.front());
+                return result;
+            }
+            preview_args.LockSettings([&](common::Settings& settings) { settings.rw_settings = std::move(values); });
+        }
+        if (!reset_gui_settings) {
             const QmlLegacySettings::MigrationResult migration_result{
                 QmlLegacySettings::MigrateCoreSettings(preview_args, QmlLegacySettings::MigrationMode::Preview)
             };
@@ -543,11 +680,18 @@ PreviewResult Preview(const std::vector<std::string>& argv, bool can_listen_ipc,
     // then core parameter interactions are applied on top of command-line and
     // bitcoin.conf values.
     InitParameterInteraction(preview_args);
+    result.prune_target_mib = preview_args.GetIntArg("-prune", 0);
 
     const auto chain_params = CreateChainParams(preview_args, preview_args.GetChainType());
     result.assumed_blockchain_size = static_cast<int>(chain_params->AssumedBlockchainSize());
     result.assumed_chainstate_size = static_cast<int>(chain_params->AssumedChainStateSize());
-    result.profile = BuildProfileSummary(preview_args, config_file_path_available);
+    if (apply_datadir_before_config && !custom_datadir_exists && !explicit_datadir) {
+        // Nothing exists in a new directory except an explicit config file.
+        result.profile.has_config_file = config_file_path_available && PathExists(preview_args.GetConfigFilePath());
+        result.profile.existing_profile = result.profile.has_config_file;
+    } else {
+        result.profile = BuildProfileSummary(preview_args, config_file_path_available);
+    }
     result.core_setting_statuses = QmlCoreSettings::BuildCoreSettingStatuses(preview_args, QmlCoreSettings::OnboardingCoreSettingNames());
     result.values = QmlCoreSettings::LoadEffectiveValues(preview_args);
     result.ok = true;
@@ -607,10 +751,11 @@ bool ApplyToArgs(ArgsManager& args, const DataDirSelection& data_dir_selection, 
         fs::path settings_path;
         if (args.GetSettingsPath(&settings_path) && fs::exists(settings_path)) {
             if (!args.ReadSettingsFile(&settings_errors)) {
-                if (error) *error = QString::fromStdString(settings_errors.empty() ? std::string{"Settings file could not be read."} : settings_errors.front());
-                return false;
-            }
-            if (!args.WriteSettingsFile(&settings_errors, /*backup=*/true)) {
+                // A reset is the way out of an unreadable file: keep its exact
+                // bytes in settings.json.bak, then continue with no settings.
+                if (!QmlDataDir::BackUpUnreadableSettings(settings_path, error)) return false;
+                settings_errors.clear();
+            } else if (!args.WriteSettingsFile(&settings_errors, /*backup=*/true)) {
                 if (error) *error = QString::fromStdString(settings_errors.empty() ? std::string{"Settings file backup could not be written."} : settings_errors.front());
                 return false;
             }

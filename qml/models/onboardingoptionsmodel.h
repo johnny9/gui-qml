@@ -61,7 +61,15 @@ class OnboardingOptionsModel : public QObject
     Q_PROPERTY(bool proxySettingsDirty READ dirtyState CONSTANT)
     Q_PROPERTY(int assumedBlockchainSize READ assumedBlockchainSize NOTIFY assumedSizesChanged)
     Q_PROPERTY(int assumedChainstateSize READ assumedChainstateSize NOTIFY assumedSizesChanged)
+    // The last custom directory chosen, kept after switching to the default one
+    // so the location card can offer it again.
+    Q_PROPERTY(QString customDataDir READ customDataDir NOTIFY customDataDirStringChanged)
     Q_PROPERTY(bool existingProfile READ existingProfile NOTIFY storageStatusChanged)
+    // The storage card that matches an existing profile's current setting, as a
+    // CoreSettingsModel::StorageChoice, or -1 for a new profile.
+    Q_PROPERTY(int currentStorageChoice READ currentStorageChoice NOTIFY storageStatusChanged)
+    // Advisory text for the full-storage card of an existing profile.
+    Q_PROPERTY(QString fullStorageAdvisory READ fullStorageAdvisory NOTIFY storageStatusChanged)
     Q_PROPERTY(bool storageCheckPending READ storageCheckPending NOTIFY storageStatusChanged)
     Q_PROPERTY(int storageAvailableGB READ storageAvailableGB NOTIFY storageStatusChanged)
     Q_PROPERTY(QString storageAvailableText READ storageAvailableText NOTIFY storageStatusChanged)
@@ -120,6 +128,7 @@ public:
     QString getDefaultDataDirString() const;
     QUrl getDefaultDataDirectory() const;
     QString getCustomDataDirString() const;
+    QString customDataDir() const { return m_custom_datadir_string; }
     Q_INVOKABLE QString validateCustomDataDir(const QString& path) const;
     Q_INVOKABLE bool selectCustomDataDir(const QString& path);
     Q_INVOKABLE void useDefaultDataDir();
@@ -155,6 +164,8 @@ public:
     int assumedBlockchainSize() const { return m_assumed_blockchain_size; }
     int assumedChainstateSize() const { return m_assumed_chainstate_size; }
     bool existingProfile() const { return m_profile.existing_profile; }
+    int currentStorageChoice() const;
+    QString fullStorageAdvisory() const;
     bool storageCheckPending() const { return m_storage_check_pending||m_storage_sync_pending; }
     int storageAvailableGB() const;
     QString storageAvailableText() const;
@@ -266,6 +277,11 @@ private:
     std::shared_ptr<const std::vector<std::string>> m_argv;
     bool m_can_listen_ipc;
     QString m_data_dir;
+    // Where bitcoin.conf sends the node, when it differs from m_data_dir.
+    QString m_resolved_data_dir;
+    int64_t m_current_prune_target_mib{0};
+    // The directory whose preview the touched choices were made against.
+    QString m_choices_data_dir;
     QmlOnboardingSettings::DataDirSource m_data_dir_source{QmlOnboardingSettings::DataDirSource::Default};
     QString m_custom_datadir_string;
     QString m_custom_datadir_display;

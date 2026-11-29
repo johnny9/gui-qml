@@ -33,7 +33,9 @@ def find_compat_bitcoin_qt():
 
 
 def process_output(process, output_directory):
-    if not process or process.poll() is None:
+    # The output goes to files, so it can be read while the process still runs,
+    # for example after an RPC wait times out.
+    if not process:
         return ""
     stdout_path = Path(output_directory) / "bitcoin-qt.stdout.log"
     stderr_path = Path(output_directory) / "bitcoin-qt.stderr.log"

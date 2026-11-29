@@ -51,6 +51,9 @@ bool IsDefaultDataDir(const QString& path);
 QString ValidateCustomDataDir(const QString& path);
 StorageSpaceResult CheckStorageSpace(const QString& path);
 bool EnsureDataDir(const QString& path, QString* error = nullptr);
+// Copies a settings file that cannot be parsed to <file>.bak byte for byte,
+// replacing an older backup, before a reset rewrites it.
+[[nodiscard]] bool BackUpUnreadableSettings(const fs::path& settings_path, QString* error = nullptr);
 [[nodiscard]] bool PersistGuiDataDirSelection(const QString& path, QString* error = nullptr, bool consume_legacy = true, const UiPreferencesNamespace* identity = nullptr);
 [[nodiscard]] bool PersistDefaultDataDirSelection(QString* error = nullptr, bool consume_legacy = true, const UiPreferencesNamespace* identity = nullptr);
 bool ResetGuiSettings(ArgsManager& args, QString* error = nullptr);

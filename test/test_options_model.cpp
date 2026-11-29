@@ -321,6 +321,15 @@ private Q_SLOTS:
     void migrationCleanupOnlyFollowsDurableWriteAndIsIdempotent();
     void profileRecoveryDoesNotReplayChangedReplacement();
     void savedProfileReadFailureNeverSelectsDefault_data();
+    void newDataDirPreviewReadsAbsoluteConfig_data();
+    void newDataDirPreviewReadsAbsoluteConfig();
+    void newDataDirPreviewReadsExternalSettings();
+    void existingDataDirDoesNotRequireWritableParent();
+    void unreadableDataDirIsNotAccessible();
+    void onboardingStorageCheckUsesResolvedDataDir();
+    void chooserFlagsOpenWizardForBrokenSavedConfig_data();
+    void chooserFlagsOpenWizardForBrokenSavedConfig();
+    void chooserFlagEscapesUnavailableSavedDataDir();
     void savedProfileReadFailureNeverSelectsDefault();
     void legacyNativeOrganizationDomainMatchesWriter();
     void failedProfileHandoffRetainsLegacyMigrationSource_data();
@@ -4990,6 +4999,179 @@ void OptionsModelTests::profileRecoveryDoesNotReplayChangedReplacement()
     const auto completed=QmlOnboardingSettings::CompleteProfile(args,original);
     QVERIFY(!completed.completed);QVERIFY(completed.replacement_written);
     QVERIFY(args.ReadSettingsFile(&errors));QCOMPARE(SettingTo<int64_t>(args.GetPersistentSetting("dbcache")).value_or(-1),int64_t{701});
+}
+// A preview of a data directory that does not exist yet still applies an
+// explicit -conf with its includes, without creating anything (#883).
+void OptionsModelTests::newDataDirPreviewReadsAbsoluteConfig_data()
+{
+    QTest::addColumn<bool>("no_include");
+    QTest::addColumn<bool>("relative_include");
+    QTest::newRow("absolute-include") << false << false;
+    QTest::newRow("relative-include") << false << true;
+    QTest::newRow("noincludeconf") << true << false;
+}
+void OptionsModelTests::newDataDirPreviewReadsAbsoluteConfig()
+{
+    QFETCH(bool, no_include);
+    QFETCH(bool, relative_include);
+    SavedGuiDataDirSettings saved_settings;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString new_data_dir{directory.filePath(QStringLiteral("new-data"))};
+    QFile included{directory.filePath(QStringLiteral("included.conf"))};
+    QVERIFY(included.open(QIODevice::WriteOnly));
+    QVERIFY(included.write(no_include ? "invalid config contents" : "[regtest]\nserver=1\n") > 0);
+    included.close();
+    QFile config{directory.filePath(QStringLiteral("bitcoin.conf"))};
+    QVERIFY(config.open(QIODevice::WriteOnly));
+    const QByteArray config_contents{("regtest=1\nincludeconf=" + (relative_include ? QStringLiteral("../included.conf") : included.fileName()) + "\n").toUtf8()};
+    QVERIFY(config.write(config_contents) > 0);
+    config.close();
+    std::vector<std::string> argv{"bitcoinqml", "-conf=" + config.fileName().toStdString()};
+    if (no_include) argv.emplace_back("-noincludeconf");
+    const auto preview{QmlOnboardingSettings::Preview(argv, false, new_data_dir)};
+    QVERIFY2(preview.ok, qPrintable(preview.error));
+    QCOMPARE(preview.values.server, !no_include);
+    QVERIFY(preview.profile.has_config_file);
+    QVERIFY(!QFileInfo::exists(new_data_dir));
+    QVERIFY(config.open(QIODevice::ReadOnly));
+    QCOMPARE(config.readAll(), config_contents);
+}
+// An absolute -settings file applies to a new data directory as well.
+void OptionsModelTests::newDataDirPreviewReadsExternalSettings()
+{
+    SavedGuiDataDirSettings saved_settings;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QFile settings{directory.filePath("external.json")};
+    QVERIFY(settings.open(QIODevice::WriteOnly));
+    QVERIFY(settings.write(R"({"prune": 9999})") > 0);
+    settings.close();
+    const std::vector<std::string> argv{"bitcoinqml", "-regtest", "-settings=" + settings.fileName().toStdString()};
+    const auto preview = QmlOnboardingSettings::Preview(argv, false, directory.filePath("new-data"));
+    QVERIFY2(preview.ok, qPrintable(preview.error));
+    QVERIFY(preview.values.prune);
+    QCOMPARE(preview.values.prune_target_mib, int64_t{9999});
+    QVERIFY(!QFileInfo::exists(directory.filePath("new-data")));
+}
+// An existing writable directory needs no new entry in its parent (#883).
+void OptionsModelTests::existingDataDirDoesNotRequireWritableParent()
+{
+#ifdef Q_OS_WIN
+    QSKIP("This test relies on POSIX directory permissions.");
+#else
+    QTemporaryDir parent;
+    QVERIFY(parent.isValid());
+    const QString directory{parent.filePath(QStringLiteral("existing"))};
+    QVERIFY(QDir().mkpath(directory));
+    const auto permissions = QFile::permissions(parent.path());
+    [[maybe_unused]] const auto restore = qScopeGuard([&] { QFile::setPermissions(parent.path(), permissions); });
+    QVERIFY(QFile::setPermissions(parent.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    if (QFileInfo(parent.path()).isWritable()) QSKIP("Cannot make the parent unwritable.");
+    QVERIFY(QmlDataDir::ValidateCustomDataDir(directory).isEmpty());
+    QVERIFY(!QmlDataDir::ValidateCustomDataDir(QDir(parent.path()).filePath("new")).isEmpty());
+#endif
+}
+void OptionsModelTests::unreadableDataDirIsNotAccessible()
+{
+#ifdef Q_OS_WIN
+    QSKIP("This test relies on POSIX directory permissions.");
+#else
+    QTemporaryDir parent;
+    QVERIFY(parent.isValid());
+    const QString directory{parent.filePath(QStringLiteral("locked"))};
+    QVERIFY(QDir().mkpath(directory));
+    [[maybe_unused]] const auto restore = qScopeGuard([&] { QFile::setPermissions(directory, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); });
+    QVERIFY(QFile::setPermissions(directory, QFileDevice::WriteOwner));
+    if (QFileInfo(directory).isReadable()) QSKIP("Cannot make the directory unreadable.");
+    QCOMPARE(QmlDataDir::ValidateCustomDataDir(directory), QStringLiteral("The selected directory is not accessible."));
+#endif
+}
+// Storage is checked where bitcoin.conf sends the node, not the default
+// directory that the config redirects away from (#883).
+void OptionsModelTests::onboardingStorageCheckUsesResolvedDataDir()
+{
+#ifdef Q_OS_WIN
+    QSKIP("This test isolates the default datadir through HOME.");
+#else
+    SavedGuiDataDirSettings saved_settings;
+    QTemporaryDir home_dir, config_dir, resolved_parent;
+    QVERIFY(home_dir.isValid() && config_dir.isValid() && resolved_parent.isValid());
+    const bool had_home{qEnvironmentVariableIsSet("HOME")};
+    const QByteArray original_home{qgetenv("HOME")};
+    [[maybe_unused]] const auto restore_home{qScopeGuard([&] { if (had_home) qputenv("HOME", original_home); else qunsetenv("HOME"); })};
+    QVERIFY(qputenv("HOME", home_dir.path().toUtf8()));
+    const QString selected{QmlDataDir::DefaultDataDirString()};
+    QVERIFY(!QFileInfo::exists(selected));
+    const QString resolved{resolved_parent.filePath(QStringLiteral("resolved"))};
+    QVERIFY(QDir().mkpath(resolved));
+    QFile config{config_dir.filePath(QStringLiteral("bitcoin.conf"))};
+    QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Text));
+    QVERIFY(config.write(QStringLiteral("regtest=1\ndatadir=%1\n").arg(resolved).toUtf8()) > 0);
+    config.close();
+    QSettings().remove(SettingsKeys::DATA_DIR);
+    const std::vector<std::string> argv{"bitcoinqml", "-regtest", "-conf=" + config.fileName().toStdString()};
+    const auto preview = QmlOnboardingSettings::Preview(argv, false, QmlOnboardingSettings::DataDirSelection{selected, QmlOnboardingSettings::DataDirSource::Default});
+    QVERIFY2(preview.ok, qPrintable(preview.error));
+    QCOMPARE(preview.resolved_data_dir, QmlDataDir::NormalizeLocalPath(resolved));
+    OnboardingOptionsModel model{argv, /*can_listen_ipc=*/false};
+    QTRY_VERIFY(!model.validationPending());
+    model.useDefaultDataDir();
+    QTRY_VERIFY(!model.validationPending());
+    QCOMPARE(model.dataDir(), selected);
+    QCOMPARE(model.previewError(), QString{});
+    QTRY_VERIFY_WITH_TIMEOUT(!model.storageCheckPending(), 5000);
+    // The default directory does not exist; the resolved one does.
+    QVERIFY2(model.storagePathMessage().contains(QStringLiteral("already exists"), Qt::CaseInsensitive), qPrintable(model.storagePathMessage()));
+#endif
+}
+// -choosedatadir and -resetguisettings are the way out of a saved profile whose
+// config cannot be read; an ordinary launch keeps reporting the error (#883).
+void OptionsModelTests::chooserFlagsOpenWizardForBrokenSavedConfig_data()
+{
+    QTest::addColumn<QString>("flag");
+    QTest::newRow("choosedatadir") << QStringLiteral("-choosedatadir");
+    QTest::newRow("resetguisettings") << QStringLiteral("-resetguisettings");
+}
+void OptionsModelTests::chooserFlagsOpenWizardForBrokenSavedConfig()
+{
+    QFETCH(QString, flag);
+    SavedGuiDataDirSettings saved_settings;
+    QSettings settings;
+    QTemporaryDir data_dir;
+    QVERIFY(data_dir.isValid());
+    QFile config_file{QDir(data_dir.path()).filePath(QStringLiteral("bitcoin.conf"))};
+    QVERIFY(config_file.open(QIODevice::WriteOnly | QIODevice::Text));
+    QVERIFY(config_file.write("regtest=1\n-prune=550\n") > 0);
+    config_file.close();
+    settings.setValue(SettingsKeys::DATA_DIR, data_dir.path());
+    settings.sync();
+    const auto status{QmlOnboardingSettings::ResolveOnboardingStartupStatus(TestArgv(), /*can_listen_ipc=*/false)};
+    QVERIFY(!status.ok);
+    QVERIFY(!status.error.isEmpty());
+    std::vector<std::string> argv{TestArgv()};
+    argv.push_back(flag.toStdString());
+    const auto chooser_status{QmlOnboardingSettings::ResolveOnboardingStartupStatus(argv, /*can_listen_ipc=*/false)};
+    QVERIFY2(chooser_status.ok, qPrintable(chooser_status.error));
+    QVERIFY(chooser_status.should_show_onboarding);
+    QCOMPARE(settings.value(SettingsKeys::DATA_DIR).toString(), data_dir.path());
+}
+void OptionsModelTests::chooserFlagEscapesUnavailableSavedDataDir()
+{
+    SavedGuiDataDirSettings saved_settings;
+    QSettings settings;
+    for (const QVariant& stored : {QVariant{QStringLiteral("/a-disconnected-bitcoin-profile")}, QVariant{42}}) {
+        settings.setValue(SettingsKeys::DATA_DIR, stored);
+        settings.sync();
+        const auto status = QmlOnboardingSettings::ResolveOnboardingStartupStatus({"bitcoin-qt", "-regtest", "-choosedatadir"}, false);
+        QVERIFY2(status.ok, qPrintable(status.error));
+        QVERIFY(status.should_show_onboarding);
+        QCOMPARE(settings.value(SettingsKeys::DATA_DIR), stored);
+        // A command-line -datadir still wins over the chooser flag.
+        const auto explicit_status = QmlOnboardingSettings::ResolveOnboardingStartupStatus(
+            {"bitcoin-qt", "-regtest", "-choosedatadir", "-datadir=/a-missing-explicit-dir"}, false);
+        QVERIFY(!explicit_status.ok);
+    }
 }
 void OptionsModelTests::savedProfileReadFailureNeverSelectsDefault_data()
 {

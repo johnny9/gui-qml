@@ -145,6 +145,14 @@ private Q_SLOTS:
     }
     void admittedInputCannotSkipTheOriginalCloseConsent(){Fixture f;QVERIFY(f.settle());f.entry("proxy")->editText("127.0.0.1:9050");QVERIFY(f.model->dirty());QVERIFY(f.model->busy());QVERIFY(!f.model->canSave());f.model->requestClose();QVERIFY(f.settle());QVERIFY(f.model->hasClosePrompt());QCOMPARE(f.entry("proxy")->text(),QStringLiteral("127.0.0.1:9050"));QCOMPARE(f.writes,0);QVERIFY(f.model->closePrompt());f.model->closePrompt()->answer(TextEditClosePrompt::KeepEditing);QVERIFY(f.settle());QVERIFY(f.model->dirty());QVERIFY(!f.model->hasClosePrompt());}
     void pendingSuccessorCannotSaveThePreviousValidInput(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("450");QVERIFY(f.settle());QVERIFY(f.model->canSave());f.entry("maxmempool")->editText("450x");QVERIFY(!f.model->canSave());QVERIFY(f.model->busy());f.model->save();QVERIFY(f.settle());QCOMPARE(f.writes,0);QCOMPARE(f.checks,0);QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("450x"));QVERIFY(!f.entry("maxmempool")->error().isEmpty());QVERIFY(!f.model->canSave());}
+    // Locale grouping must be rejected, not read as a smaller number: parseInt("1,000") is 1.
+    void groupedIntegerInputIsRejectedRatherThanTruncated(){
+        for(const auto* text:{"1,000","1.000","1 000"}){
+            Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText(QString::fromLatin1(text));QVERIFY(f.settle());
+            QVERIFY2(!f.model->canSave(),text);QVERIFY2(!f.entry("maxmempool")->error().isEmpty(),text);
+            f.model->save();QVERIFY(f.settle());QCOMPARE(f.writes,0);QCOMPARE(f.entry("maxmempool")->text(),QString::fromLatin1(text));
+        }
+    }
     void saveIsValidationThenCoreThenDomainThenPresentation(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");f.domain();QVERIFY(f.model->canSave());f.model->save();f.domain();QCOMPARE(f.model->phase(),SettingsEditorModel::Checking);QCOMPARE(f.checks,0);QCOMPARE(f.writes,0);QVERIFY(f.step(Queue::Core));QCOMPARE(f.checks,1);QCOMPARE(f.writes,0);f.domain();QCOMPARE(f.model->phase(),SettingsEditorModel::Saving);QVERIFY(f.step(Queue::Core));QCOMPARE(f.writes,1);QVERIFY(!f.model->lastSavePresent());QVERIFY(f.settle());QVERIFY(f.model->lastSavePersisted());QVERIFY(!f.model->dirty());QCOMPARE(f.entry("maxmempool")->effectiveText(),QStringLiteral("300"));QCOMPARE(f.entry("maxmempool")->nextStartText(),QStringLiteral("400"));QVERIFY(f.model->restartRequired());}
     void originalWriteFollowsReleasedReviewBudgetUnderUnrelatedPressure(){
         int unrelated{0};Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());

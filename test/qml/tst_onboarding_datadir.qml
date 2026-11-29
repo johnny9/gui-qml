@@ -479,7 +479,8 @@ TestCase {
 
         compare(defaultOption.checked, true)
         compare(customOption.checked, false)
-        compare(customOption.customDir, "")
+        // The last custom directory stays on the card after choosing Default.
+        compare(customOption.customDir, optionsModel.customDataDir)
 
         defaultOption.clicked()
         wait(0)
@@ -494,7 +495,7 @@ TestCase {
         wait(0)
         compare(defaultOption.checked, true)
         compare(customOption.checked, false)
-        compare(customOption.customDir, "")
+        compare(customOption.customDir, "/tmp/probe-custom")
     }
 
     function test_storage_location_shows_default_location_insufficient_storage_error() {
@@ -607,7 +608,7 @@ TestCase {
         verify(fullOption !== null)
         compare(reduceOption.enabled, true)
         compare(fullOption.enabled, false)
-        compare(reduceOption.description, "Uses about 14 GB. For regular wallet use.")
+        compare(reduceOption.description, "Uses about 14 GB with older data pruned, suitable for regular wallet use.")
         compare(fullOption.description, "Uses about 622 GB. Support the network.")
     }
 
@@ -629,6 +630,30 @@ TestCase {
         tryCompare(fullOption, "enabled", true)
         compare(fullOption.checked, true)
         tryCompare(infoPage, "primaryButtonEnabled", true)
+    }
+
+    // An existing profile marks its current card and drops the recommendation;
+    // the full card carries the model's advisory (#1050).
+    function test_existing_profile_marks_current_storage() {
+        optionsModel.existingProfile = true
+        optionsModel.currentStorageChoice = CoreSettingsModel.ReducedStorage
+        optionsModel.fullStorageAdvisory = "May require downloading the full blockchain again."
+        optionsModel.setStorageStatusForTest(false, 5, "", "")
+        const page = createTemporaryObject(storageAmount, this)
+        verify(page !== null)
+        const reduceOption = findChild(page, "storageReduceOption")
+        const fullOption = findChild(page, "storageFullOption")
+        verify(reduceOption !== null)
+        verify(fullOption !== null)
+        compare(reduceOption.badgeText, "Your current setting")
+        compare(reduceOption.recommended, false)
+        compare(fullOption.recommended, false)
+        compare(fullOption.badgeText, "")
+        compare(fullOption.errorText, "May require downloading the full blockchain again.")
+        optionsModel.currentStorageChoice = -1
+        optionsModel.fullStorageAdvisory = ""
+        optionsModel.existingProfile = false
+        compare(fullOption.errorText, "")
     }
 
     function test_disabled_full_storage_does_not_hover() {

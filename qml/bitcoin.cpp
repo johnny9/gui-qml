@@ -1142,10 +1142,27 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             const startup::PreparationCallbacks callbacks{
                 [] {
                     const auto configured = common::InitConfig(gArgs, [](const bilingual_str& message, const std::vector<std::string>& details) {
-                        return InitError(message, details);
+                        return startup::AbortOnUnreadableSettings(gArgs, message, details,
+                            [](const bilingual_str& error, const std::vector<std::string>& error_details) { InitError(error, error_details); });
                     });
-                    if (configured) InitError(configured->message, configured->details);
-                    return !configured;
+                    if (configured) {
+                        // An aborted settings read has already been reported.
+                        if (configured->status != common::ConfigStatus::ABORTED) InitError(configured->message, configured->details);
+                        return false;
+                    }
+                    // Lock the profile before migrating or writing its settings, so
+                    // startup never changes another running node's data directory.
+                    // baseInitialize() accepts locks this process already holds.
+                    // An invalid -blocksdir gives an empty path, and a blocks path
+                    // that is a file throws; report both like bitcoind.
+                    try {
+                        if (!fs::is_directory(gArgs.GetBlocksDirPath())) {
+                            return InitError(strprintf(_("Specified blocks directory \"%s\" does not exist."), gArgs.GetArg("-blocksdir", "")));
+                        }
+                    } catch (const fs::filesystem_error& e) {
+                        return InitError(Untranslated(e.what()));
+                    }
+                    return AppInitLockDirectories();
                 },
                 [] {
                     const auto migrated = QmlLegacySettings::MigrateCoreSettings(gArgs, QmlLegacySettings::MigrationMode::Persist);

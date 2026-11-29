@@ -15,6 +15,8 @@ ColumnLayout {
     readonly property int customStorageAmount: coreSettingsModel.customStorageSizeGB
     readonly property var pruneSetting: coreSettingsModel.entry("prune")
     readonly property bool storageOptionsEditable: pruneSetting.canEdit
+    // An existing profile marks its current card instead of recommending one.
+    readonly property int currentChoice: settingsModel.currentStorageChoice
     spacing: 10
     CoreText {
         objectName: "storagePruneCommandLineInfo"
@@ -31,9 +33,11 @@ ColumnLayout {
         Layout.fillWidth: true
         surfaceSelectionStyle: true
         text: qsTr("Reduce storage")
-        description: qsTr("Uses about %1 GB. For regular wallet use.").arg(root.settingsModel.reducedStorageRequiredGB)
+        description: qsTr("Uses about %1 GB with older data pruned, suitable for regular wallet use.").arg(root.settingsModel.reducedStorageRequiredGB)
         enabled: root.pruneSetting.canEdit && root.settingsModel.storageEnoughForReduced === true
-        recommended: !root.settingsModel.storageEnoughForFull && enabled
+        recommended: root.currentChoice < 0 && !root.settingsModel.storageEnoughForFull && enabled
+        badgeText: root.currentChoice === CoreSettingsModel.ReducedStorage ? qsTr("Your current setting")
+            : recommended ? qsTr("Recommended") : ""
         selected: root.coreSettingsModel.storageChoice === CoreSettingsModel.ReducedStorage
         onClicked: root.coreSettingsModel.chooseStorage(CoreSettingsModel.ReducedStorage)
     }
@@ -44,7 +48,10 @@ ColumnLayout {
         text: qsTr("Store all data")
         description: qsTr("Uses about %1 GB. Support the network.").arg(root.settingsModel.fullStorageRequiredGB)
         enabled: root.pruneSetting.canEdit && root.settingsModel.storageEnoughForFull === true
-        recommended: enabled
+        recommended: root.currentChoice < 0 && enabled
+        badgeText: root.currentChoice === CoreSettingsModel.FullStorage ? qsTr("Your current setting")
+            : recommended ? qsTr("Recommended") : ""
+        errorText: root.settingsModel.fullStorageAdvisory
         selected: root.coreSettingsModel.storageChoice === CoreSettingsModel.FullStorage
         onClicked: root.coreSettingsModel.chooseStorage(CoreSettingsModel.FullStorage)
     }
@@ -56,6 +63,7 @@ ColumnLayout {
         text: qsTr("Custom")
         description: root.coreSettingsModel.customStorageDescription
         enabled: root.pruneSetting.canEdit && root.settingsModel.storageEnoughForCustom === true
+        badgeText: root.currentChoice === CoreSettingsModel.CustomStorage ? qsTr("Your current setting") : ""
         selected: root.coreSettingsModel.storageChoice === CoreSettingsModel.CustomStorage
         onClicked: root.coreSettingsModel.chooseStorage(CoreSettingsModel.CustomStorage)
     }

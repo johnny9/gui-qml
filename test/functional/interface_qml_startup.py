@@ -330,6 +330,7 @@ STARTUP_FAILURES = {
     "missing-relative-datadir": "does not exist",
     "configured-datadir-unavailable": "does not exist",
     "settings-write-failure": "Settings file could not be written",
+    "missing-blocksdir": "Specified blocks directory",
     "saved-datadir-empty": "saved data directory setting is not valid",
     "saved-datadir-wrong-type": "saved data directory setting is not valid",
     "saved-datadir-unavailable": "saved data directory is not available",
@@ -343,7 +344,7 @@ def write_saved_gui_datadir(config_home, value):
 
 
 def run_startup_failure_case(source):
-    harness = QmlTestHarness(use_datadir_arg=source in ("cli-networks", "config-networks", "settings-write-failure"),
+    harness = QmlTestHarness(use_datadir_arg=source in ("cli-networks", "config-networks", "settings-write-failure", "missing-blocksdir"),
                              extra_args=["-regtest", "-disablewallet", "-lang=en"])
     missing = os.path.join(harness.tmpdir, "missing-drive")
     config_path = None
@@ -370,6 +371,8 @@ def run_startup_failure_case(source):
         network.mkdir(parents=True, exist_ok=True)
         (network / "settings.json").write_text('{"qml_onboarded":true}\n', encoding="utf8")
         (network / "settings.json.tmp").mkdir()
+    elif source == "missing-blocksdir":
+        harness.extra_args.append(f"-blocksdir={missing}")
     elif source == "saved-datadir-wrong-type":
         write_saved_gui_datadir(harness.config_home, "@ByteArray(not a path)")
     else:
@@ -830,6 +833,7 @@ if __name__ == "__main__":
         scenario("existing-relative-datadir", 2, existing_relative_datadir),
         scenario("startup-failure-configured-datadir-unavailable", 2, run_startup_failure_case, "configured-datadir-unavailable"),
         scenario("startup-failure-settings-write-failure", 2, run_startup_failure_case, "settings-write-failure"),
+        scenario("startup-failure-missing-blocksdir", 2, run_startup_failure_case, "missing-blocksdir"),
         scenario("startup-failure-saved-datadir-empty", 2, run_startup_failure_case, "saved-datadir-empty"),
         scenario("startup-failure-saved-datadir-wrong-type", 2, run_startup_failure_case, "saved-datadir-wrong-type"),
         scenario("startup-failure-saved-datadir-unavailable", 2, run_startup_failure_case, "saved-datadir-unavailable"),

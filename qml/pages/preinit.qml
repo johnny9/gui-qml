@@ -58,6 +58,9 @@ ApplicationWindow {
     OnboardingWizard {
         objectName: "preInitSetupWizard"
         anchors.fill: parent
+        // Keep the wizard's footer above an error shown at the bottom.
+        anchors.bottomMargin: previewErrorText.visible ? previewErrorText.height + 40
+            : commitErrorText.visible ? commitErrorText.height + 20 : 0
         preInit: true
         settingsModel: ApplicationModels.onboardingOptionsModel
         assumedBlockchainSize: ApplicationModels.onboardingOptionsModel.assumedBlockchainSize
@@ -102,6 +105,7 @@ ApplicationWindow {
         }
     }
     CoreText {
+        id: commitErrorText
         objectName: "preInitSettingsCommitError"
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
@@ -114,6 +118,7 @@ ApplicationWindow {
         wrap: true
     }
     CoreText {
+        id: previewErrorText
         objectName: "preInitPreviewErrorText"
         anchors.left: parent.left
         anchors.right: parent.right

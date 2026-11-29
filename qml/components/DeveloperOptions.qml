@@ -14,11 +14,6 @@ ColumnLayout {
     readonly property SettingsEntryModel threadsEntry: editor ? editor.entry("par") : null
     property bool showRestartNotice: false
     property int surfaceLevel: 0
-    property string dbcacheText: String(ApplicationModels.optionsModel.dbcacheSizeMiB)
-    property string scriptThreadsText: String(ApplicationModels.optionsModel.scriptThreads)
-    property string dbcacheError: ""
-    property string scriptThreadsError: ""
-    readonly property var coreStatuses: ApplicationModels.optionsModel.coreSettingStatuses
 
     spacing: Theme.space.xxl
 
@@ -38,37 +33,14 @@ ColumnLayout {
             Layout.fillWidth: true
             title: qsTr("Database cache size (MiB)")
             dividerColor: Theme.color.surface(root.surfaceLevel + 2)
-            enabled: root.cacheEntry ? root.cacheEntry.editable : (root.coreStatuses.dbcache || ({})).canEdit !== false
-            supportingText: root.cacheEntry ? root.cacheEntry.information : (root.coreStatuses.dbcache || ({})).infoText || ""
-            errorText: root.cacheEntry ? root.cacheEntry.error : root.dbcacheError
+            enabled: root.cacheEntry ? root.cacheEntry.editable : false
+            supportingText: root.cacheEntry ? root.cacheEntry.information : ""
+            errorText: root.cacheEntry ? root.cacheEntry.error : ""
             fieldObjectName: "developerDbcacheField"
             fieldWidth: 88
-            maximumLength: root.cacheEntry ? 32769 : 10
-            text: root.cacheEntry ? root.cacheEntry.text : root.dbcacheText
-            validator: root.cacheEntry ? null : legacyCacheValidator
-            IntValidator {
-                id: legacyCacheValidator
-                bottom: ApplicationModels.optionsModel.minDbcacheSizeMiB
-                top: ApplicationModels.optionsModel.maxDbcacheSizeMiB
-            }
-            onTextEdited: function(text) {
-                if (root.cacheEntry) { root.cacheEntry.editText(text); return }
-                root.dbcacheText = text
-                root.dbcacheError = ""
-            }
-            onEditingFinished: {
-                if (root.cacheEntry) return
-                const value = parseInt(dbcacheRow.text)
-                if (isNaN(value) || value < ApplicationModels.optionsModel.minDbcacheSizeMiB
-                        || value > ApplicationModels.optionsModel.maxDbcacheSizeMiB) {
-                    root.dbcacheError = qsTr("This is not a valid cache size. Please choose a value between %1 and %2 MiB.")
-                        .arg(ApplicationModels.optionsModel.minDbcacheSizeMiB).arg(ApplicationModels.optionsModel.maxDbcacheSizeMiB)
-                    return
-                }
-                ApplicationModels.optionsModel.dbcacheSizeMiB = value
-                root.dbcacheText = String(value)
-                root.dbcacheError = ""
-            }
+            maximumLength: 32769
+            text: root.cacheEntry ? root.cacheEntry.text : ""
+            onTextEdited: function(text) { if (root.cacheEntry) root.cacheEntry.editText(text) }
         }
 
         TextFieldRow {
@@ -76,37 +48,14 @@ ColumnLayout {
             Layout.fillWidth: true
             title: qsTr("Script verification threads")
             showDivider: false
-            enabled: root.threadsEntry ? root.threadsEntry.editable : (root.coreStatuses.par || ({})).canEdit !== false
-            supportingText: root.threadsEntry ? root.threadsEntry.information : (root.coreStatuses.par || ({})).infoText || ""
-            errorText: root.threadsEntry ? root.threadsEntry.error : root.scriptThreadsError
+            enabled: root.threadsEntry ? root.threadsEntry.editable : false
+            supportingText: root.threadsEntry ? root.threadsEntry.information : ""
+            errorText: root.threadsEntry ? root.threadsEntry.error : ""
             fieldObjectName: "developerScriptThreadsField"
             fieldWidth: 88
-            maximumLength: root.threadsEntry ? 32769 : 10
-            text: root.threadsEntry ? root.threadsEntry.text : root.scriptThreadsText
-            validator: root.threadsEntry ? null : legacyThreadValidator
-            IntValidator {
-                id: legacyThreadValidator
-                bottom: ApplicationModels.optionsModel.minScriptThreads
-                top: ApplicationModels.optionsModel.maxScriptThreads
-            }
-            onTextEdited: function(text) {
-                if (root.threadsEntry) { root.threadsEntry.editText(text); return }
-                root.scriptThreadsText = text
-                root.scriptThreadsError = ""
-            }
-            onEditingFinished: {
-                if (root.threadsEntry) return
-                const value = parseInt(scriptThreadsRow.text)
-                if (isNaN(value) || value < ApplicationModels.optionsModel.minScriptThreads
-                        || value > ApplicationModels.optionsModel.maxScriptThreads) {
-                    root.scriptThreadsError = qsTr("This is not a valid thread count. Please choose a value between %1 and %2 threads.")
-                        .arg(ApplicationModels.optionsModel.minScriptThreads).arg(ApplicationModels.optionsModel.maxScriptThreads)
-                    return
-                }
-                ApplicationModels.optionsModel.scriptThreads = value
-                root.scriptThreadsText = String(value)
-                root.scriptThreadsError = ""
-            }
+            maximumLength: 32769
+            text: root.threadsEntry ? root.threadsEntry.text : ""
+            onTextEdited: function(text) { if (root.threadsEntry) root.threadsEntry.editText(text) }
         }
     }
 }

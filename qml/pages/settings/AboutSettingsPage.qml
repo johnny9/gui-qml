@@ -48,11 +48,12 @@ SettingsPage {
         }
 
         LinkRow {
+            objectName: "aboutLicenseRow"
             Layout.fillWidth: true
             dividerColor: Theme.color.surfaceDivider
             title: qsTr("License")
             value: "MIT"
-            link: "https://opensource.org/licenses/MIT"
+            link: "https://github.com/bitcoin/bitcoin/blob/master/COPYING"
             onActivated: function(link) { root.openExternalLink(link) }
         }
 

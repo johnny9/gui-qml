@@ -97,5 +97,12 @@ struct WindowSettingsCallbacks {
     std::function<bool()> sync;
 };
 bool ResetWindowSettings(const WindowSettingsCallbacks& callbacks);
+// Answers Core's InitConfig question when settings.json cannot be read.
+// Continuing lets Core overwrite the file, so only an explicit
+// -resetguisettings continues, after copying the unreadable file to
+// settings.json.bak. Otherwise this reports the error and aborts, leaving the
+// file unchanged. Returns true to abort.
+bool AbortOnUnreadableSettings(const ArgsManager& args, const bilingual_str& message, const std::vector<std::string>& details,
+                               const std::function<void(const bilingual_str&, const std::vector<std::string>&)>& error);
 } // namespace startup
 #endif // BITCOIN_QML_STARTUPDIAGNOSTICS_H

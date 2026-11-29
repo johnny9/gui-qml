@@ -69,10 +69,15 @@ struct PreviewResult {
     bool ok{false};
     QString error;
     QmlCoreSettings::Values values;
+    // The profile's current -prune target in MiB (0 when not pruned).
+    int64_t prune_target_mib{0};
     QVariantMap core_setting_statuses;
     int assumed_blockchain_size{0};
     int assumed_chainstate_size{0};
     ProfileSummary profile;
+    // The directory the node will use after bitcoin.conf is applied. Empty
+    // when it is the previewed directory itself.
+    QString resolved_data_dir;
 };
 
 struct OnboardingStartupStatus {

@@ -4546,6 +4546,9 @@ class MockOptionsModel : public SettingsEditorFactoryInterface
     Q_PROPERTY(int assumedBlockchainSize MEMBER m_assumed_blockchain_size NOTIFY assumedSizesChanged)
     Q_PROPERTY(int assumedChainstateSize MEMBER m_assumed_chainstate_size NOTIFY assumedSizesChanged)
     Q_PROPERTY(bool existingProfile READ existingProfile WRITE setExistingProfile NOTIFY storageStatusChanged)
+    Q_PROPERTY(int currentStorageChoice MEMBER m_current_storage_choice NOTIFY storageStatusChanged)
+    Q_PROPERTY(QString fullStorageAdvisory MEMBER m_full_storage_advisory NOTIFY storageStatusChanged)
+    Q_PROPERTY(QString customDataDir MEMBER m_custom_data_dir NOTIFY customDataDirChanged)
     Q_PROPERTY(bool storageCheckPending MEMBER m_storage_check_pending NOTIFY storageStatusChanged)
     Q_PROPERTY(int storageAvailableGB MEMBER m_storage_available_gb NOTIFY storageStatusChanged)
     Q_PROPERTY(QString storageAvailableText READ storageAvailableText NOTIFY storageStatusChanged)
@@ -4606,6 +4609,8 @@ public:
     int m_assumed_blockchain_size{610};
     int m_assumed_chainstate_size{12};
     bool m_existing_profile{false};
+    int m_current_storage_choice{-1};
+    QString m_full_storage_advisory;
     bool m_storage_check_pending{false};
     int m_storage_available_gb{123};
     QString m_storage_warning_text;
@@ -4792,7 +4797,7 @@ public:
     bool storageEnoughForReduced()const{return storageChoices().enough_for_reduced;}
     bool storageEnoughForCustom()const{return storageChoices().enough_for_custom;}
     Q_INVOKABLE QString validateCustomDataDir(const QString&) const { return {}; }
-    Q_INVOKABLE bool selectCustomDataDir(const QString& dir) { m_custom_data_dir = dir; m_data_dir = dir; Q_EMIT dataDirChanged(); return true; }
+    Q_INVOKABLE bool selectCustomDataDir(const QString& dir) { m_custom_data_dir = dir; m_data_dir = dir; Q_EMIT customDataDirChanged(); Q_EMIT dataDirChanged(); return true; }
     Q_INVOKABLE void useDefaultDataDir() { m_data_dir = getDefaultDataDirString(); Q_EMIT dataDirChanged(); }
     Q_INVOKABLE void setStorageStatusForTest(bool pending, int available_gb, const QString& error_text, const QString& warning_text) {
         m_storage_check_pending = pending;
@@ -4962,6 +4967,7 @@ Q_SIGNALS:
     void canFinishChanged();
     void assumedSizesChanged();
     void storageStatusChanged();
+    void customDataDirChanged();
     void thirdPartyTransactionUrlsChanged();
     void moneyFontChoiceChanged();
     void hideAmountsChanged();

@@ -84,6 +84,33 @@ private Q_SLOTS:
         QTest::newRow("absent-network-directory") << false;
         QTest::newRow("existing-malformed-settings-remain-untouched") << true;
     }
+    // An unreadable settings.json is never overwritten without -resetguisettings,
+    // and a reset keeps the unreadable bytes in settings.json.bak (#883).
+    void unreadableSettingsAbortUnlessResetAndBackUp() {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        const QByteArray corrupt{"{ not json"};
+        const auto settings_path = directory.filePath(QStringLiteral("settings.json"));
+        QFile file{settings_path}; QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(corrupt), corrupt.size()); file.close();
+        for (const bool reset : {false, true}) {
+            QFile::remove(settings_path + QStringLiteral(".bak"));
+            ArgsManager args; SetupServerArgs(args, false); std::string error;
+            std::vector<const char*> argv{"bitcoin-qt", "-regtest"};
+            const std::string datadir{"-datadir=" + directory.path().toStdString()};
+            const std::string settings{"-settings=" + settings_path.toStdString()};
+            argv.push_back(datadir.c_str()); argv.push_back(settings.c_str());
+            QVERIFY2(args.ParseParameters(int(argv.size()), argv.data(), error), error.c_str());
+            if (reset) args.ForceSetArg("-resetguisettings", "1");
+            int errors{0}; std::string message;
+            const bool abort = startup::AbortOnUnreadableSettings(args, Untranslated("Settings file could not be read"), {"details"},
+                [&](const bilingual_str& text, const std::vector<std::string>&) { ++errors; message = text.original; });
+            QCOMPARE(abort, !reset);
+            QCOMPARE(errors, reset ? 0 : 1);
+            if (!reset) QVERIFY2(message.find("-resetguisettings") != std::string::npos, message.c_str());
+            QCOMPARE(QFile::exists(settings_path + QStringLiteral(".bak")), reset);
+            if (reset) { QFile backup{settings_path + QStringLiteral(".bak")}; QVERIFY(backup.open(QIODevice::ReadOnly)); QCOMPARE(backup.readAll(), corrupt); }
+            QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), corrupt); file.close();
+        }
+    }
     void readonlyProfileResolutionPreservesTargets() {
         QFETCH(bool, existing_settings);
         QTemporaryDir directory; QVERIFY(directory.isValid());

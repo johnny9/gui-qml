@@ -11,6 +11,7 @@
 #include <qml/guiconstants.h>
 #include <qml/onboarding_settings.h>
 #include <qml/onboarding_storage.h>
+#include <univalue.h>
 
 #include <QCoreApplication>
 #include <QMetaObject>
@@ -87,7 +88,14 @@ OnboardingOptionsModel::OnboardingOptionsModel(std::vector<std::string> argv, bo
     m_argv = std::make_shared<std::vector<std::string>>(std::move(argv));
     m_core_settings.setAfterChangeHandler([this](const QmlCoreSettings::Change& change,CoreSettingsModel::ChangeOrigin origin){
         const QPointer<OnboardingOptionsModel> observer{this};QmlCoreSettings::EmitCoreSettingSignals(*this,change);if(!observer||m_stopping)return;
-        if(origin==CoreSettingsModel::ChangeOrigin::User&&(QmlCoreSettings::PruneChanged(change)||QmlCoreSettings::PruneSizeGBChanged(change))){m_prune_auto_recommended=false;emitStorageStatusChanged();}
+        if(origin==CoreSettingsModel::ChangeOrigin::User&&(QmlCoreSettings::PruneChanged(change)||QmlCoreSettings::PruneSizeGBChanged(change))){
+            m_prune_auto_recommended=false;
+            // Choosing an existing profile's current storage again keeps it
+            // untouched, so its exact target is not rewritten.
+            if(const auto target=QmlCoreSettings::PruneSetting(change.after);existingProfile()&&change.accepted&&target.isNum()&&target.getInt<int64_t>()==m_current_prune_target_mib)m_core_settings.clearTouched(QStringLiteral("prune"));
+            if(!observer||m_stopping)return;
+            emitStorageStatusChanged();
+        }
     });
     if(!m_argv){m_preview_error=tr("Startup settings is unavailable.");m_preview_pending=false;return;}
     m_preview_in_flight=true;const auto request_id=++m_preview_request_id;
@@ -455,7 +463,6 @@ void OnboardingOptionsModel::useDefaultDataDir()
         if(!observer||observer->m_stopping||revision!=observer->m_path_revision)return;
         observer->m_path_pending=false;
         observer->m_path_source=path;observer->m_data_dir_source=QmlOnboardingSettings::DataDirSource::UserSelection;
-        if(!observer->m_custom_datadir_string.isEmpty()){observer->m_custom_datadir_string.clear();observer->m_custom_datadir_display.clear();Q_EMIT observer->customDataDirStringChanged({});}
         if(observer&&!observer->m_stopping&&revision==observer->m_path_revision)observer->setDataDir(path);
     },[observer,revision](std::exception_ptr){if(!observer||observer->m_stopping||revision!=observer->m_path_revision)return;
         observer->m_path_pending=false;
@@ -467,7 +474,7 @@ void OnboardingOptionsModel::setDataDir(const QString& canonical)
     if(m_stopping)return;
     const QPointer<OnboardingOptionsModel> observer{this};
     const auto revision=m_path_revision;
-    if(canonical!=m_data_dir){m_data_dir=canonical;Q_EMIT dataDirChanged(m_data_dir);}
+    if(canonical!=m_data_dir){m_data_dir=canonical;m_resolved_data_dir.clear();Q_EMIT dataDirChanged(m_data_dir);}
     if(observer&&!m_stopping&&revision==m_path_revision)refreshPreview();
 }
 
@@ -566,12 +573,33 @@ bool OnboardingOptionsModel::storageEnoughForFull() const
     return storageInfo().enough_for_full;
 }
 
+int OnboardingOptionsModel::currentStorageChoice() const
+{
+    if (!existingProfile()) return -1;
+    if (m_current_prune_target_mib == 0) return CoreSettingsModel::FullStorage;
+    if (m_current_prune_target_mib == QmlCoreSettings::PruneGBToMiB(DEFAULT_PRUNE_TARGET_GB)) return CoreSettingsModel::ReducedStorage;
+    return CoreSettingsModel::CustomStorage;
+}
+
+QString OnboardingOptionsModel::fullStorageAdvisory() const
+{
+    if (!existingProfile()) return {};
+    QStringList lines;
+    if (m_current_prune_target_mib > 0) lines << tr("May require downloading the full blockchain again.");
+    const auto info = storageInfo();
+    if (m_storage_result_valid && !m_storage_check_pending && info.available_gb < info.full_required_gb) {
+        //: Advisory on the full-storage option. %1 is the estimated download size in GB; %2 is free disk space in GB. Existing blocks reduce the additional space needed.
+        lines << tr("A full download needs about %1GB; %2GB available. Existing block data can be reused.").arg(info.full_required_gb).arg(info.available_gb);
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
 void OnboardingOptionsModel::requestStorageCheck()
 {
     const QPointer<OnboardingOptionsModel> observer{this};
     if(m_stopping)return;
     ++m_storage_request_id;
-    m_storage_check_path = m_data_dir;
+    m_storage_check_path = m_resolved_data_dir.isEmpty() ? m_data_dir : m_resolved_data_dir;
     m_storage_check_pending = true;
     emitStorageStatusChanged();
     if(!observer||m_stopping)return;
@@ -777,6 +805,13 @@ void OnboardingOptionsModel::applyPreview(const QmlOnboardingSettings::PreviewRe
     m_assumed_blockchain_size = preview.assumed_blockchain_size;
     m_assumed_chainstate_size = preview.assumed_chainstate_size;
     m_profile = preview.profile;
+    m_resolved_data_dir = preview.resolved_data_dir;
+    m_current_prune_target_mib = preview.prune_target_mib;
+    // Choices belong to the profile they were made for; never carry edits
+    // made for one directory into another directory's settings.
+    const bool directory_changed = !m_choices_data_dir.isEmpty() && m_choices_data_dir != m_data_dir;
+    m_choices_data_dir = m_data_dir;
+    if (directory_changed) m_prune_auto_recommended = false;
     if (m_profile.existing_profile && m_prune_auto_recommended) {
         m_core_settings.changePruneRecommendation(preview.values.prune, preview.values.prune_size_gb, /*touched=*/false);
         if(!observer||m_stopping)return;
@@ -800,7 +835,7 @@ void OnboardingOptionsModel::applyPreview(const QmlOnboardingSettings::PreviewRe
         observer->m_core_settings.setReadyToStart(true);if(!observer||observer->m_stopping)return;
         observer->setPreviewError({});if(!observer||observer->m_stopping)return;observer->requestStorageCheck();if(!observer||observer->m_stopping)return;
         observer->setPreviewPending(false);if(observer&&!observer->m_stopping)Q_EMIT observer->dataDirSelectionFinished(true,{});
-    },false,{},context);
+    },directory_changed,{},context);
 }
 
 QmlOnboardingSettings::ApplyRequest OnboardingOptionsModel::applyRequest() const

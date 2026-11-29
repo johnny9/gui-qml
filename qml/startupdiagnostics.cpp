@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/startupdiagnostics.h>
+#include <qml/datadir.h>
 
 #include <chainparamsbase.h>
 #include <common/args.h>
@@ -162,6 +163,21 @@ ProfileIdentity ReadProfileIdentity(ArgsManager& args)
     if (!args.ReadConfigFiles(error, true)) throw std::runtime_error{error};
     SelectBaseParams(args.GetChainType());
     return CurrentProfileIdentity(args);
+}
+bool AbortOnUnreadableSettings(const ArgsManager& args, const bilingual_str& message, const std::vector<std::string>& details,
+                               const std::function<void(const bilingual_str&, const std::vector<std::string>&)>& error)
+{
+    fs::path settings_path;
+    if (!args.GetBoolArg("-resetguisettings", false) || !args.GetSettingsPath(&settings_path)) {
+        error(message + Untranslated(" ") + Untranslated(QObject::tr("Your settings were not changed. Correct or remove the settings file, or start with -resetguisettings to back it up and reset the settings.").toStdString()), details);
+        return true;
+    }
+    QString backup_error;
+    if (!QmlDataDir::BackUpUnreadableSettings(settings_path, &backup_error)) {
+        error(Untranslated(backup_error.toStdString()), {});
+        return true;
+    }
+    return false;
 }
 bool ResetWindowSettings(const WindowSettingsCallbacks& callbacks)
 {

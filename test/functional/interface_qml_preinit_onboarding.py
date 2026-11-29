@@ -703,11 +703,42 @@ def run_reset_retains_original_backup_through_finish():
         harness.stop(cleanup=False)
         cleanup_test_directory(tmpdir)
 
+def run_reset_backs_up_unreadable_settings():
+    """-resetguisettings may replace an unreadable settings.json only after
+    copying its exact bytes to settings.json.bak."""
+    from qml_process_checks import check_gui_exit
+    tmpdir = create_test_directory(prefix="qml_reset_unreadable_", dir="/tmp")
+    datadir = setup_datadir(tmpdir)
+    corrupt = b'{"qml_onboarded": true, "prune": '
+    network = os.path.join(datadir, "regtest")
+    os.makedirs(network, exist_ok=True)
+    with open(os.path.join(network, "settings.json"), "wb") as settings_file:
+        settings_file.write(corrupt)
+    harness = QmlTestHarness(datadir=datadir, tmpdir=tmpdir, reset_settings=True,
+                             start_onboarded=False, extra_args=["-regtest", "-disablewallet", "-lang=en"])
+    try:
+        harness.start()
+        click_existing_profile_to_connection(harness.driver, datadir, expect_custom_storage=False)
+        click_onboarding_button(harness.driver, "onboardingConnectionButton")
+        gui = harness.wait_for_main_window_reconnect()
+        assert_node_shell_visible(gui)
+        with open(os.path.join(network, "settings.json.bak"), "rb") as backup:
+            assert backup.read() == corrupt
+        assert read_settings_json(datadir).get("qml_onboarded") is True
+        harness.stop(cleanup=False)
+        _, stderr = harness.process.communicate()
+        check_gui_exit(harness.process.returncode, stderr.decode("utf8", errors="replace"), socket_path=harness.socket_path)
+        print("Reset of unreadable settings: raw bytes kept in settings.json.bak; marker=true; exit=0", flush=True)
+    finally:
+        harness.stop(cleanup=False)
+        cleanup_test_directory(tmpdir)
+
 if __name__ == "__main__":
     raise SystemExit(run_scenarios('Pre-init onboarding engine and persisted configuration boundaries', [
         scenario("wallet-onboarding", 4, run_wallet_enabled_flow),
         scenario("node-onboarding", 2, run_wallet_disabled_flow),
         scenario("reset-retains-original-backup", 2, run_reset_retains_original_backup_through_finish),
+        scenario("reset-backs-up-unreadable-settings", 2, run_reset_backs_up_unreadable_settings),
         scenario("native-startup-failure-recovery", 2, run_native_startup_failure_reopens_saved_setup_flow),
         scenario("existing-profile-onboarding", 2, run_existing_profile_full_onboarding_flow),
         scenario("configured-datadir-source", 2, run_configured_datadir_preserves_config_source_flow),

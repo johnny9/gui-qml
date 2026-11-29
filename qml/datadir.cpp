@@ -27,11 +27,6 @@
 namespace {
 constexpr const char* RESET_GUI_SETTINGS_KEY{"fReset"};
 
-QString DataDirTr(const char* source_text)
-{
-    return QCoreApplication::translate("DataDirectory", source_text);
-}
-
 QString CleanComparablePath(const QString& path)
 {
     const QString normalized = QmlDataDir::NormalizeLocalPath(path);
@@ -101,11 +96,11 @@ GuiDataDir ReadGuiDataDirWithSource(const UiPreferencesNamespace* identity)
     const QString default_dir = DefaultDataDirString();
     settings.sync();
     if (!HasReadablePreferencesSource(settings) || settings.status() != QSettings::NoError)
-        return {{}, GuiDataDirSource::Invalid, DataDirTr("The saved data directory setting could not be read. It was kept; restore access and start again.")};
+        return {{}, GuiDataDirSource::Invalid, QCoreApplication::translate("DataDirectory", "The saved data directory setting could not be read. It was kept; restore access and start again.")};
     if (settings.contains(SettingsKeys::DATA_DIR)) {
         const QVariant stored = settings.value(SettingsKeys::DATA_DIR);
         if (stored.metaType().id() != QMetaType::QString || stored.toString().trimmed().isEmpty())
-            return {{}, GuiDataDirSource::Invalid, DataDirTr("The saved data directory setting is not valid. It was kept; correct it before starting again.")};
+            return {{}, GuiDataDirSource::Invalid, QCoreApplication::translate("DataDirectory", "The saved data directory setting is not valid. It was kept; correct it before starting again.")};
         const QString data_dir = NormalizeLocalPath(stored.toString());
         if (IsDefaultDataDir(data_dir)) {
             return {default_dir, GuiDataDirSource::Default, {}, true};
@@ -140,19 +135,31 @@ QString ValidateCustomDataDir(const QString& path)
 {
 #ifdef __ANDROID__
     Q_UNUSED(path);
-    return DataDirTr("Custom data directories are not supported on this platform yet.");
+    return QCoreApplication::translate("DataDirectory", "Custom data directories are not supported on this platform yet.");
 #else
     const QString local_path = NormalizeLocalPath(path);
     if (local_path.isEmpty()) {
-        return DataDirTr("Choose a data directory.");
+        return QCoreApplication::translate("DataDirectory", "Choose a data directory.");
     }
 
     QFileInfo target_info(local_path);
-    if (target_info.exists() && !target_info.isDir()) {
-        return DataDirTr("The selected path exists and is not a directory.");
-    }
-    if (target_info.exists() && !target_info.isWritable()) {
-        return DataDirTr("The selected directory is not writable.");
+    if (target_info.exists()) {
+        if (!target_info.isDir()) {
+            return QCoreApplication::translate("DataDirectory", "The selected path exists and is not a directory.");
+        }
+        bool accessible{target_info.isReadable()};
+#ifndef Q_OS_WIN
+        accessible = accessible && target_info.isExecutable();
+#endif
+        if (!accessible) {
+            //: Error shown during onboarding when the selected data directory cannot be read or entered.
+            return QCoreApplication::translate("DataDirectory", "The selected directory is not accessible.");
+        }
+        if (!target_info.isWritable()) {
+            return QCoreApplication::translate("DataDirectory", "The selected directory is not writable.");
+        }
+        // An existing directory does not need a new entry in its parent.
+        return {};
     }
 
     QString parent_path = target_info.absoluteDir().absolutePath();
@@ -160,12 +167,12 @@ QString ValidateCustomDataDir(const QString& path)
         const QString current = parent_path;
         parent_path = QFileInfo(parent_path).absoluteDir().absolutePath();
         if (parent_path.isEmpty() || parent_path == current) {
-            return DataDirTr("The data directory cannot be created here.");
+            return QCoreApplication::translate("DataDirectory", "The data directory cannot be created here.");
         }
     }
     QFileInfo parent_info(parent_path);
     if (!parent_info.isDir() || !parent_info.isWritable()) {
-        return DataDirTr("The parent directory is not writable.");
+        return QCoreApplication::translate("DataDirectory", "The parent directory is not writable.");
     }
     return {};
 #endif
@@ -176,7 +183,7 @@ StorageSpaceResult CheckStorageSpace(const QString& path)
     StorageSpaceResult result;
     result.path = NormalizeLocalPath(path);
     if (result.path.isEmpty()) {
-        result.message = DataDirTr("Choose a data directory.");
+        result.message = QCoreApplication::translate("DataDirectory", "Choose a data directory.");
         return result;
     }
 
@@ -191,7 +198,7 @@ StorageSpaceResult CheckStorageSpace(const QString& path)
         }
 
         if (!fs::exists(parent_dir)) {
-            result.message = DataDirTr("Cannot create data directory here.");
+            result.message = QCoreApplication::translate("DataDirectory", "Cannot create data directory here.");
             return result;
         }
 
@@ -205,18 +212,36 @@ StorageSpaceResult CheckStorageSpace(const QString& path)
         if (result.path_exists) {
             if (result.path_is_directory) {
                 result.ok = true;
-                result.message = DataDirTr("Directory already exists.");
+                result.message = QCoreApplication::translate("DataDirectory", "Directory already exists.");
             } else {
-                result.message = DataDirTr("Path already exists, and is not a directory.");
+                result.message = QCoreApplication::translate("DataDirectory", "Path already exists, and is not a directory.");
             }
         } else {
             result.ok = true;
-            result.message = DataDirTr("A new data directory will be created.");
+            result.message = QCoreApplication::translate("DataDirectory", "A new data directory will be created.");
         }
     } catch (const fs::filesystem_error&) {
-        result.message = DataDirTr("Cannot create data directory here.");
+        result.message = QCoreApplication::translate("DataDirectory", "Cannot create data directory here.");
     }
     return result;
+}
+
+bool BackUpUnreadableSettings(const fs::path& settings_path, QString* error)
+{
+    fs::path backup_path{settings_path};
+    backup_path += ".bak";
+    try {
+        fs::copy_file(settings_path, backup_path, fs::copy_options::overwrite_existing);
+    } catch (const fs::filesystem_error& e) {
+        if (error) {
+            //: Error shown when a settings file that cannot be read is about to be reset. %1 is the backup path.
+            *error = QCoreApplication::translate("DataDirectory", "The unreadable settings file could not be backed up to %1, so it was not reset.")
+                .arg(QString::fromStdString(fs::PathToString(backup_path))) + QStringLiteral(" ") + QString::fromStdString(e.what());
+        }
+        return false;
+    }
+    if (error) error->clear();
+    return true;
 }
 
 bool EnsureDataDir(const QString& path, QString* error)
@@ -234,7 +259,7 @@ bool EnsureDataDir(const QString& path, QString* error)
             TryCreateDirectories(data_dir_path / "wallets");
         }
     } catch (const fs::filesystem_error&) {
-        if (error) *error = DataDirTr("The selected data directory could not be created.");
+        if (error) *error = QCoreApplication::translate("DataDirectory", "The selected data directory could not be created.");
         return false;
     }
     if (error) error->clear();
@@ -318,7 +343,7 @@ bool ResetGuiSettings(ArgsManager& args, QString* error)
     settings.setValue(RESET_GUI_SETTINGS_KEY, false);
     settings.sync();
     if (settings.status() != QSettings::NoError) {
-        if (error) *error = DataDirTr("The reset settings were saved, but GUI preference cleanup could not be confirmed.");
+        if (error) *error = QCoreApplication::translate("DataDirectory", "The reset settings were saved, but GUI preference cleanup could not be confirmed.");
         return false;
     }
     return QmlLegacySettings::ClearLegacyGuiSettings(QString::fromStdString(args.GetChainTypeString()), error);
