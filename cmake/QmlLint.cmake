@@ -29,6 +29,25 @@ qt6_add_qml_module(bitcoinqml_tooling
 )
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+foreach(compat_variant IN ITEMS qt65 qt62)
+  file(GLOB compat_variant_files CONFIGURE_DEPENDS
+    RELATIVE "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/qml/compat/${compat_variant}/*.qml"
+  )
+  set(manifest_lines "")
+  foreach(qml_file IN LISTS BITCOIN_QML_COMMON_FILES compat_variant_files)
+    set(resource_alias "${qml_file}")
+    if(resource_alias MATCHES "^qml/compat/[^/]+/(.+)$")
+      set(resource_alias "qml/controls/${CMAKE_MATCH_1}")
+    endif()
+    string(APPEND manifest_lines "${resource_alias}\t${PROJECT_SOURCE_DIR}/${qml_file}\n")
+  endforeach()
+  file(GENERATE
+    OUTPUT "${PROJECT_BINARY_DIR}/qml-lint/${compat_variant}.manifest"
+    CONTENT "${manifest_lines}"
+  )
+endforeach()
+
 add_custom_target(qml_lint
   COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/test_lint_qml.py
     --qmllint $<TARGET_FILE:Qt6::qmllint>
@@ -39,13 +58,13 @@ add_custom_target(qml_lint
     --imports ${PROJECT_BINARY_DIR}/qml-imports
     --build-dir ${PROJECT_BINARY_DIR}/qml-lint/qt65
     --resource ${PROJECT_SOURCE_DIR}/qml/bitcoin_qml.qrc
-    --resource ${PROJECT_SOURCE_DIR}/qml/compat/qt65/bitcoin_compat.qrc
+    --manifest ${PROJECT_BINARY_DIR}/qml-lint/qt65.manifest
   COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/lint_qml.py
     --qmllint $<TARGET_FILE:Qt6::qmllint>
     --imports ${PROJECT_BINARY_DIR}/qml-imports
     --build-dir ${PROJECT_BINARY_DIR}/qml-lint/qt62
     --resource ${PROJECT_SOURCE_DIR}/qml/bitcoin_qml.qrc
-    --resource ${PROJECT_SOURCE_DIR}/qml/compat/qt62/bitcoin_compat.qrc
+    --manifest ${PROJECT_BINARY_DIR}/qml-lint/qt62.manifest
   DEPENDS bitcoinqml_tooling_qmltyperegistration
   COMMENT "Checking both QML compatibility variants with zero warnings allowed"
   VERBATIM

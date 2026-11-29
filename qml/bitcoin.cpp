@@ -10,6 +10,7 @@
 #include <qml/models/filesaveoperation.h>
 #include <qml/bitcoin.h>
 #include <qml/bitcoinqmlapplication.h>
+#include <qml/qmlcachepolicy.h>
 
 #include <common/args.h>
 #include <common/init.h>
@@ -151,6 +152,7 @@
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QDebug>
+#include <QLoggingCategory>
 #include <QDir>
 #include <QEvent>
 #include <QEventLoop>
@@ -707,6 +709,9 @@ PreInitOnboardingStatus RunPreInitOnboarding(PreInitOnboardingContext& context, 
         return PreInitOnboardingStatus::FAILED;
     }
 
+    static const QLoggingCategory qml_startup_log("bitcoin.qml.startup", QtWarningMsg);
+    qCInfo(qml_startup_log, "QML preinit window ready");
+
     QEventLoop loop;
     QObject::connect(context.engine->rootObjects().first(), SIGNAL(finished()), &loop, SLOT(quit()));
     QObject::connect(context.window, SIGNAL(closing(QQuickCloseEvent*)), &loop, SLOT(quit()));
@@ -734,15 +739,10 @@ PreInitOnboardingStatus RunPreInitOnboarding(PreInitOnboardingContext& context, 
 
 int QmlGuiMain(int argc, char* argv[])
 {
-    BitcoinQmlApplication app;
-    return app.runFromCommandLine(argc, argv);
-}
-
-int BitcoinQmlApplication::runFromCommandLine(int argc, char* argv[])
-{
     // The Windows executable uses Core's UTF-8 application manifest. Its CRT
     // arguments already have the same UTF-8 encoding as Core's entry points.
-    return run(argc, argv);
+    BitcoinQmlApplication app;
+    return app.run(argc, argv);
 }
 
 namespace {
@@ -806,6 +806,8 @@ bool PrintStartupTransfer(const desktoprequest::transport::StartResult& result)
 
 int BitcoinQmlApplication::run(int argc, char* argv[])
 {
+    ConfigureQmlCachePolicy();
+
     // The process handler outlives QApplication, including destructor diagnostics.
     // Its only synchronous join occurs after GUI lifetime has ended.
     qtlog::QtLogHandler qt_log_handler{WriteQtLog};
@@ -828,7 +830,6 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     const auto lifecycle_failed=std::make_shared<std::atomic_bool>(false);
     const auto run_gui = [&]() -> int {
         Q_INIT_RESOURCE(bitcoin_qml);
-        Q_INIT_RESOURCE(bitcoin_compat);
         qRegisterMetaType<interfaces::BlockAndHeaderTipInfo>("interfaces::BlockAndHeaderTipInfo");
         QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
         // Qt gets a synthetic argument list so it never parses the process command line:

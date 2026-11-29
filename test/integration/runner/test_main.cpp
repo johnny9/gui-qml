@@ -5,6 +5,7 @@
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 
 #include <test/integration/fixture/test_application.h>
+#include <qml/qmlcachepolicy.h>
 #include <test/integration/fixture/test_process.h>
 #ifdef ENABLE_WALLET
 #include <test/integration/fixture/test_wallet.h>
@@ -470,6 +471,7 @@ int RunChild(int argc, char* argv[], const RunnerOptions& options)
 
 int main(int argc, char* argv[])
 {
+    ConfigureQmlCachePolicy();
     // Integration cases drive the complete application before and after this
     // child re-exec, so they keep production-like motion. Instant visibility
     // changes during shutdown crash Qt Quick's teardown binding cascade on

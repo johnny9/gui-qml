@@ -10,6 +10,7 @@
 #include <qml/models/exacttextdocument.h>
 #include <qml/models/messagesigningprompt.h>
 #include <qml/guithread.h>
+#include <qml/qmlcachepolicy.h>
 #include <QUuid>
 #include <QPointer>
 #include <QtQuickTest/quicktest.h>
@@ -7589,6 +7590,7 @@ class QmlTestsSetup : public QObject
     Q_PROPERTY(bool supportsApplicationFonts READ supportsApplicationFonts CONSTANT)
 
 public:
+    QmlTestsSetup() { ConfigureQmlCachePolicy(); }
     bool hadWarnings() const { return m_had_warnings; }
     // The minimal platform cannot register application fonts. FontLoader
     // fixtures use the platform's fallback fonts there.

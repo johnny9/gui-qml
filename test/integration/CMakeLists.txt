@@ -35,6 +35,7 @@ if(ENABLE_WALLET)
   )
 endif()
 target_link_libraries(bitcoinqml_integration_tests PRIVATE bitcoinqml_test_application Qt6::QuickTest)
+bitcoin_qml_add_application_sources(bitcoinqml_integration_tests)
 # Lets the crash backtrace name functions linked into the executable.
 set_target_properties(bitcoinqml_integration_tests PROPERTIES ENABLE_EXPORTS ON)
 

@@ -40,7 +40,9 @@ GridLayout {
     signal showCoinsRequested()
     signal automaticSelectionRequested()
 
-    function recipientAt(index: int): SendRecipientCard {
+    // Untyped: Qt 6.4's ahead-of-time compiler emits invalid C++ for a function
+    // that returns a cast to a QML-defined type.
+    function recipientAt(index) {
         return recipientRepeater.itemAt(index) as SendRecipientCard
     }
 

@@ -31,26 +31,39 @@ def main():
     parser.add_argument("--qmllint", type=Path, required=True)
     parser.add_argument("--imports", type=Path, required=True)
     parser.add_argument("--build-dir", type=Path, required=True)
-    parser.add_argument("--resource", type=Path, action="append", required=True)
+    parser.add_argument("--resource", type=Path, action="append", default=[])
+    parser.add_argument("--manifest", type=Path, action="append", default=[])
     args = parser.parse_args()
+    if not args.resource and not args.manifest:
+        parser.error("at least one --resource or --manifest argument is required")
 
     args.build_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="qmllint-", dir=args.build_dir) as temporary:
         tree = Path(temporary)
         originals = {}
+        def stage(relative, original):
+            if relative.suffix not in {".qml", ".js"} and relative.name != "qmldir":
+                return
+            target = tree / relative
+            if target in originals:
+                raise ValueError(f"Duplicate resource path: {relative}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(original, target)
+            originals[target] = original
+
         for resource_file in args.resource:
             for resource in ET.parse(resource_file).getroot().findall("qresource"):
                 for entry in resource.findall("file"):
                     relative = Path(resource.get("prefix", "").lstrip("/")) / entry.get("alias", entry.text)
-                    if relative.suffix not in {".qml", ".js"} and relative.name != "qmldir":
-                        continue
                     original = (resource_file.parent / entry.text).resolve()
-                    target = tree / relative
-                    if target in originals:
-                        raise ValueError(f"Duplicate resource path: {relative}")
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(original, target)
-                    originals[target] = original
+                    stage(relative, original)
+
+        for manifest_file in args.manifest:
+            for line in manifest_file.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                relative_str, original_str = line.split("\t", 1)
+                stage(Path(relative_str.lstrip("/")), Path(original_str).resolve())
 
         files = sorted(str(path) for path in originals if path.suffix in {".qml", ".js"})
         if not files:

@@ -18,6 +18,15 @@ add_test(NAME bitcoinqml_process_checks
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/test_qml_process_checks.py
 )
 
+add_test(NAME bitcoinqml_cache_policy_checks
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/test_qml_cache_policy.py
+)
+
+add_test(NAME bitcoinqml_qmlcache_paths
+  COMMAND ${CMAKE_COMMAND} -DSOURCE_LISTS=${PROJECT_BINARY_DIR}/qmlcache-sources
+    -P ${PROJECT_SOURCE_DIR}/cmake/script/QmlCachePaths.cmake
+)
+
 add_test(NAME bitcoinqml_test_directory_checks
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/test_qml_test_directories.py
 )
@@ -118,6 +127,7 @@ add_executable(bitcoinqml_unit_tests
   test_banlistmodel.cpp
   test_display_settings.cpp
   test_qtinfolog.cpp
+  test_qmlcachepolicy.cpp
   test_qtmessagefilter.cpp
   test_rpccommandexecutor.cpp
   test_rpcconsolemodel.cpp
@@ -210,6 +220,8 @@ target_link_libraries(bitcoinqml_unit_tests
     Qt6::Test
     Qt6::Widgets
 )
+# QRImageProviderTests loads the application's QRImage.qml.
+bitcoin_qml_add_application_sources(bitcoinqml_unit_tests)
 
 add_test(NAME bitcoinqml_unit_tests COMMAND bitcoinqml_unit_tests -platform minimal)
 add_test(NAME bitcoinqml_unit_targeting
@@ -340,6 +352,7 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/uipreferences.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/amountparse.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/bitcoinamount.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/qmlcachepolicy.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/bitcoinunits.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/buttonkeyactivation.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/components/blockclockdial.cpp
@@ -353,6 +366,9 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/motionpreference.h
   ${QMLTESTS_QRC_CPP}
 )
+
+# Also scan test resources so static builds retain their QtTest QML plugin.
+bitcoin_qml_add_application_sources(bitcoinqml_qmltests SCAN_IMPORTS)
 
 target_compile_definitions(bitcoinqml_qmltests
   PRIVATE
@@ -433,16 +449,16 @@ add_test(NAME bitcoinqml_qmlwarning_tests
     "${qml_test_input_dir}/warning_probe.qml"
 )
 set_tests_properties(bitcoinqml_qmlwarning_tests PROPERTIES TIMEOUT 120 LABELS qml
-  ENVIRONMENT "QT_QUICK_BACKEND=software;QML_DISABLE_DISK_CACHE=1;BITCOIN_QML_TEST_NO_ANIMATIONS=1")
+  ENVIRONMENT "QT_QUICK_BACKEND=software;BITCOIN_QML_TEST_NO_ANIMATIONS=1")
 
-set(gui_test_environment "QT_QPA_PLATFORM=minimal;QT_QUICK_BACKEND=software;QML_DISABLE_DISK_CACHE=1;BITCOIN_QML_TEST_NO_ANIMATIONS=1")
+set(gui_test_environment "QT_QPA_PLATFORM=minimal;QT_QUICK_BACKEND=software;BITCOIN_QML_TEST_NO_ANIMATIONS=1")
 set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests bitcoinqml_fatal_exception_tests bitcoinqml_test_directory_checks
-  bitcoinqml_process_checks bitcoinqml_unit_targeting qml_scenario_runner PROPERTIES LABELS unit)
+  bitcoinqml_process_checks bitcoinqml_cache_policy_checks bitcoinqml_qmlcache_paths bitcoinqml_unit_targeting qml_scenario_runner PROPERTIES LABELS unit)
 set_tests_properties(${qml_test_names} PROPERTIES LABELS qml TIMEOUT 120)
 set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests ${qml_test_names} PROPERTIES
   ENVIRONMENT "${gui_test_environment}")
 set_property(TEST ${qml_test_names} PROPERTY ENVIRONMENT
-  "QT_QPA_PLATFORM=${qml_test_platform};QT_QUICK_BACKEND=software;QML_DISABLE_DISK_CACHE=1;BITCOIN_QML_TEST_NO_ANIMATIONS=1")
+  "QT_QPA_PLATFORM=${qml_test_platform};QT_QUICK_BACKEND=software;BITCOIN_QML_TEST_NO_ANIMATIONS=1")
 # Include severity and category so CTest's warning check distinguishes
 # console.warn()/qWarning() from console.log()/qDebug() outside QTest.
 set_property(TEST ${qml_test_names} APPEND PROPERTY ENVIRONMENT
