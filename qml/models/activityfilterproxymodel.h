@@ -89,6 +89,7 @@ public:
         std::function<QDate()> today;
         std::function<CsvResult(const CsvRequest&)> write;
         std::function<QLocale()> locale{};
+        std::function<QLocale()> names_locale{};
         std::function<QTimeZone()> timezone{};
         bool automaticDateRefresh{true};
     };
@@ -123,6 +124,7 @@ public:
     QModelIndex mapFromSource(const QModelIndex& source_index) const override;
 
     QHash<int, QByteArray> roleNames() const override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     void setSourceModel(QAbstractItemModel* source_model) override;
 

@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/banlistmodel.h>
+#include <qml/datelocale.h>
 #include <interfaces/node.h>
 #include <QDateTime>
 #include <QLocale>
@@ -14,7 +15,7 @@ BanListModel::BanListModel(interfaces::Node& node, QObject* parent, bool backend
     if (!this->queues().dispose && !this->queues().hold) configureServices({});
     setRead([node = &node, queues = this->queues()] {
         banmap_t banned; if (!node->getBanned(banned)) throw std::runtime_error("Ban list unavailable");
-        const QLocale locale;
+        const QLocale locale{QmlUtil::GregorianLocale()};
         auto group=queues.retain<BanRows>([&] {
             auto result=std::make_unique<BanRows>(); result->rows.reserve(banned.size());
             for (const auto& [subnet,entry]:banned) {

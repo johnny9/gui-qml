@@ -3,6 +3,10 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/activityfilterproxymodel.h>
+#include <qml/applocale.h>
+#include <qml/datelocale.h>
+#include <QCoreApplication>
+#include <QEvent>
 #include <qml/bitcoinunits.h>
 #include <qml/guithread.h>
 #include <qml/models/transaction.h>
@@ -53,6 +57,7 @@ struct ActivityFilterProxyModel::Parameters {
     QDate today, start, end;
     GroupBy group{Month};
     QLocale locale;
+    QLocale names_locale;
     QTimeZone timezone;
     bool operator==(const Parameters&) const = default;
 };
@@ -117,7 +122,9 @@ ActivityFilterProxyModel::ActivityFilterProxyModel(Services services, QObject* p
     if (!m_services.write) m_services.write = WriteCsv;
     m_date_observed = m_services.today();
     if (!m_services.locale) m_services.locale = [] { return QLocale{}; };
+    if (!m_services.names_locale) m_services.names_locale = QmlNamesLocale;
     if (!m_services.timezone) m_services.timezone = QTimeZone::systemTimeZone;
+    if (auto* app = QCoreApplication::instance()) app->installEventFilter(this);
     const QPointer<ActivityFilterProxyModel> observer{this};
     m_shared->notify = [post = m_services.post, observer] { post([observer] { if (observer) observer->receive(); }); };
     m_start_timer.setSingleShot(true); m_apply_timer.setSingleShot(true);
@@ -132,6 +139,7 @@ ActivityFilterProxyModel::~ActivityFilterProxyModel() { close(); finishClose(); 
 void ActivityFilterProxyModel::close()
 {
     if (std::exchange(m_closed, true)) return;
+    if (auto* app = QCoreApplication::instance()) app->removeEventFilter(this);
     m_start_timer.stop(); m_apply_timer.stop(); m_date_timer.stop(); m_scheduled = false;
     for (const auto& connection : m_source_connections) disconnect(connection);
     m_source_connections.clear();
@@ -155,6 +163,14 @@ QVariant ActivityFilterProxyModel::data(const QModelIndex& index, int role) cons
     const auto* value = activityview::At(m_root, index.row()); return value ? value->row->value(role) : QVariant{};
 }
 QHash<int, QByteArray> ActivityFilterProxyModel::roleNames() const { return m_roles; }
+bool ActivityFilterProxyModel::eventFilter(QObject* watched, QEvent* event)
+{
+    if (!m_closed && event && event->type() == QEvent::LanguageChange) {
+        ++m_settings_generation;
+        reload();
+    }
+    return QAbstractProxyModel::eventFilter(watched, event);
+}
 QModelIndex ActivityFilterProxyModel::mapToSource(const QModelIndex& proxy) const
 {
     const auto* provider = qobject_cast<activityview::Source*>(sourceModel());
@@ -273,7 +289,9 @@ void ActivityFilterProxyModel::start()
     job->opening = opening;
     job->shared_state = m_shared; job->generation = m_generation; job->settings = m_settings_generation;
     owner->input = m_input; owner->previous = m_current; owner->previous_input = m_applied_input;
-    owner->parameters = {m_search_text, m_date_filter, m_type_filters, m_display_unit, m_min_amount, m_max_amount, m_services.today(), m_range_start, m_range_end, m_group_by, {}, {}};
+    // Capture the GUI-only app names locale here before posting to Domain.
+    const QLocale names_locale = m_services.names_locale();
+    owner->parameters = {m_search_text, m_date_filter, m_type_filters, m_display_unit, m_min_amount, m_max_amount, m_services.today(), m_range_start, m_range_end, m_group_by, {}, names_locale, {}};
     // Locale/timezone lookup and address normalization are Domain work.
     const auto locale = m_services.locale; const auto timezone = m_services.timezone;
     m_job = job;
@@ -617,11 +635,15 @@ Row ActivityFilterProxyModel::present(const Row& original, const Parameters& par
     Row row = original;
     const bool pending = row.value(A::IsPendingRole).toBool();
     const auto date = QDateTime::fromSecsSinceEpoch(row.value(A::TimestampRole).toLongLong(), parameters.timezone);
-    const auto time = parameters.locale.toString(date.time(), QLocale::ShortFormat);
+    const QLocale regional = QmlUtil::GregorianLocale(parameters.locale);
+    const QLocale names = QmlUtil::GregorianLocale(parameters.names_locale);
+    const auto time = regional.toString(date.time(), QLocale::ShortFormat);
     row[DateTimeLabelRole] = parameters.group == Day && !pending ? time
-        : parameters.locale.toString(date.date(), QStringLiteral("MMM d")) + QStringLiteral(", ") + time;
+        : regional.toString(date, QLocale::ShortFormat);
     row[SectionKeyRole] = pending ? QStringLiteral("pending") : date.toString(parameters.group == Day ? "yyyy-MM-dd" : "yyyy-MM");
-    row[SectionLabelRole] = pending ? tr("Pending") : parameters.locale.toString(date.date(), parameters.group == Day ? "MMMM d, yyyy" : "MMMM yyyy");
+    row[SectionLabelRole] = pending ? tr("Pending") : names.toString(
+        date.date(),
+        QmlWordDateFormat(parameters.group == Day ? QmlWordDate::Long : QmlWordDate::MonthYear, names, regional));
     return row;
 }
 QString ActivityFilterProxyModel::typeLabel(const Row& row)

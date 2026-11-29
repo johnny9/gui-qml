@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/coinslistmodel.h>
+#include <qml/datelocale.h>
 #include <qml/guithread.h>
 #include <qml/bitcoinamount.h>
 #include <qml/models/walletmodel.h>
@@ -286,7 +287,7 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
                 if ((controls.filter == "locked" && !coin.locked) || (controls.filter == "spendable" && coin.locked)) continue;
                 if ((controls.min >= 0 && coin.amount < controls.min) || (controls.max >= 0 && coin.amount > controls.max)) continue;
                 auto row = coin; row.selected = selection->contains(coin.outpoint); row.marked = marks->contains(coin.outpoint);
-                row.group = controls.group == "address" ? coin.address : QLocale().toString(coin.date, controls.group == "month" ? "MMMM yyyy" : "MMM d, yyyy");
+                row.group = controls.group == "address" ? coin.address : QmlUtil::GregorianLocale().toString(coin.date, controls.group == "month" ? "MMMM yyyy" : "MMM d, yyyy");
                 view->rows.push_back(std::move(row));
             }
             std::sort(view->rows.begin(), view->rows.end(), [&](const Coin& x, const Coin& y) {

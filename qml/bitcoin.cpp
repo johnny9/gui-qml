@@ -24,6 +24,7 @@
 #include <node/context.h>
 #include <node/interface_ui.h>
 #include <noui.h>
+#include <qml/applocale.h>
 #include <qml/appmode.h>
 #include <qml/applicationmodels.h>
 #include <qml/executor.h>
@@ -40,6 +41,7 @@
 #include <qml/buildinfo.h>
 #include <qml/clipboard.h>
 #include <qml/datadir.h>
+#include <qml/datelocale.h>
 #include <qml/desktoprequestargs.h>
 #include <qml/desktoprequesttransport.h>
 #include <qml/globalsettings.h>
@@ -436,6 +438,12 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterSingletonType<BuildInfo>("org.bitcoincore.qt", 1, 0, "BuildInfo", [](QQmlEngine*, QJSEngine*) -> QObject* {
         QQmlEngine::setObjectOwnership(build_info_instance, QQmlEngine::CppOwnership);
         return build_info_instance;
+    });
+    qmlRegisterSingletonType<QmlAppLocale>("org.bitcoincore.qt", 1, 0, "AppLocale", [](QQmlEngine*, QJSEngine*) -> QObject* {
+        return new QmlAppLocale;
+    });
+    qmlRegisterSingletonType<DateLocale>("org.bitcoincore.qt", 1, 0, "DateLocale", [](QQmlEngine*, QJSEngine*) -> QObject* {
+        return new DateLocale;
     });
     qmlRegisterSingletonType<Clipboard>("org.bitcoincore.qt", 1, 0, "Clipboard", [](QQmlEngine*, QJSEngine*) -> QObject* {
         QQmlEngine::setObjectOwnership(clipboard_instance, QQmlEngine::CppOwnership);
@@ -984,26 +992,9 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         auto& init = native_interfaces->init;
         const bool can_listen_ipc = native_interfaces->can_listen_ipc;
 
-        // Manages translators swapped on runtime language changes.
-        // app_translator: bitcoin-qt strings (shared C++ layer)
-        // qml_translator: QML-app-specific strings
-        std::unique_ptr<QTranslator> app_translator;
-        std::unique_ptr<QTranslator> qml_translator;
-        const auto reset_translator = [](std::unique_ptr<QTranslator>& t) {
-            if (t) { QCoreApplication::removeTranslator(t.get()); t.reset(); }
-        };
+        QmlTranslations translations;
         const auto install_language = [&](const QString& lang) {
-            reset_translator(app_translator);
-            reset_translator(qml_translator);
-            if (!lang.isEmpty()) {
-                auto t = std::make_unique<QTranslator>();
-                if (t->load(QStringLiteral(":/translations/bitcoin_%1.qm").arg(lang)))
-                    { QCoreApplication::installTranslator(t.get()); app_translator = std::move(t); }
-
-                auto tq = std::make_unique<QTranslator>();
-                if (tq->load(QStringLiteral(":/translations/bitcoin_qml_%1.qm").arg(lang)))
-                    { QCoreApplication::installTranslator(tq.get()); qml_translator = std::move(tq); }
-            }
+            translations.install(lang);
         };
 
         // Parse command-line options. We do this after qt in order to show an error if there are problems parsing these.
@@ -1686,11 +1677,12 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 #endif
         // Keep the startup language until the settings snapshot is ready.
         if (options_model.settingsReady()) install_language(options_model.language());
+        engine->setUiLanguage(QmlLocaleName(QmlNamesLocale()));
 
         // Retranslate the QML UI immediately when the user picks a new language.
         QObject::connect(&options_model, &SettingsModel::languageChanged, [&]() {
             install_language(options_model.language());
-            engine->retranslate();
+            engine->setUiLanguage(QmlLocaleName(QmlNamesLocale()));
         });
 
         desktop_tray_icon_controller.setBasePixmap(

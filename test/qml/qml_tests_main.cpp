@@ -9,6 +9,8 @@
 #include <qml/components/qrimageitem.h>
 #include <qml/models/exacttextdocument.h>
 #include <qml/models/messagesigningprompt.h>
+#include <qml/applocale.h>
+#include <qml/datelocale.h>
 #include <qml/guithread.h>
 #include <qml/qmlcachepolicy.h>
 #include <QUuid>
@@ -7881,6 +7883,12 @@ public Q_SLOTS:
         });
         qmlRegisterSingletonType<MotionPreference>("org.bitcoincore.qt", 1, 0, "MotionPreference", [](QQmlEngine*, QJSEngine*) -> QObject* {
             return new MotionPreference(QStringLiteral("off"));
+        });
+        qmlRegisterSingletonType<QmlAppLocale>("org.bitcoincore.qt", 1, 0, "AppLocale", [](QQmlEngine*, QJSEngine*) -> QObject* {
+            return new QmlAppLocale;
+        });
+        qmlRegisterSingletonType<DateLocale>("org.bitcoincore.qt", 1, 0, "DateLocale", [](QQmlEngine*, QJSEngine*) -> QObject* {
+            return new DateLocale;
         });
         qmlRegisterUncreatableType<MockPeerDetailsModel>(
             "org.bitcoincore.qt",
