@@ -134,6 +134,24 @@ private Q_SLOTS:
         auto operation = std::unique_ptr<ShareOperation>{context.copyUri()}; ports.drain();
         QCOMPARE(ports.clipboard, 0); QVERIFY(!operation->result().performed); editor.dispose(); context.close(); ports.drain();
     }
+    void privateNoteEditsKeepTheSavedRequestShareable()
+    {
+        ReceiveEditorCallbacks ports; PaymentRequestEditorModel editor{17, 2, false, ports.editors()}; ports.drain();
+        RequestSharingModel context{17, ports.sharing(), editor.sharingInputGuard(), nullptr, editor.sharingInputEpoch()};
+        context.setActive(true); ports.drain();
+        QVERIFY(context.canCopyUri()); const auto epoch = editor.sharingInputEpoch()->value.load();
+        // The note is never part of the shared request.
+        editor.privateNote()->edit("private only"); QVERIFY(context.canCopyUri()); ports.drain();
+        QVERIFY(editor.dirty()); QVERIFY(!editor.publicDirty()); QVERIFY(context.canCopyUri());
+        QCOMPARE(editor.sharingInputEpoch()->value.load(), epoch);
+        auto copied = std::unique_ptr<ShareOperation>{context.copyUri()}; ports.drain();
+        QCOMPARE(ports.clipboard, 1); QVERIFY(copied->result().performed);
+        editor.message()->edit("public edit"); ports.drain();
+        QVERIFY(editor.publicDirty()); QVERIFY(!context.canCopyUri());
+        editor.message()->edit("original message"); ports.drain();
+        QVERIFY(!editor.publicDirty()); QVERIFY(context.canCopyUri());
+        editor.dispose(); context.close(); ports.drain();
+    }
     void discardedInputCannotRearmAnOlderQueuedClipboardGrant()
     {
         ReceiveEditorCallbacks ports; PaymentRequestEditorModel editor{17, 2, false, ports.editors()}; ports.drain();

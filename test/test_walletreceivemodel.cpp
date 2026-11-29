@@ -158,6 +158,29 @@ private Q_SLOTS:
         QVERIFY(f.receive->reservation()->address() != paid); QVERIFY(!f.receive->reservation()->historicallyUsed());
         QCOMPARE(f.receive->reservation()->error().code, TextEditError::None);
     }
+    void paidPickedAddressKeepsTheDraftUntilANewAddressIsChosen()
+    {
+        Fixture f; f.ready(); QVERIFY(!f.receive->reservation()->picked());
+        // A reserved address is not a picked one, even once paid.
+        f.ports.useDraft(); f.receive->refresh(); f.ports.drain();
+        QVERIFY(f.receive->reservation()->historicallyUsed()); QVERIFY(!f.receive->pickedAddressPaid());
+        f.ports.draft.used = false; QVERIFY(f.receive->nextAddress()); f.ports.drain();
+        QVERIFY(f.receive->useAddress("bcrt1q-selected")); f.ports.drain();
+        QVERIFY(f.receive->reservation()->picked()); QVERIFY(!f.receive->pickedAddressPaid());
+        f.receive->editor()->message()->edit("typed before payment"); f.ports.drain();
+        f.ports.useDraft(); f.receive->refresh(); f.ports.drain();
+        QVERIFY(f.receive->pickedAddressPaid()); QCOMPARE(f.receive->reservation()->address(), QStringLiteral("bcrt1q-selected"));
+        QVERIFY(!f.receive->editor()->canSave());
+        // A draft has no saved details to protect, so the paid address
+        // reports no public-detail conflict.
+        QVERIFY(f.receive->editor()->conflicts().isEmpty());
+        QVERIFY(!f.receive->editor()->error().message.contains(QStringLiteral("public payment")));
+        const auto editor = f.receive->editor()->editorId();
+        f.ports.draft.used = false; QVERIFY(f.receive->nextAddress()); f.ports.drain();
+        QVERIFY(!f.receive->pickedAddressPaid()); QVERIFY(!f.receive->reservation()->picked());
+        QCOMPARE(f.receive->editor()->editorId(), editor); QCOMPARE(f.receive->editor()->message()->text(), QStringLiteral("typed before payment"));
+        QVERIFY(f.receive->reservation()->available());
+    }
     void dirtyAddressNavigationCapturesOneOriginalTarget()
     {
         Fixture f; f.ready(); f.receive->editor()->message()->edit("keep until answer"); f.ports.drain();

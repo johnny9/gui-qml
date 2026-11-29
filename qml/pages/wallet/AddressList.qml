@@ -69,6 +69,20 @@ SettingsPage {
         target: root.selectedEditor
         function onClosed() { detailsPopup.close() }
     }
+    // The details show the row as it was when opened. A payment changes its
+    // amount and used status, and may hide the row, so refresh both from the
+    // finished list read.
+    Connections {
+        target: root.addressModel
+        function onRefreshStateChanged() {
+            if (!detailsPopup.visible) return
+            const entry = root.addressModel.entryForAddress(root.selectedAddress)
+            if (entry.address !== root.selectedAddress) return
+            root.selectedAmount = entry.amount
+            root.selectedHasAmount = entry.hasAmount
+            root.selectedUsed = entry.used
+        }
+    }
 
     rightItem: OverflowMenuButton {
         objectName: "addressesMenuButton"

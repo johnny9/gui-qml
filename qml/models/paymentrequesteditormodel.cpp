@@ -109,9 +109,11 @@ struct PaymentRequestEditorModel::State : std::enable_shared_from_this<State> {
             task->deliver();
         });
     }
+    //! A paid address freezes a saved request's public details. An unsaved
+    //! draft on a paid address cannot be saved at all; it moves to a new one.
     bool publicConflict() const
     {
-        if (!source.used || erase) return false;
+        if (!source.used || erase || id == 0) return false;
         for (const auto field : {requestedit::Label, requestedit::Message, requestedit::Amount})
             if (editor.draft()[field] != source.values[field]) return true;
         return false;
@@ -325,12 +327,12 @@ PaymentRequestEditorModel::PaymentRequestEditorModel(int64_t id, uint64_t view, 
     for (size_t i{0}; i < fields.size(); ++i) {
         auto* field = fields[i];
         connect(field, &TextEditInput::changed, this, [this, field, i] {
-            m_sharing_input->store(false);
+            if (i != requestedit::Note) m_sharing_input->store(false);
             if (!m_projecting) edit(i, {field->text()});
         });
         connect(field, &TextEditInput::rejected, this, [this, field, i] {
-            m_sharing_epoch->advance();
-            m_text_invalid[i] = m_text_invalid[i] || field->available(); m_sharing_input->store(false);
+            if (i != requestedit::Note) { m_sharing_epoch->advance(); m_sharing_input->store(false); }
+            m_text_invalid[i] = m_text_invalid[i] || field->available();
             reject(QStringLiteral("edit"), {field->available() ? TextEditError::Invalid : TextEditError::Changed,
                 field->available() ? tr("Correct the rejected text before saving.") : tr("This request field is read only.")});
         });
@@ -361,7 +363,7 @@ PaymentRequestEditorModel::~PaymentRequestEditorModel()
 bool PaymentRequestEditorModel::reject(const QString& command, TextEditError failure)
 {
     m_immediate_error = failure; const QPointer<PaymentRequestEditorModel> guard{this};
-    m_sharing_input->store(available() && !dirty() && !busy() && valid() && m_snapshot && m_snapshot->source.id > 0 && !m_snapshot->source.used);
+    m_sharing_input->store(available() && !publicDirty() && !busy() && valid() && m_snapshot && m_snapshot->source.id > 0 && !m_snapshot->source.used);
     Q_EMIT changed(); if (guard) Q_EMIT commandRejected(command, failure); return false;
 }
 bool PaymentRequestEditorModel::submit(std::function<void(State&)> command, const QString& name)
@@ -376,14 +378,14 @@ void PaymentRequestEditorModel::edit(size_t field, requestedit::Value value)
     if (m_stopped) return;
     if (field >= 4) return;
     if (m_input == UINT64_MAX) { reject(QStringLiteral("edit"), {TextEditError::Refused, tr("This editor has reached its revision limit.")}); return; }
-    m_sharing_epoch->advance();
-    m_sharing_input->store(false);
+    // The private note is not part of the shared request.
+    if (field != requestedit::Note) { m_sharing_epoch->advance(); m_sharing_input->store(false); }
     if (field < m_text_invalid.size()) m_text_invalid[field] = value.text.size() > 16'384;
     const uint64_t observed = m_snapshot ? m_snapshot->applied[field] : 0;
     if ((m_inputs[field] && m_inputs[field]->value == value && m_inputs[field]->sequence > observed) ||
         (m_snapshot && value == m_snapshot->editor.draft()[field] && (!m_inputs[field] || m_inputs[field]->sequence <= observed))) {
         if (m_immediate_error.code == TextEditError::Invalid) m_immediate_error = {};
-        m_sharing_input->store(available() && !dirty() && !busy() && valid() && m_snapshot && m_snapshot->source.id > 0 && !m_snapshot->source.used);
+        m_sharing_input->store(available() && !publicDirty() && !busy() && valid() && m_snapshot && m_snapshot->source.id > 0 && !m_snapshot->source.used);
         Q_EMIT changed(); return;
     }
     const auto sequence = ++m_input;
@@ -432,7 +434,7 @@ void PaymentRequestEditorModel::publish()
     if (has_result) m_seen_result = update->result_sequence;
     m_payments.setSource(requestId(), address(), historicallyUsed(), available()); if (!guard) return;
     m_publishing = false;
-    m_sharing_input->store(available() && !dirty() && !busy() && valid() && update->source.id > 0 && !update->source.used);
+    m_sharing_input->store(available() && !publicDirty() && !busy() && valid() && update->source.id > 0 && !update->source.used);
     if (has_result) { const auto actual = update->result; Q_EMIT persisted(actual); if (!guard) return; }
     Q_EMIT changed(); if (!guard) return;
     if (update->keep_sequence > m_seen_keep) {
@@ -474,6 +476,16 @@ bool PaymentRequestEditorModel::dirty() const
     for (size_t field{0}; field < 4; ++field) if (m_snapshot->editor.dirtyFields()[field]) return true;
     return false;
 }
+bool PaymentRequestEditorModel::publicDirty() const
+{
+    constexpr std::array public_fields{requestedit::Label, requestedit::Message, requestedit::Amount};
+    if (m_invalid_input || m_text_invalid[requestedit::Label] || m_text_invalid[requestedit::Message]) return true;
+    for (const auto field : public_fields)
+        if (m_inputs[field] && m_inputs[field]->sequence > (m_snapshot ? m_snapshot->applied[field] : 0)) return true;
+    if (!m_snapshot) return false;
+    const auto& fields = m_snapshot->editor.dirtyFields();
+    return std::any_of(public_fields.begin(), public_fields.end(), [&](auto field) { return fields[field]; });
+}
 bool PaymentRequestEditorModel::valid() const
 {
     if (!m_snapshot || !m_snapshot->valid) return false;
@@ -498,7 +510,7 @@ QList<TextEditConflict> PaymentRequestEditorModel::conflicts() const
 {
     QList<TextEditConflict> result;
     if (m_snapshot) for (size_t i{0}; i < 4; ++i) {
-        const bool frozen = m_snapshot->source.used && i != requestedit::Note && m_snapshot->editor.draft()[i] != m_snapshot->source.values[i];
+        const bool frozen = m_snapshot->source.used && m_snapshot->source.id > 0 && i != requestedit::Note && m_snapshot->editor.draft()[i] != m_snapshot->source.values[i];
         if (m_snapshot->editor.conflicts()[i] || frozen)
             result.push_back({QString::fromLatin1(FIELD_IDS[i]), FieldText(m_snapshot->editor.base()[i], i)});
     }

@@ -26,6 +26,11 @@ Pane {
     readonly property RequestSharingModel sharing: receive && editor && editor.requestId.length > 0 ? receive.sharing(editor, root) : null
     readonly property bool isSavedRequest: editor !== null && editor.requestId.length > 0
     readonly property bool paymentReceived: isSavedRequest && editor.payments.fresh && editor.payments.paymentState === RequestPaymentModel.Received
+    readonly property bool publicEditsPending: editor !== null && editor.publicDirty
+    // The draft's address, picked from Addresses, was paid before the request
+    // was created. The user picks a new address or gives up the draft.
+    readonly property bool pickedAddressPaid: receive !== null && editor !== null && editor === receive.editor && receive.pickedAddressPaid
+    signal pickedAddressCancelled()
     signal closeRequested()
     signal requestAgain(string id)
     signal deleted(string id)
@@ -86,7 +91,9 @@ Pane {
                     copyQrEnabled: root.sharing !== null && root.sharing.canCopyQr
                     saveQrEnabled: root.sharing !== null && root.sharing.canExportQr && !(root.sharing.qrExport !== null && root.sharing.qrExport.busy)
                     showsRequestAgain: true
-                    requestAgainEnabled: root.editor !== null
+                    // A new request starts from the saved one, so unsaved edits,
+                    // the private note included, would be lost.
+                    requestAgainEnabled: root.editor !== null && !root.editor.dirty && !root.editor.busy
                     deleteEnabled: root.receive !== null && root.editor !== null && !root.editor.busy && root.deleteEditor === null
                     copyQrObjectName: "savedRequestCopyQrButton"
                     saveQrObjectName: "savedRequestExportQrButton"
@@ -160,7 +167,9 @@ Pane {
                     required property RequestSharingModel modelData
                     width: sharingHost.width
                     sharing: modelData
-                    interested: root.viewActive && root.visible
+                    // Unapplied public edits also cancel a running QR export.
+                    interested: root.viewActive && root.visible && !root.publicEditsPending
+                    publicEditsPending: root.publicEditsPending
                     surfaceLevel: root.modalView ? 1 : 0
                 }
             }
@@ -191,8 +200,24 @@ Pane {
                     width: editorHost.width
                     editor: modelData
                     surfaceLevel: root.modalView ? 1 : 0
+                    usedNoticeVisible: !root.pickedAddressPaid
                 }
             }
+        }
+        InfoBanner {
+            objectName: "receivePickedAddressPaid"
+            visible: root.pickedAddressPaid
+            width: cardColumn.width
+            bannerLayout: InfoBanner.Layout.Vertical
+            //: Shown in Receive when the address picked in Addresses received a payment before the payment request was created.
+            message: qsTr("This address received a payment, so it can't be used for a new payment request. You can create this request with a new address instead.")
+            messageObjectName: "receivePickedAddressPaidText"
+            //: Button that keeps the payment request details and moves them to a new receiving address.
+            primaryButtonText: qsTr("New address")
+            //: Button that gives up the payment request draft and returns to the address list.
+            dismissButtonText: qsTr("Cancel")
+            onPrimaryClicked: if (root.receive) root.receive.nextAddress()
+            onDismissClicked: root.pickedAddressCancelled()
         }
         ReceiveEditorClosePrompt { editor: root.deleteEditor }
         CoreText {

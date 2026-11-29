@@ -73,7 +73,7 @@ bool AddressReservationModel::ensure(bool next, const QString& type, bool explic
     const QPointer<AddressReservationModel> guard{this};
     revokePrompt(); if (!guard) return false;
     walletrequests::RevokeAddressRequest(m_request);
-    m_next = next; m_explicit_type = explicit_type; m_remember_type = remember_type; m_requested_type = type;
+    m_next = next; m_explicit_type = explicit_type; m_remember_type = remember_type; m_requested_type = type; m_picked = false;
     walletrequests::Command command; command.kind = walletrequests::Kind::ReserveAddress;
     command.draft.address = m_address; command.draft.address_type = type;
     command.next = next; command.explicit_type = explicit_type;
@@ -89,6 +89,7 @@ bool AddressReservationModel::select(const QString& address)
     const QPointer<AddressReservationModel> guard{this}; revokePrompt(); if (!guard) return false;
     walletrequests::RevokeAddressRequest(m_request);
     walletrequests::Command command; command.kind = walletrequests::Kind::SelectAddress; command.draft.address = address;
+    m_picked = true;
     return start(std::move(command));
 }
 void AddressReservationModel::complete(uint64_t sequence, const std::shared_ptr<const walletrequests::AddressRequest>& intent,
@@ -159,7 +160,7 @@ void AddressReservationModel::cancel()
     if (m_phase == Closed || m_phase == Cancelling || m_phase == Cancelled) return;
     const QPointer<AddressReservationModel> guard{this}; revokePrompt(); if (!guard) return;
     walletrequests::RevokeAddressRequest(m_request);
-    m_error = {}; m_next = m_explicit_type = m_remember_type = false; m_requested_type.clear();
+    m_error = {}; m_next = m_explicit_type = m_remember_type = m_picked = false; m_requested_type.clear();
     walletrequests::Command command; command.kind = walletrequests::Kind::ForgetAddress;
     start(std::move(command), true);
 }

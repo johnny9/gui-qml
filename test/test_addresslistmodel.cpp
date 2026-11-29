@@ -192,6 +192,7 @@ private Q_SLOTS:
     void localeFormattingUsesTheWalletDisplayConvention_data();
     void localeFormattingUsesTheWalletDisplayConvention();
     void receiveAddressesHideUsedUntilEnabled();
+    void entryForAddressFindsAHiddenUsedAddress();
     void labelsCanBeEdited();
     void changeAddressesComeFromUnspentChangeOutputs();
     void manualProjectionBudgetsAndPersistentIdentity();
@@ -237,6 +238,40 @@ void AddressListModelTests::receiveAddressesHideUsedUntilEnabled()
 
     model->setShowUsed(true);
     QTRY_COMPARE(model->rowCount(), 2);
+}
+
+void AddressListModelTests::entryForAddressFindsAHiddenUsedAddress()
+{
+    auto wallet{std::make_unique<TestAddressWallet>()};
+    const CTxDestination unused{TestDestination(1)};
+    const CTxDestination used{TestDestination(2)};
+    wallet->m_addresses = {{unused, true, wallet::AddressPurpose::RECEIVE, "unused"}, {used, true, wallet::AddressPurpose::RECEIVE, "used"}};
+    const interfaces::WalletTx payment{WalletTxFor({used}, {COIN}, {false})};
+    wallet->m_txs.insert(payment);
+    interfaces::WalletTxOut coin;
+    coin.txout = CTxOut{COIN, GetScriptForDestination(used)};
+    wallet->m_coins[used].emplace_back(COutPoint{payment.tx->GetHash(), 0}, coin);
+    WalletModel wallet_model{std::move(wallet)};
+    AddressListModel* model{wallet_model.addressListModel()};
+    model->refresh();
+    QTRY_COMPARE(model->rowCount(), 1);
+    const auto used_text = QString::fromStdString(EncodeDestination(used));
+    const auto unused_text = QString::fromStdString(EncodeDestination(unused));
+    // The row is hidden, but the same read keeps its details.
+    QTRY_VERIFY(!model->entryForAddress(used_text).isEmpty());
+    const auto hidden = model->entryForAddress(used_text);
+    QCOMPARE(hidden.value("address").toString(), used_text);
+    QCOMPARE(hidden.value("used").toBool(), true);
+    QCOMPARE(hidden.value("hasAmount").toBool(), true);
+    QCOMPARE(hidden.value("amount").toString(), model->data(model->index(0), AddressListModel::DisplayAmountRole).toString().replace("0.00000000", "1.00000000"));
+    const auto shown = model->entryForAddress(unused_text);
+    QCOMPARE(shown.value("used").toBool(), false); QCOMPARE(shown.value("hasAmount").toBool(), false);
+    QVERIFY(model->entryForAddress(QStringLiteral("not-an-address-of-this-wallet")).isEmpty());
+    QVERIFY(model->entryForAddress({}).isEmpty());
+    // A label-only refresh rebuilds the snapshot without a wallet read.
+    model->refreshLabels();
+    QTRY_VERIFY(!model->refreshPending());
+    QCOMPARE(model->entryForAddress(used_text).value("used").toBool(), true);
 }
 
 void AddressListModelTests::labelsCanBeEdited()

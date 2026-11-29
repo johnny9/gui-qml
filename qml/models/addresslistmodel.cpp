@@ -68,6 +68,9 @@ struct AddressListModel::Node {
 struct AddressListModel::Snapshot {
     enum class Kind { Insert, Remove, Change };
     struct Step { Kind kind; int row; const Node* root; RowSlot* slot; const AddressEntry* entry; QList<int> roles; };
+    //! Used receive addresses the list hides, from the same wallet read and
+    //! sorted by address, so their details stay current without another read.
+    std::vector<AddressEntry> hidden;
     std::deque<Node> nodes;
     std::vector<Step> steps;
     std::shared_ptr<Node::Arena> arena;
@@ -537,6 +540,21 @@ QString AddressListModel::addressAt(int row) const
     const auto* node = row < 0 || row >= count() ? nullptr : Snapshot::At(m_root, row);
     return node ? node->row.entry->address : QString{};
 }
+QVariantMap AddressListModel::entryForAddress(const QString& address) const
+{
+    const auto details = [](const AddressEntry& entry) -> QVariantMap {
+        return {{QStringLiteral("address"), entry.address}, {QStringLiteral("used"), entry.used},
+            {QStringLiteral("amount"), entry.display_amount}, {QStringLiteral("hasAmount"), entry.current_balance != 0}};
+    };
+    if (address.isEmpty()) return {};
+    for (int row = 0; row < count(); ++row) {
+        if (const auto* node = Snapshot::At(m_root, row); node && node->row.entry->address == address) return details(*node->row.entry);
+    }
+    if (!m_visible) return {};
+    const auto& hidden = m_visible->hidden;
+    const auto found = std::lower_bound(hidden.begin(), hidden.end(), address, [](const AddressEntry& entry, const QString& value) { return entry.address < value; });
+    return found != hidden.end() && found->address == address ? details(*found) : QVariantMap{};
+}
 AddressListModel::~AddressListModel() { closeImpl(false); }
 void AddressListModel::configureSession(std::shared_ptr<walletopening::Session> opening, guithread::Post post)
 {
@@ -592,7 +610,7 @@ void AddressListModel::rebuild()
             if (!wallet) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
             auto snapshot = walletopening::RetainValues<Snapshot>(opening, [&] {
                 auto value = std::make_unique<Snapshot>();
-                value->Build(root, collectEntries(*wallet, category, show_used, unit));
+                value->Build(root, collectEntries(*wallet, category, show_used, unit, &value->hidden));
                 return value;
             });
             if (!snapshot) throw std::runtime_error("Address list view is unavailable");
@@ -620,6 +638,7 @@ void AddressListModel::rebuildLabels()
         if (prepareLabelUpdate(generation, true)) notifyRefreshState();
         return;
     }
+    if (previous) snapshot->hidden = previous->hidden;
     job->opening = opening; job->previous = previous; job->root = root; job->snapshot = std::move(snapshot);
     job->notify = [observer, generation, post](auto value, std::exception_ptr error) {
         post([observer, generation, value = std::move(value), error = std::move(error)]() mutable {
@@ -721,7 +740,7 @@ void AddressListModel::applyTurn(quint64 generation)
 }
 
 std::vector<AddressListModel::AddressEntry> AddressListModel::collectEntries(
-    interfaces::Wallet& wallet, Category category, bool show_used, int unit)
+    interfaces::Wallet& wallet, Category category, bool show_used, int unit, std::vector<AddressEntry>* hidden)
 {
     const auto addresses = wallet.getAddresses();
     const auto coins = wallet.listCoins();
@@ -770,18 +789,24 @@ std::vector<AddressListModel::AddressEntry> AddressListModel::collectEntries(
         for (const auto& address : addresses) {
             if (!address.is_mine || address.purpose != AddressPurpose::RECEIVE) continue;
             const auto text = QString::fromStdString(EncodeDestination(address.dest));
-            if (text.isEmpty() || (!show_used && used.contains(text))) continue;
-            entries.push_back({text, QString::fromStdString(address.name), SingleUse, used.contains(text),
+            if (text.isEmpty()) continue;
+            const bool hide = !show_used && used.contains(text);
+            if (hide && !hidden) continue;
+            (hide ? *hidden : entries).push_back({text, QString::fromStdString(address.name), SingleUse, used.contains(text),
                 balances[text], ScriptTypeName(address.dest), true, true, {}, {}, {}, {}, {}});
         }
     }
-    for (auto& entry : entries) {
-        entry.formatted_address = BitcoinAddress::formattedAddress(entry.address);
-        entry.ellipses_address = BitcoinAddress::ellipsesAddress(entry.address);
-        entry.category_text = CategoryName(entry.category);
-        entry.balance_text = QmlBitcoinUnits::format(QmlBitcoinUnits::fromDisplayUnit(unit), entry.current_balance);
-        entry.display_amount = DisplayAmount(entry.current_balance, unit);
-    }
-    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.address < b.address; });
+    const auto finish = [unit](std::vector<AddressEntry>& list) {
+        for (auto& entry : list) {
+            entry.formatted_address = BitcoinAddress::formattedAddress(entry.address);
+            entry.ellipses_address = BitcoinAddress::ellipsesAddress(entry.address);
+            entry.category_text = CategoryName(entry.category);
+            entry.balance_text = QmlBitcoinUnits::format(QmlBitcoinUnits::fromDisplayUnit(unit), entry.current_balance);
+            entry.display_amount = DisplayAmount(entry.current_balance, unit);
+        }
+        std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.address < b.address; });
+    };
+    finish(entries);
+    if (hidden) finish(*hidden);
     return entries;
 }

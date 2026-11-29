@@ -46,6 +46,9 @@ class AddressReservationModel final : public QObject
     Q_PROPERTY(TextEditError error READ error NOTIFY changed)
     Q_PROPERTY(ReceiveAuthorizationPrompt* prompt READ prompt NOTIFY changed)
     Q_PROPERTY(QString selectedRequestId READ selectedRequestId NOTIFY changed)
+    //! The address was picked from the address list rather than reserved.
+    //! A picked address stays with the draft after it is paid.
+    Q_PROPERTY(bool picked READ picked NOTIFY changed)
 public:
     enum Phase { Idle, Generating, Authorizing, Ready, Failed, Cancelling, Cancelled, Closed };
     Q_ENUM(Phase)
@@ -69,6 +72,7 @@ public:
     QString addressType() const { return m_type; }
     bool available() const { return m_phase == Ready && !m_used && m_source_current; }
     bool historicallyUsed() const { return m_used; }
+    bool picked() const { return m_picked; }
     bool busy() const { return m_phase == Generating || m_phase == Cancelling; }
     TextEditError error() const { return m_error; }
     ReceiveAuthorizationPrompt* prompt() const { return m_prompt; }
@@ -109,7 +113,7 @@ private:
     std::shared_ptr<const walletrequests::AddressRequest> m_request;
     std::shared_ptr<const void> m_operation_owner;
     ReceiveAuthorizationPrompt* m_prompt{nullptr};
-    bool m_used{false}, m_source_current{true}, m_next{false}, m_explicit_type{false}, m_remember_type{false};
+    bool m_used{false}, m_source_current{true}, m_next{false}, m_explicit_type{false}, m_remember_type{false}, m_picked{false};
     QString m_requested_type;
 };
 

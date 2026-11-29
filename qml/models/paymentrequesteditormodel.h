@@ -75,6 +75,10 @@ class PaymentRequestEditorModel final : public QObject
     Q_PROPERTY(Phase phase READ phase NOTIFY changed)
     Q_PROPERTY(bool available READ available NOTIFY changed)
     Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
+    //! The amount, recipient name or message differs from the saved request.
+    //! Sharing encodes the saved request, so it waits for these edits; the
+    //! private note is never shared.
+    Q_PROPERTY(bool publicDirty READ publicDirty NOTIFY changed)
     Q_PROPERTY(bool valid READ valid NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool canSave READ canSave NOTIFY changed)
@@ -118,6 +122,7 @@ public:
     Phase phase() const;
     bool available() const;
     bool dirty() const;
+    bool publicDirty() const;
     bool valid() const;
     bool busy() const;
     bool canSave() const;

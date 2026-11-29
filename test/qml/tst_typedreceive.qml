@@ -266,6 +266,56 @@ TestCase {
         compare(view.control.generations, 2)
         compare(view.card.editor.message.text, "do not silently rebind")
     }
+    function test_unapplied_public_edits_hide_the_qr_and_request_again() {
+        const view = makeView(true)
+        view.control.settle()
+        compare(field(view, "savedRequestQrImage").visible, true)
+        compare(field(view, "savedRequestUnappliedEdits").visible, false)
+        compare(field(view, "savedRequestAgainButton").enabled, true)
+        // The private note is not shared, but Request again would drop it.
+        edit(view, "receivePrivateNoteInput", "private only")
+        compare(field(view, "savedRequestQrImage").visible, true)
+        compare(field(view, "savedRequestCopyUriButton").enabled, true)
+        compare(field(view, "savedRequestAgainButton").enabled, false)
+        edit(view, "receivePrivateNoteInput", "original private note")
+        compare(field(view, "savedRequestAgainButton").enabled, true)
+        edit(view, "receiveMessageInput", "edited message")
+        compare(field(view, "savedRequestQrImage").visible, false)
+        compare(field(view, "savedRequestUnappliedEdits").visible, true)
+        compare(field(view, "savedRequestUnappliedEditsText").text, "Update the payment request to show its QR code.")
+        compare(field(view, "savedRequestCopyUriButton").enabled, false)
+        compare(field(view, "savedRequestSharingError").visible, false)
+        compare(field(view, "savedRequestAgainButton").enabled, false)
+        // Inactive sharing also cancels a running QR export.
+        compare(view.card.sharing.active, false)
+        edit(view, "receiveMessageInput", "original message")
+        tryCompare(field(view, "savedRequestCopyUriButton"), "enabled", true)
+        compare(field(view, "savedRequestQrImage").visible, true)
+        compare(field(view, "savedRequestUnappliedEdits").visible, false)
+    }
+    function test_paid_picked_address_offers_a_new_address_or_cancel() {
+        const view = makeView(false)
+        verify(view.control.receive.useAddress("bcrt1q-selected"))
+        view.control.settle()
+        compare(field(view, "receivePickedAddressPaid").visible, false)
+        edit(view, "receiveMessageInput", "keep these details")
+        view.control.markDraftUsed()
+        view.control.settle()
+        compare(field(view, "receivePickedAddressPaid").visible, true)
+        compare(field(view, "receiveUsedAddressNotice").visible, false)
+        compare(field(view, "receivePickedAddressPaidText").text,
+            "This address received a payment, so it can't be used for a new payment request. You can create this request with a new address instead.")
+        let cancelled = 0
+        view.card.pickedAddressCancelled.connect(function() { ++cancelled })
+        clickVisible(view, "receivePickedAddressPaidDismissButton")
+        compare(cancelled, 1)
+        view.control.reserveUnusedDraft()
+        clickVisible(view, "receivePickedAddressPaidPrimaryButton")
+        view.control.settle()
+        compare(field(view, "receivePickedAddressPaid").visible, false)
+        compare(view.card.editor.message.text, "keep these details")
+        verify(view.card.editor.address !== "bcrt1q-selected")
+    }
     function test_close_question_keeps_or_discards_exact_original_editor_data() { return [{tag: "keep", button: "receiveKeepEditingButton", replace: false}, {tag: "discard", button: "receiveDiscardCloseButton", replace: true}] }
     function test_close_question_keeps_or_discards_exact_original_editor(data) {
         const view = makeView(false)

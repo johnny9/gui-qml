@@ -575,8 +575,24 @@ public:
     {
         return row >= 0 && row < rowCount() ? m_rows.at(row).label : QString{};
     }
+    Q_INVOKABLE QVariantMap entryForAddress(const QString& address) const
+    {
+        for (const auto& entry : m_rows) if (entry.address == address) {
+            const bool paid = m_paid.contains(address);
+            return {{QStringLiteral("address"), address}, {QStringLiteral("used"), paid},
+                {QStringLiteral("amount"), paid ? m_paid.value(address) : QStringLiteral("₿ 0")}, {QStringLiteral("hasAmount"), paid}};
+        }
+        return {};
+    }
+    //! A payment to \p address, observed by a finished list read.
+    Q_INVOKABLE void payForTest(const QString& address, const QString& amount)
+    {
+        m_paid.insert(address, amount);
+        Q_EMIT refreshStateChanged();
+    }
     Q_INVOKABLE void resetForTest()
     {
+        m_paid.clear();
         for (const auto& editor : m_editors) if (editor) { editor->dispose(); editor->deleteLater(); }
         m_editors.clear();
         beginResetModel();
@@ -592,12 +608,14 @@ Q_SIGNALS:
     void categoryChanged();
     void showUsedChanged();
     void countChanged();
+    void refreshStateChanged();
 
 private:
     struct Entry {
         QString address;
         QString label;
     };
+    QHash<QString, QString> m_paid;
 
     void populateRows()
     {

@@ -168,6 +168,8 @@ Page {
                     receive: root.receive
                     editor: root.receive ? root.receive.editor : null
                     onRequestAgain: function(id) { if (root.receive) root.receive.useTemplate(id) }
+                    // A new draft asks first when it would drop typed details.
+                    onPickedAddressCancelled: if (root.receive && root.receive.newRequest() && !root.receive.replacementPending) root.addressHistoryRequested()
                 }
             }
             Item { Layout.preferredHeight: 24 }

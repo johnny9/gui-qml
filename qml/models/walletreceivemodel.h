@@ -54,6 +54,9 @@ class WalletReceiveModel final : public QObject
     Q_PROPERTY(AddressReservationModel* reservation READ reservation CONSTANT)
     Q_PROPERTY(bool available READ available NOTIFY changed)
     Q_PROPERTY(bool replacementPending READ replacementPending NOTIFY changed)
+    //! The draft's address was picked from the address list and has since
+    //! been paid. The draft keeps it until the user asks for a new address.
+    Q_PROPERTY(bool pickedAddressPaid READ pickedAddressPaid NOTIFY changed)
     Q_PROPERTY(TextEditError error READ error NOTIFY changed)
 public:
     struct Callbacks {
@@ -68,6 +71,7 @@ public:
     AddressReservationModel* reservation() { return &m_reservation; }
     bool available() const { return !m_closed; }
     bool replacementPending() const { return m_pending.has_value() || m_repeat.has_value(); }
+    bool pickedAddressPaid() const;
     TextEditError error() const { return m_error; }
     Q_INVOKABLE bool ensureAddress();
     Q_INVOKABLE bool nextAddress();

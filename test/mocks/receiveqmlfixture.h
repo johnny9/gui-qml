@@ -40,6 +40,8 @@ public:
     Q_INVOKABLE void setNextGenerationError(ReceiveError::Code error) { m_ports.next_generation = error; }
     Q_INVOKABLE void setNextWriteError(ReceiveError::Code error) { m_ports.next_write = error; }
     Q_INVOKABLE void markDraftUsed() { m_ports.useDraft(); m_receive->refresh(); }
+    //! The next address the draft reserves has not been paid.
+    Q_INVOKABLE void reserveUnusedDraft() { m_ports.draft.used = false; }
     Q_INVOKABLE void markSavedUsed() { m_ports.useSaved(17); m_receive->refresh(); }
     Q_INVOKABLE void publishCredit(qint64 amount, bool used) {
         if (used && !m_ports.records.at(17).used) { m_ports.useSaved(17); m_receive->refresh(); }

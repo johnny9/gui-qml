@@ -674,6 +674,33 @@ TestCase {
         page.addressModel.setAddressLabelSucceeds = false
     }
 
+    function test_addressList_details_follow_a_payment() {
+        const page = createTemporaryObject(addressListComponent, host)
+        verify(page !== null)
+        page.addressModel.resetForTest()
+        const list = findObject(page, "addressListView")
+        tryVerify(function() { return list.itemAtIndex(0) !== null })
+        const address = page.addressModel.addressAt(0)
+        list.itemAtIndex(0).detailsRequested(address, "", "₿ 0", false, "single-use", "P2WPKH", false)
+        const popup = findChild(page, "addressDetailsPopup")
+        verify(popup !== null)
+        tryCompare(popup, "opened", true)
+        const create = findObject(popup.contentItem, "addressDetailsCreatePaymentRequestButton")
+        verify(create !== null)
+        compare(create.visible, true)
+        // A payment arrives while the details are open; the list read that
+        // sees it hides the row, but the details still find it.
+        page.addressModel.payForTest(address, "₿ 0.001")
+        compare(page.selectedUsed, true)
+        compare(page.selectedAmount, "₿ 0.001")
+        compare(page.selectedHasAmount, true)
+        compare(create.visible, false)
+        // Another address's payment leaves the open details alone.
+        page.addressModel.payForTest(page.addressModel.addressAt(1), "₿ 0.002")
+        compare(page.selectedAmount, "₿ 0.001")
+        popup.close()
+    }
+
     function test_addressList_doesNotReuseFocusedEditableRows() {
         const page = createTemporaryObject(addressListComponent, host)
         verify(page !== null)

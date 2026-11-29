@@ -13,6 +13,9 @@ ColumnLayout {
     required property RequestSharingModel sharing
     property bool interested: true
     property int surfaceLevel: 1
+    // The QR code and the copied request encode the saved request, so they
+    // wait while the amount, recipient name or message has unapplied edits.
+    property bool publicEditsPending: false
     // The sharing model owns its export and cancels it while it is inactive.
     readonly property RequestImageExportOperation exportOperation: sharing ? sharing.qrExport : null
     readonly property bool exportPending: exportOperation !== null && exportOperation.busy
@@ -24,6 +27,7 @@ ColumnLayout {
     Rectangle {
         id: qrFrame
         objectName: "savedRequestQrFrame"
+        visible: !root.publicEditsPending
         Layout.alignment: Qt.AlignHCenter
         Layout.preferredWidth: 240
         Layout.preferredHeight: 240
@@ -65,6 +69,22 @@ ColumnLayout {
             }
         }
     }
+    // Takes the QR code's place, so the sheet keeps its size.
+    InfoBanner {
+        objectName: "savedRequestUnappliedEdits"
+        visible: root.publicEditsPending
+        Layout.alignment: Qt.AlignHCenter
+        Layout.preferredWidth: 240
+        Layout.preferredHeight: 240
+        bannerLayout: InfoBanner.Layout.Vertical
+        iconSource: "image://images/info-filled"
+        iconColor: Theme.color.info
+        messageColor: Theme.color.textFor(Theme.color.info)
+        backgroundColor: Theme.color.tint(Theme.color.info)
+        //: Shown in place of the payment request QR code while an edited amount, recipient name or message is not saved yet.
+        message: qsTr("Update the payment request to show its QR code.")
+        messageObjectName: "savedRequestUnappliedEditsText"
+    }
     CoreText {
         objectName: "savedRequestSharingError"
         Layout.fillWidth: true
@@ -73,7 +93,7 @@ ColumnLayout {
         wrapMode: Text.WordWrap
         text: root.exportOperation && root.exportOperation.error.length > 0 ? root.exportOperation.error
             : root.sharing && root.sharing.lastOperation && root.sharing.lastOperation.errorText.length > 0 ? root.sharing.lastOperation.errorText : root.sharing ? root.sharing.disabledReason : ""
-        visible: text.length > 0
+        visible: text.length > 0 && !root.publicEditsPending
         color: Theme.color.dangerText
     }
     NeutralButton {

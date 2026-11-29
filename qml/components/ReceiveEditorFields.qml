@@ -13,6 +13,7 @@ ColumnLayout {
     property int surfaceLevel: 0
     readonly property int rowFieldWidth: 260
     readonly property color rowFieldBackgroundColor: Theme.color.surface(root.surfaceLevel + 2)
+    property bool usedNoticeVisible: true
     spacing: Theme.space.l
     Binding {
         target: root.editor ? root.editor.amount : null
@@ -47,8 +48,9 @@ ColumnLayout {
         }
     }
     CoreText {
+        objectName: "receiveUsedAddressNotice"
         Layout.fillWidth: true
-        visible: root.editor !== null && root.editor.historicallyUsed
+        visible: root.usedNoticeVisible && root.editor !== null && root.editor.historicallyUsed
         text: qsTr("This address has been used. Public payment details are read only; the private note can still be edited.")
         textStyle: Theme.text.caption
         color: Theme.color.neutral7

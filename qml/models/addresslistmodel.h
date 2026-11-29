@@ -15,6 +15,7 @@
 #include <QAbstractListModel>
 #include <QString>
 #include <QVariantList>
+#include <QVariantMap>
 #include <QPointer>
 
 #include <exception>
@@ -80,6 +81,9 @@ public:
     Q_INVOKABLE TextEditorModel* editLabel(const QString& address);
     Q_INVOKABLE TextEditorModel* labelEditor(const QString& address) const;
     Q_INVOKABLE QString addressAt(int row) const;
+    //! The current amount and used status of \p address in this category,
+    //! including a used address the list hides. Empty when it is not found.
+    Q_INVOKABLE QVariantMap entryForAddress(const QString& address) const;
 
 Q_SIGNALS:
     void categoryChanged();
@@ -116,7 +120,8 @@ private:
     void publishLabels(std::shared_ptr<const Snapshot> snapshot, std::exception_ptr error, quint64 generation);
     void publishSnapshot();
     void applyTurn(quint64 generation);
-    static std::vector<AddressEntry> collectEntries(interfaces::Wallet& wallet, Category category, bool show_used, int unit);
+    static std::vector<AddressEntry> collectEntries(interfaces::Wallet& wallet, Category category, bool show_used, int unit,
+                                                    std::vector<AddressEntry>* hidden = nullptr);
     std::shared_ptr<execution::SnapshotQuery<std::shared_ptr<const Snapshot>>> m_query;
     std::shared_ptr<LabelJob> m_label_job;
     std::shared_ptr<walletopening::Session> m_opening;

@@ -79,6 +79,10 @@ PaymentRequestEditorModel* WalletReceiveModel::makeEditor(int64_t id, bool erase
     });
     return editor;
 }
+bool WalletReceiveModel::pickedAddressPaid() const
+{
+    return m_editor && m_editor->mutationKind() == PaymentRequestEditorModel::Create && m_reservation.picked() && m_reservation.historicallyUsed();
+}
 bool WalletReceiveModel::ensureAddress()
 {
     if (m_closed || replacementPending() || !m_editor) return false;
