@@ -47,7 +47,7 @@ Page {
     // the view. The embedder binds this to its tab's checked state; when the tab
     // is left, dismiss the popup so it cannot linger over the newly selected tab.
     property bool tabActive: true
-    onTabActiveChanged: if (!tabActive) autocompletePopup.close()
+    onTabActiveChanged: if (!tabActive) { autocompletePopup.close(); outputMenu.close() }
 
     Binding { target: ApplicationModels.rpcConsoleModel; property: "requestColor"; value: root.consoleRequestColor }
     Binding { target: ApplicationModels.rpcConsoleModel; property: "replyColor"; value: root.consoleReplyColor }
@@ -105,6 +105,36 @@ Page {
     property string walletName: ""
     property bool walletContext: false
     property bool targetAvailable: true
+
+    // Facts of the entry under the pointer or the context menu, read from the
+    // output model's first row of that entry.
+    function entryFacts(row) {
+        const info = outputView.rowInfo(row)
+        if (info.entryFirst === undefined) return ({})
+        const first = outputView.rowInfo(info.entryFirst)
+        const facts = ApplicationModels.rpcConsoleModel.outputModel.entry(first.sourceRow)
+        facts.entryFirst = info.entryFirst
+        facts.entryLast = info.entryLast
+        return facts
+    }
+    // A request can run again only as it was sent: not redacted, and on the
+    // console's current target (#1131), which must be available.
+    function canRunAgain(facts) {
+        return facts.command !== undefined && facts.command.length > 0 && !facts.redacted
+            && root.targetAvailable && !root.executing
+            && facts.walletContext === root.walletContext && facts.walletName === root.walletName
+    }
+    function runAgain(facts) {
+        if (!root.canRunAgain(facts)) return false
+        return ApplicationModels.rpcConsoleModel.submitInput(facts.command, root.walletContext, root.walletName, root.targetAvailable)
+    }
+    function copyEntry(facts) {
+        if (facts.entryFirst === undefined) return
+        outputView.selectRows(facts.entryFirst, facts.entryLast)
+        outputView.copySelection()
+    }
+    readonly property var hoveredFacts: outputView.hoverFirst >= 0 ? root.entryFacts(outputView.hoverFirst) : ({})
+    property var menuFacts: ({})
 
     header: NavigationBar2 {
         visible: root.showHeader
@@ -170,6 +200,92 @@ Page {
         rowSpacing: 5
         columnSpacing: 20
         leftColumnWidth: 60
+        groupRole: "commandId"
+        holdHover: entryActionsHover.hovered
+        onContextMenuRequested: (row, x, y) => {
+            root.menuFacts = row >= 0 ? root.entryFacts(row) : ({})
+            const point = outputView.mapToItem(root, x, y)
+            outputMenu.x = point.x
+            outputMenu.y = point.y
+            outputMenu.open()
+        }
+    }
+
+    // Floating actions for the hovered entry, at the top right of its first row.
+    Row {
+        id: entryActions
+        objectName: "consoleEntryActions"
+        LayoutMirroring.enabled: false
+        visible: root.tabActive && outputView.hoverFirst >= 0 && entryTop >= outputView.y
+        readonly property real entryTop: { outputView.contentY; return outputView.y + outputView.rowTop(outputView.hoverFirst) }
+        x: outputView.x + outputView.width - width - 24
+        y: entryTop
+        z: 2
+        spacing: Theme.space.xs
+        HoverHandler { id: entryActionsHover }
+        IconButton {
+            id: copyEntryButton
+            objectName: "consoleCopyEntryButton"
+            accessibleName: qsTr("Copy")
+            iconSource: "qrc:/icons/copy.svg"
+            size: 26
+            iconSize: 16
+            onClicked: root.copyEntry(root.hoveredFacts)
+            HoverToolTip {
+                objectName: "consoleCopyEntryTooltip"
+                y: copyEntryButton.height + Theme.space.m
+                visible: copyEntryButton.hovered
+                text: copyEntryButton.accessibleName
+            }
+        }
+        IconButton {
+            id: runAgainButton
+            objectName: "consoleRunAgainButton"
+            visible: root.hoveredFacts.command !== undefined && root.hoveredFacts.command.length > 0
+            enabled: root.canRunAgain(root.hoveredFacts)
+            accessibleName: qsTr("Run again")
+            iconSource: "image://images/refresh"
+            size: 26
+            iconSize: 16
+            onClicked: root.runAgain(root.hoveredFacts)
+            HoverToolTip {
+                objectName: "consoleRunAgainTooltip"
+                y: runAgainButton.height + Theme.space.m
+                visible: runAgainButton.hovered
+                text: runAgainButton.accessibleName
+            }
+        }
+    }
+
+    ContextMenu {
+        id: outputMenu
+        objectName: "consoleOutputMenu"
+        ContextMenuButton {
+            objectName: "consoleMenuCopy"
+            text: qsTr("Copy")
+            iconSource: "qrc:/icons/copy.svg"
+            enabled: outputView.hasSelection
+            onTriggered: outputView.copySelection()
+        }
+        ContextMenuButton {
+            objectName: "consoleMenuCopyEntry"
+            text: qsTr("Copy entry")
+            enabled: root.menuFacts.entryFirst !== undefined
+            onTriggered: root.copyEntry(root.menuFacts)
+        }
+        ContextMenuButton {
+            objectName: "consoleMenuRunAgain"
+            text: qsTr("Run again")
+            visible: root.menuFacts.command !== undefined && root.menuFacts.command.length > 0
+            enabled: root.canRunAgain(root.menuFacts)
+            onTriggered: root.runAgain(root.menuFacts)
+        }
+        ContextMenuButton {
+            objectName: "consoleMenuSelectAll"
+            text: qsTr("Select all")
+            enabled: outputView.count > 0
+            onTriggered: outputView.selectRows(0, outputView.count - 1)
+        }
     }
 
     // Autocomplete menu, aligned to the command field's left edge and styled

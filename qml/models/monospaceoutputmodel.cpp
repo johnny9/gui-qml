@@ -13,6 +13,7 @@
 #include <QGuiApplication>
 #include <QClipboard>
 #include <algorithm>
+#include <QHash>
 #include <atomic>
 #include <mutex>
 #include <optional>
@@ -60,8 +61,51 @@ struct MonospaceOutputModel::Diff {
     int start{0};
     int count{0};
     int extra{0};
+    //! Kept rows, in the new rows, whose source row or entry bounds moved.
+    //! Their text is unchanged, so only those roles change.
+    int moved_first{-1};
+    int moved_last{-1};
+
+    //! Rows match by what they show. A shift or a longer entry moves their
+    //! positions, which are reported through moved_first and moved_last.
+    static bool same(const Row& a, const Row& b)
+    {
+        return a.content == b.content && a.plain == b.plain && a.left == b.left && a.right == b.right &&
+               a.category == b.category && a.continuation == b.continuation;
+    }
 
     static Diff compute(const Rows& prev, const Rows& next)
+    {
+        Diff diff{compare(prev, next)};
+        if (diff.kind == Kind::Reset) return diff;
+        const int old_n = int(prev.size());
+        const int new_n = int(next.size());
+        const auto note = [&](int old_row, int new_row) {
+            const Row& a{prev[old_row]};
+            const Row& b{next[new_row]};
+            if (a.source_row == b.source_row && a.entry_first == b.entry_first && a.entry_last == b.entry_last) return;
+            diff.moved_first = diff.moved_first < 0 ? new_row : std::min(diff.moved_first, new_row);
+            diff.moved_last = std::max(diff.moved_last, new_row);
+        };
+        if (diff.kind == Kind::ShiftAppend) {
+            for (int row = 0; row < old_n - diff.count; ++row) note(diff.count + row, row);
+        } else {
+            int prefix{0};
+            for (; prefix < old_n && prefix < new_n && same(prev[prefix], next[prefix]); ++prefix) note(prefix, prefix);
+            for (int suffix = 0; prefix + suffix < old_n && prefix + suffix < new_n &&
+                                 same(prev[old_n - 1 - suffix], next[new_n - 1 - suffix]); ++suffix) {
+                note(old_n - 1 - suffix, new_n - 1 - suffix);
+            }
+        }
+        // Rows that only moved still need their new positions.
+        if (diff.kind == Kind::Unchanged && diff.moved_first >= 0) {
+            return {Kind::ChangeRange, diff.moved_first, diff.moved_last - diff.moved_first + 1, 0, -1, -1};
+        }
+        return diff;
+    }
+
+private:
+    static Diff compare(const Rows& prev, const Rows& next)
     {
         const int old_n = int(prev.size());
         const int new_n = int(next.size());
@@ -69,7 +113,7 @@ struct MonospaceOutputModel::Diff {
         if (old_n == 0 || new_n == 0) return {Kind::Reset, 0, 0, 0};
 
         int prefix{0};
-        while (prefix < old_n && prefix < new_n && prev[prefix] == next[prefix]) ++prefix;
+        while (prefix < old_n && prefix < new_n && same(prev[prefix], next[prefix])) ++prefix;
         if (prefix == old_n && prefix == new_n) return {Kind::Unchanged, 0, 0, 0};
         if (prefix == old_n && new_n > old_n) return {Kind::Append, old_n, new_n - old_n, 0};
         if (prefix == new_n && old_n > new_n) return {Kind::RemoveTail, new_n, old_n - new_n, 0};
@@ -79,8 +123,8 @@ struct MonospaceOutputModel::Diff {
             for (int shift = 1; shift <= max_shift; ++shift) {
                 const int kept = old_n - shift;
                 if (kept > new_n) continue;
-                if (prev[shift] != next[0] || prev[old_n - 1] != next[kept - 1]) continue;
-                if (std::equal(prev.cbegin() + shift, prev.cend(), next.cbegin())) {
+                if (!same(prev[shift], next[0]) || !same(prev[old_n - 1], next[kept - 1])) continue;
+                if (std::equal(prev.cbegin() + shift, prev.cend(), next.cbegin(), same)) {
                     return {Kind::ShiftAppend, 0, shift, new_n - kept};
                 }
             }
@@ -88,7 +132,7 @@ struct MonospaceOutputModel::Diff {
 
         int suffix{0};
         while (prefix + suffix < old_n && prefix + suffix < new_n &&
-               prev[old_n - 1 - suffix] == next[new_n - 1 - suffix]) {
+               same(prev[old_n - 1 - suffix], next[new_n - 1 - suffix])) {
             ++suffix;
         }
         if (prefix == 0 && suffix == 0) return {Kind::Reset, 0, 0, 0};
@@ -173,7 +217,7 @@ struct MonospaceOutputModel::SharedState : UiServices::Cleanup, std::enable_shar
 };
 
 struct MonospaceOutputModel::Snapshot {
-    struct Source { QString text, left, right; int category; bool continuation{false}; };
+    struct Source { QString text, left, right; int category; bool continuation{false}; QVariant group; int source_row{-1}; };
     std::atomic_bool cancelled{false};
     quint64 generation{0}, source_revision{0}, base_version{0};
     int next_row{-1}, first_row{0};
@@ -182,6 +226,8 @@ struct MonospaceOutputModel::Snapshot {
     std::shared_ptr<const Rows> previous;
     Diff diff{};
     Rows rows;
+    //! Group value per captured source row, for entry bounds.
+    QHash<int, QVariant> entry_keys;
 };
 
 struct MonospaceOutputModel::Search {
@@ -303,6 +349,9 @@ QVariant MonospaceOutputModel::data(const QModelIndex& index, int role) const
     switch (role) {
     case ContentRole: return row.content;
     case PlainContentRole: return row.plain;
+    case EntryFirstRole: return row.entry_first;
+    case EntryLastRole: return row.entry_last;
+    case SourceRowRole: return row.source_row;
     case LeftRole: return row.left;
     case RightRole: return row.right;
     case CategoryRole: return row.category;
@@ -311,7 +360,7 @@ QVariant MonospaceOutputModel::data(const QModelIndex& index, int role) const
 }
 QHash<int, QByteArray> MonospaceOutputModel::roleNames() const
 {
-    return {{ContentRole, "content"}, {PlainContentRole, "plainContent"}, {LeftRole, "leftText"}, {RightRole, "rightText"}, {CategoryRole, "category"}};
+    return {{ContentRole, "content"}, {PlainContentRole, "plainContent"}, {LeftRole, "leftText"}, {RightRole, "rightText"}, {CategoryRole, "category"}, {EntryFirstRole, "entryFirst"}, {EntryLastRole, "entryLast"}, {SourceRowRole, "sourceRow"}};
 }
 
 void MonospaceOutputModel::setSourceModel(QAbstractItemModel* source)
@@ -336,6 +385,7 @@ OUTPUT_ROLE_SETTER(setContentRole, m_content_role)
 OUTPUT_ROLE_SETTER(setLeftRole, m_left_role)
 OUTPUT_ROLE_SETTER(setRightRole, m_right_role)
 OUTPUT_ROLE_SETTER(setCategoryRole, m_category_role)
+OUTPUT_ROLE_SETTER(setGroupRole, m_group_role)
 #undef OUTPUT_ROLE_SETTER
 void MonospaceOutputModel::setRichText(bool rich) { if (m_rich == rich) return; m_rich = rich; ++m_source_revision; refresh(); Q_EMIT sourceModelChanged(); }
 void MonospaceOutputModel::setActive(bool active)
@@ -392,9 +442,10 @@ void MonospaceOutputModel::captureNext(const std::shared_ptr<Snapshot>& snapshot
     const auto roles = m_source ? m_source->roleNames() : QHash<int, QByteArray>{};
     const auto role = [&](const QString& name) { return name.isEmpty() ? -1 : roles.key(name.toUtf8(), -1); };
     const int continuation_role = role(QStringLiteral("continuation"));
-    const int text_role = role(m_content_role), left_role = role(m_left_role), right_role = role(m_right_role), category_role = role(m_category_role);
+    const int text_role = role(m_content_role), left_role = role(m_left_role), right_role = role(m_right_role), category_role = role(m_category_role), group_role = role(m_group_role);
     for (int i = 0; m_source && i < CAPTURE_ROWS && captured < CAPTURE_CHARS && snapshot->next_row >= snapshot->first_row; ++i) {
-        const auto index = m_source->index(snapshot->next_row--, 0);
+        const int source_row = snapshot->next_row--;
+        const auto index = m_source->index(source_row, 0);
         const auto original = m_source->data(index, text_role).toString();
         auto text = original.left(SOURCE_ROW_CHARS);
         if (text.size() < original.size()) { text += tr("\n[Long output line omitted beyond viewer limit.]"); snapshot->truncated = true; }
@@ -404,7 +455,8 @@ void MonospaceOutputModel::captureNext(const std::shared_ptr<Snapshot>& snapshot
         input.append({std::move(text), left_role < 0 ? QString{} : m_source->data(index, left_role).toString().left(128),
             right_role < 0 ? QString{} : m_source->data(index, right_role).toString().left(128),
             category_role < 0 ? -1 : m_source->data(index, category_role).toInt(),
-            continuation_role >= 0 && m_source->data(index, continuation_role).toBool()});
+            continuation_role >= 0 && m_source->data(index, continuation_role).toBool(),
+            group_role < 0 ? QVariant{} : m_source->data(index, group_role), source_row});
     }
     const bool final = snapshot->next_row < snapshot->first_row || !m_source;
     const auto shared_state = m_shared;
@@ -412,6 +464,9 @@ void MonospaceOutputModel::captureNext(const std::shared_ptr<Snapshot>& snapshot
     const auto accepted = SubmitOutput(m_services, [snapshot, input = std::move(input), final] {
         if (snapshot->cancelled) return false;
         for (const auto& source : input) {
+            // A request and its reply are separate entries; 0 or no value groups nothing.
+            if (const auto key = source.group.toString(); !key.isEmpty() && key != QLatin1String("0"))
+                snapshot->entry_keys.insert(source.source_row, QStringLiteral("%1:%2").arg(key).arg(source.category));
             std::optional<QTextDocument> document; // Only rich text needs a document.
             QString plain = source.text;
             if (snapshot->rich) { document.emplace(); document->setHtml(source.text); plain = document->toPlainText(); }
@@ -429,7 +484,7 @@ void MonospaceOutputModel::captureNext(const std::shared_ptr<Snapshot>& snapshot
                 if (snapshot->bytes + bytes > SNAPSHOT_BYTES || snapshot->rows.size() + chunks.size() >= OUTPUT_ROWS) { snapshot->truncated = true; break; }
                 snapshot->bytes += bytes;
                 chunks.append({std::move(content), text, start == 0 ? source.left : QString{}, start == 0 ? source.right : QString{}, source.category,
-                    start == 0 ? source.continuation : plain[start - 1] != QLatin1Char('\n')});
+                    start == 0 ? source.continuation : plain[start - 1] != QLatin1Char('\n'), -1, -1, source.source_row});
                 start = end + (newline == end ? 1 : 0);
                 if (start == end && end == plain.size()) break;
             } while (start <= plain.size());
@@ -437,6 +492,18 @@ void MonospaceOutputModel::captureNext(const std::shared_ptr<Snapshot>& snapshot
         }
         if (final) {
             std::reverse(snapshot->rows.begin(), snapshot->rows.end());
+            // Entry bounds off the GUI thread. Each source row and each run of
+            // equal group values forms an entry; without a group role, rows
+            // split from one source row still belong together.
+            auto& rows = snapshot->rows;
+            for (int first = 0; first < rows.size();) {
+                int last = first;
+                while (last + 1 < rows.size() && (rows[last + 1].source_row == rows[first].source_row ||
+                        (snapshot->entry_keys.value(rows[last + 1].source_row).isValid() &&
+                         snapshot->entry_keys.value(rows[last + 1].source_row) == snapshot->entry_keys.value(rows[first].source_row)))) ++last;
+                for (int row = first; row <= last; ++row) { rows[row].entry_first = first; rows[row].entry_last = last; }
+                first = last + 1;
+            }
             if (snapshot->previous) snapshot->diff = Diff::compute(*snapshot->previous, snapshot->rows);
             snapshot->previous.reset();
         }
@@ -482,6 +549,19 @@ void MonospaceOutputModel::publish()
             m_busy = false; m_error = update_record->error; m_truncated = update_record->truncated;
             if (m_snapshot && m_snapshot->generation == update_record->generation) m_snapshot.reset();
             if (update_record->rows) {
+                // Appended output keeps the selection; trimmed rows end it.
+                // Decided before the rows change; the old rows are released
+                // here so their disposal stays off the GUI thread.
+                bool keep_selection{true}, shifted{false};
+                {
+                    const auto previous = m_rows;
+                    const auto same_row = [&](int row) {
+                        return row >= 0 && previous && row < previous->size() && row < update_record->rows->size()
+                            && previous->at(row).plain == update_record->rows->at(row).plain && previous->at(row).source_row == update_record->rows->at(row).source_row;
+                    };
+                    keep_selection = !hasSelection() || (same_row(m_anchor_row) && same_row(m_focus_row));
+                    shifted = previous && !previous->isEmpty() && !same_row(0);
+                }
                 const bool diff_valid = update_record->base_version == m_rows_version && bool(m_rows) &&
                     m_visible_start == 0 && m_visible_count == static_cast<int>(m_rows->size());
                 const auto diff = diff_valid ? update_record->diff : Diff{};
@@ -578,6 +658,13 @@ void MonospaceOutputModel::publish()
                     if (!observer || m_closed) return;
                     break;
                 }
+                if (diff.kind != Diff::Kind::Reset && diff.kind != Diff::Kind::Unchanged && diff.moved_first >= 0 &&
+                    diff.moved_last < static_cast<int>(m_rows->size())) {
+                    Q_EMIT dataChanged(index(diff.moved_first), index(diff.moved_last), {EntryFirstRole, EntryLastRole, SourceRowRole});
+                    if (!observer || m_closed) return;
+                }
+                if (shifted) { Q_EMIT rowsShifted(); if (!observer || m_closed) return; }
+                if (!keep_selection) { m_anchor_row = m_focus_row = -1; Q_EMIT selectionChanged(); if (!observer || m_closed) return; }
                 if (count_changed) {
                     Q_EMIT countChanged(); if (!observer || m_closed) return;
                 }
@@ -690,3 +777,75 @@ int MonospaceOutputModel::currentSearchEnd() const { return m_matches && m_match
 void MonospaceOutputModel::setMatchIndex(int index) { m_match_index = index; Q_EMIT currentMatchChanged(); }
 void MonospaceOutputModel::nextSearchResult() { if (searchResultCount()) setMatchIndex((m_match_index + 1) % searchResultCount()); }
 void MonospaceOutputModel::previousSearchResult() { if (searchResultCount()) setMatchIndex((m_match_index + searchResultCount() - 1) % searchResultCount()); }
+
+bool MonospaceOutputModel::hasSelection() const
+{
+    return m_rows && m_anchor_row >= 0 && m_focus_row >= 0 && (m_anchor_row != m_focus_row || m_anchor_position != m_focus_position);
+}
+int MonospaceOutputModel::selectionStartRow() const { return !hasSelection() ? -1 : std::min(m_anchor_row, m_focus_row); }
+int MonospaceOutputModel::selectionEndRow() const { return !hasSelection() ? -1 : std::max(m_anchor_row, m_focus_row); }
+int MonospaceOutputModel::selectionStartPosition() const
+{
+    if (!hasSelection()) return 0;
+    if (m_anchor_row != m_focus_row) return m_anchor_row < m_focus_row ? m_anchor_position : m_focus_position;
+    return std::min(m_anchor_position, m_focus_position);
+}
+int MonospaceOutputModel::selectionEndPosition() const
+{
+    if (!hasSelection()) return 0;
+    if (m_anchor_row != m_focus_row) return m_anchor_row < m_focus_row ? m_focus_position : m_anchor_position;
+    return std::max(m_anchor_position, m_focus_position);
+}
+void MonospaceOutputModel::select(int anchor_row, int anchor_position, int focus_row, int focus_position)
+{
+    if (!m_rows || m_rows->isEmpty()) { clearSelection(); return; }
+    const int last = m_rows->size() - 1;
+    const auto bound = [&](int row, int position) {
+        row = std::clamp(row, 0, last);
+        return std::pair{row, std::clamp(position, 0, int(m_rows->at(row).plain.size()))};
+    };
+    const auto [ar, ap] = bound(anchor_row, anchor_position);
+    const auto [fr, fp] = bound(focus_row, focus_position);
+    if (ar == m_anchor_row && ap == m_anchor_position && fr == m_focus_row && fp == m_focus_position) return;
+    m_anchor_row = ar; m_anchor_position = ap; m_focus_row = fr; m_focus_position = fp;
+    Q_EMIT selectionChanged();
+}
+void MonospaceOutputModel::selectRows(int first_row, int last_row)
+{
+    if (!m_rows || m_rows->isEmpty()) return;
+    last_row = std::clamp(last_row, 0, int(m_rows->size()) - 1);
+    select(first_row, 0, last_row, m_rows->at(last_row).plain.size());
+}
+void MonospaceOutputModel::clearSelection()
+{
+    if (m_anchor_row < 0 && m_focus_row < 0) return;
+    m_anchor_row = m_focus_row = -1; m_anchor_position = m_focus_position = 0;
+    Q_EMIT selectionChanged();
+}
+void MonospaceOutputModel::copySelection()
+{
+    if (m_closed || !m_active || !hasSelection()) { Q_EMIT copyFinished(false); return; }
+    const auto shared_state = m_shared;
+    const auto generation = m_generation;
+    const int first = selectionStartRow(), last = selectionEndRow(), start = selectionStartPosition(), end = selectionEndPosition();
+    const auto submitted = SubmitOutput(m_services, [rows = m_rows, first, last, start, end] {
+        QString text;
+        for (int row = first; row <= last && row < rows->size(); ++row) {
+            const auto& value = rows->at(row);
+            if (row > first && !value.continuation) text += QLatin1Char('\n');
+            const int from = row == first ? start : 0;
+            const int to = row == last ? end : value.plain.size();
+            text += value.plain.mid(from, std::max(0, to - from));
+        }
+        return std::make_shared<const QString>(std::move(text));
+    }, [shared_state, generation](std::shared_ptr<const QString> text) { shared_state->publishCopy({generation, std::move(text)}); },
+    [shared_state, generation](std::exception_ptr) { shared_state->publishCopy({generation, {}}); });
+    if (!submitted) Q_EMIT copyFinished(false);
+}
+QVariantMap MonospaceOutputModel::rowInfo(int row) const
+{
+    if (!m_rows || row < 0 || row >= m_rows->size()) return {};
+    const auto& value = m_rows->at(row);
+    return {{QStringLiteral("entryFirst"), value.entry_first}, {QStringLiteral("entryLast"), value.entry_last},
+            {QStringLiteral("sourceRow"), value.source_row}};
+}

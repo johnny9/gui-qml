@@ -49,6 +49,8 @@ QVariant RpcOutputListModel::data(const QModelIndex& index, int role) const
     case GenerationRole: return QVariant::fromValue(r.generation);
     case WalletContextRole: return r.context.target == RpcCommandContext::Target::Wallet;
     case WalletNameRole: return r.context.wallet_name;
+    case CommandRole: return r.command;
+    case RedactedRole: return r.redacted;
     }
     return {};
 }
@@ -64,7 +66,18 @@ QHash<int, QByteArray> RpcOutputListModel::roleNames() const
         {GenerationRole, "generation"},
         {WalletContextRole, "walletContext"},
         {WalletNameRole, "walletName"},
+        {CommandRole, "command"},
+        {RedactedRole, "redacted"},
     };
+}
+
+QVariantMap RpcOutputListModel::entry(int row) const
+{
+    if (row < 0 || row >= m_rows.size()) return {};
+    const Row& r = m_rows.at(row);
+    return {{QStringLiteral("commandId"), QVariant::fromValue(r.command_id)}, {QStringLiteral("command"), r.command},
+        {QStringLiteral("redacted"), r.redacted}, {QStringLiteral("walletContext"), r.context.target == RpcCommandContext::Target::Wallet},
+        {QStringLiteral("walletName"), r.context.wallet_name}};
 }
 
 void RpcOutputListModel::appendRows(const Batch& rows, int offset, int count)
@@ -87,8 +100,18 @@ void RpcOutputListModel::appendRows(const Batch& rows, int offset, int count)
     std::reverse(bounded.begin(), bounded.end());
     count = bounded.size();
     if (!count) return;
+    // A cut oversized block keeps its newest rows; stamp the first kept one.
+    if (bounded.front().timestamp.isEmpty()) bounded.front().timestamp = rows[offset].timestamp.left(32);
     int remove{0};
     while (remove < m_rows.size() && (m_rows.size() - remove + count > kMaxRows || m_characters + incoming > kMaxCharacters)) {
+        m_characters -= m_rows[remove++].contentHtml.size();
+    }
+    // Drop whole entries: never leave the tail of a reply without its start.
+    // A stamped row starts an entry, as does a different command.
+    const auto starts_entry = [&](int row) {
+        return !m_rows[row].timestamp.isEmpty() || m_rows[row].command_id != m_rows[row - 1].command_id;
+    };
+    while (remove > 0 && remove < m_rows.size() && !starts_entry(remove)) {
         m_characters -= m_rows[remove++].contentHtml.size();
     }
     if (remove) {
@@ -508,9 +531,15 @@ bool RpcConsoleModel::submitCommandForContext(const QString& command, const RpcC
         [shared_state, pending, node, command, context, key_color, stop, context_changed, command_id, generation] {
             RpcCommandResult result_fact{command_id, generation, context};
             const auto time = QDateTime::currentDateTime().toString("hh:mm:ss");
-            const auto publish = [&](int category, const QString& text, QString history = {}) {
+            const auto publish = [&](int category, const QString& text, QString history = {}, const QString& rerun = {}, bool redacted = false) {
                 const auto html = category == CMD_REPLY ? FormatJsonReply(text.toStdString(), key_color) : EscapeAndConvertWhitespace(text);
-                shared_state->publish({SplitRows(time, category, html, command_id, generation, context), std::move(history), {}, {}, 0, command_id, generation, context});
+                auto rows = SplitRows(time, category, html, command_id, generation, context);
+                if (!rerun.isEmpty() || redacted) {
+                    auto marked = std::make_shared<RpcOutputListModel::Batch>(*rows);
+                    for (auto& row : *marked) { row.command = rerun; row.redacted = redacted; }
+                    rows = std::move(marked);
+                }
+                shared_state->publish({std::move(rows), std::move(history), {}, {}, 0, command_id, generation, context});
             };
             const auto trimmed = command.trimmed();
             const auto executable = trimmed.toStdString() + "\n";
@@ -524,7 +553,10 @@ bool RpcConsoleModel::submitCommandForContext(const QString& command, const RpcC
                 // on the worker. History retains a bounded, explicitly clipped
                 // representation while the original RPC request stays intact.
                 auto history = QString::fromStdString(prepared->filtered()).trimmed();
+                // Only an echo identical to the request can be run again.
+                const bool redacted{history != trimmed};
                 if (history.size() > 4096) history = history.left(4096) + QStringLiteral(" ") + tr("[history truncated]");
+                const QString rerun{!redacted && history.size() <= 4096 ? history : QString{}};
                 if (!stop && context_changed) {
                     QString description;
                     if (context.target == RpcCommandContext::Target::Node) {
@@ -536,7 +568,7 @@ bool RpcConsoleModel::submitCommandForContext(const QString& command, const RpcC
                     }
                     publish(CMD_REQUEST, description);
                 }
-                publish(CMD_REQUEST, history, stop ? QString{} : history);
+                publish(CMD_REQUEST, history, stop ? QString{} : history, stop ? QString{} : rerun, redacted);
                 if (trimmed.compare(QLatin1String("help-console"), Qt::CaseInsensitive) == 0) {
                     publish(CMD_REPLY, tr("\n"
                                       "This console accepts RPC commands using the standard syntax.\n"

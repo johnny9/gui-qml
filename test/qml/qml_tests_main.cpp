@@ -7345,15 +7345,50 @@ private:
 class MockRpcOutputModel : public QAbstractListModel
 {
     Q_OBJECT
-    Q_PROPERTY(int count READ rowCount CONSTANT)
+    Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
 
 public:
-    int rowCount(const QModelIndex& = {}) const override { return 0; }
-    QVariant data(const QModelIndex&, int) const override { return {}; }
+    struct Line { QString timestamp, content; int category; quint64 command_id; QString command; bool redacted, wallet_context; QString wallet_name; };
+    int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : m_lines.size(); }
+    QVariant data(const QModelIndex& index, int role) const override
+    {
+        if (!index.isValid() || index.row() >= m_lines.size()) return {};
+        const auto& line = m_lines.at(index.row());
+        switch (role) {
+        case Qt::UserRole + 1: return line.timestamp;
+        case Qt::UserRole + 2: return line.content;
+        case Qt::UserRole + 3: return line.category;
+        case Qt::UserRole + 4: return QVariant::fromValue(line.command_id);
+        }
+        return {};
+    }
     QHash<int, QByteArray> roleNames() const override
     {
-        return {{Qt::UserRole + 1, "timestamp"}, {Qt::UserRole + 2, "content"}, {Qt::UserRole + 3, "category"}};
+        return {{Qt::UserRole + 1, "timestamp"}, {Qt::UserRole + 2, "content"}, {Qt::UserRole + 3, "category"}, {Qt::UserRole + 4, "commandId"}};
     }
+    Q_INVOKABLE QVariantMap entry(int row) const
+    {
+        if (row < 0 || row >= m_lines.size()) return {};
+        const auto& line = m_lines.at(row);
+        return {{QStringLiteral("commandId"), QVariant::fromValue(line.command_id)}, {QStringLiteral("command"), line.command},
+            {QStringLiteral("redacted"), line.redacted}, {QStringLiteral("walletContext"), line.wallet_context}, {QStringLiteral("walletName"), line.wallet_name}};
+    }
+    Q_INVOKABLE void appendForTest(const QString& content, int category, quint64 command_id, const QString& command = {}, bool redacted = false,
+                                   bool wallet_context = false, const QString& wallet_name = {})
+    {
+        beginResetModel();
+        m_lines.append({QStringLiteral("00:00:00"), content, category, command_id, command, redacted, wallet_context, wallet_name});
+        endResetModel(); Q_EMIT countChanged();
+    }
+    Q_INVOKABLE void removeFirstForTest(int count)
+    {
+        beginResetModel(); m_lines.remove(0, std::min<qsizetype>(count, m_lines.size())); endResetModel(); Q_EMIT countChanged();
+    }
+    Q_INVOKABLE void clearForTest() { beginResetModel(); m_lines.clear(); endResetModel(); Q_EMIT countChanged(); }
+Q_SIGNALS:
+    void countChanged();
+private:
+    QList<Line> m_lines;
 };
 
 class MockRpcConsoleModel : public QObject
@@ -7362,6 +7397,7 @@ class MockRpcConsoleModel : public QObject
     Q_PROPERTY(int commandCount READ commandCount NOTIFY commandSubmitted)
     Q_PROPERTY(QString lastTarget READ lastTarget NOTIFY commandSubmitted)
     Q_PROPERTY(QString lastWalletName READ lastWalletName NOTIFY commandSubmitted)
+    Q_PROPERTY(QString lastCommand MEMBER m_last_command NOTIFY commandSubmitted)
     Q_PROPERTY(QString completionPrefix MEMBER m_completion_prefix)
     Q_PROPERTY(QStringList completionSuggestions READ completionSuggestions NOTIFY completionChanged)
     Q_PROPERTY(int clearCount READ clearCount NOTIFY outputCleared)
@@ -7387,6 +7423,7 @@ public:
     QObject* outputModel() { return &m_output; }
     Q_INVOKABLE bool submitCommand(const QString&, const QString&) { return false; }
     Q_INVOKABLE bool submitInput(const QString& command, bool wallet, const QString& name, bool available) {
+        m_last_command = command;
         if (command.trimmed() == QLatin1String("stop")) return submitNodeCommand(command);
         if (!available) return false;
         return wallet ? submitWalletCommand(command, name) : submitNodeCommand(command);
@@ -7405,7 +7442,7 @@ Q_SIGNALS:
 private:
     int m_command_count{0}, m_clear_count{0};
     QStringList m_suggestions;
-    QString m_last_target, m_last_wallet_name;
+    QString m_last_target, m_last_wallet_name, m_last_command;
     MockRpcOutputModel m_output;
     QString m_completion_prefix;
     QColor m_request_color;

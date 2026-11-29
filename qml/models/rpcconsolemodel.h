@@ -11,6 +11,7 @@
 #include <qml/snapshotquery.h>
 
 #include <QAbstractListModel>
+#include <QVariantMap>
 #include <QColor>
 #include <QObject>
 #include <QString>
@@ -31,8 +32,12 @@ struct RpcConsoleDrainState;
  *
  * Owned by RpcConsoleModel and exposed to QML via the outputModel property;
  * the MonospaceOutputView in CommandConsole.qml binds to it directly. Rows
- * are capped at kMaxRows — the oldest rows are dropped when the cap is hit,
- * protecting against runaway output from chatty RPCs.
+ * are capped at kMaxRows — the oldest entries are dropped whole when the cap
+ * is hit, protecting against runaway output from chatty RPCs.
+ *
+ * Rows of one submitted command share its command id. The rows echoing a
+ * request also carry the command and whether secrets were redacted from it,
+ * so the view can offer to run it again.
  */
 class RpcOutputListModel : public QAbstractListModel
 {
@@ -49,6 +54,8 @@ public:
         GenerationRole,
         WalletContextRole,
         WalletNameRole,
+        CommandRole,
+        RedactedRole,
     };
 
     static constexpr int kMaxRows = 5000;
@@ -62,6 +69,10 @@ public:
         quint64 command_id{0};
         quint64 generation{0};
         RpcCommandContext context{};
+        //! The request a row echoes, runnable as is; empty for other rows.
+        QString command{};
+        //! Whether the echoed request had secrets redacted, so it cannot be rerun.
+        bool redacted{false};
     };
     using Batch = QList<Row>;
 
@@ -72,6 +83,8 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void appendRows(const Batch& rows, int offset, int count);
+    /** The entry facts of @p row for the view's per-entry actions. */
+    Q_INVOKABLE QVariantMap entry(int row) const;
     std::shared_ptr<const Batch> releaseRows(bool notify = true);
 
 Q_SIGNALS:

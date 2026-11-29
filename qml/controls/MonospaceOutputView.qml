@@ -17,6 +17,31 @@ Item {
     property string leftColumnRole: ""
     property string rightColumnRole: ""
     property string categoryRole: ""
+    //! Source role whose equal values on adjacent rows form one entry.
+    property string groupRole: ""
+    property color hoverColor: Theme.color.surface2
+    //! Keeps the hovered entry while the pointer is over its floating actions.
+    property bool holdHover: false
+    //! The display row under the pointer, or -1. Rows shifting by an update clear it.
+    property int hoveredRow: -1
+    readonly property var hoveredEntry: root.hoveredRow >= 0 ? outputModel.rowInfo(root.hoveredRow) : ({})
+    readonly property int hoverFirst: root.hoveredEntry.entryFirst !== undefined ? root.hoveredEntry.entryFirst : -1
+    readonly property int hoverLast: root.hoveredEntry.entryLast !== undefined ? root.hoveredEntry.entryLast : -1
+    readonly property bool hasSelection: outputModel.hasSelection
+    function copySelection() { outputModel.copySelection() }
+    function selectRows(first, last) { outputModel.selectRows(first, last) }
+    function clearSelection() { outputModel.clearSelection() }
+    function rowInfo(row) { return outputModel.rowInfo(row) }
+    //! Top of display row @p row in view coordinates, if it is instantiated.
+    function rowTop(row) {
+        const item = outputList.itemAtIndex(row)
+        return item ? item.mapToItem(root, 0, 0).y : -1
+    }
+    signal contextMenuRequested(int row, real x, real y)
+    Keys.onPressed: (event) => {
+        if (event.matches(StandardKey.Copy) && root.hasSelection) { root.copySelection(); event.accepted = true }
+        else if (event.matches(StandardKey.SelectAll) && root.count > 0) { outputModel.selectRows(0, root.count - 1); event.accepted = true }
+    }
 
     // ── Style ────────────────────────────────────────────────────────────
 
@@ -100,6 +125,7 @@ Item {
         if (item) item.scheduleSearchSelection()
     }
     signal scrolled(real y)
+    onHoldHoverChanged: if (!holdHover && !selectionArea.containsMouse) hoveredRow = -1
 
     MonospaceOutputModel {
         id: outputModel
@@ -109,6 +135,8 @@ Item {
         leftRole: root.leftColumnRole
         rightRole: root.rightColumnRole
         categoryRole: root.categoryRole
+        groupRole: root.groupRole
+        onRowsShifted: root.hoveredRow = -1
         richText: root.contentTextFormat === Text.RichText
         active: root.visible
         searchText: root.searchText
@@ -161,6 +189,54 @@ Item {
         onMovementEnded: root._followingTail = atYEnd
         onCountChanged: followTail()
         onContentHeightChanged: followTail()
+        // Selects across rows, tracks the hovered entry and opens the context
+        // menu. Wheel events pass through to the list.
+        MouseArea {
+            id: selectionArea
+            objectName: root.objectName.length > 0 ? root.objectName + "_selectionArea" : ""
+            parent: outputList
+            anchors.fill: parent
+            z: 1
+            hoverEnabled: true
+            preventStealing: true
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            cursorShape: Qt.IBeamCursor
+            property bool selecting: false
+            property int anchorRow: -1
+            property int anchorPosition: 0
+            function rowAt(x, y) {
+                const point = mapToItem(outputList.contentItem, x, y)
+                const row = outputList.indexAt(point.x, point.y)
+                if (row >= 0 || outputList.count === 0) return row
+                return point.y < 0 ? 0 : outputList.count - 1
+            }
+            function positionAt(row, x, y) {
+                const item = outputList.itemAtIndex(row) as MonospaceOutputRow
+                if (!item) return 0
+                const point = mapToItem(item.contentEditor, x, y)
+                if (point.y < 0) return 0
+                if (point.y > item.contentEditor.height) return item.contentEditor.length
+                return item.contentEditor.positionAt(point.x, point.y)
+            }
+            onPressed: (mouse) => {
+                root.forceActiveFocus()
+                const row = rowAt(mouse.x, mouse.y)
+                if (mouse.button === Qt.RightButton) { root.contextMenuRequested(row, mouse.x, mouse.y); return }
+                if (row < 0) { outputModel.clearSelection(); return }
+                selecting = true
+                anchorRow = row
+                anchorPosition = positionAt(row, mouse.x, mouse.y)
+                outputModel.select(anchorRow, anchorPosition, anchorRow, anchorPosition)
+            }
+            onPositionChanged: (mouse) => {
+                const row = rowAt(mouse.x, mouse.y)
+                if (!selecting) { root.hoveredRow = row; return }
+                if (row >= 0) outputModel.select(anchorRow, anchorPosition, row, positionAt(row, mouse.x, mouse.y))
+            }
+            onReleased: selecting = false
+            onCanceled: selecting = false
+            onExited: if (!root.holdHover) root.hoveredRow = -1
+        }
         header: Column {
             x: root.horizontalPadding
             width: Math.max(0, outputList.width - root.horizontalPadding * 2)
@@ -209,6 +285,13 @@ Item {
                     viewSelectionColor: root.selectionColor
                     viewTextLineHeight: root.textLineHeight
                     viewSearchRow: outputModel.currentSearchRow
+                    viewSelectionStartRow: outputModel.selectionStartRow
+                    viewSelectionStartPosition: outputModel.selectionStartPosition
+                    viewSelectionEndRow: outputModel.selectionEndRow
+                    viewSelectionEndPosition: outputModel.selectionEndPosition
+                    viewHoverFirst: root.hoverFirst
+                    viewHoverLast: root.hoverLast
+                    viewHoverColor: root.hoverColor
                     viewSearchStart: outputModel.currentSearchStart
                     viewSearchEnd: outputModel.currentSearchEnd
                     onMatchPositionReady: (top, bottom) => root.revealMatch(top, bottom)

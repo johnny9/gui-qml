@@ -5,9 +5,27 @@
 import QtQuick 2.15
 import QtQuick.Layouts 1.15
 
-RowLayout {
+Item {
     id: rowRoot
     signal matchPositionReady(real top, real bottom)
+    // Selection across rows comes from the view's model, in plain-text positions.
+    required property int viewSelectionStartRow
+    required property int viewSelectionStartPosition
+    required property int viewSelectionEndRow
+    required property int viewSelectionEndPosition
+    // The hovered entry, as display rows.
+    required property int viewHoverFirst
+    required property int viewHoverLast
+    required property color viewHoverColor
+    required property int entryFirst
+    required property int entryLast
+    readonly property bool hoveredEntry: rowRoot.viewHoverFirst >= 0 && rowRoot.index >= rowRoot.viewHoverFirst && rowRoot.index <= rowRoot.viewHoverLast
+    readonly property bool selectedRow: rowRoot.viewSelectionStartRow >= 0 && rowRoot.index >= rowRoot.viewSelectionStartRow && rowRoot.index <= rowRoot.viewSelectionEndRow
+    // The columns are top-aligned, so the row is as tall as its tallest
+    // column. Reading the RowLayout's implicitHeight here instead makes Qt 6.2
+    // report a binding loop while the layout resizes the wrapping content.
+    implicitHeight: Math.max(leftColumn.visible ? leftColumn.implicitHeight : 0, contentTextEditor.implicitHeight,
+                             rightColumn.visible ? rightColumn.implicitHeight : 0)
     required property string viewCategoryRole
     required property int viewColumnSpacing
     required property color viewContentColor
@@ -52,7 +70,13 @@ RowLayout {
     readonly property int rowCategory: category
     function scheduleSearchSelection() { selectionTimer.restart() }
     function applySearchSelection() {
-        if (index !== viewSearchRow || viewSearchStart < 0) { contentTextEditor.deselect(); return }
+        // The current search match wins over the drag selection on its row.
+        if (index !== viewSearchRow || viewSearchStart < 0) {
+            if (!selectedRow) { contentTextEditor.deselect(); return }
+            contentTextEditor.select(index === viewSelectionStartRow ? viewSelectionStartPosition : 0,
+                                     index === viewSelectionEndRow ? viewSelectionEndPosition : contentTextEditor.length)
+            return
+        }
         contentTextEditor.select(viewSearchStart, viewSearchEnd)
         const startRect = contentTextEditor.positionToRectangle(viewSearchStart)
         const endRect = contentTextEditor.positionToRectangle(Math.max(viewSearchStart, viewSearchEnd - 1))
@@ -63,6 +87,10 @@ RowLayout {
     onViewSearchStartChanged: scheduleSearchSelection()
     onViewSearchEndChanged: scheduleSearchSelection()
     onIndexChanged: scheduleSearchSelection()
+    onViewSelectionStartRowChanged: scheduleSearchSelection()
+    onViewSelectionStartPositionChanged: scheduleSearchSelection()
+    onViewSelectionEndRowChanged: scheduleSearchSelection()
+    onViewSelectionEndPositionChanged: scheduleSearchSelection()
     Component.onCompleted: scheduleSearchSelection()
     ListView.onReused: scheduleSearchSelection()
     Timer { id: selectionTimer; interval: 0; repeat: false; onTriggered: rowRoot.applySearchSelection() }
@@ -88,13 +116,28 @@ RowLayout {
     property alias contentEditor: contentTextEditor
 
     objectName: rowRoot.viewObjectName.length > 0 ? rowRoot.viewObjectName + "_row_" + index : ""
-    spacing: rowRoot.viewColumnSpacing
 
     Accessible.role: Accessible.ListItem
     Accessible.name: plainContent
 
+    Rectangle {
+        objectName: rowRoot.viewObjectName.length > 0 ? rowRoot.viewObjectName + "_hover_" + rowRoot.index : ""
+        anchors.fill: parent
+        anchors.topMargin: -1
+        anchors.bottomMargin: -1
+        visible: rowRoot.hoveredEntry
+        color: rowRoot.viewHoverColor
+    }
+
+    RowLayout {
+    id: rowLayout
+    anchors.left: parent.left
+    anchors.right: parent.right
+    spacing: rowRoot.viewColumnSpacing
+
     // Left column (optional)
     Text {
+        id: leftColumn
         objectName: rowRoot.viewObjectName.length > 0 ? rowRoot.viewObjectName + "_left_" + rowRoot.index : ""
         visible: rowRoot.viewLeftColumnRole !== ""
         text: rowRoot.leftText
@@ -118,8 +161,9 @@ RowLayout {
         onTextChanged: rowRoot.scheduleSearchSelection()
         onWidthChanged: if (rowRoot.index === rowRoot.viewSearchRow) rowRoot.scheduleSearchSelection()
         readOnly: true
-        selectByMouse: true
-        persistentSelection: rowRoot.viewSearchText.length > 0
+        // The view selects across rows; a row never starts its own selection.
+        selectByMouse: false
+        persistentSelection: true
         textFormat: rowRoot.viewContentTextFormat
         wrapMode: Text.WrapAnywhere
         font.family: rowRoot.viewFontFamily
@@ -136,6 +180,7 @@ RowLayout {
 
     // Right column (optional)
     Text {
+        id: rightColumn
         objectName: rowRoot.viewObjectName.length > 0 ? rowRoot.viewObjectName + "_right_" + rowRoot.index : ""
         visible: rowRoot.viewRightColumnRole !== ""
         text: rowRoot.rightText
@@ -150,4 +195,5 @@ RowLayout {
         horizontalAlignment: Text.AlignRight
         wrapMode: Text.NoWrap
     }
+}
 }

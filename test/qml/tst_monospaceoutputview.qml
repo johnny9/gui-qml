@@ -65,11 +65,37 @@ TestCase {
         }
     }
 
+    Component { id: copySpyComponent; SignalSpy { signalName: "copyFinished" } }
+
     function createOutput() {
         const output = createTemporaryObject(outputComponent, testWindow.contentItem)
         verify(output !== null)
         tryCompare(output, "count", 3)
         return output
+    }
+
+    // Dragging selects across rows; Copy joins them in order (#933).
+    function test_drag_selects_across_rows_and_copies() {
+        const output = createOutput()
+        const area = findChild(output, "searchOutput_selectionArea")
+        const first = findChild(output, "searchOutput_content_0")
+        const last = findChild(output, "searchOutput_content_2")
+        verify(area !== null && first !== null && last !== null)
+        const start = first.mapToItem(area, 1, first.height / 2)
+        const end = last.mapToItem(area, last.width - 1, last.height / 2)
+        mousePress(area, start.x, start.y)
+        mouseMove(area, end.x, end.y)
+        mouseRelease(area, end.x, end.y)
+        verify(output.hasSelection)
+        // Rows apply the selection on their next turn.
+        tryVerify(() => first.selectedText.length > 0)
+        tryVerify(() => last.selectedText.length > 0)
+        const copied = createTemporaryObject(copySpyComponent, testWindow.contentItem, {target: output})
+        output.copySelection()
+        tryCompare(copied, "count", 1)
+        compare(copied.signalArguments[0][0], true)
+        output.clearSelection()
+        verify(!output.hasSelection)
     }
 
     function test_search_highlights_and_cycles_without_filtering() {

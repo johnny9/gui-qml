@@ -14,6 +14,8 @@
 #include <QThread>
 #include <QtTest/QtTest>
 
+#include <algorithm>
+
 #include <atomic>
 
 namespace {
@@ -41,6 +43,23 @@ public:
         }
     }
     QHash<int, QByteArray> roleNames() const override { return {{Text, "body"}, {Left, "left"}, {Right, "right"}, {Category, "category"}}; }
+};
+// Rows with a group value, like console output carrying command ids.
+class GroupSource final : public QAbstractListModel {
+public:
+    struct Line { QString text; quint64 group; int category; };
+    QList<Line> lines;
+    void replace(QList<Line> values) { beginResetModel(); lines = std::move(values); endResetModel(); }
+    int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : lines.size(); }
+    QVariant data(const QModelIndex& index, int role) const override {
+        if (!index.isValid()) return {};
+        const auto& line = lines.at(index.row());
+        if (role == Qt::UserRole) return line.text;
+        if (role == Qt::UserRole + 1) return QVariant::fromValue(line.group);
+        if (role == Qt::UserRole + 2) return line.category;
+        return {};
+    }
+    QHash<int, QByteArray> roleNames() const override { return {{Qt::UserRole, "content"}, {Qt::UserRole + 1, "commandId"}, {Qt::UserRole + 2, "category"}}; }
 };
 struct AffinityTrace {
     QThread* gui{QThread::currentThread()};
@@ -169,7 +188,8 @@ private Q_SLOTS:
         QCOMPARE(source_changed.size(), 5);
         const QHash<int, QByteArray> expected_roles{{MonospaceOutputModel::ContentRole, "content"},
             {MonospaceOutputModel::PlainContentRole, "plainContent"}, {MonospaceOutputModel::LeftRole, "leftText"},
-            {MonospaceOutputModel::RightRole, "rightText"}, {MonospaceOutputModel::CategoryRole, "category"}};
+            {MonospaceOutputModel::RightRole, "rightText"}, {MonospaceOutputModel::CategoryRole, "category"},
+            {MonospaceOutputModel::EntryFirstRole, "entryFirst"}, {MonospaceOutputModel::EntryLastRole, "entryLast"}, {MonospaceOutputModel::SourceRowRole, "sourceRow"}};
         QCOMPARE(model.roleNames(), expected_roles);
         QCoreApplication::processEvents();
         QCOMPARE(model.rowCount(), 0);
@@ -201,6 +221,104 @@ private Q_SLOTS:
         QTest::newRow("search-queued") << 4;
     }
 
+    // Entries group adjacent rows of one command and category, off the GUI
+    // thread; a request and its reply are separate entries (#933).
+    void entriesGroupRowsOfOneCommandAndCategory()
+    {
+        Callbacks ports;
+        GroupSource source;
+        source.lines = {{QStringLiteral("welcome"), 0, 1}, {QStringLiteral("getinfo"), 7, 0}, {QStringLiteral("{"), 7, 1},
+            {QStringLiteral("  \"a\": 1"), 7, 1}, {QStringLiteral("}"), 7, 1}, {QStringLiteral("other"), 8, 1}};
+        MonospaceOutputModel model;
+        model.setServices(ports.services()); model.setGroupRole(QStringLiteral("commandId")); model.setCategoryRole(QStringLiteral("category"));
+        model.setSourceModel(&source);
+        const auto cleanup = qScopeGuard([&] { model.close(); ports.settle(); ports.services()->retryCleanups(); });
+        QCoreApplication::processEvents(); ports.settle();
+        QCOMPARE(model.rowCount(), 6);
+        const auto bounds = [&](int row) { const auto info = model.rowInfo(row); return std::pair{info.value("entryFirst").toInt(), info.value("entryLast").toInt()}; };
+        QCOMPARE(bounds(0), (std::pair{0, 0}));
+        QCOMPARE(bounds(1), (std::pair{1, 1}));
+        QCOMPARE(bounds(3), (std::pair{2, 4}));
+        QCOMPARE(bounds(5), (std::pair{5, 5}));
+        QCOMPARE(model.rowInfo(3).value("sourceRow").toInt(), 3);
+        QVERIFY(model.rowInfo(99).isEmpty());
+    }
+    // Rows that keep their text but move, by a trimmed head or a longer
+    // entry, update their positions without a reset (#933 with #1142's diff).
+    void movedRowsUpdateTheirPositionsWithoutReset()
+    {
+        Callbacks ports;
+        GroupSource source;
+        source.lines = {{QStringLiteral("welcome"), 0, 1}, {QStringLiteral("getinfo"), 7, 0}, {QStringLiteral("{"), 7, 1}};
+        MonospaceOutputModel model;
+        model.setServices(ports.services()); model.setGroupRole(QStringLiteral("commandId")); model.setCategoryRole(QStringLiteral("category"));
+        model.setSourceModel(&source);
+        const auto cleanup = qScopeGuard([&] { model.close(); ports.settle(); ports.services()->retryCleanups(); });
+        QCoreApplication::processEvents(); ports.settle();
+        QCOMPARE(model.rowCount(), 3);
+        QSignalSpy resets{&model, &QAbstractItemModel::modelAboutToBeReset};
+        QSignalSpy changed{&model, &QAbstractItemModel::dataChanged};
+        const auto info = [&](int row, const char* key) { return model.rowInfo(row).value(QString::fromLatin1(key)).toInt(); };
+
+        // The reply grows: its first row keeps its text but its entry now ends later.
+        source.replace({{QStringLiteral("welcome"), 0, 1}, {QStringLiteral("getinfo"), 7, 0}, {QStringLiteral("{"), 7, 1}, {QStringLiteral("}"), 7, 1}});
+        QCoreApplication::processEvents(); ports.settle();
+        QCOMPARE(model.rowCount(), 4);
+        QCOMPARE(resets.size(), 0);
+        QCOMPARE(info(2, "entryLast"), 3);
+        QCOMPARE(model.data(model.index(2, 0), MonospaceOutputModel::EntryLastRole).toInt(), 3);
+        QVERIFY(std::ranges::any_of(changed, [](const QList<QVariant>& args) {
+            return args.at(0).toModelIndex().row() <= 2 && args.at(1).toModelIndex().row() >= 2 &&
+                   args.at(2).value<QList<int>>().contains(MonospaceOutputModel::EntryLastRole);
+        }));
+
+        // The head is trimmed: the kept rows move up and take their new source rows.
+        changed.clear();
+        QPersistentModelIndex reply{model.index(3, 0)};
+        source.replace({{QStringLiteral("getinfo"), 7, 0}, {QStringLiteral("{"), 7, 1}, {QStringLiteral("}"), 7, 1}, {QStringLiteral("other"), 8, 1}});
+        QCoreApplication::processEvents(); ports.settle();
+        QCOMPARE(model.rowCount(), 4);
+        QCOMPARE(resets.size(), 0);
+        QVERIFY(reply.isValid()); QCOMPARE(reply.row(), 2);
+        for (int row = 0; row < 4; ++row) QCOMPARE(model.data(model.index(row, 0), MonospaceOutputModel::SourceRowRole).toInt(), row);
+        QCOMPARE(info(2, "entryFirst"), 1); QCOMPARE(info(2, "entryLast"), 2);
+        QCOMPARE(model.data(reply, MonospaceOutputModel::EntryFirstRole).toInt(), 1);
+        QVERIFY(!changed.isEmpty());
+    }
+
+    // Selection spans rows and copies off the GUI thread; appended output
+    // keeps it, while trimmed rows end it and report the shift (#933).
+    void selectionCopiesAcrossRowsAndFollowsUpdates()
+    {
+        Callbacks ports;
+        Source source; source.lines = {QStringLiteral("alpha"), QStringLiteral("beta"), QStringLiteral("gamma")};
+        MonospaceOutputModel model;
+        model.setServices(ports.services()); model.setSourceModel(&source);
+        const auto cleanup = qScopeGuard([&] { model.close(); ports.settle(); ports.services()->retryCleanups(); });
+        QCoreApplication::processEvents(); ports.settle();
+        QCOMPARE(model.rowCount(), 3);
+        QSignalSpy selection(&model, &MonospaceOutputModel::selectionChanged);
+        model.select(2, 2, 0, 3); // A backwards drag is normalized.
+        QVERIFY(model.hasSelection());
+        QCOMPARE(model.selectionStartRow(), 0); QCOMPARE(model.selectionStartPosition(), 3);
+        QCOMPARE(model.selectionEndRow(), 2); QCOMPARE(model.selectionEndPosition(), 2);
+        QSignalSpy copied(&model, &MonospaceOutputModel::copyFinished);
+        QGuiApplication::clipboard()->setText(QStringLiteral("before"));
+        model.copySelection(); ports.settle();
+        QTRY_COMPARE(copied.size(), 1);
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("ha\nbeta\nga"));
+        QSignalSpy shifted(&model, &MonospaceOutputModel::rowsShifted);
+        source.replace({QStringLiteral("alpha"), QStringLiteral("beta"), QStringLiteral("gamma"), QStringLiteral("delta")});
+        QCoreApplication::processEvents(); ports.settle();
+        QCOMPARE(model.rowCount(), 4);
+        QVERIFY(model.hasSelection()); QCOMPARE(shifted.size(), 0);
+        source.replace({QStringLiteral("beta"), QStringLiteral("gamma"), QStringLiteral("delta")});
+        QCoreApplication::processEvents(); ports.settle();
+        QCOMPARE(model.rowCount(), 3);
+        QVERIFY(!model.hasSelection()); QCOMPARE(shifted.size(), 1);
+        model.selectRows(1, 2); QCOMPARE(model.selectionStartPosition(), 0); QCOMPARE(model.selectionEndPosition(), 5);
+        model.clearSelection(); QVERIFY(!model.hasSelection());
+    }
     void deactivateAtHeldBoundary()
     {
         QFETCH(int, stage);
@@ -497,6 +615,12 @@ private Q_SLOTS:
         QVERIFY(keep_line3.isValid());
         QCOMPARE(keep_line3.row(), 1);
         QCOMPARE(model.data(keep_line3, MonospaceOutputModel::PlainContentRole).toString(), QStringLiteral("line 3"));
+        // The kept rows moved, so only their positions change (#933).
+        QCOMPARE(data_changed.size(), 1);
+        QCOMPARE(data_changed.at(0).at(2).value<QList<int>>(), (QList<int>{MonospaceOutputModel::EntryFirstRole,
+            MonospaceOutputModel::EntryLastRole, MonospaceOutputModel::SourceRowRole}));
+        QCOMPARE(model.data(keep_line3, MonospaceOutputModel::SourceRowRole).toInt(), 1);
+        data_changed.clear();
 
         // 3. In-place edit of tail row: dataChanged only, zero reset.
         source.replace({QStringLiteral("line 2"), QStringLiteral("line 3"), QStringLiteral("line 4"),

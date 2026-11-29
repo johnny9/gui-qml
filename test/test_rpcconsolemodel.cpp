@@ -292,6 +292,8 @@ private Q_SLOTS:
     void acceptedRpcDeliversOnUtilityAfterExecutorCloses();
     void unavailableWalletNeverUsesNodeEndpoint();
     void unavailableInputKeepsIndependentStop();
+    void outputCapDropsWholeEntries();
+    void requestRowsCarryTheRunnableCommand();
     void publicOutputAppendCannotExceedBudgets();
     void outputTruncatedWhenResultTooLong();
     void jsonReplyKeyColoringSkipsStringsContainingColons();
@@ -1059,6 +1061,35 @@ void RpcConsoleModelTests::unavailableInputKeepsIndependentStop()
     env.publishAll();
 }
 
+// The cap drops whole entries, never the start of a reply without its end,
+// and a cut oversized block keeps its timestamp on the first kept row (#933).
+void RpcConsoleModelTests::outputCapDropsWholeEntries()
+{
+    RpcOutputListModel out;
+    const auto entry = [](const QString& time, quint64 id, int rows) {
+        RpcOutputListModel::Batch batch;
+        for (int i = 0; i < rows; ++i) batch.append({i == 0 ? time : QString{}, QStringLiteral("r%1-%2").arg(id).arg(i), RpcConsoleModel::CMD_REPLY, false, id});
+        return batch;
+    };
+    const auto first = entry(QStringLiteral("00:00:01"), 1, 3);
+    out.appendRows(first, 0, first.size());
+    const auto second = entry(QStringLiteral("00:00:02"), 2, RpcOutputListModel::kMaxRows - 4);
+    out.appendRows(second, 0, second.size());
+    QCOMPARE(out.rowCount(), RpcOutputListModel::kMaxRows - 1);
+    // Two more rows only need two removed, but entry 1 goes whole.
+    const auto third = entry(QStringLiteral("00:00:03"), 3, 2);
+    out.appendRows(third, 0, third.size());
+    QCOMPARE(out.rowCount(), RpcOutputListModel::kMaxRows - 4 + 2);
+    QCOMPARE(out.data(out.index(0), RpcOutputListModel::CommandIdRole).toULongLong(), quint64{2});
+    QCOMPARE(out.data(out.index(0), RpcOutputListModel::TimestampRole).toString(), QStringLiteral("00:00:02"));
+
+    RpcOutputListModel cut;
+    const auto huge = entry(QStringLiteral("00:00:04"), 4, RpcOutputListModel::kMaxRows + 10);
+    cut.appendRows(huge, 0, huge.size());
+    QCOMPARE(cut.rowCount(), RpcOutputListModel::kMaxRows);
+    QCOMPARE(cut.data(cut.index(0), RpcOutputListModel::TimestampRole).toString(), QStringLiteral("00:00:04"));
+}
+
 void RpcConsoleModelTests::publicOutputAppendCannotExceedBudgets()
 {
     RpcOutputListModel out;
@@ -1321,6 +1352,37 @@ void RpcConsoleModelTests::secretRequestsAreNotRetained()
     QCOMPARE(model.browseHistory(-1, pending), pending);
     QVERIFY(requests_safe); QVERIFY(history_safe);
     QCOMPARE(recalled, method + QString::fromUtf8("(…)"));
+}
+
+// Request rows carry the command for Run again only when nothing was
+// redacted from it; a redacted request never offers its secret back (#933).
+void RpcConsoleModelTests::requestRowsCarryTheRunnableCommand()
+{
+    class ReplyNode final : public RpcTestStubNode {
+    public:
+        UniValue executeRpc(const std::string&, const UniValue&, const std::string&) override { return UniValue("reply"); }
+    } node;
+    RpcConsoleModel model{node};
+    const auto requests = [&] {
+        QList<QVariantMap> facts;
+        auto* out = model.outputModel();
+        const int category = roleForName(out, "category");
+        for (int i = 0; i < out->rowCount(); ++i)
+            if (out->data(out->index(i, 0), category).toInt() == RpcConsoleModel::CMD_REQUEST) facts.append(out->entry(i));
+        return facts;
+    };
+    QVERIFY(model.submitNodeCommand(QStringLiteral("getblockcount")));
+    QTRY_VERIFY(!model.executing());
+    auto facts = requests();
+    QVERIFY(!facts.isEmpty());
+    QCOMPARE(facts.last().value("command").toString(), QStringLiteral("getblockcount"));
+    QCOMPARE(facts.last().value("redacted").toBool(), false);
+    QVERIFY(model.submitNodeCommand(QStringLiteral("walletpassphrase unique-rpc-secret-92 10")));
+    QTRY_VERIFY(!model.executing());
+    facts = requests();
+    QVERIFY(facts.last().value("command").toString().isEmpty());
+    QCOMPARE(facts.last().value("redacted").toBool(), true);
+    for (const auto& fact : facts) QVERIFY(!fact.value("command").toString().contains("unique-rpc-secret-92"));
 }
 
 void RpcConsoleModelTests::argumentConversionDiagnosticsFollowRequestRedaction_data()
