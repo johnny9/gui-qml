@@ -33,6 +33,12 @@ struct BlockClockDial::Input {
     qreal pen{0}, current{0}, angle{0};
     quint64 revision{0}, epoch{0};
     bool normalized{true}, colors_ready{false};
+    // Layered mode draws the last twelve hours, [current - 1, reveal_end], on
+    // a fixed ring instead of coalesced segments since the period start.
+    bool layered{false}, dimmed{false};
+    QRectF layered_bounds;
+    qreal layered_pen{0}, reveal_end{0};
+    QColor progress_color, dimmed_color;
 };
 // Only the latest input is rendered: the query coalesces requests, so at most
 // the displayed frame and the one being drawn exist.
@@ -128,6 +134,50 @@ void ValidateRenderInput(const Input& input)
         !std::isfinite(input.current) || !std::isfinite(input.angle) || input.pen < 0)
         throw std::invalid_argument("Invalid dial geometry");
 }
+// Layered mode: one arc per block interval in the last twelve hours, newest
+// confirmation colors first. Runs with the overlay off the GUI thread, since it
+// visits every block.
+template <typename Input>
+void PaintLayeredBlocks(QPainter* painter, const Input& input, const QList<qreal>& blocks)
+{
+    const qreal current{input.current};
+    const qreal visible_end{input.reveal_end};
+    const qreal window_start{current - 1.0};
+    // Leave a gap at both ends so neighbouring blocks stay distinct. Short
+    // intervals get a smaller gap so they still show.
+    constexpr qreal max_half_gap{0.6 / 360.0};
+    // Narrower intervals join the newer arc, so the newest block keeps its
+    // colour. The floor keeps the rounded drawArc span above zero.
+    const qreal min_interval{qMax(1.0 / (M_PI * input.layered_bounds.width()), 2.0 / (360 * 16))};
+    QPen pen;
+    pen.setWidthF(input.layered_pen);
+    pen.setCapStyle(Qt::FlatCap);
+    // Walk from the newest block. The oldest block's predecessor is outside
+    // the window, so its arc starts at the window start.
+    for (qsizetype i{blocks.size() - 1}; i >= 0;) {
+        const qreal block_end{qMax(blocks.at(i), window_start)};
+        qsizetype previous{i - 1};
+        while (previous >= 0 && block_end - qMax(blocks.at(previous), window_start) < min_interval) --previous;
+        const qreal interval_start{previous >= 0 ? qMax(blocks.at(previous), window_start) : window_start};
+        const qsizetype age{blocks.size() - 1 - i};
+        i = previous;
+        if (block_end - interval_start < min_interval || interval_start >= visible_end) continue;
+        const qreal interval_end{qMin(block_end, visible_end)};
+        const qreal half_gap{qMin(max_half_gap, (interval_end - interval_start) / 4)};
+        const qreal start{interval_start + half_gap};
+        const qreal end{interval_end - half_gap};
+        if (end <= start) continue;
+        if (input.dimmed) {
+            pen.setColor(input.dimmed_color);
+        } else if (age < qsizetype(input.colors.size())) {
+            pen.setColor(input.colors.at(age));
+        } else {
+            pen.setColor(input.progress_color);
+        }
+        painter->setPen(pen);
+        painter->drawArc(input.layered_bounds, qRound((90 - 360 * start) * 16), qRound(-360 * (end - start) * 16));
+    }
+}
 template <typename Input>
 QImage RenderOverlay(const Input& input, const QList<qreal>& fractions)
 {
@@ -150,6 +200,11 @@ QImage RenderOverlay(const Input& input, const QList<qreal>& fractions)
     native_painter.setRenderHint(QPainter::Antialiasing);
     native_painter.scale(qreal(raster_width) / width, qreal(raster_height) / height);
     auto* painter = &native_painter;
+    if (input.layered) {
+        PaintLayeredBlocks(painter, input, fractions);
+        painter->end();
+        return image;
+    }
     const auto& bounds = input.bounds;
     const auto segments = Coalesce(input, fractions, bounds);
     QPen pen(input.colors.back()); pen.setWidthF(input.pen); pen.setCapStyle(Qt::RoundCap);
@@ -265,11 +320,21 @@ void BlockClockDial::requestFrame()
         input.bounds = getBoundsForPen(pen);
     }
     input.current = m_current_time_fraction; input.angle = m_animating_max_angle;
+    input.layered = m_layered_rings; input.dimmed = m_dimmed;
+    if (input.layered) {
+        const qreal unit{qMin(width(), height()) / 200.0};
+        input.layered_bounds = circleBounds(88 * unit); input.layered_pen = 6 * unit;
+        const bool reveal{connected() && !paused() && m_animate_dial};
+        input.reveal_end = reveal ? input.current - 1.0 + qBound<qreal>(0.0, m_animating_max_angle / 360.0, 1.0) : input.current;
+        input.progress_color = m_progress_color; input.dimmed_color = m_dimmed_color;
+    }
     input.colors_ready = m_confirmation_colors.size() >= 6;
     if (input.colors_ready) for (int i = 0; i < 6; ++i) input.colors[i] = m_confirmation_colors[i];
     if (!m_input || m_input->source != input.source || m_input->normalized != input.normalized || m_input->size != input.size ||
         m_input->bounds != input.bounds || m_input->pen != input.pen || m_input->current != input.current ||
-        m_input->colors_ready != input.colors_ready || m_input->colors != input.colors) ++m_content_epoch;
+        m_input->colors_ready != input.colors_ready || m_input->colors != input.colors ||
+        m_input->layered != input.layered || m_input->dimmed != input.dimmed || m_input->layered_bounds != input.layered_bounds ||
+        m_input->reveal_end != input.reveal_end || m_input->progress_color != input.progress_color || m_input->dimmed_color != input.dimmed_color) ++m_content_epoch;
     input.epoch = m_content_epoch; input.revision = ++m_render_revision;
     auto captured = execution::RetainSnapshot<Input>(m_cleanup_value, [&] { return std::make_unique<Input>(std::move(input)); });
     if (!captured) { m_render_pending = false; m_render_error = tr("The block clock could not be updated. Try again in a moment."); notifyRenderState(); return; }
@@ -290,7 +355,7 @@ void BlockClockDial::requestFrame()
                                 value->fractions = source->fractions;
                                 for (auto& fraction : value->fractions) {
                                     if (!std::isfinite(fraction)) throw std::invalid_argument("Invalid block clock fraction");
-                                    fraction = qBound<qreal>(0, fraction, 1);
+                                    fraction = qBound<qreal>(-1, fraction, 1);
                                 }
                                 std::sort(value->fractions.begin(), value->fractions.end()); return value;
                             });
@@ -456,6 +521,10 @@ qreal BlockClockDial::decrementGradientAngle(qreal angle) const
 
 qreal BlockClockDial::getTargetAnimationAngle() const
 {
+    if (m_layered_rings) {
+        if (connected() && !synced()) return qMax(m_header_progress, m_block_progress) * 360;
+        return 360;
+    }
     if (connected() && synced()) {
         return m_current_time_fraction * 360;
     } else if (connected()) {
@@ -500,7 +569,8 @@ void BlockClockDial::advanceAnimation()
         }
     } else {
         m_animating_max_angle = qMin<qreal>(360.0, m_animating_max_angle + 4.0);
-        if (m_animating_max_angle >= m_connecting_end_angle * -1) {
+        // The layered spinner turns from the first frame.
+        if (m_layered_rings || m_animating_max_angle >= m_connecting_end_angle * -1) {
             m_connecting_start_angle = decrementGradientAngle(m_connecting_start_angle);
         }
     }
@@ -751,6 +821,58 @@ void BlockClockDial::setTimeTickColor(QColor color)
     requestRepaint();
 }
 
+void BlockClockDial::setColor(QColor& member, const QColor& color)
+{
+    if (member == color) return;
+    member = color;
+    requestRepaint();
+}
+
+void BlockClockDial::setLayeredRings(bool layered_rings)
+{
+    if (m_layered_rings == layered_rings) return;
+    m_layered_rings = layered_rings;
+    syncAnimationState();
+    requestRepaint();
+}
+
+void BlockClockDial::setHeaderProgress(double progress)
+{
+    progress = qBound(0.0, progress, 1.0);
+    if (qFuzzyCompare(m_header_progress + 1.0, progress + 1.0)) return;
+    m_header_progress = progress;
+    syncAnimationState();
+    requestRepaint();
+}
+
+void BlockClockDial::setBlockProgress(double progress)
+{
+    progress = qBound(0.0, progress, 1.0);
+    if (qFuzzyCompare(m_block_progress + 1.0, progress + 1.0)) return;
+    m_block_progress = progress;
+    syncAnimationState();
+    requestRepaint();
+}
+
+void BlockClockDial::setDimmed(bool dimmed)
+{
+    if (m_dimmed == dimmed) return;
+    m_dimmed = dimmed;
+    requestRepaint();
+}
+
+void BlockClockDial::setFaulted(bool faulted)
+{
+    if (m_faulted == faulted) return;
+    m_faulted = faulted;
+    requestRepaint();
+}
+
+void BlockClockDial::setHeaderProgressColor(QColor color) { setColor(m_header_progress_color, color); }
+void BlockClockDial::setProgressColor(QColor color) { setColor(m_progress_color, color); }
+void BlockClockDial::setHandColor(QColor color) { setColor(m_hand_color, color); }
+void BlockClockDial::setDimmedColor(QColor color) { setColor(m_dimmed_color, color); }
+
 QRectF BlockClockDial::getBoundsForPen(const QPen & pen)
 {
     const QRectF bounds = boundingRect();
@@ -896,6 +1018,97 @@ void BlockClockDial::paintTimeTicks(QPainter * painter)
     }
 }
 
+QRectF BlockClockDial::circleBounds(qreal radius) const
+{
+    const QPointF center{boundingRect().center()};
+    return {center.x() - radius, center.y() - radius, radius * 2, radius * 2};
+}
+
+void BlockClockDial::paintLayeredBlocks(QPainter* painter, qreal unit)
+{
+    // The block arcs come from the background overlay; only the hand is
+    // drawn here.
+    paintBlocks(painter);
+    const qreal current{m_current_time_fraction};
+    QPen hand_pen{m_dimmed ? m_time_tick_color : m_hand_color};
+    hand_pen.setWidthF(1.5 * unit);
+    hand_pen.setCapStyle(Qt::RoundCap);
+    painter->setPen(hand_pen);
+    const qreal angle{qDegreesToRadians(current * 360)};
+    const QPointF center{boundingRect().center()};
+    const QPointF direction{qSin(angle), -qCos(angle)};
+    painter->drawLine(center + direction * 80 * unit, center + direction * 96 * unit);
+}
+
+void BlockClockDial::paintLayeredProgress(QPainter* painter, qreal unit)
+{
+    const bool reveal{connected() && !paused() && m_animate_dial};
+    const auto span{[&](double progress) {
+        return reveal ? qMin(progress * 360, m_animating_max_angle) : progress * 360;
+    }};
+
+    QPen header_pen{m_background_color};
+    header_pen.setWidthF(2.5 * unit);
+    header_pen.setCapStyle(Qt::RoundCap);
+    const QRectF header_bounds{circleBounds(81 * unit)};
+    painter->setPen(header_pen);
+    painter->drawEllipse(header_bounds);
+    if (m_header_progress > 0) {
+        header_pen.setColor(m_dimmed ? m_dimmed_color : m_header_progress_color);
+        painter->setPen(header_pen);
+        painter->drawArc(header_bounds, 90 * 16, qRound(-span(m_header_progress) * 16));
+    }
+
+    if (m_block_progress > 0) {
+        QPen block_pen{m_dimmed ? m_time_tick_color : m_progress_color};
+        block_pen.setWidthF(6 * unit);
+        block_pen.setCapStyle(Qt::RoundCap);
+        painter->setPen(block_pen);
+        painter->drawArc(circleBounds(88 * unit), 90 * 16, qRound(-span(m_block_progress) * 16));
+    }
+}
+
+void BlockClockDial::paintLayered(QPainter* painter)
+{
+    // Units of the 200-unit design canvas.
+    const qreal unit{qMin(width(), height()) / 200.0};
+    const QPointF center{boundingRect().center()};
+
+    QPen track_pen{m_background_color};
+    track_pen.setWidthF(6 * unit);
+    painter->setPen(track_pen);
+    painter->setBrush(Qt::NoBrush);
+    painter->drawEllipse(circleBounds(88 * unit));
+
+    if (showTimeTicks()) {
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(m_time_tick_color);
+        for (int hour{0}; hour < 12; ++hour) {
+            const qreal angle{qDegreesToRadians(hour * 30.0)};
+            const qreal radius{(hour % 3 == 0 ? 2.0 : 1.2) * unit};
+            const QPointF dot{center + QPointF{qSin(angle), -qCos(angle)} * 74 * unit};
+            painter->drawEllipse(dot, radius, radius);
+        }
+        painter->setBrush(Qt::NoBrush);
+    }
+
+    if (m_faulted) return;
+
+    if (synced()) {
+        paintLayeredBlocks(painter, unit);
+    } else if (m_header_progress > 0 || m_block_progress > 0) {
+        paintLayeredProgress(painter, unit);
+    }
+
+    if (!connected() && !paused() && m_animation_timer.isActive()) {
+        QPen spinner_pen{m_hand_color};
+        spinner_pen.setWidthF(6 * unit);
+        spinner_pen.setCapStyle(Qt::RoundCap);
+        painter->setPen(spinner_pen);
+        painter->drawArc(circleBounds(88 * unit), qRound((m_connecting_start_angle + 18) * 16), -36 * 16);
+    }
+}
+
 void BlockClockDial::paint(QPainter * painter)
 {
     if (!std::isfinite(width()) || !std::isfinite(height()) || !std::isfinite(m_pen_width) ||
@@ -903,6 +1116,11 @@ void BlockClockDial::paint(QPainter * painter)
         return;
     }
     painter->setRenderHint(QPainter::Antialiasing);
+
+    if (m_layered_rings) {
+        paintLayered(painter);
+        return;
+    }
 
     paintBackground(painter);
     if (showTimeTicks()) {

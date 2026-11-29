@@ -28,13 +28,17 @@ class NetworkTrafficTower : public QObject
     Q_OBJECT
     // Raw samples are always retained by the worker. Active only controls
     // whether derived history snapshots are copied to the GUI thread.
-    Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
+    // QML views hold sampling with acquireActivity() and releaseActivity().
+    Q_PROPERTY(bool active READ active NOTIFY activeChanged)
     Q_PROPERTY(quint64 totalBytesReceived READ totalBytesReceived NOTIFY totalBytesReceivedChanged)
     Q_PROPERTY(quint64 totalBytesSent READ totalBytesSent NOTIFY totalBytesSentChanged)
     Q_PROPERTY(float maxReceivedRateBps READ maxReceivedRateBps NOTIFY maxReceivedRateBpsChanged)
     Q_PROPERTY(float maxSentRateBps READ maxSentRateBps NOTIFY maxSentRateBpsChanged)
     Q_PROPERTY(QQueue<float> receivedRateList READ receivedRateList NOTIFY receivedRateListChanged)
     Q_PROPERTY(QQueue<float> sentRateList READ sentRateList NOTIFY sentRateListChanged)
+    // Averaged over a fixed recent window, unlike the chart's rate lists.
+    Q_PROPERTY(float recentReceivedRateBps READ recentReceivedRateBps NOTIFY recentRatesChanged)
+    Q_PROPERTY(float recentSentRateBps READ recentSentRateBps NOTIFY recentRatesChanged)
 
 public:
     NetworkTrafficTower(interfaces::Node& node, execution::Executor& executor, int sample_interval_ms = 1000,
@@ -54,6 +58,12 @@ public:
     float maxSentRateBps() const { return m_max_sent_rate_bps; }
     QQueue<float> receivedRateList() const;
     QQueue<float> sentRateList() const;
+    float recentReceivedRateBps() const { return m_recent_received_rate_bps; }
+    float recentSentRateBps() const { return m_recent_sent_rate_bps; }
+
+    // Each holder keeps sampling on until it releases it.
+    Q_INVOKABLE void acquireActivity();
+    Q_INVOKABLE void releaseActivity();
 
 public Q_SLOTS:
     void setActive(bool active);
@@ -70,6 +80,7 @@ Q_SIGNALS:
     void maxSentRateBpsChanged();
     void receivedRateListChanged();
     void sentRateListChanged();
+    void recentRatesChanged();
 
 private:
     struct Queues;
@@ -87,6 +98,7 @@ private:
     QString m_error;
     bool m_inflight{false},m_again{false},m_need_sample{false},m_shutdown_started{false};
     bool m_active{false};
+    int m_activity_holders{0};
     bool m_stopping{false};
     bool m_sampling_started{false};
     quint64 m_activation_generation{0};
@@ -94,5 +106,7 @@ private:
     quint64 m_total_bytes_sent{0};
     float m_max_received_rate_bps{0.0f};
     float m_max_sent_rate_bps{0.0f};
+    float m_recent_received_rate_bps{0.0f};
+    float m_recent_sent_rate_bps{0.0f};
 };
 #endif // BITCOIN_QML_MODELS_NETWORKTRAFFICTOWER_H

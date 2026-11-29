@@ -10,6 +10,8 @@
 #include <qml/executor.h>
 #include <qml/guithread.h>
 #include <qml/retainedvalue.h>
+#include <qml/models/settings_keys.h>
+#include <qml/settingsnamespace.h>
 
 #include <common/args.h>
 #include <common/system.h>
@@ -39,6 +41,8 @@
 #include <QCoreApplication>
 #include <QMetaObject>
 #include <QScopeGuard>
+#include <QDir>
+#include <QUrl>
 #include <QThread>
 #include <QTimer>
 #include <QVariantMap>
@@ -65,15 +69,39 @@ QStringList SplitWarnings(const QString& warnings)
     return result;
 }
 
-QVariant InformationRow(const QString& label, const QString& value, bool mono = false)
+QVariant InformationRow(const QString& id, const QString& label, const QString& value, bool mono = false)
 {
     QVariantMap row;
+    // The id lets views pick rows without matching translated labels.
+    row.insert(QStringLiteral("id"), id);
     row.insert(QStringLiteral("label"), label);
     row.insert(QStringLiteral("value"), value);
     row.insert(QStringLiteral("mono"), mono);
     return QVariant::fromValue(row);
 }
+
+QVariant DirectoryRow(const QString& id, const QString& label, const QString& path)
+{
+    QVariantMap row{InformationRow(id, label, ShortenHomePath(path, QDir::homePath()), /*mono=*/true).toMap()};
+    row.insert(QStringLiteral("path"), path);
+    row.insert(QStringLiteral("url"), QUrl::fromLocalFile(path));
+    return QVariant::fromValue(row);
+}
 } // namespace
+
+QString ShortenHomePath(const QString& path, const QString& home)
+{
+#ifdef Q_OS_WIN
+    Q_UNUSED(home);
+    return path;
+#else
+    if (home.isEmpty() || home == QStringLiteral("/")) return path;
+    if (path == home) return QStringLiteral("~");
+    const QString prefix{home.endsWith(QLatin1Char('/')) ? home : home + QLatin1Char('/')};
+    if (path.startsWith(prefix)) return QStringLiteral("~/") + path.mid(prefix.size());
+    return path;
+#endif
+}
 
 // Core callbacks share a bounded shared state and coalesce changes into one pending
 // GUI delivery. The mutex also protects the receiver until shutdown detaches it.
@@ -287,6 +315,11 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     connect(m_network_model,&NetworkModel::changed,this,&NodeModel::publishNetworkAction);
     connect(m_network_model,&NetworkModel::shutdownFinished,this,&NodeModel::finishDrain);
     connect(this,&NodeModel::networkBackendAvailabilityChanged,this,&NodeModel::updateNetworkAvailability);
+    // Dismissed warnings are a UI preference of this network's settings
+    // namespace. They are read once notifications are ready (warnings only
+    // arrive after that) and written on Utility, never on the GUI thread.
+    m_warning_preferences = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+    m_warning_preferences_identity = UiPreferencesNamespace::Capture();
     initializeMempoolInfoPolling();
     initializeSubscriptions();
     refreshStatus();
@@ -325,6 +358,14 @@ void NodeModel::beginShutdown()
         if (!observer) return;
         if (m_runtime_diagnostics && m_runtime_diagnostics != m_startup_diagnostics) m_runtime_diagnostics->close();
         return;
+    }
+    // A dismissed warning that is not raised at exit counts as cleared, so it
+    // shows again if it recurs after a restart. This needs the saved
+    // dismissals and the node's warnings; before both are read it would
+    // overwrite dismissals that are still unknown.
+    if (m_dismissed_warnings_loaded && m_warning_list_known &&
+        m_dismissed_warnings.removeIf([this](const QString& warning) { return !m_warning_list.contains(warning); }) > 0) {
+        persistDismissedWarnings();
     }
     m_workers_stopping = true;
     if (m_local_drain) joinLocalExecution();
@@ -529,6 +570,7 @@ void NodeModel::publishNotifications()
         m_subscriptions_ready = *subscribed;
         Q_EMIT notificationsReadyChanged();
         if (!current()) return;
+        if (*subscribed) loadDismissedWarnings();
         Q_EMIT networkBackendAvailabilityChanged();
         if (!current()) return;
         if (!*subscribed) {
@@ -675,8 +717,15 @@ void NodeModel::publishStatus()
     setNumOutboundPeers(snapshot.outbound); if (!current()) return;
     setNumPeers(total.value_or(snapshot.inbound + snapshot.outbound));
     if (!current()) return;
+    m_warning_list_known = true;
     if (m_warnings != snapshot.warnings || m_warning_list != snapshot.warning_list) {
-        m_warnings = snapshot.warnings; m_warning_list = snapshot.warning_list; Q_EMIT warningsChanged();
+        // A dismissed warning that clears shows again if it recurs.
+        bool dismissals_changed{false};
+        for (const QString& warning : m_warning_list)
+            if (!snapshot.warning_list.contains(warning) && m_dismissed_warnings.removeAll(warning) > 0) dismissals_changed = true;
+        m_warnings = snapshot.warnings; m_warning_list = snapshot.warning_list;
+        if (dismissals_changed) persistDismissedWarnings();
+        Q_EMIT warningsChanged();
         if (!current()) return;
     }
     if (snapshot.network_active && network_current && m_network_model)
@@ -694,8 +743,28 @@ void NodeModel::setBlockTipHeight(int new_height)
         const QPointer<NodeModel> observer{this};
         m_block_tip_height = new_height;
         Q_EMIT blockTipHeightChanged();
+        if (!observer) return;
+        sampleBlockSyncRate();
         if (observer) observer->updateSyncCompletion();
     }
+}
+
+void NodeModel::sampleBlockSyncRate()
+{
+    constexpr int64_t WINDOW_MS{60'000}, MINIMUM_SPAN_MS{5'000};
+    double rate{-1};
+    if (m_block_sync_active && m_services.monotonic_milliseconds) {
+        const int64_t now{m_services.monotonic_milliseconds()};
+        m_block_rate_samples.emplace_back(now, m_block_tip_height);
+        while (m_block_rate_samples.size() > 1 && now - m_block_rate_samples.front().first > WINDOW_MS) m_block_rate_samples.pop_front();
+        const auto& [first_time, first_height] = m_block_rate_samples.front();
+        if (now - first_time >= MINIMUM_SPAN_MS) rate = (m_block_tip_height - first_height) * 60'000.0 / (now - first_time);
+    } else {
+        m_block_rate_samples.clear();
+    }
+    if (rate == m_block_sync_rate) return;
+    m_block_sync_rate = rate;
+    Q_EMIT blockSyncRateChanged();
 }
 
 void NodeModel::setNumOutboundPeers(int new_num)
@@ -863,12 +932,16 @@ void NodeModel::setBlockSyncActive(bool active)
     const QPointer<NodeModel> observer{this};
     m_block_sync_active = active;
     Q_EMIT blockSyncActiveChanged();
+    if (!observer) return;
+    sampleBlockSyncRate();
     if (observer) observer->updateSyncCompletion();
 }
 
 void NodeModel::setHeaderSyncState(int height, int64_t block_time, bool presync)
 {
     const QPointer<NodeModel> observer{this};
+    // headerSyncChanged also publishes the height, so notify on height changes.
+    const bool height_changed{m_header_tip_height != height};
     m_header_tip_height = height;
     m_header_tip_time = block_time;
 
@@ -876,7 +949,8 @@ void NodeModel::setHeaderSyncState(int height, int64_t block_time, bool presync)
     const bool active{height > 0 && estimate_headers_left > HEADER_HEIGHT_DELTA_SYNC};
     const double progress{active ? 1.0 * height / (height + estimate_headers_left) : 0.0};
 
-    if (m_header_sync_active != active ||
+    if (height_changed ||
+        m_header_sync_active != active ||
         m_header_presync != presync ||
         m_header_sync_progress != progress) {
         m_header_sync_active = active;
@@ -1140,6 +1214,8 @@ void NodeModel::finishReadyInitialization()
             if (!current()) return;
             setBlockSyncActive(result.initial_block_download);
             if (!current()) return;
+            Q_EMIT blockTipTimeChanged(m_block_tip_time);
+            if (!current()) return;
         }
         // LoadChainTip emits an INIT_DOWNLOAD notification even on a caught-up
         // restart. Core's IBD flag only latches false: preserve a newer POST_INIT
@@ -1267,6 +1343,80 @@ void NodeModel::initializeSubscriptions()
     }
 }
 
+QStringList NodeModel::activeWarningList() const
+{
+    QStringList active;
+    for (const QString& warning : m_warning_list) if (!m_dismissed_warnings.contains(warning)) active.push_back(warning);
+    return active;
+}
+
+QStringList NodeModel::dismissedWarningList() const
+{
+    QStringList dismissed;
+    for (const QString& warning : m_warning_list) if (m_dismissed_warnings.contains(warning)) dismissed.push_back(warning);
+    return dismissed;
+}
+
+void NodeModel::dismissWarnings(const QStringList& warnings)
+{
+    bool changed{false};
+    for (const QString& warning : warnings) {
+        if (warning.isEmpty() || m_dismissed_warnings.contains(warning)) continue;
+        m_dismissed_warnings.push_back(warning);
+        changed = true;
+    }
+    if (!changed) return;
+    constexpr qsizetype MAX_DISMISSED_WARNINGS{50};
+    while (m_dismissed_warnings.size() > MAX_DISMISSED_WARNINGS) m_dismissed_warnings.removeFirst();
+    persistDismissedWarnings();
+    Q_EMIT warningsChanged();
+}
+
+void NodeModel::restoreDismissedWarnings()
+{
+    if (m_dismissed_warnings.isEmpty()) return;
+    m_dismissed_warnings.clear();
+    persistDismissedWarnings();
+    Q_EMIT warningsChanged();
+}
+
+void NodeModel::loadDismissedWarnings()
+{
+    if (!m_warning_preferences || m_closed || std::exchange(m_dismissed_warnings_loading, true)) return;
+    const QPointer<NodeModel> observer{this};
+    m_warning_preferences->post([identity = m_warning_preferences_identity, observer, post = m_services.post] {
+        QStringList dismissed;
+        try { dismissed = OpenPreferences(identity)->value(QString::fromLatin1(SettingsKeys::DISMISSED_WARNINGS)).toStringList(); } catch (...) {}
+        post([observer, dismissed = std::move(dismissed)]() mutable {
+            if (!observer || observer->m_closed) return;
+            observer->m_dismissed_warnings_loaded = true;
+            // Dismissals made before the read finished are merged in and the
+            // combined list is stored, since their write lacked the older ones.
+            const qsizetype stored{dismissed.size()};
+            for (const QString& warning : observer->m_dismissed_warnings) if (!dismissed.contains(warning)) dismissed.push_back(warning);
+            const bool merged{dismissed.size() != stored};
+            if (dismissed == observer->m_dismissed_warnings) { if (merged) observer->persistDismissedWarnings(); return; }
+            observer->m_dismissed_warnings = std::move(dismissed);
+            if (merged) observer->persistDismissedWarnings();
+            Q_EMIT observer->warningsChanged();
+        });
+    });
+}
+
+void NodeModel::persistDismissedWarnings()
+{
+    if (!m_warning_preferences || m_closed) return;
+    // Writes run in order on one serial queue; each carries the full list.
+    m_warning_preferences->post([identity = m_warning_preferences_identity, dismissed = m_dismissed_warnings] {
+        try {
+            const auto settings = OpenPreferences(identity);
+            if (dismissed.isEmpty()) settings->remove(QString::fromLatin1(SettingsKeys::DISMISSED_WARNINGS));
+            else settings->setValue(QString::fromLatin1(SettingsKeys::DISMISSED_WARNINGS), dismissed);
+            settings->sync();
+        } catch (...) {}
+    });
+}
+
 QVariantList NodeModel::nodeInformationRows()
 {
     if (!m_backend_queries_ready || m_shutdown_requested || m_workers_stopping) return {};
@@ -1278,22 +1428,22 @@ QVariantList NodeModel::nodeInformationRows()
     const QString warning_text{m_warning_list.empty() ? tr("None") : m_warning_list.join(QStringLiteral("\n"))};
 
     QVariantList rows;
-    rows.push_back(InformationRow(tr("Client version"), fullClientVersion(), /*mono=*/true));
-    rows.push_back(InformationRow(tr("User agent"), m_information_user_agent, /*mono=*/true));
-    rows.push_back(InformationRow(tr("Datadir"), m_information_data_dir, /*mono=*/true));
-    rows.push_back(InformationRow(tr("Blocks dir"), m_information_blocks_dir, /*mono=*/true));
-    rows.push_back(InformationRow(tr("Startup time"), m_information_startup_time));
-    rows.push_back(InformationRow(tr("Network"), m_information_network));
-    rows.push_back(InformationRow(tr("Block height"), QString::number(block_height)));
-    rows.push_back(InformationRow(tr("Header height"), QString::number(header_height)));
+    rows.push_back(InformationRow(QStringLiteral("clientVersion"), tr("Client version"), fullClientVersion(), /*mono=*/true));
+    rows.push_back(InformationRow(QStringLiteral("userAgent"), tr("User agent"), m_information_user_agent, /*mono=*/true));
+    rows.push_back(DirectoryRow(QStringLiteral("dataDir"), tr("Datadir"), m_information_data_dir));
+    rows.push_back(DirectoryRow(QStringLiteral("blocksDir"), tr("Blocks dir"), m_information_blocks_dir));
+    rows.push_back(InformationRow(QStringLiteral("startupTime"), tr("Startup time"), m_information_startup_time));
+    rows.push_back(InformationRow(QStringLiteral("network"), tr("Network"), m_information_network));
+    rows.push_back(InformationRow(QStringLiteral("blockHeight"), tr("Block height"), QString::number(block_height)));
+    rows.push_back(InformationRow(QStringLiteral("headerHeight"), tr("Header height"), QString::number(header_height)));
     const QString time_pattern{LocaleFormat::locale().dateTimeFormat(QLocale::ShortFormat)};
-    rows.push_back(InformationRow(tr("Header time"), header_time > 0 ? LocaleFormat::format(QDateTime::fromSecsSinceEpoch(header_time), time_pattern) : tr("Unknown")));
-    rows.push_back(InformationRow(tr("Last block time"), last_block_time > 0 ? LocaleFormat::format(QDateTime::fromSecsSinceEpoch(last_block_time), time_pattern) : tr("Unknown")));
-    rows.push_back(InformationRow(tr("Verification progress"), QStringLiteral("%1%").arg(QString::number(m_verification_progress * 100.0, 'f', 2))));
-    rows.push_back(InformationRow(tr("Peers"), tr("%1 total (%2 inbound, %3 outbound)").arg(m_num_peers).arg(m_num_inbound_peers).arg(m_num_outbound_peers)));
-    rows.push_back(InformationRow(tr("Network active"), m_network_known ? (!m_pause ? tr("Yes") : tr("No")) : tr("Unknown")));
-    rows.push_back(InformationRow(tr("Local addresses"), local_addresses));
-    rows.push_back(InformationRow(tr("Warnings"), warning_text));
+    rows.push_back(InformationRow(QStringLiteral("headerTime"), tr("Header time"), header_time > 0 ? LocaleFormat::format(QDateTime::fromSecsSinceEpoch(header_time), time_pattern) : tr("Unknown")));
+    rows.push_back(InformationRow(QStringLiteral("lastBlockTime"), tr("Last block time"), last_block_time > 0 ? LocaleFormat::format(QDateTime::fromSecsSinceEpoch(last_block_time), time_pattern) : tr("Unknown")));
+    rows.push_back(InformationRow(QStringLiteral("verificationProgress"), tr("Verification progress"), QStringLiteral("%1%").arg(QString::number(m_verification_progress * 100.0, 'f', 2))));
+    rows.push_back(InformationRow(QStringLiteral("peers"), tr("Peers"), tr("%1 total (%2 inbound, %3 outbound)").arg(m_num_peers).arg(m_num_inbound_peers).arg(m_num_outbound_peers)));
+    rows.push_back(InformationRow(QStringLiteral("networkActive"), tr("Network active"), m_network_known ? (!m_pause ? tr("Yes") : tr("No")) : tr("Unknown")));
+    rows.push_back(InformationRow(QStringLiteral("localAddresses"), tr("Local addresses"), local_addresses));
+    rows.push_back(InformationRow(QStringLiteral("warnings"), tr("Warnings"), warning_text));
     return rows;
 }
 

@@ -42,24 +42,27 @@ private Q_SLOTS:
         QTRY_VERIFY(m_app.nodeModel().networkActionReady());
         QTRY_COMPARE(clock->property("state").toString(), QStringLiteral("CONNECTING"));
         QCOMPARE(clock->property("header").toString(), QStringLiteral("Connecting"));
-        QCOMPARE(clock->property("subText").toString(), QStringLiteral("Please wait"));
-        // The clock no longer toggles pause on click; it has no pointer handler.
-        QVERIFY(qmltest::ClickWithoutHandler(qmltest::WaitForVisible(m_app, "blockClock")));
+        QCOMPARE(clock->property("subText").toString(), QStringLiteral("Finding peers"));
+        // A click on the clock opens Node Details; it never toggles pause.
+        QVERIFY(qmltest::Click(m_app, "blockClockDetailsArea"));
+        QPointer<QObject> details{qmltest::WaitForVisible(m_app, "nodeDetailsPopup")}; QVERIFY(details);
         QVERIFY(!clock->property("paused").toBool());
+        QMetaObject::invokeMethod(details, "close");
+        QTRY_VERIFY(!details || !details->property("visible").toBool());
         QCOMPARE(clock->property("state").toString(), QStringLiteral("CONNECTING"));
         QCOMPARE(clock->property("header").toString(), QStringLiteral("Connecting"));
-        QCOMPARE(clock->property("subText").toString(), QStringLiteral("Please wait"));
+        QCOMPARE(clock->property("subText").toString(), QStringLiteral("Finding peers"));
         QVERIFY(qmltest::Call(m_app, &interfaces::Node::getNetworkActive));
         m_app.nodeModel().setPause(true);
         QTRY_COMPARE(clock->property("state").toString(), QStringLiteral("PAUSE"));
         QTRY_VERIFY(!qmltest::Call(m_app, &interfaces::Node::getNetworkActive));
         QCOMPARE(clock->property("header").toString(), QStringLiteral("Paused"));
-        QCOMPARE(clock->property("subText").toString(), QString{});
+        QCOMPARE(clock->property("subText").toString(), QStringLiteral("Network off"));
         m_app.nodeModel().setPause(false);
         QTRY_COMPARE(clock->property("state").toString(), QStringLiteral("CONNECTING"));
         QTRY_VERIFY(qmltest::Call(m_app, &interfaces::Node::getNetworkActive));
         QCOMPARE(clock->property("header").toString(), QStringLiteral("Connecting"));
-        QCOMPARE(clock->property("subText").toString(), QStringLiteral("Please wait"));
+        QCOMPARE(clock->property("subText").toString(), QStringLiteral("Finding peers"));
     }
 
     void chainSyncFollowsRealCoreBlockNotifications()
@@ -100,11 +103,12 @@ private Q_SLOTS:
             return rpc("generatetodescriptor", params);
         };
         const auto matches = [&](const QList<qint64>& timestamps) {
-            // Recalculate at each poll, including across noon/midnight.
+            // Recalculate at each poll, including across noon/midnight. The
+            // model keeps the previous period too; later blocks clamp to 1.
             QList<qreal> expected;
             for (const auto timestamp : timestamps) {
-                if (timestamp >= model->periodStart() && timestamp < model->periodStart() + BlockClockModel::PERIOD_SECONDS) {
-                    expected.append(static_cast<qreal>(timestamp - model->periodStart()) / BlockClockModel::PERIOD_SECONDS);
+                if (timestamp >= model->periodStart() - BlockClockModel::PERIOD_SECONDS) {
+                    expected.append(std::min<qreal>(1.0, static_cast<qreal>(timestamp - model->periodStart()) / BlockClockModel::PERIOD_SECONDS));
                 }
             }
             std::sort(expected.begin(), expected.end());

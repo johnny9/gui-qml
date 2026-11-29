@@ -14,6 +14,7 @@
 #include <qml/guithread.h>
 #include <qml/taskledger.h>
 #include <qml/retainedvalue.h>
+#include <qml/models/settings_keys.h>
 #include <qml/initexecutor.h>
 #include <qml/quithandler.h>
 #include <qml/shutdowncoordinator.h>
@@ -47,6 +48,8 @@
 #include <QEventLoop>
 #include <QScopeGuard>
 #include <QSemaphore>
+#include <QSet>
+#include <QSettings>
 #include <QTimer>
 
 namespace {
@@ -497,6 +500,10 @@ private Q_SLOTS:
     void manualReadbackDoesNotReplayPendingTip();
     void manualReadbackPreservesPresync();
     void manualHeaderProjectionCannotOverwriteReentrantBlockTip();
+    void shortenHomePathUsesTildeForPathsUnderHome();
+    void dismissedWarningsStayHiddenUntilTheyChange();
+    void dismissedWarningsReturnAfterClearingAcrossRestart();
+    void blockSyncRateMeasuresTheLastMinuteOfBlockSync();
     void initEmitsRequestedInitialize();
     void initGuardBlocksSecondEmission();
     void shutdownPollingOnlyRequestsLifecycleControl();
@@ -1547,6 +1554,7 @@ void NodeModelTests::nodeNotificationHandlersUpdateModelThroughQueuedSignals()
     QTRY_COMPARE_WITH_TIMEOUT(block_tip_height_spy.count(), 1, ASYNC_TIMEOUT_MS);
     QTRY_COMPARE_WITH_TIMEOUT(verification_progress_spy.count(), 1, ASYNC_TIMEOUT_MS);
     QTRY_COMPARE_WITH_TIMEOUT(time_ratio_spy.count(), 1, ASYNC_TIMEOUT_MS);
+    QCOMPARE(model.blockTipTime(), qint64{1'700'000'000});
     QTRY_COMPARE_WITH_TIMEOUT(peers_spy.count(), 1, ASYNC_TIMEOUT_MS);
     QTRY_COMPARE_WITH_TIMEOUT(inbound_peers_spy.count(), 1, ASYNC_TIMEOUT_MS);
     QTRY_COMPARE_WITH_TIMEOUT(outbound_peers_spy.count(), 1, ASYNC_TIMEOUT_MS);
@@ -2037,11 +2045,20 @@ void NodeModelTests::headerTipNotificationsExposeHeaderSyncProgress()
 
     QTRY_COMPARE_WITH_TIMEOUT(header_spy.count(), 1, ASYNC_TIMEOUT_MS);
     QCOMPARE(block_sync_spy.count(), 0);
+    QCOMPARE(model.headerTipHeight(), height);
     QVERIFY(model.headerSyncActive());
     QVERIFY(model.headerPresync());
     QVERIFY(model.headerSyncProgress() > 0.45);
     QVERIFY(model.headerSyncProgress() < 0.55);
     QVERIFY(!model.blockSyncActive());
+
+    header_tip_fn(SynchronizationState::POST_INIT, interfaces::BlockTip{200, GetTime(), uint256{}}, /*presync=*/false);
+    QTRY_COMPARE_WITH_TIMEOUT(header_spy.count(), 2, ASYNC_TIMEOUT_MS);
+    QVERIFY(!model.headerSyncActive());
+    header_tip_fn(SynchronizationState::POST_INIT, interfaces::BlockTip{201, GetTime(), uint256{}}, /*presync=*/false);
+    QTRY_COMPARE_WITH_TIMEOUT(header_spy.count(), 3, ASYNC_TIMEOUT_MS);
+    QCOMPARE(model.headerTipHeight(), 201);
+    QVERIFY(!model.headerSyncActive());
 }
 
 void NodeModelTests::startupWarningsAreShownOnceAndDoNotBecomeCurrentWarnings()
@@ -2152,6 +2169,8 @@ void NodeModelTests::manualStartupCallbacksKeepTheirPresentationPhase()
         if (native.joinable()) native.join();
         env.drain(); env.publishAll();
     });
+    env.drain(); env.publishAll();
+    // Ready notifications start the dismissed-warnings read; settle it too.
     env.drain(); env.publishAll();
     QVERIFY(model.notificationsReady());
     QVERIFY(message_box);
@@ -3290,6 +3309,17 @@ void NodeModelTests::nodeInformationRowsExposeDiagnostics()
     const QVariantList rows = model.nodeInformationRows();
     QVERIFY(!rows.empty());
 
+    QSet<QString> ids;
+    for (const QVariant& row : rows) {
+        const QString id{row.toMap().value(QStringLiteral("id")).toString()};
+        QVERIFY(!id.isEmpty());
+        QVERIFY(!ids.contains(id));
+        ids.insert(id);
+    }
+    for (const auto& id : {"clientVersion", "userAgent", "dataDir", "blocksDir", "startupTime", "localAddresses", "warnings"}) {
+        QVERIFY2(ids.contains(QString::fromLatin1(id)), id);
+    }
+
     bool saw_network_active{false};
     bool saw_peer_counts{false};
     for (const QVariant& row : rows) {
@@ -3932,6 +3962,196 @@ void NodeModelTests::networkNotificationSupersedesBlockedStatusSnapshot()
     QCoreApplication::processEvents();
     QVERIFY(model.pause());
     QCOMPARE(pause_changes.count(), 0);
+}
+
+void NodeModelTests::shortenHomePathUsesTildeForPathsUnderHome()
+{
+#ifdef Q_OS_WIN
+    QCOMPARE(ShortenHomePath(QStringLiteral("C:/Users/test/AppData/Roaming/Bitcoin"), QStringLiteral("C:/Users/test")),
+             QStringLiteral("C:/Users/test/AppData/Roaming/Bitcoin"));
+#else
+    const QString home{QStringLiteral("/home/test")};
+    QCOMPARE(ShortenHomePath(QStringLiteral("/home/test/.bitcoin/signet"), home), QStringLiteral("~/.bitcoin/signet"));
+    QCOMPARE(ShortenHomePath(QStringLiteral("/home/test"), home), QStringLiteral("~"));
+    QCOMPARE(ShortenHomePath(QStringLiteral("/home/test/"), QStringLiteral("/home/test/")), QStringLiteral("~"));
+    // A sibling whose name starts with the home path is not under it.
+    QCOMPARE(ShortenHomePath(QStringLiteral("/home/tester/.bitcoin"), home), QStringLiteral("/home/tester/.bitcoin"));
+    QCOMPARE(ShortenHomePath(QStringLiteral("/mnt/data/bitcoin"), home), QStringLiteral("/mnt/data/bitcoin"));
+    QCOMPARE(ShortenHomePath(QStringLiteral("/srv/bitcoin"), QString{}), QStringLiteral("/srv/bitcoin"));
+    QCOMPARE(ShortenHomePath(QStringLiteral("/srv/bitcoin"), QStringLiteral("/")), QStringLiteral("/srv/bitcoin"));
+#endif
+}
+
+void NodeModelTests::dismissedWarningsStayHiddenUntilTheyChange()
+{
+    const QString key{QString::fromLatin1(SettingsKeys::DISMISSED_WARNINGS)};
+    QSettings{}.remove(key);
+    const auto cleanup = qScopeGuard([&] { QSettings{}.remove(key); });
+    // Writes happen on a Utility worker; sync() rereads the file they changed.
+    const auto stored_list = [&] { QSettings settings; settings.sync(); return settings.value(key).toStringList(); };
+    const auto stored_exists = [&] { QSettings settings; settings.sync(); return settings.contains(key); };
+
+    MockNode node;
+    MempoolState mempool;
+    interfaces::Node::NotifyAlertChangedFn alert_changed_fn;
+    std::mutex warnings_mutex;
+    bilingual_str warnings{"first<hr />second", "First<hr />Second"};
+
+    ConfigureNodeModelDefaults(node);
+    ConfigureMempoolGetters(node, mempool);
+    node.get_warnings_fn = [&] { std::lock_guard lock{warnings_mutex}; return warnings; };
+    node.handle_notify_alert_changed_fn = [&](interfaces::Node::NotifyAlertChangedFn fn) {
+        alert_changed_fn = std::move(fn);
+        return MakeNoopHandler();
+    };
+
+    {
+        NodeModel model{node};
+        const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
+        WaitForInitialMempoolRefresh(mempool);
+        model.initializeResult(true, {});
+        QTRY_COMPARE_WITH_TIMEOUT(model.warningList(), QStringList({QStringLiteral("First"), QStringLiteral("Second")}), ASYNC_TIMEOUT_MS);
+        QCOMPARE(model.activeWarningList(), model.warningList());
+        QVERIFY(model.dismissedWarningList().isEmpty());
+
+        QSignalSpy changed{&model, &NodeModel::warningsChanged};
+        model.dismissWarnings({QStringLiteral("First")});
+        QCOMPARE(model.activeWarningList(), QStringList{QStringLiteral("Second")});
+        QCOMPARE(model.dismissedWarningList(), QStringList{QStringLiteral("First")});
+        QCOMPARE(changed.count(), 1);
+        model.dismissWarnings({QStringLiteral("First")});
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(model.warningList().size(), 2);
+    }
+
+    NodeModel model{node};
+    const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
+    WaitForInitialMempoolRefresh(mempool);
+    QVERIFY(alert_changed_fn);
+    model.initializeResult(true, {});
+    QTRY_COMPARE_WITH_TIMEOUT(model.warningList().size(), qsizetype{2}, ASYNC_TIMEOUT_MS);
+    // Dismissals persist off the GUI thread and load once notifications are ready.
+    QTRY_COMPARE_WITH_TIMEOUT(model.activeWarningList(), QStringList{QStringLiteral("Second")}, ASYNC_TIMEOUT_MS);
+
+    {
+        std::lock_guard lock{warnings_mutex};
+        warnings = bilingual_str{"first changed<hr />second", "First, changed<hr />Second"};
+    }
+    alert_changed_fn();
+    QTRY_COMPARE_WITH_TIMEOUT(model.activeWarningList(), QStringList({QStringLiteral("First, changed"), QStringLiteral("Second")}), ASYNC_TIMEOUT_MS);
+    QTRY_COMPARE_WITH_TIMEOUT(stored_list(), QStringList{}, ASYNC_TIMEOUT_MS);
+
+    {
+        std::lock_guard lock{warnings_mutex};
+        warnings = bilingual_str{"first<hr />second", "First<hr />Second"};
+    }
+    alert_changed_fn();
+    QTRY_COMPARE_WITH_TIMEOUT(model.activeWarningList(), QStringList({QStringLiteral("First"), QStringLiteral("Second")}), ASYNC_TIMEOUT_MS);
+
+    model.dismissWarnings(model.activeWarningList());
+    QVERIFY(model.activeWarningList().isEmpty());
+    model.restoreDismissedWarnings();
+    QCOMPARE(model.activeWarningList().size(), 2);
+    QVERIFY(model.dismissedWarningList().isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(!stored_exists(), ASYNC_TIMEOUT_MS);
+}
+
+// A dismissed warning that is not raised at exit counts as cleared, so it
+// shows again if it recurs after a restart.
+void NodeModelTests::dismissedWarningsReturnAfterClearingAcrossRestart()
+{
+    const QString key{QString::fromLatin1(SettingsKeys::DISMISSED_WARNINGS)};
+    QSettings{}.remove(key);
+    const auto cleanup = qScopeGuard([&] { QSettings{}.remove(key); });
+    // Writes happen on a Utility worker; sync() rereads the file they changed.
+    const auto stored_list = [&] { QSettings settings; settings.sync(); return settings.value(key).toStringList(); };
+
+    MockNode node;
+    MempoolState mempool;
+    std::mutex warnings_mutex;
+    bilingual_str warnings{"skew<hr />other", "Skew<hr />Other"};
+    const auto set_warnings = [&](bilingual_str value) {
+        std::lock_guard lock{warnings_mutex};
+        warnings = std::move(value);
+    };
+    ConfigureNodeModelDefaults(node);
+    ConfigureMempoolGetters(node, mempool);
+    node.get_warnings_fn = [&] { std::lock_guard lock{warnings_mutex}; return warnings; };
+
+    {
+        NodeModel model{node};
+        const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
+        WaitForInitialMempoolRefresh(mempool);
+        model.initializeResult(true, {});
+        QTRY_COMPARE_WITH_TIMEOUT(model.warningList().size(), qsizetype{2}, ASYNC_TIMEOUT_MS);
+        model.dismissWarnings({QStringLiteral("Skew"), QStringLiteral("Other")});
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(stored_list(), QStringList({QStringLiteral("Skew"), QStringLiteral("Other")}), ASYNC_TIMEOUT_MS);
+
+    // Only Other is raised in this run; exit drops the Skew dismissal.
+    set_warnings(bilingual_str{"other", "Other"});
+    {
+        NodeModel model{node};
+        const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
+        WaitForInitialMempoolRefresh(mempool);
+        model.initializeResult(true, {});
+        QTRY_COMPARE_WITH_TIMEOUT(model.warningList(), QStringList{QStringLiteral("Other")}, ASYNC_TIMEOUT_MS);
+        QTRY_VERIFY_WITH_TIMEOUT(model.activeWarningList().isEmpty(), ASYNC_TIMEOUT_MS);
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(stored_list(), QStringList{QStringLiteral("Other")}, ASYNC_TIMEOUT_MS);
+
+    // Exiting before the first status read keeps saved dismissals.
+    set_warnings(bilingual_str{});
+    {
+        NodeModel model{node, /*backend_ready=*/false};
+        DrainNodeModel(model);
+    }
+    QCOMPARE(stored_list(), QStringList{QStringLiteral("Other")});
+
+    set_warnings(bilingual_str{"skew<hr />other", "Skew<hr />Other"});
+    NodeModel model{node};
+    const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
+    WaitForInitialMempoolRefresh(mempool);
+    model.initializeResult(true, {});
+    QTRY_COMPARE_WITH_TIMEOUT(model.warningList().size(), qsizetype{2}, ASYNC_TIMEOUT_MS);
+    QTRY_COMPARE_WITH_TIMEOUT(model.activeWarningList(), QStringList{QStringLiteral("Skew")}, ASYNC_TIMEOUT_MS);
+    QCOMPARE(model.dismissedWarningList(), QStringList{QStringLiteral("Other")});
+}
+
+// Node Details shows the block sync rate; the model measures it from tip
+// updates over the last minute instead of QML sampling heights.
+void NodeModelTests::blockSyncRateMeasuresTheLastMinuteOfBlockSync()
+{
+    MockNode node;
+    MempoolState mempool;
+    interfaces::Node::NotifyBlockTipFn block_tip_fn;
+    ConfigureNodeModelDefaults(node);
+    ConfigureMempoolGetters(node, mempool);
+    node.handle_notify_block_tip_fn = [&](interfaces::Node::NotifyBlockTipFn fn) { block_tip_fn = std::move(fn); return MakeNoopHandler(); };
+    std::atomic<int64_t> now_ms{0};
+    NodeModel::Services services;
+    services.monotonic_milliseconds = [&] { return now_ms.load(); };
+    NodeModel model{node, true, std::move(services)};
+    const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
+    QTRY_VERIFY_WITH_TIMEOUT(model.notificationsReady(), ASYNC_TIMEOUT_MS);
+    WaitForInitialMempoolRefresh(mempool);
+    QVERIFY(block_tip_fn);
+    QCOMPARE(model.blockSyncRate(), -1.0);
+
+    const auto tip = [&](int height, int64_t at_ms) {
+        now_ms = at_ms;
+        block_tip_fn(SynchronizationState::INIT_DOWNLOAD, interfaces::BlockTip{height, 1'600'000'000 + height, uint256{}}, 0.1);
+        QTRY_COMPARE_WITH_TIMEOUT(model.blockTipHeight(), height, ASYNC_TIMEOUT_MS);
+    };
+    tip(100, 0);
+    QTRY_VERIFY_WITH_TIMEOUT(model.blockSyncActive(), ASYNC_TIMEOUT_MS);
+    tip(110, 2'000);
+    QCOMPARE(model.blockSyncRate(), -1.0); // Measuring: under five seconds.
+    tip(200, 30'000);
+    QCOMPARE(model.blockSyncRate(), 200.0); // 100 blocks in 30 s.
+    // Samples older than a minute leave the window.
+    tip(260, 90'000);
+    QCOMPARE(model.blockSyncRate(), (260.0 - 200.0) * 60'000.0 / (90'000.0 - 30'000.0));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

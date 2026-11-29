@@ -92,7 +92,7 @@ ApplicationWindow {
 
     enum NavigationRoute { RouteCloseWallet, RouteBackup, RouteImportUri, RouteSignMessage,
         RouteVerifyMessage, RouteImportPsbt, RouteNode, RouteActivity, RouteSend,
-        RouteReceive, RouteConsole, RouteNetworkTraffic, RoutePeers }
+        RouteReceive, RouteConsole, RouteNetworkTraffic, RoutePeers, RouteNodeDetails }
 
     function routeToShell(route: int) {
         if (!appWindow.menuNavigationEnabled) return
@@ -112,6 +112,7 @@ ApplicationWindow {
             case MainWindow.RouteConsole: desktop.consoleRequested(); break
             case MainWindow.RouteNetworkTraffic: desktop.networkTrafficRequested(); break
             case MainWindow.RoutePeers: desktop.peersRequested(); break
+            case MainWindow.RouteNodeDetails: desktop.nodeDetailsRequested(); break
             }
             return
         }
@@ -122,6 +123,7 @@ ApplicationWindow {
         case MainWindow.RouteConsole: node.openConsole(); break
         case MainWindow.RouteNetworkTraffic: node.openNetworkTraffic(); break
         case MainWindow.RoutePeers: node.openPeers(); break
+        case MainWindow.RouteNodeDetails: node.openNodeDetails(); break
         }
     }
 
@@ -329,7 +331,7 @@ ApplicationWindow {
         onActivityRequested: appWindow.routeToShell(MainWindow.RouteActivity)
         onSendRequested: appWindow.routeToShell(MainWindow.RouteSend)
         onReceiveRequested: appWindow.routeToShell(MainWindow.RouteReceive)
-        onInformationRequested: appWindow.openNodeInformation()
+        onInformationRequested: appWindow.routeToShell(MainWindow.RouteNodeDetails)
         onConsoleRequested: appWindow.routeToShell(MainWindow.RouteConsole)
         onNetworkTrafficRequested: appWindow.routeToShell(MainWindow.RouteNetworkTraffic)
         onPeersRequested: appWindow.routeToShell(MainWindow.RoutePeers)
@@ -453,30 +455,10 @@ ApplicationWindow {
         parent: Overlay.overlay
     }
 
-    // One of each for the whole window: the menu bar and every
-    // NodeStatusActions open these.
-    NodeInformationPopup {
-        id: nodeInformationPopup
-        parent: Overlay.overlay
-    }
-
-    NodeWarningsPopup {
-        id: nodeWarningsPopup
-        parent: Overlay.overlay
-    }
-
     ExternalPopup {
         id: rpcDocumentationLinkPopup
         objectName: "rpcDocumentationLinkPopup"
         parent: Overlay.overlay
-    }
-
-    function openNodeInformation() {
-        nodeInformationPopup.open()
-    }
-
-    function openNodeWarnings() {
-        nodeWarningsPopup.open()
     }
 
     Connections {

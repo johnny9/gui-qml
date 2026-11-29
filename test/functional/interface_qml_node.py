@@ -179,8 +179,9 @@ def node_smoke(harness, checkpoint):
     gui.wait_for_page("blockClock")
     def restored(fractions):
         period = gui.get_property("blockClock", "blockClockModelRef.periodStart")
-        expected = sorted((value - period) / 43200 for value in (timestamp, timestamp + 1, timestamp + 1)
-                          if period <= value < period + 43200)
+        # The model keeps the previous period too; later blocks clamp to 1.
+        expected = sorted(min((value - period) / 43200, 1.0) for value in (timestamp, timestamp + 1, timestamp + 1)
+                          if value >= period - 43200)
         return isinstance(fractions, list) and len(fractions) == len(expected) and all(
             abs(actual - wanted) < 1e-10 for actual, wanted in zip(fractions, expected))
     gui.wait_for_property("blockClockDial", "blockTimeFractions", restored)

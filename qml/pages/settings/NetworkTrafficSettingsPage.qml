@@ -48,13 +48,10 @@ SettingsPage {
     }
 
     function updateNetworkTrafficActivity() {
-        if (root.visible) {
-            ApplicationModels.networkTrafficTower.active = true
-            root.ownsNetworkTrafficActivity = true
-        } else {
-            if (root.ownsNetworkTrafficActivity) ApplicationModels.networkTrafficTower.active = false
-            root.ownsNetworkTrafficActivity = false
-        }
+        if (root.visible === root.ownsNetworkTrafficActivity) return
+        if (root.visible) ApplicationModels.networkTrafficTower.acquireActivity()
+        else ApplicationModels.networkTrafficTower.releaseActivity()
+        root.ownsNetworkTrafficActivity = root.visible
     }
 
     AppPreferences { id: settings }
@@ -144,6 +141,6 @@ SettingsPage {
     }
     onVisibleChanged: root.updateNetworkTrafficActivity()
     Component.onDestruction: {
-        if (root.ownsNetworkTrafficActivity) ApplicationModels.networkTrafficTower.active = false
+        if (root.ownsNetworkTrafficActivity) ApplicationModels.networkTrafficTower.releaseActivity()
     }
 }

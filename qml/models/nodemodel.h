@@ -12,6 +12,7 @@
 #include <qml/models/networkmodel.h>
 #include <qml/models/runtimepromptmodel.h>
 #include <qml/nodelifecycle.h>
+#include <qml/settingsnamespace.h>
 #include <qml/snapshotquery.h>
 #include <qml/models/peercommandmodel.h>
 
@@ -57,6 +58,8 @@ class NodeModel : public QObject
     Q_PROPERTY(bool mempoolInfoPollingActive READ mempoolInfoPollingActive WRITE setMempoolInfoPollingActive NOTIFY mempoolInfoPollingActiveChanged)
     Q_PROPERTY(bool mempoolInformationAvailable READ mempoolInformationAvailable NOTIFY mempoolInfoChanged)
     Q_PROPERTY(qint64 remainingSyncTime READ remainingSyncTime NOTIFY remainingSyncTimeChanged)
+    /** Blocks connected per minute over the last minute of block sync, or -1 while measuring. */
+    Q_PROPERTY(double blockSyncRate READ blockSyncRate NOTIFY blockSyncRateChanged)
     /** Estimated chain-verification progress used only for progress UI. */
     Q_PROPERTY(double verificationProgress READ verificationProgress NOTIFY verificationProgressChanged)
     /** True after synchronization completes, until the node falls substantially behind. */
@@ -67,6 +70,10 @@ class NodeModel : public QObject
     Q_PROPERTY(bool headerPresync READ headerPresync NOTIFY headerSyncChanged)
     Q_PROPERTY(double headerSyncProgress READ headerSyncProgress NOTIFY headerSyncChanged)
     Q_PROPERTY(nodelifecycle::Phase lifecyclePhase READ lifecyclePhase NOTIFY lifecyclePhaseChanged)
+    /** Height of the best known header. */
+    Q_PROPERTY(int headerTipHeight READ headerTipHeight NOTIFY headerSyncChanged)
+    /** Active tip time in Unix seconds, or 0 before the first tip. */
+    Q_PROPERTY(qint64 blockTipTime READ blockTipTime NOTIFY blockTipTimeChanged)
     Q_PROPERTY(bool networkActionReady READ networkActionReady NOTIFY networkActionReadyChanged)
     Q_PROPERTY(PeerCommandModel* peerCommands READ peerCommands CONSTANT)
     Q_PROPERTY(bool pause READ pause NOTIFY pauseChanged)
@@ -86,6 +93,10 @@ class NodeModel : public QObject
     Q_PROPERTY(bool hasWarnings READ hasWarnings NOTIFY warningsChanged)
     Q_PROPERTY(QVariantList runtimePrompts READ runtimePrompts NOTIFY runtimeDialogChanged)
     Q_PROPERTY(RuntimePromptModel* runtimePrompt READ runtimePrompt NOTIFY runtimeDialogChanged)
+    /** Current warnings the user has not dismissed. */
+    Q_PROPERTY(QStringList activeWarningList READ activeWarningList NOTIFY warningsChanged)
+    /** Current warnings the user dismissed. */
+    Q_PROPERTY(QStringList dismissedWarningList READ dismissedWarningList NOTIFY warningsChanged)
     Q_PROPERTY(bool runtimeDialogVisible READ runtimeDialogVisible NOTIFY runtimeDialogChanged)
 
 public:
@@ -131,6 +142,8 @@ public:
     QString networkActionError() const { return m_network_action_error; }
 
     int blockTipHeight() const { return m_block_tip_height; }
+    int headerTipHeight() const { return m_header_tip_height; }
+    qint64 blockTipTime() const { return m_block_tip_time; }
     void setBlockTipHeight(int new_height);
     QString fullClientVersion() const { return QString::fromStdString(FormatFullVersion()); }
     int numPeers() const { return m_num_peers; }
@@ -144,6 +157,7 @@ public:
     double mempoolUsageMB() const { return m_mempool_usage_mb; }
     double mempoolMaxUsageMB() const { return m_mempool_max_usage_mb; }
     bool mempoolInfoPollingActive() const { return m_mempool_info_polling_active; }
+    double blockSyncRate() const { return m_block_sync_rate; }
     void setMempoolInfoPollingActive(bool active);
     bool mempoolInformationAvailable() const { return m_mempool_information_available; }
     qint64 remainingSyncTime() const { return m_remaining_sync_time; }
@@ -173,6 +187,11 @@ public:
     bool hasWarnings() const { return !m_warning_list.empty(); }
     RuntimePromptModel* runtimePrompt()const{return m_runtime_prompt;}
     QVariantList runtimePrompts()const;
+    QStringList activeWarningList() const;
+    QStringList dismissedWarningList() const;
+    /** Hide these warnings until their text changes. Persisted per network. */
+    Q_INVOKABLE void dismissWarnings(const QStringList& warnings);
+    Q_INVOKABLE void restoreDismissedWarnings();
     bool runtimeDialogVisible() const { return m_runtime_dialog_visible; }
     QString runtimeDialogTitle() const { return m_runtime_dialog_title; }
     QString runtimeDialogMessage() const { return m_runtime_dialog_message; }
@@ -207,6 +226,7 @@ Q_SIGNALS:
     void lifecyclePhaseChanged();
     void networkActionPendingChanged();
     void blockTipHeightChanged();
+    void blockSyncRateChanged();
     void mempoolInfoChanged();
     void mempoolInfoPollingActiveChanged(bool active);
     void numPeersChanged();
@@ -235,6 +255,9 @@ Q_SIGNALS:
     void bannedListChanged();
 
 private:
+    void persistDismissedWarnings();
+    void loadDismissedWarnings();
+    void sampleBlockSyncRate();
     struct Notifications;
     struct StatusSnapshot;
     std::shared_ptr<Notifications> m_notifications;
@@ -335,6 +358,16 @@ private:
     bool m_startup_diagnostics_sealed{false}, m_startup_warnings_shown{false};
     QString m_warnings;
     QStringList m_warning_list;
+    QStringList m_dismissed_warnings;
+    // (monotonic ms, height) samples of the last minute of block sync.
+    std::deque<std::pair<int64_t, int>> m_block_rate_samples;
+    double m_block_sync_rate{-1};
+    std::shared_ptr<execution::SerialQueue> m_warning_preferences;
+    UiPreferencesNamespace m_warning_preferences_identity;
+    bool m_dismissed_warnings_loading{false};
+    // Both are needed before exit may drop dismissals of warnings that cleared.
+    bool m_dismissed_warnings_loaded{false};
+    bool m_warning_list_known{false};
     bool m_header_sync_active{false};
     bool m_header_presync{false};
     double m_header_sync_progress{0.0};
@@ -384,5 +417,8 @@ private:
     void requestMempoolInfoRefresh();
     void applyMempoolInfo(const MempoolInfo& info);
 };
+
+/** Replace a leading home directory with ~, except on Windows. */
+QString ShortenHomePath(const QString& path, const QString& home);
 
 #endif // BITCOIN_QML_MODELS_NODEMODEL_H

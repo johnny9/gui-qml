@@ -81,7 +81,7 @@ private Q_SLOTS:
     void currentTimeUsesNamedTwelveHourFraction();
     void unchangedSecondDoesNotRepublishCurrentTime();
     void blockArrivalRefreshesCurrentTime();
-    void blockHistoryPreservesEqualTimestampsAndPeriodBounds();
+    void blockHistoryPreservesEqualTimestampsAndWindowBounds();
     void initialHistoryCanArriveAfterTheModel();
     void historyInitializedBeforeModelIsPublished();
     void workerNotificationsPublishWithoutHistoryTimer();
@@ -99,6 +99,9 @@ private Q_SLOTS:
     void timerAlignsToNextMinute();
     void minuteTimerAdvancesWithoutBlockNotifications();
     void stoppedModelDoesNotConsumeHistoryOrRestartTimers();
+    void windowSlidesWithoutBlockNotifications();
+    void backwardClockStepKeepsTheWindowFilled();
+    void lastBlockAgeFollowsTipAndClock();
 private:
     std::unique_ptr<execution::Executor> m_executor;
     std::shared_ptr<execution::SerialQueue> m_utility;
@@ -160,11 +163,12 @@ void BlockClockModelTests::manualHistoryFencesHeldOldPeriodAndCoalescesNativeBur
     QVERIFY(worker.quiescent()); QCOMPARE(changes.count(), 0);
     QVERIFY(env.publishNext()); worker.drain(); // Old-period output is prepared, GUI outcome held.
     QVERIFY(model.blockTimeFractions().isEmpty());
-    now = UtcTime(3).addDays(1); model.updateCurrentTime(now);
-    ConnectBlock(*history, 200, UtcTime(1).addDays(1).toSecsSinceEpoch());
+    // Two days later, so the held period's blocks fall outside the rolling twelve hours.
+    now = UtcTime(3).addDays(2); model.updateCurrentTime(now);
+    ConnectBlock(*history, 200, UtcTime(1).addDays(2).toSecsSinceEpoch());
     env.publishAll(); QCOMPARE(changes.count(), 0); // Neither old period nor known-stale generation may publish.
     settle();
-    QCOMPARE(model.periodStart(), UtcTime(0).addDays(1).toSecsSinceEpoch());
+    QCOMPARE(model.periodStart(), UtcTime(0).addDays(2).toSecsSinceEpoch());
     QCOMPARE(model.blockTimeFractions(), QList<qreal>{1.0 / 12.0});
     QCOMPARE(changes.count(), 1);
     services.close();
@@ -328,23 +332,29 @@ void BlockClockModelTests::blockArrivalRefreshesCurrentTime()
                  (10830.0 / BlockClockModel::PERIOD_SECONDS)) < 0.000001);
 }
 
-void BlockClockModelTests::blockHistoryPreservesEqualTimestampsAndPeriodBounds()
+void BlockClockModelTests::blockHistoryPreservesEqualTimestampsAndWindowBounds()
 {
     auto history{std::make_shared<BlockClockHistory>()};
     BlockClockModel model{history, *m_services, false, [] { return UtcTime(15); }};
     const qint64 start{model.periodStart()};
     QSignalSpy history_spy{&model, &BlockClockModel::blockTimeFractionsChanged};
 
+    // At 15:00 the dial shows the last twelve hours, from 03:00.
+    const qint64 window_start{UtcTime(3).toSecsSinceEpoch()};
     history->initialize({
         {uint256{1}, start + 7200},
         {uint256{2}, start - 1},
         {uint256{3}, start + 3600},
         {uint256{4}, start + 7200},
         {uint256{5}, start + BlockClockModel::PERIOD_SECONDS},
+        {uint256{6}, window_start - 1},
     });
     QVERIFY(AwaitHistory(model));
 
-    const QList<qreal> expected{1.0 / 12.0, 2.0 / 12.0, 2.0 / 12.0};
+    // The model keeps blocks since the previous period start (00:00) and clamps
+    // later ones to 1; the dial clips to the last twelve hours, from 03:00.
+    const QList<qreal> expected{qreal(window_start - 1 - start) / BlockClockModel::PERIOD_SECONDS,
+        -1.0 / BlockClockModel::PERIOD_SECONDS, 1.0 / 12.0, 2.0 / 12.0, 2.0 / 12.0, 1.0};
     QCOMPARE(model.blockTimeFractions(), expected);
     QCOMPARE(history_spy.count(), 1);
     QVERIFY(AwaitHistory(model));
@@ -497,17 +507,23 @@ void BlockClockModelTests::cachedHistorySurvivesPeriodRollover()
         {uint256{3}, UtcTime(12, 1).toSecsSinceEpoch()},
     });
     QVERIFY(AwaitHistory(model));
-    QCOMPARE(model.blockTimeFractions(), QList<qreal>{11.5 / 12.0});
+    // Blocks past the period end are clamped to it; the dial shows them as current.
+    QCOMPARE(model.blockTimeFractions(), (QList<qreal>{11.5 / 12.0, 1.0, 1.0}));
     QSignalSpy history_spy{&model, &BlockClockModel::blockTimeFractionsChanged};
 
-    // Future-dated blocks already in the cache appear at noon without another
-    // block notification or any access to the chain.
+    // Noon moves the origin without a block notification or chain access.
     current_time = UtcTime(12);
     model.updateCurrentTime(current_time);
 
     QCOMPARE(model.periodStart(), UtcTime(12).toSecsSinceEpoch());
-    const QList<qreal> expected{1.0 / 720.0, 1.0 / 720.0};
     QVERIFY(AwaitHistory(model));
+    QCOMPARE(model.blockTimeFractions(), (QList<qreal>{-0.5 / 12.0, 1.0 / 720.0, 1.0 / 720.0}));
+    QCOMPARE(history_spy.count(), 1);
+
+    // A minute tick does not rebuild history; the dial clips the window.
+    current_time = UtcTime(12, 2);
+    model.updateCurrentTime(current_time);
+    const QList<qreal> expected{-0.5 / 12.0, 1.0 / 720.0, 1.0 / 720.0};
     QCOMPARE(model.blockTimeFractions(), expected);
     QCOMPARE(history_spy.count(), 1);
 }
@@ -579,19 +595,18 @@ void BlockClockModelTests::disconnectRemovesOnlyTheMatchingBlock()
     QVERIFY(AwaitHistory(model));
     QSignalSpy history_spy{&model, &BlockClockModel::blockTimeFractionsChanged};
 
-    // A replacement outside the displayed period still removes the former
-    // tip. Equal timestamps must not cause the other block to disappear.
+    // Equal timestamps must not drop the other block.
     DisconnectBlock(*history, 2, UtcTime(13).toSecsSinceEpoch());
     ConnectBlock(*history, 4, UtcTime(11).toSecsSinceEpoch());
     QVERIFY(AwaitHistory(model));
-    const QList<qreal> expected{1.0 / 12.0, 2.0 / 12.0};
+    const QList<qreal> expected{-1.0 / 12.0, 1.0 / 12.0, 2.0 / 12.0};
     QCOMPARE(model.blockTimeFractions(), expected);
     QCOMPARE(history_spy.count(), 1);
 
     DisconnectBlock(*history, 1, UtcTime(13).toSecsSinceEpoch());
     ConnectBlock(*history, 5, UtcTime(15).toSecsSinceEpoch());
     QVERIFY(AwaitHistory(model));
-    const QList<qreal> reorganized{2.0 / 12.0, 3.0 / 12.0};
+    const QList<qreal> reorganized{-1.0 / 12.0, 2.0 / 12.0, 3.0 / 12.0};
     QCOMPARE(model.blockTimeFractions(), reorganized);
     QCOMPARE(history_spy.count(), 2);
 }
@@ -605,7 +620,8 @@ void BlockClockModelTests::oldIbdNotificationsDoNotRepublishHistory()
     QSignalSpy history_spy{&model, &BlockClockModel::blockTimeFractionsChanged};
 
     for (uint8_t id{2}; id <= 200; ++id) {
-        ConnectBlock(*history, id, UtcTime(0).toSecsSinceEpoch() - id);
+        // Older than the previous period, so outside the rolling twelve hours.
+        ConnectBlock(*history, id, UtcTime(0).toSecsSinceEpoch() - BlockClockModel::PERIOD_SECONDS - id);
         QVERIFY(AwaitHistory(model));
     }
 
@@ -621,7 +637,7 @@ void BlockClockModelTests::blockArrivalAtRolloverIsNotCountedTwice()
     const qint64 timestamp{UtcTime(12, 1).toSecsSinceEpoch()};
     history->initialize({{uint256{1}, timestamp}});
     QVERIFY(AwaitHistory(model));
-    QVERIFY(model.blockTimeFractions().isEmpty());
+    QCOMPARE(model.blockTimeFractions(), QList<qreal>{1.0});
 
     current_time = UtcTime(12, 1);
     std::thread first_notification{[history, timestamp] {
@@ -634,7 +650,6 @@ void BlockClockModelTests::blockArrivalAtRolloverIsNotCountedTwice()
     // remains pending. A newer generation must join the same final publication.
     model.updateCurrentTime(current_time);
     QVERIFY(model.historyPending()); // Full snapshot consumption remains held on Native.
-    QVERIFY(model.blockTimeFractions().isEmpty());
     std::thread second_notification{[history] {
         ConnectBlock(*history, 3, UtcTime(12, 2).toSecsSinceEpoch());
     }};
@@ -660,7 +675,8 @@ void BlockClockModelTests::emptyHistoryDoesNotEmitRedundantChanges()
 
     // Filtering a nonempty snapshot leaves an empty list with allocated storage.
     // It must compare equal to the model's initially unallocated empty history.
-    const qint64 future_timestamp{UtcTime(23).toSecsSinceEpoch() + BlockClockModel::PERIOD_SECONDS};
+    // Older than the previous period, so filtered out of the snapshot.
+    const qint64 future_timestamp{model.periodStart() - BlockClockModel::PERIOD_SECONDS - 1};
     ConnectBlock(*history, 1, future_timestamp);
     QVERIFY(AwaitHistory(model));
     QVERIFY(model.blockTimeFractions().isEmpty());
@@ -783,6 +799,84 @@ void BlockClockModelTests::stoppedModelDoesNotConsumeHistoryOrRestartTimers()
     // Stopping the presentation does not own backend unregistration. The init
     // worker retires the independent subscription before appShutdown instead.
     QVERIFY(history->retentionStart().has_value());
+}
+
+void BlockClockModelTests::windowSlidesWithoutBlockNotifications()
+{
+    auto history{std::make_shared<BlockClockHistory>()};
+    QDateTime current_time{UtcTime(11, 59)};
+    BlockClockModel model{history, *m_services, false, [&] { return current_time; }};
+    history->initialize({
+        {uint256{1}, UtcTime(1).toSecsSinceEpoch()},
+        {uint256{2}, UtcTime(11).toSecsSinceEpoch()},
+    });
+    QVERIFY(AwaitHistory(model));
+    QCOMPARE(model.blockTimeFractions(), (QList<qreal>{1.0 / 12.0, 11.0 / 12.0}));
+    QSignalSpy history_spy{&model, &BlockClockModel::blockTimeFractionsChanged};
+
+    // Noon moves the origin; the previous period's blocks stay, negative.
+    current_time = UtcTime(12);
+    model.updateCurrentTime(current_time);
+    QVERIFY(AwaitHistory(model));
+    QCOMPARE(model.blockTimeFractions(), (QList<qreal>{-11.0 / 12.0, -1.0 / 12.0}));
+    QCOMPARE(history_spy.count(), 1);
+
+    // Within a period the list stays; the dial shows [current - 1, current].
+    current_time = UtcTime(13, 30);
+    model.updateCurrentTime(current_time);
+    QVERIFY(AwaitHistory(model));
+    QCOMPARE(model.blockTimeFractions(), (QList<qreal>{-11.0 / 12.0, -1.0 / 12.0}));
+    QCOMPARE(history_spy.count(), 1);
+}
+
+void BlockClockModelTests::backwardClockStepKeepsTheWindowFilled()
+{
+    auto history{std::make_shared<BlockClockHistory>()};
+    QDateTime current_time{UtcTime(12, 5)};
+    BlockClockModel model{history, *m_services, false, [&] { return current_time; }};
+    const qint64 previous_evening{UtcTime(0).toSecsSinceEpoch() - 2 * 60};
+    history->initialize({
+        {uint256{1}, previous_evening},
+        {uint256{2}, UtcTime(6).toSecsSinceEpoch()},
+    });
+    QVERIFY(AwaitHistory(model));
+    QCOMPARE(model.blockTimeFractions(), (QList<qreal>{-0.5}));
+
+    current_time = UtcTime(11, 55);
+    model.updateCurrentTime(current_time);
+    QVERIFY(AwaitHistory(model));
+    QCOMPARE(model.periodStart(), UtcTime(0).toSecsSinceEpoch());
+    QCOMPARE(model.blockTimeFractions(), (QList<qreal>{-2.0 / 720.0, 0.5}));
+}
+
+void BlockClockModelTests::lastBlockAgeFollowsTipAndClock()
+{
+    auto history{std::make_shared<BlockClockHistory>()};
+    QDateTime current_time{UtcTime(15)};
+    BlockClockModel model{history, *m_services, false, [&] { return current_time; }};
+    QCOMPARE(model.lastBlockAge(), qint64{-1});
+    QSignalSpy age_spy{&model, &BlockClockModel::lastBlockAgeChanged};
+
+    // A cached block newer than the tip does not set the age.
+    history->initialize({{uint256{1}, UtcTime(14, 55).toSecsSinceEpoch()}});
+    QVERIFY(AwaitHistory(model));
+    QCOMPARE(model.lastBlockAge(), qint64{-1});
+
+    model.setTipTime(UtcTime(14, 50).toSecsSinceEpoch());
+    QCOMPARE(model.lastBlockAge(), qint64{600});
+
+    current_time = UtcTime(15, 5);
+    model.updateCurrentTime(current_time);
+    QCOMPARE(model.lastBlockAge(), qint64{900});
+
+    // The age stays known after the tip leaves the twelve-hour window.
+    current_time = UtcTime(15).addSecs(BlockClockModel::PERIOD_SECONDS);
+    model.updateCurrentTime(current_time);
+    QCOMPARE(model.lastBlockAge(), BlockClockModel::PERIOD_SECONDS + 600);
+
+    model.setTipTime(current_time.toSecsSinceEpoch());
+    QCOMPARE(model.lastBlockAge(), qint64{0});
+    QCOMPARE(age_spy.count(), 4);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

@@ -18,6 +18,7 @@ Page {
     signal verifyMessageRequested()
     signal psbtImportRequested()
     signal nodeRequested()
+    signal nodeDetailsRequested()
     signal activityRequested()
     signal sendRequested()
     signal receiveRequested()

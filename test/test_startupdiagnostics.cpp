@@ -408,7 +408,7 @@ private Q_SLOTS:
         QCOMPARE(result, mode == 0);
         if (mode >= 3) { QVERIFY(trace.empty()); QCOMPARE(error, QString{"Missing window settings port"}); }
         else {
-            QCOMPARE(trace, QStringList({"fHideTrayIcon", "fMinimizeToTray", "fMinimizeOnClose", "sync"}));
+            QCOMPARE(trace, QStringList({"fHideTrayIcon", "fMinimizeToTray", "fMinimizeOnClose", "nodeDismissedWarnings", "sync"}));
             QCOMPARE(error, mode == 2 ? QString{"original sync error"} : QString{});
         }
     }

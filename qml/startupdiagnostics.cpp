@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/startupdiagnostics.h>
 #include <qml/datadir.h>
+#include <qml/models/settings_keys.h>
 
 #include <chainparamsbase.h>
 #include <common/args.h>
@@ -182,7 +183,7 @@ bool AbortOnUnreadableSettings(const ArgsManager& args, const bilingual_str& mes
 bool ResetWindowSettings(const WindowSettingsCallbacks& callbacks)
 {
     if (!callbacks.remove || !callbacks.sync) throw std::invalid_argument{"Missing window settings port"};
-    for (const auto* key : {"fHideTrayIcon", "fMinimizeToTray", "fMinimizeOnClose"}) callbacks.remove(QString::fromLatin1(key));
+    for (const auto* key : {"fHideTrayIcon", "fMinimizeToTray", "fMinimizeOnClose", SettingsKeys::DISMISSED_WARNINGS}) callbacks.remove(QString::fromLatin1(key));
     return callbacks.sync();
 }
 } // namespace startup

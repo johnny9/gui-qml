@@ -14,6 +14,7 @@
 namespace {
 constexpr int MAX_SAMPLES{86400};
 constexpr int DEFAULT_FILTER_WINDOW_SIZE{30};
+constexpr int RECENT_RATE_WINDOW_SIZE{30};
 class QtTrafficTimer final : public TrafficTimer {
     QTimer m_timer;
 public:
@@ -30,6 +31,8 @@ struct TrafficSnapshot {
     quint64 total_bytes_sent{0};
     float max_received_rate_bps{0.0f};
     float max_sent_rate_bps{0.0f};
+    float recent_received_rate_bps{0.0f};
+    float recent_sent_rate_bps{0.0f};
     QQueue<float> received_rate_list;
     QQueue<float> sent_rate_list;
 };
@@ -121,7 +124,12 @@ struct TrafficEngine
 
     float currentMovingAverage(const QQueue<float>& rates) const
     {
-        const qsizetype count{std::min<qsizetype>(rates.size(), m_filter_window_size)};
+        return MovingAverage(rates, m_filter_window_size);
+    }
+
+    static float MovingAverage(const QQueue<float>& rates, int window_size)
+    {
+        const qsizetype count{std::min<qsizetype>(rates.size(), window_size)};
         if (count == 0) return 0.0f;
 
         double sum{0.0};
@@ -254,6 +262,8 @@ struct TrafficEngine
             m_total_bytes_sent,
             m_max_received_rate_bps,
             m_max_sent_rate_bps,
+            MovingAverage(m_received_rate_list, RECENT_RATE_WINDOW_SIZE),
+            MovingAverage(m_sent_rate_list, RECENT_RATE_WINDOW_SIZE),
             visibleHistory(m_smoothed_received_rate_list),
             visibleHistory(m_smoothed_sent_rate_list),
         };
@@ -318,6 +328,18 @@ void NetworkTrafficTower::startSampling(){
     const QPointer<NetworkTrafficTower> observer{this};
     m_timer->restart(m_interval,[observer]{if(observer)observer->requestSnapshot(true);});requestSnapshot(true);
 }
+void NetworkTrafficTower::acquireActivity()
+{
+    ++m_activity_holders;
+    setActive(true);
+}
+
+void NetworkTrafficTower::releaseActivity()
+{
+    if (m_activity_holders == 0) return;
+    if (--m_activity_holders == 0) setActive(false);
+}
+
 void NetworkTrafficTower::setActive(bool active){
     if(m_stopping||m_active==active)return;
     m_active=active;++m_activation_generation;
@@ -382,9 +404,11 @@ void NetworkTrafficTower::publish(std::shared_ptr<const TrafficSnapshot> value){
     }
     const bool received=m_total_bytes_received!=value->total_bytes_received,sent=m_total_bytes_sent!=value->total_bytes_sent;
     const bool max_received=m_max_received_rate_bps!=value->max_received_rate_bps,max_sent=m_max_sent_rate_bps!=value->max_sent_rate_bps;
+    const bool recent=m_recent_received_rate_bps!=value->recent_received_rate_bps||m_recent_sent_rate_bps!=value->recent_sent_rate_bps;
     m_queues->dispose(std::exchange(m_snapshot, std::move(value)));
     m_total_bytes_received=m_snapshot->total_bytes_received;m_total_bytes_sent=m_snapshot->total_bytes_sent;
     m_max_received_rate_bps=m_snapshot->max_received_rate_bps;m_max_sent_rate_bps=m_snapshot->max_sent_rate_bps;
+    m_recent_received_rate_bps=m_snapshot->recent_received_rate_bps;m_recent_sent_rate_bps=m_snapshot->recent_sent_rate_bps;
     const QPointer<NetworkTrafficTower> observer{this};
     if(received)Q_EMIT totalBytesReceivedChanged();
     if(!observer||m_stopping)return;
@@ -393,6 +417,8 @@ void NetworkTrafficTower::publish(std::shared_ptr<const TrafficSnapshot> value){
     if(max_received)Q_EMIT maxReceivedRateBpsChanged();
     if(!observer||m_stopping)return;
     if(max_sent)Q_EMIT maxSentRateBpsChanged();
+    if(!observer||m_stopping)return;
+    if(recent)Q_EMIT recentRatesChanged();
     if(!observer||m_stopping)return;
     Q_EMIT receivedRateListChanged();if(!observer||m_stopping)return;Q_EMIT sentRateListChanged();
 }

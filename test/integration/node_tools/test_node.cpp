@@ -10,6 +10,7 @@
 #include <node/interface_ui.h>
 #include <util/translation.h>
 
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QLocale>
 
@@ -98,15 +99,18 @@ private Q_SLOTS:
         QTRY_COMPARE(model->blockTipHeight(), height);
         QTRY_COMPARE(information("Header height"), QString::number(height));
         QTRY_VERIFY(model->initialSyncComplete());
-        QVERIFY(qmltest::Click(m_app, "nodeInformationButton"));
-        QVERIFY(qmltest::WaitForVisible(m_app, "nodeInformationPopup"));
-        QPointer<QObject> popup{qmltest::Find(m_app, "nodeInformationPopup")}; QVERIFY(popup);
+        QVERIFY(qmltest::Click(m_app, "blockClockDetailsLink"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "nodeDetailsPopup"));
+        QPointer<QObject> popup{qmltest::Find(m_app, "nodeDetailsPopup")}; QVERIFY(popup);
+        // Node Details shows the block height while synced; the information
+        // rows still carry the header readback.
         const auto displayed = [&](const QString& label) {
-            const auto rows = model->nodeInformationRows();
+            const auto rows = popup ? popup->property("rows").toList() : QVariantList{};
             for (int row = 0; row < rows.size(); ++row) {
-                if (rows[row].toMap().value("label").toString() != label) continue;
-                auto* value = popup ? qmltest::Find(popup, QStringLiteral("nodeInformationValue_%1").arg(row)) : nullptr;
-                return value ? value->property("text").toString() : QString{};
+                if (rows[row].toMap().value("key").toString() != label) continue;
+                auto* value = qmltest::Find(popup, QStringLiteral("nodeDetailsValue_%1").arg(row));
+                // Heights are shown with locale grouping.
+                return value ? value->property("text").toString().remove(QRegularExpression{QStringLiteral("[^0-9]")}) : QString{};
             }
             return QString{};
         };
@@ -117,9 +121,7 @@ private Q_SLOTS:
                 // Times follow the app language's formats, not the system's
                 // (they differ on Windows, which keeps its own short date).
                 information("Header time") == LocaleFormat::format(QDateTime::fromSecsSinceEpoch(expected_time), LocaleFormat::locale().dateTimeFormat(QLocale::ShortFormat)) &&
-                displayed("Block height") == QString::number(expected_height) &&
-                displayed("Header height") == QString::number(expected_height) &&
-                displayed("Header time") == information("Header time") && clock->property("synced").toBool();
+                displayed("Block height") == QString::number(expected_height) && clock->property("synced").toBool();
         };
         UniValue hash_params{UniValue::VARR}; hash_params.push_back(height - depth + 1);
         const auto invalidated_hash = rpc("getblockhash", hash_params).get_str();

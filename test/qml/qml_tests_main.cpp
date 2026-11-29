@@ -57,6 +57,8 @@
 #include <QCoreApplication>
 #include <QClipboard>
 #include <QDateTime>
+#include <QDir>
+#include <QDesktopServices>
 #include <QEvent>
 #include <QEventLoop>
 #include <QFont>
@@ -5013,6 +5015,7 @@ class MockBlockClockModel : public QObject
     Q_PROPERTY(QVariant blockSnapshot READ blockSnapshot NOTIFY blockTimeFractionsChanged)
     Q_PROPERTY(QString historyError READ historyError CONSTANT)
     Q_PROPERTY(bool historyPending READ historyPending CONSTANT)
+    Q_PROPERTY(qint64 lastBlockAge MEMBER m_last_block_age NOTIFY lastBlockAgeChanged)
 
 public:
     QVariant blockSnapshot() const { auto value = std::make_shared<blockclock::State>(); value->fractions = m_block_time_fractions; m_snapshot = std::move(value); return QVariant::fromValue(blockclock::WeakSnapshot{m_snapshot}); }
@@ -5022,10 +5025,12 @@ public:
     mutable blockclock::Snapshot m_snapshot;
     qreal m_current_time_fraction{0.25};
     QList<qreal> m_block_time_fractions{0.1, 0.2};
+    qint64 m_last_block_age{120};
 
 Q_SIGNALS:
     void currentTimeFractionChanged();
     void blockTimeFractionsChanged();
+    void lastBlockAgeChanged();
 };
 
 class MockNodeLifecycle : public QObject {
@@ -5086,6 +5091,8 @@ class MockNodeModel : public QObject
     Q_PROPERTY(QString warnings MEMBER m_warnings NOTIFY warningsChanged)
     Q_PROPERTY(QStringList warningList MEMBER m_warning_list NOTIFY warningsChanged)
     Q_PROPERTY(bool hasWarnings READ hasWarnings NOTIFY warningsChanged)
+    Q_PROPERTY(QStringList activeWarningList READ activeWarningList NOTIFY warningsChanged)
+    Q_PROPERTY(QStringList dismissedWarningList READ dismissedWarningList NOTIFY warningsChanged)
     Q_PROPERTY(bool runtimeDialogVisible MEMBER m_runtime_dialog_visible NOTIFY runtimeDialogChanged)
     Q_PROPERTY(unsigned int lastRuntimeDialogAnswer MEMBER m_last_runtime_dialog_answer NOTIFY runtimeDialogChanged)
     Q_PROPERTY(int blockTipHeight MEMBER m_block_tip_height NOTIFY blockTipHeightChanged)
@@ -5097,6 +5104,7 @@ class MockNodeModel : public QObject
     Q_PROPERTY(bool disconnectPeerResult MEMBER m_disconnect_peer_result NOTIFY peerActionStateChanged)
     Q_PROPERTY(bool banPeerResult MEMBER m_ban_peer_result NOTIFY peerActionStateChanged)
     Q_PROPERTY(QVariantList informationRows READ nodeInformationRows NOTIFY peerActionStateChanged)
+    Q_PROPERTY(double blockSyncRate MEMBER m_block_sync_rate NOTIFY blockSyncRateChanged)
     Q_PROPERTY(bool autoCompletePeerAction MEMBER m_auto_complete_peer_action)
     Q_PROPERTY(bool autoCompletePeerQuery MEMBER m_auto_complete_peer_query)
     Q_PROPERTY(int peerQueryCalls READ peerQueryCalls NOTIFY peerCommandStateChanged)
@@ -5137,6 +5145,7 @@ public:
     bool m_prune_mode{false};
     QString m_warnings;
     QStringList m_warning_list;
+    QStringList m_dismissed_warnings;
     bool m_runtime_dialog_visible{false};
     QString m_runtime_dialog_title;
     QString m_runtime_dialog_message;
@@ -5205,6 +5214,34 @@ public:
     int m_disconnect_peer_calls{0};
     int m_ban_peer_calls{0};
     bool hasWarnings() const { return !m_warning_list.isEmpty(); }
+    QStringList activeWarningList() const
+    {
+        QStringList active;
+        for (const QString& warning : m_warning_list) {
+            if (!m_dismissed_warnings.contains(warning)) active.push_back(warning);
+        }
+        return active;
+    }
+    QStringList dismissedWarningList() const
+    {
+        QStringList dismissed;
+        for (const QString& warning : m_warning_list) {
+            if (m_dismissed_warnings.contains(warning)) dismissed.push_back(warning);
+        }
+        return dismissed;
+    }
+    Q_INVOKABLE void dismissWarnings(const QStringList& warnings)
+    {
+        for (const QString& warning : warnings) {
+            if (!m_dismissed_warnings.contains(warning)) m_dismissed_warnings.push_back(warning);
+        }
+        Q_EMIT warningsChanged();
+    }
+    Q_INVOKABLE void restoreDismissedWarnings()
+    {
+        m_dismissed_warnings.clear();
+        Q_EMIT warningsChanged();
+    }
     bool mempoolInfoPollingActive() const { return m_mempool_info_polling_active; }
     int disconnectPeerCalls() const { return m_disconnect_peer_calls; }
     int banPeerCalls() const { return m_ban_peer_calls; }
@@ -5224,26 +5261,40 @@ public:
         m_runtime_prompt = nullptr;
         Q_EMIT runtimeDialogChanged();
     }
+    Q_INVOKABLE void setInformationRowsForTest(const QVariantList& rows) { m_information_rows_override = rows; Q_EMIT peerActionStateChanged(); }
     Q_INVOKABLE QVariantList nodeInformationRows() const
     {
+        if (!m_information_rows_override.isEmpty()) return m_information_rows_override;
         QVariantMap version;
+        version.insert(QStringLiteral("id"), QStringLiteral("clientVersion"));
         version.insert(QStringLiteral("label"), QStringLiteral("Client version"));
         version.insert(QStringLiteral("value"), QStringLiteral("Bitcoin Core test"));
 
+        QVariantMap data_dir;
+        data_dir.insert(QStringLiteral("id"), QStringLiteral("dataDir"));
+        data_dir.insert(QStringLiteral("label"), QStringLiteral("Datadir"));
+        data_dir.insert(QStringLiteral("value"), QStringLiteral("~/.bitcoin/regtest"));
+        data_dir.insert(QStringLiteral("path"), QStringLiteral("/home/test/.bitcoin/regtest"));
+        data_dir.insert(QStringLiteral("url"), QUrl::fromLocalFile(QStringLiteral("/home/test/.bitcoin/regtest")));
+
         QVariantMap network;
+        network.insert(QStringLiteral("id"), QStringLiteral("network"));
         network.insert(QStringLiteral("label"), QStringLiteral("Network"));
         network.insert(QStringLiteral("value"), QStringLiteral("regtest"));
 
         QVariantMap peers;
+        peers.insert(QStringLiteral("id"), QStringLiteral("peers"));
         peers.insert(QStringLiteral("label"), QStringLiteral("Peers"));
         peers.insert(QStringLiteral("value"), QStringLiteral("0 total (0 inbound, 0 outbound)"));
 
         QVariantList rows;
         rows.push_back(QVariant::fromValue(version));
+        rows.push_back(QVariant::fromValue(data_dir));
         rows.push_back(QVariant::fromValue(network));
         rows.push_back(QVariant::fromValue(peers));
         if (!m_warning_list.isEmpty()) {
             QVariantMap warnings;
+            warnings.insert(QStringLiteral("id"), QStringLiteral("warnings"));
             warnings.insert(QStringLiteral("label"), QStringLiteral("Warnings"));
             warnings.insert(QStringLiteral("value"), m_warning_list.join(QStringLiteral("\n")));
             rows.push_back(QVariant::fromValue(warnings));
@@ -5373,7 +5424,10 @@ public:
         return m_ban_peer_result;
     }
 
+    double m_block_sync_rate{-1};
+    QVariantList m_information_rows_override;
 Q_SIGNALS:
+    void blockSyncRateChanged();
     void peerCommandStateChanged();
     void lifecyclePhaseChanged();
     void peerActionFinished(quint64 request_id, int outcome, const QString& error);
@@ -5539,6 +5593,8 @@ class MockNetworkTrafficTower : public QObject
     Q_PROPERTY(double maxSentRateBps MEMBER m_max_sent_rate_bps NOTIFY maxSentRateBpsChanged)
     Q_PROPERTY(QQueue<float> receivedRateList MEMBER m_received_rate_list NOTIFY receivedRateListChanged)
     Q_PROPERTY(QQueue<float> sentRateList MEMBER m_sent_rate_list NOTIFY sentRateListChanged)
+    Q_PROPERTY(double recentReceivedRateBps MEMBER m_recent_received_rate_bps NOTIFY recentRatesChanged)
+    Q_PROPERTY(double recentSentRateBps MEMBER m_recent_sent_rate_bps NOTIFY recentRatesChanged)
     Q_PROPERTY(int lastFilterWindowSize MEMBER m_last_filter_window_size NOTIFY lastFilterWindowSizeChanged)
 
 public:
@@ -5551,18 +5607,31 @@ public:
     bool active() const { return m_active; }
     void setActive(bool active)
     {
+        if (!active) m_activity_holders = 0;
         if (m_active == active) return;
         m_active = active;
         Q_EMIT activeChanged();
     }
+    Q_INVOKABLE void acquireActivity()
+    {
+        ++m_activity_holders;
+        setActive(true);
+    }
+    Q_INVOKABLE void releaseActivity()
+    {
+        if (m_activity_holders > 0 && --m_activity_holders == 0) setActive(false);
+    }
 
     bool m_active{false};
+    int m_activity_holders{0};
     quint64 m_total_bytes_received{1'000};
     quint64 m_total_bytes_sent{2'000};
     double m_max_received_rate_bps{100.0};
     double m_max_sent_rate_bps{200.0};
     QQueue<float> m_received_rate_list;
     QQueue<float> m_sent_rate_list;
+    double m_recent_received_rate_bps{10.0};
+    double m_recent_sent_rate_bps{15.0};
     int m_last_filter_window_size{30};
 
     Q_INVOKABLE void updateFilterWindowSize(const int window_size)
@@ -5579,6 +5648,7 @@ Q_SIGNALS:
     void maxSentRateBpsChanged();
     void receivedRateListChanged();
     void sentRateListChanged();
+    void recentRatesChanged();
     void lastFilterWindowSizeChanged();
 };
 
@@ -7594,6 +7664,23 @@ public:
     }
 };
 
+//! Records file URLs that QML hands to Qt.openUrlExternally instead of
+//! launching the file manager.
+class MockFileUrlOpener : public QObject
+{
+    Q_OBJECT
+
+public:
+    Q_INVOKABLE QUrl lastUrl() const { return m_last_url; }
+    Q_INVOKABLE void reset() { m_last_url.clear(); }
+
+public Q_SLOTS:
+    void openUrl(const QUrl& url) { m_last_url = url; }
+
+private:
+    QUrl m_last_url;
+};
+
 class QmlTestsSetup : public QObject
 {
     Q_OBJECT
@@ -8002,6 +8089,9 @@ public Q_SLOTS:
         engine->rootContext()->setContextProperty(QStringLiteral("nodeModel"), &node_model);
         engine->rootContext()->setContextProperty(QStringLiteral("debugLogModel"), &debug_log_model);
         engine->rootContext()->setContextProperty(QStringLiteral("testUrlOpener"), &url_opener);
+        static MockFileUrlOpener file_url_opener;
+        QDesktopServices::setUrlHandler(QStringLiteral("file"), &file_url_opener, "openUrl");
+        engine->rootContext()->setContextProperty(QStringLiteral("testFileUrlOpener"), &file_url_opener);
         engine->rootContext()->setContextProperty(QStringLiteral("peerTableModel"), &peer_table_model);
         engine->rootContext()->setContextProperty(QStringLiteral("networkTrafficTower"), &network_traffic_tower);
         engine->rootContext()->setContextProperty(QStringLiteral("testNetworkTrafficTower"), &network_traffic_tower);

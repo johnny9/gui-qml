@@ -64,6 +64,19 @@ void BlockClockModel::stop()
     if (m_query) m_query->close();
     m_query.reset(); m_pending = false; m_clock_timer.stop();
 }
+void BlockClockModel::setTipTime(qint64 tip_time)
+{
+    if (m_stopped || m_tip_time == tip_time) return;
+    m_tip_time = tip_time;
+    updateLastBlockAge(m_current_time);
+}
+void BlockClockModel::updateLastBlockAge(qint64 now)
+{
+    const qint64 age{m_tip_time > 0 ? std::max<qint64>(0, now - m_tip_time) : -1};
+    if (age == m_last_block_age) return;
+    m_last_block_age = age;
+    Q_EMIT lastBlockAgeChanged();
+}
 void BlockClockModel::close()
 {
     stop();
@@ -84,17 +97,22 @@ void BlockClockModel::updateCurrentTime(const QDateTime& now)
         if (m_native) {
             // This is an atomic scalar request only. All history locks, map
             // pruning and complete snapshot work belong to the Native reader.
-            m_native->history->requestRetentionStart(period - PERIOD_SECONDS);
+            // Keep one window before the previous origin so the rolling
+            // twelve hours, a backwards clock step of up to twelve hours, and
+            // rollover need no backend reads.
+            m_native->history->requestRetentionStart(period - 2 * PERIOD_SECONDS);
             m_native->period.store(period); m_native->revision.store(m_revision);
         }
     }
-    const auto fraction = fractionForTimestamp(now.toSecsSinceEpoch());
+    m_current_time = now.toSecsSinceEpoch();
+    const auto fraction = fractionForTimestamp(m_current_time);
     const bool time_changed = !qFuzzyCompare(m_current_time_fraction + 1.0, fraction + 1.0);
     m_current_time_fraction = fraction;
     const QPointer<BlockClockModel> observer{this};
     if (changed) { refreshHistory(); if (!observer || m_stopped) return; Q_EMIT periodChanged(); if (!observer || m_stopped) return;
         Q_EMIT blockSnapshotChanged(); if (!observer || m_stopped) return; }
-    if (time_changed) Q_EMIT currentTimeFractionChanged();
+    if (time_changed) { Q_EMIT currentTimeFractionChanged(); if (!observer || m_stopped) return; }
+    updateLastBlockAge(m_current_time);
 }
 void BlockClockModel::scheduleNextClockUpdate(const QDateTime& now)
 {
@@ -133,15 +151,18 @@ void BlockClockModel::refreshHistory()
                     const auto previous = state->published.load();
                     auto frame = execution::RetainSnapshot<blockclock::State>(dispose, [&] {
                         auto value = std::make_unique<blockclock::State>();
-                        const auto count = std::count_if(state->timestamps.cbegin(), state->timestamps.cend(), [period](auto timestamp) { return timestamp >= period && timestamp < period + PERIOD_SECONDS; });
+                        // The rolling twelve hours can reach back into the previous period.
+                        const auto count = std::count_if(state->timestamps.cbegin(), state->timestamps.cend(), [period](auto timestamp) { return timestamp >= period - PERIOD_SECONDS; });
                         const auto bytes = size_t(count) * sizeof(qreal);
                         if (bytes > 8 * 1024 * 1024) throw std::length_error("Block history display is too large");
                         value->fractions.reserve(count);
                         value->period = period; value->revision = revision; value->interest = interest;
                         value->history_generation = state->captured_generation;
                         value->serial = ++state->next_serial; value->previous_serial = previous ? previous->serial : 0;
-                        for (auto timestamp : state->timestamps) if (timestamp >= period && timestamp < period + PERIOD_SECONDS)
-                            value->fractions.append(qreal(timestamp - period) / PERIOD_SECONDS);
+                        // Miner timestamps can be ahead of the local clock; such blocks sit
+                        // at the end of the period and the dial treats them as current.
+                        for (auto timestamp : state->timestamps) if (timestamp >= period - PERIOD_SECONDS)
+                            value->fractions.append(std::min<qreal>(1.0, qreal(timestamp - period) / PERIOD_SECONDS));
                         std::sort(value->fractions.begin(), value->fractions.end());
                         value->changed = previous ? previous->fractions != value->fractions : !value->fractions.empty();
                         return value;
