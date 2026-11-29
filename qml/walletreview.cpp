@@ -21,6 +21,9 @@ QVariantList walletreview::FormatRecipients(const QList<Recipient>& recipients, 
             {QStringLiteral("amountSat"), qint64(recipient.amount)},
             {QStringLiteral("amount"), formatted_amount},
             {QStringLiteral("hasPaymentRequest"), recipient.payment_request},
+            {QStringLiteral("dataOutput"), recipient.data_output},
+            {QStringLiteral("dataHex"), recipient.data_hex},
+            {QStringLiteral("dataText"), recipient.data_text},
         });
     }
     return rows;

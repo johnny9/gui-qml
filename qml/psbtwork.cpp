@@ -669,7 +669,17 @@ ImportResult PrepareReview(interfaces::Wallet& wallet, std::shared_ptr<const Par
         for (const auto& output : tx->vout) {
             CTxDestination destination;
             if (!ExtractDestination(output.scriptPubKey, destination)) {
-                if (output.nValue == 0 && output.scriptPubKey.IsUnspendable()) continue;
+                if (output.nValue == 0 && output.scriptPubKey.IsUnspendable()) {
+                    // A data output pays no one, but the review shows what it carries.
+                    const auto data = DataOutput(output.scriptPubKey);
+                    if (!data.isEmpty()) {
+                        walletreview::Recipient recipient; recipient.data_output = true;
+                        recipient.data_hex = data.value(QStringLiteral("dataHex"), data.value(QStringLiteral("scriptHex"))).toString();
+                        recipient.data_text = data.value(QStringLiteral("dataText")).toString();
+                        review->recipients.append(std::move(recipient));
+                    }
+                    continue;
+                }
                 result.message = Tr("Only PSBTs with standard address outputs are supported right now."); return result;
             }
             // Imported documents do not provide authoritative change intent.

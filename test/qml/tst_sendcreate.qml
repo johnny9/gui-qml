@@ -498,6 +498,16 @@ TestCase {
         compare(findChild(popup.contentItem, "sendTransactionReviewRecipient0").showDivider, true)
         compare(second.showDivider, false)
         compare(findChild(second, "sendTransactionReviewRecipient1RequestBadge").visible, true)
+
+        // A data output is titled as one and shows its bytes, not an address.
+        testWalletTransaction.reviewedRecipients = testWalletTransaction.reviewedRecipients.concat([{
+            address: "", formattedAddress: "", label: "", amountSat: 0, amount: "0.00000000 BTC",
+            hasPaymentRequest: false, dataOutput: true, dataHex: "68656c6c6f", dataText: "hello"
+        }])
+        tryVerify(function() { return findChild(popup.contentItem, "sendTransactionReviewRecipient2") !== null })
+        const data = findChild(popup.contentItem, "sendTransactionReviewRecipient2")
+        compare(findChild(data, "sendTransactionReviewRecipient2Title").text, "Data output")
+        compare(findChild(data, "sendTransactionReviewRecipient2Description").text, "68656c6c6f")
         popup.close()
     }
 

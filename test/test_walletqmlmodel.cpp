@@ -5439,7 +5439,7 @@ private Q_SLOTS:
     void importPsbtFromFile_opensForeignUnsignedPsbtForReviewOnly();
     void importPsbtFromFile_broadcastsCompleteForeignMultisigPsbt();
     void saveCompleteBroadcastableImportedPsbt_preservesOriginalPsbt();
-    void importPsbtFromFile_skipsZeroValueOpReturnOutputs();
+    void importPsbtFromFile_showsZeroValueOpReturnAsADataOutput();
     void importPsbtFromFile_opensUnsignedMultisigPsbtForReviewOnly();
     void importPsbtFromFile_blocksBroadcastWhenFeeIsInvalid();
     void importPsbtFromFile_returnsTransactionAlreadyKnownWhenTxIsInWallet_data();
@@ -9506,7 +9506,7 @@ void WalletQmlModelTests::saveCompleteBroadcastableImportedPsbt_preservesOrigina
     QCOMPARE(PsbtQmlModel::SerializePsbtRaw(saved), PsbtQmlModel::SerializePsbtRaw(psbt));
 }
 
-void WalletQmlModelTests::importPsbtFromFile_skipsZeroValueOpReturnOutputs()
+void WalletQmlModelTests::importPsbtFromFile_showsZeroValueOpReturnAsADataOutput()
 {
     auto [wallet, model] = MakeConfiguredPasswordWalletModel([](FakePasswordWallet& original) {
         original.fill_psbt_fn = [&original](const common::PSBTFillOptions& options,
@@ -9545,9 +9545,19 @@ void WalletQmlModelTests::importPsbtFromFile_skipsZeroValueOpReturnOutputs()
     QVERIFY(reviewed_tx->vout.back().scriptPubKey.IsUnspendable());
     QTRY_VERIFY(!model->currentTransaction()->updatePending());
     const auto recipients = model->currentTransaction()->reviewedRecipients();
-    QCOMPARE(recipients.size(), qsizetype{1});
+    QCOMPARE(recipients.size(), qsizetype{2});
     QCOMPARE(recipients.first().toMap().value("address").toString(), QString{VALID_MAINNET_ADDRESS});
     QCOMPARE(recipients.first().toMap().value("amountSat").toLongLong(), qint64{1'500});
+    QCOMPARE(recipients.first().toMap().value("dataOutput").toBool(), false);
+    // The data output pays no one and adds nothing to the amount, but the
+    // review shows the bytes it carries.
+    const auto data = recipients.last().toMap();
+    QCOMPARE(data.value("dataOutput").toBool(), true);
+    QCOMPARE(data.value("dataHex").toString(), QStringLiteral("0102"));
+    QCOMPARE(data.value("dataText").toString(), QString{});
+    QCOMPARE(data.value("address").toString(), QString{});
+    QCOMPARE(data.value("amountSat").toLongLong(), qint64{0});
+    QCOMPARE(model->currentTransaction()->amountAmount()->satoshi(), qint64{1'500});
 
     const QString saved_path{temp_dir.filePath(QStringLiteral("op-return-saved.psbt"))};
     QCOMPARE(AwaitPsbtSaveError(*model, saved_path), QString{});

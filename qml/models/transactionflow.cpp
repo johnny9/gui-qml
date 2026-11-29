@@ -23,6 +23,7 @@ QString Address(const CTxOut& output)
     return ExtractDestination(output.scriptPubKey, destination)
         ? QString::fromStdString(EncodeDestination(destination)) : QString{};
 }
+}
 
 QVariantMap DataOutput(const CScript& script)
 {
@@ -50,7 +51,6 @@ QVariantMap DataOutput(const CScript& script)
     result.insert("dataHex", hex_parts.join(' '));
     if (readable) result.insert("dataText", text_parts.join('\n'));
     return result;
-}
 }
 
 QVariantMap BuildTransactionFlow(const interfaces::WalletTx& wtx,

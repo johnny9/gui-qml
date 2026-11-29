@@ -1343,7 +1343,14 @@ private Q_SLOTS:
         else if (review) {
             QVERIFY(result.review); QVERIFY(result.document);
             QCOMPARE(Bytes(*result.document), original);
-            QCOMPARE(result.review->recipients.size(), 1);
+            // A data output is reviewed as one, after the payment it follows.
+            QCOMPARE(result.review->recipients.size(), mode == 9 ? 2 : 1);
+            if (mode == 9) {
+                QVERIFY(result.review->recipients[1].data_output); QCOMPARE(result.review->recipients[1].amount, CAmount{0});
+                QVERIFY(result.review->recipients[1].address.isEmpty()); QVERIFY(!result.review->destinations.contains(QString{}));
+                QCOMPARE(result.review->formatted.size(), 2); QVERIFY(result.review->formatted[1].toMap().value("dataOutput").toBool());
+            }
+            QVERIFY(!result.review->recipients[0].data_output);
             QCOMPARE(result.review->recipients[0].amount, CAmount{1'500});
             QCOMPARE(result.review->recipients[0].label, QStringLiteral("Original review label"));
             QCOMPARE(result.review->amount, CAmount{1'500}); QCOMPARE(result.review->fee, mode == 6 ? CAmount{0} : FEE);

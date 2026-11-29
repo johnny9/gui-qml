@@ -20,6 +20,11 @@ namespace interfaces { struct WalletTx; }
 // supplied from a prepared transaction/PSBT when building a send preview.
 // A collapsed preview keeps wallet outputs and totals the other outputs without
 // decoding their addresses or data payloads. The original output count is kept.
+// The display fields of an OP_RETURN output: dataType, scriptHex, and the
+// pushed bytes as dataHex, plus dataText when they are printable UTF-8.
+// Empty for any other script.
+QVariantMap DataOutput(const CScript& script);
+
 QVariantMap BuildTransactionFlow(const interfaces::WalletTx& tx,
                                const std::vector<std::optional<CTxOut>>& prevouts,
                                bool collapse_outputs = false);

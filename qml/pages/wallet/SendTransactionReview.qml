@@ -284,8 +284,9 @@ Page {
                             Layout.fillWidth: true
                             showDivider: recipientCell.index < recipientRows.count - 1
                             minimumRowHeight: 72
-                            title: recipientCell.entry.label || ""
-                            description: recipientCell.entry.formattedAddress || ""
+                            //: Title of a transaction output that carries data instead of paying an address.
+                            title: recipientCell.entry.dataOutput ? qsTr("Data output") : recipientCell.entry.label || ""
+                            description: (recipientCell.entry.dataOutput ? recipientCell.entry.dataHex : recipientCell.entry.formattedAddress) || ""
                             titleTextStyle: Theme.text.subheading
                             descriptionTextStyle: Theme.text.monoCaption
                             descriptionColor: Theme.color.neutral9

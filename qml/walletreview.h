@@ -21,6 +21,9 @@ struct Recipient {
     QString address, label;
     CAmount amount{0};
     bool payment_request{false};
+    //! A zero-value unspendable output carrying data, with DataOutput()'s fields.
+    bool data_output{false};
+    QString data_hex{}, data_text{};
 };
 struct Snapshot {
     CTransactionRef transaction;
