@@ -131,8 +131,34 @@ Item {
 
     Component.onCompleted: {
         if (!ApplicationModels.walletController.initialized) ApplicationModels.nodeModel.startNodeInitializionThread()
-        ApplicationModels.walletController.creation.refreshSigners()
         root.showOperationResult()
+    }
+
+    // setupSkipped: the form opens straight from the wallet types, so it is
+    // the only way back to setup. After setup, Back already goes there.
+    // checking: the first check still runs; the form turns into setup if the
+    // command doesn't respond.
+    function showExternalSignerForm(setupSkipped, checking) {
+        ApplicationModels.walletController.clearWalletLoadStatus()
+        root.push(externalWallet, {
+            "defaultWalletName": ApplicationModels.signers ? ApplicationModels.signers.suggestedWalletName : "external_signer",
+            "canChangeSigner": setupSkipped, "modalView": root.modalView,
+            "setupIfNotResponding": setupSkipped && checking === true
+        })
+    }
+
+    // Nothing to check without a path, so that goes straight to setup.
+    // Otherwise the saved path is checked; an unsaved edit left on the
+    // settings page doesn't decide where this goes. The form opens while the
+    // check runs and turns into setup if the command doesn't respond.
+    function startExternalSigner() {
+        const signers = ApplicationModels.signers
+        if (!signers) { root.push(externalSetup, { "modalView": root.modalView }); return }
+        signers.discardChanges()
+        if (signers.status !== SignerDiscoveryModel.NotSet) signers.check()
+        const checking = signers.pending || signers.saving
+        if (checking || signers.commandResponding) root.showExternalSignerForm(true, checking)
+        else root.push(externalSetup, { "modalView": root.modalView })
     }
 
     AppFileDialog {
@@ -247,13 +273,7 @@ Item {
                                                        "modalView": root.modalView })
             onWatchOnlySelected: root.push(formPage, { "watchOnly": true,
                                                          "modalView": root.modalView })
-            onExternalSignerSelected: {
-                ApplicationModels.walletController.clearWalletLoadStatus()
-                ApplicationModels.walletController.creation.refreshSigners()
-                root.push(externalWallet, {
-                    "defaultWalletName": ApplicationModels.signers ? ApplicationModels.signers.suggestedWalletName : "external_signer"
-                })
-            }
+            onExternalSignerSelected: root.startExternalSigner()
             onImportSelected: root.chooseImportFile()
         }
     }
@@ -297,14 +317,35 @@ Item {
         }
     }
     Component {
+        id: externalSetup
+        ExternalSignerSetupPage {
+            // Opened from the naming form to change the executable, the step
+            // returns to that form rather than opening a second one.
+            property bool returnsToForm: false
+            onCancel: root.finished(false, null)
+            onReady: {
+                if (returnsToForm) root.pop()
+                else root.showExternalSignerForm(false)
+            }
+        }
+    }
+    Component {
         id: externalWallet
         ExternalSignerWalletForm {
+            id: externalWalletForm
             modalView: root.modalView
+            // Only while the form is on top: one that Back is taking away
+            // leaves the wizard where it is.
+            onSetupNeeded: {
+                if (root.currentItem === externalWalletForm)
+                    pages.replace(externalWalletForm, externalSetup, { "modalView": root.modalView })
+            }
             onCancel: root.finished(false, null)
             onOperationSubmitted: function(accepted) {
                 root.operation = accepted
                 root.showOperationResult()
             }
+            onChangeSignerRequested: root.push(externalSetup, { "modalView": root.modalView, "returnsToForm": true })
         }
     }
     Component {

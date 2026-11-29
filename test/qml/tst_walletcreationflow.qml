@@ -406,6 +406,137 @@ TestCase {
         compare(finished, true)
     }
 
+    function advanceSigners() { walletController.advanceSignerForTest(); return !walletController.signers.pending && !walletController.signers.saving }
+
+    function test_opening_add_wallet_does_not_check_the_signer() {
+        walletController.setSignerFixtureForTest(walletController.signerExecutableForTest(), "00000001", "trezor_t", "")
+        tryVerify(advanceSigners)
+        const reads = walletController.signerEnumerationCalls
+        createFlow()
+        tryVerify(advanceSigners)
+        compare(walletController.signerEnumerationCalls, reads)
+    }
+
+    function test_external_signer_without_a_working_command_starts_with_setup() {
+        const executable = walletController.signerExecutableForTest()
+        walletController.setSignerFixtureForTest(executable, "", "", "the command crashed")
+        tryVerify(advanceSigners)
+        const flow = createFlow()
+        findChild(flow, "walletTypeExternalSigner").clicked()
+        tryVerify(function() { advanceSigners(); return flow.currentItem && flow.currentItem.objectName === "externalSignerSetupPage" })
+        const setup = flow.currentItem
+        compare(setup.pathSection.status, SignerDiscoveryModel.NotResponding)
+        compare(setup.primaryButtonText, "Check device")
+        // Setup finds the device, then names the wallet.
+        walletController.setSignerFixtureForTest(executable, "00000001", "trezor_t", "", false, false)
+        setup.primaryClicked()
+        tryVerify(function() { advanceSigners(); return setup.deviceReady })
+        compare(setup.primaryButtonText, "Use this device")
+        setup.primaryClicked()
+        tryVerify(function() { return flow.currentItem && flow.currentItem.objectName === "externalSignerWalletFormPage" })
+        compare(findChild(flow.currentItem, "externalWalletChangeSignerButton").visible, false)
+    }
+
+    // A slow signer doesn't hold the wizard on the wallet types: the form
+    // opens at once and says the signer is being checked.
+    function test_external_signer_form_opens_while_the_signer_is_checked() {
+        walletController.setSignerFixtureForTest(walletController.signerExecutableForTest(), "00000001", "trezor_t", "")
+        tryVerify(advanceSigners)
+        const flow = createFlow()
+        findChild(flow, "walletTypeExternalSigner").clicked()
+        verify(walletController.signers.pending || walletController.signers.saving)
+        tryVerify(function() { return flow.currentItem && flow.currentItem.objectName === "externalSignerWalletFormPage" })
+        const form = flow.currentItem
+        compare(form.subheading, "Checking your signer…")
+        compare(form.secondaryButtonText, "")
+        compare(form.primaryButton.enabled, false)
+
+        tryVerify(advanceSigners)
+        compare(flow.currentItem, form)
+        tryCompare(form, "subheading", "Connected signer: trezor_t")
+        compare(findChild(form, "externalWalletNameInput").text, walletController.signers.suggestedWalletName)
+        tryCompare(form.primaryButton, "enabled", true)
+    }
+
+    // A first check that finds the command not responding puts setup in the
+    // form's place, so Back from setup goes to the wallet types.
+    function test_external_signer_form_becomes_setup_when_the_command_does_not_respond() {
+        walletController.setSignerFixtureForTest(walletController.signerExecutableForTest(), "", "", "the command crashed")
+        tryVerify(advanceSigners)
+        const flow = createFlow()
+        findChild(flow, "walletTypeExternalSigner").clicked()
+        tryVerify(function() { return flow.currentItem && flow.currentItem.objectName === "externalSignerWalletFormPage" })
+        compare(flow.currentItem.subheading, "Checking your signer…")
+        compare(flow.depth, 2)
+
+        tryVerify(function() { advanceSigners(); return flow.currentItem && flow.currentItem.objectName === "externalSignerSetupPage" })
+        tryCompare(flow, "busy", false)
+        compare(flow.depth, 2)
+        flow.goBack()
+        tryCompare(flow, "depth", 1)
+        compare(flow.currentItem.objectName, "walletCreationTypePage")
+    }
+
+    // Leaving the form while its check runs drops that check's route: the
+    // wallet type chosen next stays open when the result comes in.
+    function test_external_signer_check_left_by_back_does_not_move_the_wizard_data() {
+        return [
+            { tag: "responding", fingerprint: "00000001", name: "trezor_t", error: "" },
+            { tag: "not responding", fingerprint: "", name: "", error: "the command crashed" }
+        ]
+    }
+
+    function test_external_signer_check_left_by_back_does_not_move_the_wizard(data) {
+        walletController.setSignerFixtureForTest(walletController.signerExecutableForTest(), data.fingerprint, data.name, data.error)
+        tryVerify(advanceSigners)
+        const flow = createFlow()
+        findChild(flow, "walletTypeExternalSigner").clicked()
+        tryVerify(function() { return flow.currentItem && flow.currentItem.objectName === "externalSignerWalletFormPage" })
+        tryCompare(flow, "busy", false)
+        flow.goBack()
+        tryCompare(flow, "depth", 1)
+        tryCompare(flow, "busy", false)
+
+        findChild(flow, "walletTypeRegular").clicked()
+        tryCompare(flow, "depth", 2)
+        tryCompare(flow, "busy", false)
+        const regular = flow.currentItem
+        compare(regular.objectName, "createWalletFormPage")
+        tryVerify(advanceSigners)
+        wait(50)
+        compare(flow.depth, 2)
+        compare(flow.currentItem, regular)
+        compare(findChild(flow, "externalSignerWalletFormPage"), null)
+        compare(findChild(flow, "externalSignerSetupPage"), null)
+    }
+
+    function test_working_signer_skips_setup_and_can_change_it() {
+        walletController.setSignerFixtureForTest(walletController.signerExecutableForTest(), "", "", "")
+        tryVerify(advanceSigners)
+        const flow = createFlow()
+        findChild(flow, "walletTypeExternalSigner").clicked()
+        // The command responds without a device: naming waits for one.
+        tryVerify(function() { advanceSigners(); return flow.currentItem && flow.currentItem.objectName === "externalSignerWalletFormPage" })
+        const form = flow.currentItem
+        // The form opens while the signer is checked.
+        tryVerify(function() { advanceSigners(); return !form.checking })
+        compare(form.subheading, "Connect and unlock your device, then check again.")
+        compare(form.secondaryButtonText, "Check again")
+        const change = findChild(form, "externalWalletChangeSignerButton")
+        compare(change.visible, true)
+        change.clicked()
+        tryVerify(function() { return flow.currentItem && flow.currentItem.objectName === "externalSignerSetupPage" })
+        const depth = flow.depth
+        walletController.setSignerFixtureForTest(walletController.signerExecutableForTest(), "00000001", "trezor_t", "", false, false)
+        flow.currentItem.primaryClicked()
+        tryVerify(function() { advanceSigners(); return flow.currentItem.deviceReady })
+        flow.currentItem.primaryClicked()
+        // It returns to the same form instead of opening a second one.
+        tryVerify(function() { return flow.currentItem === form })
+        compare(flow.depth, depth - 1)
+        compare(form.subheading, "Connected signer: trezor_t")
+    }
+
     function test_wallet_form_tab_order_data() {
         return [
             { tag: "encrypted", encrypted: true },

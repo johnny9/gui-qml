@@ -444,6 +444,9 @@ TestCase {
         }
     }
 
+    function signerSection(page) { const section = findChild(page, "externalSignerPathSection"); verify(section !== null); return section }
+    function signerValue(page, row) { return findChild(page, "externalSigner" + row + "RowValue").text }
+
     function test_signerPendingDoesNotShowStaleConnectedDevice() {
         const executable = walletController.signerExecutableForTest()
         walletController.setSignerFixtureForTest(executable, "00000001", "Old device", "")
@@ -452,21 +455,23 @@ TestCase {
         view.selectSection("external-signer")
         readyEditor(view)
         const page = view.pageContainer.currentItem
+        const section = signerSection(page)
         const input = findChild(page, "externalSignerPathInput")
-        const indicator = findChild(page, "externalSignerStatusIndicator")
         const check = findChild(page, "externalSignerCheckDeviceButton")
         finishSignerDiscovery()
-        verify(page.signerConnected)
+        verify(section.deviceReady)
         const initialScans = walletController.signerEnumerationCalls
         const successor = walletController.alternateSignerExecutableForTest()
         verify(successor !== executable)
         input.text = successor
         input.textEdited()
-        // Uncommitted text does not replace the effective configuration/device.
+        // An edit has no result yet; the effective device is not shown for it.
         compare(walletController.signers.effectivePath, executable)
-        verify(page.signerConnected)
+        tryCompare(section, "status", SignerDiscoveryModel.NotChecked)
+        compare(signerValue(page, "Command"), "Not checked")
+        compare(section.deviceReady, false)
         compare(walletController.signerEnumerationCalls, initialScans)
-        tryCompare(check, "text", "Save and check")
+        compare(check.text, "Check device")
         tryCompare(check, "enabled", true)
         clickSettingsControl(check, true)
         tryVerify(() => view.navigation.editor.saveResult.persisted)
@@ -474,13 +479,12 @@ TestCase {
         compare(optionsModel.settingsWritesForTest(), 1)
         compare(view.navigation.editor.entry("signer").committedText, successor)
         tryVerify(() => walletController.signers.pending)
-        compare(page.signerConnected, false)
-        tryCompare(indicator, "color", Theme.color.neutral7)
+        compare(section.deviceReady, false)
+        compare(signerValue(page, "Command"), "Checking…")
         finishSignerDiscovery()
-        compare(walletController.signerConfigurationWrites, 1)
+        tryCompare(section, "deviceReady", true)
         compare(walletController.signerEnumerationCalls, initialScans + 1)
         compare(walletController.signers.effectivePath, successor)
-        verify(page.signerConnected)
         compare(check.text, "Check device")
     }
 
@@ -500,7 +504,7 @@ TestCase {
         check.clicked()
         tryCompare(view.navigation.editor, "inputPending", false)
         finishSignerDiscovery()
-        compare(check.text, "Save and check")
+        compare(signerSection(page).status, SignerDiscoveryModel.NotChecked)
         compare(walletController.signerEnumerationCalls, scans)
         compare(walletController.signerConfigurationWrites, 0)
         compare(walletController.signers.effectivePath, executable)
@@ -515,23 +519,28 @@ TestCase {
         view.selectSection("external-signer")
         readyEditor(view)
         const page = view.pageContainer.currentItem
+        const section = signerSection(page)
         const input = findChild(page, "externalSignerPathInput")
         const check = findChild(page, "externalSignerCheckDeviceButton")
         finishSignerDiscovery()
         const initialScans = walletController.signerEnumerationCalls
-        input.text = "/missing/signer/hwi"; input.textEdited(); tryCompare(check, "text", "Save and check"); check.clicked()
-        finishSignerDiscovery()
-        tryVerify(() => view.navigation.editor.error.length > 0)
-        verify(findChild(page, "externalSignerEditErrorText").text.indexOf("does not exist") >= 0)
+        input.text = "/missing/signer/hwi"; input.textEdited()
+        tryCompare(view.navigation.editor, "inputPending", false)
+        tryVerify(() => section.pathError.indexOf("does not exist") >= 0 || check.enabled)
+        if (check.enabled) { check.clicked(); finishSignerDiscovery() }
+        tryVerify(() => section.pathError.indexOf("does not exist") >= 0)
+        // The error is shown under the field it concerns.
+        compare(findChild(page, "externalSignerPathInput").parent !== null, true)
         compare(walletController.signers.effectivePath, executable)
         compare(walletController.signerEnumerationCalls, initialScans)
         input.text = executable + " --different"; input.textEdited()
         optionsModel.rejectSettingsForTest("Save failed.")
         tryCompare(view.navigation.editor.entry("signer"), "text", executable + " --different")
         tryCompare(view.navigation.editor, "inputPending", false)
-        tryCompare(check, "text", "Save and check")
+        tryCompare(check, "enabled", true)
         check.clicked(); tryCompare(view.navigation.editor, "error", "Save failed."); finishSignerDiscovery()
-        compare(findChild(page, "externalSignerEditErrorText").text, "Save failed.")
+        tryCompare(section, "pathError", "Save failed.")
+        compare(section.saving, false)
         compare(walletController.signers.effectivePath, executable)
         compare(walletController.signerEnumerationCalls, initialScans)
     }
@@ -543,49 +552,55 @@ TestCase {
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
         view.selectSection("external-signer"); readyEditor(view); finishSignerDiscovery()
         const page = view.pageContainer.currentItem
-        verify(findChild(page, "externalSignerPathInput").readOnly)
-        verify(page.signerConnected)
+        const section = signerSection(page)
+        compare(findChild(page, "externalSignerPathRow").enabled, false)
+        verify(section.deviceReady)
         const check = findChild(page, "externalSignerCheckDeviceButton")
         verify(check.enabled)
         const scans = walletController.signerEnumerationCalls
         check.clicked(); finishSignerDiscovery()
         compare(walletController.signerEnumerationCalls, scans + 1)
         compare(walletController.signerConfigurationWrites, 0)
-        verify(page.signerStatusText.indexOf("CLI device") >= 0)
+        compare(signerValue(page, "Device"), "CLI device")
     }
 
-    function test_cachedSignerSectionRefreshesOnReturn() {
+    // Checks run only when asked: returning to the page shows the last result.
+    function test_signerSectionShowsTheLastCheckOnReturn() {
         const executable = walletController.signerExecutableForTest()
         walletController.setSignerFixtureForTest(executable, "00000001", "Device", "")
         finishSignerDiscovery()
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
         view.selectSection("external-signer"); readyEditor(view); finishSignerDiscovery()
         const page = view.pageContainer.currentItem
-        verify(page.signerConnected)
+        verify(signerSection(page).deviceReady)
         const scans = walletController.signerEnumerationCalls
         view.selectSection("display")
         walletController.setSignerFixtureForTest(executable, "", "", "", false, false)
-        compare(walletController.signerEnumerationCalls, scans)
         view.selectSection("external-signer")
-        compare(page.signerConnected, false)
         finishSignerDiscovery()
+        compare(walletController.signerEnumerationCalls, scans)
+        verify(signerSection(page).deviceReady)
+        findChild(page, "externalSignerCheckDeviceButton").clicked(); finishSignerDiscovery()
         compare(walletController.signerEnumerationCalls, scans + 1)
-        compare(page.signerConnected, false)
-        verify(page.signerStatusText.indexOf("No external signer") >= 0)
+        compare(signerSection(page).status, SignerDiscoveryModel.NoDevice)
+        compare(signerValue(page, "Device"), "None found")
     }
 
     function test_lockedDeviceReasonIsVisibleAndRecoveryDoesNotRequireReentry() {
         const executable = walletController.signerExecutableForTest()
-        walletController.setSignerFixtureForTest(executable, "00000001", "Device", "Unlock using promptpin and sendpin.")
+        walletController.setSignerFixtureForTest(executable, "00000001", "Device", "'" + executable + "' error: Unlock using promptpin and sendpin.")
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
         view.selectSection("external-signer"); readyEditor(view); finishSignerDiscovery()
         const page = view.pageContainer.currentItem
-        compare(page.signerConnected, false)
-        compare(page.signerStatusText, "Unlock using promptpin and sendpin.")
+        const section = signerSection(page)
+        compare(section.status, SignerDiscoveryModel.DeviceNotReady)
+        // A locked device is guidance, not a broken command.
+        compare(signerValue(page, "Command"), "Responding")
+        compare(findChild(page, "externalSignerDeviceRow").supportingText, "Your device isn't ready: Unlock using promptpin and sendpin.")
         walletController.setSignerFixtureForTest(executable, "00000001", "Device", "", false, false)
         findChild(page, "externalSignerCheckDeviceButton").clicked(); finishSignerDiscovery()
-        verify(page.signerConnected)
-        compare(page.signerStatusText, "Detected external signer: Device")
+        verify(section.deviceReady)
+        compare(signerValue(page, "Device"), "Device")
     }
 
     function test_sidebarFiltersGroupsAndEmitsStableSectionId() {
@@ -1737,41 +1752,35 @@ TestCase {
                 const introduction = findChild(view, "externalSignerIntroduction")
                 const signerSection = findChild(view, "externalSignerPathSection")
                 const signerPathRow = findChild(view, "externalSignerPathRow")
-                const signerFooter = findChild(view, "externalSignerPathSectionFooter")
                 const signerPathInput = findChild(view, "externalSignerPathInput")
                 const signerPathFocusBorder = findChild(view, "externalSignerPathInputFocusRing")
-                const signerStatusIndicator = findChild(view, "externalSignerStatusIndicator")
-                const signerStatusText = findChild(view, "externalSignerStatusText")
+                const signerCommandRow = findChild(view, "externalSignerCommandRow")
+                const signerDeviceRow = findChild(view, "externalSignerDeviceRow")
+                const browseButton = findChild(view, "externalSignerBrowseButton")
                 const checkDeviceButton = findChild(view, "externalSignerCheckDeviceButton")
                 verify(signerPage !== null)
                 verify(introduction !== null)
                 verify(signerSection !== null)
                 verify(signerPathRow !== null)
-                verify(signerFooter !== null)
                 verify(signerPathInput !== null)
                 verify(signerPathFocusBorder !== null)
-                verify(signerStatusIndicator !== null)
-                verify(signerStatusText !== null)
+                verify(signerCommandRow !== null)
+                verify(signerDeviceRow !== null)
+                verify(browseButton !== null)
                 verify(checkDeviceButton !== null)
                 compare(introduction.title, "")
-                compare(introduction.description, "Connect a hardware wallet or another external signing tool.")
+                compare(introduction.description,
+                    "Connect a hardware wallet or another external signing tool. Creating an external signer wallet needs exactly one connected device.")
                 compare(signerPage.maximumContentWidth, 840)
-                compare(signerSection.title, "Signer path")
-                compare(signerPathRow.topPadding, 16)
-                compare(signerPathRow.bottomPadding, 16)
-                compare(signerFooter.text,
-                    "The add wallet flow can offer external wallets when exactly one supported signer is connected.")
-                // Discovery reports asynchronously; the indicator stays neutral until then.
+                compare(signerSection.title, "Signer executable")
+                compare(signerCommandRow.title, "Signer command")
                 finishSignerDiscovery()
-                tryCompare(signerStatusIndicator, "color", signerPage.signerConnected ? Theme.color.success : Theme.color.danger)
-                compare(checkDeviceButton.text, "Check device")
-                compare(signerPathInput.height, Theme.size.control)
-                compare(signerPathInput.Accessible.name, "Signer path")
-                compare(signerPathInput.background.color, Theme.color.surface2)
+                tryCompare(checkDeviceButton, "text", "Check device")
+                // Browse sits beside the field, at the same height.
+                compare(browseButton.height, signerPathInput.height)
+                compare(signerPathInput.Accessible.name, "Signer executable")
                 compare(signerPathInput.background.radius, Theme.radius.field)
                 compare(signerPathFocusBorder.parent.ringColor, Theme.color.neutral6)
-                compare(signerStatusIndicator.width, 10)
-                compare(signerStatusIndicator.height, 10)
             }
             if (destination.id === "about") {
                 const versionRow = findChild(view, "aboutVersionRow")

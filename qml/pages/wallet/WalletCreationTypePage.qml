@@ -64,8 +64,9 @@ OnboardingView {
             Layout.fillWidth: true
             enabled: !root.importingWallet
             visible: BuildInfo.externalSignerSupport
-            title: ApplicationModels.signers && ApplicationModels.signers.uniqueSignerName.length > 0
-                ? qsTr("External signer") : qsTr("Hardware wallet")
+            // Offered before HWI is set up; choosing it starts with setup.
+            //: Wallet type in Add wallet: a wallet whose keys stay on a hardware wallet used through HWI.
+            title: qsTr("External signer")
             description: qsTr("Sign with a connected device.")
             iconSource: "image://images/devices-filled"
             onClicked: root.externalSignerSelected()

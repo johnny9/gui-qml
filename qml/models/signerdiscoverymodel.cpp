@@ -6,11 +6,13 @@
 #include <qml/guithread.h>
 #include <QRegularExpression>
 #include <QTimer>
+#include <QUrl>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
 namespace {
 SignerDiscoveryError Error(const signerdiscovery::Result& result) { return {static_cast<SignerDiscoveryError::Code>(result.error), result.message}; }
+static_assert(int(signerdiscovery::Error::Persistence) == SignerDiscoveryError::Persistence && int(signerdiscovery::Error::DeviceNotReady) == SignerDiscoveryError::DeviceNotReady);
 
 signerdiscovery::Reader::Submit SubmitToQueues(execution::SerialQueue worker, std::shared_ptr<execution::SerialQueue> outcomes)
 {
@@ -92,8 +94,11 @@ void SignerDiscoveryModel::editPath(const QString& text)
 {
     if (m_closed) return;
     ++m_edit_revision; m_edited_by_user = true;
+    // A file chosen in a dialog arrives as a URL; the path is what runs.
+    const QUrl url{text.trimmed()};
+    const QString path{url.isLocalFile() ? url.toLocalFile() : text};
     // Retain one invalid sentinel instead of accepting a truncated prefix.
-    m_edited = text.left(32769);
+    m_edited = path.left(32769);
     m_edit_error = text.size() > 32768 ? SignerDiscoveryError{SignerDiscoveryError::InvalidPath, tr("The signer command is too long.")} : SignerDiscoveryError{};
     const QPointer<SignerDiscoveryModel> guard{this};
     Q_EMIT editedChanged();
@@ -169,6 +174,33 @@ void SignerDiscoveryModel::saved()
         reject(QStringLiteral("apply"), {SignerDiscoveryError::OutcomeUnknown, tr("The signer setting may not have changed. Refresh before trying again.")});
     }
     if (guard && !m_closed) Q_EMIT changed();
+}
+SignerDiscoveryModel::Status SignerDiscoveryModel::status() const
+{
+    if (m_pending || m_saving) return Checking;
+    if (m_edited.trimmed().isEmpty() && m_effective.isEmpty()) return NotSet;
+    // A result describes the path it ran with; an edit has none yet.
+    if (m_edited != m_effective) return NotChecked;
+    if (m_fresh) return m_devices.empty() ? NoDevice : m_devices.size() > 1 ? MultipleDevices : Ready;
+    switch (m_error.code) {
+    case SignerDiscoveryError::Unconfigured: return NotSet;
+    case SignerDiscoveryError::DeviceNotReady: return DeviceNotReady;
+    case SignerDiscoveryError::InvalidPath: case SignerDiscoveryError::Unavailable: case SignerDiscoveryError::Backend:
+    case SignerDiscoveryError::InvalidResponse: case SignerDiscoveryError::Timeout: return NotResponding;
+    default: return NotChecked;
+    }
+}
+bool SignerDiscoveryModel::commandResponding() const
+{
+    const auto value = status();
+    return value == NoDevice || value == DeviceNotReady || value == MultipleDevices || value == Ready;
+}
+void SignerDiscoveryModel::check()
+{
+    if (m_closed || m_saving) return;
+    // A successful save checks the saved path; a failed one reports why.
+    if (canApply()) { apply(); return; }
+    refresh();
 }
 void SignerDiscoveryModel::refresh()
 {

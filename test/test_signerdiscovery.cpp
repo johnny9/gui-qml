@@ -248,6 +248,52 @@ private Q_SLOTS:
         else if (kind == 1) { QCOMPARE(result.error, Error::Backend); QCOMPARE(result.message, QStringLiteral("Unlock using promptpin then sendpin.")); }
         else QCOMPARE(result.error, Error::InvalidResponse);
     }
+    void deviceErrorsAreNotCommandFailures_data()
+    {
+        QTest::addColumn<QString>("detail"); QTest::addColumn<int>("error"); QTest::addColumn<QString>("message");
+        QTest::newRow("reason") << QStringLiteral("error: Device is locked") << int(Error::DeviceNotReady) << QStringLiteral("Your device isn't ready: Device is locked");
+        QTest::newRow("markup-reason") << QStringLiteral("error: <b>locked</b>") << int(Error::DeviceNotReady) << QStringLiteral("Your device isn't ready. Unlock it, then check again.");
+        QTest::newRow("no-reason") << QStringLiteral("error") << int(Error::DeviceNotReady) << QStringLiteral("Your device isn't ready. Unlock it, then check again.");
+        QTest::newRow("no-fingerprint") << QStringLiteral("received invalid response, missing signer fingerprint") << int(Error::DeviceNotReady)
+            << QStringLiteral("Your device didn't share its fingerprint. Unlock it, then check again.");
+        QTest::newRow("command-failed") << QString{} << int(Error::Backend) << QStringLiteral("RunCommandParseJSON error: process(x) returned 1");
+    }
+    void deviceErrorsAreNotCommandFailures()
+    {
+        QFETCH(QString, detail); QFETCH(int, error); QFETCH(QString, message);
+        MockNode node; node.SetPersistentSetting("signer", Executable().toStdString());
+        // Core names the command in errors about a device it listed.
+        const auto rpc_message = detail.isEmpty() ? message : QLatin1Char('\'') + Executable() + QStringLiteral("' ") + detail;
+        node.execute_rpc_fn = [rpc_message](const std::string&, const UniValue&, const std::string&) -> UniValue {
+            UniValue response{UniValue::VOBJ}; response.pushKV("code", -1); response.pushKV("message", rpc_message.toStdString()); throw response;
+        };
+        const auto result = signerdiscovery::Discover(signerdiscovery::PersistentCallbacks(node));
+        QCOMPARE(int(result.error), error); QCOMPARE(result.message, message);
+    }
+    void statusSeparatesTheCommandFromTheDevice()
+    {
+        Fixture f; QVERIFY(f.settle());
+        // Nothing is known, and nothing runs, until a check is asked for.
+        QCOMPARE(f.model->status(), SignerDiscoveryModel::NotSet); QVERIFY(!f.model->commandResponding()); QCOMPARE(f.reads, 0);
+        f.model->check(); QCOMPARE(f.model->status(), SignerDiscoveryModel::Checking); QVERIFY(f.settle());
+        QCOMPARE(f.model->status(), SignerDiscoveryModel::Ready); QVERIFY(f.model->commandResponding()); QCOMPARE(f.reads, 1);
+        f.result.devices.push_back({QStringLiteral("config-a:00000002"), QStringLiteral("Other"), QStringLiteral("00000002"), true});
+        f.model->check(); QVERIFY(f.settle()); QCOMPARE(f.model->status(), SignerDiscoveryModel::MultipleDevices);
+        f.result.devices.clear(); f.model->check(); QVERIFY(f.settle()); QCOMPARE(f.model->status(), SignerDiscoveryModel::NoDevice); QVERIFY(f.model->commandResponding());
+        // Core names the command in errors about a device it listed.
+        f.result.error = Error::Backend; f.result.message = QLatin1Char('\'') + Executable() + QStringLiteral("' error: Device is locked");
+        f.model->check(); QVERIFY(f.settle()); QCOMPARE(f.model->status(), SignerDiscoveryModel::DeviceNotReady); QVERIFY(f.model->commandResponding());
+        QCOMPARE(f.model->error().message, QStringLiteral("Your device isn't ready: Device is locked"));
+        f.result.message = QStringLiteral("crashed");
+        f.model->check(); QVERIFY(f.settle()); QCOMPARE(f.model->status(), SignerDiscoveryModel::NotResponding); QVERIFY(!f.model->commandResponding());
+        // An edit has no result until it is checked; checking saves it first.
+        f.result.error = Error::None; f.result.devices = Healthy().devices;
+        f.model->editPath(Executable() + QStringLiteral(" --chain=test")); QCOMPARE(f.model->status(), SignerDiscoveryModel::NotChecked);
+        const auto reads = f.reads; QVERIFY(f.settle()); QCOMPARE(f.reads, reads); QCOMPARE(f.writes, 0);
+        f.model->check(); QVERIFY(f.settle()); QCOMPARE(f.writes, 1); QCOMPARE(f.model->status(), SignerDiscoveryModel::Ready);
+        f.model->editPath({}); f.model->discardChanges(); QCOMPARE(f.model->status(), SignerDiscoveryModel::Ready);
+        f.model->editPath(QStringLiteral("file://") + Executable()); QCOMPARE(f.model->editedPath(), Executable());
+    }
     void commandLineConfigurationNeverForcesThePersistentValue_data() {
         QTest::addColumn<bool>("disabled"); QTest::newRow("usable-command-line-signer") << false; QTest::newRow("explicitly-disabled-command-line-signer") << true;
     }

@@ -14,6 +14,8 @@ ColumnLayout {
     required property bool creatingWallet
     signal nameEdited()
     signal nameInputEdited(string value)
+    property bool canChangeSigner: false
+    signal changeSignerRequested()
     property WalletLifecycleOperation operation: null
     property string submissionError: ""
     property alias walletName: nameEntry.text
@@ -64,11 +66,15 @@ ColumnLayout {
         summaryObjectName: "externalWalletWarningText"
     }
 
+    // A working signer skips the setup step on the way here; this goes back
+    // to it to pick another executable. Coming from setup, Back does that.
     LinkButton {
-        objectName: "externalSignerRefreshButton"
-        text: ApplicationModels.signers && ApplicationModels.signers.pending ? qsTr("Checking device…") : qsTr("Check device")
-        enabled: !fields.creatingWallet && ApplicationModels.signers && ApplicationModels.signers.canRefresh
-        onClicked: ApplicationModels.signers.refresh()
+        objectName: "externalWalletChangeSignerButton"
+        visible: fields.canChangeSigner
+        //: Opens the external signer setup step from wallet naming, to choose another signer executable.
+        text: qsTr("Change signer executable")
+        enabled: !fields.creatingWallet && !(ApplicationModels.signers && ApplicationModels.signers.pending)
+        onClicked: fields.changeSignerRequested()
     }
 
     LinkButton {

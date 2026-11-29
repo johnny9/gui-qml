@@ -3833,6 +3833,8 @@ public:
         const QFileInfo executable{QCoreApplication::applicationFilePath()};
         return executable.path() + QStringLiteral("/./") + executable.fileName();
     }
+    // The same file as a file dialog returns it ("file:///C:/..." on Windows).
+    Q_INVOKABLE QUrl alternateSignerExecutableUrlForTest() const { return QUrl::fromLocalFile(alternateSignerExecutableForTest()); }
     Q_INVOKABLE void setSignerFixtureForTest(const QString& command, const QString& fingerprint, const QString& name, const QString& error, bool read_only = false, bool refresh = true) {
         m_signer_facts->configuration = {command, QString::fromLatin1(QCryptographicHash::hash(command.toUtf8(), QCryptographicHash::Sha256).toHex()), !read_only, read_only ? QStringLiteral("CommandLine") : QStringLiteral("Persistent")};
         m_signer_facts->fingerprint = fingerprint; m_signer_facts->name = name; m_signer_facts->error = error;
@@ -7501,8 +7503,10 @@ public:
 
     QPixmap requestPixmap(const QString& id, QSize* size, const QSize& requested_size) override
     {
+        // A "?color=" query recolors the production icon; the shape is the same.
+        const QString name{id.section(QLatin1Char('?'), 0, 0)};
         const QPixmap pixmap = QIcon(QStringLiteral(":/icons/") +
-            (id == QStringLiteral("app") ? QStringLiteral("bitcoin") : id)).pixmap(requested_size);
+            (name == QStringLiteral("app") ? QStringLiteral("bitcoin") : name)).pixmap(requested_size);
         if (size) *size = pixmap.size();
         return pixmap;
     }

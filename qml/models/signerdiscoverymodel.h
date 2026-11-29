@@ -14,7 +14,7 @@ struct SignerDiscoveryError {
     Q_PROPERTY(Code code MEMBER code)
     Q_PROPERTY(QString message MEMBER message)
 public:
-    enum Code { None, Unconfigured, InvalidPath, Unavailable, Backend, InvalidResponse, Rejected, Timeout, ConfigurationChanged, Closed, Persistence, NoDevices, MultipleDevices, OutcomeUnknown };
+    enum Code { None, Unconfigured, InvalidPath, Unavailable, Backend, InvalidResponse, Rejected, Timeout, ConfigurationChanged, Closed, Persistence, NoDevices, MultipleDevices, OutcomeUnknown, DeviceNotReady };
     Q_ENUM(Code)
     Code code{None};
     QString message;
@@ -39,7 +39,24 @@ class SignerDiscoveryModel final : public QAbstractListModel {
     Q_PROPERTY(QString suggestedWalletName READ suggestedWalletName NOTIFY changed)
     Q_PROPERTY(SignerDiscoveryError error READ error NOTIFY changed)
     Q_PROPERTY(SignerDiscoveryError editError READ editError NOTIFY editedChanged)
+    //! What the last check found for the path shown. The signer command and the
+    //! device are separate results: a working HWI with no device connected
+    //! needs a different fix than a broken path.
+    Q_PROPERTY(Status status READ status NOTIFY changed)
+    //! The signer command printed a device list, possibly an empty one.
+    Q_PROPERTY(bool commandResponding READ commandResponding NOTIFY changed)
 public:
+    enum Status {
+        NotSet,          //!< no path is set
+        NotChecked,      //!< the path shown has no result yet
+        Checking,        //!< a check is saving the path or running the command
+        NotResponding,   //!< the command did not run or printed no device list
+        NoDevice,        //!< the command works and found no device
+        DeviceNotReady,  //!< a listed device reported an error, e.g. locked
+        MultipleDevices, //!< more than one device is connected
+        Ready,           //!< exactly one usable device
+    };
+    Q_ENUM(Status)
     enum ReaderPhase { Idle, Scheduled, Reading, ReadingWithPendingWork, Applying, Current, Failed, Stopping, Stopped };
     Q_ENUM(ReaderPhase)
     enum Role { SignerIdRole = Qt::UserRole + 1, NameRole, FingerprintRole, AvailableRole };
@@ -80,8 +97,14 @@ public:
     int deviceCount() const { return int(m_devices.size()); }
     SignerDiscoveryError error() const { return m_error; }
     SignerDiscoveryError editError() const { return m_edit_error; }
+    Status status() const;
+    bool commandResponding() const;
     Q_INVOKABLE void editPath(const QString& text);
-    void discardChanges();
+    //! Puts the effective path back in the field, dropping an unsaved edit.
+    Q_INVOKABLE void discardChanges();
+    //! Checks the path shown: saves an edited path first, then runs the
+    //! signer command. Checks run only when asked.
+    Q_INVOKABLE void check();
     Q_INVOKABLE bool apply();
     Q_INVOKABLE void refresh();
     void close();

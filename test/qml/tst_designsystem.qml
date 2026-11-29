@@ -76,7 +76,7 @@ TestCase {
             "singleton": ["Theme", "SizeClass"],
             "not drawn by itself": ["AlertAction", "AppSettings", "MenuCommand", "AppFolderDialog",
                 "DesktopMenuActions", "DesktopNativeMenuBar", "TextEditMenu", "WalletSettingsPlaceholder",
-                "WalletCreationPlaceholder", "WalletCreationHost", "NodeStatus"],
+                "WalletCreationPlaceholder", "WalletCreationHost", "NodeStatus", "ExternalSignerPathSection"],
             "part of a node component": ["NodeActionButton"],
             "base type or part of a shown control": ["BitcoinAmountDigit", "BitcoinAmountDigitBase",
                 "BitcoinAmountDisplayLabelBase", "LabeledField", "FieldBorderRings", "SurfaceGradientBorder",

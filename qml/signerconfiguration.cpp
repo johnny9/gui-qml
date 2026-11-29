@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QTextDocument>
 #include <QUrl>
 #include <utility>
 namespace signerdiscovery {
@@ -31,6 +32,30 @@ QString PathError(const QString& command)
     if (!info.exists()) return QCoreApplication::translate("SettingsModel", "The configured signer path does not exist.");
     if (!info.isFile()) return QCoreApplication::translate("SettingsModel", "The configured signer path is not a file.");
     if (!info.isExecutable()) return QCoreApplication::translate("SettingsModel", "The configured signer path is not executable.");
+    return {};
+}
+QString DeviceError(const QString& error, const QString& command)
+{
+    // ExternalSigner::Enumerate() names the command in errors about an entry
+    // of the signer list it printed. Other errors mean no list was printed.
+    const QString prefix{QLatin1Char('\'') + command + QStringLiteral("' ")};
+    if (command.isEmpty() || !error.startsWith(prefix)) return {};
+    const QString detail{error.mid(prefix.size())};
+    if (detail.startsWith(QStringLiteral("error: "))) {
+        // The reason is the signer tool's own text. Text that may read as
+        // markup is left out rather than shown.
+        const QString reason{detail.mid(7).trimmed()};
+        //: %1 is the reason given by the external signer tool, for example "Device is locked".
+        if (!reason.isEmpty() && !Qt::mightBeRichText(reason)) return Text("Your device isn't ready: %1").arg(reason);
+    }
+    if (detail == QStringLiteral("error") || detail.startsWith(QStringLiteral("error: "))) {
+        //: The external signer tool reported an error for the connected hardware wallet without saying why.
+        return Text("Your device isn't ready. Unlock it, then check again.");
+    }
+    if (detail == QStringLiteral("received invalid response, missing signer fingerprint")) {
+        //: The connected hardware wallet did not report its fingerprint, usually because it is locked.
+        return Text("Your device didn't share its fingerprint. Unlock it, then check again.");
+    }
     return {};
 }
 } // namespace signerdiscovery

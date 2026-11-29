@@ -24,7 +24,11 @@ Result Discover(const Callbacks& callbacks)
         return {config, std::move(devices), Error::None, {}};
     } catch (const std::invalid_argument& error) { return Failure(Error::InvalidResponse, QString::fromUtf8(error.what()).left(4096), config); }
     catch (const std::length_error& error) { return Failure(Error::InvalidResponse, QString::fromUtf8(error.what()).left(4096), config); }
-    catch (const std::exception& error) { return Failure(Error::Backend, QString::fromUtf8(error.what()).left(4096), config); }
+    catch (const std::exception& error) {
+        const auto message = QString::fromUtf8(error.what()).left(4096);
+        if (const auto guidance = DeviceError(message, config.command); !guidance.isEmpty()) return Failure(Error::DeviceNotReady, guidance, config);
+        return Failure(Error::Backend, message, config);
+    }
     catch (...) { return Failure(Error::Backend, Text("The signer check failed with an unknown error."), config); }
 }
 Reader::Drain::~Drain() { if (notify) notify(); }

@@ -15,7 +15,11 @@ class ArgsManager;
 namespace interfaces { class Node; }
 namespace signerdiscovery {
 enum class Phase { Idle, Scheduled, Reading, ReadingWithPendingWork, Applying, Current, Failed, Stopping, Stopped };
-enum class Error { None, Unconfigured, InvalidPath, Unavailable, Backend, InvalidResponse, Rejected, Timeout, ConfigurationChanged, Closed, Persistence };
+// Values match SignerDiscoveryError::Code, which adds the GUI-only results.
+enum class Error { None, Unconfigured, InvalidPath, Unavailable, Backend, InvalidResponse, Rejected, Timeout, ConfigurationChanged, Closed, Persistence,
+    //! The signer command listed a device that reported an error, for example
+    //! because it is locked. The command itself works.
+    DeviceNotReady = 14 };
 struct Configuration {
     QString command, id;
     bool editable{true};
@@ -52,6 +56,9 @@ QString Text(const char* text);
 Result Failure(Error error, QString message, Configuration config = {});
 QString NormalizeCommand(const QString& command);
 QString PathError(const QString& command);
+/** Guidance for an enumeration error that a listed device reported, or empty
+ * when the command itself failed. Core names the command in such errors. */
+QString DeviceError(const QString& error, const QString& command);
 Result Discover(const Callbacks& callbacks);
 struct Snapshot {
     quint64 revision{0}, source_revision{0};
