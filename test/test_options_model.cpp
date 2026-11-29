@@ -188,6 +188,7 @@ private Q_SLOTS:
     void mempoolSizeWritesSetting();
     void acceptedRuntimeWriteDrainsOnSharedQueues();
     void acceptedCoreSettingCompletesAfterQuietClose();
+    void availableLanguagesHaveAppTranslations();
     void mempoolSizeDoesNotRewriteUnchangedSetting();
     void legacyNumericSettingsWriteStrings();
     void externalSignerPathWritesSigner();
@@ -3267,6 +3268,33 @@ void OptionsModelTests::languageReadbackRejectsUnavailablePersistedTag()
     QCOMPARE(model.language(), QString{});
     settings.sync(); QCOMPARE(settings.value(SettingsKeys::LANGUAGE).toString(), QString{});
     QVERIFY(args.GetPersistentSetting("lang").isNull());
+}
+
+void OptionsModelTests::availableLanguagesHaveAppTranslations()
+{
+    MockNode node;
+    const auto drain = DrainExecutorsBeforeNativeOwnerDestruction();
+    ArgsManager args;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    PrepareRuntimePersistence(node, args, directory);
+    SettingsModel model{node, args};
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+
+    const QStringList languages = model.availableLanguages();
+    QVERIFY(languages.size() > 1);
+    QCOMPARE(languages.first(), QString{});
+    for (const QString& tag : languages.mid(1)) {
+        QVERIFY2(QFile::exists(QStringLiteral(":/translations/bitcoin_qml_%1.qm").arg(tag)), qPrintable(tag));
+    }
+    // Core ships German for the Widgets GUI only.
+    QVERIFY(QFile::exists(QStringLiteral(":/translations/bitcoin_de.qm")));
+    QVERIFY(!languages.contains(QStringLiteral("de")));
+
+    QVERIFY(QFile::exists(QStringLiteral(":/translations/translation_coverage.json")));
+    QVERIFY(model.languageCoverageNote(QString{}).isEmpty());
+    QCOMPARE(model.languageCoverageNote(QStringLiteral("de")), QStringLiteral("Partially translated (0%)"));
 }
 
 void OptionsModelTests::invalidCoreLanguageDoesNotEraseAnIndependentGuiPreference()

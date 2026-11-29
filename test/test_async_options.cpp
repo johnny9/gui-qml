@@ -802,7 +802,7 @@ private Q_SLOTS:
         QTest::newRow("legacy-chain") << QStringLiteral("es") << QVariant{} << QString{} << QStringLiteral("es");
         QTest::newRow("legacy-default") << QString{} << QVariant{} << QString{} << QStringLiteral("es");
         QTest::newRow("explicit-system-default") << QStringLiteral("es") << QVariant{QString{}} << QString{} << QString{};
-        QTest::newRow("explicit-current-language") << QStringLiteral("es") << QVariant{QStringLiteral("fr")} << QString{} << QStringLiteral("fr");
+        QTest::newRow("explicit-current-language") << QStringLiteral("de") << QVariant{QStringLiteral("es")} << QString{} << QStringLiteral("es");
         QTest::newRow("command-line") << QStringLiteral("es") << QVariant{} << QStringLiteral("de") << QStringLiteral("de");
     }
 
