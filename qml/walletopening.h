@@ -16,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <optional>
 #include <map>
 #include <limits>
 #include <mutex>
@@ -24,7 +25,7 @@
 #include <variant>
 #include <vector>
 
-namespace interfaces { class Chain; }
+namespace interfaces { class Chain; class Node; }
 namespace execution { class SerialQueue; class ValueCleanupQueue; }
 
 namespace walletopening {
@@ -67,6 +68,27 @@ private:
 struct FeePolicy {
     std::function<CAmount()> minimum_relay;
 };
+//! One wallet descriptor, in the public form listdescriptors reports.
+struct WalletDescriptor {
+    std::string descriptor;
+    bool active{false}, internal{false};
+    int64_t timestamp{0};
+    std::optional<std::pair<int64_t, int64_t>> range;
+    std::optional<int64_t> next_index;
+    friend bool operator==(const WalletDescriptor&, const WalletDescriptor&) = default;
+};
+using Descriptors = std::function<std::optional<std::vector<WalletDescriptor>>(const std::string& wallet_name)>;
+//! Reads the wallet's public descriptors with the listdescriptors RPC. Runs
+//! the RPC, so call it on a Core worker. Empty when the wallet has none or
+//! the RPC fails, for example for a legacy wallet.
+std::optional<std::vector<WalletDescriptor>> ListDescriptors(interfaces::Node& node, const std::string& wallet_name);
+//! The address types ("bech32m", "bech32", "p2sh-segwit", "legacy") of the
+//! active descriptors for receiving, or for change when \p internal.
+std::vector<std::string> ActiveOutputTypes(const std::vector<WalletDescriptor>& descriptors, bool internal);
+//! The change type to name for a wallet whose change descriptors have
+//! \p change_types, or empty when Core picks a working one itself.
+std::string ChangeTypeFallback(const std::vector<std::string>& change_types, bool change_type_configured);
+
 struct Metadata {
     std::string name;
     bool private_keys_disabled{false}, external_signer{false};
@@ -80,6 +102,14 @@ struct Metadata {
     // (#1088). Learned from failed generation only: interfaces::Wallet has no
     // non-mutating per-type capability query, so untried types stay unknown.
     std::vector<std::string> unavailable_receive_types;
+    // The types of the active receive and change descriptors, when Core could
+    // list them. This answers #1088's per-type question before generation.
+    bool descriptor_types_known{false};
+    std::vector<std::string> receive_types{}, change_types{};
+    // Core picks Taproot or SegWit change when the wallet has it, else the
+    // default address type. A wallet whose only change descriptors are nested
+    // SegWit or legacy needs one of those named, unless -changetype is set.
+    std::string change_type_fallback{};
 };
 struct Update {
     std::optional<Metadata> metadata;
@@ -100,6 +130,8 @@ public:
     struct Preferences {
         std::function<std::string(const std::string&)> read;
         std::function<bool(const std::string&, const std::string&)> write;
+        //! Reads the wallet's descriptors with the metadata, on Core.
+        Descriptors descriptors{};
     };
     struct Queues {
         std::shared_ptr<execution::SerialQueue> cleanup;

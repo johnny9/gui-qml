@@ -403,7 +403,7 @@ private:
     std::unique_ptr<interfaces::Wallet> m_public_policy;
 };
 
-WalletModelHarness<MockWallet> MakeWalletModel(interfaces::Node* node = nullptr, wallet::CWallet* raw_wallet = nullptr, FeeReadServices services = {}, bool core_policy = false, std::shared_ptr<wallet::CWallet> owner = {}, std::function<void(MockWallet&)> configure = {}, walletopening::FeePolicy policy = {}, execution::Executor* executor = nullptr)
+WalletModelHarness<MockWallet> MakeWalletModel(interfaces::Node* node = nullptr, wallet::CWallet* raw_wallet = nullptr, FeeReadServices services = {}, bool core_policy = false, std::shared_ptr<wallet::CWallet> owner = {}, std::function<void(MockWallet&)> configure = {}, walletopening::FeePolicy policy = {}, execution::Executor* executor = nullptr, walletopening::Session::Preferences preferences = {})
 {
     auto wallet = std::make_unique<ReviewMockWallet>(raw_wallet);
     if (core_policy) wallet->enableCorePolicy(std::move(owner));
@@ -428,6 +428,7 @@ WalletModelHarness<MockWallet> MakeWalletModel(interfaces::Node* node = nullptr,
     auto source = executor ? WalletWithQueues(std::move(native), *executor)
                            : WalletModel::SharedWallet{std::move(native)};
     source.fee_policy = std::move(policy);
+    source.preferences = std::move(preferences);
     return {wallet_view, std::unique_ptr<WalletModel, DrainWalletModel>{new WalletModel(
         std::move(source), node,
         std::move(services), psbtfee::Services{}, backup::Services{}),
@@ -441,10 +442,10 @@ struct ManualFeeModel {
     const std::shared_ptr<const bool> native_drained;
 
     explicit ManualFeeModel(std::function<FeeReadResult(const FeeReadInput&)> read, std::function<void(MockWallet&)> configure = {},
-                            std::shared_ptr<wallet::CWallet> core_wallet = {})
+                            std::shared_ptr<wallet::CWallet> core_wallet = {}, walletopening::Session::Preferences preferences = {})
         : wallet(MakeWalletModel(nullptr, core_wallet.get(), FeeReadServices{clock, std::move(read),
             [timer = clock](auto callback) { timer->post(std::move(callback)); }},
-            bool(core_wallet), core_wallet, std::move(configure), {}, &transport.executor())), native_drained(WatchWalletNativeDrain(*wallet.model))
+            bool(core_wallet), core_wallet, std::move(configure), {}, &transport.executor(), std::move(preferences))), native_drained(WatchWalletNativeDrain(*wallet.model))
     {
     }
     void settle()
@@ -4636,6 +4637,7 @@ private Q_SLOTS:
     void coreFallbackFeeReachesPresetsAndReview_data();
     void coreFallbackFeeReachesPresetsAndReview();
     void withoutFeeEstimatesOnlyACustomRateIsReady();
+    void activeDescriptorsNameReceiveTypesAndChange();
     void cleanupTestCase();
     void feeTargetIndex_mapsStandardTargets();
     void customFeeRateUpdatesEstimatedTarget();
@@ -10015,6 +10017,33 @@ void WalletQmlModelTests::sendTransactionWithPrivateKeysDisabledDoesNotCommit()
     QVERIFY(wallet->fill_psbt_sign_args.empty());
 }
 
+
+// #1144/#1088: the active descriptors name the receive types, and a wallet
+// whose only change descriptor is nested SegWit names that change type.
+void WalletQmlModelTests::activeDescriptorsNameReceiveTypesAndChange()
+{
+    std::optional<OutputType> change_type; int reads{0};
+    walletopening::Session::Preferences preferences;
+    const std::string xpub{"xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8"};
+    preferences.descriptors = [xpub](const std::string&) {
+        std::vector<walletopening::WalletDescriptor> list(2);
+        list[0].descriptor = "sh(wpkh(" + xpub + "/0/*))"; list[0].active = true;
+        list[1].descriptor = "sh(wpkh(" + xpub + "/1/*))"; list[1].active = true; list[1].internal = true;
+        return std::optional{list};
+    };
+    ManualFeeModel fixture{[&](const FeeReadInput& input) { ++reads; change_type = input.coin_control.m_change_type; return FeeReadResult{}; }, {}, {}, std::move(preferences)};
+    auto& model = fixture.wallet.model;
+    QVERIFY(QTest::qWaitFor([&] { fixture.settle(); return model->capabilitiesKnown(); }, 5000));
+    const auto types = model->availableReceiveAddressTypes();
+    QCOMPARE(types.size(), qsizetype{1});
+    QCOMPARE(types.front().toMap().value("id").toString(), QStringLiteral("p2sh-segwit"));
+    QCOMPARE(types.front().toMap().value("capability").toInt(), int(ReceiveTypeStatus::Support::Proven));
+    fixture.setRecipient();
+    model->scheduleFeeEstimates();
+    QVERIFY(QTest::qWaitFor([&] { fixture.settle(); fixture.clock->advance(std::chrono::milliseconds{250}); fixture.settle(); return reads > 0; }, 5000));
+    QCOMPARE(change_type, std::optional<OutputType>{OutputType::P2SH_SEGWIT});
+    fixture.finish();
+}
 
 // #1092: a real CWallet without estimator data and with -fallbackfee disabled has no preset fee. Review waits for a custom rate.
 void WalletQmlModelTests::withoutFeeEstimatesOnlyACustomRateIsReady()

@@ -9,8 +9,14 @@
 #include <common/args.h>
 #include <interfaces/chain.h>
 #include <addresstype.h>
+#include <interfaces/node.h>
 #include <outputtype.h>
+#include <script/descriptor.h>
+#include <script/signingprovider.h>
 #include <univalue.h>
+
+#include <QString>
+#include <QUrl>
 
 #include <algorithm>
 #include <cassert>
@@ -41,8 +47,17 @@ Metadata ReadMetadata(interfaces::Wallet& wallet, const Session::Preferences& pr
     // Core resolves -addresstype into the wallet's default type; only an
     // explicit setting overrides the app's own Taproot default.
     std::string configured{gArgs.IsArgSet("-addresstype") ? FormatOutputType(wallet.getDefaultAddressType()) : std::string{}};
-    return {std::move(name), wallet.privateKeysDisabled(), wallet.hasExternalSigner(), wallet.isCrypted(), wallet.isLocked(),
+    Metadata metadata{std::move(name), wallet.privateKeysDisabled(), wallet.hasExternalSigner(), wallet.isCrypted(), wallet.isLocked(),
             wallet.canGetAddresses(), wallet.taprootEnabled(), std::move(saved), std::move(configured), std::move(unavailable_receive_types)};
+    if (preferences.descriptors) {
+        if (const auto descriptors = preferences.descriptors(metadata.name)) {
+            metadata.descriptor_types_known = true;
+            metadata.receive_types = ActiveOutputTypes(*descriptors, /*internal=*/false);
+            metadata.change_types = ActiveOutputTypes(*descriptors, /*internal=*/true);
+            metadata.change_type_fallback = ChangeTypeFallback(metadata.change_types, gArgs.IsArgSet("-changetype"));
+        }
+    }
+    return metadata;
 }
 
 execution::SubmitResult PostUtility(execution::SerialQueue& queue, std::function<void()> work)
@@ -657,6 +672,54 @@ void Session::acknowledgeTransactions()
     if (!m_refresh_pending && m_pending.transactions.empty() && !m_pending.rescan &&
         (!m_latest || (m_latest->transactions.empty() && !m_latest->rescan))) m_transactions_pending = false;
 }
+std::optional<std::vector<WalletDescriptor>> ListDescriptors(interfaces::Node& node, const std::string& wallet_name)
+{
+    const auto encoded = QUrl::toPercentEncoding(QString::fromStdString(wallet_name));
+    UniValue response;
+    try { response = node.executeRpc("listdescriptors", UniValue{UniValue::VARR}, "/wallet/" + std::string{encoded.constData(), size_t(encoded.size())}); }
+    catch (...) { return std::nullopt; }
+    const auto& values = response.find_value("descriptors");
+    if (!values.isArray() || values.size() > 1024) return std::nullopt;
+    std::vector<WalletDescriptor> result;
+    for (const auto& value : values.getValues()) {
+        const auto& desc = value.find_value("desc");
+        if (!desc.isStr() || desc.get_str().size() > 16'384) return std::nullopt;
+        WalletDescriptor item; item.descriptor = desc.get_str();
+        if (const auto& active = value.find_value("active"); active.isBool()) item.active = active.get_bool();
+        if (const auto& internal = value.find_value("internal"); internal.isBool()) item.internal = internal.get_bool();
+        if (const auto& timestamp = value.find_value("timestamp"); timestamp.isNum()) item.timestamp = timestamp.getInt<int64_t>();
+        if (const auto& range = value.find_value("range"); range.isArray() && range.size() == 2 && range[0].isNum() && range[1].isNum())
+            item.range = std::pair{range[0].getInt<int64_t>(), range[1].getInt<int64_t>()};
+        if (const auto& next = value.find_value("next_index"); next.isNum()) item.next_index = next.getInt<int64_t>();
+        result.push_back(std::move(item));
+    }
+    return result;
+}
+
+std::vector<std::string> ActiveOutputTypes(const std::vector<WalletDescriptor>& descriptors, bool internal)
+{
+    std::vector<std::string> types;
+    for (const OutputType type : {OutputType::BECH32M, OutputType::BECH32, OutputType::P2SH_SEGWIT, OutputType::LEGACY}) {
+        const bool active = std::any_of(descriptors.begin(), descriptors.end(), [&](const WalletDescriptor& item) {
+            if (!item.active || item.internal != internal) return false;
+            FlatSigningProvider provider; std::string error;
+            const auto parsed = Parse(item.descriptor, provider, error, /*require_checksum=*/false);
+            return parsed.size() == 1 && parsed.front()->GetOutputType() == type;
+        });
+        if (active) types.push_back(FormatOutputType(type));
+    }
+    return types;
+}
+
+std::string ChangeTypeFallback(const std::vector<std::string>& change_types, bool change_type_configured)
+{
+    // Core uses Taproot or SegWit change when the wallet has it, else the
+    // default address type, which a nested SegWit or legacy wallet lacks.
+    const auto has = [&](const char* type) { return std::find(change_types.begin(), change_types.end(), type) != change_types.end(); };
+    if (change_type_configured || change_types.empty() || has("bech32m") || has("bech32")) return {};
+    return change_types.front();
+}
+
 Session::Preferences ChainPreferences(interfaces::Chain& chain)
 {
     return {

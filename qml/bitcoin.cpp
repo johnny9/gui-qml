@@ -1421,7 +1421,9 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                 services.native_cleanup = native_cleanup;
                 return services;
             };
-            wallet_controller = std::make_unique<WalletController>(*node, walletopening::ChainPreferences(*chain),
+            auto wallet_preferences = walletopening::ChainPreferences(*chain);
+            wallet_preferences.descriptors = [node = node.get()](const std::string& name) { return walletopening::ListDescriptors(*node, name); };
+            wallet_controller = std::make_unique<WalletController>(*node, std::move(wallet_preferences),
                 walletopening::FeePolicy{[chain = chain.get()] { return chain->relayMinFee().GetFeePerK(); }},
                 std::move(wallet_services));
             bitcoin_uri_model.setExportGuard(wallet_controller->backupFileGuard());

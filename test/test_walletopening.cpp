@@ -12,7 +12,9 @@
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/manualwalletdrain.h>
 #include <test/mocks/feepreviewchain.h>
+#include <test/mocks/mocknode.h>
 #include <test/mocks/mockwallet.h>
+#include <univalue.h>
 #include <test/qt_test_registry.h>
 
 #include <QScopeGuard>
@@ -88,6 +90,44 @@ class WalletOpeningTests : public QObject
 {
     Q_OBJECT
 private Q_SLOTS:
+    // The descriptors below use test keys; do not rely on the network an
+    // earlier test case left selected.
+    void initTestCase() { SelectParams(ChainType::REGTEST); }
+    void descriptorsNameTheActiveReceiveAndChangeTypes()
+    {
+        // Public descriptors, as listdescriptors reports them.
+        const std::string xpub{"tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp"};
+        const auto item = [&](const std::string& desc, bool active, bool internal) {
+            walletopening::WalletDescriptor value; value.descriptor = desc; value.active = active; value.internal = internal; return value;
+        };
+        const std::vector<walletopening::WalletDescriptor> descriptors{
+            item("sh(wpkh(" + xpub + "/0/*))", true, false), item("sh(wpkh(" + xpub + "/1/*))", true, true),
+            item("pkh(" + xpub + "/0/*)", true, false), item("tr(" + xpub + "/0/*)", false, false), item("not a descriptor", true, false)};
+        QCOMPARE(walletopening::ActiveOutputTypes(descriptors, false), (std::vector<std::string>{"p2sh-segwit", "legacy"}));
+        QCOMPARE(walletopening::ActiveOutputTypes(descriptors, true), (std::vector<std::string>{"p2sh-segwit"}));
+        // Core finds Taproot or SegWit change itself; other change is named.
+        QCOMPARE(walletopening::ChangeTypeFallback({"p2sh-segwit"}, false), std::string{"p2sh-segwit"});
+        QCOMPARE(walletopening::ChangeTypeFallback({"p2sh-segwit"}, true), std::string{});
+        QCOMPARE(walletopening::ChangeTypeFallback({"bech32", "legacy"}, false), std::string{});
+        QCOMPARE(walletopening::ChangeTypeFallback({}, false), std::string{});
+    }
+    void listDescriptorsReadsTheWalletsPublicDescriptors()
+    {
+        MockNode node; std::string uri;
+        node.execute_rpc_fn = [&](const std::string& method, const UniValue&, const std::string& actual_uri) {
+            if (method != "listdescriptors") throw std::runtime_error("Unexpected RPC");
+            uri = actual_uri; UniValue response;
+            if (!response.read("{\"wallet_name\":\"a b\",\"descriptors\":[{\"desc\":\"pkh(x)#y\",\"timestamp\":7,\"active\":true,\"internal\":false,\"range\":[0,999],\"next_index\":3}]}")) throw std::runtime_error("bad JSON");
+            return response;
+        };
+        const auto read = walletopening::ListDescriptors(node, "a b");
+        QVERIFY(read); QCOMPARE(read->size(), size_t{1}); QCOMPARE(uri, std::string{"/wallet/a%20b"});
+        QCOMPARE(read->front().descriptor, std::string{"pkh(x)#y"}); QVERIFY(read->front().active); QVERIFY(!read->front().internal);
+        QCOMPARE(read->front().timestamp, int64_t{7}); QCOMPARE(read->front().range, (std::optional<std::pair<int64_t, int64_t>>{{0, 999}})); QCOMPARE(read->front().next_index, std::optional<int64_t>{3});
+        // A legacy wallet, or a failed call, has no descriptor list.
+        node.execute_rpc_fn = [](const std::string&, const UniValue&, const std::string&) -> UniValue { UniValue error{UniValue::VOBJ}; error.pushKV("message", "legacy"); throw error; };
+        QVERIFY(!walletopening::ListDescriptors(node, "a b"));
+    }
     void stopAcknowledgesNativeReleaseAndReplaysForLateListeners()
     {
         Fixture fixture;

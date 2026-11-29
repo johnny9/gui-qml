@@ -400,13 +400,15 @@ private Q_SLOTS:
         auto* wallet = qmltest::SelectOpenWalletForSetup(m_app, name); QVERIFY(wallet); QTRY_VERIFY(wallet->capabilitiesKnown() && wallet->receiveRequestsLoaded());
         auto* receive = wallet->receive(); QVERIFY(receive); QVERIFY(receive->chooseAddressType("legacy")); QTRY_VERIFY(receive->reservation()->available());
         const auto original = receive->reservation()->address(); QVERIFY(!original.isEmpty());
-        const auto types = wallet->availableReceiveAddressTypes(); bool saw_unknown{false}, saw_proven{false};
+        // The active descriptors name the types this wallet can give out.
+        const auto types = wallet->availableReceiveAddressTypes(); bool saw_bech32{false}, saw_proven{false};
         for (const auto& row : types) {
             const auto type = row.toMap();
-            if (type.value("id").toString() == "bech32") saw_unknown = type.value("capability").toInt() == int(ReceiveTypeStatus::Support::Unknown);
+            if (type.value("id").toString() == "bech32") saw_bech32 = true;
             if (type.value("id").toString() == "legacy") saw_proven = type.value("capability").toInt() == int(ReceiveTypeStatus::Support::Proven);
         }
-        QVERIFY(saw_unknown); QVERIFY(saw_proven);
+        QVERIFY(!saw_bech32); QVERIFY(saw_proven);
+        // A type the wallet cannot give out still disarms the old reservation.
         QVERIFY(receive->chooseAddressType("bech32")); QVERIFY(!receive->editor()->canSave());
         QTRY_COMPARE(receive->reservation()->phase(), AddressReservationModel::Failed);
         QVERIFY(!receive->reservation()->available()); QVERIFY(!receive->reservation()->prompt()); QCOMPARE(receive->reservation()->address(), original);
@@ -419,10 +421,9 @@ private Q_SLOTS:
         QVERIFY(!address.find_value("iswitness").get_bool()); QVERIFY(address.find_value("solvable").get_bool());
     }
     // #1088: a wallet whose active descriptors cover only one output type,
-    // reloaded so the GUI has learned nothing from earlier generations, gets an
-    // address of that type on the first attempt, then stops offering any type
-    // Core has refused. interfaces::Wallet has no non-mutating per-type
-    // capability query, so types not yet tried stay listed until one exists.
+    // reloaded so the GUI has learned nothing from earlier generations, offers
+    // only that type, from listdescriptors, and gets an address of it on the
+    // first attempt.
     void receiveOffersOnlyTypesTheActiveDescriptorsCanGenerate_data()
     {
         QTest::addColumn<QString>("script"); QTest::addColumn<QStringList>("expected");
@@ -477,9 +478,7 @@ private Q_SLOTS:
             }
             return false;
         };
-        // Before any generation the GUI cannot tell, without a Core per-type
-        // capability query, which non-Taproot types the descriptors cover.
-        QEXPECT_FAIL("", "#1088 needs a Core per-type receive capability query", Continue);
+        // Before any generation, the descriptors tell which types they cover.
         QCOMPARE(offered(), expected);
 
         // Opening Receive gets an address of the supported type on the first

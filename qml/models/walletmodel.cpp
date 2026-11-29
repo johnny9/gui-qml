@@ -635,6 +635,10 @@ void WalletModel::publishOpening()
         m_configured_receive_type = QString::fromStdString(metadata.configured_receive_type);
         m_unavailable_receive_types.clear();
         for (const auto& type : metadata.unavailable_receive_types) m_unavailable_receive_types.insert(QString::fromStdString(type));
+        m_descriptor_types_known = metadata.descriptor_types_known;
+        m_receive_descriptor_types.clear();
+        for (const auto& type : metadata.receive_types) m_receive_descriptor_types.insert(QString::fromStdString(type));
+        m_change_type_fallback = ParseOutputType(metadata.change_type_fallback);
         m_security->observe(metadata); if (!guard || m_stopping) return;
         if (name_changed) { Q_EMIT nameChanged(); if (!guard || m_stopping) return; }
         Q_EMIT openingMetadataChanged(); if (!guard || m_stopping) return;
@@ -1652,18 +1656,19 @@ QVariantList WalletModel::availableReceiveAddressTypes() const
     };
 
     for (const OutputType type : ordered_types) {
-        if (type == OutputType::BECH32M && !m_taproot) {
+        if (type == OutputType::BECH32M && !m_taproot && !m_descriptor_types_known) {
             continue;
         }
-        // #1088 (partial): drop types Core has reported it cannot generate.
-        // Types not yet tried stay listed as Unknown until Core offers a
-        // per-type capability query.
+        // #1088: the wallet's active receive descriptors name the types it can
+        // give out. Without that list, drop types Core reported it cannot
+        // generate and leave untried ones Unknown.
+        if (m_descriptor_types_known && !m_receive_descriptor_types.contains(OutputTypeId(type))) continue;
         if (m_unavailable_receive_types.contains(OutputTypeId(type))) continue;
         QVariantMap item;
         item.insert(QStringLiteral("id"), OutputTypeId(type));
         item.insert(QStringLiteral("label"), OutputTypeLabel(type));
         item.insert(QStringLiteral("description"), OutputTypeDescription(type));
-        const bool proven = m_proven_receive_types.contains(OutputTypeId(type)) || (type == OutputType::BECH32M && m_taproot);
+        const bool proven = m_descriptor_types_known || m_proven_receive_types.contains(OutputTypeId(type)) || (type == OutputType::BECH32M && m_taproot);
         item.insert(QStringLiteral("capability"), static_cast<int>(proven ? ReceiveTypeStatus::Support::Proven : ReceiveTypeStatus::Support::Unknown));
         item.insert(QStringLiteral("generationAvailability"), static_cast<int>(m_can_get_addresses ? ReceiveTypeStatus::Availability::Unknown : ReceiveTypeStatus::Availability::Unavailable));
         if (!proven) item.insert(QStringLiteral("description"), QString{OutputTypeDescription(type) + QLatin1Char(' ') + tr("Support for this type will be checked when generating an address.")});
@@ -2054,6 +2059,7 @@ void WalletModel::requestFeeEstimatesNow()
     FeeReadInput input;
     input.input_mode = m_coins_list_model && m_coins_list_model->manualInputSelection() ? coinselection::InputMode::Manual : coinselection::InputMode::Automatic;
     input.coin_control = m_coin_control; input.coin_control.m_confirm_target = feeTargetBlocks(); input.selected = selectedCoins();
+    if (!input.coin_control.m_change_type) input.coin_control.m_change_type = m_change_type_fallback;
     input.draft = m_send_recipients->draftSnapshot();
     input.maximum_id = m_send_recipients->recipientId(m_maximum_recipient);
     if (!ReadyForFeePreview(input.draft, input.maximum_id)) { clearFeeEstimates(); return; }
@@ -2245,6 +2251,7 @@ quint64 WalletModel::requestPrepareTransactionInternal(std::optional<QString> pa
     auto request = std::make_shared<walletprepare::Request>();
     if (input.draft_current) {
         request->control = m_coin_control;
+        if (!request->control.m_change_type) request->control.m_change_type = m_change_type_fallback;
         request->control.m_confirm_target = feeTargetBlocks();
         request->selected = selectedCoins();
         request->input_mode = input.manual_selection ? coinselection::InputMode::Manual : coinselection::InputMode::Automatic;
