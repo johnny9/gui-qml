@@ -39,6 +39,12 @@ TestCase {
         visible: true
     }
 
+
+    SignalSpy {
+        id: tooltipOpenedSpy
+        signalName: "opened"
+    }
+
     Component { id: displayAmount; BitcoinAmount { unit: optionsModel.displayUnit } }
     Component { id: shortcutConsole; NodePages.CommandConsole { width: 700; height: 600; tabActive: true } }
 
@@ -1781,5 +1787,57 @@ TestCase {
                 compare(versionRow.showsDisclosureIndicator, false)
             }
         }
+    }
+
+    // Issue #862: the RPC console's tool icons gave no hint of what they do.
+    // #877 replaced the old input-row icons with the search carets and the font
+    // stepper; each now shows its accessible name on hover.
+    function test_rpcConsoleToolIconsHaveTooltips() {
+        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
+        verify(view !== null)
+        view.selectSection("rpc-console")
+        verify(findChild(view, "rpcConsole") !== null)
+
+        const expected = {
+            "consoleFontDecreaseButtonTooltip": "Decrease console text size",
+            "consoleFontIncreaseButtonTooltip": "Increase console text size",
+            "rpcConsoleSearchPreviousButtonTooltip": "Previous search result",
+            "rpcConsoleSearchNextButtonTooltip": "Next search result"
+        }
+        for (const name in expected) {
+            const tooltip = findChild(view, name)
+            verify(tooltip !== null, name + " is missing")
+            compare(tooltip.text, expected[name])
+            verify(!tooltip.visible, name + " must stay hidden until hovered")
+        }
+    }
+
+    // The font stepper sits against the right edge of the clipped settings
+    // page; the popup must open below it and stay inside the window.
+    function test_rpcConsoleToolTooltipOpensBelowItsButton() {
+        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
+        verify(view !== null)
+        view.selectSection("rpc-console")
+        settingsWindow.requestActivate()
+        tryCompare(settingsWindow, "active", true)
+
+        const button = findChild(view, "consoleFontIncreaseButton")
+        const tooltip = findChild(view, "consoleFontIncreaseButtonTooltip")
+        verify(button !== null)
+        verify(tooltip !== null)
+        waitForRendering(view)
+
+        mouseMove(button, button.width / 2, button.height / 2)
+        tryCompare(button, "hovered", true)
+        tryCompare(tooltip, "opened", true)
+
+        const buttonBottom = button.mapToItem(null, 0, button.height).y
+        const bubble = tooltip.contentItem
+        verify(bubble.mapToItem(null, 0, 0).y >= buttonBottom)
+        verify(bubble.mapToItem(null, bubble.width, 0).x <= settingsWindow.width)
+
+        mouseMove(view, 10, 10)
+        tryCompare(button, "hovered", false)
+        tryCompare(tooltip, "visible", false)
     }
 }

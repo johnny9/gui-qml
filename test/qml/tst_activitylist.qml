@@ -1380,4 +1380,100 @@ TestCase {
             compare(calendar.calendarFocusDate.getDate(), day)
         }
     }
+
+    // Issue #851: the Activity toolbar's icon-only buttons gave no hint of what
+    // they do. The redesign replaced the file icon with a labelled "Export CSV"
+    // menu entry, so the unlabelled icons left are the overflow and
+    // active-filter buttons; each shows its accessible name on hover.
+    function test_activity_toolbar_icons_have_tooltips() {
+        const page = createPage()
+
+        const moreButton = findChild(page, "activityMoreButton")
+        const moreTooltip = findChild(page, "activityMoreButtonTooltip")
+        verify(moreButton !== null)
+        verify(moreTooltip !== null)
+        compare(moreTooltip.text, "More options")
+        verify(!moreTooltip.visible)
+
+        const filtersButton = findChild(page, "activityActiveFiltersButton")
+        const filtersTooltip = findChild(page, "activityActiveFiltersButtonTooltip")
+        verify(filtersButton !== null)
+        verify(filtersTooltip !== null)
+        compare(filtersTooltip.text, filtersButton.Accessible.name)
+        verify(!filtersTooltip.visible)
+    }
+
+    // The bubble opens below the button and gives way to the menu it opens.
+    function test_more_button_tooltip_shows_on_hover() {
+        // Hover in the test window itself, as the row hover test does. A second
+        // window keeps keyboard focus from the later tests on Windows.
+        const page = createPage()
+        waitForRendering(page)
+        const button = findChild(page, "activityMoreButton")
+        const tooltip = findChild(page, "activityMoreButtonTooltip")
+        const menu = findChild(page, "activityMoreMenu")
+        mouseMove(button, button.width / 2, button.height / 2)
+        tryCompare(button, "hovered", true)
+        tryCompare(tooltip, "opened", true)
+        verify(tooltip.contentItem.mapToItem(null, 0, 0).y >= button.mapToItem(null, 0, button.height).y)
+
+        mouseClick(button)
+        tryCompare(menu, "opened", true)
+        tryCompare(tooltip, "visible", false)
+        menu.close()
+        tryCompare(menu, "visible", false)
+    }
+
+    function test_export_dialog_suggests_a_file_in_the_home_folder() {
+        walletController.names.homeDirectory = "/tmp/a#b%c"
+        const page = createPage()
+        const dialog = findChild(page, "activityExportDialog")
+        openMore(page)
+        mouseClick(findChild(findChild(page, "activityMoreMenu").contentItem, "activityExportButton"))
+        compare(dialog.openCalls, 1)
+
+        compare(dialog.title, "Export activity to CSV")
+        compare(dialog.fileMode, AppFileDialog.SaveFile)
+        compare(dialog.currentFolder.toString(), "file:///tmp/a%23b%25c")
+        verify(/^file:\/\/\/tmp\/a%23b%25c\/activity-\d{4}-\d{2}-\d{2}-\d{4}\.csv$/
+            .test(dialog.currentFile.toString()), dialog.currentFile.toString())
+    }
+
+    function test_export_dialog_suggests_a_fresh_file_on_each_open() {
+        const page = createPage()
+        const dialog = findChild(page, "activityExportDialog")
+        openMore(page)
+        mouseClick(findChild(findChild(page, "activityMoreMenu").contentItem, "activityExportButton"))
+        compare(dialog.openCalls, 1)
+        dialog.currentFile = "file:///tmp/typed-by-user.csv"
+        dialog.close()
+
+        openMore(page)
+        mouseClick(findChild(findChild(page, "activityMoreMenu").contentItem, "activityExportButton"))
+        compare(dialog.openCalls, 2)
+        verify(/^file:\/\/\/tmp\/activity-\d{4}-\d{2}-\d{2}-\d{4}\.csv$/
+            .test(dialog.currentFile.toString()), dialog.currentFile.toString())
+    }
+
+    function test_export_dialog_remembers_the_last_export_folder() {
+        walletController.names.homeDirectory = "/tmp/a#b%c"
+        const page = createPage()
+        const dialog = findChild(page, "activityExportDialog")
+        openMore(page)
+        mouseClick(findChild(findChild(page, "activityMoreMenu").contentItem, "activityExportButton"))
+        compare(dialog.currentFolder.toString(), "file:///tmp/a%23b%25c")
+
+        dialog.selectAndAccept("file:///tmp/activity-folder-test.csv")
+        const result = findChild(page, "activityExportResultPopup")
+        tryCompare(result, "opened", true)
+        result.close()
+        tryCompare(result, "visible", false)
+
+        openMore(page)
+        mouseClick(findChild(findChild(page, "activityMoreMenu").contentItem, "activityExportButton"))
+        compare(dialog.openCalls, 2)
+        compare(dialog.currentFolder.toString(), "file:///tmp")
+        verify(/^file:\/\/\/tmp\/activity-\d{4}-\d{2}-\d{2}-\d{4}\.csv$/
+            .test(dialog.currentFile.toString()), dialog.currentFile.toString())
+    }
 }

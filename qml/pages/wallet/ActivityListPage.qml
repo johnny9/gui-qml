@@ -86,7 +86,15 @@ Page {
         exportDialog.close()
     }
     function beginExportSelection() {
-        if (activityFilterProxy.beginExport()) exportDialog.open()
+        if (!activityFilterProxy.beginExport()) return
+        exportDialog.currentFile = root.defaultExportFileUrl()
+        exportDialog.open()
+    }
+    // Folder of the last accepted export, so the next one starts there.
+    property url exportFolder: ApplicationModels.walletController.names.homeUrl
+    function defaultExportFileUrl() {
+        const stamp = Qt.formatDateTime(new Date(), "yyyy-MM-dd-HHmm")
+        return ApplicationModels.walletController.names.fileUrlInFolder(root.exportFolder, "activity-" + stamp + ".csv")
     }
 
     // A filter popup right-aligns to its button, but a wide popup on a
@@ -157,7 +165,15 @@ Page {
         confirmOverwrite: false
         fileMode: AppFileDialog.SaveFile
         nameFilters: [qsTr("Comma separated file (*.csv)")]
-        onAccepted: activityFilterProxy.chooseExportFile(exportDialog.selectedFile.toString())
+        //: Title of the file save dialog opened by the Export CSV entry in the Activity page's overflow menu.
+        //: The dialog writes the list of transactions currently shown in Activity to a CSV file.
+        title: qsTr("Export activity to CSV")
+        currentFolder: root.exportFolder
+        onAccepted: {
+            const folder = ApplicationModels.walletController.names.folderUrlOfFile(exportDialog.selectedFile)
+            if (folder.toString().length > 0) root.exportFolder = folder
+            activityFilterProxy.chooseExportFile(exportDialog.selectedFile.toString())
+        }
         onRejected: activityFilterProxy.cancelExport()
     }
     TextField {
@@ -256,6 +272,13 @@ Page {
                 objectName: "activityMoreButton"
                 checked: moreMenu.opened
                 onClicked: moreMenu.opened ? moreMenu.close() : moreMenu.open()
+
+                HoverToolTip {
+                    objectName: "activityMoreButtonTooltip"
+                    y: moreButton.height + Theme.space.m
+                    visible: moreButton.hovered && !moreMenu.opened
+                    text: moreButton.Accessible.name
+                }
             }
         }
 
@@ -299,6 +322,13 @@ Page {
                     iconSize: 20
                     text: count === 1 ? qsTr("1 active filter") : qsTr("%1 active filters").arg(count)
                     onClicked: clearFiltersMenu.opened ? clearFiltersMenu.close() : clearFiltersMenu.open()
+
+                    HoverToolTip {
+                        objectName: "activityActiveFiltersButtonTooltip"
+                        y: activeFiltersButton.height + Theme.space.m
+                        visible: activeFiltersButton.hovered && !clearFiltersMenu.opened
+                        text: activeFiltersButton.Accessible.name
+                    }
                 }
             }
             DropdownButton {

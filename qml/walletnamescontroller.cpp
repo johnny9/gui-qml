@@ -214,3 +214,15 @@ execution::SnapshotQuery<std::shared_ptr<const WalletNamesController::Aliases>>:
         return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
     };
 }
+
+QUrl WalletNamesController::fileUrlInFolder(const QUrl& folder, const QString& file_name) const
+{
+    // QDir::filePath joins strings; QUrl::fromLocalFile keeps Windows drive paths valid.
+    return QUrl::fromLocalFile(QDir(folder.toLocalFile()).filePath(file_name));
+}
+
+QUrl WalletNamesController::folderUrlOfFile(const QUrl& file) const
+{
+    if (!file.isLocalFile()) return {};
+    return file.adjusted(QUrl::RemoveFilename | QUrl::StripTrailingSlash);
+}

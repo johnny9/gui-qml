@@ -50,6 +50,9 @@ public:
 
     QUrl homeUrl() const { return QUrl::fromLocalFile(m_home_path); }
     Q_INVOKABLE QString homePath() const { return m_home_path; }
+    // URL helpers for file dialogs; string operations only, no file access.
+    Q_INVOKABLE QUrl fileUrlInFolder(const QUrl& folder, const QString& file_name) const;
+    Q_INVOKABLE QUrl folderUrlOfFile(const QUrl& file) const;
     //! The display name for wallet \p name.
     Q_INVOKABLE QString displayName(const QString& name) const;
     //! Saves a display name for wallet \p name; false when it can't start.

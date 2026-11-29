@@ -60,6 +60,7 @@
 #include <QDir>
 #include <QDesktopServices>
 #include <QEvent>
+#include <QFileInfo>
 #include <QEventLoop>
 #include <QFont>
 #include <QGuiApplication>
@@ -3707,13 +3708,16 @@ struct SignerPresentationFacts {
 class MockWalletNamesController : public QObject
 {
     Q_OBJECT
-    Q_PROPERTY(QUrl homeUrl READ homeUrl CONSTANT)
+    Q_PROPERTY(QUrl homeUrl READ homeUrl NOTIFY homeChanged)
+    Q_PROPERTY(QString homeDirectory MEMBER m_home_directory NOTIFY homeChanged)
     Q_PROPERTY(QString locationError READ locationError NOTIFY locationChanged)
     Q_PROPERTY(QObject* lastLocationWallet MEMBER m_last_wallet NOTIFY locationChanged)
 public:
     using QObject::QObject;
-    QUrl homeUrl() const { return QUrl::fromLocalFile(QStringLiteral("/tmp")); }
-    Q_INVOKABLE QString homePath() const { return QStringLiteral("/tmp"); }
+    QUrl homeUrl() const { return QUrl::fromLocalFile(m_home_directory); }
+    Q_INVOKABLE QString homePath() const { return m_home_directory; }
+    Q_INVOKABLE QUrl fileUrlInFolder(const QUrl& folder, const QString& file_name) const { return QUrl::fromLocalFile(QDir(folder.toLocalFile()).filePath(file_name)); }
+    Q_INVOKABLE QUrl folderUrlOfFile(const QUrl& file) const { return file.isLocalFile() ? file.adjusted(QUrl::RemoveFilename | QUrl::StripTrailingSlash) : QUrl{}; }
     QString locationError() const { return m_location_error; }
     Q_INVOKABLE void setOpenLocationResult(bool result, const QString& error = QString()) { m_open_result = result; m_open_error = error; }
     Q_INVOKABLE bool openLocation(QObject* wallet)
@@ -3724,10 +3728,12 @@ public:
         return m_open_result;
     }
     Q_INVOKABLE void clearLocationError() { if (m_location_error.isEmpty()) return; m_location_error.clear(); Q_EMIT locationChanged(); }
-    void reset() { m_last_wallet = nullptr; m_open_calls = 0; m_open_result = true; m_open_error.clear(); m_location_error.clear(); Q_EMIT locationChanged(); }
+    void reset() { m_last_wallet = nullptr; m_open_calls = 0; m_open_result = true; m_open_error.clear(); m_location_error.clear(); m_home_directory = QStringLiteral("/tmp"); Q_EMIT homeChanged(); Q_EMIT locationChanged(); }
 Q_SIGNALS:
     void locationChanged();
+    void homeChanged();
 private:
+    QString m_home_directory{QStringLiteral("/tmp")};
     QObject* m_last_wallet{nullptr};
     int m_open_calls{0};
     bool m_open_result{true};

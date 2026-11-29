@@ -780,6 +780,8 @@ private Q_SLOTS:
     void openWalletLocationReportsOpenFailure();
     void openWalletLocationReportsMissingWalletPath();
     void openWalletLocationReportsMissingWallet();
+    void exportFileUrlsEncodeThePath_data();
+    void exportFileUrlsEncodeThePath();
 };
 
 void WalletQmlControllerTests::migrationCredentialRetryKeepsTheOriginalCopy_data()
@@ -6597,6 +6599,36 @@ void WalletQmlControllerTests::openWalletLocationReportsMissingWallet()
     QCOMPARE(errors.count(), 1);
     QVERIFY(!controller.names()->locationPending());
     QCOMPARE(controller.names()->locationError(), QString{"No wallet file is available to view."});
+}
+
+// Activity export builds dialog URLs from folders; QUrl::fromLocalFile keeps
+// '#', '%' and '?' in paths and Windows drive letters intact (#895).
+void WalletQmlControllerTests::exportFileUrlsEncodeThePath_data()
+{
+    QTest::addColumn<QString>("folder");
+    QTest::addColumn<QString>("file_name");
+    QTest::addColumn<QString>("expected");
+    QTest::newRow("unix") << "/home/alice" << "activity.csv" << "file:///home/alice/activity.csv";
+    QTest::newRow("drive letter") << "C:/Users/alice" << "activity.csv" << "file:///C:/Users/alice/activity.csv";
+    QTest::newRow("hash") << "/home/a#b" << "activity.csv" << "file:///home/a%23b/activity.csv";
+    QTest::newRow("percent") << "/home/100%" << "activity.csv" << "file:///home/100%25/activity.csv";
+    QTest::newRow("question mark") << "/home/a?b" << "activity.csv" << "file:///home/a%3Fb/activity.csv";
+}
+
+void WalletQmlControllerTests::exportFileUrlsEncodeThePath()
+{
+    QFETCH(QString, folder);
+    QFETCH(QString, file_name);
+    QFETCH(QString, expected);
+    ManualWalletNames graph;
+    const QUrl folder_url{QUrl::fromLocalFile(folder)};
+    const QUrl file{graph.names.fileUrlInFolder(folder_url, file_name)};
+    QCOMPARE(file.toString(QUrl::FullyEncoded), expected);
+    QVERIFY(file.isLocalFile());
+    QVERIFY(!file.hasFragment());
+    QVERIFY(!file.hasQuery());
+    QCOMPARE(graph.names.folderUrlOfFile(file), folder_url);
+    QVERIFY(graph.names.folderUrlOfFile(QUrl{QStringLiteral("https://example.com/activity.csv")}).isEmpty());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN
