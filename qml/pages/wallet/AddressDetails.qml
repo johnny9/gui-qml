@@ -102,7 +102,9 @@ ColumnLayout {
             //: Placeholder shown when an address has no private note yet.
             placeholderText: qsTr("Add note…")
             enabled: root.canEditLabel
-            readOnly: !root.canEditLabel || (root.editor !== null && !root.editor.available)
+            //: Shown under the address note while a change to it is saved.
+            description: root.editor !== null && root.editor.busy ? qsTr("Saving…") : ""
+            readOnly: !root.canEditLabel || (root.editor !== null && (!root.editor.available || root.editor.busy))
             errorText: root.editor ? root.editor.error.message : root.noteErrorText
             dividerColor: Theme.color.surfaceDivider
             onEditingFinished: {

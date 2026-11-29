@@ -1476,4 +1476,24 @@ TestCase {
         verify(/^file:\/\/\/tmp\/activity-\d{4}-\d{2}-\d{2}-\d{4}\.csv$/
             .test(dialog.currentFile.toString()), dialog.currentFile.toString())
     }
+
+    function test_export_result_waits_while_the_page_is_hidden() {
+        const page = createPage()
+        const activity = findChild(page, "activityPage")
+        verify(activity !== null)
+        const dialog = findChild(page, "activityExportDialog")
+        openMore(page)
+        mouseClick(findChild(findChild(page, "activityMoreMenu").contentItem, "activityExportButton"))
+        dialog.selectAndAccept("file:///tmp/activity-hidden-test.csv")
+        activity.visible = false
+        const result = findChild(page, "activityExportResultPopup")
+        // The result arrives while the page is hidden; it waits.
+        tryVerify(() => findChild(page, "activityPage").csvExport === null || !findChild(page, "activityPage").csvExport.busy)
+        wait(50)
+        compare(result.visible, false)
+        activity.visible = true
+        tryCompare(result, "opened", true)
+        result.close()
+        tryCompare(result, "visible", false)
+    }
 }

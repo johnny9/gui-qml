@@ -98,7 +98,8 @@ AbstractButton {
                 color: root.canEditLabel ? Theme.color.neutral9 : Theme.color.neutral7
                 font: Theme.text.description.font
                 horizontalAlignment: TextInput.AlignLeft
-                readOnly: !root.canEditLabel
+                // A saving note stays as it is until the save finishes.
+                readOnly: !root.canEditLabel || (root.editor !== null && root.editor.busy)
                 activeFocusOnPress: root.canEditLabel
                 activeFocusOnTab: root.canEditLabel
                 selectByMouse: root.canEditLabel

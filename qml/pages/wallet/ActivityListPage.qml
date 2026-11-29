@@ -740,6 +740,8 @@ Page {
                 restoreMode: Binding.RestoreNone
             }
             operation: modelData
+            // A hidden page keeps its question until it is shown again.
+            active: root.visible
             saveTitle: qsTr("Save Activity CSV?")
             replaceTitle: qsTr("Replace Activity CSV?")
             pathObjectName: "activityCsvFinalDestination"
@@ -752,7 +754,7 @@ Page {
         id: exportResultPopup
         objectName: "activityExportResultPopup"
         parent: Overlay.overlay
-        visible: activityFilterProxy.exportResultShown
+        visible: root.visible && activityFilterProxy.exportResultShown
         tone: activityFilterProxy.exportSucceeded ? AlertPopup.Success : AlertPopup.Error
         iconSource: activityFilterProxy.exportSucceeded ? "qrc:/icons/check" : "qrc:/icons/cross"
         title: activityFilterProxy.exportResultTitle

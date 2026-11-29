@@ -983,6 +983,42 @@ TestCase {
         compare(field.text, "Must survive failure")
         compare(fixture.editor.error.message, "")
     }
+    function test_typed_note_is_read_only_while_it_saves() {
+        const fixture = textEditorFixture()
+        const field = editDetails(fixture, "Saved while read only")
+        const row = findObject(fixture.details, "addressDetailsNoteRow")
+        compare(field.readOnly, false)
+        compare(row.description, "")
+        fixture.editor.save()
+        verify(fixture.editor.busy)
+        compare(field.readOnly, true)
+        compare(row.description, "Saving…")
+        tryVerify(() => fixture.editor.saveResult.persisted)
+        tryCompare(field, "readOnly", false)
+        compare(row.description, "")
+    }
+    function test_row_note_is_read_only_while_it_saves() {
+        const model = testWalletModel.addressListModel
+        model.resetForTest()
+        model.setAddressLabelSucceeds = true
+        const editor = model.editLabel(model.addressAt(0))
+        tryCompare(editor, "phase", TextEditorModel.Editing)
+        const page = createTemporaryObject(addressListComponent, host, {wallet: testWalletModel})
+        verify(page !== null)
+        const list = findObject(page, "addressListView")
+        tryVerify(function() { return list.itemAtIndex(0) !== null })
+        const note = findObject(list.itemAtIndex(0), "addressRowNoteField")
+        compare(list.itemAtIndex(0).editor, editor)
+        editor.text.edit("Row note")
+        tryCompare(editor, "dirty", true)
+        compare(note.readOnly, false)
+        editor.save()
+        verify(editor.busy)
+        compare(note.readOnly, true)
+        tryVerify(() => editor.saveResult.persisted)
+        tryCompare(note, "readOnly", false)
+        model.setAddressLabelSucceeds = false
+    }
     function test_typed_note_external_change_requires_explicit_choice_data() {
         return [{tag: "keep-edit", button: "addressDetailsKeepEditedNoteButton", draft: "My draft", dirty: true},
                 {tag: "use-current", button: "addressDetailsUseCurrentNoteButton", draft: "External note", dirty: false}]
