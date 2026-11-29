@@ -53,6 +53,17 @@ PageStack {
 
     signal viewTransactionInActivity(string txid)
 
+    // A new block can make fee estimation available without a form edit.
+    // The fee reader coalesces requests, so blocks while syncing queue at most
+    // one more read.
+    Connections {
+        target: ApplicationModels.nodeModel
+        function onBlockTipHeightChanged() {
+            const fees = root.wallet ? root.wallet.fees : null
+            if (fees && fees.mode === FeeSelectionModel.Automatic && fees.error === FeeSelectionModel.Unavailable) fees.refresh()
+        }
+    }
+
     // Prepares this page's draft for review and imports PSBT files. A result
     // answers for the draft it was started for; hiding the page or another
     // wallet drops it.

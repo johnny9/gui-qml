@@ -4635,6 +4635,7 @@ private Q_SLOTS:
     void coreApiFeePreviews();
     void coreFallbackFeeReachesPresetsAndReview_data();
     void coreFallbackFeeReachesPresetsAndReview();
+    void withoutFeeEstimatesOnlyACustomRateIsReady();
     void cleanupTestCase();
     void feeTargetIndex_mapsStandardTargets();
     void customFeeRateUpdatesEstimatedTarget();
@@ -10004,6 +10005,53 @@ void WalletQmlModelTests::sendTransactionWithPrivateKeysDisabledDoesNotCommit()
     QVERIFY(wallet->fill_psbt_sign_args.empty());
 }
 
+
+// #1092: a real CWallet without estimator data and with -fallbackfee disabled has no preset fee. Review waits for a custom rate.
+void WalletQmlModelTests::withoutFeeEstimatesOnlyACustomRateIsReady()
+{
+    ChainSelectionGuard chain_guard{ChainType::MAIN};
+    auto chain = std::make_shared<FeePreviewChain>();
+    const auto wallet_owner = std::shared_ptr<wallet::CWallet>{
+        new wallet::CWallet{chain.get(), "no-estimates", wallet::MakeInMemoryWalletDatabase()},
+        [chain](wallet::CWallet* wallet) { delete wallet; }};
+    auto& raw_wallet = *wallet_owner;
+    CTxDestination own_destination; COutPoint selected;
+    {
+        LOCK(raw_wallet.cs_wallet);
+        raw_wallet.m_keypool_size = 1; raw_wallet.SetWalletFlag(wallet::WALLET_FLAG_DESCRIPTORS); raw_wallet.SetupDescriptorScriptPubKeyMans();
+        const auto generated = raw_wallet.GetNewDestination(OutputType::BECH32, ""); QVERIFY(generated); own_destination = *generated;
+        raw_wallet.SetLastBlockProcessed(1, uint256{});
+        raw_wallet.m_min_fee = CFeeRate{1'000}; raw_wallet.m_fallback_fee = CFeeRate{0}; raw_wallet.m_allow_fallback_fee = false;
+        CMutableTransaction funding; funding.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+        funding.vout.emplace_back(1'000'000, GetScriptForDestination(own_destination));
+        const auto tx = MakeTransactionRef(funding); QVERIFY(raw_wallet.AddToWallet(tx, wallet::TxStateInMempool{}));
+        selected = COutPoint{tx->GetHash(), 0};
+    }
+    const auto configure = [owner = &raw_wallet](MockWallet& wallet) {
+        wallet.get_minimum_fee_fn = [owner](const wallet::CCoinControl& control) { return wallet::GetMinimumFee(wallet::GetMinimumFeeRate(*owner, control), 1000); };
+        wallet.get_required_fee_fn = [owner](unsigned int bytes) { return wallet::GetRequiredFee(*owner, bytes); };
+    };
+    ManualFeeModel fixture{{}, configure, wallet_owner};
+    auto& model = fixture.wallet.model;
+    fixture.setRecipient(QString::fromStdString(EncodeDestination(own_destination)));
+    QVERIFY(model->coinsListModel()->setManualInputSelection(true)); model->selectCoin(selected);
+    const auto pump = [&] { fixture.transport.drain(); fixture.clock->publishAll(); QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall); };
+    const auto settle = [&] {
+        return QTest::qWaitFor([&] {
+            pump(); if (model->coinSelectionPending() || !model->isSelectedCoin(selected) || model->fees()->selectionPending() || !model->sendRecipientList()->allValid()) return false;
+            fixture.clock->advance(std::chrono::milliseconds{250}); pump();
+            return !model->feeEstimatePending() && fixture.transport.quiescent() && fixture.clock->publicationsIdle();
+        }, 5000);
+    };
+    model->fees()->choosePreset(6); model->scheduleFeeEstimates(); QVERIFY(settle());
+    QCOMPARE(model->fees()->error(), FeeSelectionModel::Unavailable); QVERIFY(model->estimatedFeeSatoshi() < 0);
+    QVERIFY(!model->sendDraft()->draftReady());
+    model->setCustomFeeEnabled(true); model->setCustomFeeRate("20"); model->scheduleFeeEstimates(); QVERIFY(settle());
+    QVERIFY2(model->fees()->estimateFresh(), qPrintable(model->fees()->errorText()));
+    QVERIFY(model->sendDraft()->draftReady());
+    fixture.finish();
+    QVERIFY2(chain->unexpected.empty(), chain->unexpected.empty() ? "" : chain->unexpected.front().c_str());
+}
 
 // #1015: a real CWallet without estimator data and with -fallbackfee prices every preset with Core's "Fallback fee".
 // That reason must reach each preset's feeSource and the prepared review, with no estimator target; Custom stays Explicit.

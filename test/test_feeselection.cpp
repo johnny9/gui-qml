@@ -101,6 +101,17 @@ private Q_SLOTS:
         f.model.choosePreset(2); f.finish(); QCOMPARE(f.model.mode(), FeeSelectionModel::Automatic);
         f.model.chooseCustom(); f.finish(); QCOMPARE(f.model.customRate()->text(), QStringLiteral("17"));
     }
+    void targetWithoutAnEstimateKeepsTheEnteredRate()
+    {
+        PolicyFixture f; f.model.observe(1000, {{2, 3000}, {6, 2000}}); f.finish();
+        f.model.chooseCustom(); f.finish(); f.model.customRate()->edit("17"); f.finish();
+        // The slider's target has no estimate; the entered rate stays.
+        f.model.chooseCustomTarget(10); f.finish();
+        QCOMPARE(f.model.targetBlocks(), 10); QCOMPARE(f.model.customRate()->text(), QStringLiteral("17"));
+        QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
+        // A target with an estimate still suggests it.
+        f.model.chooseCustomTarget(2); f.finish(); QCOMPARE(f.model.customRate()->text(), QStringLiteral("3.000"));
+    }
     void customActivationNormalizesTheTargetOnDomain()
     {
         PolicyFixture f; f.model.captureTarget(42); f.finish(); QCOMPARE(f.model.targetBlocks(), 42);

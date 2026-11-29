@@ -2435,6 +2435,12 @@ public:
         } else { result.error = feeestimate::Error::Backend; result.message = error; }
         m_fees->publishEstimate(error.isEmpty() ? feeestimate::Phase::Current : feeestimate::Phase::Failed, std::move(result), error.isEmpty());
     }
+    //! A current read with no estimate for any preset, as on a node that
+    //! cannot estimate fees and has no fallback fee.
+    Q_INVOKABLE void publishUnavailableFeesForTest()
+    {
+        m_fees->publishEstimate(feeestimate::Phase::Current, FeeReadResult{}, true);
+    }
     Q_INVOKABLE void setFeeEstimate(const int target, const QString& estimate)
     {
         if (estimate.isEmpty()) {

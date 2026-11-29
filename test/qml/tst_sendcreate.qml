@@ -3262,4 +3262,25 @@ TestCase {
         } finally { testWalletModel.available = true; BitcoinUri.releasePublications() }
     }
 
+
+    Component { id: feeRefreshSpy; SignalSpy { signalName: "refreshRequested" } }
+    function test_new_block_retries_an_unavailable_preset_estimate() {
+        const page = createTemporaryObject(sendComponent, this)
+        verify(page !== null)
+        const fees = testWalletModel.fees
+        const refreshes = createTemporaryObject(feeRefreshSpy, this, {target: fees})
+        nodeModel.blockTipHeight += 1
+        compare(refreshes.count, 0)
+        testWalletModel.publishUnavailableFeesForTest()
+        compare(fees.error, FeeSelectionModel.Unavailable)
+        nodeModel.blockTipHeight += 1
+        compare(refreshes.count, 1)
+        // A custom rate does not depend on estimates.
+        fees.chooseCustom()
+        tryCompare(fees, "mode", FeeSelectionModel.Manual)
+        testWalletModel.publishUnavailableFeesForTest()
+        nodeModel.blockTipHeight += 1
+        compare(refreshes.count, 1)
+        testWalletModel.resetFeePolicyForTest()
+    }
 }

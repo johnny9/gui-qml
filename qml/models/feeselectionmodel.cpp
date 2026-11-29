@@ -65,7 +65,8 @@ void FeeSelectionModel::setServices(guithread::Post post, execution::SnapshotQue
         { std::lock_guard lock{input->mutex}; value = input->desired; minimum = input->minimum; rates = input->rates; decimal = input->decimal; }
         if (value.manual_mode && !value.manual_rate) {
             value.target = TARGETS[NearestTarget(value.target)];
-            value.text = rates.value(value.target, 0) > 0 ? feepolicy::FormatRate(rates.value(value.target)) : QString{};
+            // Without an estimate for the target, keep the rate the user entered.
+            if (rates.value(value.target, 0) > 0) value.text = feepolicy::FormatRate(rates.value(value.target));
         }
         value.rate = feepolicy::ParseRate(value.text, decimal);
         if (!value.rate || *value.rate < minimum) {
