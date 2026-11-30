@@ -62,11 +62,13 @@ ApplicationWindow {
         continuationAvailable: appWindow.desktopWalletMode && appWindow.menuNavigationEnabled
             && appWindow.menuWalletController !== null && appWindow.menuWalletController.selectedWallet !== null
             && appWindow.menuWalletController.selectedWallet.available
-        onContinueRequested: {
-            if (!continuationAvailable) return
-            const shell = appWindow.desktopShell
-            if (shell) shell.continueImportRequested(desktopRequests)
-        }
+        onContinueRequested: appWindow.continueDesktopRequest()
+    }
+    function continueDesktopRequest() {
+        const desktopRequests = ApplicationModels.desktopRequestModel
+        if (!(appWindow.footer as DesktopRequestsBar).continuationAvailable || !desktopRequests) return
+        const shell = appWindow.desktopShell
+        if (shell) shell.continueImportRequested(desktopRequests)
     }
     readonly property var menuEditTarget: appWindow.editTarget(appWindow.activeFocusItem)
     readonly property var menuWalletController: appWindow.desktopWalletMode ? ApplicationModels.walletController : null
@@ -522,6 +524,30 @@ ApplicationWindow {
         target: appWindow.desktopWalletMode && !appWindow.shutdownInProgress && main.depth === 1
             ? main.currentItem : null
         function onAddWallet() { appWindow.openWalletCreation() }
+    }
+
+    // An inspected payment request is reviewed before it fills in Send (#934).
+    Loader {
+        id: paymentRequestReview
+        active: appWindow.desktopWalletMode
+        source: active ? "../components/PaymentRequestReviewHost.qml" : ""
+    }
+    Binding {
+        target: paymentRequestReview.item
+        property: "canApply"
+        value: (appWindow.footer as DesktopRequestsBar).continuationAvailable
+        when: paymentRequestReview.item !== null
+    }
+    Binding {
+        target: paymentRequestReview.item
+        property: "blocked"
+        value: appWindow.shutdownInProgress || appWindow.modalNavigationBlocked
+        when: paymentRequestReview.item !== null
+    }
+    Connections {
+        target: paymentRequestReview.item
+        ignoreUnknownSignals: true
+        function onApplyRequested() { appWindow.continueDesktopRequest() }
     }
 
     Loader {

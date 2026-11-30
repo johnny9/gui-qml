@@ -23,6 +23,8 @@ class DesktopTrayIconControllerTests : public QObject
 
 private Q_SLOTS:
     void initiallyNotVisible();
+    void activateShowsAHiddenWindow();
+    void activateRestoresAMinimizedWindow();
     void destroysMenuWithController();
     void setVisibleFalseWhenAlreadyHidden_noSignal();
     void showWithoutSystemTrayStaysHidden();
@@ -32,6 +34,31 @@ private Q_SLOTS:
     void dockHandoffCoexistsWithCoreAndKeepsOnlyLiveReceivers();
 #endif
 };
+
+void DesktopTrayIconControllerTests::activateShowsAHiddenWindow()
+{
+    DesktopTrayIconController controller;
+    QWindow window;
+    window.show();
+    controller.setMainWindow(&window);
+    controller.hideMainWindow();
+    QVERIFY(!window.isVisible());
+    controller.activateMainWindow();
+    QTRY_VERIFY(window.isVisible());
+}
+
+void DesktopTrayIconControllerTests::activateRestoresAMinimizedWindow()
+{
+    DesktopTrayIconController controller;
+    QWindow window;
+    window.show();
+    controller.setMainWindow(&window);
+    window.setWindowStates(Qt::WindowMinimized);
+    QVERIFY(window.windowStates() & Qt::WindowMinimized);
+    controller.activateMainWindow();
+    QTRY_VERIFY(!(window.windowStates() & Qt::WindowMinimized));
+    QVERIFY(window.isVisible());
+}
 
 void DesktopTrayIconControllerTests::initiallyNotVisible()
 {

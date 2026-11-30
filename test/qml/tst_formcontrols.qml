@@ -292,6 +292,51 @@ TestCase {
         }
     }
 
+    Component {
+        id: wrappingValueRowComponent
+        ValueRow {
+            objectName: "exampleWrappingValueRow"
+            width: 480
+            title: "Message"
+            value: "https://example.com/" + "a".repeat(200)
+            valueMaximumWidth: 200
+            valueWrap: true
+        }
+    }
+
+    Component {
+        id: untrustedTextComponent
+        ColumnLayout {
+            width: 480
+            readonly property alias label: label
+            readonly property alias heading: heading
+            CoreText { id: label; Layout.fillWidth: true; text: "<img src=\"http://127.0.0.1:9/pixel.png\" width=\"400\" height=\"400\">" }
+            PageHeading { id: heading; Layout.fillWidth: true; title: "Request"; description: "<b>Alice</b>" }
+        }
+    }
+
+    // #934: a wrapping value breaks inside a long word, such as a URL.
+    function test_wrappingValueRowBreaksTextWithoutSpaces() {
+        const row = createTemporaryObject(wrappingValueRowComponent, host)
+        verify(row !== null)
+        const value = findChild(row, "exampleWrappingValueRowValue")
+        verify(value !== null)
+        tryVerify(function() { return value.lineCount > 1 })
+        verify(value.width <= 200)
+        verify(value.contentWidth <= value.width)
+    }
+
+    // #906: text from outside, such as a payment request's message, is shown as written.
+    function test_textIsPlainUnlessAskedOtherwise() {
+        const column = createTemporaryObject(untrustedTextComponent, host)
+        verify(column !== null)
+        compare(column.label.textFormat, Text.PlainText)
+        // Rich text would reserve the image's size and try to load it.
+        tryVerify(function() { return column.label.contentHeight > 0 })
+        verify(column.label.contentHeight < 400)
+        compare(column.heading.descriptionTextFormat, Text.PlainText)
+    }
+
     function test_optionButtonSizesWithoutBadgeOrWarning() {
         const button = createTemporaryObject(sizingOptionButtonComponent, host)
         const header = findChild(button, "optionButtonHeader")

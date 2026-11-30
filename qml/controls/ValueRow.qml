@@ -38,7 +38,8 @@ FormRow {
             color: root.valueColor
             textStyle: root.valueTextStyle
             horizontalAlignment: Text.AlignRight
-            wrap: root.valueWrap
+            // A wrapping value also breaks inside a word too long for its line, such as a URL.
+            wrapMode: root.valueWrap ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
             elide: root.valueWrap ? Text.ElideNone : Text.ElideMiddle
         }
 

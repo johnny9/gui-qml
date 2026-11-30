@@ -1394,9 +1394,6 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         };
         QObject::connect(&init_executor,&QmlInitExecutor::phaseChanged,&desktop_request_model,update_desktop_readiness);
         QObject::connect(&init_executor,&QmlInitExecutor::acceptingRequestsChanged,&desktop_request_model,update_desktop_readiness);
-        QObject::connect(&desktop_request_model,&DesktopRequestModel::requestAttention,&app,[&]{
-            if(main_window&&!shutdown_requested){main_window->show();main_window->raise();main_window->requestActivate();}
-        });
         const auto detach_desktop_display=qScopeGuard([&]{
             // These cached window/lifecycle locals die before the earlier
             // executor and shared state; no later destructor signal may read them.
@@ -1755,6 +1752,11 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         update_desktop_readiness();
         QObject::connect(main_window,&QObject::destroyed,&desktop_request_model,[&]{desktop_request_model.setReady(false);});
         desktop_tray_icon_controller.setMainWindow(main_window);
+        // A payment request from another instance or the command line brings
+        // the window forward, also from the tray or minimized (#988).
+        QObject::connect(&desktop_request_model, &DesktopRequestModel::requestAttention, &desktop_tray_icon_controller, [&] {
+            if (!shutdown_requested) desktop_tray_icon_controller.activateMainWindow();
+        });
         if (pre_init_onboarding_context.window) {
             main_window->setGeometry(pre_init_onboarding_context.window->geometry());
         }

@@ -62,6 +62,16 @@ def desktop_mailbox(gui, count):
     assert not gui.get_property("desktopRequestsBar", "desktopRequests.canContinue"), "Ingress must not authorize a wallet action"
 
 
+def check_payment_request_review(gui, label):
+    """The review shows the request as written and waits for a wallet."""
+    gui.wait_for_property("desktopPaymentRequestReview", "opened", True, timeout_ms=10000)
+    assert gui.get_property("paymentRequestReviewAddress", "address") == DESKTOP_PAYMENT_ADDRESS
+    assert gui.get_property("paymentRequestReviewLabel", "text") == label
+    assert gui.get_property("paymentRequestReviewMessage", "text") == "explicit-inspection-only"
+    assert gui.get_property("paymentRequestReviewNoWallet", "visible") is True
+    assert gui.get_property("paymentRequestReviewApplyButton", "enabled") is False
+
+
 def desktop_transfer(stdout, status, count, allow_inspected=False):
     """Inspect the gated Native startup observation, never inventing a receipt."""
     prefix = "DESKTOP_TRANSFER_JSON "
@@ -121,7 +131,9 @@ def desktop_intent_primary_arguments():
             assert not gui.get_property("desktopRequestsBar", "desktopRequests.pendingRequest.canApply")
             assert not gui.get_property("desktopRequestsBar", "desktopRequests.pendingRequest.canReview")
             assert not gui.get_property("desktopRequestContinue", "enabled")
-            gui.click("desktopRequestCloseInspection")
+            # The inspected request is reviewed before it can fill in Send (#934).
+            check_payment_request_review(gui, label)
+            gui.click("paymentRequestReviewDiscardButton")
             if remaining == 0:
                 gui.wait_for_property("desktopRequestsBar", "desktopRequests.hasPendingRequest", False, timeout_ms=10000)
         assert rpc_call(harness.rpc_port, "listwallets") == []
@@ -218,6 +230,7 @@ def desktop_intent_secondary_forwarding(wallet_enabled=False):
                 assert not gui.get_property("desktopRequestsBar", "desktopRequests.pendingRequest.canApply")
                 assert not gui.get_property("desktopRequestsBar", "desktopRequests.pendingRequest.canReview")
                 assert not gui.get_property("desktopRequestContinue", "enabled")
+                check_payment_request_review(gui, "secondary-uri")
                 assert rpc_call(primary.rpc_port, "listwallets") == []
                 assert rpc_call(primary.rpc_port, "getrawmempool") == []
             else:

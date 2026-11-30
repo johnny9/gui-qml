@@ -41,6 +41,8 @@ public:
 
     Q_INVOKABLE void hideMainWindow();
     Q_INVOKABLE void showMainWindow();
+    //! Brings the window forward for a request from outside, also when it is minimized.
+    void activateMainWindow();
 
 Q_SIGNALS:
     void visibleChanged(bool visible);

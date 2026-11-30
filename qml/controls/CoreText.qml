@@ -20,6 +20,9 @@ Text {
     horizontalAlignment: Text.AlignHCenter
     verticalAlignment: Text.AlignVCenter
     wrapMode: wrap ? Text.WordWrap : Text.NoWrap
+    // Text from payment requests, peers and wallets is shown as written.
+    // Markup needs an explicit RichText or StyledText (#906).
+    textFormat: Text.PlainText
 
     Behavior on color {
         enabled: Theme.motion.animated

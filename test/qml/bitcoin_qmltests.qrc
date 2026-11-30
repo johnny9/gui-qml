@@ -29,6 +29,7 @@
         <file>tst_desktopwallets.qml</file>
         <file>tst_walletviews.qml</file>
         <file>tst_walletdescriptors.qml</file>
+        <file>tst_paymentrequestreview.qml</file>
         <file>tst_dropdownbutton.qml</file>
         <file>tst_externalpopup.qml</file>
         <file>tst_externalsignerpathsection.qml</file>
