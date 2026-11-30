@@ -63,7 +63,8 @@ TestCase {
         "designSystemSkeleton", "designSystemSpinningIndicator",
         "designSystemContextMenu",
         "designSystemAlertPopup", "designSystemDialogPopup",
-        "designSystemBitcoinAmountDisplayLabel", "designSystemAddressLabel", "designSystemSelectableText",
+        "designSystemBitcoinAmountDisplayLabel", "designSystemAddressLabel", "designSystemDescriptorText",
+        "designSystemSelectableText",
         "designSystemQRImage"
     ]
 
@@ -78,6 +79,7 @@ TestCase {
                 "DesktopMenuActions", "DesktopNativeMenuBar", "TextEditMenu", "WalletSettingsPlaceholder",
                 "WalletCreationPlaceholder", "WalletCreationHost", "NodeStatus", "ExternalSignerPathSection"],
             "part of a node component": ["NodeActionButton"],
+            "part of the descriptor pages, tested with them": ["DescriptorCopyAll", "DescriptorPrivacyNote"],
             "base type or part of a shown control": ["BitcoinAmountDigit", "BitcoinAmountDigitBase",
                 "BitcoinAmountDisplayLabelBase", "LabeledField", "FieldBorderRings", "SurfaceGradientBorder",
                 "TransactionFlowRibbon", "BitcoinAmountColumn", "BitcoinAmountUnitGlyph", "MonospaceOutputRow"],

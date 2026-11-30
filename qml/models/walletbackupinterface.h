@@ -5,10 +5,12 @@
 #ifndef BITCOIN_QML_MODELS_WALLETBACKUPINTERFACE_H
 #define BITCOIN_QML_MODELS_WALLETBACKUPINTERFACE_H
 
+#include <qml/models/backupstate.h>
 #include <qml/models/filesaveoperation.h>
 #include <qml/models/walletavailabilityinterface.h>
 
 #include <QString>
+#include <QVariantList>
 
 /** What a WalletBackupController needs from a wallet. The wallet keeps one
  * backup at a time: `busy` lasts until the backend finishes the write or
@@ -18,15 +20,45 @@ class WalletBackupInterface : public WalletAvailabilityInterface
     Q_OBJECT
     //! A backup of this wallet is waiting for its destination or writing.
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    //! The wallet's descriptors (#1057), read with its metadata. Empty until read.
+    Q_PROPERTY(bool canShowDescriptors READ canShowDescriptors NOTIFY descriptorsChanged)
+    //! One row per address type: id, label, scriptName, descriptor,
+    //! descriptorParts, receiveChain, changeChain, coversChange, xpub,
+    //! extendedKey, fingerprint and derivationPath.
+    Q_PROPERTY(QVariantList descriptorExports READ descriptorExports NOTIFY descriptorsChanged)
+    //! Previous keys that were used: id, label, scriptName, descriptor,
+    //! coversChange, xpub and fingerprint.
+    Q_PROPERTY(QVariantList inactiveDescriptorExports READ inactiveDescriptorExports NOTIFY descriptorsChanged)
+    //! Every descriptor, with when it was created, as importdescriptors JSON.
+    Q_PROPERTY(QString descriptorImportJson READ descriptorImportJson NOTIFY descriptorsChanged)
+    //! Descriptors left out of descriptorImportJson because they need private keys to derive.
+    Q_PROPERTY(int descriptorImportOmittedCount READ descriptorImportOmittedCount NOTIFY descriptorsChanged)
 public:
     virtual bool busy() const = 0;
+    bool canShowDescriptors() const { return !m_descriptors.active.isEmpty() || !m_descriptors.inactive.isEmpty(); }
+    QVariantList descriptorExports() const { return m_descriptors.active; }
+    QVariantList inactiveDescriptorExports() const { return m_descriptors.inactive; }
+    QString descriptorImportJson() const { return m_descriptors.import_json; }
+    int descriptorImportOmittedCount() const { return m_descriptors.omitted; }
+    //! Reads the descriptors again; a page that shows them asks when it opens.
+    virtual void refreshDescriptors() {}
+    void setDescriptors(backup::DescriptorExports descriptors)
+    {
+        if (descriptors.active == m_descriptors.active && descriptors.inactive == m_descriptors.inactive
+            && descriptors.import_json == m_descriptors.import_json && descriptors.omitted == m_descriptors.omitted) return;
+        m_descriptors = std::move(descriptors);
+        Q_EMIT descriptorsChanged();
+    }
     //! Starts a backup to `path`. Returns null with `why` set when the wallet
     //! cannot start one now; the caller owns the operation.
     virtual FileSaveOperation* startBackup(const QString& path, QString& why) = 0;
 Q_SIGNALS:
     void busyChanged();
+    void descriptorsChanged();
 protected:
     using WalletAvailabilityInterface::WalletAvailabilityInterface;
+private:
+    backup::DescriptorExports m_descriptors;
 };
 
 #endif // BITCOIN_QML_MODELS_WALLETBACKUPINTERFACE_H

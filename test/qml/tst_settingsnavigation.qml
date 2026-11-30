@@ -832,6 +832,61 @@ TestCase {
         compare(stack.currentItem.updating, true)
     }
 
+    function descriptorExport(id, label) {
+        return {
+            id: id, label: label, scriptName: "wpkh", xpub: "tpubDD7VgqKs35ZQein21QPXtb5o8tUngVN1FK5L",
+            descriptor: "wpkh(tpubDD7VgqKs35ZQein21QPXtb5o8tUngVN1FK5L/<0;1>/*)#hv6zap77", descriptorParts: {},
+            extendedKey: "", fingerprint: "621f5481", derivationPath: "m/84h/1h/0h", receiveChain: "0", changeChain: "1", coversChange: true
+        }
+    }
+
+    // #1057: Descriptors opens the list, or one descriptor's page when there is nothing else to list.
+    function test_walletSettingsStackDescriptorsRowPushesListThenDetail() {
+        testWalletModel.resetWalletSettingsTestState()
+        const stack = createTemporaryObject(walletSettingsStackComponent, settingsWindow.contentItem)
+        verify(stack !== null)
+        const row = findChild(stack, "walletDescriptorsRow")
+        verify(!row.visible)
+        testWalletModel.setDescriptorsForTest([descriptorExport("bech32m", "Taproot"), descriptorExport("bech32", "SegWit")], [])
+        tryCompare(row, "visible", true)
+        compare(row.description, "Public descriptors and extended keys (xpub) for watch-only wallets.")
+        row.clicked()
+        tryCompare(stack, "depth", 2)
+        compare(stack.currentItem.objectName, "walletDescriptorsPage")
+        stack.currentItem.descriptorRequested("bech32")
+        tryCompare(stack, "depth", 3)
+        compare(stack.currentItem.objectName, "walletDescriptorDetailPage")
+        compare(stack.currentItem.title, "SegWit")
+        verify(!stack.currentItem.standalone)
+        stack.currentItem.back()
+        tryCompare(stack, "depth", 2)
+        stack.currentItem.back()
+        tryCompare(stack, "depth", 1)
+        testWalletModel.resetWalletSettingsTestState()
+    }
+
+    function test_walletSettingsStackDescriptorsRowSkipsListForOneDescriptor() {
+        testWalletModel.resetWalletSettingsTestState()
+        const stack = createTemporaryObject(walletSettingsStackComponent, settingsWindow.contentItem)
+        testWalletModel.setDescriptorsForTest([descriptorExport("bech32", "SegWit")], [])
+        tryCompare(findChild(stack, "walletDescriptorsRow"), "visible", true)
+        findChild(stack, "walletDescriptorsRow").clicked()
+        tryCompare(stack, "depth", 2)
+        compare(stack.currentItem.objectName, "walletDescriptorDetailPage")
+        compare(stack.currentItem.payload, descriptorExport("bech32", "SegWit").descriptor)
+        verify(stack.currentItem.standalone)
+        verify(findChild(stack.currentItem, "descriptorsCopyAll").visible)
+        // Previous keys are only shown in the list, also without an active descriptor.
+        stack.resetToRoot()
+        testWalletModel.setDescriptorsForTest([], [descriptorExport("bech32", "SegWit")])
+        findChild(stack, "walletDescriptorsRow").clicked()
+        tryCompare(stack, "depth", 2)
+        compare(stack.currentItem.objectName, "walletDescriptorsPage")
+        tryVerify(function() { return findChild(stack.currentItem, "descriptorsType_inactive0") !== null })
+        stack.resetToRoot()
+        testWalletModel.resetWalletSettingsTestState()
+    }
+
     function test_settingsViewHostsProvidedWalletSettings() {
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
         verify(view !== null)

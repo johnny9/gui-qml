@@ -15,6 +15,9 @@
 #include <QUuid>
 #include <QPointer>
 #include <QtQuickTest/quicktest.h>
+#include <QJsonObject>
+#include <QJsonDocument>
+#include <QJsonArray>
 #include <qml/models/bumptransactionmodel.h>
 #include <qml/models/monospaceoutputmodel.h>
 #include <qml/models/bitcoinaddress.h>
@@ -1742,6 +1745,8 @@ public:
     }
     //! The next backup waits for confirmation of `path`.
     void prepare(const QString& path, bool replacing) { m_confirm = true; m_path = path; m_replacing = replacing; }
+    void refreshDescriptors() override { ++refreshes; }
+    int refreshes{0};
     void reset() { m_confirm = false; m_operation = nullptr; Q_EMIT busyChanged(); }
 private:
     QPointer<MockFileSaveOperation> m_operation;
@@ -2506,6 +2511,16 @@ public:
         m_settings_error.clear();
         Q_EMIT settingsErrorChanged();
     }
+    //! The descriptors the Descriptors pages show; the import JSON lists each one's desc.
+    Q_INVOKABLE void setDescriptorsForTest(const QVariantList& active, const QVariantList& inactive, int omitted = 0)
+    {
+        backup::DescriptorExports exports; exports.known = true; exports.active = active; exports.inactive = inactive; exports.omitted = omitted;
+        QJsonArray list;
+        for (const auto& item : active + inactive) list.append(QJsonObject{{QStringLiteral("desc"), item.toMap().value(QStringLiteral("descriptor")).toString()}});
+        if (!list.isEmpty()) exports.import_json = QString::fromUtf8(QJsonDocument{list}.toJson(QJsonDocument::Compact));
+        m_backups.setDescriptors(std::move(exports));
+    }
+    Q_INVOKABLE int descriptorRefreshesForTest() const { return m_backups.refreshes; }
     //! The next backup a page starts waits to confirm `path`.
     Q_INVOKABLE void prepareBackupConfirmationTestState(const QString& path, bool replacing)
     {
@@ -2519,6 +2534,7 @@ public:
         Q_EMIT securityOperationChanged();
         Q_EMIT availableChanged();
         m_backups.reset();
+        m_backups.setDescriptors({}); m_backups.refreshes = 0;
         m_last_backup_path.clear();
         m_backup_wallet_calls = 0;
         m_key_scheme = QStringLiteral("Descriptor");

@@ -624,6 +624,7 @@ void WalletModel::publishOpening()
         for (const auto& type : metadata.receive_types) m_receive_descriptor_types.insert(QString::fromStdString(type));
         m_change_type_fallback = ParseOutputType(metadata.change_type_fallback);
         m_security->observe(metadata); if (!guard || m_stopping) return;
+        if (m_backups) { m_backups->setDescriptors(std::move(metadata.descriptor_exports)); if (!guard || m_stopping) return; }
         if (name_changed) { Q_EMIT nameChanged(); if (!guard || m_stopping) return; }
         Q_EMIT openingMetadataChanged(); if (!guard || m_stopping) return;
         if (m_receive) m_receive->refresh();
@@ -1567,7 +1568,7 @@ void WalletModel::createBackups()
     m_backups = new WalletBackupModel([this] { return available(); },
         [this](const QString& path, QString& why, std::function<void(backup::Snapshot)> outcome) {
             return startBackup(path, why, std::move(outcome));
-        }, this);
+        }, this, [this] { if (m_opening) m_opening->refreshMetadata(); });
     connect(this, &WalletModel::availableChanged, m_backups, &WalletBackupModel::refresh);
 }
 

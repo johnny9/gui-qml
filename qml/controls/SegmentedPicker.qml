@@ -77,6 +77,8 @@ TabBar {
             activeFocusOnTab: checked || activeFocus
             autoExclusive: true
             checked: index === root.currentIndex
+            // An option can be {text, enabled: false}, such as a format a wallet can't offer.
+            enabled: typeof modelData !== "object" || modelData === null || modelData.enabled !== false
             text: root.optionText(modelData)
             Accessible.role: Accessible.PageTab
             Keys.onLeftPressed: root.moveSelection(index + (root.mirrored ? 1 : -1))
@@ -103,7 +105,8 @@ TabBar {
         contentItem: CoreText {
             text: segment.text
             textStyle: segment.checked ? Theme.text.captionStrong : Theme.text.caption
-            color: segment.checked ? Theme.color.accentForeground : Theme.color.neutral9
+            color: !segment.enabled ? Theme.color.disabledContent
+                : segment.checked ? Theme.color.accentForeground : Theme.color.neutral9
 
             Behavior on color {
                 enabled: Theme.motion.animated

@@ -29,6 +29,7 @@ SettingsPage {
     signal signVerifyMessageRequested()
     signal addressesRequested()
     signal coinsRequested()
+    signal descriptorsRequested()
 
     function startBackup() {
         if (!root.wallet) return
@@ -186,6 +187,18 @@ SettingsPage {
                 : ""
             showsDisclosureIndicator: true
             onClicked: root.startBackup()
+        }
+
+        ListRow {
+            objectName: "walletDescriptorsRow"
+            visible: root.walletLoaded && backup.backups !== null && backup.backups.canShowDescriptors
+            Layout.fillWidth: true
+            //: Shows the wallet's public output descriptors and extended public keys.
+            title: qsTr("Descriptors")
+            //: Under the Descriptors row, so people looking for their xpub find it here.
+            description: qsTr("Public descriptors and extended keys (xpub) for watch-only wallets.")
+            showsDisclosureIndicator: true
+            onClicked: root.descriptorsRequested()
         }
 
         ListRow {

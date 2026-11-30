@@ -1,0 +1,55 @@
+// Copyright (c) 2026 The Bitcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+import QtQuick 2.15
+import QtQuick.Layouts 1.15
+import org.bitcoincore.qt 1.0
+
+import "../controls"
+
+// Copies every descriptor as importdescriptors JSON (#1057).
+ColumnLayout {
+    id: root
+
+    property WalletBackupInterface backups: null
+    property var clipboard: Clipboard
+    readonly property string importJson: root.backups ? root.backups.descriptorImportJson : ""
+    // Descriptors that importdescriptors can't take without private keys.
+    readonly property int omittedCount: root.backups ? root.backups.descriptorImportOmittedCount : 0
+
+    spacing: Theme.space.l
+
+    Timer {
+        id: copyAllTimer
+        interval: 1000
+    }
+
+    NeutralButton {
+        objectName: "descriptorsCopyAll"
+        buttonSize: NeutralButton.Large
+        enabled: root.importJson !== ""
+        Layout.fillWidth: true
+        //: Copies every descriptor as JSON for Bitcoin Core's importdescriptors command.
+        text: copyAllTimer.running ? qsTr("Copied") : qsTr("Copy all for Bitcoin Core")
+        onClicked: {
+            root.clipboard.setText(root.importJson)
+            copyAllTimer.restart()
+        }
+    }
+
+    CoreText {
+        objectName: "descriptorsCopyAllNote"
+        Layout.fillWidth: true
+        //: "importdescriptors" is a Bitcoin Core command and is not translated.
+        text: qsTr("Copies every descriptor, with when it was created, as JSON for importdescriptors. Import it into a Bitcoin Core wallet without private keys.")
+            + (root.omittedCount === 0 ? ""
+               : " " + (root.omittedCount === 1
+                   ? qsTr("1 older descriptor needs private keys to find its addresses, so it is left out.")
+                   //: %1 is a number of descriptors.
+                   : qsTr("%1 older descriptors need private keys to find their addresses, so they are left out.").arg(root.omittedCount)))
+        textStyle: Theme.text.caption
+        color: Theme.color.neutral7
+        horizontalAlignment: Text.AlignLeft
+    }
+}

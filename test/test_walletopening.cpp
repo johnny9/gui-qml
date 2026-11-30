@@ -15,6 +15,10 @@
 #include <test/mocks/mocknode.h>
 #include <test/mocks/mockwallet.h>
 #include <univalue.h>
+#include <chainparams.h>
+#include <script/descriptor.h>
+#include <pubkey.h>
+#include <base58.h>
 #include <test/qt_test_registry.h>
 
 #include <QScopeGuard>
@@ -110,6 +114,99 @@ private Q_SLOTS:
         QCOMPARE(walletopening::ChangeTypeFallback({"p2sh-segwit"}, true), std::string{});
         QCOMPARE(walletopening::ChangeTypeFallback({"bech32", "legacy"}, false), std::string{});
         QCOMPARE(walletopening::ChangeTypeFallback({}, false), std::string{});
+    }
+    // #1057: the Descriptors pages, from listdescriptors rows.
+    void descriptorExportsJoinReceiveAndChange()
+    {
+        const std::string xpub{"tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp"};
+        const auto with_checksum = [](const std::string& desc) { return desc + "#" + GetDescriptorChecksum(desc); };
+        const auto item = [&](const std::string& desc, bool active, bool internal) {
+            walletopening::WalletDescriptor value; value.descriptor = with_checksum(desc); value.active = active; value.internal = internal;
+            value.timestamp = 1'700'000'000; value.range = std::pair<int64_t, int64_t>{0, 999}; value.next_index = 0; return value;
+        };
+        const std::string tr_key{"[d34db33f/86h/1h/0h]" + xpub}, wpkh_key{"[d34db33f/84h/1h/0h]" + xpub};
+        const auto exports = walletopening::DescribeDescriptors({
+            item("tr(" + tr_key + "/0/*)", true, false), item("tr(" + tr_key + "/1/*)", true, true),
+            item("wpkh(" + wpkh_key + "/0/*)", true, false), item("wpkh(" + wpkh_key + "/1/*)", true, true),
+            item("sh(wpkh([d34db33f/49h/1h/0h]" + xpub + "/0/*))", true, false),
+            item("pkh([d34db33f/44h/1h/0h]" + xpub + "/0/*)", true, false), item("pkh([d34db33f/45h/1h/0h]" + xpub + "/1/*)", true, true)});
+        QVERIFY(exports.known);
+        QCOMPARE(exports.active.size(), 4);
+        const auto row = [&](int index) { return exports.active.at(index).toMap(); };
+        QCOMPARE(row(0).value("id").toString(), QStringLiteral("bech32m"));
+        // One key's receive and change chains become one multipath descriptor.
+        QCOMPARE(row(0).value("descriptor").toString(), QString::fromStdString(with_checksum("tr(" + tr_key + "/<0;1>/*)")));
+        QVERIFY(row(0).value("coversChange").toBool());
+        QCOMPARE(row(0).value("fingerprint").toString(), QStringLiteral("d34db33f"));
+        QCOMPARE(row(0).value("derivationPath").toString(), QStringLiteral("m/86h/1h/0h"));
+        QCOMPARE(row(0).value("receiveChain").toString(), QStringLiteral("0")); QCOMPARE(row(0).value("changeChain").toString(), QStringLiteral("1"));
+        const auto parts = row(0).value("descriptorParts").toMap();
+        QCOMPARE(parts.value("opening").toString(), QStringLiteral("tr(")); QCOMPARE(parts.value("key").toString(), QString::fromStdString(xpub));
+        QCOMPARE(parts.value("path").toString(), QStringLiteral("/<0;1>/*"));
+        // A Taproot key keeps its tpub; SegWit keys carry their type in the prefix.
+        QCOMPARE(row(0).value("extendedKey").toString(), QString::fromStdString(xpub));
+        std::vector<unsigned char> data; QVERIFY(DecodeBase58Check(row(1).value("extendedKey").toString().toStdString(), data, BIP32_EXTKEY_WITH_VERSION_SIZE));
+        QCOMPARE(std::vector<unsigned char>(data.begin(), data.begin() + 4), (std::vector<unsigned char>{0x04, 0x5f, 0x1c, 0xf6}));
+        // Receive only: no change chain, no bare key.
+        QCOMPARE(row(2).value("id").toString(), QStringLiteral("p2sh-segwit"));
+        QVERIFY(!row(2).value("coversChange").toBool()); QCOMPARE(row(2).value("extendedKey").toString(), QString{});
+        // Keys of different origins are listed one per line.
+        QCOMPARE(row(3).value("id").toString(), QStringLiteral("legacy"));
+        QVERIFY(row(3).value("descriptor").toString().contains('\n')); QVERIFY(row(3).value("coversChange").toBool());
+        QVERIFY(row(3).value("descriptorParts").toMap().isEmpty()); QCOMPARE(row(3).value("extendedKey").toString(), QString{});
+    }
+    void descriptorExportsUseMainnetSlip132Prefixes()
+    {
+        SelectParams(ChainType::MAIN);
+        const auto restore = qScopeGuard([] { SelectParams(ChainType::REGTEST); });
+        const std::string xpub{"xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8"};
+        const auto item = [&](const std::string& desc, bool internal) {
+            walletopening::WalletDescriptor value; value.descriptor = desc + "#" + GetDescriptorChecksum(desc); value.active = true; value.internal = internal; return value;
+        };
+        const auto exports = walletopening::DescribeDescriptors({item("wpkh([d34db33f/84h/0h/0h]" + xpub + "/0/*)", false), item("wpkh([d34db33f/84h/0h/0h]" + xpub + "/1/*)", true),
+            item("sh(wpkh([d34db33f/49h/0h/0h]" + xpub + "/0/*))", false), item("sh(wpkh([d34db33f/49h/0h/0h]" + xpub + "/1/*))", true)});
+        QCOMPARE(exports.active.size(), 2);
+        QVERIFY(exports.active.at(0).toMap().value("extendedKey").toString().startsWith("zpub"));
+        QVERIFY(exports.active.at(1).toMap().value("extendedKey").toString().startsWith("ypub"));
+    }
+    void descriptorExportsSkipMultiKeyDescriptorsAndListUsedPreviousKeys()
+    {
+        const std::string xpub{"tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp"};
+        const auto item = [&](const std::string& desc, bool active, bool internal, int64_t next) {
+            walletopening::WalletDescriptor value; value.descriptor = desc + "#" + GetDescriptorChecksum(desc); value.active = active; value.internal = internal;
+            value.range = std::pair<int64_t, int64_t>{0, 999}; value.next_index = next; return value;
+        };
+        const auto exports = walletopening::DescribeDescriptors({
+            item("wsh(multi(1,[d34db33f/48h/1h/0h/2h]" + xpub + "/0/*,[d34db33f/48h/1h/1h/2h]" + xpub + "/1/*))", true, false, 0),
+            item("wpkh([0badf00d/84h/1h/0h]" + xpub + "/0/*)", false, false, 3), item("wpkh([0badf00d/84h/1h/0h]" + xpub + "/1/*)", false, false, 0),
+            item("tr([0badf00d/86h/1h/0h]" + xpub + "/0/*)", false, false, 0)});
+        // A multisig descriptor is not one key, so it has no row.
+        QVERIFY(exports.active.isEmpty());
+        // A previous key that was used is kept; an unused one is not.
+        QCOMPARE(exports.inactive.size(), 1);
+        const auto previous = exports.inactive.at(0).toMap();
+        QCOMPARE(previous.value("id").toString(), QStringLiteral("bech32"));
+        QVERIFY(previous.value("descriptor").toString().contains("/<0;1>/*")); QVERIFY(previous.value("coversChange").toBool());
+    }
+    void descriptorImportJsonListsEveryPublicDescriptor()
+    {
+        const std::string xpub{"tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp"};
+        const auto with_checksum = [](const std::string& desc) { return desc + "#" + GetDescriptorChecksum(desc); };
+        walletopening::WalletDescriptor receive; receive.descriptor = with_checksum("wpkh([d34db33f/84h/1h/0h]" + xpub + "/0/*)");
+        receive.active = true; receive.timestamp = 1'700'000'000; receive.range = std::pair<int64_t, int64_t>{0, 999}; receive.next_index = 1000;
+        walletopening::WalletDescriptor hardened; hardened.descriptor = with_checksum("pkh(" + xpub + "/0h/*)"); hardened.range = std::pair<int64_t, int64_t>{0, 99};
+        walletopening::WalletDescriptor single; single.descriptor = with_checksum("pkh(" + xpub + "/7)"); single.timestamp = 1'600'000'000;
+        const auto exports = walletopening::DescribeDescriptors({receive, hardened, single});
+        // A derivation that needs private keys is left out and counted.
+        QCOMPARE(exports.omitted, 1);
+        UniValue json; QVERIFY(json.read(exports.import_json.toStdString())); QCOMPARE(json.size(), size_t{2});
+        // Sorted by descriptor, with each creation time, ready for importdescriptors.
+        QCOMPARE(json[0].find_value("desc").get_str(), single.descriptor); QCOMPARE(json[0].find_value("timestamp").getInt<int64_t>(), int64_t{1'600'000'000});
+        QVERIFY(json[0].find_value("range").isNull()); QVERIFY(!json[0].find_value("active").get_bool());
+        QCOMPARE(json[1].find_value("desc").get_str(), receive.descriptor); QVERIFY(json[1].find_value("active").get_bool());
+        QVERIFY(!json[1].find_value("internal").get_bool());
+        // A used-up range is extended to next_index, which importdescriptors requires.
+        QCOMPARE(json[1].find_value("range")[1].getInt<int64_t>(), int64_t{1000}); QCOMPARE(json[1].find_value("next_index").getInt<int64_t>(), int64_t{1000});
     }
     void listDescriptorsReadsTheWalletsPublicDescriptors()
     {

@@ -8,6 +8,7 @@
 
 #include <QApplication>
 #include <QFileDialog>
+#include <QTemporaryDir>
 #include <QLineEdit>
 #include <QQuickWindow>
 #include <QSignalSpy>
@@ -38,6 +39,7 @@ private Q_SLOTS:
     void propertiesReachTheDialog();
     void acceptedCarriesTheSelectedFile();
     void overwritePolicyIsExplicitAndRetained();
+    void currentFileIsPreselected();
     void closingChooserDoesNotCloseTheApplication();
     void chooserAdmissionRejectsOverlapAndReentry();
     void cancellingTheVisibleChooserReleasesModalityAndAdmission();
@@ -244,6 +246,23 @@ void QmlFileDialogTests::propertiesReachTheDialog()
     QCOMPARE(dialog->defaultSuffix(), QStringLiteral("csv"));
     QCOMPARE(dialog->nameFilters(), QStringList{QStringLiteral("Comma separated file (*.csv)")});
     QCOMPARE(dialog->directory().absolutePath(), QDir::tempPath());
+    chooser.close();
+}
+
+void QmlFileDialogTests::currentFileIsPreselected()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path{dir.filePath(QStringLiteral("wallet-watchonly.dat"))};
+    QmlFileDialog chooser;
+    chooser.setFileMode(QmlFileDialog::SaveFile);
+    chooser.setCurrentFolder(QUrl::fromLocalFile(dir.path()));
+    chooser.setCurrentFile(QUrl::fromLocalFile(path));
+    chooser.open();
+    QFileDialog* dialog = VisibleFileDialog();
+    QVERIFY(dialog);
+    QCOMPARE(dialog->directory().absolutePath(), QDir{dir.path()}.absolutePath());
+    QCOMPARE(dialog->selectedFiles(), QStringList{path});
     chooser.close();
 }
 

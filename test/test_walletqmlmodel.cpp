@@ -10025,7 +10025,9 @@ void WalletQmlModelTests::activeDescriptorsNameReceiveTypesAndChange()
     std::optional<OutputType> change_type; int reads{0};
     walletopening::Session::Preferences preferences;
     const std::string xpub{"xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8"};
-    preferences.descriptors = [xpub](const std::string&) {
+    std::atomic<int> descriptor_reads{0};
+    preferences.descriptors = [xpub, &descriptor_reads](const std::string&) {
+        ++descriptor_reads;
         std::vector<walletopening::WalletDescriptor> list(2);
         list[0].descriptor = "sh(wpkh(" + xpub + "/0/*))"; list[0].active = true;
         list[1].descriptor = "sh(wpkh(" + xpub + "/1/*))"; list[1].active = true; list[1].internal = true;
@@ -10042,6 +10044,16 @@ void WalletQmlModelTests::activeDescriptorsNameReceiveTypesAndChange()
     model->scheduleFeeEstimates();
     QVERIFY(QTest::qWaitFor([&] { fixture.settle(); fixture.clock->advance(std::chrono::milliseconds{250}); fixture.settle(); return reads > 0; }, 5000));
     QCOMPARE(change_type, std::optional<OutputType>{OutputType::P2SH_SEGWIT});
+    // #1057: the same read gives the Descriptors pages their rows.
+    auto* backups = model->backups();
+    QVERIFY(backups->canShowDescriptors()); QCOMPARE(backups->descriptorExports().size(), qsizetype{1});
+    QCOMPARE(backups->descriptorExports().front().toMap().value("descriptor").toString().left(10), QStringLiteral("sh(wpkh(xp"));
+    // A page that shows them reads them again.
+    const int before = descriptor_reads.load();
+    {
+        WalletBackupController page; page.setBackups(backups);
+        QVERIFY(QTest::qWaitFor([&] { fixture.settle(); return descriptor_reads.load() > before; }, 5000));
+    }
     fixture.finish();
 }
 

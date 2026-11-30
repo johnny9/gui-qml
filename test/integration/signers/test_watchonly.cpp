@@ -588,6 +588,37 @@ private Q_SLOTS:
         QVERIFY(IsMine(m_app, "watch-vpub", hot.segwit)); QCOMPARE(Received(m_app, "watch-vpub", hot.segwit), 5 * COIN);
     }
 
+    // #1057: the Descriptors pages show the wallet's own descriptors, and
+    // "Copy all for Bitcoin Core" imports through #1144 as the same wallet.
+    void descriptorExportsRoundTripThroughTheImportForm()
+    {
+        FundHotWallet(m_app);
+        auto* hot = qmltest::WaitForWallet(m_app, "hot"); QVERIFY(hot);
+        auto* backups = hot->backups(); QVERIFY(backups);
+        QTRY_VERIFY(backups->canShowDescriptors());
+        const auto exports = backups->descriptorExports();
+        QCOMPARE(exports.size(), qsizetype{4});
+        const auto row = [&](const QString& id) {
+            for (const auto& item : exports) if (item.toMap().value("id").toString() == id) return item.toMap();
+            return QVariantMap{};
+        };
+        const auto segwit = row("bech32"), taproot = row("bech32m");
+        QVERIFY(segwit.value("descriptor").toString().startsWith("wpkh(")); QVERIFY(segwit.value("descriptor").toString().contains("/<0;1>/*"));
+        QVERIFY(segwit.value("extendedKey").toString().startsWith("vpub")); QVERIFY(taproot.value("extendedKey").toString().startsWith("tpub"));
+        // The key is the one listdescriptors names for the active receive chain.
+        const auto listed = qmltest::Rpc(m_app, "listdescriptors", {}, "hot").find_value("descriptors");
+        QCOMPARE(AccountKey(listed, "wpkh(").second, segwit.value("xpub").toString());
+        QVERIFY(backups->descriptorImportOmittedCount() == 0);
+        // The copied JSON keeps each creation time, so the import finds the history.
+        QVERIFY(CreateViewOnly(m_app, "watch-copy", backups->descriptorImportJson()));
+        QCOMPARE(qmltest::Rpc(m_app, "getbalances", {}, "watch-copy").find_value("mine").write(),
+                 qmltest::Rpc(m_app, "getbalances", {}, "hot").find_value("mine").write());
+        for (const auto& [method, params] : {std::pair{"getnewaddress", "[\"\",\"bech32m\"]"}, std::pair{"getnewaddress", "[\"\",\"bech32\"]"},
+                                             std::pair{"getrawchangeaddress", "[\"bech32\"]"}}) {
+            QCOMPARE(qmltest::Rpc(m_app, method, qmltest::Json(params), "watch-copy").get_str(), qmltest::Rpc(m_app, method, qmltest::Json(params), "hot").get_str());
+        }
+    }
+
     // #1144: a date before the pruned blocks is refused or not offered before the wallet file exists, so a later date can reuse the name.
     void prunedBlocksAreCheckedBeforeCreating()
     {

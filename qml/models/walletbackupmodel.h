@@ -24,11 +24,12 @@ public:
     //! `outcome` on its terminal phase. Returns null with `why` set.
     using Start = std::function<BackupFileOperation*(const QString& path, QString& why,
         std::function<void(backup::Snapshot)> outcome)>;
-    WalletBackupModel(std::function<bool()> available, Start start, QObject* parent);
+    WalletBackupModel(std::function<bool()> available, Start start, QObject* parent, std::function<void()> refresh = {});
 
     bool available() const override { return !m_closed && m_available && m_available(); }
     bool busy() const override { return m_pending != 0; }
     FileSaveOperation* startBackup(const QString& path, QString& why) override;
+    void refreshDescriptors() override { if (m_refresh && available()) m_refresh(); }
     //! The wallet unloads: close a pending backup before its write if the
     //! backend still allows it; an accepted write finishes.
     void close();
@@ -40,6 +41,7 @@ private:
 
     const std::function<bool()> m_available;
     const Start m_start;
+    const std::function<void()> m_refresh;
     QPointer<BackupFileOperation> m_operation;
     quint64 m_pending{0};
     quint64 m_next{0};

@@ -14,11 +14,18 @@
 #include <script/descriptor.h>
 #include <script/signingprovider.h>
 #include <univalue.h>
+#include <base58.h>
+#include <pubkey.h>
+#include <qml/util.h>
 
 #include <QString>
 #include <QUrl>
+#include <QRegularExpression>
+#include <QVariantMap>
 
 #include <algorithm>
+#include <array>
+#include <tuple>
 #include <cassert>
 #include <exception>
 #include <stdexcept>
@@ -55,6 +62,7 @@ Metadata ReadMetadata(interfaces::Wallet& wallet, const Session::Preferences& pr
             metadata.receive_types = ActiveOutputTypes(*descriptors, /*internal=*/false);
             metadata.change_types = ActiveOutputTypes(*descriptors, /*internal=*/true);
             metadata.change_type_fallback = ChangeTypeFallback(metadata.change_types, gArgs.IsArgSet("-changetype"));
+            metadata.descriptor_exports = DescribeDescriptors(*descriptors);
         }
     }
     return metadata;
@@ -735,5 +743,247 @@ Session::Preferences ChainPreferences(interfaces::Chain& chain)
                 return interfaces::SettingsAction::WRITE;
             });
         }};
+}
+} // namespace walletopening
+
+namespace walletopening {
+namespace {
+struct SingleKeyDescriptor {
+    QString descriptor, script, origin, fingerprint, derivation_path, xpub, branch, closing, checksum;
+};
+
+// Matches a normalized single-key descriptor such as wpkh([fp/84h/0h/0h]xpub/0/*).
+std::optional<SingleKeyDescriptor> ParseSingleKey(const std::string& descriptor)
+{
+    static const QRegularExpression single_key_descriptor{QStringLiteral(
+        "^((?:pkh|wpkh|sh\\(wpkh|tr)\\()"
+        "(\\[([0-9a-f]{8})((?:/[0-9]+[h']?)*)\\])?"
+        "([xt]pub[1-9A-HJ-NP-Za-km-z]+)((?:/[0-9]+)*)/\\*(\\)+)(?:#([0-9a-z]{8}))?$")};
+    const QRegularExpressionMatch match{single_key_descriptor.match(QString::fromStdString(descriptor))};
+    if (!match.hasMatch()) return std::nullopt;
+    return SingleKeyDescriptor{
+        .descriptor = match.captured(0),
+        .script = match.captured(1),
+        .origin = match.captured(2),
+        .fingerprint = match.captured(3),
+        .derivation_path = match.captured(2).isEmpty() ? QString{} : QStringLiteral("m") + match.captured(4),
+        .xpub = match.captured(5),
+        .branch = match.captured(6),
+        .closing = match.captured(7),
+        .checksum = match.captured(8),
+    };
+}
+
+struct WatchOnlyText {
+    QString text;
+    // Empty when receive and change could not be joined and are listed separately.
+    QVariantMap parts;
+};
+
+// Joins the receive and change chains into one BIP 389 multipath descriptor.
+WatchOnlyText Join(const SingleKeyDescriptor& receive, const std::optional<SingleKeyDescriptor>& change)
+{
+    QString path{receive.branch + QStringLiteral("/*")};
+    QString checksum{receive.checksum};
+    QString text{receive.descriptor};
+    if (change) {
+        static const QRegularExpression single_step{QStringLiteral("^/[0-9]+$")};
+        if (change->script != receive.script || change->origin != receive.origin || change->xpub != receive.xpub ||
+            !single_step.match(receive.branch).hasMatch() || !single_step.match(change->branch).hasMatch()) {
+            return {.text = receive.descriptor + QLatin1Char('\n') + change->descriptor, .parts = {}};
+        }
+        path = QStringLiteral("/<%1;%2>/*").arg(receive.branch.mid(1), change->branch.mid(1));
+        const std::string descriptor{QString{receive.script + receive.origin + receive.xpub + path + receive.closing}.toStdString()};
+        checksum = QString::fromStdString(GetDescriptorChecksum(descriptor));
+        text = QString::fromStdString(descriptor) + QLatin1Char('#') + checksum;
+    }
+    QVariantMap parts;
+    parts.insert(QStringLiteral("opening"), receive.script);
+    parts.insert(QStringLiteral("origin"), receive.origin);
+    parts.insert(QStringLiteral("key"), receive.xpub);
+    parts.insert(QStringLiteral("path"), path);
+    parts.insert(QStringLiteral("closing"), receive.closing);
+    parts.insert(QStringLiteral("checksum"), checksum);
+    return {.text = text, .parts = parts};
+}
+
+constexpr std::array EXPORT_TYPES{OutputType::BECH32M, OutputType::BECH32, OutputType::P2SH_SEGWIT, OutputType::LEGACY};
+
+std::optional<OutputType> ScriptType(const QString& script)
+{
+    if (script == QLatin1String("tr(")) return OutputType::BECH32M;
+    if (script == QLatin1String("wpkh(")) return OutputType::BECH32;
+    if (script == QLatin1String("sh(wpkh(")) return OutputType::P2SH_SEGWIT;
+    if (script == QLatin1String("pkh(")) return OutputType::LEGACY;
+    return std::nullopt;
+}
+
+QString ScriptName(OutputType type)
+{
+    switch (type) {
+    case OutputType::BECH32M: return QStringLiteral("tr");
+    case OutputType::BECH32: return QStringLiteral("wpkh");
+    case OutputType::P2SH_SEGWIT: return QStringLiteral("sh(wpkh)");
+    case OutputType::LEGACY: return QStringLiteral("pkh");
+    case OutputType::UNKNOWN: return {};
+    }
+    return {};
+}
+
+// SLIP-132 prefixes (ypub, zpub, ...) tell xpub-only wallets which script type to derive.
+QString Slip132ExtendedKey(const QString& xpub, OutputType type)
+{
+    using Version = std::array<unsigned char, 4>;
+    static constexpr Version MAINNET_XPUB{0x04, 0x88, 0xb2, 0x1e};
+    Version mainnet, testnet;
+    switch (type) {
+    case OutputType::P2SH_SEGWIT: mainnet = {0x04, 0x9d, 0x7c, 0xb2}; testnet = {0x04, 0x4a, 0x52, 0x62}; break;
+    case OutputType::BECH32: mainnet = {0x04, 0xb2, 0x47, 0x46}; testnet = {0x04, 0x5f, 0x1c, 0xf6}; break;
+    default: return xpub;
+    }
+    std::vector<unsigned char> data;
+    if (!DecodeBase58Check(xpub.toStdString(), data, BIP32_EXTKEY_WITH_VERSION_SIZE) || data.size() != BIP32_EXTKEY_WITH_VERSION_SIZE) return {};
+    const Version& version{std::equal(MAINNET_XPUB.begin(), MAINNET_XPUB.end(), data.begin()) ? mainnet : testnet};
+    std::copy(version.begin(), version.end(), data.begin());
+    return QString::fromStdString(EncodeBase58Check(data));
+}
+
+QString TypeId(OutputType type) { return QString::fromStdString(FormatOutputType(type)); }
+
+enum class PublicImport { Importable, NeedsPrivateKeys, NoScripts };
+PublicImport ClassifyPublicImport(const std::string& descriptor)
+{
+    FlatSigningProvider keys;
+    std::string error;
+    const auto parsed{Parse(descriptor, keys, error, /*require_checksum=*/false)};
+    if (parsed.empty()) return PublicImport::NeedsPrivateKeys;
+    // unused(), as addhdkey adds, has no addresses, and a wallet without
+    // private keys rejects it.
+    if (std::ranges::any_of(parsed, [](const auto& desc) { return !desc->HasScripts(); })) return PublicImport::NoScripts;
+    // Hardened derivation after the key, as in a migrated wallet's old HD chain,
+    // needs the private key, so importdescriptors rejects the public form.
+    const bool expands{std::ranges::all_of(parsed, [&](const auto& desc) {
+        std::vector<CScript> scripts;
+        FlatSigningProvider out;
+        return desc->Expand(0, keys, scripts, out);
+    })};
+    return expands ? PublicImport::Importable : PublicImport::NeedsPrivateKeys;
+}
+
+const WalletDescriptor* Active(const std::vector<WalletDescriptor>& descriptors, OutputType type, bool internal)
+{
+    for (const auto& item : descriptors) {
+        if (!item.active || item.internal != internal) continue;
+        FlatSigningProvider provider; std::string error;
+        const auto parsed = Parse(item.descriptor, provider, error, /*require_checksum=*/false);
+        if (parsed.size() == 1 && parsed.front()->GetOutputType() == type) return &item;
+    }
+    return nullptr;
+}
+} // namespace
+
+backup::DescriptorExports DescribeDescriptors(const std::vector<WalletDescriptor>& descriptors)
+{
+    backup::DescriptorExports result;
+    for (const OutputType type : EXPORT_TYPES) {
+        const auto* receive_item = Active(descriptors, type, /*internal=*/false);
+        const auto receive = receive_item ? ParseSingleKey(receive_item->descriptor) : std::nullopt;
+        if (!receive) continue;
+        const auto* change_item = Active(descriptors, type, /*internal=*/true);
+        const auto change = change_item ? ParseSingleKey(change_item->descriptor) : std::nullopt;
+        // A change chain in another form is listed as it is, and no single key covers it.
+        const bool change_unreadable{change_item && !change};
+        QVariantMap item;
+        item.insert(QStringLiteral("id"), TypeId(type));
+        item.insert(QStringLiteral("label"), QmlUtil::OutputTypeLabel(type));
+        WatchOnlyText descriptor{Join(*receive, change)};
+        if (change_unreadable) descriptor = {.text = receive->descriptor + QLatin1Char('\n') + QString::fromStdString(change_item->descriptor), .parts = {}};
+        item.insert(QStringLiteral("scriptName"), ScriptName(type));
+        item.insert(QStringLiteral("descriptor"), descriptor.text);
+        item.insert(QStringLiteral("descriptorParts"), descriptor.parts);
+        item.insert(QStringLiteral("receiveChain"), receive->branch.mid(1));
+        item.insert(QStringLiteral("changeChain"), change ? change->branch.mid(1) : QString{});
+        item.insert(QStringLiteral("coversChange"), change.has_value() || descriptor.text.contains(QLatin1Char('\n')));
+        item.insert(QStringLiteral("xpub"), receive->xpub);
+        // A bare key implies /0/* and /1/*, so any other layout needs the descriptor.
+        const bool key_covers_both{!change_unreadable && receive->branch == QLatin1String("/0") &&
+                                   change && !descriptor.parts.isEmpty() && change->branch == QLatin1String("/1")};
+        item.insert(QStringLiteral("extendedKey"), key_covers_both ? Slip132ExtendedKey(receive->xpub, type) : QString{});
+        item.insert(QStringLiteral("fingerprint"), receive->fingerprint);
+        item.insert(QStringLiteral("derivationPath"), receive->derivation_path);
+        result.active.append(item);
+    }
+
+    // Descriptors that no longer give out addresses but may still hold funds.
+    struct Inactive { SingleKeyDescriptor descriptor; OutputType type; bool used; };
+    std::vector<Inactive> found;
+    for (const auto& item : descriptors) {
+        if (item.active) continue;
+        const auto descriptor = ParseSingleKey(item.descriptor);
+        const auto type = descriptor ? ScriptType(descriptor->script) : std::nullopt;
+        if (!type) continue;
+        // next_index only moves once an address is handed out or seen in a transaction.
+        found.push_back({*descriptor, *type, item.next_index.value_or(0) > 0});
+    }
+    std::ranges::sort(found, {}, [](const Inactive& item) {
+        return std::tuple{std::ranges::find(EXPORT_TYPES, item.type) - EXPORT_TYPES.begin(),
+                          item.descriptor.origin, item.descriptor.xpub, item.descriptor.branch};
+    });
+    const auto append = [&](const Inactive& receive, const std::optional<SingleKeyDescriptor>& change) {
+        QVariantMap item;
+        item.insert(QStringLiteral("id"), TypeId(receive.type));
+        item.insert(QStringLiteral("label"), QmlUtil::OutputTypeLabel(receive.type));
+        item.insert(QStringLiteral("scriptName"), ScriptName(receive.type));
+        item.insert(QStringLiteral("descriptor"), Join(receive.descriptor, change).text);
+        item.insert(QStringLiteral("coversChange"), change.has_value());
+        item.insert(QStringLiteral("xpub"), receive.descriptor.xpub);
+        item.insert(QStringLiteral("fingerprint"), receive.descriptor.fingerprint);
+        result.inactive.append(item);
+    };
+    for (auto it = found.begin(); it != found.end();) {
+        const auto end = std::find_if(it, found.end(), [&](const Inactive& item) {
+            return item.type != it->type || item.descriptor.origin != it->descriptor.origin || item.descriptor.xpub != it->descriptor.xpub;
+        });
+        if (std::any_of(it, end, [](const Inactive& item) { return item.used; })) {
+            if (end - it == 2) append(*it, std::next(it)->descriptor);
+            else std::for_each(it, end, [&](const Inactive& item) { append(item, std::nullopt); });
+        }
+        it = end;
+    }
+
+    // Every descriptor in the same form as listdescriptors, ready for importdescriptors.
+    std::vector<const WalletDescriptor*> importable;
+    for (const auto& item : descriptors) {
+        switch (ClassifyPublicImport(item.descriptor)) {
+        case PublicImport::Importable: importable.push_back(&item); break;
+        case PublicImport::NeedsPrivateKeys: ++result.omitted; break;
+        case PublicImport::NoScripts: break;
+        }
+    }
+    std::ranges::sort(importable, {}, &WalletDescriptor::descriptor);
+    if (!importable.empty()) {
+        UniValue list{UniValue::VARR};
+        for (const auto* info : importable) {
+            UniValue item{UniValue::VOBJ};
+            item.pushKV("desc", info->descriptor);
+            // The import rescans from here, so "now" would miss older transactions.
+            item.pushKV("timestamp", info->timestamp);
+            item.pushKV("active", info->active);
+            if (info->active) item.pushKV("internal", info->internal);
+            if (info->range) {
+                UniValue range{UniValue::VARR};
+                range.push_back(info->range->first);
+                // A used-up range ends before next_index, which importdescriptors rejects.
+                const int64_t next{info->next_index.value_or(0)};
+                range.push_back(std::max(info->range->second, next));
+                item.pushKV("range", std::move(range));
+                item.pushKV("next_index", next);
+            }
+            list.push_back(std::move(item));
+        }
+        result.import_json = QString::fromStdString(list.write(2));
+    }
+    result.known = true;
+    return result;
 }
 } // namespace walletopening

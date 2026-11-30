@@ -4,8 +4,8 @@
 
 #include <qml/models/walletbackupmodel.h>
 
-WalletBackupModel::WalletBackupModel(std::function<bool()> available, Start start, QObject* parent)
-    : WalletBackupInterface(parent), m_available(std::move(available)), m_start(std::move(start))
+WalletBackupModel::WalletBackupModel(std::function<bool()> available, Start start, QObject* parent, std::function<void()> refresh)
+    : WalletBackupInterface(parent), m_available(std::move(available)), m_start(std::move(start)), m_refresh(std::move(refresh))
 {
 }
 

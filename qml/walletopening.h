@@ -6,6 +6,7 @@
 #define BITCOIN_QML_WALLETOPENING_H
 
 #include <qml/changecounter.h>
+#include <qml/models/backupstate.h>
 
 #include <qml/execution.h>
 #include <qml/walletopeningstate.h>
@@ -84,6 +85,8 @@ using Descriptors = std::function<std::optional<std::vector<WalletDescriptor>>(c
 std::optional<std::vector<WalletDescriptor>> ListDescriptors(interfaces::Node& node, const std::string& wallet_name);
 //! The address types ("bech32m", "bech32", "p2sh-segwit", "legacy") of the
 //! active descriptors for receiving, or for change when \p internal.
+//! The rows, previous keys and import JSON the Descriptors pages show (#1057).
+backup::DescriptorExports DescribeDescriptors(const std::vector<WalletDescriptor>& descriptors);
 std::vector<std::string> ActiveOutputTypes(const std::vector<WalletDescriptor>& descriptors, bool internal);
 //! The change type to name for a wallet whose change descriptors have
 //! \p change_types, or empty when Core picks a working one itself.
@@ -110,6 +113,8 @@ struct Metadata {
     // default address type. A wallet whose only change descriptors are nested
     // SegWit or legacy needs one of those named, unless -changetype is set.
     std::string change_type_fallback{};
+    // What the Descriptors pages show, from the same listdescriptors read.
+    backup::DescriptorExports descriptor_exports{};
 };
 struct Update {
     std::optional<Metadata> metadata;

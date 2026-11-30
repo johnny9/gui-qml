@@ -22,6 +22,8 @@ void WalletBackupController::setBackups(WalletBackupInterface* backups)
     if (m_backups == backups || !bindWallet(backups)) return;
     m_backups = backups;
     connect(backups, &WalletBackupInterface::busyChanged, this, &WalletBackupController::changed);
+    // The descriptors change without a wallet event when a previous key is used.
+    backups->refreshDescriptors();
     Q_EMIT backupsChanged();
     Q_EMIT changed();
 }

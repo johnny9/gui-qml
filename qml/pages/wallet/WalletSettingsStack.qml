@@ -47,6 +47,18 @@ PageStack {
         root.push(signVerifyPage, properties, StackView.Immediate)
     }
 
+    // A wallet with one descriptor and no previous keys has nothing to list.
+    function openDescriptors() {
+        const backups = root.wallet ? root.wallet.backups : null
+        if (!backups || !backups.canShowDescriptors) return
+        const exports = backups.descriptorExports
+        if (exports.length === 1 && backups.inactiveDescriptorExports.length === 0) {
+            root.push(descriptorDetailPage, { "addressType": exports[0].id, "standalone": true })
+        } else {
+            root.push(descriptorsPage)
+        }
+    }
+
     function startBackup() {
         if (!root.wallet) return
         root.resetToRoot()
@@ -63,10 +75,28 @@ PageStack {
         })
         onSignVerifyMessageRequested: root.push(signVerifyPage)
         onCoinsRequested: root.push(coinsPage)
+        onDescriptorsRequested: root.openDescriptors()
         onAddressesRequested: {
             if (!root.wallet) return
             root.wallet.addressListModel.refresh()
             root.push(addressListPage)
+        }
+    }
+
+    Component {
+        id: descriptorsPage
+        WalletDescriptors {
+            wallet: root.wallet
+            onBack: root.pop()
+            onDescriptorRequested: function(addressType) { root.push(descriptorDetailPage, { "addressType": addressType }) }
+        }
+    }
+
+    Component {
+        id: descriptorDetailPage
+        WalletDescriptorDetail {
+            wallet: root.wallet
+            onBack: root.pop()
         }
     }
 
