@@ -374,6 +374,31 @@ ColumnLayout {
         horizontalAlignment: Text.AlignLeft
     }
 
+    // A watch-only import rescans the blockchain from its oldest date.
+    RowLayout {
+        objectName: "watchOnlyScanProgress"
+        visible: fields.watchOnly && fields.operation !== null && fields.operation.phase === WalletLifecycleOperation.SettingUp
+        Layout.fillWidth: true
+        spacing: 8
+        SpinningIndicator {
+            Layout.alignment: Qt.AlignTop
+            running: parent.visible
+            color: Theme.color.neutral7
+        }
+        CoreText {
+            objectName: "watchOnlyScanNote"
+            Layout.fillWidth: true
+            text: fields.operation !== null && fields.operation.progress >= 0
+                //: %1 is how much of the blockchain has been searched, in percent.
+                ? qsTr("Looking for this wallet's transactions, %1% done.").arg(fields.operation.progress)
+                : qsTr("Looking for this wallet's transactions. This can take a while.")
+            color: Theme.color.neutral7
+            textStyle: Theme.text.caption
+            wrapMode: Text.WordWrap
+            horizontalAlignment: Text.AlignLeft
+        }
+    }
+
     WalletLifecycleOperationWarnings {
         Layout.fillWidth: true
         operation: fields.operation

@@ -92,6 +92,9 @@ class WalletLifecycleOperation final : public QObject, public WalletLifecycleOpe
     Q_PROPERTY(QString errorTitle READ errorTitle NOTIFY changed)
     Q_PROPERTY(QString errorDescription READ errorDescription NOTIFY changed)
     Q_PROPERTY(QUrl source READ source CONSTANT)
+    //! How much of a watch-only import's rescan is done, in percent, or -1.
+    Q_PROPERTY(int progress READ progress NOTIFY changed)
+    Q_PROPERTY(bool canCancel READ canCancel NOTIFY changed)
 public:
     enum OperationKind { Create, Restore, Migrate, Open };
     Q_ENUM(OperationKind)
@@ -128,7 +131,13 @@ public:
     WalletModel* resultWallet() const;
     QQmlListProperty<WalletModel> resultWallets();
     bool canOpenResult() const;
-    bool canCancel() const { return phase() == Requested || phase() == Validating || phase() == AwaitingConfirmation || phase() == AwaitingPassphrase; }
+    //! A watch-only import can also be cancelled while it rescans.
+    bool canCancel() const
+    {
+        return phase() == Requested || phase() == Validating || phase() == AwaitingConfirmation || phase() == AwaitingPassphrase
+            || (m_kind == Create && m_request.kind == walletcreation::Kind::WatchOnly && phase() == SettingUp);
+    }
+    int progress() const { return m_snapshot.progress; }
     bool canRetry() const { return false; }
     bool canRecheck() const;
     bool canAcknowledge() const { return terminal() && !m_acknowledged; }

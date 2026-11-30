@@ -227,12 +227,19 @@ struct Snapshot {
     WalletLifecycleOperationError error;
     WalletLifecycleOperationResult result;
     bool update_requested{false}, outcome_known{false};
+    //! How much of a watch-only import's rescan is done, in percent, or -1.
+    int progress{-1};
 };
 ValidationInfo ReadInfo(interfaces::Node& node, const Request& request, const std::shared_ptr<WalletNameList>& open_names);
 Decision Validate(const Request& request, const ValidationInfo& info);
 NativeResult Create(interfaces::Node& node, const Request& request, const Decision& decision, std::unique_ptr<interfaces::Wallet>& created_wallet,
                     const HistoryStart& history_start = {});
-QString Setup(interfaces::Wallet& wallet, const Request& request);
+//! Reports a watch-only import's rescan progress, and asks whether to stop it.
+struct SetupProgress {
+    std::function<void(int)> report;
+    std::function<bool()> cancelled;
+};
+QString Setup(interfaces::Wallet& wallet, const Request& request, const SetupProgress& progress = {});
 //! The descriptors a watch-only request imports, with its address type and birth time.
 util::Result<std::vector<wallet::ImportDescriptorRequest>> WatchOnlyRequests(const Request& request);
 //! Why the node cannot rescan the import, or empty. Calls \p history_start, so Core only.
@@ -327,6 +334,7 @@ private:
     void readyToPublish();
     void complete(Phase phase, WalletLifecycleOperationError error = {});
     void update(Phase phase);
+    void progress(int percent);
     void notify();
     const Services m_services;
     const Request m_request;
@@ -342,7 +350,7 @@ private:
     std::shared_ptr<Backend> m_backend;
     Decision m_decision;
     NativeResult m_actual;
-    std::atomic_bool m_cancelled{false}, m_detached{false};
+    std::atomic_bool m_cancelled{false}, m_detached{false}, m_setup_cancelled{false};
     bool m_started{false}, m_backend_retained{false}, m_native_created{false}, m_update_awaited{false}, m_rechecked{false};
 };
 } // namespace walletcreation

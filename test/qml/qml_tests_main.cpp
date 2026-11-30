@@ -3579,6 +3579,9 @@ class MockWalletLifecycleOperation : public QObject, public WalletLifecycleOpera
     Q_PROPERTY(QVariantMap result READ result NOTIFY changed)
     Q_PROPERTY(QAbstractItemModel* errorDetails READ errorDetails CONSTANT)
     Q_PROPERTY(QAbstractItemModel* warningDetails READ warningDetails CONSTANT)
+    Q_PROPERTY(int progress MEMBER m_progress NOTIFY changed)
+    Q_PROPERTY(bool canCancel READ canCancel NOTIFY changed)
+    Q_PROPERTY(int cancelCount MEMBER m_cancels NOTIFY changed)
 public:
     enum OperationKind { Create, Restore, Migrate, Open }; Q_ENUM(OperationKind)
     enum Kind { Software, WatchOnly, ExternalSigner }; Q_ENUM(Kind)
@@ -3625,6 +3628,10 @@ public:
     MockWalletQmlModel* resultWallet() const { return m_wallet; }
     bool canRecheck() const { return false; }
     Q_INVOKABLE void recheck() {}
+    bool canCancel() const { return m_phase == SettingUp && m_kind == WatchOnly; }
+    Q_INVOKABLE void cancel() { if (canCancel()) { ++m_cancels; Q_EMIT changed(); } }
+    //! Moves a watch-only import into its rescan.
+    Q_INVOKABLE void rescanForTest(int progress) { m_phase = SettingUp; m_progress = progress; Q_EMIT changed(); }
     bool canOpenResult() const { return m_phase == Succeeded && m_wallet && m_wallet->m_available; }
     QVariantMap error() const { return {{QStringLiteral("message"), m_error.left(1024)}, {QStringLiteral("code"), m_error.isEmpty() ? QString{} : QStringLiteral("FixtureFailure")}, {QStringLiteral("field"), QString{}}, {QStringLiteral("recovery"), m_recovery}}; }
     QVariantMap result() const { return {{QStringLiteral("resultId"), m_id + QStringLiteral(":result")}, {QStringLiteral("warnings"), m_warnings.isEmpty() ? QStringList{} : QStringList{m_warnings.left(1024)}}, {QStringLiteral("warningsTruncated"), m_warnings.size() > 1024}, {QStringLiteral("recoveryPaths"), m_recovery_paths}}; }
@@ -3658,6 +3665,7 @@ private:
     QString m_error, m_warnings, m_recovery;
     QStringList m_recovery_paths;
     MockWalletErrorLines m_errors{this}, m_warning_lines{this};
+    int m_progress{-1}, m_cancels{0};
 };
 class MockWalletCreationModel : public QObject
 {

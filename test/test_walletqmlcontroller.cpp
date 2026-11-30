@@ -278,6 +278,8 @@ public:
             std::atomic<int> name_reads{0};
             std::atomic<int> imports{0}, private_accesses{0};
             std::function<std::vector<wallet::ImportResult>(std::vector<wallet::ImportDescriptorRequest>&)> import_fn;
+            std::atomic<int> aborts{0};
+            interfaces::Wallet::ShowProgressFn show_progress;
             std::mutex mutex;
             std::map<uint64_t, interfaces::Wallet::UnloadFn> unload_handlers;
             uint64_t next_unload_handler{0};
@@ -297,6 +299,9 @@ public:
         std::atomic<int>& private_accesses{retained->private_accesses};
         std::mutex& mutex{retained->mutex};
         std::function<std::vector<wallet::ImportResult>(std::vector<wallet::ImportDescriptorRequest>&)>& import_fn{retained->import_fn};
+        std::atomic<int>& aborts{retained->aborts};
+        //! Reports rescan progress to the handler the wallet's owner registered.
+        void progress(int percent) { interfaces::Wallet::ShowProgressFn fn; { std::lock_guard lock{retained->mutex}; fn = retained->show_progress; } if (fn) fn("Rescanning", percent); }
         State() = default;
         State(const State&) = delete;
         State& operator=(const State&) = delete;
@@ -316,7 +321,7 @@ public:
     util::Expected<void, wallet::WalletError> unlock(const SecureString&) override { return {}; }
     bool isLocked() override { return false; }
     util::Expected<void, wallet::WalletError> changeWalletPassphrase(const SecureString&, const SecureString&) override { return {}; }
-    void abortRescan() override {}
+    void abortRescan() override { if (m_state) ++m_state->aborts; }
     bool backupWallet(const std::string&) override { return true; }
     std::string getWalletName() override { if (m_state) ++m_state->name_reads; return m_wallet_name; }
     util::Result<CTxDestination> getNewDestination(const OutputType, const std::string&) override
@@ -417,7 +422,11 @@ public:
         }
         return MakeNoopHandler();
     }
-    std::unique_ptr<interfaces::Handler> handleShowProgress(ShowProgressFn) override { return MakeNoopHandler(); }
+    std::unique_ptr<interfaces::Handler> handleShowProgress(ShowProgressFn fn) override
+    {
+        if (m_state) { std::lock_guard lock{m_state->mutex}; m_state->show_progress = std::move(fn); }
+        return MakeNoopHandler();
+    }
     std::unique_ptr<interfaces::Handler> handleStatusChanged(StatusChangedFn) override { return MakeNoopHandler(); }
     std::unique_ptr<interfaces::Handler> handleAddressBookChanged(AddressBookChangedFn) override { return MakeNoopHandler(); }
     std::unique_ptr<interfaces::Handler> handleTransactionChanged(TransactionChangedFn) override { return MakeNoopHandler(); }
@@ -623,6 +632,8 @@ private Q_SLOTS:
     void watchOnlyImportOlderThanThePrunedBlocksIsRefused();
     void watchOnlyBirthDatesFollowTheOldestBlock();
     void watchOnlyChoicesAndRowsBelongToOneImport();
+    void watchOnlyImportReportsProgressAndCanBeCancelled_data();
+    void watchOnlyImportReportsProgressAndCanBeCancelled();
     void copiedPrunedWalletReconcilesWithoutRecopy_data();
     void copiedPrunedWalletReconcilesWithoutRecopy();
     void migrationPromptRejectsStaleOriginalAnswers();
@@ -1167,6 +1178,54 @@ void WalletQmlControllerTests::watchOnlyChoicesAndRowsBelongToOneImport()
     const auto rows = editor->importRows();
     QCOMPARE(rows[0].toMap().value("created").toString(), QString{});
     QCOMPARE(rows[1].toMap().value("created").toString(), QStringLiteral("created %1").arg(LocaleFormat::format(QDateTime::fromSecsSinceEpoch(later).date(), "d MMM yyyy")));
+}
+
+void WalletQmlControllerTests::watchOnlyImportReportsProgressAndCanBeCancelled_data()
+{
+    QTest::addColumn<bool>("cancel"); QTest::newRow("cancelled") << true; QTest::newRow("finished") << false;
+}
+void WalletQmlControllerTests::watchOnlyImportReportsProgressAndCanBeCancelled()
+{
+    QFETCH(bool, cancel);
+    QTemporaryDir wallets; QVERIFY(wallets.isValid());
+    FakeWallet::State state; MockNode node; FakeWalletLoader loader; loader.wallet_dir = wallets.path().toStdString(); ConfigureExpectedControllerInitialization(node, loader);
+    ManualControllerGraph graph{node}; auto& controller = *graph.controller; controller.initialize(); QVERIFY(graph.until([&] { return controller.initialized(); }));
+    loader.create_wallet_fn = [&](const auto& name, const SecureString&, uint64_t, auto&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, &state)};
+    };
+    QPointer<WalletLifecycleOperation> operation;
+    bool observed{false}, cancel_accepted{false};
+    // This graph runs Core work on the test thread, so the rescan delivers the
+    // GUI's posts itself: what the GUI shows, and does, while it runs.
+    state.import_fn = [&](auto& requests) {
+        state.progress(0); state.progress(40);
+        while (!graph.posts.empty()) { auto next = std::move(graph.posts.front()); graph.posts.pop_front(); next(); }
+        observed = operation && operation->phase() == WalletLifecycleOperation::SettingUp && operation->progress() == 40 && operation->canCancel();
+        if (cancel && operation) cancel_accepted = operation->cancel().accepted;
+        // The wallet's next report sees the cancel.
+        state.progress(41);
+        if (state.aborts > 0) return std::vector<wallet::ImportResult>{wallet::ImportResult{wallet::WalletErrorCode::MiscError, "Rescan aborted by user.", {}, true}};
+        state.progress(100);
+        return std::vector<wallet::ImportResult>(requests.size());
+    };
+    std::unique_ptr<WalletCreationModel> editor{controller.creation()->newCreation()}; QVERIFY(editor);
+    editor->chooseKind(WalletCreationModel::WatchOnly); editor->name()->edit("watched"); editor->extendedPublicKey()->edit(VALID_XPUB);
+    QVERIFY(graph.until([&] { return !editor->pendingValidation() && editor->needsAddressType(); }));
+    editor->chooseAddressType("bech32"); editor->chooseBirthPeriod(WalletCreationModel::BirthUnknown);
+    QVERIFY(graph.until([&] { return !editor->pendingValidation() && editor->canCreate(); }));
+    operation = editor->create({}, {}); QVERIFY(operation); QVERIFY(operation->accepted());
+    QVERIFY(graph.until([&] { return operation->terminal(); }));
+    QVERIFY(observed);
+    if (cancel) {
+        // The rescan stopped; the unloaded wallet's file is kept and named.
+        QVERIFY(cancel_accepted);
+        QCOMPARE(operation->phase(), WalletLifecycleOperation::Partial); QCOMPARE(operation->error().code, QStringLiteral("ImportCancelled"));
+        QVERIFY(state.aborts > 0); QVERIFY(state.remove_calls > 0); QVERIFY(!operation->resultWallet());
+        QVERIFY(!operation->result().recovery_paths.isEmpty());
+    } else {
+        QCOMPARE(operation->phase(), WalletLifecycleOperation::Succeeded); QCOMPARE(state.aborts.load(), 0);
+    }
+    QCOMPARE(operation->progress(), -1); QVERIFY(!operation->canCancel());
 }
 
 void WalletQmlControllerTests::copiedPrunedWalletReconcilesWithoutRecopy_data()

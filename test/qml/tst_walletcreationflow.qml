@@ -467,6 +467,34 @@ TestCase {
         compare(findChild(segwitRow, "watchOnlyImportRowCreated").visible, true)
     }
 
+    function test_watch_only_import_shows_progress_and_cancels() {
+        walletController.holdCreation = true
+        const flow = createFlow()
+        findChild(flow, "walletTypeViewOnly").clicked()
+        tryVerify(function() { return findChild(flow, "createWalletFormPage") !== null })
+        const form = findChild(flow, "createWalletFormPage")
+        testSetup.replaceText(findChild(form, "createWalletNameInput"), "Watch wallet")
+        testSetup.replaceText(findChild(form, "watchOnlyXpubInput"), validXpub)
+        tryCompare(form, "canCreate", true)
+        compare(findChild(form, "watchOnlyScanProgress").visible, false)
+        findChild(form, "createWalletFormCreateButton").clicked()
+        tryVerify(function() { return form.operation !== null })
+        const operation = form.operation
+        // Creating the wallet file cannot be cancelled; its rescan can.
+        compare(form.secondaryButtonText, "")
+        operation.rescanForTest(-1)
+        tryCompare(findChild(form, "watchOnlyScanProgress"), "visible", true)
+        compare(findChild(form, "watchOnlyScanNote").text, "Looking for this wallet's transactions. This can take a while.")
+        operation.rescanForTest(40)
+        compare(findChild(form, "watchOnlyScanNote").text, "Looking for this wallet's transactions, 40% done.")
+        compare(form.secondaryButtonText, "Cancel import")
+        const cancel = findChild(form, "createWalletFormCancelImportButton")
+        verify(cancel !== null)
+        tryCompare(cancel, "visible", true)
+        cancel.clicked()
+        compare(operation.cancelCount, 1)
+    }
+
     function test_watch_only_validates_key_and_finishes_on_ready_page() {
         const flow = createFlow()
         findChild(flow, "walletTypeViewOnly").clicked()

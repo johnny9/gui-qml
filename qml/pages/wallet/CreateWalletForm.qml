@@ -56,6 +56,10 @@ OnboardingView {
         ? (navigationStack.canGoBack !== undefined
             ? navigationStack.canGoBack : navigationStack.depth > 1) : false
     showCloseButton: modalView && !creating
+    readonly property bool importRunning: watchOnly && operation !== null && operation.phase === WalletLifecycleOperation.SettingUp
+    secondaryButtonText: importRunning && operation.canCancel ? qsTr("Cancel import") : ""
+    secondaryButtonObjectName: "createWalletFormCancelImportButton"
+    onSecondaryClicked: if (root.operation) root.operation.cancel()
     primaryButtonText: creating ? qsTr("Creating…") : editor && editor.pendingValidation ? qsTr("Checking…") : qsTr("Create wallet")
     primaryButtonObjectName: "createWalletFormCreateButton"
     primaryButtonEnabled: canCreate

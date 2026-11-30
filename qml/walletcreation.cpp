@@ -265,12 +265,21 @@ QString PrunedImportError(const HistoryStart& history_start, const Request& requ
     } catch (...) {}
     return {};
 }
-QString Setup(interfaces::Wallet& wallet, const Request& request)
+QString Setup(interfaces::Wallet& wallet, const Request& request, const SetupProgress& progress)
 {
     if (request.kind != Kind::WatchOnly) return {};
     auto descriptors = WatchOnlyRequests(request);
     if (!descriptors) return QString::fromStdString(util::ErrorString(descriptors).original);
-    const auto results = wallet.importDescriptors(*descriptors);
+    std::vector<wallet::ImportResult> results;
+    {
+        // The import rescans from the oldest timestamp and reports how far it got.
+        const auto handler = wallet.handleShowProgress([&](const std::string&, int percent) {
+            // Starting a rescan clears an earlier abort, so a cancel is applied here.
+            if (progress.cancelled && progress.cancelled()) wallet.abortRescan();
+            if (progress.report) progress.report(percent < 100 ? percent : -1);
+        });
+        results = wallet.importDescriptors(*descriptors);
+    }
     for (const auto& result : results) if (result.has_error()) {
         const auto& message = result.error->wallet_error.message;
         return QString::fromStdString(message.translated.empty() ? message.original : message.translated);
@@ -323,7 +332,12 @@ walletloading::TakeWallet Service::walletForLoad() const
     };
 }
 void Service::notify() { if (!m_detached.load()) try { m_notify(); } catch (...) {} }
-void Service::update(Phase phase) { { std::lock_guard lock{m_mutex}; m_snapshot.phase = phase; ++m_snapshot.revision; } notify(); }
+void Service::update(Phase phase) { { std::lock_guard lock{m_mutex}; m_snapshot.phase = phase; m_snapshot.progress = -1; ++m_snapshot.revision; } notify(); }
+void Service::progress(int percent)
+{
+    { std::lock_guard lock{m_mutex}; if (m_snapshot.progress == percent || m_snapshot.phase != Phase::SettingUp) return; m_snapshot.progress = percent; ++m_snapshot.revision; }
+    notify();
+}
 void Service::start()
 {
     if (std::exchange(m_started, true)) return;
@@ -397,8 +411,14 @@ void Service::created()
     { std::lock_guard lock{m_mutex}; backend = m_backend; }
     const auto started = m_services.start(*m_setup, [self = shared_from_this(), backend] {
         QString error;
-        try { error = Setup(*backend->get(), self->m_request); }
+        const std::weak_ptr<Service> weak_self{self};
+        const SetupProgress progress{[weak_self](int percent) { if (const auto owner = weak_self.lock()) owner->progress(percent); },
+                                     [weak_self] { const auto owner = weak_self.lock(); return !owner || owner->m_cancelled.load(); }};
+        try { error = Setup(*backend->get(), self->m_request, progress); }
         catch (...) { error = Text("The wallet file was created, but its keys may not have been set up. Check the wallet directory before trying again."); }
+        // A cancel stops the rescan, which then reports an error. A cancel
+        // after the rescan ended leaves a complete wallet.
+        if (!error.isEmpty() && self->m_cancelled.load()) self->m_setup_cancelled = true;
         if (!error.isEmpty()) try { backend->get()->remove(); } catch (...) { error += QLatin1Char('\n') + Text("The incomplete wallet could not be unloaded."); }
         return error;
     });
@@ -408,6 +428,14 @@ void Service::setupReady()
 {
     const auto result = m_setup->result(); if (!result) return;
     const auto error = result->value ? *result->value : Text("The wallet file was created, but its setup may not have finished.");
+    if (!error.isEmpty() && m_setup_cancelled.load()) {
+        // Wallet files are not deleted here: the wallet is unloaded and its
+        // file kept, as for any setup that did not finish.
+        { std::lock_guard lock{m_mutex}; m_actual.error = error; m_actual.incomplete = true; }
+        complete(Phase::Partial, Error("ImportCancelled", Text("The import was cancelled before it found all of this wallet's transactions. The wallet file was kept."), "",
+            Text("Delete the wallet file to use its name again, or import the wallet again under another name.")));
+        return;
+    }
     if (!error.isEmpty()) { { std::lock_guard lock{m_mutex}; m_actual.error = error; m_actual.incomplete = true; } complete(Phase::Partial, Error("SetupIncomplete", error.left(1024), "", Text("Keep the created wallet file; do not repeat creation."))); return; }
     readyToPublish();
 }
@@ -440,7 +468,7 @@ void Service::complete(Phase phase, WalletLifecycleOperationError error)
 {
     {
         std::lock_guard lock{m_mutex};
-        m_snapshot.phase = phase; ++m_snapshot.revision; m_snapshot.update_requested = false;
+        m_snapshot.phase = phase; ++m_snapshot.revision; m_snapshot.update_requested = false; m_snapshot.progress = -1;
         m_snapshot.error = std::move(error); m_snapshot.outcome_known = phase != Phase::Uncertain;
         if (!m_actual.name.isEmpty()) m_snapshot.target_id = m_actual.name;
         m_snapshot.key_scheme = m_actual.key_scheme;
