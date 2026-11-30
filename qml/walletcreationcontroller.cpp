@@ -37,7 +37,7 @@ WalletCreationModel::Services WalletCreationController::creationServices()
     WalletCreationModel::Services services;
     services.operation.native = {m_host.node, m_host.post, m_host.creation_guard, m_host.manager->walletNames(),
         m_host.names_ready, m_host.shutdown_gate, m_host.wallet_list_queues.core, m_host.wallet_list_queues.outcomes,
-        m_host.manager->valueCleanup()};
+        m_host.manager->valueCleanup(), m_history_start};
     services.operation.publisher = m_host.manager; services.operation.parent_view = this;
     const QPointer<WalletCreationController> controller{this};
     services.signer = [controller] {

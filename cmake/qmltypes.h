@@ -60,6 +60,7 @@
 #include <qml/models/networkmodel.h>
 #include <qml/models/runtimepromptmodel.h>
 #include <qml/nodelifecycle.h>
+#include <qml/descriptorhighlighter.h>
 #include <qml/models/monospaceoutputmodel.h>
 #include <qml/uiservices.h>
 #include <qml/models/onboardingoptionsmodel.h>
@@ -276,6 +277,12 @@ struct RpcConsoleModelForeign {
     QML_FOREIGN(RpcConsoleModel)
     QML_NAMED_ELEMENT(RpcConsoleModel)
     QML_UNCREATABLE("Owned by the application")
+};
+
+struct DescriptorHighlighterForeign {
+    Q_GADGET
+    QML_FOREIGN(DescriptorHighlighter)
+    QML_NAMED_ELEMENT(DescriptorHighlighter)
 };
 
 struct MonospaceOutputModelForeign {

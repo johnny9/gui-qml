@@ -167,6 +167,8 @@ if(ENABLE_WALLET)
     test_sendrecipientslistmodel.cpp
     test_sendrecipient.cpp
     test_feeselection.cpp
+  test_descriptorhighlighter.cpp
+  test_walletcreationimport.cpp
     test_transaction.cpp
     test_transactionactivity.cpp
     test_transactionactivitymodel.cpp
@@ -347,6 +349,8 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/walletlifecyclequeuemodel.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/flowformat.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/monospaceoutputmodel.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/descriptorhighlighter.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/descriptorhighlighter.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/monospaceoutputmodel.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/bitcoinaddress.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/bitcoinaddress.h

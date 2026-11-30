@@ -95,6 +95,9 @@ public:
 
     void setSignerExecutor(execution::Executor& executor, guithread::Post post = {});
     void setSignerCallbacks(signerdiscovery::Callbacks callbacks);
+    //! Bounds watch-only birth times by the blocks the node has. Set before
+    //! the first editor; editors keep the services they were made with.
+    void setHistoryStart(walletcreation::HistoryStart history_start) { m_history_start = std::move(history_start); }
     void close();
     //! Signer discovery finished its background work.
     bool drained() const { return !m_signers || m_signers->drained(); }
@@ -126,6 +129,7 @@ private:
     guithread::Post m_signer_post;
     execution::Executor* m_signer_executor{nullptr};
     signerdiscovery::Callbacks m_signer_callbacks;
+    walletcreation::HistoryStart m_history_start;
 };
 
 #endif // BITCOIN_QML_WALLETCREATIONCONTROLLER_H

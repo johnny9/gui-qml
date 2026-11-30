@@ -7,6 +7,8 @@
 #include <qml/models/walletvalidationmodel.h>
 #include <QObject>
 #include <QPointer>
+#include <QStringList>
+#include <QVariantList>
 
 #include <functional>
 #include <memory>
@@ -47,10 +49,43 @@ class WalletCreationModel : public QObject {
     Q_PROPERTY(bool pendingValidation READ pendingValidation NOTIFY changed)
     Q_PROPERTY(bool canCreate READ canCreate NOTIFY changed)
     Q_PROPERTY(WalletLifecycleOperation* operation READ operation NOTIFY changed)
+    // A watch-only wallet imports the extendedPublicKey text: an extended
+    // public key, descriptors one per line, or listdescriptors JSON.
+    Q_PROPERTY(ImportKind importKind READ importKind NOTIFY changed)
+    Q_PROPERTY(int importErrorLine READ importErrorLine NOTIFY changed)
+    Q_PROPERTY(QString importWarning READ importWarning NOTIFY changed)
+    //! What the import adds, in one sentence for the field's supporting text.
+    Q_PROPERTY(QString importSummary READ importSummary NOTIFY changed)
+    Q_PROPERTY(int importDescriptorCount READ importDescriptorCount NOTIFY changed)
+    Q_PROPERTY(QStringList importAddressTypes READ importAddressTypes NOTIFY changed)
+    //! Seconds, or -1 when no descriptor has a creation time.
+    Q_PROPERTY(qint64 importCreatedTime READ importCreatedTime NOTIFY changed)
+    //! One per address type and key: addressType, key, receive, change, active, ranged, createdTime.
+    Q_PROPERTY(QVariantList importRows READ importRows NOTIFY changed)
+    //! A plain xpub does not say its address type; the user chooses one.
+    Q_PROPERTY(bool needsAddressType READ needsAddressType NOTIFY changed)
+    Q_PROPERTY(QString addressType READ addressType NOTIFY changed)
+    //! {id, label} for each address type a key can import as.
+    Q_PROPERTY(QVariantList addressTypeOptions READ addressTypeOptions CONSTANT)
+    //! Undated descriptors need the wallet's creation time, for the rescan.
+    Q_PROPERTY(bool needsBirthDate READ needsBirthDate NOTIFY changed)
+    Q_PROPERTY(BirthPeriod birthPeriod READ birthPeriod NOTIFY changed)
+    //! The oldest birth time, in seconds, whose transactions this node can
+    //! find, or -1 for any. A pruned node, or one syncing from a snapshot,
+    //! can't search before it.
+    Q_PROPERTY(qint64 importHistoryStart READ importHistoryStart NOTIFY changed)
+    //! {period, choice, time, available} for each birth period, newest first.
+    //! The node's oldest block is offered when it lacks some blocks.
+    Q_PROPERTY(QVariantList birthOptions READ birthOptions NOTIFY changed)
 public:
     enum Kind { Software, WatchOnly, ExternalSigner };
     Q_ENUM(Kind)
     enum SetupPhase { SetupRequested, SetupReady, SetupRejected, SetupCancelled };
+    enum ImportKind { NoImport, ExtendedKeyImport, DescriptorImport, DescriptorJsonImport };
+    Q_ENUM(ImportKind)
+    //! When the wallet was created: the rescan starts there.
+    enum BirthPeriod { BirthUnset, BirthLastMonth, BirthLastYear, BirthUnknown, BirthSinceOldestBlock };
+    Q_ENUM(BirthPeriod)
     struct Services {
         WalletLifecycleOperation::Services operation;
         std::function<walletcreation::SignerSnapshot()> signer;
@@ -75,7 +110,24 @@ public:
     bool pendingValidation() const { return m_check && m_check->pending(); }
     bool canCreate() const;
     WalletLifecycleOperation* operation() const { return m_operation; }
+    ImportKind importKind() const;
+    int importErrorLine() const;
+    QString importWarning() const;
+    QString importSummary() const;
+    int importDescriptorCount() const;
+    QStringList importAddressTypes() const;
+    qint64 importCreatedTime() const;
+    QVariantList importRows() const;
+    bool needsAddressType() const;
+    QString addressType() const { return m_address_type; }
+    QVariantList addressTypeOptions() const;
+    bool needsBirthDate() const;
+    BirthPeriod birthPeriod() const { return m_birth_period; }
+    qint64 importHistoryStart() const;
+    QVariantList birthOptions() const;
     Q_INVOKABLE void chooseKind(Kind kind);
+    Q_INVOKABLE void chooseAddressType(const QString& type);
+    Q_INVOKABLE void chooseBirthPeriod(BirthPeriod period);
     Q_INVOKABLE void setEncryptRequested(bool encrypt);
     Q_INVOKABLE WalletLifecycleOperation* create(const QString& passphrase, const QString& confirmation);
     Q_INVOKABLE void discard();
@@ -92,12 +144,18 @@ private:
     void setServices(Services services);
     void edited();
     void validationChanged();
+    //! The rescan start for \p period, in seconds, or -1 when unset.
+    qint64 birthTime(BirthPeriod period, qint64 now) const;
+    bool birthPeriodAvailable(BirthPeriod period, qint64 now) const;
     WalletCreationController* m_creation{nullptr};
     QPointer<QObject> m_creation_alive;
     Services m_services;
     const QString m_editor_id;
     quint64 m_revision{0};
-    WalletCreationText m_name{this}, m_key{this, 4096};
+    WalletCreationText m_name{this}, m_key{this, walletcreation::MAX_WATCH_ONLY_IMPORT};
+    QString m_address_type;
+    QString m_import_id;
+    BirthPeriod m_birth_period{BirthUnset};
     std::unique_ptr<WalletValidationModel> m_check;
     Kind m_kind{Software};
     bool m_encrypt{true}, m_closed{false};

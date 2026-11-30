@@ -78,6 +78,7 @@
 #include <QQueue>
 #include <QInputMethodEvent>
 #include <QQuickImageProvider>
+#include <qml/descriptorhighlighter.h>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QResource>
@@ -3669,8 +3670,36 @@ class MockWalletCreationModel : public QObject
     Q_PROPERTY(bool pendingValidation READ pendingValidation NOTIFY changed)
     Q_PROPERTY(bool canCreate READ canCreate NOTIFY changed)
     Q_PROPERTY(MockWalletLifecycleOperation* operation READ operation NOTIFY changed)
+    // Import facts a test sets; the production parser has its own unit tests.
+    Q_PROPERTY(int importKind MEMBER m_import_kind NOTIFY changed)
+    Q_PROPERTY(int importErrorLine MEMBER m_import_error_line NOTIFY changed)
+    Q_PROPERTY(QString importWarning MEMBER m_import_warning NOTIFY changed)
+    Q_PROPERTY(QString importSummary MEMBER m_import_summary NOTIFY changed)
+    Q_PROPERTY(int importDescriptorCount MEMBER m_import_descriptor_count NOTIFY changed)
+    Q_PROPERTY(QStringList importAddressTypes MEMBER m_import_address_types NOTIFY changed)
+    Q_PROPERTY(qint64 importCreatedTime MEMBER m_import_created_time NOTIFY changed)
+    Q_PROPERTY(QVariantList importRows MEMBER m_import_rows NOTIFY changed)
+    Q_PROPERTY(bool needsAddressType MEMBER m_needs_address_type NOTIFY changed)
+    Q_PROPERTY(QString addressType MEMBER m_address_type NOTIFY changed)
+    Q_PROPERTY(QVariantList addressTypeOptions READ addressTypeOptions CONSTANT)
+    Q_PROPERTY(bool needsBirthDate MEMBER m_needs_birth_date NOTIFY changed)
+    Q_PROPERTY(int birthPeriod MEMBER m_birth_period NOTIFY changed)
+    Q_PROPERTY(QVariantList birthOptions MEMBER m_birth_options NOTIFY changed)
 public:
     enum Kind { Software, WatchOnly, ExternalSigner }; Q_ENUM(Kind)
+    enum ImportKind { NoImport, ExtendedKeyImport, DescriptorImport, DescriptorJsonImport }; Q_ENUM(ImportKind)
+    enum BirthPeriod { BirthUnset, BirthLastMonth, BirthLastYear, BirthUnknown, BirthSinceOldestBlock }; Q_ENUM(BirthPeriod)
+    static QVariantMap BirthOption(BirthPeriod period, const char* choice) { return {{QStringLiteral("period"), int(period)}, {QStringLiteral("choice"), QString::fromLatin1(choice)}, {QStringLiteral("time"), qint64{0}}, {QStringLiteral("available"), true}}; }
+    QVariantList addressTypeOptions() const { QVariantList options; for (const char* id : {"bech32", "bech32m", "p2sh-segwit", "legacy"}) options.append(QVariantMap{{QStringLiteral("id"), QString::fromLatin1(id)}, {QStringLiteral("label"), QString::fromLatin1(id)}}); return options; }
+    Q_INVOKABLE void chooseAddressType(const QString& type) { m_address_type = type; ++m_revision; Q_EMIT changed(); }
+    Q_INVOKABLE void chooseBirthPeriod(int period) { m_birth_period = period; ++m_revision; Q_EMIT changed(); }
+    int m_import_kind{NoImport}, m_import_error_line{-1}, m_import_descriptor_count{0}, m_birth_period{BirthUnset};
+    QString m_import_warning, m_import_summary, m_address_type;
+    QStringList m_import_address_types;
+    qint64 m_import_created_time{-1};
+    QVariantList m_import_rows;
+    QVariantList m_birth_options{BirthOption(BirthLastMonth, "month"), BirthOption(BirthLastYear, "year"), BirthOption(BirthUnknown, "unknown")};
+    bool m_needs_address_type{false}, m_needs_birth_date{false};
     using Submit = std::function<MockWalletLifecycleOperation*(const QString&, const QString&, Kind, bool, quint64)>;
     explicit MockWalletCreationModel(QObject* parent = nullptr) : QObject(parent) {
         connect(&m_name, &MockWalletCreationText::edited, this, &MockWalletCreationModel::refresh);
@@ -7862,6 +7891,7 @@ public Q_SLOTS:
             std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility))});
         MockUiServices() = m_ui_services.get();
         qmlRegisterType<MonospaceOutputModel>("org.bitcoincore.qt", 1, 0, "MonospaceOutputModel");
+        qmlRegisterType<DescriptorHighlighter>("org.bitcoincore.qt", 1, 0, "DescriptorHighlighter");
         static ButtonKeyActivation button_key_activation;
         // Exercise the same customizable controls used by the application.
         qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");

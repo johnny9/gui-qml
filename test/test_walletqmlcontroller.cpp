@@ -2,9 +2,13 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <key_io.h>
+#include <qml/localeformat.h>
 #include <qml/walletlist.h>
+#include <QDateTime>
 #include <QtTest/QtTest>
 
+#include <chain.h>
 #include <chainparams.h>
 #include <common/args.h>
 #include <common/settings.h>
@@ -615,6 +619,10 @@ private Q_SLOTS:
     void restorationFailureReasonIsContextual_data();
     void restorationFailureReasonIsContextual();
     void restoringKeepsOpenWalletsSelectable();
+    void watchOnlyImportTakesTheChosenTypeAndBirthTime();
+    void watchOnlyImportOlderThanThePrunedBlocksIsRefused();
+    void watchOnlyBirthDatesFollowTheOldestBlock();
+    void watchOnlyChoicesAndRowsBelongToOneImport();
     void copiedPrunedWalletReconcilesWithoutRecopy_data();
     void copiedPrunedWalletReconcilesWithoutRecopy();
     void migrationPromptRejectsStaleOriginalAnswers();
@@ -991,6 +999,176 @@ void WalletQmlControllerTests::restoringKeepsOpenWalletsSelectable()
     QVERIFY(DriveCreationToCore(graph, *created)); QVERIFY(created->busy()); QVERIFY(!controller.creation()->restoring());
     QVERIFY(graph.until([&] { return created->terminal() && !controller.walletLoadInProgress(); }));
 }
+void WalletQmlControllerTests::watchOnlyImportTakesTheChosenTypeAndBirthTime()
+{
+    FakeWallet::State result_state; MockNode node; FakeWalletLoader loader; ConfigureExpectedControllerInitialization(node, loader);
+    ManualControllerGraph graph{node}; auto& controller = *graph.controller; controller.initialize(); QVERIFY(graph.until([&] { return controller.initialized(); }));
+    loader.create_wallet_fn = [&](const auto& name, const SecureString&, uint64_t, auto&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, &result_state)};
+    };
+    std::vector<wallet::ImportDescriptorRequest> imported;
+    result_state.import_fn = [&](auto& requests) { imported = requests; return std::vector<wallet::ImportResult>(requests.size()); };
+    std::unique_ptr<WalletCreationModel> editor{controller.creation()->newCreation()}; QVERIFY(editor);
+    editor->chooseKind(WalletCreationModel::WatchOnly); editor->name()->edit("watched"); editor->extendedPublicKey()->edit(VALID_XPUB);
+    QVERIFY(graph.until([&] { return !editor->pendingValidation() && editor->needsAddressType(); }));
+    // A plain xpub does not say its type, and an undated key needs a date.
+    QCOMPARE(editor->importKind(), WalletCreationModel::ExtendedKeyImport); QVERIFY(!editor->canCreate());
+    editor->chooseAddressType("bech32m");
+    QVERIFY(graph.until([&] { return !editor->pendingValidation() && editor->needsBirthDate(); })); QVERIFY(!editor->canCreate());
+    QCOMPARE(editor->importAddressTypes(), QStringList{QStringLiteral("Bech32m (Taproot)")});
+    editor->chooseBirthPeriod(WalletCreationModel::BirthLastMonth); QVERIFY(editor->canCreate());
+    const auto before = QDateTime::currentSecsSinceEpoch();
+    auto* operation = editor->create({}, {}); QVERIFY(operation); QVERIFY(operation->accepted());
+    QVERIFY(graph.until([&] { return operation->terminal(); })); QCOMPARE(operation->phase(), WalletLifecycleOperation::Succeeded);
+    QCOMPARE(imported.size(), size_t{1});
+    QVERIFY(imported.front().descriptor.starts_with("tr(")); QVERIFY(imported.front().descriptor.find("/<0;1>/*") != std::string::npos);
+    QVERIFY(imported.front().active); QVERIFY(imported.front().timestamp);
+    QVERIFY(std::abs(*imported.front().timestamp - (before - 31 * 24 * 60 * 60)) < 60);
+    // Descriptors carry their own type; an invalid line names itself.
+    editor.reset(); editor.reset(controller.creation()->newCreation()); QVERIFY(editor);
+    editor->chooseKind(WalletCreationModel::WatchOnly);
+    editor->extendedPublicKey()->edit(QStringLiteral("wpkh(%1/0/*)\npkh(not-a-key)").arg(VALID_XPUB));
+    QVERIFY(graph.until([&] { return !editor->pendingValidation() && !editor->extendedPublicKey()->error().isEmpty(); }));
+    QCOMPARE(editor->importErrorLine(), 1); QVERIFY(editor->extendedPublicKey()->error().startsWith("Line 2"));
+}
+
+void WalletQmlControllerTests::watchOnlyImportOlderThanThePrunedBlocksIsRefused()
+{
+    MockNode node; FakeWalletLoader loader; ConfigureExpectedControllerInitialization(node, loader);
+    const auto now = QDateTime::currentSecsSinceEpoch(); constexpr int64_t day{24 * 60 * 60};
+    // The latest block time up to the newest block the node pruned.
+    std::atomic<int64_t> pruned_time{now - 40 * day};
+    ManualControllerGraph graph{node}; auto& controller = *graph.controller;
+    controller.creation()->setHistoryStart([&pruned_time]() -> std::optional<int64_t> { return pruned_time.load() + TIMESTAMP_WINDOW + 1; });
+    controller.initialize(); QVERIFY(graph.until([&] { return controller.initialized(); }));
+    std::atomic<int> creates{0}; FakeWallet::State result_state;
+    result_state.import_fn = [](auto& requests) { return std::vector<wallet::ImportResult>(requests.size()); };
+    loader.create_wallet_fn = [&](const auto& name, const SecureString&, uint64_t, auto&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        ++creates; return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, &result_state)};
+    };
+    // The form offers the last month; the node can prune more before the create runs.
+    const auto create = [&](const QString& text, int64_t pruned_at_create) {
+        pruned_time = now - 40 * day;
+        std::unique_ptr<WalletCreationModel> editor{controller.creation()->newCreation()};
+        editor->chooseKind(WalletCreationModel::WatchOnly); editor->name()->edit("watched"); editor->extendedPublicKey()->edit(text);
+        if (!graph.until([&] { return !editor->pendingValidation() && editor->needsBirthDate(); })) return QPointer<WalletLifecycleOperation>{};
+        editor->chooseBirthPeriod(WalletCreationModel::BirthLastMonth);
+        if (!editor->canCreate()) return QPointer<WalletLifecycleOperation>{};
+        pruned_time = pruned_at_create;
+        QPointer<WalletLifecycleOperation> operation{editor->create({}, {})};
+        if (operation) graph.until([&] { return operation->terminal(); });
+        return operation;
+    };
+    const auto line = QStringLiteral("wpkh(%1/0/*)").arg(VALID_XPUB);
+    // The node pruned blocks from after the chosen date, so older payments can't be found.
+    auto refused = create(line, now - 10 * day); QVERIFY(refused); QCOMPARE(refused->phase(), WalletLifecycleOperation::Failed);
+    QVERIFY2(refused->error().message.contains("Choose a later date"), qPrintable(refused->error().message)); QCOMPARE(creates.load(), 0);
+    // A descriptor's own date is kept, so a later chosen date can't help it.
+    const auto mixed = QStringLiteral("[{\"desc\":\"wpkh(%1/0/*)\",\"timestamp\":%2,\"active\":true},{\"desc\":\"wpkh(%1/1/*)\",\"active\":true,\"internal\":true}]").arg(VALID_XPUB).arg(now - 60 * day);
+    refused = create(mixed, now - 40 * day); QVERIFY(refused); QCOMPARE(refused->phase(), WalletLifecycleOperation::Failed);
+    QVERIFY2(refused->error().message.contains("Import them on a node that has all blocks"), qPrintable(refused->error().message));
+    QVERIFY(!refused->error().message.contains("Choose a later date")); QCOMPARE(creates.load(), 0);
+    // With every block since then, the same name is created.
+    auto created = create(line, now - 40 * day); QVERIFY(created); QCOMPARE(created->phase(), WalletLifecycleOperation::Succeeded); QCOMPARE(creates.load(), 1);
+}
+
+void WalletQmlControllerTests::watchOnlyBirthDatesFollowTheOldestBlock()
+{
+    MockNode node; FakeWalletLoader loader; ConfigureExpectedControllerInitialization(node, loader);
+    const int64_t now{QDateTime::currentSecsSinceEpoch()}; constexpr int64_t day{24 * 60 * 60};
+    // What the chain reports as the oldest searchable birth time; ChainHistoryStart has its own tests.
+    std::atomic<int64_t> history_start{now - 100 * day};
+    ManualControllerGraph graph{node}; auto& controller = *graph.controller;
+    controller.creation()->setHistoryStart([&history_start]() -> std::optional<int64_t> {
+        if (history_start < 0) return std::nullopt;
+        return history_start.load();
+    });
+    controller.initialize(); QVERIFY(graph.until([&] { return controller.initialized(); }));
+    std::vector<wallet::ImportDescriptorRequest> imported; FakeWallet::State result_state;
+    result_state.import_fn = [&](auto& requests) { imported = requests; return std::vector<wallet::ImportResult>(requests.size()); };
+    loader.create_wallet_fn = [&](const auto& name, const SecureString&, uint64_t, auto&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, &result_state)};
+    };
+    const auto open = [&](const QString& name) {
+        std::unique_ptr<WalletCreationModel> editor{controller.creation()->newCreation()};
+        editor->chooseKind(WalletCreationModel::WatchOnly); editor->name()->edit(name);
+        editor->extendedPublicKey()->edit(QStringLiteral("wpkh(%1/0/*)").arg(VALID_XPUB));
+        if (!graph.until([&] { return !editor->pendingValidation() && editor->needsBirthDate(); })) editor.reset();
+        return editor;
+    };
+    const auto options = [](const WalletCreationModel& editor) {
+        QStringList listed;
+        for (const auto& option : editor.birthOptions()) {
+            const auto map = option.toMap();
+            listed << map.value("choice").toString() + (map.value("available").toBool() ? "" : "-");
+        }
+        return listed.join(' ');
+    };
+
+    auto editor = open("recent"); QVERIFY(editor);
+    QCOMPARE(editor->importHistoryStart(), now - 100 * day);
+    QCOMPARE(options(*editor), QStringLiteral("month kept year- unknown-"));
+    editor->chooseBirthPeriod(WalletCreationModel::BirthLastYear);
+    QVERIFY(!editor->canCreate());
+    editor->chooseBirthPeriod(WalletCreationModel::BirthSinceOldestBlock);
+    QVERIFY(editor->canCreate());
+    QPointer<WalletLifecycleOperation> operation{editor->create({}, {})}; QVERIFY(operation);
+    QVERIFY(graph.until([&] { return operation->terminal(); })); QCOMPARE(operation->phase(), WalletLifecycleOperation::Succeeded);
+    QCOMPARE(imported.size(), size_t{1}); QCOMPARE(*imported.front().timestamp, now - 100 * day);
+
+    // An older start still leaves the last year out.
+    history_start = now - 300 * day; editor = open("older"); QVERIFY(editor);
+    QCOMPARE(editor->importHistoryStart(), now - 300 * day);
+    QCOMPARE(options(*editor), QStringLiteral("month kept year- unknown-"));
+    editor->chooseBirthPeriod(WalletCreationModel::BirthUnknown);
+    QVERIFY(!editor->canCreate());
+
+    // With every block, every period is offered, and the oldest block is not.
+    history_start = -1; editor = open("complete"); QVERIFY(editor);
+    QCOMPARE(editor->importHistoryStart(), qint64{-1});
+    QCOMPARE(options(*editor), QStringLiteral("month year unknown"));
+    editor->chooseBirthPeriod(WalletCreationModel::BirthUnknown);
+    QVERIFY(editor->canCreate());
+    editor->chooseBirthPeriod(WalletCreationModel::BirthSinceOldestBlock);
+    QVERIFY(!editor->canCreate());
+}
+
+void WalletQmlControllerTests::watchOnlyChoicesAndRowsBelongToOneImport()
+{
+    MockNode node; FakeWalletLoader loader; ConfigureExpectedControllerInitialization(node, loader);
+    ManualControllerGraph graph{node}; auto& controller = *graph.controller; controller.initialize(); QVERIFY(graph.until([&] { return controller.initialized(); }));
+    CExtPubKey child; QVERIFY(DecodeExtPubKey(VALID_XPUB.toStdString()).Derive(child, 0));
+    const auto other = QString::fromStdString(EncodeExtPubKey(child));
+    std::unique_ptr<WalletCreationModel> editor{controller.creation()->newCreation()}; QVERIFY(editor);
+    editor->chooseKind(WalletCreationModel::WatchOnly); editor->name()->edit("watched"); editor->extendedPublicKey()->edit(VALID_XPUB);
+    QVERIFY(graph.until([&] { return !editor->pendingValidation() && editor->needsAddressType(); }));
+    editor->chooseAddressType("bech32m"); editor->chooseBirthPeriod(WalletCreationModel::BirthLastYear);
+    QVERIFY(graph.until([&] { return !editor->pendingValidation() && editor->canCreate(); }));
+    // The same key with other whitespace keeps the choices.
+    editor->extendedPublicKey()->edit(" " + VALID_XPUB + "\n");
+    QVERIFY(graph.until([&] { return !editor->pendingValidation(); })); QVERIFY(editor->canCreate());
+    QCOMPARE(editor->addressType(), QStringLiteral("bech32m")); QCOMPARE(editor->birthPeriod(), WalletCreationModel::BirthLastYear);
+    // Another key does not inherit them.
+    editor->extendedPublicKey()->edit(other);
+    QVERIFY(graph.until([&] { return !editor->pendingValidation() && editor->needsAddressType(); }));
+    QCOMPARE(editor->addressType(), QString{}); QCOMPARE(editor->birthPeriod(), WalletCreationModel::BirthUnset); QVERIFY(!editor->canCreate());
+    QVERIFY(editor->importAddressTypes().isEmpty());
+    // Each choice is needed: a date alone does not name the key's type.
+    editor->chooseBirthPeriod(WalletCreationModel::BirthLastMonth);
+    QVERIFY(graph.until([&] { return !editor->pendingValidation(); })); QVERIFY(!editor->canCreate());
+    editor->chooseAddressType("bech32");
+    QVERIFY(graph.until([&] { return !editor->pendingValidation() && editor->canCreate(); }));
+    // A descriptor created on a later day than the import names its own date.
+    constexpr qint64 created{1'700'000'000}, later{created + 10 * 24 * 60 * 60};
+    editor->extendedPublicKey()->edit(QStringLiteral("[{\"desc\":\"wpkh(%1/0/*)\",\"timestamp\":%2,\"active\":true},{\"desc\":\"tr(%3/0/*)\",\"timestamp\":%4,\"active\":true}]")
+        .arg(VALID_XPUB).arg(created).arg(other).arg(later));
+        QVERIFY(graph.until([&] { return !editor->pendingValidation() && editor->importRows().size() == 2; }));
+    QCOMPARE(editor->importCreatedTime(), created); QVERIFY(!editor->needsBirthDate());
+    const auto rows = editor->importRows();
+    QCOMPARE(rows[0].toMap().value("created").toString(), QString{});
+    QCOMPARE(rows[1].toMap().value("created").toString(), QStringLiteral("created %1").arg(LocaleFormat::format(QDateTime::fromSecsSinceEpoch(later).date(), "d MMM yyyy")));
+}
+
 void WalletQmlControllerTests::copiedPrunedWalletReconcilesWithoutRecopy_data()
 {
     QTest::addColumn<bool>("replace_copy"); QTest::newRow("same-original-copy") << false; QTest::newRow("changed-copy-rejected") << true;
@@ -4697,7 +4875,7 @@ void WalletQmlControllerTests::createWatchOnlyInvalidXpubSetsError()
     controller.creation()->create(WalletCreationModel::WatchOnly, "test_wallet", "garbage");
     QVERIFY(AwaitWalletOperation(controller));
 
-    QCOMPARE(OperationError(controller.creation()), QString{"Invalid extended public key."});
+    QCOMPARE(OperationError(controller.creation()), QString{"Enter descriptors, or an extended public key (xpub)."});
     QVERIFY(!controller.isWalletLoaded());
     QCOMPARE(error_spy.count(), 1);
 }
@@ -4749,9 +4927,8 @@ void WalletQmlControllerTests::createWatchOnlyCleansUpWhenDescriptorImportFails(
 void WalletQmlControllerTests::createWatchOnlyUsesPublicDescriptorImport_data()
 {
     QTest::addColumn<int>("failure");
-    QTest::newRow("both-imported") << -1;
-    QTest::newRow("external-fails") << 0;
-    QTest::newRow("internal-fails") << 1;
+    QTest::newRow("imported") << -1;
+    QTest::newRow("rejected") << 0;
     QTest::newRow("missing-result") << 2;
 }
 
@@ -4771,8 +4948,8 @@ void WalletQmlControllerTests::createWatchOnlyUsesPublicDescriptorImport()
     state.import_fn = [&](auto& requests) {
         off_gui = QThread::currentThread() != qApp->thread();
         { std::lock_guard lock{state.mutex}; captured = requests; }
-        std::vector<wallet::ImportResult> results(failure == 2 ? 1 : 2);
-        if (failure == 0 || failure == 1) results[failure] = wallet::ImportResult{wallet::WalletErrorCode::GenericError, "descriptor rejected"};
+        std::vector<wallet::ImportResult> results(failure == 2 ? 0 : 1);
+        if (failure == 0) results[0] = wallet::ImportResult{wallet::WalletErrorCode::GenericError, "descriptor rejected"};
         return results;
     };
     loader.create_wallet_fn = [&](const std::string& name, const SecureString&, uint64_t, std::vector<bilingual_str>&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
@@ -4789,17 +4966,16 @@ void WalletQmlControllerTests::createWatchOnlyUsesPublicDescriptorImport()
     QVERIFY(off_gui.load());
     {
         std::lock_guard lock{state.mutex};
-        QCOMPARE(captured.size(), size_t{2});
-        for (size_t index = 0; index < captured.size(); ++index) {
-            const auto& request = captured[index];
-            QVERIFY(request.active);
-            QVERIFY(request.internal.has_value());
-            QCOMPARE(*request.internal, index == 1);
-            QVERIFY(!request.timestamp);
-            QCOMPARE(request.next_index, std::optional<int64_t>{0});
-            QVERIFY(request.descriptor.find(index ? "/1/*)#" : "/0/*)#") != std::string::npos);
-            QCOMPARE(request.descriptor.substr(request.descriptor.size() - 8), GetDescriptorChecksum(request.descriptor));
-        }
+        // A key without a type imports as SegWit, receive and change in one
+        // multipath descriptor, starting now.
+        QCOMPARE(captured.size(), size_t{1});
+        const auto& request = captured.front();
+        QVERIFY(request.active);
+        QVERIFY(!request.internal.has_value());
+        QVERIFY(!request.timestamp);
+        QVERIFY(request.descriptor.starts_with("wpkh("));
+        QVERIFY(request.descriptor.find("/<0;1>/*)#") != std::string::npos);
+        QCOMPARE(request.descriptor.substr(request.descriptor.size() - 8), GetDescriptorChecksum(request.descriptor.substr(0, request.descriptor.size() - 9)));
     }
     QCOMPARE(created.count(), failure < 0 ? 1 : 0);
     QCOMPARE(state.remove_calls.load(), failure < 0 ? 0 : 1);

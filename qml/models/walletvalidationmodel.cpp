@@ -15,9 +15,10 @@
 #include <utility>
 WalletValidationModel::WalletValidationModel(interfaces::Node& node, guithread::Post post, QObject* parent,
     std::shared_ptr<std::atomic_bool> names_ready, std::shared_ptr<WalletNameList> manager,
-    std::shared_ptr<std::atomic_bool> shutdown_gate, bool strict_name, Queues queues)
+    std::shared_ptr<std::atomic_bool> shutdown_gate, bool strict_name, Queues queues, walletcreation::HistoryStart history_start)
     : QObject(parent), m_node(node), m_names_ready(std::move(names_ready)), m_manager(std::move(manager)),
-      m_post(std::move(post)), m_queues(std::move(queues)), m_closed(std::move(shutdown_gate)), m_strict_name(strict_name)
+      m_post(std::move(post)), m_queues(std::move(queues)), m_history_start_read(std::move(history_start)),
+      m_closed(std::move(shutdown_gate)), m_strict_name(strict_name)
 {
     Q_ASSERT(m_queues.core && m_queues.outcomes);
     m_bridge = guithread::MakeGuiObject();
@@ -28,23 +29,30 @@ WalletValidationModel::~WalletValidationModel() { close(); }
 void WalletValidationModel::close() { m_closed = true; m_pending = false; if (m_query) m_query->close(); m_query.reset(); m_manager.reset(); }
 void WalletValidationModel::setName(const QString& value) { if (m_closed || m_name == value) return; m_name = value; const QPointer<WalletValidationModel> guard{this}; refresh(); if (guard) Q_EMIT inputChanged(); }
 void WalletValidationModel::setXpub(const QString& value) { if (m_closed || m_xpub == value) return; m_xpub = value; const QPointer<WalletValidationModel> guard{this}; refresh(); if (guard) Q_EMIT inputChanged(); }
+void WalletValidationModel::setAddressType(const QString& value) { if (m_closed || m_address_type == value) return; m_address_type = value; const QPointer<WalletValidationModel> guard{this}; refresh(); if (guard) Q_EMIT inputChanged(); }
 void WalletValidationModel::setPath(const QString& value) { if (m_closed || m_path == value) return; m_path = value; const QPointer<WalletValidationModel> guard{this}; refresh(); if (guard) Q_EMIT inputChanged(); }
 void WalletValidationModel::refresh()
 {
     if (m_closed) return;
     ++m_revision; m_pending = true; m_error.clear();
-    { std::lock_guard lock{m_input->mutex}; m_input->name = m_name; m_input->xpub = m_xpub; m_input->path = m_path; m_input->revision = m_revision; }
+    { std::lock_guard lock{m_input->mutex}; m_input->name = m_name; m_input->xpub = m_xpub; m_input->address_type = m_address_type; m_input->path = m_path; m_input->revision = m_revision; }
     if (!m_query) {
         const QPointer<WalletValidationModel> guard{this};
-        m_query = std::make_shared<execution::SnapshotQuery<Result>>([input = m_input, node = &m_node, ready = m_names_ready, manager = m_manager, gate = m_closed.shared(), strict = m_strict_name] {
+        m_query = std::make_shared<execution::SnapshotQuery<Result>>([input = m_input, node = &m_node, ready = m_names_ready, manager = m_manager, gate = m_closed.shared(), strict = m_strict_name, history_start = m_history_start_read] {
             if (gate && gate->load()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-            QString name, xpub, path; Result result;
-            { std::lock_guard lock{input->mutex}; name = input->name; xpub = input->xpub; path = input->path; result.revision = input->revision; }
-            if (name.size() > 32768 || path.size() > 32768 || xpub.size() > 4096) throw std::length_error("Wallet form input is too long");
+            QString name, xpub, address_type, path; Result result;
+            { std::lock_guard lock{input->mutex}; name = input->name; xpub = input->xpub; address_type = input->address_type; path = input->path; result.revision = input->revision; }
+            if (name.size() > 32768 || path.size() > 32768 || xpub.size() > walletcreation::MAX_WATCH_ONLY_IMPORT || address_type.size() > 16) throw std::length_error("Wallet form input is too long");
             walletcreation::Request request; request.submitted_name = name; request.encrypt = false; request.legacy_normalize = !strict;
             result.name_error = ready && !ready->load() ? QCoreApplication::translate("WalletCreationModel", "Wallets are still loading. Try again in a moment.")
                 : walletcreation::Validate(request, walletcreation::ReadInfo(*node, request, manager)).error.message;
-            result.xpub_valid = DecodeExtPubKey(xpub.trimmed().toStdString()).pubkey.IsValid();
+            // An extended public key, descriptors or listdescriptors JSON.
+            result.watch_only = walletcreation::SummarizeWatchOnly(walletcreation::ParseWatchOnly(xpub, address_type));
+            result.xpub_valid = result.watch_only.valid;
+            // The node prunes and syncs, so this is read again with each check.
+            if (history_start && result.watch_only.valid && result.watch_only.needs_birth_date) {
+                result.history_start = history_start().value_or(-1);
+            }
             const QUrl url(path);
             result.normalized_path = path.isEmpty() ? QString{} : QFileInfo(url.isLocalFile() ? url.toLocalFile() : path).absoluteFilePath();
             result.path_exists = !result.normalized_path.isEmpty() && QFileInfo::exists(result.normalized_path);
@@ -71,6 +79,8 @@ void WalletValidationModel::publish()
     m_error = result->error ? tr("Wallet form could not be checked.") : QString{};
     m_name_error = result->snapshot ? result->snapshot->name_error : QString{};
     m_xpub_valid = result->snapshot && result->snapshot->xpub_valid;
+    m_watch_only = result->snapshot ? result->snapshot->watch_only : walletcreation::WatchOnlySummary{};
+    m_history_start = result->snapshot ? result->snapshot->history_start : -1;
     m_path_exists = result->snapshot && result->snapshot->path_exists;
     Q_EMIT changed();
 }

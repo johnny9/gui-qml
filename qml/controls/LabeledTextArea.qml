@@ -23,6 +23,8 @@ LabeledField {
     property var textStyle: Theme.text.description
     property bool interceptPaste: false
     property string paymentUriRestoreText: ""
+    // Above this height the text scrolls inside the field. 0 grows with the text.
+    property real maximumInputHeight: 0
     fieldFocused: input.activeFocus
 
     signal textEdited()
@@ -62,88 +64,96 @@ LabeledField {
         onChanged: input.announcePendingEdit()
     }
 
-    TextArea {
-        id: input
-        property bool syncingFromModel: false
-        property bool editPending: false
-
-        function exactMatchesText() {
-            return !exactDocument.valid
-                || exactDocument.text.replace(/\u00a0/g, " ").replace(/\u2028/g, "\n") === text
-        }
-        function announcePendingEdit() {
-            if (!editPending || !exactMatchesText()) return
-            editPending = false
-            root.textEdited()
-        }
-
-        function syncFromModel() {
-            // Inside a change the exact copy can still hold the previous content;
-            // compare it only once it is current, so a restored NBSP keeps the cursor.
-            const current = exactDocument.valid && exactMatchesText() ? exactDocument.text : text
-            if (current === root.paymentUriRestoreText) return
-            syncingFromModel = true
-            text = root.paymentUriRestoreText
-            syncingFromModel = false
-        }
-
-        // A native paste (such as a platform menu) of a payment URI.
-        function handlePaymentUriInput() {
-            if (!root.interceptPaste) return false
-            const uri = BitcoinUri.pastedPaymentUri(root.paymentUriRestoreText, text, Clipboard.text())
-            if (!uri.length) return false
-            syncFromModel()
-            root.paymentUriPasted(uri)
-            return true
-        }
+    ScrollView {
+        objectName: root.objectName.length > 0 ? root.objectName + "Scroll" : ""
         Layout.fillWidth: true
-        Layout.preferredHeight: Math.max(56, contentHeight + topPadding + bottomPadding)
-        topPadding: 14
-        bottomPadding: 14
-        leftPadding: 0
-        rightPadding: 0
-        wrapMode: TextEdit.WrapAnywhere
-        horizontalAlignment: TextEdit.AlignLeft
-        verticalAlignment: TextEdit.AlignVCenter
-        textFormat: TextEdit.PlainText
-        font: root.textStyle.font
-        color: Theme.color.neutral9
-        placeholderTextColor: enabled ? Theme.color.placeholder : Theme.color.disabledContent
-        background: Item {}
-        selectByMouse: true
-        readOnly: root.readOnly
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.RightButton | Qt.MiddleButton
-            onPressed: (mouse) => editMenu.pointerPressed(mouse)
+        Layout.preferredHeight: {
+            const natural = Math.max(56, input.contentHeight + input.topPadding + input.bottomPadding)
+            return root.maximumInputHeight > 0 ? Math.min(root.maximumInputHeight, natural) : natural
         }
-        Accessible.name: root.label
-        Accessible.description: root.errorText.length ? root.errorText : root.supportingText
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-        Keys.onPressed: (event) => {
-            if (root.interceptPaste && event.matches(StandardKey.Paste)) {
-                root.paste(false)
-                event.accepted = true
+        TextArea {
+            id: input
+            property bool syncingFromModel: false
+            property bool editPending: false
+
+            function exactMatchesText() {
+                return !exactDocument.valid
+                    || exactDocument.text.replace(/\u00a0/g, " ").replace(/\u2028/g, "\n") === text
             }
-        }
-        Keys.onTabPressed: (event) => {
-            const next = input.nextItemInFocusChain(true)
-            if (next && next !== input) next.forceActiveFocus(Qt.TabFocusReason)
-        }
-        Keys.onBacktabPressed: (event) => {
-            const previous = input.nextItemInFocusChain(false)
-            if (previous && previous !== input) previous.forceActiveFocus(Qt.BacktabFocusReason)
-        }
+            function announcePendingEdit() {
+                if (!editPending || !exactMatchesText()) return
+                editPending = false
+                root.textEdited()
+            }
 
-        Component.onCompleted: if (root.interceptPaste) syncFromModel()
-        // TextEdit.textEdited was added in Qt 6.9. Treat changes made while
-        // focused as edits, excluding updates restored from the model.
-        onTextChanged: {
-            if (syncingFromModel || !activeFocus) return
-            if (handlePaymentUriInput()) return
-            editPending = true
-            announcePendingEdit()
+            function syncFromModel() {
+                // Inside a change the exact copy can still hold the previous content;
+                // compare it only once it is current, so a restored NBSP keeps the cursor.
+                const current = exactDocument.valid && exactMatchesText() ? exactDocument.text : text
+                if (current === root.paymentUriRestoreText) return
+                syncingFromModel = true
+                text = root.paymentUriRestoreText
+                syncingFromModel = false
+            }
+
+            // A native paste (such as a platform menu) of a payment URI.
+            function handlePaymentUriInput() {
+                if (!root.interceptPaste) return false
+                const uri = BitcoinUri.pastedPaymentUri(root.paymentUriRestoreText, text, Clipboard.text())
+                if (!uri.length) return false
+                syncFromModel()
+                root.paymentUriPasted(uri)
+                return true
+            }
+            topPadding: 14
+            bottomPadding: 14
+            leftPadding: 0
+            rightPadding: 0
+            wrapMode: TextEdit.WrapAnywhere
+            horizontalAlignment: TextEdit.AlignLeft
+            verticalAlignment: TextEdit.AlignVCenter
+            textFormat: TextEdit.PlainText
+            font: root.textStyle.font
+            color: Theme.color.neutral9
+            placeholderTextColor: enabled ? Theme.color.placeholder : Theme.color.disabledContent
+            background: Item {}
+            selectByMouse: true
+            readOnly: root.readOnly
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.RightButton | Qt.MiddleButton
+                onPressed: (mouse) => editMenu.pointerPressed(mouse)
+            }
+            Accessible.name: root.label
+            Accessible.description: root.errorText.length ? root.errorText : root.supportingText
+
+            Keys.onPressed: (event) => {
+                if (root.interceptPaste && event.matches(StandardKey.Paste)) {
+                    root.paste(false)
+                    event.accepted = true
+                }
+            }
+            Keys.onTabPressed: (event) => {
+                const next = input.nextItemInFocusChain(true)
+                if (next && next !== input) next.forceActiveFocus(Qt.TabFocusReason)
+            }
+            Keys.onBacktabPressed: (event) => {
+                const previous = input.nextItemInFocusChain(false)
+                if (previous && previous !== input) previous.forceActiveFocus(Qt.BacktabFocusReason)
+            }
+
+            Component.onCompleted: if (root.interceptPaste) syncFromModel()
+            // TextEdit.textEdited was added in Qt 6.9. Treat changes made while
+            // focused as edits, excluding updates restored from the model.
+            onTextChanged: {
+                if (syncingFromModel || !activeFocus) return
+                if (handlePaymentUriInput()) return
+                editPending = true
+                announcePendingEdit()
+            }
+            onEditingFinished: root.editingFinished()
         }
-        onEditingFinished: root.editingFinished()
     }
 }

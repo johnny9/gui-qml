@@ -11,9 +11,14 @@
 #include <qml/snapshotquery.h>
 #include <qml/walletloading.h>
 
+#include <outputtype.h>
+#include <util/result.h>
+#include <wallet/imports.h>
+
 #include <QString>
 #include <QStringList>
 #include <QObject>
+#include <QVariantList>
 
 #include <atomic>
 #include <functional>
@@ -24,7 +29,7 @@
 #include <set>
 #include <vector>
 
-namespace interfaces { class Node; class Wallet; }
+namespace interfaces { class Chain; class Node; class Wallet; }
 namespace execution { class SerialQueue; }
 struct bilingual_str;
 struct WalletNameList;
@@ -107,10 +112,78 @@ struct SignerSnapshot {
     std::shared_ptr<const std::atomic<quint64>> version;
     quint64 accepted_version{0};
 };
+//! A watch-only import: an extended public key, descriptors one per line,
+//! or the JSON that listdescriptors prints and importdescriptors takes.
+struct WatchOnlyImport {
+    enum class Kind { Empty, ExtendedKey, Descriptors, DescriptorJson };
+    //! What one request imports, for the list the form shows.
+    struct Source {
+        OutputType type{OutputType::UNKNOWN};
+        //! The key origin, or the key when there is none.
+        QString key;
+        //! The origin and the key, so keys that claim the same origin stay apart.
+        QString key_id;
+        bool ranged{false};
+        //! A <0;1> descriptor covers receive and change.
+        bool multipath{false};
+        //! A single path ending in /1/*, the change chain.
+        bool change_path{false};
+    };
+    Kind kind{Kind::Empty};
+    QString error;
+    std::vector<wallet::ImportDescriptorRequest> requests;
+    //! One per request.
+    std::vector<Source> sources;
+    //! Requests without a creation time. They take the birth time the user picks.
+    std::vector<size_t> undated;
+    std::vector<OutputType> output_types;
+    size_t descriptor_count{0};
+    //! A plain xpub without a key origin path does not say its script type.
+    bool needs_address_type{false};
+    //! Something the user should check before importing, such as conflicting key metadata.
+    QString warning;
+    //! The extended key with its origin, the same however it was pasted.
+    QString key_id;
+    //! Zero-based line of the text that failed, or -1.
+    int error_line{-1};
+};
+//! Reads \p text. \p address_type ("bech32", ...) is used for a key that does
+//! not say its own.
+WatchOnlyImport ParseWatchOnly(const QString& text, const QString& address_type = {});
+//! What the creation form shows about an import.
+struct WatchOnlySummary {
+    WatchOnlyImport::Kind kind{WatchOnlyImport::Kind::Empty};
+    bool valid{false}, needs_address_type{false}, needs_birth_date{false};
+    QString error, warning, import_id;
+    int error_line{-1}, descriptor_count{0};
+    QStringList address_types;
+    //! Seconds, or -1 when no descriptor has a creation time.
+    qint64 created_time{-1};
+    //! One per address type and key: addressType, key, receive, change, active, ranged, createdTime.
+    QVariantList rows;
+    friend bool operator==(const WatchOnlySummary&, const WatchOnlySummary&) = default;
+};
+WatchOnlySummary SummarizeWatchOnly(const WatchOnlyImport& parsed);
+//! Gives requests without a timestamp \p now and returns the oldest timestamp.
+int64_t ResolveImportTimes(std::vector<wallet::ImportDescriptorRequest>& requests, int64_t now);
+//! The longest watch-only import text accepted, about 1000 JSON descriptors.
+inline constexpr qsizetype MAX_WATCH_ONLY_IMPORT{1 << 20};
+
+//! The oldest birth time, in seconds, whose rescan starts at a block the node
+//! has, or nullopt when it has every block. A pruned node dropped the older
+//! blocks, and a node syncing from a snapshot may not have them yet. Called on Core.
+using HistoryStart = std::function<std::optional<int64_t>()>;
+//! Reads it from the chain, the way the wallet's rescan finds its first block.
+HistoryStart ChainHistoryStart(interfaces::Chain& chain);
+
 struct Request {
     quint64 id{0}, editor_revision{0};
     Kind kind{Kind::Software};
-    QString submitted_name, extended_public_key, signer_id;
+    //! For a watch-only wallet, extended_public_key holds the import text,
+    //! address_type the type chosen for a key that does not say its own, and
+    //! birth_time (seconds) the creation time for undated descriptors, or -1.
+    QString submitted_name, extended_public_key, signer_id, address_type;
+    qint64 birth_time{-1};
     bool encrypt{true}, legacy_normalize{false};
     SignerSnapshot signer;
     WalletLifecycleOperationError transport_error;
@@ -157,8 +230,13 @@ struct Snapshot {
 };
 ValidationInfo ReadInfo(interfaces::Node& node, const Request& request, const std::shared_ptr<WalletNameList>& open_names);
 Decision Validate(const Request& request, const ValidationInfo& info);
-NativeResult Create(interfaces::Node& node, const Request& request, const Decision& decision, std::unique_ptr<interfaces::Wallet>& created_wallet);
+NativeResult Create(interfaces::Node& node, const Request& request, const Decision& decision, std::unique_ptr<interfaces::Wallet>& created_wallet,
+                    const HistoryStart& history_start = {});
 QString Setup(interfaces::Wallet& wallet, const Request& request);
+//! The descriptors a watch-only request imports, with its address type and birth time.
+util::Result<std::vector<wallet::ImportDescriptorRequest>> WatchOnlyRequests(const Request& request);
+//! Why the node cannot rescan the import, or empty. Calls \p history_start, so Core only.
+QString PrunedImportError(const HistoryStart& history_start, const Request& request);
 
 struct Services {
     interfaces::Node* node{nullptr};
@@ -168,6 +246,8 @@ struct Services {
     std::shared_ptr<std::atomic_bool> initialized, shutdown;
     std::shared_ptr<execution::SerialQueue> core{}, outcomes{};
     execution::ValueCleanup value_cleanup{};
+    //! Bounds a watch-only import's birth time; unset checks nothing.
+    HistoryStart history_start{};
 
     secretinput::CaptureResult capture(const QString& text) const
     {

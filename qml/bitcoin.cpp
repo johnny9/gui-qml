@@ -58,6 +58,7 @@
 #include <qml/components/blockclockdial.h>
 #include <qml/uiservices.h>
 #include <qml/controls/linegraph.h>
+#include <qml/descriptorhighlighter.h>
 #include <qml/guiconstants.h>
 #include <qml/imageprovider.h>
 #include <qml/initexecutor.h>
@@ -136,6 +137,7 @@
 #include <qml/models/transactionreviewmodel.h>
 #include <qml/models/fileexportoperation.h>
 #include <qml/walletcontroller.h>
+#include <qml/walletcreation.h>
 #endif
 
 #include <algorithm>
@@ -466,6 +468,7 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterUncreatableType<UiPreferencesStore>("org.bitcoincore.qt", 1, 0, "UiPreferencesStore", "Owned by the application engine");
     qmlRegisterUncreatableType<UiServices>("org.bitcoincore.qt", 1, 0, "UiServices", "Owned by the application");
     qmlRegisterType<LineGraph>("org.bitcoincore.qt", 1, 0, "LineGraph");
+    qmlRegisterType<DescriptorHighlighter>("org.bitcoincore.qt", 1, 0, "DescriptorHighlighter");
     qmlRegisterUncreatableType<PeerDetailsModel>("org.bitcoincore.qt", 1, 0, "PeerDetailsModel", "");
     qmlRegisterUncreatableType<PeerCommandModel>("org.bitcoincore.qt", 1, 0, "PeerCommandModel", "Application peer commands");
     qmlRegisterUncreatableType<PeerCommandOperation>("org.bitcoincore.qt", 1, 0, "PeerCommandOperation", "Created by a peer action");
@@ -1432,6 +1435,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                 psbtpolicy::ReadNode(node.get(), chain.get(), /*enforce_raw_fee_cap=*/false));
             wallet_controller->creation()->setSignerCallbacks(signerdiscovery::PublicCallbacks(*node, gArgs));
             wallet_controller->creation()->setSignerExecutor(executor);
+            wallet_controller->creation()->setHistoryStart(walletcreation::ChainHistoryStart(*chain));
             QObject::connect(
                 &init_executor, &QmlInitExecutor::initializeResult, wallet_controller.get(),
                 [wallet_controller = wallet_controller.get(), &shutdown_requested](bool success, interfaces::BlockAndHeaderTipInfo, bool, bool backend_shutdown_requested) {

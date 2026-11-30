@@ -339,6 +339,134 @@ TestCase {
         tryCompare(modal, "visible", false)
     }
 
+    function test_watch_only_rows_never_elide_keys_away() {
+        const scale = Theme.textScale
+        try {
+            const flow = createFlow()
+            findChild(flow, "walletTypeViewOnly").clicked()
+            tryVerify(function() { return findChild(flow, "createWalletFormPage") !== null })
+            const form = findChild(flow, "createWalletFormPage")
+            const editor = form.editor
+            editor.importKind = WalletCreationModel.DescriptorImport
+            testSetup.replaceText(findChild(form, "watchOnlyXpubInput"), validXpub)
+            tryCompare(form, "validXpub", true)
+            editor.importRows = [
+                { addressType: "Bech32 (SegWit)", key: "[d34db33f/84h/0h/0h]", receive: true, change: true, active: true, ranged: true, created: "" },
+                { addressType: "Bech32m (Taproot)", key: "[d34db33f/86h/0h/0h]", receive: true, change: false, active: false, ranged: true, created: "created 24 Nov 2023" }]
+            tryVerify(function() { return findChild(form, "watchOnlyImportRow_1") !== null })
+            const rows = findChild(form, "watchOnlyImportRows")
+            const row = findChild(form, "watchOnlyImportRow_1")
+            const inlineKey = findChild(row, "watchOnlyImportRowKey")
+            const keyLine = findChild(row, "watchOnlyImportRowKeyLine")
+            tryVerify(function() { return rows.width > 0 })
+            compare(inlineKey.visible, !rows.keysOnOwnLine)
+            compare(keyLine.visible, rows.keysOnOwnLine)
+            tryCompare(rows.keysOnOwnLine ? keyLine : inlineKey, "truncated", false)
+
+            // The largest text in a narrow window leaves no room beside the labels.
+            Theme.textScale = Theme.textScales[Theme.textScales.length - 1]
+            flow.width = 480
+            tryCompare(rows, "keysOnOwnLine", true)
+            verify(keyLine.visible)
+            compare(inlineKey.visible, false)
+            compare(keyLine.text, "[d34db33f/86h/0h/0h]")
+            tryCompare(keyLine, "truncated", false)
+            verify(keyLine.mapToItem(row, 0, 0).y > findChild(row, "watchOnlyImportRowCoverage").mapToItem(row, 0, 0).y)
+        } finally {
+            Theme.textScale = scale
+        }
+    }
+
+    function test_watch_only_birth_dates_follow_the_oldest_block() {
+        const flow = createFlow()
+        findChild(flow, "walletTypeViewOnly").clicked()
+        tryVerify(function() { return findChild(flow, "createWalletFormPage") !== null })
+        const form = findChild(flow, "createWalletFormPage")
+        const editor = form.editor
+        const day = 24 * 60 * 60
+        const kept = Math.floor(Date.now() / 1000) - 200 * day
+        editor.needsBirthDate = true
+        // The model lists the periods newest first and says which the node has blocks for.
+        editor.birthOptions = [
+            { period: WalletCreationModel.BirthLastMonth, choice: "month", time: kept + 169 * day, available: true },
+            { period: WalletCreationModel.BirthSinceOldestBlock, choice: "kept", time: kept, available: true },
+            { period: WalletCreationModel.BirthLastYear, choice: "year", time: kept - 166 * day, available: false },
+            { period: WalletCreationModel.BirthUnknown, choice: "unknown", time: 0, available: false }]
+        tryCompare(findChild(form, "watchOnlyBirthDate"), "visible", true)
+        const since = findChild(form, "watchOnlyBirth_kept")
+        verify(since !== null)
+        verify(since.enabled)
+        verify(since.text.indexOf("Since ") === 0)
+        verify(since.text.length > "Since ".length)
+        verify(since.description.indexOf("oldest block") >= 0)
+        tryVerify(function() {
+            return since.y > findChild(form, "watchOnlyBirth_month").y && since.y < findChild(form, "watchOnlyBirth_year").y
+        })
+        for (const choice of ["year", "unknown"]) {
+            const option = findChild(form, "watchOnlyBirth_" + choice)
+            compare(option.enabled, false, choice)
+            verify(option.description.indexOf("doesn't have the blocks") >= 0, choice)
+        }
+        // A choice the node can no longer serve does not stay selected.
+        editor.birthPeriod = WalletCreationModel.BirthLastYear
+        compare(findChild(form, "watchOnlyBirth_year").selected, false)
+        since.clicked()
+        compare(editor.birthPeriod, WalletCreationModel.BirthSinceOldestBlock)
+        compare(since.selected, true)
+
+        // A node with every block offers every period again.
+        editor.birthOptions = [
+            { period: WalletCreationModel.BirthLastMonth, choice: "month", time: 0, available: true },
+            { period: WalletCreationModel.BirthLastYear, choice: "year", time: 0, available: true },
+            { period: WalletCreationModel.BirthUnknown, choice: "unknown", time: 0, available: true }]
+        tryCompare(findChild(form, "watchOnlyBirth_unknown"), "enabled", true)
+        compare(findChild(form, "watchOnlyBirth_kept"), null)
+    }
+
+    function test_watch_only_import_offers_type_and_birth_choices() {
+        const flow = createFlow()
+        findChild(flow, "walletTypeViewOnly").clicked()
+        tryVerify(function() { return findChild(flow, "createWalletFormPage") !== null })
+        const form = findChild(flow, "createWalletFormPage")
+        const editor = form.editor
+        compare(findChild(form, "watchOnlyAddressType").visible, false)
+        compare(findChild(form, "watchOnlyBirthDate").visible, false)
+        // A plain xpub: the user picks its address type and creation time.
+        editor.needsAddressType = true
+        editor.needsBirthDate = true
+        editor.importSummary = "Extended key. Choose its address type below."
+        tryCompare(findChild(form, "watchOnlyAddressType"), "visible", true)
+        compare(findChild(form, "createWalletXpubEntry").supportingText, "Extended key. Choose its address type below.")
+        findChild(form, "watchOnlyAddressType_bech32m").clicked()
+        compare(editor.addressType, "bech32m")
+        compare(findChild(form, "watchOnlyAddressType_bech32m").selected, true)
+        compare(findChild(form, "watchOnlyBirthDate").visible, true)
+        findChild(form, "watchOnlyBirth_year").clicked()
+        compare(editor.birthPeriod, WalletCreationModel.BirthLastYear)
+        compare(findChild(form, "watchOnlyBirth_year").selected, true)
+        // Descriptor imports list what each key adds.
+        editor.importKind = WalletCreationModel.DescriptorImport
+        testSetup.replaceText(findChild(form, "watchOnlyXpubInput"), validXpub)
+        tryCompare(form, "validXpub", true)
+        editor.importRows = [
+            { addressType: "Bech32 (SegWit)", key: "[d34db33f]xpub", receive: true, change: true, active: true, ranged: true, created: "" },
+            { addressType: "Bech32m (Taproot)", key: "[d34db33f]xpub2", receive: true, change: false, active: false, ranged: true, created: "created 24 Nov 2023" }]
+        tryVerify(function() { return findChild(form, "watchOnlyImportRow_1") !== null })
+        const segwitRow = findChild(form, "watchOnlyImportRow_0")
+        const taprootRow = findChild(form, "watchOnlyImportRow_1")
+        compare(findChild(segwitRow, "watchOnlyImportRowCoverage").text, "receive and change")
+        compare(findChild(segwitRow, "watchOnlyImportRowInactive").visible, false)
+        compare(findChild(taprootRow, "watchOnlyImportRowCoverage").text, "receive")
+        compare(findChild(taprootRow, "watchOnlyImportRowInactive").visible, true)
+        compare(findChild(taprootRow, "watchOnlyImportRowCreated").text, "created 24 Nov 2023")
+        // Columns line up across rows.
+        const segwitCoverage = findChild(segwitRow, "watchOnlyImportRowCoverage")
+        const taprootCoverage = findChild(taprootRow, "watchOnlyImportRowCoverage")
+        tryVerify(function() { return segwitCoverage.mapToItem(form, 0, 0).x === taprootCoverage.mapToItem(form, 0, 0).x })
+        compare(segwitCoverage.width, taprootCoverage.width)
+        compare(findChild(segwitRow, "watchOnlyImportRowCreated").visible, true)
+    }
+
     function test_watch_only_validates_key_and_finishes_on_ready_page() {
         const flow = createFlow()
         findChild(flow, "walletTypeViewOnly").clicked()

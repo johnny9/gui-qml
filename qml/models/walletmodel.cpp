@@ -248,22 +248,6 @@ QString OutputTypeId(OutputType type)
     return QString::fromStdString(FormatOutputType(type));
 }
 
-QString OutputTypeLabel(OutputType type)
-{
-    switch (type) {
-    case OutputType::BECH32M:
-        return QObject::tr("Bech32m (Taproot)");
-    case OutputType::BECH32:
-        return QObject::tr("Bech32 (SegWit)");
-    case OutputType::P2SH_SEGWIT:
-        return QObject::tr("Base58 (P2SH-SegWit)");
-    case OutputType::LEGACY:
-        return QObject::tr("Base58 (Legacy)");
-    case OutputType::UNKNOWN:
-        return {};
-    }
-    return {};
-}
 
 QString OutputTypeDescription(OutputType type)
 {
@@ -1666,7 +1650,7 @@ QVariantList WalletModel::availableReceiveAddressTypes() const
         if (m_unavailable_receive_types.contains(OutputTypeId(type))) continue;
         QVariantMap item;
         item.insert(QStringLiteral("id"), OutputTypeId(type));
-        item.insert(QStringLiteral("label"), OutputTypeLabel(type));
+        item.insert(QStringLiteral("label"), QmlUtil::OutputTypeLabel(type));
         item.insert(QStringLiteral("description"), OutputTypeDescription(type));
         const bool proven = m_descriptor_types_known || m_proven_receive_types.contains(OutputTypeId(type)) || (type == OutputType::BECH32M && m_taproot);
         item.insert(QStringLiteral("capability"), static_cast<int>(proven ? ReceiveTypeStatus::Support::Proven : ReceiveTypeStatus::Support::Unknown));

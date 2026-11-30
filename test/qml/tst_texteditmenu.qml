@@ -125,6 +125,22 @@ TestCase {
         compare(edits.count, 1)
     }
 
+    function test_labeled_textarea_scrolls_past_its_maximum_height() {
+        const lines = Array(30).fill("wpkh(xpub/0/*)").join("\n")
+        const capped = createTemporaryObject(labeledComponent, testCase.Window.window.contentItem,
+            {objectName: "capped", maximumInputHeight: 100, text: lines})
+        verify(capped !== null)
+        verify(waitForRendering(capped))
+        const scroll = findChild(capped, "cappedScroll")
+        verify(scroll !== null)
+        const natural = capped.field.contentHeight + capped.field.topPadding + capped.field.bottomPadding
+        verify(natural > 100)
+        tryCompare(scroll, "height", 100)
+        verify(scroll.contentItem.contentHeight > scroll.height)
+        capped.maximumInputHeight = 0
+        tryCompare(scroll, "height", natural)
+    }
+
     function test_intercepted_payment_uri_is_routed_instead_of_inserted() {
         const labeled = createTemporaryObject(labeledComponent, testCase.Window.window.contentItem, {interceptPaste: true,
             paymentUriRestoreText: "prefix old suffix"})

@@ -12,6 +12,7 @@
 #include <qml/models/psbtqmlmodel.h>
 #include <qml/models/signertransaction.h>
 #include <qml/models/settingsmodel.h>
+#include <base58.h>
 #include <key_io.h>
 #include <pubkey.h>
 #include <rpc/util.h>
@@ -143,6 +144,50 @@ bool Contains(const UniValue& names, const std::string& name)
         if ((value.isStr() ? value.get_str() : value.find_value("name").get_str()) == name) return true;
     }
     return false;
+}
+// The view-only import form, from the wallet picker to the ready page.
+bool CreateViewOnly(BitcoinQmlApplication& app, const QString& name, const QString& text, const char* birth = nullptr, const char* type = nullptr)
+{
+    if (!qmltest::Click(app, "walletBadge") || !qmltest::Click(app, "walletSelectAddWalletButton") || !qmltest::Click(app, "walletTypeViewOnly")) return false;
+    if (!qmltest::SetText(app, "createWalletNameInput", name) || !qmltest::SetText(app, "watchOnlyXpubInput", text)) return false;
+    if (type && !qmltest::Click(app, type)) return false;
+    if (birth && !qmltest::Click(app, birth)) return false;
+    if (!QTest::qWaitFor([&] { auto* button = qmltest::Find(app, "createWalletFormCreateButton"); return button && button->property("enabled").toBool(); }, 10'000)) return false;
+    // Only a key without its type asks for one, and only undated descriptors ask for a date.
+    if (!type && qmltest::Find(app, "watchOnlyAddressType")->property("visible").toBool()) return false;
+    if (!birth && qmltest::Find(app, "watchOnlyBirthDate")->property("visible").toBool()) return false;
+    if (!qmltest::Click(app, "createWalletFormCreateButton") || !qmltest::WaitForVisible(app, "walletCreationReadyPage")) return false;
+    return qmltest::Click(app, "createWalletReadyDoneButton") && qmltest::WaitForWallet(app, name);
+}
+struct HotWallet { QString taproot, segwit; };
+// Taproot and SegWit payments to a wallet, made before any view-only import.
+HotWallet FundHotWallet(BitcoinQmlApplication& app)
+{
+    if (!qmltest::CreateWallet(app, "hot")) throw std::runtime_error{"Hot wallet unavailable"};
+    HotWallet hot{qmltest::NewAddress(app, "hot", "bech32m"), qmltest::NewAddress(app, "hot", "bech32")};
+    qmltest::Rpc(app, "generatetoaddress", qmltest::Json("[101,\"" + hot.taproot.toStdString() + "\"]"));
+    qmltest::Rpc(app, "sendtoaddress", qmltest::Json("{\"address\":\"" + hot.segwit.toStdString() + "\",\"amount\":5,\"fee_rate\":1}"), "hot");
+    qmltest::Rpc(app, "generatetoaddress", qmltest::Json("[1,\"" + hot.taproot.toStdString() + "\"]"));
+    return hot;
+}
+bool IsMine(BitcoinQmlApplication& app, const QString& wallet, const QString& address)
+{
+    return qmltest::Rpc(app, "getaddressinfo", qmltest::Json("[\"" + address.toStdString() + "\"]"), wallet).find_value("ismine").get_bool();
+}
+CAmount Received(BitcoinQmlApplication& app, const QString& wallet, const QString& address)
+{
+    return AmountFromValue(qmltest::Rpc(app, "getreceivedbyaddress", qmltest::Json("[\"" + address.toStdString() + "\",0,true]"), wallet));
+}
+// An active descriptor's key origin and account key, such as [fp/86h/1h/0h] and its tpub.
+std::pair<QString, QString> AccountKey(const UniValue& descriptors, const QString& script)
+{
+    for (const auto& entry : descriptors.getValues()) {
+        const auto desc = QString::fromStdString(entry.find_value("desc").get_str());
+        if (!entry.find_value("active").get_bool() || entry.find_value("internal").get_bool() || !desc.startsWith(script)) continue;
+        const auto match = QRegularExpression{QStringLiteral("(\\[[0-9a-f]{8}[^\\]]*\\])(tpub[A-Za-z0-9]+)")}.match(desc);
+        return {match.captured(1), match.captured(2)};
+    }
+    return {};
 }
 } // namespace
 
@@ -333,6 +378,11 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "walletTypeViewOnly"));
         QVERIFY(qmltest::SetText(m_app, "createWalletNameInput", "watchonly"));
         QVERIFY(qmltest::SetText(m_app, "watchOnlyXpubInput", xpub));
+        // A bare key does not say its address type or when it was created.
+        QVERIFY(qmltest::WaitForVisible(m_app, "watchOnlyAddressType"));
+        QVERIFY(qmltest::Click(m_app, "watchOnlyBirth_unknown"));
+        QVERIFY(!qmltest::Find(m_app, "createWalletFormCreateButton")->property("enabled").toBool());
+        QVERIFY(qmltest::Click(m_app, "watchOnlyAddressType_bech32"));
         QVERIFY(qmltest::Click(m_app, "createWalletFormCreateButton"));
         QVERIFY(qmltest::WaitForVisible(m_app, "walletCreationReadyPage"));
         QVERIFY(qmltest::Click(m_app, "createWalletReadyDoneButton"));
@@ -408,24 +458,39 @@ private Q_SLOTS:
     {
         auto* source = qmltest::CreateWallet(m_app, "xpub-source"); QVERIFY(source);
         const auto xpub = ReceiveXpub(m_app, source->name()); QVERIFY(!xpub.isEmpty());
-        // A key at the maximum BIP32 depth still decodes as a valid public key,
-        // so the form accepts it, but Core cannot derive /0/* from it. The real
-        // importDescriptors call then fails after createWallet has succeeded.
-        auto key = DecodeExtPubKey(xpub.toStdString()); QVERIFY(key.pubkey.IsValid());
-        key.nDepth = std::numeric_limits<unsigned char>::max();
-        CExtPubKey child; QVERIFY(!key.Derive(child, 0));
-        const auto underivable = QString::fromStdString(EncodeExtPubKey(key));
-        QVERIFY(DecodeExtPubKey(underivable.toStdString()).pubkey.IsValid());
-
         auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
         const QDir wallet_dir{QString::fromStdString(qmltest::Call(m_app, [](interfaces::Node* node) { return node->walletLoader().getWalletDir(); }))};
         const QString name{QStringLiteral("xpub-import-fails")};
         const auto path = wallet_dir.filePath(name);
         QVERIFY(!QFileInfo::exists(path));
 
+        // A key at the maximum BIP32 depth decodes, but Core cannot derive
+        // /0/* from it. The form refuses it before any wallet file exists.
+        auto key = DecodeExtPubKey(xpub.toStdString()); QVERIFY(key.pubkey.IsValid());
+        key.nDepth = std::numeric_limits<unsigned char>::max();
+        CExtPubKey child; QVERIFY(!key.Derive(child, 0));
+        const auto underivable = QString::fromStdString(EncodeExtPubKey(key));
+        const std::unique_ptr<WalletCreationModel> refused{controller->creation()->newCreation()}; QVERIFY(refused);
+        refused->chooseKind(WalletCreationModel::WatchOnly);
+        refused->name()->edit(name); refused->extendedPublicKey()->edit(underivable);
+        QTRY_VERIFY(refused->needsAddressType()); refused->chooseAddressType("bech32");
+        QTRY_VERIFY(!refused->extendedPublicKey()->error().isEmpty()); QVERIFY(!refused->canCreate());
+
+        // The form refuses what Core's importer would, so Core is made to fail
+        // where the form cannot see it: the node prunes the blocks a rescan
+        // from the descriptor's date needs, and the form's history check is
+        // left unset. The real importDescriptors call then fails after
+        // createWallet has succeeded.
+        const auto address = qmltest::NewAddress(m_app, source->name());
+        const auto generate = [&](int blocks) { qmltest::Rpc(m_app, "generatetoaddress", qmltest::Json("[" + std::to_string(blocks) + ",\"" + address.toStdString() + "\"]")); };
+        generate(700);
+        QVERIFY(qmltest::Rpc(m_app, "pruneblockchain", qmltest::Json("[300]")).getInt<int>() > 0);
+        controller->creation()->setHistoryStart({});
+        const auto descriptor = "wpkh(" + xpub.toStdString() + "/0/*)";
+        const auto dated = QString::fromStdString("[{\"desc\":\"" + descriptor + "\",\"timestamp\":0,\"active\":true}]");
         const std::unique_ptr<WalletCreationModel> editor{controller->creation()->newCreation()}; QVERIFY(editor);
         editor->chooseKind(WalletCreationModel::WatchOnly);
-        editor->name()->edit(name); editor->extendedPublicKey()->edit(underivable);
+        editor->name()->edit(name); editor->extendedPublicKey()->edit(dated);
         QTRY_VERIFY(editor->canCreate());
         auto* operation = editor->create({}, {}); QVERIFY(operation); QVERIFY(operation->accepted());
         QTRY_VERIFY_WITH_TIMEOUT(operation->terminal(), 30'000);
@@ -435,7 +500,7 @@ private Q_SLOTS:
         QVERIFY(operation->outcomeKnown());
         QCOMPARE(operation->result().effect, WalletLifecycleOperationResult::SetupIncomplete);
         QCOMPARE(operation->error().code, QStringLiteral("SetupIncomplete"));
-        QVERIFY2(operation->error().message.contains("Failed to import descriptors"), qPrintable(operation->error().message));
+        QVERIFY2(operation->error().message.contains("Rescan failed for descriptor"), qPrintable(operation->error().message));
         QVERIFY(!operation->error().recovery.isEmpty());
         QCOMPARE(operation->result().recovery_paths.size(), 1);
         QCOMPARE(QFileInfo{operation->result().recovery_paths.front()}.canonicalFilePath(), QFileInfo{path}.canonicalFilePath());
@@ -443,12 +508,12 @@ private Q_SLOTS:
         QVERIFY(!controller->walletForName(name));
 
         // The disk agrees with the report: the wallet exists, is listed, is not
-        // loaded, and holds no descriptors.
+        // loaded, and holds the descriptor Core added before its rescan failed.
         QVERIFY(QFileInfo::exists(path));
         QVERIFY(Contains(qmltest::Rpc(m_app, "listwalletdir").find_value("wallets"), name.toStdString()));
         QVERIFY(!Contains(qmltest::Rpc(m_app, "listwallets"), name.toStdString()));
         qmltest::Rpc(m_app, "loadwallet", qmltest::Json("[\"" + name.toStdString() + "\"]"));
-        QCOMPARE(qmltest::Rpc(m_app, "listdescriptors", {}, name).find_value("descriptors").size(), size_t{0});
+        QCOMPARE(qmltest::Rpc(m_app, "listdescriptors", {}, name).find_value("descriptors").size(), size_t{1});
         QVERIFY(!qmltest::Rpc(m_app, "getwalletinfo", {}, name).find_value("private_keys_enabled").get_bool());
         qmltest::Rpc(m_app, "unloadwallet", qmltest::Json("[\"" + name.toStdString() + "\"]"));
 
@@ -458,6 +523,124 @@ private Q_SLOTS:
         again->name()->edit(name); again->extendedPublicKey()->edit(xpub);
         QTRY_VERIFY(!again->name()->error().isEmpty());
         QVERIFY(!again->canCreate());
+    }
+
+    // #1144: listdescriptors output keeps the creation times, so the rescan finds earlier payments.
+    void listDescriptorsOutputRestoresHistory()
+    {
+        FundHotWallet(m_app);
+        const auto listed = qmltest::Rpc(m_app, "listdescriptors", {}, "hot");
+        QVERIFY(CreateViewOnly(m_app, "watch-json", QString::fromStdString(listed.write())));
+        QVERIFY(!qmltest::Rpc(m_app, "getwalletinfo", {}, "watch-json").find_value("private_keys_enabled").get_bool());
+        const auto original = qmltest::Rpc(m_app, "getbalances", {}, "hot").find_value("mine");
+        QVERIFY(AmountFromValue(original.find_value("trusted")) > 0); QVERIFY(AmountFromValue(original.find_value("immature")) > 0);
+        QCOMPARE(qmltest::Rpc(m_app, "getbalances", {}, "watch-json").find_value("mine").write(), original.write());
+        // Descriptors carry no address book, so compare coins and known transactions, not listed entries.
+        const auto coins = [&](const QString& wallet) {
+            QStringList result;
+            const auto unspent = qmltest::Rpc(m_app, "listunspent", qmltest::Json("[0]"), wallet);
+            for (const auto& utxo : unspent.getValues())
+                result << QStringLiteral("%1:%2:%3").arg(QString::fromStdString(utxo.find_value("txid").get_str())).arg(utxo.find_value("vout").getInt<int>()).arg(AmountFromValue(utxo.find_value("amount")));
+            result.sort(); return result;
+        };
+        QCOMPARE(coins("watch-json"), coins("hot"));
+        const auto transactions = qmltest::Rpc(m_app, "listtransactions", qmltest::Json("[\"*\",1000]"), "hot");
+        for (const auto& tx : transactions.getValues())
+            qmltest::Rpc(m_app, "gettransaction", qmltest::Json("[\"" + tx.find_value("txid").get_str() + "\"]"), "watch-json");
+        QCOMPARE(qmltest::Rpc(m_app, "getnewaddress", qmltest::Json("[\"\",\"bech32m\"]"), "watch-json").get_str(),
+                 qmltest::Rpc(m_app, "getnewaddress", qmltest::Json("[\"\",\"bech32m\"]"), "hot").get_str());
+        QCOMPARE(qmltest::Rpc(m_app, "getrawchangeaddress", qmltest::Json("[\"bech32\"]"), "watch-json").get_str(),
+                 qmltest::Rpc(m_app, "getrawchangeaddress", qmltest::Json("[\"bech32\"]"), "hot").get_str());
+    }
+
+    // #1144: Taproot descriptors pasted as lines watch Taproot addresses, scanned from the chosen date.
+    void descriptorLinesKeepTheirAddressType()
+    {
+        const auto hot = FundHotWallet(m_app);
+        QStringList lines;
+        const auto listed = qmltest::Rpc(m_app, "listdescriptors", {}, "hot");
+        for (const auto& entry : listed.find_value("descriptors").getValues()) {
+            const auto desc = QString::fromStdString(entry.find_value("desc").get_str());
+            if (entry.find_value("active").get_bool() && desc.startsWith("tr(")) lines << desc;
+        }
+        QCOMPARE(lines.size(), 2);
+        QVERIFY(CreateViewOnly(m_app, "watch-taproot", lines.join('\n'), "watchOnlyBirth_unknown"));
+        QVERIFY(IsMine(m_app, "watch-taproot", hot.taproot)); QVERIFY(!IsMine(m_app, "watch-taproot", hot.segwit));
+        QVERIFY(Received(m_app, "hot", hot.taproot) > 0); QCOMPARE(Received(m_app, "watch-taproot", hot.taproot), Received(m_app, "hot", hot.taproot));
+    }
+
+    // #1144: a Taproot account key with its origin, and a vpub, watch the addresses their wallet used.
+    void extendedKeysKeepTheirAddressType()
+    {
+        const auto hot = FundHotWallet(m_app);
+        const auto descriptors = qmltest::Rpc(m_app, "listdescriptors", {}, "hot").find_value("descriptors");
+        const auto [origin, taproot_key] = AccountKey(descriptors, "tr(");
+        QVERIFY(!origin.isEmpty() && !taproot_key.isEmpty());
+        QVERIFY(CreateViewOnly(m_app, "watch-taproot-key", origin + taproot_key, "watchOnlyBirth_unknown"));
+        QVERIFY(IsMine(m_app, "watch-taproot-key", hot.taproot));
+        QVERIFY(Received(m_app, "hot", hot.taproot) > 0); QCOMPARE(Received(m_app, "watch-taproot-key", hot.taproot), Received(m_app, "hot", hot.taproot));
+        // The same SegWit account key as a vpub, whose version names its type.
+        const auto key = DecodeExtPubKey(AccountKey(descriptors, "wpkh(").second.toStdString()); QVERIFY(key.pubkey.IsValid());
+        std::vector<unsigned char> data;
+        QVERIFY(DecodeBase58Check(EncodeExtPubKey(key), data, BIP32_EXTKEY_WITH_VERSION_SIZE));
+        std::ranges::copy(std::array<unsigned char, 4>{0x04, 0x5f, 0x1c, 0xf6}, data.begin());
+        QVERIFY(CreateViewOnly(m_app, "watch-vpub", QString::fromStdString(EncodeBase58Check(data)), "watchOnlyBirth_unknown"));
+        QVERIFY(IsMine(m_app, "watch-vpub", hot.segwit)); QCOMPARE(Received(m_app, "watch-vpub", hot.segwit), 5 * COIN);
+    }
+
+    // #1144: a date before the pruned blocks is refused or not offered before the wallet file exists, so a later date can reuse the name.
+    void prunedBlocksAreCheckedBeforeCreating()
+    {
+        QVERIFY(qmltest::CreateWallet(m_app, "hot"));
+        const auto address = qmltest::NewAddress(m_app, "hot");
+        const auto generate = [&](int blocks) { qmltest::Rpc(m_app, "generatetoaddress", qmltest::Json("[" + std::to_string(blocks) + ",\"" + address.toStdString() + "\"]")); };
+        qmltest::Rpc(m_app, "setmocktime", qmltest::Json("[" + std::to_string(QDateTime::currentSecsSinceEpoch() - 400 * 24 * 60 * 60) + "]"));
+        generate(700);
+        qmltest::Rpc(m_app, "setmocktime", qmltest::Json("[0]"));
+        generate(400);
+        QVERIFY(qmltest::Rpc(m_app, "pruneblockchain", qmltest::Json("[600]")).getInt<int>() > 0);
+        const auto listed = qmltest::Rpc(m_app, "listdescriptors", {}, "hot").find_value("descriptors");
+        QStringList lines; UniValue dated{UniValue::VARR}, mixed{UniValue::VARR};
+        for (const auto& entry : listed.getValues()) {
+            const auto desc = entry.find_value("desc").get_str();
+            // Keep every listed field, as pasted listdescriptors output would.
+            UniValue with_time{entry}; with_time.pushKV("timestamp", 0);
+            UniValue without_time{UniValue::VOBJ};
+            for (size_t i = 0; i < entry.size(); ++i) if (entry.getKeys()[i] != "timestamp") without_time.pushKV(entry.getKeys()[i], entry.getValues()[i]);
+            dated.push_back(with_time);
+            mixed.push_back(desc.starts_with("wpkh(") ? with_time : without_time);
+            if (entry.find_value("active").get_bool() && desc.starts_with("wpkh(")) lines << QString::fromStdString(desc);
+        }
+        const auto error = [&] { auto* text = qmltest::Find(m_app, "createWalletFormErrorText"); return text ? text->property("text").toString() : QString{}; };
+        const auto attempt = [&](const QString& text, const char* birth) {
+            if (!qmltest::SetText(m_app, "watchOnlyXpubInput", text)) return false;
+            if (birth && !qmltest::Click(m_app, birth)) return false;
+            if (!QTest::qWaitFor([&] { auto* button = qmltest::Find(m_app, "createWalletFormCreateButton"); return button && button->property("enabled").toBool(); }, 10'000)) return false;
+            if (!birth && qmltest::Find(m_app, "watchOnlyBirthDate")->property("visible").toBool()) return false;
+            return qmltest::Click(m_app, "createWalletFormCreateButton");
+        };
+        QVERIFY(qmltest::Click(m_app, "walletBadge")); QVERIFY(qmltest::Click(m_app, "walletSelectAddWalletButton")); QVERIFY(qmltest::Click(m_app, "walletTypeViewOnly"));
+        QVERIFY(qmltest::SetText(m_app, "createWalletNameInput", "watch-pruned"));
+        // Dated descriptors before the pruned blocks are refused without asking for a date.
+        QVERIFY(attempt(QString::fromStdString(dated.write()), nullptr));
+        QTRY_VERIFY_WITH_TIMEOUT(error().contains("Import them on a node that has all blocks"), 15'000);
+        QVERIFY(!Contains(qmltest::Rpc(m_app, "listwalletdir").find_value("wallets"), "watch-pruned"));
+        // Only dates the node has blocks for are offered, with its oldest block among them.
+        QVERIFY(qmltest::SetText(m_app, "watchOnlyXpubInput", lines.join('\n')));
+        QTRY_VERIFY_WITH_TIMEOUT([&] { auto* kept = qmltest::Find(m_app, "watchOnlyBirth_kept"); return kept && kept->property("enabled").toBool(); }(), 10'000);
+        QVERIFY(qmltest::Find(m_app, "watchOnlyBirth_kept")->property("text").toString().startsWith("Since "));
+        QVERIFY(!qmltest::Find(m_app, "watchOnlyBirth_unknown")->property("enabled").toBool());
+        QVERIFY(qmltest::Find(m_app, "watchOnlyBirth_month")->property("enabled").toBool());
+        // A later date does not help a dated descriptor that needs the pruned blocks.
+        QVERIFY(attempt(QString::fromStdString(mixed.write()), "watchOnlyBirth_month"));
+        QTRY_VERIFY_WITH_TIMEOUT(error().contains("Import them on a node that has all blocks") && !error().contains("Choose a later date"), 15'000);
+        // A later date reuses the name.
+        QVERIFY(attempt(lines.join('\n'), "watchOnlyBirth_month"));
+        // The import rescans about 400 blocks with a wallet transaction in each,
+        // which takes longer than WaitForVisible allows on a loaded machine.
+        QTRY_VERIFY_WITH_TIMEOUT([&] { auto* page = qmltest::Find(m_app, "walletCreationReadyPage"); return page && page->property("visible").toBool(); }(), 120'000);
+        QVERIFY(qmltest::WaitForVisible(m_app, "walletCreationReadyPage"));
+        QVERIFY(!qmltest::Rpc(m_app, "getwalletinfo", {}, "watch-pruned").find_value("private_keys_enabled").get_bool());
     }
 
     void invalidXpubDoesNotCreateWallet()
@@ -475,7 +658,7 @@ private Q_SLOTS:
         QVERIFY(qmltest::SetText(m_app, "watchOnlyXpubInput", "not an extended public key"));
         auto* xpub_entry = qmltest::FindVisible(m_app, "createWalletXpubEntry");
         QVERIFY(xpub_entry);
-        QTRY_COMPARE(xpub_entry->property("errorText").toString(), QStringLiteral("Enter a valid extended public key (xpub)"));
+        QTRY_COMPARE(xpub_entry->property("errorText").toString(), QStringLiteral("Enter descriptors, or an extended public key (xpub)."));
         auto* create_button = qmltest::FindVisible(m_app, "createWalletFormCreateButton");
         QVERIFY(create_button);
         QVERIFY(!create_button->property("enabled").toBool());
@@ -497,6 +680,10 @@ std::unique_ptr<QObject> CreateWatchOnlyTests(BitcoinQmlApplication& app, Wallet
 
 QStringList WatchOnlyTestArguments(const QString& selector)
 {
+    if (selector.startsWith(QStringLiteral("prunedBlocksAreCheckedBeforeCreating")) ||
+        selector.startsWith(QStringLiteral("failedXpubImportReportsTheBlankWalletLeftOnDisk"))) {
+        return {QStringLiteral("-prune=1"), QStringLiteral("-fastprune")};
+    }
     if (!selector.startsWith(QStringLiteral("commandLineSignerPreservesEffectiveConfiguration"))) return {};
     if (selector.contains(QStringLiteral("explicit-disabled"))) return {QStringLiteral("-signer=")};
     const auto mock = QStringLiteral(BITCOINQML_SIGNER_MOCK_SOURCE);

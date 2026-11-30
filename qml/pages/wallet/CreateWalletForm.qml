@@ -71,6 +71,8 @@ OnboardingView {
 
     childView: CreateWalletFields {
         watchOnly: root.watchOnly
+        editor: root.editor
+        creating: root.creating
         nameError: root.nameError
         validXpub: root.validXpub
         xpubChecked: root.editor !== null && !root.editor.pendingValidation
