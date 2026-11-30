@@ -101,6 +101,37 @@ TestCase {
         compare(action.description, "")
     }
 
+    // #1057: a wallet with private keys chooses a full backup or a watch-only copy.
+    function test_backup_offers_a_watch_only_copy() {
+        pageLoader.sourceComponent = walletSettingsComponent
+        const page = pageLoader.item
+        const action = findChild(page, "walletBackupRow")
+        compare(action.title, "Back up wallet")
+        testWalletModel.setCanExportWatchOnlyForTest(true)
+        compare(action.title, "Back up or export wallet")
+        action.clicked()
+        const popup = findChild(page, "backupWalletPopup")
+        tryCompare(popup, "opened", true)
+        compare(testWalletModel.backupWalletCalls, 0)
+        findChild(popup, "backupTypeWatchOnly").clicked()
+        verify(popup.watchOnly)
+        verify(findChild(popup, "backupWalletWarning").text.indexOf("see your balance") >= 0)
+        compare(findChild(popup, "backupChooseLocation").text, "Save watch-only copy…")
+        const dialog = findChild(page, "walletSettingsBackupDialog")
+        verify(dialog.suggestedName.endsWith("-watchonly.dat"))
+        compare(dialog.defaultSuffix, "dat")
+        // The dialog's choice starts the copy it was opened for.
+        popup.close()
+        dialog.chosen(findChild(page, "walletBackupController"), "file:///tmp/watch.dat")
+        compare(testWalletModel.backupWalletCalls, 1)
+        compare(testWalletModel.lastBackupKindForTest(), 1)
+        compare(testWalletModel.lastBackupPath, "file:///tmp/watch.dat")
+        // Full is the other choice, and the default.
+        findChild(popup, "backupTypeFull").clicked()
+        verify(dialog.suggestedName.endsWith(".bak"))
+        testWalletModel.resetWalletSettingsTestState()
+    }
+
     function test_backup_confirmation_data() {
         return [ { tag: "new-final-name", replacing: false, approve: true },
                  { tag: "replace-approved", replacing: true, approve: true },

@@ -668,7 +668,7 @@ private:
     void applyPsbtFeeProof(const std::shared_ptr<const psbtfee::FeeRequest>& fee_request, psbtfee::Resolution result, bool publish = true);
     backup::Services m_backup_services;
     WalletBackupModel* m_backups{nullptr};
-    BackupFileOperation* startBackup(const QString& path, QString& why, std::function<void(backup::Snapshot)> outcome);
+    BackupFileOperation* startBackup(const QString& path, QString& why, WalletBackupInterface::Kind kind, std::function<void(backup::Snapshot)> outcome);
     void createBackups();
     QPointer<FileExportOperation> m_file_export_operation;
     psbtfee::Services m_psbt_fee_services;

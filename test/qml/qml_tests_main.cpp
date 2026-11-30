@@ -1727,8 +1727,9 @@ public:
     std::function<void(const QString&)> started;
     bool available() const override { return !walletAvailable || walletAvailable(); }
     bool busy() const override { return m_operation && m_operation->busy(); }
-    FileSaveOperation* startBackup(const QString& path, QString& why) override
+    FileSaveOperation* startBackup(const QString& path, QString& why, Kind kind = Full) override
     {
+        lastKind = kind;
         if (!available()) { why = QStringLiteral("This wallet is closing."); return nullptr; }
         if (busy()) { why = QStringLiteral("A backup operation is already pending."); return nullptr; }
         auto* operation = new MockFileSaveOperation;
@@ -1746,6 +1747,7 @@ public:
     //! The next backup waits for confirmation of `path`.
     void prepare(const QString& path, bool replacing) { m_confirm = true; m_path = path; m_replacing = replacing; }
     void refreshDescriptors() override { ++refreshes; }
+    Kind lastKind{Full};
     int refreshes{0};
     void reset() { m_confirm = false; m_operation = nullptr; Q_EMIT busyChanged(); }
 private:
@@ -2521,6 +2523,9 @@ public:
         m_backups.setDescriptors(std::move(exports));
     }
     Q_INVOKABLE int descriptorRefreshesForTest() const { return m_backups.refreshes; }
+    Q_INVOKABLE void setCanExportWatchOnlyForTest(bool can_export) { m_backups.setCanExportWatchOnly(can_export); }
+    //! 0 for a full backup, 1 for a watch-only copy.
+    Q_INVOKABLE int lastBackupKindForTest() const { return int(m_backups.lastKind); }
     //! The next backup a page starts waits to confirm `path`.
     Q_INVOKABLE void prepareBackupConfirmationTestState(const QString& path, bool replacing)
     {
@@ -2534,7 +2539,7 @@ public:
         Q_EMIT securityOperationChanged();
         Q_EMIT availableChanged();
         m_backups.reset();
-        m_backups.setDescriptors({}); m_backups.refreshes = 0;
+        m_backups.setDescriptors({}); m_backups.refreshes = 0; m_backups.setCanExportWatchOnly(false); m_backups.lastKind = WalletBackupInterface::Full;
         m_last_backup_path.clear();
         m_backup_wallet_calls = 0;
         m_key_scheme = QStringLiteral("Descriptor");

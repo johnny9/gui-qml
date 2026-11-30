@@ -624,7 +624,10 @@ void WalletModel::publishOpening()
         for (const auto& type : metadata.receive_types) m_receive_descriptor_types.insert(QString::fromStdString(type));
         m_change_type_fallback = ParseOutputType(metadata.change_type_fallback);
         m_security->observe(metadata); if (!guard || m_stopping) return;
-        if (m_backups) { m_backups->setDescriptors(std::move(metadata.descriptor_exports)); if (!guard || m_stopping) return; }
+        if (m_backups) {
+            m_backups->setDescriptors(std::move(metadata.descriptor_exports)); if (!guard || m_stopping) return;
+            m_backups->setCanExportWatchOnly(!metadata.private_keys_disabled); if (!guard || m_stopping) return;
+        }
         if (name_changed) { Q_EMIT nameChanged(); if (!guard || m_stopping) return; }
         Q_EMIT openingMetadataChanged(); if (!guard || m_stopping) return;
         if (m_receive) m_receive->refresh();
@@ -1566,13 +1569,13 @@ void WalletModel::createFeeBumps()
 void WalletModel::createBackups()
 {
     m_backups = new WalletBackupModel([this] { return available(); },
-        [this](const QString& path, QString& why, std::function<void(backup::Snapshot)> outcome) {
-            return startBackup(path, why, std::move(outcome));
+        [this](const QString& path, QString& why, WalletBackupInterface::Kind kind, std::function<void(backup::Snapshot)> outcome) {
+            return startBackup(path, why, kind, std::move(outcome));
         }, this, [this] { if (m_opening) m_opening->refreshMetadata(); });
     connect(this, &WalletModel::availableChanged, m_backups, &WalletBackupModel::refresh);
 }
 
-BackupFileOperation* WalletModel::startBackup(const QString& path, QString& why, std::function<void(backup::Snapshot)> outcome)
+BackupFileOperation* WalletModel::startBackup(const QString& path, QString& why, WalletBackupInterface::Kind kind, std::function<void(backup::Snapshot)> outcome)
 {
     auto services = m_backup_services;
     if (services.utility && (!services.wallet_name || !services.write)) {
@@ -1589,16 +1592,20 @@ BackupFileOperation* WalletModel::startBackup(const QString& path, QString& why,
             const auto opening = weak.lock(); return opening && opening->available();
         };
         services.submit = [weak = std::weak_ptr<walletopening::Session>{m_opening},
-                           guard = services.guard, custom_write = bool(services.write)](backup::Services::Work work) {
+                           guard = services.guard, custom_write = bool(services.write), kind](backup::Services::Work work) {
             const auto opening = weak.lock();
             const auto action = opening ? opening->startAction() : nullptr;
             if (!action) return execution::SubmitResult{{}, execution::Rejection::Closed};
-            return opening->perform(action, [work = std::move(work), guard, custom_write](interfaces::Wallet& wallet) {
+            return opening->perform(action, [work = std::move(work), guard, custom_write, kind](interfaces::Wallet& wallet) {
                 if (custom_write) {
                     work({});
                 } else {
-                    work([&wallet, &guard](const backup::Proposal& target, bool replace) {
-                        return backup::Write(target, replace, [&wallet](const std::string& staged) { return wallet.backupWallet(staged); }, *guard);
+                    work([&wallet, &guard, kind](const backup::Proposal& target, bool replace) {
+                        return backup::Write(target, replace, [&wallet, kind](const std::string& staged) {
+                            // A watch-only copy holds the wallet lock while it copies every transaction.
+                            if (kind == WalletBackupInterface::WatchOnly) return bool(wallet.exportWatchOnlyWallet(fs::PathFromString(staged)));
+                            return wallet.backupWallet(staged);
+                        }, *guard);
                     });
                 }
                 return true;
@@ -1607,8 +1614,9 @@ BackupFileOperation* WalletModel::startBackup(const QString& path, QString& why,
     }
     if (!services.post) services.post = m_fee_read_services.post;
     if (!services.wallet_name) services.wallet_name = [name = m_name] { return name.toStdString(); };
-    if (!services.inspect) services.inspect = [guard = services.guard](const std::string& raw, const std::string& name) {
-        return backup::Screen(backup::Inspect(raw, name), *guard);
+    if (!services.inspect) services.inspect = [guard = services.guard, kind](const std::string& raw, const std::string& name) {
+        // A watch-only copy is a wallet database, named for what it is.
+        return backup::Screen(kind == WalletBackupInterface::WatchOnly ? backup::Inspect(raw, name + "-watchonly", ".dat") : backup::Inspect(raw, name), *guard);
     };
     // The backend reports its terminal phase on its own queue, also after the
     // page and the operation object are gone; the wallet's record follows it.

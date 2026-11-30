@@ -10,6 +10,7 @@
 #include <test/integration/runner/test_cases.h>
 #include <test/integration/fixture/test_wallet.h>
 #include <qml/models/psbtqmlmodel.h>
+#include <qml/models/walletbackupinterface.h>
 #include <qml/models/signertransaction.h>
 #include <qml/models/settingsmodel.h>
 #include <base58.h>
@@ -617,6 +618,37 @@ private Q_SLOTS:
                                              std::pair{"getrawchangeaddress", "[\"bech32\"]"}}) {
             QCOMPARE(qmltest::Rpc(m_app, method, qmltest::Json(params), "watch-copy").get_str(), qmltest::Rpc(m_app, method, qmltest::Json(params), "hot").get_str());
         }
+    }
+
+    // #1057: a watch-only copy saved through the wallet's backups restores
+    // as the same wallet without private keys, and offers no copy of itself.
+    void watchOnlyCopyRestoresWithoutPrivateKeys()
+    {
+        FundHotWallet(m_app);
+        auto* hot = qmltest::WaitForWallet(m_app, "hot"); QVERIFY(hot);
+        QTRY_VERIFY(hot->backups()->canExportWatchOnly());
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        const auto path = directory.filePath("hot-watchonly.dat");
+        QString why;
+        const std::unique_ptr<FileSaveOperation> operation{hot->backups()->startBackup(path, why, WalletBackupInterface::WatchOnly)};
+        QVERIFY2(operation, qPrintable(why));
+        QTRY_VERIFY_WITH_TIMEOUT(!operation->busy() || operation->confirmationRequired(), 30'000);
+        if (operation->confirmationRequired()) QVERIFY(operation->confirm());
+        QTRY_VERIFY_WITH_TIMEOUT(!operation->busy(), 30'000);
+        QVERIFY2(operation->saved(), qPrintable(operation->error()));
+        QCOMPARE(QFileInfo{operation->finalPath()}.canonicalFilePath(), QFileInfo{path}.canonicalFilePath());
+        qmltest::Rpc(m_app, "restorewallet", qmltest::Json("[\"watch-restored\",\"" + path.toStdString() + "\"]"));
+        auto* restored = qmltest::SelectOpenWalletForSetup(m_app, "watch-restored"); QVERIFY(restored);
+        QVERIFY(!qmltest::Rpc(m_app, "getwalletinfo", {}, "watch-restored").find_value("private_keys_enabled").get_bool());
+        QCOMPARE(qmltest::Rpc(m_app, "getbalances", {}, "watch-restored").find_value("mine").write(),
+                 qmltest::Rpc(m_app, "getbalances", {}, "hot").find_value("mine").write());
+        QCOMPARE(qmltest::Rpc(m_app, "getnewaddress", qmltest::Json("[\"\",\"bech32m\"]"), "watch-restored").get_str(),
+                 qmltest::Rpc(m_app, "getnewaddress", qmltest::Json("[\"\",\"bech32m\"]"), "hot").get_str());
+        // A wallet without private keys is already watch-only.
+        QTRY_VERIFY(restored->available());
+        QVERIFY(QTest::qWaitFor([&] { return !restored->backups()->canExportWatchOnly() && restored->backups()->canShowDescriptors(); }, 10'000));
+        QVERIFY(!restored->backups()->startBackup(directory.filePath("again.dat"), why, WalletBackupInterface::WatchOnly));
+        QVERIFY(why.contains("already watch-only"));
     }
 
     // #1144: a date before the pruned blocks is refused or not offered before the wallet file exists, so a later date can reuse the name.

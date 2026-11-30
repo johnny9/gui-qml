@@ -43,7 +43,7 @@ public:
     QString error() const;
 
     //! Backs the wallet up to `path`; one at a time per wallet.
-    Q_INVOKABLE bool begin(const QString& path);
+    Q_INVOKABLE bool begin(const QString& path, WalletBackupInterface::Kind kind = WalletBackupInterface::Full);
     //! Forgets a finished result and why a backup could not start.
     Q_INVOKABLE void dismiss();
 

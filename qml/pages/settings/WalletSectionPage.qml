@@ -23,6 +23,8 @@ SettingsPage {
     readonly property bool walletLoaded: root.wallet !== null
     readonly property bool noWalletsAvailable: ApplicationModels.walletController.noWalletsFound
     readonly property bool canManagePassphrase: root.wallet !== null && root.wallet.canManagePassphrase
+    // A wallet with private keys can also save a watch-only copy (#1057).
+    readonly property bool canExportWatchOnly: backup.backups !== null && backup.backups.canExportWatchOnly
 
     signal selectWalletRequested()
     signal passwordRequested()
@@ -40,7 +42,12 @@ SettingsPage {
             backup.begin(automatedPath)
             return
         }
-        backupDialog.open()
+        if (root.canExportWatchOnly) {
+            backupPopup.open()
+        } else {
+            backupPopup.watchOnly = false
+            backupDialog.open()
+        }
     }
 
     // This page's backup. It ends an unwritten backup when the page hides;
@@ -57,15 +64,27 @@ SettingsPage {
         objectName: "walletSettingsBackupDialog"
         fileMode: AppFileDialog.SaveFile
         currentFolder: ApplicationModels.walletController.names.homeUrl
-        suggestedName: root.wallet ? root.wallet.backupFileName : "wallet.bak"
-        defaultSuffix: "bak"
+        suggestedName: !root.wallet ? "wallet.bak"
+            : backupPopup.watchOnly ? root.wallet.backupFileName.replace(/\.bak$/, "-watchonly.dat") : root.wallet.backupFileName
+        defaultSuffix: backupPopup.watchOnly ? "dat" : "bak"
         confirmOverwrite: false // The operation confirms the resolved final path.
         nameFilters: [qsTr("Wallet backup files (*.bak *.dat)"), qsTr("All files (*)")]
         // A late choice reaches only the controller that asked; a disabled
         // controller starts nothing.
         contextObject: backup
         enabled: backup.available
-        onChosen: (context, file) => { if (context === backup) backup.begin(file.toString()) }
+        onChosen: (context, file) => {
+            if (context === backup) backup.begin(file.toString(), backupPopup.watchOnly ? WalletBackupInterface.WatchOnly : WalletBackupInterface.Full)
+        }
+    }
+
+    BackupWalletPopup {
+        id: backupPopup
+        encrypted: root.wallet !== null && root.wallet.isEncrypted
+        onLocationRequested: {
+            backupPopup.close()
+            backupDialog.open()
+        }
     }
 
     TextField {
@@ -178,7 +197,7 @@ SettingsPage {
         ListRow {
             objectName: "walletBackupRow"
             Layout.fillWidth: true
-            title: qsTr("Back up wallet")
+            title: root.canExportWatchOnly ? qsTr("Back up or export wallet") : qsTr("Back up wallet")
             enabled: backup.canStart
             supportingText: backup.busy ? qsTr("Preparing backup...")
                 : backup.saved ? qsTr("Backup saved.") : ""

@@ -9,17 +9,18 @@ WalletBackupModel::WalletBackupModel(std::function<bool()> available, Start star
 {
 }
 
-FileSaveOperation* WalletBackupModel::startBackup(const QString& path, QString& why)
+FileSaveOperation* WalletBackupModel::startBackup(const QString& path, QString& why, Kind kind)
 {
     if (!available()) { why = tr("This wallet is closing."); return nullptr; }
     if (busy()) { why = tr("A backup operation is already pending."); return nullptr; }
     if (path.size() > 32'768 || path.trimmed().isEmpty()) { why = tr("Choose a location for the wallet backup."); return nullptr; }
+    if (kind == WatchOnly && !canExportWatchOnly()) { why = tr("This wallet has no private keys, so it is already watch-only. Save a full backup instead."); return nullptr; }
     const quint64 record = ++m_next;
     m_pending = record;
     const QPointer<WalletBackupModel> self{this};
     // Called on the GUI thread (the factory marshals the backend's outcome),
     // also after the page and its operation object are gone.
-    auto* operation = m_start(path, why, [self, record](backup::Snapshot) { if (self) self->finish(record); });
+    auto* operation = m_start(path, why, kind, [self, record](backup::Snapshot) { if (self) self->finish(record); });
     if (!self) return nullptr;
     if (!operation) {
         finish(record);

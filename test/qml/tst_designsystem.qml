@@ -80,6 +80,7 @@ TestCase {
                 "WalletCreationPlaceholder", "WalletCreationHost", "NodeStatus", "ExternalSignerPathSection"],
             "part of a node component": ["NodeActionButton"],
             "part of the descriptor pages, tested with them": ["DescriptorCopyAll", "DescriptorPrivacyNote"],
+            "feature modal built from DialogPopup, tested with its page": ["BackupWalletPopup"],
             "base type or part of a shown control": ["BitcoinAmountDigit", "BitcoinAmountDigitBase",
                 "BitcoinAmountDisplayLabelBase", "LabeledField", "FieldBorderRings", "SurfaceGradientBorder",
                 "TransactionFlowRibbon", "BitcoinAmountColumn", "BitcoinAmountUnitGlyph", "MonospaceOutputRow"],

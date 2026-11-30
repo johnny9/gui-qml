@@ -2,10 +2,16 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <bitcoin-build-config.h> // IWYU pragma: keep
+
 #include <qml/models/backupio.h>
 
 #include <util/fs.h>
 #include <util/fs_helpers.h>
+#ifdef ENABLE_WALLET
+#include <wallet/db.h>
+#include <wallet/sqlite.h>
+#endif
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -15,6 +21,8 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -139,11 +147,39 @@ bool IsWalletFile(const std::string& path, const backup::FileGuard& guard)
     }
     return false;
 }
+
+// Core opens only SQLite wallets, and holds an exclusive lock while one is
+// open, in this process or another. Renaming over the file would not respect
+// that lock.
+bool IsOpenWalletDatabase(const std::string& path)
+{
+#ifdef ENABLE_WALLET
+    QFile file{QString::fromUtf8(path.data(), static_cast<qsizetype>(path.size()))};
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    const QByteArray header{file.read(72)};
+    file.close();
+    // Core stores the network magic as the application id.
+    if (!header.startsWith(QByteArray("SQLite format 3\0", 16)) || header.size() < 72 || header.mid(68, 4) == QByteArray(4, '\0')) return false;
+    // A damaged header also fails to lock, but no wallet can have it open.
+    const int page_size{(uchar(header.at(16)) << 8) | uchar(header.at(17))};
+    if (page_size != 1 && (page_size < 512 || (page_size & (page_size - 1)) != 0)) return false;
+    const fs::path database{fs::PathFromString(path)};
+    try {
+        wallet::SQLiteDatabase probe{database.parent_path(), database, wallet::DatabaseOptions{}};
+        return false;
+    } catch (const std::runtime_error& e) {
+        return std::string_view{e.what()}.find("Unable to obtain an exclusive lock") != std::string_view::npos;
+    }
+#else
+    return false;
+#endif
+}
 } // namespace
 
 backup::Proposal backup::Screen(Proposal proposal, const FileGuard& guard)
 {
-    if (proposal.error == Error::None && proposal.exists && IsWalletFile(proposal.path, guard)) {
+    if (proposal.error == Error::None && proposal.exists &&
+        (IsWalletFile(proposal.path, guard) || IsOpenWalletDatabase(proposal.path))) {
         proposal.error = Error::WalletFile;
     }
     return proposal;

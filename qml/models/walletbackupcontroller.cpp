@@ -39,7 +39,7 @@ QString WalletBackupController::error() const
     return m_operation ? m_operation->error() : QString{};
 }
 
-bool WalletBackupController::begin(const QString& path)
+bool WalletBackupController::begin(const QString& path, WalletBackupInterface::Kind kind)
 {
     m_refusal.clear();
     if (!available() || !m_backups) {
@@ -54,7 +54,7 @@ bool WalletBackupController::begin(const QString& path)
     }
     QString why;
     const QPointer<WalletBackupController> guard{this};
-    auto* operation = m_backups->startBackup(path, why);
+    auto* operation = m_backups->startBackup(path, why, kind);
     if (!guard) return false;
     if (!operation) {
         m_refusal = why.isEmpty() ? tr("The backup could not be started.") : why;

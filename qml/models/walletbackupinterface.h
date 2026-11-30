@@ -33,7 +33,12 @@ class WalletBackupInterface : public WalletAvailabilityInterface
     Q_PROPERTY(QString descriptorImportJson READ descriptorImportJson NOTIFY descriptorsChanged)
     //! Descriptors left out of descriptorImportJson because they need private keys to derive.
     Q_PROPERTY(int descriptorImportOmittedCount READ descriptorImportOmittedCount NOTIFY descriptorsChanged)
+    //! The wallet has private keys, so a watch-only copy can be saved (#1057).
+    Q_PROPERTY(bool canExportWatchOnly READ canExportWatchOnly NOTIFY watchOnlyExportChanged)
 public:
+    //! A full backup, or a watch-only copy without private keys.
+    enum Kind { Full, WatchOnly };
+    Q_ENUM(Kind)
     virtual bool busy() const = 0;
     bool canShowDescriptors() const { return !m_descriptors.active.isEmpty() || !m_descriptors.inactive.isEmpty(); }
     QVariantList descriptorExports() const { return m_descriptors.active; }
@@ -51,14 +56,23 @@ public:
     }
     //! Starts a backup to `path`. Returns null with `why` set when the wallet
     //! cannot start one now; the caller owns the operation.
-    virtual FileSaveOperation* startBackup(const QString& path, QString& why) = 0;
+    virtual FileSaveOperation* startBackup(const QString& path, QString& why, Kind kind = Full) = 0;
+    bool canExportWatchOnly() const { return m_can_export_watch_only; }
+    void setCanExportWatchOnly(bool can_export)
+    {
+        if (m_can_export_watch_only == can_export) return;
+        m_can_export_watch_only = can_export;
+        Q_EMIT watchOnlyExportChanged();
+    }
 Q_SIGNALS:
     void busyChanged();
     void descriptorsChanged();
+    void watchOnlyExportChanged();
 protected:
     using WalletAvailabilityInterface::WalletAvailabilityInterface;
 private:
     backup::DescriptorExports m_descriptors;
+    bool m_can_export_watch_only{false};
 };
 
 #endif // BITCOIN_QML_MODELS_WALLETBACKUPINTERFACE_H

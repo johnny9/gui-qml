@@ -22,13 +22,13 @@ class WalletBackupModel final : public WalletBackupInterface
 public:
     //! Creates and starts an operation for `path` whose backend calls
     //! `outcome` on its terminal phase. Returns null with `why` set.
-    using Start = std::function<BackupFileOperation*(const QString& path, QString& why,
+    using Start = std::function<BackupFileOperation*(const QString& path, QString& why, Kind kind,
         std::function<void(backup::Snapshot)> outcome)>;
     WalletBackupModel(std::function<bool()> available, Start start, QObject* parent, std::function<void()> refresh = {});
 
     bool available() const override { return !m_closed && m_available && m_available(); }
     bool busy() const override { return m_pending != 0; }
-    FileSaveOperation* startBackup(const QString& path, QString& why) override;
+    FileSaveOperation* startBackup(const QString& path, QString& why, Kind kind = Full) override;
     void refreshDescriptors() override { if (m_refresh && available()) m_refresh(); }
     //! The wallet unloads: close a pending backup before its write if the
     //! backend still allows it; an accepted write finishes.

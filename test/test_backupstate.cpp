@@ -2,10 +2,16 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <bitcoin-build-config.h> // IWYU pragma: keep
+
 #include <qml/models/backupstate.h>
 #include <qml/models/backupio.h>
 #include <test/qt_test_registry.h>
 #include <util/fs.h>
+#ifdef ENABLE_WALLET
+#include <wallet/db.h>
+#include <wallet/sqlite.h>
+#endif
 
 #include <QBuffer>
 #include <QDir>
@@ -20,6 +26,7 @@
 #include <unistd.h>
 #endif
 #include <array>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -372,6 +379,37 @@ private Q_SLOTS:
         }, guard);
         QCOMPARE(result.error, backup::Error::WalletFile); QCOMPARE(Load(database), QByteArray("same bytes"));
     }
+
+#ifdef ENABLE_WALLET
+    // A wallet another process (or another connection) has open holds an
+    // exclusive SQLite lock; replacing its file would not respect it.
+    void openWalletDatabaseIsRefusedUntilItCloses()
+    {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString path = dir.filePath("external/wallet.dat");
+        const fs::path file{fs::PathFromString(Bytes(path))};
+        auto open_wallet = std::make_unique<wallet::SQLiteDatabase>(file.parent_path(), file, wallet::DatabaseOptions{});
+        const QByteArray original = Load(path); QVERIFY(!original.isEmpty());
+        backup::FileGuard guard;
+        const auto write = [&](const backup::Proposal& proposal) {
+            return backup::Write(proposal, true, [](const std::string& stage) {
+                return Save(QString::fromUtf8(stage.data(), qsizetype(stage.size())), "backup");
+            }, guard);
+        };
+        auto proposal = backup::Inspect(Bytes(path), "wallet");
+        QVERIFY(proposal.exists);
+        QCOMPARE(backup::Screen(proposal, guard).error, backup::Error::WalletFile);
+        // Install checks again, so an approved proposal cannot replace it either.
+        QCOMPARE(write(proposal).error, backup::Error::WalletFile);
+        QCOMPARE(Load(path), original);
+
+        open_wallet.reset();
+        proposal = backup::Inspect(Bytes(path), "wallet");
+        QCOMPARE(backup::Screen(proposal, guard).error, backup::Error::None);
+        QCOMPARE(write(proposal).error, backup::Error::None);
+        QCOMPARE(Load(path), QByteArray("backup"));
+    }
+#endif
 
     void competingWalletsCannotOverwriteWithoutFreshConsent()
     {

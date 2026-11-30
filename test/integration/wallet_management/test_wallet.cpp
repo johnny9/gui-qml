@@ -1837,6 +1837,8 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "settingsSidebar_wallet"));
         QVERIFY(qmltest::WaitForVisible(m_app, "walletSettingsPage"));
         QVERIFY(qmltest::Click(m_app, "walletBackupRow"));
+        // A wallet with private keys first chooses a full backup or a watch-only copy (#1057).
+        QVERIFY(qmltest::Click(m_app, "backupChooseLocation"));
         QTRY_VERIFY(VisibleBackupChooser());
         auto* chooser = VisibleBackupChooser();
         auto* name_field = chooser->findChild<QLineEdit*>("fileNameEdit");
@@ -1908,6 +1910,8 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "settingsSidebar_wallet"));
         QVERIFY(qmltest::WaitForVisible(m_app, "walletSettingsPage"));
         QVERIFY(qmltest::Click(m_app, "walletBackupRow"));
+        // A wallet with private keys first chooses a full backup or a watch-only copy (#1057).
+        QVERIFY(qmltest::Click(m_app, "backupChooseLocation"));
         QTRY_VERIFY(VisibleBackupChooser()); auto* chooser = VisibleBackupChooser();
         chooser->selectNameFilter("All files (*)"); chooser->setDirectory(directory.path());
         auto* field = chooser->findChild<QLineEdit*>("fileNameEdit"); QVERIFY(field);
@@ -2030,6 +2034,8 @@ private Q_SLOTS:
         QTemporaryDir directory; QVERIFY(directory.isValid());
         QVERIFY(qmltest::SelectSettings(m_app, "wallet")); QVERIFY(qmltest::WaitForVisible(m_app, "walletSettingsPage"));
         QVERIFY(qmltest::Click(m_app, "walletBackupRow"));
+        // A wallet with private keys first chooses a full backup or a watch-only copy (#1057).
+        QVERIFY(qmltest::Click(m_app, "backupChooseLocation"));
         QTRY_VERIFY(VisibleBackupChooser());
         QPointer<QFileDialog> chooser{VisibleBackupChooser()};
         QPointer<QObject> wrapper{qmltest::Find(m_app, "walletSettingsBackupDialog")}; QVERIFY(wrapper); QVERIFY(wrapper->property("visible").toBool());
@@ -2059,6 +2065,8 @@ private Q_SLOTS:
         QTRY_COMPARE(controller->selectedWallet(), other);
         QVERIFY(qmltest::WaitForVisible(m_app, "walletSettingsPage"));
         QVERIFY(qmltest::Click(m_app, "walletBackupRow"));
+        // A wallet with private keys first chooses a full backup or a watch-only copy (#1057).
+        QVERIFY(qmltest::Click(m_app, "backupChooseLocation"));
         QTRY_VERIFY(VisibleBackupChooser());
         VisibleBackupChooser()->reject();
         QTRY_VERIFY(!VisibleBackupChooser());
