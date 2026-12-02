@@ -445,6 +445,11 @@ void WalletTransactionReview::approveSigner()
     if (m_wallet) m_wallet->approveExternalSignerTransaction();
 }
 
+void WalletTransactionReview::cancelSignerApproval()
+{
+    if (m_wallet) m_wallet->cancelExternalSignerApproval();
+}
+
 FileSaveOperation* WalletTransactionReview::fileExportOperation() const
 {
     return m_wallet ? m_wallet->fileExportOperation() : nullptr;

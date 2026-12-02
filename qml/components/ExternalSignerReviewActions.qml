@@ -29,6 +29,7 @@ Item {
     property string reviewMessage: ""
     property bool signerNotFound: false
     property string buttonObjectName: ""
+    property string cancelButtonObjectName: ""
     property string statusObjectName: ""
     readonly property string reviewState: {
         switch (root.approvalState) {
@@ -75,6 +76,7 @@ Item {
 
     signal sendRequested()
     signal approvalRequested()
+    signal cancelRequested()
 
     Layout.fillWidth: true
     implicitHeight: actionsColumn.height
@@ -89,15 +91,29 @@ Item {
         anchors.right: parent.right
         spacing: Theme.space.xl
 
-        CoreText {
-            objectName: root.statusObjectName
+        RowLayout {
             Layout.fillWidth: true
             visible: root.statusText.length > 0
-            horizontalAlignment: Text.AlignLeft
-            wrap: true
-            text: root.statusText
-            textStyle: Theme.text.body
-            color: root.statusColor
+            spacing: 8
+
+            SpinningIndicator {
+                objectName: "externalSignerWaitingIndicator"
+                visible: root.reviewState === "waiting"
+                running: visible
+                size: Theme.size.icon.m
+                color: Theme.color.neutral7
+            }
+
+            CoreText {
+                objectName: root.statusObjectName
+                Layout.fillWidth: true
+                visible: root.statusText.length > 0
+                horizontalAlignment: Text.AlignLeft
+                wrap: true
+                text: root.statusText
+                textStyle: Theme.text.body
+                color: root.statusColor
+            }
         }
 
         PrimaryButton {
@@ -112,6 +128,15 @@ Item {
                     root.beginApproval()
                 }
             }
+        }
+
+        NeutralButton {
+            objectName: root.cancelButtonObjectName.length > 0 ? root.cancelButtonObjectName : "externalSignerCancelButton"
+            Layout.fillWidth: true
+            buttonSize: NeutralButton.Large
+            visible: root.reviewState === "waiting"
+            text: qsTr("Cancel")
+            onClicked: root.cancelRequested()
         }
     }
 }

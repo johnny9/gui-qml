@@ -42,6 +42,7 @@ struct Callbacks {
     std::function<Configuration()> configuration;
     std::function<std::vector<Device>(const Configuration&)> enumerate;
     std::function<Result(const QString&)> save;
+    std::function<void()> cancel;
     bool available{true};
 };
 // Public Node/RPC/configuration wrapper. No wallet implementation access.
@@ -61,16 +62,17 @@ struct Snapshot {
     bool configuration_observed{false};
 };
 /** One owned process call and one replaceable refresh intent. A logical
- * deadline never cancels the public synchronous call or releases its captures.
- * Every decision/shape check runs on Domain; GUI only takes updates. */
+ * deadline never cancels the active call or releases its captures; explicit
+ * cancellation via close(cancel_active=true) interrupts the active subprocess.
+ * Every decision/shape check runs on Outcome; GUI only takes updates. */
 class Reader final : public std::enable_shared_from_this<Reader> {
 public:
     using Submit = std::function<execution::SubmitResult(std::shared_ptr<execution::Task>, execution::Queue)>;
     Reader(Submit submit, std::function<Result()> read, std::function<void()> notify,
-        std::function<void()> drained = {});
+        std::function<void()> drained = {}, std::function<void()> cancel = {});
     execution::SubmitResult request(quint64 revision);
     void expire(quint64 revision);
-    void close();
+    void close(bool cancel_active = true);
     std::optional<Snapshot> take();
 private:
     execution::SubmitResult wake();
@@ -81,6 +83,7 @@ private:
     const Submit m_submit;
     const std::function<Result()> m_read;
     const std::function<void()> m_notify;
+    const std::function<void()> m_cancel;
     struct Drain { std::function<void()> notify; ~Drain(); };
     std::shared_ptr<Drain> m_drain;
     std::atomic_bool m_active_flag{false};

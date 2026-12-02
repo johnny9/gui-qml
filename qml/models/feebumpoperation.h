@@ -65,7 +65,8 @@ public:
     //! Configuration the wallet forwards to every attempt.
     virtual void setDisplayUnit(int) {}
     virtual void retryUpdates() {}
-    virtual void close() {}
+    virtual void cancelSigning() {}
+    virtual void close(bool cancel_active = true) { (void)cancel_active; }
 
 Q_SIGNALS:
     void stateChanged();

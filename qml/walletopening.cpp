@@ -62,6 +62,7 @@ Session::Session(std::shared_ptr<std::atomic_bool> closed, Notify notify, Prefer
                  std::shared_ptr<std::atomic_bool> shutdown_gate, NativeEvents native_events, Queues queues)
     : m_closed(std::move(closed)), m_shutdown_gate(std::move(shutdown_gate)), m_notify(std::move(notify)), m_preferences(std::move(preferences)), m_clock(std::move(clock)), m_native_events(std::move(native_events)),
       m_cleanup_queue(std::move(queues.cleanup)), m_core_queue(std::move(queues.core)), m_outcomes(std::move(queues.outcomes)),
+      m_signer_queue(std::move(queues.signer)), m_external_signer(std::move(queues.external_signer)),
       m_value_cleanup(std::make_shared<execution::ValueCleanupQueue>(m_cleanup_queue)),
       m_native_cleanup(std::make_shared<execution::ValueCleanupQueue>(queues.native_cleanup ? queues.native_cleanup : m_cleanup_queue)),
       m_outcome_delivery(std::make_shared<execution::ValueCleanupQueue>(m_outcomes)),
@@ -182,6 +183,38 @@ std::shared_ptr<interfaces::Wallet> Session::borrow() const
 bool Session::isOnWalletStrand() const noexcept
 {
     return m_core_queue->isCurrentThread();
+}
+
+void Session::registerCancel(const std::shared_ptr<walletsigning::CancelToken>& token)
+{
+    if (!token) return;
+    bool cancel_now{false};
+    {
+        std::lock_guard lock{m_cancel_mutex};
+        m_active_cancels.erase(std::remove_if(m_active_cancels.begin(), m_active_cancels.end(),
+            [](const auto& weak) { return weak.expired(); }), m_active_cancels.end());
+        cancel_now = m_cancels_triggered || (m_native_events.unloaded && m_native_events.unloaded->load());
+        if (!cancel_now) m_active_cancels.emplace_back(token);
+    }
+    if (cancel_now) token->cancel();
+}
+
+void Session::cancelActiveOperations()
+{
+    std::vector<std::shared_ptr<walletsigning::CancelToken>> active;
+    {
+        std::lock_guard lock{m_cancel_mutex};
+        if (m_actions_closed.load() || m_closed->load() ||
+            (m_shutdown_gate && m_shutdown_gate->load())) {
+            m_cancels_triggered = true;
+        }
+        active.reserve(m_active_cancels.size());
+        for (const auto& weak : m_active_cancels) {
+            if (auto token = weak.lock()) active.emplace_back(std::move(token));
+        }
+        m_active_cancels.clear();
+    }
+    for (const auto& token : active) token->cancel();
 }
 
 std::shared_ptr<void> Session::beginBusy(BusyKind kind)
@@ -407,6 +440,55 @@ std::shared_ptr<const Session::Action> Session::startAction()
     return tryStartAction().token;
 }
 
+bool Session::runExternalSign(const std::shared_ptr<const Action>& action,
+                              std::shared_ptr<PartiallySignedTransaction> unsigned_psbt,
+                              std::shared_ptr<walletsigning::CancelToken> cancel,
+                              std::function<void(walletsigning::ExternalSignResult, bool)> on_complete,
+                              std::function<void()> on_delivery_failed)
+{
+    if (!action || action->m_identity != m_identity || !hasExternalSigner() || !unsigned_psbt) {
+        return false;
+    }
+    if (!cancel) cancel = std::make_shared<walletsigning::CancelToken>();
+    registerCancel(cancel);
+    auto busy_slot = std::make_shared<std::shared_ptr<void>>(beginBusy(BusyKind::WaitingForSigner));
+    const auto self = shared_from_this();
+    const bool posted = m_signer_queue->post(
+        [self, action, cancel = std::move(cancel), busy_slot,
+         unsigned_psbt = std::move(unsigned_psbt),
+         on_complete = std::move(on_complete),
+         on_delivery_failed = std::move(on_delivery_failed)]() mutable {
+            walletsigning::ExternalSignResult signed_res;
+            bool threw{false};
+            if (cancel && cancel->cancelled()) {
+                signed_res.status = walletsigning::ExternalSignStatus::Cancelled;
+                signed_res.error = "External signer approval cancelled";
+            } else {
+                try {
+                    signed_res = self->m_external_signer(*unsigned_psbt, cancel);
+                } catch (...) {
+                    threw = true;
+                    signed_res.status = walletsigning::ExternalSignStatus::Failed;
+                }
+            }
+            const auto deliver = self->planAction(action,
+                [busy_slot, on_complete = std::move(on_complete),
+                 signed_res = std::move(signed_res), threw]() mutable {
+                    busy_slot->reset();
+                    if (on_complete) on_complete(std::move(signed_res), threw);
+                });
+            if (!deliver) {
+                busy_slot->reset();
+                if (on_delivery_failed) on_delivery_failed();
+            }
+        });
+    if (!posted) {
+        busy_slot->reset();
+        return false;
+    }
+    return true;
+}
+
 void Session::releaseWork()
 {
     std::function<void(Notify)> stop_work;
@@ -494,10 +576,13 @@ void Session::dispose(bool remove_wallet)
 {
     // Native incoming can report an unload while the model still needs to
     // stop its producers. The model calls stop() after that transfer.
-    std::lock_guard lock{m_mutex};
-    m_closed->store(true);
-    m_remove |= remove_wallet;
-    m_pending = {};
+    {
+        std::lock_guard lock{m_mutex};
+        m_closed->store(true);
+        m_remove |= remove_wallet;
+        m_pending = {};
+    }
+    cancelActiveOperations();
 }
 
 void Session::stop(bool remove_wallet, Notify done)
@@ -516,6 +601,7 @@ void Session::stop(bool remove_wallet, Notify done)
             if (m_work_references == 0) stop_work = std::exchange(m_stop_work, {});
         }
     }
+    cancelActiveOperations();
     if (stop_work) drainWork(std::move(stop_work));
     if (done) done();
 }

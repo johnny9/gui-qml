@@ -9,6 +9,7 @@
 
 #include <qml/execution.h>
 #include <qml/walletopeningstate.h>
+#include <qml/walletsigning.h>
 
 #include <interfaces/handler.h>
 #include <interfaces/wallet.h>
@@ -169,6 +170,9 @@ public:
         std::shared_ptr<execution::SerialQueue> outcomes;
         // Releases the native wallet, which can wait for Core. Defaults to cleanup.
         std::shared_ptr<execution::SerialQueue> native_cleanup{};
+        // Off-wallet-lock signer strand and cancelable external-signer adapter.
+        std::shared_ptr<execution::SerialQueue> signer{};
+        walletsigning::ExternalSignFn external_signer{};
     };
     Session(std::shared_ptr<std::atomic_bool> closed, Notify notify, Preferences preferences, Clock clock,
             std::shared_ptr<std::atomic_bool> shutdown_gate, NativeEvents native_events, Queues queues);
@@ -200,6 +204,9 @@ public:
     std::shared_ptr<execution::SerialQueue> coreQueue() const { return m_core_queue; }
     std::shared_ptr<execution::SerialQueue> utilityQueue() const { return m_outcomes; }
     std::shared_ptr<execution::SerialQueue> cleanupQueue() const { return m_cleanup_queue; }
+    bool hasExternalSigner() const noexcept { return bool(m_signer_queue) && bool(m_external_signer); }
+    void registerCancel(const std::shared_ptr<walletsigning::CancelToken>& token);
+    void cancelActiveOperations();
     std::shared_ptr<void> beginBusy(BusyKind kind);
     BusyState busyState() const;
     bool isBusy() const { return busyState().active(); }
@@ -235,6 +242,11 @@ public:
     // App-side start/lifetime only, not a Core/RPC authorization hold.
     ActionAttempt tryStartAction();
     std::shared_ptr<const Action> startAction();
+    bool runExternalSign(const std::shared_ptr<const Action>& action,
+                         std::shared_ptr<PartiallySignedTransaction> unsigned_psbt,
+                         std::shared_ptr<walletsigning::CancelToken> cancel,
+                         std::function<void(walletsigning::ExternalSignResult, bool)> on_complete,
+                         std::function<void()> on_delivery_failed = {});
     void requestClose();
     void refreshMetadata() { enqueueEvent(4); }
     void retryNotifications() { scheduleRefresh(); }
@@ -337,8 +349,12 @@ private:
     const Preferences m_preferences;
     const Clock m_clock;
     const NativeEvents m_native_events;
-    const std::shared_ptr<execution::SerialQueue> m_cleanup_queue, m_core_queue, m_outcomes;
+    const std::shared_ptr<execution::SerialQueue> m_cleanup_queue, m_core_queue, m_outcomes, m_signer_queue;
+    const walletsigning::ExternalSignFn m_external_signer;
     const std::shared_ptr<execution::ValueCleanupQueue> m_value_cleanup, m_native_cleanup, m_outcome_delivery;
+    mutable std::mutex m_cancel_mutex;
+    bool m_cancels_triggered{false};
+    std::vector<std::weak_ptr<walletsigning::CancelToken>> m_active_cancels;
     mutable std::mutex m_history_mutex;
     std::shared_ptr<const HistorySnapshot> m_history_snapshot;
     uint256 m_tip_hash{};

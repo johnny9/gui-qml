@@ -1522,6 +1522,9 @@ private Q_SLOTS:
     void signUsesInjectedWallet();
     void loadPreservesPsbtMetadata();
     void broadcastsCompletePsbt();
+    void externalSignerThreePhaseCancelSkipsPhase3AndNeverStrands_data();
+    void externalSignerThreePhaseCancelSkipsPhase3AndNeverStrands();
+    void externalSignerThreePhaseFinalizePartialAndEarlyCompleteContext();
 };
 
 void PsbtQmlModelTests::initTestCase()
@@ -1664,6 +1667,249 @@ void PsbtQmlModelTests::broadcastsCompletePsbt()
     QCOMPARE(node.calls.broadcastTransaction.load(), 1);
     QCOMPARE(maximum_fee, node::DEFAULT_MAX_RAW_TX_FEE_RATE.GetFeePerK());
     QCOMPARE(maximum_rate, node::DEFAULT_MAX_RAW_TX_FEE_RATE);
+}
+
+void PsbtQmlModelTests::externalSignerThreePhaseCancelSkipsPhase3AndNeverStrands_data()
+{
+    QTest::addColumn<int>("scenario");
+    QTest::newRow("cancel-signing") << 0;
+    QTest::newRow("clear-cancels-signing") << 1;
+    QTest::newRow("close-cancels-signing") << 2;
+    QTest::newRow("plan-action-delivery-failure") << 3;
+}
+
+void PsbtQmlModelTests::externalSignerThreePhaseCancelSkipsPhase3AndNeverStrands()
+{
+    QFETCH(int, scenario);
+    struct ExternalPsbtWallet : PsbtTestWallet {
+        bool hasExternalSigner() override { return true; }
+    };
+    auto wallet = std::make_shared<ExternalPsbtWallet>();
+    wallet->private_keys_disabled = true;
+
+    ManualScheduler transport;
+    int external_calls{0};
+    auto queues = WalletSessionQueues(transport.executor(), transport.executor(),
+        [&](const PartiallySignedTransaction&, const std::shared_ptr<walletsigning::CancelToken>& cancel) {
+            ++external_calls;
+            if (scenario == 3) {
+                // Reject planAction on Control and return NotFound so only on_delivery_failed
+                // produces "The transaction could not be signed." with zero Phase 3 wallet calls.
+                transport.rejectNext(execution::Domain::Control);
+                return walletsigning::ExternalSignResult{walletsigning::ExternalSignStatus::NotFound, std::nullopt, "No external signers found"};
+            }
+            return walletsigning::ExternalSignResult{
+                cancel && cancel->cancelled() ? walletsigning::ExternalSignStatus::Cancelled : walletsigning::ExternalSignStatus::Failed,
+                std::nullopt, "cancelled"};
+        });
+    auto opening = std::make_shared<walletopening::Session>(
+        std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
+        std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{}, std::move(queues));
+    QVERIFY(opening->start(wallet)); transport.drain(); opening->take();
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString path{temp_dir.filePath(QStringLiteral("ext.psbt"))};
+    QCOMPARE(WritePsbtFile(MakeUnsignedPsbt(), path), QString{});
+
+    std::deque<std::function<void()>> publications;
+    const auto publish = [&] {
+        while (!publications.empty()) { auto turn = std::move(publications.front()); publications.pop_front(); turn(); }
+    };
+    PsbtQmlModel model{true, nullptr};
+    model.configureSession(opening, {{}, [&](auto turn) { publications.push_back(std::move(turn)); }});
+    const auto cleanup = qScopeGuard([&] {
+        model.close();
+        opening->stop(false, {});
+        for (int i = 0; i < 32; ++i) { transport.drain(); publish(); }
+    });
+
+    QVERIFY(model.requestLoadFromFile(path));
+    for (int i = 0; i < 16; ++i) { transport.drain(); publish(); }
+    QVERIFY(model.loaded());
+    QVERIFY(model.canSign());
+
+    QVERIFY(model.requestSign());
+    // Step through Phase 1 on WalletStrand so Phase 2 is queued on SignerStrand.
+    while (transport.step(execution::Domain::Control) || transport.step(execution::Domain::Utility) || transport.step(execution::Domain::Wallet)) {}
+    QVERIFY(transport.hasWork(execution::Domain::Signer));
+    const size_t fill_calls_after_phase1 = wallet->sign_args.size();
+    QVERIFY(model.busy());
+
+    if (scenario == 0) {
+        model.cancelSigning();
+    } else if (scenario == 1) {
+        model.clear();
+    } else if (scenario == 2) {
+        model.close();
+    }
+
+    for (int i = 0; i < 32; ++i) { transport.drain(); publish(); }
+    QVERIFY(!opening->isBusy());
+    QVERIFY(!model.busy());
+
+    if (scenario == 0) {
+        // Cancelled cleanly: short-circuited before external_signer, skipped Phase 3, no error.
+        QCOMPARE(external_calls, 0);
+        QCOMPARE(wallet->sign_args.size(), fill_calls_after_phase1);
+        QCOMPARE(model.phase(), PsbtQmlModel::Phase::Ready);
+        QVERIFY(model.error().isEmpty());
+        QVERIFY(model.canSign());
+    } else if (scenario == 1) {
+        QCOMPARE(external_calls, 0);
+        QCOMPARE(wallet->sign_args.size(), fill_calls_after_phase1);
+        QCOMPARE(model.phase(), PsbtQmlModel::Phase::Stale);
+    } else if (scenario == 2) {
+        QCOMPARE(external_calls, 0);
+        QCOMPARE(wallet->sign_args.size(), fill_calls_after_phase1);
+        QCOMPARE(model.phase(), PsbtQmlModel::Phase::Closed);
+    } else if (scenario == 3) {
+        // planAction failed on Control; on_delivery_failed completed directly via AsyncCommand
+        // without touching Phase 3 or psbtdocument::Store off-strand.
+        QCOMPARE(external_calls, 1);
+        QCOMPARE(wallet->sign_args.size(), fill_calls_after_phase1);
+        QCOMPARE(model.phase(), PsbtQmlModel::Phase::Failed);
+        QCOMPARE(model.error(), QStringLiteral("The transaction could not be signed."));
+    }
+}
+
+void PsbtQmlModelTests::externalSignerThreePhaseFinalizePartialAndEarlyCompleteContext()
+{
+    struct ExternalPsbtWallet : PsbtTestWallet {
+        bool external{true};
+        bool hasExternalSigner() override { return external; }
+    };
+
+    // 1. PrepareExternalSign guard when wallet has no external signer.
+    {
+        ExternalPsbtWallet wallet;
+        wallet.external = false;
+        psbtwork::Request req;
+        req.kind = psbtwork::Kind::Sign;
+        req.document = std::make_shared<const PartiallySignedTransaction>(MakeUnsignedPsbt());
+        req.proof = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(*req.document));
+        req.approved_fee = req.proof->amount;
+        const auto prep = psbtwork::PrepareExternalSign(&wallet, req, {});
+        QVERIFY(prep.has_early_result);
+        QCOMPARE(prep.early_result.code, psbtwork::Error::Unavailable);
+    }
+
+    // 2. PrepareExternalSign early-complete preserves Context (including policy checks).
+    {
+        ExternalPsbtWallet wallet;
+        wallet.private_keys_disabled = true;
+        psbtwork::Request req;
+        req.kind = psbtwork::Kind::Sign;
+        req.document = std::make_shared<const PartiallySignedTransaction>(MakeCompletePsbt());
+        req.proof = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(*req.document));
+        req.approved_fee = req.proof->amount;
+        int policy_calls{0};
+        psbtwork::Context context;
+        context.policy = [&](CTransactionRef, CAmount) {
+            ++policy_calls;
+            psbtpolicy::TxInfo info;
+            info.observed = true;
+            info.mempool_status = psbtpolicy::MempoolStatus::Rejected;
+            info.chain_error = QStringLiteral("policy-blocked");
+            return info;
+        };
+        const auto prep = psbtwork::PrepareExternalSign(&wallet, req, context);
+        QVERIFY(prep.has_early_result);
+        QCOMPARE(policy_calls, 1);
+        QVERIFY(prep.early_result.snapshot);
+        QCOMPARE(prep.early_result.snapshot->node_state, psbtpolicy::State::Blocked);
+        QVERIFY(!prep.early_result.snapshot->can_broadcast);
+    }
+
+    // 3. FinalizeExternalSign counts newly added partial signatures accurately (no 0-count or double-count).
+    {
+        ExternalPsbtWallet wallet;
+        wallet.private_keys_disabled = true;
+        const auto contrib = psbtfeefixture::Contribution(/*include_scripts=*/true, /*corrupt=*/false);
+        psbtwork::Request req;
+        req.kind = psbtwork::Kind::Sign;
+        req.document = std::make_shared<const PartiallySignedTransaction>(contrib.original);
+        req.proof = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(contrib.original));
+        req.approved_fee = req.proof->amount;
+
+        const auto gained = psbtwork::FinalizeExternalSign(&wallet, req, contrib.returned, std::nullopt, false, {});
+        QCOMPARE(gained.code, psbtwork::Error::None);
+        QVERIFY(gained.snapshot);
+        QVERIFY(!gained.snapshot->complete);
+        QCOMPARE(gained.snapshot->status, QStringLiteral("Signed 1 input(s). More signatures are still required."));
+
+        // Re-running with no new signatures added over the already-partially-signed document reports 0 gained.
+        req.document = std::make_shared<const PartiallySignedTransaction>(contrib.returned);
+        req.proof = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(contrib.returned));
+        req.approved_fee = req.proof->amount;
+        const auto unchanged = psbtwork::FinalizeExternalSign(&wallet, req, contrib.returned, std::nullopt, false, {});
+        QCOMPARE(unchanged.code, psbtwork::Error::None);
+        QVERIFY(unchanged.snapshot);
+        QCOMPARE(unchanged.snapshot->status, QStringLiteral("This wallet could not add any signatures to the PSBT."));
+    }
+
+    // 4. Full PsbtQmlModel 3-phase signing outcomes: Ok, ChangedTx, NotFound, and threw.
+    for (const int mode : {0, 1, 2, 3}) {
+        auto wallet = std::make_shared<ExternalPsbtWallet>();
+        wallet->private_keys_disabled = true;
+        ManualScheduler transport;
+        auto queues = WalletSessionQueues(transport.executor(), transport.executor(),
+            [mode](const PartiallySignedTransaction& psbt,
+                   const std::shared_ptr<walletsigning::CancelToken>&) -> walletsigning::ExternalSignResult {
+                if (mode == 0) {
+                    auto signed_psbt = psbt;
+                    signed_psbt.inputs[0].final_script_sig = CScript{} << OP_0;
+                    return {walletsigning::ExternalSignStatus::Ok, std::move(signed_psbt), {}};
+                }
+                if (mode == 1) return {walletsigning::ExternalSignStatus::ChangedTx, std::nullopt, "changed"};
+                if (mode == 2) return {walletsigning::ExternalSignStatus::NotFound, std::nullopt, "missing"};
+                throw std::runtime_error("signer transport error");
+            });
+        auto opening = std::make_shared<walletopening::Session>(
+            std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
+            std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{}, std::move(queues));
+        QVERIFY(opening->start(wallet)); transport.drain(); opening->take();
+
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString path{temp_dir.filePath(QStringLiteral("ext.psbt"))};
+        QCOMPARE(WritePsbtFile(MakeUnsignedPsbt(), path), QString{});
+
+        std::deque<std::function<void()>> publications;
+        const auto publish = [&] {
+            while (!publications.empty()) { auto turn = std::move(publications.front()); publications.pop_front(); turn(); }
+        };
+        PsbtQmlModel model{true, nullptr};
+        model.configureSession(opening, {{}, [&](auto turn) { publications.push_back(std::move(turn)); }});
+        const auto cleanup = qScopeGuard([&] {
+            model.close();
+            opening->stop(false, {});
+            for (int i = 0; i < 32; ++i) { transport.drain(); publish(); }
+        });
+
+        QVERIFY(model.requestLoadFromFile(path));
+        for (int i = 0; i < 16; ++i) { transport.drain(); publish(); }
+        QVERIFY(model.canSign());
+
+        QVERIFY(model.requestSign());
+        for (int i = 0; i < 32; ++i) { transport.drain(); publish(); }
+        QVERIFY(!opening->isBusy());
+        QVERIFY(std::none_of(wallet->sign_args.begin(), wallet->sign_args.end(), [](bool sign) { return sign; }));
+
+        if (mode == 0) {
+            QCOMPARE(model.phase(), PsbtQmlModel::Phase::Ready);
+            QVERIFY(model.complete());
+            QVERIFY(model.error().isEmpty());
+        } else if (mode == 1) {
+            QCOMPARE(model.phase(), PsbtQmlModel::Phase::Failed);
+            QVERIFY(model.error().contains(QStringLiteral("changed after review")));
+        } else if (mode == 2) {
+            QCOMPARE(model.phase(), PsbtQmlModel::Phase::Failed);
+            QVERIFY(model.error().contains(psbtwork::ErrorText(common::PSBTError::EXTERNAL_SIGNER_NOT_FOUND)));
+        } else {
+            QCOMPARE(model.phase(), PsbtQmlModel::Phase::Uncertain);
+        }
+    }
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

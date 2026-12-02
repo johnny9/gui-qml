@@ -456,7 +456,7 @@ private Q_SLOTS:
         const auto original = psbtfeefixture::Legacy(2, false);
         struct ReturningWallet : Wallet {
             PartiallySignedTransaction response;
-            explicit ReturningWallet(PartiallySignedTransaction source) : response(std::move(source)) { signer = true; no_keys = true; }
+            explicit ReturningWallet(PartiallySignedTransaction source) : response(std::move(source)) { signer = false; no_keys = false; }
             std::optional<common::PSBTError> fillPSBT(const common::PSBTFillOptions& options, size_t*, PartiallySignedTransaction& document, bool& complete) override {
                 ++signs; complete = options.sign;
                 if (options.sign) document = response;
@@ -1813,6 +1813,297 @@ private Q_SLOTS:
         QCOMPARE(result.notes->result()->error, walletrequests::Error::None); QCOMPARE(f.wallet->labels, 1);
         Fixture failed; failed.wallet->throw_commit = true; auto uncertain = failed.operation(); QVERIFY(uncertain->start(std::move(request))); failed.commands.drain();
         QCOMPARE(uncertain->result()->error, Error::Uncertain); QVERIFY(!uncertain->result()->committed); QCOMPARE(failed.wallet->labels, 0);
+    }
+    void importedPsbtExternalSignerUsesThreePhaseOffWalletLock()
+    {
+        ECC_Context ecc;
+        const auto signed_doc = psbtfeefixture::Legacy(2, false);
+        auto unsigned_doc = signed_doc;
+        for (auto& input : unsigned_doc.inputs) {
+            input.final_script_sig.clear();
+            input.final_script_witness.SetNull();
+        }
+        const auto reviewed_tx = MakeTransactionRef(*unsigned_doc.GetUnsignedTx());
+        const auto proof = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(signed_doc));
+
+        // 1. SendTask must NOT call fillPSBT(sign=true) under cs_wallet for an
+        // unsigned imported PSBT on an external-signer wallet; it must return NeedsSignerApproval.
+        ManualScheduler commands, cleanup_queue;
+        auto wallet = std::make_shared<Wallet>();
+        wallet->no_keys = true;
+        wallet->signer = true;
+        wallet->metadata = [](PartiallySignedTransaction&, bool& complete) { complete = false; };
+        int phase2_calls{0};
+        auto queues = WalletSessionQueues(commands.executor(), cleanup_queue.executor(),
+            [signed_doc, &phase2_calls](const PartiallySignedTransaction&,
+                                        const std::shared_ptr<walletsigning::CancelToken>&) {
+                ++phase2_calls;
+                return walletsigning::ExternalSignResult{walletsigning::ExternalSignStatus::Ok, signed_doc, {}};
+            });
+        auto opening = std::make_shared<walletopening::Session>(
+            std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
+            std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{}, std::move(queues));
+        opening->start(wallet); commands.drain(); opening->take();
+        const auto stop_opening = qScopeGuard([&] {
+            opening->stop(false, {});
+            do { commands.drain(); cleanup_queue.drain(); } while (!commands.quiescent() || !cleanup_queue.quiescent());
+        });
+
+        walletsend::Request send_req;
+        send_req.attempt_id = 1; send_req.review_id = 1;
+        send_req.reviewed = reviewed_tx;
+        send_req.psbt = std::make_shared<const PartiallySignedTransaction>(unsigned_doc);
+        send_req.proof = proof;
+        send_req.approved_fee = psbtfeefixture::ACTUAL_FEE;
+        auto send_op = std::make_shared<walletsend::SendTask>(opening, nullptr, [](auto) {});
+        QVERIFY(send_op->start(send_req));
+        commands.drain();
+        QVERIFY(send_op->result());
+        QCOMPARE(send_op->result()->error, Error::NeedsSignerApproval);
+        QCOMPARE(wallet->signs, 0);
+        QCOMPARE(wallet->commits, 0);
+        QVERIFY(wallet->fill_options.empty());
+
+        // 2. Route through 3-phase ApprovalService: Phase 1 fillPSBT(sign=false),
+        // Phase 2 external_signer on SignerStrand, Phase 3 FinalizePSBT on WalletStrand.
+        std::vector<walletsigning::ApprovalSnapshot> snapshots;
+        auto approval = std::make_shared<walletsigning::ApprovalService>(opening, [&snapshots](auto s) {
+            snapshots.push_back(std::move(s));
+        });
+        QVERIFY(approval->reviewChanged(10, 1)); commands.drain();
+        auto retained = walletopening::RetainValues<walletsigning::Request>(opening, [&] {
+            return std::make_unique<walletsigning::Request>(reviewed_tx, send_req.psbt, proof, psbtfeefixture::ACTUAL_FEE);
+        });
+        QVERIFY(retained);
+        QVERIFY(approval->request(1, 10, 1, std::move(retained)));
+        // Step Phase 1 on WalletStrand + outcome dispatch; Phase 2 must land on SignerStrand with WaitingForSigner busy hold.
+        while (commands.step(Domain::Control) || commands.step(Domain::Utility) || commands.step(Domain::Wallet)) {}
+        QVERIFY(commands.hasWork(Domain::Signer));
+        QCOMPARE(phase2_calls, 0);
+        QVERIFY(opening->isBusy());
+        QCOMPARE(opening->busyKind(), walletopening::BusyKind::WaitingForSigner);
+        QVERIFY(commands.step(Domain::Signer));
+        QCOMPARE(phase2_calls, 1);
+        // Outcome delivery clears WaitingForSigner and posts Phase 3 onto WalletStrand.
+        while (commands.step(Domain::Control)) {}
+        QVERIFY(!opening->isBusy());
+        QVERIFY(commands.hasWork(Domain::Wallet));
+        commands.drain();
+        QCOMPARE(wallet->signs, 0);
+        QVERIFY(!wallet->fill_options.empty());
+        QVERIFY(std::all_of(wallet->fill_options.begin(), wallet->fill_options.end(),
+                            [](const auto& opt) { return !opt.first; }));
+        QVERIFY(!snapshots.empty());
+        QCOMPARE(snapshots.back().phase, walletsigning::ApprovalPhase::Complete);
+        QVERIFY(snapshots.back().result);
+        QCOMPARE(snapshots.back().result->error, walletsigning::Error::None);
+        QVERIFY(snapshots.back().result->document);
+
+        // 3. Submitting the signed imported PSBT now extracts cleanly and commits.
+        walletsend::Request signed_req = send_req;
+        signed_req.attempt_id = 2;
+        signed_req.psbt = snapshots.back().result->document;
+        auto commit_op = std::make_shared<walletsend::SendTask>(opening, nullptr, [](auto) {});
+        QVERIFY(commit_op->start(std::move(signed_req)));
+        commands.drain();
+        QVERIFY(commit_op->result());
+        QCOMPARE(commit_op->result()->error, Error::None);
+        QVERIFY(commit_op->result()->committed);
+        QCOMPARE(wallet->commits, 1);
+
+        snapshots.clear();
+        QVERIFY(approval->close());
+        commands.drain();
+    }
+    void approvalServiceCancelClearsWaitingWithoutFailureError()
+    {
+        ECC_Context ecc;
+        ManualScheduler commands, cleanup_queue;
+        auto wallet = std::make_shared<Wallet>();
+        wallet->no_keys = true;
+        wallet->signer = true;
+        wallet->metadata = [](PartiallySignedTransaction&, bool& complete) { complete = false; };
+        int external_calls{0};
+        bool cancel_in_flight{false};
+        bool observed_live_cancel{false};
+        std::shared_ptr<walletsigning::ApprovalService> approval;
+        auto queues = WalletSessionQueues(commands.executor(), cleanup_queue.executor(),
+            [&](const PartiallySignedTransaction&, const std::shared_ptr<walletsigning::CancelToken>& cancel) {
+                ++external_calls;
+                if (cancel_in_flight && cancel && !cancel->cancelled()) {
+                    Q_ASSERT(approval);
+                    approval->cancel();
+                    while (commands.step(Domain::Control)) {}
+                    observed_live_cancel = cancel->cancelled();
+                }
+                return walletsigning::ExternalSignResult{
+                    cancel && cancel->cancelled() ? walletsigning::ExternalSignStatus::Cancelled : walletsigning::ExternalSignStatus::Failed,
+                    std::nullopt, "cancelled"};
+            });
+        auto opening = std::make_shared<walletopening::Session>(
+            std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
+            std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{}, std::move(queues));
+        opening->start(wallet); commands.drain(); opening->take();
+        const auto stop_opening = qScopeGuard([&] {
+            opening->stop(false, {});
+            do { commands.drain(); cleanup_queue.drain(); } while (!commands.quiescent() || !cleanup_queue.quiescent());
+        });
+
+        const auto request = VerifiedApprovalRequest(*wallet);
+        std::vector<walletsigning::ApprovalSnapshot> snapshots;
+        approval = std::make_shared<walletsigning::ApprovalService>(opening, [&snapshots](auto s) {
+            snapshots.push_back(std::move(s));
+        });
+        QVERIFY(approval->reviewChanged(20, 1)); commands.drain();
+
+        // 1. Cancel while Phase 2 is still queued on SignerStrand -> short-circuits before external_signer.
+        auto retained = walletopening::RetainValues<walletsigning::Request>(opening, [&] {
+            return std::make_unique<walletsigning::Request>(request);
+        });
+        QVERIFY(retained);
+        QVERIFY(approval->request(1, 20, 1, std::move(retained)));
+        while (commands.step(Domain::Control) || commands.step(Domain::Utility) || commands.step(Domain::Wallet)) {}
+        QVERIFY(commands.hasWork(Domain::Signer));
+        QVERIFY(approval->cancel());
+        while (commands.step(Domain::Control) || commands.step(Domain::Utility)) {}
+        QCOMPARE(snapshots.back().phase, walletsigning::ApprovalPhase::Cancelling);
+        commands.drain();
+        QCOMPARE(external_calls, 0);
+        QVERIFY(!snapshots.back().in_flight);
+        QCOMPARE(snapshots.back().phase, walletsigning::ApprovalPhase::Idle);
+        QCOMPARE(snapshots.back().error, walletsigning::Error::None);
+        QVERIFY(!snapshots.back().publishable);
+        QVERIFY(!opening->isBusy());
+
+        // 2. Cancel while Phase 2 is actively executing -> CancelToken flips true mid-flight and clears cleanly.
+        cancel_in_flight = true;
+        auto retained2 = walletopening::RetainValues<walletsigning::Request>(opening, [&] {
+            return std::make_unique<walletsigning::Request>(request);
+        });
+        QVERIFY(retained2);
+        QVERIFY(approval->request(2, 20, 1, std::move(retained2)));
+        while (commands.step(Domain::Control) || commands.step(Domain::Utility) || commands.step(Domain::Wallet)) {}
+        QVERIFY(commands.hasWork(Domain::Signer));
+        QVERIFY(commands.step(Domain::Signer));
+        QCOMPARE(external_calls, 1);
+        QVERIFY(observed_live_cancel);
+        commands.drain();
+        QVERIFY(!snapshots.back().in_flight);
+        QCOMPARE(snapshots.back().phase, walletsigning::ApprovalPhase::Idle);
+        QCOMPARE(snapshots.back().error, walletsigning::Error::None);
+        QVERIFY(!snapshots.back().publishable);
+        QVERIFY(!opening->isBusy());
+
+        snapshots.clear();
+        QVERIFY(approval->close());
+        commands.drain();
+    }
+    void approvalServiceThreePhaseErrorOutcomesAndGracefulClose_data()
+    {
+        QTest::addColumn<int>("mode");
+        QTest::newRow("changed-tx") << 0;
+        QTest::newRow("not-found") << 1;
+        QTest::newRow("failed") << 2;
+        QTest::newRow("threw") << 3;
+        QTest::newRow("on-delivery-failed") << 4;
+        QTest::newRow("close-without-cancel") << 5;
+    }
+    void approvalServiceThreePhaseErrorOutcomesAndGracefulClose()
+    {
+        QFETCH(int, mode);
+        ECC_Context ecc;
+        ManualScheduler commands, cleanup_queue;
+        auto wallet = std::make_shared<Wallet>();
+        wallet->no_keys = true;
+        wallet->signer = true;
+        wallet->metadata = [](PartiallySignedTransaction&, bool& complete) { complete = false; };
+        const auto request = VerifiedApprovalRequest(*wallet);
+        int external_calls{0};
+        bool observed_cancelled{false};
+        auto queues = WalletSessionQueues(commands.executor(), cleanup_queue.executor(),
+            [&](const PartiallySignedTransaction& psbt,
+                const std::shared_ptr<walletsigning::CancelToken>& cancel) -> walletsigning::ExternalSignResult {
+                ++external_calls;
+                observed_cancelled = cancel && cancel->cancelled();
+                if (mode == 0) return {walletsigning::ExternalSignStatus::ChangedTx, std::nullopt, "changed"};
+                if (mode == 1) return {walletsigning::ExternalSignStatus::NotFound, std::nullopt, "not found"};
+                if (mode == 2) return {walletsigning::ExternalSignStatus::Failed, std::nullopt, "device error"};
+                if (mode == 3) throw std::runtime_error("signer exception");
+                if (mode == 4) {
+                    commands.rejectNext(Domain::Control);
+                    return {walletsigning::ExternalSignStatus::Ok, psbt, {}};
+                }
+                return {walletsigning::ExternalSignStatus::Ok, psbt, {}};
+            });
+        auto opening = std::make_shared<walletopening::Session>(
+            std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
+            std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{}, std::move(queues));
+        opening->start(wallet); commands.drain(); opening->take();
+        const auto stop_opening = qScopeGuard([&] {
+            opening->stop(false, {});
+            do { commands.drain(); cleanup_queue.drain(); } while (!commands.quiescent() || !cleanup_queue.quiescent());
+        });
+
+        std::vector<walletsigning::ApprovalSnapshot> snapshots;
+        auto approval = std::make_shared<walletsigning::ApprovalService>(opening, [&snapshots](auto s) {
+            snapshots.push_back(std::move(s));
+        });
+        QVERIFY(approval->reviewChanged(30, 1)); commands.drain();
+        auto retained = walletopening::RetainValues<walletsigning::Request>(opening, [&] {
+            return std::make_unique<walletsigning::Request>(request);
+        });
+        QVERIFY(retained);
+        QVERIFY(approval->request(1, 30, 1, std::move(retained)));
+        while (commands.step(Domain::Control) || commands.step(Domain::Utility) || commands.step(Domain::Wallet)) {}
+        QVERIFY(commands.hasWork(Domain::Signer));
+
+        if (mode == 5) {
+            QVERIFY(approval->close(/*cancel_active=*/false));
+            while (commands.step(Domain::Control)) {}
+            QCOMPARE(snapshots.back().phase, walletsigning::ApprovalPhase::Cancelling);
+            QVERIFY(opening->isBusy());
+        }
+
+        const size_t wallet_submissions_before_phase2 = commands.submissions(Domain::Wallet);
+        commands.drain();
+        QCOMPARE(external_calls, 1);
+        QVERIFY(!opening->isBusy());
+        QCOMPARE(commands.submissions(Domain::Wallet), wallet_submissions_before_phase2);
+        QVERIFY(!snapshots.empty());
+        const auto& last = snapshots.back();
+        QVERIFY(!last.in_flight);
+
+        if (mode == 0) {
+            QCOMPARE(last.phase, walletsigning::ApprovalPhase::Failed);
+            QCOMPARE(last.error, walletsigning::Error::ChangedTransaction);
+            QVERIFY(last.result && last.result->document);
+        } else if (mode == 1) {
+            QCOMPARE(last.phase, walletsigning::ApprovalPhase::Failed);
+            QCOMPARE(last.error, walletsigning::Error::SignerNotFound);
+            QVERIFY(last.signer_not_found);
+            QVERIFY(last.result && last.result->fill_error == common::PSBTError::EXTERNAL_SIGNER_NOT_FOUND);
+        } else if (mode == 2) {
+            QCOMPARE(last.phase, walletsigning::ApprovalPhase::Failed);
+            QCOMPARE(last.error, walletsigning::Error::SignerFailed);
+            QVERIFY(last.result && last.result->fill_error == common::PSBTError::EXTERNAL_SIGNER_FAILED);
+        } else if (mode == 3) {
+            QCOMPARE(last.phase, walletsigning::ApprovalPhase::Uncertain);
+            QCOMPARE(last.error, walletsigning::Error::Uncertain);
+        } else if (mode == 4) {
+            QCOMPARE(last.phase, walletsigning::ApprovalPhase::Closed);
+            QCOMPARE(last.sequence, std::numeric_limits<uint64_t>::max());
+            QVERIFY(!last.publishable);
+        } else if (mode == 5) {
+            QVERIFY(!observed_cancelled);
+            QCOMPARE(last.phase, walletsigning::ApprovalPhase::Closed);
+            QVERIFY(!last.publishable);
+        }
+
+        if (mode != 5) {
+            snapshots.clear();
+            QVERIFY(approval->close());
+            commands.drain();
+        }
     }
 };
 BITCOINQML_REGISTER_QT_TEST(WalletSendTests)

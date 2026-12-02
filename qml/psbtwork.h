@@ -60,6 +60,18 @@ struct Request {
     std::optional<SecureString> passphrase; // Native/test callers only.
     secretinput::Captured captured_passphrase;
 };
+struct ExternalSignPrep {
+    bool has_early_result{false};
+    Result early_result{};
+    PartiallySignedTransaction candidate{CMutableTransaction{}, 2};
+    Request request;
+};
+ExternalSignPrep PrepareExternalSign(interfaces::Wallet* wallet, Request request, const Context& context);
+Result FinalizeExternalSign(interfaces::Wallet* wallet, Request request,
+                            PartiallySignedTransaction candidate,
+                            std::optional<common::PSBTError> sign_error,
+                            bool signer_threw,
+                            const Context& context);
 Result Execute(interfaces::Wallet* wallet, Request request, const Context& context);
 QString LocalFilePath(const QString& path);
 // Narrow Native I/O callback. LoadFile keeps the default QFile on the worker stack

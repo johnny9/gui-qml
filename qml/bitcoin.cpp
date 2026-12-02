@@ -132,6 +132,7 @@
 #include <qml/models/transactionreviewmodel.h>
 #include <qml/models/fileexportoperation.h>
 #include <qml/walletcontroller.h>
+#include <qml/walletsigning.h>
 #endif
 
 #include <algorithm>
@@ -1400,12 +1401,15 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             wallet_services.executor = &executor;
             wallet_services.post = ui_post;
             const auto wallet_cleanup = std::make_shared<execution::SerialQueue>(executor.makeUtilityStrand());
-            wallet_services.make_wallet_services = [&executor, wallet_cleanup](bool) {
+            const auto external_signer = walletsigning::MakeCoreExternalSigner(*node, gArgs);
+            wallet_services.make_wallet_services = [&executor, wallet_cleanup, external_signer](bool) {
                 WalletModel::Services services;
                 services.core = std::make_shared<execution::SerialQueue>(executor.makeWalletStrand());
                 services.outcomes = std::make_shared<execution::SerialQueue>(executor.makeControlStrand());
                 services.cleanup = wallet_cleanup;
                 services.native_cleanup = std::make_shared<execution::SerialQueue>(executor.makeCleanupStrand());
+                services.signer = std::make_shared<execution::SerialQueue>(executor.makeSignerStrand());
+                services.external_signer = external_signer;
                 return services;
             };
             wallet_controller = std::make_unique<WalletController>(*node, walletopening::ChainPreferences(*chain),
@@ -1667,7 +1671,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         if (wallet_controller) {
             QObject::connect(wallet_controller->creation(), &WalletCreationController::signersChanged, &options_model,
                 [&options_model, creation = wallet_controller->creation()] { options_model.setSignerDiscoveryModel(creation->signers()); });
-            options_model.setSignerDiscoveryModel(wallet_controller->creation()->signers());
+            options_model.setSignerDiscoveryModel(wallet_controller->creation()->ensureSigners());
         }
         if (wallet_list_model) {
             wallet_list_model->setDisplayUnit(options_model.displayUnit());

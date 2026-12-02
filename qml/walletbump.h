@@ -6,6 +6,7 @@
 #define BITCOIN_QML_WALLETBUMP_H
 
 #include <interfaces/wallet.h>
+#include <psbt.h>
 #include <qml/secretinput.h>
 #include <qml/psbtpolicy.h>
 #include <primitives/transaction.h>
@@ -27,7 +28,7 @@ struct Prepared {
     unsigned int target_blocks{0};
     QString old_txid;
 };
-enum class Error { None, Invalid, InvalidId, Ineligible, Unavailable, Create, NeedsUnlock, IncorrectPassphrase, Sign, Changed, InvalidSignature, Policy, RelockFailed, Commit, Uncertain };
+enum class Error { None, Invalid, InvalidId, Ineligible, Unavailable, Create, NeedsUnlock, IncorrectPassphrase, Sign, SignerNotFound, Cancelled, Changed, InvalidSignature, Policy, RelockFailed, Commit, Uncertain };
 enum class Record { Unknown, NotFound, Recorded };
 enum class Submission { Unknown, Mempool, Confirmed, NotInMempool, Conflicted, Abandoned };
 enum class Relay { Unknown };
@@ -51,8 +52,16 @@ struct Services {
     // the authoritative wallet commit check.
     psbtpolicy::Read policy_read;
 };
+struct ExternalSignPrep {
+    bool has_early_result{false};
+    Commit early_result{};
+    PartiallySignedTransaction psbt{CMutableTransaction{}, 2};
+};
 Preparation Prepare(interfaces::Wallet& wallet, const QString& txid, unsigned int target,
                     std::shared_ptr<Prepared> review);
+ExternalSignPrep PrepareExternalSign(interfaces::Wallet& wallet, const Prepared& review);
+Commit FinalizeAndCommitExternal(interfaces::Wallet& wallet, const Prepared& review,
+                                 PartiallySignedTransaction signed_psbt, const Services& services = {});
 Commit Execute(interfaces::Wallet& wallet, const Prepared& review, std::optional<SecureString> passphrase,
                secretinput::Captured captured = {}, const Services& services = {});
 Commit ObserveOutcome(interfaces::Wallet& wallet, const Commit& original);

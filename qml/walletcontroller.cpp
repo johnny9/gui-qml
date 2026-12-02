@@ -538,6 +538,7 @@ WalletController::Services StandaloneControllerServices()
         wallet.outcomes = std::make_shared<execution::SerialQueue>(executor->makeControlStrand());
         wallet.cleanup = cleanup;
         wallet.native_cleanup = std::make_shared<execution::SerialQueue>(executor->makeCleanupStrand());
+        wallet.signer = std::make_shared<execution::SerialQueue>(executor->makeSignerStrand());
         return wallet;
     };
     services.executor = executor.get();

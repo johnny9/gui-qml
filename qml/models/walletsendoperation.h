@@ -83,6 +83,7 @@ public:
     QString signerApprovalError() const override;
     bool signerNotFound() const override;
     void approveSigner() override;
+    void cancelSignerApproval() override;
     FileSaveOperation* fileExportOperation() const override;
     QString reviewError() const override;
 

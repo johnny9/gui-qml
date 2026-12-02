@@ -5,13 +5,13 @@
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 #include <qml/core_settings.h>
 #include <qml/effectivesettings.h>
+#include <qml/walletsigning.h>
 #include <common/args.h>
 #include <common/settings.h>
 #include <interfaces/node.h>
 #include <univalue.h>
 #include <QCoreApplication>
 #include <QCryptographicHash>
-#include <QRegularExpression>
 #include <QSet>
 #include <exception>
 #include <stdexcept>
@@ -31,27 +31,37 @@ QString Command(const common::SettingsValue& value)
     if (value.isStr() && value.get_str().size() > 131072) return QString(32769, QChar::ReplacementCharacter);
     return QString::fromStdString(SettingToString(value).value_or(""));
 }
-std::vector<Device> Enumerate(interfaces::Node& node, const Configuration& config)
+
+std::vector<Device> EnumerateWithRunner(const Configuration& config,
+                                        const std::shared_ptr<walletsigning::CancelToken>& cancel)
 {
-    // The public RPC exposes the fingerprint omitted by ExternalSigner::getName.
-    UniValue response;
-    try { response = node.executeRpc("enumeratesigners", UniValue{UniValue::VARR}, ""); }
-    catch (const UniValue& error) {
-        const auto& message = error.find_value("message");
-        throw std::runtime_error(message.isStr() ? message.get_str().substr(0, 4096) : "The signer RPC failed.");
+    const walletsigning::EnumerateResult enumerated = walletsigning::EnumerateSigners(
+        config.command.toStdString(), cancel);
+    if (!enumerated.ok) {
+        const std::string detail = enumerated.error.empty()
+            ? std::string{"The signer check failed."}
+            : enumerated.error.substr(0, 4096);
+        if (enumerated.invalid_response) {
+            throw std::invalid_argument(detail);
+        }
+        throw std::runtime_error(detail);
     }
-    const auto& signers = response.find_value("signers");
-    if (!signers.isArray() || signers.size() > 16) throw std::length_error("The signer response exceeds the device limit or is not an array.");
+    if (enumerated.signers.size() > 16) {
+        throw std::length_error("The signer response exceeds the device limit or is not an array.");
+    }
     std::vector<Device> devices;
+    devices.reserve(enumerated.signers.size());
     QSet<QString> seen;
-    for (const auto& value : signers.getValues()) {
-        const auto& fp = value.find_value("fingerprint"); const auto& name = value.find_value("name");
-        if (!fp.isStr() || !name.isStr() || fp.get_str().size() != 8 || name.get_str().size() > 4096) throw std::invalid_argument("The signer returned an invalid fingerprint or name.");
-        const auto fingerprint = QString::fromStdString(fp.get_str()).toLower();
-        static const QRegularExpression hex{QStringLiteral("^[0-9a-f]{8}$")};
-        if (!hex.match(fingerprint).hasMatch() || seen.contains(fingerprint)) throw std::invalid_argument("The signer response contains an invalid or duplicate fingerprint.");
+    for (const auto& signer : enumerated.signers) {
+        if (!walletsigning::IsValidFingerprint(signer.fingerprint) || signer.name.size() > 4096) {
+            throw std::invalid_argument("The signer returned an invalid fingerprint or name.");
+        }
+        const auto fingerprint = QString::fromStdString(signer.fingerprint).toLower();
+        if (seen.contains(fingerprint)) {
+            throw std::invalid_argument("The signer response contains an invalid or duplicate fingerprint.");
+        }
         seen.insert(fingerprint);
-        devices.push_back({config.id + QLatin1Char(':') + fingerprint, QString::fromStdString(name.get_str()), fingerprint, true});
+        devices.emplace_back(Device{config.id + QLatin1Char(':') + fingerprint, QString::fromStdString(signer.name), fingerprint, true});
     }
     return devices;
 }
@@ -59,19 +69,23 @@ std::vector<Device> Enumerate(interfaces::Node& node, const Configuration& confi
 Callbacks PersistentCallbacks(interfaces::Node& node)
 {
     Callbacks callbacks;
+#ifndef ENABLE_EXTERNAL_SIGNER
+    callbacks.available = false;
+#endif
+    auto cancel = std::make_shared<walletsigning::CancelToken>();
     callbacks.configuration = [&node] {
         if (node.isSettingIgnored("signer")) return Config({}, false, QStringLiteral("UnavailableCommandLine"));
         return Config(Command(node.getPersistentSetting("signer")), true, QStringLiteral("Persistent"));
     };
-    callbacks.enumerate = [&node](const Configuration& config) { return Enumerate(node, config); };
+    callbacks.enumerate = [cancel](const Configuration& config) {
+        return EnumerateWithRunner(config, cancel);
+    };
+    callbacks.cancel = [cancel] { cancel->cancel(); };
     return callbacks;
 }
 Callbacks PublicCallbacks(interfaces::Node& node, ArgsManager& args)
 {
     auto callbacks = PersistentCallbacks(node);
-#ifndef ENABLE_EXTERNAL_SIGNER
-    callbacks.available = false;
-#endif
     callbacks.configuration = [&node, &args] {
         const auto value = QmlCoreSettings::DisplaySettingValue(node, args, QStringLiteral("signer"));
         const bool editable = QmlCoreSettings::CanEditCoreSetting(args, QStringLiteral("signer"));

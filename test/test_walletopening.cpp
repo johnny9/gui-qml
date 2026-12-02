@@ -2064,6 +2064,147 @@ private Q_SLOTS:
         QVERIFY(u && u->busy && u->busy->kind == walletopening::BusyKind::None);
     }
 
+    void runExternalSignOrchestratesBusyCancelExceptionAndDeliveryFailure()
+    {
+        const auto make_psbt = [] { return std::make_shared<PartiallySignedTransaction>(CMutableTransaction{}, 0); };
+
+        // Session without an external signer reports false and refuses runExternalSign.
+        {
+            Fixture plain;
+            plain.start();
+            QVERIFY(!plain.session->hasExternalSigner());
+            auto action = plain.session->startAction();
+            QVERIFY(action);
+            QVERIFY(!plain.session->runExternalSign(
+                action, make_psbt(), {},
+                [](walletsigning::ExternalSignResult, bool) { QFAIL("unexpected callback"); }));
+        }
+
+        ManualScheduler commands, cleanup_queue;
+        auto closed = std::make_shared<std::atomic_bool>(false);
+        walletsigning::ExternalSignFn signer_behavior;
+        int signer_calls{0};
+        auto session = std::make_shared<walletopening::Session>(
+            closed, [] {}, walletopening::Session::Preferences{},
+            std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor(),
+                [&](const PartiallySignedTransaction& psbt, const std::shared_ptr<walletsigning::CancelToken>& cancel) {
+                    ++signer_calls;
+                    return signer_behavior(psbt, cancel);
+                }));
+        const auto cleanup = qScopeGuard([&] { session->stop(false, {}); commands.drain(); cleanup_queue.drain(); });
+        auto native = std::make_shared<Wallet>();
+        QVERIFY(session->start(native));
+        commands.drain();
+        (void)session->take();
+        QVERIFY(session->hasExternalSigner());
+
+        // Null action or null PSBT rejected without entering busy state.
+        auto action = session->startAction();
+        QVERIFY(action);
+        QVERIFY(!session->runExternalSign(nullptr, make_psbt(), {}, {}));
+        QVERIFY(!session->runExternalSign(action, nullptr, {}, {}));
+        QVERIFY(!session->isBusy());
+
+        // 1. Happy path: busy held on Domain::Signer, cleared BEFORE on_complete on Domain::Control.
+        bool busy_during_signer{false}, on_wallet_strand_during_signer{true};
+        bool complete_called{false}, busy_in_complete{true}, complete_threw{true};
+        walletsigning::ExternalSignStatus complete_status{walletsigning::ExternalSignStatus::Failed};
+        signer_behavior = [&](const PartiallySignedTransaction&, const std::shared_ptr<walletsigning::CancelToken>&) {
+            busy_during_signer = session->isBusy() && session->busyKind() == walletopening::BusyKind::WaitingForSigner;
+            on_wallet_strand_during_signer = session->isOnWalletStrand();
+            walletsigning::ExternalSignResult res;
+            res.status = walletsigning::ExternalSignStatus::Ok;
+            res.psbt = PartiallySignedTransaction(CMutableTransaction{}, 0);
+            return res;
+        };
+        QVERIFY(session->runExternalSign(action, make_psbt(), {},
+            [&](walletsigning::ExternalSignResult res, bool threw) {
+                complete_called = true;
+                busy_in_complete = session->isBusy();
+                complete_threw = threw;
+                complete_status = res.status;
+            }));
+        QVERIFY(session->isBusy());
+        QCOMPARE(session->busyKind(), walletopening::BusyKind::WaitingForSigner);
+        QVERIFY(commands.step(Domain::Signer));
+        QVERIFY(busy_during_signer);
+        QVERIFY(!on_wallet_strand_during_signer);
+        QVERIFY(session->isBusy()); // still held until Control delivers completion
+        QVERIFY(commands.step(Domain::Control));
+        QVERIFY(complete_called);
+        QVERIFY(!busy_in_complete);
+        QVERIFY(!complete_threw);
+        QCOMPARE(complete_status, walletsigning::ExternalSignStatus::Ok);
+        QCOMPARE(signer_calls, 1);
+
+        // 2. Pre-cancelled token skips signer callback and delivers Cancelled.
+        auto pre_cancel = std::make_shared<walletsigning::CancelToken>();
+        pre_cancel->cancel();
+        complete_called = false;
+        complete_threw = true;
+        complete_status = walletsigning::ExternalSignStatus::Failed;
+        QVERIFY(session->runExternalSign(action, make_psbt(), pre_cancel,
+            [&](walletsigning::ExternalSignResult res, bool threw) {
+                complete_called = true;
+                complete_threw = threw;
+                complete_status = res.status;
+            }));
+        commands.drain();
+        QVERIFY(complete_called);
+        QVERIFY(!complete_threw);
+        QCOMPARE(complete_status, walletsigning::ExternalSignStatus::Cancelled);
+        QCOMPARE(signer_calls, 1);
+        QVERIFY(!session->isBusy());
+
+        // 3. Throwing signer delivers Failed with threw=true and releases busy hold.
+        signer_behavior = [](const PartiallySignedTransaction&, const std::shared_ptr<walletsigning::CancelToken>&)
+            -> walletsigning::ExternalSignResult { throw std::runtime_error("signer boom"); };
+        complete_called = false;
+        complete_threw = false;
+        complete_status = walletsigning::ExternalSignStatus::Ok;
+        QVERIFY(session->runExternalSign(action, make_psbt(), {},
+            [&](walletsigning::ExternalSignResult res, bool threw) {
+                complete_called = true;
+                complete_threw = threw;
+                complete_status = res.status;
+            }));
+        commands.drain();
+        QVERIFY(complete_called);
+        QVERIFY(complete_threw);
+        QCOMPARE(complete_status, walletsigning::ExternalSignStatus::Failed);
+        QVERIFY(!session->isBusy());
+
+        // 4. Control delivery failure clears busy hold BEFORE invoking on_delivery_failed.
+        signer_behavior = [&](const PartiallySignedTransaction&, const std::shared_ptr<walletsigning::CancelToken>&) {
+            commands.rejectNext(Domain::Control);
+            return walletsigning::ExternalSignResult{
+                walletsigning::ExternalSignStatus::Ok, PartiallySignedTransaction(CMutableTransaction{}, 0), {}};
+        };
+        bool delivery_failed_called{false}, busy_in_delivery_failed{true};
+        complete_called = false;
+        QVERIFY(session->runExternalSign(action, make_psbt(), {},
+            [&](walletsigning::ExternalSignResult, bool) { complete_called = true; },
+            [&] {
+                delivery_failed_called = true;
+                busy_in_delivery_failed = session->isBusy();
+            }));
+        commands.drain();
+        QVERIFY(!complete_called);
+        QVERIFY(delivery_failed_called);
+        QVERIFY(!busy_in_delivery_failed);
+        QVERIFY(!session->isBusy());
+
+        // 5. Signer strand post rejection returns false and immediately clears busy hold.
+        commands.rejectNext(Domain::Signer);
+        QVERIFY(!session->runExternalSign(action, make_psbt(), {},
+            [](walletsigning::ExternalSignResult, bool) { QFAIL("unexpected complete"); },
+            [] { QFAIL("unexpected delivery_failed"); }));
+        QVERIFY(!session->isBusy());
+
+        action.reset();
+    }
+
     void runCancelableRescanForwardsProgressSurvivesResetAndPerformInvalidatesSnapshot()
     {
         struct RescanHistoryWallet final : Wallet {

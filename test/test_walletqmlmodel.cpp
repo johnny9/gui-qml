@@ -9025,9 +9025,11 @@ void WalletQmlModelTests::signerSubstitutionIsRejected()
     QFETCH(bool, direct_send);
     QFETCH(bool, draft);
     const auto reviewed = signerfixture::Review();
-    auto [wallet, model] = MakeConfiguredPasswordWalletModel([reviewed](FakePasswordWallet& original) {
-        original.private_keys_disabled = true;
-        original.external_signer = true;
+    auto [wallet, model] = MakeConfiguredPasswordWalletModel([reviewed, direct_send](FakePasswordWallet& original) {
+        // Direct PSBT send is local-key signing; external-signer wallets must route
+        // through the three-phase approval path (!direct_send) off cs_wallet.
+        original.private_keys_disabled = !direct_send;
+        original.external_signer = !direct_send;
         original.balance = COIN;
         original.encrypted = false;
         original.locked = false;

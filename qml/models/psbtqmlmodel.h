@@ -44,8 +44,8 @@ public:
     void configureSession(std::shared_ptr<walletopening::Session> opening, psbtfee::Services services);
     void setFeeServices(psbtfee::Services services);
     void setNode(interfaces::Node* node);
-    void close();
-    void detachWallet();
+    void close(bool cancel_active = true);
+    void detachWallet(bool cancel_active = true);
     bool loaded() const { return bool(m_snapshot && m_snapshot->document); }
     QString status() const { return m_status; }
     QString error() const;
@@ -76,6 +76,7 @@ public:
     quint64 requestCopyToClipboard();
     void requestSummaryWindow(int offset, int count = 128);
     Q_INVOKABLE void clear();
+    Q_INVOKABLE void cancelSigning();
     void sign() { requestSign(); }
     void broadcast() { requestBroadcast(); }
     void refreshState(const QString& status_override = {});
@@ -130,6 +131,7 @@ private:
     interfaces::Node* m_node{nullptr};
     bool m_wallet_expected{false}, m_closed{false};
     std::shared_ptr<Operation> m_active;
+    std::shared_ptr<walletsigning::CancelToken> m_active_cancel;
     std::shared_ptr<void> m_active_hold, m_snapshot_hold, m_quarantine_hold;
     std::shared_ptr<const PartiallySignedTransaction> m_quarantined_document;
     quint64 m_quarantined_operation{0}, m_quarantined_generation{0};

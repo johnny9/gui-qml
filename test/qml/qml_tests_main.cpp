@@ -1763,6 +1763,7 @@ class MockWalletQmlModel : public QObject
     Q_PROPERTY(bool busy MEMBER m_busy NOTIFY busyChanged)
     Q_PROPERTY(int busyKind MEMBER m_busy_kind NOTIFY busyChanged)
     Q_PROPERTY(QString busyReason MEMBER m_busy_reason NOTIFY busyChanged)
+    Q_PROPERTY(int cancelExternalSignerApprovalCalls READ cancelExternalSignerApprovalCalls NOTIFY signerApprovalChanged)
     Q_PROPERTY(bool capabilitiesKnown MEMBER m_capabilities_known NOTIFY walletInfoChanged)
     Q_PROPERTY(MockWalletClosePrompt* closePrompt MEMBER m_close_prompt NOTIFY closePromptChanged)
     Q_PROPERTY(QString balance MEMBER m_balance NOTIFY balanceChanged)
@@ -2461,6 +2462,17 @@ public:
         Q_EMIT lastSavedPsbtPathChanged();
         return {};
     }
+    Q_INVOKABLE void cancelExternalSignerApproval()
+    {
+        ++m_cancel_external_signer_approval_calls;
+        if (m_approval_state == ApprovalWaiting) {
+            m_approval_state = ApprovalInitial;
+            m_approval_error.clear();
+            m_approval_signer_not_found = false;
+        }
+        Q_EMIT signerApprovalChanged();
+    }
+    int cancelExternalSignerApprovalCalls() const { return m_cancel_external_signer_approval_calls; }
     Q_INVOKABLE void discardCurrentTransaction()
     {
         ++m_review_revision;++m_discard_current_transaction_calls;
@@ -2590,6 +2602,7 @@ private:
     bool m_busy{false};
     int m_busy_kind{0};
     QString m_busy_reason;
+    int m_cancel_external_signer_approval_calls{0};
     bool m_send_transaction_result{true};
     bool m_is_encrypted{false};
     bool m_is_locked{false};
@@ -2816,6 +2829,7 @@ public:
     QString signerApprovalError() const override { return m_wallet ? m_wallet->m_approval_error : QString{}; }
     bool signerNotFound() const override { return m_wallet && m_wallet->m_approval_signer_not_found; }
     void approveSigner() override { if (m_wallet) m_wallet->approveExternalSignerTransaction(); }
+    void cancelSignerApproval() override { if (m_wallet) m_wallet->cancelExternalSignerApproval(); }
     FileSaveOperation* fileExportOperation() const override { return m_wallet ? m_wallet->fileExportOperation() : nullptr; }
     QString reviewError() const override { return m_wallet ? m_wallet->transactionError() : QString{}; }
 
@@ -6211,11 +6225,14 @@ class MockFeeBumps : public FeeBumpInterface
 {
     Q_OBJECT
     Q_PROPERTY(QString refusalMessage MEMBER m_refusal_message NOTIFY refusalMessageChanged)
+    Q_PROPERTY(int cancelSigningCalls READ cancelSigningCalls NOTIFY cancelSigningCallsChanged)
 public:
     explicit MockFeeBumps(QObject* parent) : FeeBumpInterface(parent) {}
     std::function<bool()> walletAvailable;
     void setOperation(MockBumpTransactionModel* operation) { m_operation = operation; }
     bool available() const override { return !walletAvailable || walletAvailable(); }
+    int cancelSigningCalls() const { return m_cancel_signing_calls; }
+    void cancelSigning(FeeBumpOperation* = nullptr) override { ++m_cancel_signing_calls; Q_EMIT cancelSigningCallsChanged(); }
     FeeBumpOperation* openFeeBump(const QString& txid, unsigned target_blocks) override
     {
         if (!available() || !m_operation) return nullptr;
@@ -6230,10 +6247,12 @@ public:
     }
 Q_SIGNALS:
     void refusalMessageChanged();
+    void cancelSigningCallsChanged();
 private:
     QPointer<MockBumpTransactionModel> m_operation;
     bool m_presented{false};
     QString m_refusal_message;
+    int m_cancel_signing_calls{0};
 };
 
 FeeBumpInterface* MockWalletQmlModel::feeBumps()

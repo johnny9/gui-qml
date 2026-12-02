@@ -4,10 +4,12 @@
 
 #include <qml/models/bumptransactionmodel.h>
 #include <qml/bitcoinunits.h>
+#include <qml/executor.h>
 #include <qml/guithread.h>
 #include <qml/retainedvalue.h>
 #include <qml/secretinput.h>
 #include <QPointer>
+#include <variant>
 
 namespace {
 QString ErrorMessage(walletbump::Error error)
@@ -22,6 +24,8 @@ QString ErrorMessage(walletbump::Error error)
     case walletbump::Error::NeedsUnlock: return BumpTransactionModel::tr("Enter your wallet password to update this transaction.");
     case walletbump::Error::IncorrectPassphrase: return BumpTransactionModel::tr("The wallet password you entered was incorrect.");
     case walletbump::Error::Sign: return BumpTransactionModel::tr("Failed to sign transaction.");
+    case walletbump::Error::SignerNotFound: return BumpTransactionModel::tr("External signer not found. Connect one device and try again.");
+    case walletbump::Error::Cancelled: return BumpTransactionModel::tr("External signer approval was cancelled.");
     case walletbump::Error::Changed: return BumpTransactionModel::tr("Signer changed the reviewed replacement transaction.");
     case walletbump::Error::InvalidSignature: return BumpTransactionModel::tr("The replacement transaction has invalid or unverified signatures.");
     case walletbump::Error::Policy: return BumpTransactionModel::tr("The reviewed replacement no longer meets current node policy. Prepare it again before confirming.");
@@ -64,9 +68,17 @@ BumpTransactionModel::State BumpTransactionModel::ProjectState(transactionattemp
     }
     return Uncertain;
 }
-void BumpTransactionModel::close()
+void BumpTransactionModel::cancelSigning()
+{
+    if (m_active_cancel) m_active_cancel->cancel();
+}
+void BumpTransactionModel::close(bool cancel_active)
 {
     m_closed = true; m_state = Closed;
+    if (m_active_cancel) {
+        if (cancel_active) m_active_cancel->cancel();
+        m_active_cancel.reset();
+    }
     if (m_attempt_owner) m_attempt_owner->close({});
     m_attempt_owner.reset(); m_prepare_operation.reset(); m_commit_operation.reset(); m_review.reset();
     m_attempt_snapshot = {};
@@ -286,8 +298,9 @@ quint64 BumpTransactionModel::confirm(std::optional<SecureString> passphrase, se
     const auto current_state = attemptInfo();
     const auto review = m_review;
     const auto bump_services = m_bump_services;
+    auto sign_cancel = std::make_shared<walletsigning::CancelToken>();
     const auto submitted = owner->advance(attempt_id, current_state, expected, transactionattempt::Phase::Submitting,
-        [owner, opening = m_opening, action, operation, review, secret, captured, bump_services, attempt_id,
+        [owner, opening = m_opening, action, operation, review, secret, captured, bump_services, sign_cancel, attempt_id,
          current_state, observer, post = m_post, attempt, revision](transactionattempt::Result transition) mutable {
             if (transition.transition != transactionattempt::Transition::Accepted) {
                 post([observer, snapshot = std::move(transition.snapshot), attempt, revision] () mutable {
@@ -295,7 +308,79 @@ quint64 BumpTransactionModel::confirm(std::optional<SecureString> passphrase, se
                 });
                 return;
             }
-            const auto started = operation->startWith([opening, action, review, secret, captured, bump_services](auto done, auto failed) {
+            const auto started = operation->startWith([opening, action, review, secret, captured, bump_services, sign_cancel](auto done, auto failed) {
+                if (opening->hasExternalSigner()) {
+                    return opening->perform(action,
+                        [review, secret, captured, bump_services](interfaces::Wallet& wallet) -> std::variant<walletbump::Commit, walletbump::ExternalSignPrep> {
+                            if (wallet.hasExternalSigner()) {
+                                return walletbump::PrepareExternalSign(wallet, *review);
+                            }
+                            return walletbump::Execute(wallet, *review, std::move(*secret), captured, bump_services);
+                        },
+                        [opening, action, review, bump_services, sign_cancel, done, failed](std::variant<walletbump::Commit, walletbump::ExternalSignPrep> step1) mutable {
+                            if (auto* direct = std::get_if<walletbump::Commit>(&step1)) {
+                                done(std::move(*direct));
+                                return;
+                            }
+                            auto& prep = std::get<walletbump::ExternalSignPrep>(step1);
+                            if (prep.has_early_result) {
+                                done(std::move(prep.early_result));
+                                return;
+                            }
+                            if (sign_cancel->cancelled()) {
+                                walletbump::Commit c; c.original = review->original; c.error = walletbump::Error::Cancelled;
+                                done(std::move(c));
+                                return;
+                            }
+                            auto unsigned_psbt = std::make_shared<PartiallySignedTransaction>(std::move(prep.psbt));
+                            auto fail_phase2 = [review, sign_cancel, done]() mutable {
+                                walletbump::Commit c;
+                                c.original = review->original;
+                                c.error = sign_cancel->cancelled() ? walletbump::Error::Cancelled : walletbump::Error::Sign;
+                                done(std::move(c));
+                            };
+                            const bool posted = opening->runExternalSign(
+                                action, std::move(unsigned_psbt), sign_cancel,
+                                [opening, action, review, bump_services, done, failed](walletsigning::ExternalSignResult signed_res, bool threw) mutable {
+                                    if (signed_res.status == walletsigning::ExternalSignStatus::Cancelled) {
+                                        walletbump::Commit c; c.original = review->original; c.error = walletbump::Error::Cancelled;
+                                        done(std::move(c));
+                                        return;
+                                    }
+                                    if (threw) {
+                                        walletbump::Commit c; c.original = review->original; c.error = walletbump::Error::Uncertain;
+                                        done(std::move(c));
+                                        return;
+                                    }
+                                    if (signed_res.status == walletsigning::ExternalSignStatus::NotFound) {
+                                        walletbump::Commit c; c.original = review->original; c.error = walletbump::Error::SignerNotFound;
+                                        done(std::move(c));
+                                        return;
+                                    }
+                                    if (signed_res.status == walletsigning::ExternalSignStatus::ChangedTx) {
+                                        walletbump::Commit c; c.original = review->original; c.error = walletbump::Error::Changed;
+                                        done(std::move(c));
+                                        return;
+                                    }
+                                    if (signed_res.status != walletsigning::ExternalSignStatus::Ok || !signed_res.psbt) {
+                                        walletbump::Commit c; c.original = review->original; c.error = walletbump::Error::Sign;
+                                        done(std::move(c));
+                                        return;
+                                    }
+                                    auto signed_doc = std::make_shared<PartiallySignedTransaction>(std::move(*signed_res.psbt));
+                                    const auto phase3 = opening->perform(action,
+                                        [review, signed_doc, bump_services](interfaces::Wallet& wallet) {
+                                            return walletbump::FinalizeAndCommitExternal(wallet, *review, std::move(*signed_doc), bump_services);
+                                        }, done, failed);
+                                    if (!phase3) {
+                                        walletbump::Commit c; c.original = review->original; c.error = walletbump::Error::Sign;
+                                        done(std::move(c));
+                                    }
+                                },
+                                fail_phase2);
+                            if (!posted) fail_phase2();
+                        }, failed);
+                }
                 return opening->perform(action,
                     [review, secret, captured, bump_services](interfaces::Wallet& wallet) {
                         return walletbump::Execute(wallet, *review, std::move(*secret), captured, bump_services);
@@ -314,6 +399,7 @@ quint64 BumpTransactionModel::confirm(std::optional<SecureString> passphrase, se
             if (!failed) post([observer, attempt, revision] {
                 if (observer && observer->m_attempt_id == attempt && observer->m_view_revision == revision) {
                     observer->m_committing = false;
+                    observer->m_active_cancel.reset();
                     observer->m_error = BumpTransactionModel::tr("The fee increase could not be sent. Try again.");
                     observer->m_state = Failed;
                     observer->publish();
@@ -322,6 +408,7 @@ quint64 BumpTransactionModel::confirm(std::optional<SecureString> passphrase, se
         });
     if (!submitted) { m_error = tr("The fee increase could not be sent. Try again."); publish(); return 0; }
     m_commit_id = commit;
+    m_active_cancel = std::move(sign_cancel);
     m_commit_operation = std::move(operation); m_committing = true;
     m_needs_unlock = false; m_error.clear(); m_unlock_error.clear(); m_state = Committing;
     publish(); return commit;
@@ -331,6 +418,7 @@ void BumpTransactionModel::publishCommit(quint64 attempt, quint64 commit)
     if (!m_committing || attempt != m_attempt_id || commit != m_commit_id || !m_commit_operation) return;
     const auto result = m_commit_operation->result();
     if (!result) return;
+    m_active_cancel.reset();
     if (m_closed) return;
     auto value = result->value.value_or(walletbump::Commit{});
     if (result->error) value.error = walletbump::Error::Uncertain;

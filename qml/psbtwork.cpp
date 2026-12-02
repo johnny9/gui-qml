@@ -351,6 +351,141 @@ Broadcast NodeBroadcast(interfaces::Node* node)
     };
 }
 
+namespace {
+bool FinalizeSignedCandidate(Request& request,
+                             PartiallySignedTransaction candidate,
+                             size_t signed_inputs,
+                             std::optional<common::PSBTError> sign_error,
+                             bool signer_threw,
+                             Result& result)
+{
+    const auto original = request.document->GetUnsignedTx(), returned = candidate.GetUnsignedTx();
+    if (!original || !returned || !MatchesUnsignedTransaction(*original, *returned)) {
+        result.code = Error::Changed;
+        result.error = Tr("The reviewed transaction changed after review.");
+        return false;
+    }
+    if (!psbtfee::MatchesReview(candidate, *request.proof, request.approved_fee)) {
+        result.code = Error::Fee;
+        result.error = Tr("The transaction fee changed after review.");
+        return false;
+    }
+    const bool complete = FinalizePSBT(candidate);
+    if (!psbtsignatures::VerifyFinalizedInputs(candidate, complete)) {
+        result.code = Error::Invalid;
+        result.error = Tr("The signer returned invalid signatures for the reviewed transaction.");
+        return false;
+    }
+    result.signature_status = complete ? psbtsignatures::Status::Valid
+        : psbtsignatures::VerifyContributions(*request.document, candidate);
+    if (result.signature_status != psbtsignatures::Status::Valid) {
+        result.code = result.signature_status == psbtsignatures::Status::Invalid ? Error::Invalid
+            : signer_threw ? Error::Uncertain : Error::UnverifiedSignatures;
+        result.error = result.signature_status == psbtsignatures::Status::Invalid
+            ? Tr("The signer returned invalid signatures for the reviewed transaction.")
+            : Tr("The signer returned a PSBT that cannot be verified yet. The original PSBT is unchanged; export the result to check it elsewhere.");
+        if (result.signature_status == psbtsignatures::Status::Unknown)
+            result.quarantined_document = std::make_shared<const PartiallySignedTransaction>(std::move(candidate));
+        return false;
+    }
+    request.document = std::make_shared<const PartiallySignedTransaction>(std::move(candidate));
+    // Retain legitimate partial signatures even when the signer reports
+    // an error or a later UI read fails. Never attach changed
+    // unsigned terms or changed authenticated fee metadata.
+    auto retained = std::make_shared<Snapshot>();
+    retained->document = request.document;
+    retained->proof = request.proof;
+    retained->complete = complete;
+    result.snapshot = std::move(retained);
+    if (sign_error) { result.code = Error::Core; result.error = Tr("Could not sign PSBT: %1").arg(ErrorText(*sign_error)); }
+    if (signer_threw) { result.code = Error::Uncertain; result.error = Tr("It is not known what the signer did. Check the PSBT before trying again."); }
+    request.status = complete ? Tr("PSBT signed. Transaction is ready for broadcast.")
+        : signed_inputs ? Tr("Signed %n input(s). More signatures are still required.", nullptr, signed_inputs)
+        : Tr("This wallet could not add any signatures to the PSBT.");
+    return true;
+}
+bool InputGainedSignature(const PSBTInput& before, const PSBTInput& after)
+{
+    if (!PSBTInputSigned(before) && PSBTInputSigned(after)) return true;
+    if (before.m_tap_key_sig.empty() && !after.m_tap_key_sig.empty()) return true;
+    for (const auto& entry : after.partial_sigs) {
+        if (!before.partial_sigs.contains(entry.first)) return true;
+    }
+    for (const auto& entry : after.m_tap_script_sigs) {
+        if (!before.m_tap_script_sigs.contains(entry.first)) return true;
+    }
+    for (const auto& entry : after.m_musig2_partial_sigs) {
+        const auto it = before.m_musig2_partial_sigs.find(entry.first);
+        if (it == before.m_musig2_partial_sigs.end()) return true;
+        for (const auto& participant : entry.second) {
+            if (!it->second.contains(participant.first)) return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
+ExternalSignPrep PrepareExternalSign(interfaces::Wallet* wallet, Request request, const Context& context)
+{
+    ExternalSignPrep prep;
+    prep.request = std::move(request);
+    if (prep.request.kind != Kind::Sign || !wallet || !wallet->hasExternalSigner()) {
+        prep.has_early_result = true;
+        prep.early_result.code = Error::Unavailable;
+        prep.early_result.error = Tr("This wallet cannot sign transactions with an external signer.");
+        return prep;
+    }
+    if (!prep.request.document || !prep.request.proof) {
+        prep.has_early_result = true;
+        prep.early_result.code = Error::Unavailable;
+        prep.early_result.error = Tr("No PSBT is loaded.");
+        return prep;
+    }
+    prep.candidate = *prep.request.document;
+    psbtfee::FillMissing(prep.candidate, *prep.request.proof);
+    bool complete{false};
+    try {
+        const auto fill_error = wallet->fillPSBT({.sign = false, .bip32_derivs = true}, nullptr, prep.candidate, complete);
+        if (fill_error || complete) {
+            prep.has_early_result = true;
+            prep.early_result = FinalizeExternalSign(wallet, std::move(prep.request), std::move(prep.candidate), fill_error, false, context);
+        }
+    } catch (...) {
+        prep.has_early_result = true;
+        prep.early_result.code = Error::Uncertain;
+        prep.early_result.error = Tr("It is not known what the signer did. Check the PSBT before trying again.");
+    }
+    return prep;
+}
+
+Result FinalizeExternalSign(interfaces::Wallet* wallet, Request request,
+                            PartiallySignedTransaction candidate,
+                            std::optional<common::PSBTError> sign_error,
+                            bool signer_threw,
+                            const Context& context)
+{
+    Result result;
+    try {
+        size_t signed_inputs{0};
+        if (!sign_error && !signer_threw && request.document &&
+            request.document->inputs.size() == candidate.inputs.size()) {
+            for (size_t i = 0; i < candidate.inputs.size(); ++i) {
+                if (InputGainedSignature(request.document->inputs[i], candidate.inputs[i])) {
+                    ++signed_inputs;
+                }
+            }
+        }
+        if (!FinalizeSignedCandidate(request, std::move(candidate), signed_inputs, sign_error, signer_threw, result)) {
+            return result;
+        }
+        result.snapshot = Inspect(wallet, request.document, request.proof, context, request.status);
+    } catch (...) {
+        result.code = Error::Uncertain;
+        result.error = Tr("It is not known what the signer did. Check the PSBT before trying again.");
+    }
+    return result;
+}
+
 Result Execute(interfaces::Wallet* wallet, Request request, const Context& context)
 {
     Result result; result.path = request.path;
@@ -412,45 +547,9 @@ Result Execute(interfaces::Wallet* wallet, Request request, const Context& conte
             bool signer_threw{false};
             try { sign_error = wallet->fillPSBT({.sign = true, .bip32_derivs = true}, &signed_inputs, candidate, complete); }
             catch (...) { signer_threw = true; }
-            const auto original = request.document->GetUnsignedTx(), returned = candidate.GetUnsignedTx();
-            if (!original || !returned || !MatchesUnsignedTransaction(*original, *returned)) {
-                result.code = Error::Changed; result.error = Tr("The reviewed transaction changed after review."); return finishAfterRelock();
-            }
-            if (!psbtfee::MatchesReview(candidate, *request.proof, request.approved_fee)) {
-                result.code = Error::Fee; result.error = Tr("The transaction fee changed after review."); return finishAfterRelock();
-            }
-            complete = FinalizePSBT(candidate);
-            if (!psbtsignatures::VerifyFinalizedInputs(candidate, complete)) {
-                result.code = Error::Invalid;
-                result.error = Tr("The signer returned invalid signatures for the reviewed transaction.");
+            if (!FinalizeSignedCandidate(request, std::move(candidate), signed_inputs, sign_error, signer_threw, result)) {
                 return finishAfterRelock();
             }
-            result.signature_status = complete ? psbtsignatures::Status::Valid
-                : psbtsignatures::VerifyContributions(*request.document, candidate);
-            if (result.signature_status != psbtsignatures::Status::Valid) {
-                result.code = result.signature_status == psbtsignatures::Status::Invalid ? Error::Invalid
-                    : signer_threw ? Error::Uncertain : Error::UnverifiedSignatures;
-                result.error = result.signature_status == psbtsignatures::Status::Invalid
-                    ? Tr("The signer returned invalid signatures for the reviewed transaction.")
-                    : Tr("The signer returned a PSBT that cannot be verified yet. The original PSBT is unchanged; export the result to check it elsewhere.");
-                if (result.signature_status == psbtsignatures::Status::Unknown)
-                    result.quarantined_document = std::make_shared<const PartiallySignedTransaction>(std::move(candidate));
-                return finishAfterRelock();
-            }
-            request.document = std::make_shared<const PartiallySignedTransaction>(std::move(candidate));
-            // Retain legitimate partial signatures even when the signer reports
-            // an error or a later UI read fails. Never attach changed
-            // unsigned terms or changed authenticated fee metadata.
-            auto retained = std::make_shared<Snapshot>();
-            retained->document = request.document;
-            retained->proof = request.proof;
-            retained->complete = complete;
-            result.snapshot = std::move(retained);
-            if (sign_error) { result.code = Error::Core; result.error = Tr("Could not sign PSBT: %1").arg(ErrorText(*sign_error)); }
-            if (signer_threw) { result.code = Error::Uncertain; result.error = Tr("It is not known what the signer did. Check the PSBT before trying again."); }
-            request.status = complete ? Tr("PSBT signed. Transaction is ready for broadcast.")
-                : signed_inputs ? Tr("Signed %n input(s). More signatures are still required.", nullptr, signed_inputs)
-                : Tr("This wallet could not add any signatures to the PSBT.");
         }
         if (request.kind == Kind::Broadcast) {
             if (!context.broadcast) { result.code = Error::Unavailable; result.error = Tr("The node interface is unavailable."); return finishAfterRelock(); }

@@ -26,7 +26,7 @@ public:
     explicit BumpTransactionModel(QObject* parent = nullptr);
     void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post,
                     walletbump::Services bump_services = {});
-    void close() override;
+    void close(bool cancel_active = true) override;
     void setDisplayUnit(int unit) override;
     void retryUpdates() override;
     State state() const override { return m_state; }
@@ -61,6 +61,7 @@ public:
     bool confirmWithPassphrase(const QString& passphrase) override { return requestConfirmFeeBumpWithPassphrase(passphrase) != 0; }
     bool recheck() override { return requestRecheckFeeBumpOutcome() != 0; }
     void discard() override { reset(); }
+    Q_INVOKABLE void cancelSigning() override;
     // Compatibility methods return start, never completion.
     void prepareFeeBump(const QString& txid, unsigned int target_blocks) { requestPrepareFeeBump(txid, target_blocks); }
     void reset();
@@ -89,6 +90,7 @@ private:
     std::shared_ptr<execution::AsyncCommand<walletbump::Preparation>> m_prepare_operation;
     std::shared_ptr<execution::AsyncCommand<walletbump::Commit>> m_commit_operation;
     std::shared_ptr<execution::AsyncCommand<walletbump::Commit>> m_status_op;
+    std::shared_ptr<walletsigning::CancelToken> m_active_cancel;
     std::optional<walletbump::Commit> m_observed_outcome;
     std::function<void()> m_security_state_changed;
     State m_state{Idle};

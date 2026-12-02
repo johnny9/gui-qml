@@ -23,9 +23,18 @@ QString PathError(const QString& command)
     if (command.contains(QChar{0})) return Text("The signer command contains an invalid character.");
     // Pinned Core splits on spaces/tabs without shell quoting or expansion.
     // Validate the executable Core will actually invoke, including PATH lookup.
+    if (command.startsWith(QLatin1Char('"')) || command.startsWith(QLatin1Char('\''))) {
+        return Text("This Core version does not support a quoted signer executable path.");
+    }
     QString executable = command.section(QRegularExpression{QStringLiteral("[ \\t]")}, 0, 0);
-    if (executable.startsWith(QLatin1Char('"')) || executable.startsWith(QLatin1Char('\''))) return Text("This Core version does not support a quoted signer executable path.");
     if (!executable.contains(QLatin1Char('/')) && !executable.contains(QLatin1Char('\\'))) executable = QStandardPaths::findExecutable(executable);
+    if (command.contains(QLatin1Char(' ')) || command.contains(QLatin1Char('\t'))) {
+        // Reject paths that contain spaces (either an existing path with spaces,
+        // or an unquoted path whose whitespace-split first token is not a file).
+        if (QFileInfo::exists(command) || executable.isEmpty() || !QFileInfo{executable}.isFile()) {
+            return Text("The signer executable path cannot contain spaces.");
+        }
+    }
     if (executable.isEmpty()) return Text("The signer executable was not found in PATH.");
     const QFileInfo info{executable};
     if (!info.exists()) return QCoreApplication::translate("SettingsModel", "The configured signer path does not exist.");

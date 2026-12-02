@@ -64,7 +64,7 @@ public:
     void discard() override { ++discards; if (!m_committed) set(Idle); }
     void setDisplayUnit(int value) override { unit = value; }
     void retryUpdates() override { ++retries; }
-    void close() override { ++closes; }
+    void close(bool = true) override { ++closes; }
 };
 
 struct Wallet {

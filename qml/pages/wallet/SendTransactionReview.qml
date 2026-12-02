@@ -37,7 +37,8 @@ Page {
         || reviewMessage.length > 0 || (wallet && wallet.keySchemeKind === WalletModel.WatchOnly && !canBroadcast)
     readonly property real sidePadding: SizeClass.isCompact(width) ? Theme.space.pageCompact : Theme.space.pageRegular
     readonly property real reviewContentWidth: Math.max(0, Math.min(1100, width - sidePadding * 2))
-    readonly property bool sendBusy: wallet !== null && (wallet.sendBusy || wallet.psbtActionBusy)
+    readonly property bool approvalWaiting: sendController.signerApprovalState === WalletModel.ApprovalWaiting
+    readonly property bool sendBusy: wallet !== null && (wallet.sendBusy || wallet.psbtActionBusy || approvalWaiting)
     property bool sending: false
     readonly property bool savingPsbt: sendController.psbtKind === PsbtOperation.Save
     readonly property string saveStatus: !savingPsbt ? ""
@@ -66,6 +67,23 @@ Page {
         transactionSent(sendController.txid, sendController.submission, sendController.record)
     }
 
+    property bool approvalCancelSent: false
+    onApprovalWaitingChanged: if (approvalWaiting) approvalCancelSent = false
+
+    function cancelSignerApprovalIfWaiting() {
+        if (!root.approvalWaiting || root.approvalCancelSent
+                || ApplicationModels.nodeModel.shutdownRequested) {
+            return
+        }
+        root.approvalCancelSent = true
+        sendController.cancelSignerApproval()
+    }
+
+    function dismissReview() {
+        root.cancelSignerApprovalIfWaiting()
+        root.back()
+    }
+
     onVisibleChanged: {
         if (!visible) {
             reviewEntryPopup.close()
@@ -78,7 +96,7 @@ Page {
 
     // The review is a full-window sheet: Escape goes back like its close button.
     Keys.onEscapePressed: function(event) {
-        if (!root.sending && sendController.canDismiss) root.back()
+        if (!root.sending && sendController.canDismiss) root.dismissReview()
         event.accepted = true
     }
 
@@ -164,7 +182,7 @@ Page {
         closeEnabled: sendController.canDismiss
         closeButtonObjectName: "sendTransactionReviewCloseButton"
         closeButtonSize: CloseButton.Large
-        onCloseClicked: root.back()
+        onCloseClicked: root.dismissReview()
     }
 
     AppFileDialog {
@@ -247,6 +265,13 @@ Page {
                 Layout.fillWidth: true
                 message: root.reviewMessage.length ? root.reviewMessage
                     : qsTr("This wallet does not have the keys to sign this transaction.")
+            }
+
+            WalletBusyBanner {
+                objectName: "sendTransactionReviewBusyBanner"
+                wallet: root.wallet
+                suppressed: root.approvalWaiting
+                Layout.fillWidth: true
             }
 
             FormSection {
@@ -409,9 +434,10 @@ Page {
 
             ExternalSignerReviewActions {
                 id: externalSignerActions
-                enabled: root.detailsReady
+                enabled: root.detailsReady || root.approvalWaiting
                 statusObjectName: "sendTransactionReviewSignerStatus"
                 buttonObjectName: "sendTransactionReviewSignerButton"
+                cancelButtonObjectName: "sendTransactionReviewSignerCancelButton"
                 visible: root.showSend && root.wallet && root.wallet.hasExternalSigner
                 Layout.fillWidth: true
                 approvalState: sendController.signerApprovalState
@@ -421,6 +447,7 @@ Page {
                 canSend: root.canSend
                 onApprovalRequested: sendController.approveSigner()
                 onSendRequested: root.commitSend()
+                onCancelRequested: root.cancelSignerApprovalIfWaiting()
             }
 
             Flow {

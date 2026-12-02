@@ -70,7 +70,7 @@ def pick_unused_port():
         return sock.getsockname()[1]
 
 
-def rpc_call(port, method, params=None, wallet=None):
+def rpc_call(port, method, params=None, wallet=None, timeout=60):
     payload = json.dumps({
         "jsonrpc": "1.0",
         "id": "qml_wallet_test",
@@ -82,20 +82,22 @@ def rpc_call(port, method, params=None, wallet=None):
     if wallet:
         path = f"/wallet/{wallet}"
 
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     credentials = base64.b64encode(f"{RPC_USER}:{RPC_PASS}".encode("utf-8")).decode("ascii")
-    conn.request(
-        "POST",
-        path,
-        body=payload,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Basic {credentials}",
-        },
-    )
-    response = conn.getresponse()
-    body = json.loads(response.read())
-    conn.close()
+    try:
+        conn.request(
+            "POST",
+            path,
+            body=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Basic {credentials}",
+            },
+        )
+        response = conn.getresponse()
+        body = json.loads(response.read())
+    finally:
+        conn.close()
     if body.get("error"):
         raise RuntimeError(body["error"]["message"])
     return body["result"]

@@ -27,6 +27,8 @@ public:
     //! The caller lets go: an attempt before its commit point is discarded,
     //! one past it is kept for the next open of its transaction.
     virtual void release(FeeBumpOperation* attempt) = 0;
+    //! Cancels any in-flight external signing on \p attempt (or all attempts if null).
+    virtual void cancelSigning(FeeBumpOperation* attempt = nullptr) { Q_UNUSED(attempt); }
 protected:
     using WalletAvailabilityInterface::WalletAvailabilityInterface;
 };

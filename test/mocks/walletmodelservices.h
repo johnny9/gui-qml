@@ -9,13 +9,16 @@
 #include <qml/models/walletmodel.h>
 
 inline WalletModel::SharedWallet WalletWithQueues(walletopening::Source source, execution::Executor& executor,
-                                        walletopening::Session::Preferences preferences = {}, QString name = {})
+                                        walletopening::Session::Preferences preferences = {}, QString name = {},
+                                        walletsigning::ExternalSignFn external_signer = {})
 {
     WalletModel::SharedWallet wallet{std::move(source), std::move(name), std::move(preferences)};
     wallet.services.core = std::make_shared<execution::SerialQueue>(executor.makeWalletStrand());
     wallet.services.outcomes = std::make_shared<execution::SerialQueue>(executor.makeControlStrand());
     wallet.services.cleanup = std::make_shared<execution::SerialQueue>(executor.makeUtilityStrand());
     wallet.services.native_cleanup = std::make_shared<execution::SerialQueue>(executor.makeCleanupStrand());
+    wallet.services.signer = std::make_shared<execution::SerialQueue>(executor.makeSignerStrand());
+    wallet.services.external_signer = std::move(external_signer);
     return wallet;
 }
 

@@ -501,10 +501,14 @@ def open_external_signer_review(gui, destination_address, amount_text):
 
 
 def assert_signer_status(gui, object_name, expected_text):
-    wait_until(
-        lambda: gui.get_text(object_name) == expected_text,
-        description=f"{object_name} text",
-    )
+    try:
+        wait_until(
+            lambda: gui.get_text(object_name) == expected_text,
+            description=f"{object_name} text",
+        )
+    except AssertionError as err:
+        actual = gui.get_text(object_name)
+        raise AssertionError(f"{err} (expected={expected_text!r}, actual={actual!r})") from err
 
 
 def fail_case(case_name, harness, checkpoints, err):
@@ -778,9 +782,127 @@ def substitution_speed_up(args):
     return substitution_journey(args, True)
 
 
+def process_alive(pid):
+    if os.name == "nt":
+        import ctypes
+        SYNCHRONIZE = 0x00100000
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def hold_isolation_journey(args):
+    """Acceptance test (G2 / G5): held external signer must not stall node, other wallets, or unload."""
+    case_name = "signer-hold-isolation"
+    harness = ExternalSignerHarness(case_name, port_offset=96)
+    checkpoints = CheckpointRecorder(case_name, False, None)
+    hold_entered = os.path.join(harness.tmpdir, "signer-hold-entered.json")
+    hold_release = os.path.join(harness.tmpdir, "signer-hold-release")
+    try:
+        signer = create_exact_signer(harness)
+        harness.start_gui(cwd=harness.tmpdir)
+        harness.finish_onboarding()
+        wait_for_rpc(harness.gui_rpc_port)
+        configure_external_signer_via_gui(harness, checkpoints, signer)
+        wallet_name = create_and_verify_external_wallet(harness, checkpoints)
+
+        create_wallet(harness.gui_rpc_port, "miner", load_on_startup=False)
+        create_wallet(harness.gui_rpc_port, "wallet_b", load_on_startup=False)
+        setup_mock_wallet(harness.gui_rpc_port)
+
+        miner_addr = rpc_call(harness.gui_rpc_port, "getnewaddress", wallet="miner")
+        wallet_b_addr = rpc_call(harness.gui_rpc_port, "getnewaddress", wallet="wallet_b")
+        prepare_signed_mock_psbt(harness, wallet_name, miner_addr)
+        # Mature coinbase funds in miner so we can pay wallet_b while the signer is held.
+        rpc_call(harness.gui_rpc_port, "generatetoaddress", [101, miner_addr])
+
+        select_wallet(harness.driver, wallet_name)
+        wait_for_wallet_balance(harness.gui_rpc_port, wallet_name)
+        tip_before = rpc_call(harness.gui_rpc_port, "getblockcount")
+
+        open_external_signer_review(harness.driver, miner_addr, "0.50000000")
+        exact_signer_config(
+            harness,
+            mode="hold",
+            hold_entered=hold_entered,
+            hold_release=hold_release,
+            hold_timeout=90,
+        )
+        harness.driver.click("sendTransactionReviewSignerButton")
+
+        wait_until(lambda: os.path.exists(hold_entered), timeout=15, description="held signer subprocess entry")
+        with open(hold_entered, encoding="utf8") as source:
+            signer_pid = json.load(source)["pid"]
+        print(f"[{case_name}] signer subprocess held (pid={signer_pid})")
+
+        # G2: Mine >10 blocks (exceeding Core's validation-signal queue threshold) and fund wallet_b.
+        rpc_call(harness.gui_rpc_port, "sendtoaddress", [wallet_b_addr, 2.0], wallet="miner", timeout=15)
+        rpc_call(harness.gui_rpc_port, "generatetoaddress", [15, miner_addr], timeout=15)
+        expected_tip = tip_before + 15
+        assert rpc_call(harness.gui_rpc_port, "getblockcount", timeout=15) >= expected_tip
+
+        # Node tip must advance in the GUI while the external signer is still held.
+        wait_until(
+            lambda: harness.driver.get_property("blockClock", "nodeModelRef.blockTipHeight") >= expected_tip,
+            timeout=15,
+            description=f"GUI blockTipHeight >= {expected_tip} while signer held",
+        )
+
+        # Wallet B must switch and show the newly confirmed balance while Wallet A waits on signer.
+        select_wallet(harness.driver, "wallet_b")
+        wait_for_wallet_badge_balance(harness.driver, 200_000_000)
+
+        # Prove the held signer subprocess is still alive before unloadwallet triggers cancellation.
+        assert process_alive(signer_pid), (
+            f"Expected held signer subprocess (pid={signer_pid}) to still be alive before unload"
+        )
+
+        # G5 (unload): Unloading the signing wallet must cancel the held signer and finish without releasing it.
+        rpc_call(harness.gui_rpc_port, "unloadwallet", [wallet_name], timeout=15)
+        wait_until(
+            lambda: wallet_name not in rpc_call(harness.gui_rpc_port, "listwallets", timeout=15),
+            timeout=15,
+            description=f"{wallet_name} unload while signer held",
+        )
+        wait_until(
+            lambda: not process_alive(signer_pid),
+            timeout=10,
+            description=f"held signer subprocess (pid={signer_pid}) termination on unload",
+        )
+        return 0
+    except Exception as err:  # noqa: BLE001 - preserve the failed scenario and process evidence
+        fail_case(case_name, harness, checkpoints, err)
+        return 1
+    finally:
+        try:
+            with open(hold_release, "w", encoding="utf8") as marker:
+                marker.write("release\n")
+        except OSError:
+            pass
+        harness.stop()
+
+
 if __name__ == "__main__":
     raise SystemExit(run_scenarios('External signer subprocess and restart journey', [
         Scenario("signer-devices-and-restart", 8, run_test),
         Scenario("signer-substitution-send", 8, substitution_send),
         Scenario("signer-substitution-speed-up", 8, substitution_speed_up),
+        Scenario("signer-hold-isolation", 8, hold_isolation_journey),
     ]))

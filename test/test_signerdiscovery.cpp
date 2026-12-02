@@ -16,16 +16,30 @@
 #include <QScopeGuard>
 #include <QSemaphore>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QtTest/QtTest>
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <stdexcept>
+#ifndef _WIN32
+#include <cerrno>
+#include <csignal>
+#endif
 namespace {
 using execution::Domain;
 using signerdiscovery::Error;
 QString Executable() { return QCoreApplication::applicationFilePath(); }
+QString FindPython()
+{
+    QString python = QStandardPaths::findExecutable(QStringLiteral("python3"));
+#ifdef _WIN32
+    if (python.isEmpty()) python = QStandardPaths::findExecutable(QStringLiteral("python"));
+#endif
+    return python;
+}
 signerdiscovery::Result Healthy(QString config = QStringLiteral("config-a"), QString fingerprint = QStringLiteral("00000001"), QString name = QStringLiteral("Same model"))
 {
     return {{Executable(), config, true, QStringLiteral("Persistent")}, {{config + QLatin1Char(':') + fingerprint, name, fingerprint, true}}, Error::None, {}};
@@ -223,46 +237,137 @@ private Q_SLOTS:
         QTest::newRow("executable") << 0 << true; QTest::newRow("quoted-executable-rejected-by-Core-contract") << 1 << false;
         QTest::newRow("missing") << 2 << false; QTest::newRow("directory") << 3 << false; QTest::newRow("not-executable") << 4 << false;
         QTest::newRow("bare-command") << 5 << false; QTest::newRow("empty-clears-config") << 6 << true;
+        QTest::newRow("existing-path-with-spaces") << 7 << false;
+        QTest::newRow("missing-path-with-spaces") << 8 << false;
+        QTest::newRow("executable-with-flag-argument") << 9 << true;
     }
     void pathValidationUsesRealFilesystemFacts() {
         QFETCH(int, kind); QFETCH(bool, valid); QTemporaryDir directory; QVERIFY(directory.isValid());
         const auto path = directory.filePath("test-signer"); QFile file{path}; QVERIFY(file.open(QIODevice::WriteOnly)); file.write("test fixture"); file.close();
         QVERIFY(file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | (kind == 4 ? QFile::Permissions{} : QFile::ExeOwner)));
-        const QString command = kind == 0 || kind == 4 ? path : kind == 1 ? '"' + path + "\" --test" : kind == 2 ? directory.filePath("missing") : kind == 3 ? directory.path() : kind == 5 ? QStringLiteral("this-signer-executable-does-not-exist") : QString{};
-        QCOMPARE(signerdiscovery::PathError(command).isEmpty(), valid);
+        QVERIFY(QDir{directory.path()}.mkpath(QStringLiteral("with space")));
+        const auto spaced_path = directory.filePath(QStringLiteral("with space/test-signer"));
+        {
+            QFile spaced_file{spaced_path};
+            QVERIFY(spaced_file.open(QIODevice::WriteOnly));
+            spaced_file.write("test fixture");
+            spaced_file.close();
+            QVERIFY(spaced_file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        }
+        const QString command = kind == 0 || kind == 4 ? path
+            : kind == 1 ? '"' + path + "\" --test"
+            : kind == 2 ? directory.filePath("missing")
+            : kind == 3 ? directory.path()
+            : kind == 5 ? QStringLiteral("this-signer-executable-does-not-exist")
+            : kind == 6 ? QString{}
+            : kind == 7 ? spaced_path
+            : kind == 8 ? directory.filePath(QStringLiteral("with space/missing-signer"))
+            : path + QStringLiteral(" --test");
+        const QString error = signerdiscovery::PathError(command);
+        QCOMPARE(error.isEmpty(), valid);
+        if (kind == 7 || kind == 8) {
+            QVERIFY(error.contains(QStringLiteral("spaces")));
+        }
     }
-    void publicRpcIdentityAndDeviceError_data() { QTest::addColumn<int>("kind"); for (int i{0}; i < 5; ++i) QTest::newRow(qPrintable(QString::number(i))) << i; }
+    void publicRpcIdentityAndDeviceError_data() {
+        QTest::addColumn<int>("kind");
+        QTest::newRow("healthy") << 0;
+        QTest::newRow("backend-error") << 1;
+        QTest::newRow("invalid-fingerprint") << 2;
+        QTest::newRow("duplicate-fingerprint-deduped") << 3;
+        QTest::newRow("non-array-json") << 4;
+    }
     void publicRpcIdentityAndDeviceError() {
-        QFETCH(int, kind); MockNode node;
-        node.SetPersistentSetting("signer", Executable().toStdString());
-        node.execute_rpc_fn = [kind](const std::string& method, const UniValue& params, const std::string& uri) {
-            if (method != "enumeratesigners" || !params.empty() || !uri.empty()) throw std::runtime_error("Unexpected RPC request");
-            UniValue response;
-            if (kind == 1) { if (!response.read(R"({"code":-1,"message":"Unlock using promptpin then sendpin."})")) throw std::runtime_error("Invalid test JSON"); throw response; }
-            if (!response.read(kind == 2 ? R"({"signers":[{"fingerprint":"bad","name":"Model"}]})" : kind == 3 ? R"({"signers":[{"fingerprint":"00000001","name":"A"},{"fingerprint":"00000001","name":"B"}]})" : kind == 4 ? R"({"other":[]})" : R"({"signers":[{"fingerprint":"AbCd0123","name":"Model"}]})")) throw std::runtime_error("Invalid test JSON");
-            return response;
-        };
-        const auto result = signerdiscovery::Discover(signerdiscovery::PersistentCallbacks(node));
-        QCOMPARE(node.calls.executeRpc.load(), 1); QCOMPARE(node.calls.forceSetting.load(), 0);
-        if (kind == 0) { QCOMPARE(result.error, Error::None); QCOMPARE(result.devices.size(), size_t{1}); QCOMPARE(result.devices.front().fingerprint, QStringLiteral("abcd0123")); QVERIFY(result.devices.front().id.endsWith(":abcd0123")); }
-        else if (kind == 1) { QCOMPARE(result.error, Error::Backend); QCOMPARE(result.message, QStringLiteral("Unlock using promptpin then sendpin.")); }
-        else QCOMPARE(result.error, Error::InvalidResponse);
+        QFETCH(int, kind);
+        const QString python = FindPython();
+        if (python.isEmpty()) QSKIP("python3 unavailable");
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString mock_script = dir.filePath(QStringLiteral("persistent_signer.py"));
+        {
+            QFile script{mock_script}; QVERIFY(script.open(QIODevice::WriteOnly));
+            const QByteArray payload = kind == 0 ? R"([{"fingerprint":"AbCd0123","model":"Model"}])"
+                : kind == 1 ? R"([{"error":"Unlock using promptpin then sendpin.","needs_pin_sent":true,"code":-18}])"
+                : kind == 2 ? R"([{"fingerprint":"bad","model":"Model"}])"
+                : kind == 3 ? R"([{"fingerprint":"AbCd0123","model":"First"},{"fingerprint":"abcd0123","model":"Dup"}])"
+                : R"({"other":[]})";
+            script.write("print(");
+            script.write("'''" + payload + "''')\n");
+            script.close();
+            QVERIFY(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        }
+        const QString command = python + QLatin1Char(' ') + mock_script;
+        if (!signerdiscovery::PathError(command).isEmpty() || mock_script.contains(QLatin1Char(' '))) {
+            QSKIP("python3 or temp path is incompatible with signer command validation");
+        }
+        MockNode node;
+        node.SetPersistentSetting("signer", command.toStdString());
+        const auto callbacks = signerdiscovery::PersistentCallbacks(node);
+        QVERIFY(bool(callbacks.cancel));
+        const auto result = signerdiscovery::Discover(callbacks);
+        // PersistentCallbacks uses the cancelable EnumerateSigners runner, never node.executeRpc.
+        QCOMPARE(node.calls.executeRpc.load(), 0); QCOMPARE(node.calls.forceSetting.load(), 0);
+        if (kind == 0) {
+            QCOMPARE(result.error, Error::None);
+            QCOMPARE(result.devices.size(), size_t{1});
+            QCOMPARE(result.devices.front().fingerprint, QStringLiteral("abcd0123"));
+            QVERIFY(result.devices.front().id.endsWith(":abcd0123"));
+        } else if (kind == 1) {
+            QCOMPARE(result.error, Error::Backend);
+            QVERIFY(result.message.contains(QStringLiteral("Unlock using promptpin then sendpin.")));
+        } else if (kind == 3) {
+            QCOMPARE(result.error, Error::None);
+            QCOMPARE(result.devices.size(), size_t{1});
+            QCOMPARE(result.devices.front().fingerprint, QStringLiteral("abcd0123"));
+            QCOMPARE(result.devices.front().name, QStringLiteral("First"));
+        } else {
+            QCOMPARE(result.error, Error::InvalidResponse);
+        }
+    }
+    void readerRejectsDuplicateDeviceFingerprints() {
+        Fixture f;
+        f.result = Healthy("config-a", "abcd0123", "First");
+        f.result.devices.push_back({"config-a:abcd0123", QStringLiteral("Duplicate"), QStringLiteral("ABCD0123"), true});
+        f.model->refresh();
+        QVERIFY(f.settle());
+        QCOMPARE(f.model->error().code, SignerDiscoveryError::InvalidResponse);
+        QVERIFY(!f.model->fresh());
+        QCOMPARE(f.model->rowCount(), 0);
     }
     void commandLineConfigurationNeverForcesThePersistentValue_data() {
         QTest::addColumn<bool>("disabled"); QTest::newRow("usable-command-line-signer") << false; QTest::newRow("explicitly-disabled-command-line-signer") << true;
     }
     void commandLineConfigurationNeverForcesThePersistentValue() {
-        QFETCH(bool, disabled); ArgsManager args; args.AddArg("-signer=<cmd>", "signer fixture", ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
-        const std::string literal = "-signer=" + (disabled ? std::string{} : Executable().toStdString());
+        QFETCH(bool, disabled);
+        const QString python = FindPython();
+        if (python.isEmpty()) QSKIP("python3 unavailable");
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString mock_script = dir.filePath(QStringLiteral("mock_signer.py"));
+        {
+            QFile script{mock_script}; QVERIFY(script.open(QIODevice::WriteOnly));
+            script.write("import json\nprint(json.dumps([{\"fingerprint\":\"00000001\",\"model\":\"CLI signer\"}]))\n");
+            script.close();
+            QVERIFY(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        }
+        const QString command = python + QLatin1Char(' ') + mock_script;
+        if (!disabled && (!signerdiscovery::PathError(command).isEmpty() || mock_script.contains(QLatin1Char(' ')))) {
+            QSKIP("python3 or temp path is incompatible with signer command validation");
+        }
+        ArgsManager args; args.AddArg("-signer=<cmd>", "signer fixture", ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
+        const std::string literal = "-signer=" + (disabled ? std::string{} : command.toStdString());
         const char* argv[]{"signer-test", literal.c_str()}; std::string error; QVERIFY(args.ParseParameters(2, argv, error));
         MockNode node; node.SetPersistentSetting("signer", std::string{"/missing/persistent-command"});
-        node.execute_rpc_fn = [](const auto&, const auto&, const auto&) { UniValue result; if (!result.read(R"({"signers":[{"fingerprint":"00000001","name":"CLI signer"}]})")) throw std::runtime_error("Bad fixture"); return result; };
         auto ports = signerdiscovery::PublicCallbacks(node, args);
-        QCOMPARE(ports.configuration().command, disabled ? QString{} : Executable()); QVERIFY(!ports.configuration().editable);
+        QCOMPARE(ports.configuration().command, disabled ? QString{} : command); QVERIFY(!ports.configuration().editable);
         const auto result = signerdiscovery::Discover(ports);
-        QCOMPARE(result.error, disabled ? Error::Unconfigured : Error::None); QCOMPARE(node.calls.executeRpc.load(), disabled ? 0 : 1);
+        QCOMPARE(result.error, disabled ? Error::Unconfigured : Error::None);
+        if (!disabled) {
+            QCOMPARE(result.devices.size(), size_t{1});
+            QCOMPARE(result.devices.front().fingerprint, QStringLiteral("00000001"));
+            QCOMPARE(result.devices.front().name, QStringLiteral("CLI signer"));
+        }
+        QCOMPARE(node.calls.executeRpc.load(), 0);
         QCOMPARE(node.calls.forceSetting.load(), 0); QCOMPARE(node.calls.updateRwSetting.load(), 0);
-        const auto save = ports.save(Executable() + " --different"); QCOMPARE(save.error, Error::Unavailable);
+        const auto save = ports.save(command + " --different"); QCOMPARE(save.error, Error::Unavailable);
         QCOMPARE(node.calls.forceSetting.load(), 0); QCOMPARE(node.calls.updateRwSetting.load(), 0);
         QCOMPARE(node.getPersistentSetting("signer").get_str(), std::string{"/missing/persistent-command"});
     }
@@ -332,6 +437,80 @@ private Q_SLOTS:
         QVERIFY(result);
         QVERIFY(!result->effect_started); QVERIFY(!result->created); QVERIFY(!result->uncertain); QVERIFY(!wallet);
         QVERIFY(result->error.contains("configuration changed")); QCOMPARE(node.calls.walletLoader.load(), 0); QVERIFY(native.quiescent());
+    }
+    void closeCancelsActiveDiscoverySubprocessOnlyWhenRequested_data()
+    {
+        QTest::addColumn<bool>("graceful_first");
+        QTest::newRow("graceful-then-force") << true;
+        QTest::newRow("immediate-cancel") << false;
+    }
+    void closeCancelsActiveDiscoverySubprocessOnlyWhenRequested()
+    {
+        QFETCH(bool, graceful_first);
+        const QString python = FindPython();
+        if (python.isEmpty()) QSKIP("python3 unavailable");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString script_path = dir.filePath(QStringLiteral("blocking_signer.py"));
+        const QString pid_file = dir.filePath(QStringLiteral("signer.pid"));
+        {
+            QFile script{script_path};
+            QVERIFY(script.open(QIODevice::WriteOnly));
+            script.write(
+                "import os, sys, time\n"
+                "pid_path = sys.argv[1]\n"
+                "partial = pid_path + '.partial'\n"
+                "with open(partial, 'w', encoding='utf8') as f:\n"
+                "    f.write(str(os.getpid()))\n"
+                "    f.flush()\n"
+                "os.replace(partial, pid_path)\n"
+                "time.sleep(60)\n");
+            script.close();
+            QVERIFY(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        }
+        const QString command = python + QLatin1Char(' ') + script_path + QLatin1Char(' ') + pid_file;
+        if (!signerdiscovery::PathError(command).isEmpty() || script_path.contains(QLatin1Char(' ')) || pid_file.contains(QLatin1Char(' '))) {
+            QSKIP("python3 or temp path is incompatible with signer command validation");
+        }
+        MockNode node;
+        node.SetPersistentSetting("signer", command.toStdString());
+        execution::Executor executor{execution::Executor::Config{}};
+        SignerDiscoveryModel::Services services;
+        services.executor = &executor;
+        services.callbacks = signerdiscovery::PersistentCallbacks(node);
+        SignerDiscoveryModel model{std::move(services)};
+        const auto cleanup = qScopeGuard([&] {
+            model.close(/*cancel_active=*/true);
+            QTRY_VERIFY_WITH_TIMEOUT(model.drained(), 5000);
+            executor.stopAndJoin();
+        });
+
+        model.refresh();
+        QVERIFY(QTest::qWaitFor([&] { return QFile::exists(pid_file); }, 5000));
+        qint64 pid{0};
+        {
+            QFile pid_in{pid_file};
+            QVERIFY(pid_in.open(QIODevice::ReadOnly));
+            bool ok{false};
+            pid = QString::fromUtf8(pid_in.readAll()).trimmed().toLongLong(&ok);
+            QVERIFY(ok && pid > 0);
+        }
+        if (graceful_first) {
+            model.close(/*cancel_active=*/false);
+            QVERIFY(!model.drained());
+            QTest::qWait(150);
+            QVERIFY(!model.drained());
+#ifndef _WIN32
+            QCOMPARE(::kill(static_cast<pid_t>(pid), 0), 0);
+#endif
+        }
+        const auto cancel_started = std::chrono::steady_clock::now();
+        model.close(/*cancel_active=*/true);
+        QTRY_VERIFY_WITH_TIMEOUT(model.drained(), 5000);
+        QVERIFY(std::chrono::steady_clock::now() - cancel_started < std::chrono::seconds{5});
+#ifndef _WIN32
+        QVERIFY(::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH);
+#endif
     }
     void sharedExecutorSeparatesSettingsFromDiscoveryAndWaitsForTheProcess()
     {

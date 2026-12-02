@@ -3243,4 +3243,55 @@ TestCase {
         } finally { testWalletModel.available = true; BitcoinUri.releasePublications() }
     }
 
+    function test_review_cancels_signer_approval_once_on_close_and_skips_cancel_on_shutdown() {
+        const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem)
+        verify(page !== null)
+        page.width = testCase.width
+        page.height = testCase.height
+        page.visible = true
+        const popup = findChild(page, "transactionReviewPopup")
+        verify(popup !== null)
+        const before = testWalletModel.cancelExternalSignerApprovalCalls
+        try {
+            // User dismiss invokes TransactionReviewController.cancelSignerApproval() once (no duplicate on hide).
+            page.openTransactionReview()
+            tryCompare(popup, "opened", true)
+            const review = findChild(popup.contentItem, "sendTransactionReviewPage")
+            verify(review !== null)
+            testWalletModel.signerApprovalState = WalletModel.ApprovalWaiting
+            compare(review.approvalWaiting, true)
+            review.dismissReview()
+            tryCompare(popup, "visible", false)
+            compare(testWalletModel.cancelExternalSignerApprovalCalls, before + 1)
+
+            // Switching wallets closes the review popup without cancelling Wallet A's signer approval.
+            page.openTransactionReview()
+            tryCompare(popup, "opened", true)
+            const switchedReview = findChild(popup.contentItem, "sendTransactionReviewPage")
+            verify(switchedReview !== null)
+            testWalletModel.signerApprovalState = WalletModel.ApprovalWaiting
+            compare(switchedReview.approvalWaiting, true)
+            page.wallet = testSecondWalletModel
+            tryCompare(popup, "visible", false)
+            compare(testWalletModel.cancelExternalSignerApprovalCalls, before + 1)
+            page.wallet = testWalletModel
+
+            // Orderly shutdown closes the review popup without cancelling an active signer approval.
+            page.openTransactionReview()
+            tryCompare(popup, "opened", true)
+            const secondReview = findChild(popup.contentItem, "sendTransactionReviewPage")
+            verify(secondReview !== null)
+            testWalletModel.signerApprovalState = WalletModel.ApprovalWaiting
+            compare(secondReview.approvalWaiting, true)
+            nodeModel.shutdownRequested = true
+            tryCompare(popup, "visible", false)
+            compare(testWalletModel.cancelExternalSignerApprovalCalls, before + 1)
+        } finally {
+            page.wallet = testWalletModel
+            nodeModel.shutdownRequested = false
+            testWalletModel.signerApprovalState = WalletModel.ApprovalInitial
+            if (popup.opened) popup.close()
+        }
+    }
+
 }

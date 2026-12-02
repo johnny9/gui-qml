@@ -341,6 +341,15 @@ PageStack {
             // Qt 6.5 and older do not give focus back when a popup closes.
             property Item returnFocusItem: null
 
+            Connections {
+                target: ApplicationModels.nodeModel
+                function onShutdownRequestedChanged() {
+                    if (ApplicationModels.nodeModel.shutdownRequested && transactionReviewPopup.opened) {
+                        transactionReviewPopup.close()
+                    }
+                }
+            }
+
             onAboutToShow: {
                 const window = contentItem ? contentItem.Window.window : null
                 returnFocusItem = window ? window.activeFocusItem : null
@@ -356,7 +365,8 @@ PageStack {
                 reviewStack.pop(null, StackView.Immediate)
                 reviewWallet = null
                 importedReview = false
-                if (wallet && wasImported && !wallet.sendBusy) {
+                if (wallet && wasImported && !wallet.sendBusy && !wallet.busy
+                        && !ApplicationModels.nodeModel.shutdownRequested) {
                     wallet.discardCurrentTransaction()
                 }
             }

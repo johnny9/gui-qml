@@ -71,7 +71,8 @@ SignerDiscoveryModel::SignerDiscoveryModel(Services services, QObject* parent)
         }, [observer, drain = m_configuration_drain, post = m_services.configuration_post] { post([observer] { if (observer) observer->publishConfiguration(); }); });
     m_reader = std::make_shared<signerdiscovery::Reader>(std::move(discovery_submit), [ports = m_services.callbacks] { return signerdiscovery::Discover(ports); },
         [observer, post = m_services.discovery_post] { post([observer] { if (observer) observer->publish(); }); },
-        [observer, post = m_services.dispose] { post([observer] { if (observer) { observer->m_discovery_drained = true; observer->finishDrain(); } }); });
+        [observer, post = m_services.dispose] { post([observer] { if (observer) { observer->m_discovery_drained = true; observer->finishDrain(); } }); },
+        m_services.callbacks.cancel);
 }
 SignerDiscoveryModel::~SignerDiscoveryModel() { close(); }
 int SignerDiscoveryModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : int(m_devices.size()); }
@@ -223,14 +224,17 @@ void SignerDiscoveryModel::publish()
     if (!m_pending && m_services.stop) m_services.stop();
     Q_EMIT changed();
 }
-void SignerDiscoveryModel::close()
+void SignerDiscoveryModel::close(bool cancel_active)
 {
-    if (std::exchange(m_closed, true)) return;
+    if (std::exchange(m_closed, true)) {
+        if (cancel_active && m_reader) m_reader->close(/*cancel_active=*/true);
+        return;
+    }
     m_version_gate->store(0);
     m_phase = Stopping; m_pending = false; m_saving = false; m_fresh = false;
     if (m_services.stop) m_services.stop();
-    m_reader->close();
-    m_configuration_reader->close(); m_configuration_reader.reset();
+    m_reader->close(cancel_active);
+    m_configuration_reader->close(cancel_active); m_configuration_reader.reset();
     m_save.reset();
     m_configuration_drain.reset();
     Q_EMIT changed();

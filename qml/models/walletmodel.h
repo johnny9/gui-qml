@@ -16,6 +16,7 @@
 #include <qml/models/texteditormodel.h>
 #include <qml/reviewtracker.h>
 #include <qml/walletopening.h>
+#include <qml/walletsigning.h>
 #include <qml/senddraft.h>
 #include <qml/models/walletsecuritymodel.h>
 #include <qml/transactionattempt.h>
@@ -228,6 +229,8 @@ public:
         std::shared_ptr<execution::SerialQueue> core{};
         std::shared_ptr<execution::SerialQueue> outcomes{};
         std::shared_ptr<execution::SerialQueue> native_cleanup{};
+        std::shared_ptr<execution::SerialQueue> signer{};
+        walletsigning::ExternalSignFn external_signer{};
     };
     struct SharedWallet {
         walletopening::Source wallet;
@@ -370,6 +373,7 @@ public:
     static BusyKind busyKindFor(walletopening::BusyKind kind);
     static QString busyReasonFor(walletopening::BusyKind kind);
     static QString busyRefusalMessage(walletopening::BusyKind kind);
+    void cancelExternalSignerApproval();
     ApprovalState signerApprovalState() const;
     QString signerUnverifiedResultId() const;
     bool signerApprovalBusy() const;

@@ -65,6 +65,8 @@ public:
     //! Inside an start: the wallet list must not start a load.
     bool startingWork() const { return m_starting; }
     SignerDiscoveryModel* signers() const { return m_signers; }
+    //! Constructs SignerDiscoveryModel lazily on demand without forcing refreshSigners() (#1060).
+    SignerDiscoveryModel* ensureSigners();
     bool canCreateExternalSignerWallet() const;
 
     //! A creation form for C++ callers, who own it. QML declares a
@@ -110,6 +112,7 @@ Q_SIGNALS:
 private:
     friend class WalletQmlControllerTests;
     WalletCreationModel::Services creationServices();
+    SignerDiscoveryModel* createSigners();
     void track(WalletLifecycleOperation* operation);
     //! Keeps a refused operation as the active one so its error shows.
     void showRefused(WalletLifecycleOperation* operation);

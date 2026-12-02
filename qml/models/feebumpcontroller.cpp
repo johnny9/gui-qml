@@ -73,6 +73,13 @@ void FeeBumpController::dismiss()
     let(nullptr);
 }
 
+void FeeBumpController::cancelSigning()
+{
+    if (m_fee_bumps && m_operation) {
+        m_fee_bumps->cancelSigning(m_operation);
+    }
+}
+
 void FeeBumpController::stop()
 {
     // A final result the page showed counts as presented: the next open

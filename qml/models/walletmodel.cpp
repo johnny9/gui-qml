@@ -578,7 +578,7 @@ void WalletModel::initializeOpening(SharedWallet wallet)
             QMetaObject::invokeMethod(bridge.get(), [observer] { if (observer) observer->publishOpening(); }, Qt::QueuedConnection);
         }, std::move(wallet.preferences), std::chrono::steady_clock::now, m_closed.shared(), std::move(wallet.native_events),
         walletopening::Session::Queues{m_services.cleanup, m_services.shutdown, m_services.core, m_services.outcomes,
-                                       m_services.native_cleanup});
+                                       m_services.native_cleanup, m_services.signer, m_services.external_signer});
     const QPointer<WalletModel> approval_observer{this};
     const auto approval_post = guithread::ReliablePost(m_fee_read_services.post);
     const auto approval_gate = m_approval_running;
@@ -638,6 +638,13 @@ QString WalletModel::busyReasonFor(walletopening::BusyKind kind)
 QString WalletModel::busyRefusalMessage(walletopening::BusyKind kind)
 {
     return walletbusy::RefusalMessage(kind);
+}
+
+void WalletModel::cancelExternalSignerApproval()
+{
+    if (m_signer_approval_operation) {
+        m_signer_approval_operation->cancel();
+    }
 }
 
 void WalletModel::publishOpening()
@@ -754,6 +761,7 @@ void WalletModel::initializeBackend(bool detached)
         m_services.outcomes = std::make_shared<execution::SerialQueue>(executor.makeControlStrand());
         m_services.cleanup = std::make_shared<execution::SerialQueue>(executor.makeUtilityStrand());
         m_services.native_cleanup = std::make_shared<execution::SerialQueue>(executor.makeCleanupStrand());
+        m_services.signer = std::make_shared<execution::SerialQueue>(executor.makeSignerStrand());
         if (detached) {
             values = std::make_shared<execution::ValueCleanupQueue>(m_services.cleanup);
             m_psbt_fee_services.value_cleanup = [values](auto cleanup) { return values->hold(std::move(cleanup)); };

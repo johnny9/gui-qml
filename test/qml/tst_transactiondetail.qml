@@ -691,4 +691,50 @@ TestCase {
             compare(findChild(details, "transaction" + key + "Row").loadedBodyItem.text, "Unavailable")
         }
     }
+
+    function test_speed_up_overlay_cancels_signing_once_on_close_and_skips_cancel_on_shutdown() {
+        const page = createDetail()
+        const overlay = findChild(page, "speedUpOverlay")
+        verify(overlay !== null)
+        const before = testWalletModel.feeBumps.cancelSigningCalls
+        try {
+            // User dismiss while committing invokes FeeBumpController.cancelSigning() exactly once.
+            findChild(page, "speedUpBanner").primaryClicked()
+            tryCompare(overlay, "opened", true)
+            tryCompare(testBumpModel, "state", FeeBumpOperation.NeedsConfirmation)
+            testBumpModel.state = FeeBumpOperation.Committing
+            compare(overlay.committing, true)
+            findChild(overlay.contentItem, "speedUpCancelButton").clicked()
+            tryCompare(overlay, "visible", false)
+            compare(testWalletModel.feeBumps.cancelSigningCalls, before + 1)
+
+            // Orderly shutdown closes the overlay without cancelling the active signer operation.
+            testBumpModel.reset()
+            findChild(page, "speedUpBanner").primaryClicked()
+            tryCompare(overlay, "opened", true)
+            tryCompare(testBumpModel, "state", FeeBumpOperation.NeedsConfirmation)
+            testBumpModel.state = FeeBumpOperation.Committing
+            nodeModel.shutdownRequested = true
+            tryCompare(overlay, "visible", false)
+            compare(testWalletModel.feeBumps.cancelSigningCalls, before + 1)
+            nodeModel.shutdownRequested = false
+
+            // Switching wallets on its own page closes the overlay without cancelling the committing wallet's signer.
+            testBumpModel.reset()
+            const switchedPage = createDetail()
+            const switchedOverlay = findChild(switchedPage, "speedUpOverlay")
+            verify(switchedOverlay !== null)
+            findChild(switchedPage, "speedUpBanner").primaryClicked()
+            tryCompare(switchedOverlay, "opened", true)
+            tryCompare(testBumpModel, "state", FeeBumpOperation.NeedsConfirmation)
+            testBumpModel.state = FeeBumpOperation.Committing
+            ignoreWarning(new RegExp("FeeBumpController was given a second wallet"))
+            switchedPage.wallet = testSecondWalletModel
+            tryCompare(switchedOverlay, "visible", false)
+            compare(testWalletModel.feeBumps.cancelSigningCalls, before + 1)
+        } finally {
+            nodeModel.shutdownRequested = false
+            testBumpModel.reset()
+        }
+    }
 }

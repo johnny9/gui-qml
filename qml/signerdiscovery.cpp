@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/signerdiscovery.h>
+#include <qml/walletsigning.h>
 #include <QCoreApplication>
-#include <QRegularExpression>
 #include <QSet>
 #include <exception>
 #include <stdexcept>
@@ -29,9 +29,9 @@ Result Discover(const Callbacks& callbacks)
 }
 Reader::Drain::~Drain() { if (notify) notify(); }
 Reader::Reader(Submit submit, std::function<Result()> read, std::function<void()> notify,
-    std::function<void()> drained)
+    std::function<void()> drained, std::function<void()> cancel)
     : m_submit(std::move(submit)),
-      m_read(std::move(read)), m_notify(std::move(notify)),
+      m_read(std::move(read)), m_notify(std::move(notify)), m_cancel(std::move(cancel)),
       m_drain(std::make_shared<Drain>(std::move(drained))) {}
 execution::SubmitResult Reader::request(quint64 revision)
 {
@@ -125,7 +125,13 @@ void Reader::complete(quint64 revision, Result result)
     }
     QSet<QString> seen;
     for (const auto& device : result.devices) {
-        if (device.id.isEmpty() || device.id.size() > 128 || device.name.size() > 4096 || device.fingerprint.size() != 8 || device.id != result.configuration.id + QLatin1Char(':') + device.fingerprint.toLower() || !QRegularExpression{QStringLiteral("^[0-9a-fA-F]{8}$")}.match(device.fingerprint).hasMatch() || seen.contains(device.id)) { result = Failure(Error::InvalidResponse, Text("The signer returned an invalid or duplicate fingerprint."), result.configuration); break; }
+        if (device.id.isEmpty() || device.id.size() > 128 || device.name.size() > 4096 ||
+            !walletsigning::IsValidFingerprint(device.fingerprint.toStdString()) ||
+            device.id != result.configuration.id + QLatin1Char(':') + device.fingerprint.toLower() ||
+            seen.contains(device.id)) {
+            result = Failure(Error::InvalidResponse, Text("The signer returned an invalid or duplicate fingerprint."), result.configuration);
+            break;
+        }
         seen.insert(device.id);
     }
     result.message = result.message.left(4096);
@@ -163,7 +169,7 @@ std::optional<Snapshot> Reader::take()
     if (m_closed) return {};
     return std::exchange(m_latest, {});
 }
-void Reader::close()
+void Reader::close(bool cancel_active)
 {
     std::shared_ptr<Drain> drain;
     {
@@ -172,6 +178,7 @@ void Reader::close()
         m_latest.reset();
         drain = std::move(m_drain);
     }
+    if (cancel_active && m_cancel) m_cancel();
     drain.reset();
 }
 } // namespace signerdiscovery

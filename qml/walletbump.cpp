@@ -9,6 +9,7 @@
 #include <util/translation.h>
 #include <QObject>
 #include <algorithm>
+#include <functional>
 #include <set>
 #include <string>
 #include <utility>
@@ -82,6 +83,51 @@ void Observe(interfaces::Wallet& wallet, Commit& result, bool exact_witness = fa
         result.record = Record::Unknown;
         result.submission = Submission::Unknown;
     }
+}
+void VerifyAndCommitReplacement(interfaces::Wallet& wallet,
+                                const Prepared& review,
+                                CMutableTransaction signed_tx,
+                                bool verify_external,
+                                const Services& services,
+                                Commit& result,
+                                const std::function<bool()>& before_commit = {})
+{
+    if (!MatchesUnsignedTransaction(review.transaction, signed_tx)) {
+        result.error = Error::Changed;
+        return;
+    }
+    if (verify_external && !walletsend::VerifyExternalTransaction(wallet, CTransaction{signed_tx})) {
+        result.error = Error::InvalidSignature;
+        return;
+    }
+    if (const auto scope_error = CheckApprovedScope(wallet, review); scope_error != Error::None) {
+        result.error = scope_error;
+        return;
+    }
+    if (before_commit && !before_commit()) return;
+    if (services.policy_read) {
+        const auto exact = MakeTransactionRef(signed_tx);
+        const auto decision = psbtpolicy::Evaluate(services.policy_read(exact, review.new_fee));
+        if (decision.state == psbtpolicy::State::Blocked) {
+            result.error = Error::Policy;
+            result.message = decision.explanation;
+            return;
+        }
+    }
+    std::vector<bilingual_str> errors;
+    Txid txid;
+    const CTransaction exact{signed_tx};
+    result.candidate_txid = exact.GetHash();
+    result.candidate_wtxid = exact.GetWitnessHash();
+    result.commit_attempted = true;
+    if (!wallet.commitBumpTransaction(review.original, std::move(signed_tx), errors, txid)) {
+        result.error = Error::Commit;
+        result.message = Message(errors);
+        return;
+    }
+    result.txid = txid;
+    result.committed = true;
+    Observe(wallet, result);
 }
 } // namespace
 
@@ -165,54 +211,81 @@ Commit Execute(interfaces::Wallet& wallet, const Prepared& review, std::optional
         if (const auto scope_error = CheckApprovedScope(wallet, review); scope_error != Error::None) {
             result.error = scope_error; return finishAfterRelock();
         }
+        if (wallet.hasExternalSigner()) {
+            // External-signer wallets must sign off cs_wallet via PrepareExternalSign / FinalizeAndCommitExternal.
+            result.error = Error::Sign;
+            return finishAfterRelock();
+        }
         if (!wallet.privateKeysDisabled() && wallet.isCrypted() && wallet.isLocked()) {
             if (!passphrase) { result.error = Error::NeedsUnlock; return finishAfterRelock(); }
             relock_required = true;
             if (!wallet.unlock(*passphrase)) { relock_required = false; result.error = Error::IncorrectPassphrase; return finishAfterRelock(); }
         }
         CMutableTransaction signed_tx{review.transaction};
-        // An external signer helper failure throws before any commit. It is a
-        // definite signing failure, not an uncertain replacement outcome.
+        // A signing failure before any commit is a definite signing failure,
+        // not an uncertain replacement outcome.
         bool signed_replacement{false};
         try { signed_replacement = wallet.signBumpTransaction(signed_tx); } catch (...) {}
         if (!signed_replacement) { result.error = Error::Sign; return finishAfterRelock(); }
-        if (!MatchesUnsignedTransaction(review.transaction, signed_tx)) { result.error = Error::Changed; return finishAfterRelock(); }
-        if (wallet.hasExternalSigner() && !walletsend::VerifyExternalTransaction(wallet, CTransaction{signed_tx})) {
-            result.error = Error::InvalidSignature; return finishAfterRelock();
-        }
-        if (const auto scope_error = CheckApprovedScope(wallet, review); scope_error != Error::None) {
-            result.error = scope_error; return finishAfterRelock();
-        }
-        // No further key operation is needed. Restore authorization before
-        // commit, and never publish a successful spend with failed restoration.
-        restoreWalletLock(); passphrase.reset();
-        if (result.relock_failed) return result;
-        if (services.policy_read) {
-            const auto exact = MakeTransactionRef(signed_tx);
-            const auto decision = psbtpolicy::Evaluate(services.policy_read(exact, review.new_fee));
-            if (decision.state == psbtpolicy::State::Blocked) {
-                result.error = Error::Policy;
-                result.message = decision.explanation;
-                return result;
-            }
-        }
-        std::vector<bilingual_str> errors;
-        Txid txid;
-        const CTransaction exact{signed_tx};
-        result.candidate_txid = exact.GetHash();
-        result.candidate_wtxid = exact.GetWitnessHash();
-        result.commit_attempted = true;
-        if (!wallet.commitBumpTransaction(review.original, std::move(signed_tx), errors, txid)) {
-            result.error = Error::Commit; result.message = Message(errors); return result;
-        }
-        result.txid = txid;
-        result.committed = true;
-        Observe(wallet, result);
+        VerifyAndCommitReplacement(wallet, review, std::move(signed_tx), /*verify_external=*/false, services, result, [&] {
+            // No further key operation is needed. Restore authorization before
+            // commit, and never publish a successful spend with failed restoration.
+            restoreWalletLock();
+            passphrase.reset();
+            return !result.relock_failed;
+        });
     } catch (const secretinput::Failure&) {
         result.error = Error::Invalid; result.message = QObject::tr("The wallet password could not be prepared. No fee bump was submitted.");
     } catch (...) { result.error = Error::Uncertain; }
     return finishAfterRelock();
 }
+ExternalSignPrep PrepareExternalSign(interfaces::Wallet& wallet, const Prepared& review)
+{
+    ExternalSignPrep prep;
+    prep.early_result.original = review.original;
+    try {
+        if (!wallet.hasExternalSigner()) {
+            prep.has_early_result = true;
+            prep.early_result.error = Error::Sign;
+            return prep;
+        }
+        if (const auto scope_error = CheckApprovedScope(wallet, review); scope_error != Error::None) {
+            prep.has_early_result = true;
+            prep.early_result.error = scope_error;
+            return prep;
+        }
+        prep.psbt = PartiallySignedTransaction{review.transaction, /*version=*/2};
+        bool complete{false};
+        if (const auto fill_error = wallet.fillPSBT({.sign = false, .bip32_derivs = true}, nullptr, prep.psbt, complete); fill_error) {
+            prep.has_early_result = true;
+            prep.early_result.error = Error::Sign;
+            return prep;
+        }
+    } catch (...) {
+        prep.has_early_result = true;
+        prep.early_result.error = Error::Uncertain;
+    }
+    return prep;
+}
+
+Commit FinalizeAndCommitExternal(interfaces::Wallet& wallet, const Prepared& review,
+                                 PartiallySignedTransaction signed_psbt, const Services& services)
+{
+    Commit result;
+    result.original = review.original;
+    try {
+        CMutableTransaction signed_tx;
+        if (!FinalizeAndExtractPSBT(signed_psbt, signed_tx)) {
+            result.error = Error::Sign;
+            return result;
+        }
+        VerifyAndCommitReplacement(wallet, review, std::move(signed_tx), /*verify_external=*/true, services, result);
+    } catch (...) {
+        result.error = Error::Uncertain;
+    }
+    return result;
+}
+
 Commit ObserveOutcome(interfaces::Wallet& wallet, const Commit& original)
 {
     auto result = original;

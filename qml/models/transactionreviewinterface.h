@@ -53,6 +53,7 @@ public:
     virtual QString signerApprovalError() const = 0;
     virtual bool signerNotFound() const = 0;
     virtual void approveSigner() = 0;
+    virtual void cancelSignerApproval() {}
     virtual FileSaveOperation* fileExportOperation() const = 0;
     virtual QString reviewError() const = 0;
 

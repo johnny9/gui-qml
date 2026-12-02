@@ -176,10 +176,18 @@ void PsbtQmlModel::setNode(interfaces::Node* node)
     closeSummaryQuery();
     if (!busy() && m_snapshot && !m_closed) refreshState();
 }
-void PsbtQmlModel::close()
+void PsbtQmlModel::cancelSigning()
+{
+    if (m_active_cancel) m_active_cancel->cancel();
+}
+void PsbtQmlModel::close(bool cancel_active)
 {
     m_closed = true;
     m_phase = Phase::Closed;
+    if (m_active_cancel) {
+        if (cancel_active) m_active_cancel->cancel();
+        m_active_cancel.reset();
+    }
     closeDocumentOwner();
     // Closing GUI delivery cannot hold the service drain hostage. Native work
     // retains its own operation and bounded scalar result through its outcome.
@@ -188,9 +196,9 @@ void PsbtQmlModel::close()
     m_active.reset();
     m_active_hold.reset();
 }
-void PsbtQmlModel::detachWallet()
+void PsbtQmlModel::detachWallet(bool cancel_active)
 {
-    close();
+    close(cancel_active);
     ++m_generation;
     Q_EMIT changed();
 }
@@ -226,6 +234,7 @@ void PsbtQmlModel::closeDocumentOwner()
 }
 void PsbtQmlModel::clear()
 {
+    if (m_active_cancel) m_active_cancel->cancel();
     closeDocumentOwner();
     releaseQuarantine();
     ++m_generation;
@@ -455,6 +464,10 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
             catch (...) { failed(std::current_exception()); }
         };
     };
+    std::shared_ptr<walletsigning::CancelToken> sign_cancel;
+    if (input->kind == psbtwork::Kind::Sign) {
+        sign_cancel = std::make_shared<walletsigning::CancelToken>();
+    }
     execution::SubmitResult started;
     if (m_opening) {
         const bool read_only = input->kind == psbtwork::Kind::Load || input->kind == psbtwork::Kind::Inspect;
@@ -493,8 +506,77 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
                 return psbtwork::Execute(&wallet, std::move(*input), context);
             }, std::move(analyzed), std::move(failed),execution::WorkClass::Read);
         });
-        else if (action) started = operation->startWith([opening = m_opening, action, input, context,consume](auto done, auto failed) {
-            auto analyzed = consume(std::move(done), failed);
+        else if (action) started = operation->startWith([opening = m_opening, action, input, context, sign_cancel, consume](auto done, auto failed) {
+            auto analyzed = consume(done, failed);
+            if (input->kind == psbtwork::Kind::Sign && opening->hasExternalSigner()) {
+                return opening->perform(action, [input, context](interfaces::Wallet& wallet) -> std::variant<psbtwork::Result, psbtwork::ExternalSignPrep> {
+                    if (wallet.hasExternalSigner()) {
+                        return psbtwork::PrepareExternalSign(&wallet, std::move(*input), context);
+                    }
+                    return psbtwork::Execute(&wallet, std::move(*input), context);
+                }, [opening, action, context, sign_cancel, done, analyzed, failed](std::variant<psbtwork::Result, psbtwork::ExternalSignPrep> step1) mutable {
+                    if (auto* direct = std::get_if<psbtwork::Result>(&step1)) {
+                        analyzed(std::move(*direct));
+                        return;
+                    }
+                    auto& prep = std::get<psbtwork::ExternalSignPrep>(step1);
+                    if (prep.has_early_result) {
+                        analyzed(std::move(prep.early_result));
+                        return;
+                    }
+                    if (sign_cancel && sign_cancel->cancelled()) {
+                        psbtwork::Result r;
+                        r.code = psbtwork::Error::None;
+                        analyzed(std::move(r));
+                        return;
+                    }
+                    auto shared_prep = std::make_shared<psbtwork::ExternalSignPrep>(std::move(prep));
+                    auto unsigned_doc = std::shared_ptr<PartiallySignedTransaction>{shared_prep, &shared_prep->candidate};
+                    // Complete AsyncCommand directly (thread-safe) without touching
+                    // unsynchronized psbtdocument::Store off the outcome strand.
+                    auto fail_phase2 = [sign_cancel, done]() mutable {
+                        psbtwork::Result r;
+                        if (sign_cancel && sign_cancel->cancelled()) {
+                            r.code = psbtwork::Error::None;
+                        } else {
+                            r.code = psbtwork::Error::Core;
+                            r.error = QCoreApplication::translate("PsbtQmlModel", "The transaction could not be signed.");
+                        }
+                        done(std::move(r));
+                    };
+                    const bool posted = opening->runExternalSign(
+                        action, std::move(unsigned_doc), sign_cancel,
+                        [opening, action, context, shared_prep, analyzed, failed](walletsigning::ExternalSignResult signed_res, bool threw) mutable {
+                            if (signed_res.status == walletsigning::ExternalSignStatus::Cancelled) {
+                                // Cancelled cleanly: skip Phase 3 FinalizeExternalSign and do not map to EXTERNAL_SIGNER_FAILED.
+                                psbtwork::Result r;
+                                r.code = psbtwork::Error::None;
+                                analyzed(std::move(r));
+                                return;
+                            }
+                            if (signed_res.status == walletsigning::ExternalSignStatus::ChangedTx) {
+                                psbtwork::Result r; r.code = psbtwork::Error::Changed;
+                                r.error = QCoreApplication::translate("PsbtQmlModel", "The reviewed transaction changed after review.");
+                                analyzed(std::move(r));
+                                return;
+                            }
+                            std::optional<common::PSBTError> sign_err;
+                            if (signed_res.status == walletsigning::ExternalSignStatus::NotFound) sign_err = common::PSBTError::EXTERNAL_SIGNER_NOT_FOUND;
+                            else if (signed_res.status != walletsigning::ExternalSignStatus::Ok || !signed_res.psbt) sign_err = common::PSBTError::EXTERNAL_SIGNER_FAILED;
+                            auto doc = std::make_shared<PartiallySignedTransaction>(signed_res.psbt ? std::move(*signed_res.psbt) : std::move(shared_prep->candidate));
+                            const auto phase3 = opening->perform(action, [shared_prep, doc, sign_err, threw, context](interfaces::Wallet& wallet) {
+                                return psbtwork::FinalizeExternalSign(&wallet, std::move(shared_prep->request), std::move(*doc), sign_err, threw, context);
+                            }, analyzed, failed);
+                            if (!phase3) {
+                                psbtwork::Result r; r.code = psbtwork::Error::Core;
+                                r.error = QCoreApplication::translate("PsbtQmlModel", "The transaction could not be signed.");
+                                analyzed(std::move(r));
+                            }
+                        },
+                        fail_phase2);
+                    if (!posted) fail_phase2();
+                }, failed);
+            }
             return opening->perform(action, [input, context](interfaces::Wallet& wallet) {
                 return psbtwork::Execute(&wallet, std::move(*input), context);
             }, std::move(analyzed), std::move(failed));
@@ -527,9 +609,10 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
         });
     }
     if (!started) {
-        m_active.reset(); m_active_hold.reset();
+        m_active.reset(); m_active_hold.reset(); m_active_cancel.reset();
         m_phase = Phase::Failed; m_error = tr("The PSBT action could not start. Try again."); Q_EMIT changed(); return operation_id;
     }
+    m_active_cancel = std::move(sign_cancel);
     m_error.clear(); m_phase = Phase::Pending;
     Q_EMIT changed();
     return operation_id;
@@ -591,7 +674,7 @@ void PsbtQmlModel::publish(quint64 operation_id, quint64 generation)
         } else m_phase = m_closed ? Phase::Closed : Phase::Stale;
     }
     // Release GUI aliases before activating native structural teardown.
-    outcome.reset(); m_active.reset(); m_active_hold.reset();
+    outcome.reset(); m_active.reset(); m_active_hold.reset(); m_active_cancel.reset();
     const QPointer<PsbtQmlModel> observer{this};
     if (!clipboard.isEmpty()) QGuiApplication::clipboard()->setText(clipboard);
     if (!observer) return;

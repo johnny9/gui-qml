@@ -29,6 +29,7 @@ public:
     bool available() const override { return !m_closed && m_available && m_available(); }
     QString refusalMessage() const { return m_refusal_message; }
     void clearRefusalMessage() { setRefusalMessage({}); }
+    void cancelSigning(FeeBumpOperation* attempt = nullptr) override;
     FeeBumpOperation* openFeeBump(const QString& txid, unsigned target_blocks) override;
     void presented(FeeBumpOperation* attempt) override;
     //! A new attempt for `txid`, held by a C++ caller that drives it itself
@@ -38,7 +39,7 @@ public:
 
     void setDisplayUnit(int unit);
     void retryUpdates();
-    void close();
+    void close(bool cancel_active = true);
     void refresh() { Q_EMIT availableChanged(); }
     //! The attempt kept for `txid`, if any (tests).
     FeeBumpOperation* kept(const QString& txid) const { return m_kept.value(txid); }

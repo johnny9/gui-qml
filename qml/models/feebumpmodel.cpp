@@ -18,6 +18,18 @@ void FeeBumpModel::setRefusalMessage(const QString& message)
     Q_EMIT refusalMessageChanged();
 }
 
+void FeeBumpModel::cancelSigning(FeeBumpOperation* attempt)
+{
+    if (attempt) {
+        attempt->cancelSigning();
+        return;
+    }
+    const auto attempts = m_attempts;
+    for (const auto& item : attempts) {
+        if (item) item->cancelSigning();
+    }
+}
+
 FeeBumpOperation* FeeBumpModel::attemptFor(const QString& txid)
 {
     if (!available()) return nullptr;
@@ -96,10 +108,12 @@ void FeeBumpModel::retryUpdates()
     for (const auto& attempt : attempts) if (attempt) attempt->retryUpdates();
 }
 
-void FeeBumpModel::close()
+void FeeBumpModel::close(bool cancel_active)
 {
     if (std::exchange(m_closed, true)) return;
     const auto attempts = m_attempts;
-    for (const auto& attempt : attempts) if (attempt) attempt->close();
+    for (const auto& attempt : attempts) {
+        if (attempt) attempt->close(cancel_active);
+    }
     Q_EMIT availableChanged();
 }

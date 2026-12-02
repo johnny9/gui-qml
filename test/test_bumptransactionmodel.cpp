@@ -58,11 +58,12 @@ struct Fixture {
     std::shared_ptr<walletopening::Session> opening;
     std::deque<std::function<void()>> publications;
     std::unique_ptr<BumpTransactionModel> model;
-    explicit Fixture(const std::shared_ptr<MockWallet>& wallet, walletbump::Services bump_services = {}) {
+    explicit Fixture(const std::shared_ptr<MockWallet>& wallet, walletbump::Services bump_services = {},
+                     walletsigning::ExternalSignFn external_signer = {}) {
         opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
-            WalletSessionQueues(commands.executor(), cleanup_queue.executor()));
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor(), std::move(external_signer)));
         opening->start(wallet); commands.drain(); opening->take();
         model = std::make_unique<BumpTransactionModel>();
         model->setOpening(opening, [this](std::function<void()> turn) { publications.push_back(std::move(turn)); }, std::move(bump_services));
@@ -266,10 +267,21 @@ private Q_SLOTS:
     }
     void externalReplacementRequiresVerifiedSignatures() {
         QFETCH(bool, valid);
-        struct ExternalWallet : MockWallet { bool hasExternalSigner() override { return true; } };
-        auto wallet = std::make_shared<ExternalWallet>();
-        ConfigureBumpableWallet(*wallet);
         const auto funding = signerfixture::Review().inputs.front().non_witness_utxo;
+        struct ExternalWallet : MockWallet {
+            CTransactionRef funding;
+            bool hasExternalSigner() override { return true; }
+            std::optional<common::PSBTError> fillPSBT(const common::PSBTFillOptions& options, size_t*,
+                                                      PartiallySignedTransaction& psbt, bool& complete) override {
+                Q_ASSERT(!options.sign);
+                for (auto& input : psbt.inputs) input.non_witness_utxo = funding;
+                complete = false;
+                return std::nullopt;
+            }
+        };
+        auto wallet = std::make_shared<ExternalWallet>();
+        wallet->funding = funding;
+        ConfigureBumpableWallet(*wallet);
         wallet->get_tx_fn = [funding](const Txid& id) {
             return id == TEST_ORIGINAL->GetHash() ? TEST_ORIGINAL
                 : id == funding->GetHash() ? funding : CTransactionRef{};
@@ -284,19 +296,37 @@ private Q_SLOTS:
             }
             return result;
         };
-        wallet->sign_bump_transaction_fn = [valid](CMutableTransaction& transaction) {
-            for (auto& input : transaction.vin) input.scriptSig = valid ? CScript{} << OP_0 : CScript{};
-            return true;
-        };
         wallet->commit_bump_transaction_fn = [](const Txid&, CMutableTransaction&& tx, std::vector<bilingual_str>&, Txid& id) {
             id = tx.GetHash(); return true;
         };
-        Fixture fixture{wallet};
+        int phase2_calls{0};
+        Fixture fixture{wallet, {}, [valid, &phase2_calls](const PartiallySignedTransaction& psbt,
+                                                           const std::shared_ptr<walletsigning::CancelToken>&) {
+            ++phase2_calls;
+            auto signed_psbt = psbt;
+            for (auto& input : signed_psbt.inputs) {
+                if (valid) {
+                    input.final_script_sig = CScript{} << OP_0;
+                } else {
+                    // Forge witness_utxo so FinalizeAndExtractPSBT extracts, exercising
+                    // VerifyExternalTransaction against the wallet's real UTXO scriptPubKey.
+                    input.non_witness_utxo = nullptr;
+                    input.witness_utxo = CTxOut{4000, CScript{} << OP_DROP << OP_DROP << OP_TRUE};
+                    input.final_script_sig = CScript{} << OP_0 << OP_0;
+                }
+            }
+            return walletsigning::ExternalSignResult{walletsigning::ExternalSignStatus::Ok, std::move(signed_psbt), {}};
+        }};
         QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 1)); fixture.finish();
         QVERIFY(fixture.model->requestConfirmFeeBump()); fixture.finish();
-        QCOMPARE(wallet->calls.signBumpTransaction.load(), 1);
+        QCOMPARE(phase2_calls, 1);
+        QCOMPARE(wallet->calls.signBumpTransaction.load(), 0);
         QCOMPARE(wallet->calls.commitBumpTransaction.load(), valid ? 1 : 0);
         QCOMPARE(fixture.model->state(), valid ? BumpTransactionModel::Succeeded : BumpTransactionModel::Failed);
+        if (!valid) {
+            QVERIFY(fixture.model->commitResult());
+            QCOMPARE(fixture.model->commitResult()->error, walletbump::Error::InvalidSignature);
+        }
     }
     void quietCloseRetiresPreparedReviewBeforeFacadeDestruction_data() {
         QTest::addColumn<int>("stage");
@@ -1117,6 +1147,231 @@ private Q_SLOTS:
         QCOMPARE(model.state(), BumpTransactionModel::Idle);
         QVERIFY(model.newTxid().isEmpty());
         QVERIFY(model.errorText().isEmpty());
+    }
+
+    void externalSignerThreePhaseCancelNotFoundAndPlanActionFallback_data()
+    {
+        QTest::addColumn<int>("scenario");
+        QTest::newRow("cancel-signing") << 0;
+        QTest::newRow("close-cancels-signing") << 1;
+        QTest::newRow("signer-not-found") << 2;
+        QTest::newRow("plan-action-delivery-failure") << 3;
+        QTest::newRow("close-without-cancel-allows-completion") << 4;
+    }
+    void externalSignerThreePhaseCancelNotFoundAndPlanActionFallback()
+    {
+        QFETCH(int, scenario);
+        struct ExternalWallet : MockWallet {
+            bool hasExternalSigner() override { return true; }
+            std::optional<common::PSBTError> fillPSBT(const common::PSBTFillOptions& options, size_t*,
+                                                      PartiallySignedTransaction&, bool& complete) override {
+                Q_ASSERT(!options.sign);
+                complete = false;
+                return std::nullopt;
+            }
+        };
+        auto wallet = std::make_shared<ExternalWallet>();
+        ConfigureBumpableWallet(*wallet);
+
+        ManualScheduler commands, cleanup_queue;
+        int external_calls{0};
+        bool observed_cancelled_in_phase2{false};
+        auto queues = WalletSessionQueues(commands.executor(), cleanup_queue.executor(),
+            [&](const PartiallySignedTransaction&, const std::shared_ptr<walletsigning::CancelToken>& cancel) {
+                ++external_calls;
+                observed_cancelled_in_phase2 = cancel && cancel->cancelled();
+                if (scenario == 2) {
+                    return walletsigning::ExternalSignResult{walletsigning::ExternalSignStatus::NotFound, std::nullopt, "No external signers found"};
+                }
+                if (scenario == 3) {
+                    // Reject planAction on the real Control (outcomes) strand and return NotFound
+                    // so only on_delivery_failed produces Error::Sign (not Error::SignerNotFound).
+                    commands.rejectNext(execution::Domain::Control);
+                    return walletsigning::ExternalSignResult{walletsigning::ExternalSignStatus::NotFound, std::nullopt, "No external signers found"};
+                }
+                if (scenario == 4) {
+                    return walletsigning::ExternalSignResult{walletsigning::ExternalSignStatus::NotFound, std::nullopt, "graceful close finished"};
+                }
+                return walletsigning::ExternalSignResult{
+                    cancel && cancel->cancelled() ? walletsigning::ExternalSignStatus::Cancelled : walletsigning::ExternalSignStatus::Failed,
+                    std::nullopt, "cancelled"};
+            });
+        auto opening = std::make_shared<walletopening::Session>(
+            std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
+            std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{}, std::move(queues));
+        opening->start(wallet); commands.drain(); opening->take();
+        std::deque<std::function<void()>> publications;
+        const auto publish = [&] {
+            while (!publications.empty()) { auto turn = std::move(publications.front()); publications.pop_front(); turn(); }
+        };
+        BumpTransactionModel model;
+        model.setOpening(opening, [&](std::function<void()> turn) { publications.push_back(std::move(turn)); });
+        const auto cleanup = qScopeGuard([&] {
+            model.close();
+            opening->stop(false, {});
+            do { commands.drain(); cleanup_queue.drain(); publish(); }
+            while (!commands.quiescent() || !cleanup_queue.quiescent() || !publications.empty());
+        });
+
+        QVERIFY(model.requestPrepareFeeBump(TEST_TXID, 1));
+        for (int i = 0; i < 16; ++i) { commands.drain(); publish(); }
+        QCOMPARE(model.state(), BumpTransactionModel::NeedsConfirmation);
+
+        QVERIFY(model.requestConfirmFeeBump());
+        // Advance through Phase 1 on WalletStrand so Phase 2 is queued on SignerStrand.
+        while (commands.step(execution::Domain::Control) || commands.step(execution::Domain::Wallet)) {}
+        QVERIFY(commands.hasWork(execution::Domain::Signer));
+        QCOMPARE(model.state(), BumpTransactionModel::Committing);
+
+        if (scenario == 0) {
+            model.cancelSigning();
+        } else if (scenario == 1) {
+            model.close(/*cancel_active=*/true);
+        } else if (scenario == 4) {
+            model.close(/*cancel_active=*/false);
+        }
+
+        for (int i = 0; i < 32; ++i) { commands.drain(); publish(); }
+        QVERIFY(!opening->isBusy());
+        QCOMPARE(wallet->calls.commitBumpTransaction.load(), 0);
+
+        if (scenario == 0) {
+            QCOMPARE(external_calls, 0);
+            QCOMPARE(model.state(), BumpTransactionModel::Failed);
+            QVERIFY(model.commitResult());
+            QCOMPARE(model.commitResult()->error, walletbump::Error::Cancelled);
+            QVERIFY(model.errorText().contains(QStringLiteral("cancelled"), Qt::CaseInsensitive));
+        } else if (scenario == 1) {
+            // Phase 2 short-circuited cleanly on the cancelled token without invoking external_signer.
+            QCOMPARE(external_calls, 0);
+            QCOMPARE(model.state(), BumpTransactionModel::Closed);
+        } else if (scenario == 2) {
+            QCOMPARE(external_calls, 1);
+            QCOMPARE(model.state(), BumpTransactionModel::Failed);
+            QVERIFY(model.commitResult());
+            QCOMPARE(model.commitResult()->error, walletbump::Error::SignerNotFound);
+            QVERIFY(model.errorText().contains(QStringLiteral("not found"), Qt::CaseInsensitive));
+        } else if (scenario == 3) {
+            // planAction failed on Control; on_delivery_failed completed with Error::Sign (not SignerNotFound).
+            QCOMPARE(external_calls, 1);
+            QCOMPARE(model.state(), BumpTransactionModel::Failed);
+            QVERIFY(model.commitResult());
+            QCOMPARE(model.commitResult()->error, walletbump::Error::Sign);
+            QVERIFY(!model.busy());
+        } else if (scenario == 4) {
+            // Orderly close(false) did NOT cancel the active signer subprocess before completion.
+            QCOMPARE(external_calls, 1);
+            QVERIFY(!observed_cancelled_in_phase2);
+            QCOMPARE(model.state(), BumpTransactionModel::Closed);
+        }
+    }
+
+    void externalSignerOutcomesGuardsAndFinalizeAndCommitExternal()
+    {
+        const auto funding = signerfixture::Review().inputs.front().non_witness_utxo;
+        struct ExternalWallet : MockWallet {
+            CTransactionRef funding;
+            bool external{true};
+            bool hasExternalSigner() override { return external; }
+            std::optional<common::PSBTError> fillPSBT(const common::PSBTFillOptions& options, size_t*,
+                                                      PartiallySignedTransaction& psbt, bool& complete) override {
+                Q_ASSERT(!options.sign);
+                for (auto& input : psbt.inputs) input.non_witness_utxo = funding;
+                complete = false;
+                return std::nullopt;
+            }
+        };
+        auto wallet = std::make_shared<ExternalWallet>();
+        wallet->funding = funding;
+        ConfigureBumpableWallet(*wallet);
+        wallet->get_tx_fn = [funding](const Txid& id) {
+            return id == TEST_ORIGINAL->GetHash() ? TEST_ORIGINAL
+                : id == funding->GetHash() ? funding : CTransactionRef{};
+        };
+        wallet->get_coins_fn = [funding](const std::vector<COutPoint>& inputs) {
+            std::vector<interfaces::WalletTxOut> result;
+            for (const auto& input : inputs) {
+                interfaces::WalletTxOut coin{};
+                if (input.hash == funding->GetHash() && input.n < funding->vout.size())
+                    coin.txout = funding->vout[input.n];
+                result.push_back(std::move(coin));
+            }
+            return result;
+        };
+        wallet->commit_bump_transaction_fn = [](const Txid&, CMutableTransaction&& tx, std::vector<bilingual_str>&, Txid& id) {
+            id = tx.GetHash(); return true;
+        };
+
+        // 1. Synchronous walletbump::Execute rejects external-signer wallets without calling signBumpTransaction.
+        {
+            auto review = std::make_shared<walletbump::Prepared>();
+            const auto prep = walletbump::Prepare(*wallet, TEST_TXID, 1, review);
+            QCOMPARE(prep.error, walletbump::Error::None);
+            const auto sync_res = walletbump::Execute(*wallet, *review, {}, {}, {});
+            QCOMPARE(sync_res.error, walletbump::Error::Sign);
+            QCOMPARE(wallet->calls.signBumpTransaction.load(), 0);
+            QCOMPARE(wallet->calls.commitBumpTransaction.load(), 0);
+
+            // PrepareExternalSign guard on non-external-signer wallet sets has_early_result=true + Error::Sign.
+            wallet->external = false;
+            const auto bad_prep = walletbump::PrepareExternalSign(*wallet, *review);
+            QVERIFY(bad_prep.has_early_result);
+            QCOMPARE(bad_prep.early_result.error, walletbump::Error::Sign);
+            QCOMPARE(bad_prep.early_result.original, review->original);
+            wallet->external = true;
+
+            // FinalizeAndCommitExternal rejects unfinalized PSBT, changed tx, and blocked policy.
+            const auto unfinalized = walletbump::FinalizeAndCommitExternal(
+                *wallet, *review, PartiallySignedTransaction{review->transaction, 2}, {});
+            QCOMPARE(unfinalized.error, walletbump::Error::Sign);
+
+            auto changed_tx = review->transaction;
+            changed_tx.nLockTime += 1;
+            PartiallySignedTransaction changed_psbt{changed_tx, 2};
+            for (auto& input : changed_psbt.inputs) {
+                input.non_witness_utxo = funding;
+                input.final_script_sig = CScript{} << OP_0;
+            }
+            const auto changed_res = walletbump::FinalizeAndCommitExternal(*wallet, *review, std::move(changed_psbt), {});
+            QCOMPARE(changed_res.error, walletbump::Error::Changed);
+
+            PartiallySignedTransaction valid_psbt{review->transaction, 2};
+            for (auto& input : valid_psbt.inputs) {
+                input.non_witness_utxo = funding;
+                input.final_script_sig = CScript{} << OP_0;
+            }
+            walletbump::Services blocking_services;
+            blocking_services.policy_read = [](CTransactionRef, CAmount) {
+                psbtpolicy::TxInfo info;
+                info.observed = true;
+                info.mempool_status = psbtpolicy::MempoolStatus::Rejected;
+                info.chain_error = QStringLiteral("policy-rejected");
+                return info;
+            };
+            const auto policy_res = walletbump::FinalizeAndCommitExternal(*wallet, *review, valid_psbt, blocking_services);
+            QCOMPARE(policy_res.error, walletbump::Error::Policy);
+            QCOMPARE(wallet->calls.commitBumpTransaction.load(), 0);
+        }
+
+        // 2. BumpTransactionModel 3-phase ChangedTx -> Failed(Changed), threw -> Uncertain.
+        for (const bool should_throw : {false, true}) {
+            Fixture fixture{wallet, {}, [should_throw](const PartiallySignedTransaction&,
+                                                       const std::shared_ptr<walletsigning::CancelToken>&) -> walletsigning::ExternalSignResult {
+                if (should_throw) throw std::runtime_error("signer transport threw");
+                return {walletsigning::ExternalSignStatus::ChangedTx, std::nullopt, "changed"};
+            }};
+            QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 1)); fixture.finish();
+            QVERIFY(fixture.model->requestConfirmFeeBump()); fixture.finish();
+            QCOMPARE(wallet->calls.commitBumpTransaction.load(), 0);
+            QVERIFY(fixture.model->commitResult());
+            if (should_throw) {
+                QCOMPARE(fixture.model->state(), BumpTransactionModel::Uncertain);
+                QCOMPARE(fixture.model->commitResult()->error, walletbump::Error::Uncertain);
+            } else {
+                QCOMPARE(fixture.model->state(), BumpTransactionModel::Failed);
+                QCOMPARE(fixture.model->commitResult()->error, walletbump::Error::Changed);
+            }
+        }
     }
 };
 

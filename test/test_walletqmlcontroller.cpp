@@ -65,11 +65,44 @@ const TranslateFn G_TRANSLATION_FUN{nullptr};
 
 namespace {
 
+signerdiscovery::Callbacks MockSignerCallbacks(interfaces::Node& node)
+{
+    auto callbacks = signerdiscovery::PersistentCallbacks(node);
+    callbacks.enumerate = [&node](const signerdiscovery::Configuration& config) {
+        const auto response = node.executeRpc("enumeratesigners", UniValue{UniValue::VARR}, {});
+        const auto& signers = response.find_value("signers");
+        if (!signers.isArray() || signers.size() > 16) {
+            throw std::length_error("The signer response exceeds the device limit or is not an array.");
+        }
+        std::vector<signerdiscovery::Device> devices;
+        devices.reserve(signers.size());
+        QSet<QString> seen;
+        for (size_t i = 0; i < signers.size(); ++i) {
+            const auto& row = signers[i];
+            const auto& fp_val = row.find_value("fingerprint");
+            const auto& name_val = row.find_value("name");
+            if (!fp_val.isStr() || !name_val.isStr() || name_val.get_str().size() > 4096) {
+                throw std::invalid_argument("The signer returned an invalid fingerprint or name.");
+            }
+            const QString fp = QString::fromStdString(fp_val.get_str()).toLower();
+            if (fp.size() != 8 || seen.contains(fp)) {
+                throw std::invalid_argument("The signer response contains an invalid or duplicate fingerprint.");
+            }
+            seen.insert(fp);
+            devices.emplace_back(signerdiscovery::Device{config.id + QLatin1Char(':') + fp,
+                QString::fromStdString(name_val.get_str()), fp, true});
+        }
+        return devices;
+    };
+    return callbacks;
+}
+
 class DrainingWalletController : public WalletController
 {
 public:
     explicit DrainingWalletController(interfaces::Node& node, Services services = {}) : WalletController(node, std::move(services))
     {
+        creation()->setSignerCallbacks(MockSignerCallbacks(node));
         creation()->setSignerExecutor(m_signer_executor);
         connect(this, &WalletController::walletsDrained, this, [this] { m_drained = true; });
     }
@@ -513,6 +546,7 @@ struct ManualControllerGraph {
         services.wallet_list_queues.outcomes->whenDrained([this] { ++physical_completions; });
         services.post = [this](auto callback) { posts.push_back(std::move(callback)); };
         controller = std::make_unique<WalletController>(node, std::move(services));
+        controller->creation()->setSignerCallbacks(MockSignerCallbacks(node));
         controller->creation()->setSignerExecutor(workers.executor());
         QObject::connect(controller.get(), &WalletController::walletsDrained, controller.get(), [this] { drained = true; });
     }
@@ -817,6 +851,7 @@ private Q_SLOTS:
     void loadCreationAndImportHandleBothNotificationOrders();
     void watchOnlySettingUpCanCancelTransitionsToCancelledAndReportsProgress();
     void watchOnlyDescriptorInputLimitSupportsLargeJsonPayload();
+    void ensureSignersConstructsModelLazilyWithoutForcingRefresh();
     void parallelBdbLoadWhileCreationRunningSurfacesLoadErrorInsteadOfSilentDrop();
 };
 
@@ -6943,6 +6978,27 @@ void WalletQmlControllerTests::watchOnlyDescriptorInputLimitSupportsLargeJsonPay
     QVERIFY(direct_over_limit);
     QVERIFY(!direct_over_limit->accepted());
     QCOMPARE(direct_over_limit->error().code, QStringLiteral("SizeLimit"));
+}
+
+void WalletQmlControllerTests::ensureSignersConstructsModelLazilyWithoutForcingRefresh()
+{
+    MockNode node;
+    int enumerate_calls{0};
+    node.list_external_signers_fn = [&] {
+        ++enumerate_calls;
+        return MakeSigners({"Signer"});
+    };
+    DrainingWalletController controller{node};
+    QVERIFY(controller.creation()->signers() == nullptr);
+    QSignalSpy signers_spy{controller.creation(), &WalletCreationController::signersChanged};
+    auto* model = controller.creation()->ensureSigners();
+    QVERIFY(model != nullptr);
+    QCOMPARE(controller.creation()->signers(), model);
+    QVERIFY(!model->pending());
+    QCOMPARE(signers_spy.count(), 1);
+    QCOMPARE(controller.creation()->ensureSigners(), model);
+    QCOMPARE(signers_spy.count(), 1);
+    QCOMPARE(enumerate_calls, 0);
 }
 
 void WalletQmlControllerTests::parallelBdbLoadWhileCreationRunningSurfacesLoadErrorInsteadOfSilentDrop()

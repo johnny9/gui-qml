@@ -303,7 +303,7 @@ Page {
     }
     function closeDialogs() {
         if (entryPopup) entryPopup.close()
-        if (speedUpOverlay) speedUpOverlay.close()
+        if (speedUpOverlay) speedUpOverlay.closeWithoutCancelling()
         if (speedUpComplete) speedUpComplete.close()
     }
     onWalletChanged: root.closeDialogs()

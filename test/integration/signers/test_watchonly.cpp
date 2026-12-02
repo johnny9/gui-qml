@@ -9,12 +9,20 @@
 #include <test/mocks/psbtactiontest.h>
 #include <test/integration/runner/test_cases.h>
 #include <test/integration/fixture/test_wallet.h>
+#include <qml/models/psbtfee.h>
 #include <qml/models/psbtqmlmodel.h>
 #include <qml/models/signertransaction.h>
 #include <qml/models/settingsmodel.h>
+#include <qml/retainedvalue.h>
+#include <qml/walletbump.h>
+#include <qml/walletsend.h>
+#include <qml/walletsigning.h>
+#include <core_io.h>
 #include <key_io.h>
 #include <pubkey.h>
 #include <rpc/util.h>
+#include <streams.h>
+#include <util/strencodings.h>
 
 #include <QRegularExpression>
 #include <QFile>
@@ -30,7 +38,12 @@
 #include <QTcpSocket>
 #include <QScopeGuard>
 
+#include <array>
+#include <atomic>
 #include <limits>
+#include <map>
+#include <mutex>
+#include <tuple>
 
 namespace {
 class SignerProcessFixture {
@@ -43,16 +56,32 @@ public:
         if (!directory.isValid()) throw std::runtime_error("Signer fixture directory unavailable");
         state = directory.filePath("state.json"); entered = directory.filePath("entered.json"); log = directory.filePath("calls.jsonl"); script = directory.filePath("signer.py");
         QFile output{script}; if (!output.open(QIODevice::WriteOnly)) throw std::runtime_error("Signer fixture script unavailable");
-        const QByteArray source{R"py(import json
+        const QByteArray source{R"py(import base64
+import json
 from pathlib import Path
 import socket
 import sys
 
 state = json.loads(Path(sys.argv[1]).read_text())
-command = "getdescriptors" if "getdescriptors" in sys.argv[2:] else "enumerate" if "enumerate" in sys.argv[2:] else "unknown"
-requested = sys.argv[sys.argv.index("--fingerprint") + 1] if "--fingerprint" in sys.argv else ""
+cli_args = sys.argv[2:]
+stdin_args = sys.stdin.read().split() if "--stdin" in cli_args else []
+args = [*cli_args, *stdin_args]
+command = "signtx" if "signtx" in args else "getdescriptors" if "getdescriptors" in args else "enumerate" if "enumerate" in args else "unknown"
+requested = args[args.index("--fingerprint") + 1] if "--fingerprint" in args else ""
+chain = args[args.index("--chain") + 1] if "--chain" in args else ""
+sent_psbt = ""
+if command == "signtx":
+    signtx_idx = args.index("signtx")
+    sent_psbt = args[signtx_idx + 1] if signtx_idx + 1 < len(args) else ""
+    if "--stdin" not in cli_args or "signtx" not in stdin_args:
+        raise RuntimeError("Expected signtx over --stdin")
+    if not sent_psbt or not base64.b64decode(sent_psbt, validate=True).startswith(b"psbt\xff"):
+        raise RuntimeError("Expected valid base64 PSBT on stdin")
+log_entry = {"command": command, "requested": requested, "chain": chain, "fingerprint": state["fingerprint"]}
+if sent_psbt:
+    log_entry["sent_psbt"] = sent_psbt
 with open(state["log"], "a", encoding="utf8") as output:
-    output.write(json.dumps({"command": command, "requested": requested, "fingerprint": state["fingerprint"]}) + "\n")
+    output.write(json.dumps(log_entry) + "\n")
 if (command == "enumerate" and state["hold"]) or (command == "getdescriptors" and state["hold_descriptors"]):
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
@@ -76,6 +105,8 @@ if command == "getdescriptors":
         print(json.dumps({"error": "The captured key origin is not available on this signer."}))
     else:
         print(json.dumps({"receive": state["receive"], "internal": state["internal"]}))
+elif command == "signtx":
+    print(json.dumps({"psbt": state["sign_psbt"]}))
 elif command == "enumerate":
     if state["error"]:
         print(json.dumps([{"fingerprint": state["fingerprint"], "error": state["error"]}]))
@@ -92,12 +123,23 @@ else:
         if (python.isEmpty() || python.contains(QLatin1Char(' ')) || script.contains(QLatin1Char(' '))) throw std::runtime_error("Core's signer command format requires a Python executable/script without spaces");
         return python + QLatin1Char(' ') + script + QLatin1Char(' ') + state;
     }
+    QString sign_psbt;
     void set(bool hold, const QString& fingerprint, const QString& error, bool hold_descriptors = false) {
-        const QJsonObject value{{"hold", hold}, {"fingerprint", fingerprint}, {"error", error}, {"log", log}, {"entered", entered}, {"hold_descriptors", hold_descriptors}, {"receive", receive}, {"internal", internal}};
+        const QJsonObject value{{"hold", hold}, {"fingerprint", fingerprint}, {"error", error}, {"log", log}, {"entered", entered}, {"hold_descriptors", hold_descriptors}, {"receive", receive}, {"internal", internal}, {"sign_psbt", sign_psbt}};
         QFile output{state}; if (!output.open(QIODevice::WriteOnly | QIODevice::Truncate)) throw std::runtime_error("Signer state unavailable");
         const auto json = QJsonDocument{value}.toJson(); if (output.write(json) != json.size()) throw std::runtime_error("Signer state write failed");
     }
     int calls() const { QFile input{log}; if (!input.open(QIODevice::ReadOnly)) return 0; return input.readAll().count('\n'); }
+    QList<QJsonObject> callLog() const {
+        QList<QJsonObject> entries;
+        QFile input{log};
+        if (!input.open(QIODevice::ReadOnly)) return entries;
+        for (const QByteArray& line : input.readAll().split('\n')) {
+            if (line.trimmed().isEmpty()) continue;
+            entries.append(QJsonDocument::fromJson(line).object());
+        }
+        return entries;
+    }
     bool release() const {
         QFile input{entered}; if (!input.open(QIODevice::ReadOnly)) return false;
         const auto port = QJsonDocument::fromJson(input.readAll()).object().value("port").toInt(); if (!port) return false;
@@ -143,6 +185,51 @@ bool Contains(const UniValue& names, const std::string& name)
         if ((value.isStr() ? value.get_str() : value.find_value("name").get_str()) == name) return true;
     }
     return false;
+}
+template <typename Work>
+auto RunWalletAction(const std::shared_ptr<walletopening::Session>& opening, Work work)
+    -> std::invoke_result_t<Work, interfaces::Wallet&>
+{
+    using Value = std::invoke_result_t<Work, interfaces::Wallet&>;
+    struct State {
+        std::mutex mutex;
+        std::optional<Value> value;
+        std::exception_ptr error;
+        std::atomic_bool finished{false};
+    };
+    auto action = opening->startAction();
+    if (!action) throw std::runtime_error("Wallet action unavailable");
+    auto state = std::make_shared<State>();
+    const auto submitted = opening->perform(
+        action,
+        std::move(work),
+        [state](Value value) {
+            {
+                std::lock_guard lock{state->mutex};
+                state->value.emplace(std::move(value));
+            }
+            state->finished.store(true);
+        },
+        [state](std::exception_ptr e) {
+            {
+                std::lock_guard lock{state->mutex};
+                state->error = std::move(e);
+            }
+            state->finished.store(true);
+        });
+    if (!submitted) throw std::runtime_error("Wallet action submission rejected");
+    if (!QTest::qWaitFor([state] { return state->finished.load(); }, 30'000)) {
+        throw std::runtime_error("Timed out waiting for wallet strand action");
+    }
+    if (state->error) std::rethrow_exception(state->error);
+    return std::move(*state->value);
+}
+
+std::string EncodePsbtBase64(const PartiallySignedTransaction& psbt)
+{
+    DataStream ss{};
+    ss << psbt;
+    return EncodeBase64(ss.str());
 }
 } // namespace
 
@@ -467,6 +554,280 @@ private Q_SLOTS:
         QCOMPARE(created.count(), 0);
         QCOMPARE(qmltest::Rpc(m_app, "listwallets").size(), 0U);
         QVERIFY(!AwaitWalletPathCheck(*controller, "invalid"));
+    }
+
+    // Phase 1 parity test (Concern 1 & 19):
+    // Verify the app's three-phase external signing paths (ApprovalService /
+    // FinalizeExternalApproval for both SegWit bech32 and Taproot bech32m with
+    // explicit SIGHASH_ALL, plus walletbump::PrepareExternalSign /
+    // FinalizeAndCommitExternal) run strictly on wallet/signer strands (zero GUI
+    // borrow()) and produce identical stdin PSBTs, finalized witnesses, and
+    // extracted transactions to Core's fillPSBT(sign=true) and signBumpTransaction.
+    void threePhaseExternalSigningMatchesCoreOutput()
+    {
+        auto* keys = qmltest::CreateWallet(m_app, "parity-keys"); QVERIFY(keys);
+        auto* dest_wallet = qmltest::CreateWallet(m_app, "parity-dest"); QVERIFY(dest_wallet);
+        const auto family = ReadDescriptorFamily(m_app, keys->name());
+        QVERIFY(!family.fingerprint.isEmpty());
+
+        SignerProcessFixture fixture;
+        fixture.receive = family.receive;
+        fixture.internal = family.internal;
+        fixture.set(false, family.fingerprint, {});
+
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
+        auto* discovery = controller->creation()->signers(); QVERIFY(discovery); QTRY_VERIFY(discovery->configurationKnown());
+        discovery->editPath(fixture.command()); QVERIFY(discovery->apply());
+        QTRY_VERIFY(!discovery->pending()); QVERIFY2(discovery->fresh(), qPrintable(discovery->error().message));
+
+        const std::unique_ptr<WalletCreationModel> editor{controller->creation()->newCreation()}; QVERIFY(editor);
+        editor->chooseKind(WalletCreationModel::ExternalSigner);
+        editor->name()->edit(QStringLiteral("parity-ext"));
+        QTRY_VERIFY(editor->canCreate());
+        auto* op = editor->create({}, {}); QVERIFY(op); QVERIFY(op->accepted());
+        QTRY_VERIFY_WITH_TIMEOUT(op->terminal(), 30'000);
+        QVERIFY2(op->resultWallet() != nullptr, qPrintable(op->error().message));
+        auto* ext_model = op->resultWallet();
+        const auto opening = ext_model->opening();
+        QVERIFY(opening != nullptr);
+        QVERIFY(opening->hasExternalSigner());
+
+        // Fund one SegWit (bech32) UTXO and one Taproot (bech32m) UTXO on ext_model, then mature both.
+        const std::string segwit_addr = qmltest::Rpc(m_app, "getnewaddress", qmltest::Json("[\"\", \"bech32\"]"), ext_model->name()).get_str();
+        const std::string taproot_addr = qmltest::Rpc(m_app, "getnewaddress", qmltest::Json("[\"\", \"bech32m\"]"), ext_model->name()).get_str();
+        const std::string dest_addr = qmltest::NewAddress(m_app, dest_wallet->name()).toStdString();
+        qmltest::Rpc(m_app, "generatetoaddress", qmltest::Json("[1, \"" + segwit_addr + "\"]"));
+        qmltest::Rpc(m_app, "generatetoaddress", qmltest::Json("[1, \"" + taproot_addr + "\"]"));
+        qmltest::Rpc(m_app, "generatetoaddress", qmltest::Json("[101, \"" + dest_addr + "\"]"));
+        QTRY_VERIFY(qmltest::Rpc(m_app, "listunspent", qmltest::Json("[100]"), ext_model->name()).size() >= 2);
+
+        const auto find_utxo = [&](const std::string& addr) -> std::pair<std::string, int> {
+            const auto unspent = qmltest::Rpc(m_app, "listunspent", qmltest::Json("[100]"), ext_model->name());
+            for (const auto& entry : unspent.getValues()) {
+                if (entry.find_value("address").get_str() == addr) {
+                    return {entry.find_value("txid").get_str(), entry.find_value("vout").getInt<int>()};
+                }
+            }
+            return {};
+        };
+        const auto segwit_utxo = find_utxo(segwit_addr);
+        const auto taproot_utxo = find_utxo(taproot_addr);
+        QVERIFY(!segwit_utxo.first.empty());
+        QVERIFY(!taproot_utxo.first.empty());
+
+        const auto latest_signtx_entry = [&]() -> QJsonObject {
+            const auto entries = fixture.callLog();
+            for (qsizetype i = entries.size() - 1; i >= 0; --i) {
+                if (entries[i].value(QStringLiteral("command")).toString() == QStringLiteral("signtx")) {
+                    return entries[i];
+                }
+            }
+            return {};
+        };
+
+        CTransactionRef taproot_signed_tx;
+        const std::array<std::tuple<std::string, std::pair<std::string, int>, bool>, 2> cases{{
+            {"bech32", segwit_utxo, false},
+            {"bech32m", taproot_utxo, true},
+        }};
+        uint64_t attempt_seq{0};
+        for (const auto& [addr_type, utxo, is_taproot] : cases) {
+            const std::string inputs_json = "[{\"txid\":\"" + utxo.first + "\",\"vout\":" + std::to_string(utxo.second) + "}]";
+            const std::string opts_json = "{\"add_inputs\":false,\"replaceable\":true,\"feeRate\":0.00001000,\"change_type\":\"" + addr_type + "\"}";
+            const auto funded = qmltest::Rpc(m_app, "walletcreatefundedpsbt",
+                qmltest::Json("[" + inputs_json + ", {\"" + dest_addr + "\": 1.0}, 0, " + opts_json + ", true]"),
+                ext_model->name());
+            const std::string unsigned_b64 = funded.find_value("psbt").get_str();
+            const auto decoded_unsigned = DecodeBase64PSBT(unsigned_b64);
+            QVERIFY(decoded_unsigned.has_value());
+
+            // Sign with parity-keys (unfinalized partial sigs with explicit SIGHASH_ALL).
+            const auto processed = qmltest::Rpc(m_app, "walletprocesspsbt",
+                qmltest::Json("[\"" + unsigned_b64 + "\", true, \"ALL\", true, false]"),
+                keys->name());
+            const std::string signed_b64 = processed.find_value("psbt").get_str();
+            if (is_taproot) {
+                const auto decoded_partial = DecodeBase64PSBT(signed_b64);
+                QVERIFY(decoded_partial.has_value());
+                QCOMPARE(decoded_partial->inputs.size(), size_t{1});
+                // Taproot signed with explicit SIGHASH_ALL has a 65-byte Schnorr key-path sig ending in 0x01.
+                QCOMPARE(decoded_partial->inputs[0].m_tap_key_sig.size(), size_t{65});
+                QCOMPARE(decoded_partial->inputs[0].m_tap_key_sig.back(), static_cast<unsigned char>(SIGHASH_ALL));
+            }
+            fixture.sign_psbt = QString::fromStdString(signed_b64);
+            fixture.set(false, family.fingerprint, {});
+
+            // 1a. Core reference path on wallet strand via Session::perform (never GUI borrow()).
+            const auto [core_err, psbt_core, core_complete] = RunWalletAction(opening, [&](interfaces::Wallet& wallet) {
+                PartiallySignedTransaction doc = *decoded_unsigned;
+                bool complete{false};
+                auto err = wallet.fillPSBT({.sign = false, .bip32_derivs = true}, nullptr, doc, complete);
+                if (!err) err = wallet.fillPSBT({.sign = true, .bip32_derivs = true}, nullptr, doc, complete);
+                return std::tuple{err, std::move(doc), complete};
+            });
+            QVERIFY(!core_err.has_value());
+            QVERIFY(core_complete);
+            PartiallySignedTransaction psbt_core_copy = psbt_core;
+            CMutableTransaction tx_core;
+            QVERIFY(FinalizeAndExtractPSBT(psbt_core_copy, tx_core));
+            const QJsonObject core_signtx = latest_signtx_entry();
+            QCOMPARE(core_signtx.value(QStringLiteral("chain")).toString(), QStringLiteral("regtest"));
+            QCOMPARE(core_signtx.value(QStringLiteral("requested")).toString(), family.fingerprint);
+            const auto core_sent = DecodeBase64PSBT(core_signtx.value(QStringLiteral("sent_psbt")).toString().toStdString());
+            QVERIFY(core_sent.has_value());
+
+            // 1b. Production 3-phase ApprovalService path (PrepareExternalApproval -> Session::runExternalSign
+            //     -> MakeCoreExternalSigner -> SignExternalPsbt -> FinalizeExternalApproval).
+            const auto proof = std::make_shared<const psbtfee::Analysis>(RunWalletAction(opening, [&](interfaces::Wallet& wallet) {
+                std::map<COutPoint, CTxOut> verified;
+                const auto tx = decoded_unsigned->GetUnsignedTx();
+                std::vector<COutPoint> outpoints;
+                outpoints.reserve(tx->vin.size());
+                for (const auto& vin : tx->vin) outpoints.push_back(vin.prevout);
+                const auto coins = wallet.getCoins(outpoints);
+                for (size_t i = 0; i < outpoints.size() && i < coins.size(); ++i) {
+                    verified.emplace(outpoints[i], coins[i].txout);
+                }
+                auto analysis = psbtfee::Analyze(*decoded_unsigned, verified);
+                analysis.wallet_prepared = true;
+                return analysis;
+            }));
+            QCOMPARE(proof->state, psbtfee::State::Known);
+            QVERIFY(proof->amount.has_value());
+
+            struct ApprovalWait {
+                std::mutex mutex;
+                walletsigning::ApprovalSnapshot latest;
+                std::atomic_bool done{false};
+            };
+            auto wait = std::make_shared<ApprovalWait>();
+            auto approval = std::make_shared<walletsigning::ApprovalService>(opening, [wait](walletsigning::ApprovalSnapshot snap) {
+                const bool terminal = !snap.in_flight && (snap.phase == walletsigning::ApprovalPhase::Complete
+                    || snap.phase == walletsigning::ApprovalPhase::Partial
+                    || snap.phase == walletsigning::ApprovalPhase::Failed
+                    || snap.phase == walletsigning::ApprovalPhase::Uncertain
+                    || snap.phase == walletsigning::ApprovalPhase::Unverified
+                    || snap.phase == walletsigning::ApprovalPhase::Closed);
+                {
+                    std::lock_guard lock{wait->mutex};
+                    wait->latest = std::move(snap);
+                }
+                if (terminal) wait->done.store(true);
+            });
+            const auto close_approval = qScopeGuard([&] { approval->close(); });
+            const uint64_t review_id = ++attempt_seq;
+            QVERIFY(approval->reviewChanged(review_id, 1));
+            auto retained = walletopening::RetainValues<walletsigning::Request>(opening, [&] {
+                return std::make_unique<walletsigning::Request>(
+                    MakeTransactionRef(*decoded_unsigned->GetUnsignedTx()),
+                    std::make_shared<const PartiallySignedTransaction>(*decoded_unsigned),
+                    proof,
+                    proof->amount);
+            });
+            QVERIFY(retained);
+            QVERIFY(approval->request(review_id, review_id, 1, std::move(retained)));
+            QTRY_VERIFY_WITH_TIMEOUT(wait->done.load(), 30'000);
+
+            walletsigning::ApprovalSnapshot final_snap;
+            {
+                std::lock_guard lock{wait->mutex};
+                final_snap = wait->latest;
+            }
+            QCOMPARE(final_snap.phase, walletsigning::ApprovalPhase::Complete);
+            QVERIFY(final_snap.result != nullptr);
+            QCOMPARE(final_snap.result->error, walletsigning::Error::None);
+            QVERIFY(final_snap.result->signed_transaction != nullptr);
+            QVERIFY(final_snap.result->document != nullptr);
+
+            // Verify stdin PSBT sent by 3-phase adapter matches Core's unsigned tx and derivation metadata.
+            const QJsonObject app_signtx = latest_signtx_entry();
+            QCOMPARE(app_signtx.value(QStringLiteral("chain")).toString(), QStringLiteral("regtest"));
+            QCOMPARE(app_signtx.value(QStringLiteral("requested")).toString(), family.fingerprint);
+            const auto app_sent = DecodeBase64PSBT(app_signtx.value(QStringLiteral("sent_psbt")).toString().toStdString());
+            QVERIFY(app_sent.has_value());
+            QCOMPARE(app_sent->GetUnsignedTx()->GetHash(), core_sent->GetUnsignedTx()->GetHash());
+            QCOMPARE(app_sent->inputs.size(), core_sent->inputs.size());
+            if (is_taproot) {
+                QVERIFY(!app_sent->inputs[0].m_tap_bip32_paths.empty());
+                QCOMPARE(app_sent->inputs[0].m_tap_bip32_paths, core_sent->inputs[0].m_tap_bip32_paths);
+            } else {
+                QVERIFY(!app_sent->inputs[0].hd_keypaths.empty());
+                QCOMPARE(app_sent->inputs[0].hd_keypaths, core_sent->inputs[0].hd_keypaths);
+            }
+
+            // Verify finalized PSBT witnesses and extracted transaction match Core byte-for-byte.
+            const auto& app_doc = *final_snap.result->document;
+            QCOMPARE(app_doc.inputs.size(), psbt_core.inputs.size());
+            for (size_t i = 0; i < psbt_core.inputs.size(); ++i) {
+                QCOMPARE(app_doc.inputs[i].final_script_sig, psbt_core.inputs[i].final_script_sig);
+                QCOMPARE(app_doc.inputs[i].final_script_witness.stack, psbt_core.inputs[i].final_script_witness.stack);
+            }
+            QCOMPARE(final_snap.result->signed_transaction->GetHash(), CTransaction{tx_core}.GetHash());
+            QCOMPARE(final_snap.result->signed_transaction->GetWitnessHash(), CTransaction{tx_core}.GetWitnessHash());
+            QCOMPARE(EncodeHexTx(*final_snap.result->signed_transaction), EncodeHexTx(CTransaction{tx_core}));
+            if (is_taproot) taproot_signed_tx = final_snap.result->signed_transaction;
+        }
+
+        // 2. Broadcast the Taproot transaction and exercise real walletbump::Prepare ->
+        //    walletbump::PrepareExternalSign -> SignExternalPsbt -> walletbump::FinalizeAndCommitExternal
+        //    against Core's signBumpTransaction.
+        QVERIFY(taproot_signed_tx != nullptr);
+        const std::string orig_txid_hex = qmltest::Rpc(
+            m_app, "sendrawtransaction", qmltest::Json("[\"" + EncodeHexTx(*taproot_signed_tx) + "\"]")).get_str();
+        const Txid orig_txid = taproot_signed_tx->GetHash();
+        QCOMPARE(orig_txid_hex, orig_txid.GetHex());
+        QTRY_VERIFY_WITH_TIMEOUT(RunWalletAction(opening, [orig_txid](interfaces::Wallet& wallet) {
+            return wallet.transactionCanBeBumped(orig_txid);
+        }), 15'000);
+
+        auto review = std::make_shared<walletbump::Prepared>();
+        const auto bump_prep_review = RunWalletAction(opening, [&](interfaces::Wallet& wallet) {
+            return walletbump::Prepare(wallet, QString::fromStdString(orig_txid_hex), /*target=*/1, review);
+        });
+        QCOMPARE(bump_prep_review.error, walletbump::Error::None);
+        QVERIFY(bump_prep_review.review != nullptr);
+
+        // Phase 1: walletbump::PrepareExternalSign on wallet strand.
+        const auto ext_prep = RunWalletAction(opening, [&](interfaces::Wallet& wallet) {
+            return walletbump::PrepareExternalSign(wallet, *bump_prep_review.review);
+        });
+        QVERIFY(!ext_prep.has_early_result);
+
+        // Sign the replacement PSBT once with parity-keys (SIGHASH_ALL, unfinalized) as the device reply.
+        const std::string bump_unsigned_b64 = EncodePsbtBase64(ext_prep.psbt);
+        const auto bump_processed = qmltest::Rpc(m_app, "walletprocesspsbt",
+            qmltest::Json("[\"" + bump_unsigned_b64 + "\", true, \"ALL\", true, false]"),
+            keys->name());
+        fixture.sign_psbt = QString::fromStdString(bump_processed.find_value("psbt").get_str());
+        fixture.set(false, family.fingerprint, {});
+
+        // Core reference: signBumpTransaction on wallet strand (uncommitted copy).
+        const auto [bump_core_ok, bump_core] = RunWalletAction(opening, [&](interfaces::Wallet& wallet) {
+            CMutableTransaction tx = bump_prep_review.review->transaction;
+            const bool ok = wallet.signBumpTransaction(tx);
+            return std::pair{ok, std::move(tx)};
+        });
+        QVERIFY(bump_core_ok);
+
+        // Phase 2 (off wallet strand): SignExternalPsbt.
+        const auto bump_signed = walletsigning::SignExternalPsbt(fixture.command().toStdString(), "regtest", ext_prep.psbt);
+        QCOMPARE(bump_signed.status, walletsigning::ExternalSignStatus::Ok);
+        QVERIFY(bump_signed.psbt.has_value());
+
+        // Phase 3 (wallet strand): walletbump::FinalizeAndCommitExternal.
+        const auto bump_commit = RunWalletAction(opening, [&](interfaces::Wallet& wallet) {
+            return walletbump::FinalizeAndCommitExternal(wallet, *bump_prep_review.review, *bump_signed.psbt, {});
+        });
+        QVERIFY2(bump_commit.committed, qPrintable(bump_commit.message));
+        QCOMPARE(bump_commit.error, walletbump::Error::None);
+        QCOMPARE(bump_commit.txid, CTransaction{bump_core}.GetHash());
+
+        const std::string committed_hex = qmltest::Rpc(
+            m_app, "getrawtransaction", qmltest::Json("[\"" + bump_commit.txid.GetHex() + "\"]")).get_str();
+        QCOMPARE(committed_hex, EncodeHexTx(CTransaction{bump_core}));
+        const auto mempool = qmltest::Rpc(m_app, "getrawmempool");
+        QVERIFY(Contains(mempool, bump_commit.txid.GetHex()));
+        QVERIFY(!Contains(mempool, orig_txid_hex));
     }
 };
 

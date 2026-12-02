@@ -3,14 +3,17 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/walletsend.h>
+#include <qml/executor.h>
 #include <qml/retainedvalue.h>
 #include <qml/models/signertransaction.h>
 #include <qml/psbtsignatures.h>
+#include <qml/walletsigning.h>
 
 #include <QScopeGuard>
 
-#include <set>
 #include <exception>
+#include <limits>
+#include <set>
 
 namespace walletsend {
 namespace {
@@ -159,6 +162,9 @@ Result Execute(interfaces::Wallet& wallet, Request request)
             if (request.assessed_complete && !extracted_complete) { result.error = Error::Incomplete; return result; }
             if (!extracted_complete) {
                 if (wallet.privateKeysDisabled() && !wallet.hasExternalSigner()) { result.error = Error::CannotSign; return result; }
+                // External signers must go through the three-phase approval flow off cs_wallet
+                // instead of calling fillPSBT(sign=true) synchronously under the wallet lock.
+                if (wallet.hasExternalSigner()) { result.error = Error::NeedsSignerApproval; return result; }
                 if (!wallet.privateKeysDisabled() && wallet.isCrypted() && wallet.isLocked()) {
                     if (!request.passphrase) { result.error = Error::NeedsUnlock; return result; }
                     relock_required = true;
@@ -625,99 +631,203 @@ void SendTask::updateFailed()
 } // namespace walletsend
 
 namespace walletsigning {
-static Result ExecuteApproval(interfaces::Wallet& wallet, const Request& request)
+namespace {
+struct PreparedExternalApproval {
+    CMutableTransaction unsigned_tx;
+    std::shared_ptr<const PartiallySignedTransaction> approved;
+    std::optional<psbtfee::Analysis> authenticated;
+    PartiallySignedTransaction document{CMutableTransaction{}, 2};
+    bool finished_early{false};
+    Result early_result{};
+};
+
+Result AliasIntoOwner(Result value, std::shared_ptr<Result> owner)
 {
-    Result result;
-    if (!request.proof || !request.proof->amount || !request.approved_fee) {
-        result.error = Error::FeeUnavailable; return result;
-    }
-    if (!request.reviewed) {
-        result.error = Error::InvalidFee; return result;
-    }
-    if (!wallet.hasExternalSigner()) { result.error = Error::SignerNotFound; return result; }
-    CMutableTransaction unsigned_tx{*request.reviewed};
-    for (auto& input : unsigned_tx.vin) { input.scriptSig.clear(); input.scriptWitness.SetNull(); }
-    PartiallySignedTransaction document = request.document ? *request.document
-        : PartiallySignedTransaction{unsigned_tx, 2};
-    if (!psbtfee::MatchesReview(document, *request.proof, request.approved_fee)) {
-        result.error = Error::InvalidFee; return result;
-    }
-    // Authenticate input keys before the device can replace PSBT metadata.
-    const auto authenticated = walletsend::AuthenticatedInputs(wallet, document, *request.proof);
-    if (!authenticated) { result.error = Error::UnverifiedInputs; return result; }
-    psbtfee::FillMissing(document, *authenticated);
-    const auto approved = std::make_shared<const PartiallySignedTransaction>(document);
-    bool complete{false};
-    // An error can still carry useful partial work. Finalized fields
-    // must verify against the captured inputs before retaining them.
-    const auto retain_verified_partial = [&] {
-        const auto returned = document.GetUnsignedTx();
-        if (returned && MatchesUnsignedTransaction(unsigned_tx, *returned) &&
-            psbtfee::MatchesReview(document, *authenticated, request.approved_fee) &&
-            psbtsignatures::VerifyFinalizedInputs(document, /*require_all=*/false) &&
-            psbtsignatures::CommitsToAllOutputs(document)) {
-            result.signature_status = psbtsignatures::VerifyContributions(*approved, document);
-            if (result.signature_status == psbtsignatures::Status::Valid) {
-                result.document = std::make_shared<const PartiallySignedTransaction>(document);
-                result.partial = true;
-            } else if (result.signature_status == psbtsignatures::Status::Unknown) {
-                result.quarantined_document = std::make_shared<const PartiallySignedTransaction>(document);
-            }
-        }
-    };
-    try {
-        auto error = wallet.fillPSBT({.sign = false, .bip32_derivs = true}, nullptr, document, complete);
-        if (!error && !complete) error = wallet.fillPSBT({.sign = true, .bip32_derivs = true}, nullptr, document, complete);
-        if (error) {
-            retain_verified_partial();
-            result.fill_error = error;
-            result.error = *error == common::PSBTError::EXTERNAL_SIGNER_NOT_FOUND ? Error::SignerNotFound
-                : *error == common::PSBTError::EXTERNAL_SIGNER_FAILED ? Error::SignerFailed : Error::Fill;
-            return result;
-        }
-        const auto returned = document.GetUnsignedTx();
-        if (!returned || !MatchesUnsignedTransaction(unsigned_tx, *returned)) {
-            result.document = approved;
-            result.error = Error::ChangedTransaction; return result;
-        }
-        CMutableTransaction signed_tx;
-        const bool extracted = FinalizeAndExtractPSBT(document, signed_tx);
-        if (!psbtfee::MatchesReview(document, *authenticated, request.approved_fee)) {
-            result.document = approved;
-            result.error = Error::InvalidFee; return result;
-        }
-        if (!psbtsignatures::CommitsToAllOutputs(document)) {
-            result.document = approved;
-            result.error = Error::UncommittedOutputs; return result;
-        }
-        if (extracted) {
-            if (!walletsend::VerifiedSignatures(document)) {
-                result.document = approved;
-                result.error = Error::InvalidSignature; return result;
-            }
-            result.signature_status = psbtsignatures::Status::Valid;
-        } else {
-            result.signature_status = psbtsignatures::VerifyContributions(*approved, document);
-            if (result.signature_status != psbtsignatures::Status::Valid) {
-                result.document = approved;
-                result.error = result.signature_status == psbtsignatures::Status::Invalid
-                    ? Error::InvalidSignature : Error::UnverifiedSignatures;
-                if (result.signature_status == psbtsignatures::Status::Unknown)
-                    result.quarantined_document = std::make_shared<const PartiallySignedTransaction>(std::move(document));
-                return result;
-            }
-        }
-        result.document = std::make_shared<const PartiallySignedTransaction>(std::move(document));
-        result.partial = !extracted;
-        if (extracted) result.signed_transaction = MakeTransactionRef(std::move(signed_tx));
-    } catch (...) {
-        result.error = Error::Uncertain;
-        try {
-            retain_verified_partial();
-        } catch (...) {}
-    }
+    if (!owner) return Result{.error = Error::Failed};
+    *owner = std::move(value);
+    Result result = *owner;
+    result.lifetime = owner;
+    if (result.document) result.document = std::shared_ptr<const PartiallySignedTransaction>{owner, result.document.get()};
+    if (result.quarantined_document) result.quarantined_document = std::shared_ptr<const PartiallySignedTransaction>{owner, result.quarantined_document.get()};
+    if (result.signed_transaction) result.signed_transaction = CTransactionRef{owner, result.signed_transaction.get()};
     return result;
 }
+
+void RetainVerifiedPartial(Result& result,
+                           const Request& request,
+                           const CMutableTransaction& unsigned_tx,
+                           const std::shared_ptr<const PartiallySignedTransaction>& approved,
+                           const psbtfee::Analysis& authenticated,
+                           const PartiallySignedTransaction& document)
+{
+    // An error can still carry useful partial work. Finalized fields
+    // must verify against the captured inputs before retaining them.
+    const auto returned = document.GetUnsignedTx();
+    if (returned && MatchesUnsignedTransaction(unsigned_tx, *returned) &&
+        psbtfee::MatchesReview(document, authenticated, request.approved_fee) &&
+        psbtsignatures::VerifyFinalizedInputs(document, /*require_all=*/false) &&
+        psbtsignatures::CommitsToAllOutputs(document)) {
+        result.signature_status = psbtsignatures::VerifyContributions(*approved, document);
+        if (result.signature_status == psbtsignatures::Status::Valid) {
+            result.document = std::make_shared<const PartiallySignedTransaction>(document);
+            result.partial = true;
+        } else if (result.signature_status == psbtsignatures::Status::Unknown) {
+            result.quarantined_document = std::make_shared<const PartiallySignedTransaction>(document);
+        }
+    }
+}
+
+Result VerifyAndFinalizeDocument(const Request& request,
+                                 const CMutableTransaction& unsigned_tx,
+                                 const std::shared_ptr<const PartiallySignedTransaction>& approved,
+                                 const psbtfee::Analysis& authenticated,
+                                 PartiallySignedTransaction document,
+                                 std::optional<common::PSBTError> fill_error)
+{
+    Result result;
+    if (fill_error) {
+        RetainVerifiedPartial(result, request, unsigned_tx, approved, authenticated, document);
+        result.fill_error = fill_error;
+        result.error = *fill_error == common::PSBTError::EXTERNAL_SIGNER_NOT_FOUND ? Error::SignerNotFound
+            : *fill_error == common::PSBTError::EXTERNAL_SIGNER_FAILED ? Error::SignerFailed : Error::Fill;
+        return result;
+    }
+    const auto returned = document.GetUnsignedTx();
+    if (!returned || !MatchesUnsignedTransaction(unsigned_tx, *returned)) {
+        result.document = approved;
+        result.error = Error::ChangedTransaction;
+        return result;
+    }
+    CMutableTransaction signed_tx;
+    const bool extracted = FinalizeAndExtractPSBT(document, signed_tx);
+    if (!psbtfee::MatchesReview(document, authenticated, request.approved_fee)) {
+        result.document = approved;
+        result.error = Error::InvalidFee;
+        return result;
+    }
+    if (!psbtsignatures::CommitsToAllOutputs(document)) {
+        result.document = approved;
+        result.error = Error::UncommittedOutputs;
+        return result;
+    }
+    if (extracted) {
+        if (!walletsend::VerifiedSignatures(document)) {
+            result.document = approved;
+            result.error = Error::InvalidSignature;
+            return result;
+        }
+        result.signature_status = psbtsignatures::Status::Valid;
+    } else {
+        result.signature_status = psbtsignatures::VerifyContributions(*approved, document);
+        if (result.signature_status != psbtsignatures::Status::Valid) {
+            result.document = approved;
+            result.error = result.signature_status == psbtsignatures::Status::Invalid
+                ? Error::InvalidSignature : Error::UnverifiedSignatures;
+            if (result.signature_status == psbtsignatures::Status::Unknown)
+                result.quarantined_document = std::make_shared<const PartiallySignedTransaction>(std::move(document));
+            return result;
+        }
+    }
+    result.document = std::make_shared<const PartiallySignedTransaction>(std::move(document));
+    result.partial = !extracted;
+    if (extracted) result.signed_transaction = MakeTransactionRef(std::move(signed_tx));
+    return result;
+}
+
+PreparedExternalApproval PrepareExternalApproval(interfaces::Wallet& wallet, const Request& request)
+{
+    PreparedExternalApproval prep;
+    if (!request.proof || !request.proof->amount || !request.approved_fee) {
+        prep.finished_early = true;
+        prep.early_result.error = Error::FeeUnavailable;
+        return prep;
+    }
+    if (!request.reviewed) {
+        prep.finished_early = true;
+        prep.early_result.error = Error::InvalidFee;
+        return prep;
+    }
+    if (!wallet.hasExternalSigner()) {
+        prep.finished_early = true;
+        prep.early_result.error = Error::SignerNotFound;
+        return prep;
+    }
+    prep.unsigned_tx = CMutableTransaction{*request.reviewed};
+    for (auto& input : prep.unsigned_tx.vin) { input.scriptSig.clear(); input.scriptWitness.SetNull(); }
+    prep.document = request.document ? *request.document
+        : PartiallySignedTransaction{prep.unsigned_tx, 2};
+    if (!psbtfee::MatchesReview(prep.document, *request.proof, request.approved_fee)) {
+        prep.finished_early = true;
+        prep.early_result.error = Error::InvalidFee;
+        return prep;
+    }
+    // Authenticate input keys before the device can replace PSBT metadata.
+    prep.authenticated = walletsend::AuthenticatedInputs(wallet, prep.document, *request.proof);
+    if (!prep.authenticated) {
+        prep.finished_early = true;
+        prep.early_result.error = Error::UnverifiedInputs;
+        return prep;
+    }
+    psbtfee::FillMissing(prep.document, *prep.authenticated);
+    prep.approved = std::make_shared<const PartiallySignedTransaction>(prep.document);
+    try {
+        bool complete{false};
+        const auto error = wallet.fillPSBT({.sign = false, .bip32_derivs = true}, nullptr, prep.document, complete);
+        if (error || complete) {
+            prep.finished_early = true;
+            prep.early_result = VerifyAndFinalizeDocument(request, prep.unsigned_tx, prep.approved, *prep.authenticated,
+                                                          std::move(prep.document), error);
+        }
+    } catch (...) {
+        prep.finished_early = true;
+        prep.early_result.error = Error::Uncertain;
+        try {
+            RetainVerifiedPartial(prep.early_result, request, prep.unsigned_tx, prep.approved, *prep.authenticated, prep.document);
+        } catch (...) {}
+    }
+    return prep;
+}
+
+Result ExecuteApproval(interfaces::Wallet& wallet, const Request& request)
+{
+    auto prep = PrepareExternalApproval(wallet, request);
+    if (prep.finished_early) return std::move(prep.early_result);
+    try {
+        bool complete{false};
+        const auto error = wallet.fillPSBT({.sign = true, .bip32_derivs = true}, nullptr, prep.document, complete);
+        return VerifyAndFinalizeDocument(request, prep.unsigned_tx, prep.approved, *prep.authenticated,
+                                         std::move(prep.document), error);
+    } catch (...) {
+        Result result;
+        result.error = Error::Uncertain;
+        try {
+            RetainVerifiedPartial(result, request, prep.unsigned_tx, prep.approved, *prep.authenticated, prep.document);
+        } catch (...) {}
+        return result;
+    }
+}
+
+Result FinalizeExternalApproval(const Request& request,
+                                const PreparedExternalApproval& prep,
+                                PartiallySignedTransaction signed_doc,
+                                std::shared_ptr<Result> owner)
+{
+    Result value;
+    try {
+        // Match ExternalSignerScriptPubKeyMan::FillPSBT: Phase 1 already filled
+        // wallet UTXOs and derivations; finalize directly without re-entering
+        // DescriptorScriptPubKeyMan::FillPSBT (whose default SIGHASH_DEFAULT
+        // rejects Taproot PSBTs signed with SIGHASH_ALL).
+        FinalizePSBT(signed_doc);
+        value = VerifyAndFinalizeDocument(request, prep.unsigned_tx, prep.approved, *prep.authenticated,
+                                          std::move(signed_doc), {});
+    } catch (...) {
+        value.error = Error::Uncertain;
+    }
+    return AliasIntoOwner(std::move(value), std::move(owner));
+}
+} // namespace
+
 Result Approve(interfaces::Wallet& wallet, const Request& request, std::shared_ptr<walletopening::Session> opening)
 {
     // Standalone backend tests may inspect native values entirely on their
@@ -730,13 +840,7 @@ Result Approve(interfaces::Wallet& wallet, const Request& request, std::shared_p
 Result ApproveInto(interfaces::Wallet& wallet, const Request& request, std::shared_ptr<Result> owner)
 {
     if (!owner) return Result{.error = Error::Failed};
-    *owner = ExecuteApproval(wallet, request);
-    Result result = *owner;
-    result.lifetime = owner;
-    if (result.document) result.document = std::shared_ptr<const PartiallySignedTransaction>{owner, result.document.get()};
-    if (result.quarantined_document) result.quarantined_document = std::shared_ptr<const PartiallySignedTransaction>{owner, result.quarantined_document.get()};
-    if (result.signed_transaction) result.signed_transaction = CTransactionRef{owner, result.signed_transaction.get()};
-    return result;
+    return AliasIntoOwner(ExecuteApproval(wallet, request), std::move(owner));
 }
 
 struct ApprovalService::State {
@@ -745,11 +849,12 @@ struct ApprovalService::State {
     uint64_t attempt_id{0}, attempt_review{0}, attempt_view{0};
     ApprovalPhase phase{ApprovalPhase::Idle};
     Error error{Error::None};
-    bool signer_not_found{false}, in_flight{false}, publishable{false}, closed{false};
+    bool signer_not_found{false}, in_flight{false}, publishable{false}, closed{false}, cancel_requested{false};
     std::shared_ptr<Request> request;
     std::shared_ptr<const walletopening::Session::Action> action;
     std::shared_ptr<Result> output;
     std::shared_ptr<const Result> result;
+    std::shared_ptr<CancelToken> active_cancel;
 };
 
 namespace {
@@ -813,6 +918,7 @@ execution::SubmitResult ApprovalService::reviewChanged(uint64_t review_id, uint6
                                 state->current_review, state->current_view)) {
                 state->phase = ApprovalPhase::Cancelling;
                 state->publishable = false;
+                if (state->active_cancel) state->active_cancel->cancel();
             }
         } else if (IsStaleApproval(state->attempt_id, state->attempt_review, state->attempt_view,
                                    state->current_review, state->current_view)) {
@@ -890,6 +996,7 @@ execution::SubmitResult ApprovalService::request(uint64_t attempt_id, uint64_t r
         state->signer_not_found = false;
         state->in_flight = true;
         state->publishable = false;
+        state->cancel_requested = false;
         state->result.reset();
         state->request = std::move(retained_request);
         ++state->sequence;
@@ -913,24 +1020,31 @@ execution::SubmitResult ApprovalService::request(uint64_t attempt_id, uint64_t r
         const auto action = state->action;
         const auto request = state->request;
         const auto output = state->output;
-        const auto finish = [opening, state, notify, attempt_id](Result value) {
+        const auto finish_cancelled = [opening, state, notify, attempt_id]() {
             if (state->attempt_id != attempt_id) return;
+            state->active_cancel.reset();
+            state->cancel_requested = false;
+            state->phase = state->closed || !opening->updatesOpen() ? ApprovalPhase::Closed : ApprovalPhase::Idle;
+            state->error = Error::None;
+            state->signer_not_found = false;
+            state->in_flight = false;
+            state->publishable = false;
+            state->result.reset();
+            state->request.reset();
+            state->action.reset();
+            state->output.reset();
+            ++state->sequence;
+            publish(state, notify);
+        };
+        const auto finish = [opening, state, notify, attempt_id, finish_cancelled](Result value) {
+            if (state->attempt_id != attempt_id) return;
+            state->active_cancel.reset();
             state->phase = ApprovalPhase::Verifying;
             ++state->sequence;
             publish(state, notify);
-            if (state->closed || !opening->updatesOpen() || IsStaleApproval(state->attempt_id,
+            if (state->closed || !opening->updatesOpen() || state->cancel_requested || IsStaleApproval(state->attempt_id,
                     state->attempt_review, state->attempt_view, state->current_review, state->current_view)) {
-                state->phase = state->closed || !opening->updatesOpen() ? ApprovalPhase::Closed : ApprovalPhase::Idle;
-                state->error = Error::None;
-                state->signer_not_found = false;
-                state->in_flight = false;
-                state->publishable = false;
-                state->result.reset();
-                state->request.reset();
-                state->action.reset();
-                state->output.reset();
-                ++state->sequence;
-                publish(state, notify);
+                finish_cancelled();
                 return;
             }
             state->result = std::make_shared<const Result>(std::move(value));
@@ -953,6 +1067,99 @@ execution::SubmitResult ApprovalService::request(uint64_t attempt_id, uint64_t r
             value.error = ApprovalExecutionError(std::move(error));
             finish(std::move(value));
         };
+        if (opening->hasExternalSigner()) {
+            // Three-phase external signing:
+            // Phase 1 (wallet strand): fillPSBT(sign=false, bip32_derivs=true) and release cs_wallet.
+            const auto started = opening->perform(action, [request](interfaces::Wallet& wallet) {
+                return PrepareExternalApproval(wallet, *request);
+            }, [opening, state, notify, attempt_id, action, request, output, finish, finish_cancelled, failed](PreparedExternalApproval prep) mutable {
+                if (state->attempt_id != attempt_id) return;
+                if (prep.finished_early) {
+                    finish(AliasIntoOwner(std::move(prep.early_result), output));
+                    return;
+                }
+                if (state->closed || !opening->updatesOpen() || state->cancel_requested || IsStaleApproval(state->attempt_id,
+                        state->attempt_review, state->attempt_view, state->current_review, state->current_view)) {
+                    finish_cancelled();
+                    return;
+                }
+                // Phase 2 (signer strand, NO wallet lock): run cancelable external signer subprocess.
+                auto shared_prep = std::make_shared<PreparedExternalApproval>(std::move(prep));
+                auto unsigned_doc = std::shared_ptr<PartiallySignedTransaction>{shared_prep, &shared_prep->document};
+                auto cancel = std::make_shared<CancelToken>();
+                state->active_cancel = cancel;
+                const bool posted_sign = opening->runExternalSign(
+                    action, std::move(unsigned_doc), std::move(cancel),
+                    [opening, state, attempt_id, action, request, output, shared_prep, finish, finish_cancelled, failed](ExternalSignResult signed_res, bool threw) mutable {
+                        if (state->attempt_id != attempt_id) return;
+                        state->active_cancel.reset();
+                        if (state->closed || !opening->updatesOpen() || state->cancel_requested || IsStaleApproval(state->attempt_id,
+                                state->attempt_review, state->attempt_view, state->current_review, state->current_view) ||
+                            signed_res.status == ExternalSignStatus::Cancelled) {
+                            finish_cancelled();
+                            return;
+                        }
+                        if (threw) {
+                            Result value;
+                            value.error = Error::Uncertain;
+                            finish(AliasIntoOwner(std::move(value), output));
+                            return;
+                        }
+                        if (signed_res.status == ExternalSignStatus::ChangedTx) {
+                            Result value;
+                            value.document = shared_prep->approved;
+                            value.error = Error::ChangedTransaction;
+                            finish(AliasIntoOwner(std::move(value), output));
+                            return;
+                        }
+                        if (signed_res.status == ExternalSignStatus::NotFound) {
+                            Result value;
+                            value.fill_error = common::PSBTError::EXTERNAL_SIGNER_NOT_FOUND;
+                            value.error = Error::SignerNotFound;
+                            finish(AliasIntoOwner(std::move(value), output));
+                            return;
+                        }
+                        if (signed_res.status != ExternalSignStatus::Ok || !signed_res.psbt) {
+                            Result value;
+                            value.fill_error = common::PSBTError::EXTERNAL_SIGNER_FAILED;
+                            value.error = Error::SignerFailed;
+                            finish(AliasIntoOwner(std::move(value), output));
+                            return;
+                        }
+                        // Phase 3 (wallet strand): FinalizePSBT and verify signatures.
+                        auto signed_doc = std::make_shared<PartiallySignedTransaction>(std::move(*signed_res.psbt));
+                        const auto started_phase3 = opening->perform(action, [request, shared_prep, signed_doc, output](interfaces::Wallet&) {
+                            return FinalizeExternalApproval(*request, *shared_prep, std::move(*signed_doc), output);
+                        }, finish, failed);
+                        if (!started_phase3) {
+                            finish(Result{.error = Error::Failed});
+                        }
+                    },
+                    /*on_delivery_failed=*/[notify, attempt_id]() {
+                        // Outcomes queue refused planAction (e.g. closing). Report closed snapshot
+                        // with max sequence so any observer never stays stranded in WaitingDevice.
+                        ApprovalSnapshot closed_snapshot;
+                        closed_snapshot.sequence = std::numeric_limits<uint64_t>::max();
+                        closed_snapshot.attempt_id = attempt_id;
+                        closed_snapshot.phase = ApprovalPhase::Closed;
+                        closed_snapshot.in_flight = false;
+                        closed_snapshot.publishable = false;
+                        if (notify) notify(std::move(closed_snapshot));
+                    });
+                if (!posted_sign) {
+                    state->active_cancel.reset();
+                    finish(Result{.error = Error::Failed});
+                }
+            }, failed);
+            if (!started) {
+                Result value;
+                value.error = Error::Failed;
+                finish(std::move(value));
+            }
+            return;
+        }
+        // Production always wires MakeCoreExternalSigner on Session; this fallback
+        // exists only for standalone mock-wallet unit tests that stub fillPSBT(sign=true).
         const auto started = opening->perform(action, [request, output](interfaces::Wallet& wallet) {
             return ApproveInto(wallet, *request, output);
         }, finish, failed);
@@ -964,18 +1171,38 @@ execution::SubmitResult ApprovalService::request(uint64_t attempt_id, uint64_t r
     });
 }
 
-execution::SubmitResult ApprovalService::close()
+execution::SubmitResult ApprovalService::cancel()
+{
+    if (!m_opening || m_close_requested.load()) return {{}, execution::Rejection::Closed};
+    const auto state = m_state;
+    const auto notify = m_notify;
+    return m_opening->postOutcome([state, notify] {
+        if (state->closed || !state->in_flight) return;
+        state->cancel_requested = true;
+        state->phase = ApprovalPhase::Cancelling;
+        state->publishable = false;
+        if (state->active_cancel) state->active_cancel->cancel();
+        ++state->sequence;
+        publish(state, notify);
+    });
+}
+
+execution::SubmitResult ApprovalService::close(bool cancel_active)
 {
     if (m_close_requested.exchange(true)) return {{}, execution::Rejection::Invalid};
     if (!m_opening) return {{}, execution::Rejection::Closed};
     const auto state = m_state;
     const auto notify = m_notify;
-    return m_opening->postOutcome([state, notify] {
+    return m_opening->postOutcome([state, notify, cancel_active] {
         if (state->closed) return;
         state->closed = true;
         state->publishable = false;
-        if (state->in_flight) state->phase = ApprovalPhase::Cancelling;
-        else state->phase = ApprovalPhase::Closed;
+        if (state->in_flight) {
+            state->phase = ApprovalPhase::Cancelling;
+            if (cancel_active && state->active_cancel) state->active_cancel->cancel();
+        } else {
+            state->phase = ApprovalPhase::Closed;
+        }
         state->result.reset();
         if (!state->in_flight) {
             state->request.reset();

@@ -160,7 +160,8 @@ public:
     execution::SubmitResult reviewChanged(uint64_t review_id, uint64_t view_revision);
     execution::SubmitResult request(uint64_t attempt_id, uint64_t review_id, uint64_t view_revision,
                                  std::shared_ptr<Request> retained_request);
-    execution::SubmitResult close();
+    execution::SubmitResult cancel();
+    execution::SubmitResult close(bool cancel_active = true);
 
 private:
     struct State;

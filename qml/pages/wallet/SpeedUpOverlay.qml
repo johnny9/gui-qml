@@ -20,9 +20,34 @@ DialogPopup {
     readonly property bool readyToConfirm: bump.readyToConfirm
     readonly property bool readyToPrepareAgain: bump.readyToPrepareAgain
     readonly property bool uncertainOutcome: bump.uncertainOutcome
+    readonly property bool committing: root.operation !== null && root.operation.state === FeeBumpOperation.Committing
+    readonly property string feeBumpRefusalMessage: root.wallet && root.wallet.feeBumps
+        && root.wallet.feeBumps.refusalMessage ? root.wallet.feeBumps.refusalMessage : ""
+    readonly property string busyNotice: root.wallet && root.wallet.busy && root.wallet.busyReason.length > 0
+        ? root.wallet.busyReason : root.feeBumpRefusalMessage
     property string newTxid: ""
     property int walletRecordState: FeeBumpOperation.WalletRecordUnknown
     property int walletSubmissionState: FeeBumpOperation.WalletSubmissionUnknown
+
+    property bool suppressCancelOnHide: false
+    property bool signingCancelSent: false
+    onCommittingChanged: if (committing) signingCancelSent = false
+    onWalletChanged: root.closeWithoutCancelling()
+
+    function cancelSigningIfActive() {
+        if (root.committing && !root.signingCancelSent && !root.suppressCancelOnHide
+                && !ApplicationModels.nodeModel.shutdownRequested) {
+            root.signingCancelSent = true
+            bump.cancelSigning()
+        }
+    }
+
+    function closeWithoutCancelling() {
+        if (!root.opened && !root.visible) return
+        root.suppressCancelOnHide = true
+        root.close()
+        root.suppressCancelOnHide = false
+    }
 
     signal done()
     signal viewNewTransaction(string newTxid)
@@ -44,8 +69,21 @@ DialogPopup {
     }
 
     onAboutToShow: {
+        root.suppressCancelOnHide = false
+        root.signingCancelSent = false
         root.newTxid = ""
         bump.open(root.txid)
+    }
+
+    onAboutToHide: root.cancelSigningIfActive()
+
+    Connections {
+        target: ApplicationModels.nodeModel
+        function onShutdownRequestedChanged() {
+            if (ApplicationModels.nodeModel.shutdownRequested) {
+                root.closeWithoutCancelling()
+            }
+        }
     }
 
     function presentNativeState() {
@@ -62,10 +100,12 @@ DialogPopup {
         }
     }
     // Closing from aboutToShow is ignored on Qt 6.4; close a refused open
-    // once the popup has opened.
+    // once the popup has opened unless a busy reason is shown to the user.
     onOpened: {
         if (!bump.operation) {
-            root.close()
+            if (root.busyNotice.length === 0) {
+                root.close()
+            }
             return
         }
         root.presentNativeState()
@@ -88,6 +128,15 @@ DialogPopup {
                 description: qsTr("Set a higher transaction fee if you want your transaction to be confirmed faster.")
                 closeButtonObjectName: "speedUpCloseButton"
                 onCloseRequested: root.close()
+            }
+
+            WalletBusyBanner {
+                objectName: "speedUpBusyBanner"
+                wallet: root.wallet
+                suppressed: root.committing
+                fallbackMessage: root.feeBumpRefusalMessage
+                Layout.fillWidth: true
+                Layout.bottomMargin: Theme.space.l
             }
 
             FormSection {
@@ -131,6 +180,31 @@ DialogPopup {
                 wrap: true
             }
 
+            RowLayout {
+                objectName: "speedUpCommittingRow"
+                visible: root.committing
+                Layout.fillWidth: true
+                Layout.topMargin: 12
+                spacing: 8
+
+                SpinningIndicator {
+                    objectName: "speedUpCommittingSpinner"
+                    size: Theme.size.icon.m
+                    color: Theme.color.neutral7
+                    running: root.committing
+                }
+
+                CoreText {
+                    Layout.fillWidth: true
+                    text: root.wallet && root.wallet.busy && root.wallet.busyReason.length > 0
+                        ? root.wallet.busyReason : qsTr("Updating transaction…")
+                    textStyle: Theme.text.description
+                    color: Theme.color.neutral7
+                    horizontalAlignment: Text.AlignLeft
+                    wrap: true
+                }
+            }
+
             GridLayout {
                 Layout.fillWidth: true
                 Layout.topMargin: 24
@@ -139,6 +213,7 @@ DialogPopup {
                 rowSpacing: 12
 
                 NeutralButton {
+                    objectName: "speedUpCancelButton"
                     buttonSize: NeutralButton.Large
                     text: qsTr("Cancel")
                     Layout.fillWidth: true
@@ -148,7 +223,8 @@ DialogPopup {
 
                 PrimaryButton {
                     objectName: "updateTransactionButton"
-                    text: bump.uncertainOutcome ? qsTr("Check transaction status")
+                    text: root.committing ? qsTr("Updating…")
+                        : bump.uncertainOutcome ? qsTr("Check transaction status")
                         : bump.readyToPrepareAgain ? qsTr("Prepare again") : qsTr("Update transaction")
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1

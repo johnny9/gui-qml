@@ -50,6 +50,8 @@ public:
     Q_INVOKABLE bool unlock(const QString& passphrase);
     //! The page showed the final result: the wallet forgets the attempt.
     Q_INVOKABLE void dismiss();
+    //! Cancels active external signing for the current attempt, if any.
+    Q_INVOKABLE void cancelSigning();
 
 Q_SIGNALS:
     void feeBumpsChanged();

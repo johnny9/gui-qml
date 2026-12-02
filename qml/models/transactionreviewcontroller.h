@@ -89,6 +89,7 @@ public:
     //! Sends, or only signs, the current review. Ignored while a send runs.
     Q_INVOKABLE void send();
     Q_INVOKABLE void approveSigner();
+    Q_INVOKABLE void cancelSignerApproval();
     Q_INVOKABLE void signOnlyTransaction();
     //! Answers the current send's prompts.
     Q_INVOKABLE void confirm();

@@ -68,6 +68,13 @@ void TransactionReviewController::approveSigner()
     }
 }
 
+void TransactionReviewController::cancelSignerApproval()
+{
+    if (m_interface) {
+        m_interface->cancelSignerApproval();
+    }
+}
+
 void TransactionReviewController::send() { start(false); }
 
 void TransactionReviewController::signOnlyTransaction() { start(true); }
