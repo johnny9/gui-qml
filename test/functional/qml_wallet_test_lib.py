@@ -8,13 +8,12 @@ import base64
 import http.client
 import json
 import os
-import shutil
 import signal
 import socket
 import subprocess
-import tempfile
 import time
 
+from qml_test_harness import cleanup_test_directory, create_test_directory
 from qml_driver import QmlDriver, QmlDriverError
 from qml_test_harness import GUI_STARTUP_TIMEOUT, TEST_MOTION_ARGS, complete_onboarding, find_gui_binary, qml_onboarded_args, qml_qpa_platform, qsettings_sandbox_args
 
@@ -71,7 +70,7 @@ def pick_unused_port():
         return sock.getsockname()[1]
 
 
-def rpc_call(port, method, params=None, wallet=None):
+def rpc_call(port, method, params=None, wallet=None, timeout=60):
     payload = json.dumps({
         "jsonrpc": "1.0",
         "id": "qml_wallet_test",
@@ -83,20 +82,22 @@ def rpc_call(port, method, params=None, wallet=None):
     if wallet:
         path = f"/wallet/{wallet}"
 
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     credentials = base64.b64encode(f"{RPC_USER}:{RPC_PASS}".encode("utf-8")).decode("ascii")
-    conn.request(
-        "POST",
-        path,
-        body=payload,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Basic {credentials}",
-        },
-    )
-    response = conn.getresponse()
-    body = json.loads(response.read())
-    conn.close()
+    try:
+        conn.request(
+            "POST",
+            path,
+            body=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Basic {credentials}",
+            },
+        )
+        response = conn.getresponse()
+        body = json.loads(response.read())
+    finally:
+        conn.close()
     if body.get("error"):
         raise RuntimeError(body["error"]["message"])
     return body["result"]
@@ -183,7 +184,7 @@ class WalletFlowHarness:
         self.port_offset = port_offset
         self.gui_binary = find_gui_binary()
         self.bitcoind_binary = None
-        self.tmpdir = tempfile.mkdtemp(prefix=f"{name}_")
+        self.tmpdir = create_test_directory(prefix=f"{name}_")
         self.socket_path = os.path.join(self.tmpdir, "test_bridge.sock")
         self.gui_datadir = os.path.join(self.tmpdir, "gui_node")
         self.source_datadir = os.path.join(self.tmpdir, "source_node")
@@ -239,6 +240,7 @@ class WalletFlowHarness:
     def start_gui(self, reset_gui_settings=False, start_onboarded=True, extra_args=None, cwd=None):
         env = dict(os.environ)
         env["QT_QPA_PLATFORM"] = qml_qpa_platform()
+        env.setdefault("BITCOIN_QML_TEST_NO_ANIMATIONS", "1")
         settings_args = qsettings_sandbox_args(env, self.config_home)
         extra_args = extra_args or []
         args = [
@@ -297,10 +299,13 @@ class WalletFlowHarness:
     def stop(self):
         self.stop_source_node()
         self.stop_gui()
+        if not self.tmpdir:
+            return
         if os.getenv("KEEP_QML_TEST_TMPDIR") == "1":
             print(f"Preserving test directory: {self.tmpdir}")
         else:
-            shutil.rmtree(self.tmpdir, ignore_errors=True)
+            cleanup_test_directory(self.tmpdir)
+            self.tmpdir = None
 
     def process_output(self, process):
         if not process:

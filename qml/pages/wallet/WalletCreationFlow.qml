@@ -4,7 +4,6 @@
 
 import QtQuick 2.15
 import QtQuick.Controls 2.15
-import QtQuick.Layouts 1.15
 import org.bitcoincore.qt 1.0
 import "../../controls"
 import "../../components"
@@ -16,23 +15,25 @@ Item {
     property bool modalView: false
     property bool onboardingEntry: false
     property bool waitForWalletDiscovery: false
-    property bool creatingWallet: false
-    property bool importingWallet: false
-    property string pendingImportResult: ""
-    property bool completedWatchOnly: false
-    property bool completedEncrypted: false
+    property WalletLifecycleOperation operation: null
+    readonly property bool creatingWallet: operation !== null && operation.busy
+    readonly property bool importingWallet: operation !== null && operation.kind === WalletLifecycleOperation.Restore && !operation.terminal
+    readonly property bool completedWatchOnly: operation !== null && operation.creationKind === WalletLifecycleOperation.WatchOnly
+    readonly property bool completedEncrypted: operation !== null && operation.encrypted
     property bool readyPending: false
+    property bool resumedOperation: false
     // The wallet just created or imported. The completion pages act on it,
     // even if another wallet is selected meanwhile.
-    property QtObject completedWallet: null
+    readonly property WalletModel completedWallet: operation !== null ? operation.resultWallet : null
     readonly property alias currentItem: pages.currentItem
+    readonly property OnboardingView currentOnboardingPage: pages.currentItem as OnboardingView
     readonly property alias depth: pages.depth
     readonly property alias busy: pages.busy
     readonly property alias pageStack: pages
     readonly property alias navigationBar: navigationBar
-    readonly property bool walletDiscoveryReady: walletController.initialized
-        && (!waitForWalletDiscovery || walletListModel.walletDirLoaded)
-    signal finished(bool openActivity, var wallet)
+    readonly property bool walletDiscoveryReady: ApplicationModels.walletController.initialized
+        && (!waitForWalletDiscovery || ApplicationModels.walletListModel.walletDirLoaded)
+    signal finished(bool openActivity, WalletModel wallet)
 
     function showingCompletion() {
         const page = root.currentItem ? root.currentItem.objectName : ""
@@ -42,7 +43,7 @@ Item {
 
     function completedWalletIsOpen() {
         return root.completedWallet !== null && root.completedWallet.available !== false
-            && walletController.openWallets.indexOf(root.completedWallet) >= 0
+            && ApplicationModels.walletController.rowForWallet(root.completedWallet) >= 0
     }
 
     // A completion page for a wallet that has since closed has nothing
@@ -59,6 +60,37 @@ Item {
     function pop() { return pages.pop() }
     function goBack() { pages.goBack() }
 
+    function showOperationResult() {
+        if (root.busy) return
+        if (!root.operation || !root.operation.terminal || root.showingCompletion()) return
+        if (root.operation.phase === WalletLifecycleOperation.Cancelled) {
+            const wasResumed = root.resumedOperation
+            root.resumedOperation = false
+            root.operation = null
+            if (wasResumed) root.finished(false, null)
+            return
+        }
+        if (root.operation.phase === WalletLifecycleOperation.Partial || root.operation.phase === WalletLifecycleOperation.Uncertain) {
+            if (!root.currentItem || root.currentItem.objectName !== "walletCreationOutcomePage") root.push(outcomePage, { "operation": root.operation }, StackView.Immediate)
+            return
+        }
+        if (root.operation.kind === WalletLifecycleOperation.Restore) {
+            if (root.operation.phase === WalletLifecycleOperation.Succeeded) root.push(importSuccess, { "operation": root.operation }, StackView.Immediate)
+            else if (root.operation.phase === WalletLifecycleOperation.Failed || root.operation.phase === WalletLifecycleOperation.Rejected) {
+                if (!root.currentItem || root.currentItem.objectName !== "walletImportErrorPage") root.push(importError, { "operation": root.operation }, StackView.Immediate)
+            }
+            return
+        }
+        if (root.operation.phase !== WalletLifecycleOperation.Succeeded) return
+        if (root.operation.creationKind === WalletLifecycleOperation.ExternalSigner) root.push(externalConfirm, { "operation": root.operation }, StackView.Immediate)
+        else root.showReady()
+    }
+
+    Connections {
+        target: root.operation
+        function onChanged() { root.showOperationResult() }
+    }
+
     function showReady() {
         if (root.busy) {
             root.readyPending = true
@@ -68,7 +100,7 @@ Item {
         root.push(readyPage, { "wallet": root.completedWallet,
                                "watchOnly": root.completedWatchOnly,
                                "encryptedWallet": root.completedEncrypted,
-                               "modalView": root.modalView }, StackView.Immediate)
+                               "modalView": root.modalView, "operation": root.operation }, StackView.Immediate)
     }
 
     function chooseImportFile() {
@@ -83,23 +115,38 @@ Item {
     }
 
     function importFile(path) {
-        if (!path || root.importingWallet) return
-        root.importingWallet = true
-        walletController.importWallet(walletController.normalizeWalletPath(path))
+        if (!path || root.importingWallet || root.showingCompletion()) return
+        root.operation = ApplicationModels.walletController.creation.restoreLocalFile(path)
+        importQueue.offer(root.operation)
+        root.showOperationResult()
     }
 
-    function showImportResult() {
-        if (root.busy || root.pendingImportResult.length === 0) return
-        const result = root.pendingImportResult
-        root.pendingImportResult = ""
-        if (result === "success") root.push(importSuccess, {}, StackView.Immediate)
-        else if (!root.currentItem || root.currentItem.objectName !== "walletImportErrorPage")
-            root.push(importError, { "modalView": root.modalView }, StackView.Immediate)
+    WalletLifecycleQueueModel { id: importQueue; showTerminalResults: false }
+    Repeater {
+        model: importQueue
+        delegate: WalletLifecycleOperationDialog {
+            queue: importQueue
+            showResult: false
+            maximumWidth: Math.min(420, root.width - 40)
+        }
     }
 
     Component.onCompleted: {
-        if (!walletController.initialized) nodeModel.startNodeInitializionThread()
-        walletController.refreshExternalSignerStatus()
+        if (!ApplicationModels.walletController.initialized) ApplicationModels.nodeModel.startNodeInitializionThread()
+        if (root.operation === null && ApplicationModels.walletController && ApplicationModels.walletController.creation) {
+            const activeOp = ApplicationModels.walletController.creation.operation
+            if (activeOp && !activeOp.terminal) {
+                root.operation = activeOp
+                if (activeOp.kind === WalletLifecycleOperation.Create
+                        && activeOp.creationKind === WalletLifecycleOperation.WatchOnly
+                        && activeOp.phase === WalletLifecycleOperation.SettingUp) {
+                    root.resumedOperation = true
+                    root.push(formPage, { "watchOnly": true, "modalView": root.modalView, "operation": activeOp }, StackView.Immediate)
+                }
+            }
+        }
+        ApplicationModels.walletController.creation.refreshSigners()
+        root.showOperationResult()
     }
 
     AppFileDialog {
@@ -107,7 +154,11 @@ Item {
         objectName: "walletImportFileDialog"
         nameFilters: [qsTr("Wallet backup files (*.bak *.dat)"), qsTr("All files (*)")]
         onAccepted: {
-            if (selectedFile.toString().length > 0) root.importFile(selectedFile.toString())
+            if (selectedFile.toString().length > 0 && !root.importingWallet) {
+                root.operation = ApplicationModels.walletController.creation.restore(selectedFile)
+                importQueue.offer(root.operation)
+                root.showOperationResult()
+            }
         }
     }
 
@@ -127,38 +178,11 @@ Item {
     }
 
     Connections {
-        target: walletController
-        function onWalletCreateSucceeded(wallet) {
-            if (!root.creatingWallet) return
-            root.creatingWallet = false
-            root.completedWallet = wallet
-            if (root.currentItem && root.currentItem.clearSecrets)
-                root.currentItem.clearSecrets()
-            root.showReady()
-        }
-        function onWalletCreateErrorChanged() {
-            if (root.creatingWallet && walletController.walletCreateError.length > 0)
-                root.creatingWallet = false
-        }
+        target: ApplicationModels.walletController
         function onOpenWalletsChanged() {
             root.closeIfCompletedWalletClosed()
         }
-        function onWalletLoadErrorChanged() {
-            if (root.creatingWallet && walletController.walletLoadError.length > 0)
-                root.creatingWallet = false
-            if (root.importingWallet && walletController.walletLoadError.length > 0) {
-                root.importingWallet = false
-                root.pendingImportResult = "error"
-                root.showImportResult()
-            }
-        }
-        function onWalletImportSucceeded(wallet) {
-            if (!root.importingWallet) return
-            root.importingWallet = false
-            root.completedWallet = wallet
-            root.pendingImportResult = "success"
-            root.showImportResult()
-        }
+
     }
 
     OnboardingNavigationBar {
@@ -167,14 +191,14 @@ Item {
         width: parent.width
         surfaceLevel: root.modalView ? 1 : 0
         buttonSidePadding: SizeClass.isCompact(width) ? 16 : 24
-        visible: root.currentItem && root.currentItem.usesSharedNavigation === true
+        visible: root.currentOnboardingPage !== null && root.currentOnboardingPage.usesSharedNavigation
         height: visible ? implicitHeight : 0
-        title: visible ? root.currentItem.title : ""
-        showBackButton: visible && root.currentItem.showBackButton
-        showCloseButton: visible && root.currentItem.showCloseButton
+        title: visible ? root.currentOnboardingPage.title : ""
+        showBackButton: visible && root.currentOnboardingPage.showBackButton
+        showCloseButton: visible && root.currentOnboardingPage.showCloseButton
         onBackClicked: root.goBack()
         onCloseClicked: {
-            if (root.currentItem) root.currentItem.closeClicked()
+            if (root.currentOnboardingPage) root.currentOnboardingPage.closeClicked()
         }
     }
 
@@ -189,7 +213,7 @@ Item {
         initialItem: root.modalView ? typePage : startPage
         onBusyChanged: {
             if (!busy && root.readyPending) root.showReady()
-            if (!busy && root.pendingImportResult.length > 0) root.showImportResult()
+            if (!busy) root.showOperationResult()
         }
     }
 
@@ -203,7 +227,7 @@ Item {
             maximumContentWidth: 640
             heading: qsTr("Your wallet starts here")
             subheading: qsTr("Create a wallet to manage your keys in this app, or import an existing wallet file.")
-            showCloseButton: !root.importingWallet
+            showCloseButton: true
             primaryButtonText: qsTr("Create wallet")
             secondaryButtonText: qsTr("Import wallet")
             primaryButtonObjectName: "createWalletButton"
@@ -240,10 +264,10 @@ Item {
             onWatchOnlySelected: root.push(formPage, { "watchOnly": true,
                                                          "modalView": root.modalView })
             onExternalSignerSelected: {
-                walletController.clearWalletLoadStatus()
-                walletController.refreshExternalSignerStatus()
+                ApplicationModels.walletController.clearWalletLoadStatus()
+                ApplicationModels.walletController.creation.refreshSigners()
                 root.push(externalWallet, {
-                    "defaultWalletName": walletController.suggestedExternalSignerWalletName
+                    "defaultWalletName": ApplicationModels.signers ? ApplicationModels.signers.suggestedWalletName : "external_signer"
                 })
             }
             onImportSelected: root.chooseImportFile()
@@ -255,20 +279,23 @@ Item {
         CreateWalletForm {
             creating: root.creatingWallet || root.readyPending
             onCancel: root.finished(false, null)
-            onCreateRequested: function(name, xpub, passphrase) {
-                root.completedWatchOnly = watchOnly
-                root.completedEncrypted = !watchOnly && passphrase.length > 0
-                root.creatingWallet = true
-                if (watchOnly) walletController.createWatchOnlyWallet(name, xpub)
-                else walletController.createSingleSigWallet(name, passphrase)
+            onOperationSubmitted: function(accepted) {
+                root.resumedOperation = false
+                root.operation = accepted
+                root.showOperationResult()
             }
         }
     }
 
     Component {
+        id: outcomePage
+        WalletCreationOutcomePage { onDone: root.finished(false, null); onOpenRequested: function(wallet) { root.finished(true, wallet) } }
+    }
+
+    Component {
         id: readyPage
         WalletCreationReadyPage {
-            onDone: root.finished(true, root.completedWallet)
+            onDone: root.finished(root.operation ? root.operation.canOpenResult : root.completedWalletIsOpen(), root.completedWallet)
         }
     }
 
@@ -282,7 +309,8 @@ Item {
     Component {
         id: importSuccess
         WalletImportCompletePage {
-            onDone: root.finished(true, root.completedWallet)
+            id: importResult
+            onDone: root.finished(importResult.operation.canOpenResult, importResult.operation.resultWallet)
         }
     }
     Component {
@@ -290,16 +318,18 @@ Item {
         ExternalSignerWalletForm {
             modalView: root.modalView
             onCancel: root.finished(false, null)
-            onCreated: function(wallet) {
-                root.completedWallet = wallet
-                root.push(externalConfirm, {}, StackView.Immediate)
+            onOperationSubmitted: function(accepted) {
+                root.resumedOperation = false
+                root.operation = accepted
+                root.showOperationResult()
             }
         }
     }
     Component {
         id: externalConfirm
         WalletCreationExternalReadyPage {
-            onDone: root.finished(true, root.completedWallet)
+            id: externalResult
+            onDone: root.finished(externalResult.operation.canOpenResult, externalResult.operation.resultWallet)
         }
     }
 }
