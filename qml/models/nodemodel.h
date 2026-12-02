@@ -77,6 +77,8 @@ class NodeModel : public QObject
     // True from the first moment a quit is asked for, before any page reacts
     // to it, so a field losing focus because of the quit can tell (#1114).
     Q_PROPERTY(bool shutdownRequested READ shutdownRequested NOTIFY shutdownRequestedChanged)
+    Q_PROPERTY(QString shutdownBusyReason READ shutdownBusyReason NOTIFY shutdownBusyReasonChanged)
+    Q_PROPERTY(bool canQuitAnyway READ canQuitAnyway NOTIFY canQuitAnywayChanged)
     // Whether this node runs with pruning. A change needs a restart, so the
     // value read at start holds for the session (#1127).
     Q_PROPERTY(bool pruneMode READ pruneMode CONSTANT)
@@ -183,6 +185,12 @@ public:
 
     Q_INVOKABLE void startNodeInitializionThread();
     Q_INVOKABLE void requestShutdown();
+    Q_INVOKABLE void quitAnyway();
+    QString shutdownBusyReason() const { return m_shutdown_busy_reason; }
+    bool canQuitAnyway() const { return m_can_quit_anyway; }
+    void setShutdownBusyReason(const QString& reason);
+    void setCanQuitAnyway(bool allowed);
+    void setQuitAnywayHandler(std::function<void()> handler) { m_quit_anyway_handler = std::move(handler); }
 
     void startShutdownPolling();
     void stopShutdownPolling();
@@ -224,6 +232,8 @@ Q_SIGNALS:
     void startupErrorChanged();
     void fatalExceptionChanged();
     void shutdownRequestedChanged();
+    void shutdownBusyReasonChanged();
+    void canQuitAnywayChanged();
     void warningsChanged();
     void runtimeDialogChanged();
 
@@ -346,6 +356,9 @@ private:
     bool m_applying_sync_snapshot{false};
     bool m_initialization_requested{false};
     bool m_shutdown_requested{false};
+    QString m_shutdown_busy_reason;
+    bool m_can_quit_anyway{false};
+    std::function<void()> m_quit_anyway_handler;
     const bool m_prune_mode{gArgs.GetIntArg("-prune", 0) != 0};
     bool m_fatal_exception{false};
     bool m_runtime_dialogs_enabled{false};

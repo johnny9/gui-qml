@@ -12,6 +12,8 @@ Page {
     id: root
     objectName: "shutdownPage"
     readonly property int lifecyclePhase: ApplicationModels.nodeModel.lifecyclePhase
+    readonly property string busyReason: ApplicationModels.nodeModel.shutdownBusyReason
+    readonly property bool canQuitAnyway: ApplicationModels.nodeModel.canQuitAnyway
     background: null
 
     ColumnLayout {
@@ -26,14 +28,26 @@ Page {
             size: 60
         }
         PageHeading {
+            objectName: "shutdownHeading"
             Layout.alignment: Qt.AlignCenter
             Layout.fillWidth: true
             Layout.leftMargin: 20
             Layout.rightMargin: 20
-            title: root.lifecyclePhase === NodeLifecycle.Stopped ? qsTr("Shutdown complete") : qsTr("Saving…")
+            title: root.lifecyclePhase === NodeLifecycle.Stopped
+                ? qsTr("Shutdown complete")
+                : (root.busyReason.length > 0 ? qsTr("Finishing: %1").arg(root.busyReason) : qsTr("Saving…"))
             titleAlignment: Text.AlignHCenter
             description: qsTr("Do not shut down the computer until this is done.")
             descriptionTextStyle: Theme.text.body
+        }
+        NeutralButton {
+            objectName: "quitAnywayButton"
+            Layout.alignment: Qt.AlignCenter
+            Layout.topMargin: 10
+            visible: root.canQuitAnyway && root.lifecyclePhase !== NodeLifecycle.Stopped
+            enabled: visible
+            text: qsTr("Quit anyway")
+            onClicked: ApplicationModels.nodeModel.quitAnyway()
         }
     }
 }

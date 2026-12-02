@@ -130,6 +130,9 @@ TestCase {
         desktopWindowBehaviorModel.minimizeToTray = false
         testWalletModel.holdPsbtPublicationForTest = false
         nodeModel.fatalException = false
+        nodeModel.shutdownRequested = false
+        nodeModel.shutdownBusyReason = ""
+        nodeModel.canQuitAnyway = false
         nodeModel.setStartupErrorForTest("")
         desktopWindowBehaviorModel.minimizeOnClose = false
         shutdownSpy.clear()
@@ -1014,5 +1017,63 @@ TestCase {
         // The mock measures the native controller handoff/projection. It does
         // not implement the platform window manager's hide/restore behavior.
         compare(findChild(window, "mainPageStack").currentItem, shell)
+    }
+
+    function test_shutdown_page_shows_finishing_reason_and_quit_anyway() {
+        const window = createMain(false)
+        nodeModel.shutdownBusyReason = "Waiting for hardware signer"
+        nodeModel.canQuitAnyway = true
+        nodeModel.shutdownRequested = true
+        try {
+            nodeModel.requestShutdown()
+            tryVerify(function() { return findChild(window, "shutdownPage") !== null })
+            const main = findChild(window, "mainPageStack")
+            verify(main !== null)
+            compare(main.enabled, false)
+            compare(main.visible, false)
+            compare(window.contentItem.enabled, true)
+            const page = findChild(window, "shutdownPage")
+            compare(page.enabled, true)
+            const heading = findChild(page, "shutdownHeading")
+            verify(heading !== null)
+            compare(heading.title, "Finishing: Waiting for hardware signer")
+            const button = findChild(page, "quitAnywayButton")
+            verify(button !== null)
+            compare(button.visible, true)
+            compare(button.enabled, true)
+            const before = nodeModel.quitAnywayCalls
+            clickVisible(button)
+            compare(nodeModel.quitAnywayCalls, before + 1)
+
+            // Uncancelable busy reason keeps the status title but hides Quit anyway.
+            nodeModel.shutdownBusyReason = "Encrypting wallet"
+            nodeModel.canQuitAnyway = false
+            compare(heading.title, "Finishing: Encrypting wallet")
+            compare(button.visible, false)
+
+            // Empty busy reason falls back to Saving… with Quit anyway hidden.
+            nodeModel.shutdownBusyReason = ""
+            compare(heading.title, "Saving…")
+            compare(button.visible, false)
+        } finally {
+            nodeModel.shutdownRequested = false
+            nodeModel.shutdownBusyReason = ""
+            nodeModel.canQuitAnyway = false
+        }
+    }
+
+    function test_shutdown_closes_open_wallet_creation_modal() {
+        const window = createMain(true)
+        findChild(window, "desktopMenuActions").createWallet.trigger()
+        const modal = findChild(window, "walletCreationModal")
+        verify(modal !== null)
+        tryCompare(modal, "opened", true)
+        try {
+            nodeModel.shutdownRequested = true
+            nodeModel.requestShutdown()
+            tryCompare(modal, "visible", false)
+        } finally {
+            nodeModel.shutdownRequested = false
+        }
     }
 }

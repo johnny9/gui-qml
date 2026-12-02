@@ -5,7 +5,10 @@
 #ifndef BITCOIN_QML_SHUTDOWNCOORDINATOR_H
 #define BITCOIN_QML_SHUTDOWNCOORDINATOR_H
 
+#include <qml/busystatus.h>
+
 #include <QObject>
+#include <QString>
 
 #include <functional>
 #include <memory>
@@ -18,6 +21,8 @@ class ShutdownCoordinator : public QObject
 {
     Q_OBJECT
 public:
+    using BusyStatus = ::BusyStatus;
+
     explicit ShutdownCoordinator(QmlInitExecutor& executor, QObject* parent = nullptr);
 
     template <typename Sender, typename Signal>
@@ -44,11 +49,27 @@ public:
         Q_ASSERT(!m_shutdown_requested);
         m_stop_hooks.push_back(std::move(cutoff_guard));
     }
+    // Cancel hooks invoked by "Quit anyway" to terminate active signer/discovery
+    // subprocesses and flip rescan cancel flags cleanly with zero detached threads.
+    void addCancelHook(std::function<void()> cancel_hook)
+    {
+        m_cancel_hooks.push_back(std::move(cancel_hook));
+    }
+    void setBusyStatusProvider(std::function<BusyStatus()> provider)
+    {
+        m_busy_status_provider = std::move(provider);
+    }
+    void refreshBusyReason();
+    QString busyReason() const { return m_busy_reason; }
+    bool canQuitAnyway() const { return m_can_quit_anyway; }
+    void quitAnyway();
     bool isStopping() const { return m_shutdown_requested; }
 
 Q_SIGNALS:
     void shutdownStarted();
     void finished();
+    void busyReasonChanged();
+    void canQuitAnywayChanged();
 
 private:
     template <typename Sender, typename Signal>
@@ -67,15 +88,23 @@ private:
     void addTask(std::function<void(std::function<void()>)> begin, bool before_interrupt);
     void drainAfterInterrupt();
     void participantFinished(bool before_interrupt);
+    void setBusyReason(const QString& reason);
+    void setCanQuitAnyway(bool allowed);
 
     QmlInitExecutor& m_executor;
     std::vector<std::function<void()>> m_stop_hooks;
+    std::vector<std::function<void()>> m_cancel_hooks;
+    std::function<BusyStatus()> m_busy_status_provider;
     std::vector<std::function<void()>> m_after_interrupt_participants;
     std::vector<std::function<void()>> m_before_interrupt_participants;
     size_t m_pending_participants{0};
     bool m_shutdown_requested{false};
     bool m_draining_after_interrupt{false};
     bool m_draining_before_interrupt{false};
+    bool m_core_shutdown_started{false};
+    QString m_busy_reason;
+    bool m_can_quit_anyway{false};
+    bool m_quit_anyway_triggered{false};
 };
 
 #endif // BITCOIN_QML_SHUTDOWNCOORDINATOR_H

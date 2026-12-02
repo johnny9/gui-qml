@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/guithread.h>
+#include <qml/walletbusy.h>
 #include <qml/walletcontroller.h>
 #include <qml/walletidentity.h>
 #include <qml/executor.h>
@@ -265,6 +266,13 @@ walletcreation::Services WalletController::commandServices() const
     return services;
 }
 
+bool WalletController::loadCommandActive() const
+{
+    if (!m_command_status) return false;
+    std::lock_guard lock{m_command_status->mutex};
+    return m_command_status->open_intent && !m_command_status->ready;
+}
+
 bool WalletController::isTargetReserved(const QString& path) const
 {
     if (m_creation_guard->isNameReserved(path)) return true;
@@ -306,12 +314,16 @@ bool WalletController::submitWalletCommand(std::function<CommandResult(std::uniq
     m_open_error.clear();
     updateNotificationContext();
     if (!observer || observer->m_shutting_down || id != observer->m_command_id) return false;
-    auto command_status = std::make_shared<CommandStatus>(); command_status->name = m_command_requested_target; m_command_status = command_status;
+    auto command_status = std::make_shared<CommandStatus>();
+    command_status->name = m_command_requested_target;
+    command_status->open_intent = open_intent;
+    m_command_status = command_status;
     auto weak = std::make_shared<std::weak_ptr<Command>>();
     // The actual effect owns its backend cell through result capture,
     // including observer loss. Retained metadata owns no backend after that.
     auto completion_backend = std::make_shared<std::shared_ptr<CommandBackend>>();
-    auto command = std::make_shared<Command>([weak, command_status, observer, id, post, completion_backend] {
+    auto command = std::make_shared<Command>([weak, command_status, observer, id, post, completion_backend, open_intent] {
+        bool marked_ready{false};
         if (const auto command = weak->lock()) if (const auto result = command->result()) {
             auto description = result->value ? PrepareImportError(result->value->error) : QString{};
             if (description.isEmpty()) description = WalletController::tr("The selected file could not be restored as a wallet. Check that it is a valid wallet backup, then try another file.");
@@ -325,7 +337,7 @@ bool WalletController::submitWalletCommand(std::function<CommandResult(std::uniq
                 }
                 open_warning = open_warning.left(1024);
             }
-            std::lock_guard lock{command_status->mutex}; command_status->ready = true; command_status->error_description = std::move(description);
+            std::lock_guard lock{command_status->mutex}; command_status->ready = true; marked_ready = true; command_status->error_description = std::move(description);
             command_status->open_intent_warning = std::move(open_warning);
             if (result->error || !result->value) {
                 const bool not_started{execution::NotStartedCause(result->error)};
@@ -340,8 +352,16 @@ bool WalletController::submitWalletCommand(std::function<CommandResult(std::uniq
                     : value.has_wallet || value.effect_succeeded ? WalletOperationState::WalletOperationSucceeded : WalletOperationState::WalletOperationFailed;
             }
         }
+        if (!marked_ready) {
+            std::lock_guard lock{command_status->mutex};
+            command_status->ready = true;
+        }
         completion_backend->reset();
-        post([observer, id] { if (observer) observer->publishWalletCommand(id); });
+        post([observer, id, open_intent] {
+            if (!observer) return;
+            if (open_intent) Q_EMIT observer->busyStatusChanged();
+            if (observer) observer->publishWalletCommand(id);
+        });
     });
     *weak = command;
     auto owner = services.retain<std::shared_ptr<Command>>([&] { return std::make_unique<std::shared_ptr<Command>>(command); });
@@ -350,14 +370,20 @@ bool WalletController::submitWalletCommand(std::function<CommandResult(std::uniq
     });
     *completion_backend = backend;
     if (!backend) result_lifetime->release(); // No Native handle/effect was acquired.
-    if (!observer || observer->m_shutting_down || id != observer->m_command_id) return false;
+    if (!observer || observer->m_shutting_down || id != observer->m_command_id) {
+        std::lock_guard lock{command_status->mutex};
+        command_status->ready = true;
+        return false;
+    }
     m_command.reset(); m_command_owner.reset(); m_command_backend.reset();
     if (!owner || !backend || !m_manager->commandOrigin()) {
+        { std::lock_guard lock{command_status->mutex}; command_status->ready = true; }
         m_open_state = WalletOpenState::OpenUnavailable;
         m_open_error = tr("The wallet operation could not be started. Try again after pending operations finish.");
         m_command_state = WalletOperationState::WalletOperationFailed;
         failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
         if (observer) Q_EMIT walletOperationChanged();
+        if (observer && open_intent) Q_EMIT busyStatusChanged();
         return false;
     }
     m_command = command; m_command_owner = std::move(owner); m_command_backend = backend;
@@ -374,12 +400,20 @@ bool WalletController::submitWalletCommand(std::function<CommandResult(std::uniq
         return result;
     };
     const auto submitted = services.start(*command, std::move(work));
-    if (!observer || observer->m_shutting_down || id != observer->m_command_id) return bool(submitted);
+    if (!observer || observer->m_shutting_down || id != observer->m_command_id) {
+        if (!submitted) {
+            std::lock_guard lock{command_status->mutex};
+            command_status->ready = true;
+        }
+        return bool(submitted);
+    }
     if (!submitted) {
+        { std::lock_guard lock{command_status->mutex}; command_status->ready = true; }
         m_command_state = WalletOperationState::WalletOperationFailed;
         m_command_failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
     }
     if (observer) Q_EMIT walletOperationChanged();
+    if (observer && open_intent) Q_EMIT busyStatusChanged();
     return bool(submitted);
 }
 void WalletController::publishWalletCommand(quint64 id)
@@ -683,8 +717,15 @@ WalletController::WalletController(interfaces::Node& node, walletopening::Sessio
         case WalletManager::Notice::OpenAvailable: m_open_state = WalletOpenState::OpenAvailable; break;
         case WalletManager::Notice::UpdatesReleased: flushDeferredUpdates(); break;
         case WalletManager::Notice::NativeDrained: break;
-        case WalletManager::Notice::Disposed: m_manager_drained = true; maybeFinishShutdown(); break;
+        case WalletManager::Notice::Disposed: {
+            const QPointer<WalletController> guard{this};
+            m_manager_drained = true;
+            Q_EMIT busyStatusChanged();
+            if (guard) maybeFinishShutdown();
+            break;
+        }
         case WalletManager::Notice::LoadedChanged: Q_EMIT isWalletLoadedChanged(); break;
+        case WalletManager::Notice::BusyChanged: Q_EMIT busyStatusChanged(); break;
         }
     };
     host->openUnavailable = [this](bool closed) { openUnavailable(closed); };
@@ -757,7 +798,15 @@ WalletController::WalletController(interfaces::Node& node, walletopening::Sessio
     connect(this, &WalletController::openWalletsChanged, this, opening_changed);
     connect(this, &WalletController::walletLoadInProgressChanged, m_creations, &WalletCreationController::capabilitiesChanged);
     connect(m_creations, &WalletCreationController::signersDrained, this, &WalletController::maybeFinishShutdown);
-    connect(m_creations, &WalletCreationController::busyChanged, this, [this] { if (!m_shutting_down) Q_EMIT walletLoadInProgressChanged(); });
+    connect(m_creations, &WalletCreationController::busyChanged, this, [this] {
+        const QPointer<WalletController> guard{this};
+        if (!m_shutting_down) {
+            Q_EMIT walletLoadInProgressChanged();
+            if (!guard) return;
+        }
+        Q_EMIT busyStatusChanged();
+    });
+    connect(m_creations, &WalletCreationController::busyStatusChanged, this, &WalletController::busyStatusChanged);
     m_empty_wallet->setNode(&m_node);
     m_notification_bridge->setObjectName(QStringLiteral("wallet-notifications"));
 }
@@ -889,6 +938,7 @@ void WalletController::subscribeWalletInfo(WalletModel* wallet_model)
                          publishWalletInfo(wallet_model);
                      });
     connect(wallet_model, &WalletModel::openingMetadataChanged, this, [this, wallet_model] { initializeWalletInfo(wallet_model); });
+    connect(wallet_model, &WalletModel::busyChanged, this, &WalletController::busyStatusChanged);
 }
 
 
@@ -949,6 +999,86 @@ void WalletController::setCleanupPostForTesting(std::function<void(std::function
 {
     if (!m_shutdown_started && post) m_manager->cleanup()->post = std::move(post);
 }
+namespace {
+template <typename Fn>
+void ForEachLiveWallet(const std::shared_ptr<WalletManager>& manager, Fn&& fn)
+{
+    if (!manager) return;
+    std::set<WalletModel*> visited;
+    for (WalletModel* wallet : manager->wallets()) {
+        if (wallet && visited.insert(wallet).second) fn(wallet);
+    }
+    const auto cleanup = manager->cleanup();
+    if (!cleanup || !cleanup->values) return;
+    const auto visit_cleanup_wallet = [&](WalletModel* raw) {
+        if (!raw || visited.contains(raw)) return;
+        const auto alive = cleanup->values->alive.find(raw);
+        if (alive == cleanup->values->alive.end() || !alive->second) return;
+        visited.insert(raw);
+        fn(alive->second.data());
+    };
+    for (WalletModel* raw : cleanup->values->pending) visit_cleanup_wallet(raw);
+    for (WalletModel* raw : cleanup->values->disposing) visit_cleanup_wallet(raw);
+}
+
+WalletController::BusyStatus BusyStatusForWallet(const WalletModel& wallet)
+{
+    walletopening::BusyKind kind = walletopening::BusyKind::None;
+    if (const auto opening = wallet.opening()) {
+        kind = opening->busyKind();
+    } else if (wallet.busy()) {
+        kind = static_cast<walletopening::BusyKind>(static_cast<int>(wallet.busyKind()));
+    }
+    if (kind == walletopening::BusyKind::None) return {};
+    const bool matches_model = wallet.busy() &&
+        static_cast<walletopening::BusyKind>(static_cast<int>(wallet.busyKind())) == kind &&
+        !wallet.busyReason().isEmpty();
+    const QString reason = matches_model ? wallet.busyReason() : walletbusy::ReasonFor(kind);
+    return {reason, kind == walletopening::BusyKind::WaitingForSigner};
+}
+} // namespace
+
+WalletController::BusyStatus WalletController::activeBusyStatus() const
+{
+    BusyStatus first_uncancelable;
+    const auto consider = [&](BusyStatus status) -> std::optional<BusyStatus> {
+        if (status.reason.isEmpty()) return std::nullopt;
+        if (status.cancelable) return status;
+        if (first_uncancelable.reason.isEmpty()) first_uncancelable = std::move(status);
+        return std::nullopt;
+    };
+
+    std::optional<BusyStatus> cancelable_wallet;
+    ForEachLiveWallet(m_manager, [&](WalletModel* wallet) {
+        if (cancelable_wallet) return;
+        if (auto found = consider(BusyStatusForWallet(*wallet))) cancelable_wallet = std::move(found);
+    });
+    if (cancelable_wallet) return *cancelable_wallet;
+
+    if (m_creations) {
+        if (auto found = consider(m_creations->activeOperationBusyStatus())) return *found;
+    }
+    if (m_wallet_load_in_progress || loadCommandActive()) {
+        if (auto found = consider({tr("Opening wallet"), false})) return *found;
+    }
+    if (m_creations) {
+        if (auto found = consider(m_creations->signerDiscoveryBusyStatus())) return *found;
+    }
+    return first_uncancelable;
+}
+
+void WalletController::cancelActiveOperations()
+{
+    const QPointer<WalletController> guard{this};
+    ForEachLiveWallet(m_manager, [](WalletModel* wallet) {
+        if (const auto opening = wallet->opening()) opening->cancelActiveOperations();
+    });
+    if (guard && m_creations) {
+        m_creations->cancelActiveOperations();
+    }
+    if (guard) Q_EMIT busyStatusChanged();
+}
+
 void WalletController::beginShutdown()
 {
     if (std::exchange(m_shutdown_started, true)) return;
@@ -1496,6 +1626,7 @@ void WalletController::setWalletLoadInProgress(bool in_progress)
     if (observer && !observer->m_shutting_down && command == observer->m_command_id && changed) {
         Q_EMIT walletCommandInProgressChanged();
         if (observer && !observer->m_shutting_down && command == observer->m_command_id) Q_EMIT walletLoadInProgressChanged();
+        if (observer) Q_EMIT busyStatusChanged();
     }
 }
 

@@ -836,7 +836,7 @@ void WalletModel::finishShutdown()
     else finished();
 }
 
-void WalletModel::close()
+void WalletModel::close(bool cancel_active)
 {
     const bool start_changed = !std::exchange(m_closed, true);
     if (m_receive) m_receive->close();
@@ -858,7 +858,7 @@ void WalletModel::close()
         m_flow_input->recipients.clear(); m_flow_input->notes.clear(); ++m_flow_input->revision;
     }
     if (m_current_transaction) { m_current_transaction->setPsbt({}); m_current_transaction->setFeeProof({}); }
-    if (m_signer_approval_operation) m_signer_approval_operation->close();
+    if (m_signer_approval_operation) m_signer_approval_operation->close(cancel_active);
     m_signer_approval_operation.reset();
     m_approval_snapshot.reset();
     m_approval_local_pending = false;
@@ -883,15 +883,15 @@ void WalletModel::close()
     if (m_flow_query) { m_flow_query->close(); m_flow_query.reset(); }
     if (m_transaction_activity_model) m_transaction_activity_model->close();
     if (m_sign_verify_message_model) m_sign_verify_message_model->close();
-    if (m_fee_bumps) m_fee_bumps->close();
-    if (m_imported_psbt_model) m_imported_psbt_model->close();
+    if (m_fee_bumps) m_fee_bumps->close(cancel_active);
+    if (m_imported_psbt_model) m_imported_psbt_model->close(cancel_active);
     if (start_changed) Q_EMIT preparationChanged();
 }
 
-void WalletModel::beginShutdown(bool remove_wallet)
+void WalletModel::beginShutdown(bool remove_wallet, bool cancel_active)
 {
     if (m_stopping) return;
-    close();
+    close(cancel_active);
     m_stopping = true;
     const QPointer<WalletModel> observer{this};
     const bool was_available{std::exchange(m_available_published, false)};
@@ -916,8 +916,8 @@ void WalletModel::beginShutdown(bool remove_wallet)
     if (m_payments) {
         m_payments->close();
     }
-    if (m_fee_bumps) m_fee_bumps->close();
-    if (m_imported_psbt_model) m_imported_psbt_model->detachWallet();
+    if (m_fee_bumps) m_fee_bumps->close(cancel_active);
+    if (m_imported_psbt_model) m_imported_psbt_model->detachWallet(cancel_active);
     m_sign_verify_message_model->setSecurityStateChangedFn({});
     m_request_store.reset();
     m_payments.reset();
@@ -940,7 +940,7 @@ void WalletModel::beginShutdown(bool remove_wallet)
             QMetaObject::invokeMethod(bridge.get(), [bridge, finish_native] { finish_native(); }, Qt::QueuedConnection);
         };
     }
-    if (m_opening) m_opening->stop(remove_wallet, std::move(drained));
+    if (m_opening) m_opening->stop(remove_wallet, std::move(drained), cancel_active);
     else m_services.shutdown(std::move(drained));
     if (!observer) return;
     if (m_transaction_activity_model) { m_transaction_activity_model->stop(); if (!observer) return; }

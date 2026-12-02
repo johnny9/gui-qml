@@ -219,6 +219,9 @@ public:
     std::shared_ptr<std::atomic_bool> closedFlag() const { return m_closed; }
     bool updatesOpen() const { return !m_closed->load() && (!m_shutdown_gate || !m_shutdown_gate->load()) && (!m_native_events.unloaded || !m_native_events.unloaded->load()); }
     bool available() const { return !m_actions_closed.load() && updatesOpen(); }
+    // Stop admitting new actions and reads without cancelling in-flight
+    // operations; callers invoke cancelActiveOperations() explicitly on forced
+    // quit. Busy state remains readable until active operations finish.
     void close();
     class Action {
     public:
@@ -282,10 +285,12 @@ public:
     std::vector<std::string> unavailableReceiveTypes() const;
     uint64_t preferenceRevision() const { return m_preference_revision.load(); }
     void answerClose(ClosePrompt question, bool accept);
-    void dispose(bool remove_wallet = false);
+    void dispose(bool remove_wallet = false, bool cancel_active = true);
     //! Closes the opening and acknowledges native cleanup once it finishes.
     //! The callback enqueues delivery to the caller's owning thread.
-    void stop(bool remove_wallet, Notify done);
+    //! When cancel_active is false (orderly shutdown), in-flight operations
+    //! finish naturally unless cancelActiveOperations() is invoked explicitly.
+    void stop(bool remove_wallet, Notify done, bool cancel_active = true);
     std::optional<Update> take();
     void acknowledgeTransactions();
     bool notificationsPending() const { return m_transactions_pending.load(); }

@@ -160,7 +160,12 @@ walletcreation::Snapshot FailureFrame(Failure reason, const QString& error, cons
 Service::Service(walletcreation::Services services, Request request, Notify notify,
     std::shared_ptr<walletloading::Release> release, std::shared_ptr<walletloading::LoadWatcher> load_watcher, secretinput::Captured secret)
     : m_services(services.withRequestStrand()), m_request(std::move(request)), m_notify(std::move(notify)), m_secret(std::move(secret)), m_release(std::move(release)), m_load_watcher(std::move(load_watcher)), m_confirmed(m_request.confirmed) { m_snapshot.target_id = m_request.kind == Kind::Migrate ? m_request.source : QString{}; }
-Service::~Service() { if (!m_backend_retained && m_release) m_release->release(); if (m_detached.load() || !m_started) m_services.creation_guard->uiUpdated(m_request.id); }
+Service::~Service()
+{
+    if (!m_backend_retained && m_release) m_release->release();
+    if (m_detached.load() || !m_started) m_services.creation_guard->uiUpdated(m_request.id);
+    notifyStatusObserver();
+}
 std::shared_ptr<Service> Service::Make(walletcreation::Services services, Request request, Notify notify,
     std::shared_ptr<walletloading::Release> release, std::shared_ptr<walletloading::LoadWatcher> load_watcher)
 {
@@ -173,8 +178,29 @@ std::shared_ptr<Service> Service::Make(walletcreation::Services services, Reques
 walletcreation::Snapshot Service::snapshot() const { std::lock_guard lock{m_mutex}; return m_snapshot; }
 QString Service::errorText() const { std::lock_guard lock{m_mutex}; return m_actual.error.isEmpty() ? m_snapshot.error.message : m_actual.error; }
 QString Service::warningText() const { std::lock_guard lock{m_mutex}; return m_actual.warnings; }
+void Service::setStatusObserver(std::function<void()> observer)
+{
+    std::lock_guard lock{m_mutex};
+    m_status_observer = std::move(observer);
+}
+void Service::notifyStatusObserver()
+{
+    std::function<void()> observer;
+    {
+        std::lock_guard lock{m_mutex};
+        observer = m_status_observer;
+    }
+    if (observer) {
+        try { observer(); } catch (...) {}
+    }
+}
 void Service::notify() { if (!m_detached.load()) m_notify(); }
-void Service::update(Phase phase) { { std::lock_guard lock{m_mutex}; m_snapshot.phase = phase; ++m_snapshot.revision; } notify(); }
+void Service::update(Phase phase)
+{
+    { std::lock_guard lock{m_mutex}; m_snapshot.phase = phase; ++m_snapshot.revision; }
+    notify();
+    notifyStatusObserver();
+}
 void Service::start()
 {
     if (m_started) return;
@@ -225,6 +251,7 @@ void Service::prompt(Phase phase, QString error, Failure reason)
     }
     if (m_release) m_release->release();
     notify();
+    notifyStatusObserver();
 }
 void Service::answer(QString command_id, QString expected_prompt, std::shared_ptr<walletloading::Release> release,
     std::shared_ptr<walletloading::LoadWatcher> load_watcher, secretinput::Captured secret)
@@ -474,7 +501,9 @@ void Service::complete(Phase phase, Failure reason, QString error)
     // aggregate shutdown boundary. Nonempty, unconsumed cells remain owned.
     if (m_release && (!m_backend_retained || no_native_wallet)) m_release->release();
     if (m_detached.load()) m_services.creation_guard->uiUpdated(m_request.id);
-    notify(); m_keep_alive.reset();
+    notify();
+    notifyStatusObserver();
+    m_keep_alive.reset();
 }
 bool Service::recheckNeedsHandle() const
 {

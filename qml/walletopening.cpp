@@ -572,7 +572,7 @@ void Session::answerClose(ClosePrompt question, bool accept)
     })) { Update failed; failed.failed = true; publish(std::move(failed)); }
 }
 
-void Session::dispose(bool remove_wallet)
+void Session::dispose(bool remove_wallet, bool cancel_active)
 {
     // Native incoming can report an unload while the model still needs to
     // stop its producers. The model calls stop() after that transfer.
@@ -582,10 +582,10 @@ void Session::dispose(bool remove_wallet)
         m_remove |= remove_wallet;
         m_pending = {};
     }
-    cancelActiveOperations();
+    if (cancel_active) cancelActiveOperations();
 }
 
-void Session::stop(bool remove_wallet, Notify done)
+void Session::stop(bool remove_wallet, Notify done, bool cancel_active)
 {
     std::function<void(Notify)> stop_work;
     {
@@ -601,7 +601,7 @@ void Session::stop(bool remove_wallet, Notify done)
             if (m_work_references == 0) stop_work = std::exchange(m_stop_work, {});
         }
     }
-    cancelActiveOperations();
+    if (cancel_active) cancelActiveOperations();
     if (stop_work) drainWork(std::move(stop_work));
     if (done) done();
 }

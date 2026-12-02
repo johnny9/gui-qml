@@ -20,6 +20,13 @@ DialogPopup {
 
     onClosed: onboardingEntry = false
 
+    Connections {
+        target: ApplicationModels.nodeModel
+        function onShutdownRequestedChanged() {
+            if (ApplicationModels.nodeModel.shutdownRequested) root.close()
+        }
+    }
+
     title: qsTr("Add wallet")
     sheet: true
     implicitWidth: 880

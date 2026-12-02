@@ -317,7 +317,7 @@ void WalletManager::Cleanup::watch(WalletModel* model)
     });
 }
 
-bool WalletManager::Cleanup::attachEntry(WalletModel* model, bool remove)
+bool WalletManager::Cleanup::attachEntry(WalletModel* model, bool remove, bool cancel_active)
 {
     if (!model || !values || values->disposing.contains(model)) return false;
     if (!values->alive.contains(model)) watch(model);
@@ -341,13 +341,14 @@ bool WalletManager::Cleanup::attachEntry(WalletModel* model, bool remove)
         const auto closing_name = self->values->closing_names.find(name);
         if (closing_name != self->values->closing_names.end()) self->values->closing_names.erase(closing_name);
         if (model_ref && model != self->empty) model_ref->deleteLater();
+        if (self->observer) self->host->notice(Notice::BusyChanged);
         self->finish();
     };
     if (const auto open_state = weak_open.lock()) open_state->cleanup_ready = disposed;
     const auto drained = [shutdown_done, disposed] { *shutdown_done = true; disposed(); };
     QObject::connect(model, &WalletModel::shutdownFinished, bridge.get(), drained);
     if (model->shutdownComplete()) post(drained);
-    if (const auto opening = model->opening()) opening->dispose(remove);
+    if (const auto opening = model->opening()) opening->dispose(remove, cancel_active);
     return target;
 }
 
@@ -379,8 +380,8 @@ void WalletManager::Cleanup::pump()
         if (found == values->alive.end() || !found->second) continue;
         const QPointer<WalletModel> model = found->second;
         const auto name = model->name();
-        const bool target = attachEntry(model, false);
-        model->beginShutdown();
+        const bool target = attachEntry(model, false, /*cancel_active=*/false);
+        model->beginShutdown(/*remove_wallet=*/false, /*cancel_active=*/false);
         if (observer) {
             if (target) host->notice(Notice::CloseTarget);
             if (observer) host->loadState(name, false);

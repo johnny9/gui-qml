@@ -209,6 +209,7 @@ public:
     virtual void start() = 0;
     virtual void cancel() = 0;
     virtual void detach() = 0;
+    virtual void setStatusObserver(std::function<void()> observer) { Q_UNUSED(observer); }
     virtual Snapshot snapshot() const = 0;
     virtual QString errorText() const = 0;
     virtual QString warningText() const = 0;
@@ -239,6 +240,7 @@ public:
     void updateConsumed(walletloading::Availability availability, QString error) override;
     void cancel() override;
     void detach() override;
+    void setStatusObserver(std::function<void()> observer) override;
     Snapshot snapshot() const override;
     QString errorText() const override;
     QString warningText() const override;
@@ -257,12 +259,14 @@ private:
     void update(Phase phase);
     void updateProgress(int percent);
     void notify();
+    void notifyStatusObserver();
     const Services m_services;
     const Request m_request;
     const Notify m_notify;
     const std::shared_ptr<walletloading::Release> m_release;
     const std::shared_ptr<walletloading::LoadWatcher> m_load_watcher;
     mutable std::mutex m_mutex;
+    std::function<void()> m_status_observer;
     Snapshot m_snapshot;
     std::shared_ptr<Service> m_keep_alive;
     std::shared_ptr<execution::AsyncCommand<ValidationInfo>> m_info;

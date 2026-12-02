@@ -228,6 +228,7 @@ Service::~Service()
 {
     if (!m_backend_retained && m_release) m_release->release();
     if (!m_started || m_detached.load()) { m_services.creation_guard->releaseName(m_request.id); m_services.creation_guard->uiUpdated(m_request.id); }
+    notifyStatusObserver();
 }
 std::shared_ptr<Service> Service::Make(Services services, Request request, Notify notify, std::shared_ptr<walletloading::Release> release, std::shared_ptr<walletloading::LoadWatcher> load_watcher)
 {
@@ -249,8 +250,29 @@ walletloading::TakeWallet Service::walletForLoad() const
         return backend->take(handler);
     };
 }
+void Service::setStatusObserver(std::function<void()> observer)
+{
+    std::lock_guard lock{m_mutex};
+    m_status_observer = std::move(observer);
+}
+void Service::notifyStatusObserver()
+{
+    std::function<void()> observer;
+    {
+        std::lock_guard lock{m_mutex};
+        observer = m_status_observer;
+    }
+    if (observer) {
+        try { observer(); } catch (...) {}
+    }
+}
 void Service::notify() { if (!m_detached.load()) try { m_notify(); } catch (...) {} }
-void Service::update(Phase phase) { { std::lock_guard lock{m_mutex}; m_snapshot.phase = phase; ++m_snapshot.revision; } notify(); }
+void Service::update(Phase phase)
+{
+    { std::lock_guard lock{m_mutex}; m_snapshot.phase = phase; ++m_snapshot.revision; }
+    notify();
+    notifyStatusObserver();
+}
 void Service::updateProgress(int percent)
 {
     const int clamped = std::clamp(percent, 0, 100);
@@ -465,7 +487,9 @@ void Service::complete(Phase phase, WalletLifecycleOperationError error)
     if (!m_backend_retained && m_release) m_release->release();
     m_services.creation_guard->releaseName(m_request.id);
     if (m_detached.load()) m_services.creation_guard->uiUpdated(m_request.id);
-    notify(); m_keep_alive.reset();
+    notify();
+    notifyStatusObserver();
+    m_keep_alive.reset();
 }
 void Service::cancel()
 {

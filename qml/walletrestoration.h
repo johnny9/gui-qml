@@ -62,6 +62,7 @@ public:
     void start() override;
     void cancel() override;
     void detach() override;
+    void setStatusObserver(std::function<void()> observer) override;
     walletcreation::Snapshot snapshot() const override;
     QString errorText() const override;
     QString warningText() const override;
@@ -93,6 +94,7 @@ private:
     void complete(walletcreation::Phase phase, Failure reason = Failure::None, QString error = {});
     void update(walletcreation::Phase phase);
     void notify();
+    void notifyStatusObserver();
     NativeResult effect();
     NativeResult performEffect();
     void loadResult(NativeResult& out, const QString& name, size_t index);
@@ -100,6 +102,7 @@ private:
     const Request m_request;
     const Notify m_notify;
     mutable std::mutex m_mutex;
+    std::function<void()> m_status_observer;
     walletcreation::Snapshot m_snapshot;
     NativeResult m_actual;
     std::vector<NativeResult> m_history; // Immutable Native attempt results, no backend handles.

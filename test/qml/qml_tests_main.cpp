@@ -5109,6 +5109,9 @@ class MockNodeModel : public QObject
     Q_PROPERTY(QString startupError MEMBER m_startup_error NOTIFY startupErrorChanged)
     Q_PROPERTY(bool fatalException MEMBER m_fatal_exception NOTIFY fatalExceptionChanged)
     Q_PROPERTY(bool shutdownRequested MEMBER m_shutdown_requested NOTIFY shutdownRequestedChanged)
+    Q_PROPERTY(QString shutdownBusyReason MEMBER m_shutdown_busy_reason NOTIFY shutdownBusyReasonChanged)
+    Q_PROPERTY(bool canQuitAnyway MEMBER m_can_quit_anyway NOTIFY canQuitAnywayChanged)
+    Q_PROPERTY(int quitAnywayCalls READ quitAnywayCalls NOTIFY quitAnywayCallsChanged)
     Q_PROPERTY(bool pruneMode MEMBER m_prune_mode NOTIFY pruneModeChanged)
     Q_PROPERTY(QString warnings MEMBER m_warnings NOTIFY warningsChanged)
     Q_PROPERTY(QStringList warningList MEMBER m_warning_list NOTIFY warningsChanged)
@@ -5165,6 +5168,11 @@ public:
     QString m_warnings;
     QStringList m_warning_list;
     bool m_runtime_dialog_visible{false};
+    QString m_shutdown_busy_reason;
+    bool m_can_quit_anyway{false};
+    int m_quit_anyway_calls{0};
+    int quitAnywayCalls() const { return m_quit_anyway_calls; }
+    Q_INVOKABLE void quitAnyway() { ++m_quit_anyway_calls; Q_EMIT quitAnywayCallsChanged(); }
     QString m_runtime_dialog_title;
     QString m_runtime_dialog_message;
     QString m_runtime_dialog_icon{QStringLiteral("image://images/info-filled")};
@@ -5420,6 +5428,9 @@ Q_SIGNALS:
     void startupErrorChanged();
     void fatalExceptionChanged();
     void shutdownRequestedChanged();
+    void shutdownBusyReasonChanged();
+    void canQuitAnywayChanged();
+    void quitAnywayCallsChanged();
     void pruneModeChanged();
     void warningsChanged();
     void runtimeDialogChanged();

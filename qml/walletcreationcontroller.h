@@ -5,6 +5,7 @@
 #ifndef BITCOIN_QML_WALLETCREATIONCONTROLLER_H
 #define BITCOIN_QML_WALLETCREATIONCONTROLLER_H
 
+#include <qml/busystatus.h>
 #include <qml/guithread.h>
 #include <qml/models/signerdiscoverymodel.h>
 #include <qml/models/walletcreationmodel.h>
@@ -38,6 +39,7 @@ class WalletCreationController final : public QObject
     //! One connected signer was found and can create a wallet.
 
 public:
+    using BusyStatus = ::BusyStatus;
     struct Callbacks {
         interfaces::Node* node{nullptr};
         std::shared_ptr<WalletManager> manager;
@@ -58,6 +60,7 @@ public:
         std::function<void()> context_changed;
     };
     WalletCreationController(Callbacks host, QObject* parent);
+    ~WalletCreationController() override;
 
     WalletLifecycleOperation* operation() const { return m_operation; }
     //! An accepted operation is still running.
@@ -96,6 +99,9 @@ public:
     void setSignerExecutor(execution::Executor& executor, guithread::Post post = {});
     void setSignerCallbacks(signerdiscovery::Callbacks callbacks);
     void close();
+    BusyStatus activeOperationBusyStatus() const;
+    BusyStatus signerDiscoveryBusyStatus() const;
+    void cancelActiveOperations();
     //! Signer discovery finished its background work.
     bool drained() const { return !m_signers || m_signers->drained(); }
 
@@ -103,6 +109,8 @@ Q_SIGNALS:
     void operationChanged();
     //! The active operation started or finished running.
     void busyChanged();
+    //! Live shutdown-relevant busy status (including detached operations and signer discovery) changed.
+    void busyStatusChanged();
     void signersChanged();
     void signersDrained();
     //! Forms re-check what they can create.
@@ -122,7 +130,9 @@ private:
     bool m_closed{false};
     bool m_starting{false};
     bool m_busy{false};
+    bool m_shutdown_signers_pending{false};
     QPointer<WalletLifecycleOperation> m_operation;
+    WalletLifecycleOperation::DetachedHandle m_detached_operation;
     std::shared_ptr<execution::ValueCleanupQueue> m_outcome_delivery;
     SignerDiscoveryModel* m_signers{nullptr};
     guithread::Post m_signer_post;

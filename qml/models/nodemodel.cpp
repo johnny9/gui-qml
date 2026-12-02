@@ -1006,6 +1006,25 @@ void NodeModel::startNodeInitializionThread()
     if (m_subscriptions_ready) { m_initialization_dispatched = true; Q_EMIT requestedInitialize(); }
 }
 
+void NodeModel::setShutdownBusyReason(const QString& reason)
+{
+    if (m_shutdown_busy_reason == reason) return;
+    m_shutdown_busy_reason = reason;
+    Q_EMIT shutdownBusyReasonChanged();
+}
+
+void NodeModel::setCanQuitAnyway(bool allowed)
+{
+    if (m_can_quit_anyway == allowed) return;
+    m_can_quit_anyway = allowed;
+    Q_EMIT canQuitAnywayChanged();
+}
+
+void NodeModel::quitAnyway()
+{
+    if (m_quit_anyway_handler) m_quit_anyway_handler();
+}
+
 void NodeModel::requestShutdown()
 {
     if (m_fatal_exception) {

@@ -20,6 +20,11 @@ WalletCreationController::WalletCreationController(Callbacks host, QObject* pare
 {
 }
 
+WalletCreationController::~WalletCreationController()
+{
+    m_detached_operation.clearObserver();
+}
+
 bool WalletCreationController::busy() const
 {
     return m_host.creation_guard && m_host.creation_guard->creationPending();
@@ -113,6 +118,7 @@ void WalletCreationController::track(WalletLifecycleOperation* operation)
         const QPointer<WalletCreationController> guard{this};
         m_host.context_changed();
         if (guard && !m_closed) Q_EMIT busyChanged();
+        if (guard) Q_EMIT busyStatusChanged();
     });
     connect(operation, &WalletLifecycleOperation::changed, this, [this, op_ref] {
         if (!op_ref || m_closed || m_operation != op_ref) return;
@@ -122,11 +128,13 @@ void WalletCreationController::track(WalletLifecycleOperation* operation)
         Q_EMIT operationChanged(); if (!guard || !op_ref) return;
         const bool running = busy();
         if (std::exchange(m_busy, running) != running) Q_EMIT busyChanged();
+        if (guard) Q_EMIT busyStatusChanged();
     });
     const QPointer<WalletCreationController> guard{this};
     m_host.context_changed();
     if (!guard || m_closed) return;
     Q_EMIT operationChanged(); if (guard) Q_EMIT busyChanged();
+    if (guard) Q_EMIT busyStatusChanged();
 }
 
 void WalletCreationController::showRefused(WalletLifecycleOperation* operation)
@@ -264,8 +272,16 @@ SignerDiscoveryModel* WalletCreationController::createSigners()
         services.dispose = m_host.post;
         services.callbacks = m_signer_callbacks.configuration ? m_signer_callbacks : signerdiscovery::PersistentCallbacks(*m_host.node);
         m_signers = new SignerDiscoveryModel(std::move(services), this);
-        connect(m_signers, &SignerDiscoveryModel::changed, this, [this] { if (!m_closed) Q_EMIT signersChanged(); });
-        connect(m_signers, &SignerDiscoveryModel::shutdownFinished, this, &WalletCreationController::signersDrained);
+        connect(m_signers, &SignerDiscoveryModel::changed, this, [this] {
+            const QPointer<WalletCreationController> guard{this};
+            if (!m_closed) Q_EMIT signersChanged();
+            if (guard) Q_EMIT busyStatusChanged();
+        });
+        connect(m_signers, &SignerDiscoveryModel::shutdownFinished, this, [this] {
+            const QPointer<WalletCreationController> guard{this};
+            Q_EMIT signersDrained();
+            if (guard) Q_EMIT busyStatusChanged();
+        });
     }
     return m_signers;
 }
@@ -285,11 +301,61 @@ void WalletCreationController::refreshSigners()
     }
 }
 
+WalletCreationController::BusyStatus WalletCreationController::activeOperationBusyStatus() const
+{
+    if (!m_closed && m_operation && m_operation->busy()) {
+        return m_operation->busyStatus();
+    }
+    return m_detached_operation.busyStatus();
+}
+
+WalletCreationController::BusyStatus WalletCreationController::signerDiscoveryBusyStatus() const
+{
+    if (!m_signers) return {};
+    if (m_signers->pending()) return {tr("Scanning for hardware signers"), true};
+    if (m_signers->phase() == SignerDiscoveryModel::Stopping && !m_signers->drained() &&
+        (m_shutdown_signers_pending || m_signers->invocationActive())) {
+        return {tr("Scanning for hardware signers"), true};
+    }
+    return {};
+}
+
+void WalletCreationController::cancelActiveOperations()
+{
+    const QPointer<WalletCreationController> guard{this};
+    if (m_operation && m_operation->busy()) {
+        m_operation->cancelActiveRescan();
+    }
+    m_detached_operation.cancel();
+    if (guard && m_signers) {
+        m_signers->close(/*cancel_active=*/true);
+    }
+}
+
 void WalletCreationController::close()
 {
+    const QPointer<WalletCreationController> guard{this};
     m_closed = true;
-    // The active operation's snapshot is closed synchronously; the manager
-    // closes every other retained form in its ordinary shutdown batches.
-    if (m_operation) m_operation->close();
-    if (m_signers) m_signers->close();
+    // Preserve live busy inspection, phase-change notifications, and cancellation
+    // handle for any active background creation/restoration service across UI close.
+    if (m_operation) {
+        if (m_operation->busy()) {
+            const QPointer<WalletCreationController> self{this};
+            m_detached_operation = m_operation->detachForShutdown([self, post = m_host.post] {
+                if (post) {
+                    post([self] {
+                        if (self) Q_EMIT self->busyStatusChanged();
+                    });
+                }
+            });
+        }
+        // The active operation's snapshot is closed synchronously; the manager
+        // closes every other retained form in its ordinary shutdown batches.
+        m_operation->close();
+    }
+    if (guard && m_signers) {
+        m_shutdown_signers_pending = m_signers->pending() || m_signers->invocationActive();
+        m_signers->close(/*cancel_active=*/false);
+    }
+    if (guard) Q_EMIT busyStatusChanged();
 }

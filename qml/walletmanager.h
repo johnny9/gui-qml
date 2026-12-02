@@ -55,7 +55,7 @@ class WalletManager : public std::enable_shared_from_this<WalletManager>, public
 {
 public:
     struct WalletInformation { QString name; int key_scheme; };
-    enum class Notice { Inventory, CloseTarget, Loaded, Found, OpenAvailable, UpdatesReleased, NativeDrained, Disposed, LoadedChanged };
+    enum class Notice { Inventory, CloseTarget, Loaded, Found, OpenAvailable, UpdatesReleased, NativeDrained, Disposed, LoadedChanged, BusyChanged };
     enum class Information { Subscribe, ApplyAlias, Initialize };
     /** Bounded GUI status check callbacks. Callbacks are invoked only while owner is
      * alive, and their caller rechecks it after every UI callback.
@@ -146,7 +146,7 @@ public:
 
         void prunePendingOpens();
         void watch(WalletModel* model);
-        bool attachEntry(WalletModel* model, bool remove);
+        bool attachEntry(WalletModel* model, bool remove, bool cancel_active = true);
         void enqueue();
         void pump();
         void finish();

@@ -809,11 +809,12 @@ def process_alive(pid):
 
 
 def hold_isolation_journey(args):
-    """Acceptance test (G2 / G5): held external signer must not stall node, other wallets, or unload."""
+    """Acceptance test (G2 / G5): held external signer must not stall node, other wallets, unload, or shutdown."""
     case_name = "signer-hold-isolation"
     harness = ExternalSignerHarness(case_name, port_offset=96)
     checkpoints = CheckpointRecorder(case_name, False, None)
     hold_entered = os.path.join(harness.tmpdir, "signer-hold-entered.json")
+    hold_entered_shutdown = os.path.join(harness.tmpdir, "signer-hold-entered-shutdown.json")
     hold_release = os.path.join(harness.tmpdir, "signer-hold-release")
     try:
         signer = create_exact_signer(harness)
@@ -886,6 +887,67 @@ def hold_isolation_journey(args):
             timeout=10,
             description=f"held signer subprocess (pid={signer_pid}) termination on unload",
         )
+
+        # G5 (orderly quit -> "Finishing: Waiting for hardware signer" -> "Quit anyway"):
+        # Reopen the external signer wallet, hold a fresh signing subprocess, request orderly quit,
+        # verify the shutdown screen shows the busy reason without prematurely cancelling the signer,
+        # and verify "Quit anyway" cancels the held signer and exits cleanly without touching hold_release.
+        select_wallet(harness.driver, wallet_name)
+        wait_for_wallet_balance(harness.gui_rpc_port, wallet_name)
+        expected_balance_sat = int(
+            Decimal(str(rpc_call(harness.gui_rpc_port, "getbalance", wallet=wallet_name, timeout=15))) * 100_000_000
+        )
+        wait_for_wallet_badge_balance(harness.driver, expected_balance_sat)
+
+        open_external_signer_review(harness.driver, miner_addr, "0.50000000")
+        exact_signer_config(
+            harness,
+            mode="hold",
+            hold_entered=hold_entered_shutdown,
+            hold_release=hold_release,
+            hold_timeout=90,
+        )
+        harness.driver.click("sendTransactionReviewSignerButton")
+
+        wait_until(
+            lambda: os.path.exists(hold_entered_shutdown),
+            timeout=15,
+            description="held signer subprocess entry before orderly quit",
+        )
+        with open(hold_entered_shutdown, encoding="utf8") as source:
+            shutdown_signer_pid = json.load(source)["pid"]
+        assert process_alive(shutdown_signer_pid), (
+            f"Expected held signer subprocess (pid={shutdown_signer_pid}) alive before orderly quit"
+        )
+        print(f"[{case_name}] signer subprocess held for shutdown check (pid={shutdown_signer_pid})")
+
+        harness.driver.request_quit()
+        harness.driver.wait_for_page("shutdownPage", timeout_ms=10000)
+        harness.driver.wait_for_property("shutdownPage", "busyReason", "Waiting for hardware signer", timeout_ms=10000)
+        harness.driver.wait_for_property("shutdownPage", "canQuitAnyway", True, timeout_ms=10000)
+        harness.driver.wait_for_property("quitAnywayButton", "visible", True, timeout_ms=10000)
+        harness.driver.wait_for_property("quitAnywayButton", "enabled", True, timeout_ms=10000)
+        assert harness.driver.get_text("quitAnywayButton") == "Quit anyway"
+
+        # Orderly shutdown must keep the held signer alive until the user clicks "Quit anyway".
+        time.sleep(0.5)
+        assert process_alive(shutdown_signer_pid), (
+            f"Orderly quit prematurely terminated held signer subprocess (pid={shutdown_signer_pid})"
+        )
+        assert harness.gui_process.poll() is None, "GUI exited prematurely during orderly shutdown with held signer"
+
+        harness.driver.click("quitAnywayButton")
+        wait_until(
+            lambda: not process_alive(shutdown_signer_pid),
+            timeout=10,
+            description=f"held signer subprocess (pid={shutdown_signer_pid}) termination on Quit anyway",
+        )
+        process = harness.gui_process
+        _, stderr = process.communicate(timeout=20)
+        check_gui_exit(process.returncode, stderr.decode("utf-8", errors="replace"), socket_path=harness.socket_path)
+        harness.gui_process = None
+        harness.driver.close()
+        harness.driver = None
         return 0
     except Exception as err:  # noqa: BLE001 - preserve the failed scenario and process evidence
         fail_case(case_name, harness, checkpoints, err)

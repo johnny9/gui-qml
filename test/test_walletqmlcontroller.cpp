@@ -847,11 +847,13 @@ private Q_SLOTS:
     void openWalletLocationReportsMissingWallet();
     void watchOnlyImportRescanDoesNotBlockNodeOrOtherWalletLoad();
     void walletBOpensWhileWalletARestoreIsHeld();
+    void watchOnlyImportCancelAbortsRescanOnShowProgress();
     void loadCreationAndImportHandleBothNotificationOrders_data();
     void loadCreationAndImportHandleBothNotificationOrders();
     void watchOnlySettingUpCanCancelTransitionsToCancelledAndReportsProgress();
     void watchOnlyDescriptorInputLimitSupportsLargeJsonPayload();
     void ensureSignersConstructsModelLazilyWithoutForcingRefresh();
+    void walletControllerBusyStatusDistinguishesCancelableAndUncancelableAcrossShutdown();
     void parallelBdbLoadWhileCreationRunningSurfacesLoadErrorInsteadOfSilentDrop();
 };
 
@@ -6811,6 +6813,54 @@ void WalletQmlControllerTests::walletBOpensWhileWalletARestoreIsHeld()
     QVERIFY2(wallet_b_opened, "Wallet B did not open while Wallet A restore was held");
 }
 
+void WalletQmlControllerTests::watchOnlyImportCancelAbortsRescanOnShowProgress()
+{
+    FakeWallet::State watch_state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    ConfigureExpectedControllerInitialization(node, loader);
+
+    auto shared_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
+    std::latch import_entered{1}, cancel_posted{1};
+    bool released{false};
+    const auto release_cancel = [&] {
+        if (!std::exchange(released, true)) cancel_posted.count_down();
+    };
+
+    watch_state.import_fn = [&](auto& requests) {
+        import_entered.count_down();
+        cancel_posted.wait();
+        // Simulate Core's ChainScanner calling ShowProgress inline on the scanning thread.
+        watch_state.notifyProgress("Rescanning...", 25);
+        return std::vector<wallet::ImportResult>(requests.size(),
+            wallet::ImportResult{wallet::WalletErrorCode::GenericError, "Rescan aborted", {}, true});
+    };
+    loader.create_wallet_fn = [&](const std::string& name, const SecureString&, uint64_t, std::vector<bilingual_str>&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        auto wallet = std::make_unique<FakeWallet>(name, &watch_state);
+        wallet->private_keys_disabled = true;
+        return std::unique_ptr<interfaces::Wallet>{std::move(wallet)};
+    };
+
+    {
+        DrainingWalletController controller{node, CatalogServices(*shared_executor)};
+        const auto cleanup_guard = qScopeGuard([&] { release_cancel(); });
+        controller.initialize();
+        QTRY_VERIFY(controller.initialized());
+
+        controller.creation()->create(WalletCreationModel::WatchOnly, "watch_cancel", VALID_XPUB);
+        import_entered.wait();
+        QVERIFY(!controller.activeBusyStatus().reason.isEmpty());
+
+        controller.cancelActiveOperations();
+        release_cancel();
+        QVERIFY(AwaitWalletOperation(controller));
+    }
+    shared_executor->stopAndJoin();
+
+    QCOMPARE(watch_state.abort_rescan_calls.load(), 1);
+}
+
 void WalletQmlControllerTests::loadCreationAndImportHandleBothNotificationOrders_data()
 {
     QTest::addColumn<int>("operation_kind"); // 0=load, 1=create, 2=watch-only import
@@ -6931,6 +6981,10 @@ void WalletQmlControllerTests::watchOnlySettingUpCanCancelTransitionsToCancelled
         QVERIFY(op->canCancel());
         QTRY_COMPARE(op->progress(), 42);
 
+        const auto busy = controller.activeBusyStatus();
+        QCOMPARE(busy.reason, QStringLiteral("Importing watch-only wallet"));
+        QVERIFY(busy.cancelable);
+
         const auto cancel_result = op->cancel();
         QVERIFY(cancel_result.accepted);
         release_cancel();
@@ -6999,6 +7053,217 @@ void WalletQmlControllerTests::ensureSignersConstructsModelLazilyWithoutForcingR
     QCOMPARE(controller.creation()->ensureSigners(), model);
     QCOMPARE(signers_spy.count(), 1);
     QCOMPARE(enumerate_calls, 0);
+}
+
+void WalletQmlControllerTests::walletControllerBusyStatusDistinguishesCancelableAndUncancelableAcrossShutdown()
+{
+    FakeWallet::State wallet_state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    ConfigureExpectedControllerInitialization(node, loader);
+    loader.get_wallets_fn = [&] {
+        std::vector<std::unique_ptr<interfaces::Wallet>> wallets;
+        wallets.emplace_back(std::make_unique<FakeWallet>("open_wallet", &wallet_state));
+        return wallets;
+    };
+
+    auto shared_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
+    {
+        DrainingWalletController controller{node, CatalogServices(*shared_executor)};
+        controller.initialize();
+        QTRY_VERIFY(controller.initialized());
+        auto* wallet = controller.walletForName("open_wallet");
+        QVERIFY(wallet && wallet->opening());
+
+        {
+            auto hold = wallet->opening()->beginBusy(walletopening::BusyKind::Encrypting);
+            const auto status = controller.activeBusyStatus();
+            QCOMPARE(status.reason, QStringLiteral("Encrypting wallet"));
+            QVERIFY(!status.cancelable);
+        }
+        {
+            auto hold = wallet->opening()->beginBusy(walletopening::BusyKind::BackingUp);
+            const auto status = controller.activeBusyStatus();
+            QCOMPARE(status.reason, QStringLiteral("Backing up wallet"));
+            QVERIFY(!status.cancelable);
+        }
+        {
+            auto hold = wallet->opening()->beginBusy(walletopening::BusyKind::WaitingForSigner);
+            const auto status = controller.activeBusyStatus();
+            QCOMPARE(status.reason, QStringLiteral("Waiting for hardware signer"));
+            QVERIFY(status.cancelable);
+        }
+        // Verify full orderly beginShutdown() + Cleanup::pump() preserves busy state
+        // and does NOT cancel active operations until cancelActiveOperations().
+        {
+            auto action = wallet->opening()->tryStartAction();
+            QVERIFY(action);
+            auto hold = wallet->opening()->beginBusy(walletopening::BusyKind::WaitingForSigner);
+            auto cancel_token = std::make_shared<walletsigning::CancelToken>();
+            wallet->opening()->registerCancel(cancel_token);
+            controller.close();
+            controller.beginShutdown();
+            QCoreApplication::processEvents();
+            QTest::qWait(20);
+            QVERIFY(!cancel_token->cancelled());
+            const auto status = controller.activeBusyStatus();
+            QCOMPARE(status.reason, QStringLiteral("Waiting for hardware signer"));
+            QVERIFY(status.cancelable);
+
+            controller.cancelActiveOperations();
+            QVERIFY(cancel_token->cancelled());
+            hold.reset();
+            action.token.reset();
+        }
+        QVERIFY(controller.activeBusyStatus().reason.isEmpty());
+    }
+
+    // Verify detached WatchOnly creation dynamically updates busyStatusChanged()
+    // when transitioning Creating (uncancelable) -> SettingUp (cancelable) after close().
+    {
+        FakeWallet::State watch_state;
+        StrictMockNode watch_node;
+        [[maybe_unused]] auto verify_watch_node = watch_node.VerifyOnExit();
+        FakeWalletLoader watch_loader;
+        ConfigureExpectedControllerInitialization(watch_node, watch_loader);
+        std::latch create_entered{1}, create_release{1}, import_entered{1}, import_release{1};
+        bool create_released{false}, import_released{false};
+        const auto release_create = [&] {
+            if (!std::exchange(create_released, true)) create_release.count_down();
+        };
+        const auto release_import = [&] {
+            if (!std::exchange(import_released, true)) import_release.count_down();
+        };
+        watch_state.import_fn = [&](auto& requests) {
+            import_entered.count_down();
+            import_release.wait();
+            return std::vector<wallet::ImportResult>(requests.size(),
+                wallet::ImportResult{wallet::WalletErrorCode::GenericError, "Rescan aborted", {}, true});
+        };
+        watch_loader.create_wallet_fn = [&](const std::string& name, const SecureString&, uint64_t, std::vector<bilingual_str>&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+            create_entered.count_down();
+            create_release.wait();
+            auto w = std::make_unique<FakeWallet>(name, &watch_state);
+            w->private_keys_disabled = true;
+            return std::unique_ptr<interfaces::Wallet>{std::move(w)};
+        };
+
+        DrainingWalletController controller{watch_node, CatalogServices(*shared_executor)};
+        const auto cleanup_guard = qScopeGuard([&] { release_create(); release_import(); });
+        controller.initialize();
+        QTRY_VERIFY(controller.initialized());
+
+        QPointer<WalletLifecycleOperation> op{controller.creation()->create(WalletCreationModel::WatchOnly, "watch_detach", VALID_XPUB)};
+        QVERIFY(op && op->accepted());
+        create_entered.wait();
+        const auto creating_status = controller.activeBusyStatus();
+        QCOMPARE(creating_status.reason, QStringLiteral("Importing watch-only wallet"));
+        QVERIFY(!creating_status.cancelable);
+
+        controller.close();
+        QSignalSpy busy_spy{&controller, &WalletController::busyStatusChanged};
+        release_create();
+        import_entered.wait();
+
+        QTRY_VERIFY(busy_spy.count() >= 1);
+        QTRY_COMPARE(controller.activeBusyStatus().reason, QStringLiteral("Importing watch-only wallet"));
+        QVERIFY(controller.activeBusyStatus().cancelable);
+
+        controller.cancelActiveOperations();
+        release_import();
+        QTRY_VERIFY(controller.activeBusyStatus().reason.isEmpty());
+    }
+
+    // Verify SignerDiscoveryModel pending scan survives orderly close() without
+    // cancelling until cancelActiveOperations() is invoked.
+    {
+        StrictMockNode signer_node;
+        [[maybe_unused]] auto verify_signer_node = signer_node.VerifyOnExit();
+        FakeWalletLoader signer_loader;
+        ConfigureExpectedControllerInitialization(signer_node, signer_loader);
+        std::latch enum_entered{1}, enum_release{1};
+        std::atomic_bool enum_released{false};
+        std::atomic<int> cancel_calls{0};
+        const auto release_enum = [&] {
+            if (!enum_released.exchange(true)) enum_release.count_down();
+        };
+        const QString signer_path = QCoreApplication::applicationFilePath();
+        signerdiscovery::Callbacks callbacks;
+        callbacks.configuration = [signer_path] {
+            return signerdiscovery::Configuration{signer_path, signer_path, true, QStringLiteral("settings")};
+        };
+        callbacks.enumerate = [&](const signerdiscovery::Configuration&) {
+            enum_entered.count_down();
+            enum_release.wait();
+            return std::vector<signerdiscovery::Device>{};
+        };
+        callbacks.cancel = [&] {
+            ++cancel_calls;
+            release_enum();
+        };
+
+        DrainingWalletController controller{signer_node, CatalogServices(*shared_executor)};
+        const auto cleanup_guard = qScopeGuard([&] { release_enum(); });
+        controller.creation()->setSignerCallbacks(std::move(callbacks));
+        controller.initialize();
+        QTRY_VERIFY(controller.initialized());
+
+        controller.creation()->refreshSigners();
+        enum_entered.wait();
+        QTRY_COMPARE(controller.activeBusyStatus().reason, QStringLiteral("Scanning for hardware signers"));
+        QVERIFY(controller.activeBusyStatus().cancelable);
+        QCOMPARE(cancel_calls.load(), 0);
+
+        controller.close();
+        QCOMPARE(cancel_calls.load(), 0);
+        const auto after_close = controller.activeBusyStatus();
+        QCOMPARE(after_close.reason, QStringLiteral("Scanning for hardware signers"));
+        QVERIFY(after_close.cancelable);
+
+        controller.cancelActiveOperations();
+        QCOMPARE(cancel_calls.load(), 1);
+        QTRY_VERIFY(controller.activeBusyStatus().reason.isEmpty());
+    }
+
+    // Verify loadWallet reports "Opening wallet" (uncancelable) even after close().
+    StrictMockNode load_node;
+    [[maybe_unused]] auto verify_load_node = load_node.VerifyOnExit();
+    FakeWalletLoader load_loader;
+    ConfigureExpectedControllerInitialization(load_node, load_loader);
+    load_loader.wallet_dir_entries = {{"slow_wallet", "sqlite"}};
+    std::latch load_entered{1}, load_release{1};
+    bool load_released{false};
+    const auto release_load = [&] {
+        if (!std::exchange(load_released, true)) load_release.count_down();
+    };
+    load_loader.load_wallet_fn = [&](const std::string& name, std::vector<bilingual_str>&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        load_entered.count_down();
+        load_release.wait();
+        return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, nullptr)};
+    };
+    {
+        DrainingWalletController controller{load_node, CatalogServices(*shared_executor)};
+        const auto cleanup_guard = qScopeGuard([&] { release_load(); });
+        controller.initialize();
+        QTRY_VERIFY(controller.initialized());
+
+        controller.setSelectedWallet("slow_wallet", "sqlite");
+        load_entered.wait();
+        QVERIFY(controller.walletCommandInProgress());
+        const auto before_close = controller.activeBusyStatus();
+        QCOMPARE(before_close.reason, QStringLiteral("Opening wallet"));
+        QVERIFY(!before_close.cancelable);
+
+        controller.close();
+        const auto after_close = controller.activeBusyStatus();
+        QCOMPARE(after_close.reason, QStringLiteral("Opening wallet"));
+        QVERIFY(!after_close.cancelable);
+
+        release_load();
+        QTRY_VERIFY(controller.activeBusyStatus().reason.isEmpty());
+    }
+    shared_executor->stopAndJoin();
 }
 
 void WalletQmlControllerTests::parallelBdbLoadWhileCreationRunningSurfacesLoadErrorInsteadOfSilentDrop()

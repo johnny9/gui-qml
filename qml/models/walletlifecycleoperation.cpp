@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/walletlifecycleoperation.h>
 #include <qml/models/walletmodel.h>
+#include <QCoreApplication>
 #include <QScopeGuard>
 #include <QQmlEngine>
 #include <utility>
@@ -10,6 +11,24 @@
 #include <algorithm>
 
 namespace {
+BusyStatus BusyStatusFor(WalletLifecycleOperation::OperationKind kind,
+                         walletcreation::Kind creation_kind,
+                         walletcreation::Phase phase)
+{
+    if (!walletcreation::Busy(phase)) return {};
+    if (kind == WalletLifecycleOperation::Restore) {
+        return {QCoreApplication::translate("WalletCreationController", "Restoring wallet"), false};
+    }
+    if (kind == WalletLifecycleOperation::Migrate) {
+        return {QCoreApplication::translate("WalletCreationController", "Migrating wallet"), false};
+    }
+    if (creation_kind == walletcreation::Kind::WatchOnly) {
+        return {QCoreApplication::translate("WalletCreationController", "Importing watch-only wallet"),
+                phase == walletcreation::Phase::SettingUp};
+    }
+    return {QCoreApplication::translate("WalletCreationController", "Creating wallet"), false};
+}
+
 // A read-only terminal snapshot over the legacy Open writer's exact result.
 // It does not accept a second command, retain a backend handle, or call Core.
 class OpenNoticeService final : public walletcreation::OperationService {
@@ -186,6 +205,41 @@ void WalletLifecycleOperation::start()
     Q_EMIT activated(this);
     if (guard && !m_closed) owner->start(); else owner->detach();
 }
+BusyStatus WalletLifecycleOperation::DetachedHandle::busyStatus() const
+{
+    if (const auto service = m_service.lock()) {
+        return BusyStatusFor(m_kind, m_creation_kind, service->snapshot().phase);
+    }
+    return {};
+}
+
+void WalletLifecycleOperation::DetachedHandle::cancel() const
+{
+    if (const auto service = m_service.lock()) service->cancel();
+}
+
+void WalletLifecycleOperation::DetachedHandle::clearObserver() const
+{
+    if (const auto service = m_service.lock()) service->setStatusObserver({});
+}
+
+BusyStatus WalletLifecycleOperation::busyStatus() const
+{
+    if (!busy()) return {};
+    return BusyStatusFor(m_kind, m_request.kind, m_snapshot.phase);
+}
+
+WalletLifecycleOperation::DetachedHandle WalletLifecycleOperation::detachForShutdown(std::function<void()> on_status_changed) const
+{
+    DetachedHandle handle;
+    if (!m_owner) return handle;
+    handle.m_service = m_owner;
+    handle.m_kind = m_kind;
+    handle.m_creation_kind = m_request.kind;
+    m_owner->setStatusObserver(std::move(on_status_changed));
+    return handle;
+}
+
 void WalletLifecycleOperation::close()
 {
     if (std::exchange(m_closed, true)) return;

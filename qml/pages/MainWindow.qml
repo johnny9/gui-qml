@@ -47,9 +47,17 @@ ApplicationWindow {
     property bool postOnboardingWalletRouteResolved: false
     property bool onboardingWalletPending: false
     property bool shutdownInProgress: false
+    readonly property bool shuttingDown: appWindow.shutdownInProgress || ApplicationModels.nodeModel.shutdownRequested
+    onShuttingDownChanged: {
+        if (!shuttingDown) return
+        appWindow.onboardingWalletPending = false
+        nodeInformationPopup.close()
+        nodeWarningsPopup.close()
+        rpcDocumentationLinkPopup.close()
+    }
     footer: DesktopRequestsBar {
         desktopRequests: ApplicationModels.desktopRequestModel
-        visible: !appWindow.shutdownInProgress && desktopRequests !== null
+        visible: !appWindow.shuttingDown && desktopRequests !== null
             && (desktopRequests.pendingCount > 0 || desktopRequests.hasPendingRequest || desktopRequests.error.length > 0)
         enabled: appWindow.menuNavigationEnabled
         continuationAvailable: appWindow.desktopWalletMode && appWindow.menuNavigationEnabled
@@ -79,7 +87,7 @@ ApplicationWindow {
     readonly property bool menuNavigationEnabled: main.depth === 1
         && (!appWindow.waitForPostOnboardingWalletRoute || appWindow.postOnboardingWalletRouteResolved)
         && !appWindow.modalNavigationBlocked
-        && !appWindow.shutdownInProgress && !ApplicationModels.nodeModel.fatalException
+        && !appWindow.shuttingDown && !ApplicationModels.nodeModel.fatalException
     readonly property bool onboardingWalletReady: appWindow.onboardingWalletPending
         && appWindow.desktopWalletMode && appWindow.menuNavigationEnabled
         && walletCreationModal.item !== null && ApplicationModels.walletController.noWalletsFound
@@ -167,7 +175,7 @@ ApplicationWindow {
     // This consumes the exact retained operation result. Popup exit animation
     // is UI only and cannot turn its completion into a fresh route.
     function presentCreatedWallet(wallet: QtObject) {
-        if (appWindow.shutdownInProgress || ApplicationModels.nodeModel.fatalException) return
+        if (appWindow.shuttingDown || ApplicationModels.nodeModel.fatalException) return
         const shell = main.depth === 1 ? appWindow.desktopShell : null
         if (shell !== null) shell.presentWalletRequested(wallet)
     }
@@ -289,7 +297,7 @@ ApplicationWindow {
             && appWindow.menuEditTarget.readOnly !== true
             && appWindow.menuEditTarget.enabled !== false
         navigationEnabled: appWindow.menuNavigationEnabled
-        shuttingDown: appWindow.shutdownInProgress || ApplicationModels.nodeModel.fatalException
+        shuttingDown: appWindow.shuttingDown || ApplicationModels.nodeModel.fatalException
         fatalException: ApplicationModels.nodeModel.fatalException
         isMacOs: Qt.platform.os === "osx"
         amountsHidden: ApplicationModels.optionsModel.hideAmounts
@@ -398,8 +406,8 @@ ApplicationWindow {
     PageStack {
         id: main
         objectName: "mainPageStack"
-        enabled: !appWindow.shutdownInProgress && !ApplicationModels.nodeModel.fatalException
-        visible: !appWindow.shutdownInProgress
+        enabled: !appWindow.shuttingDown && !ApplicationModels.nodeModel.fatalException
+        visible: !appWindow.shuttingDown
         initialItem: appWindow.desktopWalletMode ? "qrc:/qml/pages/wallet/DesktopWallets.qml" : nodeShellComponent
         anchors.fill: parent
         focus: true
@@ -492,7 +500,7 @@ ApplicationWindow {
     }
 
     Connections {
-        target: appWindow.desktopWalletMode && !appWindow.shutdownInProgress && main.depth === 1
+        target: appWindow.desktopWalletMode && !appWindow.shuttingDown && main.depth === 1
             ? main.currentItem : null
         function onAddWallet() { appWindow.openWalletCreation() }
     }
@@ -500,6 +508,7 @@ ApplicationWindow {
     Loader {
         id: walletCreationModal
         active: appWindow.desktopWalletMode
+        enabled: !appWindow.shuttingDown
         source: active ? "../components/WalletCreationHost.qml" : ""
         function open() { if (item) (item as WalletCreationPlaceholder).openRequested() }
         function openForOnboarding() { if (item) (item as WalletCreationPlaceholder).onboardingOpenRequested() }
@@ -521,8 +530,13 @@ ApplicationWindow {
     // workers drain. Clearing a live Activity ListView during shutdown can
     // invalidate Qt's pending section/delegate changes (upstream #1116).
     Loader {
+        id: shutdownLoader
+        objectName: "shutdownLoader"
         anchors.fill: parent
-        active: appWindow.shutdownInProgress
+        z: 100
+        active: appWindow.shuttingDown
+        enabled: active
+        focus: active
         sourceComponent: shutdown
     }
 
@@ -548,7 +562,7 @@ ApplicationWindow {
         NodeShell {
             id: nodeShellItem
             navigationAllowed: appWindow.nodeShell === nodeShellItem && appWindow.menuNavigationEnabled
-            stopping: appWindow.shutdownInProgress || ApplicationModels.nodeModel.fatalException
+            stopping: appWindow.shuttingDown || ApplicationModels.nodeModel.fatalException
             settingsComponent: SettingsView {
                 wallet: typeof walletController !== "undefined" && ApplicationModels.walletController.isWalletLoaded
                     ? ApplicationModels.walletController.selectedWallet : null

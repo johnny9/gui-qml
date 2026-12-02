@@ -1371,6 +1371,13 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         }, [core_exit_status](int status) { core_exit_status->store(status); }, lifecycle_failed};
         QObject::connect(&init_executor,&QmlInitExecutor::phaseChanged,&node_model,[&]{node_model.setLifecyclePhase(init_executor.phase());});
         ShutdownCoordinator shutdown_coordinator{init_executor};
+        QObject::connect(&shutdown_coordinator, &ShutdownCoordinator::busyReasonChanged, &node_model, [&] {
+            node_model.setShutdownBusyReason(shutdown_coordinator.busyReason());
+        });
+        QObject::connect(&shutdown_coordinator, &ShutdownCoordinator::canQuitAnywayChanged, &node_model, [&] {
+            node_model.setCanQuitAnyway(shutdown_coordinator.canQuitAnyway());
+        });
+        node_model.setQuitAnywayHandler([&] { shutdown_coordinator.quitAnyway(); });
         QPointer<QQuickWindow> main_window;
         bool shutdown_requested{false};
         bool shutdown_finished{false};
@@ -1450,8 +1457,13 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         });
         QObject::connect(&shutdown_coordinator, &ShutdownCoordinator::shutdownStarted, &node_model, [&] {
             shutdown_requested = true;
+            // Keep main_window->contentItem() enabled so Shutdown.qml remains
+            // interactive (including "Quit anyway"); MainWindow.qml disables
+            // normal workspace controls while nodeModel.shutdownRequested is true.
             for (auto* window : QGuiApplication::allWindows()) {
-                if (auto* quick_window = qobject_cast<QQuickWindow*>(window)) quick_window->contentItem()->setEnabled(false);
+                if (auto* quick_window = qobject_cast<QQuickWindow*>(window); quick_window && quick_window != main_window) {
+                    quick_window->contentItem()->setEnabled(false);
+                }
             }
             node_model.requestShutdown();
         });
@@ -1669,6 +1681,14 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                                             [&] { options_model.beginShutdown(); });
 #ifdef ENABLE_WALLET
         if (wallet_controller) {
+            shutdown_coordinator.setBusyStatusProvider([controller = wallet_controller.get()] {
+                return controller->activeBusyStatus();
+            });
+            shutdown_coordinator.addCancelHook([controller = wallet_controller.get()] {
+                controller->cancelActiveOperations();
+            });
+            QObject::connect(wallet_controller.get(), &WalletController::busyStatusChanged,
+                             &shutdown_coordinator, &ShutdownCoordinator::refreshBusyReason);
             QObject::connect(wallet_controller->creation(), &WalletCreationController::signersChanged, &options_model,
                 [&options_model, creation = wallet_controller->creation()] { options_model.setSignerDiscoveryModel(creation->signers()); });
             options_model.setSignerDiscoveryModel(wallet_controller->creation()->ensureSigners());

@@ -5,6 +5,7 @@
 #ifndef BITCOIN_QML_WALLETCONTROLLER_H
 #define BITCOIN_QML_WALLETCONTROLLER_H
 
+#include <qml/busystatus.h>
 #include <qml/models/signerdiscoverymodel.h>
 #include <qml/models/walletlistmodel.h>
 #include <qml/models/walletmodel.h>
@@ -62,6 +63,7 @@ class WalletController : public QObject
     Q_PROPERTY(WalletLifecycleOperation* loadFailure READ loadFailure NOTIFY loadFailureChanged)
 
 public:
+    using BusyStatus = ::BusyStatus;
     using WalletOperationState = WalletOpenOperation::State;
     WalletSelectionModel* selection() const { return m_selection; }
     WalletNamesController* names() const { return m_names; }
@@ -128,6 +130,8 @@ public:
     void unloadWallets();
     void beginShutdown();
     void close();
+    BusyStatus activeBusyStatus() const;
+    void cancelActiveOperations();
     void setCleanupPostForTesting(std::function<void(std::function<void()>)> post);
     bool initialized() const { return m_initialized; }
     bool isWalletLoaded() const { return m_is_wallet_loaded; }
@@ -153,6 +157,7 @@ Q_SIGNALS:
                                 const QString& error);
     void walletLoadInProgressChanged();
     void walletCommandInProgressChanged();
+    void busyStatusChanged();
     void walletLoadErrorChanged();
     void loadFailureChanged();
     void walletLoadWarningsChanged();
@@ -193,6 +198,7 @@ private:
     static void describeCommandWallet(CommandResult& result, interfaces::Wallet& wallet, const QString& fallback, const QString& directory);
     struct CommandStatus {
         std::mutex mutex;
+        bool open_intent{false};
         bool ready{false};
         WalletOperationState state{WalletOperationState::WalletOperationPending};
         // Native state/error remain immutable details. An Open intent can be
@@ -200,6 +206,7 @@ private:
         std::optional<WalletOperationState> open_intent_state;
         QString name, error_description, open_intent_warning;
     };
+    bool loadCommandActive() const;
     using Command = execution::AsyncCommand<CommandResult>;
     walletcreation::Services commandServices() const;
     bool isTargetReserved(const QString& path) const;

@@ -10268,6 +10268,17 @@ void WalletQmlModelTests::busyStateSurfacesRefusalsAndStaysLiveDuringOrderlyShut
     busy_guard.reset();
     QVERIFY(QTest::qWaitFor([&] { return !model->busy(); }, 5000));
     QVERIFY(model->feeBumps()->refusalMessage().isEmpty());
+
+    // Orderly shutdown (cancel_active=false) keeps busyChanged() live while stopping.
+    busy_guard = opening->beginBusy(walletopening::BusyKind::WaitingForSigner);
+    QVERIFY(QTest::qWaitFor([&] { return model->busy() && model->busyKind() == WalletModel::BusyKind::BusyWaitingForSigner; }, 5000));
+    const int spy_before_stop = busy_spy.count();
+    model->beginShutdown(/*remove_wallet=*/false, /*cancel_active=*/false);
+    QVERIFY(model->busy());
+    busy_guard.reset();
+    QVERIFY(QTest::qWaitFor([&] { return !model->busy() && busy_spy.count() > spy_before_stop; }, 5000));
+    QCOMPARE(model->busyKind(), WalletModel::BusyKind::BusyNone);
+    QVERIFY(model->busyReason().isEmpty());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

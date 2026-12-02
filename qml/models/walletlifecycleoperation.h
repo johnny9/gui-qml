@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #ifndef BITCOIN_QML_MODELS_WALLETLIFECYCLEOPERATION_H
 #define BITCOIN_QML_MODELS_WALLETLIFECYCLEOPERATION_H
+#include <qml/busystatus.h>
 #include <qml/walletcreation.h>
 #include <qml/walletrestoration.h>
 #include <qml/walletlifecycleoperationinterface.h>
@@ -153,7 +154,21 @@ public:
     QUrl source() const { return QUrl{m_source}; }
     QString errorText() const;
     QString warningText() const;
+    struct DetachedHandle {
+        BusyStatus busyStatus() const;
+        void cancel() const;
+        void clearObserver() const;
+        explicit operator bool() const { return !m_service.expired(); }
+    private:
+        friend class WalletLifecycleOperation;
+        std::weak_ptr<walletcreation::OperationService> m_service;
+        OperationKind m_kind{Create};
+        walletcreation::Kind m_creation_kind{walletcreation::Kind::Software};
+    };
+    BusyStatus busyStatus() const;
+    DetachedHandle detachForShutdown(std::function<void()> on_status_changed) const;
     void close();
+    void cancelActiveRescan() { if (!m_closed && m_owner) m_owner->cancel(); }
     bool hasPrompt() const override { return phase() == AwaitingConfirmation || phase() == AwaitingPassphrase; }
     const QObject* activePrompt() const override;
     WalletActionResult dismiss() override { return terminal() ? acknowledge(m_snapshot.result.result_id) : cancel(); }

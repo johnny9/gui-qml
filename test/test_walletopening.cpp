@@ -2205,6 +2205,66 @@ private Q_SLOTS:
         action.reset();
     }
 
+    void closeStopsAdmissionWithoutCancellingActiveOperations()
+    {
+        Fixture f;
+        f.start();
+        auto action = f.session->tryStartAction();
+        QVERIFY(action);
+        QCOMPARE(action.refusal, walletopening::ActionRefusal::None);
+        QCOMPARE(action.busy_kind, walletopening::BusyKind::None);
+
+        auto busy_guard = f.session->beginBusy(walletopening::BusyKind::WaitingForSigner);
+        auto cancel_token = std::make_shared<walletsigning::CancelToken>();
+        f.session->registerCancel(cancel_token);
+
+        // Orderly close stops admitting new actions and reads, but preserves
+        // active operations and readable busy state until explicit cancel.
+        f.session->close();
+        QVERIFY(!f.session->available());
+        const auto refused = f.session->tryStartAction();
+        QVERIFY(!refused);
+        QCOMPARE(refused.refusal, walletopening::ActionRefusal::Closed);
+        QCOMPARE(refused.busy_kind, walletopening::BusyKind::None);
+        QCOMPARE(f.session->read([](interfaces::Wallet&) { return true; }, [](bool) {}).rejection,
+                 execution::Rejection::Closed);
+        QVERIFY(f.session->isBusy());
+        QCOMPARE(f.session->busyKind(), walletopening::BusyKind::WaitingForSigner);
+        QVERIFY(!cancel_token->cancelled());
+
+        // An already-admitted operation registering a cancel token after close()
+        // is tracked rather than cancelled before quitAnyway().
+        auto late_before_cancel = std::make_shared<walletsigning::CancelToken>();
+        f.session->registerCancel(late_before_cancel);
+        QVERIFY(!late_before_cancel->cancelled());
+
+        // Orderly stop(cancel_active=false) also waits without cancelling.
+        bool stopped{false};
+        f.session->stop(false, [&] { stopped = true; }, /*cancel_active=*/false);
+        QVERIFY(!cancel_token->cancelled());
+        QVERIFY(!late_before_cancel->cancelled());
+        QVERIFY(!stopped);
+
+        // Explicit cancelActiveOperations() cancels all registered operations
+        // and immediately cancels any racing late registration on the closing session.
+        f.session->cancelActiveOperations();
+        QVERIFY(cancel_token->cancelled());
+        QVERIFY(late_before_cancel->cancelled());
+
+        auto late_after_cancel = std::make_shared<walletsigning::CancelToken>();
+        f.session->registerCancel(late_after_cancel);
+        QVERIFY(late_after_cancel->cancelled());
+
+        busy_guard.reset();
+        QVERIFY(!f.session->isBusy());
+        QCOMPARE(f.session->busyKind(), walletopening::BusyKind::None);
+
+        action.token.reset();
+        f.commands.drain();
+        f.cleanup_queue.drain();
+        QVERIFY(stopped);
+    }
+
     void runCancelableRescanForwardsProgressSurvivesResetAndPerformInvalidatesSnapshot()
     {
         struct RescanHistoryWallet final : Wallet {

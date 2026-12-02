@@ -9,6 +9,8 @@
 #include <qml/asyncjoin.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
+#include <qml/initexecutor.h>
+#include <qml/shutdowncoordinator.h>
 #include <qml/models/banlistmodel.h>
 #include <qml/models/blockclockmodel.h>
 #include <qml/models/blockclockhistory.h>
@@ -103,6 +105,7 @@ class ShutdownProducersTests : public QObject
 
         static void arm(const std::shared_ptr<WorkerCleanup>& cleanup)
         {
+            if (cleanup->armed.exchange(true)) return;
             struct WorkerExit {
                 std::shared_ptr<WorkerCleanup> cleanup;
                 ~WorkerExit()
@@ -113,7 +116,6 @@ class ShutdownProducersTests : public QObject
                 }
             };
             thread_local const WorkerExit exit{cleanup}; // NOLINT(bitcoin-nontrivial-threadlocal): Tests thread exit.
-            cleanup->armed = true;
         }
     };
 
@@ -428,6 +430,116 @@ private Q_SLOTS:
         QVERIFY(!question(Untranslated("Late question"), "Late question", CClientUIInterface::BTN_OK));
         QVERIFY(!model.runtimeDialogVisible());
         model.beginShutdown();
+    }
+
+    void shutdownCoordinatorReportsBusyReasonAndQuitAnywayInvokesCancelHooks()
+    {
+        MockNode node;
+        ManualNodeScheduler env;
+        auto control = std::make_shared<execution::SerialQueue>(env.executor().makeControlStrand());
+        QmlInitExecutor init_executor{node, control};
+        ShutdownCoordinator coordinator{init_executor};
+
+        std::function<void()> finish_wallet_wait;
+        bool busy{true};
+        int cancel_calls{0};
+        coordinator.setBusyStatusProvider([&] {
+            return busy ? ShutdownCoordinator::BusyStatus{QStringLiteral("Waiting for hardware signer"), true}
+                        : ShutdownCoordinator::BusyStatus{};
+        });
+        coordinator.addCancelHook([&] {
+            ++cancel_calls;
+            busy = false;
+            if (finish_wallet_wait) std::exchange(finish_wallet_wait, {})();
+        });
+        coordinator.addBeforeInterruptTask([&](std::function<void()> done) {
+            finish_wallet_wait = std::move(done);
+        });
+
+        QSignalSpy busy_spy{&coordinator, &ShutdownCoordinator::busyReasonChanged};
+        QSignalSpy quit_anyway_spy{&coordinator, &ShutdownCoordinator::canQuitAnywayChanged};
+        coordinator.requestShutdown();
+        QCOMPARE(coordinator.busyReason(), QStringLiteral("Waiting for hardware signer"));
+        QVERIFY(coordinator.canQuitAnyway());
+        QVERIFY(busy_spy.count() >= 1);
+        QVERIFY(quit_anyway_spy.count() >= 1);
+
+        coordinator.quitAnyway();
+        QCOMPARE(cancel_calls, 1);
+        QVERIFY(!coordinator.canQuitAnyway());
+        QVERIFY(coordinator.busyReason().isEmpty());
+        QCoreApplication::processEvents();
+        env.drain();
+    }
+
+    void shutdownCoordinatorDistinguishesCancelableAndUncancelableBusyStatus()
+    {
+        MockNode node;
+        ManualNodeScheduler env;
+        auto control = std::make_shared<execution::SerialQueue>(env.executor().makeControlStrand());
+        QmlInitExecutor init_executor{node, control};
+        ShutdownCoordinator coordinator{init_executor};
+
+        ShutdownCoordinator::BusyStatus status{QStringLiteral("Encrypting wallet"), false};
+        bool captured_before_stop_hook{false};
+        int cancel_calls{0};
+        std::function<void()> finish_after_interrupt;
+
+        coordinator.setBusyStatusProvider([&] { return status; });
+        coordinator.addStopHook([&] {
+            // refreshBusyReason() must have captured live status before stop hooks run.
+            captured_before_stop_hook = (coordinator.busyReason() == QStringLiteral("Encrypting wallet") && !coordinator.canQuitAnyway());
+        });
+        coordinator.addCancelHook([&] {
+            ++cancel_calls;
+            status = {};
+            if (finish_after_interrupt) std::exchange(finish_after_interrupt, {})();
+        });
+        coordinator.addAfterInterruptTask([&](std::function<void()> done) {
+            finish_after_interrupt = std::move(done);
+        });
+
+        coordinator.requestShutdown();
+        QVERIFY(captured_before_stop_hook);
+        QCOMPARE(coordinator.busyReason(), QStringLiteral("Encrypting wallet"));
+        QVERIFY(!coordinator.canQuitAnyway());
+
+        // Advance past node.interrupt() into drainAfterInterrupt() where wallet
+        // and creation cleanup actually wait in production.
+        env.drain();
+        QCoreApplication::processEvents();
+        QVERIFY(finish_after_interrupt != nullptr);
+
+        for (const QString& uncancelable : {QStringLiteral("Backing up wallet"), QStringLiteral("Opening wallet"),
+                                            QStringLiteral("Restoring wallet"), QStringLiteral("Creating wallet")}) {
+            status = {uncancelable, false};
+            coordinator.refreshBusyReason();
+            QCOMPARE(coordinator.busyReason(), uncancelable);
+            QVERIFY(!coordinator.canQuitAnyway());
+        }
+
+        for (const QString& cancelable : {QStringLiteral("Waiting for hardware signer"),
+                                          QStringLiteral("Importing watch-only wallet"),
+                                          QStringLiteral("Scanning for hardware signers")}) {
+            status = {cancelable, true};
+            coordinator.refreshBusyReason();
+            QCOMPARE(coordinator.busyReason(), cancelable);
+            QVERIFY(coordinator.canQuitAnyway());
+        }
+
+        coordinator.quitAnyway();
+        QCOMPARE(cancel_calls, 1);
+        QVERIFY(!coordinator.canQuitAnyway());
+        QVERIFY(coordinator.busyReason().isEmpty());
+
+        // Once after-interrupt tasks finish and Core shutdown has started,
+        // subsequent refreshBusyReason() calls cannot re-enable Quit anyway.
+        status = {QStringLiteral("Waiting for hardware signer"), true};
+        coordinator.refreshBusyReason();
+        QVERIFY(!coordinator.canQuitAnyway());
+
+        QCoreApplication::processEvents();
+        env.drain();
     }
 };
 
