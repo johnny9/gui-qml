@@ -16,31 +16,36 @@ OnboardingView {
     property bool watchOnly: false
     property bool modalView: false
     property bool creating: false
-    property string nameError: ""
-    readonly property bool validXpub: root.fieldsView
-        && root.fieldsView.xpubText.trim().length >= 100
-        && ApplicationModels.walletController.validateXpub(root.fieldsView.xpubText.trim())
+    readonly property WalletCreationModel editor: WalletCreationModel {
+        creation: ApplicationModels.walletController ? ApplicationModels.walletController.creation : null
+    }
+    property WalletLifecycleOperation operation: editor ? editor.operation : null
+    readonly property bool watchOnlySettingUp: root.operation !== null
+        && root.operation.creationKind === WalletLifecycleOperation.WatchOnly
+        && root.operation.phase === WalletLifecycleOperation.SettingUp
+    readonly property bool canCancelOperation: root.operation !== null && root.operation.canCancel === true
+    readonly property int operationProgress: root.operation && root.operation.progress !== undefined
+        ? root.operation.progress : -1
+    readonly property string nameError: editor ? editor.name.error : qsTr("Wallet creation is unavailable.")
+    readonly property bool validXpub: editor && !editor.pendingValidation && editor.extendedPublicKey.error.length === 0
+        && editor.extendedPublicKey.text.length > 0
     readonly property bool passwordsMatch: root.fieldsView
         && root.fieldsView.passwordText.length > 0
         && root.fieldsView.passwordText === root.fieldsView.confirmText
-    readonly property bool canCreate: root.fieldsView && ApplicationModels.walletController.initialized && !creating
-        && !ApplicationModels.walletController.walletLoadInProgress && root.fieldsView.walletName.trim().length > 0
+    readonly property bool canCreate: root.fieldsView && editor && editor.canCreate && !creating
         && (watchOnly ? validXpub : root.fieldsView.encryptWallet
             ? passwordsMatch && root.fieldsView.passwordLossAcknowledged
             : root.fieldsView.unencryptedWalletAcknowledged)
 
     signal cancel()
-    signal createRequested(string name, string xpub, string passphrase)
+    signal operationSubmitted(WalletLifecycleOperation operation)
 
     function submit() {
         if (!canCreate) return
-        const availabilityError = ApplicationModels.walletController.walletNameAvailabilityError(root.fieldsView.walletName)
-        if (availabilityError.length > 0) {
-            nameError = availabilityError
-            return
-        }
-        createRequested(root.fieldsView.walletName.trim(), root.fieldsView.xpubText.trim(),
-            watchOnly || !root.fieldsView.encryptWallet ? "" : root.fieldsView.passwordText)
+        const accepted = editor.create(watchOnly || !root.fieldsView.encryptWallet ? "" : root.fieldsView.passwordText,
+            watchOnly || !root.fieldsView.encryptWallet ? "" : root.fieldsView.confirmText)
+        clearSecrets()
+        if (accepted) operationSubmitted(accepted)
     }
 
     function clearSecrets() {
@@ -56,29 +61,37 @@ OnboardingView {
     showBackButton: !creating && navigationStack
         ? (navigationStack.canGoBack !== undefined
             ? navigationStack.canGoBack : navigationStack.depth > 1) : false
-    showCloseButton: modalView && !creating
-    primaryButtonText: creating ? qsTr("Creating…") : qsTr("Create wallet")
+    showCloseButton: modalView && (!creating || watchOnlySettingUp)
+    primaryButtonText: creating
+        ? (operationProgress >= 0 ? qsTr("Importing… %1%").arg(operationProgress) : qsTr("Creating…"))
+        : editor && editor.pendingValidation ? qsTr("Checking…") : qsTr("Create wallet")
     primaryButtonObjectName: "createWalletFormCreateButton"
     primaryButtonEnabled: canCreate
+    secondaryButtonText: creating && canCancelOperation
+        ? (watchOnly ? qsTr("Cancel import") : qsTr("Cancel")) : ""
+    secondaryButtonObjectName: "createWalletFormCancelOperationButton"
+    secondaryButtonEnabled: creating && canCancelOperation
     onCloseClicked: root.cancel()
+    onSecondaryClicked: if (root.operation && root.operation.canCancel) root.operation.cancel()
     onPrimaryClicked: {
         if (!root.canCreate) return
         if (root.watchOnly || root.fieldsView.encryptWallet) root.submit()
         else root.fieldsView.openUnencryptedWarning()
     }
 
-    Component.onCompleted: {
-        ApplicationModels.walletController.clearWalletCreateStatus()
-        ApplicationModels.walletController.clearWalletLoadStatus()
-    }
-    Component.onDestruction: clearSecrets()
+    Component.onCompleted: if (editor) editor.chooseKind(watchOnly ? WalletCreationModel.WatchOnly : WalletCreationModel.Software)
+    Component.onDestruction: { clearSecrets(); if (editor) editor.discard() }
 
     childView: CreateWalletFields {
         watchOnly: root.watchOnly
         nameError: root.nameError
         validXpub: root.validXpub
-        onNameEdited: root.nameError = ""
+        xpubChecked: root.editor !== null && !root.editor.pendingValidation
+        operation: root.operation
+        submissionError: root.editor ? root.editor.error.message : ""
+        onNameInputEdited: function(value) { if (root.editor) root.editor.name.edit(value) }
+        onKeyEdited: function(value) { if (root.editor) root.editor.extendedPublicKey.edit(value) }
+        onEncryptionToggled: function(value) { if (root.editor) root.editor.setEncryptRequested(value) }
         onSubmitRequested: root.submit()
     }
-
 }

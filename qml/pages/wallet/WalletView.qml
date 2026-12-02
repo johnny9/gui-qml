@@ -22,7 +22,7 @@ Item {
         Receive
     }
 
-    required property WalletQmlModel wallet
+    required property WalletModel wallet
     property int currentTab: WalletView.Activity
     // True while this is the wallet shown in the window.
     property bool active: false
@@ -192,6 +192,7 @@ Item {
         ActivityList {
             id: activityPage
             wallet: root.wallet
+            walletViewActive: root.active
             onVisibleChanged: if (!visible) root.pageHidden(activityPage)
         }
         SendCreate {
@@ -203,6 +204,8 @@ Item {
         ReceivePage {
             id: receivePage
             wallet: root.wallet
+            walletViewActive: root.active
+            onWalletSelectionRequested: root.walletSelectionRequested()
             onVisibleChanged: if (!visible) root.pageHidden(receivePage)
             onPaymentRequestCreated: {
                 activityPage.pop(null)
