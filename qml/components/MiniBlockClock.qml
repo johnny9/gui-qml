@@ -32,7 +32,7 @@ Item {
         root.Window.window.visible &&
         root.Window.window.visibility !== Window.Hidden &&
         root.Window.window.visibility !== Window.Minimized
-    readonly property bool presentationActive: root.renderingActive && root.visible && root.windowVisible
+    readonly property bool displayActive: root.renderingActive && root.visible && root.windowVisible
 
     readonly property bool showOfflineState: !root.faulted && root.offline
     readonly property bool showPausedState: root.paused && !root.faulted && !root.offline
@@ -56,12 +56,12 @@ Item {
     BlockClockDial {
         id: dial
         objectName: "miniBlockClockDial"
+        services: ApplicationModels.uiServices
         visible: root.showConnectingState || root.showIbdState || root.showClockState
         anchors.fill: parent
         penWidth: root.strokeWidth
         connectingAnimationDelayMs: 0
         currentTimeFraction: root.pageSelected ? 1.0 : (root.blockClockModelRef !== null ? root.blockClockModelRef.currentTimeFraction : 0)
-        blockTimeFractions: []
         syncProgress: root.pageSelected ? 1.0 : root.syncProgressFraction
         connected: root.pageSelected || root.connected
         synced: root.pageSelected || root.synced
@@ -76,7 +76,7 @@ Item {
             ? [root.selectedColor, root.selectedColor, root.selectedColor,
                root.selectedColor, root.selectedColor, root.selectedColor]
             : Theme.color.confirmationColors
-        renderingActive: root.presentationActive
+        renderingActive: root.displayActive
     }
 
     Item {

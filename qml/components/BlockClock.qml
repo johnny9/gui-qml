@@ -17,7 +17,7 @@ Item {
     property real parentWidth: 600
     property real parentHeight: 600
     property bool showNetworkIndicator: true
-    // Backing models remain current while false; only presentation work stops.
+    // Backing models remain current while false; only UI work stops.
     property bool renderingActive: true
     property var nodeModelRef: typeof nodeModel !== "undefined" ? ApplicationModels.nodeModel : null
     property var chainModelRef: typeof chainModel !== "undefined" ? ApplicationModels.chainModel : null
@@ -27,10 +27,11 @@ Item {
         root.Window.window.visible &&
         root.Window.window.visibility !== Window.Hidden &&
         root.Window.window.visibility !== Window.Minimized
-    readonly property bool presentationActive: root.renderingActive && root.visible && root.windowVisible
+    readonly property bool displayActive: root.renderingActive && root.visible && root.windowVisible
 
     width: dial.width
     height: dial.height + (networkIndicator.visible ? networkIndicator.height + networkIndicator.anchors.topMargin : 0)
+        + (renderStatus.visible ? renderStatus.implicitHeight + Theme.space.m : 0)
 
     property alias header: mainText.text
     property alias headerSize: mainText.font.pixelSize
@@ -52,22 +53,18 @@ Item {
     property bool faulted: root.nodeModelRef !== null && root.nodeModelRef.faulted
     property bool offline: root.networkStatusModelRef !== null && root.networkStatusModelRef.networkOffline
 
-    AppSettings {
-        id: settings
-        property alias blockclocksize: dial.scale
-    }
-
     BlockClockDial {
         id: dial
         objectName: "blockClockDial"
+        services: ApplicationModels.uiServices
         anchors.horizontalCenter: root.horizontalCenter
         scale: Theme.blockclocksize
-        width: {Math.max(Math.min(200, Math.min(root.parentWidth - 30, root.parentHeight - 30)),
-                Math.min((root.parentWidth * dial.scale), (root.parentHeight * dial.scale)))}
+        width: Math.max(0, Math.max(Math.min(200, Math.min(root.parentWidth - 30, root.parentHeight - 30)),
+                Math.min(root.parentWidth * dial.scale, root.parentHeight * dial.scale)))
         height: dial.width
         penWidth: dial.width / 50
         currentTimeFraction: root.blockClockModelRef !== null ? root.blockClockModelRef.currentTimeFraction : 0
-        blockTimeFractions: root.blockClockModelRef !== null ? root.blockClockModelRef.blockTimeFractions : []
+        blockSnapshot: root.blockClockModelRef !== null ? root.blockClockModelRef.blockSnapshot : undefined
         syncProgress: root.syncProgressFraction
         paused: root.paused || root.faulted || root.offline
         connected: root.connected && !root.offline
@@ -75,7 +72,7 @@ Item {
         backgroundColor: Theme.color.surface2
         timeTickColor: Theme.color.neutral5
         confirmationColors: Theme.color.confirmationColors
-        renderingActive: root.presentationActive
+        renderingActive: root.displayActive
         animateDial: Theme.motion.decorativeLoops
 
         Behavior on backgroundColor {
@@ -151,7 +148,7 @@ Item {
         SequentialAnimation {
             id: estimatingTime
             objectName: "blockClockEstimatingAnimation"
-            running: root.presentationActive && subText.estimating && Theme.motion.decorativeLoops
+            running: root.displayActive && subText.estimating && Theme.motion.decorativeLoops
             loops: Animation.Infinite
             ColorAnimation { target: subText; property: "color"; from: Theme.color.neutral4; to: Theme.color.neutral6; duration: 1000 }
             ColorAnimation { target: subText; property: "color"; from: Theme.color.neutral6; to: Theme.color.neutral4; duration: 1000 }
@@ -169,7 +166,7 @@ Item {
         indicatorDimensions: dial.width * (3/200)
         indicatorSpacing: dial.width / 40
         paused: root.paused || root.faulted
-        active: root.presentationActive
+        active: root.displayActive
     }
 
     NetworkIndicator {
@@ -180,6 +177,37 @@ Item {
         anchors.top: dial.bottom
         anchors.topMargin: networkIndicator.visible ? 30 : 0
         anchors.horizontalCenter: root.horizontalCenter
+    }
+
+    Column {
+        id: renderStatus
+        objectName: "blockClockRenderStatus"
+        anchors.top: networkIndicator.visible ? networkIndicator.bottom : dial.bottom
+        anchors.topMargin: Theme.space.m
+        anchors.horizontalCenter: root.horizontalCenter
+        width: dial.width
+        readonly property string error: dial.renderError.length > 0 ? dial.renderError
+            : root.blockClockModelRef !== null ? root.blockClockModelRef.historyError : ""
+        readonly property bool pending: root.synced && ((root.blockClockModelRef !== null && root.blockClockModelRef.historyPending)
+            || (dial.renderPending && !dial.renderAvailable))
+        visible: error.length > 0 || pending
+        CoreText {
+            width: parent.width
+            text: renderStatus.error.length > 0 ? renderStatus.error : qsTr("Preparing block clock…")
+            textStyle: Theme.text.caption
+            color: renderStatus.error.length > 0 ? Theme.color.dangerText : Theme.color.neutral7
+            wrapMode: Text.WordWrap
+        }
+        LinkButton {
+            objectName: "blockClockRetryRendering"
+            visible: renderStatus.error.length > 0
+            text: qsTr("Retry block clock")
+            enabled: !dial.renderPending
+            onClicked: {
+                if (root.blockClockModelRef !== null) root.blockClockModelRef.refreshHistory()
+                dial.retryRendering()
+            }
+        }
     }
 
     states: [
@@ -204,8 +232,7 @@ Item {
 
         State {
             name: "PAUSE"; when: root.paused && !root.faulted && !root.offline
-            PropertyChanges {
-                target: root
+            PropertyChanges { target: root;
                 header: qsTr("Paused")
                 headerSize: dial.width * (3/25)
                 subText: ""
@@ -221,8 +248,7 @@ Item {
 
         State {
             name: "ERROR"; when: root.faulted
-            PropertyChanges {
-                target: root
+            PropertyChanges { target: root;
                 header: qsTr("Error")
                 headerSize: dial.width * (3/25)
             }
