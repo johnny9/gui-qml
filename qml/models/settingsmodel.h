@@ -2,8 +2,13 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef BITCOIN_QML_MODELS_OPTIONS_MODEL_H
-#define BITCOIN_QML_MODELS_OPTIONS_MODEL_H
+#ifndef BITCOIN_QML_MODELS_SETTINGSMODEL_H
+#define BITCOIN_QML_MODELS_SETTINGSMODEL_H
+#include <qml/uiservices.h>
+#include <qml/models/settingseditorfactoryinterface.h>
+#include <qml/preferenceswatch.h>
+#include <limits>
+#include <algorithm>
 
 #include <common/args.h>
 #include <txdb.h>
@@ -16,12 +21,17 @@
 #include <policy/policy.h>
 #include <validation.h>
 
-#include <qml/backendexecutor.h>
+#include <qml/taskledger.h>
+#include <qml/models/settingseditormodel.h>
 #include <qml/core_settings.h>
 #include <qml/models/core_settings_model.h>
 #include <qml/models/settings_keys.h>
 
+#include <atomic>
+
+#include <QAbstractListModel>
 #include <QObject>
+#include <QPointer>
 #include <QFont>
 #include <QSet>
 #include <QString>
@@ -34,33 +44,76 @@ namespace interfaces {
 class Node;
 }
 
+namespace execution { class ValueCleanupQueue; }
+
+class SignerDiscoveryModel;
+class SettingsModel;
+struct OptionsLinksState;
+class SettingsTransactionLinks : public QAbstractListModel
+{
+    Q_OBJECT
+    //! The options whose third-party URLs build the links. QML declares the
+    //! view and binds this; the view registers with the options it reads.
+    Q_PROPERTY(SettingsModel* source READ source WRITE setSource NOTIFY sourceChanged)
+    Q_PROPERTY(QString txid READ txid WRITE setTxid NOTIFY txidChanged)
+    Q_PROPERTY(QAbstractItemModel* links READ links CONSTANT)
+    Q_PROPERTY(bool pending READ pending NOTIFY resultChanged)
+    Q_PROPERTY(QString error READ error NOTIFY resultChanged)
+public:
+    explicit SettingsTransactionLinks(QObject* parent=nullptr);
+    ~SettingsTransactionLinks() override;
+    SettingsModel* source() const {return m_source;}
+    void setSource(SettingsModel* source);
+    QString txid() const {return m_txid;}
+    void setTxid(const QString& txid);
+    enum Role {HostRole=Qt::UserRole,UrlRole};
+    QAbstractItemModel* links() {return this;}
+    int rowCount(const QModelIndex& parent = {}) const override;
+    QVariant data(const QModelIndex& index,int role=Qt::DisplayRole) const override;
+    QHash<int,QByteArray> roleNames() const override {return {{HostRole,"host"},{UrlRole,"url"}};}
+    bool pending() const {return m_pending;}
+    QString error() const {return m_error;}
+Q_SIGNALS:
+    void sourceChanged();
+    void txidChanged();
+    void resultChanged();
+private:
+    friend class SettingsModel;
+    void refresh();
+    void applyRows(quint64 revision);
+    int m_visible{0};
+    bool m_clearing{false};
+    QPointer<SettingsModel> m_source;
+    std::weak_ptr<OptionsLinksState> m_state;
+    quint64 m_id{0},m_revision{0};
+    QString m_txid,m_error;
+    bool m_pending{false};
+};
+
 /** Model for Bitcoin client options. */
-class OptionsQmlModel : public QObject
+class SettingsModel : public SettingsEditorFactoryInterface
 {
     Q_OBJECT
     Q_PROPERTY(bool settingsReady READ settingsReady NOTIFY settingsReadyChanged)
     Q_PROPERTY(bool settingsPending READ settingsPending NOTIFY settingsPendingChanged)
     Q_PROPERTY(QString settingsError READ settingsError NOTIFY settingsErrorChanged)
     Q_PROPERTY(bool validationPending READ validationPending NOTIFY validationPendingChanged)
-    Q_PROPERTY(bool signerPathValidationPending READ signerPathValidationPending NOTIFY signerPathValidationChanged)
-    Q_PROPERTY(QString signerPathError READ signerPathError NOTIFY signerPathValidationChanged)
     Q_PROPERTY(int dbcacheSizeMiB READ dbcacheSizeMiB WRITE setDbcacheSizeMiB NOTIFY dbcacheSizeMiBChanged)
     Q_PROPERTY(bool listen READ listen WRITE setListen NOTIFY listenChanged)
     Q_PROPERTY(int maxMempoolSizeMB READ maxMempoolSizeMB WRITE setMaxMempoolSizeMB NOTIFY maxMempoolSizeMBChanged)
-    Q_PROPERTY(int maxMaxMempoolSizeMB READ maxMaxMempoolSizeMB CONSTANT)
-    Q_PROPERTY(int minMaxMempoolSizeMB READ minMaxMempoolSizeMB CONSTANT)
     Q_PROPERTY(int maxDbcacheSizeMiB READ maxDbcacheSizeMiB CONSTANT)
     Q_PROPERTY(int minDbcacheSizeMiB READ minDbcacheSizeMiB CONSTANT)
     Q_PROPERTY(int maxScriptThreads READ maxScriptThreads CONSTANT)
-    Q_PROPERTY(int minScriptThreads READ minScriptThreads CONSTANT)
+    Q_PROPERTY(int minScriptThreads READ minScriptThreads NOTIFY threadLimitsChanged)
     Q_PROPERTY(bool natpmp READ natpmp WRITE setNatpmp NOTIFY natpmpChanged)
+    Q_PROPERTY(QString pruneTargetText READ pruneTargetText NOTIFY pruneTargetInputChanged)
+    Q_PROPERTY(QString pruneTargetError READ pruneTargetError NOTIFY pruneTargetInputChanged)
     Q_PROPERTY(bool prune READ prune WRITE setPrune NOTIFY pruneChanged)
     Q_PROPERTY(int pruneSizeGB READ pruneSizeGB WRITE setPruneSizeGB NOTIFY pruneSizeGBChanged)
     Q_PROPERTY(int scriptThreads READ scriptThreads WRITE setScriptThreads NOTIFY scriptThreadsChanged)
     Q_PROPERTY(bool server READ server WRITE setServer NOTIFY serverChanged)
     Q_PROPERTY(QString dataDir READ dataDir WRITE setDataDir NOTIFY dataDirChanged)
     Q_PROPERTY(QString getDefaultDataDirString READ getDefaultDataDirString NOTIFY dataDirDefaultsChanged)
-    Q_PROPERTY(QUrl getDefaultDataDirectory READ getDefaultDataDirectory NOTIFY dataDirDefaultsChanged)
     Q_PROPERTY(bool proxyEnabled READ proxyEnabled WRITE setProxyEnabled NOTIFY proxyEnabledChanged)
     Q_PROPERTY(QString proxyAddress READ proxyAddress WRITE setProxyAddress NOTIFY proxyAddressChanged)
     Q_PROPERTY(bool torEnabled READ torEnabled WRITE setTorEnabled NOTIFY torEnabledChanged)
@@ -76,8 +129,7 @@ class OptionsQmlModel : public QObject
     Q_PROPERTY(QObject* coreSettings READ coreSettings CONSTANT)
     Q_PROPERTY(QVariantMap coreSettingStatuses READ coreSettingStatuses NOTIFY coreSettingStatusesChanged)
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY languageChanged)
-    Q_PROPERTY(QString languageSummary READ languageSummary NOTIFY languageChanged)
-    Q_PROPERTY(QStringList availableLanguages READ availableLanguages CONSTANT)
+    Q_PROPERTY(QStringList availableLanguages READ availableLanguages NOTIFY availableLanguagesChanged)
     Q_PROPERTY(int displayUnit READ displayUnit WRITE setDisplayUnit NOTIFY displayUnitChanged)
     Q_PROPERTY(QString displayUnitLabel READ displayUnitLabel NOTIFY displayUnitChanged)
     Q_PROPERTY(QString thirdPartyTransactionUrls READ thirdPartyTransactionUrls WRITE setThirdPartyTransactionUrls NOTIFY thirdPartyTransactionUrlsChanged)
@@ -86,16 +138,31 @@ class OptionsQmlModel : public QObject
     Q_PROPERTY(bool hideAmounts READ hideAmounts WRITE setHideAmounts NOTIFY hideAmountsChanged)
 
 public:
-    explicit OptionsQmlModel(interfaces::Node& node, ArgsManager& args = gArgs);
+    explicit SettingsModel(interfaces::Node& node, ArgsManager& args = gArgs,
+                             guithread::Post post = {}, execution::Executor* executor = nullptr, UiServices* ui_services = nullptr,
+                             execution::Domain domain = execution::Domain::Node);
 
-    ~OptionsQmlModel() override;
+    Q_INVOKABLE void refreshDisplaySettings();
+    ~SettingsModel() override;
+    bool uiOpen() const {return !m_stopping;}
+    enum SettingsOperationState {SettingsIdle,SettingsPending,SettingsApplied,SettingsFailed,SettingsUncertain};
+    Q_ENUM(SettingsOperationState)
+    SettingsOperationState settingsOperationState() const {return SettingsOperationState(m_operation_state->load());}
+    quint64 settingsOperationId() const {return m_command_revision;}
     bool settingsReady() const { return m_ready; }
-    bool settingsPending() const { return m_pending; }
-    QString settingsError() const { return m_error; }
+    bool settingsPending() const { return m_pending||m_core_settings.pending()||m_forwarded_signer_pending; }
+    void setSignerDiscoveryModel(SignerDiscoveryModel* model);
+    QString settingsError() const {
+        QString error = m_error.isEmpty() ? m_core_settings.error() : m_error;
+        if (error.isEmpty()) return m_status_error;
+        if (m_status_error.isEmpty()) return error;
+        return error + QLatin1Char('\n') + m_status_error;
+    }
     bool validationPending() const { return m_validation_pending; }
     bool signerPathValidationPending() const { return m_signer_validation_pending; }
     QString signerPathError() const { return m_signer_validation_error; }
-    Q_INVOKABLE void requestExternalSignerPathValidation(const QString& path);
+    void requestExternalSignerPathValidation(const QString& path);
+    void close();
     void beginShutdown();
 
     int dbcacheSizeMiB() const { return m_dbcache_size_mib; }
@@ -104,14 +171,15 @@ public:
     void setListen(bool new_listen);
     int maxMempoolSizeMB() const { return m_max_mempool_size_mb; }
     void setMaxMempoolSizeMB(int new_max_mempool_size_mb);
-    int maxMaxMempoolSizeMB() const { return m_max_max_mempool_size_mb; }
-    int minMaxMempoolSizeMB() const { return m_min_max_mempool_size_mb; }
     int maxDbcacheSizeMiB() const { return m_max_dbcache_size_mib; }
     int minDbcacheSizeMiB() const { return m_min_dbcache_size_mib; }
     int maxScriptThreads() const { return m_max_script_threads; }
     int minScriptThreads() const { return m_min_script_threads; }
     bool natpmp() const { return m_core_settings.values().natpmp; }
     void setNatpmp(bool new_natpmp);
+    QString pruneTargetText()const{return m_core_settings.pruneTargetText();}
+    QString pruneTargetError()const{return m_core_settings.pruneTargetError();}
+    Q_INVOKABLE void editPruneTarget(const QString& text){m_core_settings.changePruneTargetText(text);}
     bool prune() const { return m_core_settings.values().prune; }
     void setPrune(bool new_prune);
     int pruneSizeGB() const { return m_core_settings.values().prune_size_gb; }
@@ -123,13 +191,11 @@ public:
     QString dataDir() const { return m_dataDir; }
     void setDataDir(QString new_data_dir);
     QString getDefaultDataDirString();
-    QUrl getDefaultDataDirectory();
-    Q_INVOKABLE bool setCustomDataDirArgs(QString path);
-    Q_INVOKABLE QString getCustomDataDirString();
+    QString getCustomDataDirString();
     Q_INVOKABLE QString validateCustomDataDir(const QString& path) const;
     Q_INVOKABLE bool selectCustomDataDir(const QString& path);
     Q_INVOKABLE void useDefaultDataDir();
-    Q_INVOKABLE QString externalSignerPathValidationError(const QString& path) const;
+    QString externalSignerPathValidationError(const QString& path) const;
     bool proxyEnabled() const { return m_core_settings.values().proxy_enabled; }
     void setProxyEnabled(bool enabled);
     QString proxyAddress() const { return m_core_settings.values().proxy_address; }
@@ -159,13 +225,12 @@ public:
     }
     bool restartRequired() const;
     QObject* coreSettings() { return &m_core_settings; }
+    SettingsEditorModel* createSettingsEditor() override;
     QVariantMap coreSettingStatuses() const;
-    Q_INVOKABLE QVariantMap coreSettingStatus(const QString& name) const;
-    Q_INVOKABLE QString validateProxyLocation(const QString& location) const;
-    Q_INVOKABLE bool commitProxyLocation(const QString& location);
-    Q_INVOKABLE bool commitTorLocation(const QString& location);
-    Q_INVOKABLE QString defaultProxyAddress() const;
-    Q_INVOKABLE QVariantList thirdPartyTransactionLinks(const QString& txid) const;
+    QVariantMap coreSettingStatus(const QString& name) const;
+    QString defaultProxyAddress() const;
+    //! A links view registered with these options; the caller owns it.
+    SettingsTransactionLinks* createTransactionLinks();
     QString language() const { return m_language; }
     void setLanguage(const QString& new_language);
     QString languageSummary() const;
@@ -183,14 +248,10 @@ public:
     bool hideAmounts() const { return m_hide_amounts; }
     void setHideAmounts(bool hide);
 
-public Q_SLOTS:
-    void setCustomDataDirString(const QString &new_custom_datadir_string) {
-        m_custom_datadir_string = new_custom_datadir_string;
-    }
-
 Q_SIGNALS:
     void settingsReadyChanged();
     void settingsPendingChanged();
+    void settingsOperationChanged();
     void settingsErrorChanged();
     void validationPendingChanged();
     void signerPathValidationChanged();
@@ -201,9 +262,11 @@ Q_SIGNALS:
     void listenChanged(bool new_listen);
     void maxMempoolSizeMBChanged(int new_max_mempool_size_mb);
     void natpmpChanged(bool new_natpmp);
+    void pruneTargetInputChanged();
     void pruneChanged(bool new_prune);
     void pruneSizeGBChanged(int new_prune_size_gb);
     void scriptThreadsChanged(int new_script_threads);
+    void threadLimitsChanged();
     void serverChanged(bool new_server);
     void customDataDirStringChanged(QString new_custom_datadir_string);
     void dataDirChanged(QString new_data_dir);
@@ -221,6 +284,7 @@ Q_SIGNALS:
     void restartRequiredChanged();
     void coreSettingStatusesChanged();
     void languageChanged();
+    void availableLanguagesChanged();
     void displayUnitChanged(int new_display_unit);
     void thirdPartyTransactionUrlsChanged();
     void moneyFontChoiceChanged();
@@ -228,6 +292,14 @@ Q_SIGNALS:
     void hideAmountsChanged();
 
 private:
+    friend class SettingsTransactionLinks;
+    struct LinksMap;
+    std::shared_ptr<LinksMap> m_links;
+    quint64 m_next_links{0};
+    void refreshLinks(SettingsTransactionLinks* links);
+    void removeLinks(quint64 id);
+    void whenLinksDrained(std::function<void()> done);
+    bool attachLinks(SettingsTransactionLinks& view);
     struct DirtySnapshot {
         bool connection{false};
         bool storage{false};
@@ -241,29 +313,49 @@ private:
     interfaces::Node& m_node;
     ArgsManager& m_args;
     CoreSettingsModel m_core_settings;
-    BackendExecutor m_executor;
+    QList<QPointer<SettingsEditorModel>> m_editors;
+    std::shared_ptr<execution::Executor> m_owned_executor;
+    guithread::Post m_post;
+    execution::Executor* const m_executor;
+    const execution::Domain m_domain;
+    std::shared_ptr<execution::SerialQueue> m_link_queue;
+    std::shared_ptr<execution::ValueCleanupQueue> m_link_cleanup;
+    std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> m_link_post;
+    UiServices::CleanupValue m_cleanup_link_value;
+    std::unique_ptr<execution::TaskLedger> m_work;
     struct Snapshot;
     static Snapshot readSnapshot(interfaces::Node& node, ArgsManager& args);
-    void applySnapshot(Snapshot snapshot);
-    void runCommand(std::function<QString(interfaces::Node&, ArgsManager&)> command);
+    void applySnapshot(Snapshot snapshot,bool core_attached=false);
+    void runCommand(std::function<QString(interfaces::Node&, ArgsManager&)> command,bool status_check=false);
     void setPending(bool pending);
     void setError(const QString& error);
+    void setStatusError(const QString& error);
     void persistGuiSetting(const QString& key, const QVariant& value);
+    void queueSignerValidation();
     void startSignerValidation();
+    std::shared_ptr<std::atomic<int>> m_operation_state{std::make_shared<std::atomic<int>>(SettingsIdle)};
     bool m_ready{false};
     bool m_pending{false};
     int m_pending_commands{0};
     quint64 m_command_revision{0};
     bool m_stopping{false};
-    bool m_applying_snapshot{false};
+    bool m_preference_refresh_requested{false};
+    size_t m_submitting_commands{0};
+    preferences::Watch m_preference_watch{[this] { refreshDisplaySettings(); }};
+    void finishPreferenceRefresh();
+    bool m_shutdown_started{false};
+    bool m_join_pending{false};
     bool m_validation_pending{false};
     bool m_signer_validation_pending{false};
     bool m_signer_validation_in_flight{false};
     QString m_requested_signer_path;
     quint64 m_signer_validation_revision{0};
-    QString m_error;
+    QString m_error, m_status_error;
     QString m_default_data_dir;
     QString m_validated_data_dir;
+    QString m_data_dir_validation_source;
+    quint64 m_data_dir_revision{0};
+    void useDataDir(const QString& path);
     QString m_data_dir_validation_error;
     QString m_validated_signer_path;
     QString m_signer_validation_error;
@@ -271,20 +363,17 @@ private:
     // Properties that are exposed to QML.
     int m_dbcache_size_mib{DEFAULT_KERNEL_CACHE / 1_MiB};
     const int m_min_dbcache_size_mib{MIN_DBCACHE_BYTES / 1_MiB};
-    const int m_max_dbcache_size_mib{MAX_COINS_DB_CACHE / 1_MiB};
+    const int m_max_dbcache_size_mib{int(std::min<uint64_t>(MAX_DBCACHE_BYTES / 1_MiB, std::numeric_limits<int>::max()))};
     int m_max_mempool_size_mb{DEFAULT_MAX_MEMPOOL_SIZE_MB};
-    const int m_min_max_mempool_size_mb{
-        static_cast<int>((DEFAULT_CLUSTER_SIZE_LIMIT_KVB * 1000 * 40 + 999999) / 1000000)
-    };
-    const int m_max_max_mempool_size_mb{
-        sizeof(void*) <= 4 ? 500 : 99999
-    };
     const int m_max_script_threads{MAX_SCRIPTCHECK_THREADS};
-    const int m_min_script_threads{-GetNumCores()};
+    int m_min_script_threads{-1};
     int m_script_threads{DEFAULT_SCRIPTCHECK_THREADS};
     QString m_custom_datadir_string;
+    QString m_custom_datadir_display;
     QString m_dataDir;
     QString m_external_signer_path;
+    QPointer<SignerDiscoveryModel> m_signer_model;
+    bool m_forwarded_signer_pending{false}, m_forwarded_signer_command{false};
     QmlCoreSettings::Values m_initial_core_values;
     int m_initial_dbcache_size_mib{DEFAULT_KERNEL_CACHE / 1_MiB};
     int m_initial_max_mempool_size_mb{DEFAULT_MAX_MEMPOOL_SIZE_MB};
@@ -298,6 +387,7 @@ private:
     bool m_hide_amounts{false};
     DirtySnapshot m_core_change_dirty_snapshot;
     QVariantMap m_core_setting_statuses;
+    QmlCoreSettings::StatusSnapshot m_entry_statuses;
 
     common::SettingsValue currentCoreSettingValue(const QString& name) const;
     bool canEditCoreSetting(const QString& name) const;
@@ -307,7 +397,7 @@ private:
     DirtySnapshot dirtySnapshot() const;
     void emitDirtySignals(const DirtySnapshot& before);
     void applyRuntimeCoreChange(const QmlCoreSettings::Change& change, const DirtySnapshot& before);
-    void buildAvailableLanguages();
+    static QStringList buildAvailableLanguages();
 };
 
-#endif // BITCOIN_QML_MODELS_OPTIONS_MODEL_H
+#endif // BITCOIN_QML_MODELS_SETTINGSMODEL_H
