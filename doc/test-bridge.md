@@ -164,6 +164,26 @@ If the timeout is reached:
 ← {"error": "Timed out waiting for page: ImportReview"}
 ```
 
+#### `context_click`
+
+Right-clicks an object, or a row of a list view and a named child of it, to
+open its context menu.
+
+```json
+→ {"cmd": "context_click", "objectName": "activityListView", "index": 0, "childObjectName": "activityRowOpenButton"}
+← {"ok": true}
+```
+
+#### `truncated_texts`
+
+Lists visible text items, in shown windows, whose text is cut off. `location`
+names the item, or its nearest named ancestor and its type.
+
+```json
+→ {"cmd": "truncated_texts"}
+← {"ok": true, "texts": [{"location": "sendForm/QQuickText", "text": "Network fee", "width": 64}]}
+```
+
 #### `list_objects`
 
 Returns all QML objects in the tree that have a non-empty `objectName`.
@@ -245,6 +265,66 @@ cleanup, so it can run independently. Successful shared smoke/startup lifetimes
 check process exit status and stderr, including intermediate restarts. Dependency
 skips are reported explicitly with their scenario name and stage.
 
+## Screen tour
+
+`test/functional/qml_tour.py` walks the user-facing screens and saves a
+screenshot of each, for documentation, visual review and a quick sanity check.
+The route, in `test/functional/qml_tour_route.py`, is a list of scenes. Each
+scene starts its own GUI with the fixture its stops need:
+
+| Scene | Fixture | Shows |
+|---|---|---|
+| `onboarding` | first start, before the node runs | every onboarding page and popup, proxy settings, a data directory another process holds |
+| `wallet` | a wallet with payments both ways, an encrypted wallet, a second node as peer and counterparty, unconfirmed payments, a banned address, PSBT and backup files | node, peers and their menus, Activity with its filters, menus and CSV export, transaction details, speed up and replacement, Receive and saved requests, Send with options, coin selection, fees, review and PSBTs, password prompts, wallet settings, add-wallet outcomes, every settings section |
+| `no-wallet` | no wallet, and a `bitcoin:` URI given at launch | the payment request review, the empty shell and settings, adding the first wallet |
+| `node-only` | `-disablewallet` | the node runner, peers and settings without wallets |
+| `node-states` | a pruned node whose tip is days old, with no peers | looking for peers, node details, a paused network, pruned storage |
+| `startup-error` | a missing `-blocksdir` | the startup error and its details |
+| `external-signer` | the mock signer from `interface_qml_external_signer.py` | a detected device, naming and creating its wallet |
+| `legacy-wallet` | a legacy wallet backup made with `BITCOIND_LEGACY` (v28) | the migration prompt, its password and the result; skipped without that daemon |
+
+Add a stop when a user-facing screen or state is added. A stop navigates from
+where the previous one left the app, using what a user clicks, and its
+`leave` closes what it opened.
+
+```bash
+python3 test/functional/qml_tour.py --list
+python3 test/functional/qml_tour.py --out build/qml-tour
+python3 test/functional/qml_tour.py --variants all --out build/qml-tour
+python3 test/functional/qml_tour.py --stops 'wallet/*,settings/display'
+```
+
+A stop fails when an expected object is not shown, when the GUI writes an
+unexpected warning while it runs, or when the screenshot is blank (stops on
+mostly empty screens say so). At the end of a scene the GUI must exit
+cleanly, unless the scene is about an error. After a failed stop the tour
+starts the GUI again on the same fixture and goes on, so one report shows
+every failure. Visible text that is cut off is listed in the report for
+review; it does not fail a stop, and addresses, keys and txids are exempt
+since they elide by design.
+
+Variants run every scene: `default` (dark, English, 1280x800), `light`, `rtl`
+(Arabic), `large-text` and `minimum` (the smallest window). The wallet scenes
+change appearance through the Display settings; scenes without them have it
+written before the GUI starts. The output holds one folder of screenshots per
+variant, `manifest.json` with every stop's result, image statistics and
+cut-off texts, and `index.html`, a contact sheet. CI runs the default variant
+and uploads the report as the `qml-tour` artifact.
+
+Screenshots are not compared with saved images: fonts, Qt versions and
+dates change pixels between runs. Compare two reports by eye, or by the
+manifests' statistics.
+
+Not shown: the shutdown page, which closes before a screenshot on regtest;
+the quit prompt during a wallet import, which needs an import that stays busy;
+and the native menu bar (`Qt.labs.platform`), which the operating system draws outside the window.
+
+The tour uses three bridge additions: `save_screenshot` also reports
+`sampledColors` and `dominantFraction` (the share of the most common colour in
+a sampled grid), `truncated_texts` lists visible text items whose text is cut
+off, and `context_click` right-clicks an object or a list row to open its
+context menu.
+
 For interactive inspection, start an application with the bridge enabled and
 connect using the Python driver:
 
@@ -313,6 +393,8 @@ their buttons:
 | `test/functional/qml_test_harness.py` | Shared test harness (launch / attach, cleanup, tree dump) |
 | `test/functional/qml_scenarios.py` | Named scenario selection and stage reporting |
 | `test/functional/interface_qml_startup.py` | Bridge protocol, onboarding and startup process scenarios |
+| `test/functional/qml_tour.py` | Screen tour: fixture, variants, checks and report |
+| `test/functional/qml_tour_route.py` | The tour's stops, one per screen or state |
 
 ## Security considerations
 

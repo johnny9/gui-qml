@@ -41,6 +41,12 @@
 ///   {"cmd": "click_list_item", "objectName": "<view>", "index": <zero-based-row>, "childObjectName": "<optional-delegate-child>"}
 ///   {"cmd": "get_list_item_property", "objectName": "<view>", "index": <zero-based-row>, "prop": "<delegate-root-property>"}
 ///   {"cmd": "save_screenshot", "path": "<png_path>"}
+///     Replies with the image size, sampledColors and dominantFraction, so a
+///     caller can tell a blank or unrendered window from a page.
+///   {"cmd": "context_click", "objectName": "<name-or-view>", "index": <optional-row>, "childObjectName": "<optional>"}
+///     Right-clicks the object, or a list row (and a named child of it), to open its context menu.
+///   {"cmd": "truncated_texts"}
+///     Lists visible text items in shown windows whose text is cut off.
 ///   {"cmd": "show_runtime_dialog", "message": "<text>", "style": <uint>, "question": <bool>}
 ///   {"cmd": "answer_runtime_dialog", "button": <uint>}
 ///   {"cmd": "list_objects"}
@@ -109,6 +115,8 @@ private:
     QByteArray cmdCloseWindow();
     QByteArray cmdSetClipboardText(const QString& text);
     QByteArray cmdTextLocations(const QString& text);
+    QByteArray cmdTruncatedTexts();
+    QByteArray cmdContextClick(const QString& object_name, int row_index, const QString& child_object_name);
 
     /// Build a JSON error response.
     static QByteArray errorResponse(const QString& message);

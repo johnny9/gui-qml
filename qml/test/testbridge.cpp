@@ -20,6 +20,7 @@
 #include <QMetaProperty>
 #include <QEventLoop>
 #include <QFont>
+#include <QHash>
 #include <QKeyEvent>
 #include <QImage>
 #include <QPointer>
@@ -29,11 +30,13 @@
 #include <QQmlContext>
 #include <QScopedValueRollback>
 #include <QSet>
+#include <QTest>
 #include <QTimer>
 #include <QUrl>
 #include <QVariant>
 
 #include <algorithm>
+#include <functional>
 #include <limits>
 
 namespace {
@@ -524,6 +527,13 @@ QByteArray TestBridge::processCommand(const QByteArray& json_cmd)
         return cmdSetClipboardText(obj.value(QStringLiteral("text")).toString());
     } else if (cmd == QLatin1String("text_locations")) {
         return cmdTextLocations(obj.value(QStringLiteral("text")).toString());
+    } else if (cmd == QLatin1String("truncated_texts")) {
+        return cmdTruncatedTexts();
+    } else if (cmd == QLatin1String("context_click")) {
+        return cmdContextClick(
+            obj.value(QStringLiteral("objectName")).toString(),
+            obj.value(QStringLiteral("index")).toInt(-1),
+            obj.value(QStringLiteral("childObjectName")).toString());
     }
 
     return errorResponse(QStringLiteral("Unknown command: %1").arg(cmd));
@@ -1261,11 +1271,27 @@ QByteArray TestBridge::cmdSaveScreenshot(const QString& path)
         return errorResponse(QStringLiteral("Failed to save screenshot: %1").arg(path));
     }
 
+    // Coarse colour statistics over every fourth pixel in each direction.
+    QHash<QRgb, int> counts;
+    int samples{0};
+    const QImage rgb{image.convertToFormat(QImage::Format_RGB32)};
+    for (int y = 0; y < rgb.height(); y += 4) {
+        const auto* line = reinterpret_cast<const QRgb*>(rgb.constScanLine(y));
+        for (int x = 0; x < rgb.width(); x += 4) {
+            ++counts[line[x]];
+            ++samples;
+        }
+    }
+    int dominant{0};
+    for (const int count : std::as_const(counts)) dominant = std::max(dominant, count);
+
     QJsonObject resp;
     resp[QStringLiteral("ok")] = true;
     resp[QStringLiteral("path")] = path;
     resp[QStringLiteral("width")] = image.width();
     resp[QStringLiteral("height")] = image.height();
+    resp[QStringLiteral("sampledColors")] = static_cast<int>(counts.size());
+    resp[QStringLiteral("dominantFraction")] = samples > 0 ? static_cast<double>(dominant) / samples : 1.0;
     return QJsonDocument(resp).toJson(QJsonDocument::Compact);
 }
 
@@ -1372,6 +1398,70 @@ QByteArray TestBridge::cmdTextLocations(const QString& text)
     QJsonObject resp;
     resp[QStringLiteral("ok")] = true;
     resp[QStringLiteral("locations")] = locations;
+    return QJsonDocument(resp).toJson(QJsonDocument::Compact);
+}
+
+QByteArray TestBridge::cmdContextClick(const QString& object_name, int row_index, const QString& child_object_name)
+{
+    if (object_name.isEmpty()) {
+        return errorResponse(QStringLiteral("objectName is required"));
+    }
+    QObject* target = findObjectByName(object_name);
+    if (!target) {
+        return lookupErrorResponse(object_name);
+    }
+    if (row_index >= 0) {
+        target = findListItem(target, row_index);
+        if (!target) {
+            return errorResponse(QStringLiteral("List item not found: %1[%2]").arg(object_name).arg(row_index));
+        }
+    }
+    if (!child_object_name.isEmpty()) {
+        target = findNamedObjectInSubtree(target, child_object_name);
+        if (!target) {
+            return errorResponse(QStringLiteral("Child object not found: %1.%2").arg(object_name, child_object_name));
+        }
+    }
+    auto* item = qobject_cast<QQuickItem*>(target);
+    if (!item || !item->window() || !item->isVisible() || item->width() <= 0 || item->height() <= 0) {
+        return errorResponse(QStringLiteral("Cannot right-click hidden or detached object %1").arg(object_name));
+    }
+    // A press and release with the right button, where a user's would land.
+    QTest::mouseClick(item->window(), Qt::RightButton, Qt::NoModifier, item->mapToScene(item->boundingRect().center()).toPoint());
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+    return okResponse();
+}
+
+QByteArray TestBridge::cmdTruncatedTexts()
+{
+    QJsonArray texts;
+    for (QObject* root : m_engine->rootObjects()) {
+        auto* window = qobject_cast<QQuickWindow*>(root);
+        if (!window || !window->isVisible()) continue;
+        // Names the item by its nearest named ancestor, as findChild paths do.
+        const auto location = [](const QQuickItem* item) {
+            QString name{item->objectName()};
+            for (const QQuickItem* parent = item->parentItem(); name.isEmpty() && parent; parent = parent->parentItem()) {
+                if (!parent->objectName().isEmpty()) name = parent->objectName() + QStringLiteral("/") + QString::fromLatin1(item->metaObject()->className());
+            }
+            return name.isEmpty() ? QString::fromLatin1(item->metaObject()->className()) : name;
+        };
+        const std::function<void(const QQuickItem*)> visit = [&](const QQuickItem* item) {
+            if (!item->isVisible()) return;
+            if (const QVariant truncated{item->property("truncated")}; truncated.isValid() && truncated.toBool()) {
+                QJsonObject text;
+                text[QStringLiteral("location")] = location(item);
+                text[QStringLiteral("text")] = item->property("text").toString().left(80);
+                text[QStringLiteral("width")] = item->width();
+                texts.append(text);
+            }
+            for (const QQuickItem* child : item->childItems()) visit(child);
+        };
+        visit(window->contentItem());
+    }
+    QJsonObject resp;
+    resp[QStringLiteral("ok")] = true;
+    resp[QStringLiteral("texts")] = texts;
     return QJsonDocument(resp).toJson(QJsonDocument::Compact);
 }
 

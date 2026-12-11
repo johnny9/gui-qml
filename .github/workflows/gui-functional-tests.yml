@@ -157,3 +157,19 @@ jobs:
           python3 test/functional/interface_qml_external_signer.py
           python3 test/functional/interface_qml_payment_import.py
           python3 test/functional/interface_qml_shutdown.py
+
+      - name: Run the screen tour
+        env:
+          QT_QUICK_BACKEND: software
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          export BITCOIND_LEGACY="${GITHUB_WORKSPACE}/releases/v${LEGACY_BITCOIND_VERSION}/bin/bitcoind"
+          python3 test/functional/qml_tour.py --out build/qml-tour
+
+      - name: Upload the screen tour
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: qml-tour
+          path: build/qml-tour/
+          if-no-files-found: ignore

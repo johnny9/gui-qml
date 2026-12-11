@@ -323,6 +323,25 @@ class QmlDriver:
             )
         return resp
 
+    def context_click(self, object_name, index=None, child_object_name=None):
+        """Right-click an object, or a list row and an optional named child, to open its context menu."""
+        cmd = {"cmd": "context_click", "objectName": object_name}
+        if index is not None:
+            cmd["index"] = index
+        if child_object_name:
+            cmd["childObjectName"] = child_object_name
+        resp = self._send(cmd)
+        if "error" in resp:
+            raise QmlDriverError(f"context_click({object_name!r}) failed: {resp['error']}")
+        return resp
+
+    def truncated_texts(self):
+        """Return visible text items whose text is cut off: location, text and width."""
+        resp = self._send({"cmd": "truncated_texts"})
+        if "error" in resp:
+            raise QmlDriverError(f"truncated_texts() failed: {resp['error']}")
+        return resp["texts"]
+
     def show_runtime_dialog(self, message, style, question=False):
         """Open a NodeRuntimeDialog through the test automation bridge."""
         resp = self._send(
