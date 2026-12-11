@@ -31,6 +31,7 @@ Control {
     // Puts the trailing item under the text at full width, for controls too
     // wide to sit beside it on a narrow page.
     property bool stacksTrailingItem: false
+    property bool titleWrap: false
     property string disclosureIndicatorObjectName: root.objectName.length > 0
         ? root.objectName + "DisclosureIndicator"
         : ""
@@ -55,7 +56,7 @@ Control {
     topPadding: 10
     bottomPadding: 10
     implicitWidth: 320
-    implicitHeight: Math.max(minimumRowHeight, contentItem.implicitHeight + topPadding + bottomPadding)
+    implicitHeight: Math.max(minimumRowHeight, implicitContentHeight + topPadding + bottomPadding)
 
     background: Item {
         Rectangle {
@@ -136,8 +137,8 @@ Control {
                     color: root.titleColor
                     textStyle: root.titleTextStyle
                     horizontalAlignment: Text.AlignLeft
-                    wrap: false
-                    elide: Text.ElideRight
+                    wrap: root.titleWrap
+                    elide: root.titleWrap ? Text.ElideNone : Text.ElideRight
                     Accessible.ignored: root.trailingItemNamedByRow
                 }
 

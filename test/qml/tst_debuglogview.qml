@@ -502,4 +502,31 @@ TestCase {
                 && Math.abs((shifted.y - list.contentY) - anchorOffset) < 0.5
         })
     }
+
+    function test_time_column_widens_with_text_scale() {
+        testDebugLogModel.resetForTest(3, false)
+        const view = createView()
+        const titles = findChild(view, "debugLogTitlesHeader")
+        const list = findChild(view, "debugLogListView")
+        tryVerify(function() { return list.itemAtIndex(0) !== null })
+        const row = list.itemAtIndex(0)
+        const timeLabel = findChild(row, "debugLogItemRow_0Time")
+        verify(titles !== null)
+        verify(timeLabel !== null)
+
+        const savedScale = Theme.textScale
+        try {
+            Theme.textScale = 1.0
+            tryCompare(timeLabel, "truncated", false)
+            const baseWidth = titles.timeColumnWidth
+            compare(row.timeColumnWidth, baseWidth)
+
+            Theme.textScale = 1.3
+            tryVerify(function() { return titles.timeColumnWidth > baseWidth })
+            tryCompare(row, "timeColumnWidth", titles.timeColumnWidth)
+            tryCompare(timeLabel, "truncated", false)
+        } finally {
+            Theme.textScale = savedScale
+        }
+    }
 }

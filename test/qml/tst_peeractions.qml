@@ -50,6 +50,19 @@ TestCase {
         }
     }
 
+    Component {
+        id: peerDetailsTableComponent
+
+        PeerDetailsTable {
+            width: 300
+            compact: true
+            rows: [
+                { label: "Session ID", value: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", mono: true },
+                { label: "Permissions", value: "None", mono: false }
+            ]
+        }
+    }
+
     property string motionMode: ""
     function cleanup() {
         Theme.motion.mode = motionMode
@@ -1341,5 +1354,25 @@ TestCase {
         compare(banListModel.unbanCalls, 1)
         compare(banListModel.refreshCalls, 0)
         verifyUnbanActionError(page)
+    }
+
+    function test_peer_details_table_expands_wrapped_rows_without_overlap() {
+        const savedScale = Theme.textScale
+        try {
+            Theme.textScale = 1.3
+            const table = createTemporaryObject(peerDetailsTableComponent, testWindow.contentItem)
+            verify(table !== null)
+            verify(waitForRendering(table))
+            const firstValue = findChild(table, "peerDetailValue_0")
+            const secondKey = findChild(table, "peerDetailKey_1")
+            verify(firstValue !== null)
+            verify(secondKey !== null)
+            tryVerify(function() { return firstValue.lineCount > 1 })
+            const firstBottom = firstValue.mapToItem(table, 0, firstValue.contentHeight).y
+            const secondTop = secondKey.mapToItem(table, 0, 0).y
+            verify(firstBottom <= secondTop, "wrapped value bottom " + firstBottom + " overlapped next row top " + secondTop)
+        } finally {
+            Theme.textScale = savedScale
+        }
     }
 }

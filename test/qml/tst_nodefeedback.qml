@@ -121,7 +121,7 @@ TestCase {
     }
 
     function verifyWraps(textItem) {
-        compare(textItem.wrapMode, Text.WordWrap)
+        compare(textItem.wrapMode, Text.Wrap)
         for (let i = 0; i < 20; ++i) {
             if (textItem.width > 0 && textItem.lineCount > 1) {
                 return

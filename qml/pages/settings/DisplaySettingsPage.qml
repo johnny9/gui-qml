@@ -30,7 +30,7 @@ SettingsPage {
             title: qsTranslate("SettingsDisplay", "Theme")
             trailingItem: SegmentedPicker {
                 objectName: "displayThemePicker"
-                implicitWidth: 190
+                implicitWidth: Math.max(190, minimumContentWidth)
                 model: {
                     const names = []
                     for (let i = 0; i < Theme.palettes.length; ++i) {

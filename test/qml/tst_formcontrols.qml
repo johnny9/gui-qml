@@ -1469,4 +1469,85 @@ TestCase {
         compare(Clipboard.version, clipboard + 1)
     }
 
+    function test_scaled_text_wrapping_and_segmented_picker_metrics() {
+        const savedScale = Theme.textScale
+        try {
+            Theme.textScale = 1.0
+            const picker = createTemporaryObject(segmentedPickerComponent, host, {
+                model: ["85%", "100%", "115%", "130%"]
+            })
+            verify(picker !== null)
+            const basePickerWidth = picker.minimumContentWidth
+            verify(basePickerWidth > 0)
+
+            Theme.textScale = 1.3
+            tryVerify(function() { return picker.minimumContentWidth > basePickerWidth })
+            verify(picker.implicitHeight >= Theme.size.control)
+
+            const unequalPicker = createTemporaryObject(segmentedPickerComponent, host, {
+                objectName: "unequalSegments",
+                model: ["A", "B", "Network traffic"]
+            })
+            verify(unequalPicker !== null)
+            const unequalSum = unequalPicker.segmentWidths[0] + unequalPicker.segmentWidths[1] + unequalPicker.segmentWidths[2]
+            const tightWidth = Math.ceil(unequalSum * 0.7)
+            unequalPicker.width = tightWidth
+            tryVerify(function() {
+                const seg0 = findChild(unequalPicker, "unequalSegmentsOption_0")
+                const seg2 = findChild(unequalPicker, "unequalSegmentsOption_2")
+                return seg0 !== null && seg2 !== null && seg2.width > seg0.width
+            })
+
+            const heading = createTemporaryObject(pageHeadingComponent, host, {
+                width: 280,
+                title: "There was an issue starting Bitcoin Core"
+            })
+            verify(heading !== null)
+            const headingTitle = findChild(heading, "exampleHeadingTitle")
+            verify(headingTitle !== null)
+            tryVerify(function() { return headingTitle.lineCount > 1 })
+            compare(headingTitle.truncated, false)
+
+            const row = createTemporaryObject(formRowComponent, host, {
+                width: 220,
+                title: "Maximum transaction fee rate setting",
+                titleWrap: true
+            })
+            verify(row !== null)
+            const rowTitle = findChild(row, "exampleRowTitle")
+            verify(rowTitle !== null)
+            tryVerify(function() { return rowTitle.lineCount > 1 })
+            compare(rowTitle.truncated, false)
+
+            const wrappingButton = createTemporaryObject(largeNeutralButtonComponent, host, {
+                objectName: "wrappingNeutralButton",
+                buttonSize: NeutralButton.Medium,
+                width: 220,
+                height: undefined,
+                wrapText: true,
+                text: "Allow rebuilding and downloading blocks if this profile was pruned"
+            })
+            verify(wrappingButton !== null)
+            const buttonLabel = findChild(wrappingButton, "wrappingNeutralButtonLabel")
+            verify(buttonLabel !== null)
+            tryVerify(function() { return buttonLabel.lineCount > 1 })
+            compare(buttonLabel.truncated, false)
+            verify(wrappingButton.implicitHeight > 34)
+
+            const primaryButton = createTemporaryObject(primaryButtonComponent, host, {
+                objectName: "primaryMetricsButton",
+                enabled: true,
+                text: "تأكيد عبارة المرور"
+            })
+            verify(primaryButton !== null)
+            primaryButton.width = primaryButton.implicitWidth
+            verify(waitForRendering(primaryButton))
+            const primaryLabel = findChild(primaryButton, "primaryMetricsButtonLabel")
+            verify(primaryLabel !== null)
+            compare(primaryLabel.truncated, false)
+        } finally {
+            Theme.textScale = savedScale
+        }
+    }
+
 }

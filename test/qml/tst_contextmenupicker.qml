@@ -99,8 +99,8 @@ TestCase {
                 selectionIconSource: "qrc:/icons/check"
                 subtitleRole: "subtitle"
                 model: [
-                    { text: "With subtitle", value: 1, subtitle: "Details" },
-                    { text: "Without subtitle", value: 2, subtitle: "" }
+                    { text: "With subtitle", value: 1, subtitle: "Higher fees · Backward compatible" },
+                    { text: "Warnings and errors", value: 2, subtitle: "" }
                 ]
             }
         }
@@ -204,5 +204,33 @@ TestCase {
 
         compare(picker.itemAtIndex(0).implicitHeight, picker.subtitleRowHeight)
         compare(picker.itemAtIndex(1).implicitHeight, picker.rowHeight)
+    }
+
+    function test_width_and_row_heights_scale_with_text_scale() {
+        const host_layout = createTemporaryObject(subtitlePickerComponent, host)
+        verify(host_layout !== null)
+        const picker = host_layout.picker
+        waitForRows(picker, 2)
+
+        const savedScale = Theme.textScale
+        try {
+            Theme.textScale = 1.0
+            const baseWidth = picker.rowsWidth
+            const baseRowHeight = picker.rowHeight
+            const baseSubtitleRowHeight = picker.subtitleRowHeight
+            verify(baseWidth > 0)
+            verify(picker.implicitWidth >= baseWidth)
+
+            Theme.textScale = 1.3
+            tryVerify(function() { return picker.rowsWidth > baseWidth })
+            verify(picker.rowsWidth <= picker.maximumRowWidth)
+            verify(picker.implicitWidth >= picker.rowsWidth)
+            verify(picker.rowHeight >= baseRowHeight)
+            verify(picker.rowHeight >= Theme.text.menuItem.lineHeight + Theme.space.m)
+            verify(picker.subtitleRowHeight > baseSubtitleRowHeight)
+            verify(picker.subtitleRowHeight >= Theme.text.menuItem.lineHeight + Theme.space.xxs + Theme.text.caption.lineHeight + Theme.space.m)
+        } finally {
+            Theme.textScale = savedScale
+        }
     }
 }

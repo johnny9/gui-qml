@@ -132,24 +132,26 @@ DialogPopup {
         GridLayout {
             Layout.fillWidth: true
             Layout.topMargin: Theme.space.xxl
-            columns: root.compact ? 1 : 2
+            columns: root.compact || discardButton.implicitWidth + applyButton.implicitWidth + Theme.space.m > root.availableWidth ? 1 : 2
             columnSpacing: Theme.space.m
             rowSpacing: Theme.space.m
 
             NeutralButton {
+                id: discardButton
                 objectName: "paymentRequestReviewDiscardButton"
                 buttonSize: NeutralButton.Large
                 Layout.fillWidth: true
-                Layout.preferredWidth: 1
+                Layout.minimumWidth: 0
                 //: Button in the payment request review that closes it and leaves the Send form unchanged.
                 text: qsTr("Not now")
                 onClicked: root.discardRequested()
             }
 
             PrimaryButton {
+                id: applyButton
                 objectName: "paymentRequestReviewApplyButton"
                 Layout.fillWidth: true
-                Layout.preferredWidth: 1
+                Layout.minimumWidth: 0
                 enabled: root.canApply
                 //: Button in the payment request review that fills in the Send form with the request.
                 text: qsTr("Use in selected wallet")

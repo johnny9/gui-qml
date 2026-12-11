@@ -7,6 +7,7 @@ import QtQuick.Controls 2.15
 import QtTest 1.2
 import org.bitcoincore.qt 1.0
 import "../../qml/components"
+import "../../qml/controls"
 
 // #934: an incoming payment request is shown before it fills in Send.
 TestCase {
@@ -79,5 +80,62 @@ TestCase {
         verify(popup.opened)
         keyClick(Qt.Key_Escape)
         verify(popup.opened)
+    }
+
+    function test_review_actions_fit_or_stack_without_truncation_at_large_text_scale() {
+        const savedScale = Theme.textScale
+        try {
+            Theme.textScale = 1.3
+            const request = createRequest({address: "bcrt1qreviewaddress", hasAmount: true, amount: 100000})
+            const popup = createTemporaryObject(reviewComponent, testCase, {request: request, canApply: true})
+            popup.open()
+            tryCompare(popup, "opened", true)
+            verify(waitForRendering(popup.contentItem))
+
+            const discardButton = findChild(popup, "paymentRequestReviewDiscardButton")
+            const applyButton = findChild(popup, "paymentRequestReviewApplyButton")
+            const discardLabel = findChild(discardButton, "paymentRequestReviewDiscardButtonLabel")
+            const applyLabel = findChild(applyButton, "paymentRequestReviewApplyButtonLabel")
+            verify(discardLabel !== null)
+            verify(applyLabel !== null)
+
+            // Narrower than the combined button widths: buttons stack to full width.
+            const combinedWidth = discardButton.implicitWidth + applyButton.implicitWidth + Theme.space.m
+            const stackedWidth = Math.max(240, Math.min(popup.width, Math.floor(combinedWidth) - 10))
+            popup.implicitWidth = stackedWidth
+            verify(waitForRendering(popup.contentItem))
+            tryVerify(function() { return applyButton.y > discardButton.y })
+            compare(discardButton.width, popup.availableWidth)
+            compare(applyButton.width, popup.availableWidth)
+
+            // Wide enough for both buttons side by side: neither label truncates.
+            const wideEnough = Math.ceil(combinedWidth) + popup.leftPadding + popup.rightPadding + 20
+            const wideHost = Qt.createQmlObject(
+                "import QtQuick 2.15; Item { width: " + (wideEnough + 2 * popup.edgeMargin + 40) + "; height: 900 }",
+                testCase)
+            try {
+                const widePopup = createTemporaryObject(reviewComponent, wideHost, {
+                    parent: wideHost,
+                    request: request,
+                    canApply: true,
+                    implicitWidth: wideEnough
+                })
+                widePopup.open()
+                tryCompare(widePopup, "opened", true)
+                verify(waitForRendering(widePopup.contentItem))
+
+                const wideDiscard = findChild(widePopup, "paymentRequestReviewDiscardButton")
+                const wideApply = findChild(widePopup, "paymentRequestReviewApplyButton")
+                const wideDiscardLabel = findChild(wideDiscard, "paymentRequestReviewDiscardButtonLabel")
+                const wideApplyLabel = findChild(wideApply, "paymentRequestReviewApplyButtonLabel")
+                tryCompare(wideApply, "y", wideDiscard.y)
+                compare(wideDiscardLabel.truncated, false)
+                compare(wideApplyLabel.truncated, false)
+            } finally {
+                wideHost.destroy()
+            }
+        } finally {
+            Theme.textScale = savedScale
+        }
     }
 }

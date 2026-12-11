@@ -53,6 +53,9 @@ SettingsPage {
     NeutralButton {
         objectName: "restoreValidPruneInput"
         visible: root.settingsModel.pruneTargetError.length > 0
+        Layout.minimumWidth: 0
+        Layout.maximumWidth: root.contentLayout.width
+        wrapText: true
         text: qsTr("Restore the last valid target")
         onClicked: root.coreSettingsModel.discardPruneInput()
     }
@@ -60,6 +63,9 @@ SettingsPage {
     NeutralButton {
         objectName: "onboardingConfirmUnpruning"
         visible: root.onboarding && !root.settingsModel.prune
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        wrapText: true
         text: qsTr("Allow rebuilding and downloading blocks if this profile was pruned")
         onClicked: root.settingsModel.confirmUnpruning()
     }

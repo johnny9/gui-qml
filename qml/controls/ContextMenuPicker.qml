@@ -24,14 +24,17 @@ Item {
     property var currentValue
     property url selectionIconSource: "image://images/check"
     property int iconSize: 18
-    property int rowHeight: Theme.size.control
-    property int subtitleRowHeight: 52
+    property int rowHeight: Math.max(Theme.size.control, Theme.text.menuItem.lineHeight + Theme.space.m)
+    property int subtitleRowHeight: Math.max(52, Theme.text.menuItem.lineHeight + Theme.space.xxs + Theme.text.caption.lineHeight + Theme.space.m)
+    property int maximumRowWidth: 520
+    property FontMetrics itemMetrics: FontMetrics { font: Theme.text.menuItem.font }
+    property FontMetrics subtitleMetrics: FontMetrics { font: Theme.text.caption.font }
     readonly property alias titleItem: _title
 
     signal activated(var value)
 
     Layout.fillWidth: true
-    implicitWidth: _column.implicitWidth
+    implicitWidth: Math.max(_column.implicitWidth, rowsWidth)
     implicitHeight: _column.implicitHeight
 
     function _rowText(item) {
@@ -60,6 +63,23 @@ Item {
         let total = 0
         for (let i = 0; i < model.length; ++i) total += _rowHeight(model[i])
         return total
+    }
+    readonly property int rowsWidth: {
+        // Subscribe to font and text-scale changes; advanceWidth() is a method call.
+        if (itemMetrics.font.pixelSize < 0 || subtitleMetrics.font.pixelSize < 0 || Theme.textScale <= 0) return 0
+        let maxW = 0
+        const count = model ? model.length : 0
+        for (let i = 0; i < count; ++i) {
+            const item = model[i]
+            const label = _rowText(item)
+            const sub = _rowSubtitle(item)
+            const hasIcon = _rowIconSource(item).toString() !== ""
+            const labelW = label ? Math.max(itemMetrics.advanceWidth(label), itemMetrics.boundingRect(label).width) : 0
+            const subW = sub ? Math.max(subtitleMetrics.advanceWidth(sub), subtitleMetrics.boundingRect(sub).width) : 0
+            const chrome = 10 + Theme.space.m + (hasIcon ? root.iconSize + Theme.space.m : 0) + Theme.space.m + 18 + Theme.space.xs
+            maxW = Math.max(maxW, Math.ceil(Math.max(labelW, subW)) + chrome)
+        }
+        return Math.min(maximumRowWidth, maxW)
     }
     function _rowOffset(index) {
         let offset = 0
@@ -109,7 +129,7 @@ Item {
         Item {
             id: rowsContainer
             Layout.fillWidth: true
-            implicitWidth: 0
+            implicitWidth: root.rowsWidth
             implicitHeight: root.rowsHeight
 
             Repeater {

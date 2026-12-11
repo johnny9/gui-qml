@@ -442,4 +442,26 @@ TestCase {
         compare(popup.visibleActions.length, 1)
         compare(findChild(popup.contentItem, "alertNoButton"), null)
     }
+
+    function test_alert_wraps_long_unspaced_message_and_scales_action_width() {
+        const savedScale = Theme.textScale
+        try {
+            Theme.textScale = 1.0
+            const popup = openDialog(alertComponent, {
+                message: "Cannot obtain a lock on data directory /very/long/unspaced/path/to/bitcoin/regtest/data/directory/example."
+            })
+            const message = findChild(popup.contentItem, "alertMessage")
+            verify(message !== null)
+            compare(message.wrapMode, Text.Wrap)
+            tryVerify(function() { return message.lineCount > 1 })
+            verify(message.contentWidth <= message.width)
+
+            const baseActionWidth = popup.minimumActionWidth
+            verify(baseActionWidth > 0)
+            Theme.textScale = 1.3
+            tryVerify(function() { return popup.minimumActionWidth > baseActionWidth })
+        } finally {
+            Theme.textScale = savedScale
+        }
+    }
 }

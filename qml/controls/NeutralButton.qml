@@ -24,6 +24,7 @@ AbstractButton {
     property color hoverBackgroundColor: Theme.color.surface(surfaceLevel + 2)
     property bool forceHoverBackground: false
     property bool showBorder: surfaceLevel > 0
+    property bool wrapText: false
     property int backgroundRadius: Theme.radius.s
     property string focusBorderObjectName: objectName.length > 0 ? objectName + "FocusBorder" : ""
     readonly property color currentBackgroundColor: forceHoverBackground || hovered || down
@@ -46,9 +47,10 @@ AbstractButton {
             base.a)
     }
 
-    implicitHeight: large ? 46 : 34
+    implicitHeight: Math.max(large ? 46 : 34, implicitContentHeight + topPadding + bottomPadding)
     implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
     horizontalPadding: large ? 20 : 13
+    verticalPadding: wrapText ? Theme.space.m : 0
     hoverEnabled: enabled && AppMode.isDesktop
     focusPolicy: Qt.StrongFocus
     scale: enabled && down ? Theme.motion.pressScale : 1
@@ -89,8 +91,8 @@ AbstractButton {
                 Layout.preferredWidth: Math.ceil(implicitWidth)
                 Layout.maximumWidth: root.iconSource.toString().length > 0
                     ? Math.ceil(implicitWidth) + 1 : Number.POSITIVE_INFINITY
-                wrap: false
-                elide: Text.ElideRight
+                wrap: root.wrapText
+                elide: root.wrapText ? Text.ElideNone : Text.ElideRight
                 visible: root.text.length > 0
                 text: root.text
                 textStyle: root.textStyle

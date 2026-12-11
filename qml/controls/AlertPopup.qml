@@ -21,7 +21,7 @@ DialogPopup {
     property string message: ""
     property string messageObjectName: "alertMessage"
     property int messageTextFormat: Text.PlainText
-    property int messageWrapMode: Text.WordWrap
+    property int messageWrapMode: Text.Wrap
     property int messageAlignment: Text.AlignHCenter
     property int tone: AlertPopup.Default
     // Success shows a check on a filled badge; other tones tint the icon.
@@ -63,9 +63,13 @@ DialogPopup {
 
     property var visibleActions: [defaultAction]
     readonly property real minimumActionWidth: {
+        // Subscribe to font and text-scale changes; advanceWidth() is a method call.
+        if (actionFontMetrics.font.pixelSize < 0 || Theme.textScale <= 0) return 0
         let width = 0
         for (let i = 0; i < visibleActions.length; ++i) {
-            width = Math.max(width, Math.ceil(actionFontMetrics.advanceWidth(visibleActions[i].text)) + 40)
+            const label = visibleActions[i].text
+            const measured = Math.max(actionFontMetrics.advanceWidth(label), actionFontMetrics.boundingRect(label).width)
+            width = Math.max(width, Math.ceil(measured) + Theme.space.xl * 2 + Theme.space.xs)
         }
         return width
     }
@@ -290,7 +294,7 @@ DialogPopup {
                 text: root.shownErrorText
                 color: Theme.color.danger
                 textStyle: Theme.text.description
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
                 horizontalAlignment: root.messageAlignment
             }
 
@@ -318,7 +322,7 @@ DialogPopup {
                     text: content
                     textFormat: Text.PlainText
                     horizontalAlignment: Text.AlignLeft
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     textStyle: Theme.text.description
                 }
             }

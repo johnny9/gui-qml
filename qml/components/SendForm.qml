@@ -143,7 +143,7 @@ GridLayout {
                 showDivider: root.manualCoinSelection || root.selectedInputsActive
                 trailingItem: SegmentedPicker {
                     objectName: "sendCoinControlPicker"
-                    implicitWidth: 190
+                    implicitWidth: Math.max(190, minimumContentWidth)
                     model: [qsTranslate("SendCreate", "Automatic"), qsTranslate("SendCreate", "Manual")]
                     currentIndex: root.manualCoinSelection || root.selectedInputsActive ? 1 : 0
                     onSelected: function(index, option) {

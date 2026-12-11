@@ -10,6 +10,7 @@ FormRow {
     required property SettingsEntryModel entry
     objectName: "effectiveSetting_" + entry.key
     title: entry.title
+    titleWrap: true
     description: qsTr("Running: %1 · Next start: %2 · Source: %3").arg(entry.effectiveText).arg(entry.nextStartText).arg(entry.source)
     supportingText: entry.information
     errorText: entry.error
