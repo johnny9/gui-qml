@@ -44,6 +44,18 @@ DesignSystemSection {
                 textStyle: Theme.text.amountLead
             }
         }
+        DesignSystemState {
+            width: 240
+            label: "HorizontalFit fallback"
+            BitcoinAmountDisplayLabel {
+                Layout.fillWidth: true
+                text: "0.00000000 to 21,000,000.00000000 BTC"
+                textStyle: Theme.text.amountDescription
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 10
+                horizontalAlignment: Text.AlignLeft
+            }
+        }
     }
 
     DesignSystemSpecimen {

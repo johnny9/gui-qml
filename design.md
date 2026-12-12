@@ -100,9 +100,12 @@ Rules:
   steps, success, empty and waiting states.
 - Give each view one dominant task. If every panel has equal weight, fix the
   hierarchy instead of adding decoration.
-- Never fix the height of anything that contains text. Text grows with the
-  Text size setting and with translations; let height follow
-  `implicitHeight`.
+- Never fix the height of anything that contains text, or the width of a
+  text slot, badge, step-number column, or `ContextMenu` holding dynamic text
+  or amounts. Text grows with the Text size setting and with translations; let
+  height follow `implicitHeight` and derive width from unwrapped
+  `implicitWidth` or `naturalWidth` (or scale the minimum with
+  `Theme.textScale`), clamped to the container width.
 
 ## Responsiveness
 
@@ -115,9 +118,11 @@ Rules:
   columns show; on compact widths the list shows first, selecting pushes the
   detail, and Back returns to the list with its scroll and selection intact.
 - Settings uses the same split view, with the sidebar as the list.
-- Text wraps, it doesn't shrink. Elide a single-line label only when the full
+- Prose wraps, it doesn't shrink. Elide a single-line label only when the full
   value is available elsewhere (a detail view, a tooltip, the accessible
-  name).
+  name). For single-line verifiable amounts that must never elide digits,
+  expand the container first and use `Text.HorizontalFit` with an explicit
+  `minimumPixelSize` floor only as a narrow-width fallback.
 - Check every layout at, just below and just above each breakpoint, at the
   smallest and largest text size, and in a long translation. The showcase's
   Device picker (Mobile) lowers the window's minimum width so compact layouts
@@ -318,6 +323,9 @@ Reach for the shared control first. Check the showcase for its states.
   Layouts must survive the largest step.
 - Use mono roles only for literal values: addresses, transaction IDs, hashes,
   paths, commands, log lines. Never for sentences.
+- Use `Text.Wrap` (or `Text.WrapAtWordBoundaryOrAnywhere`) for paths, URLs,
+  hashes, descriptors, session IDs and error details that may contain long
+  unspaced tokens; `Text.WordWrap` alone overflows narrow widths.
 - Amounts use the amount roles so they follow the money font setting.
 - Color carries meaning only when paired with a non-color cue: text, an icon
   or a shape.
@@ -411,8 +419,21 @@ network's GUI settings.
   QML or Qt API newer than 6.2 without a version guard (no `Qt.alpha()`, no
   `Accessible.announce()`).
 - Don't put a Repeater directly inside a Quick Layout (RowLayout,
-  ColumnLayout, GridLayout); wrap it in a Column, Row or Flow. Qt 6.4 can
-  crash when the layout rearranges while the Repeater rebuilds.
+  ColumnLayout, GridLayout); wrap it in a Column, Row or Flow, and bind
+  `Layout.fillWidth` or `Layout.preferredWidth` on the wrapper so delegates
+  do not collapse to zero width on Qt 6.4.
+- Keep `ContextMenu` and `Popup` horizontal `implicitWidth` derived from
+  unwrapped text (`wrap: false`, `naturalWidth` or `FontMetrics`), never from
+  a wrapping child's width, to avoid Qt 6.4 `Popup`/`ColumnLayout` polish
+  loops; let row height grow vertically from wrapped subtitles.
+- When sizing from measured text width, prefer `TextMetrics` or
+  `Math.ceil(text.implicitWidth)` (with `wrap: false`). `FontMetrics` method
+  calls (`advanceWidth()`, `boundingRect()`) are not tracked by QML bindings,
+  so any binding calling them must also read `font.pixelSize` and
+  `Theme.textScale` to update on live text-size changes.
+- In custom `Control` wrappers (such as `FormRow`), bind `implicitHeight` to
+  `implicitContentHeight` rather than an internal default child ID so callers
+  that replace `contentItem` still expand wrapped rows.
 - Avoid binding loops and load warnings; the showcase test fails on any QML
   warning on Qt 6.3+.
 - Give interactive and verifiable elements an `objectName` so tests and the
@@ -440,9 +461,10 @@ Don't:
 - Nest cards to create grouping, or wrap every value in a card.
 - Add shadows, gradients, glows, glass effects or decorative imagery.
 - Use pills or badges for ordinary metadata.
-- Shrink text to make something fit.
+- Shrink prose to make something fit.
 - Rely on hover, color alone or a tooltip for anything essential.
-- Fix the height of anything that holds text.
+- Fix the height of anything that holds text, or fix the width of a text slot
+  or popup to a pixel constant that clips at 130% text size.
 - Give a sparse form a full-width layout, or squeeze a log or graph into a
   narrow column.
 - Keep timers, polling or animations running for hidden views.
@@ -455,6 +477,10 @@ Before handing UI work over:
 
 - Run the QML tests (`bitcoinqml_qmltests`) and the functional tests for the
   affected flows. Add a test when a generic test for the behavior is missing.
+- For layout, typography or shared-control changes, run the screen tour at the
+  largest text size (`python3 test/functional/qml_tour.py --variants large-text`
+  or `--variants all` with `--stops <glob>`) and confirm zero cut-off texts
+  and zero layout issues.
 - Open the changed view in the app. On the design system page, check the
   changed controls with each palette, each motion mode, the smallest and
   largest text size, and the mobile preview.

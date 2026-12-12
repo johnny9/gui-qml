@@ -184,6 +184,32 @@ names the item, or its nearest named ancestor and its type.
 ← {"ok": true, "texts": [{"location": "sendForm/QQuickText", "text": "Network fee", "width": 64}]}
 ```
 
+#### `layout_issues`
+
+Audits visible `QQuickText`, `QQuickTextInput` and non-scrollable
+`QQuickTextEdit` items across shown windows for three layout defects:
+
+- `text_clipped` — un-elided horizontal overflow (`elide == Qt::ElideNone`) or
+  vertical overflow that is not absorbed inside an immediate padded button,
+  delegate or `TextField` host (`overflowX`, `overflowY`, `width`, `height`).
+- `container_overflow` — painted text extending outside its enclosing leaf
+  `Control`, `Popup` or floating `Tooltip` bounds (`container`, `overflow`).
+- `text_overlap` — two visible text bounding boxes intersecting on the same
+  window or overlay layer (`otherLocation`, `otherText`, `overlapWidth`,
+  `overlapHeight`).
+
+Hidden, zero-opacity and scrolled-off `Flickable` items are ignored, and
+`QQuickPopupItem` and `Tooltip` overlays are audited on separate layers from
+the page underneath.
+
+```json
+→ {"cmd": "layout_issues"}
+← {"ok": true, "issues": [
+     {"kind": "text_clipped", "location": "amountStaticText", "text": "0.00000000 to 50.00000000 BTC", "overflowX": 48.8, "overflowY": 0, "width": 284, "height": 29},
+     {"kind": "container_overflow", "location": "amountStaticText", "container": "ContextMenu", "text": "0.00000000 to 50.00000000 BTC", "overflow": 30.8}
+   ]}
+```
+
 #### `list_objects`
 
 Returns all QML objects in the tree that have a non-empty `objectName`.
@@ -307,8 +333,8 @@ Variants run every scene: `default` (dark, English, 1280x800), `light`, `rtl`
 (Arabic), `large-text` and `minimum` (the smallest window). The wallet scenes
 change appearance through the Display settings; scenes without them have it
 written before the GUI starts. The output holds one folder of screenshots per
-variant, `manifest.json` with every stop's result, image statistics and
-cut-off texts, and `index.html`, a contact sheet. CI runs the default variant
+variant, `manifest.json` with every stop's result, image statistics,
+cut-off texts and layout issues, and `index.html`, a contact sheet. CI runs the default variant
 and uploads the report as the `qml-tour` artifact.
 
 Screenshots are not compared with saved images: fonts, Qt versions and
@@ -319,11 +345,12 @@ Not shown: the shutdown page, which closes before a screenshot on regtest;
 the quit prompt during a wallet import, which needs an import that stays busy;
 and the native menu bar (`Qt.labs.platform`), which the operating system draws outside the window.
 
-The tour uses three bridge additions: `save_screenshot` also reports
+The tour uses four bridge additions: `save_screenshot` also reports
 `sampledColors` and `dominantFraction` (the share of the most common colour in
 a sampled grid), `truncated_texts` lists visible text items whose text is cut
-off, and `context_click` right-clicks an object or a list row to open its
-context menu.
+off, `layout_issues` audits un-elided clipping, container overflow and
+same-layer text overlap, and `context_click` right-clicks an object or a list
+row to open its context menu.
 
 For interactive inspection, start an application with the bridge enabled and
 connect using the Python driver:

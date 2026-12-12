@@ -48,6 +48,15 @@ DesignSystemSection {
                 onClicked: root.openMenu(overflowButton)
             }
         }
+        DesignSystemState {
+            label: "Custom filter popover"
+            NeutralButton {
+                id: filterPopoverButton
+                objectName: "designSystemFilterPopoverButton"
+                text: "Amount range"
+                onClicked: rangePopover.openBelow(filterPopoverButton)
+            }
+        }
 
         ContextMenu {
             id: exampleMenu
@@ -89,6 +98,37 @@ DesignSystemSection {
             ContextMenuButton {
                 text: "Delete"
                 role: ContextMenuButton.Destructive
+            }
+        }
+
+        ContextMenu {
+            id: rangePopover
+            objectName: "designSystemRangePopover"
+            parent: Overlay.overlay
+            implicitWidth: Math.min(
+                Math.max(320, Math.ceil(popoverRangeLabel.naturalWidth) + 2 * (Theme.space.ml + rangePopover.menuPadding)),
+                root.width)
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.margins: Theme.space.ml
+                spacing: Theme.space.m
+
+                BitcoinAmountDisplayLabel {
+                    id: popoverRangeLabel
+                    Layout.fillWidth: true
+                    text: "0.00000000 to 50.00000000 BTC"
+                    textStyle: Theme.text.amountDescription
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: 10
+                    horizontalAlignment: Text.AlignLeft
+                }
+                RangeSlider {
+                    Layout.fillWidth: true
+                    lowerValue: 0
+                    upperValue: 100
+                    Accessible.name: "Example amount range"
+                }
             }
         }
     }
@@ -137,6 +177,14 @@ DesignSystemSection {
                 objectName: "designSystemErrorAlertButton"
                 text: "Error"
                 onClicked: errorAlert.open()
+            }
+        }
+        DesignSystemState {
+            label: "unspaced path, Text.Wrap"
+            NeutralButton {
+                objectName: "designSystemPathAlertButton"
+                text: "Long path"
+                onClicked: pathAlert.open()
             }
         }
         DesignSystemState {
@@ -206,6 +254,17 @@ DesignSystemSection {
             iconSource: "image://images/error"
             title: "Error"
             message: "Unable to start HTTP server. See debug log for details."
+            messageAlignment: Text.AlignLeft
+        }
+
+        AlertPopup {
+            id: pathAlert
+            objectName: "designSystemPathAlert"
+            parent: Overlay.overlay
+            tone: AlertPopup.Error
+            iconSource: "image://images/error"
+            title: "Unable to open wallet"
+            message: "Could not read /home/example/.bitcoin/regtest/wallets/extremely-long-wallet-directory-name/wallet.dat."
             messageAlignment: Text.AlignLeft
         }
 
