@@ -89,7 +89,7 @@ def select_wallet(session, name):
 def visible(session, name):
     gui = session.gui
     try:
-        return gui.object_exists(name) and gui.get_property(name, "visible") is True
+        return ("/" in name or gui.object_exists(name)) and gui.get_property(name, "visible") is True
     except QmlDriverError:
         return False
 
@@ -305,6 +305,7 @@ def build_wallet(session):
     files the route opens."""
     harness = session.harness
     harness.start_source_node(extra_args=["-listen=1", "-bind=127.0.0.1"])
+    start_extra_peer(session)
     session.rpc("createwallet", {"wallet_name": "Merchant"}, node="source")
     session.launch()
     session.gui.wait_for_property("walletBadge", "loading", False, timeout_ms=30000)
@@ -345,9 +346,15 @@ def build_wallet(session):
     tmp = Path(harness.tmpdir)
     # A PSBT with a data (OP_RETURN) output, for the import review.
     psbt_to = session.rpc("getnewaddress", wallet="Merchant", node="source")
+    session.data["psbt_recipient"] = psbt_to
     funded = session.rpc("walletcreatefundedpsbt", [[], [{psbt_to: 0.3}, {"data": "426974636f696e20436f726520417070"}]], wallet="Everyday")
     (tmp / "tour-data-output.psbt").write_text(funded["psbt"], encoding="utf8")
     session.data["psbt_path"] = str(tmp / "tour-data-output.psbt")
+    # Pre-existing files so SaveConfirmationPopup opens deterministically.
+    (tmp / "tour-existing.psbt").write_text("existing\n", encoding="utf8")
+    session.data["existing_psbt_path"] = str(tmp / "tour-existing.psbt")
+    (tmp / "tour-existing.bak").write_text("existing\n", encoding="utf8")
+    session.data["existing_backup_path"] = str(tmp / "tour-existing.bak")
     # A PSBT whose transaction the wallet already has.
     known = session.rpc("walletcreatefundedpsbt", [[], [{psbt_to: 0.01}]], wallet="Everyday")
     signed = session.rpc("walletprocesspsbt", [known["psbt"]], wallet="Everyday")
@@ -363,17 +370,56 @@ def build_wallet(session):
     (tmp / "Notes.dat").write_text("Not a wallet.\n", encoding="utf8")
     session.data["bad_backup_path"] = str(tmp / "Notes.dat")
     session.rpc("setban", ["192.0.2.1", "add", 86400])
-    # An address handed out but not paid yet, for the address list.
+    # An address handed out but not paid yet, for the address list, plus a P2PKH address for message signing.
     session.rpc("getnewaddress", ["Shop till"], wallet="Everyday")
+    session.data["legacy_address"] = session.rpc("getnewaddress", ["Sign test", "legacy"], wallet="Everyday")
     session.data["merchant_address"] = session.rpc("getnewaddress", ["Merchant"], wallet="Merchant", node="source")
+    session.data["second_recipient"] = session.rpc("getnewaddress", ["Second"], wallet="Merchant", node="source")
     session.data["merchant_descriptors"] = json.dumps(session.rpc("listdescriptors", wallet="Merchant", node="source"))
     session.data["export_path"] = str(tmp / "activity.csv")
     session.gui.settle()
 
 
+def start_extra_peer(session):
+    """Run a second lightweight node so the Peers list exercises multiple rows."""
+    import signal
+    import subprocess
+    from qml_wallet_test_lib import find_bitcoind, pick_unused_port, rpc_call, wait_for_rpc, write_datadir
+
+    harness = session.harness
+    datadir = str(Path(harness.tmpdir) / "peer2_node")
+    rpc_port = pick_unused_port()
+    p2p_port = pick_unused_port()
+    write_datadir(datadir, rpc_port, p2p_port)
+    process = subprocess.Popen(
+        [find_bitcoind(), f"-datadir={datadir}", "-disablewallet", "-listen=1", "-bind=127.0.0.1"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+    def stop_peer():
+        if process.poll() is None:
+            try:
+                rpc_call(rpc_port, "stop")
+            except Exception:
+                process.send_signal(signal.SIGTERM)
+            try:
+                process.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+    session.data.setdefault("cleanups", []).append(stop_peer)
+    wait_for_rpc(rpc_port)
+    session.data["peer2_p2p_port"] = p2p_port
+
+
 def connect_peer(session):
     session.rpc("addnode", [f"127.0.0.1:{session.harness.source_p2p_port}", "onetry"])
-    session.wait_until(lambda: len(session.rpc("getpeerinfo")) == 1, "the second node to connect")
+    if "peer2_p2p_port" in session.data:
+        session.rpc("addnode", [f"127.0.0.1:{session.data['peer2_p2p_port']}", "onetry"])
+    expected = 2 if "peer2_p2p_port" in session.data else 1
+    session.wait_until(lambda: len(session.rpc("getpeerinfo")) >= expected, "the peer nodes to connect")
 
 
 def restart_wallet(session):
@@ -447,6 +493,21 @@ def go_peer_details(session):
     go_peers(session)
     session.gui.click(f"peerListItem_{session.data['peer']}")
     session.gui.wait_for_page("peerDetails", timeout_ms=10000)
+
+
+def go_peer_section(index, section_name):
+    def go(session):
+        if not visible(session, "peerDetails"):
+            go_peer_details(session)
+        session.gui.click(f"peerDetailsSectionsOption_{index}")
+        session.gui.wait_for_property(section_name, "visible", True, timeout_ms=10000)
+    return go
+
+
+def leave_peer_sections(session):
+    if visible(session, "peerDetails"):
+        session.gui.click("peerDetailsSectionsOption_0")
+        session.gui.settle()
 
 
 def go_peer_actions(session):
@@ -619,6 +680,21 @@ def go_request_qr_menu(session):
     session.gui.wait_for_property("savedRequestQrContextMenu", "opened", True)
 
 
+def go_request_unsaved_close(session):
+    close_popup(session, "savedRequestQrContextMenu")
+    if not visible(session, "paymentRequestModal"):
+        go_request_saved(session)
+    session.gui.set_text("paymentRequestModal/receivePrivateNoteInput", "Unsaved tour note")
+    session.gui.click("savedRequestCloseButton")
+    session.gui.wait_for_property("paymentRequestModal/receiveDiscardCloseButton", "visible", True, timeout_ms=10000)
+
+
+def leave_request_unsaved_close(session):
+    if visible(session, "paymentRequestModal/receiveDiscardCloseButton"):
+        session.gui.click("paymentRequestModal/receiveDiscardCloseButton")
+    session.gui.wait_for_property("paymentRequestModal", "visible", False, timeout_ms=10000)
+
+
 def go_request_in_activity(session):
     search_activity(session, "Invoice 42")
 
@@ -629,8 +705,28 @@ def go_request_row_menu(session):
     session.gui.wait_for_property("activityRequestContextMenu", "opened", True)
 
 
+def go_request_delete_confirm(session):
+    if not visible(session, "activityRequestContextMenu"):
+        go_request_row_menu(session)
+    click_menu_item(session, "activityDeletePaymentRequest")
+    session.gui.wait_for_property("activityDeletePaymentRequestConfirmation", "opened", True, timeout_ms=10000)
+
+
+def leave_request_delete_confirm(session):
+    if visible(session, "deletePaymentRequestCancelButton"):
+        session.gui.click("deletePaymentRequestCancelButton")
+    session.gui.wait_for_property("activityDeletePaymentRequestConfirmation", "visible", False, timeout_ms=10000)
+    clear_activity_search(session)
+
+
 def go_send(session):
     show_tab(session, "sendTabButton", "sendPage")
+
+
+def reset_send_form(session):
+    if visible(session, "sendPage"):
+        session.gui.invoke("sendPage", "resetSendForm")
+        session.gui.settle()
 
 
 def go_send_options(session):
@@ -646,8 +742,65 @@ def go_uri_import(session):
     session.gui.set_text("sendUriImportInput", f"bitcoin:{session.data['merchant_address']}?amount=0.042&label=Merchant")
 
 
+def go_uri_applied(session):
+    if not visible(session, "sendUriImportPopup"):
+        go_uri_import(session)
+    session.gui.click("sendUriImportApplyButton")
+    session.gui.wait_for_property("sendPaymentRequestSection", "visible", True, timeout_ms=10000)
+
+
+def go_send_validation_error(session):
+    gui = session.gui
+    go_send(session)
+    reset_send_form(session)
+    gui.set_text("sendAddressInput", "not-a-bitcoin-address")
+    gui.set_text("sendAmountInput", "999999")
+    gui.wait_for_property("sendAddressGroup", "errorText", lambda text: bool(text), timeout_ms=10000)
+    gui.wait_for_property("sendAmountGroup", "errorText", lambda text: bool(text), timeout_ms=10000)
+    gui.settle()
+
+
+def go_send_multi_recipient(session):
+    gui = session.gui
+    go_send(session)
+    reset_send_form(session)
+    gui.set_text("sendAddressInput", session.data["merchant_address"])
+    gui.set_text("sendAmountInput", "0.1")
+    gui.wait_for_property("sendAddRecipientButton", "enabled", True, timeout_ms=10000)
+    gui.click("sendAddRecipientButton")
+    gui.wait_for_property("sendRecipientCard_1", "visible", True, timeout_ms=10000)
+    gui.set_text("sendRecipientCard_1/sendAddressInput", session.data["second_recipient"])
+    gui.set_text("sendRecipientCard_1/sendAmountInput", "0.05")
+    gui.wait_for_property("sendReviewButton", "enabled", True, timeout_ms=30000)
+
+
+def go_send_use_maximum(session):
+    gui = session.gui
+    go_send(session)
+    reset_send_form(session)
+    gui.set_text("sendAddressInput", session.data["merchant_address"])
+    gui.wait_for_property("sendUseMaximumButton", "enabled", True, timeout_ms=10000)
+    gui.click("sendUseMaximumButton")
+    gui.wait_for_property("sendReviewButton", "enabled", True, timeout_ms=30000)
+
+
+def go_send_sweep_alert(session):
+    if not visible(session, "sendPage"):
+        go_send_use_maximum(session)
+    session.gui.click("sendReviewButton")
+    session.gui.wait_for_property("sendReviewSweepAlert", "opened", True, timeout_ms=10000)
+
+
+def leave_send_sweep_alert(session):
+    if visible(session, "sendReviewSweepCancelButton"):
+        session.gui.click("sendReviewSweepCancelButton")
+    session.gui.wait_for_property("sendReviewSweepAlert", "visible", False, timeout_ms=10000)
+    reset_send_form(session)
+
+
 def go_send_filled(session):
     go_send(session)
+    reset_send_form(session)
     session.gui.set_text("sendAddressInput", session.data["merchant_address"])
     session.gui.set_text("sendAmountInput", "0.2")
     session.gui.wait_for_property("sendReviewButton", "enabled", True, timeout_ms=30000)
@@ -667,11 +820,15 @@ def leave_custom_fee(session):
 
 
 def go_coin_selection(session):
+    gui = session.gui
     go_send_filled(session)
-    session.gui.click("sendCoinControlPickerOption_1")
-    session.gui.wait_for_property("sendSelectInputsButton", "visible", True)
-    session.gui.click("sendSelectInputsButton")
-    session.gui.wait_for_property("coinSelectionPopup", "opened", True)
+    gui.click("sendCoinControlPickerOption_1")
+    gui.wait_for_property("sendSelectInputsButton", "visible", True)
+    gui.click("sendSelectInputsButton")
+    gui.wait_for_property("coinSelectionPopup", "opened", True)
+    gui.wait_for_object("coinSelectionItem_0", timeout_ms=15000)
+    gui.click("coinSelectionItem_0")
+    gui.wait_for_property("coinSelectionDoneButton", "enabled", True, timeout_ms=10000)
 
 
 def leave_coin_selection(session):
@@ -717,6 +874,49 @@ def import_psbt(path_key, popup=None):
     return go
 
 
+def go_psbt_save_confirm(session):
+    gui = session.gui
+    if not visible(session, "sendTransactionReviewPage"):
+        import_psbt("psbt_path")(session)
+    gui.set_property("sendTransactionReviewSavePsbtPathField", "text", session.data["existing_psbt_path"])
+    gui.click("sendTransactionReviewSaveButton")
+    gui.wait_for_property("psbtExportOverwritePopup", "opened", True, timeout_ms=15000)
+
+
+def leave_psbt_save_confirm(session):
+    if visible(session, "psbtExportRejectButton"):
+        session.gui.click("psbtExportRejectButton")
+    session.gui.wait_for_property("psbtExportOverwritePopup", "visible", False, timeout_ms=10000)
+    close_popup(session, "transactionReviewPopup")
+
+
+def go_psbt_sign_only(session):
+    gui = session.gui
+    tmp = Path(session.harness.tmpdir)
+    sign_only = session.rpc("walletcreatefundedpsbt", [[], [{session.data["psbt_recipient"]: 0.02}]], wallet="Everyday")
+    (tmp / "tour-sign-only.psbt").write_text(sign_only["psbt"], encoding="utf8")
+    session.data["sign_psbt_path"] = str(tmp / "tour-sign-only.psbt")
+    import_psbt("sign_psbt_path")(session)
+    gui.wait_for_property("sendTransactionReviewSignOnlyButton", "visible", True, timeout_ms=15000)
+    gui.wait_for_property("sendTransactionReviewSignOnlyButton", "enabled", True, timeout_ms=15000)
+    gui.click("sendTransactionReviewSignOnlyButton")
+    gui.wait_for_property("sendTransactionReviewReadyPill", "visible", True, timeout_ms=30000)
+
+
+def go_psbt_broadcast(session):
+    gui = session.gui
+    tmp = Path(session.harness.tmpdir)
+    ready = session.rpc("walletcreatefundedpsbt", [[], [{session.data["psbt_recipient"]: 0.015}]], wallet="Everyday")
+    ready_signed = session.rpc("walletprocesspsbt", [ready["psbt"], True, "ALL", True, True], wallet="Everyday")
+    (tmp / "tour-ready-broadcast.psbt").write_text(ready_signed["psbt"], encoding="utf8")
+    session.data["signed_psbt_path"] = str(tmp / "tour-ready-broadcast.psbt")
+    import_psbt("signed_psbt_path")(session)
+    gui.wait_for_property("sendTransactionReviewReadyPill", "visible", True, timeout_ms=15000)
+    gui.wait_for_property("sendTransactionReviewSendButton", "enabled", True, timeout_ms=15000)
+    gui.click("sendTransactionReviewSendButton")
+    gui.wait_for_page("sendCompletePage", timeout_ms=30000)
+
+
 def go_vault_review(session):
     gui = session.gui
     select_wallet(session, "Vault")
@@ -729,8 +929,14 @@ def go_vault_review(session):
     gui.set_text("reviewPassphraseField", "wrong password")
 
 
+def ensure_vault(session):
+    if session.gui.get_property("walletBadge", "text") != "Vault":
+        select_wallet(session, "Vault")
+
+
 def go_vault_speed_up(session):
     close_popup(session, "reviewPassphrasePopup")
+    ensure_vault(session)
     open_activity_row(session, session.data["vault_unconfirmed_txid"])
     session.gui.click("speedUpBannerPrimaryButton")
     session.gui.wait_for_property("speedUpOverlay", "opened", True)
@@ -739,9 +945,37 @@ def go_vault_speed_up(session):
     session.gui.wait_for_property("speedUpPassphrasePopup", "opened", True)
 
 
+def go_vault_speed_up_password_error(session):
+    gui = session.gui
+    if not visible(session, "speedUpPassphrasePopup"):
+        go_vault_speed_up(session)
+    gui.set_text("speedUpPassphraseField", "wrong password")
+    gui.wait_for_property("speedUpPassphraseConfirmButton", "enabled", True, timeout_ms=10000)
+    gui.click("speedUpPassphraseConfirmButton")
+    gui.wait_for_property("speedUpPassphraseErrorText", "visible", True, timeout_ms=15000)
+
+
 def leave_vault_speed_up(session):
     close_popup(session, "speedUpPassphrasePopup")
     leave_activity_details(session)
+
+
+def go_vault_change_password(session):
+    ensure_vault(session)
+    wallet_settings_row("walletPasswordRow", "walletPasswordSettingsPage")(session)
+
+
+def go_vault_change_password_error(session):
+    gui = session.gui
+    ensure_vault(session)
+    if not visible(session, "walletPasswordSettingsPage"):
+        wallet_settings_row("walletPasswordRow", "walletPasswordSettingsPage")(session)
+    gui.set_text("walletPasswordCurrentField", "wrong current password")
+    gui.set_text("walletPasswordNewField", "new tour password")
+    gui.set_text("walletPasswordConfirmField", "new tour password")
+    gui.wait_for_property("walletPasswordSaveButton", "enabled", True, timeout_ms=10000)
+    gui.click("walletPasswordSaveButton")
+    gui.wait_for_property("walletPasswordResultBanner", "shown", True, timeout_ms=30000)
 
 
 def leave_vault(session):
@@ -767,6 +1001,21 @@ def go_address_details(session):
     session.gui.wait_for_property("addressDetailsPopup", "opened", True)
 
 
+def go_address_note_edit(session):
+    gui = session.gui
+    if not visible(session, "addressDetailsPopup"):
+        go_address_details(session)
+    type_into(session, "addressDetailsNoteField", "Updated shop till note")
+    gui.wait_for_property("addressDetailsSaveNoteButton", "visible", True, timeout_ms=10000)
+
+
+def leave_address_note_edit(session):
+    if visible(session, "addressDetailsDiscardNoteButton"):
+        session.gui.click("addressDetailsDiscardNoteButton")
+    close_popup(session, "addressDetailsPopup")
+    reset_wallet_settings(session)
+
+
 def coins_menu(button, menu):
     def go(session):
         if not visible(session, "walletCoinsPage"):
@@ -781,6 +1030,64 @@ def go_coin_menu(session):
         wallet_settings_row("walletCoinsRow", "walletCoinsPage")(session)
     session.gui.context_click("coinSelectionItem_0")
     session.gui.wait_for_property("walletCoinContextMenu", "opened", True)
+
+
+def go_coin_locked(session):
+    gui = session.gui
+    if not visible(session, "walletCoinContextMenu"):
+        go_coin_menu(session)
+    click_menu_item(session, "walletCoinLockToggle")
+    gui.wait_for_property("coinSelectionItem_0", "locked", True, timeout_ms=15000)
+
+
+def leave_coin_locked(session):
+    gui = session.gui
+    if visible(session, "walletCoinsPage") and gui.get_property("coinSelectionItem_0", "locked"):
+        gui.context_click("coinSelectionItem_0")
+        gui.wait_for_property("walletCoinContextMenu", "opened", True)
+        click_menu_item(session, "walletCoinLockToggle")
+        gui.wait_for_property("coinSelectionItem_0", "locked", False, timeout_ms=15000)
+    reset_wallet_settings(session)
+
+
+def go_password_mismatch(session):
+    gui = session.gui
+    if not visible(session, "walletPasswordSettingsPage"):
+        wallet_settings_row("walletPasswordRow", "walletPasswordSettingsPage")(session)
+    gui.set_text("walletPasswordNewField", "first tour password")
+    gui.set_text("walletPasswordConfirmField", "different password")
+    gui.click("walletPasswordNewVisibilityToggle")
+    gui.settle()
+
+
+def go_sign_message_result(session):
+    gui = session.gui
+    if not visible(session, "signVerifyMessagePage"):
+        wallet_settings_row("walletSignVerifyMessageRow", "signVerifyMessagePage")(session)
+    type_into(session, "signMessageAddressField", session.data["legacy_address"])
+    type_into(session, "signMessageMessageField", "Verify Bitcoin Core App")
+    gui.wait_for_property("signMessageButton", "enabled", True, timeout_ms=15000)
+    gui.click("signMessageButton")
+    gui.wait_for_property("signMessageSignatureOutput", "visible", True, timeout_ms=30000)
+    session.data["signed_message_sig"] = gui.get_text("signMessageSignatureText")
+    gui.invoke("signMessageCopySignatureButton", "forceActiveFocus")
+    gui.settle()
+
+
+def go_verify_message_result(session):
+    gui = session.gui
+    if "signed_message_sig" not in session.data:
+        go_sign_message_result(session)
+    gui.click("verifyMessageTab")
+    gui.wait_for_property("verifyMessageAddressField", "visible", True, timeout_ms=10000)
+    type_into(session, "verifyMessageAddressField", session.data["legacy_address"])
+    type_into(session, "verifyMessageMessageField", "Verify Bitcoin Core App")
+    type_into(session, "verifyMessageSignatureField", session.data["signed_message_sig"])
+    gui.wait_for_property("verifyMessageButton", "enabled", True, timeout_ms=15000)
+    gui.click("verifyMessageButton")
+    gui.wait_for_property("verifyMessageResultBanner", "shown", True, timeout_ms=30000)
+    gui.invoke("verifyMessageResultBanner", "forceActiveFocus")
+    gui.settle()
 
 
 def go_descriptor_detail(session):
@@ -800,6 +1107,22 @@ def go_backup_watch_only(session):
     if not visible(session, "backupWalletPopup"):
         go_backup(session)
     session.gui.click("backupTypeWatchOnly")
+
+
+def go_backup_confirm(session):
+    gui = session.gui
+    close_popup(session, "backupWalletPopup")
+    open_settings(session, "wallet")
+    gui.wait_for_page("walletSettingsPage")
+    gui.set_text("walletSettingsBackupPathField", session.data["existing_backup_path"])
+    gui.click("walletBackupRow")
+    gui.wait_for_property("walletBackupOverwritePopup", "opened", True, timeout_ms=15000)
+
+
+def leave_backup_confirm(session):
+    if visible(session, "walletBackupOverwriteRejectButton"):
+        session.gui.click("walletBackupOverwriteRejectButton")
+    session.gui.wait_for_property("walletBackupOverwritePopup", "visible", False, timeout_ms=10000)
 
 
 # Add wallet
@@ -844,12 +1167,90 @@ def leave_wallet_created(session):
     select_wallet(session, "Everyday")
 
 
+def go_wallet_closed(session):
+    gui = session.gui
+    go_wallet_select(session)
+    gui.wait_for_property("walletSelectList", "moving", False)
+    gui.click("walletSelectActions_Vault")
+    gui.wait_for_property("walletSelectActionsMenu_Vault", "opened", True, timeout_ms=10000)
+    click_menu_item(session, "walletSelectClose_Vault")
+    gui.wait_for_property("walletCloseConfirmationPopup", "opened", True, timeout_ms=10000)
+    gui.click("walletCloseConfirmationConfirmButton")
+    wait_until(session, lambda: not visible(session, "walletCloseConfirmationPopup"), "the close confirmation to close")
+    wait_until(session, lambda: "Vault" not in session.rpc("listwallets"), "Vault wallet to close")
+    go_wallet_select(session)
+    gui.wait_for_property("walletSelectSection_closed", "visible", True, timeout_ms=15000)
+    gui.wait_for_property("walletSelectItem_Vault", "visible", True, timeout_ms=15000)
+
+
+def leave_wallet_closed(session):
+    gui = session.gui
+    def reopen():
+        if "Vault" in session.rpc("listwallets"):
+            return True
+        if visible(session, "walletLoadErrorPopupDismissButton"):
+            gui.click("walletLoadErrorPopupDismissButton")
+            wait_until(session, lambda: not visible(session, "walletLoadErrorPopup"), "load error alert to close", timeout=10)
+            time.sleep(0.3)
+            return False
+        if visible(session, "walletSelectItem_Vault") and gui.get_property("walletSelectItem_Vault", "enabled"):
+            gui.click("walletSelectItem_Vault")
+            gui.settle()
+        return "Vault" in session.rpc("listwallets")
+    wait_until(session, reopen, "Vault wallet to reopen", timeout=30)
+    close_popup(session, "walletSelectPopup")
+    if gui.get_property("walletBadge", "text") != "Everyday":
+        select_wallet(session, "Everyday")
+
+
 def go_watch_only_filled(session):
     gui = session.gui
     add_wallet_type("walletTypeViewOnly", "createWalletFormPage")(session)
     gui.set_text("createWalletNameInput", "Merchant watch-only")
     type_into(session, "watchOnlyXpubInput", session.data["merchant_descriptors"])
     gui.wait_for_property("watchOnlyImportRows", "visible", True, timeout_ms=30000)
+
+
+def go_watch_only_created(session):
+    gui = session.gui
+    if not visible(session, "createWalletFormPage"):
+        go_watch_only_filled(session)
+    gui.wait_for_property("createWalletFormCreateButton", "enabled", True, timeout_ms=30000)
+    gui.click("createWalletFormCreateButton")
+    gui.wait_for_page("walletCreationReadyPage", timeout_ms=60000)
+
+
+def leave_watch_only_created(session):
+    session.gui.click("createWalletReadyDoneButton")
+    session.gui.wait_for_property("walletBadge", "text", "Merchant watch-only", timeout_ms=30000)
+
+
+def go_watch_only_receive(session):
+    if session.gui.get_property("walletBadge", "text") != "Merchant watch-only":
+        select_wallet(session, "Merchant watch-only")
+    go_receive(session)
+
+
+def go_watch_only_unsigned_psbt(session):
+    gui = session.gui
+    if gui.get_property("walletBadge", "text") != "Merchant watch-only":
+        select_wallet(session, "Merchant watch-only")
+    wait_until(session, lambda: gui.get_property("walletBadge", "balanceSatoshi") > 0, "watch-only balance to load")
+    go_send(session)
+    reset_send_form(session)
+    gui.set_text("sendAddressInput", session.data["merchant_address"])
+    gui.set_text("sendAmountInput", "0.1")
+    gui.wait_for_property("sendReviewButton", "enabled", True, timeout_ms=30000)
+    gui.click("sendReviewButton")
+    gui.wait_for_property("transactionReviewPopup", "opened", True, timeout_ms=30000)
+    gui.wait_for_page("sendTransactionReviewPage")
+    gui.wait_for_property("sendTransactionReviewPage", "detailsReady", True, timeout_ms=30000)
+    gui.wait_for_property("sendTransactionReviewWarning", "visible", True, timeout_ms=15000)
+
+
+def leave_watch_only_unsigned_psbt(session):
+    close_popup(session, "transactionReviewPopup")
+    select_wallet(session, "Everyday")
 
 
 def import_wallet_file(path_key, page):
@@ -912,6 +1313,96 @@ def go_console_menu(session):
     session.gui.wait_for_property("consoleOutputMenu", "opened", True)
 
 
+def go_console_wallet_rpc(session):
+    gui = session.gui
+    if not visible(session, "rpcConsoleSettingsPage"):
+        settings_section("rpc-console", "rpcConsoleSettingsPage")(session)
+    gui.set_text("consoleInput", "")
+    gui.invoke("rpcConsole", "clearInputOrOutput")
+    gui.set_text("consoleInput", "getwalletinfo")
+    gui.invoke("rpcConsole", "submitCommand", ["getwalletinfo"])
+    gui.wait_for_property("rpcConsole", "executing", False, timeout_ms=30000)
+
+
+def display_picker(button, menu):
+    def go(session):
+        settings_section("display", "displaySettingsPage")(session)
+        session.gui.click(button)
+        session.gui.wait_for_property(menu, "opened", True, timeout_ms=10000)
+    return go
+
+
+def go_transaction_urls(session):
+    gui = session.gui
+    settings_section("display", "displaySettingsPage")(session)
+    gui.click("displayTransactionUrlsRow")
+    gui.wait_for_property("thirdPartyTransactionUrlsInput", "visible", True, timeout_ms=10000)
+    gui.set_text("thirdPartyTransactionUrlsInput", "https://example.com/tx/%s")
+    gui.invoke("thirdPartyTransactionUrlsInput", "accepted")
+    gui.settle()
+    session.data["transaction_urls_configured"] = True
+
+
+def go_transaction_explorer_link(session):
+    gui = session.gui
+    if not session.data.get("transaction_urls_configured"):
+        go_transaction_urls(session)
+        reset_settings_section("display")(session)
+    open_activity_row(session, "Salary")
+    gui.click("transactionDetailMoreButton")
+    gui.wait_for_property("transactionDetailMoreMenu", "opened", True, timeout_ms=10000)
+    gui.wait_for_property("transactionExplorerLink_0", "visible", True, timeout_ms=15000)
+    gui.wait_for_property("transactionExplorerLink_0", "enabled", True, timeout_ms=15000)
+    gui.click("transactionExplorerLink_0")
+    gui.wait_for_property("transactionExternalLinkPopup", "opened", True, timeout_ms=10000)
+
+
+def leave_transaction_explorer_link(session):
+    gui = session.gui
+    close_popup(session, "transactionExternalLinkPopup")
+    leave_activity_details(session)
+    settings_section("display", "displaySettingsPage")(session)
+    gui.click("displayTransactionUrlsRow")
+    gui.wait_for_property("thirdPartyTransactionUrlsInput", "visible", True, timeout_ms=10000)
+    gui.set_text("thirdPartyTransactionUrlsInput", "")
+    gui.invoke("thirdPartyTransactionUrlsInput", "accepted")
+    gui.settle()
+    session.data["transaction_urls_configured"] = False
+    reset_settings_section("display")(session)
+    close_settings(session)
+
+
+def go_network_traffic_range(session):
+    gui = session.gui
+    if not visible(session, "networkTrafficSettingsPage"):
+        settings_section("network-traffic", "networkTrafficSettingsPage")(session)
+    gui.click("networkTrafficRangePickerOption_1")
+    gui.wait_for_property("networkTrafficRangePicker", "currentIndex", 1, timeout_ms=10000)
+
+
+def leave_network_traffic_range(session):
+    if visible(session, "networkTrafficSettingsPage"):
+        session.gui.click("networkTrafficRangePickerOption_0")
+        session.gui.wait_for_property("networkTrafficRangePicker", "currentIndex", 0, timeout_ms=10000)
+
+
+def go_effective_settings_dirty(session):
+    gui = session.gui
+    if not visible(session, "mempoolSummarySection"):
+        settings_section("mempool", "mempoolSummarySection")(session)
+    gui.wait_for_property("maxmempoolSettingInput", "enabled", True, timeout_ms=10000)
+    gui.set_text("maxmempoolSettingInput", "350")
+    gui.wait_for_property("settingsView", "navigation.editor.inputPending", False, timeout_ms=30000)
+    gui.wait_for_property("settingsDiscardBatchButton", "enabled", True, timeout_ms=15000)
+
+
+def leave_effective_settings_dirty(session):
+    gui = session.gui
+    if visible(session, "settingsDiscardBatchButton") and gui.get_property("settingsDiscardBatchButton", "enabled"):
+        gui.click("settingsDiscardBatchButton")
+        gui.wait_for_property("settingsDiscardBatchButton", "enabled", False, timeout_ms=15000)
+
+
 def debug_log_menu(button, menu):
     def go(session):
         settings_section("debug-log", "debugLogView")(session)
@@ -966,6 +1457,10 @@ WALLET = [
          ("peerDirectionFilterMenu",), leave=closes("peerDirectionFilterMenu")),
     Stop("peer-row-menu", "node", "A peer's actions", go_peer_row_menu, ("peerRowActionsMenu",), leave=closes("peerRowActionsMenu")),
     Stop("peer-details", "node", "Peer details", go_peer_details, ("peerDetails",)),
+    Stop("peer-relay", "node", "Peer relay data", go_peer_section(1, "peerBlocksSection"),
+         ("peerBlocksSection", "peerAddressesSection")),
+    Stop("peer-traffic", "node", "Peer network traffic", go_peer_section(2, "peerNetworkTrafficTable"),
+         ("peerNetworkTrafficTable",), leave=leave_peer_sections),
     Stop("peer-actions", "node", "Peer actions", go_peer_actions, ("peerActionsMenu",), leave=closes("peerActionsMenu")),
     Stop("disconnect-peer", "node", "Disconnect a peer", go_peer_disconnect, ("disconnectConfirmationPopup",),
          leave=closes("disconnectConfirmationPopup")),
@@ -1013,36 +1508,58 @@ WALLET = [
     Stop("request-saved", "wallet", "Saved payment request", go_request_saved, ("paymentRequestModal",)),
     Stop("request-menu", "wallet", "Payment request options", go_request_menu, ("paymentRequestMoreMenu",)),
     Stop("request-qr-menu", "wallet", "QR code actions", go_request_qr_menu, ("savedRequestQrContextMenu",),
-         leave=closes("savedRequestQrContextMenu", "paymentRequestModal")),
+         leave=closes("savedRequestQrContextMenu")),
+    Stop("request-unsaved-close", "wallet", "Discard unsaved request edits", go_request_unsaved_close,
+         ("paymentRequestModal/receiveDiscardCloseButton",), leave=leave_request_unsaved_close),
     Stop("request-in-activity", "wallet", "A saved request in Activity", go_request_in_activity, ("activityListView",)),
-    Stop("request-row-menu", "wallet", "A saved request's actions", go_request_row_menu, ("activityRequestContextMenu",),
-         leave=lambda s: (close_popup(s, "activityRequestContextMenu"), clear_activity_search(s))),
+    Stop("request-row-menu", "wallet", "A saved request's actions", go_request_row_menu, ("activityRequestContextMenu",)),
+    Stop("request-delete-confirm", "wallet", "Delete a payment request", go_request_delete_confirm,
+         ("activityDeletePaymentRequestConfirmation",), leave=leave_request_delete_confirm),
     Stop("send", "wallet", "Send", go_send, ("sendPage",)),
     Stop("send-options", "wallet", "Send options", go_send_options, ("sendOptionsPopup",), leave=closes("sendOptionsPopup")),
-    Stop("payment-uri", "wallet", "Open a payment request", go_uri_import, ("sendUriImportPopup",), leave=closes("sendUriImportPopup")),
+    Stop("payment-uri", "wallet", "Open a payment request", go_uri_import, ("sendUriImportPopup",)),
+    Stop("payment-uri-applied", "wallet", "Payment request applied to Send", go_uri_applied, ("sendPaymentRequestSection",),
+         leave=reset_send_form),
+    Stop("send-validation-error", "wallet", "Send validation errors", go_send_validation_error, ("sendPage",),
+         leave=reset_send_form),
+    Stop("send-multi-recipient", "wallet", "Send to multiple recipients", go_send_multi_recipient, ("sendRecipientCard_1",),
+         leave=reset_send_form),
+    Stop("send-use-maximum", "wallet", "Send using maximum amount", go_send_use_maximum, ("sendPage",)),
+    Stop("send-sweep-alert", "wallet", "Confirm sending all funds", go_send_sweep_alert, ("sendReviewSweepAlert",),
+         leave=leave_send_sweep_alert),
     Stop("send-filled", "wallet", "Send with a recipient", go_send_filled, ("sendPage",)),
     Stop("custom-fee", "wallet", "A custom fee", go_custom_fee, ("feeSelectionCustomRateRow",), leave=leave_custom_fee),
     Stop("coin-selection", "wallet", "Coin selection", go_coin_selection, ("coinSelectionPopup",), leave=leave_coin_selection),
     Stop("send-review", "wallet", "Review a payment", go_send_review, ("sendTransactionReviewPage",)),
     Stop("send-complete", "wallet", "Payment sent", go_send_complete, ("sendCompletePage",), leave=leave_send_complete),
     Stop("psbt-review", "wallet", "Review an imported PSBT with a data output", import_psbt("psbt_path"),
-         ("sendTransactionReviewPage",), leave=closes("transactionReviewPopup")),
+         ("sendTransactionReviewPage",)),
+    Stop("psbt-save-confirm", "wallet", "Replace an existing PSBT file", go_psbt_save_confirm, ("psbtExportOverwritePopup",),
+         leave=leave_psbt_save_confirm),
+    Stop("psbt-sign-only", "wallet", "PSBT signed and ready to broadcast", go_psbt_sign_only,
+         ("sendTransactionReviewReadyPill",), leave=closes("transactionReviewPopup")),
+    Stop("psbt-broadcast", "wallet", "Imported PSBT broadcast", go_psbt_broadcast, ("sendCompletePage",),
+         leave=leave_send_complete),
     Stop("psbt-unsupported", "wallet", "A file that is not a PSBT", import_psbt("bad_psbt_path", "unsupportedPsbtPopup"),
          ("unsupportedPsbtPopup",), leave=closes("unsupportedPsbtPopup")),
     Stop("psbt-known", "wallet", "A PSBT the wallet already has", import_psbt("known_psbt_path", "knownPsbtTxPopup"),
          ("knownPsbtTxPopup",), leave=closes("knownPsbtTxPopup")),
     # Encrypted wallet
     Stop("send-password", "encrypted-wallet", "Password to send", go_vault_review, ("reviewPassphrasePopup",)),
-    Stop("speed-up-password", "encrypted-wallet", "Password to speed up", go_vault_speed_up, ("speedUpPassphrasePopup",),
-         leave=leave_vault_speed_up),
-    Stop("change-password", "encrypted-wallet", "Change the wallet password",
-         wallet_settings_row("walletPasswordRow", "walletPasswordSettingsPage"), ("walletPasswordSettingsPage",), leave=leave_vault),
+    Stop("speed-up-password", "encrypted-wallet", "Password to speed up", go_vault_speed_up, ("speedUpPassphrasePopup",)),
+    Stop("speed-up-password-error", "encrypted-wallet", "Wrong wallet password", go_vault_speed_up_password_error,
+         ("speedUpPassphraseErrorText",), leave=leave_vault_speed_up),
+    Stop("change-password", "encrypted-wallet", "Change the wallet password", go_vault_change_password,
+         ("walletPasswordSettingsPage",)),
+    Stop("change-password-error", "encrypted-wallet", "Wrong current wallet password", go_vault_change_password_error,
+         ("walletPasswordResultBanner",), leave=leave_vault),
     # Wallet settings
     Stop("overview", "wallet-settings", "Wallet settings", settings_section("wallet", "walletSettingsPage"), ("walletSettingsPage",)),
     Stop("addresses", "wallet-settings", "Addresses", wallet_settings_row("walletAddressesRow", "addressListPage"),
          ("addressListPage",)),
-    Stop("address-details", "wallet-settings", "One address", go_address_details, ("addressDetailsPopup",),
-         leave=lambda s: (close_popup(s, "addressDetailsPopup"), reset_wallet_settings(s))),
+    Stop("address-details", "wallet-settings", "One address", go_address_details, ("addressDetailsPopup",)),
+    Stop("address-note-edit", "wallet-settings", "Edit an address note", go_address_note_edit,
+         ("addressDetailsSaveNoteButton",), leave=leave_address_note_edit),
     Stop("coins", "wallet-settings", "Coins", wallet_settings_row("walletCoinsRow", "walletCoinsPage"), ("walletCoinsPage",)),
     Stop("coins-sort", "wallet-settings", "Sort coins", coins_menu("coinBrowserSortButton", "coinBrowserSortMenu"),
          ("coinBrowserSortMenu",), leave=closes("coinBrowserSortMenu")),
@@ -1050,27 +1567,40 @@ WALLET = [
          ("coinBrowserGroupMenu",), leave=closes("coinBrowserGroupMenu")),
     Stop("coins-filter", "wallet-settings", "Filter coins", coins_menu("coinBrowserFilterButton", "coinBrowserFilterMenu"),
          ("coinBrowserFilterMenu",), leave=closes("coinBrowserFilterMenu")),
-    Stop("coin-menu", "wallet-settings", "A coin's actions", go_coin_menu, ("walletCoinContextMenu",),
-         leave=lambda s: (close_popup(s, "walletCoinContextMenu"), reset_wallet_settings(s))),
+    Stop("coin-menu", "wallet-settings", "A coin's actions", go_coin_menu, ("walletCoinContextMenu",)),
+    Stop("coin-locked", "wallet-settings", "A locked coin", go_coin_locked, ("walletCoinsPage",), leave=leave_coin_locked),
     Stop("password", "wallet-settings", "Set a wallet password",
-         wallet_settings_row("walletPasswordRow", "walletPasswordSettingsPage"), ("walletPasswordSettingsPage",),
-         leave=reset_wallet_settings),
+         wallet_settings_row("walletPasswordRow", "walletPasswordSettingsPage"), ("walletPasswordSettingsPage",)),
+    Stop("password-visible", "wallet-settings", "Password visibility and mismatch", go_password_mismatch,
+         ("walletPasswordSettingsPage",), leave=reset_wallet_settings),
     Stop("descriptors", "wallet-settings", "Descriptors",
          wallet_settings_row("walletDescriptorsRow", "walletDescriptorsPage"), ("walletDescriptorsPage",), leave=reset_wallet_settings),
     Stop("descriptor-detail", "wallet-settings", "One descriptor", go_descriptor_detail, ("walletDescriptorDetailPage",),
          leave=reset_wallet_settings),
     Stop("sign-verify", "wallet-settings", "Sign and verify a message",
-         wallet_settings_row("walletSignVerifyMessageRow", "signVerifyMessagePage"), ("signVerifyMessagePage",),
-         leave=reset_wallet_settings),
+         wallet_settings_row("walletSignVerifyMessageRow", "signVerifyMessagePage"), ("signVerifyMessagePage",)),
+    Stop("sign-message-result", "wallet-settings", "Message signed", go_sign_message_result,
+         ("signMessageSignatureOutput",)),
+    Stop("verify-message-result", "wallet-settings", "Message signature verified", go_verify_message_result,
+         ("verifyMessageResultBanner",), leave=reset_wallet_settings),
     Stop("backup", "wallet-settings", "Back up the wallet", go_backup, ("backupWalletPopup",)),
     Stop("backup-watch-only", "wallet-settings", "Save a watch-only copy", go_backup_watch_only, ("backupWalletPopup",),
          leave=closes("backupWalletPopup")),
+    Stop("backup-confirm", "wallet-settings", "Replace an existing wallet backup", go_backup_confirm,
+         ("walletBackupOverwritePopup",), leave=leave_backup_confirm),
     # Add wallet
     Stop("type", "add-wallet", "Choose a wallet type", go_add_wallet, ("walletCreationTypePage",), leave=leave_add_wallet),
     Stop("create", "add-wallet", "Create a wallet", go_create_wallet_filled, ("createWalletFormPage",)),
     Stop("created", "add-wallet", "Wallet created", go_wallet_created, ("walletCreationReadyPage",), leave=leave_wallet_created),
+    Stop("wallet-closed", "wallet", "A closed wallet in the selector", go_wallet_closed,
+         ("walletSelectSection_closed", "walletSelectItem_Vault"), leave=leave_wallet_closed),
     Stop("watch-only", "add-wallet", "Import a watch-only wallet from descriptors", go_watch_only_filled,
-         ("createWalletFormPage",), leave=leave_add_wallet),
+         ("createWalletFormPage",)),
+    Stop("watch-only-created", "add-wallet", "Watch-only wallet created", go_watch_only_created,
+         ("walletCreationReadyPage",), leave=leave_watch_only_created),
+    Stop("receive", "watch-only", "Receive in a watch-only wallet", go_watch_only_receive, ("receivePage",)),
+    Stop("unsigned-psbt", "watch-only", "Unsigned PSBT from a watch-only wallet", go_watch_only_unsigned_psbt,
+         ("sendTransactionReviewPage", "sendTransactionReviewWarning"), leave=leave_watch_only_unsigned_psbt),
     Stop("external-signer", "add-wallet", "Set up an external signer",
          add_wallet_type("walletTypeExternalSigner", "externalSignerSetupPage"), ("externalSignerSetupPage",),
          leave=leave_add_wallet),
@@ -1082,6 +1612,16 @@ WALLET = [
     Stop("external-signer", "settings", "External signer", settings_section("external-signer", "externalSignerSettingsPage"),
          ("externalSignerSettingsPage",)),
     Stop("display", "settings", "Display", settings_section("display", "displaySettingsPage"), ("displaySettingsPage",)),
+    Stop("display-block-status-size", "settings", "Block status size options",
+         display_picker("displayBlockStatusSizePickerButton", "displayBlockStatusSizePickerMenu"),
+         ("displayBlockStatusSizePickerMenu",), leave=closes("displayBlockStatusSizePickerMenu")),
+    Stop("display-money-font", "settings", "Money font options",
+         display_picker("displayMoneyFontPickerButton", "displayMoneyFontPickerMenu"),
+         ("displayMoneyFontPickerMenu",), leave=closes("displayMoneyFontPickerMenu")),
+    Stop("transaction-urls", "settings", "Third-party transaction URLs", go_transaction_urls,
+         ("thirdPartyTransactionUrlsInput",), leave=reset_settings_section("display")),
+    Stop("transaction-explorer-link", "wallet", "Open a transaction in a block explorer", go_transaction_explorer_link,
+         ("transactionExternalLinkPopup",), leave=leave_transaction_explorer_link),
     Stop("language", "settings", "Language", settings_subpage("display", "displaySettingsPage", "displayLanguageRow",
          "settingsLanguagePage"), ("settingsLanguagePage",), leave=reset_settings_section("display")),
     Stop("sats", "settings", "Amounts in satoshis", SATS_GO, ("activityListView",), leave=SATS_LEAVE),
@@ -1093,13 +1633,18 @@ WALLET = [
          ("connectionSettingsPage",)),
     Stop("network-traffic", "settings", "Network traffic", settings_section("network-traffic", "networkTrafficSettingsPage"),
          ("networkTrafficSettingsPage",)),
+    Stop("network-traffic-range", "settings", "Network traffic over 1 hour", go_network_traffic_range,
+         ("networkTrafficSettingsPage",), leave=leave_network_traffic_range),
     Stop("mempool", "settings", "Mempool information", settings_section("mempool", "mempoolSummarySection"),
          ("mempoolSummarySection",)),
+    Stop("effective-settings-dirty", "settings", "Unsaved node setting edits", go_effective_settings_dirty,
+         ("settingsDiscardBatchButton",), leave=leave_effective_settings_dirty),
     Stop("rpc-console", "settings", "RPC console", go_console_with_output, ("rpcConsoleSettingsPage",)),
     Stop("console-autocomplete", "settings", "Console suggestions", go_console_autocomplete, ("consoleAutocompletePopup",),
          leave=leave_console_autocomplete),
     Stop("console-menu", "settings", "Console output actions", go_console_menu, ("consoleOutputMenu",),
          leave=closes("consoleOutputMenu")),
+    Stop("console-wallet-rpc", "settings", "Wallet RPC in the console", go_console_wallet_rpc, ("rpcConsoleSettingsPage",)),
     Stop("debug-log", "settings", "Debug log", settings_section("debug-log", "debugLogView"), ("debugLogView",)),
     Stop("debug-log-filter", "settings", "Filter the debug log", debug_log_menu("debugLogFilterButton", "debugLogFilterMenu"),
          ("debugLogFilterMenu",), leave=closes("debugLogFilterMenu")),
@@ -1226,6 +1771,45 @@ STARTUP_ERROR = [
 ]
 
 
+# --- A fatal error during shutdown -------------------------------------------
+
+def build_fatal_error(session):
+    from qml_wallet_test_lib import wait_for_rpc
+    session.launch()
+    wait_for_rpc(session.harness.gui_rpc_port)
+    session.gui.wait_for_page("nodeRunner", timeout_ms=30000)
+    session.resize()
+    session.gui.close_window()
+    session.gui.wait_for_page("shutdownPage", timeout_ms=15000)
+    session.gui.wait_for_property("nodeFatalErrorPopup", "opened", True, timeout_ms=15000)
+
+
+def go_fatal_diagnostics(session):
+    session.gui.click("nodeFatalDetailsButton")
+    session.gui.wait_for_property("nodeFatalCompleteDiagnostics", "visible", True, timeout_ms=10000)
+
+
+def leave_fatal_error(session):
+    if not visible(session, "nodeFatalShutdownButton"):
+        return
+    try:
+        session.gui.click("nodeFatalShutdownButton")
+    except ConnectionError:
+        # Immediate process exit can close the test bridge before its reply.
+        pass
+    except QmlDriverError as err:
+        if "Connection closed by test bridge" not in str(err):
+            raise
+
+
+FATAL_ERROR = [
+    Stop("fatal-error", "fatal-error", "Fatal node error during shutdown", nothing,
+         ("shutdownPage", "nodeFatalErrorPopup"), expected_warnings=("",)),
+    Stop("fatal-error-diagnostics", "fatal-error", "Fatal error diagnostics", go_fatal_diagnostics,
+         ("nodeFatalCompleteDiagnostics",), leave=leave_fatal_error, expected_warnings=("",), ends_process=True),
+]
+
+
 # --- An external signer -------------------------------------------------------
 
 def build_signer(session):
@@ -1260,12 +1844,57 @@ def go_signer_created(session):
     session.gui.wait_for_page("externalWalletCreatedPage", timeout_ms=30000)
 
 
+def leave_signer_created(session):
+    from interface_qml_external_signer import EXPECTED_SIGNER_NAME
+    session.gui.click("externalWalletCreatedDoneButton")
+    session.gui.wait_for_property("walletBadge", "text", EXPECTED_SIGNER_NAME, timeout_ms=30000)
+
+
+def go_signer_send_review(session):
+    from interface_qml_external_signer import EXPECTED_SIGNER_NAME, setup_mock_wallet
+    gui = session.gui
+    if EXPECTED_SIGNER_NAME not in session.rpc("listwallets"):
+        go_signer_form(session)
+        go_signer_created(session)
+        leave_signer_created(session)
+    if "mock" not in session.rpc("listwallets"):
+        setup_mock_wallet(session.harness.gui_rpc_port)
+    select_wallet(session, EXPECTED_SIGNER_NAME)
+    if gui.get_property("walletBadge", "balanceSatoshi") == 0:
+        address = session.rpc("getnewaddress", ["", "bech32m"], wallet=EXPECTED_SIGNER_NAME)
+        session.rpc("generatetoaddress", [101, address])
+        wait_until(session, lambda: gui.get_property("walletBadge", "balanceSatoshi") > 0, "signer wallet balance")
+    go_send(session)
+    reset_send_form(session)
+    gui.set_text("sendAddressInput", "bcrt1qdavt4j2sd7dlhqsavtnfxvzppw6k7qy97tmnu9")
+    gui.set_text("sendAmountInput", "0.5")
+    gui.wait_for_property("sendReviewButton", "enabled", True, timeout_ms=30000)
+    gui.click("sendReviewButton")
+    gui.wait_for_property("transactionReviewPopup", "opened", True, timeout_ms=30000)
+    gui.wait_for_page("sendTransactionReviewPage")
+    gui.wait_for_property("sendTransactionReviewPage", "detailsReady", True, timeout_ms=30000)
+    gui.wait_for_property("sendTransactionReviewSignerButton", "visible", True, timeout_ms=15000)
+
+
+def go_signer_send_approved(session):
+    gui = session.gui
+    if not visible(session, "sendTransactionReviewSignerButton"):
+        go_signer_send_review(session)
+    gui.wait_for_property("sendTransactionReviewSignerButton", "enabled", True, timeout_ms=15000)
+    gui.click("sendTransactionReviewSignerButton")
+    gui.wait_for_property("sendTransactionReviewController", "signerApprovalState", 2, timeout_ms=30000)
+
+
 SIGNER = [
     Stop("device-found", "external-signer", "Signer device found", settings_section("external-signer", "externalSignerSettingsPage"),
          ("externalSignerDeviceRowValue",)),
     Stop("wallet-form", "external-signer", "Name an external signer wallet", go_signer_form, ("externalSignerWalletFormPage",)),
     Stop("wallet-created", "external-signer", "External signer wallet created", go_signer_created, ("externalWalletCreatedPage",),
-         leave=lambda s: s.gui.click("externalWalletCreatedDoneButton")),
+         leave=leave_signer_created),
+    Stop("send-review", "external-signer", "Approve a payment on an external signer", go_signer_send_review,
+         ("sendTransactionReviewPage", "sendTransactionReviewSignerButton")),
+    Stop("send-approved", "external-signer", "Payment approved on external signer", go_signer_send_approved,
+         ("sendTransactionReviewSignerStatus",), leave=closes("transactionReviewPopup")),
 ]
 
 
@@ -1335,6 +1964,8 @@ SCENES = [
           gui_args=("-disablewallet", "-prune=550"), appearance="seeded"),
     Scene("startup-error", "A startup that fails", build_startup_error, build_startup_error, STARTUP_ERROR,
           gui_args=("-disablewallet",), appearance="seeded", window="", exits_with_error=True),
+    Scene("fatal-error", "A fatal error during shutdown", build_fatal_error, build_fatal_error, FATAL_ERROR,
+          gui_args=("-disablewallet", "-test-fatal-exception=shutdown"), appearance="seeded", exits_with_error=True),
     Scene("external-signer", "An external signer device", build_signer, restart_signer, SIGNER),
     Scene("legacy-wallet", "A legacy wallet backup to migrate", build_legacy, restart_wallet_shell, LEGACY,
           requires=lambda: None if legacy_daemon() else "needs BITCOIND_LEGACY or the official v28 bitcoind"),
