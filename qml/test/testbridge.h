@@ -47,6 +47,9 @@
 ///     Right-clicks the object, or a list row (and a named child of it), to open its context menu.
 ///   {"cmd": "truncated_texts"}
 ///     Lists visible text items in shown windows whose text is cut off.
+///   {"cmd": "layout_issues"}
+///     Audits visible text items for un-elided clipping, container overflow, and
+///     same-layer text overlap.
 ///   {"cmd": "show_runtime_dialog", "message": "<text>", "style": <uint>, "question": <bool>}
 ///   {"cmd": "answer_runtime_dialog", "button": <uint>}
 ///   {"cmd": "list_objects"}
@@ -116,6 +119,7 @@ private:
     QByteArray cmdSetClipboardText(const QString& text);
     QByteArray cmdTextLocations(const QString& text);
     QByteArray cmdTruncatedTexts();
+    QByteArray cmdLayoutIssues();
     QByteArray cmdContextClick(const QString& object_name, int row_index, const QString& child_object_name);
 
     /// Build a JSON error response.

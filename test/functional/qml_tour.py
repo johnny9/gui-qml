@@ -81,6 +81,7 @@ class StopResult:
     error: str = ""
     warnings: list = field(default_factory=list)
     truncated: list = field(default_factory=list)
+    layout_issues: list = field(default_factory=list)
     image_stats: dict = field(default_factory=dict)
     failure_image: str = ""
     seconds: float = 0.0
@@ -220,6 +221,7 @@ def screenshot(session, stop, index, result):
     result.image = f"{session.variant.name}/{image_name}"
     result.image_stats = {key: shot[key] for key in ("width", "height", "sampledColors", "dominantFraction")}
     result.truncated = [text for text in gui.truncated_texts() if not stop.allows_truncation(text)]
+    result.layout_issues = [issue for issue in gui.layout_issues() if not stop.allows_layout_issue(issue)]
     return shot
 
 
@@ -363,6 +365,7 @@ def write_report(out_dir, runs):
             "stops": [{
                 "scene": r.scene, "area": r.stop.area, "id": r.stop.id, "title": r.stop.title, "status": r.status,
                 "image": r.image, "error": r.error, "warnings": r.warnings, "truncated": r.truncated,
+                "layoutIssues": r.layout_issues,
                 "imageStats": r.image_stats, "failureImage": r.failure_image, "seconds": r.seconds,
             } for r in results],
         })
@@ -395,6 +398,8 @@ def write_report(out_dir, runs):
                 notes += f"<div class='error'><a href='{html.escape(stop['failureImage'])}'>where it failed</a></div>"
             if stop["truncated"]:
                 notes += f"<div class='note'>{len(stop['truncated'])} cut-off text(s)</div>"
+            if stop["layoutIssues"]:
+                notes += f"<div class='note'>{len(stop['layoutIssues'])} layout issue(s)</div>"
             parts.append(f"<figure class='{stop['status']}'>{image}<figcaption><b>{html.escape(stop['title'])}</b>"
                          f"<br><code>{html.escape(stop['area'])}/{html.escape(stop['id'])}</code>{notes}</figcaption></figure>")
         if area is not None:
@@ -437,8 +442,9 @@ def main():
     failed = [(name, s) for name, s in stops if s["status"] == "failed"]
     skipped = [(name, s) for name, s in stops if s["status"] == "skipped"]
     truncated = sum(len(s["truncated"]) for _, s in stops)
+    layout_issues = sum(len(s["layoutIssues"]) for _, s in stops)
     print(f"Tour: {len(stops) - len(failed) - len(skipped)} of {len(stops)} stops passed, {len(skipped)} skipped, "
-          f"{truncated} cut-off text(s) listed for review.")
+          f"{truncated} cut-off text(s) and {layout_issues} layout issue(s) listed for review.")
     print(f"Report: {options.out / 'index.html'}")
     for name, stop in skipped:
         print(f"  SKIPPED {name} {stop['area']}/{stop['id']}: {stop['error']}")

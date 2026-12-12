@@ -342,6 +342,13 @@ class QmlDriver:
             raise QmlDriverError(f"truncated_texts() failed: {resp['error']}")
         return resp["texts"]
 
+    def layout_issues(self):
+        """Return visible text clipping, container overflow, and same-layer overlap findings."""
+        resp = self._send({"cmd": "layout_issues"})
+        if "error" in resp:
+            raise QmlDriverError(f"layout_issues() failed: {resp['error']}")
+        return resp["issues"]
+
     def show_runtime_dialog(self, message, style, question=False):
         """Open a NodeRuntimeDialog through the test automation bridge."""
         resp = self._send(

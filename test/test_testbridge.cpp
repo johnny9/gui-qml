@@ -3,12 +3,14 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/test/testbridge.h>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QAbstractListModel>
 #include <QLocalSocket>
 #include <QQuickItem>
+#include <QQuickWindow>
 #include <QPointer>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -280,6 +282,209 @@ private Q_SLOTS:
         client.disconnectFromServer();
         // Destroy the fixture iteratively too, independently of traversal.
         while (!chain.empty()) chain.pop_back();
+    }
+    void layoutIssuesDetectsClippingOverflowAndSameLayerOverlap()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        {
+            QFile tooltip_qml{directory.filePath(QStringLiteral("Tooltip.qml"))};
+            QVERIFY(tooltip_qml.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            tooltip_qml.write(R"QML(
+                import QtQuick 2.15
+                Item {
+                    property alias text: label.text
+                    implicitWidth: 140
+                    implicitHeight: 32
+                    Text {
+                        id: label
+                        objectName: "tooltipLabel"
+                        anchors.centerIn: parent
+                        font.pixelSize: 14
+                    }
+                }
+            )QML");
+        }
+        {
+            QFile main_qml{directory.filePath(QStringLiteral("Main.qml"))};
+            QVERIFY(main_qml.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            main_qml.write(R"QML(
+                import QtQuick 2.15
+                import QtQuick.Controls 2.15
+                ApplicationWindow {
+                    id: win
+                    width: 480
+                    height: 400
+                    visible: true
+
+                    Text {
+                        objectName: "cleanLabel"
+                        x: 16; y: 16; width: 200; height: 24
+                        text: "Clean"
+                        font.pixelSize: 14
+                    }
+                    Text {
+                        objectName: "clippedLabel"
+                        x: 16; y: 50; width: 30; height: 24
+                        text: "Unelided horizontal overflow text"
+                        font.pixelSize: 14
+                    }
+                    Text {
+                        objectName: "verticalClippedLabel"
+                        x: 16; y: 84; width: 200; height: 10
+                        text: "Tall"
+                        font.pixelSize: 24
+                    }
+                    Text {
+                        objectName: "elidedLabel"
+                        x: 16; y: 120; width: 30; height: 24
+                        elide: Text.ElideRight
+                        text: "Elided text belongs to truncated_texts"
+                        font.pixelSize: 14
+                    }
+                    ItemDelegate {
+                        objectName: "paddedDelegate"
+                        x: 240; y: 84; width: 220; height: 36
+                        topPadding: 12; bottomPadding: 12
+                        contentItem: Text {
+                            objectName: "paddedLabel"
+                            text: "Padded"
+                            verticalAlignment: Text.AlignVCenter
+                            font.pixelSize: 16
+                        }
+                    }
+                    ItemDelegate {
+                        objectName: "overflowDelegate"
+                        x: 16; y: 154; width: 200; height: 20
+                        padding: 0
+                        contentItem: Item {
+                            Text {
+                                objectName: "overflowText"
+                                x: 0; y: 16; width: 180; height: 20
+                                text: "Overflow"
+                                font.pixelSize: 14
+                            }
+                        }
+                    }
+                    Text {
+                        objectName: "overlapA"
+                        x: 240; y: 154; width: 200; height: 24
+                        text: "Row A"
+                        font.pixelSize: 14
+                    }
+                    Text {
+                        objectName: "overlapB"
+                        x: 240; y: 160; width: 200; height: 24
+                        text: "Row B"
+                        font.pixelSize: 14
+                    }
+                    Flickable {
+                        x: 16; y: 240; width: 200; height: 40
+                        contentWidth: 200; contentHeight: 600
+                        clip: true
+                        Text {
+                            objectName: "offscreenLabel"
+                            x: 0; y: 500; width: 20; height: 10
+                            text: "Scrolled far outside viewport"
+                            font.pixelSize: 20
+                        }
+                    }
+                    Button {
+                        objectName: "tooltipTrigger"
+                        x: 240; y: 16; width: 36; height: 24
+                        Tooltip {
+                            objectName: "floatingTooltip"
+                            x: -224; y: 0
+                            text: "Hint"
+                        }
+                    }
+                    Popup {
+                        objectName: "layerPopup"
+                        x: 10; y: 10; width: 220; height: 60
+                        visible: true
+                        contentItem: Text {
+                            objectName: "popupLabel"
+                            width: 200; height: 24
+                            text: "Popup"
+                            font.pixelSize: 14
+                        }
+                    }
+                }
+            )QML");
+        }
+        QQmlApplicationEngine engine;
+        engine.load(QUrl::fromLocalFile(directory.filePath(QStringLiteral("Main.qml"))));
+        QCOMPARE(engine.rootObjects().size(), 1);
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().front());
+        QVERIFY(window != nullptr);
+        QTRY_VERIFY(window->isVisible());
+        QCoreApplication::processEvents();
+
+        TestBridge bridge{&engine, directory.filePath("bridge.sock")};
+        QLocalSocket client;
+        client.connectToServer(directory.filePath("bridge.sock"));
+        QVERIFY(client.waitForConnected(1000));
+
+        const auto call = [&](const QByteArray& cmd) -> QJsonObject {
+            client.write(cmd + '\n');
+            client.flush();
+            if (!QTest::qWaitFor([&] { return client.canReadLine(); }, 2000)) {
+                QTest::qFail("Bridge layout_issues request did not return", __FILE__, __LINE__);
+                return {};
+            }
+            return QJsonDocument::fromJson(client.readLine()).object();
+        };
+
+        const auto resp = call(R"({"cmd":"layout_issues"})");
+        QVERIFY(resp.value("ok").toBool());
+        const auto issues = resp.value("issues").toArray();
+
+        bool saw_horizontal_clip{false};
+        bool saw_vertical_clip{false};
+        bool saw_container_overflow{false};
+        bool saw_overlap{false};
+        for (const auto entry : issues) {
+            const auto obj = entry.toObject();
+            const QString kind = obj.value("kind").toString();
+            const QString loc = obj.value("location").toString();
+            const QString other = obj.value("otherLocation").toString();
+            // Guards: clean, elided, control-padded, off-screen, popup, and tooltip text must not fire.
+            QVERIFY2(loc != QLatin1String("cleanLabel") && other != QLatin1String("cleanLabel"),
+                     qPrintable(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
+            QVERIFY2(loc != QLatin1String("elidedLabel"),
+                     qPrintable(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
+            QVERIFY2(loc != QLatin1String("paddedLabel"),
+                     qPrintable(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
+            QVERIFY2(loc != QLatin1String("offscreenLabel"),
+                     qPrintable(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
+            QVERIFY2(loc != QLatin1String("popupLabel") && other != QLatin1String("popupLabel"),
+                     qPrintable(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
+            QVERIFY2(loc != QLatin1String("tooltipLabel") && other != QLatin1String("tooltipLabel"),
+                     qPrintable(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
+
+            if (kind == QLatin1String("text_clipped") && loc == QLatin1String("clippedLabel")) {
+                QVERIFY(obj.value("overflowX").toDouble() > 2.0);
+                saw_horizontal_clip = true;
+            } else if (kind == QLatin1String("text_clipped") && loc == QLatin1String("verticalClippedLabel")) {
+                QVERIFY(obj.value("overflowY").toDouble() > 2.0);
+                saw_vertical_clip = true;
+            } else if (kind == QLatin1String("container_overflow") && loc == QLatin1String("overflowText")) {
+                QCOMPARE(obj.value("container").toString(), QStringLiteral("overflowDelegate"));
+                QVERIFY(obj.value("overflow").toDouble() > 2.5);
+                saw_container_overflow = true;
+            } else if (kind == QLatin1String("text_overlap") &&
+                       ((loc == QLatin1String("overlapA") && other == QLatin1String("overlapB")) ||
+                        (loc == QLatin1String("overlapB") && other == QLatin1String("overlapA")))) {
+                saw_overlap = true;
+            }
+        }
+        const QByteArray dump = QJsonDocument(issues).toJson(QJsonDocument::Compact);
+        QVERIFY2(saw_horizontal_clip, dump.constData());
+        QVERIFY2(saw_vertical_clip, dump.constData());
+        QVERIFY2(saw_container_overflow, dump.constData());
+        QVERIFY2(saw_overlap, dump.constData());
+        client.disconnectFromServer();
+        window->close();
     }
 };
 

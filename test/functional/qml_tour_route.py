@@ -36,6 +36,8 @@ class Stop:
     leave: Callable = nothing
     # Locations ("objectName/Class" globs) whose cut-off text is intended.
     allowed_truncation: tuple = field(default_factory=tuple)
+    # Locations ("objectName/Class" globs) whose layout issue is intended.
+    allowed_layout_issues: tuple = field(default_factory=tuple)
     # Substrings of stderr lines this stop causes on purpose.
     expected_warnings: tuple = field(default_factory=tuple)
     # The GUI exits or stops answering after this stop; the scene ends.
@@ -47,6 +49,9 @@ class Stop:
         if ELIDED_BY_DESIGN.match(text["text"].replace(" ", "")):
             return True
         return any(fnmatchcase(text["location"], pattern) for pattern in self.allowed_truncation + COMMON_TRUNCATION)
+
+    def allows_layout_issue(self, issue):
+        return any(fnmatchcase(issue["location"], pattern) for pattern in self.allowed_layout_issues)
 
 
 @dataclass(frozen=True)
@@ -65,8 +70,11 @@ class Scene:
     requires: Optional[Callable] = None   # returns why the scene cannot run, or None
 
 
-# Addresses, keys and txids elide in the middle by design, wherever they show.
-COMMON_TRUNCATION = ("*Address*", "*address*", "*Txid*", "*txid*", "*Key*", "*key*", "*Descriptor*", "*descriptor*")
+# Addresses, keys, txids and long wallet names in the top bar elide by design.
+COMMON_TRUNCATION = (
+    "*Address*", "*address*", "*Txid*", "*txid*", "*Key*", "*key*", "*Descriptor*", "*descriptor*",
+    "walletBadge/*",
+)
 ELIDED_BY_DESIGN = re.compile(r"^((bc|tb|bcrt)1[02-9ac-hj-np-z]{11,}|[13mn2][1-9A-HJ-NP-Za-km-z]{25,40}|[0-9a-f]{64}"
                               r"|[xtyzuv]pub[1-9A-HJ-NP-Za-km-z]{100,})$")
 # Core's ThreadSafeMessageBox flags: a modal warning with an OK button.
@@ -1535,7 +1543,7 @@ WALLET = [
     Stop("payment-uri-applied", "wallet", "Payment request applied to Send", go_uri_applied, ("sendPaymentRequestSection",),
          leave=reset_send_form),
     Stop("send-validation-error", "wallet", "Send validation errors", go_send_validation_error, ("sendPage",),
-         leave=reset_send_form),
+         leave=reset_send_form, allowed_truncation=("amountStaticText",)),
     Stop("send-multi-recipient", "wallet", "Send to multiple recipients", go_send_multi_recipient, ("sendRecipientCard_1",),
          leave=reset_send_form),
     Stop("send-use-maximum", "wallet", "Send using maximum amount", go_send_use_maximum, ("sendPage",)),
