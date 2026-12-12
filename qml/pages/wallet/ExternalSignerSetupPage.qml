@@ -174,12 +174,14 @@ OnboardingView {
         spacing: Theme.space.s
 
         CoreText {
+            id: numberText
             Layout.alignment: Qt.AlignBaseline
-            Layout.preferredWidth: Theme.space.l
+            Layout.preferredWidth: Math.max(Math.ceil(Theme.space.l * Theme.textScale), Math.ceil(numberText.implicitWidth))
             //: Number of a step in a list of instructions, such as "1.".
             text: qsTr("%1.").arg(stepRow.number)
             color: Theme.color.neutral7
             textStyle: Theme.text.description
+            wrap: false
             horizontalAlignment: Text.AlignLeft
         }
     }

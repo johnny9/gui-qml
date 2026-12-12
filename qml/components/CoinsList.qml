@@ -363,12 +363,23 @@ ColumnLayout {
     }
     ContextMenu {
         id: amountPopup; parent: Overlay.overlay; objectName: "coinBrowserAmountFilterPopup"
-        implicitWidth: Math.min(320, root.width)
+        implicitWidth: Math.min(
+            Math.max(320, Math.ceil(coinAmountRangeLabel.naturalWidth) + 2 * (Theme.space.ml + amountPopup.menuPadding)),
+            root.width)
         ColumnLayout {
             Layout.fillWidth: true
             Layout.margins: Theme.space.ml
             spacing: Theme.space.m
-            BitcoinAmountDisplayLabel { Layout.fillWidth: true; text: qsTr("%1 to %2").arg(lowerAmountText.display).arg(upperAmountText.displayWithUnit); hidesAmount: root.hidesAmounts; textStyle: Theme.text.amountDescription; horizontalAlignment: Text.AlignLeft }
+            BitcoinAmountDisplayLabel {
+                id: coinAmountRangeLabel
+                Layout.fillWidth: true
+                text: qsTr("%1 to %2").arg(lowerAmountText.display).arg(upperAmountText.displayWithUnit)
+                hidesAmount: root.hidesAmounts
+                textStyle: Theme.text.amountDescription
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 10
+                horizontalAlignment: Text.AlignLeft
+            }
             RangeSlider {
                 id: amountSlider; objectName: "coinBrowserAmountRangeSlider"; Layout.fillWidth: true
                 valuesHidden: root.hidesAmounts && ApplicationModels.optionsModel.hideAmounts

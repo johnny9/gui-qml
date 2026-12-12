@@ -974,7 +974,9 @@ Page {
         objectName: "activityAmountFilterPopup"
         parent: amountFilterButton
         y: amountFilterButton.height + 2
-        implicitWidth: Math.min(320, root.width)
+        implicitWidth: Math.min(
+            Math.max(320, Math.ceil(activityAmountRangeLabel.naturalWidth) + 2 * (12 + amountPopup.menuPadding)),
+            root.width)
         modal: true
         dim: false
 
@@ -986,11 +988,14 @@ Page {
             spacing: 8
 
             BitcoinAmountDisplayLabel {
+                id: activityAmountRangeLabel
                 hidesAmount: true
                 objectName: "activityAmountRangeLabel"
                 Layout.fillWidth: true
                 text: qsTr("%1 to %2").arg(lowerAmountFormatter.display).arg(upperAmountFormatter.displayWithUnit)
                 textStyle: Theme.text.description
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 10
                 horizontalAlignment: Text.AlignLeft
             }
             RangeSlider {
