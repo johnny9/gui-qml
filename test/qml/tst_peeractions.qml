@@ -1375,4 +1375,36 @@ TestCase {
             Theme.textScale = savedScale
         }
     }
+
+    function test_peer_list_rows_expand_at_large_text_without_overlap() {
+        const savedScale = Theme.textScale
+        try {
+            Theme.textScale = 1.3
+            peerListModelProxy.setPeerCountForTest(2)
+            const page = createPeersViewPage()
+            verify(waitForRendering(page))
+
+            const listView = findChild(page, "peerListView")
+            const firstId = testPeerDetailsModel.nodeIdText
+            const secondId = otherPeerDetailsModel.nodeIdText
+            const row0 = waitForChild(page, "peerListItem_" + firstId)
+            const row1 = waitForChild(page, "peerListItem_" + secondId)
+            const sent0 = waitForChild(page, "peerListItem_" + firstId + "Sent")
+            const details0 = waitForChild(page, "peerListItem_" + firstId + "Details")
+            verify(listView !== null && row0 !== null && row1 !== null && sent0 !== null && details0 !== null)
+
+            tryVerify(function() { return row0.height > 112 }, 5000,
+                "peer row height " + row0.height + " must expand above 112 at 130% text scale")
+            compare(details0.truncated, false)
+            const sentBottom = sent0.mapToItem(listView.contentItem, 0, sent0.height).y
+            const row0Bottom = row0.mapToItem(listView.contentItem, 0, row0.height).y
+            const row1Top = row1.mapToItem(listView.contentItem, 0, 0).y
+            verify(sentBottom <= row0Bottom,
+                "peer 0 traffic bottom " + sentBottom + " overflowed peer 0 bottom " + row0Bottom)
+            verify(row0Bottom <= row1Top + 0.5,
+                "peer 0 bottom " + row0Bottom + " overlapped peer 1 top " + row1Top)
+        } finally {
+            Theme.textScale = savedScale
+        }
+    }
 }

@@ -27,6 +27,7 @@ private Q_SLOTS:
     void wordDatesDropWordsFromAnotherLanguagePattern();
     void missingScriptFallsBackToEnglish();
     void untranslatedLanguageNamesFallBackToEnglish();
+    void arabicVerifyMessageStatusIsTranslated();
 };
 
 void AppLocaleTests::systemDefaultInstallsSystemLanguageTranslations()
@@ -184,6 +185,21 @@ void AppLocaleTests::missingScriptFallsBackToEnglish()
 
     translations.install(QStringLiteral("kk@latin"));
     QCOMPARE(QmlNamesLocale().monthName(1), QStringLiteral("January"));
+}
+
+void AppLocaleTests::arabicVerifyMessageStatusIsTranslated()
+{
+    QVERIFY(QFile::exists(QStringLiteral(":/translations/bitcoin_qml_ar.qm")));
+    QmlTranslations translations;
+    auto restore = qScopeGuard([&] { translations.install(QString{}); });
+
+    translations.install(QStringLiteral("ar"), QLocale{QStringLiteral("en_US")});
+    QCOMPARE(QCoreApplication::translate("SignVerifyMessageModel", "Message verified successfully."),
+             QString::fromUtf8("تم التحقق من الرسالة بنجاح."));
+    QCOMPARE(QCoreApplication::translate("SignVerifyMessageModel", "Message verification failed."),
+             QString::fromUtf8("فشل التحقق من الرسالة."));
+    QCOMPARE(QCoreApplication::translate("SignVerifyMessageModel", "Message verification could not be completed."),
+             QString::fromUtf8("تعذّر إكمال التحقق من الرسالة."));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

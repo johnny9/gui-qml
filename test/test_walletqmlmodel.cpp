@@ -30,6 +30,7 @@
 #include <qml/models/psbtqmlmodel.h>
 #include <qml/models/receiverequesthistorymodel.h>
 #include <qml/models/sendrecipient.h>
+#include <qml/models/senddraftcontroller.h>
 #include <qml/models/sendrecipientslistmodel.h>
 #include <qml/models/signertransaction.h>
 #include <qml/models/walletbackupcontroller.h>
@@ -5416,6 +5417,7 @@ private Q_SLOTS:
     void labelSyncSkipsInMemoryUpdateWhenPersistFails();
     void editedAddressBookLabelUpdatesHeldRequestObjects();
     void prepareTransactionOnLockedWalletRequiresPassword();
+    void prepareTransactionOperationReportsIncorrectPassphrase();
     void prepareTransactionWithPrivateKeysDisabledDoesNotRequirePassword();
     void sendRecipientRejectsDustAmount();
     void sendRecipientUsesNodeDustRelayFee();
@@ -8410,6 +8412,31 @@ void WalletQmlModelTests::prepareTransactionOnLockedWalletRequiresPassword()
     QCOMPARE(model->transactionError(), QString("Enter your wallet password to prepare this transaction."));
     QVERIFY(wallet->create_transaction_sign_args.empty());
     QCOMPARE(wallet->unlock_calls, 0);
+    QCOMPARE(wallet->lock_calls, 0);
+}
+
+void WalletQmlModelTests::prepareTransactionOperationReportsIncorrectPassphrase()
+{
+    auto [wallet, model] = MakeConfiguredPasswordWalletModel([](FakePasswordWallet& original) {
+        original.unlock_fn = [&original](const SecureString&) -> util::Expected<void, wallet::WalletError> {
+            ++original.unlock_calls;
+            return util::Unexpected{wallet::WalletError{wallet::WalletErrorCode::PassphraseIncorrect, Untranslated("")}};
+        };
+    });
+    SetPasswordRecipient(*model, 1'000);
+
+    SendDraftController controller;
+    controller.setDraftInterface(model->sendDraft());
+    QTRY_VERIFY(controller.canPrepare());
+    controller.prepare();
+    QTRY_COMPARE(controller.preparationState(), PreparationOperation::State::NeedsUnlock);
+    QVERIFY(controller.passwordRequested());
+
+    controller.unlock(QStringLiteral("wrong"));
+    QTRY_COMPARE(controller.preparationState(), PreparationOperation::State::Failed);
+    QVERIFY(controller.passwordRequested());
+    QCOMPARE(controller.preparationError(), QStringLiteral("The wallet password is incorrect."));
+    QCOMPARE(wallet->unlock_calls, 1);
     QCOMPARE(wallet->lock_calls, 0);
 }
 

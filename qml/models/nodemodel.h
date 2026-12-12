@@ -80,6 +80,8 @@ class NodeModel : public QObject
     Q_PROPERTY(bool faulted READ errorState NOTIFY errorStateChanged)
     Q_PROPERTY(QString startupError READ startupError NOTIFY startupErrorChanged)
     Q_PROPERTY(QAbstractItemModel* startupDiagnostics READ startupDiagnostics CONSTANT)
+    Q_PROPERTY(bool hasStartupDiagnostics READ hasStartupDiagnostics NOTIFY startupDiagnosticsChanged)
+    Q_PROPERTY(UiServices* diagnosticServices READ diagnosticServices CONSTANT)
     Q_PROPERTY(bool fatalException READ fatalException NOTIFY fatalExceptionChanged)
     // True from the first moment a quit is asked for, before any page reacts
     // to it, so a field losing focus because of the quit can tell (#1114).
@@ -181,6 +183,8 @@ public:
     void addStartupWarnings(const QStringList& warnings);
     void addStartupWarnings(std::shared_ptr<const startupdiagnostics::Collection> warnings);
     QAbstractItemModel* startupDiagnostics() const { return m_startup_diagnostics; }
+    bool hasStartupDiagnostics() const { return m_startup_diagnostics && m_startup_diagnostics->rowCount() > 0; }
+    UiServices* diagnosticServices() const { return m_services.diagnostics; }
     bool startupDiagnosticsPending() const { return m_startup_diagnostics && m_startup_diagnostics->busy(); }
     QString warnings() const { return m_warnings; }
     QStringList warningList() const { return m_warning_list; }
@@ -242,6 +246,7 @@ Q_SIGNALS:
     void pauseChanged(bool new_pause);
     void errorStateChanged(bool new_error_state);
     void startupErrorChanged();
+    void startupDiagnosticsChanged();
     void fatalExceptionChanged();
     void shutdownRequestedChanged();
     void warningsChanged();

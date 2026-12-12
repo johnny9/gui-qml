@@ -509,5 +509,67 @@ TestCase {
         tryVerify(function() { return discardButton.visible && discardButton.width > 0 && saveButton.width > 200 }, 5000,
             "Save button must keep positive width beside Discard edits")
     }
+    Component {
+        id: sharedEditorCardsComponent
+        Item {
+            width: 700
+            height: 700
+            property alias control: control
+            property alias inactiveCard: inactiveCard
+            property alias activeCard: activeCard
+            ControlledReceiveFixture { id: control }
+            ReceiveRequestEditorCard {
+                id: inactiveCard
+                width: 660
+                visible: false
+                viewActive: false
+                receive: control.receive
+                editor: control.savedEditor
+            }
+            ReceiveRequestEditorCard {
+                id: activeCard
+                width: 660
+                viewActive: true
+                receive: control.receive
+                editor: control.savedEditor
+            }
+        }
+    }
+    function countNamedDescendants(rootItem, name) {
+        if (!rootItem) return 0
+        let total = rootItem.objectName === name && rootItem.visible ? 1 : 0
+        const kids = rootItem.children || []
+        for (let i = 0; i < kids.length; ++i) total += countNamedDescendants(kids[i], name)
+        return total
+    }
+    function test_inactive_receive_editor_card_does_not_open_duplicate_close_prompt() {
+        const host = createTemporaryObject(sharedEditorCardsComponent, testCase.Window.window.contentItem)
+        verify(host !== null)
+        views.push(host)
+        host.control.settle()
+        verify(host.control.openSaved())
+        host.control.settle()
+        verify(waitForRendering(host))
+
+        host.activeCard.editor.message.edit("Unsaved edit")
+        host.control.settle()
+        host.activeCard.editor.requestClose()
+        host.control.settle()
+
+        const overlay = testCase.Window.window.Overlay.overlay
+        verify(overlay !== null)
+        tryVerify(function() { return countNamedDescendants(overlay, "receiveDiscardCloseButton") === 1 })
+        compare(countNamedDescendants(overlay, "receiveKeepEditingButton"), 1)
+        const inactivePrompt = findChild(host.inactiveCard, "receiveEditorClosePrompt")
+        verify(inactivePrompt !== null)
+        compare(inactivePrompt.visible, false)
+
+        const discard = findChild(overlay, "receiveDiscardCloseButton")
+        verify(discard !== null)
+        discard.clicked()
+        host.control.settle()
+        tryVerify(function() { return countNamedDescendants(overlay, "receiveDiscardCloseButton") === 0 })
+        compare(host.activeCard.editor.closePrompt, null)
+    }
 
 }

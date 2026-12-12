@@ -199,6 +199,7 @@ Pane {
                     required property PaymentRequestEditorModel modelData
                     width: editorHost.width
                     editor: modelData
+                    viewActive: root.viewActive
                     surfaceLevel: root.modalView ? 1 : 0
                     usedNoticeVisible: !root.pickedAddressPaid
                 }
@@ -219,7 +220,7 @@ Pane {
             onPrimaryClicked: if (root.receive) root.receive.nextAddress()
             onDismissClicked: root.pickedAddressCancelled()
         }
-        ReceiveEditorClosePrompt { editor: root.deleteEditor }
+        ReceiveEditorClosePrompt { editor: root.deleteEditor; active: root.viewActive }
         CoreText {
             width: cardColumn.width
             horizontalAlignment: Text.AlignLeft

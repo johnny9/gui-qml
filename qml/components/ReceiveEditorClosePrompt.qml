@@ -9,8 +9,9 @@ AlertPopup {
     id: root
     objectName: "receiveEditorClosePrompt"
     property PaymentRequestEditorModel editor: null
+    property bool active: true
     readonly property bool deleting: editor !== null && editor.mutationKind === PaymentRequestEditorModel.Delete
-    shown: editor !== null && editor.closePrompt !== null
+    shown: root.active && editor !== null && editor.closePrompt !== null
     title: deleting ? qsTr("Delete this saved request?") : qsTr("Save this request before closing?")
     message: deleting
         ? qsTr("This removes the payment request from your history. The address remains in your wallet.")

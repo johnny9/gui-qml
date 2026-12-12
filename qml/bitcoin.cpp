@@ -947,7 +947,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                         return InitErrorMessageBox(error.summary, startup_post,
                             executor, execution::Queue::Utility, error.details, quit_handler,
                             [this](QQmlApplicationEngine& engine) { qmlEngineCreated(engine); }, startup_diagnostics, nullptr, diagnostic_loss, wallet_display->load(),
-                            nullptr, startup_error_automation_socket);
+                            &startup_diagnostics, startup_error_automation_socket);
                     });
                 };
                 if (origin == startup::DiagnosticOrigin::Gui) handle_message();
@@ -1348,6 +1348,16 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         UiServices node_values{{ui_post, [node_cleanup](auto work) {
             return node_cleanup->post(std::move(work));
         }, {}, std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))}};
+        const auto close_node_values = qScopeGuard([&] {
+            node_values.close();
+            QEventLoop loop;
+            bool drained{false};
+            node_values.whenClosed(&app, [&] {
+                drained = true;
+                loop.quit();
+            });
+            while (!drained) loop.exec();
+        });
         NodeModel::Services node_services;
         node_services.post = ui_post;
         node_services.diagnostic_loss = diagnostic_loss;
@@ -1485,7 +1495,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                                     executor, execution::Queue::Core, {}, quit_handler,
                                     [this](QQmlApplicationEngine& engine) { qmlEngineCreated(engine); },
                                     node_values, static_cast<StartupDiagnosticsModel*>(node_model.startupDiagnostics()), diagnostic_loss, wallet_enabled,
-                                    &ui_services);
+                                    &node_values);
                 node_model.requestShutdown();
             }
         });

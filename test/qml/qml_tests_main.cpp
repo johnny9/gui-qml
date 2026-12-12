@@ -5155,6 +5155,29 @@ public:
         return true;}
 };
 
+class MockNodeDiagnosticsModel : public QAbstractListModel
+{
+    Q_OBJECT
+public:
+    explicit MockNodeDiagnosticsModel(QObject* parent = nullptr) : QAbstractListModel(parent) {}
+    int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : int(m_rows.size()); }
+    QVariant data(const QModelIndex& index, int role) const override
+    {
+        return index.isValid() && index.row() >= 0 && index.row() < m_rows.size() && role == Qt::UserRole + 1
+            ? QVariant{m_rows.at(index.row())} : QVariant{};
+    }
+    QHash<int, QByteArray> roleNames() const override { return {{Qt::UserRole + 1, "content"}}; }
+    void setRows(const QStringList& rows)
+    {
+        beginResetModel();
+        m_rows = rows;
+        endResetModel();
+    }
+
+private:
+    QStringList m_rows;
+};
+
 class MockNodeModel : public QObject
 {
     Q_OBJECT
@@ -5176,6 +5199,8 @@ class MockNodeModel : public QObject
     Q_PROPERTY(double headerSyncProgress MEMBER m_header_sync_progress NOTIFY headerSyncChanged)
     Q_PROPERTY(bool faulted MEMBER m_faulted NOTIFY faultedChanged)
     Q_PROPERTY(QAbstractItemModel* startupDiagnostics READ startupDiagnostics CONSTANT)
+    Q_PROPERTY(bool hasStartupDiagnostics READ hasStartupDiagnostics NOTIFY startupDiagnosticsChanged)
+    Q_PROPERTY(UiServices* diagnosticServices READ diagnosticServices CONSTANT)
     Q_PROPERTY(QString startupError MEMBER m_startup_error NOTIFY startupErrorChanged)
     Q_PROPERTY(bool fatalException MEMBER m_fatal_exception NOTIFY fatalExceptionChanged)
     Q_PROPERTY(bool shutdownRequested MEMBER m_shutdown_requested NOTIFY shutdownRequestedChanged)
@@ -5209,7 +5234,10 @@ class MockNodeModel : public QObject
 public:
     enum class PeerActionOutcome { Succeeded, Rejected, PartiallyApplied, Uncertain };
     Q_ENUM(PeerActionOutcome)
-    QAbstractItemModel* startupDiagnostics() const { return nullptr; }
+    QAbstractItemModel* startupDiagnostics() const { return m_startup_diagnostics; }
+    bool hasStartupDiagnostics() const { return m_startup_diagnostics->rowCount() > 0; }
+    UiServices* diagnosticServices() const { return MockUiServices(); }
+    MockNodeDiagnosticsModel* m_startup_diagnostics{new MockNodeDiagnosticsModel(this)};
 
     int m_lifecycle_phase{MockNodeLifecycle::Constructed};
     MockRuntimePrompt* m_runtime_prompt{nullptr};
@@ -5427,6 +5455,11 @@ public:
         Q_EMIT startupErrorChanged();
         Q_EMIT faultedChanged();
     }
+    Q_INVOKABLE void setStartupDiagnosticsForTest(const QStringList& rows)
+    {
+        m_startup_diagnostics->setRows(rows);
+        Q_EMIT startupDiagnosticsChanged();
+    }
     Q_INVOKABLE void resetMempoolInfoPollingTestState()
     {
         setMempoolInfoPollingActive(false);
@@ -5537,6 +5570,7 @@ Q_SIGNALS:
     void blockSyncActiveChanged();
     void faultedChanged();
     void startupErrorChanged();
+    void startupDiagnosticsChanged();
     void fatalExceptionChanged();
     void shutdownRequestedChanged();
     void pruneModeChanged();

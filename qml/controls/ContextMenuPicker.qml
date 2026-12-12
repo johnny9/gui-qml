@@ -33,8 +33,12 @@ Item {
 
     signal activated(var value)
 
+    readonly property int _titleWidth: _title.visible
+        ? Math.ceil(_title.implicitWidth) + _title.Layout.leftMargin + _title.Layout.rightMargin
+        : 0
+
     Layout.fillWidth: true
-    implicitWidth: Math.max(_column.implicitWidth, rowsWidth)
+    implicitWidth: Math.max(_titleWidth, rowsWidth)
     implicitHeight: _column.implicitHeight
 
     function _rowText(item) {
@@ -59,9 +63,15 @@ Item {
         const iconHeight = icon.toString() !== "" ? iconSize + 12 : 0
         return Math.max(subtitleHeight, iconHeight)
     }
+    function _actualRowHeight(index) {
+        const item = index >= 0 && index < _repeater.count ? _repeater.itemAt(index) : null
+        return item ? item.implicitHeight : _rowHeight(model[index])
+    }
     readonly property int rowsHeight: {
+        const count = model ? model.length : 0
+        if (_repeater.count < 0) return 0
         let total = 0
-        for (let i = 0; i < model.length; ++i) total += _rowHeight(model[i])
+        for (let i = 0; i < count; ++i) total += _actualRowHeight(i)
         return total
     }
     readonly property int rowsWidth: {
@@ -82,8 +92,9 @@ Item {
         return Math.min(maximumRowWidth, maxW)
     }
     function _rowOffset(index) {
+        if (_repeater.count < 0) return 0
         let offset = 0
-        for (let i = 0; i < index; ++i) offset += _rowHeight(model[i])
+        for (let i = 0; i < index; ++i) offset += _actualRowHeight(i)
         return offset
     }
     function _rowObjectName(item) {
@@ -158,9 +169,11 @@ Item {
                     autoClose: false
                     text: rowText
                     width: rowsContainer.width
-                    height: _effectiveHeight
                     y: root._rowOffset(index)
-                    implicitHeight: _effectiveHeight
+                    topPadding: _row.subtitle !== "" ? Math.round(Theme.space.m / 2) : 0
+                    bottomPadding: _row.subtitle !== "" ? Math.round(Theme.space.m / 2) : 0
+                    implicitHeight: Math.max(_effectiveHeight, Math.ceil(implicitContentHeight) + topPadding + bottomPadding)
+                    height: implicitHeight
 
                     onTriggered: root.activated(_row.rowValue)
 
@@ -183,11 +196,13 @@ Item {
 
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             Layout.alignment: Qt.AlignVCenter
                             spacing: Theme.space.xxs
 
                             CoreText {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: _row.rowText
                                 horizontalAlignment: Text.AlignLeft
                                 textStyle: Theme.text.menuItem
@@ -200,11 +215,11 @@ Item {
                                 objectName: _row.subtitleObjectName
                                 visible: _row.subtitle !== ""
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: _row.subtitle
                                 horizontalAlignment: Text.AlignLeft
                                 textStyle: Theme.text.caption
-                                wrap: false
-                                elide: Text.ElideRight
+                                wrap: true
                                 color: Theme.color.neutral6
                             }
                         }

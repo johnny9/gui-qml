@@ -686,12 +686,12 @@ def go_request_unsaved_close(session):
         go_request_saved(session)
     session.gui.set_text("paymentRequestModal/receivePrivateNoteInput", "Unsaved tour note")
     session.gui.click("savedRequestCloseButton")
-    session.gui.wait_for_property("paymentRequestModal/receiveDiscardCloseButton", "visible", True, timeout_ms=10000)
+    session.gui.wait_for_property("receiveDiscardCloseButton", "visible", True, timeout_ms=10000)
 
 
 def leave_request_unsaved_close(session):
-    if visible(session, "paymentRequestModal/receiveDiscardCloseButton"):
-        session.gui.click("paymentRequestModal/receiveDiscardCloseButton")
+    if visible(session, "receiveDiscardCloseButton"):
+        session.gui.click("receiveDiscardCloseButton")
     session.gui.wait_for_property("paymentRequestModal", "visible", False, timeout_ms=10000)
 
 
@@ -927,6 +927,20 @@ def go_vault_review(session):
     gui.click("sendReviewButton")
     gui.wait_for_property("reviewPassphrasePopup", "opened", True)
     gui.set_text("reviewPassphraseField", "wrong password")
+
+
+def go_vault_password_error(session):
+    gui = session.gui
+    if not visible(session, "reviewPassphrasePopup"):
+        go_vault_review(session)
+    gui.set_text("reviewPassphraseField", "wrong password")
+    gui.wait_for_property("reviewPassphraseConfirmButton", "enabled", True, timeout_ms=10000)
+    gui.click("reviewPassphraseConfirmButton")
+    gui.wait_for_property("reviewPassphraseErrorText", "visible", True, timeout_ms=15000)
+    assert gui.get_text("reviewPassphraseErrorText"), "Expected send passphrase error text"
+    assert gui.get_property("sendPage", "prepareTransactionErrorText") == "", (
+        "Expected send form error banner to stay empty while passphrase popup is open"
+    )
 
 
 def ensure_vault(session):
@@ -1510,7 +1524,7 @@ WALLET = [
     Stop("request-qr-menu", "wallet", "QR code actions", go_request_qr_menu, ("savedRequestQrContextMenu",),
          leave=closes("savedRequestQrContextMenu")),
     Stop("request-unsaved-close", "wallet", "Discard unsaved request edits", go_request_unsaved_close,
-         ("paymentRequestModal/receiveDiscardCloseButton",), leave=leave_request_unsaved_close),
+         ("receiveDiscardCloseButton",), leave=leave_request_unsaved_close),
     Stop("request-in-activity", "wallet", "A saved request in Activity", go_request_in_activity, ("activityListView",)),
     Stop("request-row-menu", "wallet", "A saved request's actions", go_request_row_menu, ("activityRequestContextMenu",)),
     Stop("request-delete-confirm", "wallet", "Delete a payment request", go_request_delete_confirm,
@@ -1546,6 +1560,8 @@ WALLET = [
          ("knownPsbtTxPopup",), leave=closes("knownPsbtTxPopup")),
     # Encrypted wallet
     Stop("send-password", "encrypted-wallet", "Password to send", go_vault_review, ("reviewPassphrasePopup",)),
+    Stop("send-password-error", "encrypted-wallet", "Wrong password to send", go_vault_password_error,
+         ("reviewPassphraseErrorText",)),
     Stop("speed-up-password", "encrypted-wallet", "Password to speed up", go_vault_speed_up, ("speedUpPassphrasePopup",)),
     Stop("speed-up-password-error", "encrypted-wallet", "Wrong wallet password", go_vault_speed_up_password_error,
          ("speedUpPassphraseErrorText",), leave=leave_vault_speed_up),
@@ -1764,9 +1780,19 @@ def build_startup_error(session):
     session.gui.wait_for_property("initErrorHeading", "visible", True, timeout_ms=30000)
 
 
+def go_startup_diagnostics(session):
+    session.gui.click("startupDetailsButton")
+    session.gui.wait_for_property("startupCompleteDiagnostics", "visible", True, timeout_ms=10000)
+    session.wait_until(
+        lambda: session.gui.get_property("startupCompleteDiagnostics", "count") > 0,
+        "startup complete diagnostics rows",
+        timeout=10,
+    )
+
+
 STARTUP_ERROR = [
     Stop("startup-error", "startup", "The node could not start", nothing, ("initErrorHeading",), expected_warnings=("",)),
-    Stop("startup-error-details", "startup", "Startup details", lambda s: s.gui.click("startupDetailsButton"),
+    Stop("startup-error-details", "startup", "Startup details", go_startup_diagnostics,
          ("startupCompleteDiagnostics",), expected_warnings=("",)),
 ]
 
@@ -1787,6 +1813,11 @@ def build_fatal_error(session):
 def go_fatal_diagnostics(session):
     session.gui.click("nodeFatalDetailsButton")
     session.gui.wait_for_property("nodeFatalCompleteDiagnostics", "visible", True, timeout_ms=10000)
+    session.wait_until(
+        lambda: session.gui.get_property("nodeFatalCompleteDiagnostics", "count") > 0,
+        "fatal error complete diagnostics rows",
+        timeout=10,
+    )
 
 
 def leave_fatal_error(session):

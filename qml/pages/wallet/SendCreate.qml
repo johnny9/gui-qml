@@ -22,7 +22,7 @@ PageStack {
         // The draft on this page did not change, so the wallet or an import
         // did. Say so instead of ending Review without explanation.
         ? qsTr("Your balance or this transaction changed while it was being prepared. Review it again.")
-        : draftController.preparationState !== PreparationOperation.Failed ? ""
+        : draftController.preparationState !== PreparationOperation.Failed || draftController.passwordRequested ? ""
         : draftController.preparationError.length > 0 ? root.displayTransactionError(draftController.preparationError)
         : root.selectedInputsActive ? root.selectedInputsBalanceErrorText : root.availableBalanceErrorText
     readonly property bool manualCoinSelection: root.wallet !== null

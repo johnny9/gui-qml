@@ -106,6 +106,36 @@ TestCase {
         }
     }
 
+    Component {
+        id: longSubtitleMenuComponent
+
+        ContextMenu {
+            id: menu
+            property alias picker: _picker
+
+            ContextMenuPicker {
+                id: _picker
+                selectionIconSource: "qrc:/icons/check"
+                subtitleRole: "subtitle"
+                subtitleObjectNameRole: "subtitleObjectName"
+                model: [
+                    {
+                        text: "Default",
+                        value: 0,
+                        subtitle: "A larger status bar with space for extra block and sync details",
+                        subtitleObjectName: "longSubtitleRow0"
+                    },
+                    {
+                        text: "Compact",
+                        value: 1,
+                        subtitle: "Standard height with core block details",
+                        subtitleObjectName: "longSubtitleRow1"
+                    }
+                ]
+            }
+        }
+    }
+
     function waitForRows(picker, count) {
         tryVerify(function() {
             return picker.itemAtIndex(count - 1) !== null
@@ -230,6 +260,38 @@ TestCase {
             verify(picker.subtitleRowHeight > baseSubtitleRowHeight)
             verify(picker.subtitleRowHeight >= Theme.text.menuItem.lineHeight + Theme.space.xxs + Theme.text.caption.lineHeight + Theme.space.m)
         } finally {
+            Theme.textScale = savedScale
+        }
+    }
+
+    function test_long_subtitle_wraps_and_grows_row_without_overlap() {
+        const savedScale = Theme.textScale
+        const menu = createTemporaryObject(longSubtitleMenuComponent, host)
+        verify(menu !== null)
+        const picker = menu.picker
+        waitForRows(picker, 2)
+        try {
+            Theme.textScale = 1.3
+            menu.open()
+            tryCompare(menu, "opened", true)
+            verify(waitForRendering(menu.contentItem))
+
+            const row0 = picker.itemAtIndex(0)
+            const row1 = picker.itemAtIndex(1)
+            const subtitle0 = findChild(row0, "longSubtitleRow0")
+            verify(row0 !== null && row1 !== null && subtitle0 !== null)
+
+            tryVerify(function() { return subtitle0.lineCount > 1 }, 5000, "long subtitle must wrap at 130% text scale")
+            compare(subtitle0.truncated, false)
+            verify(row0.height > picker.subtitleRowHeight)
+            verify(row0.y + row0.height <= row1.y + 0.5,
+                "wrapped row0 bottom " + (row0.y + row0.height) + " overlapped row1 top " + row1.y)
+            const subtitleBottom = subtitle0.mapToItem(row0, 0, subtitle0.contentHeight).y
+            verify(subtitleBottom <= row0.height,
+                "subtitle bottom " + subtitleBottom + " exceeded row0 height " + row0.height)
+            verify(picker.implicitHeight >= row0.height + row1.height)
+        } finally {
+            menu.close()
             Theme.textScale = savedScale
         }
     }

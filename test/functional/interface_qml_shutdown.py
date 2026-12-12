@@ -245,6 +245,15 @@ def check_fatal_exit(phase, acknowledgement):
         }[phase]
         fatal_text = gui.get_text("nodeFatalErrorText")
         assert message in fatal_text, f"Expected {message!r} in {fatal_text!r}"
+        assert gui.get_property("nodeFatalDetailsButton", "visible")
+        gui.click("nodeFatalDetailsButton")
+        gui.wait_for_property("nodeFatalCompleteDiagnostics", "visible", True, timeout_ms=10000)
+        deadline = time.time() + 10
+        while time.time() < deadline and gui.get_property("nodeFatalCompleteDiagnostics", "count") <= 0:
+            time.sleep(0.05)
+        assert gui.get_property("nodeFatalCompleteDiagnostics", "count") > 0, (
+            "Expected complete diagnostics rows in fatal error popup"
+        )
         assert gui.get_property("nodeFatalShutdownButton", "enabled")
         assert gui.get_property("nodeFatalShutdownButton", "visible")
         assert not gui.get_property("mainPageStack", "enabled")

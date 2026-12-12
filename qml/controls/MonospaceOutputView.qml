@@ -12,6 +12,7 @@ Item {
     id: root
     Accessible.role: Accessible.List
     Accessible.name: accessibleName
+    property UiServices outputServices: ApplicationModels.uiServices
     property var listModel: null
     property string contentRole: "content"
     property string leftColumnRole: ""
@@ -129,7 +130,7 @@ Item {
 
     MonospaceOutputModel {
         id: outputModel
-        services: ApplicationModels.uiServices
+        services: root.outputServices
         sourceModel: root.listModel
         contentRole: root.contentRole
         leftRole: root.leftColumnRole

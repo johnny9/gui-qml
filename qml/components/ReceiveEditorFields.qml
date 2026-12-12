@@ -10,6 +10,7 @@ import "../controls"
 ColumnLayout {
     id: root
     required property PaymentRequestEditorModel editor
+    property bool viewActive: true
     property int surfaceLevel: 0
     readonly property int rowFieldWidth: 260
     readonly property color rowFieldBackgroundColor: Theme.color.surface(root.surfaceLevel + 2)
@@ -185,5 +186,5 @@ ColumnLayout {
             onClicked: root.editor.save()
         }
     }
-    ReceiveEditorClosePrompt { editor: root.editor }
+    ReceiveEditorClosePrompt { editor: root.editor; active: root.viewActive }
 }

@@ -2472,7 +2472,6 @@ void WalletModel::applyPreparationResolution(transactionattempt::Result resoluti
         return;
     }
     if (resolution.snapshot.phase != transactionattempt::Phase::Reviewing || !resolution.snapshot.candidate) {
-        publishPreparationState(std::move(resolution.snapshot));
         QString message = effect.message;
         if (message.isEmpty()) {
             switch (effect.error) {
@@ -2485,7 +2484,12 @@ void WalletModel::applyPreparationResolution(transactionattempt::Result resoluti
             default: message = tr("The transaction could not be prepared."); break;
             }
         }
+        // Set the error text before publishing the final phase so listeners on
+        // preparationChanged() (such as WalletPreparationOperation) read the
+        // failure message alongside the terminal state.
         setTransactionStatus(message, effect.error == walletprepare::Error::NeedsUnlock || effect.error == walletprepare::Error::IncorrectPassphrase);
+        if (!updatesAllowed()) return;
+        publishPreparationState(std::move(resolution.snapshot));
         if (!updatesAllowed()) return;
         opening->refreshMetadata();
         if (!updatesAllowed()) return;

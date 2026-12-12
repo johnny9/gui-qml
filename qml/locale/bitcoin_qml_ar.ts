@@ -6165,6 +6165,21 @@ Results without keys can be queried with an integer in brackets.
         <source>The wallet password you entered was incorrect.</source>
         <translation>كلمة مرور المحفظة التي أدخلتها غير صحيحة.</translation>
     </message>
+    <message>
+        <location filename="../models/signverifymessagemodel.cpp" line="395"/>
+        <source>Message verified successfully.</source>
+        <translation>تم التحقق من الرسالة بنجاح.</translation>
+    </message>
+    <message>
+        <location filename="../models/signverifymessagemodel.cpp" line="396"/>
+        <source>Message verification failed.</source>
+        <translation>فشل التحقق من الرسالة.</translation>
+    </message>
+    <message>
+        <location filename="../models/signverifymessagemodel.cpp" line="397"/>
+        <source>Message verification could not be completed.</source>
+        <translation>تعذّر إكمال التحقق من الرسالة.</translation>
+    </message>
 </context>
 <context>
     <name>SpeedUpComplete</name>

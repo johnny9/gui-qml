@@ -2864,6 +2864,7 @@ TestCase {
                     compare(testWalletModel.preparationState, WalletModel.PreparationFailed)
                     compare(prompt.opened, true)
                     compare(findChild(prompt, "reviewPassphraseErrorText").text, "Original password retry failed.")
+                    compare(page.prepareTransactionErrorText, "")
                     compare(review.visible, false)
                 }
             }

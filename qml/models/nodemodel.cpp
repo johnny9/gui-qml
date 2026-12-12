@@ -280,6 +280,7 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     m_notifications->diagnostic_loss = m_services.diagnostic_loss;
     m_notifications->text_limit = m_dialog_text_limit;
     m_startup_diagnostics = new StartupDiagnosticsModel(post, *m_services.diagnostics, this);
+    connect(m_startup_diagnostics, &StartupDiagnosticsModel::changed, this, &NodeModel::startupDiagnosticsChanged);
     connect(m_startup_diagnostics, &StartupDiagnosticsModel::finished, this, &NodeModel::finishStartupDiagnostics);
     runtimeprompt::Service::Queues prompt_queues{
         std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)),

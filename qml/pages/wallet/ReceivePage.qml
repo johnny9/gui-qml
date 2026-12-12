@@ -162,7 +162,7 @@ Page {
                 ReceiveRequestEditorCard {
                     visible: root.walletLoaded
                     Layout.fillWidth: true
-                    viewActive: root.visible && root.walletViewActive
+                    viewActive: root.visible && root.walletViewActive && !createdRequest.visible
                     modalView: false
                     closable: false
                     receive: root.receive

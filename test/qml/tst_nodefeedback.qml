@@ -110,6 +110,7 @@ TestCase {
         nodeModel.setWarningsForTest([])
         nodeModel.restoreDismissedWarnings()
         nodeModel.setStartupErrorForTest("")
+        nodeModel.setStartupDiagnosticsForTest([])
         networkStatusModel.setNetworkOfflineForTest(false)
         shutdownSpy.clear()
         nodeModel.answerRuntimeDialog(DialogButtonBox.Cancel)
@@ -701,5 +702,27 @@ TestCase {
         const text = findChild(popup, "nodeFatalErrorText")
         verify(text !== null)
         verifyWraps(text)
+    }
+
+    function test_fatal_popup_shows_complete_diagnostics_when_available() {
+        const popup = createTemporaryObject(fatalPopupComponent, testWindow.contentItem)
+        verify(popup !== null)
+
+        nodeModel.setStartupErrorForTest("Fatal init failure")
+        tryCompare(popup, "opened", true)
+
+        const button = findChild(popup.contentItem, "nodeFatalDetailsButton")
+        const details = findChild(popup.contentItem, "nodeFatalCompleteDiagnostics")
+        verify(button !== null && details !== null)
+        compare(button.visible, false)
+        compare(details.visible, false)
+
+        nodeModel.setStartupDiagnosticsForTest(["Fatal detail line 1", "Fatal detail line 2"])
+        tryCompare(button, "visible", true)
+        waitForRendering(popup.contentItem, 1000)
+        mouseClick(button)
+        compare(popup.showCompleteDiagnostics, true)
+        compare(details.visible, true)
+        tryCompare(details, "count", 2)
     }
 }

@@ -43,13 +43,16 @@ AlertPopup {
             Layout.fillWidth: true
             Layout.preferredHeight: 240
             visible: root.showCompleteDiagnostics
+            outputServices: ApplicationModels.nodeModel.diagnosticServices !== null
+                ? ApplicationModels.nodeModel.diagnosticServices
+                : ApplicationModels.uiServices
             listModel: ApplicationModels.nodeModel.startupDiagnostics
             autoScrollToBottom: false
         },
         LinkButton {
             objectName: "nodeFatalDetailsButton"
             Layout.alignment: Qt.AlignHCenter
-            visible: ApplicationModels.nodeModel.startupDiagnostics !== null
+            visible: ApplicationModels.nodeModel.hasStartupDiagnostics
             text: root.showCompleteDiagnostics ? qsTr("Show summary") : qsTr("Show complete diagnostics")
             onClicked: root.showCompleteDiagnostics = !root.showCompleteDiagnostics
         }

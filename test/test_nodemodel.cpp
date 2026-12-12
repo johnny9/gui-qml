@@ -9,6 +9,7 @@
 #include <test/mocks/manualnodeobservations.h>
 #include <test/qt_test_registry.h>
 
+#include <qml/models/monospaceoutputmodel.h>
 #include <qml/models/nodemodel.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
@@ -385,6 +386,10 @@ private Q_SLOTS:
             QVERIFY(!model.postNative(execution::Queue::Core)(execution::MakeTask([] {}, [] {}, {})));
             const auto core_submissions = env.coreSubmissions();
             const QString diagnostic = QString(300'000, QLatin1Char('x')) + QStringLiteral(" original lifecycle fatal tail");
+            QSignalSpy diagnostics_changed{&model, &NodeModel::startupDiagnosticsChanged};
+            QVERIFY(model.diagnosticServices() != nullptr);
+            QVERIFY(!model.diagnosticServices()->isClosed());
+            QVERIFY(!model.hasStartupDiagnostics());
             model.handleRunawayException(diagnostic);
             QVERIFY(model.fatalException()); QVERIFY(model.startupDiagnosticsPending());
             QVERIFY(model.startupError().isEmpty());
@@ -394,6 +399,8 @@ private Q_SLOTS:
             QVERIFY(model.startupError().isEmpty()); // Native completion alone does not publish.
             env.publishAll();
             QVERIFY(!model.startupDiagnosticsPending());
+            QVERIFY(model.hasStartupDiagnostics());
+            QVERIFY(diagnostics_changed.count() > 0);
             QVERIFY(model.startupError().contains(QStringLiteral("can no longer continue safely")));
             QVERIFY(model.startupError().size() < 16500);
             QString complete;
@@ -403,6 +410,20 @@ private Q_SLOTS:
                 QVERIFY(chunk.size() <= 1024); complete += chunk;
             }
             QVERIFY(complete.endsWith(diagnostic)); QVERIFY(!loss->load());
+            {
+                MonospaceOutputModel output;
+                output.setServices(model.diagnosticServices());
+                output.setSourceModel(details);
+                output.setActive(true);
+                const auto step_output = [&] {
+                    QCoreApplication::processEvents();
+                    while (env.step(execution::Queue::Utility)) {}
+                    env.publishAll();
+                    return output.rowCount() > 0;
+                };
+                QTRY_VERIFY_WITH_TIMEOUT(step_output(), ASYNC_TIMEOUT_MS);
+                QVERIFY(output.error().isEmpty());
+            }
             QVERIFY(!model.postNative(execution::Queue::Core)(execution::MakeTask([] {}, [] {}, {})));
             model.close(); model.beginShutdown();
             QVERIFY(DrainManualNodeTurns(env));

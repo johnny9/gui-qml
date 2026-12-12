@@ -334,7 +334,8 @@ Page {
                         required property string sent
                         required property string received
                         width: listView.width
-                        height: 112
+                        implicitHeight: Math.max(112, implicitContentHeight + topPadding + bottomPadding)
+                        height: implicitHeight
                         leftPadding: 12; rightPadding: 12; topPadding: 12; bottomPadding: 12
                         hoverEnabled: AppMode.isDesktop
                         focusPolicy: Qt.StrongFocus
@@ -383,7 +384,7 @@ Page {
                             Rectangle {
                                 Layout.alignment: Qt.AlignTop
                                 Layout.preferredWidth: Math.max(42, idText.implicitWidth + 16)
-                                Layout.preferredHeight: 32
+                                Layout.preferredHeight: Math.max(32, idText.implicitHeight + 8)
                                 radius: 8
                                 color: Theme.color.surface2
                                 CoreText {
@@ -409,15 +410,16 @@ Page {
                                     wrap: false
                                 }
                                 CoreText {
+                                    objectName: delegate.objectName + "Details"
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     text: root.joinedDetails([delegate.direction,
                                         delegate.connectionType === delegate.direction ? "" : delegate.connectionType,
                                         delegate.network, delegate.transport])
                                     textStyle: Theme.text.description
                                     horizontalAlignment: Text.AlignLeft
                                     color: Theme.color.neutral7
-                                    elide: Text.ElideRight
-                                    wrap: false
+                                    wrap: true
                                 }
                                 CoreText {
                                     Layout.fillWidth: true
