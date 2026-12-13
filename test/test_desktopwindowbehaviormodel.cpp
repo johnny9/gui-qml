@@ -5,6 +5,7 @@
 #include <qml/asyncjoin.h>
 #include <qml/models/desktopwindowbehaviormodel.h>
 #include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/testexecutor.h>
 
 #include <QScopeGuard>
 #include <QSemaphore>
@@ -19,6 +20,11 @@ struct ManualGuiDispatcher {
     std::deque<std::function<void()>> pending;
     void post(std::function<void()> work) { pending.push_back(std::move(work)); }
     void drain() { while (!pending.empty()) { auto work = std::move(pending.front()); pending.pop_front(); work(); } }
+};
+
+struct TestDesktopWindowBehaviorModel : private testutil::OwnedExecutor, public DesktopWindowBehaviorModel {
+    explicit TestDesktopWindowBehaviorModel(bool desktop_platform, guithread::Post post = {}, Store store = {}, QObject* parent = nullptr)
+        : DesktopWindowBehaviorModel(desktop_platform, std::move(post), std::move(store), parent, makeUtilityQueue()) {}
 };
 }
 
@@ -101,7 +107,7 @@ void DesktopWindowBehaviorModelTests::cleanup()
 
 void DesktopWindowBehaviorModelTests::nonDesktopPlatform_allSettingsFalse()
 {
-    DesktopWindowBehaviorModel model(/*desktop_platform=*/false);
+    TestDesktopWindowBehaviorModel model(/*desktop_platform=*/false);
     QTRY_VERIFY(model.settingsReady());
     QCOMPARE(model.desktopPlatform(), false);
     QCOMPARE(model.showTrayIcon(), false);
@@ -111,7 +117,7 @@ void DesktopWindowBehaviorModelTests::nonDesktopPlatform_allSettingsFalse()
 
 void DesktopWindowBehaviorModelTests::desktopPlatform_showTrayIconDefaultsTrue()
 {
-    DesktopWindowBehaviorModel model(/*desktop_platform=*/true);
+    TestDesktopWindowBehaviorModel model(/*desktop_platform=*/true);
     QTRY_VERIFY(model.settingsReady());
     QCOMPARE(model.desktopPlatform(), true);
     QCOMPARE(model.showTrayIcon(), true);
@@ -119,21 +125,21 @@ void DesktopWindowBehaviorModelTests::desktopPlatform_showTrayIconDefaultsTrue()
 
 void DesktopWindowBehaviorModelTests::desktopPlatform_minimizeToTrayDefaultsFalse()
 {
-    DesktopWindowBehaviorModel model(/*desktop_platform=*/true);
+    TestDesktopWindowBehaviorModel model(/*desktop_platform=*/true);
     QTRY_VERIFY(model.settingsReady());
     QCOMPARE(model.minimizeToTray(), false);
 }
 
 void DesktopWindowBehaviorModelTests::desktopPlatform_minimizeOnCloseDefaultsFalse()
 {
-    DesktopWindowBehaviorModel model(/*desktop_platform=*/true);
+    TestDesktopWindowBehaviorModel model(/*desktop_platform=*/true);
     QTRY_VERIFY(model.settingsReady());
     QCOMPARE(model.minimizeOnClose(), false);
 }
 
 void DesktopWindowBehaviorModelTests::setShowTrayIconFalse_cascadesToMinimizeToTrayFalse()
 {
-    DesktopWindowBehaviorModel model(/*desktop_platform=*/true);
+    TestDesktopWindowBehaviorModel model(/*desktop_platform=*/true);
     QTRY_VERIFY(model.settingsReady());
 
     // Enable minimize-to-tray first
@@ -150,7 +156,7 @@ void DesktopWindowBehaviorModelTests::setShowTrayIconFalse_cascadesToMinimizeToT
 
 void DesktopWindowBehaviorModelTests::setShowTrayIconFalse_doesNotCascadeMinimizeOnClose()
 {
-    DesktopWindowBehaviorModel model(/*desktop_platform=*/true);
+    TestDesktopWindowBehaviorModel model(/*desktop_platform=*/true);
     QTRY_VERIFY(model.settingsReady());
 
     model.setMinimizeOnClose(true);
@@ -167,7 +173,7 @@ void DesktopWindowBehaviorModelTests::setShowTrayIconFalse_doesNotCascadeMinimiz
 
 void DesktopWindowBehaviorModelTests::setMinimizeToTray_noopWhenTrayIconDisabled()
 {
-    DesktopWindowBehaviorModel model(/*desktop_platform=*/true);
+    TestDesktopWindowBehaviorModel model(/*desktop_platform=*/true);
     QTRY_VERIFY(model.settingsReady());
     model.setShowTrayIcon(false);
     QCOMPARE(model.showTrayIcon(), false);
@@ -179,7 +185,7 @@ void DesktopWindowBehaviorModelTests::setMinimizeToTray_noopWhenTrayIconDisabled
 
 void DesktopWindowBehaviorModelTests::setMinimizeOnClose_worksWithoutTrayIcon()
 {
-    DesktopWindowBehaviorModel model(/*desktop_platform=*/true);
+    TestDesktopWindowBehaviorModel model(/*desktop_platform=*/true);
     QTRY_VERIFY(model.settingsReady());
     model.setShowTrayIcon(false);
     QCOMPARE(model.showTrayIcon(), false);
@@ -192,7 +198,7 @@ void DesktopWindowBehaviorModelTests::setMinimizeOnClose_worksWithoutTrayIcon()
 
 void DesktopWindowBehaviorModelTests::shouldHideToTrayOnMinimize_allConditionsRequired()
 {
-    DesktopWindowBehaviorModel model(/*desktop_platform=*/true);
+    TestDesktopWindowBehaviorModel model(/*desktop_platform=*/true);
     QTRY_VERIFY(model.settingsReady());
 
     // desktopPlatform=true, showTrayIcon=true (default), minimizeToTray=false → false
@@ -211,14 +217,14 @@ void DesktopWindowBehaviorModelTests::shouldMinimizeWindowOnClose_requiresDeskto
 {
     // Non-desktop: always false regardless of minimizeOnClose value
     {
-        DesktopWindowBehaviorModel model(/*desktop_platform=*/false);
+        TestDesktopWindowBehaviorModel model(/*desktop_platform=*/false);
         QTRY_VERIFY(model.settingsReady());
         QCOMPARE(model.shouldMinimizeWindowOnClose(), false);
     }
 
     // Desktop, minimizeOnClose=false (default)
     {
-        DesktopWindowBehaviorModel model(/*desktop_platform=*/true);
+        TestDesktopWindowBehaviorModel model(/*desktop_platform=*/true);
         QTRY_VERIFY(model.settingsReady());
         QCOMPARE(model.shouldMinimizeWindowOnClose(), false);
 
@@ -237,7 +243,7 @@ void DesktopWindowBehaviorModelTests::loadSettings_clampsMinimizeToTrayWhenTrayH
     settings.setValue("fMinimizeToTray", true);
     settings.sync();
 
-    DesktopWindowBehaviorModel model(/*desktop_platform=*/true);
+    TestDesktopWindowBehaviorModel model(/*desktop_platform=*/true);
     QTRY_VERIFY(model.settingsReady());
 
     QCOMPARE(model.showTrayIcon(), false);
@@ -252,13 +258,13 @@ void DesktopWindowBehaviorModelTests::settings_persistAcrossInstances()
 {
     // minimizeOnClose persists when tray icon stays enabled
     {
-        DesktopWindowBehaviorModel model(/*desktop_platform=*/true);
+        TestDesktopWindowBehaviorModel model(/*desktop_platform=*/true);
         QTRY_VERIFY(model.settingsReady());
         model.setMinimizeOnClose(true);
         QTRY_VERIFY(!model.persistencePending());
     }
     {
-        DesktopWindowBehaviorModel model(/*desktop_platform=*/true);
+        TestDesktopWindowBehaviorModel model(/*desktop_platform=*/true);
         QTRY_VERIFY(model.settingsReady());
         QCOMPARE(model.minimizeOnClose(), true);
         QCOMPARE(model.showTrayIcon(), true);
@@ -266,14 +272,14 @@ void DesktopWindowBehaviorModelTests::settings_persistAcrossInstances()
 
     // Disabling tray icon does NOT cascade to minimizeOnClose
     {
-        DesktopWindowBehaviorModel model(/*desktop_platform=*/true);
+        TestDesktopWindowBehaviorModel model(/*desktop_platform=*/true);
         QTRY_VERIFY(model.settingsReady());
         QCOMPARE(model.minimizeOnClose(), true);
         model.setShowTrayIcon(false);
         QTRY_VERIFY(!model.persistencePending());
     }
     {
-        DesktopWindowBehaviorModel model(/*desktop_platform=*/true);
+        TestDesktopWindowBehaviorModel model(/*desktop_platform=*/true);
         QTRY_VERIFY(model.settingsReady());
         QCOMPARE(model.minimizeOnClose(), true);
         QCOMPARE(model.showTrayIcon(), false);
@@ -288,28 +294,29 @@ void DesktopWindowBehaviorModelTests::standalonePreferencesJoinAfterAcceptedWrit
         QSemaphore release;
         std::atomic_int completed{0};
     };
+    testutil::OwnedExecutor owned;
+    const auto utility = owned.makeUtilityQueue();
     const auto write = std::make_shared<Write>();
     auto model = std::make_unique<Model>(true, guithread::Post{}, Model::Store{
         [] { return Model::Values{}; }, [write](auto values) {
             write->entered = true;
             write->release.acquire();
             if (values.minimize_close) ++write->completed;
-        }});
+        }}, nullptr, utility);
     auto unblock = qScopeGuard([&] { write->release.release(); });
     QTRY_VERIFY(model->settingsReady());
     model->setMinimizeOnClose(true);
     QTRY_VERIFY(write->entered.load());
     model.reset();
 
-    const auto joined = std::make_shared<bool>(false);
-    WaitForThreadJoins(this, [joined] { *joined = true; });
-    QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
-    QVERIFY(!*joined);
+    const auto drained = std::make_shared<std::atomic_bool>(false);
+    utility->whenDrained([drained] { drained->store(true); });
+    QVERIFY(!drained->load());
     QCOMPARE(write->completed.load(), 0);
 
     write->release.release();
     unblock.dismiss();
-    QTRY_VERIFY(*joined);
+    QTRY_VERIFY(drained->load());
     QCOMPARE(write->completed.load(), 1);
 }
 
@@ -437,7 +444,7 @@ void DesktopWindowBehaviorModelTests::externalWriterRefreshesExistingModel()
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_dir.path());
     const auto restore_format = qScopeGuard([previous_format] { QSettings::setDefaultFormat(previous_format); });
-    DesktopWindowBehaviorModel model{true};QTRY_VERIFY(model.settingsReady());QTRY_VERIFY(!model.persistencePending());
+    TestDesktopWindowBehaviorModel model{true};QTRY_VERIFY(model.settingsReady());QTRY_VERIFY(!model.persistencePending());
     QSignalSpy changes{&model,&DesktopWindowBehaviorModel::settingsStateChanged};
     {QSettings external;external.setValue("fHideTrayIcon",true);external.setValue("fMinimizeOnClose",true);external.sync();}
     QTRY_VERIFY(!model.showTrayIcon());QTRY_VERIFY(model.minimizeOnClose());QTRY_VERIFY(!model.persistencePending());QVERIFY(!changes.empty());

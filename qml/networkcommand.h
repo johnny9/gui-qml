@@ -86,7 +86,7 @@ class Service final
 public:
     struct Queues {
         std::shared_ptr<execution::SerialQueue> core, utility;
-        UiServices::CleanupValue dispose;
+        execution::OffGuiDelete off_gui_delete;
     };
     Service(Queues queues, Callbacks callbacks,
             std::function<void()> changed, std::function<void()> drained = {});

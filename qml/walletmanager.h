@@ -5,7 +5,7 @@
 #define BITCOIN_QML_WALLETMANAGER_H
 
 #include <qml/guithread.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/walletnames.h>
 #include <qml/walletloading.h>
 #include <qml/models/walletmodel.h>
@@ -84,7 +84,7 @@ public:
         WalletModel* empty{nullptr};
         guithread::Post post;
         std::function<void(std::function<void()>)> shutdown;
-        std::shared_ptr<execution::SerialQueue> value_cleanup{};
+        std::shared_ptr<execution::SerialQueue> off_gui_delete{};
     };
     struct Form {
         QPointer<QObject> owner;
@@ -138,8 +138,7 @@ public:
         std::shared_ptr<Cleanup> keep_alive;
         std::function<void(std::function<void()>)> post;
         std::function<void(std::function<void()>)> shutdown;
-        std::function<void()> join_when_drained;
-        std::shared_ptr<execution::ValueCleanupQueue> value_cleanup;
+        std::shared_ptr<execution::OffGuiDeleter> deleter;
         bool started{false}, pumping{false}, batches_done{false}, native_done{false}, completed{false};
         size_t native_backends{0};
         bool retained{true};
@@ -157,7 +156,7 @@ public:
     ~WalletManager() override;
     OpenWalletListModel* openWalletModel() const { return m_open_wallet_model; }
     std::shared_ptr<WalletNameList> walletNames() const { return m_name_list; }
-    execution::ValueCleanup valueCleanup() const;
+    execution::OffGuiDelete offGuiDelete() const;
     bool containsExact(WalletModel* wallet) const override;
     std::shared_ptr<walletloading::WalletListReservation> reserveCreation() override;
     walletloading::Result publishCreation(const std::shared_ptr<walletloading::WalletListReservation>& reservation,
@@ -180,8 +179,7 @@ public:
     bool attachCleanup(WalletModel* model, bool remove);
     void detachDisplay();
     void detachController();
-    void beginCleanup(std::shared_ptr<execution::Executor> executor,
-                         std::function<void(std::function<void()>)> notification_cleanup);
+    void beginCleanup(std::function<void(std::function<void()>)> notification_cleanup);
     void registerForm(QObject* form, std::function<void()> close);
     void forgetForm(QObject* form);
     bool openAttachActive() const { return m_open_depth != 0; }
@@ -205,9 +203,9 @@ public:
     void clearCommandOrigin() { m_command_origin.reset(); }
     void clearOrigins() { m_command_origin.reset(); m_notification_origin.reset(); m_publishing_origin.reset(); }
     template <typename T, typename Factory>
-    std::shared_ptr<T> retain(Factory factory) const
+    std::shared_ptr<T> deleteOffGui(Factory factory) const
     {
-        try { return execution::RetainValues<T>(valueCleanup(), std::move(factory)); }
+        try { return execution::DeleteOffGui<T>(offGuiDelete(), std::move(factory)); }
         catch (...) { return {}; }
     }
 private:

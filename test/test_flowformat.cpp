@@ -4,7 +4,7 @@
 #include <qml/flowformat.h>
 #include <qml/executor.h>
 #include <qml/snapshotquery.h>
-#include <qml/retainedvalue.h>
+#include <qml/outcomequeue.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/qt_test_registry.h>
 #include <consensus/amount.h>
@@ -127,14 +127,14 @@ private Q_SLOTS:
     void manualDispatchOutcomeAndGuiPublicationRemainSeparate() {
         ManualStartupExecution commands;
         auto queue = std::make_shared<execution::SerialQueue>(commands.executor().makeQueue(execution::Queue::Utility));
-        auto outcomes = std::make_shared<execution::ValueCleanupQueue>(queue);
+        auto outcomes = std::make_shared<execution::OutcomeQueue>(queue);
         std::deque<std::function<void()>> turns;
         auto operation = std::make_shared<execution::AsyncCommand<QVariantMap>>([&] { turns.emplace_back([] {}); });
         const auto source = Flow(1001);
         QVERIFY(operation->startWith([&](auto done, auto failed) {
             auto task = execution::MakeTask([source] { return FormatTransactionFlow(source); },
                 std::move(done), std::move(failed));
-            return outcomes->postWithOutcome(commands.outcomes, std::move(task));
+            return outcomes->post(commands.outcomes, std::move(task));
         }));
         QVERIFY(!operation->result()); QVERIFY(commands.step(execution::Queue::Utility)); QVERIFY(!operation->result());
         QVERIFY(commands.step(execution::Queue::Utility)); QVERIFY(operation->result()); QCOMPARE(turns.size(), size_t{1});
@@ -152,7 +152,7 @@ private Q_SLOTS:
                 return FormatTransactionFlow(Flow(1001));
             }, std::move(done), std::move(failed));
             const bool accepted = utility.post([task = std::move(task)] { task->execute(); task->deliver(); });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         }));
         QTRY_VERIFY(operation->result());
         QVERIFY(operation->result()->value);

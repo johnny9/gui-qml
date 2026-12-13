@@ -5,7 +5,7 @@
 #include <qml/atomicsharedptr.h>
 #include <qml/components/blockclockdial.h>
 #include <qml/guithread.h>
-#include <qml/retainedsnapshot.h>
+#include <qml/offguideleter.h>
 #include <array>
 #include <map>
 #include <deque>
@@ -264,7 +264,7 @@ QImage RenderOverlay(const Input& input, const QList<qreal>& fractions)
 void BlockClockDial::initializeNative()
 {
     m_native = m_status_post
-        ? execution::RetainSnapshot<Native>(m_cleanup_value, [] { return std::make_unique<Native>(); })
+        ? execution::DeleteOffGui<Native>(m_off_gui_delete, [] { return std::make_unique<Native>(); })
         : nullptr;
     if (!m_native) m_render_error = tr("Block clock background rendering is unavailable.");
 }
@@ -285,7 +285,7 @@ void BlockClockDial::setServices(UiServices* services)
     if (services->isClosed()) { close(); return; }
     m_post = guithread::ReliablePost(services->callbacks().post);
     m_status_post = services->statusPost();
-    m_cleanup_value = services->valueCleanup();
+    m_off_gui_delete = services->offGuiDelete();
     initializeNative();
     if (m_component_complete) { notifyRenderState(); requestRepaint(); }
 }
@@ -336,12 +336,10 @@ void BlockClockDial::requestFrame()
         m_input->layered != input.layered || m_input->dimmed != input.dimmed || m_input->layered_bounds != input.layered_bounds ||
         m_input->reveal_end != input.reveal_end || m_input->progress_color != input.progress_color || m_input->dimmed_color != input.dimmed_color) ++m_content_epoch;
     input.epoch = m_content_epoch; input.revision = ++m_render_revision;
-    auto captured = execution::RetainSnapshot<Input>(m_cleanup_value, [&] { return std::make_unique<Input>(std::move(input)); });
-    if (!captured) { m_render_pending = false; m_render_error = tr("The block clock could not be updated. Try again in a moment."); notifyRenderState(); return; }
-    m_input = std::move(captured); m_native->input.store(m_input);
+    m_input = std::make_shared<const Input>(std::move(input)); m_native->input.store(m_input);
     if (!m_query) {
         const QPointer<BlockClockDial> observer{this};
-        m_query = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const Frame>>>([state = m_native, dispose = m_cleanup_value] {
+        m_query = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const Frame>>>([state = m_native, off_gui_delete = m_off_gui_delete] {
                 if (state->closed.load()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
                 const auto input = state->input.load();
                 if (!input) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
@@ -350,7 +348,7 @@ void BlockClockDial::requestFrame()
                     auto source = input->source;
                     if (source && !input->normalized) {
                         if (state->original != source || !state->normalized) {
-                            auto normalized = execution::RetainSnapshot<blockclock::State>(dispose, [&] {
+                            auto normalized = execution::DeleteOffGui<blockclock::State>(off_gui_delete, [&] {
                                 auto value = std::make_unique<blockclock::State>();
                                 value->fractions = source->fractions;
                                 for (auto& fraction : value->fractions) {
@@ -364,7 +362,7 @@ void BlockClockDial::requestFrame()
                         }
                         source = state->normalized;
                     }
-                    auto frame = execution::RetainSnapshot<Frame>(dispose, [&] {
+                    auto frame = execution::DeleteOffGui<Frame>(off_gui_delete, [&] {
                         auto value = std::make_unique<Frame>();
                         value->revision = input->revision; value->epoch = input->epoch; value->normalized = source;
                         value->image = RenderOverlay(*input, source ? source->fractions : QList<qreal>{});
@@ -647,7 +645,7 @@ void BlockClockDial::setBlockTimeFractions(QList<qreal> fractions)
 {
     if (m_closed || !m_native) return;
     if (fractions.size() > 1024 * 1024) { m_capture_rejected = true; m_render_error = tr("Block clock input is too large."); Q_EMIT renderStateChanged(); return; }
-    auto source = execution::RetainSnapshot<blockclock::State>(m_cleanup_value, [&] {
+    auto source = execution::DeleteOffGui<blockclock::State>(m_off_gui_delete, [&] {
         auto value = std::make_unique<blockclock::State>(); value->fractions = std::move(fractions); return value;
     });
     if (!source) { m_capture_rejected = true; m_render_error = tr("The block clock could not be updated. Try again in a moment."); Q_EMIT renderStateChanged(); return; }

@@ -9,6 +9,7 @@
 #include <init.h>
 #include <qml/asyncjoin.h>
 #include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/testexecutor.h>
 #include <qml/guiargs.h>
 #include <qml/models/core_settings_model.h>
 #include <qml/models/onboardingoptionsmodel.h>
@@ -57,6 +58,12 @@ std::vector<std::string> Arguments(const QString& path)
 {
     return {"bitcoin-qt", "-regtest", "-datadir=" + path.toStdString()};
 }
+
+struct TestOnboardingOptionsModel : private testutil::OwnedExecutor, public OnboardingOptionsModel {
+    explicit TestOnboardingOptionsModel(std::vector<std::string> argv, bool can_listen_ipc, QObject* parent = nullptr,
+                                        guithread::Post post = {})
+        : OnboardingOptionsModel(std::move(argv), can_listen_ipc, executor, parent, std::move(post)) {}
+};
 } // namespace
 
 class OnboardingAsyncTests : public QObject
@@ -100,7 +107,7 @@ void OnboardingAsyncTests::manualPreparationOwnershipAndSignalOrder()
     QFETCH(QString,outcome);ManualStartupExecution transport;std::deque<std::function<void()>> gui;
     QTemporaryDir directory;QVERIFY(directory.isValid());ArgsManager args;SetupServerArgs(args,false);SetupQmlGuiArgs(args);
     args.ForceSetArg("-regtest","1");args.ForceSetArg("-datadir",directory.path().toStdString());
-    OnboardingOptionsModel model{Arguments(directory.path()),false,nullptr,[&](auto turn){gui.push_back(std::move(turn));}, &transport.executor()};
+    OnboardingOptionsModel model{Arguments(directory.path()),false,transport.executor(),nullptr,[&](auto turn){gui.push_back(std::move(turn));}};
     auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
     auto settle=[&]{for(int turn=0;turn<100;++turn){if(transport.step(execution::Queue::Core) || transport.step(execution::Queue::Utility))continue;if(publish())continue;return true;}return false;};
     QVERIFY(settle());QVERIFY(!model.validationPending());
@@ -122,7 +129,7 @@ void OnboardingAsyncTests::manualSelectionAndDefaultGettersAreOwned()
 {
     ManualStartupExecution transport;std::deque<std::function<void()>> gui;
     QTemporaryDir first,second;QVERIFY(first.isValid());QVERIFY(second.isValid());
-    OnboardingOptionsModel model{Arguments(first.path()),false,nullptr,[&](auto turn){gui.push_back(std::move(turn));}, &transport.executor()};
+    OnboardingOptionsModel model{Arguments(first.path()),false,transport.executor(),nullptr,[&](auto turn){gui.push_back(std::move(turn));}};
     auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
     auto settle=[&]{for(int turn=0;turn<150;++turn){if(transport.step(execution::Queue::Core) || transport.step(execution::Queue::Utility))continue;if(publish())continue;return true;}return false;};
     QVERIFY(model.getDefaultDataDirString().isEmpty());QVERIFY(model.getDefaultDataDirectory().isEmpty());
@@ -156,7 +163,7 @@ void OnboardingAsyncTests::prepareAfterShutdownReportsFailure()
     QVERIFY(directory.isValid());
     ArgsManager args;
     const auto drain = qScopeGuard(WaitForOnboardingThreadJoins);
-    OnboardingOptionsModel model(Arguments(directory.path()), false);
+    TestOnboardingOptionsModel model(Arguments(directory.path()), false);
     if (wait_for_preview) QTRY_VERIFY(!model.validationPending());
     QSignalSpy prepared(&model, &OnboardingOptionsModel::nodePrepared);
     QSignalSpy shutdown(&model, &OnboardingOptionsModel::shutdownFinished);
@@ -201,7 +208,7 @@ void OnboardingAsyncTests::shutdownDuringPreparationPreservesCompletion()
     QSemaphore entered, release;
     std::atomic_int calls{0};
     const auto drain = qScopeGuard(WaitForOnboardingThreadJoins);
-    OnboardingOptionsModel model(argv, false);
+    TestOnboardingOptionsModel model(argv, false);
     const auto unblock = qScopeGuard([&] { release.release(); });
     QSignalSpy prepared(&model, &OnboardingOptionsModel::nodePrepared);
     QSignalSpy shutdown(&model, &OnboardingOptionsModel::shutdownFinished);
@@ -253,7 +260,7 @@ void OnboardingAsyncTests::shutdownObserverCanDestroyPreparedModel()
     args.ForceSetArg("-regtest", "1");
     args.ForceSetArg("-datadir", directory.path().toStdString());
     QSemaphore entered, release;
-    QPointer<OnboardingOptionsModel> model = new OnboardingOptionsModel(Arguments(directory.path()), false);
+    QPointer<OnboardingOptionsModel> model = new TestOnboardingOptionsModel(Arguments(directory.path()), false);
     const auto cleanup = qScopeGuard([&] {
         release.release();
         delete model.data();
@@ -296,9 +303,9 @@ void OnboardingAsyncTests::destroyedStandaloneOnboardingDrainsPreparationWithGui
     SetupQmlGuiArgs(args);
     args.ForceSetArg("-regtest", "1");
     args.ForceSetArg("-datadir", directory.path().toStdString());
-    const auto drain = qScopeGuard(WaitForOnboardingThreadJoins);
+    execution::Executor executor{execution::Executor::Config{}};
     const auto preparation = std::make_shared<Preparation>();
-    auto model = std::make_unique<OnboardingOptionsModel>(Arguments(directory.path()), false, nullptr,
+    auto model = std::make_unique<OnboardingOptionsModel>(Arguments(directory.path()), false, executor, nullptr,
         [preparation, post = guithread::QueuedPost()](auto turn) {
             if (!preparation->hold_publication) {
                 post(std::move(turn));
@@ -307,7 +314,12 @@ void OnboardingAsyncTests::destroyedStandaloneOnboardingDrainsPreparationWithGui
             std::lock_guard lock{preparation->mutex};
             preparation->publications.push_back(std::move(turn));
         });
-    auto unblock = qScopeGuard([preparation] { preparation->release.release(); });
+    std::atomic_bool joining{false}, joined{false};
+    std::thread joiner;
+    auto unblock = qScopeGuard([preparation, &joiner] {
+        preparation->release.release();
+        if (joiner.joinable()) joiner.join();
+    });
     QTRY_VERIFY(model->canFinish());
     model->prepareNode(args, [preparation] {
         ++preparation->calls;
@@ -319,16 +331,19 @@ void OnboardingAsyncTests::destroyedStandaloneOnboardingDrainsPreparationWithGui
     QTRY_VERIFY(preparation->entered.available() > 0);
     preparation->hold_publication = true;
     model.reset();
-    bool joined{false};
-    QObject receiver;
-    WaitForThreadJoins(&receiver, [&] { joined = true; });
-    QCoreApplication::sendPostedEvents(&receiver, QEvent::MetaCall);
+    joiner = std::thread([&] {
+        joining = true;
+        executor.stopAndJoin();
+        joined = true;
+    });
+    QTRY_VERIFY(joining);
     QVERIFY(!joined);
     QVERIFY(!preparation->completed);
 
     preparation->release.release();
-    unblock.dismiss();
     QTRY_VERIFY(joined);
+    joiner.join();
+    unblock.dismiss();
     QVERIFY(preparation->completed);
     QCOMPARE(preparation->calls.load(), 1);
     std::deque<std::function<void()>> held;
@@ -406,7 +421,7 @@ void OnboardingAsyncTests::reselectCustomDataDirAfterRepair()
         }
     }
 
-    OnboardingOptionsModel model(Arguments(directory.path()), false);
+    TestOnboardingOptionsModel model(Arguments(directory.path()), false);
     QTRY_VERIFY(model.canFinish());
     QSignalSpy finished(&model, &OnboardingOptionsModel::dataDirSelectionFinished);
     QSignalSpy directory_changed(&model, &OnboardingOptionsModel::dataDirChanged);
@@ -450,7 +465,7 @@ void OnboardingAsyncTests::reselectCustomDataDirReloadsConfig()
     QVERIFY(directory.isValid());
     const QString config = directory.filePath("bitcoin.conf");
     QVERIFY(WriteFile(config, "listen=0\n"));
-    OnboardingOptionsModel model(Arguments(directory.path()), false);
+    TestOnboardingOptionsModel model(Arguments(directory.path()), false);
     QTRY_VERIFY(model.canFinish());
     QVERIFY(model.selectCustomDataDir(directory.path()));
     QTRY_VERIFY(model.canFinish());
@@ -481,7 +496,7 @@ void OnboardingAsyncTests::changingDirectoryResetsNetworkChoices()
     QVERIFY(QDir().mkpath(second.filePath("regtest")));
     QVERIFY(WriteFile(second.filePath("regtest/settings.json"),
         R"({"proxy":"127.0.0.1:9050","onion":"127.0.0.1:9150","listen":false,"natpmp":false,"server":true})"));
-    OnboardingOptionsModel model({"bitcoin-qt", "-regtest"}, false);
+    TestOnboardingOptionsModel model({"bitcoin-qt", "-regtest"}, false);
     QTRY_VERIFY(!model.validationPending());
     QVERIFY(model.selectCustomDataDir(first.path()));
     QTRY_VERIFY(model.canFinish());
@@ -524,7 +539,7 @@ void OnboardingAsyncTests::existingProfileMarksAndKeepsItsCurrentStorage()
     QVERIFY(directory.isValid());
     QVERIFY(QDir().mkpath(directory.filePath("regtest")));
     QVERIFY(WriteFile(directory.filePath("regtest/settings.json"), R"({"prune":5000})"));
-    OnboardingOptionsModel model(Arguments(directory.path()), false);
+    TestOnboardingOptionsModel model(Arguments(directory.path()), false);
     QTRY_VERIFY(model.canFinish());
     QVERIFY(model.existingProfile());
     QCOMPARE(model.currentStorageChoice(), int(CoreSettingsModel::CustomStorage));
@@ -545,7 +560,7 @@ void OnboardingAsyncTests::reselectDefaultDataDirRefreshesPreview()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    OnboardingOptionsModel model(Arguments(directory.path()), false);
+    TestOnboardingOptionsModel model(Arguments(directory.path()), false);
     QTRY_VERIFY(model.canFinish());
     model.useDefaultDataDir();
     QTRY_VERIFY(!model.validationPending());
@@ -602,7 +617,7 @@ void OnboardingAsyncTests::blockedConfigReadKeepsGuiResponsiveAndRejectsStaleSel
         release.release();
         writer.join();
     });
-    OnboardingOptionsModel model(Arguments(first.path()), false);
+    TestOnboardingOptionsModel model(Arguments(first.path()), false);
     QVERIFY(model.validationPending());
     QTRY_VERIFY(entered.available() > 0);
     entered.acquire();

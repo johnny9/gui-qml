@@ -7,7 +7,7 @@
 #include <qml/models/walletmodel.h>
 #include <qml/flowformat.h>
 #include <qml/guithread.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/walletrequests.h>
 #include <core_io.h>
 #include <QClipboard>
@@ -224,7 +224,7 @@ std::shared_ptr<ActivityDetailModel::Input> ActivityDetailModel::captureInput()
     const QPointer<ActivityDetailModel> observer{this};
     const auto opening = m_opening;
     const auto generation = m_generation;
-    auto input = walletopening::RetainValues<Input>(opening, [observer,generation] {
+    auto input = walletopening::DeleteOffGui<Input>(opening, [observer,generation] {
         if (!observer || observer->m_closed || observer->m_generation != generation || !observer->m_source || observer->m_source->m_stopped || !observer->m_source->m_published || !observer->m_source->m_published->snapshot->detail_source) return std::unique_ptr<Input>{};
         auto result = std::make_unique<Input>();
         result->previous = observer->m_source->m_published;
@@ -444,7 +444,7 @@ quint64 ActivityDetailModel::requestEntryDetails(const QString& side,int row)
     const QPointer<ActivityDetailModel> observer{this};
     const auto opening=m_opening;
     const auto generation=++m_entry_generation;
-    auto input = walletopening::RetainValues<Input>(opening,[observer,generation] {
+    auto input = walletopening::DeleteOffGui<Input>(opening,[observer,generation] {
         if (!observer || !observer->active() || !observer->m_error.isEmpty() || observer->m_entry_generation != generation || !observer->hasCurrentSnapshot()) return std::unique_ptr<Input>{};
         auto value=std::make_unique<Input>();
         value->previous=observer->m_hold;
@@ -521,7 +521,7 @@ quint64 ActivityDetailModel::startCopy()
     const QPointer<ActivityDetailModel> observer{this};
     const auto opening=m_opening;
     const auto generation=m_generation;
-    auto copy=walletopening::RetainValues<Copy>(opening,[observer,generation] {
+    auto copy=walletopening::DeleteOffGui<Copy>(opening,[observer,generation] {
         if (!observer || !observer->active() || observer->m_generation != generation || !observer->hasCurrentSnapshot()) return std::unique_ptr<Copy>{};
         return std::make_unique<Copy>(Copy{observer->m_hold,{}});
     });

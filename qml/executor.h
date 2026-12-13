@@ -28,7 +28,8 @@ public:
 
 private:
     friend class Executor;
-    friend class ValueCleanupQueue;
+    friend class OffGuiDeleter;
+    friend class OutcomeQueue;
     bool reserveCleanup();
     void cancelReservedCleanup();
     bool postReservedCleanup(std::function<void()> cleanup);

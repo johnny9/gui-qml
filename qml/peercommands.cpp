@@ -96,18 +96,18 @@ execution::SubmitResult peercommands::Store::submit(const std::shared_ptr<Operat
 execution::SubmitResult peercommands::Store::recheck(const std::shared_ptr<Operation>& operation) { return acceptWork(operation, true); }
 execution::SubmitResult peercommands::Store::acceptWork(const std::shared_ptr<Operation>& operation, bool query)
 {
-    if (!operation) return {{}, execution::Rejection::Invalid};
+    if (!operation) return {execution::Rejection::Invalid};
     {
         std::lock_guard lock{operation->mutex};
         if (query ? (!operation->actual || operation->actual->outcome_known || operation->query_pending) : operation->started)
-            return {{}, execution::Rejection::Invalid};
+            return {execution::Rejection::Invalid};
         if (!query) operation->started = true;
     }
     const auto refuse = [&](execution::Rejection rejection) {
         std::lock_guard lock{operation->mutex};
         if (query) { operation->query_pending = false; if (operation->actual) operation->actual->query_error = QObject::tr("Peer status could not be refreshed."); }
         else operation->actual = Reject(operation->request, QObject::tr("The peer command could not start. Try again."));
-        return execution::SubmitResult{{}, rejection};
+        return execution::SubmitResult{rejection};
     };
     const auto& target = operation->request.target;
     if (operation->request.id.size() > 64 || target.key.size() > 2048 || target.session.size() > 128 ||

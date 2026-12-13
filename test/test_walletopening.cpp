@@ -4,7 +4,7 @@
 
 #include <qml/executor.h>
 #include <qml/models/walletmodel.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/snapshotquery.h>
 #include <qml/walletopening.h>
 #include <test/mocks/walletmodelservices.h>
@@ -263,7 +263,7 @@ private Q_SLOTS:
         QCOMPARE(start.submitted.rejection, execution::Rejection::Closed);
         QCOMPARE(wallet.get(), original);
         QCOMPARE(handler.get(), original_handler);
-        QVERIFY(!opening->holdValues([] {}));
+        QVERIFY(!opening->holdDeletion([] {}));
         QVERIFY(worker.quiescent());
     }
 
@@ -275,7 +275,7 @@ private Q_SLOTS:
         QVERIFY(action);
         fixture.session->cleanupQueue()->close();
         bool ran{false};
-        QVERIFY(!fixture.session->holdValues([action = std::move(action), &ran] { ran = true; }));
+        QVERIFY(!fixture.session->holdDeletion([action = std::move(action), &ran] { ran = true; }));
         bool drained{false};
         fixture.session->stop(false, [&] { drained = true; });
         fixture.commands.drain();
@@ -359,7 +359,7 @@ private Q_SLOTS:
         QVERIFY(ready.tryAcquire(1, 5000));
         const auto update = opening->take();
         QVERIFY(update && update->metadata);
-        auto held = opening->holdValues([&] { retired_value = std::this_thread::get_id(); });
+        auto held = opening->holdDeletion([&] { retired_value = std::this_thread::get_id(); });
         QVERIFY(held);
         QVERIFY(opening->perform(opening->startAction(), [&, held = std::move(held)](interfaces::Wallet&) {
             return release_core.tryAcquire(1, 10000) ? 42 : 0;
@@ -806,7 +806,7 @@ private Q_SLOTS:
         QVERIFY(changed->question->number != close_request->question->number);
         QVERIFY(session->available());
 
-        auto retained = !reject_core ? walletopening::RetainValues<TrackedValue>(session, [&] {
+        auto retained = !reject_core ? walletopening::DeleteOffGui<TrackedValue>(session, [&] {
             return std::make_unique<TrackedValue>(retained_value_retired);
         }) : nullptr;
         QCOMPARE(bool(retained), !reject_core);
@@ -895,7 +895,7 @@ private Q_SLOTS:
         bool destroyed{false}, stopped{false};
         ManualStartupExecution worker;
         auto opening = MakeWalletSession(worker.executor(), [] {});
-        auto value = walletopening::RetainValues<Value>(opening, [&] { return std::make_unique<Value>(destroyed); });
+        auto value = walletopening::DeleteOffGui<Value>(opening, [&] { return std::make_unique<Value>(destroyed); });
         QVERIFY(value);
         auto retained = value->weak_from_this().lock();
         QCOMPARE(retained.get(), value.get());
@@ -915,7 +915,7 @@ private Q_SLOTS:
     {
         int constructed{0};
         const auto factory = [&] { ++constructed; return std::make_unique<int>(42); };
-        QVERIFY(!walletopening::RetainValues<int>(std::shared_ptr<walletopening::Session>{}, factory));
+        QVERIFY(!walletopening::DeleteOffGui<int>(std::shared_ptr<walletopening::Session>{}, factory));
         QCOMPARE(constructed, 0);
     }
     void failedRefreshCannotAcknowledgeUnreconciledTransactions_data()
@@ -1448,7 +1448,7 @@ private Q_SLOTS:
             fixture.commands.drain();
             fixture.cleanup_queue.drain();
         });
-        auto held = fixture.session->holdValues([&] { ++disposed; });
+        auto held = fixture.session->holdDeletion([&] { ++disposed; });
         QVERIFY(held);
         QVERIFY(fixture.session->read([&, held = std::move(held)](interfaces::Wallet&) {
             ++reads;
@@ -1485,7 +1485,7 @@ private Q_SLOTS:
         const auto session = fixture.session;
         auto action = session->startAction();
         QVERIFY(action);
-        auto output = walletopening::RetainValues<int>(session, [] { return std::make_unique<int>(0); });
+        auto output = walletopening::DeleteOffGui<int>(session, [] { return std::make_unique<int>(0); });
         QVERIFY(output);
         int effects{0};
         bool stopped{false};

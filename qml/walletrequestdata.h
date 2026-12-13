@@ -6,6 +6,7 @@
 #define BITCOIN_QML_WALLETREQUESTDATA_H
 
 #include <qml/models/receiverequestentry.h>
+#include <qml/offguideleter.h>
 #include <qml/walletopeningstate.h>
 
 #include <addresstype.h>
@@ -76,7 +77,8 @@ class SnapshotPreparation
 {
 public:
     SnapshotPreparation(walletopening::Opening opening, const SharedRecords& records,
-                        const std::map<QString, QString>& labels, size_t malformed);
+                        const std::map<QString, QString>& labels, size_t malformed,
+                        execution::OffGuiDelete reserve = {});
     bool step(size_t size_limit);
     void replace(const SharedRecord& record);
     std::shared_ptr<const Snapshot> take(uint64_t revision);

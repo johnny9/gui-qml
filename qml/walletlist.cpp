@@ -6,7 +6,7 @@
 
 #include <qml/bitcoinunits.h>
 #include <qml/execution.h>
-#include <qml/retainedvalue.h>
+#include <qml/outcomequeue.h>
 #include <qml/walletidentity.h>
 #include <QDir>
 
@@ -167,12 +167,12 @@ struct Reader::Attempt { bool started{false}, completed{false}; };
 
 Reader::Reader(execution::Executor& executor, Read read, Notify notify)
     : m_core(executor.makeQueue(execution::Queue::Core)), m_utility(std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))),
-      m_outcomes(std::make_shared<execution::ValueCleanupQueue>(m_utility)),
+      m_outcomes(std::make_shared<execution::OutcomeQueue>(m_utility)),
       m_read(std::move(read)), m_notify(std::move(notify)), m_control(std::make_unique<Control>()),
       m_data(std::make_unique<Data>())
 {
     auto closing = std::make_shared<std::shared_ptr<Reader>>();
-    auto hold = m_outcomes->hold([closing] {
+    auto hold = m_outcomes->reserve([closing] {
         if (*closing) (*closing)->dispose();
     });
     if (!hold) throw std::invalid_argument("Wallet list queue is closed");
@@ -217,7 +217,7 @@ void Reader::submit()
         auto task = execution::MakeTask([self, attempt] { return self->read(attempt); },
             [self, attempt](std::shared_ptr<const Snapshot> snapshot) { self->complete(attempt, std::move(snapshot), false); },
             [self, attempt](std::exception_ptr) { self->complete(attempt, {}, true); });
-        submitted = bool(m_outcomes->postWithOutcome(m_core, std::move(task)));
+        submitted = bool(m_outcomes->post(m_core, std::move(task)));
     } catch (...) { rejected(attempt); return; }
     if (!submitted) rejected(attempt);
 }

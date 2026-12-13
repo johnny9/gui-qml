@@ -41,8 +41,7 @@ public:
     enum class BackendAvailability { Uninitialized, Available, Disabled, Unavailable };
     Q_ENUM(BackendAvailability)
 
-    WalletListModel(interfaces::Node& node, QObject *parent = nullptr);
-    WalletListModel(interfaces::Node& node, execution::Executor& executor, guithread::Post post, QObject* parent = nullptr);
+    WalletListModel(interfaces::Node& node, execution::Executor& executor, guithread::Post post = {}, QObject* parent = nullptr);
     ~WalletListModel() override;
     void close();
     void whenClosed(std::function<void()> done);
@@ -93,7 +92,6 @@ public Q_SLOTS:
     void setOperationId(const QString& walletId, const QString& operationId, bool restoring = false);
 
 private:
-    WalletListModel(interfaces::Node& node, execution::Executor* executor, guithread::Post post, QObject* parent);
     struct OpenWalletBinding {
         QPointer<WalletModel> wallet;
         const WalletModel* identity{nullptr};
@@ -107,7 +105,6 @@ private:
     std::shared_ptr<const walletlist::Snapshot> m_visible;
     QHash<QString, OpenWalletBinding> m_open_wallets;
     guithread::Post m_post;
-    std::shared_ptr<execution::Executor> m_owned_executor;
     quint64 m_revision{0}, m_directory_epoch{0};
     size_t m_notice{0};
     bool m_pending{false}, m_stopping{false}, m_wallet_dir_loaded{false};

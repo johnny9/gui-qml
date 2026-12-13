@@ -532,7 +532,7 @@ execution::SubmitResult Service::start(QString directory, QString network, std::
 }
 execution::SubmitResult Service::probeExisting(QString directory, QString network, const std::vector<Input>& inputs, std::function<void(ProbeResult)> completed)
 {
-    if (inputs.size() > Queue::MAX_PENDING) return {{}, execution::Rejection::Invalid};
+    if (inputs.size() > Queue::MAX_PENDING) return {execution::Rejection::Invalid};
     const auto callback = std::move(completed);
     const auto transfer = [callback](StartResult result) {
         ProbeStatus status{ProbeStatus::Rejected};
@@ -551,10 +551,10 @@ execution::SubmitResult Service::begin(QString directory, QString network, std::
                                     std::function<void(StartResult)> completed, std::function<void()> missing)
 {
     const auto state = m_state.load();
-    if (!state) return {{}, execution::Rejection::Closed};
+    if (!state) return {execution::Rejection::Closed};
     { std::lock_guard lock{m_flags->mutex};
       if (m_flags->start_closed || m_flags->started || m_flags->probe_pending || m_flags->probe_terminal || (existing_only && m_flags->probed))
-          return {{}, execution::Rejection::Closed};
+          return {execution::Rejection::Closed};
       if (existing_only) { m_flags->probed = true; m_flags->probe_pending = true; }
       else m_flags->started = true;
       ++state->pending_deliveries;
@@ -568,9 +568,9 @@ execution::SubmitResult Service::begin(QString directory, QString network, std::
         state->finishDelivery();
     });
     if (directory.size() > 4096 || QString::fromUtf8(directory.toUtf8()) != directory || network.isEmpty() || network.size() > 128 || directory.contains(QChar{u'\0'}) || network.contains(QChar{u'\0'}) || network.contains(QChar{u'\n'}) || inputs.size() > Queue::MAX_PENDING)
-        return {{}, execution::Rejection::Invalid};
+        return {execution::Rejection::Invalid};
     for (const auto& input : inputs) {
-        if (input.producer_key.size() > Queue::MAX_KEY_CHARS || input.value.size() > Queue::MAX_INPUT_CHARS) return {{}, execution::Rejection::Capacity};
+        if (input.producer_key.size() > Queue::MAX_KEY_CHARS || input.value.size() > Queue::MAX_INPUT_CHARS) return {execution::Rejection::Capacity};
     }
     const auto owner = state->owner;
     const auto payload = std::make_shared<const std::vector<Input>>(std::move(inputs));
@@ -642,7 +642,7 @@ execution::SubmitResult Service::begin(QString directory, QString network, std::
             if (!started) finish(Rejected(QStringLiteral("The GUI could not accept these requests.")));
         } catch (...) { finish(Unknown()); }
     });
-    if (!submitted) return {{}, execution::Rejection::Transport};
+    if (!submitted) return {execution::Rejection::Transport};
     release_rejected.dismiss();
     return {};
 }
@@ -652,7 +652,7 @@ execution::SubmitResult Service::stop(std::function<void()> completed)
     close();
     { std::lock_guard lock{m_flags->mutex};
       if (completed) {
-          if (m_flags->disposed) return {{}, execution::Rejection::Closed};
+          if (m_flags->disposed) return {execution::Rejection::Closed};
           m_flags->completed_stops.push_back(std::move(completed));
       }
     }

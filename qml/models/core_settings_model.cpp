@@ -5,7 +5,6 @@
 #include <qml/models/core_settings_model.h>
 
 #include <univalue.h>
-#include <qml/asyncjoin.h>
 #include <qml/guiconstants.h>
 #include <common/settings.h>
 #include <qml/guithread.h>
@@ -199,23 +198,14 @@ CoreSettingsModel::CoreSettingsModel(QObject* parent):QObject(parent){}
 CoreSettingsModel::CoreSettingsModel(QmlCoreSettings::Values values,QmlCoreSettings::StatusSnapshot statuses,QObject* parent)
     :QObject(parent),m_initial_values(std::move(values)),m_initial_statuses(std::move(statuses.values)){}
 CoreSettingsModel::~CoreSettingsModel() { close(); }
-void CoreSettingsModel::configureServices(guithread::Post post, execution::Executor* executor, execution::Queue queue_kind){
+void CoreSettingsModel::configureServices(guithread::Post post, execution::Executor& executor, execution::Queue queue_kind){
     if(m_work||m_stopping)return;
-    initializeServices(std::move(post), executor, queue_kind);
-    if(!m_native)return;
-    mutate(ChangeOrigin::Preview,Observe,{},{},{});
-}
-void CoreSettingsModel::initializeServices(guithread::Post post, execution::Executor* executor, execution::Queue queue_kind){
-    if(m_work||m_stopping)return;
-    if (!executor) {
-        m_owned_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        executor = m_owned_executor.get();
-    }
     m_post=guithread::ReliablePost(std::move(post));
-    m_work=std::make_unique<execution::TaskLedger>(*executor, m_post, queue_kind);
+    m_work=std::make_unique<execution::TaskLedger>(executor, m_post, queue_kind);
     m_native = std::make_shared<State>();
     m_native->initial_values = m_initial_values;
     m_native->initial_statuses = m_initial_statuses;
+    mutate(ChangeOrigin::Preview,Observe,{},{},{});
 }
 void CoreSettingsModel::setEffect(Effect effect, std::function<EffectContext()> capture,
                                   std::function<void(EffectContext, const EffectResult&)> publish,
@@ -240,11 +230,6 @@ void CoreSettingsModel::close()
     m_operation_state = Closed;
     if (m_work) {
         m_work->close();
-        if (m_owned_executor) {
-            auto join = JoinThreadAfterDrain([executor = std::move(m_owned_executor)] { executor->stopAndJoin(); },
-                QCoreApplication::instance(), [] {});
-            m_work->whenQueuesDrained(std::move(join));
-        }
     }
     if (m_snapshot) {
         m_initial_values = m_snapshot->values;
@@ -273,11 +258,10 @@ QString CoreSettingsModel::pruneTargetText()const{return m_snapshot?m_snapshot->
 QString CoreSettingsModel::pruneTargetError()const{return m_snapshot?m_snapshot->prune_error:QString{};}
 QString CoreSettingsModel::defaultProxyAddress() const{return m_snapshot?m_snapshot->default_address:QString{};}
 void CoreSettingsModel::refresh(){mutate(ChangeOrigin::Preview,Observe);}
-QObject* CoreSettingsModel::entry(const QString& key){if(!m_work)configureServices({});return ensureEntry(key);}
+QObject* CoreSettingsModel::entry(const QString& key){return ensureEntry(key);}
 quint64 CoreSettingsModel::mutate(ChangeOrigin origin,Mutation mutation,Completion completion,std::optional<quint64> expected_user,std::optional<quint64> expected_context){
     if(m_stopping||(origin==ChangeOrigin::User&&!m_ready_to_start))return 0;
-    if(!m_work)initializeServices({});
-    if(!m_native)return 0;
+    if(!m_work||!m_native)throw std::logic_error("CoreSettingsModel::configureServices must be called before mutations");
     const auto queue_post = m_work->queuePost();
     const auto id=++m_next;const auto user_revision=origin==ChangeOrigin::User?++m_next_user_ordinal:m_user_revision;
     ++m_pending;m_operation_state=Pending;const bool had_error=!m_error.isEmpty();m_error.clear();const QPointer<CoreSettingsModel> observer{this};
@@ -287,7 +271,7 @@ quint64 CoreSettingsModel::mutate(ChangeOrigin origin,Mutation mutation,Completi
         [state=m_native,queue_post,mutation=std::move(mutation),cutoff_guard=m_context,expected_user,expected_context,
          origin,user_revision,effect=m_effect,context,observer,post=m_post,abort,effect_control](auto finish,auto failed){
             const auto failure=[abort,context,failed](std::exception_ptr error){if(abort)abort(context);failed(error);};
-            const bool started=queue_post(execution::Queue::Domain, execution::MakeTask([state,mutation,cutoff_guard,expected_user,expected_context,origin,user_revision,plans_effect=bool(effect)]{
+            const bool started=queue_post(execution::Queue::Utility, execution::MakeTask([state,mutation,cutoff_guard,expected_user,expected_context,origin,user_revision,plans_effect=bool(effect)]{
                 const bool superseded=origin==ChangeOrigin::User&&user_revision<state->consumed_user_revision;
                 if(origin==ChangeOrigin::User)state->consumed_user_revision=std::max(state->consumed_user_revision,user_revision);
                 const bool stale=superseded||(expected_context&&cutoff_guard->load()!=*expected_context)
@@ -467,7 +451,6 @@ void CoreProxyDraft::setSource(CoreSettingsModel* source){
     if(m_source)disconnect(m_source,nullptr,this,nullptr);
     m_source=nullptr;++m_revision;m_ready=false;m_dirty=false;m_operation_id=0;m_operation_state=CoreSettingsModel::Idle;m_error.clear();
     if(source&&!source->m_stopping){
-        if(!source->m_work)source->configureServices({});
         m_source=source;
         connect(source,&CoreSettingsModel::operationChanged,this,[this]{if(!m_reset_pending)evaluate();});
         connect(source,&CoreSettingsModel::statusesChanged,this,[this]{if(!m_reset_pending)evaluate();});
@@ -495,7 +478,7 @@ void CoreProxyDraft::startReset(){
             observer->evaluate();},[observer,source,revision](std::exception_ptr){if(!observer||!source||!source->uiOpen())return;
             observer->m_reset_inflight=false;if(observer->m_revision!=revision){if(observer->m_reset_pending)source->m_post([observer]{if(observer)observer->startReset();});return;}
             observer->m_reset_pending=false;observer->m_pending=false;observer->m_ready=false;observer->m_error=tr("The proxy draft could not be opened.");Q_EMIT observer->changed();},
-        execution::Queue::Domain);
+        execution::Queue::Utility);
 }
 void CoreProxyDraft::setProxyEnabled(bool value){if(!m_ready)return;if(m_proxy_enabled==value)return;m_proxy_enabled=value;evaluate();}
 void CoreProxyDraft::setProxyAddress(const QString& value){if(!m_ready)return;if(value.size()<=32768&&m_proxy_address==value)return;m_proxy_address=value;evaluate();}
@@ -519,7 +502,7 @@ void CoreProxyDraft::startEvaluation(){
         [observer,source,revision](std::exception_ptr){if(!observer||!source||!source->uiOpen())return;
             observer->m_validation_inflight=false;if(observer->m_revision!=revision){source->m_post([observer]{if(observer)observer->startEvaluation();});return;}
             observer->m_pending=false;observer->m_valid=false;observer->m_error=tr("The proxy draft could not be checked.");Q_EMIT observer->changed();},
-        execution::Queue::Domain);
+        execution::Queue::Utility);
 }
 bool CoreProxyDraft::requestApply(){
     if(!m_source||!m_source->uiOpen()||!canApply())return false;

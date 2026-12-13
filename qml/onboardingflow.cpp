@@ -369,7 +369,7 @@ struct Service::State {
         try {
             const auto submitted = active_preparation.start
                 ? active_preparation.start({flow.result()}, [reply](auto value) { reply->accept(std::move(value)); })
-                : execution::SubmitResult{{}, execution::Rejection::Invalid};
+                : execution::SubmitResult{execution::Rejection::Invalid};
             if (!submitted) {
                 requestPreparationClose(active_preparation);
                 reply->reject(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));

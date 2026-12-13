@@ -27,7 +27,7 @@ struct Fixture {
     ManualStartupExecution transport;
     std::deque<std::function<void()>> gui;
     std::unique_ptr<OnboardingOptionsModel> model;
-    Fixture(){model=std::make_unique<OnboardingOptionsModel>(std::vector<std::string>{"bitcoin-qt","-regtest","-datadir="+directory.path().toStdString()},false,nullptr,[this](auto fn){gui.push_back(std::move(fn));}, &transport.executor());}
+    Fixture(){model=std::make_unique<OnboardingOptionsModel>(std::vector<std::string>{"bitcoin-qt","-regtest","-datadir="+directory.path().toStdString()},false,transport.executor(),nullptr,[this](auto fn){gui.push_back(std::move(fn));});}
     ~Fixture(){model.reset();transport.drain();while(publish()){}transport.drain();if(!transport.quiescent())QTest::qFail("Setup owner did not fully drain",__FILE__,__LINE__);}
     bool publish(){if(gui.empty())return false;auto fn=std::move(gui.front());gui.pop_front();fn();return true;}
     bool settle(){for(int i=0;i<4096;++i){if(transport.step(execution::Queue::Core)||transport.step(execution::Queue::Utility)||publish())continue;return transport.quiescent();}return false;}

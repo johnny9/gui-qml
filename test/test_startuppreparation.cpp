@@ -68,13 +68,13 @@ struct Fixture {
         ports.start_transport = [this](Profile original, CompleteTransport done) {
             trace->call(QStringLiteral("start"), Queue::Utility); ++starts; observed_start = std::move(original);
             if (throw_start) throw std::runtime_error{"original start error"};
-            if (reject_start) return execution::SubmitResult{{}, execution::Rejection::Capacity};
+            if (reject_start) return execution::SubmitResult{execution::Rejection::Capacity};
             const bool accepted = endpoint_worker.core.post([this, done = std::move(done)] {
                 trace->call(QStringLiteral("transport-native"), Queue::Core);
                 duplicate_transport = done;
                 transport_callbacks.push_back(done);
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
         ports.prepare_native = [this](Profile original) {
             trace->call(QStringLiteral("prepare"), Queue::Core); ++preparations; observed_prepare = std::move(original);
@@ -86,16 +86,16 @@ struct Fixture {
             trace->call(QStringLiteral("retire"), Queue::Utility); ++retire_requests;
             if (retire_before_registration) {
                 endpoint_closed = true;
-                return execution::SubmitResult{{}, execution::Rejection::Closed};
+                return execution::SubmitResult{execution::Rejection::Closed};
             }
             if (throw_retire) throw std::runtime_error{"original stop error"};
-            if (reject_retire) return execution::SubmitResult{{}, execution::Rejection::Capacity};
+            if (reject_retire) return execution::SubmitResult{execution::Rejection::Capacity};
             const bool accepted = endpoint_worker.core.post([this, done = std::move(done)] {
                 trace->call(QStringLiteral("physical-retire"), Queue::Core); ++retire_effects; endpoint_closed = true;
                 duplicate_retire = done;
                 done();
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
         ports.transport_closed = [this] { trace->call(QStringLiteral("retired?"), Queue::Utility); return endpoint_closed; };
         guard = std::make_unique<Service>(shared.executor(), std::move(ports));
@@ -608,7 +608,7 @@ private Q_SLOTS:
             };
             ports.start_transport = [trace, off_gui](Profile, CompleteTransport) {
                 off_gui(); ++trace->starts;
-                return execution::SubmitResult{{}, execution::Rejection::Invalid};
+                return execution::SubmitResult{execution::Rejection::Invalid};
             };
             ports.prepare_native = [trace, off_gui](Profile) {
                 off_gui(); ++trace->preparations; return startup::PreparationOutcome::Ready;
@@ -619,7 +619,7 @@ private Q_SLOTS:
                     off_gui(); ++trace->retire_effects; trace->endpoint_closed = true;
                     done();
                 });
-                return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+                return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
             };
             ports.transport_closed = [trace, off_gui] { off_gui(); return trace->endpoint_closed.load(); };
             auto guard = std::make_unique<Service>(shared, std::move(ports));

@@ -126,7 +126,7 @@ struct ShareOperation::Work : std::enable_shared_from_this<Work> {
                     }
                     self->prepared(std::move(source), std::move(image), std::move(scope));
                 }, [self](std::exception_ptr) { self->fail(requestshare::Error::QrEncoding); },
-                execution::Queue::Domain);
+                execution::Queue::Utility);
             if (!submitted) self->fail(requestshare::Error::Rejected);
         });
         if (!submitted) fail(requestshare::Error::Rejected);
@@ -148,7 +148,7 @@ ShareOperation::ShareOperation(requestshare::Kind kind, int64_t request_id, requ
     const auto scope = requestshare::WorkScope(work->services, /*retain=*/true);
     if (!scope) { work->fail(requestshare::Error::Rejected); return; }
     const auto submitted = requestshare::Submit(scope, [] { return true; },
-        [work, scope](bool) { work->begin(scope); }, [work](std::exception_ptr) { work->fail(requestshare::Error::Rejected); }, execution::Queue::Domain);
+        [work, scope](bool) { work->begin(scope); }, [work](std::exception_ptr) { work->fail(requestshare::Error::Rejected); }, execution::Queue::Utility);
     if (!submitted) work->fail(requestshare::Error::Rejected);
 }
 ShareOperation::~ShareOperation() { cancel(); }
@@ -241,7 +241,7 @@ void RequestSharingModel::refresh()
                 if (image.isNull() || image.width() <= 1 || image.width() != image.height() || image.width() > 736) cache->qr_error = requestshare::Error::QrEncoding;
                 else cache->image = std::move(image);
                 finish(cache);
-            }, [cache, finish](std::exception_ptr) { cache->qr_error = requestshare::Error::QrEncoding; finish(cache); }, execution::Queue::Domain);
+            }, [cache, finish](std::exception_ptr) { cache->qr_error = requestshare::Error::QrEncoding; finish(cache); }, execution::Queue::Utility);
         if (!submitted) { cache->qr_error = requestshare::Error::Rejected; finish(cache); }
     });
     if (!submitted) { auto cache = std::make_shared<Cache>(); cache->source.error = requestshare::Error::Rejected; finish(cache); }

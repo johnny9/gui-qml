@@ -3,11 +3,10 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/debuglogmodel.h>
-#include <qml/asyncjoin.h>
 #include <qml/executor.h>
 #include <qml/execution.h>
 #include <qml/guithread.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 
 #include <logging.h>
 #include <util/threadnames.h>
@@ -29,6 +28,7 @@
 #include <QDesktopServices>
 #include <QFile>
 #include <QFileInfo>
+#include <QPointer>
 #include <QMetaObject>
 #include <QObject>
 #include <QRegularExpression>
@@ -144,11 +144,9 @@ struct DebugLogModel::SharedState {
         try { drain->notify(); } catch (...) {}
         queues->reads.close();
         queues->outcomes.close();
-        if (release_join) release_join();
     }
     std::shared_ptr<DrainState> drain;
     const std::shared_ptr<Queues> queues;
-    std::function<void()> release_join;
     std::mutex mutex;
     std::shared_ptr<Update> update;
     std::vector<std::shared_ptr<const void>> disposed;
@@ -178,31 +176,17 @@ struct DebugLogModel::SharedState {
     };
 };
 
-DebugLogModel::DebugLogModel(const fs::path& path, bool log_to_file, QObject* parent)
-    : DebugLogModel(path, log_to_file, nullptr, {}, parent) {}
-
-DebugLogModel::DebugLogModel(const fs::path& path, bool log_to_file, guithread::Post post, QObject* parent)
-    : DebugLogModel(path, log_to_file, nullptr, std::move(post), parent) {}
-
 DebugLogModel::DebugLogModel(const fs::path& path, bool log_to_file, execution::Executor& executor,
-                             guithread::Post post, QObject* parent)
-    : DebugLogModel(path, log_to_file, &executor, std::move(post), parent) {}
-
-DebugLogModel::DebugLogModel(const fs::path& path, bool log_to_file, execution::Executor* executor,
                              guithread::Post post, QObject* parent)
     : QAbstractListModel(parent), m_log_path(path), m_log_to_file(log_to_file),
       m_open_local_file_fn([](const QString& value) { return QDesktopServices::openUrl(QUrl::fromLocalFile(value)); }),
       m_drain_state(std::make_shared<DrainState>())
 {
-    if (!executor) {
-        m_owned_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        executor = m_owned_executor.get();
-    }
-    auto queues = std::make_shared<SharedState::Queues>(*executor);
-    auto cleanup = std::make_shared<execution::ValueCleanupQueue>(
+    auto queues = std::make_shared<SharedState::Queues>(executor);
+    auto deleter = std::make_shared<execution::OffGuiDeleter>(
         std::shared_ptr<execution::SerialQueue>{queues, &queues->outcomes});
-    m_shared = execution::RetainValues<SharedState>(
-        [cleanup](auto dispose) { return cleanup->hold(std::move(dispose)); },
+    m_shared = execution::DeleteOffGui<SharedState>(
+        deleter->reserve(),
         [&] { return std::make_unique<SharedState>(m_drain_state, queues); });
     if (m_shared) m_state = std::make_shared<State>();
     const QPointer<DebugLogModel> observer{this};
@@ -545,16 +529,6 @@ void DebugLogModel::finishStop()
             shared_state->disposed.push_back(std::move(display));
             if (m_state) shared_state->disposed.push_back(std::exchange(m_state, {}));
         }
-        if (m_owned_executor) {
-            m_join_pending = true;
-            // Register the join before releasing the shared state. Accepted
-            // reads and retained values can outlive the model.
-            shared_state->release_join = JoinThreadAfterDrain(
-                [executor = std::move(m_owned_executor)] { executor->stopAndJoin(); }, this, [this] {
-                    m_join_pending = false;
-                    finishDrain();
-                });
-        }
         m_shared.reset();
     }
     finishDrain();
@@ -562,7 +536,7 @@ void DebugLogModel::finishStop()
 
 void DebugLogModel::finishDrain()
 {
-    if (m_destroying || !m_shutdown_started || m_drained || !m_drain_state->disposed || m_join_pending) return;
+    if (m_destroying || !m_shutdown_started || m_drained || !m_drain_state->disposed) return;
     m_drained = true; Q_EMIT drained();
 }
 

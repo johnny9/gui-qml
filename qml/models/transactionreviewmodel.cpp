@@ -6,7 +6,7 @@
 #include <qml/reviewtracker.h>
 
 #include <qml/bitcoinunits.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/guithread.h>
 
 #include <stdexcept>
@@ -19,7 +19,7 @@ std::shared_ptr<const walletreview::Snapshot> RetainReview(const walletreview::S
     const std::shared_ptr<walletopening::Session>& opening)
 {
     auto captured = snapshot;
-    auto owner = walletopening::RetainValues<walletreview::Snapshot>(opening, [captured = std::move(captured)]() mutable {
+    auto owner = walletopening::DeleteOffGui<walletreview::Snapshot>(opening, [captured = std::move(captured)]() mutable {
         return std::make_unique<walletreview::Snapshot>(std::move(captured));
     });
     if (!owner) throw std::runtime_error{"Transaction review cleanup is unavailable"};
@@ -245,7 +245,7 @@ void TransactionReviewModel::refreshRecipientDisplay()
         return observer && !observer->m_closed && observer->m_opening == opening && opening->updatesOpen() &&
             observer->m_display_version == revision && observer->m_requested_display_unit == unit;
     };
-    auto rows = walletopening::RetainValues<QVariantList>(opening, [] { return std::make_unique<QVariantList>(); });
+    auto rows = walletopening::DeleteOffGui<QVariantList>(opening, [] { return std::make_unique<QVariantList>(); });
     if (!owns()) return;
     if (!rows || !lifetime || !opening->available()) {
         m_update_pending = false;

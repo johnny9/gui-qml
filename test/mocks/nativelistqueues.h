@@ -7,14 +7,15 @@
 
 #include <qml/executor.h>
 #include <qml/nativelistmodel.h>
+#include <qml/offguideleter.h>
 
 inline NativeListModel::Queues NativeListQueues(execution::Executor& executor)
 {
     auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
     auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
-    auto cleanup = std::make_shared<execution::ValueCleanupQueue>(
+    auto deleter = std::make_shared<execution::OffGuiDeleter>(
         std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)));
-    return {core, utility, {}, [cleanup](auto dispose) { return cleanup->hold(std::move(dispose)); }};
+    return {core, utility, deleter->reserve()};
 }
 
 #endif // BITCOIN_QML_TEST_MOCKS_NATIVELISTQUEUES_H

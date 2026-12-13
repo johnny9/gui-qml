@@ -5,7 +5,8 @@
 #include <qml/models/psbtfeeservices.h>
 #include <qml/executor.h>
 #include <qml/psbtdocument.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
+#include <qml/outcomequeue.h>
 #include <qml/walletopening.h>
 
 #include <coins.h>
@@ -81,16 +82,16 @@ execution::SubmitResult psbtfee::Request(const Services& services, std::shared_p
                                          std::shared_ptr<const Analysis> seed, const std::shared_ptr<FeeRequest>& request,
                                          const std::shared_ptr<walletopening::Session>& opening)
 {
-    if (!services.lookup || !services.post) return {{}, execution::Rejection::Transport};
+    if (!services.lookup || !services.post) return {execution::Rejection::Transport};
     const auto submit = opening ? opening->statusPost() : nullptr;
-    if (!opening && (!services.core || !services.utility || !services.value_cleanup)) return {{}, execution::Rejection::Transport};
-    if (opening && (!submit || !opening->available())) return {{}, execution::Rejection::Closed};
-    // A retained result owns the PSBT, authenticated output map and raw
-    // transaction on the same cleanup queue even if GUI drops the review.
+    if (!opening && (!services.core || !services.utility || !services.off_gui_delete)) return {execution::Rejection::Transport};
+    if (opening && (!submit || !opening->available())) return {execution::Rejection::Closed};
+    // An off-GUI-deleted result owns the PSBT, authenticated output map and raw
+    // transaction on the same deleter queue even if GUI drops the review.
     const auto make_output = [] { return std::make_unique<Resolution>(); };
-    auto output = opening ? walletopening::RetainValues<Resolution>(opening, make_output)
-                          : execution::RetainValues<Resolution>(services.value_cleanup, make_output);
-    if (!output) return {{}, execution::Rejection::Closed};
+    auto output = opening ? walletopening::DeleteOffGui<Resolution>(opening, make_output)
+                          : execution::DeleteOffGui<Resolution>(services.off_gui_delete, make_output);
+    if (!output) return {execution::Rejection::Closed};
     auto work = [opening, document = std::move(document), seed = std::move(seed),
                  lookup = services.lookup, policy = services.policy, output] {
         if (opening && !opening->available()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
@@ -104,7 +105,7 @@ execution::SubmitResult psbtfee::Request(const Services& services, std::shared_p
     return request->startWith([&](auto done, auto failed) {
         auto task = execution::MakeTask(std::move(work), std::move(done), std::move(failed));
         if (submit) return submit(std::move(task));
-        auto delivery = std::make_shared<execution::ValueCleanupQueue>(services.utility);
-        return delivery->postWithOutcome(*services.core, std::move(task));
+        auto delivery = std::make_shared<execution::OutcomeQueue>(services.utility);
+        return delivery->post(*services.core, std::move(task));
     });
 }

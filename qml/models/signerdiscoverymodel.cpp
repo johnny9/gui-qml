@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/signerdiscoverymodel.h>
 #include <qml/executor.h>
+#include <qml/outcomequeue.h>
 #include <qml/guithread.h>
 #include <QRegularExpression>
 #include <QTimer>
@@ -14,31 +15,12 @@ namespace {
 SignerDiscoveryError Error(const signerdiscovery::Result& result) { return {static_cast<SignerDiscoveryError::Code>(result.error), result.message}; }
 static_assert(int(signerdiscovery::Error::Persistence) == SignerDiscoveryError::Persistence && int(signerdiscovery::Error::DeviceNotReady) == SignerDiscoveryError::DeviceNotReady);
 
-signerdiscovery::Reader::Submit SubmitToQueues(execution::SerialQueue worker, std::shared_ptr<execution::SerialQueue> outcomes)
+signerdiscovery::Reader::Submit SubmitToQueues(execution::SerialQueue worker, std::shared_ptr<execution::OutcomeQueue> outcomes)
 {
     using namespace execution;
-    return [worker = std::make_shared<SerialQueue>(std::move(worker)), outcomes = std::move(outcomes),
-            decision = std::make_shared<std::recursive_mutex>()](std::shared_ptr<Task> task, Queue queue_kind) {
-        bool accepted;
-        if (queue_kind == Queue::Domain) {
-            accepted = outcomes->post([task = std::move(task), decision] {
-                std::lock_guard lock{*decision};
-                task->execute();
-                task->deliver();
-            });
-        } else {
-            accepted = worker->post([task = std::move(task), outcomes, decision] {
-                task->execute();
-                const auto deliver = [task, decision] {
-                    std::lock_guard lock{*decision};
-                    task->deliver();
-                };
-                // Preserve the actual outcome if the transport refuses its
-                // transfer. Decisions still run one at a time.
-                if (!outcomes->post(deliver)) deliver();
-            });
-        }
-        return SubmitResult{{}, accepted ? Rejection::None : Rejection::Transport};
+    return [worker = std::make_shared<SerialQueue>(std::move(worker)), outcomes = std::move(outcomes)](std::shared_ptr<Task> task, Queue queue_kind) {
+        if (queue_kind == Queue::Utility) return outcomes->postUtility(std::move(task));
+        return outcomes->post(*worker, std::move(task));
     };
 }
 }
@@ -48,7 +30,8 @@ SignerDiscoveryModel::SignerDiscoveryModel(Services services, QObject* parent)
 {
     if (!m_services.executor) throw std::invalid_argument{"Signer discovery requires an executor"};
     auto& executor = *m_services.executor;
-    auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+    auto outcomes = std::make_shared<execution::OutcomeQueue>(
+        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)));
     auto discovery_submit = SubmitToQueues(executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Signer), outcomes);
     m_configuration_submit = SubmitToQueues(executor.makeQueue(execution::Queue::Core), std::move(outcomes));
     if (!m_services.discovery_post) m_services.discovery_post = [bridge = m_bridge](auto work) { QMetaObject::invokeMethod(bridge.get(), std::move(work), Qt::QueuedConnection); };

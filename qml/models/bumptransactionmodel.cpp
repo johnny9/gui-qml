@@ -5,7 +5,7 @@
 #include <qml/models/bumptransactionmodel.h>
 #include <qml/bitcoinunits.h>
 #include <qml/guithread.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/secretinput.h>
 #include <QPointer>
 
@@ -132,7 +132,7 @@ quint64 BumpTransactionModel::requestPrepareFeeBump(const QString& txid, unsigne
     const QPointer<BumpTransactionModel> observer{this};
     // Reserve the review before close can stop new value cleanup start checks.
     // An accepted preparation can still build and close it after close.
-    auto review = walletopening::RetainValues<walletbump::Prepared>(m_opening, [] {
+    auto review = walletopening::DeleteOffGui<walletbump::Prepared>(m_opening, [] {
         return std::make_unique<walletbump::Prepared>();
     });
     if (!observer || m_closed) return 0;

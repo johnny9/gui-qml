@@ -7,7 +7,7 @@
 #include <qml/bitcoinamount.h>
 #include <qml/models/texteditormodel.h>
 #include <qml/models/receivedpaymentsmodel.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/walletrequests.h>
 
 #include <QDateTime>
@@ -113,7 +113,7 @@ public:
         std::function<execution::SubmitResult(int64_t, uint64_t, std::function<void(requestedit::Source)>)> read;
         std::function<Writer()> beginWrite;
         std::function<execution::SubmitResult(const requestedit::EditRequest&, std::function<void(requestedit::Write)>)> query;
-        execution::ValueCleanup value_cleanup;
+        execution::OffGuiDelete off_gui_delete;
     };
     PaymentRequestEditorModel(int64_t request_id, uint64_t view, bool erase, Callbacks callbacks,
                               std::optional<requestedit::Editor::Values> initial = {}, QObject* parent = nullptr);

@@ -4,7 +4,8 @@
 
 #include <qml/execution.h>
 #include <qml/executor.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
+#include <qml/outcomequeue.h>
 #include <test/qt_test_registry.h>
 
 #include <QtTest/QtTest>
@@ -252,9 +253,9 @@ private Q_SLOTS:
             return true;
         }};
         outcomes = std::make_shared<SerialQueue>(executor.makeQueue(Queue::Utility));
-        auto cleanup = std::make_shared<ValueCleanupQueue>(outcomes);
+        auto delivery = std::make_shared<OutcomeQueue>(outcomes);
         auto core = executor.makeQueue(Queue::Core);
-        const auto result = cleanup->postWithOutcome(core, MakeTask([] {}, [&] { ++deliveries; }, {}));
+        const auto result = delivery->post(core, MakeTask([] {}, [&] { ++deliveries; }, {}));
         QCOMPARE(result.rejection, Rejection::Transport);
         QCOMPARE(drains, 0);
         QCOMPARE(utility.size(), size_t{1});
@@ -271,7 +272,7 @@ private Q_SLOTS:
         using namespace execution;
         Executor executor{Executor::Config{}};
         auto queue = std::make_shared<SerialQueue>(executor.makeQueue(Queue::Utility));
-        auto cleanup = std::make_shared<ValueCleanupQueue>(queue);
+        auto cleanup = std::make_shared<OffGuiDeleter>(queue);
         std::thread::id utility, disposed;
         QVERIFY(queue->post([&] { utility = std::this_thread::get_id(); }));
         auto hold = cleanup->hold([&] { disposed = std::this_thread::get_id(); });

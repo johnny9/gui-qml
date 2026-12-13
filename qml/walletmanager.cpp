@@ -2,7 +2,6 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/walletmanager.h>
-#include <qml/asyncjoin.h>
 #include <qml/executor.h>
 #include <QCoreApplication>
 #include <QMutexLocker>
@@ -153,7 +152,7 @@ struct OpenWalletListModel::State {
 OpenWalletListModel::OpenWalletListModel(const WalletManager& manager, QObject* parent, guithread::Post post)
     : QAbstractListModel(parent), m_post(guithread::ReliablePost(post ? std::move(post) : guithread::QueuedPost()))
 {
-    m_state = manager.retain<State>([] { return std::make_unique<State>(); });
+    m_state = manager.deleteOffGui<State>([] { return std::make_unique<State>(); });
 }
 std::shared_ptr<WalletNameList> OpenWalletListModel::walletNames() const
 {
@@ -360,7 +359,7 @@ void WalletManager::Cleanup::enqueue()
 
 void WalletManager::Cleanup::drainValues(std::function<void()> done)
 {
-    value_cleanup->close(std::move(done));
+    deleter->close(std::move(done));
 }
 
 void WalletManager::Cleanup::pump()
@@ -411,8 +410,7 @@ void WalletManager::Cleanup::finish()
     // Dropping its hold lets the executor finish only after teardown runs.
     values.reset();
     if (!native_done || std::exchange(completed, true)) return;
-    if (auto join = std::exchange(join_when_drained, {})) join();
-    else notifyClosed();
+    notifyClosed();
 }
 void WalletManager::Cleanup::notifyClosed()
 {
@@ -426,7 +424,7 @@ bool WalletManager::registerModel(WalletModel* wallet_model, std::shared_ptr<Ope
     const auto manager_lifetime = shared_from_this();
     const QPointer<QObject> observer{m_host->owner};
     const QPointer<WalletModel> model_ref{wallet_model};
-    if (!open_state) open_state = retain<OpenState>([] { return std::make_unique<OpenState>(); });
+    if (!open_state) open_state = deleteOffGui<OpenState>([] { return std::make_unique<OpenState>(); });
     if (!open_state || !observer || m_host->stopping() || !model_ref) return false;
     open_state->model = wallet_model;
     open_state->identity = wallet_model->opening()->identity();
@@ -573,7 +571,7 @@ WalletModel* WalletManager::attachWallet(walletloading::TakeWallet take, const s
     }
     if (mismatched_opening) { m_host->openUnavailable(true); return nullptr; }
     if (!open_state && model) open_state = m_cleanup->values->open_states.at(model);
-    if (!open_state) open_state = retain<OpenState>([native_events] {
+    if (!open_state) open_state = deleteOffGui<OpenState>([native_events] {
         auto value = std::make_unique<OpenState>();
         if (native_events.unloaded) value->unloaded = native_events.unloaded;
         return value;
@@ -581,7 +579,7 @@ WalletModel* WalletManager::attachWallet(walletloading::TakeWallet take, const s
     if (!current()) return nullptr;
     if (!open_state) { origin->unavailable = true; m_host->openUnavailable(false); return nullptr; }
     if (!origin->bindings.contains(name)) {
-        auto binding = retain<OpenOrigin::Binding>([name, open_state] {
+        auto binding = deleteOffGui<OpenOrigin::Binding>([name, open_state] {
             auto value = std::make_unique<OpenOrigin::Binding>(); value->name = name; value->opening = open_state; return value;
         });
         if (!current()) return nullptr;
@@ -693,7 +691,7 @@ void WalletManager::observeOpening(const std::shared_ptr<OpenOrigin>& source, co
         const auto actual = values->open_states.find(wallet_view);
         if (actual == values->open_states.end() || actual->second == opening) return;
         opening = actual->second;
-        binding = retain<OpenOrigin::Binding>([name, opening] {
+        binding = deleteOffGui<OpenOrigin::Binding>([name, opening] {
             auto value = std::make_unique<OpenOrigin::Binding>(); value->name = name; value->opening = opening; return value;
         });
         if (!current()) return;
@@ -727,10 +725,10 @@ std::shared_ptr<WalletManager::OpenOrigin> WalletManager::newOrigin()
         values->starting_origin = previous_start;
         if (state->values == values) state->prunePendingOpens();
     });
-    auto registration = retain<uint64_t>([sequence] { return std::make_unique<uint64_t>(sequence); });
+    auto registration = deleteOffGui<uint64_t>([sequence] { return std::make_unique<uint64_t>(sequence); });
     if (!registration || !observer || m_host->stopping() || state->values != values) return {};
     const std::weak_ptr<Cleanup> weak = state;
-    auto origin = retain<OpenOrigin>([sequence, start_event, weak, registration, post] {
+    auto origin = deleteOffGui<OpenOrigin>([sequence, start_event, weak, registration, post] {
         auto value = std::make_unique<OpenOrigin>();
         value->sequence = sequence;
         value->start_event = start_event;
@@ -770,7 +768,7 @@ void WalletManager::closeOpening(WalletModel* wallet)
     if (!observer || m_host->stopping() || state->values != values) return;
     std::shared_ptr<Cleanup::CloseBoundary> cutoff_guard;
     if (m_close_cutoff_sequence != std::numeric_limits<uint64_t>::max()) {
-        cutoff_guard = retain<Cleanup::CloseBoundary>([name, origin_cutoff, cutoff, opening] {
+        cutoff_guard = deleteOffGui<Cleanup::CloseBoundary>([name, origin_cutoff, cutoff, opening] {
             return std::make_unique<Cleanup::CloseBoundary>(Cleanup::CloseBoundary{name, origin_cutoff, cutoff, opening});
         });
     }
@@ -794,14 +792,14 @@ WalletManager::WalletManager(std::shared_ptr<Callbacks> host, Services services)
 {
     m_cleanup = std::make_shared<Cleanup>();
     m_cleanup->shutdown = m_services.shutdown;
-    m_cleanup->value_cleanup = std::make_shared<execution::ValueCleanupQueue>(m_services.value_cleanup);
+    m_cleanup->deleter = std::make_shared<execution::OffGuiDeleter>(m_services.off_gui_delete);
     m_cleanup->bridge = m_services.bridge;
     m_cleanup->observer = m_host->owner; m_cleanup->host = m_host; m_cleanup->empty = m_services.empty;
     m_cleanup->post = m_services.post;
     auto release_on_failure = qScopeGuard([this] { m_cleanup->values.reset(); });
-    m_cleanup->values = retain<Cleanup::Values>([] { return std::make_unique<Cleanup::Values>(); });
+    m_cleanup->values = deleteOffGui<Cleanup::Values>([] { return std::make_unique<Cleanup::Values>(); });
     if (!m_cleanup->values) {
-        // No wallet list or form inventory may be accepted without retained cleanup.
+        // No wallet list or form inventory may be accepted without off-GUI deletion.
         m_cleanup->retained = false; m_cleanup->values = std::make_shared<Cleanup::Values>();
     }
     m_cleanup->watch(m_services.empty);
@@ -815,9 +813,9 @@ WalletManager::~WalletManager()
     if (!m_cleanup->started) m_cleanup->values.reset();
 }
 
-execution::ValueCleanup WalletManager::valueCleanup() const
+execution::OffGuiDelete WalletManager::offGuiDelete() const
 {
-    return [queue = m_cleanup->value_cleanup](auto cleanup) { return queue->hold(std::move(cleanup)); };
+    return m_cleanup->deleter->reserve();
 }
 
 bool WalletManager::containsExact(WalletModel* wallet) const
@@ -876,18 +874,13 @@ void WalletManager::detachDisplay()
     m_open_wallet_model = nullptr;
 }
 void WalletManager::detachController() { m_cleanup->observer = nullptr; m_host->owner = nullptr; }
-void WalletManager::beginCleanup(std::shared_ptr<execution::Executor> executor,
-                                     std::function<void(std::function<void()>)> notification_cleanup)
+void WalletManager::beginCleanup(std::function<void(std::function<void()>)> notification_cleanup)
 {
     auto state = m_cleanup; state->keep_alive = state; state->started = true;
     if (notification_cleanup) {
         state->shutdown = [dispose = std::move(notification_cleanup), shutdown = std::move(state->shutdown)](auto done) {
             dispose([shutdown, done = std::move(done)]() mutable { shutdown(std::move(done)); });
         };
-    }
-    if (executor) {
-        state->join_when_drained = JoinThreadAfterDrain([executor = std::move(executor)] { executor->stopAndJoin(); },
-            state->bridge.get(), [state] { state->notifyClosed(); });
     }
     state->values->pending = std::move(m_wallets);
     state->values->forms = std::move(m_forms);
@@ -944,7 +937,7 @@ std::shared_ptr<walletloading::WalletListReservation> WalletManager::reserveCrea
     auto origin = newOrigin();
     if (!origin || !m_host->owner || m_host->stopping()) return {};
     const auto make_status = [clock = m_open_clock] { return std::make_unique<walletloading::LoadWatcher>(clock); };
-    auto native_events = retain<walletloading::LoadWatcher>(make_status);
+    auto native_events = deleteOffGui<walletloading::LoadWatcher>(make_status);
     if (!native_events) return {};
     auto release = std::make_shared<ResultLifetime>(); origin->result_lifetime = release;
     auto reservation = std::make_shared<ManagerCreationReservation>(std::move(release), std::move(native_events), weak_from_this(), origin);

@@ -24,7 +24,7 @@ requestshare::Scope requestshare::WorkScope(const Services& services, bool retai
                 task->execute();
                 task->deliver();
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
     }
     if (!services.submit) return {};

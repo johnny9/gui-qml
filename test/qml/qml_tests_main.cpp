@@ -440,13 +440,13 @@ public:
         if (!m_notes->contains(address)) return nullptr;
         TextEditorModel::Callbacks ports;
         ports.postWork = [queue = m_label_queue](auto work) { return queue->post(std::move(work)); };
-        ports.value_cleanup = [values = m_label_values](auto cleanup) { return values->hold(std::move(cleanup)); };
+        ports.off_gui_delete = m_label_values->reserve();
         ports.validate = [](const QString& value) { return value.size() <= 16384; };
         ports.read = [notes = m_notes, queue = m_label_queue, address](auto done) {
             const bool accepted = queue->post([notes, address, done = std::move(done)] {
                 done(TextEditorModel::Read{notes->value(address), {}});
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Closed};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Closed};
         };
         const QPointer<MockAddressListModel> observer{this};
         ports.write = [notes = m_notes, address, observer, queue = m_label_queue](const auto& attempt, auto done) {
@@ -468,7 +468,7 @@ public:
                 effect->execute();
                 effect->deliver();
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Closed};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Closed};
         };
         auto* editor = new TextEditorModel(address, std::move(ports), this);
         m_editors.insert(address, editor); return editor;
@@ -640,8 +640,8 @@ private:
         })};
     const std::shared_ptr<execution::SerialQueue> m_label_queue{
         std::make_shared<execution::SerialQueue>(m_label_executor->makeQueue(execution::Queue::Utility))};
-    const std::shared_ptr<execution::ValueCleanupQueue> m_label_values{
-        std::make_shared<execution::ValueCleanupQueue>(m_label_queue)};
+    const std::shared_ptr<execution::OffGuiDeleter> m_label_values{
+        std::make_shared<execution::OffGuiDeleter>(m_label_queue)};
     const std::shared_ptr<QMap<QString, QString>> m_notes{std::make_shared<QMap<QString, QString>>()};
     QHash<QString, QPointer<TextEditorModel>> m_editors;
     int m_refresh_calls{0};
@@ -7950,8 +7950,8 @@ public Q_SLOTS:
         const auto cleanup_queue = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility));
         m_ui_services = std::make_unique<UiServices>(UiServices::Callbacks{
             [this](std::function<void()> work) { QMetaObject::invokeMethod(this, std::move(work), Qt::QueuedConnection); },
-            [cleanup_queue](std::function<void()> work) { return cleanup_queue->post(std::move(work)); }, {},
-            std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility))});
+            std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility)),
+            cleanup_queue});
         MockUiServices() = m_ui_services.get();
         qmlRegisterType<MonospaceOutputModel>("org.bitcoincore.qt", 1, 0, "MonospaceOutputModel");
         qmlRegisterType<DescriptorHighlighter>("org.bitcoincore.qt", 1, 0, "DescriptorHighlighter");

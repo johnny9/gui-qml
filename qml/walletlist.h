@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-namespace execution { class ValueCleanupQueue; }
+namespace execution { class OutcomeQueue; }
 
 namespace walletlist {
 enum class LoadState { Closed, Open, Loading, LoadError };
@@ -100,7 +100,7 @@ private:
     void dispose();
     execution::SerialQueue m_core;
     const std::shared_ptr<execution::SerialQueue> m_utility;
-    const std::shared_ptr<execution::ValueCleanupQueue> m_outcomes;
+    const std::shared_ptr<execution::OutcomeQueue> m_outcomes;
     std::function<void(std::shared_ptr<Reader>)> m_post_cleanup;
     const Read m_read;
     const Notify m_notify;

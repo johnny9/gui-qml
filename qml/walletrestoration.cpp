@@ -165,7 +165,7 @@ std::shared_ptr<Service> Service::Make(walletcreation::Services services, Reques
     std::shared_ptr<walletloading::Release> release, std::shared_ptr<walletloading::LoadWatcher> load_watcher)
 {
     auto secret = std::move(request.passphrase);
-    return services.retain<Service>([&] {
+    return services.deleteOffGui<Service>([&] {
         return std::unique_ptr<Service>{new Service(std::move(services), std::move(request), std::move(notify),
             std::move(release), std::move(load_watcher), std::move(secret))};
     });
@@ -251,7 +251,7 @@ void Service::perform()
     for (auto& backend : m_backends) {
         group->add(); m_backend_retained = true;
         const auto child = std::make_shared<walletloading::Release>(); child->whenReleased([group] { group->finished(); });
-        backend = m_services.retain<walletcreation::Backend>([child] { auto value = std::make_unique<walletcreation::Backend>(); value->release = child; return value; });
+        backend = m_services.deleteOffGui<walletcreation::Backend>([child] { auto value = std::make_unique<walletcreation::Backend>(); value->release = child; return value; });
         if (!backend) { child->release(); complete(Phase::Rejected, Failure::Backend, Text("The wallet action could not start. Nothing was changed.")); return; }
     }
     const auto weak = weak_from_this(); m_effect = std::make_shared<execution::AsyncCommand<NativeResult>>([weak] { if (const auto owner = weak.lock()) owner->performed(); });

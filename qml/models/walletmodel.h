@@ -416,7 +416,7 @@ public:
     QString currentTransactionReviewMessage() const { return m_current_transaction ? m_current_transaction->reviewMessage() : QString{}; }
     QString settingsError() const { return m_settings_error; }
     void setNode(interfaces::Node* node);
-    void setPsbtValueCleanup(execution::ValueCleanup cleanup);
+    void setPsbtOffGuiDelete(execution::OffGuiDelete reserve);
 
 Q_SIGNALS:
     void balanceStatusChanged();
@@ -727,7 +727,6 @@ private:
         quint64 revision{0};
     };
     struct ReviewFlowResult {
-        std::shared_ptr<const void> lifetime;
         QVariantMap flow;
         QString error;
         quint64 revision{0};
@@ -740,7 +739,6 @@ private:
     std::shared_ptr<const psbtfee::Analysis> m_flow_proof;
     int m_flow_unit{-1};
     quint64 m_flow_revision{0};
-    std::shared_ptr<const void> m_flow_lifetime;
     QVariantMap m_current_flow;
     FlowDetailsModel* m_flow_details{nullptr};
     void requestCurrentFlow();

@@ -9,7 +9,7 @@
 #include <qml/psbtwork.h>
 #include <qml/walletopening.h>
 #include <test/mocks/walletmodelservices.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/qt_test_registry.h>
 #include <test/mocks/mockwallet.h>
@@ -46,16 +46,16 @@ execution::SubmitResult PostTask(execution::SerialQueue& queue, std::shared_ptr<
         task->execute();
         task->deliver();
     });
-    return {{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 paymentimport::ReviewServices ReviewPorts(ManualStartupExecution& worker)
 {
     auto cleanup = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    auto values = std::make_shared<execution::ValueCleanupQueue>(cleanup);
+    auto values = std::make_shared<execution::OffGuiDeleter>(cleanup);
     paymentimport::ReviewServices services;
     services.observe = [&worker](auto task) { return PostTask(worker.outcomes, std::move(task)); };
     services.dispose = [cleanup](auto work) {
-        return execution::SubmitResult{{}, cleanup->post(std::move(work)) ? execution::Rejection::None : execution::Rejection::Transport};
+        return execution::SubmitResult{cleanup->post(std::move(work)) ? execution::Rejection::None : execution::Rejection::Transport};
     };
     services.hold = [values](auto cleanup) { return values->hold(std::move(cleanup)); };
     return services;
@@ -91,7 +91,7 @@ struct Fixture {
                 ++queries; return unknown_query || !result ? paymentimport::ChildReply{{child, paymentimport::Outcome::Unknown, 0, 0}, {}, {}, {}} : *result;
             }, std::move(done), std::move(failed)));
         };
-        port->acknowledge = [this](auto, auto) { ++acks; return execution::SubmitResult{{}, reject_ack ? execution::Rejection::Transport : execution::Rejection::None}; };
+        port->acknowledge = [this](auto, auto) { ++acks; return execution::SubmitResult{reject_ack ? execution::Rejection::Transport : execution::Rejection::None}; };
         paymentimport::Services services;
         services.reads = std::make_shared<execution::SerialQueue>(file_work.executor().makeQueue(execution::Queue::Utility));
         services.outcomes = std::make_shared<execution::SerialQueue>(source.executor().makeQueue(execution::Queue::Utility));
@@ -469,9 +469,9 @@ private Q_SLOTS:
         int shown{0};
         bool prepared_on_core{false}, queried_on_utility{false};
         paymentimport::ReviewServices services;
-        services.observe = opening->statusPost(execution::Queue::Domain);
+        services.observe = opening->statusPost(execution::Queue::Utility);
         services.dispose = [opening](auto work) { return opening->cleanupValues(std::move(work)); };
-        services.hold = [opening](auto cleanup) { return opening->holdValues(std::move(cleanup)); };
+        services.hold = [opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
         services.view = target_info.revision;
         services.current = [opening] { return opening->available(); };
         services.prepare = [&](auto source, auto done, auto failed) {

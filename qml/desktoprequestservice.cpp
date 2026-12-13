@@ -70,7 +70,7 @@ execution::SubmitResult Service::submit(std::function<void()> decision)
     const auto turn = [self = shared_from_this(), decision = std::move(decision)] {
         decision(); self->disposeObsolete(); self->pump(); self->publish();
     };
-    return {{}, post(turn) ? execution::Rejection::None : execution::Rejection::Transport};
+    return {post(turn) ? execution::Rejection::None : execution::Rejection::Transport};
 }
 
 void Service::publish()
@@ -84,11 +84,11 @@ void Service::publish()
 execution::SubmitResult Service::acceptWork(std::vector<Input> inputs, std::function<void(Acceptance)> done)
 {
     std::lock_guard lock{m_start_mutex};
-    if (m_closed->load() || m_forwarding_closed.load()) return {{}, execution::Rejection::Closed};
-    if (inputs.empty() || inputs.size() > Queue::MAX_PENDING) return {{}, execution::Rejection::Invalid};
+    if (m_closed->load() || m_forwarding_closed.load()) return {execution::Rejection::Closed};
+    if (inputs.empty() || inputs.size() > Queue::MAX_PENDING) return {execution::Rejection::Invalid};
     for (const auto& input : inputs) {
         if (input.value.size() > Queue::MAX_INPUT_CHARS || input.producer_key.size() > Queue::MAX_KEY_CHARS)
-            return {{}, execution::Rejection::Capacity};
+            return {execution::Rejection::Capacity};
     }
     auto retained = std::make_shared<const std::vector<Input>>(std::move(inputs));
     return submit([self = shared_from_this(), retained, done = std::move(done)] {
@@ -101,11 +101,11 @@ execution::SubmitResult Service::acceptWork(std::vector<Input> inputs, std::func
 execution::SubmitResult Service::prepareForwarding(std::vector<Input> arguments, std::function<void(ForwardingSnapshot)> done)
 {
     std::lock_guard lock{m_start_mutex};
-    if (m_closed->load() || m_forwarding_closed.load()) return {{}, execution::Rejection::Closed};
-    if (arguments.size() > Queue::MAX_PENDING) return {{}, execution::Rejection::Invalid};
+    if (m_closed->load() || m_forwarding_closed.load()) return {execution::Rejection::Closed};
+    if (arguments.size() > Queue::MAX_PENDING) return {execution::Rejection::Invalid};
     for (const auto& input : arguments) {
         if (input.value.size() > Queue::MAX_INPUT_CHARS || input.producer_key.size() > Queue::MAX_KEY_CHARS)
-            return {{}, execution::Rejection::Capacity};
+            return {execution::Rejection::Capacity};
     }
     auto retained = std::make_shared<const std::vector<Input>>(std::move(arguments));
     m_forwarding_closed.store(true);
@@ -121,7 +121,7 @@ execution::SubmitResult Service::prepareForwarding(std::vector<Input> arguments,
 execution::SubmitResult Service::readiness(uint64_t revision, bool ready)
 {
     std::lock_guard lock{m_start_mutex};
-    if (m_forwarding_closed.load()) return {{}, execution::Rejection::Closed};
+    if (m_forwarding_closed.load()) return {execution::Rejection::Closed};
     return submit([self = shared_from_this(), revision, ready] {
         self->m_state->queue.readiness(revision, ready && !self->m_closed->load());
     });
@@ -163,7 +163,7 @@ execution::SubmitResult Service::releaseDisplay(DeliveryKey key)
 {
     {
         std::lock_guard lock{m_display_mutex};
-        if (m_display_release != key) return {{}, execution::Rejection::Invalid};
+        if (m_display_release != key) return {execution::Rejection::Invalid};
         m_display_release.reset();
     }
     post([self = shared_from_this(), key] { self->displayReleased(key); }, /*must_deliver=*/true);
@@ -299,7 +299,7 @@ execution::SubmitResult Service::recheck() { return submit([self = shared_from_t
 execution::SubmitResult Service::dismiss() { return submit([self = shared_from_this()] { self->m_state->queue.dismiss(); }); }
 execution::SubmitResult Service::lookup(QString producer_key, std::function<void(std::optional<DeliveryResult>)> done)
 {
-    if (producer_key.size() > Queue::MAX_KEY_CHARS) return {{}, execution::Rejection::Invalid};
+    if (producer_key.size() > Queue::MAX_KEY_CHARS) return {execution::Rejection::Invalid};
     return submit([self = shared_from_this(), producer_key = std::move(producer_key), done = std::move(done)] {
         try { if (done) done(self->m_state->queue.lookup(producer_key)); } catch (...) {}
     });

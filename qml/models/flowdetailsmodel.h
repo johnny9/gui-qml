@@ -4,7 +4,7 @@
 #ifndef BITCOIN_QML_MODELS_FLOWDETAILSMODEL_H
 #define BITCOIN_QML_MODELS_FLOWDETAILSMODEL_H
 #include <qml/guithread.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/snapshotquery.h>
 #include <QAbstractListModel>
 #include <QPointer>
@@ -48,7 +48,7 @@ public:
     explicit FlowDetailsModel(QObject* parent = nullptr);
     ~FlowDetailsModel() override;
     void setServices(guithread::Post publish, execution::SnapshotQuery<FlowDetailResult>::Post submit,
-                     execution::ValueCleanup hold);
+                     execution::OffGuiDelete hold);
     void publishSource(const QVariantMap& flow, const QVariantList& recipients, QObject* context,
                        quint64 revision, std::shared_ptr<const void> anchor = {}, int display_unit = 0);
     void clearSource();
@@ -77,7 +77,7 @@ private:
     const std::shared_ptr<std::atomic_bool> m_closed{std::make_shared<std::atomic_bool>(false)};
     guithread::Post m_publish;
     execution::SnapshotQuery<FlowDetailResult>::Post m_submit;
-    execution::ValueCleanup m_hold;
+    execution::OffGuiDelete m_hold;
     std::shared_ptr<State> m_state;
     std::shared_ptr<execution::SnapshotQuery<FlowDetailResult>> m_query;
     std::shared_ptr<execution::AsyncCommand<std::shared_ptr<const FlowDetailSnapshot>>> m_document_command;

@@ -5,7 +5,7 @@
 #include <qml/models/sendrecipient.h>
 #include <qml/guithread.h>
 #include <qml/models/walletmodel.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <key_io.h>
 #include <policy/feerate.h>
 #include <policy/policy.h>
@@ -73,7 +73,7 @@ void SendRecipient::setOpening(std::shared_ptr<walletopening::Session> opening, 
     if (!post) post = guithread::QueuedPost();
     if (!m_opening) return;
     const auto input = m_input;
-    auto disposed = walletopening::RetainValues<Disposed>(m_opening, [] { return std::make_unique<Disposed>(); });
+    auto disposed = walletopening::DeleteOffGui<Disposed>(m_opening, [] { return std::make_unique<Disposed>(); });
     if (!disposed) { m_addressError = tr("Recipient cleanup is unavailable."); return; }
     m_stopped = std::move(disposed);
     m_query = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const Snapshot>>>(
@@ -105,11 +105,11 @@ void SendRecipient::setOpening(std::shared_ptr<walletopening::Session> opening, 
                 result->valid = (!wallet || balance_known) && result->input_acceptable && result->address_valid && result->amount_error.isEmpty() && result->amount > 0;
                 return result;
             };
-            auto value = walletopening::RetainValues<Snapshot>(opening, make_value);
+            auto value = walletopening::DeleteOffGui<Snapshot>(opening, make_value);
             if (!value) throw std::runtime_error{"Recipient validation cleanup unavailable"};
             return std::shared_ptr<const Snapshot>{std::move(value)};
         }, [post = std::move(post), observer, setup] { post([observer, setup] { if (observer && observer->m_setup_revision == setup) observer->publishValidation(); }); },
-        m_opening->statusPost(execution::Queue::Domain));
+        m_opening->statusPost(execution::Queue::Utility));
     { std::lock_guard lock{input->mutex}; input->initialized = false; }
     requestValidation();
 }

@@ -211,7 +211,7 @@ execution::SnapshotQuery<std::shared_ptr<const WalletNamesController::Aliases>>:
             // here if shutdown has closed the outcome queue.
             if (!outcomes->post(deliver)) deliver();
         });
-        return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+        return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
     };
 }
 

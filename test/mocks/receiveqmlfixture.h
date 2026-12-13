@@ -76,10 +76,6 @@ private:
         ports.take = [this] { return std::exchange(m_latest, {}); };
         ports.current = [this] { return m_current; };
         ports.nativeRevision = [this] { return m_native_revision; };
-        ports.dispose = [this](auto snapshot) {
-            const auto accepted = m_ports.execution.outcomes.post([snapshot = std::move(snapshot)]() mutable { snapshot.reset(); });
-            Q_ASSERT(accepted);
-        };
         return ports;
     }
     WalletReceiveModel::Callbacks receivePorts() { auto ports = m_ports.all(); ports.payments = m_payments.get(); return ports; }

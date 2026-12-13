@@ -95,7 +95,7 @@ public:
     explicit CoreSettingsModel(QObject* parent=nullptr);
     CoreSettingsModel(QmlCoreSettings::Values values,QmlCoreSettings::StatusSnapshot statuses={},QObject* parent=nullptr);
     ~CoreSettingsModel() override;
-    void configureServices(guithread::Post post, execution::Executor* executor = nullptr, execution::Queue queue_kind = execution::Queue::Core);
+    void configureServices(guithread::Post post, execution::Executor& executor, execution::Queue queue_kind = execution::Queue::Core);
     void close();
     void whenEffectsDrained(std::function<void()> done){if(m_work)m_work->close(std::move(done));else if(done)done();}
     void whenEffectQueuesDrained(std::function<void()> done) { m_work->whenQueuesDrained(std::move(done)); }
@@ -160,7 +160,6 @@ private:
     friend class CoreProxyDraft;
     struct State;
     using Mutation=std::function<QmlCoreSettings::Change(QmlCoreSettings::Session&)>;
-    void initializeServices(guithread::Post post, execution::Executor* executor = nullptr, execution::Queue queue_kind = execution::Queue::Core);
     quint64 mutate(ChangeOrigin origin,Mutation mutation,Completion completion={},std::optional<quint64> expected_user={},std::optional<quint64> expected_context={});
     CoreSettingEntryModel* ensureEntry(const QString& key);
     void notifyChange(const QmlCoreSettings::Change& change);
@@ -173,7 +172,6 @@ private:
     std::shared_ptr<State> m_native;
     std::shared_ptr<const CoreSettingsSnapshot> m_snapshot;
     guithread::Post m_post;
-    std::shared_ptr<execution::Executor> m_owned_executor;
     std::unique_ptr<execution::TaskLedger> m_work;
     std::shared_ptr<std::atomic<quint64>> m_context{std::make_shared<std::atomic<quint64>>(0)};
     QHash<QString,CoreSettingEntryModel*> m_entries;

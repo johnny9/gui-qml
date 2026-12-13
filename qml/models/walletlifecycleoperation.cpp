@@ -39,7 +39,7 @@ WalletLifecycleOperation* WalletLifecycleOperation::OpenNotice(Services services
     model->m_snapshot.outcome_known = true; model->m_snapshot.result.result_id = QString::number(id) + QStringLiteral(":opened");
     model->m_snapshot.result.wallet_id = model->m_snapshot.target_id; model->m_snapshot.result.effect = WalletLifecycleOperationResult::WalletOpened;
     model->m_snapshot.result.warnings = {warnings.left(1024)}; model->m_snapshot.result.warnings_truncated = warnings.size() > 1024;
-    model->m_owner = model->m_services.native.retain<OpenNoticeService>(
+    model->m_owner = model->m_services.native.deleteOffGui<OpenNoticeService>(
         [frame = model->m_snapshot, warnings = std::move(warnings), lifetime = std::move(lifetime)]() mutable { return std::make_unique<OpenNoticeService>(std::move(frame), std::move(warnings), std::move(lifetime)); });
     if (model->m_owner) model->m_warnings.bind(model->m_owner);
     else {

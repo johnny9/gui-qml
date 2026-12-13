@@ -114,7 +114,7 @@ backup::Operation::Operation(QString raw, Services services, Publish publish)
     if (!services.submit && services.utility && services.write) {
         services.submit = [utility = services.utility](Services::Work work) {
             const bool accepted = utility->post([work = std::move(work)] { work({}); });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
     }
     m_state->raw = std::move(raw);

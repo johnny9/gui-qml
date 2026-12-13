@@ -20,15 +20,13 @@ struct Fixture {
         std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     const std::shared_ptr<execution::SerialQueue> retire_queue =
         std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    UiServices values{{{}, [queue = retire_queue](auto turn) {
-        return queue->post(std::move(turn));
-    }, {}, retire_queue}};
+    UiServices values{{{}, retire_queue, retire_queue}};
     std::deque<std::function<void()>> gui;
     int publications{0},drained{0};bool reject_projection{false};
     std::shared_ptr<Service> service;
     Fixture()
     {
-        service = std::make_shared<Service>(Service::Queues{utility, values.valueCleanup()}, [this] {
+        service = std::make_shared<Service>(Service::Queues{utility, values.offGuiDelete()}, [this] {
             if (reject_projection) throw std::runtime_error{"presentation rejected"};
             gui.emplace_back([this] { ++publications; });
         }, [this] { ++drained; });

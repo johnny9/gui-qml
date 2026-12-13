@@ -3,8 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/rpcconsolemodel.h>
-#include <qml/asyncjoin.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
+#include <qml/outcomequeue.h>
 
 #include <interfaces/node.h>
 #include <qml/models/rpccommandexecutor.h>
@@ -19,6 +19,7 @@
 #include <limits>
 
 #include <QDateTime>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 
@@ -311,13 +312,12 @@ QString BoundedText(const std::string& text)
 
 struct RpcConsoleDrainState {
     std::atomic_bool disposed{false};
-    std::function<void()> notify, release_join;
+    std::function<void()> notify;
 
     void finish()
     {
         disposed = true;
         try { notify(); } catch (...) {}
-        if (release_join) std::exchange(release_join, {})();
     }
 };
 struct RpcConsoleState {
@@ -330,7 +330,7 @@ struct RpcConsoleState {
     };
 
     explicit RpcConsoleState(std::shared_ptr<RpcConsoleDrainState> value, std::shared_ptr<Queues> worker_queues,
-                               std::shared_ptr<execution::ValueCleanupQueue> delivery)
+                               std::shared_ptr<execution::OutcomeQueue> delivery)
         : drain(std::move(value)), queues(std::move(worker_queues)), outcome_delivery(std::move(delivery)) {}
     struct Event {
         std::shared_ptr<const Rows> rows;
@@ -346,7 +346,7 @@ struct RpcConsoleState {
     std::vector<std::shared_ptr<const void>> disposed;
     std::shared_ptr<RpcConsoleDrainState> drain;
     const std::shared_ptr<Queues> queues;
-    const std::shared_ptr<execution::ValueCleanupQueue> outcome_delivery;
+    const std::shared_ptr<execution::OutcomeQueue> outcome_delivery;
     ~RpcConsoleState() {
         // Destroy retained payloads before acknowledging feature cleanup.
         releaseClosed(); events.clear(); commands.reset();
@@ -405,31 +405,22 @@ execution::SubmitResult SubmitConsole(const std::shared_ptr<RpcConsoleState>& sh
         });
     } else {
         auto& worker = queue_kind == Queue::Priority ? queues->priority : queues->rpc;
-        return shared_state->outcome_delivery->postWithOutcome(worker, std::move(packet));
+        return shared_state->outcome_delivery->post(worker, std::move(packet));
     }
-    return {{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 } // namespace
 
-RpcConsoleModel::RpcConsoleModel(interfaces::Node& node, QObject* parent)
-    : RpcConsoleModel(node, nullptr, {}, parent) {}
-
 RpcConsoleModel::RpcConsoleModel(interfaces::Node& node, execution::Executor& executor, guithread::Post post, QObject* parent)
-    : RpcConsoleModel(node, &executor, std::move(post), parent) {}
-
-RpcConsoleModel::RpcConsoleModel(interfaces::Node& node, execution::Executor* executor, guithread::Post post, QObject* parent)
     : QObject(parent), m_node(node), m_drain_state(std::make_shared<RpcConsoleDrainState>())
 {
-    if (!executor) {
-        m_owned_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        executor = m_owned_executor.get();
-    }
-    const auto queues = std::make_shared<RpcConsoleState::Queues>(*executor);
-    auto cleanup = std::make_shared<execution::ValueCleanupQueue>(
-        std::shared_ptr<execution::SerialQueue>{queues, &queues->outcomes});
-    m_shared = execution::RetainValues<RpcConsoleState>(
-        [cleanup](auto dispose) { return cleanup->hold(std::move(dispose)); },
-        [&] { return std::make_unique<RpcConsoleState>(m_drain_state, queues, cleanup); });
+    const auto queues = std::make_shared<RpcConsoleState::Queues>(executor);
+    auto outcomes = std::shared_ptr<execution::SerialQueue>{queues, &queues->outcomes};
+    auto deleter = std::make_shared<execution::OffGuiDeleter>(outcomes);
+    auto delivery = std::make_shared<execution::OutcomeQueue>(std::move(outcomes));
+    m_shared = execution::DeleteOffGui<RpcConsoleState>(
+        deleter->reserve(),
+        [&] { return std::make_unique<RpcConsoleState>(m_drain_state, queues, std::move(delivery)); });
     const QPointer<RpcConsoleModel> observer{this};
     m_drain_state->notify = [observer, post = guithread::ReliablePost(std::move(post))] {
         post([observer] { if (observer) observer->onResultReady(); });
@@ -858,21 +849,13 @@ void RpcConsoleModel::beginShutdown()
 {
     if (std::exchange(m_shutdown_started, true)) return;
     close();
-    if (m_owned_executor) {
-        m_join_pending = true;
-        m_drain_state->release_join = JoinThreadAfterDrain(
-            [executor = std::move(m_owned_executor)] { executor->stopAndJoin(); }, this, [this] {
-                m_join_pending = false;
-                finishDrain();
-            });
-    }
     m_shared.reset();
     finishDrain();
 }
 
 void RpcConsoleModel::finishDrain()
 {
-    if (!m_shutdown_started || m_drained || !m_drain_state->disposed || m_join_pending) return;
+    if (!m_shutdown_started || m_drained || !m_drain_state->disposed) return;
     m_drained = true;
     Q_EMIT drained();
 }

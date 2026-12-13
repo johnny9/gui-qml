@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/desktopwindowbehaviormodel.h>
-#include <qml/asyncjoin.h>
 #include <qml/executor.h>
 #include <qml/settingsnamespace.h>
 
@@ -12,30 +11,12 @@
 #include <stdexcept>
 #include <array>
 
-namespace {
-constexpr bool DesktopPlatform()
-{
-#ifdef Q_OS_ANDROID
-    return false;
-#else
-    return true;
-#endif
-}
-}
-
-DesktopWindowBehaviorModel::DesktopWindowBehaviorModel(QObject* parent)
-    : DesktopWindowBehaviorModel(DesktopPlatform(), {}, {}, parent) {}
-DesktopWindowBehaviorModel::DesktopWindowBehaviorModel(bool desktop_platform, QObject* parent)
-    : DesktopWindowBehaviorModel(desktop_platform, {}, {}, parent) {}
 DesktopWindowBehaviorModel::DesktopWindowBehaviorModel(bool desktop_platform, guithread::Post post, Store store, QObject* parent,
                                                        std::shared_ptr<execution::SerialQueue> utility)
     : QObject(parent), m_post(post ? std::move(post) : guithread::QueuedPost()), m_store(std::move(store)),
       m_utility(std::move(utility)), m_desktop_platform(desktop_platform)
 {
-    if (!m_utility) {
-        m_owned_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        m_utility = std::make_shared<execution::SerialQueue>(m_owned_executor->makeQueue(execution::Queue::Utility));
-    }
+    if (!m_utility) throw std::invalid_argument("DesktopWindowBehaviorModel requires a utility queue");
     const bool public_store = !m_store.read && !m_store.write && !m_store.write_fields;
     const auto identity=UiPreferencesNamespace::Capture();
     const auto open=[identity]{return OpenPreferences(identity);};
@@ -103,11 +84,6 @@ void DesktopWindowBehaviorModel::close()
     m_watch.stop();
     // Accepted writes own their captured values and finish independently.
     m_utility->close();
-    if (m_owned_executor) {
-        auto join = JoinThreadAfterDrain([executor = std::move(m_owned_executor)] { executor->stopAndJoin(); },
-            QCoreApplication::instance(), [] {});
-        m_utility->whenDrained(std::move(join));
-    }
 }
 bool DesktopWindowBehaviorModel::submit(Values values, bool load, unsigned fields)
 {
@@ -137,7 +113,7 @@ bool DesktopWindowBehaviorModel::submit(Values values, bool load, unsigned field
             packet->execute();
             packet->deliver();
         });
-        return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+        return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
     });
     if (!started) {
         m_error = tr("Desktop preferences could not be saved. Try again.");

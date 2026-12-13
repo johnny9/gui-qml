@@ -13,6 +13,7 @@
 #include <test/mocks/drainexecutors.h>
 #include <test/mocks/manualnodeobservations.h>
 #include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/testexecutor.h>
 #include <chainparams.h>
 #include <init.h>
 #include <util/translation.h>
@@ -38,6 +39,11 @@ const TranslateFn G_TRANSLATION_FUN{nullptr};
 #endif
 
 namespace {
+struct TestSettingsModel : private testutil::OwnedExecutor, public SettingsModel {
+    explicit TestSettingsModel(interfaces::Node& node, ArgsManager& args = gArgs, guithread::Post post = {},
+                               UiServices* ui_services = nullptr, execution::Queue queue_kind = execution::Queue::Core)
+        : SettingsModel(node, executor, args, std::move(post), ui_services, queue_kind) {}
+};
 struct ScopedSemaphoreRelease {
     QSemaphore& semaphore;
     ~ScopedSemaphoreRelease() { semaphore.release(); }
@@ -98,7 +104,7 @@ private Q_SLOTS:
 
     void signerSetterRejectsMissingExecutableBeforePersistence()
     {
-        Fixture fixture; SettingsModel model{fixture.node, fixture.args};
+        Fixture fixture; TestSettingsModel model{fixture.node, fixture.args};
         QTRY_VERIFY(model.settingsReady() && !model.settingsPending());
         const auto previous = model.externalSignerPath();
         const auto forced = fixture.node.calls.forceSetting.load();
@@ -123,7 +129,7 @@ private Q_SLOTS:
             if (++calls == 1) { entered = true; gate.acquire(); }
             return fixture.args.GetPersistentSetting(name);
         };
-        SettingsModel model(fixture.node, fixture.args);
+        TestSettingsModel model(fixture.node, fixture.args);
         ScopedSemaphoreRelease release{gate};
         QTRY_VERIFY(entered.load());
         QVERIFY(!model.settingsReady());
@@ -152,7 +158,8 @@ private Q_SLOTS:
     void shutdownDismissesCoreQuestionBeforeDrainingAcceptedSettingsWrite()
     {
         Fixture fixture;
-        execution::Executor executor{execution::Executor::Config{}};
+        testutil::OwnedUiServices owned;
+        auto& executor = owned.executor;
         interfaces::Node::QuestionFn question;
         fixture.node.handle_question_fn = [&](interfaces::Node::QuestionFn callback) {
             question = std::move(callback);
@@ -160,8 +167,9 @@ private Q_SLOTS:
         };
         NodeModel::Services services{};
         services.status_executor = &executor;
+        services.diagnostics = &owned.ui_services;
         NodeModel node{fixture.node, true, std::move(services)};
-        SettingsModel settings{fixture.node, fixture.args, {}, &executor};
+        SettingsModel settings{fixture.node, executor, fixture.args};
         QTRY_VERIFY(settings.settingsReady() && node.notificationsReady());
         QVERIFY(question);
         const int amount = settings.maxMempoolSizeMB() + 10;
@@ -200,7 +208,7 @@ private Q_SLOTS:
     void failedWriteRestoresCacheAndPersistentState()
     {
         Fixture fixture;
-        SettingsModel model(fixture.node, fixture.args);
+        TestSettingsModel model(fixture.node, fixture.args);
         QTRY_VERIFY(model.settingsReady());
         const int initial = model.maxMempoolSizeMB();
         const QString blocked = fixture.directory.filePath("blocked-settings");
@@ -225,8 +233,8 @@ private Q_SLOTS:
         ManualStartupExecution transport;
         std::deque<std::function<void()>> gui;
         Fixture fixture;
-        SettingsModel model{fixture.node, fixture.args,
-            [&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()};
+        SettingsModel model{fixture.node, transport.executor(), fixture.args,
+            [&](auto turn) { gui.push_back(std::move(turn)); }};
         const auto cleanup = qScopeGuard([&] { model.close(); SettleManualOptions(transport, gui); });
         QVERIFY(SettleManualOptions(transport, gui));
         QVERIFY(model.settingsReady());
@@ -274,8 +282,8 @@ private Q_SLOTS:
         Fixture fixture;
         const auto reads = std::make_shared<std::atomic<int>>(0);
         const auto throw_read = std::make_shared<std::atomic_bool>(!reject_transport);
-        SettingsModel model{fixture.node, fixture.args,
-            [&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()};
+        SettingsModel model{fixture.node, transport.executor(), fixture.args,
+            [&](auto turn) { gui.push_back(std::move(turn)); }};
         const auto cleanup = qScopeGuard([&] { model.close(); SettleManualOptions(transport, gui); });
         QVERIFY(SettleManualOptions(transport, gui));
         QVERIFY(model.settingsReady());
@@ -338,8 +346,8 @@ private Q_SLOTS:
         ManualStartupExecution transport;
         std::deque<std::function<void()>> gui;
         Fixture fixture;
-        SettingsModel model{fixture.node, fixture.args,
-            [&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()};
+        SettingsModel model{fixture.node, transport.executor(), fixture.args,
+            [&](auto turn) { gui.push_back(std::move(turn)); }};
         const auto cleanup = qScopeGuard([&] { model.close(); SettleManualOptions(transport, gui); });
         QVERIFY(SettleManualOptions(transport, gui));
         QVERIFY(model.settingsReady());
@@ -405,8 +413,8 @@ private Q_SLOTS:
             if (throw_read->load()) throw std::runtime_error("Recovery observation error");
             return fixture.args.GetPersistentSetting(name);
         };
-        SettingsModel model{fixture.node, fixture.args,
-            [&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()};
+        SettingsModel model{fixture.node, transport.executor(), fixture.args,
+            [&](auto turn) { gui.push_back(std::move(turn)); }};
         const auto cleanup = qScopeGuard([&] { model.close(); SettleManualOptions(transport, gui); });
         QVERIFY(SettleManualOptions(transport, gui));
         QVERIFY(model.settingsReady());
@@ -445,7 +453,7 @@ private Q_SLOTS:
     void savingSettingsOnlyNotifiesChangedValues()
     {
         Fixture fixture;
-        SettingsModel model(fixture.node, fixture.args);
+        TestSettingsModel model(fixture.node, fixture.args);
         QTRY_VERIFY(!model.settingsPending());
         QVERIFY(model.settingsReady());
         QSignalSpy dbcache(&model, &SettingsModel::dbcacheSizeMiBChanged);
@@ -487,7 +495,7 @@ private Q_SLOTS:
             entered = true;
             gate.acquire();
         };
-        SettingsModel model(fixture.node, fixture.args);
+        TestSettingsModel model(fixture.node, fixture.args);
         ScopedSemaphoreRelease release{gate};
         QTRY_VERIFY(model.settingsReady());
         const bool initial = model.natpmp();
@@ -515,15 +523,8 @@ private Q_SLOTS:
         timer.start(0);
         QTRY_VERIFY(heartbeats > 2);
         QCOMPARE(drained.size(), 0);
-        bool joined{false};
-        QObject receiver;
-        WaitForThreadJoins(&receiver, [&] { joined = true; });
-        QCoreApplication::sendPostedEvents(&receiver, QEvent::MetaCall);
-        const bool joined_while_mapping = joined;
         gate.release();
         QTRY_COMPARE(drained.size(), 1);
-        QTRY_VERIFY(joined);
-        QVERIFY(!joined_while_mapping);
         QCOMPARE(calls.load(), 1);
         QVERIFY(!gui_call.load());
     }
@@ -531,7 +532,8 @@ private Q_SLOTS:
     void editorRetirementCanDestroyStandaloneOptions()
     {
         Fixture fixture;
-        auto model = std::make_unique<SettingsModel>(fixture.node, fixture.args);
+        testutil::OwnedExecutor owned;
+        auto model = std::make_unique<SettingsModel>(fixture.node, owned.executor, fixture.args);
         QTRY_VERIFY(model->settingsReady());
         const QPointer<SettingsEditorModel> editor{model->createSettingsEditor()};
         QVERIFY(editor);
@@ -540,10 +542,7 @@ private Q_SLOTS:
         model->beginShutdown();
         QVERIFY(!model);
         QVERIFY(!editor);
-        bool joined{false};
-        QObject receiver;
-        WaitForThreadJoins(&receiver, [&] { joined = true; });
-        QTRY_VERIFY(joined);
+        owned.executor.stopAndJoin();
     }
 
     void queuedTogglesKeepLastRequestedValue()
@@ -554,7 +553,7 @@ private Q_SLOTS:
         fixture.node.map_port_fn = [&](bool) {
             if (++calls == 1) gate.acquire();
         };
-        SettingsModel model(fixture.node, fixture.args);
+        TestSettingsModel model(fixture.node, fixture.args);
         ScopedSemaphoreRelease release{gate};
         QTRY_VERIFY(model.settingsReady());
         const bool initial = model.natpmp();
@@ -574,7 +573,7 @@ private Q_SLOTS:
     {
         ManualStartupExecution transport;std::deque<std::function<void()>> gui;
         Fixture fixture;
-        SettingsModel model{fixture.node,fixture.args,[&](auto turn){gui.push_back(std::move(turn));}, &transport.executor()};
+        SettingsModel model{fixture.node,transport.executor(),fixture.args,[&](auto turn){gui.push_back(std::move(turn));}};
         auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
         QVERIFY(!model.settingsReady());QCOMPARE(fixture.node.calls.getPersistentSetting.load(),0);
         QVERIFY(transport.step(execution::Queue::Core));QVERIFY(!model.settingsReady());
@@ -596,7 +595,7 @@ private Q_SLOTS:
     {
         ManualStartupExecution transport;std::deque<std::function<void()>> gui;
         Fixture fixture;
-        SettingsModel model{fixture.node,fixture.args,[&](auto turn){gui.push_back(std::move(turn));}, &transport.executor()};
+        SettingsModel model{fixture.node,transport.executor(),fixture.args,[&](auto turn){gui.push_back(std::move(turn));}};
         auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
         QVERIFY(SettleManualOptions(transport,gui));QVERIFY(model.settingsReady());
         transport.reject_core = true;model.setMaxMempoolSizeMB(model.maxMempoolSizeMB()+10);
@@ -632,8 +631,8 @@ private Q_SLOTS:
         const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
         const auto cleanup_queue = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
         const auto post = [&](auto turn) { gui.push_back(std::move(turn)); };
-        UiServices ui_services{{post, [cleanup_queue](auto release) { return cleanup_queue->post(std::move(release)); }, {}, utility}};
-        SettingsModel model{fixture.node, fixture.args, post, &worker.executor(), &ui_services};
+        UiServices ui_services{{post, utility, cleanup_queue}};
+        SettingsModel model{fixture.node, worker.executor(), fixture.args, post, &ui_services};
         const auto publish = [&] {
             if (gui.empty()) return false;
             auto turn = std::move(gui.front());
@@ -647,7 +646,7 @@ private Q_SLOTS:
         }
         QVERIFY(model.settingsReady());
         QVERIFY(worker.quiescent());
-        QCOMPARE(ui_services.pendingCleanups(), size_t{0});
+        QCOMPARE(ui_services.pendingDeletions(), size_t{0});
         const auto core_submissions = worker.coreSubmissions();
 
         std::unique_ptr<SettingsTransactionLinks> links{model.createTransactionLinks()};
@@ -679,7 +678,7 @@ private Q_SLOTS:
         ui_services.whenClosed(&receiver, [&] { drained = true; });
         worker.drain();
         QTRY_VERIFY(drained);
-        QCOMPARE(ui_services.pendingCleanups(), size_t{0});
+        QCOMPARE(ui_services.pendingDeletions(), size_t{0});
         QVERIFY(!gui.empty());
         while (publish()) {}
         QCOMPARE(changed.size(), 0);
@@ -694,7 +693,7 @@ private Q_SLOTS:
     {
         ManualStartupExecution transport;std::deque<std::function<void()>> gui;Fixture fixture;
         QSettings settings;settings.setValue(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS,"https://one.example/tx/%s");settings.sync();
-        SettingsModel model{fixture.node,fixture.args,[&](auto turn){gui.push_back(std::move(turn));}, &transport.executor()};
+        SettingsModel model{fixture.node,transport.executor(),fixture.args,[&](auto turn){gui.push_back(std::move(turn));}};
         QVERIFY(SettleManualOptions(transport,gui));QVERIFY(model.settingsReady());
         std::unique_ptr<SettingsTransactionLinks> links{model.createTransactionLinks()};QVERIFY(links);
         const auto settle=[&]{QVERIFY(SettleManualOptions(transport,gui));};
@@ -719,7 +718,7 @@ private Q_SLOTS:
         ManualStartupExecution transport;std::deque<std::function<void()>> gui;Fixture fixture;
         QStringList templates;for(int row=0;row<96;++row)templates<<QStringLiteral("https://example.test/%1/%s").arg(row);
         QSettings settings;settings.setValue(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS,templates.join('|'));settings.sync();
-        SettingsModel model{fixture.node,fixture.args,[&](auto turn){gui.push_back(std::move(turn));}, &transport.executor()};
+        SettingsModel model{fixture.node,transport.executor(),fixture.args,[&](auto turn){gui.push_back(std::move(turn));}};
         auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
         QVERIFY(SettleManualOptions(transport,gui));QVERIFY(model.settingsReady());
         std::unique_ptr<SettingsTransactionLinks> links{model.createTransactionLinks()};QVERIFY(links);links->setTxid("exact");
@@ -745,7 +744,7 @@ private Q_SLOTS:
             allow_dispatch.acquire();
         }};
         NodeModel original_node{fixture.node, false, env.services()};
-        SettingsModel model{fixture.node, fixture.args, env.post(), &env.executor()};
+        SettingsModel model{fixture.node, env.executor(), fixture.args, env.post()};
         bool requested{false}, planned{false};
         int mapping_calls{0};
         std::thread planner;
@@ -840,7 +839,7 @@ private Q_SLOTS:
         legacy_default.setValue(SettingsKeys::LANGUAGE, QStringLiteral("es"));
         legacy_chain.sync();
         legacy_default.sync();
-        SettingsModel model(fixture.node, fixture.args);
+        TestSettingsModel model(fixture.node, fixture.args);
         QSignalSpy changed(&model, &SettingsModel::languageChanged);
         QTRY_VERIFY(model.settingsReady());
         QCOMPARE(model.language(), expected);
@@ -866,7 +865,7 @@ private Q_SLOTS:
         QVERIFY(restarted_args.ReadSettingsFile(&errors));
         MockNode restarted_node;
         restarted_node.get_persistent_setting_fn = [&](const std::string& name) { return restarted_args.GetPersistentSetting(name); };
-        SettingsModel restarted(restarted_node, restarted_args);
+        TestSettingsModel restarted(restarted_node, restarted_args);
         QTRY_VERIFY(restarted.settingsReady());
         QCOMPARE(restarted.language(), QString{});
     }
@@ -902,7 +901,7 @@ private Q_SLOTS:
             file.close();
             QVERIFY(file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner));
         }
-        SettingsModel model(fixture.node, fixture.args);
+        TestSettingsModel model(fixture.node, fixture.args);
         QTRY_VERIFY(model.settingsReady());
         model.requestExternalSignerPathValidation(path);
         QTRY_VERIFY(!model.signerPathValidationPending());
@@ -916,7 +915,7 @@ private Q_SLOTS:
     void signerValidationAndDataDirectoryReturnOwnedResults()
     {
         Fixture fixture;
-        SettingsModel model(fixture.node, fixture.args);
+        TestSettingsModel model(fixture.node, fixture.args);
         QTRY_VERIFY(model.settingsReady());
         model.setExternalSignerPath(QStringLiteral("/definitely/missing/signer"));
         QTRY_VERIFY(!model.settingsPending());

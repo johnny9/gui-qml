@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/walletcreation.h>
 #include <qml/executor.h>
+#include <qml/outcomequeue.h>
 #include <qml/walletidentity.h>
 #include <qml/walletnames.h>
 #include <qml/util.h>
@@ -53,14 +54,14 @@ execution::SubmitResult Services::post(execution::Queue queue_kind, std::shared_
 {
     assert(queue_kind == execution::Queue::Core || queue_kind == execution::Queue::Utility);
     if (queue_kind == execution::Queue::Core) {
-        auto delivery = std::make_shared<execution::ValueCleanupQueue>(outcomes);
-        return delivery->postWithOutcome(*core, std::move(task));
+        auto delivery = std::make_shared<execution::OutcomeQueue>(outcomes);
+        return delivery->post(*core, std::move(task));
     }
     const bool accepted = outcomes->post([task = std::move(task)] {
         task->execute();
         task->deliver();
     });
-    return {{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 QString JoinWarnings(const std::vector<bilingual_str>& warnings)
 {
@@ -313,7 +314,7 @@ Service::~Service()
 }
 std::shared_ptr<Service> Service::Make(Services services, Request request, Notify notify, std::shared_ptr<walletloading::Release> release, std::shared_ptr<walletloading::LoadWatcher> load_watcher)
 {
-    return services.retain<Service>([&] {
+    return services.deleteOffGui<Service>([&] {
         return std::unique_ptr<Service>{new Service(std::move(services), std::move(request), std::move(notify),
             std::move(release), std::move(load_watcher))};
     });
@@ -368,7 +369,7 @@ void Service::prepareUpdate(std::shared_ptr<walletloading::Release> release)
     const auto started = m_services.post(execution::Queue::Utility, [self, release = std::move(release)] {
         if (!release) { self->complete(Phase::Rejected, Error("LoadUnavailable", Text("Wallet creation could not start. No wallet was created."))); return; }
         if (self->m_cancelled.load() || self->m_detached.load() || (self->m_services.shutdown && self->m_services.shutdown->load())) { release->release(); self->complete(Phase::Cancelled); return; }
-        auto retained_backend = self->m_services.retain<Backend>([release] { auto value = std::make_unique<Backend>(); value->release = release; return value; });
+        auto retained_backend = self->m_services.deleteOffGui<Backend>([release] { auto value = std::make_unique<Backend>(); value->release = release; return value; });
         if (!retained_backend) { release->release(); self->complete(Phase::Rejected, Error("TransportRejected", Text("Wallet creation could not start. No wallet was created."))); return; }
         { std::lock_guard lock{self->m_mutex}; self->m_snapshot.update_requested = false; }
         self->update(Phase::Creating);

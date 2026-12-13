@@ -40,7 +40,7 @@ std::shared_ptr<const activityview::Hold> Source()
 void SetUtility(activityexport::Files& files, const std::shared_ptr<walletopening::Session>& opening)
 {
     files.utility = opening->utilityQueue();
-    files.value_cleanup = [opening](auto cleanup) { return opening->holdValues(std::move(cleanup)); };
+    files.off_gui_delete = [opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
     files.available = [opening] { return opening->available(); };
 }
 struct Fixture {

@@ -2,7 +2,6 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/nativelistmodel.h>
-#include <qml/asyncjoin.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
 #include <qml/indexedsequence.h>
@@ -191,52 +190,29 @@ struct NativeListModel::Plan {
 };
 NativeListModel::NativeListModel(guithread::Post post, QObject* parent, Queues queues) : QAbstractProxyModel(parent)
 {
-    if (post || queues.core || queues.utility || queues.dispose || queues.hold) configureServices(std::move(post), std::move(queues));
+    if (post || queues.core || queues.utility || queues.off_gui_delete) configureServices(std::move(post), std::move(queues));
 }
 void NativeListModel::configureServices(guithread::Post post, Queues queues)
 {
     Q_ASSERT(!m_input);
-    if (bool(queues.core) != bool(queues.utility)) throw std::invalid_argument{"Both list queues must be supplied"};
-    if ((queues.dispose || queues.hold) && !queues.core) throw std::invalid_argument{"List cleanup requires the list queues"};
+    if (!queues.core || !queues.utility || !queues.off_gui_delete) {
+        throw std::invalid_argument{"NativeListModel requires core, utility, and off-GUI delete services"};
+    }
     m_post = std::move(post);
     m_queues = std::move(queues);
-    if (!m_queues.dispose && !m_queues.hold) {
-        m_owned_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        if (!m_queues.core) {
-            m_owns_dispatch = true;
-            m_queues.core = std::make_shared<execution::SerialQueue>(m_owned_executor->makeQueue(execution::Queue::Core));
-            m_queues.utility = std::make_shared<execution::SerialQueue>(m_owned_executor->makeQueue(execution::Queue::Utility));
-        }
-        m_owned_cleanup = std::make_shared<execution::ValueCleanupQueue>(
-            std::make_shared<execution::SerialQueue>(m_owned_executor->makeQueue(execution::Queue::Utility)));
-        m_queues.hold = [cleanup = m_owned_cleanup](auto dispose) { return cleanup->hold(std::move(dispose)); };
-    }
     if (!m_post) {
         m_bridge = guithread::MakeGuiObject();
         m_post = [bridge = m_bridge](auto turn) { QMetaObject::invokeMethod(bridge.get(), std::move(turn), Qt::QueuedConnection); };
     }
     m_post = guithread::ReliablePost(std::move(m_post));
-    m_input = m_queues.retain<Input>([] { return std::make_unique<Input>(); });
-    m_view = m_queues.retain<View>([] { return std::make_unique<View>(); });
+    m_input = m_queues.deleteOffGui<Input>([] { return std::make_unique<Input>(); });
+    m_view = m_queues.deleteOffGui<View>([] { return std::make_unique<View>(); });
     if (!m_input || !m_view) m_error = tr("The list is not available.");
 }
 NativeListModel::~NativeListModel()
 {
     close();
     finishClose();
-    if (!m_owned_executor) return;
-
-    auto join = JoinThreadAfterDrain([executor = std::move(m_owned_executor)] { executor->stopAndJoin(); },
-        QCoreApplication::instance(), [] {});
-    if (!m_owns_dispatch) {
-        m_owned_cleanup->close(std::move(join));
-        return;
-    }
-    m_queues.core->close();
-    m_queues.core->whenDrained([utility = m_queues.utility, cleanup = m_owned_cleanup, join = std::move(join)] {
-        utility->close();
-        utility->whenDrained([cleanup, join] { cleanup->close(join); });
-    });
 }
 void NativeListModel::close()
 {
@@ -263,10 +239,10 @@ NativeRowHandle NativeListModel::rowHandle(const QModelIndex& index) const {
 NativeRowHandle NativeListModel::rowForKey(const QString& key) const { if (!m_view) return {}; const auto found = m_view->slots.find(key); return found == m_view->slots.end() ? NativeRowHandle{} : found->second.row; }
 int NativeListModel::indexForKey(const QString& key) const { if (!m_view) return -1; const auto found = m_view->slots.find(key); return found == m_view->slots.end() ? -1 : m_view->order.indexOf(const_cast<View::Slot*>(&found->second)); }
 std::vector<NativeRowHandle> NativeListModel::Rows(const NativeVersionHandle& version) { std::vector<NativeRowHandle> rows; if (version) { rows.reserve(Size(version->root)); Collect(version->root, rows); } return rows; }
-void NativeListModel::setRead(Read read, execution::Queue queue_kind) { m_queue = queue_kind; Q_ASSERT(!m_query); if (!m_input) configureServices({}); m_read = std::move(read); }
+void NativeListModel::setRead(Read read, execution::Queue queue_kind) { m_queue = queue_kind; Q_ASSERT(!m_query); Q_ASSERT(m_input); m_read = std::move(read); }
 execution::SnapshotQuery<NativeListModel::PlanHandle>::Post NativeListModel::postNative(execution::Queue queue_kind) const
 {
-    const bool on_utility = queue_kind == execution::Queue::Domain;
+    const bool on_utility = queue_kind == execution::Queue::Utility;
     auto worker = on_utility ? m_queues.utility : m_queues.core;
     return [worker = std::move(worker), utility = m_queues.utility, on_utility](std::shared_ptr<execution::Task> packet) {
         const bool accepted = worker->post([utility, on_utility, packet = std::move(packet)] {
@@ -274,7 +250,7 @@ execution::SnapshotQuery<NativeListModel::PlanHandle>::Post NativeListModel::pos
             const auto deliver = [packet] { packet->deliver(); };
             if (on_utility || !utility->post(deliver)) deliver();
         });
-        return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+        return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
     };
 }
 void NativeListModel::setError(const QString& error) { if (m_error == error) return; m_error = error; Q_EMIT readErrorChanged(); }
@@ -286,7 +262,7 @@ void NativeListModel::refreshNative()
         const QPointer<NativeListModel> guard{this};
         m_query = std::make_shared<execution::SnapshotQuery<PlanHandle>>([input = m_input, read = m_read, queues = m_queues] {
             NativeVersionHandle base; quint64 epoch; { std::lock_guard lock{input->mutex}; base = input->published; epoch = input->epoch; }
-            auto rows = read(); auto plan = queues.retain<Plan>([&] { auto value = std::make_unique<Plan>(); value->Build(base, std::move(rows), epoch); return value; });
+            auto rows = read(); auto plan = queues.deleteOffGui<Plan>([&] { auto value = std::make_unique<Plan>(); value->Build(base, std::move(rows), epoch); return value; });
             if (!plan) throw std::runtime_error("Native list view is unavailable");
             return PlanHandle{std::move(plan)};
         }, [guard, post = m_post] { post([guard] { if (guard) guard->publishQuery(); }); }, postNative(m_queue));
@@ -330,10 +306,10 @@ void NativeListModel::rebase(PlanHandle target)
     }); *weak = command; m_rebase = command;
     const auto base = m_version;
     if (!startCommand(*command, [queues = m_queues, base, target = std::move(target)] {
-        auto plan = queues.retain<Plan>([&] { auto value = std::make_unique<Plan>(); value->Build(base, target->target, target->epoch); return value; });
+        auto plan = queues.deleteOffGui<Plan>([&] { auto value = std::make_unique<Plan>(); value->Build(base, target->target, target->epoch); return value; });
         if (!plan) throw std::runtime_error("Native list view is unavailable");
         return PlanHandle{std::move(plan)};
-    }, execution::Queue::Domain)) { m_pending = false; setError(tr("The view could not be updated. Try again.")); }
+    }, execution::Queue::Utility)) { m_pending = false; setError(tr("The view could not be updated. Try again.")); }
 }
 void NativeListModel::applyTurn(quint64 generation)
 {

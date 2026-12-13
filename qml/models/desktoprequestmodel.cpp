@@ -223,7 +223,7 @@ void DesktopRequestModel::setFactory(BitcoinUriModel* factory)
                 while (records->records.size() >= desktoprequest::Queue::MAX_ACKS) {
                     const auto oldest = records->records.begin();
                     if (ReadCreation(*oldest->second).knowledge == desktoprequest::Knowledge::Unknown)
-                        return execution::SubmitResult{{}, execution::Rejection::Capacity};
+                        return execution::SubmitResult{execution::Rejection::Capacity};
                     records->records.erase(oldest);
                 }
                 creation = std::make_shared<Creation>();

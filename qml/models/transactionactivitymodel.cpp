@@ -5,7 +5,7 @@
 #include <qml/models/transactionactivitymodel.h>
 #include <key_io.h>
 #include <qml/models/backupio.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/guithread.h>
 #include <qml/walletrequests.h>
 #include <QPointer>
@@ -325,7 +325,7 @@ bool TransactionActivityModel::publishDetailModels()
 void TransactionActivityModel::schedulePreview()
 {
     if (m_detail_txid.isEmpty() || !m_core_state || !m_published || !m_opening || !m_opening->available()) return;
-    auto owner = std::make_shared<State>(); auto held = m_opening->holdValues([owner] { owner->clear(); }); if (!held) return;
+    auto owner = std::make_shared<State>(); auto held = m_opening->holdDeletion([owner] { owner->clear(); }); if (!held) return;
     auto job = std::make_shared<Job>(); job->owner = owner; job->opening = m_opening; job->shared_state = m_shared; job->cancelled = m_cancelled;
     job->hold_guard = std::move(held); job->selected = m_detail_txid; job->unit = m_display_unit;
     job->detail_generation = m_detail_generation; job->snapshot_generation = m_snapshot_generation;
@@ -383,9 +383,9 @@ activityexport::Files TransactionActivityModel::activityFiles() const
     files.available = [opening] { const auto session = opening.lock(); return session && session->available(); };
     if (m_opening) files.utility = m_opening->utilityQueue();
     if (files.utility) {
-        files.value_cleanup = [opening](auto cleanup) -> std::shared_ptr<void> {
+        files.off_gui_delete = [opening](auto cleanup) -> std::shared_ptr<void> {
             const auto session = opening.lock();
-            return session ? session->holdValues(std::move(cleanup)) : nullptr;
+            return session ? session->holdDeletion(std::move(cleanup)) : nullptr;
         };
     }
     return files;
@@ -395,7 +395,7 @@ void TransactionActivityModel::startWork()
     m_scheduled = false;
     if (m_stopped || m_work_pending || m_pending.empty()) return;
     auto owner = std::make_shared<State>();
-    auto held = m_opening->holdValues([owner] { owner->clear(); });
+    auto held = m_opening->holdDeletion([owner] { owner->clear(); });
     if (!held) { m_loading = false; m_poll_only = false; m_load_error = tr("Activity is unavailable."); Q_EMIT loadingChanged(); return; }
     auto job = std::make_shared<Job>();
     job->owner = owner; job->hold_guard = std::move(held);
@@ -467,7 +467,7 @@ void TransactionActivityModel::project(const std::shared_ptr<Job>& job)
         }
         owner.building = std::make_shared<activityview::Snapshot>();
         owner.building->display_unit = job->unit;
-        auto detail_source = walletopening::RetainValues<DetailSource>(job->opening,[&owner] {
+        auto detail_source = walletopening::DeleteOffGui<DetailSource>(job->opening,[&owner] {
             return std::make_unique<DetailSource>(DetailSource{owner.result,owner.requests});
         });
         if (!detail_source) {
@@ -797,7 +797,7 @@ quint64 TransactionActivityModel::requestCopyRawTransaction(const QString& txid)
 {
     if (m_stopped || !m_opening || !m_opening->available() || txid.size() != 64 || !m_detail_hold || !m_detail_hold->snapshot->raw) return 0;
     auto owner = std::make_shared<State>();
-    auto held = m_opening->holdValues([owner] { owner->clear(); });
+    auto held = m_opening->holdDeletion([owner] { owner->clear(); });
     if (!held) return 0;
     auto job = std::make_shared<Job>(); job->owner = owner; job->hold_guard = std::move(held);
     owner->previous = m_detail_hold;
@@ -824,7 +824,7 @@ quint64 TransactionActivityModel::requestEntryDetails(const QString& side, int r
     const auto entries = side == QLatin1String("inputs") ? snapshot.full_inputs : side == QLatin1String("outputs") ? snapshot.full_outputs : snapshot.full_actions;
     if (!entries || row >= entries->size()) return 0;
     auto owner = std::make_shared<State>();
-    auto held = m_opening->holdValues([owner] { owner->clear(); }); if (!held) return 0;
+    auto held = m_opening->holdDeletion([owner] { owner->clear(); }); if (!held) return 0;
     auto job = std::make_shared<Job>(); job->owner = owner; job->opening = m_opening; job->shared_state = m_shared;
     job->hold_guard = std::move(held); job->detail_generation = m_detail_generation;
     owner->previous = m_detail_hold; m_entry_active = job; m_entry_error.clear();

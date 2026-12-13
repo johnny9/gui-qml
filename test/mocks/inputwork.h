@@ -5,18 +5,18 @@
 #ifndef BITCOIN_QML_TEST_MOCKS_INPUTWORK_H
 #define BITCOIN_QML_TEST_MOCKS_INPUTWORK_H
 
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <test/mocks/manualstartupexecution.h>
 
 struct InputWork {
     ManualStartupExecution worker;
-    const std::shared_ptr<execution::ValueCleanupQueue> cleanup =
-        std::make_shared<execution::ValueCleanupQueue>(
+    const std::shared_ptr<execution::OffGuiDeleter> cleanup =
+        std::make_shared<execution::OffGuiDeleter>(
             std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility)));
 
-    execution::ValueCleanup hold() const
+    execution::OffGuiDelete hold() const
     {
-        return [cleanup = cleanup](auto work) { return cleanup->hold(std::move(work)); };
+        return cleanup->reserve();
     }
 };
 

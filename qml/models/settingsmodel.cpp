@@ -3,9 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/settingsmodel.h>
-#include <qml/asyncjoin.h>
-#include <qml/retainedvalue.h>
-#include <qml/retainedsnapshot.h>
 #include <qml/signerdiscovery.h>
 #include <qml/models/signerdiscoverymodel.h>
 
@@ -84,15 +81,6 @@ struct OptionsLinksState {std::shared_ptr<const QVariantList> links,next;};
 struct SettingsModel::LinksMap {std::map<quint64,std::shared_ptr<OptionsLinksState>> views;};
 
 namespace {
-template <typename T, typename Factory>
-std::shared_ptr<T> RetainLinkSnapshot(const UiServices::CleanupValue& dispose,
-                                      const std::shared_ptr<execution::ValueCleanupQueue>& cleanup, Factory factory)
-{
-    if (!cleanup) return execution::RetainSnapshot<T>(dispose, std::move(factory));
-    return execution::RetainValues<T>([cleanup](auto release) { return cleanup->hold(std::move(release)); }, std::move(factory));
-}
-} // namespace
-namespace {
 QVariantList BuildTransactionLinks(const QString& templates,const QString& txid)
 {
     QVariantList links;
@@ -158,9 +146,8 @@ void SettingsTransactionLinks::applyRows(quint64 revision){
 bool SettingsModel::attachLinks(SettingsTransactionLinks& view){
     if(m_stopping)return false;
     if(!m_links){setError(tr("Transaction link is unavailable."));return false;}
-    auto state=RetainLinkSnapshot<OptionsLinksState>(m_cleanup_link_value, m_link_cleanup,
-        [] { return std::make_unique<OptionsLinksState>(); });
-    if(!state){setError(tr("Transaction link is unavailable."));return false;}const auto id=++m_next_links;m_links->views.emplace(id,state);
+    auto state = std::make_shared<OptionsLinksState>();
+    const auto id=++m_next_links;m_links->views.emplace(id,state);
     view.m_state=state;view.m_id=id;return true;
 }
 SettingsTransactionLinks* SettingsModel::createTransactionLinks(){
@@ -176,15 +163,10 @@ void SettingsModel::refreshLinks(SettingsTransactionLinks* view)
     view->m_error.clear();
     const QPointer<SettingsTransactionLinks> observer{view};
     const QPointer<SettingsModel> source{this};
-    auto work = [templates = m_third_party_transaction_urls, txid = view->m_txid,
-                 dispose = m_cleanup_link_value, cleanup = m_link_cleanup] {
-        auto result = RetainLinkSnapshot<QVariantList>(dispose, cleanup, [&] {
-            auto rows = BuildTransactionLinks(templates, txid);
-            if (rows.size() > std::numeric_limits<int>::max()) throw std::length_error("Transaction links exceed Qt row capacity");
-            return std::make_unique<QVariantList>(std::move(rows));
-        });
-        if (!result) throw std::runtime_error("Transaction link capacity unavailable");
-        return std::shared_ptr<const QVariantList>{std::move(result)};
+    auto work = [templates = m_third_party_transaction_urls, txid = view->m_txid] {
+        auto rows = BuildTransactionLinks(templates, txid);
+        if (rows.size() > std::numeric_limits<int>::max()) throw std::length_error("Transaction links exceed Qt row capacity");
+        return std::make_shared<const QVariantList>(std::move(rows));
     };
     auto done = [source, observer, state = view->m_state, revision](std::shared_ptr<const QVariantList> result) {
         if (!source || !source->uiOpen() || !observer || observer->m_revision != revision) return;
@@ -306,32 +288,27 @@ SettingsModel::Snapshot SettingsModel::readSnapshot(interfaces::Node& node, Args
 }
 
 namespace {struct NativeSettingsWrite {quint64 revision;std::shared_ptr<std::atomic<int>> write_status;};}
-SettingsModel::SettingsModel(interfaces::Node& node, ArgsManager& args, guithread::Post post,
-                                 execution::Executor* executor, UiServices* ui_services, execution::Queue queue_kind)
+SettingsModel::SettingsModel(interfaces::Node& node, execution::Executor& executor, ArgsManager& args,
+                                 guithread::Post post, UiServices* ui_services, execution::Queue queue_kind)
     : m_node{node}, m_args{args},
-      m_owned_executor{!executor ? std::make_shared<execution::Executor>(execution::Executor::Config{}) : nullptr},
-      m_post{std::move(post)}, m_executor{executor ? executor : m_owned_executor.get()}, m_queue{queue_kind}
+      m_post{std::move(post)}, m_executor{executor}, m_queue{queue_kind}
 {
     if (ui_services) {
         m_link_post = ui_services->statusPost();
-        m_cleanup_link_value = ui_services->valueCleanup();
     }
-    if (!m_link_post || !m_cleanup_link_value) {
-        m_link_queue = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility));
-        m_link_cleanup = std::make_shared<execution::ValueCleanupQueue>(
-            std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility)));
+    if (!m_link_post) {
+        m_link_queue = std::make_shared<execution::SerialQueue>(m_executor.makeQueue(execution::Queue::Utility));
         m_link_post = [queue = m_link_queue](auto packet) {
             const bool accepted = queue->post([packet = std::move(packet)] {
                 packet->execute();
                 packet->deliver();
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
     }
     if (!m_post) m_post = guithread::QueuedPost();
-    m_work = std::make_unique<execution::TaskLedger>(*m_executor, m_post, queue_kind);
-    m_links = RetainLinkSnapshot<LinksMap>(m_cleanup_link_value, m_link_cleanup,
-        [] { return std::make_unique<LinksMap>(); });
+    m_work = std::make_unique<execution::TaskLedger>(m_executor, m_post, queue_kind);
+    m_links = std::make_shared<LinksMap>();
     m_core_settings.setReadyToStart(false);
     m_core_settings.configureServices(m_post, m_executor, queue_kind);
     resetDirtySnapshots();
@@ -400,7 +377,7 @@ SettingsEditorModel* SettingsModel::createSettingsEditor()
     SettingsEditorModel* editor{nullptr};
     const bool started=m_work->submitAsync<bool>([&](auto done,auto){
         auto callbacks = SettingsEditorModel::PublicCallbacks(m_node, m_args, m_post);
-        callbacks.executor = m_executor;
+        callbacks.executor = &m_executor;
         callbacks.queue_kind = m_queue;
         callbacks.disposed = [done] { done(true); };
         editor=new SettingsEditorModel(std::move(callbacks),this);
@@ -426,10 +403,10 @@ SettingsModel::~SettingsModel()
 
 void SettingsModel::whenLinksDrained(std::function<void()> done)
 {
-    m_work->whenQueuesDrained([queue = m_link_queue, cleanup = m_link_cleanup, done = std::move(done)] {
+    m_work->whenQueuesDrained([queue = m_link_queue, done = std::move(done)] {
         if (queue) {
             queue->close();
-            queue->whenDrained([cleanup, done] { cleanup->close(done); });
+            queue->whenDrained(done);
         } else if (done) {
             done();
         }
@@ -442,24 +419,11 @@ void SettingsModel::close()
     m_preference_watch.stop();
     m_pending=false; m_forwarded_signer_pending=false; m_validation_pending=false;m_signer_validation_pending=false; ++m_signer_validation_revision;
     m_work->close();m_links.reset();m_core_settings.close();
-    if (m_owned_executor) {
-        m_join_pending = true;
-        auto join = JoinThreadAfterDrain([executor = std::move(m_owned_executor)] { executor->stopAndJoin(); }, this, [this] {
-            m_join_pending = false;
-            if (m_shutdown_started) Q_EMIT shutdownFinished();
-        });
-        const auto remaining = std::make_shared<std::atomic_int>(2);
-        const auto drained = [remaining, join = std::move(join)] {
-            if (remaining->fetch_sub(1) == 1) join();
-        };
-        m_core_settings.whenEffectQueuesDrained(drained);
-        whenLinksDrained(drained);
-    } else if (m_link_queue) {
+    if (m_link_queue) {
         whenLinksDrained({});
     }
 
     // Editor cleanup can emit a signal that destroys the options model.
-    // Register the native join before publishing those signals.
     for (const auto& editor : std::exchange(m_editors, {})) {
         if (editor) editor->dispose();
     }
@@ -470,7 +434,7 @@ void SettingsModel::beginShutdown()
     if (std::exchange(m_shutdown_started, true)) return;
     const QPointer<SettingsModel> observer{this};
     close();
-    if (!observer || m_join_pending) return;
+    if (!observer) return;
     const auto remaining = std::make_shared<int>(m_link_queue ? 3 : 2);
     const auto finish = [observer, remaining] {
         if (--*remaining == 0 && observer) Q_EMIT observer->shutdownFinished();

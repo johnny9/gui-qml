@@ -6,7 +6,6 @@
 #define BITCOIN_QML_WALLETPAYMENTS_H
 
 #include <qml/walletopening.h>
-#include <qml/snapshotcleanup.h>
 
 #include <QSet>
 #include <QString>
@@ -103,9 +102,6 @@ public:
     bool settled() const;
     execution::SubmitResult onSnapshot(Consumer consumer);
     std::optional<Update> take();
-    // Schedule an independent Domain turn, without a new result read. Rejected
-    // posts retain references for retry or the owner's background cleanup.
-    void dispose(std::shared_ptr<const Snapshot> snapshot);
 private:
     struct Work;
     void schedule();
@@ -132,7 +128,6 @@ private:
     const std::shared_ptr<walletopening::Session> m_opening;
     const Notify m_notify;
     const Clock m_clock;
-    const execution::SnapshotCleanup<Snapshot> m_cleanup;
     std::atomic_bool m_settled{false};
     std::atomic<uint64_t> m_settled_native_revision{0};
     Tracker m_tracker; // Domain only

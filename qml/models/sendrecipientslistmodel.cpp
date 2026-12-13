@@ -4,7 +4,7 @@
 #include <qml/models/sendrecipientslistmodel.h>
 #include <qml/guithread.h>
 #include <qml/models/walletmodel.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/paymentimportcallbacks.h>
 #include <QPointer>
 #include <QScopeGuard>
@@ -93,7 +93,7 @@ void SendRecipientsListModel::setOpening(std::shared_ptr<walletopening::Session>
     if (!m_post) m_post = guithread::QueuedPost();
     m_cleanup_post = guithread::ReliablePost(m_post);
     const auto session = m_opening;
-    auto submit = session ? session->statusPost(execution::Queue::Domain) : nullptr;
+    auto submit = session ? session->statusPost(execution::Queue::Utility) : nullptr;
     const auto source = m_recipients;
     const auto epoch = m_epoch;
     const auto current = [observer, setup, session, source, epoch] {
@@ -102,17 +102,17 @@ void SendRecipientsListModel::setOpening(std::shared_ptr<walletopening::Session>
     };
     if (!submit) return;
     const auto make_closed = [] { return std::make_unique<Disposed>(); };
-    auto disposed = walletopening::RetainValues<Disposed>(session, make_closed);
+    auto disposed = walletopening::DeleteOffGui<Disposed>(session, make_closed);
     if (!current()) return;
     if (!disposed) { m_error = tr("Recipient cleanup is unavailable."); Q_EMIT validationChanged(); return; }
     const auto make_backend = [limits = m_limits] { return std::make_unique<Backend>(limits); };
-    auto backend = walletopening::RetainValues<Backend>(session, make_backend);
+    auto backend = walletopening::DeleteOffGui<Backend>(session, make_backend);
     if (!current()) return;
     if (!backend) { m_error = tr("Recipient services are unavailable."); Q_EMIT validationChanged(); return; }
     const auto make_rows = [source, current] {
         return current() ? std::make_unique<Rows>(std::move(*source)) : nullptr;
     };
-    auto rows = walletopening::RetainValues<Rows>(session, make_rows);
+    auto rows = walletopening::DeleteOffGui<Rows>(session, make_rows);
     if (!current()) return;
     if (!rows) { m_error = tr("Recipient services are unavailable."); Q_EMIT validationChanged(); return; }
     m_stopped = std::move(disposed); m_backend = backend; m_recipients = std::move(rows);
@@ -152,7 +152,7 @@ void SendRecipientsListModel::setOpening(std::shared_ptr<walletopening::Session>
                 value->state = empty ? senddraft::State::Empty : value->all_valid ? senddraft::State::Ready : senddraft::State::Editing;
                 value->total_text = value->amount_total_valid ? BitcoinAmount::satsToBtcString(value->total) : QStringLiteral("—"); return value;
             };
-            auto snapshot = walletopening::RetainValues<DraftSnapshot>(session, make_snapshot);
+            auto snapshot = walletopening::DeleteOffGui<DraftSnapshot>(session, make_snapshot);
             if (!snapshot) throw std::runtime_error{"Recipient snapshot cleanup unavailable"};
             return std::shared_ptr<const DraftSnapshot>{std::move(snapshot)};
         }, [post = m_post, observer, setup] { post([observer, setup] { if (observer && observer->m_setup_revision == setup) observer->publishDraft(); }); },
@@ -263,10 +263,10 @@ std::shared_ptr<const paymentimport::TargetCallbacks> SendRecipientsListModel::i
     const auto closed = m_owner_closed, edit_gate = m_import_pending;
     const auto setup = m_setup_revision, epoch = m_epoch, draft = m_identity, recipient_id = recipient->identity();
     const auto post = guithread::ReliablePost(m_post);
-    const auto post_status = opening->statusPost(execution::Queue::Domain);
+    const auto post_status = opening->statusPost(execution::Queue::Utility);
     if (!post_status) return {};
     const auto make_routes = [] { return std::make_unique<Routes>(); };
-    const auto routes = walletopening::RetainValues<Routes>(opening, make_routes);
+    const auto routes = walletopening::DeleteOffGui<Routes>(opening, make_routes);
     if (!observer || observer->m_closed || observer->m_setup_revision != setup || observer->m_epoch != epoch ||
         observer->m_backend != backend || !routes) return {};
     const auto notify = [post, observer] {
@@ -316,7 +316,7 @@ std::shared_ptr<const paymentimport::TargetCallbacks> SendRecipientsListModel::i
         std::shared_ptr<std::optional<paymentimport::ChildReply>> outcome;
         { std::lock_guard lock{routes->mutex}; const auto found = routes->calls.find(key);
           if (found != routes->calls.end() && found->second.child == child) outcome = found->second.outcome; }
-        if (!outcome) return execution::SubmitResult{{}, execution::Rejection::Invalid};
+        if (!outcome) return execution::SubmitResult{execution::Rejection::Invalid};
         auto task = execution::MakeTask([backend, child, key, outcome] {
             paymentimport::ChildReply reply{paymentimport::Result{child, paymentimport::Outcome::Unknown, 0, 0}, {}, {}, {}};
             if (const auto import_result = backend->imports.query(key)) {
@@ -345,8 +345,8 @@ std::shared_ptr<const paymentimport::TargetCallbacks> SendRecipientsListModel::i
             std::lock_guard lock{routes->mutex};
             const auto found = routes->calls.find(key);
             if (found == routes->calls.end() || found->second.child != child || !found->second.settled->load())
-                return execution::SubmitResult{{}, execution::Rejection::Invalid};
-            if (std::exchange(found->second.acknowledging, true)) return execution::SubmitResult{{}, execution::Rejection::Closed};
+                return execution::SubmitResult{execution::Rejection::Invalid};
+            if (std::exchange(found->second.acknowledging, true)) return execution::SubmitResult{execution::Rejection::Closed};
             call = found->second;
         }
         const auto submitted = dispose([forget, key, child, tag = call.tag] { forget(key, child, tag); });
@@ -362,7 +362,7 @@ std::shared_ptr<const paymentimport::TargetCallbacks> SendRecipientsListModel::i
          paymentimport::TargetCallbacks::Completed done, paymentimport::TargetCallbacks::Failed failed) {
         if (!source || source->kind != paymentimport::Kind::Payment || child.kind != paymentimport::ChildKind::Apply ||
             !key.owner || key.child != child.id || closed->load() || !opening->available())
-            return execution::SubmitResult{{}, execution::Rejection::Invalid};
+            return execution::SubmitResult{execution::Rejection::Invalid};
         bool duplicate;
         { std::lock_guard lock{routes->mutex}; duplicate = routes->calls.contains(key); }
         if (duplicate) return query_ack(key, child, std::move(done), std::move(failed));
@@ -377,7 +377,7 @@ std::shared_ptr<const paymentimport::TargetCallbacks> SendRecipientsListModel::i
         } catch (...) { discard(); throw; }
         if (!inserted || closed->load() || edit_gate->exchange(true)) {
             discard();
-            return execution::SubmitResult{{}, execution::Rejection::Capacity};
+            return execution::SubmitResult{execution::Rejection::Capacity};
         }
         notify();
         const auto submitted = submit(execution::MakeTask(
@@ -386,8 +386,8 @@ std::shared_ptr<const paymentimport::TargetCallbacks> SendRecipientsListModel::i
                 // Reserve all update storage before the atomic local edit.
                 const auto make_snapshot = [] { return std::make_unique<senddraft::AppliedImport>(); };
                 const auto make_ack = [] { return std::make_unique<paymentimport::ApplyResult>(); };
-                auto recipient_view = walletopening::RetainValues<senddraft::AppliedImport>(opening, make_snapshot);
-                auto retained = walletopening::RetainValues<paymentimport::ApplyResult>(opening, make_ack);
+                auto recipient_view = walletopening::DeleteOffGui<senddraft::AppliedImport>(opening, make_snapshot);
+                auto retained = walletopening::DeleteOffGui<paymentimport::ApplyResult>(opening, make_ack);
                 auto current = apply_import(source.get());
                 current.compatible = current.available && !closed->load() &&
                     backend->draft.recipients().contains(child.target.recipient);
@@ -751,7 +751,7 @@ void SendRecipientsListModel::clear()
             guard->m_recipients == source && guard->m_recipient_owner == owner;
     };
     const auto make_rows = [] { return std::make_unique<Rows>(); };
-    auto replacement = opening ? walletopening::RetainValues<Rows>(opening, make_rows)
+    auto replacement = opening ? walletopening::DeleteOffGui<Rows>(opening, make_rows)
         : std::make_shared<Rows>();
     if (!current()) return;
     if (!replacement) { m_error = tr("The recipient could not be reset. Try again."); Q_EMIT validationChanged(); return; }

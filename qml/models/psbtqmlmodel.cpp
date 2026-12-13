@@ -6,10 +6,9 @@
 #include <qml/asyncjoin.h>
 #include <qml/executor.h>
 #include <qml/util.h>
-#include <qml/taskledger.h>
 #include <qml/guithread.h>
 #include <qml/psbtdocument.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <limits>
 #include <QClipboard>
 #include <QGuiApplication>
@@ -21,9 +20,9 @@ namespace {
 template <typename T, typename Factory>
 std::shared_ptr<T> RetainValue(const psbtfee::Services& services, const std::shared_ptr<walletopening::Session>& opening, Factory make)
 {
-    if (opening) return walletopening::RetainValues<T>(opening, std::move(make));
-    if (!services.value_cleanup) return {};
-    return execution::RetainValues<T>(services.value_cleanup, std::move(make));
+    if (opening) return walletopening::DeleteOffGui<T>(opening, std::move(make));
+    if (!services.off_gui_delete) return {};
+    return execution::DeleteOffGui<T>(services.off_gui_delete, std::move(make));
 }
 
 execution::SubmitResult PostTask(execution::SerialQueue& queue, std::shared_ptr<execution::Task> task,
@@ -34,7 +33,7 @@ execution::SubmitResult PostTask(execution::SerialQueue& queue, std::shared_ptr<
         const auto deliver = [task] { task->deliver(); };
         if (!outcomes || !outcomes->post(deliver)) deliver();
     });
-    return {{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 
 psbtwork::Result ReadForInspection(psbtwork::Request& request)
@@ -102,7 +101,7 @@ struct PsbtQmlModel::OwnedQueues {
     std::shared_ptr<execution::Executor> executor{std::make_shared<execution::Executor>(execution::Executor::Config{})};
     std::shared_ptr<execution::SerialQueue> core{std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Core))};
     std::shared_ptr<execution::SerialQueue> utility{std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility))};
-    std::shared_ptr<execution::ValueCleanupQueue> values{std::make_shared<execution::ValueCleanupQueue>(
+    std::shared_ptr<execution::OffGuiDeleter> values{std::make_shared<execution::OffGuiDeleter>(
         std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility)))};
 
     void dispose()
@@ -143,14 +142,14 @@ void PsbtQmlModel::setFeeServices(psbtfee::Services services)
 }
 void PsbtQmlModel::ensureServices()
 {
-    if (!m_opening && (!m_services.core || !m_services.utility || !m_services.value_cleanup)) {
+    if (!m_opening && (!m_services.core || !m_services.utility || !m_services.off_gui_delete)) {
         if (!m_owned_queues) m_owned_queues = std::make_unique<OwnedQueues>();
         if (!m_services.core || !m_services.utility) {
             m_services.core = m_owned_queues->core;
             m_services.utility = m_owned_queues->utility;
         }
-        if (!m_services.value_cleanup) {
-            m_services.value_cleanup = [values = m_owned_queues->values](auto cleanup) { return values->hold(std::move(cleanup)); };
+        if (!m_services.off_gui_delete) {
+            m_services.off_gui_delete = m_owned_queues->values->reserve();
         }
     }
     if (!m_services.post) {
@@ -375,7 +374,7 @@ quint64 PsbtQmlModel::requestSignWithPassphrase(const QString& passphrase)
     }
     const auto captured = m_opening
         ? secretinput::Capture(m_opening, passphrase)
-        : secretinput::Capture(m_services.value_cleanup, passphrase);
+        : secretinput::Capture(m_services.off_gui_delete, passphrase);
     if(!captured){m_phase=Phase::Failed;m_error=tr("The password could not be used for signing. Try again.");Q_EMIT changed();return 0;}
     psbtwork::Request request;request.kind=psbtwork::Kind::Sign;request.captured_passphrase=captured.input;
     return start(std::move(request));
@@ -485,7 +484,7 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
                         failed(std::current_exception());
                     }
                 });
-                return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+                return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
             });
         } else if (read_only) started = operation->startWith([opening = m_opening, input, context,consume](auto done, auto failed) {
             auto analyzed = consume(std::move(done), failed);
@@ -499,7 +498,7 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
                 return psbtwork::Execute(&wallet, std::move(*input), context);
             }, std::move(analyzed), std::move(failed));
         });
-        else started = {{}, execution::Rejection::Closed};
+        else started = {execution::Rejection::Closed};
     } else {
         started = operation->startWith([core = m_services.core, utility = m_services.utility, input, context, consume](auto done, auto failed) {
             auto analyzed = consume(std::move(done), failed);
@@ -523,7 +522,7 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
                     failed(std::current_exception());
                 }
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         });
     }
     if (!started) {

@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <test/mocks/receiveeditortest.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
@@ -31,7 +31,7 @@ private Q_SLOTS:
         std::function<void(requestedit::Source)> held; int reads{0};
         services.read = [&](int64_t id, uint64_t view, auto done) {
             ++reads;
-            if (reads == 1) { held = std::move(done); return execution::SubmitResult{{}, execution::Rejection::None}; }
+            if (reads == 1) { held = std::move(done); return execution::SubmitResult{execution::Rejection::None}; }
             return original(id, view, std::move(done));
         };
         Model editor{17, 2, false, std::move(services)}; ports.drain(); QCOMPARE(reads, 1); QVERIFY(held);
@@ -250,7 +250,7 @@ private Q_SLOTS:
         auto core = executor.makeQueue(Queue::Core);
         auto reads = executor.makeQueue(Queue::Utility);
         const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
-        const auto values = std::make_shared<execution::ValueCleanupQueue>(
+        const auto values = std::make_shared<execution::OffGuiDeleter>(
             std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility)));
         const auto gui = QThread::currentThread();
         std::atomic<QThread*> read_thread{nullptr}, write_thread{nullptr};
@@ -276,14 +276,14 @@ private Q_SLOTS:
         });
         Model::Callbacks ports;
         ports.postWork = [utility](auto work) { return utility->post(std::move(work)); };
-        ports.value_cleanup = [values](auto release) { return values->hold(std::move(release)); };
+        ports.off_gui_delete = [values](auto release) { return values->hold(std::move(release)); };
         ports.read = [&](int64_t, uint64_t, auto done) {
             const bool accepted = reads.post([&, done = std::move(done)] {
                 read_thread = QThread::currentThread();
                 std::lock_guard lock{mutex};
                 utility->post([done, value = storage] { done(value); });
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Closed};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Closed};
         };
         ports.beginWrite = [&]() -> Model::Writer {
             return [&](const requestedit::EditRequest& intent, auto done) {
@@ -299,7 +299,7 @@ private Q_SLOTS:
                     result.actual.record = ReceiveEditorCallbacks::record(storage);
                     utility->post([done, result = std::move(result)] { done(result); });
                 });
-                return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Closed};
+                return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Closed};
             };
         };
         auto editor = std::make_unique<Model>(17, 2, false, std::move(ports));

@@ -483,7 +483,7 @@ private Q_SLOTS:
         auto reader = std::make_shared<walletbalance::Reader>([&](auto task) {
             ++submissions;
             pending = std::move(task);
-            return execution::SubmitResult{{}, execution::Rejection::None};
+            return execution::SubmitResult{execution::Rejection::None};
         }, [&] {
             ++reads;
             return Result{Status::Ready, walletbalance::Snapshot{42, "retry"}};

@@ -84,8 +84,9 @@ class OnboardingOptionsModel : public QObject
     Q_PROPERTY(bool storageEnoughForCustom READ storageEnoughForCustom NOTIFY storageStatusChanged)
 
 public:
-    explicit OnboardingOptionsModel(std::vector<std::string> argv, bool can_listen_ipc, QObject* parent = nullptr,
-                                    guithread::Post post = {}, execution::Executor* executor = nullptr);
+    explicit OnboardingOptionsModel(std::vector<std::string> argv, bool can_listen_ipc,
+                                    execution::Executor& executor, QObject* parent = nullptr,
+                                    guithread::Post post = {});
     ~OnboardingOptionsModel() override;
 
     enum PreparationState {PreparationIdle,PreparationPending,PreparationSucceeded,PreparationFailed,PreparationUncertain,PreparationForwarded};
@@ -218,7 +219,6 @@ private:
     bool checksAvailable() const;
     void notifyCanFinish();
     void drainReaders();
-    void joinOwnedExecutor();
     void finishDrain();
     void publishFlow(onboarding::Snapshot value);
     void finishNodePreparation(bool success, const QString& error);
@@ -249,13 +249,12 @@ private:
     quint64 m_flow_revision{0};
     bool m_flow_ready{false}, m_flow_command_pending{false}, m_flow_drained{false}, m_readers_drained{false};
     bool m_readers_draining{false};
-    bool m_backend_drained{false}, m_preparation_success{false}, m_terminal_scheduled{false};
+    bool m_preparation_success{false}, m_terminal_scheduled{false};
     QString m_preparation_error;
     UiPreferencesNamespace m_settings_namespace;
     std::shared_ptr<std::atomic<int>> m_setup_commit{std::make_shared<std::atomic<int>>(SetupIdle)};
     QString m_setup_error;
     QString m_unprune_consent;
-    std::shared_ptr<execution::Executor> m_owned_executor;
     guithread::Post m_post;
     std::unique_ptr<execution::TaskLedger> m_work;
     QString m_default_data_dir;

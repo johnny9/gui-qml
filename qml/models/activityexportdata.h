@@ -5,7 +5,7 @@
 #define BITCOIN_QML_MODELS_ACTIVITYEXPORTDATA_H
 
 #include <qml/models/backupstate.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <QString>
 
 #include <functional>
@@ -34,7 +34,7 @@ struct Files {
     std::function<bool()> available;
     std::function<void(const ExportStatus&)> outcome{};
     std::shared_ptr<execution::SerialQueue> utility{};
-    execution::ValueCleanup value_cleanup{};
+    execution::OffGuiDelete off_gui_delete{};
 };
 //! Local CSV destinations, inspected and installed through the staged write policy.
 Files LocalFiles(std::shared_ptr<backup::FileGuard> guard);

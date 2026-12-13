@@ -195,7 +195,7 @@ private:
     QPointer<UiServices> m_display;
     guithread::Post m_post;
     execution::SnapshotQuery<std::shared_ptr<const Frame>>::Post m_status_post;
-    UiServices::CleanupValue m_cleanup_value;
+    execution::OffGuiDelete m_off_gui_delete;
     std::shared_ptr<Native> m_native;
     std::shared_ptr<execution::SnapshotQuery<std::shared_ptr<const Frame>>> m_query;
     std::shared_ptr<const Input> m_input;

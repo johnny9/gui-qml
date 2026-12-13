@@ -4,9 +4,10 @@
 
 #include <qml/executor.h>
 #include <qml/guithread.h>
+#include <qml/outcomequeue.h>
 #include <qml/uiservices.h>
-#include <qml/retainedsnapshot.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
+#include <qml/outcomequeue.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/qt_test_registry.h>
 
@@ -108,7 +109,7 @@ private Q_SLOTS:
         const auto observed = std::make_shared<Observed>();
         const auto primary = std::make_shared<std::function<void()>>();
         ManualStartupExecution graph;
-        auto outcomes = std::make_shared<execution::ValueCleanupQueue>(
+        auto outcomes = std::make_shared<execution::OutcomeQueue>(
             std::make_shared<execution::SerialQueue>(graph.executor().makeQueue(execution::Queue::Utility)));
         auto post = guithread::ReliablePost([primary, enqueue_first](auto callback) {
             if (enqueue_first) *primary = std::move(callback);
@@ -136,7 +137,7 @@ private Q_SLOTS:
                 });
             }, {});
         const std::weak_ptr<execution::Task> original = task;
-        QVERIFY(outcomes->postWithOutcome(graph.core, std::move(task)));
+        QVERIFY(outcomes->post(graph.core, std::move(task)));
         input = 60'000;
         QVERIFY(graph.step(execution::Queue::Core));
         QCOMPARE(observed->effects, 1);
@@ -185,10 +186,8 @@ private Q_SLOTS:
         };
         execution::Executor executor{execution::Executor::Config{}};
         const auto cleanup_queue = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
-        UiServices services{{{}, [cleanup_queue](auto dispose) {
-            return cleanup_queue->post(std::move(dispose));
-        }, {}, cleanup_queue}};
-        auto owners = execution::RetainSnapshot<NativeOwners>(services.valueCleanup(), [&] {
+        UiServices services{{{}, cleanup_queue, cleanup_queue}};
+        auto owners = execution::DeleteOffGui<NativeOwners>(services.offGuiDelete(), [&] {
             return std::make_unique<NativeOwners>(state);
         });
         const auto cleanup = qScopeGuard([&] {
@@ -214,7 +213,7 @@ private Q_SLOTS:
         });
         pulse.start(0);
         owners.reset();
-        QVERIFY(QTest::qWaitFor([&] { return services.pendingCleanups() == 0; }, 5000));
+        QVERIFY(QTest::qWaitFor([&] { return services.pendingDeletions() == 0; }, 5000));
         executor.stopAndJoin();
         pulse.stop();
         QVERIFY(heartbeat > 0); QVERIFY(released); QVERIFY(state->finished.load());

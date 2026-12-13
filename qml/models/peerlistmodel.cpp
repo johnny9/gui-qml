@@ -73,13 +73,13 @@ PeerListModel::PeerListModel(interfaces::Node& node, QObject* parent, bool backe
                            guithread::Post post, std::function<NodeClock::time_point()> clock, Queues queues)
     : NativeListModel(std::move(post), parent, std::move(queues)), m_backend_ready(backend_ready)
 {
-    if (!this->queues().dispose && !this->queues().hold) configureServices({});
-    m_details = this->queues().retain<DetailListeners>([] { return std::make_unique<DetailListeners>(); });
+    if (!this->queues().off_gui_delete) configureServices({});
+    m_details = this->queues().deleteOffGui<DetailListeners>([] { return std::make_unique<DetailListeners>(); });
     setRead([node = &node, queues = this->queues(), clock = std::move(clock)] {
         interfaces::Node::NodesStats stats;
         if (!node->getNodesStats(stats)) throw std::runtime_error("Peer statistics unavailable");
         const auto now = clock();
-        auto group = queues.retain<PeerRows>([&] {
+        auto group = queues.deleteOffGui<PeerRows>([&] {
             auto result = std::make_unique<PeerRows>(); result->rows.reserve(stats.size());
             for (auto& entry : stats) {
                 auto record = std::make_shared<PeerRecord>();

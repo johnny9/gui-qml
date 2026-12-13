@@ -6,7 +6,7 @@
 
 #include <qml/execution.h>
 #include <qml/guithread.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/secretinput.h>
 #include <qml/snapshotquery.h>
 #include <qml/walletloading.h>
@@ -252,19 +252,19 @@ struct Services {
     std::shared_ptr<WalletNameList> open_names;
     std::shared_ptr<std::atomic_bool> initialized, shutdown;
     std::shared_ptr<execution::SerialQueue> core{}, outcomes{};
-    execution::ValueCleanup value_cleanup{};
+    execution::OffGuiDelete off_gui_delete{};
     //! Bounds a watch-only import's birth time; unset checks nothing.
     HistoryStart history_start{};
 
     secretinput::CaptureResult capture(const QString& text) const
     {
-        return secretinput::Capture(value_cleanup, text);
+        return secretinput::Capture(off_gui_delete, text);
     }
     template <typename T, typename Factory>
-    std::shared_ptr<T> retain(Factory factory) const
+    std::shared_ptr<T> deleteOffGui(Factory factory) const
     {
-        if (!value_cleanup) return {};
-        return execution::RetainValues<T>(value_cleanup, std::move(factory));
+        if (!off_gui_delete) return {};
+        return execution::DeleteOffGui<T>(off_gui_delete, std::move(factory));
     }
 
     execution::SubmitResult post(execution::Queue queue_kind, std::shared_ptr<execution::Task> task) const;

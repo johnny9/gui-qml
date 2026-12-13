@@ -28,11 +28,6 @@ class DesktopWindowBehaviorModel : public QObject
     Q_PROPERTY(QString persistenceError READ persistenceError NOTIFY settingsStateChanged)
 
 public:
-    explicit DesktopWindowBehaviorModel(QObject* parent = nullptr);
-
-    // Constructor for unit-testing: allows injecting the platform flag without
-    // relying on QGuiApplication::platformName().
-    explicit DesktopWindowBehaviorModel(bool desktop_platform, QObject* parent = nullptr);
     struct Values { bool show_tray{true}, minimize_tray{false}, minimize_close{false}; };
     struct Store {
         std::function<Values()> read;
@@ -44,8 +39,8 @@ public:
               std::function<preferences::WatchPaths()> watch_paths = {})
             : read(std::move(read)), write(std::move(write)), write_fields(std::move(write_fields)), watch_paths(std::move(watch_paths)) {}
     };
-    DesktopWindowBehaviorModel(bool desktop_platform, guithread::Post post, Store store = {}, QObject* parent = nullptr,
-                               std::shared_ptr<execution::SerialQueue> utility = {});
+    DesktopWindowBehaviorModel(bool desktop_platform, guithread::Post post, Store store, QObject* parent,
+                               std::shared_ptr<execution::SerialQueue> utility);
     ~DesktopWindowBehaviorModel() override;
     void close();
     Q_INVOKABLE void retryPersistence();
@@ -86,7 +81,6 @@ private:
     void apply(Values values);
     guithread::Post m_post;
     Store m_store;
-    std::shared_ptr<execution::Executor> m_owned_executor;
     std::shared_ptr<execution::SerialQueue> m_utility;
     struct Result { Values values; preferences::WatchPaths watch; };
     struct Pending { bool load; std::shared_ptr<execution::AsyncCommand<Result>> command; };

@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/walletsend.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/models/signertransaction.h>
 #include <qml/psbtsignatures.h>
 
@@ -330,19 +330,19 @@ execution::SubmitResult SendTask::start(Request request, std::shared_ptr<const w
 {
     {
         std::lock_guard lock{m_mutex};
-        if (std::exchange(m_started, true) || !request.reviewed) return {{}, execution::Rejection::Invalid};
+        if (std::exchange(m_started, true) || !request.reviewed) return {execution::Rejection::Invalid};
     }
-    if (action && action->identity() != m_opening->identity()) return {{}, execution::Rejection::Invalid};
+    if (action && action->identity() != m_opening->identity()) return {execution::Rejection::Invalid};
     if (!action) action = m_opening->startAction();
-    if (!action) { complete(FailureResult(Error::Rejected)); return {{}, execution::Rejection::Closed}; }
-    auto native_result = walletopening::RetainValues<CTransactionRef>(m_opening, [] { return std::make_unique<CTransactionRef>(); });
-    if (!native_result) { complete(FailureResult(Error::Rejected)); return {{}, execution::Rejection::Closed}; }
+    if (!action) { complete(FailureResult(Error::Rejected)); return {execution::Rejection::Closed}; }
+    auto native_result = walletopening::DeleteOffGui<CTransactionRef>(m_opening, [] { return std::make_unique<CTransactionRef>(); });
+    if (!native_result) { complete(FailureResult(Error::Rejected)); return {execution::Rejection::Closed}; }
     std::shared_ptr<PartiallySignedTransaction> native_document_result;
     if (request.action == Action::SignOnly) {
-        native_document_result = walletopening::RetainValues<PartiallySignedTransaction>(m_opening, [] {
+        native_document_result = walletopening::DeleteOffGui<PartiallySignedTransaction>(m_opening, [] {
             return std::make_unique<PartiallySignedTransaction>(CMutableTransaction{}, 2);
         });
-        if (!native_document_result) { complete(FailureResult(Error::Rejected)); return {{}, execution::Rejection::Closed}; }
+        if (!native_document_result) { complete(FailureResult(Error::Rejected)); return {execution::Rejection::Closed}; }
     }
     {
         std::lock_guard lock{m_mutex};
@@ -361,7 +361,7 @@ execution::SubmitResult SendTask::plan(std::function<void()> work)
 {
     std::shared_ptr<const walletopening::Session::Action> action;
     { std::lock_guard lock{m_mutex}; action = m_action; }
-    if (!action) return {{}, execution::Rejection::Closed};
+    if (!action) return {execution::Rejection::Closed};
     return m_opening->planAction(action, std::move(work));
 }
 
@@ -499,7 +499,7 @@ execution::SubmitResult SendTask::confirmSweep(uint64_t attempt_id, uint64_t rev
     {
         std::lock_guard lock{m_mutex};
         if (attempt_id == 0 || review_id == 0 || attempt_id != m_attempt_id || review_id != m_review_id ||
-            m_stage != Stage::AwaitingSweepConsent || m_result || m_continuation_pending) return {{}, execution::Rejection::Invalid};
+            m_stage != Stage::AwaitingSweepConsent || m_result || m_continuation_pending) return {execution::Rejection::Invalid};
         m_continuation_pending = true;
         action = m_action;
     }
@@ -531,7 +531,7 @@ execution::SubmitResult SendTask::providePassphrase(uint64_t attempt_id, uint64_
     {
         std::lock_guard lock{m_mutex};
         if (!passphrase || attempt_id == 0 || review_id == 0 || attempt_id != m_attempt_id || review_id != m_review_id ||
-            m_stage != Stage::AwaitingCredentials || m_result || m_continuation_pending) return {{}, execution::Rejection::Invalid};
+            m_stage != Stage::AwaitingCredentials || m_result || m_continuation_pending) return {execution::Rejection::Invalid};
         m_continuation_pending = true;
         action = m_action;
     }
@@ -564,7 +564,7 @@ execution::SubmitResult SendTask::cancelPrompt(uint64_t attempt_id, uint64_t rev
         std::lock_guard lock{m_mutex};
         if (attempt_id == 0 || review_id == 0 || attempt_id != m_attempt_id || review_id != m_review_id ||
             (m_stage != Stage::AwaitingSweepConsent && m_stage != Stage::AwaitingCredentials) || m_result || m_continuation_pending)
-            return {{}, execution::Rejection::Invalid};
+            return {execution::Rejection::Invalid};
         m_continuation_pending = true;
         action = m_action;
     }
@@ -723,7 +723,7 @@ Result Approve(interfaces::Wallet& wallet, const Request& request, std::shared_p
     // Standalone backend tests may inspect native values entirely on their
     // controlled worker. Production reserves ownership before device execution.
     if (!opening) return ExecuteApproval(wallet, request);
-    auto owner = walletopening::RetainValues<Result>(opening, [] { return std::make_unique<Result>(); });
+    auto owner = walletopening::DeleteOffGui<Result>(opening, [] { return std::make_unique<Result>(); });
     if (!owner) return Result{.error = Error::Failed};
     return ApproveInto(wallet, request, std::move(owner));
 }
@@ -799,7 +799,7 @@ void ApprovalService::publish(const std::shared_ptr<State>& state, const Notify&
 
 execution::SubmitResult ApprovalService::reviewChanged(uint64_t review_id, uint64_t view_revision)
 {
-    if (!m_opening || m_close_requested.load()) return {{}, execution::Rejection::Closed};
+    if (!m_opening || m_close_requested.load()) return {execution::Rejection::Closed};
     const auto state = m_state;
     const auto notify = m_notify;
     return m_opening->postDomain([state, notify, review_id, view_revision] {
@@ -837,7 +837,7 @@ execution::SubmitResult ApprovalService::request(uint64_t attempt_id, uint64_t r
                                              std::shared_ptr<Request> retained_request)
 {
     if (!m_opening || m_close_requested.load() || attempt_id == 0 || !retained_request)
-        return {{}, execution::Rejection::Invalid};
+        return {execution::Rejection::Invalid};
     const auto opening = m_opening;
     const auto state = m_state;
     const auto notify = m_notify;
@@ -900,7 +900,7 @@ execution::SubmitResult ApprovalService::request(uint64_t attempt_id, uint64_t r
             reject(Error::Failed, opening->available() ? ApprovalPhase::Failed : ApprovalPhase::Closed);
             return;
         }
-        state->output = walletopening::RetainValues<Result>(opening, [] { return std::make_unique<Result>(); });
+        state->output = walletopening::DeleteOffGui<Result>(opening, [] { return std::make_unique<Result>(); });
         if (!state->output) {
             reject(Error::Failed);
             return;
@@ -966,8 +966,8 @@ execution::SubmitResult ApprovalService::request(uint64_t attempt_id, uint64_t r
 
 execution::SubmitResult ApprovalService::close()
 {
-    if (m_close_requested.exchange(true)) return {{}, execution::Rejection::Invalid};
-    if (!m_opening) return {{}, execution::Rejection::Closed};
+    if (m_close_requested.exchange(true)) return {execution::Rejection::Invalid};
+    if (!m_opening) return {execution::Rejection::Closed};
     const auto state = m_state;
     const auto notify = m_notify;
     return m_opening->postDomain([state, notify] {

@@ -77,15 +77,10 @@ public:
         guithread::Post post; // Enqueue on GUI; never invoke a Native observer inline.
         std::function<void(std::function<void()>)> shutdown;
         std::function<WalletModel::Services(bool detached)> make_wallet_services{};
-        std::shared_ptr<execution::Executor> owned_executor{}; // Standalone controller only.
         execution::Executor* executor{nullptr};
         WalletValidationModel::Queues wallet_list_queues{};
     };
-    explicit WalletController(interfaces::Node& node, QObject *parent = nullptr);
     WalletController(interfaces::Node& node, Services services, QObject* parent = nullptr);
-    WalletController(interfaces::Node& node, walletopening::Session::Preferences preferences, QObject* parent = nullptr);
-    WalletController(interfaces::Node& node, walletopening::Session::Preferences preferences,
-                        walletopening::FeePolicy fee_policy, QObject* parent = nullptr);
     WalletController(interfaces::Node& node, walletopening::Session::Preferences preferences,
                         walletopening::FeePolicy fee_policy, Services services, QObject* parent = nullptr);
     ~WalletController();

@@ -4,7 +4,7 @@
 #include <qml/models/flowdetailsmodel.h>
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 #include <qml/executor.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/walletopening.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/qt_test_registry.h>
@@ -28,7 +28,7 @@ struct Fixture {
     using Queue = execution::Queue;
     ManualStartupExecution commands;
     execution::SerialQueue outcomes{commands.executor().makeQueue(Queue::Utility)};
-    const std::shared_ptr<execution::ValueCleanupQueue> values{std::make_shared<execution::ValueCleanupQueue>(
+    const std::shared_ptr<execution::OffGuiDeleter> values{std::make_shared<execution::OffGuiDeleter>(
         std::make_shared<execution::SerialQueue>(commands.executor().makeQueue(Queue::Utility)))};
     std::deque<std::function<void()>> publications;
     std::function<void()> on_submit, on_hold;
@@ -46,7 +46,7 @@ struct Fixture {
             if (accepted) {
                 if (const auto hook = std::exchange(on_submit, {})) hook();
             }
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         }, [this](auto cleanup) {
             auto held = values->hold(std::move(cleanup));
             if (held) {
@@ -133,7 +133,7 @@ private Q_SLOTS:
             explicit Anchor(std::shared_ptr<std::atomic_int> value) : disposed(std::move(value)) {}
             ~Anchor() { disposed->fetch_add(1); }
         };
-        auto anchor = execution::RetainValues<Anchor>([values = f.values](auto cleanup) { return values->hold(std::move(cleanup)); },
+        auto anchor = execution::DeleteOffGui<Anchor>([values = f.values](auto cleanup) { return values->hold(std::move(cleanup)); },
             [&] { return std::make_unique<Anchor>(disposed); });
         QVERIFY(anchor);
         const QPointer<FlowDetailsModel> original{f.model.get()};
@@ -260,17 +260,17 @@ private Q_SLOTS:
                     utility->whenDrained(done);
                 });
             }, core, utility});
-        const auto submit = opening->statusPost(Queue::Domain);
-        const execution::ValueCleanup hold = [opening](auto cleanup) { return opening->holdValues(std::move(cleanup)); };
+        const auto submit = opening->statusPost(Queue::Utility);
+        const execution::OffGuiDelete hold = [opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
         const auto stop = [opening](auto done) { opening->stop(false, std::move(done)); };
 #else
-        const auto values = std::make_shared<execution::ValueCleanupQueue>(
+        const auto values = std::make_shared<execution::OffGuiDeleter>(
             std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility)));
         const auto submit = [utility](auto task) {
             const bool accepted = utility->post([task] { task->execute(); task->deliver(); });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
-        const execution::ValueCleanup hold = [values](auto cleanup) { return values->hold(std::move(cleanup)); };
+        const execution::OffGuiDelete hold = [values](auto cleanup) { return values->hold(std::move(cleanup)); };
         const auto stop = [values](auto done) { values->close(std::move(done)); };
 #endif
         QObject context;
@@ -368,7 +368,7 @@ private Q_SLOTS:
         using execution::Queue;
         execution::Executor executor{execution::Executor::Config{}};
         auto utility = executor.makeQueue(Queue::Utility);
-        const auto values = std::make_shared<execution::ValueCleanupQueue>(
+        const auto values = std::make_shared<execution::OffGuiDeleter>(
             std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility)));
         const auto disposed = std::make_shared<std::atomic<QThread*>>(nullptr);
         std::atomic<QThread*> background{nullptr};
@@ -398,7 +398,7 @@ private Q_SLOTS:
                 task->execute();
                 task->deliver();
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         }, [values](auto cleanup) { return values->hold(std::move(cleanup)); });
         auto anchor = std::make_shared<Anchor>();
         anchor->disposed = disposed;

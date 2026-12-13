@@ -6,7 +6,7 @@
 #include <qml/flowformat.h>
 #include <qml/bitcoinunits.h>
 #include <qml/guithread.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <algorithm>
 #include <QSignalBlocker>
 #include <mutex>
@@ -74,7 +74,7 @@ void FlowDetailRowsModel::setSnapshot(std::shared_ptr<const FlowDetailSnapshot> 
 FlowDetailsModel::FlowDetailsModel(QObject* parent) : QObject(parent), m_state(std::make_shared<State>()) {}
 FlowDetailsModel::~FlowDetailsModel() { close(); }
 void FlowDetailsModel::setServices(guithread::Post publish, execution::SnapshotQuery<FlowDetailResult>::Post submit,
-                                   execution::ValueCleanup hold)
+                                   execution::OffGuiDelete hold)
 {
     if (*m_closed || m_query || !submit || !hold) return;
     m_publish = guithread::ReliablePost(std::move(publish));
@@ -85,7 +85,7 @@ void FlowDetailsModel::setServices(guithread::Post publish, execution::SnapshotQ
             std::shared_ptr<const FlowDetailInput> source; quint64 generation;
             { std::lock_guard lock{state->mutex}; source = state->source; generation = state->generation; }
             if (!source) return FlowDetailResult{generation, {}};
-            auto snapshot = execution::RetainValues<FlowDetailSnapshot>(hold, [&] {
+            auto snapshot = execution::DeleteOffGui<FlowDetailSnapshot>(hold, [&] {
                 auto result = std::make_unique<FlowDetailSnapshot>(); result->source = source; result->generation = source->generation;
                 for (const auto& value : source->flow.value("inputs").toList()) result->inputs.append(BoundedFlowEntry(value.toMap()));
                 for (const auto& value : source->flow.value("outputs").toList()) result->outputs.append(BoundedFlowEntry(value.toMap()));
@@ -121,7 +121,7 @@ void FlowDetailsModel::publishSource(const QVariantMap& flow, const QVariantList
     if (context) m_context_connection = connect(context, &QObject::destroyed, this, &FlowDetailsModel::clearSource);
     m_snapshot.reset(); m_document_command.reset(); m_document_pending = false; m_document_error.clear(); clearRows(false);
     if (!owns()) return;
-    auto source = query && context_ref ? execution::RetainValues<FlowDetailInput>(hold,
+    auto source = query && context_ref ? execution::DeleteOffGui<FlowDetailInput>(hold,
         [flow_copy, recipients_copy, anchor = std::move(anchor), generation, display_unit] {
         return std::make_unique<FlowDetailInput>(FlowDetailInput{flow_copy, recipients_copy, anchor, generation, display_unit});
     }) : std::shared_ptr<const FlowDetailInput>{};
@@ -165,7 +165,7 @@ bool FlowDetailsModel::requestEntryDetails(const QString& side, int row, QObject
     const QPointer<FlowDetailsModel> guard{this}; m_document.setSnapshot({});
     if (!guard || *m_closed || generation != m_generation || m_document_command != command) return false;
     auto work = [source, side, row, hold = m_hold] {
-        return execution::RetainValues<FlowDetailSnapshot>(hold, [&] {
+        return execution::DeleteOffGui<FlowDetailSnapshot>(hold, [&] {
             auto result = std::make_unique<FlowDetailSnapshot>(); result->source = source; result->generation = source->generation;
             const auto full = side == "recipients" ? source->recipients : source->flow.value(side).toList();
             result->document = FlowEntryDocument(side == "recipients" ? QVariant{FormatRecipient(full.at(row).toMap(), source->display_unit)} : full.at(row)); return result;

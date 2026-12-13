@@ -49,8 +49,8 @@ class ManualNodeObservations
     const std::shared_ptr<execution::SerialQueue> m_cleanup =
         std::make_shared<execution::SerialQueue>(m_workers.makeQueue(execution::Queue::Utility));
     UiServices m_diagnostics{{
-        m_post, [queue = m_cleanup](auto dispose) { return queue->post(std::move(dispose)); },
-        {}, std::make_shared<execution::SerialQueue>(m_workers.makeQueue(execution::Queue::Utility)),
+        m_post, std::make_shared<execution::SerialQueue>(m_workers.makeQueue(execution::Queue::Utility)),
+        m_cleanup,
     }};
 
 public:
@@ -66,7 +66,7 @@ public:
         ports.post = m_post;
         ports.status_executor = &m_workers;
         ports.diagnostics = &m_diagnostics;
-        ports.network_cleanup = m_diagnostics.valueCleanup();
+        ports.network_cleanup = m_diagnostics.offGuiDelete();
         ports.schedule = [](auto, auto, auto) {};
         ports.cancel = [](auto) {};
         return ports;

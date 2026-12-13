@@ -681,7 +681,7 @@ PreInitOnboardingStatus RunPreInitOnboarding(PreInitOnboardingContext& context, 
         return PreInitOnboardingStatus::FAILED;
     }
 
-    context.onboarding_options_model = std::make_unique<OnboardingOptionsModel>(argv, can_listen_ipc, nullptr, post, &executor);
+    context.onboarding_options_model = std::make_unique<OnboardingOptionsModel>(argv, can_listen_ipc, executor, nullptr, post);
     context.onboarding_options_model->configureSettingsCommit(gArgs);
 
     context.network_style.reset(NetworkStyle::instantiate(onboarding_chain));
@@ -871,9 +871,9 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         // A startup error can hold Core until the dialog closes.
         const auto diagnostic_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
         UiServices startup_diagnostics{{startup_post,
-            [diagnostic_cleanup](auto work) { return diagnostic_cleanup->post(std::move(work)); }, {},
-            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))}};
-        const auto cleanup_diagnostic_value = startup_diagnostics.valueCleanup();
+            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)),
+            diagnostic_cleanup}};
+        const auto cleanup_diagnostic_value = startup_diagnostics.offGuiDelete();
         // FileOpen can arrive in the very first startup::Run event loop.
         // Capture owned values now; factory/readiness follow actual Core init.
         DesktopRequestModel desktop_request_model{executor, startup_post, false};
@@ -1237,7 +1237,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             });
         const auto start_preparation=[weak_owner=std::weak_ptr{startup_preparation},weak_summary=std::weak_ptr{preparation_summary},startup_error_reported](startup::preparation::Context context,startup::preparation::CompleteResult complete){
             const auto owner=weak_owner.lock();const auto summary=weak_summary.lock();
-            if(!owner||!summary)return execution::SubmitResult{{},execution::Rejection::Closed};
+            if(!owner||!summary)return execution::SubmitResult{execution::Rejection::Closed};
             return summary->startWith([owner,startup_error_reported,context=std::move(context),complete=std::move(complete)](auto done,auto)mutable{
                 try{
                     const auto accepted=owner->start(std::move(context),[done,startup_error_reported,complete=std::move(complete)](auto actual){
@@ -1345,9 +1345,9 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         const auto node_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
         // Fatal errors from interrupt or shutdown still need Utility after
         // startup services and ordinary node work have drained.
-        UiServices node_values{{ui_post, [node_cleanup](auto work) {
-            return node_cleanup->post(std::move(work));
-        }, {}, std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))}};
+        UiServices node_values{{ui_post,
+            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)),
+            node_cleanup}};
         const auto close_node_values = qScopeGuard([&] {
             node_values.close();
             QEventLoop loop;
@@ -1363,12 +1363,13 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         node_services.diagnostic_loss = diagnostic_loss;
         node_services.status_executor = &executor;
         node_services.diagnostics = &node_values;
-        node_services.network_cleanup = node_values.valueCleanup();
+        node_services.network_cleanup = node_values.offGuiDelete();
         // NodeModel captures the per-network UI preferences namespace, so select it first.
         setupChainQSettings(&app, runtime.chain.toUpper());
         NodeModel node_model{*node, backend_ready, std::move(node_services)};
         // Background services for UI objects that QML creates.
-        UiServices ui_services{{ui_post, node_model.valueCleanup(), {},
+        UiServices ui_services{{ui_post,
+            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)),
             std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))}};
         bitcoin_uri_model.setServices(ui_post, wallet_enabled ? &executor : nullptr);
 #ifdef ENABLE_WALLET
@@ -1541,12 +1542,10 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 
         const auto list_outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
         const auto list_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
-        UiServices list_values{{ui_post, [list_cleanup](auto work) {
-            return list_cleanup->post(std::move(work));
-        }, {}, list_outcomes}};
+        UiServices list_values{{ui_post, list_outcomes, list_cleanup}};
         const NativeListModel::Queues list_queues{
             std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core)),
-            list_outcomes, list_values.valueCleanup(), {},
+            list_outcomes, list_values.offGuiDelete(),
         };
         shutdown_coordinator.addAfterInterruptTask([list_queues, &list_values, &shutdown_coordinator, ui_post](std::function<void()> done) {
             const QPointer values{&list_values};
@@ -1686,7 +1685,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         }
 #endif
 
-        SettingsModel options_model(*node, gArgs, ui_post, &executor, &ui_services,
+        SettingsModel options_model(*node, executor, gArgs, ui_post, &ui_services,
                                     execution::Queue::Priority);
         shutdown_coordinator.addStopHook([&] { options_model.close(); });
         shutdown_coordinator.addBeforeInterruptParticipant(&options_model, &SettingsModel::shutdownFinished,

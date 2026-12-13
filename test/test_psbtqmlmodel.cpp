@@ -9,7 +9,7 @@
 #include <qml/models/walletmodel.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <test/mocks/psbtfile.h>
 #include <test/mocks/mocknode.h>
 #include <test/mocks/manualstartupexecution.h>
@@ -48,8 +48,8 @@ psbtfee::Services ManualPsbtServices(ManualStartupExecution& worker,
     psbtfee::Services services;
     services.core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Core));
     services.utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    const auto values = std::make_shared<execution::ValueCleanupQueue>(services.utility);
-    services.value_cleanup = [values](auto cleanup) { return values->hold(std::move(cleanup)); };
+    const auto values = std::make_shared<execution::OffGuiDeleter>(services.utility);
+    services.off_gui_delete = [values](auto cleanup) { return values->hold(std::move(cleanup)); };
     services.post = [&publications](auto callback) { publications.push_back(std::move(callback)); };
     return services;
 }
@@ -221,7 +221,7 @@ private Q_SLOTS:
         ManualStartupExecution worker;
         const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Core));
         const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
-        const auto values = std::make_shared<execution::ValueCleanupQueue>(
+        const auto values = std::make_shared<execution::OffGuiDeleter>(
             std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility)));
         std::deque<std::function<void()>> publications;
         PsbtQmlModel model{false, nullptr};
@@ -751,7 +751,7 @@ private Q_SLOTS:
         };
         PsbtQmlModel model{false, nullptr};
         const auto cleanup = qScopeGuard([&] { model.close(); worker.drain(); publish(); });
-        auto values = std::make_shared<execution::ValueCleanupQueue>(utility);
+        auto values = std::make_shared<execution::OffGuiDeleter>(utility);
         model.setFeeServices({{}, [&](auto turn) { publications.push_back(std::move(turn)); }, {}, core, utility, [values](auto cleanup) { return values->hold(std::move(cleanup)); }});
         QTemporaryDir directory;
         QVERIFY(directory.isValid());

@@ -13,11 +13,11 @@ namespace { struct BanRows { std::vector<NativeListRow> rows; }; }
 BanListModel::BanListModel(interfaces::Node& node, QObject* parent, bool backend_ready, guithread::Post post, Queues queues)
     : NativeListModel(std::move(post), parent, std::move(queues)), m_node(node), m_backend_ready(backend_ready)
 {
-    if (!this->queues().dispose && !this->queues().hold) configureServices({});
+    if (!this->queues().off_gui_delete) configureServices({});
     setRead([node = &node, queues = this->queues()] {
         banmap_t banned; if (!node->getBanned(banned)) throw std::runtime_error("Ban list unavailable");
         const QLocale locale{QmlUtil::GregorianLocale()};
-        auto group=queues.retain<BanRows>([&] {
+        auto group=queues.deleteOffGui<BanRows>([&] {
             auto result=std::make_unique<BanRows>(); result->rows.reserve(banned.size());
             for (const auto& [subnet,entry]:banned) {
                 NativeListRow row; row.key=QString::fromStdString(subnet.ToString()); row.payload=std::make_shared<BanListEntry>(BanListEntry{subnet});

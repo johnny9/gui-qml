@@ -47,7 +47,7 @@ execution::SubmitResult Operation::start(Request request)
 {
     {
         std::lock_guard lock{m_mutex};
-        if (std::exchange(m_started, true) || request.kind != m_kind) return {{}, execution::Rejection::Invalid};
+        if (std::exchange(m_started, true) || request.kind != m_kind) return {execution::Rejection::Invalid};
     }
     const auto self = shared_from_this();
     const auto submitted = m_opening->read([request = std::move(request)](interfaces::Wallet& wallet) mutable {

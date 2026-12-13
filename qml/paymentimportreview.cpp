@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/paymentimportreview.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -36,7 +36,7 @@ execution::SubmitResult PostReply(const ReviewServices& services, std::shared_pt
 std::shared_ptr<const TargetCallbacks> WithReviewFactory(std::shared_ptr<const TargetCallbacks> payment, ReviewServices services)
 {
     if (!payment || !services.current || !services.prepare || !services.observe || !services.dispose || !services.hold) return {};
-    const auto routes = execution::RetainValues<Reviews>(services.hold, [] { return std::make_unique<Reviews>(); });
+    const auto routes = execution::DeleteOffGui<Reviews>(services.hold, [] { return std::make_unique<Reviews>(); });
     if (!routes) return {};
     auto port = std::make_shared<TargetCallbacks>(*payment);
     port->observe = [payment, services](auto source, auto done, auto failed) {
@@ -50,7 +50,7 @@ std::shared_ptr<const TargetCallbacks> WithReviewFactory(std::shared_ptr<const T
     const auto query = [routes, services](CommandKey key, Child child, TargetCallbacks::Completed done, TargetCallbacks::Failed failed) {
         std::shared_ptr<ReviewCall> call;
         { std::lock_guard lock{routes->mutex}; const auto found = routes->calls.find(key); if (found != routes->calls.end()) call = found->second; }
-        if (!call || call->child != child) return execution::SubmitResult{{}, execution::Rejection::Invalid};
+        if (!call || call->child != child) return execution::SubmitResult{execution::Rejection::Invalid};
         return PostReply(services, execution::MakeTask([call, child] {
             std::lock_guard lock{call->mutex};
             return call->result.value_or(ChildReply{Result{child, Outcome::Unknown, 0, child.target.revision}, {}, {}, {}});
@@ -64,11 +64,11 @@ std::shared_ptr<const TargetCallbacks> WithReviewFactory(std::shared_ptr<const T
         if (child.kind == ChildKind::Apply) return payment->acknowledge(key, child);
         std::shared_ptr<ReviewCall> call;
         { std::lock_guard lock{routes->mutex}; const auto found = routes->calls.find(key); if (found != routes->calls.end()) call = found->second; }
-        if (!call || call->child != child) return execution::SubmitResult{{}, execution::Rejection::Invalid};
+        if (!call || call->child != child) return execution::SubmitResult{execution::Rejection::Invalid};
         {
             std::lock_guard lock{call->mutex};
-            if (!call->result) return execution::SubmitResult{{}, execution::Rejection::Invalid};
-            if (std::exchange(call->acknowledging, true)) return execution::SubmitResult{{}, execution::Rejection::Closed};
+            if (!call->result) return execution::SubmitResult{execution::Rejection::Invalid};
+            if (std::exchange(call->acknowledging, true)) return execution::SubmitResult{execution::Rejection::Closed};
         }
         const auto submitted = dispose([routes, key, call] { ForgetReview(*routes, key, call); });
         if (!submitted) {
@@ -86,22 +86,22 @@ std::shared_ptr<const TargetCallbacks> WithReviewFactory(std::shared_ptr<const T
                                                      TargetCallbacks::Completed done, TargetCallbacks::Failed failed) {
         if (child.kind == ChildKind::Apply) return payment->dispatch(key, child, std::move(source), std::move(done), std::move(failed));
         if (!key.owner || key.child != child.id || !source || source->kind != Kind::Psbt || !source->psbt || !source->psbt->document)
-            return execution::SubmitResult{{}, execution::Rejection::Invalid};
+            return execution::SubmitResult{execution::Rejection::Invalid};
         bool duplicate;
         { std::lock_guard lock{routes->mutex}; duplicate = routes->calls.contains(key); }
         if (duplicate) return query(key, child, std::move(done), std::move(failed));
         const auto make_call = [] { return std::make_unique<ReviewCall>(); };
         const auto make_output = [] { return std::make_unique<psbtwork::ImportResult>(); };
-        auto call = execution::RetainValues<ReviewCall>(services.hold, make_call);
-        auto output = execution::RetainValues<psbtwork::ImportResult>(services.hold, make_output);
-        if (!call || !output) return execution::SubmitResult{{}, execution::Rejection::Closed};
+        auto call = execution::DeleteOffGui<ReviewCall>(services.hold, make_call);
+        auto output = execution::DeleteOffGui<psbtwork::ImportResult>(services.hold, make_output);
+        if (!call || !output) return execution::SubmitResult{execution::Rejection::Closed};
         if (source->ui_allowed) call->ui_allowed = source->ui_allowed;
         call->child = child;
         const auto discard = [&] { ForgetReview(*routes, key, call); };
         bool inserted{false};
         try { std::lock_guard lock{routes->mutex}; inserted = routes->calls.emplace(key, call).second; }
         catch (...) { discard(); throw; }
-        if (!inserted) { discard(); return execution::SubmitResult{{}, execution::Rejection::Capacity}; }
+        if (!inserted) { discard(); return execution::SubmitResult{execution::Rejection::Capacity}; }
         const auto completed = [call, output, services, key, child, done](psbtwork::ImportResult result) {
             const bool current = services.current() && child.target.revision == services.view;
             ChildReply reply;
@@ -132,7 +132,7 @@ std::shared_ptr<const TargetCallbacks> WithReviewFactory(std::shared_ptr<const T
         }
         execution::SubmitResult submitted;
         try { submitted = services.prepare(std::move(source), completed, rejected); }
-        catch (...) { rejected(std::current_exception()); return execution::SubmitResult{{}, execution::Rejection::None}; }
+        catch (...) { rejected(std::current_exception()); return execution::SubmitResult{execution::Rejection::None}; }
         if (!submitted) discard();
         return submitted;
     };

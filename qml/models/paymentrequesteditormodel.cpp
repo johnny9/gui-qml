@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/paymentrequesteditormodel.h>
 #include <qml/guithread.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <QPointer>
 #include <QScopeGuard>
 #include <QUuid>
@@ -306,7 +306,7 @@ PaymentRequestEditorModel::PaymentRequestEditorModel(int64_t id, uint64_t view, 
       m_target_id(id > 0 ? QStringLiteral("request/%1").arg(id) : QStringLiteral("draft/%1").arg(m_editor_id)), m_post(guithread::ReliablePost(std::move(callbacks.post)))
 {
     m_shared = std::make_shared<SharedState>(); const QPointer<PaymentRequestEditorModel> observer{this};
-    const auto value_cleanup = callbacks.value_cleanup;
+    const auto off_gui_delete = callbacks.off_gui_delete;
     const bool can_post = bool(callbacks.postWork);
     auto make_state =
         [editor = m_editor_id, entity = m_target_id, id, view, erase, callbacks = std::move(callbacks), initial = std::move(initial),
@@ -318,7 +318,7 @@ PaymentRequestEditorModel::PaymentRequestEditorModel(int64_t id, uint64_t view, 
                     catch (...) { shared_state->notice_pending.store(false); throw; }
                 }));
         };
-    if (value_cleanup && can_post) m_owner = execution::RetainValues<std::shared_ptr<State>>(value_cleanup, std::move(make_state));
+    if (off_gui_delete && can_post) m_owner = execution::DeleteOffGui<std::shared_ptr<State>>(off_gui_delete, std::move(make_state));
     if (m_owner) m_state = std::shared_ptr<State>{m_owner, m_owner->get()}; else m_stopped = true;
     connect(&m_label, &TextEditInput::edited, this, [this](const QString& value) { edit(requestedit::Label, {value}); });
     connect(&m_message, &TextEditInput::edited, this, [this](const QString& value) { edit(requestedit::Message, {value}); });

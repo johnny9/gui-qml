@@ -52,7 +52,7 @@ void UseSerialFileWork(backup::Services& services, std::function<void()> after_f
             auto hook = std::exchange(*after_admission, {});
             hook();
         }
-        return execution::SubmitResult{{}, submitted ? execution::Rejection::None : execution::Rejection::Transport};
+        return execution::SubmitResult{submitted ? execution::Rejection::None : execution::Rejection::Transport};
     };
 }
 struct DeletionState {
@@ -177,7 +177,7 @@ private Q_SLOTS:
         auto services = fixture.services();
         services.submit = [utility = services.utility, accept, &operation](backup::Services::Work work) {
             const bool submitted = accept && utility->post([work = std::move(work)] { work({}); });
-            const execution::SubmitResult submit_result{{}, submitted ? execution::Rejection::None : execution::Rejection::Transport};
+            const execution::SubmitResult submit_result{submitted ? execution::Rejection::None : execution::Rejection::Transport};
             // Admission may close the public projection before returning its
             // receipt. Its original accepted write and cleanup remain owned.
             operation.reset();
@@ -318,8 +318,8 @@ private Q_SLOTS:
         auto services = fixture.services();
         auto owner = std::make_shared<execution::SerialQueue>(fixture.execution.executor().makeQueue(execution::Queue::Utility));
         owner->close();
-        auto cleanup = std::make_shared<execution::ValueCleanupQueue>(owner);
-        services.value_cleanup = [cleanup](auto dispose) { return cleanup->hold(std::move(dispose)); };
+        auto cleanup = std::make_shared<execution::OffGuiDeleter>(owner);
+        services.off_gui_delete = [cleanup](auto dispose) { return cleanup->hold(std::move(dispose)); };
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto path = directory.filePath("closed.psbt");

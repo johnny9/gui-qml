@@ -7,7 +7,6 @@
 #include <qml/walletidentity.h>
 #include <qml/executor.h>
 #include <qml/walletlifecycle.h>
-#include <qml/retainedsnapshot.h>
 
 #include <qml/models/walletmodel.h>
 #include <qml/models/walletselectionmodel.h>
@@ -250,8 +249,8 @@ QString WalletController::walletOperationName() const
 }
 execution::SubmitResult WalletController::postNative(std::shared_ptr<execution::Task> task) const
 {
-    if (m_shutting_down) return {{}, execution::Rejection::Closed};
-    if (!task) return {{}, execution::Rejection::Invalid};
+    if (m_shutting_down) return {execution::Rejection::Closed};
+    if (!task) return {execution::Rejection::Invalid};
     return commandServices().post(execution::Queue::Core, std::move(task));
 }
 
@@ -260,7 +259,7 @@ walletcreation::Services WalletController::commandServices() const
     walletcreation::Services services;
     services.core = m_services.wallet_list_queues.core;
     services.outcomes = m_services.wallet_list_queues.outcomes;
-    services.value_cleanup = m_manager->valueCleanup();
+    services.off_gui_delete = m_manager->offGuiDelete();
     return services;
 }
 
@@ -329,8 +328,8 @@ bool WalletController::submitWalletCommand(std::function<CommandResult(std::uniq
         post([observer, id] { if (observer) observer->publishWalletCommand(id); });
     });
     *weak = command;
-    auto owner = services.retain<std::shared_ptr<Command>>([&] { return std::make_unique<std::shared_ptr<Command>>(command); });
-    const auto backend = services.retain<CommandBackend>([&] {
+    auto owner = services.deleteOffGui<std::shared_ptr<Command>>([&] { return std::make_unique<std::shared_ptr<Command>>(command); });
+    const auto backend = services.deleteOffGui<CommandBackend>([&] {
         auto value = std::make_unique<CommandBackend>(); value->lifetime = result_lifetime; return value;
     });
     *completion_backend = backend;
@@ -393,7 +392,7 @@ void WalletController::publishWalletCommand(quint64 id)
             const auto resolution_owner = m_open_resolution;
             const auto services = commandServices();
             const auto command_status = m_command_status;
-            execution::SubmitResult submitted{{}, execution::Rejection::Transport};
+            execution::SubmitResult submitted{execution::Rejection::Transport};
             try {
                 auto work = [info, command_status] {
                     const auto decision = resolveOpenIntent(info);
@@ -511,33 +510,8 @@ backup::Services WalletController::backupServices() const
 }
 
 namespace {
-WalletController::Services StandaloneControllerServices()
-{
-    const auto executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-    WalletController::Services services;
-    services.post = guithread::QueuedPost();
-    const auto cleanup = std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility));
-    const auto native_cleanup = std::make_shared<execution::SerialQueue>(
-        executor->makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
-    services.make_wallet_services = [executor, cleanup, native_cleanup](bool) {
-        WalletModel::Services wallet;
-        wallet.core = std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Core));
-        wallet.outcomes = std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility));
-        wallet.cleanup = cleanup;
-        wallet.native_cleanup = native_cleanup;
-        return wallet;
-    };
-    services.executor = executor.get();
-    services.owned_executor = executor;
-    return services;
-}
-
 WalletController::Services ValidateControllerServices(WalletController::Services services)
 {
-    if (!services.executor && !services.post && !services.shutdown &&
-        !services.make_wallet_services && !services.owned_executor && !services.wallet_list_queues.core && !services.wallet_list_queues.outcomes) {
-        services = StandaloneControllerServices();
-    }
     if (!services.executor || !services.post || !services.make_wallet_services || services.shutdown ||
         bool(services.wallet_list_queues.core) != bool(services.wallet_list_queues.outcomes))
         throw std::invalid_argument("Incomplete wallet list queues");
@@ -560,16 +534,6 @@ WalletController::Services ValidateControllerServices(WalletController::Services
 
 WalletController::WalletController(interfaces::Node& node, Services services, QObject* parent)
     : WalletController(node, {}, {}, std::move(services), parent) {}
-
-WalletController::WalletController(interfaces::Node& node, QObject* parent)
-    : WalletController(node, Services{}, parent) {}
-
-WalletController::WalletController(interfaces::Node& node, walletopening::Session::Preferences preferences, QObject* parent)
-    : WalletController(node, std::move(preferences), {}, parent) {}
-
-WalletController::WalletController(interfaces::Node& node, walletopening::Session::Preferences preferences,
-                                       walletopening::FeePolicy fee_policy, QObject* parent)
-    : WalletController(node, std::move(preferences), std::move(fee_policy), Services{}, parent) {}
 
 WalletController::WalletController(interfaces::Node& node, walletopening::Session::Preferences preferences,
                                        walletopening::FeePolicy fee_policy, Services services, QObject* parent)
@@ -626,15 +590,15 @@ WalletController::WalletController(interfaces::Node& node, walletopening::Sessio
     host->contextChanged = [this] { updateNotificationContext(); };
     WalletNamesController::Services names;
     auto& executor = *m_services.executor;
-    auto value_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+    auto off_gui_delete = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
     names.utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
     names.outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
     auto shutdown = [outcomes = names.outcomes, stop = m_services.shutdown](auto done) {
         outcomes->whenDrained([stop, done = std::move(done)]() mutable { stop(std::move(done)); });
     };
     m_manager = std::make_shared<WalletManager>(std::move(host), WalletManager::Services{
-        m_notification_bridge, m_empty_wallet, m_services.post, std::move(shutdown), std::move(value_cleanup)});
-    if (const auto cleanup = m_manager->valueCleanup()) m_empty_wallet->setPsbtValueCleanup(cleanup);
+        m_notification_bridge, m_empty_wallet, m_services.post, std::move(shutdown), std::move(off_gui_delete)});
+    if (const auto reserve = m_manager->offGuiDelete()) m_empty_wallet->setPsbtOffGuiDelete(reserve);
     m_selection = new WalletSelectionModel(m_empty_wallet, [this](WalletModel* wallet) { return m_manager->containsExact(wallet); }, this);
     connect(m_selection, &WalletSelectionModel::selectedWalletChanged, this, [this] {
         const QPointer<WalletController> observer{this};
@@ -881,7 +845,7 @@ void WalletController::beginShutdown()
     const bool target_changed = m_close_target != nullptr; m_close_target = nullptr;
     m_initialized = false;
     m_empty_wallet->setParent(nullptr);
-    m_manager->beginCleanup(std::move(m_services.owned_executor), std::move(notification_cleanup));
+    m_manager->beginCleanup(std::move(notification_cleanup));
     const QPointer<WalletController> observer{this};
     m_selection->close(); if (!observer) return;
     m_selection->clear(); if (!observer) return;
@@ -1213,7 +1177,7 @@ void WalletController::finishInitialization()
     if (!pending->entries.empty()) {
         for (auto& entry : pending->entries) {
             if (entry.unload_event->unloaded->load()) continue;
-            auto open_state = m_manager->retain<OpenState>([] { return std::make_unique<OpenState>(); });
+            auto open_state = m_manager->deleteOffGui<OpenState>([] { return std::make_unique<OpenState>(); });
             if (!guard || m_shutting_down) return;
             if (!open_state) {
                 m_initialization_failed = true;

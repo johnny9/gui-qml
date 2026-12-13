@@ -12,6 +12,7 @@
 #include <qml/asyncjoin.h>
 #include <qml/models/rpcconsolemodel.h>
 #include <test/mocks/stubnode.h>
+#include <test/mocks/testexecutor.h>
 #include <QTextDocument>
 #include <QScopeGuard>
 #include <univalue.h>
@@ -38,6 +39,10 @@
 using RpcTestStubNode = StubNode;
 
 namespace {
+struct TestRpcConsoleModel : private testutil::OwnedExecutor, public RpcConsoleModel {
+    explicit TestRpcConsoleModel(interfaces::Node& node, QObject* parent = nullptr)
+        : RpcConsoleModel(node, executor, {}, parent) {}
+};
 class ManualConsoleExecution
 {
     using Turn = std::function<void()>;
@@ -412,7 +417,7 @@ void RpcConsoleModelTests::sharedSchedulerClosureWaitsForActualNativeRetirement(
 void RpcConsoleModelTests::aggregateOutputAndRowsStayBounded()
 {
     LargeResultNode node;
-    RpcConsoleModel model{node};
+    TestRpcConsoleModel model{node};
     for (int command = 0; command < 50; ++command) submitAndSettle(model, "getblockcount");
     auto* output = model.outputModel();
     QVERIFY(output->rowCount() <= RpcOutputListModel::kMaxRows);
@@ -444,7 +449,7 @@ void RpcConsoleModelTests::autocompleteRejectsStaleManualResults()
 void RpcConsoleModelTests::historyNavigationOldestToNewest()
 {
     RpcTestStubNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
 
     // Each command must settle before the next, since submitNodeCommand() refuses a
     // new command while one is executing.
@@ -471,7 +476,7 @@ void RpcConsoleModelTests::historyNavigationOldestToNewest()
 void RpcConsoleModelTests::historyNavigationRestoresPendingText()
 {
     RpcTestStubNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
 
     submitAndSettle(model, "getblockcount");
     submitAndSettle(model, "help");
@@ -490,7 +495,7 @@ void RpcConsoleModelTests::historyNavigationRestoresPendingText()
 void RpcConsoleModelTests::historyRecallIsRefusedOnceWhenTheWalletTargetChanged()
 {
     UriCapturingNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
     QVERIFY(model.submitInput("getbalance", true, "alpha", true));
     QTRY_VERIFY(!model.executing());
     QCOMPARE(mock.lastUri(), QString("/wallet/alpha"));
@@ -520,7 +525,7 @@ void RpcConsoleModelTests::historyRecallIsRefusedOnceWhenTheWalletTargetChanged(
 void RpcConsoleModelTests::historyRecallRunsAtOnceForTheSameTargetOrAnEdit()
 {
     UriCapturingNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
     QVERIFY(model.submitInput("getbalance", true, "alpha", true));
     QTRY_VERIFY(!model.executing());
 
@@ -548,7 +553,7 @@ void RpcConsoleModelTests::historyRecallRunsAtOnceForTheSameTargetOrAnEdit()
 void RpcConsoleModelTests::historyDeduplicatesConsecutiveDuplicates()
 {
     RpcTestStubNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
 
     submitAndSettle(model, "getblockcount");
     submitAndSettle(model, "getblockcount"); // duplicate — should not be added
@@ -565,7 +570,7 @@ void RpcConsoleModelTests::historyDeduplicatesConsecutiveDuplicates()
 void RpcConsoleModelTests::historyTruncatesAtMax()
 {
     RpcTestStubNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
 
     // Submit 51 unique commands — only the last 50 should be kept.
     for (int i = 0; i < 51; ++i) {
@@ -584,7 +589,7 @@ void RpcConsoleModelTests::historyTruncatesAtMax()
 void RpcConsoleModelTests::resetHistoryNavigationClearsState()
 {
     RpcTestStubNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
 
     submitAndSettle(model, "getblockcount");
     submitAndSettle(model, "help");
@@ -600,7 +605,7 @@ void RpcConsoleModelTests::resetHistoryNavigationClearsState()
 void RpcConsoleModelTests::submitRefusedWhileExecuting()
 {
     BlockingNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
 
     // First command occupies the worker thread and blocks there.
     QVERIFY(model.submitNodeCommand("waitfornewblock"));
@@ -670,7 +675,7 @@ void RpcConsoleModelTests::stopDuringWarmupReportsRpcErrorWithoutAborting()
     };
 
     WarmupStopNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
     auto* output = model.outputModel();
 
     // Literal "stop" during Core warmup must run off the GUI thread and report
@@ -703,7 +708,7 @@ void RpcConsoleModelTests::stopDuringWarmupReportsRpcErrorWithoutAborting()
 void RpcConsoleModelTests::walletNameScopesRpcToWalletUri()
 {
     UriCapturingNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
 
     // A non-empty wallet name is percent-encoded into a /wallet/<name> endpoint.
     model.submitWalletCommand("getwalletinfo", "my wallet");
@@ -719,7 +724,7 @@ void RpcConsoleModelTests::walletNameScopesRpcToWalletUri()
 void RpcConsoleModelTests::explicitContextDistinguishesDefaultWalletFromNode()
 {
     UriCapturingNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
 
     // An explicitly selected wallet with an empty Core name is the default
     // wallet endpoint, not the node endpoint.
@@ -739,7 +744,7 @@ void RpcConsoleModelTests::explicitContextDistinguishesDefaultWalletFromNode()
 void RpcConsoleModelTests::outputRowsExposeCategoryAndRawTimestamp()
 {
     RpcTestStubNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
 
     auto* out = qobject_cast<QAbstractListModel*>(model.outputModel());
     QVERIFY(out != nullptr);
@@ -772,7 +777,7 @@ void RpcConsoleModelTests::outputRowsExposeCategoryAndRawTimestamp()
 void RpcConsoleModelTests::clearRemovesOutput()
 {
     RpcTestStubNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
 
     auto* out = qobject_cast<QAbstractListModel*>(model.outputModel());
     QVERIFY(out != nullptr);
@@ -822,7 +827,7 @@ void RpcConsoleModelTests::clearDuringExecuteKeepsAcceptedOutcome()
 void RpcConsoleModelTests::clearResetsWalletBannerAndHistoryCursor()
 {
     UriCapturingNode node;
-    RpcConsoleModel model{node};
+    TestRpcConsoleModel model{node};
     QVERIFY(model.submitWalletCommand("help one", "named")); QTRY_VERIFY(!model.executing());
     QVERIFY(model.submitWalletCommand("help two", "named")); QTRY_VERIFY(!model.executing());
     QCOMPARE(model.browseHistory(1, "unsent"), QStringLiteral("help two"));
@@ -1109,7 +1114,7 @@ void RpcConsoleModelTests::publicOutputAppendCannotExceedBudgets()
 void RpcConsoleModelTests::outputTruncatedWhenResultTooLong()
 {
     LargeResultNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
 
     auto* out = qobject_cast<QAbstractListModel*>(model.outputModel());
     QVERIFY(out != nullptr);
@@ -1144,7 +1149,7 @@ void RpcConsoleModelTests::outputTruncatedWhenResultTooLong()
 void RpcConsoleModelTests::jsonReplyKeyColoringSkipsStringsContainingColons()
 {
     JsonReplyNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
 
     auto* out = qobject_cast<QAbstractListModel*>(model.outputModel());
     QVERIFY(out != nullptr);
@@ -1205,7 +1210,7 @@ void RpcConsoleModelTests::jsonReplyPreservesNestedFormatting()
     UniValue reply;
     QVERIFY(reply.read(json.toStdString()));
     StructuredReplyNode mock{std::move(reply)};
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
     QVERIFY(model.setProperty("keyColor", QColor{"#123456"}));
     submitAndSettle(model, "getsomething");
     auto* out{model.outputModel()};
@@ -1235,7 +1240,7 @@ void RpcConsoleModelTests::jsonReplyTraversal()
     UniValue reply;
     if (!reply.read(raw.toStdString())) reply = UniValue(raw.toStdString());
     StructuredReplyNode node{std::move(reply)};
-    RpcConsoleModel model{node};
+    TestRpcConsoleModel model{node};
     submitAndSettle(model, "getsomething");
     auto* output = qobject_cast<QAbstractListModel*>(model.outputModel());
     QVERIFY(output->rowCount() >= 2);
@@ -1254,7 +1259,7 @@ void RpcConsoleModelTests::deeplyNestedJsonReply()
     // formatter without hitting that deliberately separate truncation policy.
     QVERIFY(reply.isArray());
     StructuredReplyNode node{UniValue{raw.toStdString()}};
-    RpcConsoleModel model{node};
+    TestRpcConsoleModel model{node};
     submitAndSettle(model, "getsomething");
     auto* output = qobject_cast<QAbstractListModel*>(model.outputModel());
     const auto html = replyHtml(output);
@@ -1270,7 +1275,7 @@ void RpcConsoleModelTests::deeplyNestedJsonReply()
 void RpcConsoleModelTests::availableCommandsIncludesHelpVariants()
 {
     CommandListNode mock;
-    RpcConsoleModel model{mock};
+    TestRpcConsoleModel model{mock};
 
     // Populate availableCommands via the public slot.
     model.onNodeInitialized();
@@ -1331,7 +1336,7 @@ void RpcConsoleModelTests::secretRequestsAreNotRetained()
         }
         std::pair<std::string, std::string> received() { const QMutexLocker lock{&mutex}; return {called_method, called_arguments}; }
     } node;
-    RpcConsoleModel model{node};
+    TestRpcConsoleModel model{node};
     QVERIFY(model.submitNodeCommand(method + " " + arguments));
     QTRY_VERIFY(!model.executing());
     const auto received = node.received();
@@ -1362,7 +1367,7 @@ void RpcConsoleModelTests::requestRowsCarryTheRunnableCommand()
     public:
         UniValue executeRpc(const std::string&, const UniValue&, const std::string&) override { return UniValue("reply"); }
     } node;
-    RpcConsoleModel model{node};
+    TestRpcConsoleModel model{node};
     const auto requests = [&] {
         QList<QVariantMap> facts;
         auto* out = model.outputModel();

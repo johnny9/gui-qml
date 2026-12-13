@@ -92,7 +92,7 @@ template <typename Work, typename Done>
 execution::SubmitResult Submit(const Scope& scope, Work work, Done done,
                                std::function<void(std::exception_ptr)> failed, execution::Queue queue_kind)
 {
-    if (!scope) return {{}, execution::Rejection::Closed};
+    if (!scope) return {execution::Rejection::Closed};
     return scope(execution::MakeTask(std::move(work), std::move(done), std::move(failed)), queue_kind);
 }
 QString ErrorText(Error error);

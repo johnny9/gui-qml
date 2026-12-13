@@ -45,12 +45,8 @@ void ReceivedPaymentsModel::consume()
     if (m_applying) { m_again = true; return; }
     auto update = m_callbacks.take();
     if (!update) return;
-    if (update->snapshot && update->snapshot->opening != m_callbacks.opening) {
-        if (m_callbacks.dispose) m_callbacks.dispose(std::move(update->snapshot));
-        return;
-    }
+    if (update->snapshot && update->snapshot->opening != m_callbacks.opening) return;
     if (update->status == walletpayments::Status::Closed) {
-        if (update->snapshot && m_callbacks.dispose) m_callbacks.dispose(std::move(update->snapshot));
         close(); return;
     }
     m_applying = true;
@@ -62,10 +58,7 @@ void ReceivedPaymentsModel::consume()
     case walletpayments::Status::Rejected: m_phase = Rejected; break;
     case walletpayments::Status::Closed: m_phase = Closed; break;
     }
-    if (update->snapshot) {
-        auto previous = std::exchange(m_snapshot, std::move(update->snapshot));
-        if (previous && m_callbacks.dispose) m_callbacks.dispose(std::move(previous));
-    }
+    if (update->snapshot) m_snapshot = std::move(update->snapshot);
     if (update->needs_poll) m_poll.start(); else m_poll.stop();
     if (fresh() && m_callbacks.acknowledge) m_callbacks.acknowledge();
     const QPointer<ReceivedPaymentsModel> guard{this};
@@ -99,7 +92,7 @@ void ReceivedPaymentsModel::close()
 {
     if (std::exchange(m_closed, true)) return;
     m_poll.stop(); m_phase = Closed; m_applying = m_again = false;
-    if (m_snapshot && m_callbacks.dispose) m_callbacks.dispose(std::move(m_snapshot));
+    m_snapshot.reset();
     m_callbacks = {};
     const QPointer<ReceivedPaymentsModel> guard{this};
     Q_EMIT changed(); if (guard) Q_EMIT committed();

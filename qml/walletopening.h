@@ -27,7 +27,7 @@
 #include <vector>
 
 namespace interfaces { class Chain; class Node; }
-namespace execution { class SerialQueue; class ValueCleanupQueue; }
+namespace execution { class SerialQueue; class OffGuiDeleter; class OutcomeQueue; }
 
 namespace walletopening {
 using Source = std::variant<std::shared_ptr<interfaces::Wallet>, std::unique_ptr<interfaces::Wallet>>;
@@ -201,9 +201,9 @@ public:
     }
     // Value teardown runs on Utility and needs no GUI delivery.
     execution::SubmitResult cleanupValues(std::function<void()> work);
-    // Reserve value teardown before retaining a shared input. The returned
-    // hold gates cleanup through rejection/closure, without a GUI completion.
-    std::shared_ptr<void> holdValues(std::function<void()> cleanup);
+    // Reserve off-GUI deletion for a native handle or large snapshot. The
+    // returned hold keeps the cleanup queue open until deletion finishes.
+    std::shared_ptr<void> holdDeletion(std::function<void()> on_delete);
     uint64_t transactionRevision() const;
     // Captured atomic details only: no Session/Wallet lifetime or GUI Core read.
     std::function<bool()> statusGuard() const;
@@ -234,7 +234,7 @@ public:
     execution::SubmitResult perform(const std::shared_ptr<const Action>& action, Work work, Done done,
                                  std::function<void(std::exception_ptr)> failed = {})
     {
-        if (!action || action->m_identity != m_identity) return {{}, execution::Rejection::Invalid};
+        if (!action || action->m_identity != m_identity) return {execution::Rejection::Invalid};
         auto packet = execution::MakeTask([self = shared_from_this(), action, work = std::move(work)]() mutable {
             return work(self->nativeWallet());
         }, [action, done = std::move(done)](auto result) mutable { done(std::move(result)); },
@@ -248,10 +248,10 @@ public:
     {
         if (kind == execution::WorkClass::Action) {
             const auto action = startAction();
-            if (!action) return {{}, execution::Rejection::Closed};
+            if (!action) return {execution::Rejection::Closed};
             return perform(action, std::move(work), std::move(done), std::move(failed));
         }
-        if (!borrow()) return {{}, execution::Rejection::Closed};
+        if (!borrow()) return {execution::Rejection::Closed};
         return postCore(execution::MakeTask([self = shared_from_this(), work = std::move(work)]() mutable {
             if (self->m_closed->load() || (self->m_shutdown_gate && self->m_shutdown_gate->load())) {
                 throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
@@ -285,7 +285,8 @@ private:
     const Clock m_clock;
     const NativeEvents m_native_events;
     const std::shared_ptr<execution::SerialQueue> m_cleanup_queue, m_core_queue, m_outcomes;
-    const std::shared_ptr<execution::ValueCleanupQueue> m_value_cleanup, m_native_cleanup, m_outcome_delivery;
+    const std::shared_ptr<execution::OffGuiDeleter> m_snapshot_deleter, m_native_deleter;
+    const std::shared_ptr<execution::OutcomeQueue> m_outcome_delivery;
     const std::shared_ptr<ChangeCounter> m_source_epoch{std::make_shared<ChangeCounter>()};
     std::shared_ptr<Resources> m_resources;
     State m_state{m_identity}; // Shared command Domain only

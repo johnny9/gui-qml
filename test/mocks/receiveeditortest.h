@@ -5,6 +5,8 @@
 #define BITCOIN_QML_TEST_MOCKS_RECEIVEEDITORTEST_H
 #include <qml/models/walletreceivemodel.h>
 #include <qml/changecounter.h>
+#include <qml/offguideleter.h>
+#include <qml/outcomequeue.h>
 #include <test/mocks/manualstartupexecution.h>
 
 #include <deque>
@@ -18,10 +20,10 @@ struct ReceiveEditorCallbacks {
     using Values = requestedit::Editor::Values;
     using Error = walletrequests::Error;
     ManualStartupExecution execution;
-    const std::shared_ptr<execution::ValueCleanupQueue> outcomes{std::make_shared<execution::ValueCleanupQueue>(
+    const std::shared_ptr<execution::OutcomeQueue> outcomes{std::make_shared<execution::OutcomeQueue>(
         std::make_shared<execution::SerialQueue>(execution.executor().makeQueue(execution::Queue::Utility)))};
     ManualStartupExecution editor_work;
-    const std::shared_ptr<execution::ValueCleanupQueue> editor_values{std::make_shared<execution::ValueCleanupQueue>(
+    const std::shared_ptr<execution::OffGuiDeleter> editor_values{std::make_shared<execution::OffGuiDeleter>(
         std::make_shared<execution::SerialQueue>(editor_work.executor().makeQueue(execution::Queue::Utility)))};
     bool accepting_edits{true};
     std::deque<std::function<void()>> gui;
@@ -82,14 +84,12 @@ struct ReceiveEditorCallbacks {
         PaymentRequestEditorModel::Callbacks ports;
         ports.post = [this](auto turn) { gui.push_back(std::move(turn)); };
         ports.postWork = [this](auto work) { return editor_work.outcomes.post(std::move(work)); };
-        ports.value_cleanup = [this](auto cleanup) {
-            return editor_values->hold(std::move(cleanup));
-        };
+        ports.off_gui_delete = editor_values->reserve();
         ports.read = [this](int64_t id, uint64_t view, auto done) {
             const bool accepted = editor_work.outcomes.post([this, id, view, done = std::move(done)] {
                 done(snapshot(id, view));
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
         ports.beginWrite = [this]() -> PaymentRequestEditorModel::Writer {
             if (!accepting_edits || closed) return {};
@@ -119,7 +119,7 @@ struct ReceiveEditorCallbacks {
                     });
                     Q_ASSERT(started);
                 });
-                return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+                return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
             };
         };
         return ports;
@@ -161,7 +161,7 @@ struct ReceiveEditorCallbacks {
                 draft.used = false; draft.current = true; epoch->advance();
                 return result;
             }, [done = std::move(done)](walletrequests::Result result) { done(result); }, {});
-            const auto submitted = outcomes->postWithOutcome(execution.core, std::move(task));
+            const auto submitted = outcomes->post(execution.core, std::move(task));
             return AddressReservationModel::StartResult{intent, {}, submitted.rejection};
         };
         ports.submit = [submit](auto command, auto done) { return submit(std::move(command), std::move(done), false); };
@@ -172,7 +172,7 @@ struct ReceiveEditorCallbacks {
     {
         requestshare::Services ports;
         ports.post = [this](auto turn) { gui.push_back(std::move(turn)); };
-        ports.submit = [this](auto task, auto queue_kind) { return outcomes->postWithOutcome(queue_kind == execution::Queue::Core ? execution.core : execution.outcomes, std::move(task)); };
+        ports.submit = [this](auto task, auto queue_kind) { return outcomes->post(queue_kind == execution::Queue::Core ? execution.core : execution.outcomes, std::move(task)); };
         ports.hold = [] { return std::make_shared<int>(); };
         ports.read = [this](int64_t id, auto done) {
             auto task = execution::MakeTask([this, id] {
@@ -187,7 +187,7 @@ struct ReceiveEditorCallbacks {
                 else result.payload = QStringLiteral("bitcoin:bcrt1q-original?amount=0.000001&message=original%20message");
                 return result;
             }, std::move(done), {});
-            return outcomes->postWithOutcome(execution.outcomes, std::move(task));
+            return outcomes->post(execution.outcomes, std::move(task));
         };
         ports.render = [](const QString&) { QImage image{21, 21, QImage::Format_RGB32}; image.fill(Qt::black); return image; };
         ports.deliver = [this](requestshare::Kind kind, const QString& text, const QImage& image) {

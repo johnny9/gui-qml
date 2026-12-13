@@ -57,7 +57,7 @@ WalletCreationModel::SetupPhase WalletCreationModel::setupPhase() const
 {
     if (m_closed) return SetupCancelled;
     const auto& native = m_services.operation.native;
-    if (!native.node || !native.value_cleanup || !native.core || !native.outcomes) return SetupRejected;
+    if (!native.node || !native.off_gui_delete || !native.core || !native.outcomes) return SetupRejected;
     return m_setup_phase;
 }
 WalletLifecycleOperationError WalletCreationModel::setupError() const

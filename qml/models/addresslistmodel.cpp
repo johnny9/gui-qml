@@ -11,7 +11,7 @@
 #include <qml/bitcoinunits.h>
 #include <qml/models/bitcoinaddress.h>
 #include <qml/models/walletmodel.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <wallet/types.h>
 
 #include <QVariantMap>
@@ -608,7 +608,7 @@ void AddressListModel::rebuild()
             (void)previous; // Retains immutable source roots throughout Native planning.
             auto wallet = opening->borrow();
             if (!wallet) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-            auto snapshot = walletopening::RetainValues<Snapshot>(opening, [&] {
+            auto snapshot = walletopening::DeleteOffGui<Snapshot>(opening, [&] {
                 auto value = std::make_unique<Snapshot>();
                 value->Build(root, collectEntries(*wallet, category, show_used, unit, &value->hidden));
                 return value;
@@ -632,8 +632,8 @@ void AddressListModel::rebuildLabels()
     const auto previous = m_visible;
     const auto* root = m_root;
     const auto post = m_post;
-    auto job = walletopening::RetainValues<LabelJob>(opening, [] { return std::make_unique<LabelJob>(); });
-    auto snapshot = walletopening::RetainValues<Snapshot>(opening, [] { return std::make_unique<Snapshot>(); });
+    auto job = walletopening::DeleteOffGui<LabelJob>(opening, [] { return std::make_unique<LabelJob>(); });
+    auto snapshot = walletopening::DeleteOffGui<Snapshot>(opening, [] { return std::make_unique<Snapshot>(); });
     if (!job || !snapshot) {
         if (prepareLabelUpdate(generation, true)) notifyRefreshState();
         return;

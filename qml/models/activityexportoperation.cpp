@@ -4,7 +4,7 @@
 #include <qml/models/activityexportoperation.h>
 #include <qml/executor.h>
 #include <qml/models/activitysnapshot.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 
 #include <QUuid>
 #include <QPointer>
@@ -33,11 +33,11 @@ ActivityExportOperation::ActivityExportOperation(activityexport::Request request
     : FileSaveOperation(parent), m_id(QUuid::createUuid().toString(QUuid::WithoutBraces)),
       m_revision(request.snapshot && request.snapshot->snapshot ? QString::number(request.snapshot->snapshot->revision) : QString{}), m_unit(request.unit)
 {
-    if (!request.snapshot || !files.utility || !files.value_cleanup || !post || !files.inspect || !files.install || !writer) {
+    if (!request.snapshot || !files.utility || !files.off_gui_delete || !post || !files.inspect || !files.install || !writer) {
         m_error = tr("This Activity export is no longer available."); return;
     }
     const auto make_request = [&request] { return std::make_unique<activityexport::Request>(std::move(request)); };
-    auto retained = execution::RetainValues<activityexport::Request>(files.value_cleanup, make_request);
+    auto retained = execution::DeleteOffGui<activityexport::Request>(files.off_gui_delete, make_request);
     if (!retained) { m_error = tr("Activity export cleanup is unavailable."); return; }
     const auto path = retained->path;
     auto source = std::make_shared<ExportSource>(); source->retained = std::move(retained);

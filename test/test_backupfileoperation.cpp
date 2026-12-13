@@ -242,7 +242,7 @@ private Q_SLOTS:
         services.write = [&](const auto&, bool) { off_gui = off_gui && QThread::currentThread() != qApp->thread(); entered.release(); release.acquire(); return backup::WriteResult{}; };
         services.submit = [core, writer = services.write](backup::Services::Work work) {
             const bool accepted = core->post([writer, work = std::move(work)] { work(writer); });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
         services.outcome = [&](backup::Snapshot result) { off_gui = off_gui && QThread::currentThread() != qApp->thread(); consumed = result.phase == backup::Phase::Succeeded ? 1 : -1; };
         auto operation = std::make_unique<BackupFileOperation>("/final.bak", services); QVERIFY(operation->start());

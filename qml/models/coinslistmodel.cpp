@@ -7,7 +7,7 @@
 #include <qml/guithread.h>
 #include <qml/bitcoinamount.h>
 #include <qml/models/walletmodel.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <key_io.h>
 #include <script/solver.h>
 #include <QLocale>
@@ -204,7 +204,7 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
         : opening(std::move(owner)) {}
     void start(std::function<void()> notify) {
         session = std::make_unique<coinselection::Session>([opening = opening](Selection values) {
-            return walletopening::RetainValues<Selection>(opening, [values = std::move(values)]() mutable {
+            return walletopening::DeleteOffGui<Selection>(opening, [values = std::move(values)]() mutable {
                 return std::make_unique<Selection>(std::move(values));
             });
         });
@@ -215,7 +215,7 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
                 const auto observed = revision->load(), observed_selection = selected_revision->load();
                 auto wallet = opening->borrow();
                 if (!wallet) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-                auto value = walletopening::RetainValues<Native>(opening, [&] {
+                auto value = walletopening::DeleteOffGui<Native>(opening, [&] {
                     auto result = std::make_unique<Native>(); result->lock_revision = observed; result->selection_revision = observed_selection;
                     for (const auto& [ancestor, outputs] : wallet->listCoins()) {
                         for (const auto& [outpoint, output] : outputs) {
@@ -240,7 +240,7 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
             opening->statusPost());
         view_query = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const View>>>(
             [weak] { if (const auto self = weak.lock()) return self->build(); return std::shared_ptr<const View>{}; },
-            std::move(notify), opening->statusPost(execution::Queue::Domain));
+            std::move(notify), opening->statusPost(execution::Queue::Utility));
     }
     void consumeNative() {
         const auto result = native_query->take(); if (!result) return;
@@ -267,7 +267,7 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
         if (!native) { if (read_failed) throw std::runtime_error{"Wallet coins could not be read"}; return {}; }
         if (native->coins.size() > static_cast<size_t>(std::numeric_limits<int>::max())) throw std::runtime_error{"Coin inventory exceeds Qt model index range"};
         Controls controls; { std::lock_guard lock{input->mutex}; controls = input->controls; }
-        auto result = walletopening::RetainValues<View>(opening, [&] {
+        auto result = walletopening::DeleteOffGui<View>(opening, [&] {
             const auto selection = session->selection();
             const auto marks = session->marks();
             auto view = std::make_unique<View>(); view->controls = controls; view->selection = selection; view->marks = marks; view->mark_revision = session->marksRevision();
@@ -351,7 +351,7 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
         return {change.marks, change.revision, false};
     }
     void enqueueLock(std::shared_ptr<const walletopening::Session::Action> action, const QStringList& ids, bool locked, std::function<void(LockResult)> done, bool marked = false) {
-        auto job = walletopening::RetainValues<LockJob>(opening, [&] {
+        auto job = walletopening::DeleteOffGui<LockJob>(opening, [&] {
             auto next = std::make_unique<LockJob>(); next->action = action; next->locked = locked; next->done = done;
             const auto marks = session->marks();
             if (marked) {
@@ -520,9 +520,9 @@ void CoinsListModel::setOpening(std::shared_ptr<walletopening::Session> opening,
             observer->m_opening == session;
     };
     try {
-        auto disposed = walletopening::RetainValues<Disposed>(session, [] { return std::make_unique<Disposed>(); });
+        auto disposed = walletopening::DeleteOffGui<Disposed>(session, [] { return std::make_unique<Disposed>(); });
         if (!disposed) throw std::runtime_error{"Coin cleanup could not be reserved"};
-        auto rows = walletopening::RetainValues<Rows>(session, [] { return std::make_unique<Rows>(); });
+        auto rows = walletopening::DeleteOffGui<Rows>(session, [] { return std::make_unique<Rows>(); });
         if (!rows) throw std::runtime_error{"Coin display cleanup could not be reserved"};
         auto backend = std::make_shared<Backend>(session);
         backend->start([post = m_post, observer, setup] {

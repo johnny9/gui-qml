@@ -148,8 +148,7 @@ public:
     };
     Q_ENUM(MessageCategory)
 
-    explicit RpcConsoleModel(interfaces::Node& node, QObject* parent = nullptr);
-    RpcConsoleModel(interfaces::Node& node, execution::Executor& executor, guithread::Post post, QObject* parent = nullptr);
+    RpcConsoleModel(interfaces::Node& node, execution::Executor& executor, guithread::Post post = {}, QObject* parent = nullptr);
     ~RpcConsoleModel();
     void close();
     void beginShutdown();
@@ -198,7 +197,6 @@ private Q_SLOTS:
     void onResultReady();
 
 private:
-    RpcConsoleModel(interfaces::Node& node, execution::Executor* executor, guithread::Post post, QObject* parent);
     void setExecuting(bool executing);
     bool submitCommandForContext(const QString& command, const RpcCommandContext& context);
     void finishDrain();
@@ -233,10 +231,8 @@ private:
 
     bool m_stopping{false};
     bool m_shutdown_started{false};
-    bool m_join_pending{false};
     bool m_drained{false};
     bool m_stop_pending{false};
-    std::shared_ptr<execution::Executor> m_owned_executor;
     std::shared_ptr<RpcConsoleState> m_shared;
     std::shared_ptr<RpcConsoleDrainState> m_drain_state;
     QString m_completion_prefix, m_completion_error;

@@ -5,7 +5,7 @@
 #include <qml/indexedsequence.h>
 #include <qml/models/activitysnapshot.h>
 #include <qml/nativelistmodel.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/nativelistqueues.h>
 #include <test/qt_test_registry.h>
@@ -41,7 +41,7 @@ struct NativeFixture {
     ManualList model{[this](auto turn) { gui.push_back(std::move(turn)); }, queues, rows, reads};
     NativeFixture() { rows.reserve(65); }
     NativeRowHandle row(int id, int value) {
-        return execution::RetainValues<NativeListRow>(queues.hold, [=] {
+        return execution::DeleteOffGui<NativeListRow>(queues.off_gui_delete, [=] {
             auto result = std::make_unique<NativeListRow>();
             result->key = QString::number(1000 + id); result->values.insert(Qt::DisplayRole, value); return result;
         });
@@ -79,7 +79,14 @@ private Q_SLOTS:
         }};
         std::vector<NativeRowHandle> rows{std::move(row)};
         int reads{0};
-        auto model = std::make_unique<ManualList>(guithread::Post{}, NativeListModel::Queues{}, rows, reads);
+        execution::Executor executor{execution::Executor::Config{}};
+        auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
+        auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        auto deleter = std::make_shared<execution::OffGuiDeleter>(
+            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)));
+        const auto stop = qScopeGuard([&] { executor.stopAndJoin(); });
+        auto model = std::make_unique<ManualList>(guithread::Post{},
+            NativeListModel::Queues{core, utility, deleter->reserve()}, rows, reads);
         model->refresh();
         QTRY_COMPARE(model->rowCount(), 1);
         auto held = model->completedSnapshot();
@@ -88,11 +95,10 @@ private Q_SLOTS:
         rows.clear();
         model.reset();
 
-        bool joined{false};
-        QObject receiver;
-        WaitForThreadJoins(&receiver, [&] { joined = true; });
-        QCoreApplication::sendPostedEvents(&receiver, QEvent::MetaCall);
-        QVERIFY(!joined);
+        std::atomic_bool drained{false};
+        deleter->close([&] { drained = true; });
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        QVERIFY(!drained);
         QVERIFY(!cleanup->disposed);
         {
             const auto retained = NativeListModel::Rows(held);
@@ -100,7 +106,7 @@ private Q_SLOTS:
             QCOMPARE(retained.front()->values.value(Qt::DisplayRole).toInt(), 42);
         }
         held.reset();
-        QTRY_VERIFY(joined);
+        QTRY_VERIFY(drained);
         QVERIFY(cleanup->disposed);
         QVERIFY(cleanup->off_gui);
     }

@@ -121,7 +121,7 @@ struct RequestImageExportOperation::Work : std::enable_shared_from_this<Work> {
                 self->cell->result.requestId = QString::number(source.request_id);
                     }
             self->notice();
-            self->step(std::move(scope), execution::Queue::Domain,
+            self->step(std::move(scope), execution::Queue::Utility,
                 [render = self->services.render, payload = std::move(source.payload)] { return render(payload); },
                 [self](QImage image, Scope work_scope) {
                     if (self->stopped()) return;
@@ -200,7 +200,7 @@ RequestImageExportOperation::RequestImageExportOperation(int64_t id, requestshar
     m_cell->notify = [observer, post] { post([observer] { if (observer) Q_EMIT observer->changed(); }); };
     auto scope = requestshare::WorkScope(m_work->services, /*retain=*/true);
     const auto work = m_work;
-    if (scope) work->step(scope, execution::Queue::Domain, [] { return true; }, [work](bool, Scope work_scope) { work->begin(std::move(work_scope)); });
+    if (scope) work->step(scope, execution::Queue::Utility, [] { return true; }, [work](bool, Scope work_scope) { work->begin(std::move(work_scope)); });
     else work->finish(RequestImageExportError::Rejected);
 }
 RequestImageExportOperation::~RequestImageExportOperation() { cancel(); }
@@ -241,7 +241,7 @@ bool RequestImageExportOperation::choose(const QUrl& destination)
     }
     auto scope = requestshare::WorkScope(m_work->services, /*retain=*/true);
     const auto work = m_work;
-    const bool started = work->step(scope, execution::Queue::Domain, [destination] { return destination; },
+    const bool started = work->step(scope, execution::Queue::Utility, [destination] { return destination; },
         [work](QUrl target, Scope work_scope) { work->inspect(std::move(target), std::move(work_scope)); });
     Q_EMIT changed(); return started;
 }
@@ -254,7 +254,7 @@ bool RequestImageExportOperation::confirm()
     }
     auto scope = requestshare::WorkScope(m_work->services, /*retain=*/true);
     const auto work = m_work;
-    const bool started = work->step(scope, execution::Queue::Domain, [] { return true; },
+    const bool started = work->step(scope, execution::Queue::Utility, [] { return true; },
         [work](bool, Scope work_scope) {
             const auto decision = backup::Advance(work->policy, backup::Event::Approve);
             if (!decision.accepted) { work->finish(RequestImageExportError::Rejected); return; }

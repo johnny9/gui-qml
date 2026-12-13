@@ -59,9 +59,9 @@ struct AsyncStartup {
         ports.read_profile=[this]{++reads;return profile;};
         ports.start_transport=[this](auto identity,auto done){
             ++transports;observed_directory=identity.directory;
-            if(!(identity==profile))return execution::SubmitResult{{},execution::Rejection::Invalid};
+            if(!(identity==profile))return execution::SubmitResult{execution::Rejection::Invalid};
             const bool accepted = execution.core.post([this, done = std::move(done)] { pending.push_back(done); });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
         ports.prepare_native=[this](auto identity){++preparations;return identity==profile
             ?startup::PreparationOutcome::Ready:startup::PreparationOutcome::ConfigurationFailed;};
@@ -71,7 +71,7 @@ struct AsyncStartup {
                 disposed = true;
                 done();
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
         ports.transport_closed=[this]{return disposed;};
         owner=std::make_shared<startup::preparation::Service>(execution.executor(), std::move(ports));
@@ -153,8 +153,8 @@ struct ManualOnboarding {
     ManualOnboarding() {
         SetupServerArgs(args,false);SetupQmlGuiArgs(args);
         args.ForceSetArg("-regtest","1");args.ForceSetArg("-datadir",directory.path().toStdString());
-        model=std::make_unique<OnboardingOptionsModel>(std::vector<std::string>{"bitcoin-qt","-regtest","-datadir="+directory.path().toStdString()},false,nullptr,
-            [this](auto turn){gui.push_back(std::move(turn));}, &execution.executor());
+        model=std::make_unique<OnboardingOptionsModel>(std::vector<std::string>{"bitcoin-qt","-regtest","-datadir="+directory.path().toStdString()},false,execution.executor(),nullptr,
+            [this](auto turn){gui.push_back(std::move(turn));});
     }
     bool publish() {if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;}
     bool step(execution::Queue queue_kind) {
@@ -458,8 +458,8 @@ private Q_SLOTS:
         transport.executor().stopAndJoin();
         std::deque<std::function<void()>> gui;
         QTemporaryDir directory;
-        OnboardingOptionsModel model{{"bitcoin-qt", "-regtest", "-datadir=" + directory.path().toStdString()}, false, nullptr,
-            [&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()};
+        OnboardingOptionsModel model{{"bitcoin-qt", "-regtest", "-datadir=" + directory.path().toStdString()}, false, transport.executor(), nullptr,
+            [&](auto turn) { gui.push_back(std::move(turn)); }};
         QSignalSpy shutdown{&model, &OnboardingOptionsModel::shutdownFinished};
         model.beginShutdown();
         for (int i = 0; i < 100; ++i) {
@@ -542,7 +542,7 @@ private Q_SLOTS:
         QCOMPARE(f.writes,0);QVERIFY(f.frames.back().pending);
         int replacement_starts{0},replacement_closes{0},replacement_writes{0};
         onboarding::AsyncPreparation replacement{
-            [&](auto,auto){++replacement_starts;return execution::SubmitResult{{},execution::Rejection::Closed};},
+            [&](auto,auto){++replacement_starts;return execution::SubmitResult{execution::Rejection::Closed};},
             [&]{++replacement_closes;}};
         onboarding::Callbacks wrong_ports;wrong_ports.write=[&](const auto&){++replacement_writes;return Saved();};
         auto wrong_request=Request();wrong_request.data_dir.path=QStringLiteral("/replacement/profile");
@@ -602,13 +602,13 @@ private Q_SLOTS:
         ports.start_transport=[trace,gui,endpoint](auto profile,auto done){
             if(QThread::currentThread()==gui)trace->off_gui=false;
             trace->startup_domain=QThread::currentThread();
-            if(profile.directory!=QStringLiteral("/original/profile"))return execution::SubmitResult{{},execution::Rejection::Invalid};
+            if(profile.directory!=QStringLiteral("/original/profile"))return execution::SubmitResult{execution::Rejection::Invalid};
             const bool accepted = endpoint->post([trace, gui, done = std::move(done)] {
                 if (QThread::currentThread() == gui) trace->off_gui = false;
                 ++trace->transport_callbacks;
                 done({desktoprequest::transport::StartStatus::Primary, {}, {{91, 45, desktoprequest::Status::Accepted}}});
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
         ports.prepare_native=[trace,gui](auto){if(QThread::currentThread()==gui)trace->off_gui=false;trace->prepare_thread=QThread::currentThread();++trace->preparations;return startup::PreparationOutcome::Ready;};
         ports.close_transport = [trace, endpoint](auto done) {
@@ -616,7 +616,7 @@ private Q_SLOTS:
                 trace->endpoint_closed = true;
                 done();
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
         ports.transport_closed=[trace]{return trace->endpoint_closed.load();};
         auto preparation = std::make_shared<startup::preparation::Service>(stable, std::move(ports));

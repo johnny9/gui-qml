@@ -171,13 +171,13 @@ execution::SubmitResult Store::submit(Mutation mutation, Completion done) const
         result.snapshot = project(*state);
         return result;
     };
-    if (!m_utility) return {{}, execution::Rejection::Closed};
+    if (!m_utility) return {execution::Rejection::Closed};
     auto task = execution::MakeTask(std::move(work), std::move(done), {});
     const bool accepted = m_utility->post([task = std::move(task)] {
         task->execute();
         task->deliver();
     });
-    return {{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 
 execution::SubmitResult Store::begin(StartInput input, Completion done)

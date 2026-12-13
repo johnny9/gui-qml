@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/startupdiagnosticsmodel.h>
 #include <qml/guithread.h>
-#include <qml/retainedsnapshot.h>
+#include <qml/offguideleter.h>
 #include <QPointer>
 #include <QScopeGuard>
 #include <QSet>
@@ -46,7 +46,7 @@ int startupdiagnostics::FinalExitStatus(int original, bool diagnostic_loss) {
 }
 void startupdiagnostics::Collection::seal() const { std::lock_guard lock{mutex}; sealed = true; }
 std::shared_ptr<const QString> startupdiagnostics::RetainText(const std::shared_ptr<TextLimit>& size_limit, QString message,
-    const UiServices::CleanupValue& dispose) {
+    const execution::OffGuiDelete& off_gui_delete) {
     if (!size_limit || static_cast<uint64_t>(message.size()) > TextLimit::MAX_CHARS) return {};
     const auto chars = static_cast<uint64_t>(message.size());
     const auto before = size_limit->used.fetch_add(chars);
@@ -66,31 +66,31 @@ std::shared_ptr<const QString> startupdiagnostics::RetainText(const std::shared_
             transferred = true;
             return text;
         };
-        retained = execution::RetainSnapshot<Text>(dispose, make);
+        retained = execution::DeleteOffGui<Text>(off_gui_delete, make);
     } catch (...) { return {}; }
     if (!retained) return {};
     return std::shared_ptr<const QString>{retained, &retained->value};
 }
 namespace {
 template <typename T>
-std::shared_ptr<T> RetainDiagnostic(const UiServices::CleanupValue& dispose)
+std::shared_ptr<T> DeleteDiagnosticOffGui(const execution::OffGuiDelete& off_gui_delete)
 {
-    return execution::RetainSnapshot<T>(dispose, [] { return std::make_unique<T>(); });
+    return execution::DeleteOffGui<T>(off_gui_delete, [] { return std::make_unique<T>(); });
 }
 } // namespace
 
-std::shared_ptr<startupdiagnostics::Collection> startupdiagnostics::Create(const UiServices::CleanupValue& dispose)
+std::shared_ptr<startupdiagnostics::Collection> startupdiagnostics::Create(const execution::OffGuiDelete& off_gui_delete)
 {
-    return RetainDiagnostic<Collection>(dispose);
+    return DeleteDiagnosticOffGui<Collection>(off_gui_delete);
 }
 
 StartupDiagnosticsModel::StartupDiagnosticsModel(guithread::Post post, UiServices& diagnostics, QObject* parent)
     : QAbstractListModel(parent),
       m_post(guithread::ReliablePost(std::move(post))),
       m_status_post(diagnostics.statusPost()),
-      m_cleanup_value(diagnostics.valueCleanup())
+      m_off_gui_delete(diagnostics.offGuiDelete())
 {
-    m_input = m_status_post ? startupdiagnostics::Create(m_cleanup_value) : nullptr;
+    m_input = m_status_post ? startupdiagnostics::Create(m_off_gui_delete) : nullptr;
     if (!m_input) m_error = tr("Startup diagnostic is unavailable.");
 }
 StartupDiagnosticsModel::~StartupDiagnosticsModel() { dispose(false); }
@@ -122,7 +122,7 @@ bool StartupDiagnosticsModel::attachEntry(std::shared_ptr<const startupdiagnosti
 }
 bool StartupDiagnosticsModel::project(bool success, QString failure, QString warning_heading, QString error_prefix, bool normalize) {
     if (m_closed || m_busy || !m_input) return false;
-    auto prepared = RetainDiagnostic<Prepared>(m_cleanup_value);
+    auto prepared = DeleteDiagnosticOffGui<Prepared>(m_off_gui_delete);
     if (!prepared) { m_error = tr("Startup diagnostic is unavailable."); m_deferred_changed = true; flushChanges(); return false; }
     const QPointer<StartupDiagnosticsModel> observer{this};
     auto operation = std::make_shared<execution::AsyncCommand<std::shared_ptr<Prepared>>>(
@@ -211,7 +211,7 @@ void StartupDiagnosticsModel::publish() {
 }
 bool StartupDiagnosticsModel::resetInput() {
     const QPointer<StartupDiagnosticsModel> observer{this};
-    auto input = m_status_post ? startupdiagnostics::Create(m_cleanup_value) : nullptr;
+    auto input = m_status_post ? startupdiagnostics::Create(m_off_gui_delete) : nullptr;
     ++m_generation;
     m_operation.reset(); m_busy = false; m_closed = false; m_error.clear(); m_intake_error.clear(); m_input = input; m_authoritative_input.reset();
     m_update_pending = false; m_rows_reset_pending = true; m_deferred_changed = true;

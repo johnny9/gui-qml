@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/walletvalidationmodel.h>
 #include <qml/executor.h>
+#include <qml/outcomequeue.h>
 #include <qml/walletcreation.h>
 #include <qml/guithread.h>
 #include <interfaces/node.h>
@@ -65,9 +66,9 @@ void WalletValidationModel::refresh()
 
 execution::SnapshotQuery<WalletValidationModel::Result>::Post WalletValidationModel::queryPost() const
 {
-    auto delivery = std::make_shared<execution::ValueCleanupQueue>(m_queues.outcomes);
+    auto delivery = std::make_shared<execution::OutcomeQueue>(m_queues.outcomes);
     return [core = m_queues.core, delivery = std::move(delivery)](std::shared_ptr<execution::Task> task) {
-        return delivery->postWithOutcome(*core, std::move(task));
+        return delivery->post(*core, std::move(task));
     };
 }
 void WalletValidationModel::publish()

@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/walletpayments.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 
 #include <key_io.h>
 #include <script/solver.h>
@@ -252,8 +252,7 @@ void Tracker::apply(const Payment& payment, const QSet<QString>& addresses)
 }
 
 Reader::Reader(std::shared_ptr<walletopening::Session> opening, Notify notify, Clock clock)
-    : m_opening(std::move(opening)), m_notify(std::move(notify)), m_clock(std::move(clock)),
-      m_cleanup([opening = m_opening](auto release) { return opening->postDomain(std::move(release)); }) {}
+    : m_opening(std::move(opening)), m_notify(std::move(notify)), m_clock(std::move(clock)) {}
 
 void Reader::reload(QSet<QString> addresses, bool rescan)
 {
@@ -334,11 +333,13 @@ void Reader::notice(uint64_t revision, std::map<Txid, ChangeType> changes, bool 
     schedule();
 }
 
-void Reader::retry() { m_cleanup.retry(); schedule(); }
+void Reader::retry() { schedule(); }
 
 void Reader::close()
 {
     std::shared_ptr<const RecheckSnapshot> disposed;
+    std::shared_ptr<const Snapshot> current;
+    std::optional<Update> latest;
     {
         std::lock_guard lock{m_mutex};
         m_closed = true;
@@ -346,9 +347,11 @@ void Reader::close()
         m_background_poll = false;
         m_changes.clear(); m_full = m_poll = false;
         disposed = std::exchange(m_recheck, {});
+        current = std::exchange(m_current, {});
+        latest = std::exchange(m_latest, {});
     }
-    // Closing a live model must release the idle root's cleanup hold too.
-    // Its value teardown runs on Cleanup, outside this incoming mutex.
+    // Closing a live model must release idle off-GUI-deleted snapshots too.
+    // Their teardown runs on Cleanup, outside this incoming mutex.
 }
 
 bool Reader::settled() const
@@ -369,11 +372,6 @@ execution::SubmitResult Reader::onSnapshot(Consumer consumer)
         }
         if (consumer && replay && self->settled()) consumer(std::move(replay));
     });
-}
-
-void Reader::dispose(std::shared_ptr<const Snapshot> snapshot)
-{
-    m_cleanup.dispose(std::move(snapshot));
 }
 
 void Reader::schedule()
@@ -401,7 +399,7 @@ bool Reader::restartRechecks()
     if (!m_tracker.unconfirmed().empty()) {
         const auto slot = std::make_shared<RecheckSlot>(m_recheck_inventory);
         if (!slot->accepted) return false;
-        next = walletopening::RetainValues<RecheckSnapshot>(m_opening, [this, slot] {
+        next = walletopening::DeleteOffGui<RecheckSnapshot>(m_opening, [this, slot] {
             return std::make_unique<RecheckSnapshot>(RecheckSnapshot{slot, m_tracker.unconfirmed()});
         });
         if (!next) return false;
@@ -421,7 +419,7 @@ bool Reader::clearPayments()
     if (m_tracker.emptyPayments()) return true;
     const auto slot = std::make_shared<RecheckSlot>(m_recheck_inventory);
     if (!slot->accepted) return false;
-    const auto disposed = walletopening::RetainValues<ClosedPayments>(m_opening, [this, slot] {
+    const auto disposed = walletopening::DeleteOffGui<ClosedPayments>(m_opening, [this, slot] {
         return std::make_unique<ClosedPayments>(ClosedPayments{slot, m_tracker.takePayments()});
     });
     return bool(disposed);
@@ -585,7 +583,6 @@ void Reader::complete(std::vector<Payment> payments, std::map<Txid, ChangeType> 
                       QSet<QString> addresses, bool rescan, uint64_t revision, uint64_t native_revision,
                       bool background_poll)
 {
-    m_cleanup.retry();
     std::shared_ptr<const Snapshot> current;
     {
         std::lock_guard lock{m_mutex};
@@ -618,13 +615,17 @@ void Reader::complete(std::vector<Payment> payments, std::map<Txid, ChangeType> 
     // receiver being notified about that original. Until its status is read,
     // the intermediate tracker may contain both. Keep the last rechecked
     // UI instead of exposing that temporary double count.
+    const auto make_snapshot = [&] {
+        return walletopening::DeleteOffGui<Snapshot>(m_opening, [&] {
+            return std::make_unique<Snapshot>(Snapshot{m_opening->identity(), m_tracker.totals(), m_tracker.observed(), native_revision, addresses});
+        });
+    };
     std::shared_ptr<const Snapshot> snapshot;
-    if (!rechecking && !values_unchanged) {
-        snapshot = std::make_shared<Snapshot>(Snapshot{m_opening->identity(), m_tracker.totals(), m_tracker.observed(), native_revision, addresses});
-    }
+    if (!rechecking && !values_unchanged) snapshot = make_snapshot();
     std::shared_ptr<const Snapshot> previous;
     bool pending{false};
     bool quiet_noop{false};
+    bool need_late_snapshot{false};
     {
         std::lock_guard lock{m_mutex};
         m_active = false; m_inflight.clear();
@@ -641,12 +642,17 @@ void Reader::complete(std::vector<Payment> payments, std::map<Txid, ChangeType> 
             if (!rechecking && !m_poll) m_background_poll = false;
         } else {
             m_background_poll = false;
-            if (!rechecking && !snapshot) {
-                snapshot = std::make_shared<Snapshot>(Snapshot{m_opening->identity(), m_tracker.totals(), m_tracker.observed(), native_revision, addresses});
-            }
-            if (snapshot) previous = std::exchange(m_current, snapshot);
+            if (!rechecking && !snapshot) need_late_snapshot = true;
+            else if (snapshot) previous = std::exchange(m_current, snapshot);
             pending = m_full || m_poll || !m_changes.empty() || m_followup;
         }
+    }
+    if (need_late_snapshot) {
+        snapshot = make_snapshot();
+        std::lock_guard lock{m_mutex};
+        if (m_closed) return;
+        if (snapshot) previous = std::exchange(m_current, snapshot);
+        pending = m_full || m_poll || !m_changes.empty() || m_followup;
     }
     if (quiet_noop) {
         schedule();

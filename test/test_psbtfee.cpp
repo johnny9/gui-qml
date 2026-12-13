@@ -125,7 +125,7 @@ private Q_SLOTS:
         ManualStartupExecution worker;
         const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Core));
         const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-        const auto cleanup = std::make_shared<execution::ValueCleanupQueue>(utility);
+        const auto cleanup = std::make_shared<execution::OffGuiDeleter>(utility);
         bool published{false}, failed{false};
         psbtfee::Services services{psbtfee::NodeLookup(&node),
             [&publish](auto callback) { publish = std::move(callback); },
@@ -584,13 +584,13 @@ private Q_SLOTS:
         services.post = [](auto callback) { callback(); };
         services.core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Core));
         services.utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-        const auto cleanup = std::make_shared<execution::ValueCleanupQueue>(services.utility);
-        services.value_cleanup = [cleanup](auto release) { return cleanup->hold(std::move(release)); };
+        const auto cleanup = std::make_shared<execution::OffGuiDeleter>(services.utility);
+        services.off_gui_delete = [cleanup](auto release) { return cleanup->hold(std::move(release)); };
         if (missing == "lookup") services.lookup = {};
         if (missing == "post") services.post = {};
         if (missing == "core") services.core.reset();
         if (missing == "utility") services.utility.reset();
-        if (missing == "cleanup") services.value_cleanup = {};
+        if (missing == "cleanup") services.off_gui_delete = {};
 
         const auto request = std::make_shared<psbtfee::FeeRequest>([&] { published = true; });
         QVERIFY(!psbtfee::Request(services, document, seed, request));

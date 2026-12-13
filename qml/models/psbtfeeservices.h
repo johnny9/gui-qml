@@ -8,7 +8,7 @@
 #include <qml/execution.h>
 #include <qml/models/psbtfee.h>
 #include <qml/psbtpolicy.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/snapshotquery.h>
 
 #include <functional>
@@ -25,7 +25,7 @@ struct Services {
     std::function<void(std::function<void()>)> post;
     psbtpolicy::Read policy{};
     std::shared_ptr<execution::SerialQueue> core{}, utility{};
-    execution::ValueCleanup value_cleanup{};
+    execution::OffGuiDelete off_gui_delete{};
     psbtpolicy::Read wallet_policy{};
 };
 struct Resolution {

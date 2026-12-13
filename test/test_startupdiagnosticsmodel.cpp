@@ -23,9 +23,9 @@ struct Fixture {
     guithread::Post post = [this](auto work) { publications.push_back(std::move(work)); };
     std::shared_ptr<execution::SerialQueue> cleanup_queue =
         std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    UiServices services{{post, [queue = cleanup_queue](auto work) {
-        return queue->post(std::move(work));
-    }, {}, std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility))}};
+    UiServices services{{post,
+        std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility)),
+        cleanup_queue}};
     std::unique_ptr<StartupDiagnosticsModel> model;
 
     explicit Fixture(bool with_model = true)
@@ -362,7 +362,7 @@ private Q_SLOTS:
         Fixture f{/*with_model=*/false};
         f.worker.core.close();
         const QString original = QStringLiteral("  leading\n") + QString(300'000, QChar{'x'}) + QStringLiteral("\nfinal diagnostic tail  ");
-        auto early = startupdiagnostics::Create(f.services.valueCleanup());
+        auto early = startupdiagnostics::Create(f.services.offGuiDelete());
         QVERIFY(early);
         QVERIFY(early->append(original, false));
         early->seal();
@@ -390,15 +390,15 @@ private Q_SLOTS:
         QObject receiver;
         bool drained{false};
         f.services.whenClosed(&receiver, [&] { drained = true; });
-        QVERIFY(f.services.pendingCleanups() > 0);
+        QVERIFY(f.services.pendingDeletions() > 0);
         f.worker.drain();
         QTRY_VERIFY(drained);
-        QCOMPARE(f.services.pendingCleanups(), size_t{0});
+        QCOMPARE(f.services.pendingDeletions(), size_t{0});
         QCOMPARE(f.worker.coreSubmissions(), size_t{0});
         QVERIFY(f.worker.quiescent());
     }
     void earlyCollectionsKeepOrderAndFailureOwnership() {
-        Fixture f; auto early = startupdiagnostics::Create(f.services.valueCleanup()); QVERIFY(early);
+        Fixture f; auto early = startupdiagnostics::Create(f.services.offGuiDelete()); QVERIFY(early);
         QVERIFY(early->append(" early warning ", true)); QVERIFY(early->append("early warning", true));
         early->seal();
         QVERIFY(f.model->attachEntry(early)); QVERIFY(f.model->append(" later warning ", true));
@@ -465,7 +465,7 @@ private Q_SLOTS:
     void rawTextBudgetIsReleasedOnlyByNativeCleanup() {
         Fixture f{/*with_model=*/false}; auto size_limit = std::make_shared<startupdiagnostics::TextLimit>();
         f.worker.core.close();
-        const auto dispose = f.services.valueCleanup();
+        const auto dispose = f.services.offGuiDelete();
         auto text = startupdiagnostics::RetainText(size_limit,
             QString(startupdiagnostics::TextLimit::MAX_CHARS, QChar{'r'}), dispose);
         QVERIFY(text); QCOMPARE(size_limit->used.load(), startupdiagnostics::TextLimit::MAX_CHARS);
@@ -507,9 +507,7 @@ private Q_SLOTS:
     void realDomainThreadPreservesGuiHeartbeatAndExactTail() {
         execution::Executor worker{execution::Executor::Config{}};
         const auto utility = std::make_shared<execution::SerialQueue>(worker.makeQueue(execution::Queue::Utility));
-        UiServices services{{{}, [utility](auto work) {
-            return utility->post(std::move(work));
-        }, {}, utility}};
+        UiServices services{{{}, utility, utility}};
         StartupDiagnosticsModel model{{}, services};
         QSemaphore entered, release;
         std::atomic<QThread*> worker_thread{nullptr};
@@ -532,7 +530,7 @@ private Q_SLOTS:
         release.release();
         QTRY_VERIFY_WITH_TIMEOUT(!model.busy(), 5000); QCOMPARE(Complete(model), text);
         model.close();
-        QTRY_COMPARE(services.pendingCleanups(), size_t{0});
+        QTRY_COMPARE(services.pendingDeletions(), size_t{0});
     }
 };
 BITCOINQML_REGISTER_QT_TEST(StartupDiagnosticsModelTests)

@@ -230,11 +230,11 @@ struct TextEditorModel::State : std::enable_shared_from_this<State> {
 TextEditorModel::TextEditorModel(QString entity, Callbacks callbacks, QObject* parent)
     : QObject(parent), m_editor_id(QUuid::createUuid().toString(QUuid::WithoutBraces)), m_target_id(std::move(entity))
 {
-    Q_ASSERT(callbacks.postWork && callbacks.value_cleanup);
+    Q_ASSERT(callbacks.postWork && callbacks.off_gui_delete);
     auto post = guithread::ReliablePost(std::move(callbacks.post));
     const QPointer<TextEditorModel> observer{this};
     m_shared = std::make_shared<SharedState>();
-    const auto value_cleanup = callbacks.value_cleanup;
+    const auto off_gui_delete = callbacks.off_gui_delete;
     const bool can_post = bool(callbacks.postWork);
     auto make_state =
         [editor_id = m_editor_id, target_id = m_target_id, callbacks = std::move(callbacks), shared_state = m_shared, observer, post = std::move(post)]() mutable {
@@ -246,7 +246,7 @@ TextEditorModel::TextEditorModel(QString entity, Callbacks callbacks, QObject* p
                 }); } catch (...) { shared_state->notice_pending.store(false); throw; }
             }));
         };
-    if (value_cleanup && can_post) m_state_owner = execution::RetainValues<std::shared_ptr<State>>(value_cleanup, std::move(make_state));
+    if (off_gui_delete && can_post) m_state_owner = execution::DeleteOffGui<std::shared_ptr<State>>(off_gui_delete, std::move(make_state));
     if (m_state_owner) {
         m_state = std::shared_ptr<State>{m_state_owner, m_state_owner->get()};
         m_shared = (*m_state_owner)->shared_state;

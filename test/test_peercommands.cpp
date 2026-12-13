@@ -55,7 +55,7 @@ struct Fixture {
                     packet->execute();
                     execution.outcomes.post([packet] { packet->deliver(); });
                 });
-                return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+                return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
             });
         source = std::make_unique<PeerListModel>(node, nullptr, true, post,
             [] { return NodeClock::now(); }, NativeListQueues(execution.executor()));
@@ -281,7 +281,7 @@ private Q_SLOTS:
                 task->execute();
                 worker.outcomes.post([task] { task->deliver(); });
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         });
         retained = store;
         std::unique_ptr<PeerCommandOperation> operation{new NodePeerCommandOperation(store,request,
@@ -305,7 +305,7 @@ private Q_SLOTS:
         const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
         const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
         const auto cleanup_queue = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
-        UiServices values{{{}, [cleanup_queue](auto work) { return cleanup_queue->post(std::move(work)); }, {}, utility}};
+        UiServices values{{{}, utility, cleanup_queue}};
         std::atomic<bool> off_gui{true};
         std::atomic<int> mutations{0};
         QSemaphore entered,release; bool heartbeat{false};
@@ -324,7 +324,7 @@ private Q_SLOTS:
                 utility->close();
                 utility->whenDrained([drained] { *drained = true; });
             });
-            const bool disposed = QTest::qWaitFor([&] { return drained->load() && values.pendingCleanups() == 0; }, 5000);
+            const bool disposed = QTest::qWaitFor([&] { return drained->load() && values.pendingDeletions() == 0; }, 5000);
             executor.stopAndJoin();
             QVERIFY2(disposed, "Original native work must drain before fixture destruction");
         });
@@ -344,10 +344,10 @@ private Q_SLOTS:
                     const auto deliver = [packet] { packet->deliver(); };
                     if (!utility->post(deliver)) deliver();
                 });
-                return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+                return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
             });
         source = std::make_unique<PeerListModel>(node, nullptr, true, guithread::Post{},
-            [] { return NodeClock::now(); }, NativeListModel::Queues{core, utility, values.valueCleanup(), {}});
+            [] { return NodeClock::now(); }, NativeListModel::Queues{core, utility, values.offGuiDelete()});
         source->setCommands(commands.get());
         QTRY_COMPARE(source->rowCount(),1);
         detail = std::make_unique<PeerDetailsModel>(source->data(source->index(0),PeerListModel::StatsRole).value<PeerStatsHandle>(),source.get());

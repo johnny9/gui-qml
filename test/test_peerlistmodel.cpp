@@ -8,6 +8,7 @@
 #include <test/mocks/drainexecutors.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/nativelistqueues.h>
+#include <test/mocks/testexecutor.h>
 #include <qml/models/banlistmodel.h>
 #include <qml/models/peerdetailsmodel.h>
 #include <qml/models/peerlistproxymodel.h>
@@ -26,6 +27,10 @@
 #include <utility>
 
 namespace {
+struct TestPeerListModel : private testutil::OwnedExecutor, public PeerListModel {
+    explicit TestPeerListModel(interfaces::Node& node, QObject* parent = nullptr, bool backend_ready = true)
+        : PeerListModel(node, parent, backend_ready, {}, [] { return NodeClock::now(); }, NativeListQueues(executor)) {}
+};
 interfaces::Node::NodesStats MakeStats(std::initializer_list<CNodeStats> node_stats)
 {
     interfaces::Node::NodesStats stats;
@@ -291,12 +296,10 @@ void PeerListModelTests::sharedQueuesDeliverListsAndFinishAcceptedUnbanAfterClos
     const auto list_cleanup = std::make_shared<execution::SerialQueue>(retirement_transport.executor().makeQueue(Queue::Utility));
     std::deque<std::function<void()>> gui;
     const guithread::Post post = [&](auto turn) { gui.push_back(std::move(turn)); };
-    UiServices list_values{{post, [list_cleanup](auto work) {
-        return list_cleanup->post(std::move(work));
-    }, {}, list_outcomes}};
+    UiServices list_values{{post, list_outcomes, list_cleanup}};
     NativeListModel::Queues queues{
         std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(Queue::Core)),
-        list_outcomes, list_values.valueCleanup(), {},
+        list_outcomes, list_values.offGuiDelete(),
     };
     const auto publish = [&] {
         while (!gui.empty()) {
@@ -372,10 +375,10 @@ void PeerListModelTests::sharedQueuesDeliverListsAndFinishAcceptedUnbanAfterClos
     transport.drain();
     QCoreApplication::processEvents();
     QVERIFY(!drained);
-    QVERIFY(list_values.pendingCleanups() > 0);
+    QVERIFY(list_values.pendingDeletions() > 0);
     retirement_transport.drain();
     QTRY_VERIFY(drained);
-    QCOMPARE(list_values.pendingCleanups(), size_t{0});
+    QCOMPARE(list_values.pendingDeletions(), size_t{0});
     QCOMPARE(retirement_transport.coreSubmissions(), size_t{0});
     publish();
     QCOMPARE(unban_finished.count(), 0);
@@ -425,7 +428,7 @@ void PeerListModelTests::mapsRoleData()
         return true;
     };
 
-    PeerListModel model{node, nullptr};
+    TestPeerListModel model{node, nullptr};
     QTRY_COMPARE(model.rowCount(), 1);
     QCOMPARE(model.rowCount(model.index(0, 0)), 0);
 
@@ -494,7 +497,7 @@ void PeerListModelTests::refreshUpdatesRows()
         return true;
     };
 
-    PeerListModel model{node, nullptr};
+    TestPeerListModel model{node, nullptr};
     QTRY_COMPARE(model.rowCount(), 2);
     QCOMPARE(model.data(model.index(0, 0), PeerListModel::NetNodeId).toLongLong(), 1LL);
     QCOMPARE(model.data(model.index(1, 0), PeerListModel::NetNodeId).toLongLong(), 2LL);
@@ -524,7 +527,7 @@ void PeerListModelTests::refreshHandlesGetNodesStatsFailure()
         return false;
     };
 
-    PeerListModel model{node, nullptr};
+    TestPeerListModel model{node, nullptr};
     QTRY_COMPARE(model.rowCount(), 1);
     QCOMPARE(model.data(model.index(0, 0), PeerListModel::NetNodeId).toLongLong(), 1LL);
 
@@ -548,7 +551,7 @@ void PeerListModelTests::startStopAutoRefresh()
         return true;
     };
 
-    PeerListModel model{node, nullptr};
+    TestPeerListModel model{node, nullptr};
     QTRY_COMPARE(model.rowCount(), 1);
     const int calls_after_ctor = get_nodes_stats_calls.load();
     QCOMPARE(calls_after_ctor, 1);
@@ -601,7 +604,7 @@ void PeerListModelTests::sortProxySortsByRoles()
         return true;
     };
 
-    PeerListModel model{node, nullptr};
+    TestPeerListModel model{node, nullptr};
     QTRY_COMPARE(model.rowCount(), 3);
     PeerListProxyModel proxy{nullptr};
     proxy.setSourceModel(&model);
@@ -779,7 +782,7 @@ void PeerListModelTests::realThreadReadsNeverRunOnGui()
     const auto* gui=QThread::currentThread(); std::atomic<bool> off_gui{false};
     node.get_nodes_stats_fn=[&](auto& result) { off_gui=QThread::currentThread()!=gui;
         result=MakeStats({MakeNodeStats(5,"real-thread:8333",false,ConnectionType::MANUAL,NET_IPV4)});return true; };
-    PeerListModel model{node,nullptr}; QTRY_COMPARE(model.rowCount(),1); QVERIFY(off_gui.load());
+    TestPeerListModel model{node,nullptr}; QTRY_COMPARE(model.rowCount(),1); QVERIFY(off_gui.load());
     QVERIFY(!model.updatePending());
 }
 

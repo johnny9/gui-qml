@@ -77,6 +77,9 @@ struct Store::Effect {
 };
 
 struct Store::Loading {
+    explicit Loading(std::shared_ptr<std::atomic_size_t> count) : in_flight(std::move(count)) { ++(*in_flight); }
+    ~Loading() { if (in_flight) --(*in_flight); }
+    std::shared_ptr<std::atomic_size_t> in_flight;
     std::vector<std::string> blobs;
     std::vector<interfaces::WalletAddress> addresses;
     SharedRecords closed_records;
@@ -88,10 +91,26 @@ struct Store::Loading {
     bool payments_reusable{false};
 };
 
+struct Store::ActivePreparation {
+    ActivePreparation(SnapshotPreparation value, std::shared_ptr<std::atomic_size_t> count)
+        : preparation(std::move(value)), in_flight(std::move(count)) { ++(*in_flight); }
+    ~ActivePreparation() { if (in_flight) --(*in_flight); }
+    SnapshotPreparation preparation;
+    std::shared_ptr<std::atomic_size_t> in_flight;
+};
+
+struct Store::StatusHold {
+    StatusHold(std::shared_ptr<const walletpayments::Snapshot> value, std::shared_ptr<std::atomic_size_t> count)
+        : snapshot(std::move(value)), in_flight(std::move(count)) { ++(*in_flight); }
+    ~StatusHold() { if (in_flight) --(*in_flight); }
+    std::shared_ptr<const walletpayments::Snapshot> snapshot;
+    std::shared_ptr<std::atomic_size_t> in_flight;
+};
+
 struct Store::ObservedData {
-    explicit ObservedData(std::shared_ptr<const walletpayments::Snapshot> value)
-        : input(std::move(value)), next(input->observed.begin()) {}
-    std::shared_ptr<const walletpayments::Snapshot> input;
+    explicit ObservedData(std::shared_ptr<StatusHold> value)
+        : input(std::move(value)), next(input->snapshot->observed.begin()) {}
+    std::shared_ptr<StatusHold> input;
     std::set<QString>::const_iterator next;
     std::optional<QString> address;
     int64_t last_id{0};
@@ -114,11 +133,7 @@ Store::~Store() = default;
 
 Store::Store(std::shared_ptr<walletopening::Session> opening, Notify notify, Watch watch, Now now, Ready ready, Release release, ReservationStorage storage, Encoder encoder, Decoder decoder, Prepare prepare)
     : m_opening(std::move(opening)), m_notify(std::move(notify)), m_watch(std::move(watch)),
-      m_now(std::move(now)), m_encode(std::move(encoder)), m_decode(std::move(decoder)), m_prepare_record(std::move(prepare)), m_ready(std::move(ready)), m_release(std::move(release)), m_storage(std::move(storage)),
-      m_cleanup([opening = m_opening](auto release) { return opening->postDomain(std::move(release)); }),
-      m_preparation_cleanup([opening = m_opening](auto release) { return opening->cleanupValues(std::move(release)); }),
-      m_loading_cleanup([opening = m_opening](auto release) { return opening->cleanupValues(std::move(release)); }),
-      m_status_cleanup([opening = m_opening](auto release) { return opening->cleanupValues(std::move(release)); }) {}
+      m_now(std::move(now)), m_encode(std::move(encoder)), m_decode(std::move(decoder)), m_prepare_record(std::move(prepare)), m_ready(std::move(ready)), m_release(std::move(release)), m_storage(std::move(storage)) {}
 
 StartCheck Store::submit(Command command, Notify complete)
 {
@@ -184,7 +199,7 @@ execution::SubmitResult Store::schedule(const std::shared_ptr<const walletopenin
     {
         std::lock_guard lock{m_mutex};
         if (m_scheduled) return {};
-        if (!action) return {{}, execution::Rejection::Closed};
+        if (!action) return {execution::Rejection::Closed};
         m_scheduled = true;
     }
     const auto self = shared_from_this();
@@ -208,7 +223,6 @@ void Store::plan()
         return;
     }
     m_active = true;
-    m_preparation_cleanup.retry(); m_loading_cleanup.retry();
     // Always derive writes from the latest source of truth, including payment details
     // received while a previous Native effect was waiting for consumption.
     bool command_waiting;
@@ -245,7 +259,7 @@ void Store::plan()
     }
     const auto self = shared_from_this();
     if (command.kind == Kind::Reload) {
-        if (m_loading_cleanup.pending() >= 2) { fail(queued.operation, Error::Rejected); return; }
+        if (m_loading_in_flight->load() >= 2) { fail(queued.operation, Error::Rejected); return; }
         m_mutating.store(true);
         const auto started = m_opening->perform(queued.action, [](interfaces::Wallet& wallet) {
             return std::pair{wallet.getAddressReceiveRequests(), wallet.getAddresses()};
@@ -421,13 +435,17 @@ void Store::loaded(std::vector<std::string> blobs, std::vector<interfaces::Walle
     }
     m_active_action = action;
     m_preparation_failed_revision.reset(); m_preparation_error = Error::None;
-    auto loading = std::make_shared<Loading>();
+    m_loading_operation = operation;
+    auto loading = walletopening::DeleteOffGui<Loading>(m_opening, [count = m_loading_in_flight] {
+        return std::make_unique<Loading>(count);
+    });
+    if (!loading) { stopLoad(Error::Rejected); return; }
     loading->payments_reusable = m_payments_ready.load() && m_ready() && m_checked_revision.load() == m_opening->transactionRevision();
     loading->known_addresses = m_watched;
     loading->blobs = std::move(blobs); loading->addresses = std::move(addresses);
     loading->closed_records.swap(m_records); loading->closed_record_index.swap(m_records_by_address); loading->closed_labels.swap(m_labels); loading->closed_dirty.swap(m_paid_dirty);
     m_paid_action.reset(); m_payments_ready.store(false); m_loaded = false; m_malformed = 0; ++m_revision;
-    m_loading = std::move(loading); m_loading_operation = operation;
+    m_loading = std::move(loading);
     publishMetadata(m_persistence_error);
     const auto self = shared_from_this();
     if (!m_opening->planAction(m_active_action, [self] { self->advanceLoad(); })) stopLoad(Error::Rejected);
@@ -480,16 +498,16 @@ void Store::advanceLoad()
         m_loaded = true; m_uncertain = false; m_persistence_error = Error::None; m_watch_started = false;
         if (!m_paid_dirty.empty()) m_paid_action = m_active_action;
         const auto operation = std::exchange(m_loading_operation, {});
-        // Vectors of consumed inputs and old maps are released on Cleanup,
-        // never by one full-history destructor on Domain or GUI.
-        m_loading_cleanup.dispose(std::exchange(m_loading, {}));
+        // Vectors of consumed inputs and old maps are deleted on Utility,
+        // never by one full-history destructor on GUI.
+        m_loading.reset();
         finish(operation, {});
     } catch (const std::exception&) { stopLoad(Error::Rejected); }
 }
 
 void Store::stopLoad(Error error)
 {
-    if (m_loading) m_loading_cleanup.dispose(std::exchange(m_loading, {}));
+    m_loading.reset();
     const auto operation = std::exchange(m_loading_operation, {});
     m_loaded = false; m_payments_ready.store(false);
     if (error != Error::Closed) { m_preparation_failed_revision = m_revision.load(); m_preparation_error = error; }
@@ -802,8 +820,6 @@ void Store::finish(const std::shared_ptr<Operation>& operation, Result result)
 {
     m_active = false;
     m_mutating.store(false);
-    m_cleanup.retry();
-    m_preparation_cleanup.retry(); m_loading_cleanup.retry();
     publish(m_persistence_error);
     afterPreparation([self = shared_from_this(), operation, result = std::move(result)]() mutable {
         self->finishPrepared(operation, std::move(result));
@@ -878,7 +894,6 @@ void Store::observed(const std::shared_ptr<const walletpayments::Snapshot>& snap
     if (!snapshot) return;
     if (m_closed.load() || snapshot->opening != m_opening->identity()) return;
     m_source_epoch->advance();
-    m_status_cleanup.retry();
     // Reader snapshots are cumulative for one opening. Equal/smaller sets add
     // no new details; retain the newest native revision without re-walking rows.
     m_status_native_version = std::max(m_status_native_version, snapshot->native_revision);
@@ -890,22 +905,27 @@ void Store::observed(const std::shared_ptr<const walletpayments::Snapshot>& snap
         return;
     }
     m_payments_ready.store(false);
-    if (m_status_cleanup.pending() >= 2) {
+    const size_t pending_status_deletions = m_status_in_flight->load() - size_t(bool(m_observing)) - size_t(bool(m_pending_status));
+    if (pending_status_deletions >= 2) {
         // Leave the Reader's current immutable status check with its producer.
         // Explicit reload/new status check can retry after cleanup recovers.
         stopWatch(Error::Rejected); return;
     }
+    auto held = walletopening::DeleteOffGui<StatusHold>(m_opening, [snapshot, count = m_status_in_flight] {
+        return std::make_unique<StatusHold>(snapshot, count);
+    });
+    if (!held) { stopWatch(Error::Closed); return; }
     m_status_error = Error::None;
     m_accepted_observed_size = std::max(m_accepted_observed_size, snapshot->observed.size());
     ++m_payment_epoch; // Boundary already-planned writes before new details are reduced.
     if (m_observing) {
-        m_status_cleanup.dispose(std::exchange(m_pending_status, snapshot));
+        m_pending_status = std::move(held);
         publishMetadata(m_persistence_error); return;
     }
     m_status_action = m_opening->startAction();
     if (!m_status_action) { m_accepted_observed_size = m_rechecked_size; m_status_error = Error::Closed; publishMetadata(m_status_error); return; }
     m_status_pending.store(true);
-    m_observing = std::make_unique<ObservedData>(snapshot);
+    m_observing = std::make_unique<ObservedData>(std::move(held));
     m_observing->address = m_incomplete_paid_address;
     const auto self = shared_from_this();
     if (!m_opening->planAction(m_status_action, [self] { self->advanceStatus(); })) stopWatch(Error::Rejected);
@@ -931,16 +951,15 @@ void Store::advanceStatus()
                 if (record->entry.payment_received) continue;
                 auto paid = *record; paid.entry.payment_received = true; paid.revision = ++m_revision;
                 record = m_prepare_record(std::move(paid));
-                if (m_preparing) m_preparing->replace(record);
+                if (m_preparing) m_preparing->preparation.replace(record);
                 m_paid_dirty.insert(*next);
-            } else if (observing.next != observing.input->observed.end()) {
+            } else if (observing.next != observing.input->snapshot->observed.end()) {
                 const auto& address = *observing.next++;
                 if (m_observed.insert(address).second || m_native_paid_repairs.contains(address)) {
                     observing.address = m_incomplete_paid_address = address; observing.last_id = 0;
                 }
             } else {
-                m_rechecked_size = std::max(m_rechecked_size, observing.input->observed.size());
-                m_status_cleanup.dispose(std::move(observing.input));
+                m_rechecked_size = std::max(m_rechecked_size, observing.input->snapshot->observed.size());
                 m_observing.reset();
                 if (m_pending_status) {
                     m_observing = std::make_unique<ObservedData>(std::exchange(m_pending_status, {}));
@@ -959,8 +978,8 @@ void Store::advanceStatus()
 
 void Store::stopWatch(Error error)
 {
-    if (m_observing) { m_status_cleanup.dispose(std::move(m_observing->input)); m_observing.reset(); }
-    m_status_cleanup.dispose(std::exchange(m_pending_status, {}));
+    m_observing.reset();
+    m_pending_status.reset();
     m_accepted_observed_size = m_rechecked_size;
     m_status_pending.store(false); m_payments_ready.store(false); m_status_error = error;
     flushPaid(); m_status_action.reset();
@@ -1001,8 +1020,8 @@ void Store::updateWatch()
 
 execution::SubmitResult Store::interest(uint64_t view, QString address)
 {
-    if (m_closed.load()) return {{}, execution::Rejection::Closed};
-    if (address.size() > 128) return {{}, execution::Rejection::Capacity};
+    if (m_closed.load()) return {execution::Rejection::Closed};
+    if (address.size() > 128) return {execution::Rejection::Capacity};
     const auto self = shared_from_this();
     return m_opening->postDomain([self, view, address = std::move(address)] {
         if (self->m_closed.load()) return;
@@ -1026,14 +1045,19 @@ void Store::publish(Error error)
     if (!m_closed.load() && m_loaded && (!m_current || m_current->revision != m_revision.load()) && !m_preparing &&
         m_preparation_failed_revision != m_revision.load()) {
         m_prepare_action = m_active_action ? m_active_action : m_paid_action ? m_paid_action : m_opening->startAction();
-        if (!m_prepare_action || m_preparation_cleanup.pending() >= 2) {
+        if (!m_prepare_action || m_preparing_in_flight->load() >= 2) {
             m_prepare_action.reset(); m_preparation_failed_revision = m_revision.load();
             m_preparation_error = Error::Rejected;
         } else {
             try {
-                m_preparing = std::make_shared<SnapshotPreparation>(m_opening->identity(), m_records, m_labels, m_malformed);
+                m_preparing = walletopening::DeleteOffGui<ActivePreparation>(m_opening, [&] {
+                    return std::make_unique<ActivePreparation>(
+                        SnapshotPreparation{m_opening->identity(), m_records, m_labels, m_malformed,
+                            [opening = m_opening](auto on_delete) { return opening->holdDeletion(std::move(on_delete)); }},
+                        m_preparing_in_flight);
+                });
                 const auto self = shared_from_this();
-                if (!m_opening->planAction(m_prepare_action, [self] { self->advancePreparation(); })) stopPreparation(Error::Rejected);
+                if (!m_preparing || !m_opening->planAction(m_prepare_action, [self] { self->advancePreparation(); })) stopPreparation(Error::Rejected);
             } catch (const std::exception&) { stopPreparation(Error::Rejected); }
         }
     }
@@ -1045,12 +1069,12 @@ void Store::advancePreparation()
     if (!m_preparing) return;
     if (m_closed.load()) { stopPreparation(Error::Closed); return; }
     try {
-        if (!m_preparing->step(128)) {
+        if (!m_preparing->preparation.step(128)) {
             const auto self = shared_from_this();
             if (!m_opening->planAction(m_prepare_action, [self] { self->advancePreparation(); })) stopPreparation(Error::Rejected);
             return;
         }
-        m_current = m_preparing->take(m_revision.load());
+        m_current = m_preparing->preparation.take(m_revision.load());
         if (std::exchange(m_reload_needs_payments, false)) m_payments_ready.store(false);
         m_published_revision.store(m_current->revision);
         m_snapshot_ready.store(true);
@@ -1068,7 +1092,7 @@ void Store::advancePreparation()
 
 void Store::stopPreparation(Error error)
 {
-    if (m_preparing) m_preparation_cleanup.dispose(std::exchange(m_preparing, {}));
+    m_preparing.reset();
     m_prepare_action.reset();
     if (error != Error::Closed) {
         m_preparation_failed_revision = m_revision.load(); m_preparation_error = error;
@@ -1088,7 +1112,8 @@ void Store::publishMetadata(Error error)
     std::optional<Update> superseded;
     {
         std::lock_guard lock{m_mutex};
-        superseded = std::exchange(m_latest, Update{m_current, error, m_loaded && bool(m_current),
+        const auto snapshot = m_closed.load() ? nullptr : m_current;
+        superseded = std::exchange(m_latest, Update{snapshot, error, m_loaded && bool(snapshot),
             m_active || bool(m_preparing) || bool(m_loading) || bool(m_observing) || !m_queue.empty() || !m_paid_dirty.empty()});
         notify = !std::exchange(m_notice_pending, true);
     }
@@ -1103,14 +1128,28 @@ std::optional<Update> Store::take()
     return std::exchange(m_latest, {});
 }
 
-void Store::dispose(std::shared_ptr<const Snapshot> old_snapshot)
-{
-    m_cleanup.dispose(std::move(old_snapshot));
-}
-
 void Store::close()
 {
     m_closed.store(true);
     m_source_epoch->closed.store(true);
+    std::optional<Update> latest;
+    {
+        std::lock_guard lock{m_mutex};
+        latest = std::exchange(m_latest, {});
+    }
+    latest.reset();
+    const auto self = shared_from_this();
+    m_opening->cleanupValues([self] {
+        if (self->m_loading) self->stopLoad(Error::Closed);
+        if (self->m_preparing) self->stopPreparation(Error::Closed);
+        if (self->m_observing || self->m_pending_status) self->stopWatch(Error::Closed);
+        self->m_current.reset();
+        std::optional<Update> trailing;
+        {
+            std::lock_guard lock{self->m_mutex};
+            trailing = std::exchange(self->m_latest, {});
+        }
+        trailing.reset();
+    });
 }
 } // namespace walletrequests

@@ -44,8 +44,6 @@ namespace interfaces {
 class Node;
 }
 
-namespace execution { class ValueCleanupQueue; }
-
 class SignerDiscoveryModel;
 class SettingsModel;
 struct OptionsLinksState;
@@ -138,8 +136,8 @@ class SettingsModel : public SettingsEditorFactoryInterface
     Q_PROPERTY(bool hideAmounts READ hideAmounts WRITE setHideAmounts NOTIFY hideAmountsChanged)
 
 public:
-    explicit SettingsModel(interfaces::Node& node, ArgsManager& args = gArgs,
-                             guithread::Post post = {}, execution::Executor* executor = nullptr, UiServices* ui_services = nullptr,
+    explicit SettingsModel(interfaces::Node& node, execution::Executor& executor, ArgsManager& args = gArgs,
+                             guithread::Post post = {}, UiServices* ui_services = nullptr,
                              execution::Queue queue_kind = execution::Queue::Core);
 
     Q_INVOKABLE void refreshDisplaySettings();
@@ -316,14 +314,11 @@ private:
     ArgsManager& m_args;
     CoreSettingsModel m_core_settings;
     QList<QPointer<SettingsEditorModel>> m_editors;
-    std::shared_ptr<execution::Executor> m_owned_executor;
     guithread::Post m_post;
-    execution::Executor* const m_executor;
+    execution::Executor& m_executor;
     const execution::Queue m_queue;
     std::shared_ptr<execution::SerialQueue> m_link_queue;
-    std::shared_ptr<execution::ValueCleanupQueue> m_link_cleanup;
     std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> m_link_post;
-    UiServices::CleanupValue m_cleanup_link_value;
     std::unique_ptr<execution::TaskLedger> m_work;
     struct Snapshot;
     static Snapshot readSnapshot(interfaces::Node& node, ArgsManager& args);
@@ -346,7 +341,6 @@ private:
     preferences::Watch m_preference_watch{[this] { refreshDisplaySettings(); }};
     void finishPreferenceRefresh();
     bool m_shutdown_started{false};
-    bool m_join_pending{false};
     bool m_validation_pending{false};
     bool m_signer_validation_pending{false};
     bool m_signer_validation_in_flight{false};

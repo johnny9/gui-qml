@@ -41,12 +41,23 @@ QML page
 
 ## Execution and shutdown
 
-The application owns one `execution::Executor`. Each model, service, or store uses its own
+The application owns one `execution::Executor` and injects it (or its
+`SerialQueue`s) into models, controllers, and services rather than creating
+fallback private executors. Each model, service, or store uses its own
 `SerialQueue`s on the shared workers. Core runs ordinary node and wallet
 work. Priority runs node interruption, shutdown polling, and an explicit
 console stop. Rpc runs ordinary console commands. Utility handles outcomes,
 file work, and cleanup, with separate workers for signer discovery and for
 releasing native wallets, which can wait for Core.
+
+Two small helpers sit on top of `SerialQueue` for cross-thread handoffs:
+`execution::OffGuiDeleter` (`execution::DeleteOffGui<T>`) reserves Utility
+deletion for native/Core/IPC handles and large unbounded snapshots or buffers,
+so dropping the last reference on the GUI thread never runs heavy or blocking
+destructors there; small plain UI values stay ordinary values on the GUI
+thread. `execution::OutcomeQueue` pairs a worker submission with a reserved
+Utility delivery slot so an accepted task's outcome still runs on Utility
+after `close()`.
 
 `QmlInitExecutor` owns one thread for `appInitMain()`, its subscription
 cleanup, and `appShutdown()`. This leaves Core available for accepted

@@ -5,7 +5,7 @@
 #include <qml/executor.h>
 #include <qml/taskledger.h>
 #include <qml/snapshotquery.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/asyncjoin.h>
 
 #include <QCoreApplication>
@@ -47,7 +47,7 @@ private Q_SLOTS:
         QFETCH(bool, routed);
         using namespace execution;
         const auto executor = std::make_shared<Executor>(Executor::Config{});
-        const auto values = std::make_shared<ValueCleanupQueue>(
+        const auto values = std::make_shared<OffGuiDeleter>(
             std::make_shared<SerialQueue>(executor->makeQueue(Queue::Utility)));
         const auto gui = QThread::currentThread();
         const auto retired_off_gui = std::make_shared<std::atomic_bool>(false);
@@ -117,7 +117,7 @@ private Q_SLOTS:
         using namespace execution;
         Executor executor{Executor::Config{}};
         auto utility = executor.makeQueue(Queue::Utility);
-        const auto values = std::make_shared<ValueCleanupQueue>(
+        const auto values = std::make_shared<OffGuiDeleter>(
             std::make_shared<SerialQueue>(executor.makeQueue(Queue::Utility)));
         const auto gui = QThread::currentThread();
         struct Value {
@@ -134,7 +134,7 @@ private Q_SLOTS:
         bool callback_done{false};
         const auto drained = std::make_shared<std::atomic_bool>(false);
         QVERIFY(owner->submit([values, gui, &destroyed_off_gui] {
-            return RetainValues<Value>([values](auto cleanup) { return values->hold(std::move(cleanup)); },
+            return DeleteOffGui<Value>([values](auto cleanup) { return values->hold(std::move(cleanup)); },
                 [&] { return std::unique_ptr<Value>{new Value{gui, destroyed_off_gui}}; });
         }, [&](const std::shared_ptr<Value>& result) {
             QVERIFY(result);
@@ -214,7 +214,7 @@ private Q_SLOTS:
         const auto executor = std::make_shared<Executor>(Executor::Config{});
         const auto core = std::make_shared<SerialQueue>(executor->makeQueue(Queue::Core));
         auto priority = executor->makeQueue(Queue::Priority);
-        const auto values = std::make_shared<ValueCleanupQueue>(core);
+        const auto values = std::make_shared<OffGuiDeleter>(core);
         const auto gate = std::make_shared<Gate>();
         const auto release = qScopeGuard([gate] { gate->release.release(); });
         struct Probe {
@@ -321,7 +321,7 @@ private Q_SLOTS:
         const auto probe = std::make_shared<Probe>();
         bool started{false};
         std::thread submitter{[&] {
-            started = post(Queue::Domain, MakeTask([probe] {
+            started = post(Queue::Utility, MakeTask([probe] {
                 probe->worker_ok = QThread::currentThread() != qApp->thread();
                 return 17;
             }, [probe](int value) {
@@ -345,7 +345,7 @@ private Q_SLOTS:
         auto gate = std::make_shared<Gate>();
         const auto release = qScopeGuard([gate] { gate->release.release(); });
         const auto consumed = std::make_shared<std::atomic_int>(0);
-        QVERIFY(post(Queue::Domain, MakeTask([gate] {
+        QVERIFY(post(Queue::Utility, MakeTask([gate] {
             gate->entered.release();
             gate->release.acquire();
             return 3;
@@ -834,7 +834,7 @@ void BackendExecutorTests::queuedTaskCancellationSkipsWork()
         return *backend;
     }, [notifications] { ++*notifications; }, [core](auto task) {
         const bool accepted = core->post([task] { task->execute(); task->deliver(); });
-        return SubmitResult{{}, accepted ? Rejection::None : Rejection::Transport};
+        return SubmitResult{accepted ? Rejection::None : Rejection::Transport};
     });
     query->request();
     query->close();
@@ -930,7 +930,7 @@ void BackendExecutorTests::cancellationAfterWorkFinishesKeepsOutcome()
     QVERIFY(command->startWith([&core](auto done, auto failed) {
         auto task = MakeTask([] { return 42; }, std::move(done), std::move(failed));
         const bool accepted = core.post([task] { task->execute(); task->deliver(); });
-        return SubmitResult{{}, accepted ? Rejection::None : Rejection::Transport};
+        return SubmitResult{accepted ? Rejection::None : Rejection::Transport};
     }));
     auto gate = std::make_shared<Gate>();
     const auto unblock = qScopeGuard([gate] { gate->release.release(); });
@@ -1114,7 +1114,7 @@ void BackendExecutorTests::taskDrainWaitsForCompletionCleanup()
     auto executor = std::make_shared<Executor>(Executor::Config{});
     auto dispose = std::make_shared<SerialQueue>(executor->makeQueue(Queue::Utility));
     auto probe = bounded ? executor->makeQueue(Queue::Core) : executor->makeQueue(Queue::Utility);
-    const auto values = std::make_shared<ValueCleanupQueue>(dispose);
+    const auto values = std::make_shared<OffGuiDeleter>(dispose);
     auto owner = std::make_unique<TaskLedger>(*executor);
     const auto gui = QThread::currentThread();
     struct State {
@@ -1139,7 +1139,7 @@ void BackendExecutorTests::taskDrainWaitsForCompletionCleanup()
     QVERIFY(owner->submit([gate, values, observed, gui] {
         gate->entered.release();
         gate->release.acquire();
-        return RetainValues<Result>([values](auto cleanup) { return values->hold(std::move(cleanup)); },
+        return DeleteOffGui<Result>([values](auto cleanup) { return values->hold(std::move(cleanup)); },
             [observed, gui] { return std::unique_ptr<Result>{new Result{observed, gui}}; });
     }, [&, kept = std::move(cleanup_capture)](const std::shared_ptr<Result>& result) {
         QVERIFY(result);

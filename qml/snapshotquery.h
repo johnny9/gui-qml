@@ -28,7 +28,7 @@ public:
     {
         {
             std::lock_guard lock{m_mutex};
-            if (std::exchange(m_started, true)) return {{}, Rejection::Invalid};
+            if (std::exchange(m_started, true)) return {Rejection::Invalid};
         }
         const auto self = this->shared_from_this();
         return starter(

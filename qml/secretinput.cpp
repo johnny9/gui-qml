@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/secretinput.h>
 #include <bitcoin-build-config.h> // IWYU pragma: keep
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/walletopening.h>
 #include <support/cleanse.h>
 #include <QByteArray>
@@ -32,15 +32,15 @@ CaptureResult CaptureInput(const QString& text, Retain retain)
 } // namespace
 
 Input::Input(QString text, size_t bytes) : m_text(std::move(text)), m_bytes(bytes) {}
-CaptureResult Capture(const execution::ValueCleanup& hold, const QString& text)
+CaptureResult Capture(const execution::OffGuiDelete& hold, const QString& text)
 {
-    return CaptureInput(text, [&hold](auto make) { return execution::RetainValues<Input>(hold, make); });
+    return CaptureInput(text, [&hold](auto make) { return execution::DeleteOffGui<Input>(hold, make); });
 }
 
 #ifdef ENABLE_WALLET
 CaptureResult Capture(const std::shared_ptr<walletopening::Session>& opening, const QString& text)
 {
-    return CaptureInput(text, [&opening](auto make) { return walletopening::RetainValues<Input>(opening, make); });
+    return CaptureInput(text, [&opening](auto make) { return walletopening::DeleteOffGui<Input>(opening, make); });
 }
 #endif
 

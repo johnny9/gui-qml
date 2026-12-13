@@ -4,7 +4,8 @@
 
 #include <qml/walletopening.h>
 #include <qml/executor.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
+#include <qml/outcomequeue.h>
 
 #include <common/args.h>
 #include <interfaces/chain.h>
@@ -77,7 +78,7 @@ execution::SubmitResult PostUtility(execution::SerialQueue& queue, std::function
             work();
         } catch (...) {}
     });
-    return {{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 }
 
@@ -85,9 +86,9 @@ Session::Session(std::shared_ptr<std::atomic_bool> closed, Notify notify, Prefer
                  std::shared_ptr<std::atomic_bool> shutdown_gate, NativeEvents native_events, Queues queues)
     : m_closed(std::move(closed)), m_shutdown_gate(std::move(shutdown_gate)), m_notify(std::move(notify)), m_preferences(std::move(preferences)), m_clock(std::move(clock)), m_native_events(std::move(native_events)),
       m_cleanup_queue(std::move(queues.cleanup)), m_core_queue(std::move(queues.core)), m_outcomes(std::move(queues.outcomes)),
-      m_value_cleanup(std::make_shared<execution::ValueCleanupQueue>(m_cleanup_queue)),
-      m_native_cleanup(std::make_shared<execution::ValueCleanupQueue>(queues.native_cleanup ? queues.native_cleanup : m_cleanup_queue)),
-      m_outcome_delivery(std::make_shared<execution::ValueCleanupQueue>(m_outcomes)),
+      m_snapshot_deleter(std::make_shared<execution::OffGuiDeleter>(m_cleanup_queue)),
+      m_native_deleter(std::make_shared<execution::OffGuiDeleter>(queues.native_cleanup ? queues.native_cleanup : m_cleanup_queue)),
+      m_outcome_delivery(std::make_shared<execution::OutcomeQueue>(m_outcomes)),
       m_stop_work(std::move(queues.stop_work))
 {
     assert(m_cleanup_queue && m_core_queue && m_outcomes && m_stop_work);
@@ -132,7 +133,7 @@ void Session::cleanupUnclaimed(Source& source, std::unique_ptr<interfaces::Handl
         }
     };
     const auto make = [] { return std::make_unique<UnclaimedWallet>(); };
-    const auto unused = walletopening::RetainValues<UnclaimedWallet>(shared_from_this(), make);
+    const auto unused = walletopening::DeleteOffGui<UnclaimedWallet>(shared_from_this(), make);
     if (!unused) std::terminate();
     unused->source = std::move(source);
     unused->handler = std::move(unload_handler);
@@ -144,13 +145,13 @@ Session::Start Session::startWith(const std::function<void(Resources&)>& acquire
     std::shared_ptr<Resources> resources;
     {
         std::lock_guard lock{m_mutex};
-        if (m_started) return {{{}, execution::Rejection::Invalid}, {}};
-        if (m_drained || !updatesOpen()) return {{{}, execution::Rejection::Closed}, {}};
+        if (m_started) return {{execution::Rejection::Invalid}, {}};
+        if (m_drained || !updatesOpen()) return {{execution::Rejection::Closed}, {}};
         auto native = std::make_shared<Resources>();
-        auto hold = m_native_cleanup->hold([self, native] {
+        auto hold = m_native_deleter->hold([self, native] {
             if (native->acquired) self->completeStop(self->cleanup(*native));
         });
-        if (!hold) return {{{}, execution::Rejection::Closed}, {}};
+        if (!hold) return {{execution::Rejection::Closed}, {}};
         resources = std::shared_ptr<Resources>{std::move(hold), native.get()};
         acquire(*resources);
         resources->acquired = true;
@@ -224,7 +225,7 @@ bool Session::control(std::function<void()> effect)
 
 execution::SubmitResult Session::postDomain(std::function<void()> work, execution::WorkClass kind)
 {
-    if (kind == execution::WorkClass::Action ? !acceptAction() : !available()) return {{}, execution::Rejection::Closed};
+    if (kind == execution::WorkClass::Action ? !acceptAction() : !available()) return {execution::Rejection::Closed};
     const auto self = shared_from_this();
     auto run = [self, work = std::move(work), kind] {
         // Accepted command planning must consume its outcome even after close.
@@ -235,7 +236,7 @@ execution::SubmitResult Session::postDomain(std::function<void()> work, executio
 
 execution::SubmitResult Session::postDomainTask(std::shared_ptr<execution::Task> packet, execution::WorkClass)
 {
-    if (!updatesOpen()) return {{}, execution::Rejection::Closed};
+    if (!updatesOpen()) return {execution::Rejection::Closed};
     return PostUtility(*m_outcomes, [packet = std::move(packet)] {
         packet->execute();
         packet->deliver();
@@ -245,10 +246,10 @@ execution::SubmitResult Session::postDomainTask(std::shared_ptr<execution::Task>
 std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> Session::statusPost(
     execution::Queue queue_kind)
 {
-    assert(queue_kind == execution::Queue::Core || queue_kind == execution::Queue::Domain);
+    assert(queue_kind == execution::Queue::Core || queue_kind == execution::Queue::Utility);
     return [self = shared_from_this(), queue_kind](std::shared_ptr<execution::Task> packet) {
-        if (queue_kind == execution::Queue::Domain) return self->postDomainTask(std::move(packet), execution::WorkClass::Read);
-        if (!self->updatesOpen()) return execution::SubmitResult{{}, execution::Rejection::Closed};
+        if (queue_kind == execution::Queue::Utility) return self->postDomainTask(std::move(packet), execution::WorkClass::Read);
+        if (!self->updatesOpen()) return execution::SubmitResult{execution::Rejection::Closed};
         return self->postCore(std::move(packet));
     };
 }
@@ -258,14 +259,14 @@ execution::SubmitResult Session::cleanupValues(std::function<void()> work)
     return PostUtility(*m_outcomes, std::move(work));
 }
 
-std::shared_ptr<void> Session::holdValues(std::function<void()> cleanup)
+std::shared_ptr<void> Session::holdDeletion(std::function<void()> on_delete)
 {
     // A rejected callback can release an action and reenter releaseWork().
     // Keep its captures alive until the start lock has been released.
-    auto dispose = std::make_shared<Notify>(std::move(cleanup));
+    auto dispose = std::make_shared<Notify>(std::move(on_delete));
     std::lock_guard lock{m_mutex};
     if (m_stop_requested) return {};
-    auto held = m_value_cleanup->hold([self = shared_from_this(), dispose] {
+    auto held = m_snapshot_deleter->hold([self = shared_from_this(), dispose] {
         try { (*dispose)(); } catch (...) {}
         *dispose = {};
         self->releaseWork();
@@ -328,13 +329,13 @@ execution::SubmitResult Session::postCore(std::shared_ptr<execution::Task> packe
 {
     // Reserve Utility delivery before starting Core work. A rejected Core
     // submission releases the reservation with no completed packet.
-    return m_outcome_delivery->postWithOutcome(*m_core_queue, std::move(packet));
+    return m_outcome_delivery->post(*m_core_queue, std::move(packet));
 }
 
 execution::SubmitResult Session::planAction(const std::shared_ptr<const Action>& action,
                                         std::function<void()> work)
 {
-    if (!action || action->m_identity != m_identity) return {{}, execution::Rejection::Invalid};
+    if (!action || action->m_identity != m_identity) return {execution::Rejection::Invalid};
     auto run = [action, work = std::move(work)] { work(); };
     return PostUtility(*m_outcomes, std::move(run));
 }
@@ -581,8 +582,8 @@ std::vector<std::string> Session::unavailableReceiveTypes() const
 
 execution::SubmitResult Session::setReceivePreference(std::string type, std::shared_ptr<const Action> action, std::function<void(bool)> done)
 {
-    if (type != "bech32m" && type != "bech32" && type != "p2sh-segwit" && type != "legacy") return {{}, execution::Rejection::Invalid};
-    if (action && action->identity() != identity()) return {{}, execution::Rejection::Invalid};
+    if (type != "bech32m" && type != "bech32" && type != "p2sh-segwit" && type != "legacy") return {execution::Rejection::Invalid};
+    if (action && action->identity() != identity()) return {execution::Rejection::Invalid};
     const auto revision = ++m_preference_revision;
     const auto self = shared_from_this();
     const auto work = [self, type](interfaces::Wallet& wallet) {

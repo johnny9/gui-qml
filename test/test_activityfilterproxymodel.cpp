@@ -12,7 +12,7 @@
 #include <set>
 #include <qml/asyncjoin.h>
 #include <qml/guithread.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <test/mocks/manualnodeobservations.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/mockwallet.h>
@@ -109,10 +109,10 @@ public:
         auto files = m_files;
         if (m_worker) {
             files.utility = export_queue;
-            if (!files.value_cleanup) files.value_cleanup = export_work.hold();
+            if (!files.off_gui_delete) files.off_gui_delete = export_work.hold();
         } else if (const auto opening = this->opening()) {
             files.utility = opening->utilityQueue();
-            files.value_cleanup = [opening](auto cleanup) { return opening->holdValues(std::move(cleanup)); };
+            files.off_gui_delete = [opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
         }
         return files;
     }
@@ -231,7 +231,7 @@ private:
         // filtering, reductions and CSV still run through the real actor.
         auto anchor = std::make_shared<std::shared_ptr<const activityview::Snapshot>>();
         const auto release = [anchor] { anchor->reset(); };
-        auto submitted = m_opening->holdValues(release);
+        auto submitted = m_opening->holdDeletion(release);
         Q_ASSERT(submitted);
         auto value = std::make_shared<activityview::Snapshot>();
         if (m_snapshot) value->delta_base = m_snapshot->snapshot;
@@ -556,7 +556,7 @@ void ActivityFilterProxyModelTests::csvConstructorReservationCanRetireItsOrigina
     QCoreApplication::processEvents(); env.drain(); env.publishAll(); QCoreApplication::processEvents(); env.drain(); env.publishAll(); QVERIFY(!proxy->busy());
     const QPointer<ActivityFilterProxyModel> original{proxy.get()};
     int reservations{0};
-    files.value_cleanup = [&](auto cleanup) -> std::shared_ptr<void> { ++reservations; proxy.reset(); return source.export_work.hold()(std::move(cleanup)); };
+    files.off_gui_delete = [&](auto cleanup) -> std::shared_ptr<void> { ++reservations; proxy.reset(); return source.export_work.hold()(std::move(cleanup)); };
     source.controlFiles(std::move(files));
     QCOMPARE(original->requestExportCsv(QStringLiteral("retired-constructor.csv")), quint64{0});
     QVERIFY(!original); QVERIFY(!proxy); QCOMPARE(reservations, 1);
@@ -576,7 +576,7 @@ void ActivityFilterProxyModelTests::csvOwnershipRefusalPublishesItsOriginalFailu
     QCoreApplication::processEvents(); env.drain(); env.publishAll(); QCoreApplication::processEvents(); env.drain(); env.publishAll(); QVERIFY(!proxy.busy());
     QSignalSpy terminal{&proxy, &ActivityFilterProxyModel::exportFinished};
     int reservations{0};
-    files.value_cleanup = [&](auto) -> std::shared_ptr<void> { ++reservations; return {}; };
+    files.off_gui_delete = [&](auto) -> std::shared_ptr<void> { ++reservations; return {}; };
     source.controlFiles(std::move(files));
     QCOMPARE(proxy.requestExportCsv(QStringLiteral("refused-constructor.csv")), quint64{0});
     QCOMPARE(reservations, 1); QCOMPARE(effects, 0); QCOMPARE(terminal.count(), 1);
@@ -619,7 +619,7 @@ void ActivityFilterProxyModelTests::chooserCaptureKeepsTheOriginalSnapshotAndUni
     auto files = source.activityFiles();
     files.utility = utility;
     files.available = [opening] { return opening->available(); };
-    files.value_cleanup = [opening](auto cleanup) { return opening->holdValues(std::move(cleanup)); };
+    files.off_gui_delete = [opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
     source.controlFiles(std::move(files));
     int effects{0}, unit{-1}; QString label;
     ActivityFilterProxyModel::Services services;

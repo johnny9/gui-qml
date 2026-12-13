@@ -4,9 +4,8 @@
 #ifndef BITCOIN_QML_NATIVELISTMODEL_H
 #define BITCOIN_QML_NATIVELISTMODEL_H
 #include <qml/guithread.h>
+#include <qml/offguideleter.h>
 #include <qml/uiservices.h>
-#include <qml/retainedsnapshot.h>
-#include <qml/retainedvalue.h>
 #include <qml/snapshotquery.h>
 #include <QAbstractProxyModel>
 #include <QHash>
@@ -14,7 +13,7 @@
 #include <functional>
 #include <memory>
 #include <vector>
-namespace execution { class Executor; class SerialQueue; }
+namespace execution { class SerialQueue; }
 struct NativeListRow {
     QString key;
     QHash<int, QVariant> values;
@@ -37,14 +36,12 @@ public:
     using Read = std::function<std::vector<NativeRowHandle>()>;
     struct Queues {
         std::shared_ptr<execution::SerialQueue> core, utility;
-        UiServices::CleanupValue dispose;
-        execution::ValueCleanup hold;
+        execution::OffGuiDelete off_gui_delete;
 
         template <typename T, typename Factory>
-        std::shared_ptr<T> retain(Factory factory) const
+        std::shared_ptr<T> deleteOffGui(Factory factory) const
         {
-            if (hold) return execution::RetainValues<T>(hold, std::move(factory));
-            return execution::RetainSnapshot<T>(dispose, std::move(factory));
+            return execution::DeleteOffGui<T>(off_gui_delete, std::move(factory));
         }
     };
     explicit NativeListModel(guithread::Post post, QObject* parent = nullptr, Queues queues = {});
@@ -110,9 +107,6 @@ private:
     NativeVersionHandle m_version, m_completed;
     guithread::Post m_post;
     Queues m_queues;
-    std::shared_ptr<execution::Executor> m_owned_executor;
-    std::shared_ptr<execution::ValueCleanupQueue> m_owned_cleanup;
-    bool m_owns_dispatch{false};
     std::shared_ptr<QObject> m_bridge;
     Read m_read;
     execution::Queue m_queue{execution::Queue::Core};

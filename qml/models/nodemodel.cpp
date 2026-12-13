@@ -5,11 +5,9 @@
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 
 #include <qml/models/nodemodel.h>
-#include <qml/asyncjoin.h>
 #include <qml/localeformat.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <qml/retainedvalue.h>
 #include <qml/models/settings_keys.h>
 #include <qml/settingsnamespace.h>
 
@@ -29,7 +27,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
-#include <future>
+#include <stdexcept>
 #include <vector>
 #include <mutex>
 #include <optional>
@@ -112,7 +110,7 @@ struct NodeModel::Notifications : std::enable_shared_from_this<Notifications> {
     NodeModel* receiver{nullptr};
     std::shared_ptr<std::atomic_bool> diagnostic_loss;
     std::shared_ptr<startupdiagnostics::TextLimit> text_limit;
-    UiServices::CleanupValue cleanup_diagnostic;
+    execution::OffGuiDelete cleanup_diagnostic;
     std::function<void(std::function<void()>)> post;
     bool delivery_pending{false};
     bool ready{false}, runtime_enabled{false};
@@ -221,24 +219,13 @@ struct NodeModel::StatusQueues {
     execution::SerialQueue cleanup_queue;
 };
 
-struct NodeModel::LocalDrain {
-    std::atomic_int pending{4}; // Queries, prompts, network commands, and GUI owners.
-    std::promise<void> ready;
-
-    void finish()
-    {
-        if (pending.fetch_sub(1) == 1) ready.set_value();
-    }
-};
-
-NodeModel::NodeModel(interfaces::Node& node, bool backend_ready)
-    : NodeModel(node, backend_ready, Services{}) {}
-
 NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services services)
     : m_notifications(std::make_shared<Notifications>()), m_services(std::move(services)),
       m_subscriptions(std::make_shared<Subscriptions>()),
       m_backend_queries_ready(backend_ready), m_node(node)
 {
+    if (!m_services.status_executor) throw std::invalid_argument{"NodeModel requires status_executor"};
+    if (!m_services.diagnostics) throw std::invalid_argument{"NodeModel requires diagnostics"};
     m_notifications->receiver = this;
     if (!m_services.wall_seconds) m_services.wall_seconds = [] {
         return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -250,24 +237,9 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     const QPointer<NodeModel> observer{this};
     if (!m_services.post) m_services.post = guithread::QueuedPost();
     const auto post = m_services.post;
-    if (m_services.diagnostics) m_notifications->cleanup_diagnostic = m_services.diagnostics->valueCleanup();
-    if (!m_services.status_executor) {
-        m_owned_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        m_services.status_executor = m_owned_executor.get();
-    }
+    m_notifications->cleanup_diagnostic = m_services.diagnostics->offGuiDelete();
+    if (!m_services.network_cleanup) m_services.network_cleanup = m_services.diagnostics->offGuiDelete();
     auto& executor = *m_services.status_executor;
-    if (!m_notifications->cleanup_diagnostic || !m_services.network_cleanup) {
-        m_local_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
-        m_local_diagnostics = std::make_shared<UiServices>(UiServices::Callbacks{
-            post, [queue = m_local_cleanup](auto release) { return queue->post(std::move(release)); },
-            {}, std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))});
-        if (!m_notifications->cleanup_diagnostic) {
-            m_services.diagnostics = m_local_diagnostics.get();
-            m_notifications->cleanup_diagnostic = m_local_diagnostics->valueCleanup();
-        }
-        if (!m_services.network_cleanup) m_services.network_cleanup = m_local_diagnostics->valueCleanup();
-    }
-    if (m_owned_executor || m_local_diagnostics) m_local_drain = std::make_shared<LocalDrain>();
     m_watchers = std::make_shared<StatusQueues>(executor);
     m_notifications->post = post;
     m_peer_actions = new PeerCommandModel(node, post, [this] {
@@ -288,8 +260,7 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     };
     m_prompt_service = std::make_shared<runtimeprompt::Service>(std::move(prompt_queues),
         [observer, post] { post([observer] { if (observer) observer->publishRuntimePrompt(); }); },
-        [observer, post, drain = m_local_drain] {
-            if (drain) drain->finish();
+        [observer, post] {
             post([observer] {
                 if (!observer) return;
                 observer->m_prompt_drained = true;
@@ -299,7 +270,6 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     m_notifications->prompts=m_prompt_service;
     NetworkModel::Callbacks network_callbacks;
     network_callbacks.post = post;
-    if (m_local_drain) network_callbacks.native_drained = [drain = m_local_drain] { drain->finish(); };
     network_callbacks.queues = {
         std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core)),
         std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)),
@@ -369,8 +339,6 @@ void NodeModel::beginShutdown()
         persistDismissedWarnings();
     }
     m_workers_stopping = true;
-    if (m_local_drain) joinLocalExecution();
-    const auto gui_closed = qScopeGuard([drain = m_local_drain] { if (drain) drain->finish(); });
     // Detach the notification receiver and arrange cleanup before a signal can
     // destroy the model. A queued registration may still own its handlers.
     detachNotifications();
@@ -412,7 +380,7 @@ std::function<bool(std::function<void()>)> NodeModel::valueCleanup() const
 
 void NodeModel::finishDrain()
 {
-    if (!m_workers_stopping || m_drained || m_join_pending || !m_watchers_drained ||
+    if (!m_workers_stopping || m_drained || !m_watchers_drained ||
         !m_network_model->drained() || !m_prompt_drained) return;
     m_drained = true;
     Q_EMIT workDrained();
@@ -423,47 +391,20 @@ std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> NodeMod
     if (queue_kind != execution::Queue::Core && queue_kind != execution::Queue::Priority) return {};
     auto* worker = queue_kind == execution::Queue::Priority ? &m_watchers->priority : &m_watchers->core;
     return [worker, queues = m_watchers](std::shared_ptr<execution::Task> packet) {
-        if (!packet) return execution::SubmitResult{{}, execution::Rejection::Invalid};
+        if (!packet) return execution::SubmitResult{execution::Rejection::Invalid};
         const bool accepted = worker->post([queues, packet = std::move(packet)]() mutable {
             packet->execute();
             const auto deliver = [packet = std::move(packet)] { packet->deliver(); };
             if (!queues->outcomes.post(deliver)) deliver();
         });
-        return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+        return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
     };
-}
-
-void NodeModel::joinLocalExecution()
-{
-    m_join_pending = true;
-    auto* const app = QCoreApplication::instance();
-    JoinThreadAsync([app, executor = std::move(m_owned_executor), values = m_local_diagnostics, cleanup = m_local_cleanup,
-                     native_ready = m_local_drain->ready.get_future().share()]() mutable {
-        native_ready.wait();
-        if (values) {
-            const auto drained = std::make_shared<std::promise<void>>();
-            auto ready = drained->get_future();
-            QMetaObject::invokeMethod(app, [app, values = std::move(values), cleanup = std::move(cleanup), drained] {
-                values->close();
-                values->whenClosed(app, [values, cleanup, drained] {
-                    cleanup->close();
-                    cleanup->whenDrained([drained] { drained->set_value(); });
-                });
-            }, Qt::QueuedConnection);
-            ready.wait();
-        }
-        if (executor) executor->stopAndJoin();
-    }, this, [this] {
-        m_join_pending = false;
-        finishDrain();
-    });
 }
 
 void NodeModel::closeWatchers()
 {
     const auto queues = m_watchers;
-    const auto done = [observer = QPointer<NodeModel>{this}, post = guithread::ReliablePost(m_services.post), drain = m_local_drain] {
-        if (drain) drain->finish();
+    const auto done = [observer = QPointer<NodeModel>{this}, post = guithread::ReliablePost(m_services.post)] {
         post([observer] {
             if (!observer) return;
             observer->m_watchers_drained = true;

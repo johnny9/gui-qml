@@ -4,7 +4,6 @@
 
 #include <qml/models/onboardingoptionsmodel.h>
 
-#include <qml/asyncjoin.h>
 #include <qml/guithread.h>
 #include <qml/core_settings.h>
 #include <qml/datadir.h>
@@ -21,7 +20,6 @@
 #include <QVariantMap>
 
 #include <exception>
-#include <future>
 #include <stdexcept>
 #include <utility>
 #include <tuple>
@@ -40,24 +38,19 @@ struct OnboardingOptionsModel::FlowState {
     std::mutex mutex;
     onboarding::Snapshot latest;
     std::atomic_bool posted{false};
-    std::promise<void> drained;
 };
-OnboardingOptionsModel::OnboardingOptionsModel(std::vector<std::string> argv, bool ipc, QObject* parent,
-                                               guithread::Post post, execution::Executor* executor)
+OnboardingOptionsModel::OnboardingOptionsModel(std::vector<std::string> argv, bool ipc,
+                                               execution::Executor& executor, QObject* parent,
+                                               guithread::Post post)
     : QObject(parent), m_post(guithread::ReliablePost(std::move(post))), m_can_listen_ipc(ipc)
 {
-    if (!executor) {
-        m_owned_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        executor = m_owned_executor.get();
-    }
-    m_work = std::make_unique<execution::TaskLedger>(*executor, m_post);
+    m_work = std::make_unique<execution::TaskLedger>(executor, m_post);
     m_settings_namespace=UiPreferencesNamespace::Capture();
-    m_backend_drained = !m_owned_executor;
     m_flow_shared = std::make_shared<FlowState>();
     const QPointer<OnboardingOptionsModel> flow_observer{this};
     const auto flow_post = m_post;
     m_flow = std::make_unique<onboarding::Service>(
-        *executor,
+        executor,
         [shared_state = m_flow_shared,flow_observer,flow_post,preparation_state=m_preparation_state](onboarding::Snapshot value) {
             if(value.preparation_status) {
                 using Status=startup::preparation::Status;
@@ -74,8 +67,7 @@ OnboardingOptionsModel::OnboardingOptionsModel(std::vector<std::string> argv, bo
                 { std::lock_guard lock{shared_state->mutex}; value = shared_state->latest; }
                 if (flow_observer) flow_observer->publishFlow(std::move(value));
             });
-        }, [shared_state = m_flow_shared, flow_observer, flow_post] {
-            shared_state->drained.set_value();
+        }, [flow_observer, flow_post] {
             flow_post([flow_observer] {
                 if (!flow_observer) return;
                 flow_observer->m_flow_drained = true;
@@ -123,25 +115,6 @@ void OnboardingOptionsModel::close()
     m_work->close();m_argv.reset();
     if(m_flow&&!m_preparing){m_flow->close();m_flow.reset();}
     m_core_settings.close();
-    if (!m_preparing) joinOwnedExecutor();
-}
-
-void OnboardingOptionsModel::joinOwnedExecutor()
-{
-    if (!m_owned_executor) return;
-    auto join = JoinThreadAfterDrain([executor = std::move(m_owned_executor), flow = m_flow_shared->drained.get_future().share()] {
-        flow.wait();
-        executor->stopAndJoin();
-    }, this, [this] {
-        m_backend_drained = true;
-        finishDrain();
-    });
-    const auto remaining = std::make_shared<std::atomic_int>(2);
-    const auto done = [remaining, join = std::move(join)] {
-        if (remaining->fetch_sub(1) == 1) join();
-    };
-    m_work->whenQueuesDrained(done);
-    m_core_settings.whenEffectQueuesDrained(done);
 }
 
 void OnboardingOptionsModel::publishShutdown()
@@ -165,7 +138,7 @@ void OnboardingOptionsModel::drainReaders()
 
 void OnboardingOptionsModel::finishDrain()
 {
-    if (!m_readers_drained || !m_flow_drained || !m_backend_drained || m_terminal_scheduled) return;
+    if (!m_readers_drained || !m_flow_drained || m_terminal_scheduled) return;
     if (!(m_preparation_terminal_pending && !m_preparation_published)
         && !(m_shutdown_requested&&!m_preparing&&!m_preparation_terminal_pending&&!m_shutdown_published)) return;
     m_terminal_scheduled=true;
@@ -192,7 +165,6 @@ void OnboardingOptionsModel::beginShutdown()
     close();
     if (m_flow) {m_flow->close();m_flow.reset();}
     drainReaders();
-    joinOwnedExecutor();
     if(m_preparing||m_preparation_terminal_pending)return;
     finishDrain();
 }
@@ -213,7 +185,6 @@ OnboardingOptionsModel::~OnboardingOptionsModel()
 {
     close();
     m_flow.reset();
-    joinOwnedExecutor();
 }
 
 QString OnboardingOptionsModel::unpruneConsentKey()const
@@ -380,7 +351,6 @@ void OnboardingOptionsModel::finishNodePreparation(bool success,const QString& e
     m_preparing=false;m_preparation_terminal_pending=true;m_preparation_success=success;m_preparation_error=error;
     if(m_flow){m_flow->close();m_flow.reset();}
     drainReaders();
-    joinOwnedExecutor();
     finishDrain();
 }
 void OnboardingOptionsModel::prepareNodeAsync(ArgsManager& args,onboarding::AsyncPreparation preparation)
@@ -696,7 +666,7 @@ void OnboardingOptionsModel::startStorageSync()
         if(revision!=observer->m_storage_sync_version){observer->queueStorageSync();return;}
         observer->m_storage_sync_pending=false;observer->m_storage_error_text=tr("Storage requirements could not be calculated.");
         observer->m_storage_info.status=QStringLiteral("error");Q_EMIT observer->storageStatusChanged();if(observer&&!observer->m_stopping)observer->notifyCanFinish();
-    },execution::Queue::Domain);
+    },execution::Queue::Utility);
 }
 
 QmlOnboardingStorage::State OnboardingOptionsModel::storageState() const

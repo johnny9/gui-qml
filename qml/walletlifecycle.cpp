@@ -4,7 +4,8 @@
 
 #include <qml/walletlifecycle.h>
 #include <qml/walletloading.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
+#include <qml/outcomequeue.h>
 
 #include <QScopeGuard>
 
@@ -18,9 +19,9 @@ LoadSubscription::LoadSubscription(execution::Executor* executor, Register regis
                                    std::function<uint64_t()> incoming_stamp, std::function<std::string(interfaces::Wallet&)> read_name)
     : m_core(executor ? std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Core)) : nullptr),
       m_utility(executor ? std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility)) : nullptr),
-      m_outcomes(executor ? std::make_shared<execution::ValueCleanupQueue>(
+      m_outcomes(executor ? std::make_shared<execution::OutcomeQueue>(
           std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility))) : nullptr),
-      m_cleanups(m_utility ? std::make_shared<execution::ValueCleanupQueue>(m_utility) : nullptr),
+      m_deleter(m_utility ? std::make_shared<execution::OffGuiDeleter>(m_utility) : nullptr),
       m_registration(std::move(registration)), m_capture(std::move(capture)), m_notify(std::move(notify)),
       m_incoming_stamp(std::move(incoming_stamp)),
       m_read_name(read_name ? std::move(read_name) : [](interfaces::Wallet& wallet) { return wallet.getWalletName(); })
@@ -28,11 +29,11 @@ LoadSubscription::LoadSubscription(execution::Executor* executor, Register regis
     if (!m_core || !m_registration || !m_capture || !m_notify) throw std::invalid_argument("Missing wallet lifecycle port");
     auto owner = std::make_shared<std::shared_ptr<LoadSubscription>>();
     auto failed = std::make_shared<bool>(false);
-    auto finish = m_cleanups->hold([owner, failed] {
+    auto finish = m_deleter->hold([owner, failed] {
         if (*owner) (*owner)->cleanupFinished(*failed);
     });
     if (!finish) throw std::invalid_argument("Wallet lifecycle queue is closed");
-    auto cleanup = m_cleanups->hold([owner, failed, finish = std::move(finish)]() mutable {
+    auto cleanup = m_deleter->hold([owner, failed, finish = std::move(finish)]() mutable {
         if (*owner) *failed = (*owner)->cleanup();
         // Releasing the notification context queues its cleanup before completion.
         finish.reset();
@@ -78,14 +79,14 @@ execution::SubmitResult LoadSubscription::start()
 {
     {
         std::lock_guard lock{m_mutex};
-        if (m_stopping) return {{}, execution::Rejection::Closed};
-        if (m_started) return {{}, execution::Rejection::Invalid};
+        if (m_stopping) return {execution::Rejection::Closed};
+        if (m_started) return {execution::Rejection::Invalid};
         m_started = true;
     }
     if (postCore(&LoadSubscription::registerWallets, &LoadSubscription::registered)) return {};
-    if (m_stopping) return {{}, execution::Rejection::Closed};
+    if (m_stopping) return {execution::Rejection::Closed};
     requestFailure(FailureReason::Backend);
-    return {{}, execution::Rejection::Transport};
+    return {execution::Rejection::Transport};
 }
 
 void LoadSubscription::registerWallets()
@@ -145,7 +146,7 @@ bool LoadSubscription::postCore(void (LoadSubscription::*work)(), void (LoadSubs
     }, [active](std::exception_ptr) {
         if (*active) (*active)->owner->failed();
     });
-    return bool(m_outcomes->postWithOutcome(*m_core, std::move(task)));
+    return bool(m_outcomes->post(*m_core, std::move(task)));
 }
 
 void LoadSubscription::scheduleCleanup()
@@ -353,8 +354,7 @@ bool LoadSubscription::setNotificationContext(QString deferred_name,bool action_
     try {
         active = beginWork();
         if (!active) return false;
-        context = execution::RetainValues<NotificationContext>(
-            [this](auto cleanup) { return m_cleanups->hold(std::move(cleanup)); }, make);
+        context = execution::DeleteOffGui<NotificationContext>(m_deleter->reserve(), make);
     } catch (...) { requestFailure(FailureReason::QueueFull); return false; }
     if(!context){requestFailure(FailureReason::QueueFull);return false;}
     std::shared_ptr<const NotificationContext> published=std::move(context);
@@ -435,7 +435,7 @@ std::unique_ptr<LoadSubscription::PendingLoad> LoadSubscription::take(bool initi
     if (initial ? m_initial.empty() : m_ready.empty()) return result;
     result->entries.reserve(GUI_TRANSFER);
     result->m_cleanup = std::make_shared<std::vector<Entry>>();
-    result->m_dispose = m_cleanups->hold([active, entries = result->m_cleanup, initial] {
+    result->m_dispose = m_deleter->hold([active, entries = result->m_cleanup, initial] {
         entries->clear();
         active->owner->transferDisposed(initial);
     });

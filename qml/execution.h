@@ -5,9 +5,6 @@
 #ifndef BITCOIN_QML_EXECUTION_H
 #define BITCOIN_QML_EXECUTION_H
 
-#ifndef Q_MOC_RUN
-#include <compare>
-#endif
 #include <cstdint>
 #include <deque>
 #include <exception>
@@ -24,18 +21,11 @@
 #include <variant>
 
 namespace execution {
-struct TaskId {
-    uint64_t value{0};
-    auto operator<=>(const TaskId&) const = default;
-};
 enum class Rejection { None, Closed, Transport, Capacity, Invalid };
 // Core, Priority, Rpc, and Utility are physical Executor worker lanes.
-// Domain is a logical tag mapped onto a feature's Utility outcome queue by
-// adapters such as TaskLedger, WalletOpening, and NativeListModel.
-enum class Queue { Domain, Core, Priority, Rpc, Utility };
+enum class Queue { Core, Priority, Rpc, Utility };
 enum class WorkClass { Action, Read };
 struct SubmitResult {
-    TaskId id;
     Rejection rejection{Rejection::None};
     explicit operator bool() const { return rejection == Rejection::None; }
 };

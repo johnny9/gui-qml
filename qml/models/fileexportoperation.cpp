@@ -6,7 +6,7 @@
 #include <qml/executor.h>
 
 #include <qml/psbtserialization.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 
 #include <QFile>
 #include <QPointer>
@@ -139,14 +139,14 @@ FileExportOperation::FileExportOperation(QString rawPath, backup::Services servi
     : FileSaveOperation(parent)
 {
     auto state = std::make_shared<FileExportRequest::State>();
-    auto hold = std::move(services.value_cleanup);
+    auto hold = std::move(services.off_gui_delete);
     using Document = std::shared_ptr<const PartiallySignedTransaction>;
     const auto make_document = [] { return std::make_unique<Document>(); };
     if (!hold && services.utility) {
-        auto cleanup = std::make_shared<execution::ValueCleanupQueue>(services.utility);
-        hold = [cleanup](auto dispose) { return cleanup->hold(std::move(dispose)); };
+        auto deleter = std::make_shared<execution::OffGuiDeleter>(services.utility);
+        hold = deleter->reserve();
     }
-    if (hold) state->source->document = execution::RetainValues<Document>(hold, make_document);
+    if (hold) state->source->document = execution::DeleteOffGui<Document>(hold, make_document);
     if (!state->source->document) m_start_error = tr("PSBT export cleanup is unavailable.");
     const auto previous_available = std::move(services.available);
     const auto continuation = state->continuation;

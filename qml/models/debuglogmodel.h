@@ -73,8 +73,6 @@ public:
     //! log_path is the file the node writes to. Pass log_to_file = false when
     //! the node writes no log file (-nodebuglogfile): the model then reads
     //! nothing, since any file at log_path is left over from an earlier run.
-    explicit DebugLogModel(const fs::path& log_path, bool log_to_file = true, QObject* parent = nullptr);
-    DebugLogModel(const fs::path& log_path, bool log_to_file, std::function<void(std::function<void()>)> post, QObject* parent = nullptr);
     DebugLogModel(const fs::path& log_path, bool log_to_file, execution::Executor& executor,
                   std::function<void(std::function<void()>)> post = {}, QObject* parent = nullptr);
     ~DebugLogModel() override;
@@ -221,8 +219,6 @@ private:
     struct Update;
     struct SharedState;
     struct DrainState;
-    DebugLogModel(const fs::path& path, bool log_to_file, execution::Executor* executor,
-                  std::function<void(std::function<void()>)> post, QObject* parent);
     void requestUpdate(bool read_file, bool full_load, bool force_reset);
     void receiveUpdate();
     void applyUpdate();
@@ -270,14 +266,12 @@ private:
     OpenLocalFileFn m_open_local_file_fn;
 
     QString m_watch_file, m_watch_parent;
-    std::shared_ptr<execution::Executor> m_owned_executor;
     std::shared_ptr<SharedState> m_shared;
     std::shared_ptr<DrainState> m_drain_state;
     std::shared_ptr<Update> m_update;
     QTimer m_apply_timer;
     int m_apply_stage{0}, m_apply_position{0};
     bool m_update_pending{false}, m_force_reset_pending{false}, m_waiting_cleanup{false};
-    bool m_join_pending{false};
     bool m_drained{false};
     bool m_shutdown_started{false};
     bool m_changing_rows{false};

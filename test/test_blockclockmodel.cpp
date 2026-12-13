@@ -5,7 +5,6 @@
 #include <qml/models/blockclockhistory.h>
 #include <qml/models/blockclockmodel.h>
 #include <qml/executor.h>
-#include <qml/retainedsnapshot.h>
 #include <test/mocks/manualexecutionenvironment.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <qml/uiservices.h>
@@ -113,8 +112,7 @@ void BlockClockModelTests::initTestCase()
     m_executor = std::make_unique<execution::Executor>(execution::Executor::Config{});
     m_utility = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility));
     const auto cleanup_queue = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility));
-    m_services = std::make_unique<UiServices>(UiServices::Callbacks{
-        {}, [cleanup_queue](auto value) { return cleanup_queue->post(std::move(value)); }, {}, m_utility});
+    m_services = std::make_unique<UiServices>(UiServices::Callbacks{{}, m_utility, cleanup_queue});
 }
 void BlockClockModelTests::cleanupTestCase()
 {
@@ -122,7 +120,7 @@ void BlockClockModelTests::cleanupTestCase()
     m_services->close();
     m_utility->whenDrained([drained] { *drained = true; });
     QTRY_VERIFY(drained->load());
-    QTRY_COMPARE(m_services->pendingCleanups(), size_t{0});
+    QTRY_COMPARE(m_services->pendingDeletions(), size_t{0});
     m_services.reset();
     m_utility.reset();
     m_executor->stopAndJoin();
@@ -136,8 +134,7 @@ void BlockClockModelTests::manualHistoryFencesHeldOldPeriodAndCoalescesNativeBur
     ManualStartupExecution worker;
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     const auto cleanup_queue = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    UiServices services{{[&](auto publish) { env.post(std::move(publish)); },
-        [cleanup_queue](auto release) { return cleanup_queue->post(std::move(release)); }, {}, utility}};
+    UiServices services{{[&](auto publish) { env.post(std::move(publish)); }, utility, cleanup_queue}};
     auto history = std::make_shared<BlockClockHistory>(); history->initialize({});
     QDateTime now = UtcTime(15);
     BlockClockModel model{history, services, false, [&] { return now; }};
@@ -175,7 +172,7 @@ void BlockClockModelTests::manualHistoryFencesHeldOldPeriodAndCoalescesNativeBur
     settle();
     QCOMPARE(worker.coreSubmissions(), size_t{0});
     QVERIFY(worker.quiescent());
-    QCOMPARE(services.pendingCleanups(), size_t{0});
+    QCOMPARE(services.pendingDeletions(), size_t{0});
     QVERIFY(env.quiescent());
 }
 void BlockClockModelTests::manualHistoryQuietCloseReleasesAcceptedProjection()
@@ -184,8 +181,7 @@ void BlockClockModelTests::manualHistoryQuietCloseReleasesAcceptedProjection()
     ManualStartupExecution worker;
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     const auto cleanup_queue = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    UiServices services{{[&](auto publish) { env.post(std::move(publish)); },
-        [cleanup_queue](auto release) { return cleanup_queue->post(std::move(release)); }, {}, utility}};
+    UiServices services{{[&](auto publish) { env.post(std::move(publish)); }, utility, cleanup_queue}};
     auto history = std::make_shared<BlockClockHistory>();
     history->initialize({{uint256{1}, UtcTime(13).toSecsSinceEpoch()}});
     auto model = std::make_unique<BlockClockModel>(history, services, false, [] { return UtcTime(15); });
@@ -194,7 +190,7 @@ void BlockClockModelTests::manualHistoryQuietCloseReleasesAcceptedProjection()
     model->close(); model.reset();
     worker.drain(); env.publishAll(); worker.drain();
     QCOMPARE(changes.count(), 0);
-    QCOMPARE(services.pendingCleanups(), size_t{0});
+    QCOMPARE(services.pendingDeletions(), size_t{0});
     QVERIFY(worker.quiescent());
     std::thread dispose{[history = std::move(history)]() mutable { history.reset(); }}; dispose.join();
 }
@@ -204,8 +200,7 @@ void BlockClockModelTests::retentionRequestsDoNotWaitForNativeHistoryMutex()
     ManualStartupExecution worker;
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     const auto cleanup_queue = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    UiServices services{{[&](auto callback) { env.post(std::move(callback)); },
-        [cleanup_queue](auto release) { return cleanup_queue->post(std::move(release)); }, {}, utility}};
+    UiServices services{{[&](auto callback) { env.post(std::move(callback)); }, utility, cleanup_queue}};
     auto history = std::make_shared<BlockClockHistory>();
     BlockClockModel model{history, services, false, [] { return UtcTime(15); }};
     worker.drain();
@@ -222,10 +217,10 @@ void BlockClockModelTests::retentionRequestsDoNotWaitForNativeHistoryMutex()
     model.updateCurrentTime(UtcTime(3).addDays(1));
     model.close(); // Neither atomic retention nor quiet destruction takes the held Native mutex.
     QVERIFY(!timed_out.load());
-    QVERIFY(services.pendingCleanups() > 0);
+    QVERIFY(services.pendingDeletions() > 0);
     release.release(); native.join(); finish.dismiss();
     worker.drain(); env.publishAll(); worker.drain();
-    QCOMPARE(services.pendingCleanups(), size_t{0});
+    QCOMPARE(services.pendingDeletions(), size_t{0});
     QVERIFY(env.quiescent());
 }
 
@@ -243,8 +238,8 @@ void BlockClockModelTests::replacementObserverSurvivesOriginalNativeRetirement()
         }
     };
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    UiServices services{{[&](auto publish) { publications.push_back(std::move(publish)); },
-        [&](auto release) { return cleanup_queue.outcomes.post(std::move(release)); }, {}, utility}};
+    const auto cleanup = std::make_shared<execution::SerialQueue>(cleanup_queue.executor().makeQueue(execution::Queue::Utility));
+    UiServices services{{[&](auto publish) { publications.push_back(std::move(publish)); }, utility, cleanup}};
     auto history = std::make_shared<BlockClockHistory>(); history->initialize({{uint256{1}, UtcTime(13).toSecsSinceEpoch()}});
     BlockClockModel original{history, services, false, [] { return UtcTime(15); }};
     settle(); QCOMPARE(original.blockTimeFractions(), QList<qreal>{1.0 / 12.0});
@@ -258,7 +253,7 @@ void BlockClockModelTests::replacementObserverSurvivesOriginalNativeRetirement()
     settle(); QCOMPARE(replacement.blockTimeFractions(), (QList<qreal>{1.0 / 12.0, 2.0 / 12.0}));
     replacement.close(); settle();
     QVERIFY(worker.quiescent()); QVERIFY(cleanup_queue.quiescent());
-    QCOMPARE(services.pendingCleanups(), size_t{0});
+    QCOMPARE(services.pendingDeletions(), size_t{0});
 }
 
 void BlockClockModelTests::throwingPresentationPortCannotEscapeCoreOrStickWakeup()
@@ -268,8 +263,7 @@ void BlockClockModelTests::throwingPresentationPortCannotEscapeCoreOrStickWakeup
     std::atomic_int rejected{0};
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     const auto cleanup_queue = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    UiServices services{{[&](auto) { ++rejected; throw std::runtime_error("injected post rejection"); },
-        [cleanup_queue](auto release) { return cleanup_queue->post(std::move(release)); }, {}, utility}};
+    UiServices services{{[&](auto) { ++rejected; throw std::runtime_error("injected post rejection"); }, utility, cleanup_queue}};
     BlockClockModel model{history, services, false, [] { return UtcTime(15); }};
     const auto settle = [&] {
         for (int turn = 0; turn < 32; ++turn) {
@@ -287,7 +281,7 @@ void BlockClockModelTests::throwingPresentationPortCannotEscapeCoreOrStickWakeup
     }
     QVERIFY(rejected.load() >= 3);
     model.close(); settle();
-    QVERIFY(worker.quiescent()); QCOMPARE(services.pendingCleanups(), size_t{0});
+    QVERIFY(worker.quiescent()); QCOMPARE(services.pendingDeletions(), size_t{0});
 }
 
 void BlockClockModelTests::currentTimeUsesNamedTwelveHourFraction()

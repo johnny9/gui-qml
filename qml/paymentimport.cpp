@@ -4,7 +4,7 @@
 
 #include <qml/paymentimport.h>
 #include <qml/executor.h>
-#include <qml/retainedvalue.h>
+#include <qml/outcomequeue.h>
 #include <qml/models/bitcoinuri.h>
 #include <qml/psbtwork.h>
 
@@ -165,7 +165,7 @@ struct Service::State {
 };
 Service::Service(uint64_t identity, Services services, Notify notify, Disposed disposed, std::shared_ptr<State> state)
     : m_identity(identity), m_services(std::move(services)),
-      m_outcomes(std::make_shared<execution::ValueCleanupQueue>(m_services.outcomes)), m_notify(std::move(notify)),
+      m_outcomes(std::make_shared<execution::OutcomeQueue>(m_services.outcomes)), m_notify(std::move(notify)),
       m_stopped(std::move(disposed)), m_state(std::move(state)) {}
 
 std::shared_ptr<Service> Service::Create(uint64_t identity, Services services, Notify notify, Disposed disposed)
@@ -177,7 +177,7 @@ std::shared_ptr<Service> Service::Create(uint64_t identity, Services services, N
     auto owner = std::shared_ptr<Service>{new Service(identity, std::move(services), std::move(notify),
         std::move(disposed), std::make_shared<State>())};
     auto closing = std::make_shared<std::shared_ptr<Service>>();
-    auto reservation = owner->m_outcomes->hold([closing] {
+    auto reservation = owner->m_outcomes->reserve([closing] {
         if (*closing) (*closing)->closeOnQueue();
     });
     if (!reservation) return owner;
@@ -194,7 +194,7 @@ execution::SubmitResult Service::submit(std::function<void()> decision)
         decision(); self->publish();
     };
     const bool accepted = m_services.outcomes->post(std::move(run));
-    return {{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 
 void Service::publish()
@@ -222,7 +222,7 @@ void Service::publish()
 
 execution::SubmitResult Service::inspect(Input input)
 {
-    if (input.value.size() > MAX_TEXT) return {{}, execution::Rejection::Capacity};
+    if (input.value.size() > MAX_TEXT) return {execution::Rejection::Capacity};
     auto retained = std::make_shared<Input>(std::move(input));
     return submit([self = shared_from_this(), retained] {
         auto& state = *self->m_state;
@@ -280,7 +280,7 @@ void Service::read(uint64_t source)
         *output = Analysis ? services.analyze(*inspection) : services.read(*input);
         output->ui_allowed = ui_allowed;
     }, [completed] { completed({}); }, completed);
-    const auto submitted = m_outcomes->postWithOutcome(*m_services.reads, std::move(task));
+    const auto submitted = m_outcomes->post(*m_services.reads, std::move(task));
     if (!submitted) completed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
 }
 
@@ -307,7 +307,7 @@ std::shared_ptr<Service::Delivery> Service::reserve(ReplyKind kind, std::optiona
         self->m_state->deliveries.erase(identity);
         self->finish(std::move(reply), kind, source, target, child, identity);
     };
-    auto outcome = m_outcomes->hold([take, consume] { consume(take()); });
+    auto outcome = m_outcomes->reserve([take, consume] { consume(take()); });
     if (!outcome) return {};
     delivery->outcome = std::move(outcome);
     try {
@@ -491,10 +491,10 @@ execution::SubmitResult Service::close()
     if (!m_close_requested.exchange(true)) {
         auto post = std::move(m_post_close);
         m_post_close = {};
-        if (!post) return {{}, execution::Rejection::Closed};
+        if (!post) return {execution::Rejection::Closed};
         post(shared_from_this());
     }
-    return {{}, execution::Rejection::None};
+    return {execution::Rejection::None};
 }
 void Service::closeOnQueue()
 {

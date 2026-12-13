@@ -47,7 +47,7 @@ struct Fixture {
     bool publish(){if(gui.empty())return false;auto fn=std::move(gui.front());gui.pop_front();fn();return true;}
     bool step(Queue queue_kind)
     {
-        return shared.step(queue_kind == Queue::Domain ? Queue::Utility : queue_kind);
+        return shared.step(queue_kind);
     }
     bool settle()
     {
@@ -57,7 +57,7 @@ struct Fixture {
         }
         return false;
     }
-    void domain(){for(int i=0;i<1024&&step(Queue::Domain);++i){}while(publish()){};}
+    void domain(){for(int i=0;i<1024&&step(Queue::Utility);++i){}while(publish()){};}
     SettingsEntryModel* entry(const char* key){return model->entry(QString::fromLatin1(key));}
 };
 }
@@ -129,9 +129,9 @@ private Q_SLOTS:
         QCOMPARE(drained.count(), 1);
     }
     void gettersDoNoNativeWork(){Fixture f;for(int i=0;i<100;++i){QVERIFY(!f.model->fresh());QVERIFY(!f.model->canSave());QCOMPARE(f.entry("prune")->text(),QString{});}QCOMPARE(f.reads,0);QCOMPARE(f.writes,0);QVERIFY(f.settle());QCOMPARE(f.reads,1);QVERIFY(f.model->fresh());}
-    void olderProjectionCannotRewriteTheSuccessorLiteralBeforeTheNextKey(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("4");while(f.step(Queue::Domain)){}QVERIFY(!f.gui.empty());f.entry("maxmempool")->editText("45");QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("45"));while(f.publish()){}QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("45"));f.entry("maxmempool")->editText(f.entry("maxmempool")->text()+QStringLiteral("0"));QVERIFY(f.settle());QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("450"));f.model->save();QVERIFY(f.settle());QCOMPARE(f.writes,1);QCOMPARE(std::get<int64_t>(f.source.fields[size_t(Key::Mempool)].committed),450);}
-    void olderToggleProjectionCannotRetargetANewerToggle(){Fixture f;QVERIFY(f.settle());f.entry("natpmp")->editBoolean(true);while(f.step(Queue::Domain)){}f.entry("natpmp")->editBoolean(false);QVERIFY(!f.entry("natpmp")->booleanValue());while(f.publish()){}QVERIFY(!f.entry("natpmp")->booleanValue());QVERIFY(f.settle());QVERIFY(!f.entry("natpmp")->booleanValue());QVERIFY(f.model->dirty());QCOMPARE(f.writes,0);f.model->save();QVERIFY(f.settle());QCOMPARE(f.writes,1);QVERIFY(!std::get<bool>(f.source.fields[size_t(Key::Natpmp)].committed));}
-    void rejectedSuccessorInputPreservesTheOriginalAdmittedLiteral(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("450");while(f.step(Queue::Domain)){}f.shared.reject_utility=true;QSignalSpy rejected{f.model.get(),&SettingsEditorModel::commandRejected};QSignalSpy projected{f.entry("maxmempool"),&SettingsEntryModel::changed};f.entry("maxmempool")->editText("900");QCOMPARE(rejected.count(),1);QCOMPARE(projected.count(),1);QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("450"));QVERIFY(f.settle());QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("450"));QCOMPARE(f.writes,0);}
+    void olderProjectionCannotRewriteTheSuccessorLiteralBeforeTheNextKey(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("4");while(f.step(Queue::Utility)){}QVERIFY(!f.gui.empty());f.entry("maxmempool")->editText("45");QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("45"));while(f.publish()){}QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("45"));f.entry("maxmempool")->editText(f.entry("maxmempool")->text()+QStringLiteral("0"));QVERIFY(f.settle());QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("450"));f.model->save();QVERIFY(f.settle());QCOMPARE(f.writes,1);QCOMPARE(std::get<int64_t>(f.source.fields[size_t(Key::Mempool)].committed),450);}
+    void olderToggleProjectionCannotRetargetANewerToggle(){Fixture f;QVERIFY(f.settle());f.entry("natpmp")->editBoolean(true);while(f.step(Queue::Utility)){}f.entry("natpmp")->editBoolean(false);QVERIFY(!f.entry("natpmp")->booleanValue());while(f.publish()){}QVERIFY(!f.entry("natpmp")->booleanValue());QVERIFY(f.settle());QVERIFY(!f.entry("natpmp")->booleanValue());QVERIFY(f.model->dirty());QCOMPARE(f.writes,0);f.model->save();QVERIFY(f.settle());QCOMPARE(f.writes,1);QVERIFY(!std::get<bool>(f.source.fields[size_t(Key::Natpmp)].committed));}
+    void rejectedSuccessorInputPreservesTheOriginalAdmittedLiteral(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("450");while(f.step(Queue::Utility)){}f.shared.reject_utility=true;QSignalSpy rejected{f.model.get(),&SettingsEditorModel::commandRejected};QSignalSpy projected{f.entry("maxmempool"),&SettingsEntryModel::changed};f.entry("maxmempool")->editText("900");QCOMPARE(rejected.count(),1);QCOMPARE(projected.count(),1);QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("450"));QVERIFY(f.settle());QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("450"));QCOMPARE(f.writes,0);}
     void typingAheadOfTheDomainKeepsEveryKeystroke(){
         // Each keystroke is one queued edit. Hold Utility while submitting
         // an entire entry to exercise admission of every keystroke.
@@ -191,7 +191,7 @@ private Q_SLOTS:
     void refusedHandoffOwnsAKnownNoWriteOutcomeWithoutRetry(){
         Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());
         f.model->save();f.domain();QVERIFY(f.step(Queue::Core));
-        f.shared.reject_core=true;QVERIFY(f.step(Queue::Domain));QVERIFY(f.settle());
+        f.shared.reject_core=true;QVERIFY(f.step(Queue::Utility));QVERIFY(f.settle());
         QCOMPARE(f.checks,1);QCOMPARE(f.writes,0);QVERIFY(f.model->lastSaveKnown());QVERIFY(!f.model->lastSavePersisted());
         QVERIFY(!f.model->busy());QVERIFY(f.model->dirty());QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("400"));
         f.model->recheck();QVERIFY(f.settle());QCOMPARE(f.writes,0);QCOMPARE(f.checks,1);
@@ -264,7 +264,7 @@ private Q_SLOTS:
         };
 
         {
-            SettingsModel options{node, args, [&](auto fn) { gui.push_back(std::move(fn)); }, &shared.executor()};
+            SettingsModel options{node, shared.executor(), args, [&](auto fn) { gui.push_back(std::move(fn)); }};
             const auto finish = qScopeGuard([&] { options.beginShutdown(); settle(); });
             QVERIFY(settle());
             auto* editor = options.createSettingsEditor();

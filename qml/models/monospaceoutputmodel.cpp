@@ -147,20 +147,16 @@ private:
     }
 };
 
-struct MonospaceOutputModel::SharedState : UiServices::Cleanup, std::enable_shared_from_this<SharedState> {
+struct MonospaceOutputModel::SharedState {
     struct UpdateRecord { quint64 generation{0}; quint64 base_version{0}; Diff diff{}; std::shared_ptr<const Rows> rows; bool truncated{false}; QString error; };
     struct CopyUpdate { quint64 generation; std::shared_ptr<const QString> text; };
     struct SearchUpdate { quint64 revision; std::shared_ptr<const Matches> matches; bool limited; bool reset; };
-    Services services;
     std::function<void()> notify;
-    // Retries every cleanup tracked by the services; runs on the GUI thread.
-    std::function<void()> retry_all;
     std::mutex mutex;
-    bool closed{false}, notice{false}, cleanup_scheduled{false};
+    bool closed{false}, notice{false};
     std::optional<UpdateRecord> update_record;
     std::optional<CopyUpdate> copy;
     std::optional<SearchUpdate> search;
-    QList<std::shared_ptr<const void>> disposed;
     void wake()
     {
         bool send;
@@ -176,8 +172,6 @@ struct MonospaceOutputModel::SharedState : UiServices::Cleanup, std::enable_shar
             if (update_record) old = std::move(*update_record);
             update_record = std::move(value);
         }
-        // Replaced unpublished values die on the background caller. Keep the
-        // closed value initialized independently of the optional slot state.
         old = {}; wake();
     }
     void publishSearch(SearchUpdate value)
@@ -190,29 +184,6 @@ struct MonospaceOutputModel::SharedState : UiServices::Cleanup, std::enable_shar
         std::optional<CopyUpdate> old;
         { std::lock_guard lock{mutex}; if (closed) return; old = std::exchange(copy, std::move(value)); }
         old.reset(); wake();
-    }
-    bool dispose(std::shared_ptr<const void> value)
-    {
-        if (!value) return true;
-        { std::lock_guard lock{mutex}; disposed.append(std::move(value)); }
-        return retry();
-    }
-    size_t pending() override { std::lock_guard lock{mutex}; return disposed.size() + size_t(cleanup_scheduled); }
-    bool retry() override
-    {
-        { std::lock_guard lock{mutex}; if (cleanup_scheduled || disposed.empty()) return true; cleanup_scheduled = true; }
-        const auto self = shared_from_this();
-        try {
-        if (services.dispose && services.dispose([self] {
-            QList<std::shared_ptr<const void>> values;
-            { std::lock_guard lock{self->mutex}; values.swap(self->disposed); }
-            values.clear();
-            { std::lock_guard lock{self->mutex}; self->cleanup_scheduled = false; }
-            self->wake();
-            if (self->services.post) try { self->services.post([retry_all = self->retry_all] { if (retry_all) retry_all(); }); } catch (...) {}
-        })) return true;
-        } catch (...) {}
-        std::lock_guard lock{mutex}; cleanup_scheduled = false; return false;
     }
 };
 
@@ -232,10 +203,10 @@ struct MonospaceOutputModel::Snapshot {
 
 struct MonospaceOutputModel::Search {
     std::atomic_bool cancelled{false};
-    quint64 revision;
+    quint64 revision{0};
     QString text;
     std::shared_ptr<const Rows> rows;
-    std::shared_ptr<Matches> matches{std::make_shared<Matches>()};
+    std::shared_ptr<Matches> matches;
     int row{0};
     bool reset{false}, limited{false};
 };
@@ -248,12 +219,7 @@ MonospaceOutputModel::MonospaceOutputModel(QObject* parent) : QAbstractListModel
     useCallbacks({});
 }
 
-MonospaceOutputModel::~MonospaceOutputModel()
-{
-    close();
-    // The services keep tracking a shared state with pending values after this model is gone.
-    if (m_shared) m_shared->retry();
-}
+MonospaceOutputModel::~MonospaceOutputModel() { close(); }
 
 void MonospaceOutputModel::setServices(UiServices* services)
 {
@@ -262,34 +228,26 @@ void MonospaceOutputModel::setServices(UiServices* services)
     connect(services, &UiServices::closed, this, &MonospaceOutputModel::close);
     Q_EMIT servicesChanged();
     if (services->isClosed()) close();
-    else useCallbacks(services->callbacks());
+    else useCallbacks(services->callbacks(), services->offGuiDelete());
 }
 
-void MonospaceOutputModel::useCallbacks(Services services)
+void MonospaceOutputModel::useCallbacks(Services services, execution::OffGuiDelete off_gui_delete)
 {
     if (m_shared) {
-        if (m_snapshot) { m_snapshot->cancelled = true; dispose(std::exchange(m_snapshot, {})); }
-        if (m_search) { m_search->cancelled = true; dispose(std::exchange(m_search, {})); }
-        dispose(std::exchange(m_rows, {})); dispose(std::exchange(m_matches, {}));
+        if (m_snapshot) { m_snapshot->cancelled = true; m_snapshot.reset(); }
+        if (m_search) { m_search->cancelled = true; m_search.reset(); }
+        m_rows.reset(); m_matches.reset();
         m_visible_start = 0; m_visible_count = 0; ++m_rows_version;
         std::optional<SharedState::UpdateRecord> update_record;
         std::optional<SharedState::SearchUpdate> result;
         std::optional<SharedState::CopyUpdate> copy;
         { std::lock_guard lock{m_shared->mutex}; m_shared->closed = true;
           update_record = std::exchange(m_shared->update_record, {}); result = std::exchange(m_shared->search, {}); copy = std::exchange(m_shared->copy, {}); }
-        if (update_record) dispose(std::move(update_record->rows));
-        if (result) dispose(std::move(result->matches));
-        if (copy) dispose(std::move(copy->text));
-        m_shared->retry();
     }
     m_services = std::move(services);
+    m_off_gui_delete = std::move(off_gui_delete);
     if (!m_services.post) m_services.post = guithread::QueuedPost();
     m_shared = std::make_shared<SharedState>();
-    m_shared->services = m_services;
-    if (m_display) {
-        m_shared->retry_all = [services = m_display] { if (services) services->retryCleanups(); };
-        m_display->track(m_shared);
-    }
     const QPointer<MonospaceOutputModel> observer{this};
     m_shared->notify = [post = m_services.post, observer] {
         const auto turn = [observer] { if (observer) observer->publish(); };
@@ -298,46 +256,18 @@ void MonospaceOutputModel::useCallbacks(Services services)
     refresh();
 }
 
-void MonospaceOutputModel::dispose(std::shared_ptr<const void> value)
-{
-    if (m_shared && !m_shared->dispose(std::move(value))) {
-        m_waiting_cleanup = true;
-        retryCleanup();
-    }
-}
-
-void MonospaceOutputModel::retryCleanup()
-{
-    if (m_closed || m_retry_scheduled) return;
-    m_retry_scheduled = true;
-    const QPointer<MonospaceOutputModel> observer{this};
-    const auto retry = [observer] {
-        if (!observer) return;
-        observer->m_retry_scheduled = false;
-        if (observer->m_shared->retry() && observer->m_shared->pending() <= 8) {
-            observer->m_waiting_cleanup = false;
-            observer->refresh();
-        } else observer->retryCleanup();
-    };
-    if (m_services.retry) m_services.retry(retry);
-    else QTimer::singleShot(1, this, retry);
-}
-
 void MonospaceOutputModel::close()
 {
     if (std::exchange(m_closed, true)) return;
     m_refresh_timer.stop();
-    if (m_snapshot) { m_snapshot->cancelled = true; dispose(std::exchange(m_snapshot, {})); }
-    if (m_search) { m_search->cancelled = true; dispose(std::exchange(m_search, {})); }
-    dispose(std::exchange(m_rows, {})); dispose(std::exchange(m_matches, {}));
+    if (m_snapshot) { m_snapshot->cancelled = true; m_snapshot.reset(); }
+    if (m_search) { m_search->cancelled = true; m_search.reset(); }
+    m_rows.reset(); m_matches.reset();
     m_visible_start = 0; m_visible_count = 0; ++m_rows_version;
     std::optional<SharedState::UpdateRecord> update_record;
     std::optional<SharedState::SearchUpdate> search_result;
     std::optional<SharedState::CopyUpdate> copy;
     { std::lock_guard lock{m_shared->mutex}; m_shared->closed = true; update_record = std::exchange(m_shared->update_record, {}); search_result = std::exchange(m_shared->search, {}); copy = std::exchange(m_shared->copy, {}); }
-    if (update_record) dispose(std::move(update_record->rows));
-    if (search_result) dispose(std::move(search_result->matches));
-    if (copy) dispose(std::move(copy->text));
     // Quiet boundary: no scene/model signals while the application stops accepting new requests.
 }
 
@@ -395,10 +325,10 @@ void MonospaceOutputModel::setActive(bool active)
     if (active) refresh();
     else {
         m_refresh_timer.stop();
-        if (m_snapshot) { m_snapshot->cancelled = true; dispose(std::exchange(m_snapshot, {})); }
-        if (m_search) { m_search->cancelled = true; dispose(std::exchange(m_search, {})); }
-        beginResetModel(); dispose(std::exchange(m_rows, {})); m_visible_start = 0; m_visible_count = 0; ++m_rows_version; endResetModel();
-        dispose(std::exchange(m_matches, {})); m_match_index = -1;
+        if (m_snapshot) { m_snapshot->cancelled = true; m_snapshot.reset(); }
+        if (m_search) { m_search->cancelled = true; m_search.reset(); }
+        beginResetModel(); m_rows.reset(); m_visible_start = 0; m_visible_count = 0; ++m_rows_version; endResetModel();
+        m_matches.reset(); m_match_index = -1;
         m_busy = m_search_busy = false;
         Q_EMIT countChanged(); Q_EMIT searchChanged(); Q_EMIT currentMatchChanged(); Q_EMIT changed();
     }
@@ -408,21 +338,16 @@ void MonospaceOutputModel::setActive(bool active)
 void MonospaceOutputModel::refresh()
 {
     if (!m_active || m_closed) return;
-    if (m_shared->pending() > 8 || m_waiting_cleanup) {
-        m_waiting_cleanup = true;
-        retryCleanup();
-        return;
-    }
     m_refresh_timer.start();
 }
 
 void MonospaceOutputModel::startCapture()
 {
     if (!m_active || m_closed) return;
-    if (m_shared->pending() > 8 || m_waiting_cleanup) { m_waiting_cleanup = true; retryCleanup(); return; }
-    if (!m_services.utility || !m_services.dispose) { m_error = tr("Output is temporarily unavailable."); m_busy = false; Q_EMIT changed(); return; }
-    if (m_snapshot) { m_snapshot->cancelled = true; dispose(std::exchange(m_snapshot, {})); }
-    auto snapshot = std::make_shared<Snapshot>();
+    if (!m_services.utility || !m_off_gui_delete) { m_error = tr("Output is temporarily unavailable."); m_busy = false; Q_EMIT changed(); return; }
+    if (m_snapshot) { m_snapshot->cancelled = true; m_snapshot.reset(); }
+    auto snapshot = execution::DeleteOffGui<Snapshot>(m_off_gui_delete, [] { return std::make_unique<Snapshot>(); });
+    if (!snapshot) { m_error = tr("Output is temporarily unavailable."); m_busy = false; Q_EMIT changed(); return; }
     snapshot->generation = ++m_generation; snapshot->source_revision = m_source_revision; snapshot->rich = m_rich;
     snapshot->base_version = m_rows_version;
     snapshot->previous = m_rows;
@@ -508,10 +433,15 @@ void MonospaceOutputModel::captureNext(const std::shared_ptr<Snapshot>& snapshot
             snapshot->previous.reset();
         }
         return final;
-    }, [shared_state, snapshot, observer, post = m_services.post](bool done) {
+    }, [shared_state, snapshot, observer, post = m_services.post, off_gui_delete = m_off_gui_delete](bool done) {
         if (snapshot->cancelled) { snapshot->previous.reset(); return; }
-        if (done) shared_state->publish({snapshot->generation, snapshot->base_version, snapshot->diff, std::make_shared<const Rows>(std::move(snapshot->rows)), snapshot->truncated, {}});
-        else {
+        if (done) {
+            auto rows = execution::DeleteOffGui<Rows>(off_gui_delete, [&] {
+                return std::make_unique<Rows>(std::move(snapshot->rows));
+            });
+            if (!rows) { shared_state->publish({snapshot->generation, 0, {}, {}, false, tr("Output could not be prepared.")}); return; }
+            shared_state->publish({snapshot->generation, snapshot->base_version, snapshot->diff, std::move(rows), snapshot->truncated, {}});
+        } else {
             const auto next = [observer, generation = snapshot->generation] {
                 if (observer && observer->m_snapshot && observer->m_snapshot->generation == generation)
                     observer->captureNext(observer->m_snapshot);
@@ -536,22 +466,13 @@ void MonospaceOutputModel::publish()
         else if (shared_state->search) result = std::exchange(shared_state->search, {});
         else copy = std::exchange(shared_state->copy, {});
     }
-    if (m_closed || !m_active) {
-        if (update_record) shared_state->dispose(std::move(update_record->rows));
-        if (result) shared_state->dispose(std::move(result->matches));
-        if (copy) shared_state->dispose(std::move(copy->text));
-        return;
-    }
+    if (m_closed || !m_active) return;
     const QPointer<MonospaceOutputModel> observer{this};
     if (update_record) {
-        if (update_record->generation != m_generation) dispose(std::move(update_record->rows));
-        else {
+        if (update_record->generation == m_generation) {
             m_busy = false; m_error = update_record->error; m_truncated = update_record->truncated;
             if (m_snapshot && m_snapshot->generation == update_record->generation) m_snapshot.reset();
             if (update_record->rows) {
-                // Appended output keeps the selection; trimmed rows end it.
-                // Decided before the rows change; the old rows are released
-                // here so their disposal stays off the GUI thread.
                 bool keep_selection{true}, shifted{false};
                 {
                     const auto previous = m_rows;
@@ -569,30 +490,29 @@ void MonospaceOutputModel::publish()
                 bool count_changed{true};
                 switch (diff.kind) {
                 case Diff::Kind::Unchanged:
-                    dispose(std::move(update_record->rows));
                     rows_changed = false;
                     count_changed = false;
                     break;
                 case Diff::Kind::Append:
                     beginInsertRows({}, diff.start, diff.start + diff.count - 1);
-                    if (!observer) { shared_state->dispose(std::move(update_record->rows)); return; }
-                    if (m_closed) { endInsertRows(); shared_state->dispose(std::move(update_record->rows)); return; }
-                    dispose(std::exchange(m_rows, std::move(update_record->rows)));
+                    if (!observer) return;
+                    if (m_closed) { endInsertRows(); return; }
+                    m_rows = std::move(update_record->rows);
                     m_visible_start = 0; m_visible_count = static_cast<int>(m_rows->size()); ++m_rows_version;
                     endInsertRows();
                     if (!observer || m_closed) return;
                     break;
                 case Diff::Kind::RemoveTail:
                     beginRemoveRows({}, diff.start, diff.start + diff.count - 1);
-                    if (!observer) { shared_state->dispose(std::move(update_record->rows)); return; }
-                    if (m_closed) { endRemoveRows(); shared_state->dispose(std::move(update_record->rows)); return; }
-                    dispose(std::exchange(m_rows, std::move(update_record->rows)));
+                    if (!observer) return;
+                    if (m_closed) { endRemoveRows(); return; }
+                    m_rows = std::move(update_record->rows);
                     m_visible_start = 0; m_visible_count = static_cast<int>(m_rows->size()); ++m_rows_version;
                     endRemoveRows();
                     if (!observer || m_closed) return;
                     break;
                 case Diff::Kind::ChangeRange:
-                    dispose(std::exchange(m_rows, std::move(update_record->rows)));
+                    m_rows = std::move(update_record->rows);
                     m_visible_start = 0; m_visible_count = static_cast<int>(m_rows->size()); ++m_rows_version;
                     count_changed = false;
                     Q_EMIT dataChanged(index(diff.start), index(diff.start + diff.count - 1));
@@ -601,23 +521,21 @@ void MonospaceOutputModel::publish()
                 case Diff::Kind::ShiftAppend: {
                     const int kept = m_visible_count - diff.count;
                     beginRemoveRows({}, 0, diff.count - 1);
-                    if (!observer) { shared_state->dispose(std::move(update_record->rows)); return; }
-                    if (m_closed) { endRemoveRows(); shared_state->dispose(std::move(update_record->rows)); return; }
+                    if (!observer) return;
+                    if (m_closed) { endRemoveRows(); return; }
                     m_visible_start = diff.count; m_visible_count = kept;
                     endRemoveRows();
-                    if (!observer || m_closed || !m_active || update_record->generation != m_generation) {
-                        shared_state->dispose(std::move(update_record->rows)); return;
-                    }
+                    if (!observer || m_closed || !m_active || update_record->generation != m_generation) return;
                     if (diff.extra > 0) {
                         beginInsertRows({}, kept, kept + diff.extra - 1);
-                        if (!observer) { shared_state->dispose(std::move(update_record->rows)); return; }
-                        if (m_closed) { endInsertRows(); shared_state->dispose(std::move(update_record->rows)); return; }
-                        dispose(std::exchange(m_rows, std::move(update_record->rows)));
+                        if (!observer) return;
+                        if (m_closed) { endInsertRows(); return; }
+                        m_rows = std::move(update_record->rows);
                         m_visible_start = 0; m_visible_count = static_cast<int>(m_rows->size()); ++m_rows_version;
                         endInsertRows();
                         if (!observer || m_closed) return;
                     } else {
-                        dispose(std::exchange(m_rows, std::move(update_record->rows)));
+                        m_rows = std::move(update_record->rows);
                         m_visible_start = 0; m_visible_count = static_cast<int>(m_rows->size()); ++m_rows_version;
                     }
                     break;
@@ -625,9 +543,9 @@ void MonospaceOutputModel::publish()
                 case Diff::Kind::EditAndAppend: {
                     const int old_n = m_visible_count;
                     beginInsertRows({}, old_n, old_n + diff.extra - 1);
-                    if (!observer) { shared_state->dispose(std::move(update_record->rows)); return; }
-                    if (m_closed) { endInsertRows(); shared_state->dispose(std::move(update_record->rows)); return; }
-                    dispose(std::exchange(m_rows, std::move(update_record->rows)));
+                    if (!observer) return;
+                    if (m_closed) { endInsertRows(); return; }
+                    m_rows = std::move(update_record->rows);
                     m_visible_start = 0; m_visible_count = static_cast<int>(m_rows->size()); ++m_rows_version;
                     endInsertRows();
                     if (!observer || m_closed || !m_active || update_record->generation != m_generation) return;
@@ -638,9 +556,9 @@ void MonospaceOutputModel::publish()
                 case Diff::Kind::EditAndRemoveTail: {
                     const int new_n = m_visible_count - diff.extra;
                     beginRemoveRows({}, new_n, m_visible_count - 1);
-                    if (!observer) { shared_state->dispose(std::move(update_record->rows)); return; }
-                    if (m_closed) { endRemoveRows(); shared_state->dispose(std::move(update_record->rows)); return; }
-                    dispose(std::exchange(m_rows, std::move(update_record->rows)));
+                    if (!observer) return;
+                    if (m_closed) { endRemoveRows(); return; }
+                    m_rows = std::move(update_record->rows);
                     m_visible_start = 0; m_visible_count = static_cast<int>(m_rows->size()); ++m_rows_version;
                     endRemoveRows();
                     if (!observer || m_closed || !m_active || update_record->generation != m_generation) return;
@@ -650,9 +568,9 @@ void MonospaceOutputModel::publish()
                 }
                 case Diff::Kind::Reset:
                     beginResetModel();
-                    if (!observer) { shared_state->dispose(std::move(update_record->rows)); return; }
-                    if (m_closed) { endResetModel(); shared_state->dispose(std::move(update_record->rows)); return; }
-                    dispose(std::exchange(m_rows, std::move(update_record->rows)));
+                    if (!observer) return;
+                    if (m_closed) { endResetModel(); return; }
+                    m_rows = std::move(update_record->rows);
                     m_visible_start = 0; m_visible_count = static_cast<int>(m_rows->size()); ++m_rows_version;
                     endResetModel();
                     if (!observer || m_closed) return;
@@ -676,9 +594,8 @@ void MonospaceOutputModel::publish()
         }
     }
     if (result) {
-        if (result->revision != m_search_revision) dispose(std::move(result->matches));
-        else {
-            dispose(std::exchange(m_matches, std::move(result->matches)));
+        if (result->revision == m_search_revision) {
+            m_matches = std::move(result->matches);
             m_search_busy = false; m_search_limited = result->limited;
             m_match_index = searchResultCount() == 0 ? -1 : result->reset || m_match_index < 0 ? 0 : std::min(m_match_index, searchResultCount() - 1);
             Q_EMIT searchChanged(); if (!observer || m_closed) return;
@@ -688,18 +605,14 @@ void MonospaceOutputModel::publish()
     if (copy) {
         const bool copied = copy->generation == m_generation && bool(copy->text) && QGuiApplication::clipboard();
         if (copied) QGuiApplication::clipboard()->setText(*copy->text);
-        // Clipboard signals may destroy the view. The local shared state still owns
-        // the cleanup transport, so this transfer needs no surviving QObject.
-        shared_state->dispose(std::move(copy->text));
+        copy.reset();
         if (!observer || m_closed) return;
         if (!copied) { m_error = tr("Output could not be copied."); Q_EMIT changed(); if (!observer || m_closed) return; }
         Q_EMIT copyFinished(copied); if (!observer || m_closed) return;
     }
-    shared_state->retry();
     bool remaining{false};
     { std::lock_guard lock{shared_state->mutex}; remaining = shared_state->update_record || shared_state->search || shared_state->copy; }
     if (remaining) shared_state->wake();
-    if (m_waiting_cleanup && shared_state->pending() <= 8) { m_waiting_cleanup = false; refresh(); }
 }
 
 void MonospaceOutputModel::setSearchText(const QString& text)
@@ -711,14 +624,16 @@ void MonospaceOutputModel::setSearchText(const QString& text)
 
 void MonospaceOutputModel::search(bool reset)
 {
-    if (m_search) { m_search->cancelled = true; dispose(std::exchange(m_search, {})); }
+    if (m_search) { m_search->cancelled = true; m_search.reset(); }
     ++m_search_revision;
     if (m_closed || !m_active || m_search_text.isEmpty() || !m_rows) {
-        dispose(std::exchange(m_matches, {})); m_match_index = -1; m_search_busy = m_search_limited = false;
+        m_matches.reset(); m_match_index = -1; m_search_busy = m_search_limited = false;
         Q_EMIT searchChanged(); Q_EMIT currentMatchChanged(); return;
     }
-    auto work = std::make_shared<Search>();
-    work->revision = m_search_revision; work->text = m_search_text; work->rows = m_rows; work->reset = reset;
+    auto work = execution::DeleteOffGui<Search>(m_off_gui_delete, [] { return std::make_unique<Search>(); });
+    auto matches = execution::DeleteOffGui<Matches>(m_off_gui_delete, [] { return std::make_unique<Matches>(); });
+    if (!work || !matches) { m_search_busy = false; m_search_limited = true; Q_EMIT searchChanged(); return; }
+    work->revision = m_search_revision; work->text = m_search_text; work->rows = m_rows; work->matches = std::move(matches); work->reset = reset;
     m_search = work; m_search_busy = true;
     stepSearch(work);
 }
@@ -757,14 +672,16 @@ void MonospaceOutputModel::copyAll()
     if (m_closed || !m_active || !m_rows) { Q_EMIT copyFinished(false); return; }
     const auto shared_state = m_shared;
     const auto generation = m_generation;
-    const auto submitted = SubmitOutput(m_services, [rows = m_rows] {
+    const auto submitted = SubmitOutput(m_services, [rows = m_rows, off_gui_delete = m_off_gui_delete] {
         QString text;
         for (int row = 0; row < rows->size(); ++row) {
             const auto& value = rows->at(row);
             if (row && !value.continuation) text += QLatin1Char('\n');
             text += value.plain;
         }
-        return std::make_shared<const QString>(std::move(text));
+        return execution::DeleteOffGui<QString>(off_gui_delete, [&] {
+            return std::make_unique<QString>(std::move(text));
+        });
     }, [shared_state, generation](std::shared_ptr<const QString> text) { shared_state->publishCopy({generation, std::move(text)}); },
     [shared_state, generation](std::exception_ptr) { shared_state->publishCopy({generation, {}}); });
     if (!submitted) Q_EMIT copyFinished(false);
@@ -828,7 +745,7 @@ void MonospaceOutputModel::copySelection()
     const auto shared_state = m_shared;
     const auto generation = m_generation;
     const int first = selectionStartRow(), last = selectionEndRow(), start = selectionStartPosition(), end = selectionEndPosition();
-    const auto submitted = SubmitOutput(m_services, [rows = m_rows, first, last, start, end] {
+    const auto submitted = SubmitOutput(m_services, [rows = m_rows, first, last, start, end, off_gui_delete = m_off_gui_delete] {
         QString text;
         for (int row = first; row <= last && row < rows->size(); ++row) {
             const auto& value = rows->at(row);
@@ -837,7 +754,9 @@ void MonospaceOutputModel::copySelection()
             const int to = row == last ? end : value.plain.size();
             text += value.plain.mid(from, std::max(0, to - from));
         }
-        return std::make_shared<const QString>(std::move(text));
+        return execution::DeleteOffGui<QString>(off_gui_delete, [&] {
+            return std::make_unique<QString>(std::move(text));
+        });
     }, [shared_state, generation](std::shared_ptr<const QString> text) { shared_state->publishCopy({generation, std::move(text)}); },
     [shared_state, generation](std::exception_ptr) { shared_state->publishCopy({generation, {}}); });
     if (!submitted) Q_EMIT copyFinished(false);

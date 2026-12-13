@@ -140,10 +140,13 @@ bool SnapshotPreparation::Newest::operator()(const std::pair<QDateTime, int64_t>
 }
 
 SnapshotPreparation::SnapshotPreparation(walletopening::Opening opening, const SharedRecords& records,
-                                         const std::map<QString, QString>& labels, size_t malformed)
+                                         const std::map<QString, QString>& labels, size_t malformed,
+                                         execution::OffGuiDelete reserve)
     : m_source(records), m_labels(labels), m_next(records.begin()), m_next_label(labels.begin()),
-      m_snapshot(std::make_shared<Snapshot>())
+      m_snapshot(reserve ? execution::DeleteOffGui<Snapshot>(reserve, [] { return std::make_unique<Snapshot>(); })
+                         : std::make_shared<Snapshot>())
 {
+    if (!m_snapshot) throw std::runtime_error("Receive request snapshot deletion is unavailable");
     m_snapshot->opening = std::move(opening);
     m_snapshot->malformed = malformed;
     // One allocation, no full-history pointer copies on vector growth.

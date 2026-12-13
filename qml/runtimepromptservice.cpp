@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/runtimepromptservice.h>
 #include <qml/executor.h>
-#include <qml/retainedsnapshot.h>
+#include <qml/offguideleter.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -124,11 +124,12 @@ Service::Service(Queues queues, std::function<void()> changed,
                  std::function<void()> drained, Limits limits)
     :m_update(std::make_shared<UpdateRecord>())
 {
-    if (!queues.utility || !queues.dispose)
+    if (!queues.utility || !queues.off_gui_delete)
         throw std::invalid_argument{"Missing runtime prompt execution"};
-    m_owner = execution::RetainSnapshot<Impl>(queues.dispose, [&] {
+    m_owner = execution::DeleteOffGui<Impl>(queues.off_gui_delete, [&] {
         return std::make_unique<Impl>(m_update, std::move(changed), std::move(drained), limits, std::move(queues.utility));
     });
+    if (!m_owner) throw std::runtime_error{"Runtime prompt off-GUI deletion is unavailable"};
     m_state = m_owner;
 }
 Service::~Service(){close();}

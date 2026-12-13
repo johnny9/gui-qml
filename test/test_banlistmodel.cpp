@@ -12,6 +12,7 @@
 #include <test/mocks/mocknode.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/nativelistqueues.h>
+#include <test/mocks/testexecutor.h>
 #include <QPersistentModelIndex>
 #include <QThread>
 #include <atomic>
@@ -26,6 +27,10 @@
 #include <utility>
 
 namespace {
+struct TestBanListModel : private testutil::OwnedExecutor, public BanListModel {
+    explicit TestBanListModel(interfaces::Node& node, QObject* parent = nullptr, bool backend_ready = true)
+        : BanListModel(node, parent, backend_ready, {}, NativeListQueues(executor)) {}
+};
 CSubNet ParseSubnet(const std::string& subnet)
 {
     CSubNet parsed = LookupSubNet(subnet);
@@ -72,7 +77,7 @@ void BanListModelTests::localizedBanExpiryUsesTheLocaleTimeConvention()
     MockNode node; const auto drain = DrainExecutorsBeforeNativeOwnerDestruction();
     const auto timestamp = QDateTime(QDate{2026, 11, 15}, QTime{18, 30}).toSecsSinceEpoch();
     node.get_banned_fn = [&](banmap_t& result) { result = {{ParseSubnet("10.0.0.0/8"), MakeBanEntry(timestamp)}}; return true; };
-    BanListModel model{node, nullptr}; model.refresh(); QTRY_COMPARE(model.rowCount(), 1);
+    TestBanListModel model{node, nullptr}; model.refresh(); QTRY_COMPARE(model.rowCount(), 1);
     const auto expected = locale.toString(QDateTime::fromSecsSinceEpoch(timestamp), QLocale::ShortFormat);
     QCOMPARE(model.index(0).data(int(BanListModel::BanRoles::BanUntilRole)).toString(), expected);
     QCOMPARE(node.calls.getBanned.load(), 1);
@@ -93,7 +98,7 @@ void BanListModelTests::refreshPopulatesRolesAndRows()
         return true;
     };
 
-    BanListModel model{node, nullptr};
+    TestBanListModel model{node, nullptr};
     QSignalSpy count_spy(&model, &BanListModel::countChanged);
 
     model.refresh();
@@ -139,7 +144,7 @@ void BanListModelTests::unbanAtTargetsSelectedSubnet()
         return true;
     };
 
-    BanListModel model{node, nullptr};
+    TestBanListModel model{node, nullptr};
     model.refresh();
     QTRY_VERIFY(model.count() > 0);
 
@@ -169,7 +174,7 @@ void BanListModelTests::unbanOutcomeReportsNodeRejection()
         return true;
     };
 
-    BanListModel model{node, nullptr};
+    TestBanListModel model{node, nullptr};
     model.refresh();
     QTRY_VERIFY(model.count() > 0);
 
@@ -194,7 +199,7 @@ void BanListModelTests::unbanAtIgnoresInvalidRows()
         return true;
     };
 
-    BanListModel model{node, nullptr};
+    TestBanListModel model{node, nullptr};
     model.refresh();
     QTRY_VERIFY(model.count() > 0);
 
@@ -222,7 +227,7 @@ void BanListModelTests::expiredBanDisappearsOnRefreshAndStaleUnban()
         return banned.erase(value) > 0;
     };
 
-    BanListModel model{node, nullptr};
+    TestBanListModel model{node, nullptr};
     model.refresh();
     QTRY_COMPARE(model.count(), 2);
 
@@ -309,7 +314,7 @@ void BanListModelTests::realThreadReadsNeverRunOnGui()
     const auto* gui=QThread::currentThread();std::atomic<bool> off_gui{false};
     node.get_banned_fn=[&](auto& result){off_gui=QThread::currentThread()!=gui;
         result={{ParseSubnet("10.0.0.0/8"),MakeBanEntry(1'900'000'000)}};return true;};
-    BanListModel model{node,nullptr};model.refresh();QTRY_COMPARE(model.count(),1);QVERIFY(off_gui.load());
+    TestBanListModel model{node,nullptr};model.refresh();QTRY_COMPARE(model.count(),1);QVERIFY(off_gui.load());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

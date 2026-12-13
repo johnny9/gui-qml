@@ -10,7 +10,7 @@
 #include <qml/wallettransaction.h>
 #include <stdexcept>
 #include <qml/walletprepare.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/guithread.h>
 #include <qml/psbtwork.h>
 #include <qml/paymentimportreview.h>
@@ -331,7 +331,7 @@ WalletModel::WalletModel(SharedWallet wallet, interfaces::Node* node,
     initializeOpening(std::move(wallet));
     const QPointer<WalletModel> status_observer{this};
     using PaymentOwners = std::pair<std::shared_ptr<walletpayments::Reader>, std::shared_ptr<walletrequests::Store>>;
-    auto owners = walletopening::RetainValues<PaymentOwners>(m_opening, [] { return std::make_unique<PaymentOwners>(); });
+    auto owners = walletopening::DeleteOffGui<PaymentOwners>(m_opening, [] { return std::make_unique<PaymentOwners>(); });
     if (owners) {
         m_payment_cleanup = owners;
         m_payments = std::make_shared<walletpayments::Reader>(m_opening,
@@ -348,7 +348,6 @@ WalletModel::WalletModel(SharedWallet wallet, interfaces::Node* node,
         ReceivedPaymentsModel::Callbacks payment_callbacks;
         payment_callbacks.opening = m_opening->identity();
         payment_callbacks.take = [weak_reader] { const auto reader = weak_reader.lock(); return reader ? reader->take() : std::optional<walletpayments::Update>{}; };
-        payment_callbacks.dispose = [weak_reader](auto snapshot) { if (const auto reader = weak_reader.lock()) reader->dispose(std::move(snapshot)); };
         payment_callbacks.current = [weak_reader] { const auto reader = weak_reader.lock(); return reader && reader->settled(); };
         payment_callbacks.nativeRevision = [weak_opening] { const auto opening = weak_opening.lock(); return opening ? opening->transactionRevision() : uint64_t{0}; };
         payment_callbacks.poll = [weak_reader] { if (const auto reader = weak_reader.lock()) reader->poll(); };
@@ -702,7 +701,7 @@ void WalletModel::initializeBackend(bool detached)
 {
     m_notification_bridge = guithread::MakeGuiObject();
     m_native_drain = std::make_shared<NativeDrain>();
-    std::shared_ptr<execution::ValueCleanupQueue> values;
+    std::shared_ptr<execution::OffGuiDeleter> values;
     if (!m_services.core) {
         m_standalone_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
         auto& executor = *m_standalone_executor;
@@ -712,8 +711,8 @@ void WalletModel::initializeBackend(bool detached)
         m_services.native_cleanup = std::make_shared<execution::SerialQueue>(
             executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
         if (detached) {
-            values = std::make_shared<execution::ValueCleanupQueue>(m_services.cleanup);
-            m_psbt_fee_services.value_cleanup = [values](auto cleanup) { return values->hold(std::move(cleanup)); };
+            values = std::make_shared<execution::OffGuiDeleter>(m_services.cleanup);
+            m_psbt_fee_services.off_gui_delete = values->reserve();
         }
     }
     if (!m_services.shutdown && m_services.core && m_services.outcomes) {
@@ -799,7 +798,7 @@ void WalletModel::close()
     if (m_file_export_operation) m_file_export_operation->dispose();
     if (m_flow_details) m_flow_details->close();
     ++m_flow_revision;
-    m_current_flow.clear(); m_flow_lifetime.reset(); m_flow_document.reset(); m_flow_proof.reset(); m_flow_transaction.reset();
+    m_current_flow.clear(); m_flow_document.reset(); m_flow_proof.reset(); m_flow_transaction.reset();
     { std::lock_guard lock{m_send_limits_input->mutex}; m_send_limits_input->selected.reset(); m_send_limits_input->draft.reset(); }
     {
         std::lock_guard lock{m_flow_input->mutex};
@@ -860,7 +859,7 @@ void WalletModel::beginShutdown(bool remove_wallet)
     invalidateFeeRead(true);
     if (m_request_store) {
         m_request_store->close();
-        m_request_store->dispose(m_receive_requests->releaseSnapshot());
+        (void)m_receive_requests->releaseSnapshot();
     }
     if (m_payments) {
         m_payments->close();
@@ -945,10 +944,10 @@ void WalletModel::initializeFeeEstimator()
             post([gate, callback = std::move(callback)] { if (!gate->load()) callback(); });
         };
     }
-    auto submit_flow = m_opening ? m_opening->statusPost(execution::Queue::Domain) : nullptr;
-    execution::ValueCleanup hold_flow;
+    auto submit_flow = m_opening ? m_opening->statusPost(execution::Queue::Utility) : nullptr;
+    execution::OffGuiDelete hold_flow;
     if (submit_flow) {
-        hold_flow = [opening = m_opening](auto cleanup) { return opening->holdValues(std::move(cleanup)); };
+        hold_flow = [opening = m_opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
     }
     m_flow_details->setServices(m_fee_read_services.post, std::move(submit_flow), std::move(hold_flow));
     if (!m_fee_read_services.read) {
@@ -976,14 +975,14 @@ void WalletModel::initializeFeeEstimator()
             return result;
         };
     }
-    auto policy_post = m_opening ? m_opening->statusPost(execution::Queue::Domain) : nullptr;
+    auto policy_post = m_opening ? m_opening->statusPost(execution::Queue::Utility) : nullptr;
     if (!m_opening) {
         policy_post = [outcomes = m_services.outcomes](std::shared_ptr<execution::Task> task) {
             const bool accepted = outcomes->post([task = std::move(task)] {
                 task->execute();
                 task->deliver();
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
     }
     m_fees->setServices(m_fee_read_services.post, std::move(policy_post));
@@ -1079,9 +1078,9 @@ void WalletModel::initializePsbtFeeReader()
     m_imported_psbt_model->setFeeServices(m_psbt_fee_services);
 }
 
-void WalletModel::setPsbtValueCleanup(execution::ValueCleanup cleanup)
+void WalletModel::setPsbtOffGuiDelete(execution::OffGuiDelete reserve)
 {
-    m_psbt_fee_services.value_cleanup = std::move(cleanup);
+    m_psbt_fee_services.off_gui_delete = std::move(reserve);
     m_imported_psbt_model->setFeeServices(m_psbt_fee_services);
 }
 
@@ -1595,7 +1594,7 @@ BackupFileOperation* WalletModel::startBackup(const QString& path, QString& why,
                            guard = services.guard, custom_write = bool(services.write), kind](backup::Services::Work work) {
             const auto opening = weak.lock();
             const auto action = opening ? opening->startAction() : nullptr;
-            if (!action) return execution::SubmitResult{{}, execution::Rejection::Closed};
+            if (!action) return execution::SubmitResult{execution::Rejection::Closed};
             return opening->perform(action, [work = std::move(work), guard, custom_write, kind](interfaces::Wallet& wallet) {
                 if (custom_write) {
                     work({});
@@ -1763,8 +1762,7 @@ void WalletModel::publishRequestHistory()
     Q_EMIT receiveRequestRefreshPendingChanged();
     if (!observer || m_stopping) return;
     if (!update->snapshot) return;
-    const auto store = m_request_store;
-    store->dispose(m_receive_requests->setSnapshot(std::move(update->snapshot)));
+    (void)m_receive_requests->setSnapshot(std::move(update->snapshot));
     if (!observer || m_stopping) return;
     Q_EMIT receiveRequestRefreshPendingChanged();
     if (!observer || m_stopping) return;
@@ -1797,14 +1795,14 @@ TextEditorModel* WalletModel::editAddressLabel(const QString& address, QObject* 
     TextEditorModel::Callbacks callbacks;
     callbacks.post = m_fee_read_services.post;
     callbacks.postWork = [utility = m_opening->utilityQueue()](auto work) { return utility->post(std::move(work)); };
-    callbacks.value_cleanup = [weak = std::weak_ptr<walletopening::Session>{m_opening}](auto cleanup) -> std::shared_ptr<void> {
+    callbacks.off_gui_delete = [weak = std::weak_ptr<walletopening::Session>{m_opening}](auto cleanup) -> std::shared_ptr<void> {
         const auto opening = weak.lock();
-        return opening ? opening->holdValues(std::move(cleanup)) : nullptr;
+        return opening ? opening->holdDeletion(std::move(cleanup)) : nullptr;
     };
     callbacks.validate = [](const QString& value) { return value.size() <= 16384; };
     callbacks.read = [weak = std::weak_ptr<walletopening::Session>{m_opening}, address](auto done) {
         const auto opening = weak.lock();
-        if (!opening) return execution::SubmitResult{{}, execution::Rejection::Closed};
+        if (!opening) return execution::SubmitResult{execution::Rejection::Closed};
         return opening->read([address](interfaces::Wallet& wallet) {
             TextEditorModel::Read result;
             const auto destination = DecodeDestination(address.toStdString());
@@ -1841,7 +1839,7 @@ TextEditorModel* WalletModel::editAddressLabel(const QString& address, QObject* 
             if (!outcome->label_saved && outcome->current_label) value.current = TextEditorModel::Read{*outcome->current_label, {}};
             done(std::move(value));
         }, action);
-        return execution::SubmitResult{{}, submit_result.rejection};
+        return execution::SubmitResult{submit_result.rejection};
         };
     };
     // The read-only callback cannot infer an unknown write's durability from a
@@ -2394,9 +2392,9 @@ void WalletModel::startPreparation(transactionattempt::Result submit_result,
             post([observer] { if (observer) observer->publishPreparation(); });
         });
     auto native_owner = std::make_shared<std::shared_ptr<execution::AsyncCommand<walletprepare::Result>>>(operation);
-    auto hold = opening->holdValues([native_owner] { native_owner->reset(); });
+    auto hold = opening->holdDeletion([native_owner] { native_owner->reset(); });
     if (!unchanged()) return;
-    auto output = walletopening::RetainValues<walletprepare::Result>(opening, [] { return std::make_unique<walletprepare::Result>(); });
+    auto output = walletopening::DeleteOffGui<walletprepare::Result>(opening, [] { return std::make_unique<walletprepare::Result>(); });
     if (!unchanged()) return;
     if (!hold || !output) {
         reject(transactionattempt::Phase::Failed, tr("Transaction review is unavailable."));
@@ -2582,7 +2580,7 @@ quint64 WalletModel::approveExternalSignerTransaction()
     observer->m_approval_local_pending = true;
     observer->m_approval_started = false;
 
-    const auto retained_request = walletopening::RetainValues<walletsigning::Request>(opening,
+    const auto retained_request = walletopening::DeleteOffGui<walletsigning::Request>(opening,
         [&request] { return std::make_unique<walletsigning::Request>(request); });
     if (!owns()) return request_id;
     if (!owns_view()) {
@@ -2720,7 +2718,7 @@ WalletModel::SentLabelCapture WalletModel::captureSentRecipientLabels(const std:
     capture.observer = this; capture.token = std::make_shared<const int>(0);
     capture.labels = std::make_shared<QMap<QString, QString>>();
     if (!m_current_transaction->recipientLabels().isEmpty()) {
-        auto held = m_opening->holdValues([labels = capture.labels] { labels->clear(); });
+        auto held = m_opening->holdDeletion([labels = capture.labels] { labels->clear(); });
         if (!held) return capture;
         capture.label_lifetime = std::move(held);
         *capture.labels = m_current_transaction->recipientLabels();
@@ -2784,9 +2782,9 @@ std::shared_ptr<const paymentimport::TargetCallbacks> WalletModel::importTarget(
     psbtwork::Context context{m_psbt_fee_services.lookup, psbtwork::NodeBroadcast(m_node)};
     context.policy = m_psbt_fee_services.policy;
     paymentimport::ReviewServices services;
-    services.observe = opening->statusPost(execution::Queue::Domain);
+    services.observe = opening->statusPost(execution::Queue::Utility);
     services.dispose = [opening](auto work) { return opening->cleanupValues(std::move(work)); };
-    services.hold = [opening](auto cleanup) { return opening->holdValues(std::move(cleanup)); };
+    services.hold = [opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
     services.view = view;
     services.current = [opening, current] { return current->load() && opening->available(); };
     services.prepare = [opening, context, unit](auto source, auto done, auto failed) {
@@ -2884,11 +2882,11 @@ std::shared_ptr<FileExportRequest> WalletModel::preparePsbtFileExport(
     };
     const auto action_slot = std::make_shared<PsbtExportActionSlot>();
     if (opening) {
-        services.value_cleanup = [opening](auto dispose) { return opening->holdValues(std::move(dispose)); };
+        services.off_gui_delete = [opening](auto dispose) { return opening->holdDeletion(std::move(dispose)); };
         services.submit = [weak = std::weak_ptr<walletopening::Session>{opening}, action_slot](backup::Services::Work work) {
             const auto session = weak.lock();
             const auto action = action_slot->get();
-            if (!session || !action) return execution::SubmitResult{{}, execution::Rejection::Closed};
+            if (!session || !action) return execution::SubmitResult{execution::Rejection::Closed};
             return session->planAction(action, [work = std::move(work)] { work({}); });
         };
     }
@@ -2917,7 +2915,7 @@ std::shared_ptr<FileExportRequest> WalletModel::preparePsbtFileExport(
     auto* export_operation = new FileExportOperation(path, std::move(services));
     if (!observer) { delete export_operation; return {}; }
     if (opening) {
-        action_slot->retained = walletopening::RetainValues<std::shared_ptr<const walletopening::Session::Action>>(
+        action_slot->retained = walletopening::DeleteOffGui<std::shared_ptr<const walletopening::Session::Action>>(
             opening, [] { return std::make_unique<std::shared_ptr<const walletopening::Session::Action>>(); });
         if (!action_slot->retained || !observer || !opening->available()) { delete export_operation; return {}; }
         *action_slot->retained = opening->startAction();
@@ -3036,9 +3034,9 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
     const auto opening = m_opening;
     const auto core = m_psbt_fee_services.core;
     const auto utility = m_psbt_fee_services.utility;
-    const auto detached_cleanup = !opening && core && utility ? m_psbt_fee_services.value_cleanup : nullptr;
-    const execution::ValueCleanup reserve_value = [opening, detached_cleanup](auto cleanup) {
-        if (opening) return opening->holdValues(std::move(cleanup));
+    const auto detached_cleanup = !opening && core && utility ? m_psbt_fee_services.off_gui_delete : nullptr;
+    const execution::OffGuiDelete reserve_value = [opening, detached_cleanup](auto cleanup) {
+        if (opening) return opening->holdDeletion(std::move(cleanup));
         return detached_cleanup ? detached_cleanup(std::move(cleanup)) : std::shared_ptr<void>{};
     };
     const auto post = guithread::ReliablePost(m_fee_read_services.post);
@@ -3145,12 +3143,12 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
     std::shared_ptr<CTransactionRef> transaction_owner;
     if (kind == PsbtActionKind::Broadcast) {
         const auto factory = [] { return std::make_unique<CTransactionRef>(); };
-        transaction_owner = execution::RetainValues<CTransactionRef>(reserve_value, factory);
+        transaction_owner = execution::DeleteOffGui<CTransactionRef>(reserve_value, factory);
         if (!owns_pending()) { rejected({}); return id; }
         if (!transaction_owner) { rejected(tr("The PSBT transaction result is not available.")); return id; }
     }
     const auto output_factory = [] { return std::make_unique<PsbtActionValue>(); };
-    auto output = execution::RetainValues<PsbtActionValue>(reserve_value, output_factory);
+    auto output = execution::DeleteOffGui<PsbtActionValue>(reserve_value, output_factory);
     if (!owns_pending()) { rejected({}); return id; }
     if (!output) { rejected(tr("The PSBT result is not available.")); return id; }
     m_psbt_action = operation; m_psbt_action_hold = std::move(hold);
@@ -3199,7 +3197,7 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
         if (value.export_document) value.export_document = std::shared_ptr<const PartiallySignedTransaction>{output, value.export_document.get()};
         return value;
     };
-    execution::SubmitResult submit_result{{}, execution::Rejection::Closed};
+    execution::SubmitResult submit_result{execution::Rejection::Closed};
     if (opening) {
         const bool read_only = kind == PsbtActionKind::Import || kind == PsbtActionKind::Recheck;
         const auto action = read_only ? nullptr : opening->startAction();
@@ -3226,7 +3224,7 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
                         failed(std::current_exception());
                     }
                 });
-                return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+                return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
             });
         } else if (read_only) submit_result = operation->startWith([opening, work](auto done, auto failed) {
             return opening->read([work](interfaces::Wallet& wallet) { return work(&wallet); }, std::move(done), std::move(failed), execution::WorkClass::Read);
@@ -3243,7 +3241,7 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
                 const auto deliver = [task] { task->deliver(); };
                 if (queue == utility || !utility->post(deliver)) deliver();
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         });
     }
     if (submit_result) abandon_unaccepted_export.dismiss();
@@ -3430,10 +3428,8 @@ void WalletModel::publishFlowDetails()
     if (!updatesAllowed()) return;
     if (!m_flow_details) return;
     if (!available() || !m_current_transaction || m_current_flow.isEmpty()) { m_flow_details->clearSource(); return; }
-    auto anchor = std::make_shared<std::pair<std::shared_ptr<const void>, std::shared_ptr<const void>>>(
-        m_flow_lifetime, m_current_transaction->retainedValues());
     m_flow_details->publishSource(m_current_flow, m_current_transaction->reviewedRecipients(),
-        m_current_transaction, m_flow_revision, std::move(anchor), m_flow_unit);
+        m_current_transaction, m_flow_revision, m_current_transaction->retainedValues(), m_flow_unit);
 }
 
 void WalletModel::useCurrentFlow(QVariantMap flow)
@@ -3445,7 +3441,6 @@ void WalletModel::useCurrentFlow(QVariantMap flow)
     m_flow_unit = m_display_unit;
     m_current_flow = std::move(flow);
     ++m_flow_revision;
-    m_flow_lifetime = m_current_transaction ? m_current_transaction->retainedValues() : nullptr;
     { std::lock_guard lock{m_flow_input->mutex}; ++m_flow_input->revision; }
     const QPointer<WalletModel> observer{this};
     publishFlowDetails();
@@ -3495,14 +3490,8 @@ void WalletModel::requestCurrentFlow()
                     auto wallet = opening->borrow();
                     if (!wallet) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
                     result.flow = psbtwork::CollectReviewFlow(*wallet, transaction, document, proof, recipients, unit, notes);
-                    auto retained = walletopening::RetainValues<QVariantMap>(opening, [&] {
-                        return std::make_unique<QVariantMap>(result.flow);
-                    });
-                    if (!retained) throw std::runtime_error{"Transaction flow cleanup is unavailable"};
-                    result.lifetime = std::move(retained);
                 } catch (...) {
-                    result.flow.clear(); // Rejected ownership closes the full Native value here.
-                    result.lifetime.reset();
+                    result.flow.clear();
                     result.error = tr("The transaction flow could not be refreshed.");
                 }
                 return result;
@@ -3528,7 +3517,6 @@ void WalletModel::publishCurrentFlow()
     }
     m_current_flow = result->snapshot ? result->snapshot->flow : QVariantMap{};
     ++m_flow_revision;
-    m_flow_lifetime = result->snapshot ? result->snapshot->lifetime : nullptr;
     const QPointer<WalletModel> observer{this};
     publishFlowDetails();
     if (!observer || !available()) return;

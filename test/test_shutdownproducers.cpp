@@ -21,6 +21,8 @@
 #include <test/mocks/mocknode.h>
 #include <test/mocks/manualnodeobservations.h>
 #include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/nativelistqueues.h>
+#include <test/mocks/testexecutor.h>
 #include <util/translation.h>
 
 #include <QFile>
@@ -97,58 +99,56 @@ class ShutdownProducersTests : public QObject
         QVERIFY(cleaned);
     }
 
-    struct WorkerCleanup {
-        std::atomic_bool armed{false}, finished{false};
+    struct DeferredCleanup {
+        std::atomic_bool finished{false};
         QSemaphore entered, release;
-
-        static void arm(const std::shared_ptr<WorkerCleanup>& cleanup)
-        {
-            struct WorkerExit {
-                std::shared_ptr<WorkerCleanup> cleanup;
-                ~WorkerExit()
-                {
-                    cleanup->entered.release();
-                    cleanup->release.acquire();
-                    cleanup->finished = true;
-                }
-            };
-            thread_local const WorkerExit exit{cleanup}; // NOLINT(bitcoin-nontrivial-threadlocal): Tests thread exit.
-            cleanup->armed = true;
-        }
     };
 
     template <typename Model>
-    void checkWorkerCleanup(std::unique_ptr<Model>& model, void (Model::*stop)(), void (Model::*drain_signal)(),
-                            const std::shared_ptr<WorkerCleanup>& cleanup, bool destroy_owner)
+    void checkWorkerCleanup(execution::Executor& executor, std::unique_ptr<Model>& model,
+                            void (Model::*stop)(), void (Model::*drain_signal)(),
+                            const std::shared_ptr<DeferredCleanup>& cleanup, bool destroy_owner,
+                            std::function<void()> on_stop = {})
     {
-        auto unblock = qScopeGuard([cleanup] { cleanup->release.release(); });
+        std::atomic_bool joining{false}, joined{false};
+        std::thread joiner;
+        auto unblock = qScopeGuard([cleanup, &joiner] {
+            cleanup->release.release();
+            if (joiner.joinable()) joiner.join();
+        });
         QSignalSpy drained(model.get(), drain_signal);
         QVERIFY(drained.isValid());
-        QTRY_VERIFY(cleanup->armed.load());
+        if (on_stop) on_stop();
         (model.get()->*stop)();
         QTRY_VERIFY(cleanup->entered.available() > 0);
         QCOMPARE(drained.size(), 0);
         QVERIFY(!cleanup->finished);
 
-        bool joined{false}, gui_progress{false};
-        QObject receiver;
         if (destroy_owner) {
             model.reset();
-            WaitForThreadJoins(&receiver, [&] { joined = true; });
-            QCoreApplication::sendPostedEvents(&receiver, QEvent::MetaCall);
+            joiner = std::thread([&] {
+                joining = true;
+                executor.stopAndJoin();
+                joined = true;
+            });
+            QTRY_VERIFY(joining);
             QVERIFY(!joined);
         }
-        QTimer::singleShot(0, &receiver, [&] { gui_progress = true; });
+        bool gui_progress{false};
+        QTimer::singleShot(0, this, [&] { gui_progress = true; });
         QTRY_VERIFY(gui_progress);
         QCOMPARE(drained.size(), 0);
 
         cleanup->release.release();
-        unblock.dismiss();
         if (destroy_owner) {
             QTRY_VERIFY(joined);
+            if (joiner.joinable()) joiner.join();
         } else {
             QTRY_COMPARE(drained.size(), 1);
+            model.reset();
+            executor.stopAndJoin();
         }
+        unblock.dismiss();
         QVERIFY(cleanup->finished);
     }
 
@@ -162,29 +162,39 @@ class ShutdownProducersTests : public QObject
             QVERIFY(file.open(QIODevice::WriteOnly));
             QVERIFY(file.write("2026-06-19T10:00:00Z readiness\n") > 0);
         }
-        const auto cleanup = std::make_shared<WorkerCleanup>();
+        execution::Executor executor{execution::Executor::Config{}};
+        const auto cleanup = std::make_shared<DeferredCleanup>();
+        const auto armed = std::make_shared<std::atomic_bool>(false);
         auto* const gui_thread = QThread::currentThread();
-        auto log = std::make_unique<DebugLogModel>(fs::PathFromString(path.toStdString()), true,
-            [cleanup, gui_thread, post = guithread::QueuedPost()](auto callback) {
-                if (QThread::currentThread() != gui_thread) WorkerCleanup::arm(cleanup);
+        auto log = std::make_unique<DebugLogModel>(fs::PathFromString(path.toStdString()), true, executor,
+            [cleanup, armed, gui_thread, post = guithread::QueuedPost()](auto callback) {
+                if (QThread::currentThread() != gui_thread && !armed->exchange(true)) {
+                    cleanup->entered.release();
+                    cleanup->release.acquire();
+                    cleanup->finished = true;
+                }
                 post(std::move(callback));
             });
         log->setActive(true);
-        checkWorkerCleanup(log, &DebugLogModel::stop, &DebugLogModel::drained, cleanup, destroy_owner);
+        QTRY_VERIFY(cleanup->entered.available() > 0);
+        checkWorkerCleanup(executor, log, &DebugLogModel::stop, &DebugLogModel::drained, cleanup, destroy_owner);
     }
 
     void rpcQueueJoinsIncludeDeferredCleanup(bool destroy_owner)
     {
         MockNode node;
-        const auto drain_native_owner = DrainExecutorsBeforeNativeOwnerDestruction();
-        const auto cleanup = std::make_shared<WorkerCleanup>();
+        execution::Executor executor{execution::Executor::Config{}};
+        const auto cleanup = std::make_shared<DeferredCleanup>();
         node.execute_rpc_fn = [cleanup](const auto&, const auto&, const auto&) {
-            WorkerCleanup::arm(cleanup);
+            cleanup->entered.release();
+            cleanup->release.acquire();
+            cleanup->finished = true;
             return UniValue{7};
         };
-        auto console = std::make_unique<RpcConsoleModel>(node);
+        auto console = std::make_unique<RpcConsoleModel>(node, executor);
         QVERIFY(console->submitNodeCommand(QStringLiteral("getblockcount")));
-        checkWorkerCleanup(console, &RpcConsoleModel::beginShutdown, &RpcConsoleModel::drained, cleanup, destroy_owner);
+        QTRY_VERIFY(cleanup->entered.available() > 0);
+        checkWorkerCleanup(executor, console, &RpcConsoleModel::beginShutdown, &RpcConsoleModel::drained, cleanup, destroy_owner);
         QCOMPARE(node.calls.executeRpc.load(), 1);
     }
 
@@ -219,14 +229,21 @@ private Q_SLOTS:
             return;
         }
         MockNode node;
-        const auto drain_native_owner = DrainExecutorsBeforeNativeOwnerDestruction();
-        const auto cleanup = std::make_shared<WorkerCleanup>();
+        testutil::OwnedUiServices owned;
+        const auto cleanup = std::make_shared<DeferredCleanup>();
         node.handle_question_fn = [cleanup](interfaces::Node::QuestionFn) {
-            WorkerCleanup::arm(cleanup);
-            return interfaces::MakeCleanupHandler([] {});
+            return interfaces::MakeCleanupHandler([cleanup] {
+                cleanup->entered.release();
+                cleanup->release.acquire();
+                cleanup->finished = true;
+            });
         };
-        auto model = std::make_unique<NodeModel>(node);
-        checkWorkerCleanup(model, &NodeModel::beginShutdown, &NodeModel::workDrained, cleanup,
+        NodeModel::Services services;
+        services.status_executor = &owned.executor;
+        services.diagnostics = &owned.ui_services;
+        auto model = std::make_unique<NodeModel>(node, true, std::move(services));
+        QTRY_VERIFY(model->notificationsReady());
+        checkWorkerCleanup(owned.executor, model, &NodeModel::beginShutdown, &NodeModel::workDrained, cleanup,
             destroy_owner_before_join_completion);
         QCOMPARE(node.calls.handleQuestion.load(), 1);
     }
@@ -247,7 +264,7 @@ private Q_SLOTS:
             return NativeListModel::Queues{
                 std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core)),
                 std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility)),
-                network_cleanup, {},
+                network_cleanup,
             };
         };
         services.wall_seconds = [] { return int64_t{100'000}; };
@@ -323,11 +340,13 @@ private Q_SLOTS:
     {
         SelectParams(ChainType::REGTEST);
         MockNode node;
-        PeerListModel peers(node, nullptr);
-        BanListModel bans(node);
+        testutil::OwnedExecutor list_executor;
+        PeerListModel peers(node, nullptr, true, {}, [] { return NodeClock::now(); }, NativeListQueues(list_executor.executor));
+        BanListModel bans(node, nullptr, true, {}, NativeListQueues(list_executor.executor));
         ManualStartupExecution worker;
         const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-        UiServices services{{{}, [&](auto turn) { return worker.outcomes.post(std::move(turn)); }, {}, utility}};
+        const auto cleanup = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+        UiServices services{{{}, utility, cleanup}};
         auto history = std::make_shared<BlockClockHistory>();
         BlockClockModel clock(history, services);
         history->initialize({});
@@ -356,7 +375,7 @@ private Q_SLOTS:
         worker.drain();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
         worker.drain();
-        QCOMPARE(services.pendingCleanups(), size_t{0});
+        QCOMPARE(services.pendingDeletions(), size_t{0});
     }
 
     void nodeHandlersRetireOffGuiBeforeDrain()
@@ -383,7 +402,11 @@ private Q_SLOTS:
         node.handle_notify_alert_changed_fn = [&](interfaces::Node::NotifyAlertChangedFn) {
             return std::make_unique<Handler>(entered, release, gui_call, gui_thread);
         };
-        NodeModel model(node);
+        testutil::OwnedUiServices owned;
+        NodeModel::Services services;
+        services.status_executor = &owned.executor;
+        services.diagnostics = &owned.ui_services;
+        NodeModel model(node, true, std::move(services));
         QTRY_VERIFY(model.notificationsReady());
         const auto unblock = qScopeGuard([&] { release.release(); });
         QSignalSpy drained(&model, &NodeModel::workDrained);
@@ -410,7 +433,11 @@ private Q_SLOTS:
             question = std::move(callback);
             return interfaces::MakeCleanupHandler([] {});
         };
-        NodeModel model(node);
+        testutil::OwnedUiServices owned;
+        NodeModel::Services services;
+        services.status_executor = &owned.executor;
+        services.diagnostics = &owned.ui_services;
+        NodeModel model(node, true, std::move(services));
         QTRY_VERIFY(model.notificationsReady());
         QVERIFY(question);
         QSignalSpy requested(&model, &NodeModel::requestedShutdown);

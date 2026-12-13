@@ -5,7 +5,6 @@
 #include <qml/models/walletlistmodel.h>
 
 #include <interfaces/node.h>
-#include <qml/asyncjoin.h>
 #include <qml/guithread.h>
 #include <qml/models/walletmodel.h>
 
@@ -27,16 +26,11 @@ QList<int> RolesFor(unsigned fields)
 }
 } // namespace
 
-WalletListModel::WalletListModel(interfaces::Node& node, QObject* parent)
-    : WalletListModel(node, nullptr, {}, parent) {}
 WalletListModel::WalletListModel(interfaces::Node& node, execution::Executor& executor, guithread::Post post, QObject* parent)
-    : WalletListModel(node, &executor, std::move(post), parent) {}
-WalletListModel::WalletListModel(interfaces::Node& node, execution::Executor* executor, guithread::Post post, QObject* parent)
-    : QAbstractListModel(parent), m_post(post ? std::move(post) : guithread::QueuedPost()),
-      m_owned_executor(executor ? nullptr : std::make_shared<execution::Executor>(execution::Executor::Config{}))
+    : QAbstractListModel(parent), m_post(post ? std::move(post) : guithread::QueuedPost())
 {
     const QPointer<WalletListModel> guard{this};
-    m_reader = std::make_shared<walletlist::Reader>(executor ? *executor : *m_owned_executor,
+    m_reader = std::make_shared<walletlist::Reader>(executor,
         [&node] { return node.walletLoader().listWalletDir(); },
         [guard, post = m_post] { post([guard] { if (guard) guard->publishSnapshot(); }); });
     observe(m_reader->readResult());
@@ -44,11 +38,6 @@ WalletListModel::WalletListModel(interfaces::Node& node, execution::Executor* ex
 WalletListModel::~WalletListModel()
 {
     close();
-    if (m_owned_executor) {
-        auto join = JoinThreadAfterDrain([executor = std::move(m_owned_executor)] { executor->stopAndJoin(); },
-            QCoreApplication::instance(), [] {});
-        m_reader->whenClosed(std::move(join));
-    }
 }
 void WalletListModel::close()
 {

@@ -9,7 +9,7 @@
 #include <QThread>
 #include <string_view>
 #include <qml/snapshotquery.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/mockwallet.h>
 #include <test/qt_test_registry.h>
@@ -212,7 +212,7 @@ private Q_SLOTS:
         QVERIFY(opening->start(wallet));commands.drain();opening->take();auto action=opening->startAction();QVERIFY(action);
         QString source=QString::fromStdString(wallet->expected_password);auto captured=secretinput::Capture(opening,source);QVERIFY(captured);
         auto request=Request();request.captured_passphrase=captured.input;
-        auto output=walletopening::RetainValues<walletprepare::Result>(opening,[]{return std::make_unique<walletprepare::Result>();});QVERIFY(output);
+        auto output=walletopening::DeleteOffGui<walletprepare::Result>(opening,[]{return std::make_unique<walletprepare::Result>();});QVERIFY(output);
         auto operation=std::make_shared<execution::AsyncCommand<walletprepare::Result>>([]{});
         if(scenario==2)commands.reject_core = true;
         const auto accepted=operation->startWith([&,request=std::move(request)](auto done,auto failed)mutable{
@@ -240,7 +240,7 @@ private Q_SLOTS:
         auto client=opening->start(wallet).borrower;QVERIFY(client);
         auto captured=secretinput::Capture(opening,QString::fromStdString(wallet->expected_password));QVERIFY(captured);
         auto request=Request();request.captured_passphrase=captured.input;
-        auto output=walletopening::RetainValues<walletprepare::Result>(opening,[]{return std::make_unique<walletprepare::Result>();});QVERIFY(output);
+        auto output=walletopening::DeleteOffGui<walletprepare::Result>(opening,[]{return std::make_unique<walletprepare::Result>();});QVERIFY(output);
         auto action=opening->startAction();QVERIFY(action);auto operation=std::make_shared<execution::AsyncCommand<walletprepare::Result>>([]{});
         QVERIFY(operation->startWith([&,request=std::move(request)](auto done,auto failed)mutable{return opening->perform(action,[request=std::move(request),output](interfaces::Wallet& original)mutable{return walletprepare::ExecuteInto(original,std::move(request),output);},std::move(done),std::move(failed));}));
         QTRY_VERIFY(operation->result().has_value());QVERIFY(operation->result()->value);QCOMPARE(operation->result()->value->error,walletprepare::Error::None);
@@ -324,7 +324,7 @@ private Q_SLOTS:
         auto opening = MakeWalletSession(commands.executor(), [] {});
         int destroyed{0};
         struct Value { int* destroyed; ~Value() { ++*destroyed; } };
-        auto value = walletopening::RetainValues<Value>(opening, [&] { return std::unique_ptr<Value>{new Value{&destroyed}}; });
+        auto value = walletopening::DeleteOffGui<Value>(opening, [&] { return std::unique_ptr<Value>{new Value{&destroyed}}; });
         QVERIFY(value);
         auto alias = value;
         value.reset();
@@ -342,7 +342,7 @@ private Q_SLOTS:
         ManualStartupExecution commands;
         auto opening = MakeWalletSession(commands.executor(), [] {});
         PrepareWallet wallet;
-        auto output = walletopening::RetainValues<walletprepare::Result>(opening, [] { return std::make_unique<walletprepare::Result>(); });
+        auto output = walletopening::DeleteOffGui<walletprepare::Result>(opening, [] { return std::make_unique<walletprepare::Result>(); });
         QVERIFY(output);
         std::optional<walletprepare::Result> observed;
         const auto accepted = commands.core.post([output, &wallet, &observed, &commands] {
@@ -370,7 +370,7 @@ private Q_SLOTS:
         auto opening = MakeWalletSession(commands.executor(), [] {});
         opening->stop(false, {});
         int factories{0};
-        const auto value = walletopening::RetainValues<int>(opening, [&] { ++factories; return std::make_unique<int>(1); });
+        const auto value = walletopening::DeleteOffGui<int>(opening, [&] { ++factories; return std::make_unique<int>(1); });
         QVERIFY(!value);
         QCOMPARE(factories, 0);
     }

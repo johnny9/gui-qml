@@ -4,7 +4,7 @@
 #include <qml/walletreceivecallbacks.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 
 #include <QClipboard>
 #include <QGuiApplication>
@@ -40,10 +40,10 @@ WalletReceiveModel::Callbacks MakeReceiveCallbacks(const std::shared_ptr<walleto
     callbacks.editor.post = post;
     const auto utility = opening->utilityQueue();
     callbacks.editor.postWork = [utility](auto work) { return utility->post(std::move(work)); };
-    callbacks.editor.value_cleanup = [opening](auto cleanup) { return opening->holdValues(std::move(cleanup)); };
+    callbacks.editor.off_gui_delete = [opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
     callbacks.editor.read = [weak_store](int64_t id, uint64_t view, auto done) {
         const auto writer = weak_store.lock();
-        if (!writer) return execution::SubmitResult{{}, execution::Rejection::Closed};
+        if (!writer) return execution::SubmitResult{execution::Rejection::Closed};
         return writer->inspect(id, view, [done = std::move(done), view](walletrequests::Inspection value) { done(Source(std::move(value), view)); });
     };
     callbacks.editor.beginWrite = [weak_store, weak_opening]() -> PaymentRequestEditorModel::Writer {
@@ -58,7 +58,7 @@ WalletReceiveModel::Callbacks MakeReceiveCallbacks(const std::shared_ptr<walleto
             command.require_unused = command.consume_address = intent.source.id == 0;
             command.preserve_current_note = intent.edit.values[requestedit::Note] == intent.edit.base[requestedit::Note];
             if (!intent.erase && !command.preserve_current_note) {
-                if (!intent.source.current_label) return execution::SubmitResult{{}, execution::Rejection::Invalid};
+                if (!intent.source.current_label) return execution::SubmitResult{execution::Rejection::Invalid};
                 command.expected_label = intent.source.current_label;
             }
             command.draft = {intent.source.address, intent.edit.values[requestedit::Label].text,
@@ -67,7 +67,7 @@ WalletReceiveModel::Callbacks MakeReceiveCallbacks(const std::shared_ptr<walleto
             const auto submitted = writer->submitResult(std::move(command), [done = std::move(done)](const walletrequests::Result& actual) {
                 done({actual, {}});
             }, action);
-            return execution::SubmitResult{{}, submitted.rejection};
+            return execution::SubmitResult{submitted.rejection};
         };
     };
     callbacks.reservation.post = post;
@@ -75,7 +75,7 @@ WalletReceiveModel::Callbacks MakeReceiveCallbacks(const std::shared_ptr<walleto
         const auto writer = weak_store.lock();
         const auto owner = weak_opening.lock();
         if (!writer || !owner) return AddressReservationModel::StartResult{{}, {}, execution::Rejection::Closed};
-        auto retained = walletopening::RetainValues<std::shared_ptr<walletrequests::Operation>>(owner,
+        auto retained = walletopening::DeleteOffGui<std::shared_ptr<walletrequests::Operation>>(owner,
             [] { return std::make_unique<std::shared_ptr<walletrequests::Operation>>(); });
         if (!retained) return AddressReservationModel::StartResult{{}, {}, execution::Rejection::Closed};
         const auto submitted = writer->submitResult(std::move(command), std::move(done));
@@ -93,11 +93,11 @@ WalletReceiveModel::Callbacks MakeReceiveCallbacks(const std::shared_ptr<walleto
     callbacks.sharing.utility = utility;
     callbacks.sharing.hold = [weak_opening]() -> std::shared_ptr<void> {
         const auto owner = weak_opening.lock();
-        return owner && owner->available() ? owner->holdValues([] {}) : nullptr;
+        return owner && owner->available() ? owner->holdDeletion([] {}) : nullptr;
     };
     callbacks.sharing.read = [weak_store, identity = opening->identity()](int64_t id, auto done) {
         const auto writer = weak_store.lock();
-        if (!writer) return execution::SubmitResult{{}, execution::Rejection::Closed};
+        if (!writer) return execution::SubmitResult{execution::Rejection::Closed};
         return writer->inspect(id, 0, [done = std::move(done), identity, id](walletrequests::Inspection value) {
             requestshare::Source source;
             source.opening = identity; source.request_id = id; source.revision = value.revision;

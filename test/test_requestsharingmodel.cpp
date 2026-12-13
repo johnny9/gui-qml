@@ -328,7 +328,7 @@ private Q_SLOTS:
                 source.payload = "bitcoin:original";
                 source.current = [] { return true; };
                 return source;
-            }, std::move(done), {}, Queue::Domain);
+            }, std::move(done), {}, Queue::Utility);
         };
         services.render = [](const QString&) { QImage image{21, 21, QImage::Format_RGB32}; image.fill(Qt::black); return image; };
         auto files = std::make_shared<requestimageexport::Services>();

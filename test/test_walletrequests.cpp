@@ -124,11 +124,11 @@ struct Fixture {
         } while (!commands.quiescent() || !cleanup_queue.quiescent());
     }
     ~Fixture() {
-        store->close(); opening->stop(false, {}); client.reset(); drain();
+        store->close(); store.reset(); opening->stop(false, {}); client.reset(); opening.reset(); drain();
         QVERIFY(commands.quiescent() && cleanup_queue.quiescent());
     }
     std::shared_ptr<Operation> settle(Command command) {
-        auto started = store->submit(std::move(command)); commands.drain(); return started.operation;
+        auto started = store->submit(std::move(command)); drain(); return started.operation;
     }
     std::shared_ptr<const walletpayments::Snapshot> paymentSnapshot(std::set<QString> addresses = {}) const {
         return std::make_shared<const walletpayments::Snapshot>(walletpayments::Snapshot{opening->identity(), {}, std::move(addresses), opening->transactionRevision()});
@@ -136,7 +136,7 @@ struct Fixture {
     void observe(std::set<QString> addresses = {}) {
         const auto store_copy = store; auto snapshot = paymentSnapshot(std::move(addresses));
         QVERIFY(opening->postDomain([store_copy, snapshot = std::move(snapshot)] { store_copy->observed(snapshot); }));
-        commands.drain();
+        drain();
     }
     void load(int count = 1) {
         for (int id{1}; id <= count; ++id) wallet->stored[util::ToString(id)] = Encode(Entry(id));
@@ -575,7 +575,7 @@ private Q_SLOTS:
     void reservedValueLifetimeTeardownRunsAfterReleaseWithoutGui()
     {
         Fixture f; bool released{false};
-        auto held = f.opening->holdValues([&] { released = true; }); QVERIFY(held);
+        auto held = f.opening->holdDeletion([&] { released = true; }); QVERIFY(held);
         QVERIFY(!f.cleanup_queue.step(Queue::Utility)); QVERIFY(!released);
         f.opening->close(); held.reset();
         QVERIFY(f.cleanup_queue.step(Queue::Utility)); QVERIFY(released); f.commands.drain();
@@ -658,6 +658,7 @@ private Q_SLOTS:
         f.commands.drain(); QCOMPARE(f.wallet->writes, 0);
         const auto failed = f.store->take(); QVERIFY(failed); QCOMPARE(failed->error, Error::Rejected);
         QVERIFY(!f.store->displayCurrent());
+        f.cleanup_queue.drain();
         f.observe(addresses); QVERIFY(f.store->displayCurrent()); QCOMPARE(f.wallet->writes, 3);
         const auto current = f.store->take(); QVERIFY(current); QCOMPARE(current->error, Error::None);
         for (int id{1}; id <= 3; ++id) QVERIFY(current->snapshot->find(id)->entry.payment_received);
@@ -1158,51 +1159,80 @@ private Q_SLOTS:
     void idlePresentationRetirementDoesNotNeedNativeWork()
     {
         Fixture f;
-        const auto snapshot = std::make_shared<const Snapshot>();
-        const std::weak_ptr<const Snapshot> old = snapshot;
-        auto last = snapshot;
-        // Keep Native unavailable while the independent Domain release runs.
+        bool deleted{false};
+        struct TrackedSnapshot {
+            bool* deleted;
+            explicit TrackedSnapshot(bool* flag) : deleted(flag) {}
+            ~TrackedSnapshot() { *deleted = true; }
+        };
+        auto tracked = walletopening::DeleteOffGui<TrackedSnapshot>(f.opening, [&] {
+            return std::make_unique<TrackedSnapshot>(&deleted);
+        });
+        QVERIFY(tracked);
+        // Keep Native unavailable while the independent Utility deletion runs.
         int native{0};
         QVERIFY(f.commands.core.post([&] { ++native; }));
         const auto held = f.commands.take(Queue::Core); QVERIFY(held);
-        f.store->dispose(std::move(last));
-        QVERIFY(!old.expired());
-        while (f.commands.step(Queue::Utility)) {}
+        tracked.reset();
+        QVERIFY(!deleted);
+        while (f.cleanup_queue.step(Queue::Utility)) {}
         QCOMPARE(native, 0);
         QCOMPARE(f.wallet->loads, 0); QCOMPARE(f.wallet->writes, 0);
-        // Drop the independent test observer, then require the owner's copy
-        // to have gone without a load, command or GUI acknowledgement.
-        QVERIFY(old.use_count() == 1);
-        held(); f.commands.drain();
+        QVERIFY(deleted);
+        held(); f.drain();
     }
     void presentationRetirementYieldsToOtherDomainWork()
     {
-        Fixture f;
+        ManualStartupExecution worker;
+        auto opening = MakeWalletSession(worker.executor(), [] {});
+        const auto wallet = std::make_shared<Wallet>();
+        auto client = opening->start(wallet).borrower;
+        worker.drain();
         int released{0};
-        std::vector<std::weak_ptr<const Snapshot>> old;
+        struct TrackedSnapshot {
+            int* released;
+            explicit TrackedSnapshot(int* count) : released(count) {}
+            ~TrackedSnapshot() { ++(*released); }
+        };
         for (int n{0}; n < 40; ++n) {
-            std::shared_ptr<const Snapshot> snapshot{new Snapshot, [&released](const Snapshot* value) { ++released; delete value; }};
-            old.push_back(snapshot); f.store->dispose(std::move(snapshot));
+            auto snapshot = walletopening::DeleteOffGui<TrackedSnapshot>(opening, [&] {
+                return std::make_unique<TrackedSnapshot>(&released);
+            });
+            QVERIFY(snapshot);
         }
         QCOMPARE(released, 0);
         int at_marker{-1};
-        QVERIFY(f.opening->postDomain([&] { at_marker = released; }));
-        while (at_marker < 0 && f.commands.step(Queue::Utility)) {}
+        QVERIFY(opening->postDomain([&] { at_marker = released; }));
+        while (at_marker < 0 && worker.step(Queue::Utility)) {}
         QVERIFY(at_marker > 0); QVERIFY(at_marker < 40);
-        f.commands.drain(); QCOMPARE(released, 40);
-        for (const auto& snapshot : old) QVERIFY(snapshot.expired());
-        QCOMPARE(f.wallet->loads, 0); QCOMPARE(f.wallet->writes, 0);
+        worker.drain(); QCOMPARE(released, 40);
+        QCOMPARE(wallet->loads, 0); QCOMPARE(wallet->writes, 0);
+        opening->stop(false, {}); client.reset(); worker.drain();
     }
-    void rejectedRetirementRetainsTheOriginalDataForRetry()
+    void reservedRetirementStillCompletesAfterOpeningClose()
     {
         Fixture f;
-        auto snapshot = std::make_shared<const Snapshot>();
-        const std::weak_ptr<const Snapshot> old = snapshot;
-        f.commands.reject_utility = true;
-        f.store->dispose(std::move(snapshot));
-        f.commands.drain(); QVERIFY(!old.expired());
-        f.store->dispose(std::make_shared<const Snapshot>());
-        f.commands.drain(); QVERIFY(old.expired());
+        bool deleted{false};
+        struct TrackedSnapshot {
+            bool* deleted;
+            explicit TrackedSnapshot(bool* flag) : deleted(flag) {}
+            ~TrackedSnapshot() { *deleted = true; }
+        };
+        auto snapshot = walletopening::DeleteOffGui<TrackedSnapshot>(f.opening, [&] {
+            return std::make_unique<TrackedSnapshot>(&deleted);
+        });
+        QVERIFY(snapshot);
+        bool stopped{false};
+        f.store->close();
+        f.client.reset();
+        f.opening->stop(false, [&] { stopped = true; });
+        f.drain();
+        QVERIFY(!stopped);
+        snapshot.reset();
+        QVERIFY(!deleted);
+        f.drain();
+        QVERIFY(deleted);
+        QVERIFY(stopped);
     }
     void realWorkersConsumeStorageOutcomeAndRetireWithoutGuiDelivery()
     {
@@ -1248,10 +1278,16 @@ private Q_SLOTS:
         const auto started = store->submit(create, [state] { state->outcome = QThread::currentThread(); ++state->outcomes; });
         QVERIFY(started); QTRY_VERIFY(state->entered.available() > 0);
         QVERIFY(state->effect.load() != qApp->thread());
-        std::shared_ptr<const Snapshot> old_snapshot{new Snapshot, [state](const Snapshot* value) {
-            state->snapshot_destroyed = QThread::currentThread(); delete value;
-        }};
-        store->dispose(std::move(old_snapshot));
+        struct TrackedSnapshot {
+            std::shared_ptr<State> state;
+            explicit TrackedSnapshot(std::shared_ptr<State> s) : state(std::move(s)) {}
+            ~TrackedSnapshot() { state->snapshot_destroyed = QThread::currentThread(); }
+        };
+        auto old_snapshot = walletopening::DeleteOffGui<TrackedSnapshot>(opening, [state] {
+            return std::make_unique<TrackedSnapshot>(state);
+        });
+        QVERIFY(old_snapshot);
+        old_snapshot.reset();
         // Utility retirement progresses while Core is still held.
         QTRY_VERIFY(state->snapshot_destroyed.load());
         QVERIFY(state->snapshot_destroyed.load() != qApp->thread());
@@ -1526,7 +1562,7 @@ private Q_SLOTS:
         QVERIFY(f.commands.step(Queue::Core)); QCOMPARE(f.wallet->writes, 32);
         // The first real effect exists; hold its Domain consumption while the
         // immutable receipt input arrives, then release all legal lanes.
-        f.store->observed(f.paymentSnapshot({Address()})); f.commands.drain();
+        f.store->observed(f.paymentSnapshot({Address()})); f.drain();
         QVERIFY(operation->result()); QVERIFY(operation->result()->label_saved);
         QVERIFY(operation->result()->records_saved >= 32);
         QCOMPARE(f.settle(command)->result()->error, Error::None);
@@ -1775,11 +1811,14 @@ private Q_SLOTS:
     void closeFencesNewCommandsButDrainsOriginalActionWithoutGui()
     {
         Fixture f; f.load(); const auto original = f.store->submit(f.edit(f.record())); QVERIFY(original);
-        f.store->close(); f.opening->stop(false, {}); f.client.reset();
-        QVERIFY(!f.cleanup_queue.step(Queue::Utility));
+        bool stopped{false};
+        f.store->close(); f.opening->stop(false, [&] { stopped = true; }); f.client.reset();
+        f.cleanup_queue.drain();
+        QVERIFY(!stopped);
+        QVERIFY(f.wallet.use_count() > 1);
         QCOMPARE(f.store->submit(Create()).rejection, execution::Rejection::Closed);
-        f.commands.drain(); QVERIFY(original.operation->result()->request_saved);
-        f.cleanup_queue.drain(); QVERIFY(f.cleanup_queue.quiescent());
+        f.drain(); QVERIFY(original.operation->result()->request_saved);
+        QVERIFY(stopped); QVERIFY(f.cleanup_queue.quiescent());
         QCOMPARE(original.operation->opening, f.opening->identity());
     }
     void closeBetweenLabelBatchesRetainsOriginalActionThroughAllEffects()
@@ -1789,12 +1828,15 @@ private Q_SLOTS:
         const auto operation = f.store->submit(command).operation;
         while (f.commands.step(Queue::Utility)) {}
         QVERIFY(f.commands.step(Queue::Core)); QCOMPARE(f.wallet->writes, 32);
-        f.store->close(); f.opening->stop(false, {}); f.client.reset();
-        QVERIFY(!f.cleanup_queue.step(Queue::Utility));
+        bool stopped{false};
+        f.store->close(); f.opening->stop(false, [&] { stopped = true; }); f.client.reset();
+        f.cleanup_queue.drain();
+        QVERIFY(!stopped);
+        QVERIFY(f.wallet.use_count() > 1);
         f.drain();
         QVERIFY(operation->result()); QCOMPARE(operation->result()->records_saved, size_t{70});
         QCOMPARE(operation->result()->error, Error::None); QCOMPARE(f.wallet->writes, 70);
-        QVERIFY(f.cleanup_queue.quiescent());
+        QVERIFY(stopped); QVERIFY(f.cleanup_queue.quiescent());
     }
     void rejectedContinuationRetainsConfirmedPartialEffects_data()
     {

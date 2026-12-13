@@ -13,7 +13,7 @@
 
 namespace startup::preparation {
 namespace {
-execution::SubmitResult Rejected(execution::Rejection reason) { return {{}, reason}; }
+execution::SubmitResult Rejected(execution::Rejection reason) { return {reason}; }
 bool Cancelled(const std::exception_ptr& error) { return execution::NotStartedCause(error) == execution::NotStarted::Cause::Cancelled; }
 QString Error(std::exception_ptr error, const QString& fallback)
 {
@@ -116,7 +116,7 @@ struct Service::State {
 
     execution::SubmitResult post(Done command)
     {
-        return {{}, queues->post(std::move(command)) ? execution::Rejection::None : execution::Rejection::Transport};
+        return {queues->post(std::move(command)) ? execution::Rejection::None : execution::Rejection::Transport};
     }
 
     template <typename Work, typename Complete>

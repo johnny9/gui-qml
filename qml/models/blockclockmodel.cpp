@@ -6,7 +6,7 @@
 #include <qml/models/blockclockmodel.h>
 #include <qml/models/blockclockhistory.h>
 #include <qml/guithread.h>
-#include <qml/retainedsnapshot.h>
+#include <qml/offguideleter.h>
 #include <algorithm>
 #include <QPointer>
 #include <QTime>
@@ -32,7 +32,7 @@ BlockClockModel::BlockClockModel(std::shared_ptr<BlockClockHistory> history, UiS
     : QObject{parent},
       m_post{guithread::ReliablePost(services.callbacks().post)},
       m_status_post{services.statusPost()},
-      m_cleanup_value{services.valueCleanup()},
+      m_off_gui_delete{services.offGuiDelete()},
       m_current_time_provider{std::move(current_time_provider)}, m_clock_timer{this}
 {
     connect(&services, &UiServices::closed, this, &BlockClockModel::close);
@@ -42,7 +42,7 @@ BlockClockModel::BlockClockModel(std::shared_ptr<BlockClockHistory> history, UiS
     }
     if (!m_current_time_provider) m_current_time_provider = [] { return QDateTime::currentDateTime(); };
     if (!history) history = std::make_shared<BlockClockHistory>();
-    m_native = m_status_post ? execution::RetainSnapshot<Native>(m_cleanup_value, [&] {
+    m_native = m_status_post ? execution::DeleteOffGui<Native>(m_off_gui_delete, [&] {
         auto value = std::make_unique<Native>(); value->history = history; return value;
     }) : nullptr;
     if (!m_native) m_error = tr("Block history background services are unavailable.");
@@ -127,7 +127,7 @@ void BlockClockModel::refreshHistory()
         const auto state = m_native;
         const auto wake = state->wake;
         const auto post = m_post;
-        m_query = std::make_shared<execution::SnapshotQuery<blockclock::Snapshot>>([state, wake, observer, post, dispose = m_cleanup_value] {
+        m_query = std::make_shared<execution::SnapshotQuery<blockclock::Snapshot>>([state, wake, observer, post, off_gui_delete = m_off_gui_delete] {
                 if (wake->closed.load()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
                 const auto revision = state->revision.load();
                 const auto period = state->period.load();
@@ -149,7 +149,7 @@ void BlockClockModel::refreshHistory()
                     state->history->applyRequestedRetention();
                     if (auto snapshot = state->history->takeSnapshotWithGeneration(!state->have_snapshot)) { state->timestamps = std::move(snapshot->first); state->captured_generation = snapshot->second; state->have_snapshot = true; }
                     const auto previous = state->published.load();
-                    auto frame = execution::RetainSnapshot<blockclock::State>(dispose, [&] {
+                    auto frame = execution::DeleteOffGui<blockclock::State>(off_gui_delete, [&] {
                         auto value = std::make_unique<blockclock::State>();
                         // The rolling twelve hours can reach back into the previous period.
                         const auto count = std::count_if(state->timestamps.cbegin(), state->timestamps.cend(), [period](auto timestamp) { return timestamp >= period - PERIOD_SECONDS; });

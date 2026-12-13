@@ -30,7 +30,7 @@ struct PolicyFixture {
                     task->execute();
                     task->deliver();
                 });
-                return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+                return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
             });
         model.observe(100, {{2, 1000}, {3, 1000}, {4, 1000}, {6, 1000}, {10, 1000}, {25, 1000}, {50, 1000}}); finish();
     }

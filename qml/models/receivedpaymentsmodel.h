@@ -11,8 +11,9 @@
 #include <QTimer>
 
 /** Bounded UI model for the single opening's result Reader.
- * It never reads Core or owns a second payment tracker. Immutable inventories
- * are returned to Reader for background cleanup, including at shutdown. */
+ * It never reads Core or owns a second payment tracker. Immutable snapshots
+ * carry their own OffGuiDeleter handle, so replacing or clearing them deletes
+ * them off the GUI thread automatically. */
 class ReceivedPaymentsModel final : public QObject
 {
     Q_OBJECT
@@ -22,7 +23,6 @@ public:
     struct Callbacks {
         walletopening::Opening opening;
         std::function<std::optional<walletpayments::Update>()> take;
-        std::function<void(std::shared_ptr<const walletpayments::Snapshot>)> dispose;
         std::function<bool()> current;
         std::function<uint64_t()> nativeRevision;
         std::function<void()> poll, retry, acknowledge;
@@ -49,7 +49,7 @@ Q_SIGNALS:
     void committed();
     void rescanRequested();
 private:
-    bool configured() const { return m_callbacks.take && m_callbacks.dispose && m_callbacks.current && m_callbacks.nativeRevision; }
+    bool configured() const { return m_callbacks.take && m_callbacks.current && m_callbacks.nativeRevision; }
     Callbacks m_callbacks;
     std::shared_ptr<const walletpayments::Snapshot> m_snapshot;
     QTimer m_poll;

@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/feeestimatereader.h>
 #include <qml/executor.h>
-#include <qml/retainedvalue.h>
+#include <qml/outcomequeue.h>
 
 #include <exception>
 #include <utility>
@@ -29,14 +29,14 @@ Reader::Reader(Post core, Post outcomes, Read read, std::function<void()> notify
 
 Reader::Reader(std::shared_ptr<execution::SerialQueue> core, std::shared_ptr<execution::SerialQueue> outcomes,
                Read read, std::function<void()> notify, std::function<void()> drained)
-    : Reader([core, delivery = std::make_shared<execution::ValueCleanupQueue>(outcomes)](std::shared_ptr<execution::Task> task) {
-          return delivery->postWithOutcome(*core, std::move(task));
+    : Reader([core, delivery = std::make_shared<execution::OutcomeQueue>(outcomes)](std::shared_ptr<execution::Task> task) {
+          return delivery->post(*core, std::move(task));
       }, [outcomes](std::shared_ptr<execution::Task> task) {
           const bool accepted = outcomes->post([task = std::move(task)] {
               task->execute();
               task->deliver();
           });
-          return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+          return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
       }, std::move(read), std::move(notify), std::move(drained))
 {
 }
@@ -45,8 +45,8 @@ execution::SubmitResult Reader::request(quint64 revision, FeeReadInput input)
 {
     {
         std::lock_guard lock{m_mutex};
-        if (m_closed) return {{}, execution::Rejection::Closed};
-        if (m_desired && revision <= m_desired->revision) return {{}, execution::Rejection::Invalid};
+        if (m_closed) return {execution::Rejection::Closed};
+        if (m_desired && revision <= m_desired->revision) return {execution::Rejection::Invalid};
         m_desired = Request{revision, std::move(input)};
     }
     return queueWake();
@@ -56,7 +56,7 @@ execution::SubmitResult Reader::queueWake()
     std::shared_ptr<Drain> drain;
     {
         std::lock_guard lock{m_mutex};
-        if (m_closed) return {{}, execution::Rejection::Closed};
+        if (m_closed) return {execution::Rejection::Closed};
         if (std::exchange(m_wake, true)) return {};
         drain = m_drain;
     }

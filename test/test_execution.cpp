@@ -3,8 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/execution.h>
-#include <qml/retainedsnapshot.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
+#include <qml/outcomequeue.h>
 #include <qml/snapshotquery.h>
 #include <qml/changecounter.h>
 #include <qml/models/activitysnapshot.h>
@@ -38,12 +38,17 @@ class ExecutionTests : public QObject
                 task->execute();
                 QVERIFY(outcomes.post([task] { task->deliver(); }));
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
     }
-    static std::shared_ptr<execution::ValueCleanupQueue> cleanupQueue(execution::Executor& executor)
+    static std::shared_ptr<execution::OffGuiDeleter> cleanupQueue(execution::Executor& executor)
     {
-        return std::make_shared<execution::ValueCleanupQueue>(
+        return std::make_shared<execution::OffGuiDeleter>(
+            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)));
+    }
+    static std::shared_ptr<execution::OutcomeQueue> outcomeQueue(execution::Executor& executor)
+    {
+        return std::make_shared<execution::OutcomeQueue>(
             std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)));
     }
     static void checkCleanupInterleaving(bool close_executor)
@@ -51,11 +56,11 @@ class ExecutionTests : public QObject
         using namespace execution;
         ManualStartupExecution worker;
         auto queue = std::make_shared<SerialQueue>(worker.executor().makeQueue(Queue::Utility));
-        auto values = std::make_shared<ValueCleanupQueue>(queue);
+        auto values = std::make_shared<OffGuiDeleter>(queue);
         std::vector<std::shared_ptr<void>> held;
         int disposed{0};
         for (int index = 0; index < 257; ++index) {
-            const auto owner = close_executor ? std::make_shared<ValueCleanupQueue>(queue) : values;
+            const auto owner = close_executor ? std::make_shared<OffGuiDeleter>(queue) : values;
             held.push_back(owner->hold([&] { ++disposed; }));
             QVERIFY(held.back());
         }
@@ -88,14 +93,14 @@ private Q_SLOTS:
         QFETCH(bool, stop_executor);
         using namespace execution;
         ManualStartupExecution env;
-        auto delivery = std::make_shared<ValueCleanupQueue>(
+        auto delivery = std::make_shared<OutcomeQueue>(
             std::make_shared<SerialQueue>(env.executor().makeQueue(Queue::Utility)));
-        auto cleanup = std::make_shared<ValueCleanupQueue>(
+        auto cleanup = std::make_shared<OffGuiDeleter>(
             std::make_shared<SerialQueue>(env.executor().makeQueue(Queue::Utility)));
         auto held = std::make_shared<std::shared_ptr<void>>();
         std::vector<int> order;
         const auto finish = qScopeGuard([&] { held.reset(); env.drain(); });
-        QVERIFY(delivery->postWithOutcome(env.core, MakeTask([&] { order.push_back(1); },
+        QVERIFY(delivery->post(env.core, MakeTask([&] { order.push_back(1); },
             [&, held] { order.push_back(2); }, {})));
         *held = cleanup->hold([&] { order.push_back(3); });
         QVERIFY(*held);
@@ -138,7 +143,7 @@ private Q_SLOTS:
             return true;
         }};
         auto work = executor.makeQueue(priority ? Queue::Priority : Queue::Core);
-        auto cleanup = std::make_shared<ValueCleanupQueue>(std::make_shared<SerialQueue>(executor.makeQueue(Queue::Utility)));
+        auto cleanup = std::make_shared<OffGuiDeleter>(std::make_shared<SerialQueue>(executor.makeQueue(Queue::Utility)));
         auto outcomes = executor.makeQueue(Queue::Utility);
         const auto step = [&] { auto turn = std::move(turns.front()); turns.pop_front(); turn(); };
         int effects{0}, delivered{0}, disposed{0}, failed{0};
@@ -189,7 +194,7 @@ private Q_SLOTS:
             return true;
         }};
         auto core = executor.makeQueue(Queue::Core);
-        auto delivery = cleanupQueue(executor);
+        auto delivery = outcomeQueue(executor);
         const auto drain = [&] {
             while (!turns.empty()) {
                 auto turn = std::move(turns.front());
@@ -204,7 +209,7 @@ private Q_SLOTS:
             destroyed_on = active;
         }};
         for (int value : {1, 2, 3}) {
-            QVERIFY(delivery->postWithOutcome(core, MakeTask([&, value] {
+            QVERIFY(delivery->post(core, MakeTask([&, value] {
                 effects.push_back(value);
                 return value;
             }, [&, value, owner = value == 2 ? capture : nullptr](int result) {
@@ -234,13 +239,13 @@ private Q_SLOTS:
         QFETCH(bool, accepted);
         using namespace execution;
         ManualStartupExecution env;
-        auto delivery = cleanupQueue(env.executor());
+        auto delivery = outcomeQueue(env.executor());
         auto cleanup = cleanupQueue(env.executor());
         int effects{0}, outcomes{0}, disposed{0};
         std::shared_ptr<void> held;
         const auto finish = qScopeGuard([&] { held.reset(); env.drain(); });
         const auto submit = [&] {
-            return delivery->postWithOutcome(env.core, MakeTask([&] { ++effects; }, [&] { ++outcomes; }, {}));
+            return delivery->post(env.core, MakeTask([&] { ++effects; }, [&] { ++outcomes; }, {}));
         };
         if (accepted) {
             held = cleanup->hold([&] { ++disposed; });
@@ -387,13 +392,13 @@ private Q_SLOTS:
         const auto queue_kind = control ? Queue::Priority : Queue::Core;
         auto work = env.executor().makeQueue(queue_kind);
         auto values = cleanupQueue(env.executor());
-        auto delivery = cleanupQueue(env.executor());
+        auto delivery = outcomeQueue(env.executor());
         int effects{0}, completed{0}, cancelled{0}, disposed{0}, drained{0};
         ChangeCounter source;
         const auto finish = qScopeGuard([&] { env.drain(); });
         auto held = values->hold([&] { ++disposed; });
         QVERIFY(held);
-        QVERIFY(delivery->postWithOutcome(work, MakeTask([&, revision = source.value.load()] {
+        QVERIFY(delivery->post(work, MakeTask([&, revision = source.value.load()] {
             if (!source.current(revision)) throw NotStarted{NotStarted::Cause::Cancelled};
             ++effects;
         }, [&] { ++completed; }, [&, held = std::move(held)](auto error) {
@@ -424,18 +429,17 @@ private Q_SLOTS:
     {
         int constructed{0};
         const auto factory = [&] { ++constructed; return std::make_unique<int>(42); };
-        QVERIFY(!execution::RetainSnapshot<int>({}, factory));
-        QVERIFY(!execution::RetainValues<int>(execution::ValueCleanup{}, factory));
+        QVERIFY(!execution::DeleteOffGui<int>(execution::OffGuiDelete{}, factory));
         QCOMPARE(constructed, 0);
 
         ManualStartupExecution env;
         auto queue = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(execution::Queue::Utility));
-        auto values = std::make_shared<execution::ValueCleanupQueue>(queue);
+        auto values = std::make_shared<execution::OffGuiDeleter>(queue);
         bool drained{false};
         int disposed{0};
         values->close([&] { drained = true; });
         QVERIFY(!values->hold([&] { ++disposed; }));
-        QVERIFY(!execution::RetainValues<int>([&](auto cleanup) { return values->hold(std::move(cleanup)); }, factory));
+        QVERIFY(!execution::DeleteOffGui<int>(values->reserve(), factory));
         env.drain();
         QCOMPARE(constructed, 0);
         QCOMPARE(disposed, 0);
@@ -447,9 +451,9 @@ private Q_SLOTS:
         using namespace execution;
         ManualStartupExecution env;
         auto queue = std::make_shared<SerialQueue>(env.executor().makeQueue(Queue::Utility));
-        auto values = std::make_shared<ValueCleanupQueue>(queue);
+        auto values = std::make_shared<OffGuiDeleter>(queue);
         int constructed{0}, disposed{0};
-        const ValueCleanup reject = [&](auto cleanup) -> std::shared_ptr<void> {
+        const OffGuiDelete reject = [&](auto cleanup) -> std::shared_ptr<void> {
             auto provisional = values->hold([&, cleanup = std::move(cleanup)] {
                 cleanup();
                 ++disposed;
@@ -457,7 +461,7 @@ private Q_SLOTS:
             if (!provisional) throw std::logic_error{"Expected a provisional hold"};
             return {};
         };
-        QVERIFY(!RetainValues<int>(reject, [&] { ++constructed; return std::make_unique<int>(42); }));
+        QVERIFY(!DeleteOffGui<int>(reject, [&] { ++constructed; return std::make_unique<int>(42); }));
         QCOMPARE(constructed, 0);
         QCOMPARE(disposed, 0);
         QVERIFY(env.step(Queue::Utility));
@@ -547,7 +551,7 @@ private Q_SLOTS:
         });
         std::function<void(int)> completed; std::function<void(std::exception_ptr)> failed;
         const auto started = command->startWith([&](auto done, auto error) {
-            completed = std::move(done); failed = std::move(error); return SubmitResult{TaskId{42}, Rejection::None};
+            completed = std::move(done); failed = std::move(error); return SubmitResult{Rejection::None};
         });
         QVERIFY(started); QVERIFY(!command->result());
         completed(7); failed(std::make_exception_ptr(std::runtime_error{"late error"})); completed(9);
@@ -801,10 +805,10 @@ private Q_SLOTS:
                 ++attempts;
                 if (rejecting) {
                     query->request();
-                    return {{}, Rejection::Transport};
+                    return {Rejection::Transport};
                 }
                 pending = std::move(task);
-                return {{}, Rejection::None};
+                return {Rejection::None};
             });
         query->request();
         QCOMPARE(attempts, 1); QCOMPARE(reads, 0); QCOMPARE(notices, 1);
@@ -1027,13 +1031,13 @@ private Q_SLOTS:
         using namespace execution;
         ManualStartupExecution env;
         auto values = cleanupQueue(env.executor());
-        auto delivery = cleanupQueue(env.executor());
+        auto delivery = outcomeQueue(env.executor());
         int effects{0}, outcomes{0}, disposed{0}, drained{0};
         auto original = values->hold([&] { ++disposed; });
         QVERIFY(original);
         auto borrowed = original;
         const auto finish = qScopeGuard([&] { borrowed.reset(); original.reset(); env.drain(); });
-        QVERIFY(delivery->postWithOutcome(env.core, MakeTask([&] { ++effects; },
+        QVERIFY(delivery->post(env.core, MakeTask([&] { ++effects; },
             [&, original = std::move(original)] { ++outcomes; }, {})));
         values->close([&] { ++drained; });
         env.core.close();

@@ -4,7 +4,8 @@
 #ifndef BITCOIN_QML_MODELS_TEXTEDITORMODEL_H
 #define BITCOIN_QML_MODELS_TEXTEDITORMODEL_H
 #include <qml/persistenteditor.h>
-#include <qml/retainedvalue.h>
+#include <qml/execution.h>
+#include <qml/offguideleter.h>
 #include <qml/guithread.h>
 #include <QObject>
 #include <QString>
@@ -137,7 +138,7 @@ public:
         // Query only: never call the write callback again for an uncertain attempt.
         std::function<execution::SubmitResult(const Editor::Attempt&, std::function<void(Write)>)> query;
         std::function<bool(const QString&)> validate;
-        execution::ValueCleanup value_cleanup;
+        execution::OffGuiDelete off_gui_delete;
     };
     TextEditorModel(QString entity, Callbacks callbacks, QObject* parent = nullptr);
     ~TextEditorModel() override;

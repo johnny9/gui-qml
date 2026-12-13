@@ -27,7 +27,7 @@ struct Snapshot {
 /** Owns one document generation and its coherent analysis on Domain.
  * Native completion already arrives on Domain through the injected scheduler;
  * consume must run in that delivery turn, before any GUI update. The GUI
- * can only withdraw interest. RetainValues reserves background destruction for
+ * can only withdraw interest. DeleteOffGui reserves off-GUI deletion for
  * the owner, including when its last model disappears while a read is held.
  */
 class Store final

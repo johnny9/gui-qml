@@ -107,7 +107,7 @@ private:
     qreal fractionForTimestamp(qint64 timestamp) const;
     guithread::Post m_post;
     execution::SnapshotQuery<blockclock::Snapshot>::Post m_status_post;
-    UiServices::CleanupValue m_cleanup_value;
+    execution::OffGuiDelete m_off_gui_delete;
     std::shared_ptr<Native> m_native;
     std::shared_ptr<execution::SnapshotQuery<blockclock::Snapshot>> m_query;
     blockclock::Snapshot m_snapshot;

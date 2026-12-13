@@ -4,7 +4,7 @@
 
 #include <qml/models/walletbalancereader.h>
 #include <qml/executor.h>
-#include <qml/retainedvalue.h>
+#include <qml/outcomequeue.h>
 
 #include <utility>
 
@@ -24,8 +24,8 @@ Reader::Reader(Post post, Read read, Notify notify,
 
 Reader::Reader(std::shared_ptr<execution::SerialQueue> core, std::shared_ptr<execution::SerialQueue> outcomes,
                Read read, Notify notify, std::shared_ptr<std::atomic_bool> closed, Notify drained)
-    : Reader([core = std::move(core), delivery = std::make_shared<execution::ValueCleanupQueue>(std::move(outcomes))](std::shared_ptr<execution::Task> task) {
-        return delivery->postWithOutcome(*core, std::move(task));
+    : Reader([core = std::move(core), delivery = std::make_shared<execution::OutcomeQueue>(std::move(outcomes))](std::shared_ptr<execution::Task> task) {
+        return delivery->post(*core, std::move(task));
     }, std::move(read), std::move(notify), std::move(closed), std::move(drained))
 {
 }

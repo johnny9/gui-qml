@@ -49,8 +49,6 @@ class MonospaceOutputModel : public QAbstractListModel
     Q_PROPERTY(int selectionEndRow READ selectionEndRow NOTIFY selectionChanged)
     Q_PROPERTY(int selectionEndPosition READ selectionEndPosition NOTIFY selectionChanged)
 public:
-    // close is enqueue-only value cleanup; false keeps values for retry and
-    // never deletes them on the GUI thread.
     using Services = UiServices::Callbacks;
     explicit MonospaceOutputModel(QObject* parent = nullptr);
     ~MonospaceOutputModel() override;
@@ -142,12 +140,11 @@ private:
     void publish();
     void search(bool reset);
     void stepSearch(const std::shared_ptr<Search>& search);
-    void dispose(std::shared_ptr<const void> value);
-    void retryCleanup();
     void setMatchIndex(int index);
-    void useCallbacks(Services callbacks);
+    void useCallbacks(Services callbacks, execution::OffGuiDelete off_gui_delete = {});
     QPointer<UiServices> m_display;
     Services m_services;
+    execution::OffGuiDelete m_off_gui_delete;
     std::shared_ptr<SharedState> m_shared;
     QPointer<QAbstractItemModel> m_source;
     QString m_content_role{QStringLiteral("content")}, m_left_role, m_right_role, m_category_role, m_group_role;
@@ -157,7 +154,6 @@ private:
     int m_visible_start{0}, m_visible_count{0};
     bool m_rich{false}, m_active{true}, m_closed{false}, m_busy{false}, m_truncated{false};
     bool m_search_busy{false}, m_search_limited{false};
-    bool m_waiting_cleanup{false}, m_retry_scheduled{false};
     QString m_error, m_search_text;
     int m_match_index{-1};
     std::shared_ptr<Snapshot> m_snapshot;

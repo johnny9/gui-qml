@@ -5,8 +5,9 @@
 #include <qml/asyncjoin.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/testexecutor.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
 #include <QEventLoop>
@@ -135,7 +136,7 @@ void CoreSettingsModelTests::manualDecisionOutcomeAndPresentation()
 {
     ManualStartupExecution transport;std::deque<std::function<void()>> gui;
     QmlCoreSettings::Values initial;initial.listen=false;
-    CoreSettingsModel model{initial};model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, &transport.executor());
+    CoreSettingsModel model{initial};model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, transport.executor());
     QVERIFY(transport.step(execution::Queue::Utility));QVERIFY(model.pending());QVERIFY(Publish(gui));QVERIFY(!model.pending());
     bool before{false},after{false};
     model.setBeforeChangeHandler([&](auto origin){before=origin==CoreSettingsModel::ChangeOrigin::User&&!model.values().listen;});
@@ -150,7 +151,7 @@ void CoreSettingsModelTests::followupPreviewPreservesOriginalOutcomeTicket()
 {
     ManualStartupExecution transport;std::deque<std::function<void()>> gui;
     QmlCoreSettings::Values initial;initial.listen=false;
-    CoreSettingsModel model{initial};model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, &transport.executor());
+    CoreSettingsModel model{initial};model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, transport.executor());
     QVERIFY(Settle(transport,gui));
     QSignalSpy outcomes{&model,&CoreSettingsModel::operationFinished};
     model.setAfterChangeHandler([&](const auto&,auto origin){if(origin==CoreSettingsModel::ChangeOrigin::User)model.refresh();});
@@ -166,7 +167,7 @@ void CoreSettingsModelTests::acceptedEffectContinuesAfterGlobalClose()
 {
     ManualStartupExecution transport;std::deque<std::function<void()>> gui;
     QmlCoreSettings::Values initial;initial.natpmp=false;
-    CoreSettingsModel model{initial};model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, &transport.executor());QVERIFY(Settle(transport,gui));
+    CoreSettingsModel model{initial};model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, transport.executor());QVERIFY(Settle(transport,gui));
     int effects{0};bool actual{false};
     model.setEffectCallback([&](const auto& change,auto,execution::TaskLedger::QueuePost action,auto done,auto failed){
         const auto started=SubmitCoreEffect(action,[&,change]{++effects;actual=change.after.natpmp;
@@ -191,7 +192,7 @@ void CoreSettingsModelTests::oldPreviewCannotReplaceNewUserIntent()
 {
     std::deque<std::function<void()>> gui; ManualStartupExecution transport;
     QmlCoreSettings::Values initial;initial.listen=false;initial.server=false;
-    CoreSettingsModel model{initial};model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, &transport.executor());QVERIFY(Settle(transport,gui));
+    CoreSettingsModel model{initial};model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, transport.executor());QVERIFY(Settle(transport,gui));
     const auto original=model.publishedUserRevision();QVERIFY(model.changeListen(true));
     QmlCoreSettings::Values old_preview=initial;old_preview.server=true;bool attached{true};
     QVERIFY(model.applyPreviewValuesPreservingTouched(old_preview,{},[&](bool value){attached=value;},true,original));
@@ -202,7 +203,7 @@ void CoreSettingsModelTests::oldPreviewCannotReplaceNewUserIntent()
 void CoreSettingsModelTests::queuedDecisionsOwnEffectsBeforeOutcomeDelivery()
 {
     ManualStartupExecution transport;std::deque<std::function<void()>> gui;QmlCoreSettings::Values initial;initial.listen=false;initial.natpmp=false;
-    CoreSettingsModel model{initial};model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, &transport.executor());QVERIFY(Settle(transport,gui));
+    CoreSettingsModel model{initial};model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, transport.executor());QVERIFY(Settle(transport,gui));
     auto actual=std::make_shared<QmlCoreSettings::Values>(initial);auto effects=std::make_shared<int>(0);
     model.setEffectCallback([actual,effects](const auto& change,auto,execution::TaskLedger::QueuePost action,auto done,auto failed){
         if(!change.accepted||(!QmlCoreSettings::ValuesChanged(change)&&!change.force_write)){done(CoreSettingsModel::EffectResult{});return;}
@@ -226,7 +227,7 @@ void CoreSettingsModelTests::queuedDuplicateRetriesFailedOriginalWithoutLosingOt
 {
     ManualStartupExecution transport;std::deque<std::function<void()>> gui;
     QmlCoreSettings::Values initial;initial.listen=false;initial.natpmp=false;
-    CoreSettingsModel model{initial};model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, &transport.executor());QVERIFY(Settle(transport,gui));
+    CoreSettingsModel model{initial};model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, transport.executor());QVERIFY(Settle(transport,gui));
     auto actual=std::make_shared<QmlCoreSettings::Values>(initial);auto effects=std::make_shared<int>(0);
     model.setEffectCallback([actual,effects](const auto& change,auto,execution::TaskLedger::QueuePost action,auto done,auto failed){
         if(!change.accepted||(!QmlCoreSettings::ValuesChanged(change)&&!change.force_write)){done(CoreSettingsModel::EffectResult{});return;}
@@ -251,7 +252,7 @@ void CoreSettingsModelTests::queuedDuplicateRetriesFailedOriginalWithoutLosingOt
 void CoreSettingsModelTests::heldTypingCoalesces()
 {
     ManualStartupExecution transport;std::deque<std::function<void()>> gui;CoreSettingsModel model;
-    model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, &transport.executor());QVERIFY(Settle(transport,gui));
+    model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, transport.executor());QVERIFY(Settle(transport,gui));
     std::unique_ptr<CoreProxyDraft> draft{model.createProxyDraft()};QVERIFY(Settle(transport,gui));
     draft->setProxyEnabled(true);transport.drain();QCOMPARE(gui.size(),size_t{1});
     for(int edit=0;edit<10'000;++edit)draft->setProxyAddress(QStringLiteral("192.0.2.%1:9050").arg(edit%200+1));
@@ -287,8 +288,8 @@ void CoreSettingsModelTests::ownedWorkDrainDropsNativeCaptureWhileClosedFacadeLi
     ManualStartupExecution transport;std::deque<std::function<void()>> gui;
     execution::TaskLedger work{transport.executor(), [&](auto turn){gui.push_back(std::move(turn));}};
     struct Native {int& destroyed;~Native(){++destroyed;}};
-    auto cleanup = std::make_shared<execution::ValueCleanupQueue>(std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility)));
-    auto value=execution::RetainValues<Native>([cleanup](auto dispose) { return cleanup->hold(std::move(dispose)); },[&]{return std::unique_ptr<Native>{new Native{destroyed}};});
+    auto cleanup = std::make_shared<execution::OffGuiDeleter>(std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility)));
+    auto value=execution::DeleteOffGui<Native>(cleanup->reserve(),[&]{return std::unique_ptr<Native>{new Native{destroyed}};});
     QVERIFY(value);std::weak_ptr<Native> original{value};
     QVERIFY(work.submit([&]{++effects;return 42;},[&](int){++published;},[](std::exception_ptr){QFAIL("Accepted effect failed");}));
     work.close([value,&drained]{QVERIFY(value);++drained;});value.reset();
@@ -307,7 +308,7 @@ void CoreSettingsModelTests::ownedWorkDrainDropsNativeCaptureWhileClosedFacadeLi
 void CoreSettingsModelTests::proxyDraftKeepsOriginalLiteralAndAtomicPair()
 {
     std::deque<std::function<void()>> gui; ManualStartupExecution transport;
-    CoreSettingsModel model;model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, &transport.executor());QVERIFY(Settle(transport,gui));
+    CoreSettingsModel model;model.configureServices([&](auto turn){gui.push_back(std::move(turn));}, transport.executor());QVERIFY(Settle(transport,gui));
     std::unique_ptr<CoreProxyDraft> draft{model.createProxyDraft()};QVERIFY(draft);QVERIFY(Settle(transport,gui));
     draft->setProxyEnabled(true);draft->setProxyAddress("not a proxy");transport.drain();
     draft->setProxyAddress("127.0.0.1:9050");while(Publish(gui)){}QVERIFY(draft->pending());QVERIFY(!draft->canApply());
@@ -334,7 +335,7 @@ void CoreSettingsModelTests::realThreadDecisionAndEffectStayOffGui()
         model.close();
         executor.stopAndJoin();
     });
-    model.configureServices(guithread::QueuedPost(), &executor);
+    model.configureServices(guithread::QueuedPost(), executor);
     QTRY_VERIFY(!model.pending());
     model.setEffectCallback([&](const auto& change, auto, auto, auto done, auto failed) {
         decision_native = QThread::currentThread() != gui;
@@ -408,7 +409,7 @@ void CoreSettingsModelTests::manualTypedEntryValues()
         {QStringLiteral("createsGuiOverride"), !locked}};
     CoreSettingsModel model{initial, QmlCoreSettings::CaptureStatuses({{key, status}})};
     SettingsWriteProbe effect{initial}; effect.install(model);
-    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor());
+    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor());
     QVERIFY(Settle(transport, gui));
     auto* entry = qobject_cast<CoreSettingEntryModel*>(model.entry(key)); QVERIFY(entry);
     QCOMPARE(model.entry(key), static_cast<QObject*>(entry)); QVERIFY(!model.entry(QStringLiteral("unsupported")));
@@ -450,7 +451,7 @@ void CoreSettingsModelTests::manualEntryEnabledGroups()
     ManualStartupExecution transport; std::deque<std::function<void()>> gui;
     QmlCoreSettings::Values initial; initial.listen = false; initial.prune = false;
     CoreSettingsModel model{initial}; SettingsWriteProbe effect{initial}; effect.install(model);
-    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor());
+    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor());
     QVERIFY(Settle(transport, gui));
     auto* entry = qobject_cast<CoreSettingEntryModel*>(model.entry(key)); QVERIFY(entry); QVERIFY(!entry->enabled());
     QSignalSpy enabled{entry, &CoreSettingEntryModel::enabledChanged};
@@ -479,7 +480,7 @@ void CoreSettingsModelTests::manualTouchedPreviewAndContextOwnership()
     QmlCoreSettings::Values initial; initial.listen = false;
     CoreSettingsModel model{initial}; SettingsWriteProbe effect{initial}; effect.install(model);
     QVERIFY(model.defaultProxyAddress().isEmpty()); QVERIFY(!model.publishedChange().accepted); QVERIFY(model.touchedSettings().isEmpty());
-    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor());
+    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor());
     QVERIFY(Settle(transport, gui)); QVERIFY(model.publishedChange().accepted); QVERIFY(!model.publishedValuesChanged());
     model.markTouched(QStringLiteral("listen")); QVERIFY(Settle(transport, gui)); QVERIFY(model.isTouched(QStringLiteral("listen")));
     model.setTouchedSettings({QStringLiteral("listen"), QStringLiteral("proxy")}); QVERIFY(Settle(transport, gui));
@@ -514,7 +515,7 @@ void CoreSettingsModelTests::manualTouchedPreviewAndContextOwnership()
 void CoreSettingsModelTests::manualStatusIdentityAndEntryAvailability()
 {
     ManualStartupExecution transport; std::deque<std::function<void()>> gui; CoreSettingsModel model;
-    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()); QVERIFY(Settle(transport, gui));
+    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor()); QVERIFY(Settle(transport, gui));
     auto* entry = qobject_cast<CoreSettingEntryModel*>(model.entry(QStringLiteral("proxy"))); QVERIFY(entry);
     QSignalSpy statuses{&model, &CoreSettingsModel::statusesChanged}; QSignalSpy entry_status{entry, &CoreSettingEntryModel::statusChanged};
     const QVariantMap value{{QStringLiteral("canEdit"), false}, {QStringLiteral("infoText"), QStringLiteral("Locked by original configuration")},
@@ -549,7 +550,7 @@ void CoreSettingsModelTests::manualRefusedSettingsKeepPersistedValues()
     const QVariantMap status{{QStringLiteral("infoText"), QStringLiteral("Original server source")}};
     CoreSettingsModel model{initial, QmlCoreSettings::CaptureStatuses({{QStringLiteral("server"), status}})};
     SettingsWriteProbe effect{initial}; effect.install(model);
-    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()); QVERIFY(Settle(transport, gui));
+    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor()); QVERIFY(Settle(transport, gui));
     auto* entry = qobject_cast<CoreSettingEntryModel*>(model.entry(QStringLiteral("server"))); QVERIFY(entry);
     if (refusal == 0) model.close();
     if (refusal == 1) model.setReadyToStart(false);
@@ -587,7 +588,7 @@ void CoreSettingsModelTests::manualOlderEffectOwnsItsFailureAndContext()
 {
     ManualStartupExecution transport; std::deque<std::function<void()>> gui;
     QmlCoreSettings::Values initial; initial.listen = false; initial.server = false;
-    CoreSettingsModel model{initial}; model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()); QVERIFY(Settle(transport, gui));
+    CoreSettingsModel model{initial}; model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor()); QVERIFY(Settle(transport, gui));
     struct Held { QmlCoreSettings::Change change; execution::TaskLedger::QueuePost action; std::function<void(CoreSettingsModel::EffectResult)> done; std::function<void(std::exception_ptr)> failed; };
     std::vector<Held> held; int captures{0}, writes{0}; std::vector<int> published; QmlCoreSettings::Values persisted = initial;
     model.setEffectCallback([&](const auto& change, auto, auto action, auto done, auto failed) {
@@ -630,7 +631,7 @@ void CoreSettingsModelTests::manualReentrantPublicationStopsAtItsOwner()
     QFETCH(int, stage); QFETCH(bool, destroy);
     ManualStartupExecution transport; std::deque<std::function<void()>> gui;
     QmlCoreSettings::Values initial; auto model = std::make_unique<CoreSettingsModel>(initial);
-    model->configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()); QVERIFY(Settle(transport, gui));
+    model->configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor()); QVERIFY(Settle(transport, gui));
     auto* entry = qobject_cast<CoreSettingEntryModel*>(model->entry(QStringLiteral("proxy"))); QVERIFY(entry);
     QSignalSpy statuses{model.get(), &CoreSettingsModel::statusesChanged}, finished{model.get(), &CoreSettingsModel::operationFinished};
     QSignalSpy changed{model.get(), &CoreSettingsModel::operationChanged}, entry_status{entry, &CoreSettingEntryModel::statusChanged};
@@ -677,7 +678,7 @@ void CoreSettingsModelTests::manualProxyDraftValidationBounds()
     ManualStartupExecution transport; std::deque<std::function<void()>> gui; QmlCoreSettings::Values initial;
     initial.proxy_address = QStringLiteral("127.0.0.1:9050"); initial.tor_address = QStringLiteral("[::1]:9050");
     CoreSettingsModel model{initial}; SettingsWriteProbe effect{initial}; effect.install(model);
-    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()); QVERIFY(Settle(transport, gui));
+    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor()); QVERIFY(Settle(transport, gui));
     std::unique_ptr<CoreProxyDraft> draft{model.createProxyDraft()}; QVERIFY(draft); QVERIFY(Settle(transport, gui));
     QVERIFY(draft->ready()); QVERIFY(!draft->dirty());
     QSignalSpy unchanged{draft.get(), &CoreProxyDraft::changed};
@@ -715,7 +716,7 @@ void CoreSettingsModelTests::manualProxyDraftObservationFailure()
     QFETCH(bool, opening); QFETCH(bool, stale);
     ManualStartupExecution transport; std::deque<std::function<void()>> gui; QmlCoreSettings::Values initial;
     CoreSettingsModel model{initial}; SettingsWriteProbe effect{initial}; effect.install(model);
-    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()); QVERIFY(Settle(transport, gui));
+    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor()); QVERIFY(Settle(transport, gui));
     if (opening) transport.reject_utility = true;
     std::unique_ptr<CoreProxyDraft> draft{model.createProxyDraft()}; QVERIFY(draft);
     if (opening) {
@@ -748,7 +749,7 @@ void CoreSettingsModelTests::manualIndependentDraftsRespectLockedGroups()
     QFETCH(bool, lock_proxy);
     std::deque<std::function<void()>> gui; ManualStartupExecution transport; QmlCoreSettings::Values initial;
     CoreSettingsModel model{initial}; SettingsWriteProbe effect{initial};
-    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()); QVERIFY(Settle(transport, gui));
+    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor()); QVERIFY(Settle(transport, gui));
     effect.install(model, /*shared=*/true);
     std::unique_ptr<CoreProxyDraft> first{model.createProxyDraft()}, second{model.createProxyDraft()};
     QVERIFY(Settle(transport, gui)); QVERIFY(first->ready()); QVERIFY(second->ready()); QVERIFY(!first->dirty()); QVERIFY(!second->dirty());
@@ -775,7 +776,7 @@ void CoreSettingsModelTests::manualIndependentDraftsRespectLockedGroups()
 void CoreSettingsModelTests::manualUnrecognizedEntryCannotAdmitCommands()
 {
     ManualStartupExecution transport; std::deque<std::function<void()>> gui;
-    CoreSettingsModel model; model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor());
+    CoreSettingsModel model; model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor());
     QVERIFY(Settle(transport, gui)); SettingsWriteProbe effect{model.values()}; effect.install(model);
     CoreSettingEntryModel entry{QStringLiteral("unsupported"), model};
     const auto operation_id = model.operationId(), revision = model.userRevision();
@@ -811,7 +812,7 @@ void CoreSettingsModelTests::manualServiceConfigurationOwnership()
         model.close(); QVERIFY(original.quiescent()); return;
     }
     if (mode == 1) model.close();
-    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &original.executor());
+    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, original.executor());
     if (mode == 1) {
         QVERIFY(!model.uiOpen()); QCOMPARE(model.operationState(), CoreSettingsModel::Closed);
         QVERIFY(!model.createProxyDraft()); QCOMPARE(model.changeListen(false), quint64{0}); model.refresh();
@@ -820,11 +821,11 @@ void CoreSettingsModelTests::manualServiceConfigurationOwnership()
         QVERIFY(original.quiescent()); QVERIFY(gui.empty()); return;
     }
     QVERIFY(Settle(original, gui)); const auto operation_id = model.operationId();
-    model.configureServices([&](auto turn) { other_gui.push_back(std::move(turn)); }, &other.executor());
+    model.configureServices([&](auto turn) { other_gui.push_back(std::move(turn)); }, other.executor());
     QCOMPARE(model.operationId(), operation_id); QVERIFY(other.quiescent());
     QVERIFY(model.changeServer(true)); QVERIFY(!original.quiescent()); QVERIFY(other.quiescent());
     QVERIFY(Settle(original, gui)); QVERIFY(model.values().server); QVERIFY(other_gui.empty());
-    model.close(); model.configureServices({}, &other.executor());
+    model.close(); model.configureServices({}, other.executor());
     original.drain(); QVERIFY(original.quiescent()); QVERIFY(other.quiescent());
 }
 
@@ -845,7 +846,7 @@ void CoreSettingsModelTests::manualEffectReadbackAndOneOutcome()
     ManualStartupExecution transport; std::deque<std::function<void()>> gui;
     QmlCoreSettings::Values initial; initial.listen = false; initial.server = false;
     CoreSettingsModel model{initial}; QmlCoreSettings::Values persisted = initial;
-    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()); QVERIFY(Settle(transport, gui));
+    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor()); QVERIFY(Settle(transport, gui));
     int calls{0}, native_attempts{0}, writes{0}, publications{0}, aborts{0};
     std::atomic_bool context_aborted{false};
     const auto context = std::make_shared<const int>(47);
@@ -912,7 +913,7 @@ void CoreSettingsModelTests::manualFailureNotificationsStopAtRetiredOwner()
     ManualStartupExecution transport; std::deque<std::function<void()>> gui;
     QmlCoreSettings::Values initial; initial.server = false;
     auto model = std::make_unique<CoreSettingsModel>(initial);
-    model->configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()); QVERIFY(Settle(transport, gui));
+    model->configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor()); QVERIFY(Settle(transport, gui));
     auto* entry = qobject_cast<CoreSettingEntryModel*>(model->entry(QStringLiteral("server"))); QVERIFY(entry);
     QSignalSpy statuses{model.get(), &CoreSettingsModel::statusesChanged}, changed{model.get(), &CoreSettingsModel::operationChanged};
     QSignalSpy value{entry, &CoreSettingEntryModel::valueChanged}, enabled{entry, &CoreSettingEntryModel::enabledChanged};
@@ -951,7 +952,7 @@ void CoreSettingsModelTests::manualDesiredPublicationRetiresWithItsOwner()
     ManualStartupExecution transport; std::deque<std::function<void()>> gui;
     QmlCoreSettings::Values initial; initial.listen = false; auto persisted = initial;
     auto model = std::make_unique<CoreSettingsModel>(initial);
-    model->configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()); QVERIFY(Settle(transport, gui));
+    model->configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor()); QVERIFY(Settle(transport, gui));
     auto* entry = qobject_cast<CoreSettingEntryModel*>(model->entry(QStringLiteral("listen"))); QVERIFY(entry);
     std::vector<SettingsHeldEffect> held; int calls{0}, writes{0}, before{0}, after{0};
     model->setEffectCallback([&](const auto& change, auto, auto action, auto done, auto failed) {
@@ -979,7 +980,7 @@ void CoreSettingsModelTests::manualOlderDesiredFrameCannotReplaceNewerIntent()
 {
     ManualStartupExecution transport; std::deque<std::function<void()>> gui;
     QmlCoreSettings::Values initial; initial.listen = false; initial.server = false; auto persisted = initial;
-    CoreSettingsModel model{initial}; model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor());
+    CoreSettingsModel model{initial}; model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor());
     QVERIFY(Settle(transport, gui)); std::vector<SettingsHeldEffect> held; int before{0}, writes{0};
     model.setBeforeChangeHandler([&](auto) { ++before; });
     model.setEffectCallback([&](const auto& change, auto, auto action, auto done, auto failed) {
@@ -1020,7 +1021,7 @@ void CoreSettingsModelTests::manualDraftObserverLossAtHeldOutcome()
     QFETCH(bool, opening); QFETCH(bool, failure); QFETCH(int, dispose);
     ManualStartupExecution transport; std::deque<std::function<void()>> gui;
     QmlCoreSettings::Values initial; auto model = std::make_unique<CoreSettingsModel>(initial);
-    model->configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()); QVERIFY(Settle(transport, gui));
+    model->configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor()); QVERIFY(Settle(transport, gui));
     SettingsWriteProbe effect{initial}; effect.install(*model);
     if (opening && failure) transport.reject_utility = true;
     std::unique_ptr<CoreProxyDraft> draft{model->createProxyDraft()}; QVERIFY(draft);
@@ -1054,7 +1055,7 @@ void CoreSettingsModelTests::manualQueuedResetDoesNotDuplicateANewerOpening()
 {
     QFETCH(bool, finish_newer_first);
     ManualStartupExecution transport; std::deque<std::function<void()>> gui; CoreSettingsModel model;
-    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()); QVERIFY(Settle(transport, gui));
+    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor()); QVERIFY(Settle(transport, gui));
     std::unique_ptr<CoreProxyDraft> draft{model.createProxyDraft()}; QVERIFY(draft); draft->reset(); transport.drain();
     QVERIFY(Publish(gui)); QVERIFY(!gui.empty()); QVERIFY(!draft->ready());
     draft->reset();
@@ -1076,7 +1077,7 @@ void CoreSettingsModelTests::manualQueuedResetDoesNotDuplicateANewerOpening()
 void CoreSettingsModelTests::manualQueuedValidationDoesNotDuplicateNewerInput()
 {
     ManualStartupExecution transport; std::deque<std::function<void()>> gui; CoreSettingsModel model;
-    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, &transport.executor()); QVERIFY(Settle(transport, gui));
+    model.configureServices([&](auto turn) { gui.push_back(std::move(turn)); }, transport.executor()); QVERIFY(Settle(transport, gui));
     std::unique_ptr<CoreProxyDraft> draft{model.createProxyDraft()}; QVERIFY(Settle(transport, gui));
     draft->setProxyEnabled(true); transport.drain(); draft->setProxyAddress(QStringLiteral("192.0.2.5:9050"));
     QVERIFY(draft->proxyError().isEmpty()); QVERIFY(draft->torError().isEmpty()); QVERIFY(Publish(gui));
@@ -1101,14 +1102,10 @@ void CoreSettingsModelTests::realDefaultPortsInitializeAtTheFirstPublicCommand_d
 void CoreSettingsModelTests::realDefaultPortsInitializeAtTheFirstPublicCommand()
 {
     QFETCH(int, first_command);
-    const auto drain = qScopeGuard([] {
-        QEventLoop loop;
-        bool joined{false};
-        WaitForThreadJoins(&loop, [&] { joined = true; loop.quit(); });
-        while (!joined) loop.exec();
-    });
+    testutil::OwnedExecutor owned;
     CoreSettingsModel model;
-    QVERIFY(!model.pending()); QCOMPARE(model.operationState(), CoreSettingsModel::Idle);
+    model.configureServices({}, owned.executor);
+    QTRY_VERIFY(!model.pending());
     std::unique_ptr<CoreProxyDraft> draft;
     if (first_command == 0) QVERIFY(model.entry(QStringLiteral("listen")));
     else if (first_command == 1) QVERIFY(model.changeServer(true));
@@ -1129,9 +1126,15 @@ void CoreSettingsModelTests::standaloneEffectJoinsWithPresentationHeld()
         std::mutex mutex;
         std::deque<std::function<void()>> publications;
     };
+    execution::Executor executor{execution::Executor::Config{}};
     const auto state = std::make_shared<State>();
     auto model = std::make_unique<CoreSettingsModel>();
-    auto unblock = qScopeGuard([state] { state->release.release(); });
+    std::atomic_bool joining{false}, joined{false};
+    std::thread joiner;
+    auto unblock = qScopeGuard([state, &joiner] {
+        state->release.release();
+        if (joiner.joinable()) joiner.join();
+    });
     model->configureServices([state, post = guithread::QueuedPost()](auto turn) {
         if (!state->hold_publication) {
             post(std::move(turn));
@@ -1139,7 +1142,7 @@ void CoreSettingsModelTests::standaloneEffectJoinsWithPresentationHeld()
         }
         std::lock_guard lock{state->mutex};
         state->publications.push_back(std::move(turn));
-    });
+    }, executor);
     QTRY_VERIFY(!model->pending());
     model->setEffect([state](const auto& change, auto) {
         state->entered.release();
@@ -1152,16 +1155,19 @@ void CoreSettingsModelTests::standaloneEffectJoinsWithPresentationHeld()
     state->hold_publication = true;
     model.reset();
 
-    bool joined{false};
-    QObject receiver;
-    WaitForThreadJoins(&receiver, [&] { joined = true; });
-    QCoreApplication::sendPostedEvents(&receiver, QEvent::MetaCall);
+    joiner = std::thread([&] {
+        joining = true;
+        executor.stopAndJoin();
+        joined = true;
+    });
+    QTRY_VERIFY(joining);
     QVERIFY(!joined);
     QCOMPARE(state->writes.load(), 0);
 
     state->release.release();
-    unblock.dismiss();
     QTRY_VERIFY(joined);
+    joiner.join();
+    unblock.dismiss();
     QCOMPARE(state->writes.load(), 1);
     std::deque<std::function<void()>> held;
     {

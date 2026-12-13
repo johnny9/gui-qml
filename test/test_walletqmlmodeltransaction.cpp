@@ -15,7 +15,7 @@
 #include <qml/models/sendrecipient.h>
 #include <qml/models/sendrecipientslistmodel.h>
 #include <qml/models/transactionreviewmodel.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/walletsession.h>
 
@@ -162,7 +162,7 @@ private Q_SLOTS:
     void throwingPosterKeepsOriginalPresentation()
     {
         QFETCH(bool, enqueue); FrozenReview f;
-        auto retained = walletopening::RetainValues<walletreview::Snapshot>(f.opening, [] {
+        auto retained = walletopening::DeleteOffGui<walletreview::Snapshot>(f.opening, [] {
             auto snapshot = std::make_unique<walletreview::Snapshot>(); snapshot->amount = 1000; return snapshot;
         });
         QVERIFY(retained);
@@ -442,7 +442,7 @@ void WalletQmlModelTransactionTests::txidTracksAssignedTransaction()
     CMutableTransaction mutable_transaction;
     mutable_transaction.vout.emplace_back(1'000, CScript{});
     const auto original = MakeTransactionRef(std::move(mutable_transaction));
-    const auto retained = walletopening::RetainValues<CTransactionRef>(fixture.opening, [&] { return std::make_unique<CTransactionRef>(original); });
+    const auto retained = walletopening::DeleteOffGui<CTransactionRef>(fixture.opening, [&] { return std::make_unique<CTransactionRef>(original); });
     const CTransactionRef wallet_transaction{retained, original.get()};
     QSignalSpy txid_changed_spy{&transaction, &TransactionReviewModel::txidChanged};
 

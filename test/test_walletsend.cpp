@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/walletsend.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <test/mocks/walletsession.h>
 #include <qml/snapshotquery.h>
 #include <qml/psbtwork.h>
@@ -135,7 +135,9 @@ struct Fixture {
     ~Fixture()
     {
         notes->close();
+        notes.reset();
         opening->stop(false, {});
+        opening.reset();
         drain();
     }
     void drain()
@@ -547,7 +549,7 @@ private Q_SLOTS:
         QFETCH(int, mode);
         Fixture f; f.wallet->signer = true;
         const auto send = PsbtRequest(); const auto original = psbtwork::SerializeRaw(*send.psbt);
-        auto request = walletopening::RetainValues<walletsigning::Request>(f.opening, [&] {
+        auto request = walletopening::DeleteOffGui<walletsigning::Request>(f.opening, [&] {
             return std::make_unique<walletsigning::Request>(send.reviewed, send.psbt, send.proof, send.approved_fee);
         });
         QVERIFY(request);
@@ -955,7 +957,7 @@ private Q_SLOTS:
     {
         Fixture f;
         const auto original = Transaction();
-        auto retained = walletopening::RetainValues<CTransactionRef>(f.opening, [&] {
+        auto retained = walletopening::DeleteOffGui<CTransactionRef>(f.opening, [&] {
             return std::make_unique<CTransactionRef>(original);
         });
         QVERIFY(retained);
@@ -1079,7 +1081,7 @@ private Q_SLOTS:
         Fixture f;
         f.wallet->signer = true;
         const auto request = VerifiedApprovalRequest(*f.wallet);
-        auto output = walletopening::RetainValues<walletsigning::Result>(f.opening, [] { return std::make_unique<walletsigning::Result>(); });
+        auto output = walletopening::DeleteOffGui<walletsigning::Result>(f.opening, [] { return std::make_unique<walletsigning::Result>(); });
         QVERIFY(output);
         auto action = f.opening->startAction(); QVERIFY(action);
         auto command = std::make_shared<execution::AsyncCommand<walletsigning::Result>>([] {});
@@ -1139,7 +1141,7 @@ private Q_SLOTS:
         QVERIFY(f.commands.step(Queue::Utility));
         QCOMPARE(snapshots.back().current_review, review);
         QCOMPARE(snapshots.back().current_view, view);
-        auto retained = walletopening::RetainValues<walletsigning::Request>(f.opening, [&] {
+        auto retained = walletopening::DeleteOffGui<walletsigning::Request>(f.opening, [&] {
             return std::make_unique<walletsigning::Request>(request);
         });
         QVERIFY(retained);
@@ -1272,7 +1274,7 @@ private Q_SLOTS:
         });
         QVERIFY(owner->reviewChanged(51, 3));
         QVERIFY(state->initial_review.tryAcquire(1, 5000));
-        auto retained = walletopening::RetainValues<walletsigning::Request>(opening, [&] {
+        auto retained = walletopening::DeleteOffGui<walletsigning::Request>(opening, [&] {
             return std::make_unique<walletsigning::Request>(request);
         });
         QVERIFY(retained);
@@ -1440,6 +1442,8 @@ private Q_SLOTS:
         f.notes->close(); f.opening->stop(false, {}); QVERIFY(!operation->result());
         effect(); QCOMPARE(f.wallet->commits, 1); QVERIFY(!operation->result());
         QVERIFY(f.commands.step(Queue::Utility));
+        while (!operation->result() && f.commands.step(Queue::Utility)) {}
+        QVERIFY(operation->result());
         QCOMPARE(operation->result()->error, Error::None); QVERIFY(operation->result()->committed); QCOMPARE(f.notifications, 1);
         operation.reset();
         f.drain(); QVERIFY(f.commands.quiescent() && f.cleanup_queue.quiescent());

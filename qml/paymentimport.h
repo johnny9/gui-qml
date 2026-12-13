@@ -14,7 +14,7 @@
 #include <memory>
 #include <QUrl>
 
-namespace execution { class SerialQueue; class ValueCleanupQueue; }
+namespace execution { class OutcomeQueue; class SerialQueue; }
 
 namespace paymentimport {
 struct Input {
@@ -94,7 +94,7 @@ private:
     void closeOnQueue();
     const uint64_t m_identity;
     const Services m_services;
-    const std::shared_ptr<execution::ValueCleanupQueue> m_outcomes;
+    const std::shared_ptr<execution::OutcomeQueue> m_outcomes;
     const Notify m_notify;
     const Disposed m_stopped;
     const std::shared_ptr<State> m_state;

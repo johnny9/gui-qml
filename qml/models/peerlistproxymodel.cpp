@@ -76,7 +76,7 @@ void PeerListProxyModel::setSourceModel(QAbstractItemModel* source) {
     if (sourceModel() == source || stopping()) return;
     if (sourceModel()) {
         disconnect(sourceModel(), nullptr, this, nullptr);
-        m_details = queues().retain<DetailCache>([] { return std::make_unique<DetailCache>(); });
+        m_details = queues().deleteOffGui<DetailCache>([] { return std::make_unique<DetailCache>(); });
         QAbstractProxyModel::setSourceModel(source);
         if (auto* peer = qobject_cast<PeerListModel*>(source)) connect(peer, &NativeListModel::snapshotReady, this, &PeerListProxyModel::refreshSnapshot);
         refreshSnapshot();
@@ -85,8 +85,8 @@ void PeerListProxyModel::setSourceModel(QAbstractItemModel* source) {
     auto* peer = qobject_cast<PeerListModel*>(source);
     if (!peer) { QAbstractProxyModel::setSourceModel(source); return; }
     configureServices(peer->post(), peer->queues());
-    m_input = queues().retain<Input>([] { return std::make_unique<Input>(); });
-    m_details = queues().retain<DetailCache>([] { return std::make_unique<DetailCache>(); });
+    m_input = queues().deleteOffGui<Input>([] { return std::make_unique<Input>(); });
+    m_details = queues().deleteOffGui<DetailCache>([] { return std::make_unique<DetailCache>(); });
     if (!m_input || !m_details) throw std::runtime_error("Peer list capacity unavailable");
     setRead([input = m_input] {
         NativeVersionHandle version; int role; bool ascending; QString search; QStringList directions, connections, networks, transports;
@@ -129,7 +129,7 @@ void PeerListProxyModel::setSourceModel(QAbstractItemModel* source) {
             if (!result) result=compare(a.nodeid,b.nodeid);
             return ascending ? result < 0 : result > 0;
         }); return rows;
-    }, execution::Queue::Domain);
+    }, execution::Queue::Utility);
     QAbstractProxyModel::setSourceModel(source);
     connect(peer, &NativeListModel::snapshotReady, this, &PeerListProxyModel::refreshSnapshot);
     refreshSnapshot();

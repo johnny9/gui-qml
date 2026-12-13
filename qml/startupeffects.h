@@ -48,7 +48,7 @@ auto Run(execution::SerialQueue* core, execution::SerialQueue* outcomes, Work wo
             // release the startup phase waiting for it on Qt.
             if (!outcomes->post(deliver)) deliver();
         });
-        return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+        return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
     });
     if (!started) throw std::runtime_error{"Startup work could not be queued"};
     auto result = operation->result();

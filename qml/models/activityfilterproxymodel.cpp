@@ -12,7 +12,7 @@
 #include <qml/guithread.h>
 #include <qml/models/transaction.h>
 #include <qml/models/transactionactivitymodel.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/walletopening.h>
 
 #include <QClipboard>
@@ -284,7 +284,7 @@ void ActivityFilterProxyModel::start()
     if (!m_input || !opening) { Q_EMIT stateChanged(); return; }
     auto owner = std::make_shared<State>();
     const auto cleanup = [owner] { owner->clear(); };
-    auto held = opening->holdValues(cleanup);
+    auto held = opening->holdDeletion(cleanup);
     if (!held) { m_error = tr("Activity could not be filtered. Try again."); Q_EMIT stateChanged(); return; }
     auto job = std::make_shared<Job>(); job->owner = owner; job->hold_guard = std::move(held);
     job->opening = opening;
@@ -824,7 +824,7 @@ quint64 ActivityFilterProxyModel::startExport(const QString& path, std::shared_p
     auto* provider = qobject_cast<activityview::Source*>(sourceModel());
     if (provider && provider->opening() && !provider->opening()->available()) { m_export_rejected = true; m_export_error = tr("The wallet is closing."); Q_EMIT exportChanged(); return 0; }
     auto files = provider ? provider->activityFiles() : activityexport::Files{};
-    if (!files.utility || !files.value_cleanup || !files.inspect || !files.install) { m_export_rejected = true; m_export_error = tr("Activity is not ready to export yet."); Q_EMIT exportChanged(); return 0; }
+    if (!files.utility || !files.off_gui_delete || !files.inspect || !files.install) { m_export_rejected = true; m_export_error = tr("Activity is not ready to export yet."); Q_EMIT exportChanged(); return 0; }
     const auto export_id = ++m_export_req_id; m_export_rejected = false;
     const QPointer<ActivityFilterProxyModel> observer{this};
     if (m_export_operation) m_export_operation->deleteLater();
@@ -875,7 +875,7 @@ bool ActivityFilterProxyModel::copyRowMenuRawTransaction()
     struct Lifetime { std::shared_ptr<Copy> value; std::shared_ptr<void> hold_guard; ~Lifetime() { value.reset(); hold_guard.reset(); } };
     auto value = std::make_shared<Copy>();
     const auto cleanup = [value] { value->clear(); };
-    auto held = opening->holdValues(cleanup);
+    auto held = opening->holdDeletion(cleanup);
     if (!held) return false;
     auto lifetime = std::make_shared<Lifetime>(); lifetime->value = value; lifetime->hold_guard = std::move(held);
     value->snapshot = m_context;

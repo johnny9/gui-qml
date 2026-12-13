@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/networkcommand.h>
 #include <qml/executor.h>
-#include <qml/retainedsnapshot.h>
+#include <qml/offguideleter.h>
 
 #include <algorithm>
 #include <atomic>
@@ -337,15 +337,16 @@ struct Service::State {
 Service::Service(Queues queues, Callbacks callbacks, std::function<void()> changed, std::function<void()> drained)
     : m_update(std::make_shared<PendingUpdate>())
 {
-    if (!queues.core || !queues.utility || !queues.dispose)
+    if (!queues.core || !queues.utility || !queues.off_gui_delete)
         throw std::invalid_argument{"Missing network command queue"};
     if (!callbacks.observe || !callbacks.set_active || !callbacks.generation)
         throw std::invalid_argument{"Missing network command port"};
-    const auto dispose = queues.dispose;
-    m_owner = execution::RetainSnapshot<State>(dispose, [&] {
+    const auto off_gui_delete = queues.off_gui_delete;
+    m_owner = execution::DeleteOffGui<State>(off_gui_delete, [&] {
         return std::make_unique<State>(std::move(callbacks), m_update,
             std::move(changed), std::move(drained), std::move(queues));
     });
+    if (!m_owner) throw std::runtime_error{"Network command off-GUI deletion is unavailable"};
     m_state = m_owner;
     m_owner->owner = m_owner;
 }

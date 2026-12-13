@@ -9,7 +9,6 @@
 #include <qml/walletrequestdata.h>
 #include <qml/walletrequesterror.h>
 #include <qml/walletreservationdata.h>
-#include <qml/snapshotcleanup.h>
 #include <qml/secretinput.h>
 #include <support/allocators/secure.h>
 
@@ -137,7 +136,6 @@ public:
         return !m_closed.load() && !m_mutating.load() && !m_uncertain.load() && m_payments_ready.load() && m_ready() && !m_status_pending.load() && m_snapshot_ready.load() &&
             m_published_revision.load() == m_revision.load() && m_checked_revision.load() == m_opening->transactionRevision();
     }
-    void dispose(std::shared_ptr<const Snapshot> old_snapshot);
 private:
     struct Queued {
         Command command;
@@ -148,6 +146,8 @@ private:
     struct Effect;
     struct AddressWork;
     struct Loading;
+    struct ActivePreparation;
+    struct StatusHold;
     struct ObservedData;
     struct SentLabels;
     StartCheck submitImpl(Command command, Notify complete, std::shared_ptr<const walletopening::Session::Action> action, std::function<void(const Result&)> result_notify = {});
@@ -194,10 +194,9 @@ private:
     const Ready m_ready;
     const Release m_release;
     const ReservationStorage m_storage;
-    const execution::SnapshotCleanup<Snapshot> m_cleanup;
-    const execution::SnapshotCleanup<SnapshotPreparation> m_preparation_cleanup;
-    const execution::SnapshotCleanup<Loading> m_loading_cleanup;
-    const execution::SnapshotCleanup<walletpayments::Snapshot> m_status_cleanup;
+    const std::shared_ptr<std::atomic_size_t> m_preparing_in_flight{std::make_shared<std::atomic_size_t>(0)};
+    const std::shared_ptr<std::atomic_size_t> m_loading_in_flight{std::make_shared<std::atomic_size_t>(0)};
+    const std::shared_ptr<std::atomic_size_t> m_status_in_flight{std::make_shared<std::atomic_size_t>(0)};
     std::atomic_bool m_closed{false};
     const std::shared_ptr<ChangeCounter> m_source_epoch{std::make_shared<ChangeCounter>()};
     std::atomic<uint64_t> m_checked_revision{0};
@@ -214,7 +213,7 @@ private:
     bool m_active{false}, m_loaded{false}, m_previous_paid_batch{false};
     std::atomic<uint64_t> m_revision{0}, m_published_revision{0};
     std::atomic_bool m_snapshot_ready{false}, m_mutating{false}, m_payments_ready{false}, m_status_pending{false}, m_uncertain{false};
-    std::shared_ptr<SnapshotPreparation> m_preparing;
+    std::shared_ptr<ActivePreparation> m_preparing;
     std::shared_ptr<Loading> m_loading;
     std::shared_ptr<Operation> m_loading_operation;
     std::shared_ptr<const walletopening::Session::Action> m_active_action, m_prepare_action;
@@ -235,7 +234,7 @@ private:
     std::set<uint64_t> m_fresh_address_views;
     std::set<QString> m_observed, m_native_paid_repairs;
     std::unique_ptr<ObservedData> m_observing;
-    std::shared_ptr<const walletpayments::Snapshot> m_pending_status;
+    std::shared_ptr<StatusHold> m_pending_status;
     std::shared_ptr<const walletopening::Session::Action> m_status_action;
     std::optional<QString> m_incomplete_paid_address;
     size_t m_accepted_observed_size{0}, m_rechecked_size{0};

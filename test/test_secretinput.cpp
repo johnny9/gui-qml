@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/executor.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <qml/secretinput.h>
 #include <test/mocks/inputwork.h>
 #include <test/qt_test_registry.h>
@@ -68,12 +68,12 @@ private Q_SLOTS:
         execution::Executor executor{execution::Executor::Config{}};
         auto native = executor.makeQueue(execution::Queue::Core);
         auto utility = executor.makeQueue(execution::Queue::Utility);
-        const auto cleanup = std::make_shared<execution::ValueCleanupQueue>(
+        const auto cleanup = std::make_shared<execution::OffGuiDeleter>(
             std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)));
         std::atomic<QThread*> native_thread{nullptr}, cleanup_thread{nullptr};
         std::atomic_int cleanups{0};
         std::atomic_bool match{false}, done{false};
-        const execution::ValueCleanup hold = [&](auto work) {
+        const execution::OffGuiDelete hold = [&](auto work) {
             return cleanup->hold([&, work = std::move(work)] {
                 work();
                 cleanup_thread = QThread::currentThread();

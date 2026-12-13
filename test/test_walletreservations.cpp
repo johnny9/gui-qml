@@ -126,8 +126,14 @@ struct Fixture {
         Command load; load.kind = Kind::Reload; settle(load);
         QVERIFY(opening->postDomain([this] { store->observed(std::make_shared<const walletpayments::Snapshot>(walletpayments::Snapshot{opening->identity(), {}, {}, opening->transactionRevision()})); })); commands.drain();
     }
+    void drain() {
+        do {
+            commands.drain();
+            cleanup.drain();
+        } while (!commands.quiescent() || !cleanup.quiescent());
+    }
     ~Fixture() {
-        store->close(); opening->stop(false, {}); client.reset(); commands.drain(); cleanup.drain();
+        store->close(); store.reset(); opening->stop(false, {}); client.reset(); opening.reset(); drain();
         QVERIFY(commands.quiescent() && cleanup.quiescent());
     }
     std::shared_ptr<Operation> settle(Command command) {
@@ -625,7 +631,7 @@ private Q_SLOTS:
     {
         Fixture f; f.wallet->encrypted = true; f.wallet->locked = true;
         const auto question = f.settle(Reserve()); QCOMPARE(question->result()->error, Error::LockedAttemptFailed);
-        f.store->close(); f.opening->stop(false, {}); f.client.reset(); f.commands.drain(); f.cleanup.drain();
+        f.store->close(); f.opening->stop(false, {}); f.client.reset(); f.drain();
         const auto closed = f.opening->take();
         QVERIFY(closed && closed->phase == walletopening::Phase::Closed); QVERIFY(question->address_request);
     }

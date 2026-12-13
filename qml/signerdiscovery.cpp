@@ -41,8 +41,8 @@ execution::SubmitResult Reader::request(quint64 revision)
 {
     {
         std::lock_guard lock{m_mutex};
-        if (m_closed) return {{}, execution::Rejection::Closed};
-        if (revision <= m_desired) return {{}, execution::Rejection::Invalid};
+        if (m_closed) return {execution::Rejection::Closed};
+        if (revision <= m_desired) return {execution::Rejection::Invalid};
         m_desired = revision;
     }
     return wake();
@@ -52,13 +52,13 @@ execution::SubmitResult Reader::wake()
     std::shared_ptr<Drain> drain;
     {
         std::lock_guard lock{m_mutex};
-        if (m_closed) return {{}, execution::Rejection::Closed};
+        if (m_closed) return {execution::Rejection::Closed};
         if (std::exchange(m_wake, true)) return {};
         drain = m_drain;
     }
     const auto self = shared_from_this();
     const auto result = m_submit(execution::MakeTask([self, drain] { self->consume(); }, [drain] {},
-        [self, drain](std::exception_ptr) { self->rejected(); }), execution::Queue::Domain);
+        [self, drain](std::exception_ptr) { self->rejected(); }), execution::Queue::Utility);
     if (!result) rejected();
     return result;
 }

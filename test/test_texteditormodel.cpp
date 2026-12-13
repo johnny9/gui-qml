@@ -4,7 +4,7 @@
 #include <qml/models/texteditormodel.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <qml/retainedvalue.h>
+#include <qml/offguideleter.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
@@ -25,7 +25,7 @@ struct ReleaseNotice {
 };
 struct Fixture {
     ManualStartupExecution execution;
-    const std::shared_ptr<execution::ValueCleanupQueue> values{std::make_shared<execution::ValueCleanupQueue>(
+    const std::shared_ptr<execution::OffGuiDeleter> values{std::make_shared<execution::OffGuiDeleter>(
         std::make_shared<execution::SerialQueue>(execution.executor().makeQueue(Queue::Utility)))};
     bool accepting{true};
     std::deque<std::function<void()>> gui;
@@ -39,7 +39,7 @@ struct Fixture {
         Model::Callbacks ports;
         ports.post = [this](auto turn) { gui.push_back(std::move(turn)); };
         ports.postWork = [this](auto work) { return execution.outcomes.post(std::move(work)); };
-        ports.value_cleanup = [this](auto cleanup) { return values->hold(std::move(cleanup)); };
+        ports.off_gui_delete = [this](auto cleanup) { return values->hold(std::move(cleanup)); };
         ports.validate = [this, owner = release ? std::make_shared<ReleaseNotice>(std::move(release)) : nullptr](const QString& value) {
             (void)owner; ++validations; return value.size() <= 20;
         };
@@ -89,7 +89,7 @@ struct Fixture {
                 done(std::move(result));
             }));
         });
-        return {{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
     }
     void publish()
     {
@@ -411,7 +411,7 @@ private Q_SLOTS:
         execution::Executor executor{execution::Executor::Config{}};
         auto core = executor.makeQueue(Queue::Core);
         const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
-        const auto values = std::make_shared<execution::ValueCleanupQueue>(
+        const auto values = std::make_shared<execution::OffGuiDeleter>(
             std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility)));
         const auto gui = QThread::currentThread();
         std::atomic<QThread*> read_thread{nullptr}, write_thread{nullptr}, validation_thread{nullptr};
@@ -432,14 +432,14 @@ private Q_SLOTS:
         });
         Model::Callbacks ports;
         ports.postWork = [utility](auto work) { return utility->post(std::move(work)); };
-        ports.value_cleanup = [values](auto release) { return values->hold(std::move(release)); };
+        ports.off_gui_delete = [values](auto release) { return values->hold(std::move(release)); };
         ports.validate = [&](const QString&) { validation_thread = QThread::currentThread(); return true; };
         ports.read = [&](auto done) {
             const bool accepted = core.post([&, done = std::move(done)] {
                 read_thread = QThread::currentThread();
                 utility->post([done, value = persisted] { done(Model::Read{value, {}}); });
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Closed};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Closed};
         };
         ports.write = [&](const auto& attempt, auto done) {
             const bool accepted = core.post([&, done = std::move(done), value = attempt.values[0]] {
@@ -450,7 +450,7 @@ private Q_SLOTS:
                     done(Model::Write{persistentedit::Outcome::Saved, true, value, Model::Read{value, {}}, {}});
                 });
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Closed};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Closed};
         };
         auto editor = std::make_unique<Model>("original", std::move(ports));
         QTRY_COMPARE(editor->phase(), Model::Editing);

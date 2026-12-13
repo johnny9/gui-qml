@@ -36,14 +36,14 @@ void SignVerifyMessageModel::setOpening(std::shared_ptr<walletopening::Session> 
     if (!m_post) m_post = guithread::QueuedPost();
     m_post_status = {};
     if (m_opening) {
-        m_post_status = m_opening->statusPost(execution::Queue::Domain);
+        m_post_status = m_opening->statusPost(execution::Queue::Utility);
     } else if (outcomes) {
         m_post_status = [outcomes = std::move(outcomes)](std::shared_ptr<execution::Task> task) {
             const bool accepted = outcomes->post([task = std::move(task)] {
                 task->execute();
                 task->deliver();
             });
-            return execution::SubmitResult{{}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
     }
     if (!m_post_status) return;
