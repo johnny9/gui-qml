@@ -5,6 +5,7 @@
 #include <QtTest/QtTest>
 
 #include <test/mocks/mockwallet.h>
+#include <test/mocks/walletmodelservices.h>
 #include <test/mocks/manualexecutionenvironment.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/walletsession.h>
@@ -227,7 +228,7 @@ void AddressListModelTests::receiveAddressesHideUsedUntilEnabled()
     };
 
     wallet->m_txs.insert(WalletTxFor({used}, {COIN}, {false}));
-    WalletModel wallet_model{std::move(wallet)};
+    testutil::StandaloneWalletModel wallet_model{std::move(wallet)};
     AddressListModel* model{wallet_model.addressListModel()};
     model->refresh();
 
@@ -251,7 +252,7 @@ void AddressListModelTests::entryForAddressFindsAHiddenUsedAddress()
     interfaces::WalletTxOut coin;
     coin.txout = CTxOut{COIN, GetScriptForDestination(used)};
     wallet->m_coins[used].emplace_back(COutPoint{payment.tx->GetHash(), 0}, coin);
-    WalletModel wallet_model{std::move(wallet)};
+    testutil::StandaloneWalletModel wallet_model{std::move(wallet)};
     AddressListModel* model{wallet_model.addressListModel()};
     model->refresh();
     QTRY_COMPARE(model->rowCount(), 1);
@@ -283,7 +284,7 @@ void AddressListModelTests::labelsCanBeEdited()
     wallet->m_addresses = {
         {dest, true, wallet::AddressPurpose::RECEIVE, "first label"},
     };
-    WalletModel wallet_model{std::move(wallet)};
+    testutil::StandaloneWalletModel wallet_model{std::move(wallet)};
     const auto native_drained = WatchWalletNativeDrain(wallet_model);
     const auto cleanup = qScopeGuard([&] {
         wallet_model.beginShutdown();
@@ -356,7 +357,7 @@ void AddressListModelTests::changeAddressesComeFromUnspentChangeOutputs()
 
     wallet->m_txs.insert(change_tx);
     wallet->m_coins[receive].emplace_back(COutPoint{txid, 1}, change_out);
-    WalletModel wallet_model{std::move(wallet)};
+    testutil::StandaloneWalletModel wallet_model{std::move(wallet)};
     AddressListModel* model{wallet_model.addressListModel()};
     model->setCategory(AddressListModel::Change);
 
@@ -386,7 +387,7 @@ void AddressListModelTests::labelEditorInventoryKeepsDirtyOriginalsAndDrainsBefo
 {
     auto wallet = std::make_unique<TestAddressWallet>(); auto* backend_wallet = wallet.get();
     for (uint8_t seed{1}; seed <= 96; ++seed) wallet->m_addresses.emplace_back(TestDestination(seed), true, wallet::AddressPurpose::RECEIVE, "original");
-    WalletModel wallet_model{std::move(wallet)};
+    testutil::StandaloneWalletModel wallet_model{std::move(wallet)};
     const auto native_drained = WatchWalletNativeDrain(wallet_model);
     const auto cleanup = qScopeGuard([&] {
         wallet_model.beginShutdown();
@@ -433,7 +434,7 @@ void AddressListModelTests::labelEditorRoundTripsItsSupportedUnicodeBoundary()
     auto wallet = std::make_unique<TestAddressWallet>(); auto* native = wallet.get();
     const auto destination = TestDestination(1);
     wallet->m_addresses.emplace_back(destination, true, wallet::AddressPurpose::RECEIVE, "original");
-    WalletModel model{std::move(wallet)};
+    testutil::StandaloneWalletModel model{std::move(wallet)};
     const auto native_drained = WatchWalletNativeDrain(model);
     const auto cleanup = qScopeGuard([&] {
         model.beginShutdown();

@@ -402,13 +402,14 @@ bool Export(Proxy& proxy, const QString& path) {
 }
 
 struct Fixture {
+    testutil::OwnedExecutor owned;
     ActivityWallet* state;
     std::weak_ptr<interfaces::Wallet> native_lifetime;
     std::unique_ptr<WalletModel> wallet;
     explicit Fixture(std::shared_ptr<ActivityWallet> backend=std::make_shared<ActivityWallet>())
     {
         state = backend.get(); native_lifetime = backend;
-        wallet = std::make_unique<WalletModel>(WalletModel::SharedWallet{backend}, nullptr,
+        wallet = std::make_unique<WalletModel>(WalletWithQueues(std::move(backend), owned.executor), nullptr,
             FeeReadServices{}, psbtfee::Services{}, backup::Services{});
         // Scope the thread assertion to activity operations, after the existing
         // address-book model has loaded during wallet construction.
@@ -1980,6 +1981,9 @@ void TransactionActivityModelTests::malformedStoredRequestStillDrainsTheLivePare
     // malformed-load resources or complete the original Native retirement.
     QTRY_COMPARE(finished.count(), 1);
     QTRY_VERIFY(*native_drained);
+    // The shared cleanup queue stays open for sibling wallets; closing it here
+    // verifies no malformed-load deletion holds remain pinned by the live parent.
+    opening->cleanupQueue()->close();
     auto drained = std::make_shared<std::atomic_int>(0);
     for (const auto& queue : {opening->coreQueue(), opening->utilityQueue(), opening->cleanupQueue()}) {
         queue->whenDrained([drained] { ++*drained; });

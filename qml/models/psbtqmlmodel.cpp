@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/psbtqmlmodel.h>
-#include <qml/asyncjoin.h>
 #include <qml/executor.h>
 #include <qml/util.h>
 #include <qml/guithread.h>
@@ -97,35 +96,12 @@ QByteArray PsbtQmlModel::SerializePsbtRaw(const PartiallySignedTransaction& docu
 QString PsbtQmlModel::PsbtErrorText(common::PSBTError error) { return psbtwork::ErrorText(error); }
 bool PsbtQmlModel::IsMultisigPsbtInput(const PartiallySignedTransaction& document, size_t index) { return psbtwork::Multisig(document, index).has_value(); }
 
-struct PsbtQmlModel::OwnedQueues {
-    std::shared_ptr<execution::Executor> executor{std::make_shared<execution::Executor>(execution::Executor::Config{})};
-    std::shared_ptr<execution::SerialQueue> core{std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Core))};
-    std::shared_ptr<execution::SerialQueue> utility{std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility))};
-    std::shared_ptr<execution::OffGuiDeleter> values{std::make_shared<execution::OffGuiDeleter>(
-        std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility)))};
-
-    void dispose()
-    {
-        auto stopped = JoinThreadAfterDrain([executor = std::move(executor)] { executor->stopAndJoin(); },
-            QCoreApplication::instance(), [] {});
-        // Accepted file reads can still schedule their Core inspection.
-        values->close([core = core, utility = utility, stopped = std::move(stopped)]() mutable {
-            core->close();
-            core->whenDrained([utility, stopped = std::move(stopped)]() mutable {
-                utility->close();
-                utility->whenDrained(std::move(stopped));
-            });
-        });
-    }
-};
-
 PsbtQmlModel::PsbtQmlModel(bool wallet_expected, interfaces::Node* node, QObject* parent)
     : QObject(parent), m_node(node), m_wallet_expected(wallet_expected) {}
 
 PsbtQmlModel::~PsbtQmlModel()
 {
     close();
-    if (m_owned_queues) m_owned_queues->dispose();
 }
 
 void PsbtQmlModel::configureSession(std::shared_ptr<walletopening::Session> opening, psbtfee::Services services)
@@ -142,22 +118,7 @@ void PsbtQmlModel::setFeeServices(psbtfee::Services services)
 }
 void PsbtQmlModel::ensureServices()
 {
-    if (!m_opening && (!m_services.core || !m_services.utility || !m_services.off_gui_delete)) {
-        if (!m_owned_queues) m_owned_queues = std::make_unique<OwnedQueues>();
-        if (!m_services.core || !m_services.utility) {
-            m_services.core = m_owned_queues->core;
-            m_services.utility = m_owned_queues->utility;
-        }
-        if (!m_services.off_gui_delete) {
-            m_services.off_gui_delete = m_owned_queues->values->reserve();
-        }
-    }
-    if (!m_services.post) {
-        m_bridge = guithread::MakeGuiObject();
-        m_services.post = [bridge = m_bridge](std::function<void()> turn) {
-            QMetaObject::invokeMethod(bridge.get(), std::move(turn), Qt::QueuedConnection);
-        };
-    }
+    if (!m_services.post) m_services.post = guithread::QueuedPost();
     if (!m_document_owner) {
         m_document_owner = RetainValue<psbtdocument::Store>(m_services, m_opening,
             [generation = m_generation] { return std::make_unique<psbtdocument::Store>(generation); });
@@ -499,7 +460,7 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
             }, std::move(analyzed), std::move(failed));
         });
         else started = {execution::Rejection::Closed};
-    } else {
+    } else if (m_services.core && m_services.utility) {
         started = operation->startWith([core = m_services.core, utility = m_services.utility, input, context, consume](auto done, auto failed) {
             auto analyzed = consume(std::move(done), failed);
             auto work = [input, context] { return psbtwork::Execute(nullptr, std::move(*input), context); };
@@ -524,6 +485,8 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
             });
             return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         });
+    } else {
+        started = {execution::Rejection::Closed};
     }
     if (!started) {
         m_active.reset(); m_active_hold.reset();

@@ -879,7 +879,7 @@ private Q_SLOTS:
     void appliedDraftReceiptStaysOnOriginalUtilityQueueThroughClose()
     {
         const auto node_free_wallet = std::make_shared<MockWallet>();
-        WalletModel model{WalletModel::SharedWallet{node_free_wallet}, nullptr, {}, {}, {}};
+        testutil::StandaloneWalletModel model{WalletModel::SharedWallet{node_free_wallet}, nullptr, {}, {}, {}};
         const auto native_drained = WatchWalletNativeDrain(model);
         const auto cleanup = qScopeGuard([&] {
             model.beginShutdown();

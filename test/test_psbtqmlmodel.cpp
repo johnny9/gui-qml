@@ -14,6 +14,7 @@
 #include <test/mocks/mocknode.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/mockwallet.h>
+#include <test/mocks/walletmodelservices.h>
 #include <test/mocks/walletsession.h>
 #include <test/mocks/psbtfeefixture.h>
 
@@ -791,7 +792,7 @@ private Q_SLOTS:
 
         // The standalone wallet facade still offers a file request when no
         // wallet is loaded and drains its detached PSBT aliases on shutdown.
-        WalletModel detached;
+        testutil::StandaloneWalletModel detached;
         QCOMPARE(WritePsbtFile(original, path), QString{});
         const auto request = detached.requestImportPsbtFromFile(path);
         QVERIFY(request);
@@ -1495,7 +1496,7 @@ private Q_SLOTS:
         QFETCH(uint, version); QFETCH(bool, forged);
         MockNode node;
         node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string&) { return node::TransactionError::OK; };
-        PsbtQmlModel model{false, &node};
+        testutil::StandalonePsbtModel model{false, &node};
         auto psbt = psbtfeefixture::Legacy(version, forged);
         CMutableTransaction extracted;
         QVERIFY(FinalizeAndExtractPSBT(psbt, extracted));
@@ -1576,7 +1577,7 @@ void PsbtQmlModelTests::invalidFileSetsErrorAndClearResetsState()
     QCOMPARE(file.write("not a psbt"), 10LL);
     file.close();
 
-    PsbtQmlModel model{false, nullptr};
+    testutil::StandalonePsbtModel model{false, nullptr};
     QVERIFY(!AwaitLoad(model, path).isEmpty());
     QVERIFY(!model.loaded());
     QVERIFY(!model.error().isEmpty());
@@ -1619,7 +1620,9 @@ void PsbtQmlModelTests::loadPreservesPsbtMetadata()
     const QString source_path{temp_dir.filePath(QStringLiteral("source.psbt"))};
     QCOMPARE(WritePsbtFile(psbt, source_path), QString{});
 
+    testutil::OwnedPsbtServices psbt_services;
     auto model = std::make_unique<PsbtQmlModel>(false, nullptr);
+    model->setFeeServices(psbt_services.services());
     QCOMPARE(AwaitLoad(*model, source_path), QString{});
 
     auto loaded = model->document();
@@ -1629,13 +1632,13 @@ void PsbtQmlModelTests::loadPreservesPsbtMetadata()
     QCOMPARE(loaded->outputs[0].unknown, psbt.outputs[0].unknown);
 
     model.reset();
-    const auto joined = std::make_shared<bool>(false);
-    WaitForThreadJoins(this, [joined] { *joined = true; });
-    QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
-    QVERIFY(!*joined);
+    const auto drained = std::make_shared<std::atomic_bool>(false);
+    psbt_services.deleter->close([drained] { drained->store(true); });
+    QCoreApplication::processEvents();
+    QVERIFY(!drained->load());
     QCOMPARE(loaded->unknown, psbt.unknown);
     loaded.reset();
-    QTRY_VERIFY(*joined);
+    QTRY_VERIFY(drained->load());
 }
 
 void PsbtQmlModelTests::broadcastsCompletePsbt()
@@ -1652,7 +1655,7 @@ void PsbtQmlModelTests::broadcastsCompletePsbt()
     const QString path{temp_dir.filePath(QStringLiteral("complete.psbt"))};
     QCOMPARE(WritePsbtFile(MakeCompletePsbt(), path), QString{});
 
-    PsbtQmlModel model{false, &node};
+    testutil::StandalonePsbtModel model{false, &node};
     QCOMPARE(AwaitLoad(model, path), QString{});
     QVERIFY(model.complete());
     QVERIFY(model.canBroadcast());

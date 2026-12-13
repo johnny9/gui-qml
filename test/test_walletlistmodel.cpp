@@ -12,6 +12,7 @@
 #include <scheduler.h>
 #include <test/mocks/mocknode.h>
 #include <test/mocks/testexecutor.h>
+#include <test/mocks/walletmodelservices.h>
 #include <util/translation.h>
 #include <wallet/types.h>
 
@@ -1174,8 +1175,8 @@ void WalletListModelTests::exactFacadeRoleSurvivesOldFacadeDestruction()
     loader.wallet_dir_entries = {{"", "sqlite"}};
     node.wallet_loader_fn = [&]() -> interfaces::WalletLoader& { return loader; };
     WalletListModel model{node, environment.executor, environment.post()};
-    auto old_facade = std::make_unique<WalletModel>();
-    auto new_facade = std::make_unique<WalletModel>();
+    auto old_facade = std::make_unique<testutil::StandaloneWalletModel>();
+    auto new_facade = std::make_unique<testutil::StandaloneWalletModel>();
     model.refresh(); model.setOpenWallet({}, old_facade.get()); environment.settle();
     QCOMPARE(model.data(model.index(0), WalletListModel::OpenWalletRole).value<WalletModel*>(), old_facade.get());
     QSignalSpy changed{&model, &QAbstractItemModel::dataChanged};

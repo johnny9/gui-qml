@@ -65,8 +65,6 @@
 #include <QTimer>
 #include <QVariantList>
 
-namespace execution { class Executor; }
-
 namespace interfaces {
 class Node;
 } // namespace interfaces
@@ -205,14 +203,6 @@ private:
     Q_PROPERTY(PsbtQmlModel* importedPsbt READ importedPsbt CONSTANT)
 
 public:
-    WalletModel(std::unique_ptr<interfaces::Wallet> wallet, interfaces::Node* node = nullptr, QObject* parent = nullptr);
-    WalletModel(std::unique_ptr<interfaces::Wallet> wallet, interfaces::Node* node,
-                   FeeReadServices fee_services, QObject* parent = nullptr);
-    WalletModel(std::unique_ptr<interfaces::Wallet> wallet, interfaces::Node* node,
-                   FeeReadServices fee_services, psbtfee::Services proof_services, QObject* parent = nullptr);
-    WalletModel(std::unique_ptr<interfaces::Wallet> wallet, interfaces::Node* node,
-                   FeeReadServices fee_services, psbtfee::Services proof_services, backup::Services backup_services,
-                   QObject* parent = nullptr);
     struct Services {
         std::function<void(std::function<void()>)> shutdown;
         std::shared_ptr<execution::SerialQueue> cleanup{};
@@ -234,9 +224,7 @@ public:
     WalletModel(SharedWallet wallet, interfaces::Node* node,
                    FeeReadServices fee_services, psbtfee::Services proof_services, backup::Services backup_services,
                    QObject* parent = nullptr);
-    WalletModel(interfaces::Node* node, QObject* parent = nullptr);
-    WalletModel(interfaces::Node* node, Services services, QObject* parent);
-    WalletModel(QObject *parent = nullptr);
+    WalletModel(interfaces::Node* node, Services services, QObject* parent = nullptr);
     ~WalletModel();
 
     QString name() const;
@@ -475,7 +463,7 @@ Q_SIGNALS:
 private:
     using CurrentTransactionSource = TransactionReviewModel::Source;
 
-    void initializeBackend(bool detached = false);
+    void initializeBackend();
     void initializeBalanceReader();
     void finishShutdown();
     void publishBalance();
@@ -614,7 +602,6 @@ private:
     QString m_receive_preference, m_receive_preference_error, m_configured_receive_type;
     bool m_metadata_known{false}, m_private_keys_disabled{false}, m_external_signer{false};
     Services m_services;
-    std::shared_ptr<execution::Executor> m_standalone_executor;
     struct NativeDrain;
     std::shared_ptr<NativeDrain> m_native_drain;
     std::shared_ptr<QObject> m_notification_bridge;

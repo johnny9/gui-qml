@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <QtTest/QtTest>
 #include <test/mocks/mockwallet.h>
+#include <test/mocks/walletmodelservices.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/walletsession.h>
 #include <test/qt_test_registry.h>
@@ -937,7 +938,7 @@ private Q_SLOTS:
         auto wallet = std::make_unique<CoinWallet>();
         auto* source = wallet.get();
         wallet->add(0, 1000, 1700000000, 1, "First");
-        WalletModel model{std::move(wallet)};
+        testutil::StandaloneWalletModel model{std::move(wallet)};
         auto* coins = model.coinsListModel();
         QTRY_COMPARE(coins->coinCount(), 1);
         const auto id = coins->data(coins->index(0), CoinsListModel::CoinIdRole).toString();
@@ -977,7 +978,7 @@ private Q_SLOTS:
         auto* source = wallet.get();
         wallet->add(0, 1000, 1700000000, 1, "First");
         wallet->add(1, 2000, 1700000010, 2, "Second");
-        WalletModel model{std::move(wallet)};
+        testutil::StandaloneWalletModel model{std::move(wallet)};
         auto* coins = model.coinsListModel();
         QTRY_COMPARE(coins->coinCount(), 2);
         coins->setSortBy("amount");
@@ -1016,7 +1017,7 @@ private Q_SLOTS:
         auto wallet = std::make_unique<CoinWallet>();
         wallet->add(0, 1000, 1700000000, 1, "Rent");
         wallet->add(1, 2000, 1700000010, 2, "Savings");
-        WalletModel model{std::move(wallet)};
+        testutil::StandaloneWalletModel model{std::move(wallet)};
         auto* coins = model.coinsListModel();
         QTRY_COMPARE(coins->coinCount(), 2);
         coins->setSortDescending(false);
@@ -1054,7 +1055,7 @@ private Q_SLOTS:
         wallet->add(0, 3000, 1700000000, 1, "Zulu");
         wallet->add(1, 1000, 1700000010, 1, "Zulu");
         wallet->add(2, 2000, 1700000020, 2, "Alpha");
-        WalletModel model{std::move(wallet)};
+        testutil::StandaloneWalletModel model{std::move(wallet)};
         auto* coins = model.coinsListModel();
         QTRY_COMPARE(coins->coinCount(), 3);
         coins->setGroupBy("date");

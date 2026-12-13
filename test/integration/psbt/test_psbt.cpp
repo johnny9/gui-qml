@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <test/mocks/psbtfile.h>
+#include <test/mocks/walletmodelservices.h>
 #include <test/mocks/preparationtest.h>
 #include <test/mocks/sendtest.h>
 #include <test/mocks/psbtactiontest.h>
@@ -471,7 +472,7 @@ private Q_SLOTS:
             // The same real-Core document can be inspected and exported with
             // no selected wallet. Production background composition owns both
             // the parsed document and its analysis throughout these commands.
-            PsbtQmlModel standalone{false, nullptr};
+            testutil::StandalonePsbtModel standalone{false, nullptr};
             QVERIFY(standalone.requestLoadFromFile(original_path));
             QTRY_VERIFY(!standalone.busy());
             QVERIFY(standalone.loaded());

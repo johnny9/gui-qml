@@ -244,6 +244,7 @@ private:
 
 struct DrainWalletModel {
     std::shared_ptr<HeldPublications> held{};
+    std::shared_ptr<execution::Executor> executor{};
     void operator()(WalletModel* model) const
     {
         // Explicitly held test publications cover the action schedule. Final
@@ -262,6 +263,7 @@ struct DrainWalletModel {
             }, 10000))
             QTest::qFail("Original wallet backend did not physically drain", __FILE__, __LINE__);
         if (observer) delete observer.data();
+        if (executor) testutil::StopAndJoinExecutor(*executor);
     }
 };
 
@@ -426,14 +428,14 @@ WalletModelHarness<MockWallet> MakeWalletModel(interfaces::Node* node = nullptr,
     if (configure) configure(*wallet_view);
 
     std::unique_ptr<interfaces::Wallet> native = std::move(wallet);
-    auto source = executor ? WalletWithQueues(std::move(native), *executor)
-                           : WalletModel::SharedWallet{std::move(native)};
+    auto owned_executor = executor ? nullptr : std::make_shared<execution::Executor>(execution::Executor::Config{});
+    auto source = WalletWithQueues(std::move(native), executor ? *executor : *owned_executor);
     source.fee_policy = std::move(policy);
     source.preferences = std::move(preferences);
     return {wallet_view, std::unique_ptr<WalletModel, DrainWalletModel>{new WalletModel(
         std::move(source), node,
         std::move(services), psbtfee::Services{}, backup::Services{}),
-        DrainWalletModel{}}};
+        DrainWalletModel{{}, std::move(owned_executor)}}};
 }
 
 struct ManualFeeModel {
@@ -959,9 +961,10 @@ WalletModelHarness<FakePasswordWallet> MakePasswordWalletModel(interfaces::Node*
     const auto held = HeldPublications::Create();
     FeeReadServices services; services.timer = std::move(timer);
     if (post) services.post = held->wrap(std::move(post), held);
+    auto owned_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
     std::unique_ptr<WalletModel, DrainWalletModel> model{new WalletModel(
-        WalletModel::SharedWallet{std::unique_ptr<interfaces::Wallet>{std::move(wallet)}, {}, std::move(preferences)}, node,
-        std::move(services), psbtfee::Services{}, backup::Services{}),DrainWalletModel{held}};
+        WalletWithQueues(std::unique_ptr<interfaces::Wallet>{std::move(wallet)}, *owned_executor, std::move(preferences)), node,
+        std::move(services), psbtfee::Services{}, backup::Services{}), DrainWalletModel{held, std::move(owned_executor)}};
     // This fixture exposes a ready opening. Production construction remains
     // asynchronous; explicit timing tests inject a manual scheduler instead.
     if (!QTest::qWaitFor([&] { return model->capabilitiesKnown() && model->balanceKnown(); }, 30'000)) {
@@ -2226,7 +2229,7 @@ private Q_SLOTS:
     void receiptNotificationUsesRealWorkerAndPublishesOriginalRequest();
     void shutdownCompletionSurvivesNestedGuiDelivery()
     {
-        WalletModel model{std::make_unique<MockWallet>()};
+        testutil::StandaloneWalletModel model{std::make_unique<MockWallet>()};
         const auto native_drained = WatchWalletNativeDrain(model);
         QSignalSpy stopped{&model, &WalletModel::shutdownFinished};
         bool nested{false};
@@ -2292,7 +2295,7 @@ private Q_SLOTS:
         std::shared_ptr<interfaces::Wallet> source = std::make_shared<Wallet>(trace);
         WalletModel::SharedWallet shared_wallet{std::move(source)};
         shared_wallet.unload_handler = std::make_unique<Handler>(trace);
-        WalletModel model{std::move(shared_wallet), nullptr, FeeReadServices{}, psbtfee::Services{}, backup::Services{}};
+        testutil::StandaloneWalletModel model{std::move(shared_wallet), nullptr, FeeReadServices{}, psbtfee::Services{}, backup::Services{}};
         QTRY_VERIFY(model.capabilitiesKnown());
         QVERIFY(!trace->disconnected_on.load());
         QVERIFY(!trace->handler_destroyed_on.load());
@@ -2328,29 +2331,45 @@ private Q_SLOTS:
         };
 
         const auto state = std::make_shared<State>();
-        WalletModel model{std::make_unique<Wallet>(state)};
+        testutil::OwnedExecutor owned;
         const auto unblock = qScopeGuard([state] { state->release_join.release(); });
-        QTRY_VERIFY(model.capabilitiesKnown());
-        const auto opening = model.opening();
-        const auto core = opening->coreQueue();
-        QVERIFY(core);
-        QVERIFY(opening->utilityQueue());
-        QVERIFY(opening->cleanupQueue());
-        QVERIFY(core->post([state] {
-            thread_local ThreadCleanup cleanup; // NOLINT(bitcoin-nontrivial-threadlocal): Tests thread exit.
-            cleanup.state = state;
-            state->installed = true;
-        }));
-        QTRY_VERIFY(state->installed.load());
-        const auto native_drained = WatchWalletNativeDrain(model);
-        model.beginShutdown();
+        {
+            WalletModel model{WalletWithQueues(std::make_unique<Wallet>(state), owned.executor), nullptr,
+                              FeeReadServices{}, psbtfee::Services{}, backup::Services{}};
+            QTRY_VERIFY(model.capabilitiesKnown());
+            const auto opening = model.opening();
+            const auto core = opening->coreQueue();
+            QVERIFY(core);
+            QVERIFY(opening->utilityQueue());
+            QVERIFY(opening->cleanupQueue());
+            QVERIFY(core->post([state] {
+                thread_local ThreadCleanup cleanup; // NOLINT(bitcoin-nontrivial-threadlocal): Tests thread exit.
+                cleanup.state = state;
+                state->installed = true;
+            }));
+            QTRY_VERIFY(state->installed.load());
+            const auto native_drained = WatchWalletNativeDrain(model);
+            model.beginShutdown();
+            QTRY_VERIFY(*native_drained);
+            QTRY_VERIFY(model.shutdownComplete());
+            QVERIFY(state->destroyed.load());
+            QVERIFY(!state->joining.load());
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        }
+        std::atomic_bool joined{false};
+        std::thread joiner([&] {
+            owned.executor.stopAndJoin();
+            joined = true;
+        });
+        const auto join_guard = qScopeGuard([&] {
+            state->release_join.release();
+            if (joiner.joinable()) joiner.join();
+        });
         QTRY_VERIFY(state->joining.load());
-        QVERIFY(state->destroyed.load());
-        QVERIFY(!*native_drained);
-        QVERIFY(!model.shutdownComplete());
+        QVERIFY(!joined.load());
         state->release_join.release();
-        QTRY_VERIFY(*native_drained);
-        QTRY_VERIFY(model.shutdownComplete());
+        QTRY_VERIFY(joined.load());
+        joiner.join();
     }
     void addressEditorUsesSessionAndDrainsOriginalSave_data()
     {
@@ -2453,28 +2472,43 @@ private Q_SLOTS:
         };
 
         const auto state = std::make_shared<State>();
-        WalletModel model{std::make_unique<Wallet>(state)};
-        QTRY_VERIFY(model.capabilitiesKnown());
-        const auto opening = model.opening();
-        const auto native_drained = WatchWalletNativeDrain(model);
-        QVERIFY(opening->utilityQueue());
+        testutil::OwnedExecutor owned;
         const auto unblock = qScopeGuard([state] { state->release.release(); });
-        // Hold the physical join after the opening has drained its own queues.
-        QVERIFY(opening->coreQueue()->post([state] {
-            thread_local OnExit cleanup; // NOLINT(bitcoin-nontrivial-threadlocal): Tests thread exit.
-            cleanup.state = state;
-        }));
-        model.beginShutdown();
-        opening->stop(false, [state] { state->stopped = true; });
+        {
+            WalletModel model{WalletWithQueues(std::make_unique<Wallet>(state), owned.executor), nullptr,
+                              FeeReadServices{}, psbtfee::Services{}, backup::Services{}};
+            QTRY_VERIFY(model.capabilitiesKnown());
+            const auto opening = model.opening();
+            const auto native_drained = WatchWalletNativeDrain(model);
+            QVERIFY(opening->utilityQueue());
+            QVERIFY(opening->coreQueue()->post([state] {
+                thread_local OnExit cleanup; // NOLINT(bitcoin-nontrivial-threadlocal): Tests thread exit.
+                cleanup.state = state;
+            }));
+            model.beginShutdown();
+            opening->stop(false, [state] { state->stopped = true; });
+            QTRY_VERIFY(state->stopped.load());
+            QTRY_VERIFY(*native_drained);
+            QTRY_VERIFY(model.shutdownComplete());
+            QVERIFY(state->destroyed_on.load());
+            QVERIFY(state->destroyed_on.load() != QThread::currentThread());
+            QCOMPARE(state->entered.available(), 0);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        }
+        std::atomic_bool joined{false};
+        std::thread joiner([&] {
+            owned.executor.stopAndJoin();
+            joined = true;
+        });
+        const auto join_guard = qScopeGuard([&] {
+            state->release.release();
+            if (joiner.joinable()) joiner.join();
+        });
         QTRY_VERIFY(state->entered.available() > 0);
-        QTRY_VERIFY(state->stopped.load());
-        QVERIFY(state->destroyed_on.load());
-        QVERIFY(state->destroyed_on.load() != QThread::currentThread());
-        QVERIFY(!*native_drained);
-        QVERIFY(!model.shutdownComplete());
-
+        QVERIFY(!joined.load());
         state->release.release();
-        QTRY_VERIFY(model.shutdownComplete());
+        QTRY_VERIFY(joined.load());
+        joiner.join();
     }
     void receiptOwnersRetireAfterOutcomeQueueCloses()
     {
@@ -2567,7 +2601,7 @@ private Q_SLOTS:
             const std::shared_ptr<Reads> reads;
         };
         const auto reads = std::make_shared<Reads>();
-        WalletModel model{std::make_unique<Wallet>(reads)};
+        testutil::StandaloneWalletModel model{std::make_unique<Wallet>(reads)};
         for (int i = 0; i < 100; ++i) {
             (void)model.property("balance");
             (void)model.property("balanceSatoshi");
@@ -2587,7 +2621,7 @@ private Q_SLOTS:
             balances.balance = read->result == 3 ? 0 : 42;
             return true;
         };
-        WalletModel model{std::move(wallet)};
+        testutil::StandaloneWalletModel model{std::move(wallet)};
         QVERIFY(!model.balanceKnown());
         QTRY_COMPARE(model.balanceState(), WalletModel::BalanceState::Ready);
         QVERIFY(model.balanceKnown());
@@ -2621,7 +2655,7 @@ private Q_SLOTS:
         wallet->get_balance_fn = [] { return 42; };
         wallet->get_wallet_txs_fn = [count_gui] { count_gui(); return std::set<interfaces::WalletTx>{}; };
         wallet->list_coins_fn = [count_gui] { count_gui(); return interfaces::Wallet::CoinsList{}; };
-        WalletModel model{std::move(wallet)};
+        testutil::StandaloneWalletModel model{std::move(wallet)};
         gui_reads->store(0); // Constructor reads belong to their legacy consumers.
         QSignalSpy contents{&model, &WalletModel::walletContentsChanged};
         QTRY_VERIFY(model.balanceKnown());
@@ -2672,7 +2706,7 @@ private Q_SLOTS:
     }
     void emptyAndRetiredBalanceReadersDoNotAdmitWork()
     {
-        WalletModel empty;
+        testutil::StandaloneWalletModel empty;
         empty.refreshBalance();
         QCOMPARE(empty.displayedBalanceSatoshi(), qint64{0});
         QVERIFY(!empty.balanceKnown());
@@ -5540,7 +5574,7 @@ void WalletQmlModelTests::encryptWalletUpdatesSecurityState()
     wallet->encrypted = false;
     wallet->locked = false;
     FakePasswordWallet* raw_wallet = wallet.get();
-    std::unique_ptr<WalletModel, DrainWalletModel> model{new WalletModel(std::move(wallet))};
+    std::unique_ptr<WalletModel, DrainWalletModel> model{new testutil::StandaloneWalletModel(std::move(wallet))};
 
     QVERIFY(model->encryptWallet("secret"));
     QTRY_COMPARE(model->securityState(), WalletModel::SecurityState::SecuritySucceeded);
@@ -5592,7 +5626,7 @@ void WalletQmlModelTests::backupWalletForwardsPath()
 
 void WalletQmlModelTests::backupAdmissionGuards()
 {
-    WalletModel empty;
+    testutil::StandaloneWalletModel empty;
     BackupPage none{empty};
     QVERIFY(!none.begin("/backup.bak")); QVERIFY(!none.error().isEmpty());
     auto [wallet, model] = MakePasswordWalletModel();
@@ -5619,7 +5653,7 @@ void WalletQmlModelTests::backupInjectedPortsRequireOwnedWalletAdapter()
     if (missing == 1) services.wallet_name = [] { return "owned"; };
     if (missing == 2) services.write = [](const auto&, bool) { return backup::WriteResult{}; };
     auto wallet = std::make_unique<FakePasswordWallet>();
-    WalletModel model{std::move(wallet), nullptr, FeeReadServices{}, psbtfee::Services{}, services};
+    testutil::StandaloneWalletModel model{std::move(wallet), nullptr, FeeReadServices{}, psbtfee::Services{}, services};
     BackupPage page{model};
     QVERIFY(!page.begin("/backup.bak")); QVERIFY(!page.operation());
     QVERIFY(!page.error().isEmpty()); QVERIFY(!model.backups()->busy()); QVERIFY(environment.turnsIdle()); QVERIFY(environment.publicationsIdle());
@@ -5643,7 +5677,7 @@ void WalletQmlModelTests::backupRefusalAndRepeatedRequestsUseInjectedExecutor()
 {
     ManualNodeObservations environment; int writes{0}, inspections{0};
     auto wallet = std::make_unique<FakePasswordWallet>();
-    WalletModel model{std::move(wallet), nullptr, FeeReadServices{}, psbtfee::Services{}, ManualBackupServices(environment, inspections, writes)};
+    testutil::StandaloneWalletModel model{std::move(wallet), nullptr, FeeReadServices{}, psbtfee::Services{}, ManualBackupServices(environment, inspections, writes)};
     BackupPage page{model};
     QVERIFY(page.begin("/selected.v1")); auto* first = page.operation();
     QCOMPARE(inspections, 0); QVERIFY(!page.begin("/another.bak"));
@@ -5669,7 +5703,7 @@ void WalletQmlModelTests::anAdmittedBackupKeepsItsWalletBusyAfterItsPageIsGone()
     services.write = [&](const auto&, bool) { entered.release(); release.acquire(); return backup::WriteResult{}; };
     services.guard = std::make_shared<backup::FileGuard>();
     auto wallet = std::make_unique<FakePasswordWallet>();
-    WalletModel model{std::move(wallet), nullptr, FeeReadServices{}, psbtfee::Services{}, services};
+    testutil::StandaloneWalletModel model{std::move(wallet), nullptr, FeeReadServices{}, psbtfee::Services{}, services};
     const auto unblock = qScopeGuard([&] { release.release(4); });
     {
         BackupPage first{model};
@@ -5720,8 +5754,10 @@ void WalletQmlModelTests::nativeBackupFinishesBeforeOpeningStops()
         state->succeeded = snapshot.phase == backup::Phase::Succeeded;
         ++state->outcomes;
     };
+    testutil::OwnedExecutor owned;
     auto model = std::make_unique<WalletModel>(
-        std::make_unique<Wallet>(state), nullptr, FeeReadServices{}, psbtfee::Services{}, std::move(services));
+        WalletWithQueues(std::make_unique<Wallet>(state), owned.executor), nullptr,
+        FeeReadServices{}, psbtfee::Services{}, std::move(services));
     const auto opening = model->opening();
     const QString path = directory.filePath("original.bak");
     {
@@ -5752,7 +5788,7 @@ void WalletQmlModelTests::aHiddenPageEndsABackupItsWriteHasNotStarted()
 {
     ManualNodeObservations environment; int writes{0}, inspections{0};
     auto wallet = std::make_unique<FakePasswordWallet>();
-    WalletModel model{std::move(wallet), nullptr, FeeReadServices{}, psbtfee::Services{}, ManualBackupServices(environment, inspections, writes)};
+    testutil::StandaloneWalletModel model{std::move(wallet), nullptr, FeeReadServices{}, psbtfee::Services{}, ManualBackupServices(environment, inspections, writes)};
     BackupPage page{model};
     QVERIFY(page.begin("/selected.bak"));
     environment.drain(); environment.publishAll(); QVERIFY(page.operation()->confirmationRequired());
@@ -6110,7 +6146,7 @@ static unsigned int TestFeeWeight(unsigned int target)
 
 void WalletQmlModelTests::feeTargetIndex_mapsStandardTargets()
 {
-    WalletModel model;
+    testutil::StandaloneWalletModel model;
 
     QCOMPARE(model.feeTargetIndex(2), 0);
     QCOMPARE(model.feeTargetIndex(6), 1);
@@ -6172,7 +6208,7 @@ void WalletQmlModelTests::customFeeRateUpdatesEstimatedTarget()
 
 void WalletQmlModelTests::estimatedFeeForTarget_returnsEmptyWhenUnavailable()
 {
-    WalletModel model;
+    testutil::StandaloneWalletModel model;
 
     QCOMPARE(model.estimatedFeeForTarget(2), QString());
     QCOMPARE(model.estimatedFeeForTarget(6), QString());
@@ -7202,7 +7238,7 @@ void WalletQmlModelTests::transactionChangedEmitsBalanceChanged()
         return std::unique_ptr<interfaces::Handler>{};
     };
 
-    WalletModel model{std::move(wallet)};
+    testutil::StandaloneWalletModel model{std::move(wallet)};
     QTRY_COMPARE(model.balance(), QStringLiteral("50.00000000"));
     QSignalSpy balance_spy{&model, &WalletModel::balanceChanged};
     QVERIFY(transaction_changed);
@@ -7814,7 +7850,7 @@ void WalletQmlModelTests::openingRequestRemainsResponsiveDuringLargeHistoryScan(
     const auto scan_started = std::make_shared<std::atomic_bool>(false);
     const auto scan_finished = std::make_shared<std::atomic_bool>(false);
     const auto history_reads = std::make_shared<std::atomic_int>(0);
-    std::unique_ptr<WalletModel, DrainWalletModel> model{new WalletModel(std::move(wallet))};
+    std::unique_ptr<WalletModel, DrainWalletModel> model{new testutil::StandaloneWalletModel(std::move(wallet))};
     const auto drain_before_fixture_destruction = qScopeGuard([&] {
         scan_gate->release();
         model.reset();

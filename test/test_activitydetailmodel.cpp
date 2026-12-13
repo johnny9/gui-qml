@@ -516,7 +516,7 @@ private Q_SLOTS:
     {
         auto owned=std::make_unique<Native>();
         auto* native=owned.get();
-        auto wallet=std::make_unique<WalletModel>(std::move(owned),nullptr);
+        auto wallet = std::make_unique<testutil::StandaloneWalletModel>(std::move(owned), nullptr);
         QTRY_VERIFY(wallet->capabilitiesKnown());
         auto* source=wallet->transactionActivityModel();
         QTRY_VERIFY(!source->loading());

@@ -17,7 +17,6 @@
 #include <qml/models/signertransaction.h>
 #include <qml/models/psbtfee.h>
 #include <qml/psbtpolicy.h>
-#include <qml/asyncjoin.h>
 #include <qml/executor.h>
 #include <qml/walletbalanceread.h>
 
@@ -268,31 +267,6 @@ QString OutputTypeDescription(OutputType type)
 
 } // namespace
 
-WalletModel::WalletModel(std::unique_ptr<interfaces::Wallet> wallet, interfaces::Node* node, QObject* parent)
-    : WalletModel(std::move(wallet), node, FeeReadServices{}, parent)
-{
-}
-
-WalletModel::WalletModel(std::unique_ptr<interfaces::Wallet> wallet, interfaces::Node* node,
-                             FeeReadServices fee_services, QObject* parent)
-    : WalletModel(std::move(wallet), node, std::move(fee_services), psbtfee::Services{}, parent)
-{
-}
-
-WalletModel::WalletModel(std::unique_ptr<interfaces::Wallet> wallet, interfaces::Node* node,
-                             FeeReadServices fee_services, psbtfee::Services psbt_services, QObject* parent)
-    : WalletModel(std::move(wallet), node, std::move(fee_services), std::move(psbt_services), backup::Services{}, parent)
-{
-}
-
-WalletModel::WalletModel(std::unique_ptr<interfaces::Wallet> wallet, interfaces::Node* node,
-                             FeeReadServices fee_services, psbtfee::Services psbt_services, backup::Services backup_services,
-                             QObject* parent)
-    : WalletModel(SharedWallet{std::move(wallet)}, node,
-                     std::move(fee_services), std::move(psbt_services), std::move(backup_services), parent)
-{
-}
-
 WalletModel::WalletModel(SharedWallet wallet, interfaces::Node* node,
                              FeeReadServices fee_services, psbtfee::Services psbt_services, backup::Services backup_services,
                              QObject* parent)
@@ -404,11 +378,6 @@ WalletModel::WalletModel(SharedWallet wallet, interfaces::Node* node,
     m_imported_psbt_model->configureSession(m_opening, m_psbt_fee_services);
 }
 
-WalletModel::WalletModel(interfaces::Node* node, QObject* parent)
-    : WalletModel(node, Services{}, parent)
-{
-}
-
 WalletModel::WalletModel(interfaces::Node* node, Services services, QObject* parent)
     : QObject(parent)
     , m_services(std::move(services))
@@ -433,16 +402,11 @@ WalletModel::WalletModel(interfaces::Node* node, Services services, QObject* par
     m_sign_verify_message_model->setSecurityStateChangedFn([this]() { refreshSecurityState(); });
     m_receive_requests = new ReceiveRequestHistoryModel(this);
     m_imported_psbt_model = new PsbtQmlModel(false, m_node, this);
-    initializeBackend(/*detached=*/true);
+    initializeBackend();
     initializeFeeEstimator();
     initializePsbtFeeReader();
     m_sign_verify_message_model->setOpening({}, m_fee_read_services.post, m_services.outcomes);
     m_imported_psbt_model->configureSession({}, m_psbt_fee_services);
-}
-
-WalletModel::WalletModel(QObject* parent)
-    : WalletModel(nullptr, parent)
-{
 }
 
 struct WalletModel::ReviewCleanup : std::enable_shared_from_this<ReviewCleanup> {
@@ -697,35 +661,20 @@ void WalletModel::whenNativeDrained(QObject& receiver, std::function<void()> don
     }
 }
 
-void WalletModel::initializeBackend(bool detached)
+void WalletModel::initializeBackend()
 {
+    if (!m_services.core || !m_services.outcomes || !m_services.cleanup) {
+        throw std::invalid_argument{"WalletModel requires execution services"};
+    }
     m_notification_bridge = guithread::MakeGuiObject();
     m_native_drain = std::make_shared<NativeDrain>();
-    std::shared_ptr<execution::OffGuiDeleter> values;
-    if (!m_services.core) {
-        m_standalone_executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        auto& executor = *m_standalone_executor;
-        m_services.core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
-        m_services.outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
-        m_services.cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
-        m_services.native_cleanup = std::make_shared<execution::SerialQueue>(
-            executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
-        if (detached) {
-            values = std::make_shared<execution::OffGuiDeleter>(m_services.cleanup);
-            m_psbt_fee_services.off_gui_delete = values->reserve();
-        }
-    }
-    if (!m_services.shutdown && m_services.core && m_services.outcomes) {
-        m_services.shutdown = [core = m_services.core, outcomes = m_services.outcomes, values = std::move(values)](auto done) {
-            auto drain = [core, outcomes, done = std::move(done)]() mutable {
-                core->close();
-                core->whenDrained([outcomes, done = std::move(done)]() mutable {
-                    outcomes->close();
-                    outcomes->whenDrained(std::move(done));
-                });
-            };
-            if (values) values->close(std::move(drain));
-            else drain();
+    if (!m_services.shutdown) {
+        m_services.shutdown = [core = m_services.core, outcomes = m_services.outcomes](auto done) {
+            core->close();
+            core->whenDrained([outcomes, done = std::move(done)]() mutable {
+                outcomes->close();
+                outcomes->whenDrained(std::move(done));
+            });
         };
     }
     assert(m_services.shutdown);
@@ -876,18 +825,9 @@ void WalletModel::beginShutdown(bool remove_wallet)
         for (const auto& callback : std::exchange(drain->callbacks, {})) callback();
         if (observer) observer->finishShutdown();
     };
-    std::function<void()> drained;
-    if (auto executor = std::exchange(m_standalone_executor, {})) {
-        // Register the join before asynchronous cleanup. Test and app
-        // teardown can wait even if this model no longer exists.
-        const auto bridge = m_notification_bridge;
-        drained = JoinThreadAfterDrain([executor = std::move(executor)] { executor->stopAndJoin(); },
-            bridge.get(), [bridge, finish_native = std::move(finish_native)] { finish_native(); });
-    } else {
-        drained = [bridge = m_notification_bridge, finish_native = std::move(finish_native)] {
-            QMetaObject::invokeMethod(bridge.get(), [bridge, finish_native] { finish_native(); }, Qt::QueuedConnection);
-        };
-    }
+    auto drained = [bridge = m_notification_bridge, finish_native = std::move(finish_native)] {
+        QMetaObject::invokeMethod(bridge.get(), [bridge, finish_native] { finish_native(); }, Qt::QueuedConnection);
+    };
     if (m_opening) m_opening->stop(remove_wallet, std::move(drained));
     else m_services.shutdown(std::move(drained));
     if (!observer) return;
