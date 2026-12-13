@@ -392,6 +392,8 @@ private Q_SLOTS:
     void drainCallbacksAreQueuedAndLifetimeGuarded_data();
     void drainCallbacksAreQueuedAndLifetimeGuarded();
     void groupedDrainWaitsForIndependentCoreAndOwnedTask();
+    void joinAfterDrainReleaseIsIdempotent();
+    void unstartedQThreadJoinStillDrainsAndDeletesOnGui();
 };
 
 void BackendExecutorTests::threadJoinCompletesOnGui()
@@ -1287,6 +1289,45 @@ void BackendExecutorTests::groupedDrainWaitsForIndependentCoreAndOwnedTask()
     QVERIFY(!drained);
     gate->release.release();
     QTRY_VERIFY_WITH_TIMEOUT(drained, TIMEOUT);
+}
+
+void BackendExecutorTests::joinAfterDrainReleaseIsIdempotent()
+{
+    QObject receiver;
+    std::atomic_int joins{0};
+    int completions{0};
+    auto release = JoinThreadAfterDrain([&] { ++joins; }, &receiver, [&] { ++completions; });
+    release();
+    release();
+    bool drained{false};
+    WaitForThreadJoins(&receiver, [&] { drained = true; });
+    QTRY_VERIFY_WITH_TIMEOUT(drained, TIMEOUT);
+    QCOMPARE(joins.load(), 1);
+    QCOMPARE(completions, 1);
+}
+
+void BackendExecutorTests::unstartedQThreadJoinStillDrainsAndDeletesOnGui()
+{
+    const auto gui_thread = QThread::currentThread();
+    auto* thread = new QThread{this};
+    const QPointer<QThread> thread_guard{thread};
+    std::atomic_bool deleted_on_gui{false};
+    connect(thread, &QObject::destroyed, [&] {
+        deleted_on_gui = QThread::currentThread() == gui_thread;
+    });
+    bool joined{false};
+    JoinThreadAsync(thread, this, [&] {
+        QCOMPARE(QThread::currentThread(), gui_thread);
+        QVERIFY(!thread_guard);
+        joined = true;
+    });
+    bool drained{false};
+    WaitForThreadJoins(this, [&] {
+        QVERIFY(joined);
+        drained = true;
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(drained, TIMEOUT);
+    QVERIFY(deleted_on_gui.load());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

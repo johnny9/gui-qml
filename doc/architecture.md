@@ -52,7 +52,9 @@ releasing native wallets, which can wait for Core.
 cleanup, and `appShutdown()`. This leaves Core available for accepted
 settings writes during initialization. The payment-link transport owns one
 Qt thread for its local server, sockets, and timers. Its request service uses
-shared Utility.
+shared Utility. `QtLogHandler` owns one process-wide logging thread outside the
+shared executor so Qt diagnostics emitted during `QApplication` teardown are
+still flushed before exit.
 
 On quit, the application stops accepting new work and cancels waiting prompts.
 It waits for settings and startup work and joins the payment-link thread
@@ -63,6 +65,8 @@ features before running `appShutdown()` and joining the node lifecycle
 thread. After destroying the QML engine and models, it flushes deferred
 deletions, joins the shared executor, and destroys the native interfaces
 on a final thread. Qt continues processing events during the final joins.
+After `QApplication` is destroyed, `QtLogHandler::finishAfterGui()` flushes
+and joins the logging thread before choosing the final exit status.
 
 ## Rules
 

@@ -2,7 +2,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/qtloghandler.h>
+#include <qml/asyncjoin.h>
 #include <QCoreApplication>
+#include <QThread>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -186,9 +188,19 @@ void QtLogHandler::closeAsync(std::function<void(std::function<void()>)> post, s
 {
     if (!m_thread.joinable()) return;
     m_queue->close();
-    std::thread([thread = std::move(m_thread), queue = m_queue, post = std::move(post), done = std::move(done)]() mutable {
-        thread.join(); const auto result = queue->summary();
+    auto join_and_finish = [thread = std::make_shared<std::thread>(std::move(m_thread)),
+                            queue = m_queue,
+                            post = std::move(post),
+                            done = std::move(done)]() mutable {
+        thread->join();
+        const auto result = queue->summary();
+        queue.reset();
         if (done && post) post([done = std::move(done), result] { done(result); });
-    }).detach();
+    };
+    if (auto* app = QCoreApplication::instance(); app && QThread::currentThread() == app->thread()) {
+        JoinThreadAsync(std::move(join_and_finish), app, [] {});
+        return;
+    }
+    std::thread(std::move(join_and_finish)).detach();
 }
 } // namespace qtlog

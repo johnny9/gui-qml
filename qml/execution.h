@@ -29,7 +29,10 @@ struct TaskId {
     auto operator<=>(const TaskId&) const = default;
 };
 enum class Rejection { None, Closed, Transport, Capacity, Invalid };
-enum class Queue { Domain, Core, Control, Cleanup, Priority, Rpc, Utility };
+// Core, Priority, Rpc, and Utility are physical Executor worker lanes.
+// Domain is a logical tag mapped onto a feature's Utility outcome queue by
+// adapters such as TaskLedger, WalletOpening, and NativeListModel.
+enum class Queue { Domain, Core, Priority, Rpc, Utility };
 enum class WorkClass { Action, Read };
 struct SubmitResult {
     TaskId id;

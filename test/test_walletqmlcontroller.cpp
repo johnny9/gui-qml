@@ -2939,7 +2939,7 @@ void WalletQmlControllerTests::manualMatchingLoadNotificationAndResult()
         ~LoadedHandle() override {
             const auto current = queue_kind->load();
             const bool native = QThread::currentThread() != gui || current == int(execution::Queue::Core) ||
-                current == int(execution::Queue::Utility) || current == int(execution::Queue::Cleanup);
+                current == int(execution::Queue::Utility);
             if (!native) handles->native = false;
             ++handles->destroyed;
         }

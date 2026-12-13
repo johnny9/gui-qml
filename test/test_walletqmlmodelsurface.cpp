@@ -27,7 +27,8 @@ private Q_SLOTS:
         const auto* meta = &WalletModel::staticMetaObject;
         for (int i = meta->methodOffset(); i < meta->methodCount(); ++i) {
             const auto method = meta->method(i);
-            if (method.methodType() == QMetaMethod::Method && method.access() == QMetaMethod::Public) found.insert(method.name());
+            const bool invokable = method.methodType() == QMetaMethod::Method || method.methodType() == QMetaMethod::Slot;
+            if (invokable && method.access() == QMetaMethod::Public) found.insert(method.name());
         }
         for (int i = meta->propertyOffset(); i < meta->propertyCount(); ++i) {
             const QByteArray type = meta->property(i).typeName();

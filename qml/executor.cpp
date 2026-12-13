@@ -94,9 +94,7 @@ struct Workers {
             case UtilityWorker::Cleanup: return cleanup.post(std::move(callback));
             }
             return false;
-        case Queue::Domain:
-        case Queue::Control:
-        case Queue::Cleanup: return false;
+        case Queue::Domain: return false;
         }
         return false;
     }

@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/qtloghandler.h>
+#include <qml/asyncjoin.h>
 #include <qml/guithread.h>
 #include <test/qt_test_registry.h>
 #include <QSemaphore>
@@ -452,6 +453,47 @@ private Q_SLOTS:
         // native writer and its joining thread release the original queue.
         QTRY_VERIFY(disposed.expired()); QCOMPARE(state->writes.load(), 1); QVERIFY(state->off_gui.load());
         QCOMPARE(state->messages, std::vector<QString>{QStringLiteral("owned through GUI destruction")});
+    }
+    void guiCloseAsyncIsTrackedByWaitForThreadJoins() {
+        const auto* gui = QThread::currentThread();
+        struct State {
+            QSemaphore entered;
+            QSemaphore release;
+            std::atomic_bool destroyed_off_gui{false};
+        };
+        auto state = std::make_shared<State>();
+        const auto unblock = qScopeGuard([state] { state->release.release(); });
+        struct WriterGuard {
+            std::shared_ptr<State> state;
+            const QThread* gui;
+            WriterGuard(std::shared_ptr<State> s, const QThread* g) : state(std::move(s)), gui(g) {}
+            ~WriterGuard() { state->destroyed_off_gui.store(QThread::currentThread() != gui); }
+        };
+        auto guard = std::make_shared<WriterGuard>(state, gui);
+        bool joined_log{false};
+        auto output_handler = std::make_unique<qtlog::QtLogHandler>([state, guard = std::move(guard)](const auto&) {
+            state->entered.release();
+            state->release.acquire();
+            return true;
+        });
+        std::weak_ptr<qtlog::Queue> disposed{output_handler->queue()};
+        QVERIFY(output_handler->queue()->enqueue(QtInfoMsg, {}, QStringLiteral("tracked join"), qtlog::Stage::Main));
+        QVERIFY(state->entered.tryAcquire(1, 5000));
+        output_handler->closeAsync(guithread::QueuedPost(), [&](auto summary) {
+            joined_log = summary.closed && summary.written == 1;
+        });
+        output_handler.reset();
+        QObject receiver;
+        bool all_joins_drained{false};
+        WaitForThreadJoins(&receiver, [&] { all_joins_drained = true; });
+        QCoreApplication::processEvents();
+        QVERIFY(!all_joins_drained);
+        QVERIFY(!disposed.expired());
+        state->release.release();
+        QTRY_VERIFY(all_joins_drained);
+        QVERIFY(disposed.expired());
+        QVERIFY(state->destroyed_off_gui.load());
+        QTRY_VERIFY(joined_log);
     }
     void absentCloseNotificationPortsStillReleaseTheNativeOwner_data() {
         QTest::addColumn<int>("mode");
