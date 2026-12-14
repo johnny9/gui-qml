@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/desktopwindowbehaviormodel.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/testexecutor.h>
 
 #include <QScopeGuard>
@@ -321,7 +321,7 @@ void DesktopWindowBehaviorModelTests::manualPreferencesOwnOutcomesAfterClose()
     ManualGuiDispatcher gui;
     Model::Values persisted{true, true, false};
     int reads{0}, writes{0};
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     auto model = std::make_unique<Model>(true, [&](auto work) { gui.post(std::move(work)); },
         Model::Store{[&] { ++reads; return persisted; }, [&](auto values) { ++writes; persisted = values; }}, nullptr, utility);
@@ -354,7 +354,7 @@ void DesktopWindowBehaviorModelTests::manualPreferencesRejectAndRetryLoad()
     using Model = DesktopWindowBehaviorModel;
     ManualGuiDispatcher gui;
     int reads{0};
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     worker.reject_utility = true;
     Model model{true, [&](auto work) { gui.post(std::move(work)); },
@@ -373,7 +373,7 @@ void DesktopWindowBehaviorModelTests::manualLostPublicationRecoversActualLoadAnd
     using Model = DesktopWindowBehaviorModel;
     int reads{0}, writes{0};
     Model::Values persisted{true, false, false};
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     Model model{true, [](auto) { throw std::runtime_error("post failed"); },
         Model::Store{[&] { ++reads; return persisted; }, [&](auto value) { ++writes; persisted = value; }}, nullptr, utility};
@@ -389,7 +389,7 @@ void DesktopWindowBehaviorModelTests::manualPreferencesReportWriteFailure()
     using Model = DesktopWindowBehaviorModel;
     ManualGuiDispatcher gui;
     int writes{0};
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     Model model{true, [&](auto work) { gui.post(std::move(work)); },
         {[] { return Model::Values{}; }, [&](auto) { ++writes; throw std::runtime_error{"disk full"}; }}, nullptr, utility};
@@ -413,7 +413,7 @@ void DesktopWindowBehaviorModelTests::manualRetryQueriesWithoutReplayingAWrite()
     ManualGuiDispatcher gui;
     int reads{0}, writes{0};
     Model::Values persisted;
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     Model model{true, [&](auto turn) { gui.post(std::move(turn)); },
         {[&] { ++reads; return persisted; }, [&](auto value) {
@@ -452,7 +452,7 @@ void DesktopWindowBehaviorModelTests::manualRefreshWaitsForWriteAndCoalesces()
     ManualGuiDispatcher gui;
     int reads{0}, writes{0};
     Model::Values persisted;
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     Model model{true, [&](auto turn) { gui.post(std::move(turn)); },
         {[&] { ++reads; return persisted; }, [&](auto value) { ++writes; persisted = value; }}, nullptr, utility};
@@ -465,7 +465,7 @@ void DesktopWindowBehaviorModelTests::manualRefreshWaitsForWriteAndCoalesces()
 void DesktopWindowBehaviorModelTests::nativeWritePreservesUnrelatedExternalPreference()
 {
     ManualGuiDispatcher gui;
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     DesktopWindowBehaviorModel model{true, [&](auto turn) { gui.post(std::move(turn)); }, {}, nullptr, utility};
     worker.drain();gui.drain();QVERIFY(!model.minimizeOnClose());
@@ -489,7 +489,7 @@ void DesktopWindowBehaviorModelTests::heldNativeWorkKeepsOriginalPreferenceNames
     const auto cleanup_stores=qScopeGuard([&]{first.clear();first.sync();second.clear();second.sync();});
     QCoreApplication::setApplicationName(QStringLiteral("DesktopWindowOriginal"));
     ManualGuiDispatcher gui;
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     DesktopWindowBehaviorModel model{true, [&](auto turn) { gui.post(std::move(turn)); }, {}, nullptr, utility};
     QCoreApplication::setApplicationName(QStringLiteral("DesktopWindowSuccessor"));

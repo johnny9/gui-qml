@@ -984,7 +984,14 @@ void WalletManager::finishCreation(const std::shared_ptr<walletloading::WalletLi
 {
     const auto lifetime = shared_from_this();
     const auto reservation = std::dynamic_pointer_cast<ManagerCreationReservation>(opaque);
-    if (!reservation || reservation->owner.lock().get() != this || !m_host->owner || m_host->stopping()) return;
+    if (!reservation || reservation->owner.lock().get() != this) return;
+    if (reservation->load_watcher) {
+        reservation->load_watcher->markFinished();
+        if (m_cleanup && m_cleanup->deleter) {
+            (void)m_cleanup->deleter->hold([watcher = reservation->load_watcher] { watcher->releaseRetained(); });
+        }
+    }
+    if (!m_host->owner || m_host->stopping()) return;
     if (m_command_origin != reservation->origin) return;
     m_command_origin.reset();
     m_notification_origin = newOrigin();

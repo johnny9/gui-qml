@@ -192,7 +192,8 @@ private Q_SLOTS:
         for (auto* worker : {probe->core.load(), probe->priority.load(), probe->utility.load()}) {
             QVERIFY(worker && worker != gui);
         }
-        QCOMPARE(std::set<QThread*>({probe->core.load(), probe->priority.load(), probe->utility.load()}).size(), size_t{3});
+        QVERIFY(probe->core.load() != probe->priority.load());
+        QVERIFY(probe->priority.load() == probe->utility.load());
         const auto drained = std::make_shared<std::atomic_bool>(false);
         bool heartbeat{false};
         QObject receiver;
@@ -214,7 +215,7 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        const auto core = std::make_shared<SerialQueue>(executor.makeQueue(Queue::Core));
+        const auto core = std::make_shared<SerialQueue>(executor.makeQueue(Queue::Node));
         auto priority = executor.makeQueue(Queue::Priority);
         const auto values = std::make_shared<OffGuiDeleter>(core);
         const auto gate = std::make_shared<Gate>();

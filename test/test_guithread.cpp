@@ -8,7 +8,7 @@
 #include <qml/uiservices.h>
 #include <qml/offguideleter.h>
 #include <qml/outcomequeue.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 
 #include <QPointer>
@@ -108,7 +108,7 @@ private Q_SLOTS:
         };
         const auto observed = std::make_shared<Observed>();
         const auto primary = std::make_shared<std::function<void()>>();
-        ManualStartupExecution graph;
+        ManualScheduler graph;
         auto outcomes = std::make_shared<execution::OutcomeQueue>(
             std::make_shared<execution::SerialQueue>(graph.executor().makeQueue(execution::Queue::Utility)));
         auto post = guithread::ReliablePost([primary, enqueue_first](auto callback) {

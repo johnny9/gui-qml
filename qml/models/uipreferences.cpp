@@ -94,7 +94,9 @@ struct UiPreferencesStore::Result {UiPreferencesValues values;preferences::Watch
 UiPreferencesStore::UiPreferencesStore(execution::Executor* executor, execution::Queue queue_kind,
                                        guithread::Post post, UiPreferencesNamespace id, QObject* parent)
     : QObject(parent),
-      m_effects(executor ? executor->makeQueue(queue_kind)
+      m_effects(executor ? executor->makeQueue(queue_kind,
+                                               queue_kind == execution::Queue::Utility ? execution::UtilityWorker::IO
+                                                                                       : execution::UtilityWorker::Control)
                          : throw std::invalid_argument("UI preferences require the shared application executor")),
       m_outcomes(std::make_shared<execution::OutcomeQueue>(
           std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility)))),

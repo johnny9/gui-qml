@@ -302,7 +302,15 @@ void LoadSubscription::scan()
     for (auto& notification : pending) {
         auto name = notification.wallet->describe(m_read_name).name;
         const auto& context=notification.context;
-        if(context&&!context->deferred_name.isEmpty()){const auto& deferred=context->nativeName();if(!deferred.empty()&&name==deferred){std::lock_guard lock{m_mutex};m_unpublished.erase(notification.notification_sequence);continue;}}
+        if (context && !context->deferred_name.isEmpty()) {
+            const auto& deferred = context->nativeName();
+            if (!deferred.empty() && name == deferred) {
+                if (context->creation_watch) context->creation_watch->retain(std::move(notification.wallet));
+                std::lock_guard lock{m_mutex};
+                m_unpublished.erase(notification.notification_sequence);
+                continue;
+            }
+        }
         entries.push_back({std::move(name),std::move(notification.wallet),context?context->select_wallet:true,context?context->selection_revision:0,context?context->open_origin:std::shared_ptr<void>{},notification.incoming_sequence,notification.notification_sequence,notification.notification_sequence,{}, {}});
     }
     std::vector<Entry> disposed;

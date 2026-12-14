@@ -6,10 +6,10 @@
 #define BITCOIN_QML_TEST_MOCKS_INPUTWORK_H
 
 #include <qml/offguideleter.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 
 struct InputWork {
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     const std::shared_ptr<execution::OffGuiDeleter> cleanup =
         std::make_shared<execution::OffGuiDeleter>(
             std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility)));

@@ -5,14 +5,14 @@
 #include <qml/models/core_settings_model.h>
 #include <qml/onboarding_storage.h>
 #include <qml/guiconstants.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
 #include <deque>
 #include <limits>
 namespace {
 QmlCoreSettings::Values Original(){QmlCoreSettings::Values result;result.prune=true;result.prune_target_mib=550;result.prune_size_gb=1;return result;}
-bool Settle(ManualStartupExecution& transport, std::deque<std::function<void()>>& gui)
+bool Settle(ManualScheduler& transport, std::deque<std::function<void()>>& gui)
 {
     for (int turn = 0; turn < 4096; ++turn) {
         transport.drain();
@@ -33,7 +33,7 @@ private Q_SLOTS:
     void invalidInputIsOwnedOutsideTheCanonicalValue(){QFETCH(QString,text);QmlCoreSettings::Session session{Original()};QVERIFY(!session.changePruneTargetText(text).accepted);QCOMPARE(session.values().prune_target_mib,int64_t{550});QCOMPARE(session.pruneTargetText(),text.left(65));QVERIFY(!session.pruneTargetError().isEmpty());auto newer=Original();newer.prune_target_mib=1000;session.applyPreviewValuesPreservingTouched(newer,{});QCOMPARE(session.values().prune_target_mib,int64_t{550});QCOMPARE(session.pruneTargetText(),text.left(65));QVERIFY(session.discardPruneInput().accepted);QCOMPARE(session.pruneTargetText(),QStringLiteral("550"));QVERIFY(session.pruneTargetError().isEmpty());}
     void nativeModelPublishesRawInputAfterDomainWork()
     {
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         std::deque<std::function<void()>> gui;
         {
             CoreSettingsModel model{Original()};
@@ -56,7 +56,7 @@ private Q_SLOTS:
 
     void oldWriteReceiptCannotEraseTheSuccessorInvalidLiteral()
     {
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         std::deque<std::function<void()>> gui;
         {
             CoreSettingsModel model{Original()};

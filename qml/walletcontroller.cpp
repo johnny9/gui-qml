@@ -591,7 +591,8 @@ WalletController::WalletController(interfaces::Node& node, walletopening::Sessio
     WalletNamesController::Services names;
     auto& executor = *m_services.executor;
     auto off_gui_delete = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
-    names.utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+    names.utility = std::make_shared<execution::SerialQueue>(
+        executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
     names.outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
     auto shutdown = [outcomes = names.outcomes, stop = m_services.shutdown](auto done) {
         outcomes->whenDrained([stop, done = std::move(done)]() mutable { stop(std::move(done)); });
@@ -1019,7 +1020,12 @@ void WalletController::updateNotificationContext()
         subscription->rejectNotificationContext();
         return;
     }
-    const auto deferred_name = m_creations->operation() && m_creations->operation()->busy() && m_creations->operation()->creationKind() == walletcreation::Kind::WatchOnly ? m_creations->operation()->targetWalletId() : QString{};
+    // Defer handleLoadWallet publication for the wallet owned by an in-flight
+    // create/restore/migrate operation: LoadWatcher still captures the load and
+    // unload events, while the operation publishes the wallet only once its
+    // Core setup succeeds.
+    const auto deferred_name = m_creations->operation() && m_creations->operation()->busy()
+        ? m_creations->operation()->targetWalletId() : QString{};
     subscription->setNotificationContext(deferred_name, walletLoadInProgress(), m_selection->revision(), std::move(origin), m_creations->operation() && m_creation_guard->creationPending() ? m_creations->operation()->loadWatcher() : nullptr);
 }
 void WalletController::closePendingOpen(WalletModel* wallet)

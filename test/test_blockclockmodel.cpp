@@ -6,7 +6,7 @@
 #include <qml/models/blockclockmodel.h>
 #include <qml/executor.h>
 #include <test/mocks/manualexecutionenvironment.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <qml/uiservices.h>
 
 #include <kernel/chain.h>
@@ -131,7 +131,7 @@ void BlockClockModelTests::cleanupTestCase()
 void BlockClockModelTests::manualHistoryFencesHeldOldPeriodAndCoalescesNativeBursts()
 {
     ManualExecutionEnvironment env;
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     const auto cleanup_queue = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     UiServices services{{[&](auto publish) { env.post(std::move(publish)); }, utility, cleanup_queue}};
@@ -178,7 +178,7 @@ void BlockClockModelTests::manualHistoryFencesHeldOldPeriodAndCoalescesNativeBur
 void BlockClockModelTests::manualHistoryQuietCloseReleasesAcceptedProjection()
 {
     ManualExecutionEnvironment env;
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     const auto cleanup_queue = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     UiServices services{{[&](auto publish) { env.post(std::move(publish)); }, utility, cleanup_queue}};
@@ -197,7 +197,7 @@ void BlockClockModelTests::manualHistoryQuietCloseReleasesAcceptedProjection()
 void BlockClockModelTests::retentionRequestsDoNotWaitForNativeHistoryMutex()
 {
     ManualExecutionEnvironment env;
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     const auto cleanup_queue = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     UiServices services{{[&](auto callback) { env.post(std::move(callback)); }, utility, cleanup_queue}};
@@ -226,8 +226,8 @@ void BlockClockModelTests::retentionRequestsDoNotWaitForNativeHistoryMutex()
 
 void BlockClockModelTests::replacementObserverSurvivesOriginalNativeRetirement()
 {
-    ManualStartupExecution worker;
-    ManualStartupExecution cleanup_queue;
+    ManualScheduler worker;
+    ManualScheduler cleanup_queue;
     std::deque<std::function<void()>> publications;
     const auto publish_all = [&] { while (!publications.empty()) { auto publish = std::move(publications.front()); publications.pop_front(); publish(); } };
     const auto settle = [&] {
@@ -258,7 +258,7 @@ void BlockClockModelTests::replacementObserverSurvivesOriginalNativeRetirement()
 
 void BlockClockModelTests::throwingPresentationPortCannotEscapeCoreOrStickWakeup()
 {
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     auto history = std::make_shared<BlockClockHistory>(); history->initialize({});
     std::atomic_int rejected{0};
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));

@@ -33,7 +33,7 @@ SignerDiscoveryModel::SignerDiscoveryModel(Services services, QObject* parent)
     auto outcomes = std::make_shared<execution::OutcomeQueue>(
         std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)));
     auto discovery_submit = SubmitToQueues(executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Signer), outcomes);
-    m_configuration_submit = SubmitToQueues(executor.makeQueue(execution::Queue::Core), std::move(outcomes));
+    m_configuration_submit = SubmitToQueues(executor.makeQueue(execution::Queue::Node), std::move(outcomes));
     if (!m_services.discovery_post) m_services.discovery_post = [bridge = m_bridge](auto work) { QMetaObject::invokeMethod(bridge.get(), std::move(work), Qt::QueuedConnection); };
     if (!m_services.configuration_post) m_services.configuration_post = m_services.discovery_post;
     m_services.discovery_post = guithread::ReliablePost(std::move(m_services.discovery_post));

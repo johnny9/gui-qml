@@ -5,7 +5,7 @@
 #include <qml/models/peercommandmodel.h>
 #include <qml/models/peerlistmodel.h>
 #include <qml/models/peerselectionmodel.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/nativelistqueues.h>
 #include <test/mocks/mocknode.h>
 #include <test/qt_test_registry.h>
@@ -28,7 +28,7 @@ CNodeStats Peer(NodeId id, const std::string& address)
     return value;
 }
 struct Fixture {
-    ManualStartupExecution execution;
+    ManualScheduler execution;
     std::deque<std::function<void()>> gui;
     interfaces::Node::NodesStats peers;
     banmap_t bans;
@@ -51,7 +51,7 @@ struct Fixture {
         const guithread::Post post = [&](auto turn) { gui.push_back(std::move(turn)); };
         commands = std::make_unique<PeerCommandModel>(node, post, [&] { return ready; }, nullptr,
             [this](std::shared_ptr<execution::Task> packet) {
-                const bool accepted = execution.core.post([this, packet = std::move(packet)] {
+                const bool accepted = execution.node.post([this, packet = std::move(packet)] {
                     packet->execute();
                     execution.outcomes.post([packet] { packet->deliver(); });
                 });
@@ -102,7 +102,7 @@ private Q_SLOTS:
         QSignalSpy terminal{f.commands.get(), &PeerCommandModel::finished};
         QVERIFY(operation->confirm()); QVERIFY(operation->pending()); QVERIFY(f.commands->pending());
         QVERIFY(selection.select(second)); QCOMPARE(selection.selectedDetails(), second); QCOMPARE(f.disconnects, 0);
-        QVERIFY(f.execution.step(execution::Queue::Core)); QCOMPARE(f.disconnected_ids, std::vector<NodeId>{7});
+        QVERIFY(f.execution.step(execution::Queue::Node)); QCOMPARE(f.disconnected_ids, std::vector<NodeId>{7});
         QVERIFY(f.execution.step(execution::Queue::Utility)); QVERIFY(operation->pending()); QVERIFY(!operation->resultPresent());
         QVERIFY(f.commands->pending()); QVERIFY(!f.commands->lastResult().present);
         QVERIFY(!f.commands->requestDisconnectPeer(8)); // No idle window before original receipt publication.
@@ -210,7 +210,7 @@ private Q_SLOTS:
         if (choice == 0) { QVERIFY(operation->cancel()); QVERIFY(!operation->cancel()); QVERIFY(!operation->confirm()); }
         else {
             if (choice == 1) f.commands->close();
-            if (choice == 2) f.execution.core.close();
+            if (choice == 2) f.execution.node.close();
             const bool started = operation->confirm(); QCOMPARE(started,choice >= 3); QVERIFY(!operation->confirm());
         }
         QVERIFY(f.settle()); QVERIFY(operation->resultPresent()); QVERIFY(operation->outcomeKnown()); QVERIFY(!operation->pending());
@@ -258,7 +258,7 @@ private Q_SLOTS:
         QCOMPARE(disconnected.size(),0); QVERIFY(original->connected()); QCOMPARE(original->connectionId(),identity);
         QCOMPARE(original->sessionId(),QStringLiteral("established-session"));
         std::get<0>(f.peers.front()).m_connected += std::chrono::seconds{1};
-        f.source->refresh(); QVERIFY(f.execution.step(execution::Queue::Core));
+        f.source->refresh(); QVERIFY(f.execution.step(execution::Queue::Node));
         while (f.execution.step(execution::Queue::Utility)) {}
         QVERIFY(f.publish()); QCOMPARE(disconnected.size(),1);
         QVERIFY(!f.proxy->peerDetailsAt(f.proxy->indexOfNodeId(7))); // Old proxy row cannot construct the replacement.
@@ -270,14 +270,14 @@ private Q_SLOTS:
     {
         Fixture f; QVERIFY(f.settle()); auto* detail = f.details(7); QVERIFY(detail);
         peercommands::Request request{QStringLiteral("original-owned-effect"),1,detail->commandTarget(),peercommands::Kind::Disconnect,0,true};
-        ManualStartupExecution worker;
+        ManualScheduler worker;
         f.execution.core.close();
         std::weak_ptr<peercommands::Store> retained;
         std::vector<peercommands::Result> results;
         auto store = std::make_shared<peercommands::Store>(f.node, [&] {
             if (auto original = retained.lock()) { const auto snapshot = original->snapshot(); if (snapshot.mutation) results.push_back(*snapshot.mutation); }
         }, [&](std::shared_ptr<execution::Task> task) {
-            const bool accepted = worker.core.post([&, task = std::move(task)] {
+            const bool accepted = worker.node.post([&, task = std::move(task)] {
                 task->execute();
                 worker.outcomes.post([task] { task->deliver(); });
             });
@@ -290,8 +290,8 @@ private Q_SLOTS:
             operation.reset(); if (store) store->close(); store.reset(); worker.drain(); f.execution.drain(); while (f.publish()) {} f.execution.drain();
         });
         QVERIFY(operation->confirm()); operation.reset(); store->close(); store.reset();
-        worker.core.close(); QCOMPARE(f.disconnects,0);
-        QVERIFY(worker.step(execution::Queue::Core)); QCOMPARE(f.disconnected_ids,std::vector<NodeId>{7});
+        worker.node.close(); QCOMPARE(f.disconnects,0);
+        QVERIFY(worker.step(execution::Queue::Node)); QCOMPARE(f.disconnected_ids,std::vector<NodeId>{7});
         QVERIFY(results.empty());
         QVERIFY(worker.step(execution::Queue::Utility)); QCOMPARE(results.size(),size_t{1});
         QCOMPARE(results.front().request.id,request.id); QCOMPARE(results.front().outcome,peercommands::Outcome::Succeeded);
@@ -302,7 +302,7 @@ private Q_SLOTS:
     {
         MockNode node;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Node));
         const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
         const auto cleanup_queue = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
         UiServices values{{{}, utility, cleanup_queue}};

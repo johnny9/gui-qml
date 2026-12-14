@@ -7,7 +7,7 @@
 #include <qml/models/sendrecipient.h>
 #include <qml/executor.h>
 #include <qml/models/sendrecipientslistmodel.h>
-#include <test/mocks/manualnodeobservations.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/walletsession.h>
 #include <test/mocks/mockwallet.h>
 
@@ -23,7 +23,7 @@
 
 namespace {
 struct ListFixture {
-    ManualNodeObservations env;
+    ManualScheduler env;
     std::shared_ptr<walletopening::Session> opening{MakeWalletSession(env.executor(), [] {})};
     std::unique_ptr<SendRecipientsListModel> model;
     explicit ListFixture(int limit = 25)

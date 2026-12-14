@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/runtimepromptservice.h>
 #include <qml/models/runtimepromptmodel.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <node/interface_ui.h>
 #include <QtTest/QtTest>
 #include <QSemaphore>
@@ -15,7 +15,7 @@ namespace {
 using namespace runtimeprompt;
 constexpr uint32_t OK{CClientUIInterface::BTN_OK},CANCEL{CClientUIInterface::BTN_CANCEL};
 struct Fixture {
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     const std::shared_ptr<execution::SerialQueue> utility =
         std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     const std::shared_ptr<execution::SerialQueue> retire_queue =

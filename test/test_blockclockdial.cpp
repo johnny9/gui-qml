@@ -6,7 +6,7 @@
 
 #include <qml/components/blockclockdial.h>
 #include <qml/executor.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 
 #include <QImage>
 #include <QPainter>
@@ -35,8 +35,8 @@ const QList<QColor> CONFIRMATION_COLORS{
 };
 
 struct DialWork {
-    ManualStartupExecution worker;
-    ManualStartupExecution cleanup_queue;
+    ManualScheduler worker;
+    ManualScheduler cleanup_queue;
     std::deque<std::function<void()>> publications;
     const std::shared_ptr<execution::SerialQueue> utility =
         std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
@@ -370,9 +370,9 @@ void BlockClockDialTests::manualRendererCoalescesLatestViewportAndRejectsLatePub
 }
 void BlockClockDialTests::servicesCloseTheirDials()
 {
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    ManualStartupExecution cleanup_transport;
+    ManualScheduler cleanup_transport;
     const auto cleanup_queue = std::make_shared<execution::SerialQueue>(cleanup_transport.executor().makeQueue(execution::Queue::Utility));
     std::deque<std::function<void()>> publications;
     const auto publish_all = [&] { while (!publications.empty()) { auto publish = std::move(publications.front()); publications.pop_front(); publish(); } };

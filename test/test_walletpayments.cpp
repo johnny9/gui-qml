@@ -6,7 +6,7 @@
 #include <test/mocks/walletsession.h>
 #include <qml/offguideleter.h>
 #include <qml/models/receivedpaymentsmodel.h>
-#include <test/mocks/manualnodeobservations.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/mockwallet.h>
 #include <test/qt_test_registry.h>
 
@@ -79,8 +79,8 @@ struct Wallet : StubWallet {
 };
 struct Fixture {
     QJsonArray command_trace, cleanup_trace;
-    ManualNodeObservations commands{[this](Queue queue_kind) { command_trace.append(int(queue_kind)); }};
-    ManualNodeObservations cleanup_queue{[this](Queue queue_kind) { cleanup_trace.append(int(queue_kind)); }};
+    ManualScheduler commands{[this](Queue queue_kind) { command_trace.append(int(queue_kind)); }};
+    ManualScheduler cleanup_queue{[this](Queue queue_kind) { cleanup_trace.append(int(queue_kind)); }};
     std::shared_ptr<Wallet> wallet{std::make_shared<Wallet>()};
     std::shared_ptr<walletopening::Session> opening;
     std::shared_ptr<interfaces::Wallet> client;

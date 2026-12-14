@@ -17,8 +17,7 @@
 #include <test/mocks/stubnode.h>
 #include <test/mocks/testexecutor.h>
 #include <univalue.h>
-#include <test/mocks/manualstartupexecution.h>
-#include <test/mocks/manualnodeobservations.h>
+#include <test/mocks/manualscheduler.h>
 #include <stdexcept>
 #include <string>
 #include <array>
@@ -131,7 +130,7 @@ void DebugLogModelTests::manualReadAndProjectionUseSeparateDeliveryTurns()
     QTemporaryDir directory; QVERIFY(directory.isValid());
     const auto path = directory.filePath("debug.log");
     QVERIFY(WriteBytes(path, Record("keep first") + Record("drop second")));
-    ManualNodeObservations env;
+    ManualScheduler env;
     DebugLogModel model{fs::PathFromString(path.toStdString()), true,
         env.executor(), env.post()};
     const auto settle = qScopeGuard([&] {
@@ -161,7 +160,7 @@ void DebugLogModelTests::sharedUtilityReadsAndRetiresWhileCoreIsHeld()
     QVERIFY(directory.isValid());
     const auto path = directory.filePath("debug.log");
     QVERIFY(WriteBytes(path, Record("keep first") + Record("drop second")));
-    ManualStartupExecution transport;
+    ManualScheduler transport;
     std::deque<std::function<void()>> gui;
     bool core_ran{false};
     QVERIFY(transport.core.post([&] { core_ran = true; }));
@@ -212,7 +211,7 @@ void DebugLogModelTests::observerLossDoesNotCancelAcceptedRead()
 {
     QTemporaryDir directory; QVERIFY(directory.isValid());
     const auto path = directory.filePath("debug.log"); QVERIFY(WriteBytes(path, NumberedRecords(0, 40)));
-    ManualNodeObservations env;
+    ManualScheduler env;
     auto lifetime = std::make_shared<int>(0);
     const std::weak_ptr<int> original = lifetime;
     auto model = std::make_unique<DebugLogModel>(fs::PathFromString(path.toStdString()), true,
@@ -238,7 +237,7 @@ void DebugLogModelTests::observerLossDoesNotCancelAcceptedRead()
 
 void DebugLogModelTests::parentDestructionRetiresMailboxBeforeFirstRead()
 {
-    ManualNodeObservations env;
+    ManualScheduler env;
     auto parent = std::make_unique<QObject>();
     const QPointer<DebugLogModel> model = new DebugLogModel(fs::path{}, true, env.executor(), env.post(), parent.get());
     QCOMPARE(parent->children().size(), 1);
@@ -252,7 +251,7 @@ void DebugLogModelTests::parentDestructionRetiresMailboxBeforeFirstRead()
 
 void DebugLogModelTests::constructorCleanupRefusalStartsNoRead()
 {
-    ManualNodeObservations env;
+    ManualScheduler env;
     env.executor().stopAndJoin();
     auto model = std::make_unique<DebugLogModel>(fs::path{}, true, env.executor(), env.post());
     const auto cleanup = qScopeGuard([&] { model.reset(); QVERIFY(DrainManualNodeTurns(env)); });
@@ -266,7 +265,7 @@ void DebugLogModelTests::constructorCleanupRefusalStartsNoRead()
 
 void DebugLogModelTests::reservedMailboxRetiresOnUtilityAfterQueueClosure()
 {
-    ManualNodeObservations env;
+    ManualScheduler env;
     DebugLogModel model{fs::path{}, true, env.executor(), env.post()};
     QSignalSpy drained{&model, &DebugLogModel::drained};
     env.executor().stopAndJoin();
@@ -293,7 +292,7 @@ void DebugLogModelTests::retirementUsesOriginalUtilityQueue()
     QTemporaryDir directory; QVERIFY(directory.isValid());
     const auto path = directory.filePath("debug.log");
     QVERIFY(WriteBytes(path, Record("keep first") + Record("drop second")));
-    ManualNodeObservations env;
+    ManualScheduler env;
     auto model = std::make_unique<DebugLogModel>(fs::PathFromString(path.toStdString()), true,
         env.executor(), env.post());
     const auto cleanup = qScopeGuard([&] {
@@ -336,7 +335,7 @@ void DebugLogModelTests::eagerCleanupCoalescesThroughActualPacketRetirement()
 {
     QTemporaryDir directory; QVERIFY(directory.isValid());
     const auto path = directory.filePath("debug.log"); QVERIFY(WriteBytes(path, NumberedRecords(0, 2)));
-    ManualNodeObservations env;
+    ManualScheduler env;
     auto model = std::make_unique<DebugLogModel>(fs::PathFromString(path.toStdString()), true,
         env.executor(), env.post());
     QSignalSpy errors{model.get(), &DebugLogModel::openErrorChanged};
@@ -380,7 +379,7 @@ void DebugLogModelTests::throwingEagerAdmissionRetainsOriginalOwner()
     const auto path = directory.filePath("debug.log"); QVERIFY(WriteBytes(path, Record("keep first") + Record("drop second")));
     bool armed{false};
     int throws{0};
-    ManualNodeObservations env{[&](execution::Queue queue_kind) {
+    ManualScheduler env{[&](execution::Queue queue_kind) {
         if (queue_kind == execution::Queue::Utility && std::exchange(armed, false)) {
             ++throws;
             throw std::runtime_error{"Utility dispatch failed"};
@@ -449,7 +448,7 @@ void DebugLogModelTests::workAdmissionKeepsOriginalObserver()
     QTemporaryDir directory; QVERIFY(directory.isValid());
     const auto path = directory.filePath("debug.log"); QVERIFY(WriteBytes(path, Record("original")));
     std::function<void()> on_dispatch;
-    ManualNodeObservations env{[&](execution::Queue queue_kind) {
+    ManualScheduler env{[&](execution::Queue queue_kind) {
         if (queue_kind == execution::Queue::Utility) {
             if (auto callback = std::exchange(on_dispatch, {})) callback();
         }
@@ -495,7 +494,7 @@ void DebugLogModelTests::factPublicationKeepsOriginalObserver()
     QTemporaryDir directory; QVERIFY(directory.isValid());
     const auto path = directory.filePath("debug.log");
     if (fact != 1) QVERIFY(WriteBytes(path, NumberedRecords(0, 3)));
-    ManualNodeObservations env;
+    ManualScheduler env;
     auto model = std::make_unique<DebugLogModel>(fs::PathFromString(path.toStdString()), true,
         env.executor(), env.post());
     bool revoked{false}; QMetaObject::Connection connection;
@@ -535,7 +534,7 @@ void DebugLogModelTests::structuralCloseKeepsOriginalRowTransactions()
     QFETCH(int, change); QFETCH(bool, at_end); QFETCH(bool, destroy_observer);
     QTemporaryDir directory; QVERIFY(directory.isValid());
     const auto path = directory.filePath("debug.log"); QVERIFY(WriteBytes(path, NumberedRecords(0, change == 0 ? 40 : 2)));
-    ManualNodeObservations env;
+    ManualScheduler env;
     auto model = std::make_unique<DebugLogModel>(fs::PathFromString(path.toStdString()), true,
         env.executor(), env.post());
     int before{-1}, expected{-1}, ended{-1}, endings{0}, declared{0}; bool revoked{false};
@@ -604,7 +603,7 @@ void DebugLogModelTests::setterContinuationKeepsOriginalInterest()
     const auto path = directory.filePath("debug.log"); QVERIFY(WriteBytes(path, NumberedRecords(0, 2)));
     bool awaiting_read{false};
     size_t reads{0};
-    ManualNodeObservations env{[&](execution::Queue queue_kind) {
+    ManualScheduler env{[&](execution::Queue queue_kind) {
         if (queue_kind == execution::Queue::Utility && std::exchange(awaiting_read, false)) ++reads;
     }};
     auto model = std::make_unique<DebugLogModel>(fs::PathFromString(path.toStdString()), true,
@@ -680,7 +679,7 @@ void DebugLogModelTests::nativeHandoffKeepsActualOutcome()
     QFETCH(int, revocation); QFETCH(bool, actual_outcome);
     QTemporaryDir directory; QVERIFY(directory.isValid());
     const auto path = directory.filePath("debug.log"); QVERIFY(WriteBytes(path, NumberedRecords(0, 2)));
-    ManualNodeObservations env;
+    ManualScheduler env;
     auto model = std::make_unique<DebugLogModel>(fs::PathFromString(path.toStdString()), true,
         env.executor(), env.post());
     int calls{0}; QString actual_path; bool nested_result{false};
@@ -738,7 +737,7 @@ void DebugLogModelTests::postEnqueueCannotResumeRevokedObserver()
     const auto path = directory.filePath("debug.log"); QVERIFY(WriteBytes(path, NumberedRecords(0, 2)));
     bool armed{false}, revoked{false};
     std::unique_ptr<DebugLogModel> model;
-    ManualNodeObservations env{[&](execution::Queue queue_kind) {
+    ManualScheduler env{[&](execution::Queue queue_kind) {
         if (queue_kind == execution::Queue::Utility && armed && !std::exchange(revoked, true)) {
             if (destroy_observer) model.reset(); else model->stop();
         }
@@ -1010,7 +1009,7 @@ void DebugLogModelTests::largeTailKeepsCompleteRecordFraming()
     if (shape == 2) original = Record("before") + oversized + '\n' + Record("after");
     if (shape == 3) original = Record("before") + oversized;
     QVERIFY(WriteBytes(path, original));
-    ManualNodeObservations env;
+    ManualScheduler env;
     DebugLogModel model{fs::PathFromString(path.toStdString()), true,
         env.executor(), env.post()};
     const auto drain = [&] {
@@ -1059,7 +1058,7 @@ void DebugLogModelTests::largeTailStopsAtRetainedByteBudget()
         bytes += Record(newest);
     }
     QVERIFY(WriteBytes(path, bytes));
-    ManualNodeObservations env;
+    ManualScheduler env;
     DebugLogModel model{fs::PathFromString(path.toStdString()), true,
         env.executor(), env.post()};
     const auto drain = [&] {
@@ -1246,7 +1245,7 @@ void DebugLogModelTests::chunkedDuplicateRecordsKeepOriginalOverlapIdentity()
     const QByteArray payload{QByteArray(1024, 'a') + QByteArray(1024, 'b') + QByteArray{"cc"}};
     const QByteArray record{Record(payload)};
     QVERIFY(WriteBytes(path, record + record));
-    ManualNodeObservations env;
+    ManualScheduler env;
     auto model = std::make_unique<DebugLogModel>(fs::PathFromString(path.toStdString()), true,
         env.executor(), env.post());
     const auto cleanup = qScopeGuard([&] {
@@ -1516,7 +1515,7 @@ void DebugLogModelTests::replacementWithMatchingSuffixUsesFileIdentity()
     const auto path = dir.filePath("debug.log");
     const auto suffix = NumberedRecords(0, 20); QVERIFY(suffix.size() > 256);
     QVERIFY(WriteBytes(path, Record("original first") + suffix));
-    ManualNodeObservations env;
+    ManualScheduler env;
     DebugLogModel model{fs::PathFromString(path.toStdString()), true, env.executor(), env.post()};
     const auto settle = qScopeGuard([&] { model.stop(); QVERIFY(DrainManualNodeTurns(env)); });
     model.setActive(true);
@@ -1540,7 +1539,7 @@ void DebugLogModelTests::staleActivationCannotPublishOrLoseRetainedRows()
 {
     QTemporaryDir dir; QVERIFY(dir.isValid());
     const auto path = dir.filePath("debug.log"); QVERIFY(WriteBytes(path, Record("old activation")));
-    ManualNodeObservations env;
+    ManualScheduler env;
     DebugLogModel model{fs::PathFromString(path.toStdString()), true, env.executor(), env.post()};
     const auto settle = qScopeGuard([&] { model.stop(); QVERIFY(DrainManualNodeTurns(env)); });
     model.setActive(true); QVERIFY(env.step(execution::Queue::Utility)); // Native owns an old snapshot; no GUI adoption.
@@ -1573,7 +1572,7 @@ void DebugLogModelTests::hiddenReadDoesNotCancelIndependentCommand()
         int effects{0};
         UniValue executeRpc(const std::string&, const UniValue&, const std::string&) override { ++effects; return UniValue{3}; }
     } node;
-    ManualNodeObservations env;
+    ManualScheduler env;
     DebugLogModel log{fs::PathFromString(path.toStdString()), true, env.executor(), env.post()};
     RpcConsoleModel console{node, env.executor(), env.post()};
     const auto settle = qScopeGuard([&] { log.stop(); console.beginShutdown(); QVERIFY(DrainManualNodeTurns(env)); });

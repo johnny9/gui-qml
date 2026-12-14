@@ -10,8 +10,8 @@
 #include <qml/models/nodemodel.h>
 #include <qml/models/settings_keys.h>
 #include <test/mocks/mocknode.h>
-#include <test/mocks/manualnodeobservations.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualnodeservices.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/testexecutor.h>
 #include <chainparams.h>
 #include <init.h>
@@ -41,7 +41,7 @@ const TranslateFn G_TRANSLATION_FUN{nullptr};
 namespace {
 struct TestSettingsModel : private testutil::OwnedExecutor, public SettingsModel {
     explicit TestSettingsModel(interfaces::Node& node, ArgsManager& args = gArgs, guithread::Post post = {},
-                               UiServices* ui_services = nullptr, execution::Queue queue_kind = execution::Queue::Core)
+                               UiServices* ui_services = nullptr, execution::Queue queue_kind = execution::Queue::Node)
         : SettingsModel(node, executor, args, std::move(post), ui_services, queue_kind) {}
 };
 struct ScopedSemaphoreRelease {
@@ -49,7 +49,7 @@ struct ScopedSemaphoreRelease {
     ~ScopedSemaphoreRelease() { semaphore.release(); }
 };
 
-bool SettleManualOptions(ManualStartupExecution& transport,std::deque<std::function<void()>>& gui)
+bool SettleManualOptions(ManualScheduler& transport,std::deque<std::function<void()>>& gui)
 {
     for(int turn=0;turn<1024;++turn){transport.drain();
         if(!gui.empty()){auto callback=std::move(gui.front());gui.pop_front();callback();continue;}return transport.quiescent();}return false;
@@ -192,7 +192,7 @@ private Q_SLOTS:
                                                   [&] { settings.beginShutdown(); });
         guard.addParticipant(&node, &NodeModel::workDrained, [&] { node.beginShutdown(); });
         QSignalSpy finished{&guard, &ShutdownCoordinator::finished};
-        auto core = executor.makeQueue(execution::Queue::Core);
+        auto core = executor.makeQueue(execution::Queue::Node);
         QSemaphore returned;
         QVERIFY(core.post([&] {
             dismissed = !question(Untranslated("Continue?"), "Continue?", CClientUIInterface::BTN_OK);
@@ -235,7 +235,7 @@ private Q_SLOTS:
 
     void observationRetainsTheOriginalFailedSettingsOperation()
     {
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         std::deque<std::function<void()>> gui;
         Fixture fixture;
         SettingsModel model{fixture.node, transport.executor(), fixture.args,
@@ -282,7 +282,7 @@ private Q_SLOTS:
     void observationFailureKeepsUserOutcomeAndPublishesItsOwnReadError()
     {
         QFETCH(bool, reject_transport);
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         std::deque<std::function<void()>> gui;
         Fixture fixture;
         const auto reads = std::make_shared<std::atomic<int>>(0);
@@ -348,7 +348,7 @@ private Q_SLOTS:
     void successorIntentOwnsItsErrorWhileEarlierPublicationIsHeld()
     {
         QFETCH(int, earlier);
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         std::deque<std::function<void()>> gui;
         Fixture fixture;
         SettingsModel model{fixture.node, transport.executor(), fixture.args,
@@ -371,7 +371,7 @@ private Q_SLOTS:
             model.refreshDisplaySettings();
         }
         if (earlier != 2) {
-            QVERIFY(transport.step(execution::Queue::Core));
+            QVERIFY(transport.step(execution::Queue::Node));
             QVERIFY(transport.step(execution::Queue::Utility));
         }
         QVERIFY(!gui.empty());
@@ -407,7 +407,7 @@ private Q_SLOTS:
 
     void recoveryNotificationCannotApplyAnOldSnapshotToItsReentrantSuccessor()
     {
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         std::deque<std::function<void()>> gui;
         Fixture fixture;
         const auto throw_read = std::make_shared<std::atomic_bool>(false);
@@ -576,17 +576,17 @@ private Q_SLOTS:
 
     void manualReadWriteOutcomeAndQuietDrain()
     {
-        ManualStartupExecution transport;std::deque<std::function<void()>> gui;
+        ManualScheduler transport;std::deque<std::function<void()>> gui;
         Fixture fixture;
         SettingsModel model{fixture.node,transport.executor(),fixture.args,[&](auto turn){gui.push_back(std::move(turn));}};
         auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
         QVERIFY(!model.settingsReady());QCOMPARE(fixture.node.calls.getPersistentSetting.load(),0);
-        QVERIFY(transport.step(execution::Queue::Core));QVERIFY(!model.settingsReady());
+        QVERIFY(transport.step(execution::Queue::Node));QVERIFY(!model.settingsReady());
         transport.drain();QVERIFY(!model.settingsReady());
         QVERIFY(SettleManualOptions(transport,gui));QVERIFY(model.settingsReady());QVERIFY(!model.settingsPending());
         const int initial=model.maxMempoolSizeMB();model.setMaxMempoolSizeMB(initial+10);
         const auto operation_id=model.settingsOperationId();QVERIFY(operation_id);QCOMPARE(model.settingsOperationState(),SettingsModel::SettingsPending);
-        QVERIFY(transport.step(execution::Queue::Core));
+        QVERIFY(transport.step(execution::Queue::Node));
         QCOMPARE(model.settingsOperationState(),SettingsModel::SettingsApplied);
         QCOMPARE(SettingTo<int64_t>(fixture.args.GetPersistentSetting("maxmempool")).value_or(0),int64_t{initial+10});
         QSignalSpy changes{&model,&SettingsModel::settingsPendingChanged};QSignalSpy drained{&model,&SettingsModel::shutdownFinished};
@@ -598,7 +598,7 @@ private Q_SLOTS:
     }
     void manualAdmissionFailureAndSignerRevision()
     {
-        ManualStartupExecution transport;std::deque<std::function<void()>> gui;
+        ManualScheduler transport;std::deque<std::function<void()>> gui;
         Fixture fixture;
         SettingsModel model{fixture.node,transport.executor(),fixture.args,[&](auto turn){gui.push_back(std::move(turn));}};
         auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
@@ -607,16 +607,16 @@ private Q_SLOTS:
         QCOMPARE(model.settingsOperationState(),SettingsModel::SettingsFailed);QVERIFY(publish());
         QVERIFY(SettleManualOptions(transport,gui));QVERIFY(!model.settingsPending());QVERIFY(!model.settingsError().isEmpty());
         model.requestExternalSignerPathValidation("/missing/original");
-        QVERIFY(transport.step(execution::Queue::Core));QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::Queue::Node));QVERIFY(transport.step(execution::Queue::Utility));
         model.requestExternalSignerPathValidation(QCoreApplication::applicationFilePath());QVERIFY(publish());QVERIFY(model.signerPathValidationPending());
-        QVERIFY(!transport.step(execution::Queue::Core)); // Follow-up cannot recurse in the old outcome callback.
+        QVERIFY(!transport.step(execution::Queue::Node)); // Follow-up cannot recurse in the old outcome callback.
         QVERIFY(publish());
-        QVERIFY(transport.step(execution::Queue::Core));QVERIFY(transport.step(execution::Queue::Utility));QVERIFY(publish());
+        QVERIFY(transport.step(execution::Queue::Node));QVERIFY(transport.step(execution::Queue::Utility));QVERIFY(publish());
         QVERIFY(!model.signerPathValidationPending());QVERIFY(model.signerPathError().isEmpty());
         model.requestExternalSignerPathValidation("/missing/quiet-original");
-        QVERIFY(transport.step(execution::Queue::Core));QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::Queue::Node));QVERIFY(transport.step(execution::Queue::Utility));
         model.requestExternalSignerPathValidation(QCoreApplication::applicationFilePath());QVERIFY(publish());
-        QVERIFY(!transport.step(execution::Queue::Core));
+        QVERIFY(!transport.step(execution::Queue::Node));
         model.close();
         QSignalSpy quiet{&model,&SettingsModel::signerPathValidationChanged};
         QVERIFY(SettleManualOptions(transport,gui));QCOMPARE(quiet.size(),0);
@@ -632,7 +632,7 @@ private Q_SLOTS:
         settings.setValue(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS, "https://example.test/tx/%s|file://host/%s");
         settings.sync();
 
-        ManualStartupExecution worker;
+        ManualScheduler worker;
         const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
         const auto cleanup_queue = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
         const auto post = [&](auto turn) { gui.push_back(std::move(turn)); };
@@ -696,7 +696,7 @@ private Q_SLOTS:
     // rebuilt from the new value, so an old host cannot stay offered.
     void manualTransactionLinksFollowTheSettingWhileAViewIsOpen()
     {
-        ManualStartupExecution transport;std::deque<std::function<void()>> gui;Fixture fixture;
+        ManualScheduler transport;std::deque<std::function<void()>> gui;Fixture fixture;
         QSettings settings;settings.setValue(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS,"https://one.example/tx/%s");settings.sync();
         SettingsModel model{fixture.node,transport.executor(),fixture.args,[&](auto turn){gui.push_back(std::move(turn));}};
         QVERIFY(SettleManualOptions(transport,gui));QVERIFY(model.settingsReady());
@@ -720,7 +720,7 @@ private Q_SLOTS:
 
     void manualTransactionLinkPresentationUsesBoundedTurns()
     {
-        ManualStartupExecution transport;std::deque<std::function<void()>> gui;Fixture fixture;
+        ManualScheduler transport;std::deque<std::function<void()>> gui;Fixture fixture;
         QStringList templates;for(int row=0;row<96;++row)templates<<QStringLiteral("https://example.test/%1/%s").arg(row);
         QSettings settings;settings.setValue(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS,templates.join('|'));settings.sync();
         SettingsModel model{fixture.node,transport.executor(),fixture.args,[&](auto turn){gui.push_back(std::move(turn));}};
@@ -743,8 +743,8 @@ private Q_SLOTS:
         Fixture fixture;
         QSemaphore dispatch_entered, allow_dispatch;
         std::atomic_bool hold_core{false};
-        ManualNodeObservations env{[&](Queue queue_kind) {
-            if (queue_kind != Queue::Core || !hold_core.exchange(false)) return;
+        ManualNodeServices env{[&](Queue queue_kind) {
+            if (queue_kind != Queue::Node || !hold_core.exchange(false)) return;
             dispatch_entered.release();
             allow_dispatch.acquire();
         }};
@@ -786,7 +786,7 @@ private Q_SLOTS:
         planner.join();
         QVERIFY(planned);
         QCOMPARE(mapping_calls, 0);
-        QVERIFY(env.step(Queue::Core));
+        QVERIFY(env.step(Queue::Node));
         QCOMPARE(mapping_calls, 1);
         QCOMPARE(SettingToBool(fixture.args.GetPersistentSetting("natpmp")).value_or(!requested), requested);
         QCOMPARE(model.settingsOperationId(), operation_id);

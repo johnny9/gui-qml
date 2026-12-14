@@ -43,7 +43,7 @@ class TaskLedger final : public QObject
         void publish() override { if(packet->error)failed(packet->error);else done(std::as_const(*packet->value)); }
     };
 public:
-    explicit TaskLedger(Executor& executor, guithread::Post post = {}, Queue queue_kind = Queue::Core)
+    explicit TaskLedger(Executor& executor, guithread::Post post = {}, Queue queue_kind = Queue::Node)
         : m_post(guithread::ReliablePost(std::move(post))), m_ledger(std::make_shared<Ledger>()),
           m_core(std::make_shared<SerialQueue>(executor.makeQueue(queue_kind))),
           m_outcomes(std::make_shared<OutcomeQueue>(std::make_shared<SerialQueue>(executor.makeQueue(Queue::Utility)))) {}

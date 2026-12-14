@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/startupeffects.h>
 #include <qml/quithandler.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 #include <QTimer>
 #include <QtTest/QtTest>
@@ -36,7 +36,7 @@ private Q_SLOTS:
     }
     void manualAdmissionFailureNeverStartsBorrowedWork() {
         QFETCH(int, mode);
-        ManualStartupExecution environment;
+        ManualScheduler environment;
         if (mode == 0) environment.reject_core = true;
         if (mode == 1) environment.core.close();
         int effects{0}, publications{0}; QString failure;
@@ -59,7 +59,7 @@ private Q_SLOTS:
     }
     void quitAndAdmissionClosureCannotReplaceAcceptedOutcome() {
         QFETCH(bool, quit_before_effect); QFETCH(bool, failure);
-        ManualStartupExecution environment;
+        ManualScheduler environment;
         QmlQuitHandler quit_handler;
         std::deque<std::function<void()>> publications;
         const QString borrowed = QString::fromUtf8("borrowed-startup-\xe2\x82\xac");
@@ -143,7 +143,7 @@ private Q_SLOTS:
     }
     void manualFallbackAndExpiredPrimaryWakeKeepTheActualOutcome() {
         QFETCH(bool, enqueued_then_threw); QFETCH(bool, failure);
-        ManualStartupExecution environment; std::deque<std::function<void()>> retained;
+        ManualScheduler environment; std::deque<std::function<void()>> retained;
         int effects{0}, posts{0}, stage{0}; QString returned, error;
         const QString borrowed = QString::fromUtf8("fallback-startup-\xe2\x82\xac");
         guithread::Post post;
@@ -184,7 +184,7 @@ private Q_SLOTS:
     }
     void manualEmptyDomainValueIsStillAnOwnedOutcome() {
         QFETCH(bool, empty);
-        ManualStartupExecution environment; int stage{0}, effects{0};
+        ManualScheduler environment; int stage{0}, effects{0};
         QTimer driver;
         connect(&driver, &QTimer::timeout, this, [&] {
             if (stage == 0) { ++stage; QVERIFY(environment.step(execution::Queue::Core)); QCOMPARE(effects, 1); }
@@ -207,7 +207,7 @@ private Q_SLOTS:
     }
     void closedUtilityQueuePreservesAcceptedStartupOutcome() {
         QFETCH(bool, failure);
-        ManualStartupExecution environment;
+        ManualScheduler environment;
         int effects{0};
         QTimer::singleShot(0, this, [&] {
             environment.outcomes.close();

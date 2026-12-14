@@ -4,7 +4,7 @@
 #include <qml/models/signerdiscoverymodel.h>
 #include <qml/executor.h>
 #include <qml/walletcreation.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/mocknode.h>
 #include <test/qt_test_registry.h>
 #include <common/args.h>
@@ -31,7 +31,7 @@ signerdiscovery::Result Healthy(QString config = QStringLiteral("config-a"), QSt
     return {{Executable(), config, true, QStringLiteral("Persistent")}, {{config + QLatin1Char(':') + fingerprint, name, fingerprint, true}}, Error::None, {}};
 }
 struct Fixture {
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     std::deque<std::function<void()>> gui;
     std::function<void()> deadline;
     std::chrono::milliseconds now{0}, due{0};
@@ -61,7 +61,7 @@ struct Fixture {
     bool settle()
     {
         for (int i{0}; i < 2048; ++i) {
-            if (worker.step(Queue::Utility) || worker.step(Queue::Core) || worker.step(Queue::Utility, execution::UtilityWorker::Signer) || publish()) continue;
+            if (worker.step(Queue::Utility) || worker.step(Queue::Node) || worker.step(Queue::Utility, execution::UtilityWorker::Signer) || publish()) continue;
             return worker.quiescent();
         }
         return false;
@@ -145,11 +145,11 @@ private Q_SLOTS:
         execution::Executor executor{[&](Queue queue_kind, execution::UtilityWorker worker, auto turn) {
             // Hold the configuration read so its result cannot occupy the
             // decision queue when discovery requests admission.
-            if (queue_kind == Queue::Core && !rejected) {
+            if (queue_kind == Queue::Node && !rejected) {
                 configuration = std::move(turn);
                 return true;
             }
-            const bool discovery_decision = queue_kind == Queue::Utility && worker == execution::UtilityWorker::IO && ++decisions == 2;
+            const bool discovery_decision = queue_kind == Queue::Utility && worker == execution::UtilityWorker::Control && ++decisions == 2;
             if (!rejected && (domain ? discovery_decision : worker == execution::UtilityWorker::Signer)) {
                 rejected = true;
                 return false;
@@ -351,7 +351,7 @@ private Q_SLOTS:
     }
     void closeWhileConfigurationIsHeldRetainsItsEffectAndDrain() {
         Fixture f; f.model->refresh(); QVERIFY(f.settle()); f.model->editPath(Executable() + " --new"); QVERIFY(f.model->apply());
-        auto held = f.worker.take(Queue::Core); QVERIFY(held);
+        auto held = f.worker.take(Queue::Node); QVERIFY(held);
         f.model->close(); while (f.publish()) {} QVERIFY(!f.model->drained()); QCOMPARE(f.writes, 0);
         held(); QVERIFY(f.settle());
         QCOMPARE(f.writes, 1); QVERIFY(f.model->drained()); QVERIFY(!f.model->pending());
@@ -365,7 +365,7 @@ private Q_SLOTS:
         request.signer.version = f.model->versionGate(); request.signer.accepted_version = f.model->startVersion();
         QVERIFY(request.signer.accepted_version);
         MockNode node;
-        ManualStartupExecution native;
+        ManualScheduler native;
         std::optional<walletcreation::NativeResult> result;
         walletcreation::Decision decision; decision.name = QStringLiteral("never-created");
         std::unique_ptr<interfaces::Wallet> wallet;
@@ -382,7 +382,7 @@ private Q_SLOTS:
     void sharedExecutorSeparatesSettingsFromDiscoveryAndWaitsForTheProcess()
     {
         execution::Executor executor{execution::Executor::Config{}};
-        auto core = executor.makeQueue(Queue::Core);
+        auto core = executor.makeQueue(Queue::Node);
         auto signer = executor.makeQueue(Queue::Utility, execution::UtilityWorker::Signer);
         std::atomic<QThread*> core_thread{nullptr}, signer_thread{nullptr}, enumeration_thread{nullptr}, save_thread{nullptr};
         QVERIFY(core.post([&] { core_thread = QThread::currentThread(); }));
@@ -422,7 +422,8 @@ private Q_SLOTS:
         });
         model.refresh();
         QTRY_VERIFY(enumeration_thread.load());
-        QVERIFY(enumeration_thread.load() == signer_thread.load());
+        QVERIFY(enumeration_thread.load() != core_thread.load());
+        QVERIFY(enumeration_thread.load() != QThread::currentThread());
         QTRY_VERIFY(model.configurationKnown());
         model.editPath(command);
         QVERIFY(model.apply());

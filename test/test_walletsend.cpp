@@ -7,7 +7,7 @@
 #include <test/mocks/walletsession.h>
 #include <qml/snapshotquery.h>
 #include <qml/psbtwork.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/mockwallet.h>
 #include <qml/psbtsignatures.h>
 #include <test/mocks/psbtfeefixture.h>
@@ -51,6 +51,7 @@ struct Wallet : StubWallet {
     bool locked{true}, encrypted{false}, no_keys{false}, signer{false};
     bool report_sign_error{false}, mutate_then_throw{false}, change_transaction{false}, throw_sign{false}, fail_lock{false}, throw_commit{false}, partial_sign{false};
     int commits{0}, signs{0}, unlocks{0}, locks{0}, labels{0}, status_reads{0};
+    mutable std::mutex document_mutex;
     CTransactionRef last_transaction;
     std::shared_ptr<const PartiallySignedTransaction> completed_document;
     std::function<void()> after_unlock,before_commit,before_sign;
@@ -92,8 +93,13 @@ struct Wallet : StubWallet {
         }
         if (throw_sign) throw std::runtime_error{"signer failure"};
         if (partial_sign) { complete = false; return {}; }
-        if (completed_document) {
-            psbt = *completed_document;
+        std::shared_ptr<const PartiallySignedTransaction> completed;
+        {
+            std::lock_guard lock{document_mutex};
+            completed = completed_document;
+        }
+        if (completed) {
+            psbt = *completed;
             if (change_transaction) psbt.outputs[0].amount = 999;
             complete = true; return {};
         }
@@ -124,7 +130,7 @@ walletsigning::Request VerifiedApprovalRequest(Wallet& wallet)
         psbtfeefixture::ACTUAL_FEE};
 }
 struct Fixture {
-    ManualStartupExecution commands, cleanup_queue;
+    ManualScheduler commands, cleanup_queue;
     std::shared_ptr<Wallet> wallet{std::make_shared<Wallet>()};
     std::shared_ptr<walletopening::Session> opening{std::make_shared<walletopening::Session>(std::make_shared<std::atomic_bool>(false), [] {},
         walletopening::Session::Preferences{}, std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -1308,12 +1314,16 @@ private Q_SLOTS:
         QCOMPARE(wallet->commits, 0);
 
         if (incompatible_signer_result) {
-            auto invalid = *wallet->completed_document;
+            auto invalid = [&] {
+                std::lock_guard lock{wallet->document_mutex};
+                return *wallet->completed_document;
+            }();
             const auto incompatible = psbtfeefixture::Legacy(2, false);
             for (size_t i = 0; i < invalid.inputs.size(); ++i)
                 invalid.inputs[i].final_script_sig = incompatible.inputs[i].final_script_sig;
             // The wallet is held in before_sign; the semaphore handoff below
             // makes this replacement response deterministic before it reads it.
+            std::lock_guard lock{wallet->document_mutex};
             wallet->completed_document = std::make_shared<const PartiallySignedTransaction>(std::move(invalid));
         }
 

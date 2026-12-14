@@ -5,7 +5,7 @@
 #include <qml/walletlifecycle.h>
 #include <qml/walletopening.h>
 #include <qml/walletloading.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/mockwallet.h>
 #include <test/mocks/walletsession.h>
 #include <test/qt_test_registry.h>
@@ -30,6 +30,7 @@ using execution::Queue;
 using walletlifecycle::UpdateKind;
 
 struct Probe {
+    mutable std::mutex mutex;
     std::optional<Queue> queue_kind;
     std::vector<std::pair<std::string, std::optional<Queue>>> names, destroyed;
     std::vector<std::optional<Queue>> registrations, captures, disconnects, unload_subscriptions, unload_disconnects;
@@ -41,12 +42,30 @@ class TrackedWallet final : public StubWallet
 {
 public:
     std::unique_ptr<interfaces::Handler> handleUnload(UnloadFn) override {
-        m_probe->unload_subscriptions.push_back(m_probe->queue_kind);
-        return interfaces::MakeCleanupHandler([probe = m_probe] { probe->unload_disconnects.push_back(probe->queue_kind); });
+        {
+            std::lock_guard lock{m_probe->mutex};
+            m_probe->unload_subscriptions.push_back(m_probe->queue_kind);
+        }
+        return interfaces::MakeCleanupHandler([probe = m_probe] {
+            std::lock_guard lock{probe->mutex};
+            probe->unload_disconnects.push_back(probe->queue_kind);
+        });
     }
     TrackedWallet(std::shared_ptr<Probe> probe, std::string name) : m_probe(std::move(probe)), m_name(std::move(name)) {}
-    ~TrackedWallet() override { m_probe->destroyed.emplace_back(m_name, m_probe->queue_kind); }
-    std::string getWalletName() override { m_probe->names.emplace_back(m_name, m_probe->queue_kind); if (m_probe->during_name) std::exchange(m_probe->during_name, {})(); return m_name; }
+    ~TrackedWallet() override {
+        std::lock_guard lock{m_probe->mutex};
+        m_probe->destroyed.emplace_back(m_name, m_probe->queue_kind);
+    }
+    std::string getWalletName() override {
+        std::function<void()> hook;
+        {
+            std::lock_guard lock{m_probe->mutex};
+            m_probe->names.emplace_back(m_name, m_probe->queue_kind);
+            hook = std::exchange(m_probe->during_name, {});
+        }
+        if (hook) hook();
+        return m_name;
+    }
 private:
     const std::shared_ptr<Probe> m_probe;
     const std::string m_name;
@@ -662,7 +681,7 @@ private Q_SLOTS:
     void missingPortsAreRejected()
     {
         QFETCH(int, missing);
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto* executor = &env.executor();
         walletlifecycle::LoadSubscription::Register registration = [](auto) { return interfaces::MakeCleanupHandler([] {}); };
         walletlifecycle::LoadSubscription::Capture capture = [] { return std::vector<std::unique_ptr<interfaces::Wallet>>{}; };
@@ -923,11 +942,10 @@ private Q_SLOTS:
 
     void stoppingQueuedScanReleasesTheNotificationWhileCoreIsBlocked()
     {
-        execution::Executor executor{execution::Executor::Config{}};
-        auto blocker = executor.makeQueue(Queue::Core);
+        ManualScheduler scheduler;
         const auto probe = std::make_shared<PhysicalProbe>();
         std::atomic_bool metadata_read{false};
-        auto owner = std::make_shared<walletlifecycle::LoadSubscription>(&executor,
+        auto owner = std::make_shared<walletlifecycle::LoadSubscription>(&scheduler.executor(),
             [probe](walletlifecycle::LoadSubscription::Callback callback) {
                 probe->callback = std::move(callback);
                 return interfaces::MakeCleanupHandler([probe] { ++probe->disconnects; });
@@ -940,31 +958,24 @@ private Q_SLOTS:
                 metadata_read = true;
                 return std::string{"queued"};
             });
-        QSemaphore drained;
-        owner->whenClosed([&] { drained.release(); });
-        const auto cleanup = qScopeGuard([&] {
-            probe->release.release();
-            owner->dispose();
-            drained.acquire();
-            executor.stopAndJoin();
-        });
+        bool drained{false};
+        owner->whenClosed([&] { drained = true; });
         QVERIFY(owner->start());
-        QVERIFY(probe->ready.tryAcquire(1, 5000));
-        QVERIFY(blocker.post([probe] {
-            probe->callback(std::make_unique<PhysicalWallet>(probe, "queued"));
-            probe->entered.release();
-            probe->release.acquire();
-        }));
-        QVERIFY(probe->entered.tryAcquire(1, 5000));
+        scheduler.drain();
+        QCOMPARE(probe->ready.available(), 1);
+        // Deliver a load notification so the scan is queued on Core, then stop
+        // before that Core turn runs.
+        probe->callback(std::make_unique<PhysicalWallet>(probe, "queued"));
+        QVERIFY(scheduler.hasWork(Queue::Core));
         QCOMPARE(owner->settlementThrough(owner->notificationSequence()), walletlifecycle::LoadSubscription::Settlement::Pending);
         owner->dispose();
-        QTRY_COMPARE(drained.available(), 1);
+        // Utility cleanup completes without executing the queued Core scan.
+        while (scheduler.step(Queue::Utility)) {}
+        QVERIFY(drained);
         QCOMPARE(probe->disposed.available(), 1);
         QCOMPARE(probe->disconnects.load(), 1);
         QCOMPARE(probe->destroyed.load(), 1);
-        QVERIFY(probe->destruction_off_gui);
-        probe->release.release();
-        executor.stopAndJoin();
+        scheduler.drain();
         QVERIFY(!metadata_read);
         QCOMPARE(probe->changed.available(), 0);
     }

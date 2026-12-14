@@ -5,7 +5,7 @@
 #include <qml/models/activitysnapshot.h>
 #include <qml/nativelistmodel.h>
 #include <qml/offguideleter.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/nativelistqueues.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
@@ -32,7 +32,7 @@ protected:
     void rowUpdated(const QString&, const NativeRowHandle&) override { if (updated) updated(); }
 };
 struct NativeFixture {
-    ManualStartupExecution env;
+    ManualScheduler env;
     NativeListModel::Queues queues{NativeListQueues(env.executor())};
     std::deque<std::function<void()>> gui;
     std::vector<NativeRowHandle> rows;

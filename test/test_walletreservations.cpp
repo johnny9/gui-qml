@@ -5,7 +5,7 @@
 #include <qml/walletrequests.h>
 #include <qml/walletpayments.h>
 #include <test/mocks/walletsession.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/mockwallet.h>
 #include <test/qt_test_registry.h>
 
@@ -109,7 +109,7 @@ Command Reserve(bool next = false, uint64_t view = 1)
     command.draft.address_type = "legacy"; command.next = next; return command;
 }
 struct Fixture {
-    ManualStartupExecution commands, cleanup;
+    ManualScheduler commands, cleanup;
     std::shared_ptr<Wallet> wallet{std::make_shared<Wallet>()};
     Storage storage;
     std::shared_ptr<walletopening::Session> opening{std::make_shared<walletopening::Session>(

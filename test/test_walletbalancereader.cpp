@@ -4,7 +4,7 @@
 
 #include <qml/executor.h>
 #include <qml/models/walletbalancereader.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 
 #include <QScopeGuard>
@@ -21,7 +21,7 @@ using walletbalance::Result;
 using walletbalance::Status;
 
 struct Fixture {
-    ManualStartupExecution env;
+    ManualScheduler env;
     const std::shared_ptr<execution::SerialQueue> core{std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core))};
     const std::shared_ptr<execution::SerialQueue> utility{std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility))};
     std::shared_ptr<std::atomic_bool> closed{std::make_shared<std::atomic_bool>(false)};
@@ -116,7 +116,7 @@ private Q_SLOTS:
     }
     void idleRetirementMayReenterWithoutHoldingReaderMutex()
     {
-        ManualStartupExecution env;
+        ManualScheduler env;
         const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core));
         const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility));
         int disposed{0};
@@ -153,7 +153,7 @@ private Q_SLOTS:
     }
     void retirementInsideReadWaitsForItsOutcomeRelease()
     {
-        ManualStartupExecution env;
+        ManualScheduler env;
         const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core));
         const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility));
         int disposed{0}, wakes{0};
@@ -175,7 +175,7 @@ private Q_SLOTS:
     }
     void admittedPacketRetainsRetirementAfterObserverLoss()
     {
-        ManualStartupExecution env;
+        ManualScheduler env;
         const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core));
         const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility));
         int disposed{0};
@@ -194,7 +194,7 @@ private Q_SLOTS:
     }
     void retirementOfOneReaderLeavesOtherOpeningUsable()
     {
-        ManualStartupExecution env;
+        ManualScheduler env;
         const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core));
         const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility));
         int retired_a{0}, retired_b{0}, reads_b{0};

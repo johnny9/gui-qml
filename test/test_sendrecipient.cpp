@@ -5,8 +5,7 @@
 #include <qml/models/sendrecipientslistmodel.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <test/mocks/manualnodeobservations.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/walletsession.h>
 #include <test/mocks/mockwallet.h>
 #include <test/qt_test_registry.h>
@@ -22,7 +21,7 @@
 namespace {
 QString Address(unsigned char seed = 4) { return QString::fromStdString(EncodeDestination(PKHash{uint160{std::vector<unsigned char>(20, seed)}})); }
 struct Fixture {
-    ManualStartupExecution commands;
+    ManualScheduler commands;
     std::shared_ptr<walletopening::Session> opening{MakeWalletSession(commands.executor(), [] {})};
     std::shared_ptr<bool> drained{std::make_shared<bool>(false)};
     std::deque<std::function<void()>> publications;
@@ -377,7 +376,7 @@ private Q_SLOTS:
     {
         QFETCH(int, outcome);
         std::function<void()> interrupt;
-        ManualNodeObservations env{[&](execution::Queue queue_kind) {
+        ManualScheduler env{[&](execution::Queue queue_kind) {
             if (queue_kind == execution::Queue::Utility && interrupt) std::exchange(interrupt, {})();
         }};
         auto opening = MakeWalletSession(env.executor(), [] {});
@@ -422,7 +421,7 @@ private Q_SLOTS:
     void cleanupAdmissionKeepsOriginalValidationOwner()
     {
         QFETCH(int, outcome);
-        ManualNodeObservations env;
+        ManualScheduler env;
         auto opening = MakeWalletSession(env.executor(), [] {});
         auto recipient = std::make_unique<SendRecipient>(nullptr);
         size_t original_posts{0}, replacement_posts{0};

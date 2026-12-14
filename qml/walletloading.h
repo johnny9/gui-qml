@@ -70,6 +70,9 @@ class LoadWatcher final {
 public:
     explicit LoadWatcher(std::shared_ptr<walletopening::NativeEventClock> clock) : m_clock(std::move(clock)) { m_entries.reserve(64); }
     bool capture(const std::shared_ptr<ObservedLoad>& wallet, uint64_t sequence);
+    void retain(std::shared_ptr<ObservedLoad> wallet);
+    void markFinished();
+    void releaseRetained();
     struct Observed {
         std::shared_ptr<ObservedLoad> wallet;
         walletopening::NativeEvents events;
@@ -84,6 +87,8 @@ private:
     const std::shared_ptr<walletopening::NativeEventClock> m_clock;
     mutable std::mutex m_mutex;
     std::vector<Entry> m_entries;
+    std::vector<std::shared_ptr<ObservedLoad>> m_retained;
+    bool m_finished{false};
     std::atomic_bool m_failed{false};
 };
 struct WalletListReservation {

@@ -5,7 +5,7 @@
 #include <qml/executor.h>
 #include <qml/guithread.h>
 #include <qml/offguideleter.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
 #include <QPointer>
@@ -24,7 +24,7 @@ struct ReleaseNotice {
     const std::function<void()> release;
 };
 struct Fixture {
-    ManualStartupExecution execution;
+    ManualScheduler execution;
     const std::shared_ptr<execution::OffGuiDeleter> values{std::make_shared<execution::OffGuiDeleter>(
         std::make_shared<execution::SerialQueue>(execution.executor().makeQueue(Queue::Utility)))};
     bool accepting{true};
@@ -409,7 +409,7 @@ private Q_SLOTS:
     void realWorkersSeparateValidationPersistenceAndProjection()
     {
         execution::Executor executor{execution::Executor::Config{}};
-        auto core = executor.makeQueue(Queue::Core);
+        auto core = executor.makeQueue(Queue::Node);
         const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
         const auto values = std::make_shared<execution::OffGuiDeleter>(
             std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility)));

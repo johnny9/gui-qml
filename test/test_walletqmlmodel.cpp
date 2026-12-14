@@ -2,7 +2,6 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <test/mocks/manualnodeobservations.h>
 #include <test/mocks/walletmodelservices.h>
 #include <test/mocks/psbtfile.h>
 #include <test/mocks/messagebumptest.h>
@@ -47,7 +46,7 @@
 #include <script/solver.h>
 #include <test/mocks/mocknode.h>
 #include <test/mocks/manualexecutionenvironment.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/manualwalletdrain.h>
 #include <test/mocks/mockwallet.h>
 #include <test/mocks/signertransactions.h>
@@ -439,7 +438,7 @@ WalletModelHarness<MockWallet> MakeWalletModel(interfaces::Node* node = nullptr,
 }
 
 struct ManualFeeModel {
-    ManualStartupExecution transport;
+    ManualScheduler transport;
     std::shared_ptr<ManualExecutionEnvironment> clock = std::make_shared<ManualExecutionEnvironment>();
     WalletModelHarness<MockWallet> wallet;
     const std::shared_ptr<const bool> native_drained;
@@ -1024,11 +1023,11 @@ bool ConfigurePasswordWalletOnNative(WalletModel& model, std::function<void(Fake
 
 // Advance worker turns independently from GUI publication and wait for native retirement.
 struct ManualPsbtModel {
-    ManualNodeObservations& environment;
+    ManualScheduler& environment;
     std::shared_ptr<FakePasswordWallet> wallet;
     std::unique_ptr<WalletModel> model;
     std::shared_ptr<const bool> native_drained;
-    ManualPsbtModel(ManualNodeObservations& env, std::shared_ptr<FakePasswordWallet> original, psbtfee::Lookup lookup, interfaces::Node* node = nullptr,
+    ManualPsbtModel(ManualScheduler& env, std::shared_ptr<FakePasswordWallet> original, psbtfee::Lookup lookup, interfaces::Node* node = nullptr,
                     std::function<void(std::function<void()>)> post = {})
         : environment(env), wallet(std::move(original))
     {
@@ -1439,7 +1438,7 @@ private Q_SLOTS:
     }
     void editedDraftCannotSendPreviouslyReviewedTransaction()
     {
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         auto wallet = std::make_shared<FakePasswordWallet>();
         std::atomic_int create_calls{0};
         const auto create = wallet->create_transaction_fn;
@@ -1506,7 +1505,7 @@ private Q_SLOTS:
     }
     void recipientIgnoresUserEditsWhileItsListImportsAPaymentRequest()
     {
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         auto wallet = std::make_shared<FakePasswordWallet>();
         WalletModel model{WalletWithQueues(wallet, transport.executor()), nullptr,
                              FeeReadServices{}, psbtfee::Services{}, backup::Services{}};
@@ -1544,7 +1543,7 @@ private Q_SLOTS:
     }
     void heldAtomicImportCannotReuseTheEarlierReviewedSend()
     {
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         auto wallet = std::make_shared<FakePasswordWallet>();
         WalletModel model{WalletWithQueues(wallet, transport.executor()), nullptr,
                              FeeReadServices{}, psbtfee::Services{}, backup::Services{}};
@@ -1591,7 +1590,7 @@ private Q_SLOTS:
     void heldPrepareCompletionCannotInstallEditedDraft()
     {
         QFETCH(bool, first_attempt_fails);
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         auto wallet = std::make_shared<FakePasswordWallet>();
         std::atomic_int create_calls{0};
         const auto create = wallet->create_transaction_fn;
@@ -1656,7 +1655,7 @@ private Q_SLOTS:
     }
     void preparationFailureRetainsTheExactCurrentReview()
     {
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         auto wallet = std::make_shared<FakePasswordWallet>();
         std::atomic_int create_calls{0};
         const auto create = wallet->create_transaction_fn;
@@ -2250,7 +2249,7 @@ private Q_SLOTS:
     }
     void shutdownPublicationMayDestroyItsFacade()
     {
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto model = std::make_unique<WalletModel>(
             WalletWithQueues(std::make_shared<MockWallet>(), env.executor()), nullptr,
             FeeReadServices{}, psbtfee::Services{}, backup::Services{});
@@ -2385,7 +2384,7 @@ private Q_SLOTS:
         QFETCH(bool, validated);
         QFETCH(bool, written);
         using execution::Queue;
-        ManualNodeObservations worker;
+        ManualScheduler worker;
         auto wallet = std::make_shared<FakePasswordWallet>();
         wallet->get_address_result = true;
         wallet->get_address_label = "original";
@@ -2665,7 +2664,7 @@ private Q_SLOTS:
     }
     void balanceUsesInjectedSchedulerAndSeparateGuiPublication()
     {
-        ManualStartupExecution env;
+        ManualScheduler env;
         int balance_effects{0};
         auto wallet = std::make_shared<MockWallet>();
         wallet->get_balance_fn = [] { return 42; };
@@ -2711,7 +2710,7 @@ private Q_SLOTS:
         QCOMPARE(empty.displayedBalanceSatoshi(), qint64{0});
         QVERIFY(!empty.balanceKnown());
         QCOMPARE(empty.balanceState(), WalletModel::BalanceState::Unavailable);
-        ManualStartupExecution env;
+        ManualScheduler env;
         WalletModel model{WalletWithQueues(std::make_shared<MockWallet>(), env.executor()), nullptr,
                              FeeReadServices{}, psbtfee::Services{}, backup::Services{}};
         ManualWalletDrain manual_drain{env, &model};
@@ -2749,7 +2748,7 @@ private Q_SLOTS:
     }
     void rejectedBalanceProjectionRecoversOnNewInterest()
     {
-        ManualStartupExecution env;
+        ManualScheduler env;
         int balance_reads{0};
         struct MetadataWallet final : MockWallet {
             std::atomic_int metadata_reads{0};
@@ -2797,7 +2796,7 @@ private Q_SLOTS:
     }
     void heldGuiRetainsFirstValueAlongsideSameBusyState()
     {
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto wallet = std::make_shared<MockWallet>();
         bool busy{true};
         wallet->try_get_balances_fn = [&busy](interfaces::WalletBalances& balances, uint256&) {
@@ -2837,7 +2836,7 @@ private Q_SLOTS:
     void balanceObservationMayRetireItsFacade()
     {
         QFETCH(bool, destroy);
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto wallet = std::make_shared<MockWallet>();
         wallet->get_balance_fn = [] { return 42; };
         auto model = std::make_unique<WalletModel>(WalletWithQueues(wallet, env.executor()), nullptr,
@@ -2868,7 +2867,7 @@ private Q_SLOTS:
                 return MakeNoopHandler();
             }
         };
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto wallet = std::make_shared<Wallet>();
         wallet->get_balance_fn = [] { return 42; };
         WalletModel model{WalletWithQueues(wallet, env.executor()), nullptr,
@@ -2898,7 +2897,7 @@ private Q_SLOTS:
                 return MakeNoopHandler();
             }
         };
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto wallet = std::make_shared<Wallet>();
         int observed{42}, balance_reads{0};
         wallet->try_get_balances_fn = [&](interfaces::WalletBalances& balances, uint256&) {
@@ -3067,7 +3066,7 @@ private Q_SLOTS:
     void importViewInterestIgnoresMutableSendDraft()
     {
         QFETCH(int, boundary);
-        ManualNodeObservations env;
+        ManualScheduler env;
         int fills{0};
         auto original = psbtfeefixture::Legacy(2, false);
         auto replacement = psbtfeefixture::Legacy(2, false);
@@ -3179,7 +3178,7 @@ private Q_SLOTS:
 
     void importViewSurvivesPriorReviewFeeRefinement()
     {
-        ManualNodeObservations env;
+        ManualScheduler env;
         auto prior = psbtfeefixture::Legacy(2, false);
         auto replacement = psbtfeefixture::Legacy(2, false);
         psbtfee::Outputs actual;
@@ -3254,7 +3253,7 @@ private Q_SLOTS:
         QFETCH(int, boundary);
         QFETCH(int, action);
         MockNode node;
-        ManualNodeObservations environment;
+        ManualScheduler environment;
         const auto broadcasts = std::make_shared<std::atomic_int>(0);
         const auto broadcast_hash = std::make_shared<Txid>();
         node.broadcast_transaction_fn = [broadcasts, broadcast_hash](CTransactionRef transaction, CAmount, CFeeRate, std::string&) {
@@ -3343,7 +3342,7 @@ private Q_SLOTS:
     void preparedPsbtSaveContinuesAfterGuiPublicationIsHeld()
     {
         QFETCH(int, boundary);
-        ManualStartupExecution environment;
+        ManualScheduler environment;
         auto wallet = std::make_shared<FakePasswordWallet>();
         wallet->balance = 2 * COIN;
         wallet->encrypted = false;
@@ -3410,7 +3409,7 @@ private Q_SLOTS:
     void preparedPsbtSaveRequiresTypedOverwriteDecision()
     {
         QFETCH(bool, approve);
-        ManualStartupExecution environment;
+        ManualScheduler environment;
         auto wallet = std::make_shared<FakePasswordWallet>();
         wallet->balance = 2 * COIN;
         wallet->encrypted = false;
@@ -3492,7 +3491,7 @@ private Q_SLOTS:
     {
         QFETCH(int, boundary);
         QFETCH(int, action);
-        ManualNodeObservations environment;
+        ManualScheduler environment;
         const auto device_calls = std::make_shared<std::atomic_int>(0);
         const auto signed_document = std::make_shared<const PartiallySignedTransaction>(psbtfeefixture::Legacy(2, false));
         auto unsigned_document = *signed_document;
@@ -3585,7 +3584,7 @@ private Q_SLOTS:
     {
         QFETCH(int, boundary);
         QFETCH(bool, incompatible);
-        ManualNodeObservations environment;
+        ManualScheduler environment;
         const auto original = psbtfeefixture::Legacy(2, false);
         auto invalid = original;
         const auto foreign = psbtfeefixture::Legacy(2, false);
@@ -3651,7 +3650,7 @@ private Q_SLOTS:
     void broadcastReceiptKeepsOriginalReview()
     {
         QFETCH(uint, version); QFETCH(int, boundary);
-        ManualNodeObservations env;
+        ManualScheduler env;
         auto wallet = std::make_shared<FakePasswordWallet>(); wallet->balance = 200'000;
         wallet->fill_psbt_fn = [](const common::PSBTFillOptions&, size_t* count, PartiallySignedTransaction&, bool& complete) {
             if (count) *count = 0;
@@ -3719,7 +3718,7 @@ private Q_SLOTS:
     void protectedPsbtErrorCannotResumeRevokedView()
     {
         QFETCH(bool, child); QFETCH(bool, quiet);
-        ManualNodeObservations env;
+        ManualScheduler env;
         const auto fail = std::make_shared<std::atomic_bool>(false);
         const auto fills = std::make_shared<std::atomic_int>(0);
         auto wallet = std::make_shared<FakePasswordWallet>();
@@ -3779,7 +3778,7 @@ private Q_SLOTS:
             size_t count() { std::lock_guard lock{mutex};return queued.size(); }
         };
         const auto files=std::make_shared<FilePublications>();
-        ManualNodeObservations env;
+        ManualScheduler env;
         auto document = psbtfeefixture::Legacy(2, false);
         const auto actual = std::make_shared<psbtfee::Outputs>();
         for (auto& input : document.inputs) {
@@ -3840,7 +3839,7 @@ private Q_SLOTS:
 
     void authenticatedImportedFeeKeepsOwnedOutputsVisible()
     {
-        ManualNodeObservations environment;
+        ManualScheduler environment;
         auto document = psbtfeefixture::Legacy(2, false, true);
         psbtfee::Outputs actual;
         for (auto& input : document.inputs) {
@@ -3890,7 +3889,7 @@ private Q_SLOTS:
     void feeAdmissionNotificationCanRetireItsObserver()
     {
         QFETCH(int, action); QFETCH(bool, reject);
-        ManualNodeObservations environment;
+        ManualScheduler environment;
         auto document = psbtfeefixture::Legacy(2, false);
         psbtfee::Outputs actual;
         for (auto& input : document.inputs) {
@@ -3944,7 +3943,7 @@ private Q_SLOTS:
     void authenticatedFeePublishesOneFrozenProjection()
     {
         QFETCH(int, action);
-        ManualNodeObservations environment;
+        ManualScheduler environment;
         auto document = psbtfeefixture::Legacy(2, false);
         psbtfee::Outputs actual;
         for (auto& input : document.inputs) {
@@ -4016,7 +4015,7 @@ private Q_SLOTS:
     {
         QFETCH(bool, destroy);
         QFETCH(bool, work_started);
-        ManualNodeObservations environment;
+        ManualScheduler environment;
         auto document = psbtfeefixture::Legacy(2, false);
         psbtfee::Outputs actual;
         for (auto& input : document.inputs) {
@@ -4226,7 +4225,7 @@ private Q_SLOTS:
     void authenticatedFeeDoesNotInventSigningAuthority()
     {
         QFETCH(bool, owned); QFETCH(int, signable); QFETCH(bool, complete);
-        ManualNodeObservations environment;
+        ManualScheduler environment;
         auto document = psbtfeefixture::Legacy(2, false);
         psbtfee::Outputs actual;
         for (auto& input : document.inputs) {
@@ -4338,7 +4337,7 @@ private Q_SLOTS:
     void feeProofPublicationOwnsCapabilities()
     {
         QFETCH(int, scenario);
-        ManualNodeObservations environment;
+        ManualScheduler environment;
         auto document = psbtfeefixture::Legacy(2, false);
         psbtfee::Outputs actual;
         for (auto& input : document.inputs) {
@@ -4730,7 +4729,7 @@ private Q_SLOTS:
     void feeReadDispatchUsesDomainOwner()
     {
         QFETCH(bool, reject_core);
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         const auto clock = std::make_shared<ManualExecutionEnvironment>();
         std::vector<CAmount> captured;
         FeeReadServices services{clock, [&](const FeeReadInput& input) {
@@ -5649,7 +5648,7 @@ void WalletQmlModelTests::backupInjectedPortsRequireOwnedWalletAdapter_data()
 void WalletQmlModelTests::backupInjectedPortsRequireOwnedWalletAdapter()
 {
     QFETCH(int, missing);
-    ManualNodeObservations environment;
+    ManualScheduler environment;
     backup::Services services;
     services.utility = std::make_shared<execution::SerialQueue>(environment.executor().makeQueue(execution::Queue::Utility));
     if (missing == 1) services.wallet_name = [] { return "owned"; };
@@ -5662,7 +5661,7 @@ void WalletQmlModelTests::backupInjectedPortsRequireOwnedWalletAdapter()
 }
 
 namespace {
-backup::Services ManualBackupServices(ManualNodeObservations& environment, int& inspections, int& writes)
+backup::Services ManualBackupServices(ManualScheduler& environment, int& inspections, int& writes)
 {
     backup::Services services;
     services.utility = std::make_shared<execution::SerialQueue>(environment.executor().makeQueue(execution::Queue::Utility));
@@ -5677,7 +5676,7 @@ backup::Services ManualBackupServices(ManualNodeObservations& environment, int& 
 
 void WalletQmlModelTests::backupRefusalAndRepeatedRequestsUseInjectedExecutor()
 {
-    ManualNodeObservations environment; int writes{0}, inspections{0};
+    ManualScheduler environment; int writes{0}, inspections{0};
     auto wallet = std::make_unique<FakePasswordWallet>();
     testutil::StandaloneWalletModel model{std::move(wallet), nullptr, FeeReadServices{}, psbtfee::Services{}, ManualBackupServices(environment, inspections, writes)};
     BackupPage page{model};
@@ -5788,7 +5787,7 @@ void WalletQmlModelTests::nativeBackupFinishesBeforeOpeningStops()
 
 void WalletQmlModelTests::aHiddenPageEndsABackupItsWriteHasNotStarted()
 {
-    ManualNodeObservations environment; int writes{0}, inspections{0};
+    ManualScheduler environment; int writes{0}, inspections{0};
     auto wallet = std::make_unique<FakePasswordWallet>();
     testutil::StandaloneWalletModel model{std::move(wallet), nullptr, FeeReadServices{}, psbtfee::Services{}, ManualBackupServices(environment, inspections, writes)};
     BackupPage page{model};
@@ -7509,7 +7508,7 @@ void WalletQmlModelTests::paymentRequestTracksActualReceivedAmount()
 
 void WalletQmlModelTests::receiptNotificationCannotReadCoreOnGui()
 {
-    ManualStartupExecution execution;
+    ManualScheduler execution;
     auto wallet = std::make_shared<FakePasswordWallet>();
     auto model = std::make_unique<WalletModel>(WalletWithQueues(wallet, execution.executor()), nullptr,
         FeeReadServices{}, psbtfee::Services{}, backup::Services{});

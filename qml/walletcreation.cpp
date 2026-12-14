@@ -291,6 +291,7 @@ Backend::~Backend()
 {
     std::visit([](auto& source) { source.reset(); }, wallet);
     notification.reset();
+    deferred_watch.reset();
     if (release) release->release();
 }
 
@@ -383,7 +384,11 @@ void Service::prepareUpdate(std::shared_ptr<walletloading::Release> release)
             auto result = Create(*self->m_services.node, self->m_request, self->m_decision, wallet, self->m_services.history_start);
             backend->wallet = std::move(wallet);
             if (result.created && self->m_load_watcher) {
-                try { result.native_events = self->m_load_watcher->resolve(result.name, [directory = self->m_decision.wallet_directory](interfaces::Wallet& wallet) { return walletidentity::Canonical(QString::fromStdString(wallet.getWalletName()), directory); }); }
+                try {
+                    auto observed = self->m_load_watcher->find(result.name, [directory = self->m_decision.wallet_directory](interfaces::Wallet& wallet) { return walletidentity::Canonical(QString::fromStdString(wallet.getWalletName()), directory); });
+                    backend->deferred_watch = std::move(observed.wallet);
+                    result.native_events = std::move(observed.events);
+                }
                 catch (...) { self->m_load_watcher->fail(); }
                 if (self->m_load_watcher->failed()) { result.incomplete = true; result.error = Text("Wallet storage was created, but its status could not be checked. Check the wallet directory before retrying."); }
             }

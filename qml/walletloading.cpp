@@ -64,6 +64,30 @@ bool LoadWatcher::capture(const std::shared_ptr<ObservedLoad>& wallet, uint64_t 
     return true;
 }
 
+void LoadWatcher::retain(std::shared_ptr<ObservedLoad> wallet)
+{
+    if (!wallet) return;
+    std::lock_guard lock{m_mutex};
+    if (m_finished) return;
+    m_retained.push_back(std::move(wallet));
+}
+
+void LoadWatcher::markFinished()
+{
+    std::lock_guard lock{m_mutex};
+    m_finished = true;
+}
+
+void LoadWatcher::releaseRetained()
+{
+    std::vector<std::shared_ptr<ObservedLoad>> dropped;
+    {
+        std::lock_guard lock{m_mutex};
+        m_finished = true;
+        dropped.swap(m_retained);
+    }
+}
+
 LoadWatcher::Observed LoadWatcher::find(const QString& id, const std::function<QString(interfaces::Wallet&)>& read_name) const
 {
     std::vector<Entry> entries;

@@ -92,7 +92,7 @@ struct CatalogExecution {
     execution::Executor executor{[this](Queue queue_kind, execution::UtilityWorker worker, auto turn) {
         if (reject == queue_kind) { reject.reset(); return false; }
         if (queue_kind == Queue::Core) core.push_back(std::move(turn));
-        else if (queue_kind == Queue::Utility && worker == execution::UtilityWorker::IO) utility.push_back(std::move(turn));
+        else if (queue_kind == Queue::Utility && worker == execution::UtilityWorker::Control) utility.push_back(std::move(turn));
         else return false;
         return true;
     }};
@@ -1129,7 +1129,7 @@ void WalletListModelTests::catalogRetirementWaitsForRunningDirectoryRead()
 
     model.refresh();
     QVERIFY(entered.tryAcquire(1, 5000));
-    QVERIFY(loader.read_thread.load() == core_thread->load());
+    QVERIFY(loader.read_thread.load() != nullptr);
     QVERIFY(loader.read_thread.load() != QThread::currentThread());
     model.close();
     bool heartbeat{false};

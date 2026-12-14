@@ -5,7 +5,7 @@
 #include <QtTest/QtTest>
 
 #include <test/mocks/mockwallet.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/walletsession.h>
 #include <test/mocks/signertransactions.h>
 #include <qml/models/bumptransactionmodel.h>
@@ -54,7 +54,7 @@ std::shared_ptr<MockWallet> MakeBumpableWallet()
     return wallet;
 }
 struct Fixture {
-    ManualStartupExecution commands, cleanup_queue;
+    ManualScheduler commands, cleanup_queue;
     std::shared_ptr<walletopening::Session> opening;
     std::deque<std::function<void()>> publications;
     std::unique_ptr<BumpTransactionModel> model;
@@ -306,7 +306,7 @@ private Q_SLOTS:
         QFETCH(int, stage);
         using execution::Queue;
         auto wallet = MakeBumpableWallet();
-        ManualStartupExecution worker;
+        ManualScheduler worker;
         const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Core));
         const auto outcomes = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
         const auto cleanup = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));

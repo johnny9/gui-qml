@@ -209,7 +209,7 @@ struct NodeModel::ShutdownSnapshot { bool requested{false}; };
 
 struct NodeModel::StatusQueues {
     explicit StatusQueues(execution::Executor& executor)
-        : core(executor.makeQueue(execution::Queue::Core)),
+        : core(executor.makeQueue(execution::Queue::Node)),
           priority(executor.makeQueue(execution::Queue::Priority)),
           outcomes(std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))),
           outcome_delivery(std::make_shared<execution::OutcomeQueue>(outcomes)) {}
@@ -245,7 +245,7 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     m_notifications->post = post;
     m_peer_actions = new PeerCommandModel(node, post, [this] {
         return networkBackendAvailable();
-    }, this, postNative(execution::Queue::Core));
+    }, this, postNative(execution::Queue::Node));
     connect(this, &NodeModel::networkBackendAvailabilityChanged, m_peer_actions, [this] {
         if (m_closed || m_workers_stopping || m_shutdown_requested) m_peer_actions->close();
         else m_peer_actions->readinessChanged();
@@ -272,7 +272,7 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     NetworkModel::Callbacks network_callbacks;
     network_callbacks.post = post;
     network_callbacks.queues = {
-        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core)),
+        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Node)),
         std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)),
         m_services.network_cleanup,
     };
@@ -290,7 +290,8 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     // Dismissed warnings are a UI preference of this network's settings
     // namespace. They are read once notifications are ready (warnings only
     // arrive after that) and written on Utility, never on the GUI thread.
-    m_warning_preferences = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+    m_warning_preferences = std::make_shared<execution::SerialQueue>(
+        executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
     m_warning_preferences_identity = UiPreferencesNamespace::Capture();
     initializeMempoolInfoPolling();
     initializeSubscriptions();
@@ -380,7 +381,7 @@ void NodeModel::finishDrain()
 
 std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> NodeModel::postNative(execution::Queue queue_kind) const
 {
-    if (queue_kind != execution::Queue::Core && queue_kind != execution::Queue::Priority) return {};
+    if (queue_kind != execution::Queue::Node && queue_kind != execution::Queue::Priority) return {};
     auto* worker = queue_kind == execution::Queue::Priority ? &m_watchers->priority : &m_watchers->core;
     return [worker, queues = m_watchers](std::shared_ptr<execution::Task> packet) {
         return queues->outcome_delivery->post(*worker, std::move(packet));
@@ -587,7 +588,7 @@ void NodeModel::refreshStatus()
                 }
                 return result;
             }, [observer, post = m_services.post] { post([observer] { if (observer) observer->publishStatus(); }); },
-            postNative(execution::Queue::Core));
+            postNative(execution::Queue::Node));
     }
     m_status_query->request();
 }
@@ -784,7 +785,7 @@ void NodeModel::requestMempoolInfoRefresh()
         const QPointer<NodeModel> observer{this};
         m_mempool_query = std::make_shared<execution::SnapshotQuery<MempoolInfo>>([node = &m_node] { return MempoolInfo{int(node->getMempoolSize()), node->getMempoolDynamicUsage() / 1'000'000.0, node->getMempoolMaxUsage() / 1'000'000.0}; },
             [observer, post = m_services.post] { post([observer] { if (observer) observer->publishMempoolInfo(); }); },
-            postNative(execution::Queue::Core));
+            postNative(execution::Queue::Node));
     }
     m_mempool_query->request();
 }
@@ -1264,7 +1265,7 @@ void NodeModel::initializeSubscriptions()
     };
     const auto registered = [done] { done(true); };
     const auto failed = [done](std::exception_ptr) { done(false, QObject::tr("Node notification handlers could not be installed.")); };
-    const auto post = postNative(execution::Queue::Core);
+    const auto post = postNative(execution::Queue::Node);
     if (!post(execution::MakeTask(register_handlers, registered, failed))) {
         done(false, tr("Node notifications could not be set up."));
     }

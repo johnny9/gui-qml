@@ -4,7 +4,7 @@
 #include <qml/startupdiagnostics.h>
 #include <qml/startupeffects.h>
 #include <qml/quithandler.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 
 #include <chainparamsbase.h>
@@ -29,7 +29,7 @@
 
 namespace {
 struct PolicyFixture {
-    ManualStartupExecution commands;
+    ManualScheduler commands;
     std::deque<std::function<void()>> gui;
     guithread::Post post = [this](auto turn) { gui.push_back(std::move(turn)); };
     std::shared_ptr<execution::SerialQueue> cleanup_queue =
@@ -131,7 +131,7 @@ private Q_SLOTS:
         const auto original_chain=gArgs.GetChainType();
         const auto restore=qScopeGuard([original_chain]{SelectBaseParams(original_chain);});
         std::optional<startup::ProfileIdentity> result;
-        ManualStartupExecution runner;
+        ManualScheduler runner;
         QVERIFY(runner.core.post([&] { result = startup::ReadProfileIdentity(args); }));
         QVERIFY(!result);
         runner.drain(); QVERIFY(result); QCOMPARE(result->network,QString{"regtest"});
@@ -341,7 +341,7 @@ private Q_SLOTS:
         QTest::newRow("original-native-exception") << 2;
     }
     void nodePreparationOutcomeSurvivesQuitAndAdmissionClose() {
-        QFETCH(int, mode); ManualStartupExecution environment; PreparationFixture preparation;
+        QFETCH(int, mode); ManualScheduler environment; PreparationFixture preparation;
         std::deque<std::function<void()>> gui;
         preparation.configured = mode != 1; if (mode == 2) preparation.throw_at = "base";
         QmlQuitHandler quit_handler; int stage{0}; bool returned{false};
@@ -420,7 +420,7 @@ private Q_SLOTS:
     }
     void preferencesInstallUsesExplicitPhaseAndOriginalNamespace() {
         QFETCH(int, mode); bool core_ran{false};
-        ManualStartupExecution fixture; QTemporaryDir directory; QVERIFY(directory.isValid());
+        ManualScheduler fixture; QTemporaryDir directory; QVERIFY(directory.isValid());
         const QString path = directory.filePath("preferences.ini");
         { QSettings settings{path, QSettings::IniFormat}; settings.setValue("windowWidth", 1234); settings.sync(); }
         UiPreferencesNamespace identity; identity.file = path; identity.format = QSettings::IniFormat;
@@ -462,7 +462,7 @@ private Q_SLOTS:
         QTest::addColumn<bool>("window"); QTest::newRow("no-window") << false; QTest::newRow("disable-native-window") << true;
     }
     void preferencesRetirementWaitsForOriginalWrite() {
-        QFETCH(bool, window); ManualStartupExecution fixture; QTemporaryDir directory; QVERIFY(directory.isValid());
+        QFETCH(bool, window); ManualScheduler fixture; QTemporaryDir directory; QVERIFY(directory.isValid());
         const auto path = directory.filePath("preferences.ini"); UiPreferencesNamespace identity; identity.file = path;
         QQmlApplicationEngine engine; QQuickWindow native_window;
         auto* store = startup::InstallPreferences(engine, fixture.executor(), execution::Queue::Core,

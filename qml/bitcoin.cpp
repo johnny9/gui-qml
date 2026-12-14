@@ -689,7 +689,7 @@ PreInitOnboardingStatus RunPreInitOnboarding(PreInitOnboardingContext& context, 
 
     context.engine = CreatePreInitEngine(context.network_style.data());
     engine_created(*context.engine);
-    context.preferences = startup::InstallPreferences(*context.engine, executor, execution::Queue::Core,
+    context.preferences = startup::InstallPreferences(*context.engine, executor, execution::Queue::Utility,
         post, UiPreferencesNamespace::Capture(), startup::PreferencesPhase::BeforeWindow);
     if (quit_handler.isQuitRequested()) return PreInitOnboardingStatus::CANCELED;
     context.engine->rootContext()->setContextProperty("optionsModel", context.onboarding_options_model.get());
@@ -862,7 +862,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         });
         QQuickStyle::setStyle(QStringLiteral("Basic"));
 
-        auto startup_core = executor.makeQueue(execution::Queue::Core);
+        auto startup_core = executor.makeQueue(execution::Queue::Node);
         auto startup_outcomes = executor.makeQueue(execution::Queue::Utility);
         const auto run_startup = [&](auto work) {
             return startup::Run(&startup_core, &startup_outcomes, std::move(work));
@@ -1422,14 +1422,13 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             wallet_services.executor = &executor;
             wallet_services.post = ui_post;
             const auto wallet_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
-            const auto native_cleanup = std::make_shared<execution::SerialQueue>(
-                executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
-            wallet_services.make_wallet_services = [&executor, wallet_cleanup, native_cleanup](bool) {
+            wallet_services.make_wallet_services = [&executor, wallet_cleanup](bool) {
                 WalletModel::Services services;
                 services.core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
                 services.outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
                 services.cleanup = wallet_cleanup;
-                services.native_cleanup = native_cleanup;
+                services.native_cleanup = std::make_shared<execution::SerialQueue>(
+                    executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
                 return services;
             };
             auto wallet_preferences = walletopening::ChainPreferences(*chain);
@@ -1493,7 +1492,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             node_model.handleRunawayException(message);
             if (!main_window) {
                 InitErrorMessageBox(QObject::tr("A fatal node error occurred."), ui_post,
-                                    executor, execution::Queue::Core, {}, quit_handler,
+                                    executor, execution::Queue::Utility, {}, quit_handler,
                                     [this](QQmlApplicationEngine& engine) { qmlEngineCreated(engine); },
                                     node_values, static_cast<StartupDiagnosticsModel*>(node_model.startupDiagnostics()), diagnostic_loss, wallet_enabled,
                                     &node_values);
@@ -1519,7 +1518,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 
 
 
-        const auto desktop_preferences = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto desktop_preferences = std::make_shared<execution::SerialQueue>(
+            executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
         DesktopWindowBehaviorModel desktop_window_behavior_model{
 #ifdef Q_OS_ANDROID
             false,
@@ -1544,7 +1544,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         const auto list_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
         UiServices list_values{{ui_post, list_outcomes, list_cleanup}};
         const NativeListModel::Queues list_queues{
-            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core)),
+            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Node)),
             list_outcomes, list_values.offGuiDelete(),
         };
         shutdown_coordinator.addAfterInterruptTask([list_queues, &list_values, &shutdown_coordinator, ui_post](std::function<void()> done) {
@@ -1590,7 +1590,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             QObject::disconnect(&node_model, nullptr, &block_clock_model, nullptr);
         });
 
-        auto qr_queue = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        auto qr_queue = std::make_shared<execution::SerialQueue>(
+            executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
         shutdown_coordinator.addStopHook([qr_queue] { qr_queue->close(); });
         shutdown_coordinator.addAfterInterruptTask([qr_queue](std::function<void()> done) {
             qr_queue->whenDrained(std::move(done));

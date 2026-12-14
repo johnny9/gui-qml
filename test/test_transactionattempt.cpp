@@ -5,7 +5,7 @@
 #include <qml/transactionattempt.h>
 #include <qml/executor.h>
 #include <qml/walletprepare.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 
 #include <QSemaphore>
 #include <QThread>
@@ -145,7 +145,7 @@ private Q_SLOTS:
 
     void ownerRunsAdmissionAndOutcomeOnlyOnControlledDomainTurns()
     {
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility));
         transactionattempt::Store owner{utility};
         const auto opening = NewOpening();
@@ -197,7 +197,7 @@ private Q_SLOTS:
         std::vector<Phase> phases;
         bool candidate_retired{false};
         transactionattempt::AttemptId attempt_id;
-        ManualStartupExecution worker;
+        ManualScheduler worker;
         const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
         transactionattempt::Store owner{utility};
 
@@ -251,7 +251,7 @@ private Q_SLOTS:
 
     void ownerRejectsHeldResultAfterIntentRevisionAdvances()
     {
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility));
         transactionattempt::Store owner{utility};
         const auto opening = NewOpening();
@@ -295,7 +295,7 @@ private Q_SLOTS:
     void rejectedRequestCannotReplaceTheOriginalAttemptMetadata()
     {
         QFETCH(bool, ordinary);
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility));
         transactionattempt::Store owner{utility};
         const auto opening = NewOpening();
@@ -322,7 +322,7 @@ private Q_SLOTS:
     }
     void replacementOwnerRetainsOriginalAndApprovedCandidateAcrossTransitions()
     {
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility));
         transactionattempt::Store owner{utility};
         const auto opening = NewOpening();

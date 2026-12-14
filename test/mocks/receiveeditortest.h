@@ -7,7 +7,7 @@
 #include <qml/changecounter.h>
 #include <qml/offguideleter.h>
 #include <qml/outcomequeue.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 
 #include <deque>
 #include <map>
@@ -19,10 +19,10 @@ struct ReceiveEditorCallbacks {
     using Source = requestedit::Source;
     using Values = requestedit::Editor::Values;
     using Error = walletrequests::Error;
-    ManualStartupExecution execution;
+    ManualScheduler execution;
     const std::shared_ptr<execution::OutcomeQueue> outcomes{std::make_shared<execution::OutcomeQueue>(
         std::make_shared<execution::SerialQueue>(execution.executor().makeQueue(execution::Queue::Utility)))};
-    ManualStartupExecution editor_work;
+    ManualScheduler editor_work;
     const std::shared_ptr<execution::OffGuiDeleter> editor_values{std::make_shared<execution::OffGuiDeleter>(
         std::make_shared<execution::SerialQueue>(editor_work.executor().makeQueue(execution::Queue::Utility)))};
     bool accepting_edits{true};

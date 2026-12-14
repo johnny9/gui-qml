@@ -132,7 +132,8 @@ struct DebugLogModel::DrainState {
 struct DebugLogModel::SharedState {
     struct Queues {
         explicit Queues(execution::Executor& executor)
-            : reads(executor.makeQueue(execution::Queue::Utility)), outcomes(executor.makeQueue(execution::Queue::Utility)) {}
+            : reads(executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO)),
+              outcomes(executor.makeQueue(execution::Queue::Utility)) {}
         execution::SerialQueue reads, outcomes;
     };
     explicit SharedState(std::shared_ptr<DrainState> value, std::shared_ptr<Queues> worker_queues,

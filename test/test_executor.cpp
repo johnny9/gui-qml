@@ -6,6 +6,7 @@
 #include <qml/executor.h>
 #include <qml/offguideleter.h>
 #include <qml/outcomequeue.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 
 #include <QtTest/QtTest>
@@ -14,6 +15,7 @@
 #include <chrono>
 #include <deque>
 #include <future>
+#include <latch>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -197,19 +199,247 @@ private Q_SLOTS:
         QVERIFY(idle_finished);
     }
 
-    void additionalQueuesShareTheSameCoreWorker()
+    void nodeStrandsShareDedicatedNodeWorker()
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
         std::vector<SerialQueue> queues;
         std::vector<std::thread::id> thread_ids;
         for (int i = 0; i < 12; ++i) {
-            queues.push_back(executor.makeQueue(Queue::Core));
+            queues.push_back(executor.makeQueue(Queue::Node));
             QVERIFY(queues.back().post([&] { thread_ids.push_back(std::this_thread::get_id()); }));
         }
         executor.stopAndJoin();
         QCOMPARE(thread_ids.size(), queues.size());
+        QVERIFY(thread_ids.front() != std::this_thread::get_id());
         for (const auto id : thread_ids) QVERIFY(id == thread_ids.front());
+    }
+
+    void walletStrandsRunConcurrentlyAndNeverBlockNodeControlOrCleanup()
+    {
+        using namespace execution;
+        Executor executor{Executor::Config{}};
+        auto wallet_a = executor.makeQueue(Queue::Core);
+        auto wallet_b = executor.makeQueue(Queue::Core);
+        auto node = executor.makeQueue(Queue::Node);
+        auto priority = executor.makeQueue(Queue::Priority);
+        auto rpc = executor.makeQueue(Queue::Rpc);
+        auto control = executor.makeQueue(Queue::Utility, UtilityWorker::Control);
+        auto io = executor.makeQueue(Queue::Utility, UtilityWorker::IO);
+        auto signer = executor.makeQueue(Queue::Utility, UtilityWorker::Signer);
+        auto cleanup_b = executor.makeQueue(Queue::Utility, UtilityWorker::Cleanup);
+        auto idle = executor.makeQueue(Queue::Core);
+
+        std::latch a_entered{1};
+        std::latch release_a{1};
+        std::latch others_done{9};
+        std::atomic<std::thread::id> a_thread{}, b_thread{}, node_thread{}, priority_thread{}, rpc_thread{},
+            control_thread{}, io_thread{}, signer_thread{}, drain_thread{}, cleanup_b_thread{};
+
+        QVERIFY(wallet_a.post([&] {
+            a_thread.store(std::this_thread::get_id());
+            a_entered.count_down();
+            release_a.wait();
+        }));
+        a_entered.wait();
+
+        QVERIFY(wallet_b.post([&] {
+            b_thread.store(std::this_thread::get_id());
+            others_done.count_down();
+        }));
+        QVERIFY(node.post([&] {
+            node_thread.store(std::this_thread::get_id());
+            others_done.count_down();
+        }));
+        QVERIFY(priority.post([&] {
+            priority_thread.store(std::this_thread::get_id());
+            others_done.count_down();
+        }));
+        QVERIFY(rpc.post([&] {
+            rpc_thread.store(std::this_thread::get_id());
+            others_done.count_down();
+        }));
+        QVERIFY(control.post([&] {
+            control_thread.store(std::this_thread::get_id());
+            others_done.count_down();
+        }));
+        QVERIFY(io.post([&] {
+            io_thread.store(std::this_thread::get_id());
+            others_done.count_down();
+        }));
+        QVERIFY(signer.post([&] {
+            signer_thread.store(std::this_thread::get_id());
+            others_done.count_down();
+        }));
+        QVERIFY(cleanup_b.post([&] {
+            cleanup_b_thread.store(std::this_thread::get_id());
+            others_done.count_down();
+        }));
+        idle.whenDrained([&] {
+            drain_thread.store(std::this_thread::get_id());
+            others_done.count_down();
+        });
+        idle.close();
+
+        // All nine other lanes/strands finish while Wallet A is still held.
+        others_done.wait();
+        release_a.count_down();
+        executor.stopAndJoin();
+
+        QVERIFY(a_thread.load() != b_thread.load());
+        QVERIFY(node_thread.load() != a_thread.load());
+        QVERIFY(node_thread.load() != b_thread.load());
+        QVERIFY(priority_thread.load() == control_thread.load());
+        QVERIFY(drain_thread.load() == control_thread.load());
+        QVERIFY(control_thread.load() != a_thread.load());
+        QVERIFY(control_thread.load() != node_thread.load());
+        QVERIFY(rpc_thread.load() != a_thread.load());
+        QVERIFY(io_thread.load() != a_thread.load());
+        QVERIFY(signer_thread.load() != a_thread.load());
+        QVERIFY(cleanup_b_thread.load() != a_thread.load());
+    }
+
+    void blockedWalletCleanupDoesNotBlockAnotherWalletsCleanup()
+    {
+        using namespace execution;
+        Executor executor{Executor::Config{}};
+        auto cleanup_a = executor.makeQueue(Queue::Utility, UtilityWorker::Cleanup);
+        auto cleanup_b = executor.makeQueue(Queue::Utility, UtilityWorker::Cleanup);
+        auto control = executor.makeQueue(Queue::Utility, UtilityWorker::Control);
+
+        std::latch a_entered{1};
+        std::latch release_a{1};
+        std::latch b_and_control_done{2};
+        std::atomic<std::thread::id> a_thread{}, b_thread{}, control_thread{};
+
+        QVERIFY(cleanup_a.post([&] {
+            a_thread.store(std::this_thread::get_id());
+            a_entered.count_down();
+            release_a.wait();
+        }));
+        a_entered.wait();
+
+        QVERIFY(cleanup_b.post([&] {
+            b_thread.store(std::this_thread::get_id());
+            b_and_control_done.count_down();
+        }));
+        QVERIFY(control.post([&] {
+            control_thread.store(std::this_thread::get_id());
+            b_and_control_done.count_down();
+        }));
+
+        b_and_control_done.wait();
+        release_a.count_down();
+        executor.stopAndJoin();
+
+        QVERIFY(a_thread.load() != b_thread.load());
+        QVERIFY(control_thread.load() != a_thread.load());
+        QVERIFY(control_thread.load() != b_thread.load());
+    }
+
+    void blockedFileIoDoesNotBlockControlOrWhenDrained()
+    {
+        using namespace execution;
+        Executor executor{Executor::Config{}};
+        auto io = executor.makeQueue(Queue::Utility, UtilityWorker::IO);
+        auto control = executor.makeQueue(Queue::Utility, UtilityWorker::Control);
+        auto idle = executor.makeQueue(Queue::Node);
+
+        std::latch io_entered{1};
+        std::latch release_io{1};
+        std::latch control_done{2};
+        std::atomic<std::thread::id> io_thread{}, control_thread{}, drain_thread{};
+
+        QVERIFY(io.post([&] {
+            io_thread.store(std::this_thread::get_id());
+            io_entered.count_down();
+            release_io.wait();
+        }));
+        io_entered.wait();
+
+        QVERIFY(control.post([&] {
+            control_thread.store(std::this_thread::get_id());
+            control_done.count_down();
+        }));
+        idle.whenDrained([&] {
+            drain_thread.store(std::this_thread::get_id());
+            control_done.count_down();
+        });
+        idle.close();
+
+        control_done.wait();
+        release_io.count_down();
+        executor.stopAndJoin();
+
+        QVERIFY(io_thread.load() != control_thread.load());
+        QVERIFY(drain_thread.load() == control_thread.load());
+    }
+
+    void blockingPoolReapsIdleThreadsCleanly()
+    {
+        using namespace execution;
+        Executor executor{Executor::Config{.min_pool_threads = 1, .pool_idle_timeout = 20ms}};
+        std::vector<SerialQueue> strands;
+        for (int i = 0; i < 4; ++i) strands.push_back(executor.makeQueue(Queue::Core));
+
+        std::latch all_running{4};
+        std::latch release{1};
+        for (auto& strand : strands) {
+            QVERIFY(strand.post([&] {
+                all_running.count_down();
+                release.wait();
+            }));
+        }
+        all_running.wait();
+        release.count_down();
+
+        // Allow excess threads to hit idle timeout, then trigger another burst
+        // so finished idle threads are reaped cleanly before stopAndJoin().
+        std::this_thread::sleep_for(60ms);
+        std::latch second_burst{2};
+        std::latch release_second{1};
+        for (int i = 0; i < 2; ++i) {
+            QVERIFY(strands[size_t(i)].post([&] {
+                second_burst.count_down();
+                release_second.wait();
+            }));
+        }
+        second_burst.wait();
+        release_second.count_down();
+        executor.stopAndJoin();
+    }
+
+    void manualSchedulerStepsAndDrainsByStrandHandle()
+    {
+        using namespace execution;
+        ManualScheduler scheduler;
+        auto alpha = scheduler.executor().makeQueue(Queue::Core);
+        auto beta = scheduler.executor().makeQueue(Queue::Core);
+        QVERIFY(alpha.id());
+        QVERIFY(beta.id());
+        QVERIFY(alpha.id() != beta.id());
+
+        std::vector<int> ran;
+        QVERIFY(alpha.post([&] { ran.push_back(1); }));
+        QVERIFY(alpha.post([&] { ran.push_back(2); }));
+        QVERIFY(beta.post([&] { ran.push_back(10); }));
+
+        QVERIFY(scheduler.hasWork(alpha));
+        QVERIFY(scheduler.hasWork(beta));
+        QVERIFY(scheduler.step(beta));
+        QCOMPARE(ran, (std::vector{10}));
+        QVERIFY(!scheduler.hasWork(beta));
+        QVERIFY(scheduler.hasWork(alpha));
+
+        scheduler.drain(alpha);
+        QCOMPARE(ran, (std::vector{10, 1, 2}));
+        QVERIFY(scheduler.quiescent());
+
+        scheduler.rejectNext(beta);
+        QVERIFY(!beta.post([&] { ran.push_back(99); }));
+        QVERIFY(alpha.post([&] { ran.push_back(3); }));
+        scheduler.drain();
+        QCOMPARE(ran, (std::vector{10, 1, 2, 3}));
     }
 
     void concurrentCloseDrainsExactlyTheAcceptedPosts()

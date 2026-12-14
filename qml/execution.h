@@ -16,8 +16,14 @@
 
 namespace execution {
 enum class Rejection { None, Closed, Transport, Capacity, Invalid };
-// Core, Priority, Rpc, and Utility are physical Executor worker lanes.
-enum class Queue { Core, Priority, Rpc, Utility };
+// Physical Executor routing lanes:
+// - Node: dedicated node thread (node, chain, startup, peer/banlist, settings).
+// - Core: elastic blocking pool (per-wallet and pre-session wallet strands).
+// - Priority: dedicated control thread (urgent interrupts, shutdown, settings).
+// - Rpc: elastic blocking pool (console RPC strand).
+// - Utility: Control on dedicated control thread (outcomes, whenDrained, domain);
+//   IO, Signer, and per-wallet Cleanup on the elastic blocking pool.
+enum class Queue { Node, Core, Priority, Rpc, Utility };
 enum class WorkClass { Action, Read };
 struct SubmitResult {
     Rejection rejection{Rejection::None};

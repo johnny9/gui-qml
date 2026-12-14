@@ -11,6 +11,7 @@
 #include <cassert>
 #include <condition_variable>
 #include <deque>
+#include <list>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -78,20 +79,170 @@ private:
     std::thread m_thread;
 };
 
+// Elastic worker pool for blocking strands (wallets, pre-session wallet
+// loads/creations/imports, per-wallet cleanup, rpc, signer, file I/O).
+// Grows to one thread per concurrently runnable strand so no blocked strand
+// can starve another; idle threads above the warm floor exit after timeout
+// and are always joined (never detached).
+class BlockingPool
+{
+public:
+    BlockingPool(size_t min_threads, std::chrono::milliseconds idle_timeout)
+        : m_min_threads(min_threads), m_idle_timeout(idle_timeout)
+    {
+        std::lock_guard lock{m_mutex};
+        for (size_t i{0}; i < m_min_threads; ++i) {
+            spawnLocked();
+        }
+    }
+
+    ~BlockingPool()
+    {
+        close();
+        join();
+    }
+
+    bool post(Callback callback)
+    {
+        std::vector<std::thread> to_join;
+        {
+            std::lock_guard lock{m_mutex};
+            if (m_closed) return false;
+            m_tasks.push_back(std::move(callback));
+            if (m_available < m_tasks.size()) {
+                to_join.swap(m_finished);
+                try {
+                    spawnLocked();
+                } catch (...) {
+                    if (m_live == 0) {
+                        m_tasks.pop_back();
+                        return false;
+                    }
+                }
+            }
+        }
+        m_ready.notify_one();
+        for (auto& thread : to_join) {
+            if (thread.joinable()) thread.join();
+        }
+        return true;
+    }
+
+    void close()
+    {
+        {
+            std::lock_guard lock{m_mutex};
+            m_closed = true;
+        }
+        m_ready.notify_all();
+    }
+
+    void join()
+    {
+        std::vector<std::thread> threads;
+        {
+            std::lock_guard lock{m_mutex};
+            assert(m_closed);
+            threads.swap(m_finished);
+            for (auto& thread : m_threads) {
+                threads.push_back(std::move(thread));
+            }
+            m_threads.clear();
+        }
+        for (auto& thread : threads) {
+            if (thread.joinable()) thread.join();
+        }
+    }
+
+private:
+    void spawnLocked()
+    {
+        auto slot = m_threads.emplace(m_threads.end());
+        ++m_live;
+        ++m_available;
+        try {
+            *slot = std::thread([this, slot] { run(slot); });
+        } catch (...) {
+            --m_available;
+            --m_live;
+            m_threads.erase(slot);
+            throw;
+        }
+    }
+
+    void run(std::list<std::thread>::iterator self)
+    {
+        std::unique_lock lock{m_mutex};
+        for (;;) {
+            if (m_tasks.empty() && !m_closed) {
+                if (m_live > m_min_threads) {
+                    m_ready.wait_for(lock, m_idle_timeout, [this] { return m_closed || !m_tasks.empty(); });
+                } else {
+                    m_ready.wait(lock, [this] { return m_closed || !m_tasks.empty(); });
+                }
+            }
+            if (m_tasks.empty()) {
+                if (m_closed) {
+                    --m_available;
+                    --m_live;
+                    return;
+                }
+                if (m_live > m_min_threads) {
+                    --m_available;
+                    --m_live;
+                    m_finished.push_back(std::move(*self));
+                    m_threads.erase(self);
+                    return;
+                }
+                continue;
+            }
+            Callback callback;
+            callback.swap(m_tasks.front());
+            m_tasks.pop_front();
+            --m_available;
+            lock.unlock();
+            callback();
+            callback = {};
+            lock.lock();
+            ++m_available;
+        }
+    }
+
+    const size_t m_min_threads;
+    const std::chrono::milliseconds m_idle_timeout;
+    std::mutex m_mutex;
+    std::condition_variable m_ready;
+    std::deque<Callback> m_tasks;
+    std::list<std::thread> m_threads;
+    std::vector<std::thread> m_finished;
+    size_t m_live{0};
+    size_t m_available{0};
+    bool m_closed{false};
+};
+
 struct Workers {
-    Worker core, priority, rpc, io, signer, cleanup;
+    Worker node;
+    Worker control;
+    BlockingPool pool;
+
+    explicit Workers(Executor::Config config)
+        : pool(config.min_pool_threads, config.pool_idle_timeout) {}
 
     bool post(Queue queue_kind, UtilityWorker utility, Callback callback)
     {
         switch (queue_kind) {
-        case Queue::Core: return core.post(std::move(callback));
-        case Queue::Priority: return priority.post(std::move(callback));
-        case Queue::Rpc: return rpc.post(std::move(callback));
+        case Queue::Node: return node.post(std::move(callback));
+        case Queue::Priority: return control.post(std::move(callback));
+        case Queue::Core:
+        case Queue::Rpc:
+            return pool.post(std::move(callback));
         case Queue::Utility:
             switch (utility) {
-            case UtilityWorker::IO: return io.post(std::move(callback));
-            case UtilityWorker::Signer: return signer.post(std::move(callback));
-            case UtilityWorker::Cleanup: return cleanup.post(std::move(callback));
+            case UtilityWorker::Control: return control.post(std::move(callback));
+            case UtilityWorker::IO:
+            case UtilityWorker::Signer:
+            case UtilityWorker::Cleanup:
+                return pool.post(std::move(callback));
             }
             return false;
         }
@@ -100,15 +251,19 @@ struct Workers {
 
     void stopAndJoin()
     {
-        for (auto* worker : {&core, &priority, &rpc, &io, &signer, &cleanup}) worker->close();
-        for (auto* worker : {&core, &priority, &rpc, &io, &signer, &cleanup}) worker->join();
+        node.close();
+        control.close();
+        pool.close();
+        node.join();
+        control.join();
+        pool.join();
     }
 };
 } // namespace
 
 struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
-    State(Executor::Dispatch dispatch, Queue queue_kind, UtilityWorker utility)
-        : dispatch(std::move(dispatch)), queue_kind(queue_kind), utility(utility) {}
+    State(Executor::StrandDispatch dispatch, StrandId strand_id, Queue queue_kind, UtilityWorker utility)
+        : dispatch(std::move(dispatch)), strand_id(strand_id), queue_kind(queue_kind), utility(utility) {}
 
     void run()
     {
@@ -148,7 +303,7 @@ struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
             auto* previous = std::exchange(posting, this);
             bool accepted{};
             try {
-                accepted = dispatch(queue_kind, utility, [self = shared_from_this()] {
+                accepted = dispatch(strand_id, queue_kind, utility, [self = shared_from_this()] {
                     if (posting == self.get()) posting = nullptr;
                     else self->run();
                 });
@@ -163,13 +318,14 @@ struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
     void notify(std::vector<Callback> ready)
     {
         if (ready.empty()) return;
-        // An idle queue can finish while some other queue is holding its queue.
+        // Drain callbacks always deliver on Control so file I/O or blocked
+        // strands never delay queue drain notifications.
         const auto deliver = [ready = std::move(ready)] {
             for (const auto& callback : ready) callback();
         };
         bool accepted{false};
         try {
-            accepted = dispatch(Queue::Utility, UtilityWorker::IO, deliver);
+            accepted = dispatch(strand_id, Queue::Utility, UtilityWorker::Control, deliver);
         } catch (...) {
             // A transport failure still leaves this drain result deliverable.
         }
@@ -203,7 +359,7 @@ struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
 
         bool accepted{false};
         try {
-            accepted = dispatch(queue_kind, utility, [self = shared_from_this()] { self->run(); });
+            accepted = dispatch(strand_id, queue_kind, utility, [self = shared_from_this()] { self->run(); });
         } catch (...) {
             // A failed submission follows the same rollback as rejection.
         }
@@ -269,7 +425,8 @@ struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
         changed.wait(lock, [this] { return !active && disposing == 0 && reservations == 0; });
     }
 
-    const Executor::Dispatch dispatch;
+    const Executor::StrandDispatch dispatch;
+    const StrandId strand_id;
     const Queue queue_kind;
     const UtilityWorker utility;
     std::mutex mutex;
@@ -284,6 +441,7 @@ struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
 };
 
 SerialQueue::SerialQueue(std::shared_ptr<State> state) : m_state(std::move(state)) {}
+StrandId SerialQueue::id() const { return m_state ? m_state->strand_id : StrandId{}; }
 bool SerialQueue::post(Callback task)
 {
     const auto state = m_state;
@@ -330,23 +488,31 @@ void SerialQueue::whenDrained(Callback done)
 
 struct Executor::State {
     std::shared_ptr<Workers> workers;
-    Dispatch dispatch;
+    StrandDispatch dispatch;
+    std::atomic<uint64_t> next_strand{0};
     std::mutex mutex;
     bool stopped{false};
     std::vector<std::weak_ptr<SerialQueue::State>> queues;
 };
 
-Executor::Executor(Config) : m_state(std::make_unique<State>())
+Executor::Executor(Config config) : m_state(std::make_unique<State>())
 {
-    m_state->workers = std::make_shared<Workers>();
-    m_state->dispatch = [workers = m_state->workers](Queue queue_kind, UtilityWorker utility, Callback callback) {
+    m_state->workers = std::make_shared<Workers>(config);
+    m_state->dispatch = [workers = m_state->workers](StrandId, Queue queue_kind, UtilityWorker utility, Callback callback) {
         return workers->post(queue_kind, utility, std::move(callback));
     };
 }
 
-Executor::Executor(Dispatch dispatch) : m_state(std::make_unique<State>())
+Executor::Executor(Dispatch dispatch)
+    : Executor(StrandDispatch{[dispatch = std::move(dispatch)](StrandId, Queue queue_kind, UtilityWorker worker, Callback task) {
+          return dispatch(queue_kind, worker, std::move(task));
+      }})
 {
-    m_state->dispatch = [dispatch = std::move(dispatch)](Queue queue_kind, UtilityWorker worker, Callback task) {
+}
+
+Executor::Executor(StrandDispatch dispatch) : m_state(std::make_unique<State>())
+{
+    m_state->dispatch = [dispatch = std::move(dispatch)](StrandId strand_id, Queue queue_kind, UtilityWorker worker, Callback task) {
         struct Turn {
             std::atomic_flag claimed{};
             Callback task;
@@ -354,7 +520,7 @@ Executor::Executor(Dispatch dispatch) : m_state(std::make_unique<State>())
         auto turn = std::make_shared<Turn>();
         turn->task = std::move(task);
         try {
-            if (dispatch(queue_kind, worker, [turn] {
+            if (dispatch(strand_id, queue_kind, worker, [turn] {
                 if (turn->claimed.test_and_set()) return;
                 auto run = std::move(turn->task);
                 run();
@@ -372,7 +538,8 @@ Executor::~Executor() { stopAndJoin(); }
 
 SerialQueue Executor::makeQueue(Queue queue_kind, UtilityWorker utility)
 {
-    auto queue = std::make_shared<SerialQueue::State>(m_state->dispatch, queue_kind, utility);
+    const StrandId strand_id{m_state->next_strand.fetch_add(1, std::memory_order_relaxed) + 1};
+    auto queue = std::make_shared<SerialQueue::State>(m_state->dispatch, strand_id, queue_kind, utility);
     std::lock_guard lock{m_state->mutex};
     if (m_state->stopped) queue->close();
     else {

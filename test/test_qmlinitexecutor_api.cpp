@@ -756,7 +756,7 @@ void QmlInitExecutorApiTests::shutdownWaitsForInterruptionAndEveryParticipant()
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     QmlInitExecutor executor{node, makePriorityQueue()};
     const auto unblock = qScopeGuard([&] { release_hook.release(); });
-    auto deferred_worker = m_executor.makeQueue(execution::Queue::Utility);
+    auto deferred_worker = m_executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO);
     const auto deferred_drained = std::make_shared<std::atomic_bool>(false);
     const auto worker_entered = std::make_shared<QSemaphore>();
     const auto release_worker = std::make_shared<QSemaphore>();

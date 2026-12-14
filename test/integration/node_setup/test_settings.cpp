@@ -97,7 +97,7 @@ private Q_SLOTS:
         QVERIFY(savedSetting("dbcache").isNull());
 
         const auto answer = std::make_shared<std::atomic<int>>(-1);
-        const auto post = node_model.postNative(execution::Queue::Core);
+        const auto post = node_model.postNative(execution::Queue::Node);
         QVERIFY(post);
         QVERIFY(post(execution::MakeTask([] {
             return uiInterface.ThreadSafeQuestion(Untranslated("Original question blocking Core"), "",

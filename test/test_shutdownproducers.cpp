@@ -17,8 +17,8 @@
 #include <qml/models/peerlistmodel.h>
 #include <qml/models/rpcconsolemodel.h>
 #include <test/mocks/mocknode.h>
-#include <test/mocks/manualnodeobservations.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualnodeservices.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/nativelistqueues.h>
 #include <test/mocks/testexecutor.h>
 #include <util/translation.h>
@@ -250,7 +250,7 @@ private Q_SLOTS:
     {
         SelectParams(ChainType::REGTEST);
         MockNode node;
-        ManualNodeObservations environment;
+        ManualNodeServices environment;
         int64_t milliseconds{0};
         std::vector<std::function<void()>> deadlines;
         auto services = environment.services();
@@ -260,7 +260,7 @@ private Q_SLOTS:
             using execution::Queue;
             auto& executor = environment.executor();
             return NativeListModel::Queues{
-                std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core)),
+                std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Node)),
                 std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility)),
                 network_cleanup,
             };
@@ -341,7 +341,7 @@ private Q_SLOTS:
         testutil::OwnedExecutor list_executor;
         PeerListModel peers(node, nullptr, true, {}, [] { return NodeClock::now(); }, NativeListQueues(list_executor.executor));
         BanListModel bans(node, nullptr, true, {}, NativeListQueues(list_executor.executor));
-        ManualStartupExecution worker;
+        ManualScheduler worker;
         const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
         const auto cleanup = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
         UiServices services{{{}, utility, cleanup}};

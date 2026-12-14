@@ -10,7 +10,7 @@
 #include <univalue.h>
 #include <test/mocks/mocknode.h>
 #include <QTemporaryDir>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
 #include <QScopeGuard>
@@ -25,7 +25,7 @@ using execution::Queue;
 Snapshot Original(){Snapshot result;result.ready=true;result.revision="initial";for(size_t i=0;i<settingsedit::FIELDS;++i){const auto key=static_cast<Key>(i);Value value=Type(key)==Kind::Boolean?Value{key==Key::Listen}:Type(key)==Kind::Text?Value{QString{}}:Value{int64_t{key==Key::Prune||key==Key::Threads?0:key==Key::Dbcache?450:300}};Field field{key,Type(key),value,value,value};if(key==Key::Natpmp||key==Key::Signer)field.applicability=Applicability::Live;result.fields.push_back(std::move(field));}return result;}
 struct Fixture {
     std::deque<std::function<void()>> gui;
-    ManualStartupExecution shared;
+    ManualScheduler shared;
     Snapshot source{Original()};
     bool reject{false},throw_read{false},throw_write{false},runtime_failure{false},cancel_write{false};
     int reads{0},checks{0},writes{0};
@@ -52,7 +52,7 @@ struct Fixture {
     bool settle()
     {
         for (int i = 0; i < 4096; ++i) {
-            if (shared.step(Queue::Core) || shared.step(Queue::Utility)) continue;
+            if (shared.step(Queue::Node) || shared.step(Queue::Utility)) continue;
             if (!publish()) return shared.quiescent();
         }
         return false;
@@ -153,23 +153,23 @@ private Q_SLOTS:
             f.model->save();QVERIFY(f.settle());QCOMPARE(f.writes,0);QCOMPARE(f.entry("maxmempool")->text(),QString::fromLatin1(text));
         }
     }
-    void saveIsValidationThenCoreThenDomainThenPresentation(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");f.domain();QVERIFY(f.model->canSave());f.model->save();f.domain();QCOMPARE(f.model->phase(),SettingsEditorModel::Checking);QCOMPARE(f.checks,0);QCOMPARE(f.writes,0);QVERIFY(f.step(Queue::Core));QCOMPARE(f.checks,1);QCOMPARE(f.writes,0);f.domain();QCOMPARE(f.model->phase(),SettingsEditorModel::Saving);QVERIFY(f.step(Queue::Core));QCOMPARE(f.writes,1);QVERIFY(!f.model->lastSavePresent());QVERIFY(f.settle());QVERIFY(f.model->lastSavePersisted());QVERIFY(!f.model->dirty());QCOMPARE(f.entry("maxmempool")->effectiveText(),QStringLiteral("300"));QCOMPARE(f.entry("maxmempool")->nextStartText(),QStringLiteral("400"));QVERIFY(f.model->restartRequired());}
+    void saveIsValidationThenCoreThenDomainThenPresentation(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");f.domain();QVERIFY(f.model->canSave());f.model->save();f.domain();QCOMPARE(f.model->phase(),SettingsEditorModel::Checking);QCOMPARE(f.checks,0);QCOMPARE(f.writes,0);QVERIFY(f.step(Queue::Node));QCOMPARE(f.checks,1);QCOMPARE(f.writes,0);f.domain();QCOMPARE(f.model->phase(),SettingsEditorModel::Saving);QVERIFY(f.step(Queue::Node));QCOMPARE(f.writes,1);QVERIFY(!f.model->lastSavePresent());QVERIFY(f.settle());QVERIFY(f.model->lastSavePersisted());QVERIFY(!f.model->dirty());QCOMPARE(f.entry("maxmempool")->effectiveText(),QStringLiteral("300"));QCOMPARE(f.entry("maxmempool")->nextStartText(),QStringLiteral("400"));QVERIFY(f.model->restartRequired());}
     void originalWriteFollowsReleasedReviewBudgetUnderUnrelatedPressure(){
         int unrelated{0};Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());
-        f.model->save();f.domain();QVERIFY(f.step(Queue::Core));QCOMPARE(f.checks,1);
-        const auto background=f.shared.core.post([&]{++unrelated;});
+        f.model->save();f.domain();QVERIFY(f.step(Queue::Node));QCOMPARE(f.checks,1);
+        const auto background=f.shared.node.post([&]{++unrelated;});
         QVERIFY(background);f.domain();QCOMPARE(f.model->phase(),SettingsEditorModel::Saving);
         QCOMPARE(f.writes,0);QCOMPARE(unrelated,0);QVERIFY(f.model->error().isEmpty());
-        QVERIFY(f.step(Queue::Core));QCOMPARE(unrelated,1);f.domain();
-        QVERIFY(f.step(Queue::Core));QCOMPARE(f.writes,1);QVERIFY(f.settle());
+        QVERIFY(f.step(Queue::Node));QCOMPARE(unrelated,1);f.domain();
+        QVERIFY(f.step(Queue::Node));QCOMPARE(f.writes,1);QVERIFY(f.settle());
         QVERIFY(f.model->lastSavePersisted());QVERIFY(f.model->lastSaveKnown());
         QCOMPARE(std::get<int64_t>(f.source.fields[size_t(Key::Mempool)].committed),400);
     }
     void originalHandoffCannotConsumeASuccessorEdit(){
         Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());
-        f.model->save();f.domain();QVERIFY(f.step(Queue::Core));
+        f.model->save();f.domain();QVERIFY(f.step(Queue::Node));
         f.domain();
-        QVERIFY(f.shared.hasWork(Queue::Core));
+        QVERIFY(f.shared.hasWork(Queue::Node));
         QCOMPARE(f.model->phase(),SettingsEditorModel::Saving);QCOMPARE(f.writes,0);
         f.entry("maxmempool")->editText("500");f.domain();
         QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("500"));QCOMPARE(f.writes,0);
@@ -179,9 +179,9 @@ private Q_SLOTS:
     }
     void originalHandoffSurvivesParentCloseAndFacadeRetirement(){
         Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());
-        f.model->save();f.domain();QVERIFY(f.step(Queue::Core));
+        f.model->save();f.domain();QVERIFY(f.step(Queue::Node));
         f.domain();
-        QVERIFY(f.shared.hasWork(Queue::Core));
+        QVERIFY(f.shared.hasWork(Queue::Node));
         QCOMPARE(f.model->phase(),SettingsEditorModel::Saving);QCOMPARE(f.writes,0);
         f.model->dispose();
         f.shared.drain();QCOMPARE(f.writes,1);QVERIFY(f.native_released);QVERIFY(f.shared.quiescent());
@@ -190,7 +190,7 @@ private Q_SLOTS:
     }
     void refusedHandoffOwnsAKnownNoWriteOutcomeWithoutRetry(){
         Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());
-        f.model->save();f.domain();QVERIFY(f.step(Queue::Core));
+        f.model->save();f.domain();QVERIFY(f.step(Queue::Node));
         f.shared.reject_core=true;QVERIFY(f.step(Queue::Utility));QVERIFY(f.settle());
         QCOMPARE(f.checks,1);QCOMPARE(f.writes,0);QVERIFY(f.model->lastSaveKnown());QVERIFY(!f.model->lastSavePersisted());
         QVERIFY(!f.model->busy());QVERIFY(f.model->dirty());QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("400"));
@@ -198,11 +198,11 @@ private Q_SLOTS:
     }
     void cancelledAcceptedHandoffSettlesItsOriginalNoWriteReceipt(){
         Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());
-        f.model->save();f.domain();QVERIFY(f.step(Queue::Core));
+        f.model->save();f.domain();QVERIFY(f.step(Queue::Node));
         f.domain();
-        QVERIFY(f.shared.hasWork(Queue::Core));
+        QVERIFY(f.shared.hasWork(Queue::Node));
         QCOMPARE(f.model->phase(),SettingsEditorModel::Saving);QCOMPARE(f.writes,0);
-        const auto held=f.shared.take(Queue::Core);QVERIFY(held);
+        const auto held=f.shared.take(Queue::Node);QVERIFY(held);
         f.cancel_write=true; held();
         QVERIFY(f.settle());QCOMPARE(f.checks,1);QCOMPARE(f.writes,0);
         QVERIFY(f.model->lastSavePresent());QVERIFY(f.model->lastSaveKnown());QVERIFY(!f.model->lastSavePersisted());
@@ -210,15 +210,15 @@ private Q_SLOTS:
         f.model->recheck();QVERIFY(f.settle());QCOMPARE(f.writes,0);QCOMPARE(f.checks,1);
     }
     void validationFailureWritesNothingAndRetainsTheEdit(){Fixture f;QVERIFY(f.settle());f.reject=true;f.entry("listen")->editBoolean(false);QVERIFY(f.settle());f.model->save();QVERIFY(f.settle());QCOMPARE(f.checks,1);QCOMPARE(f.writes,0);QVERIFY(f.model->dirty());QVERIFY(f.model->canSave());QCOMPARE(f.model->error(),QStringLiteral("Rejected whole batch"));}
-    void editHeldAgainstValidationPreventsTheOldWrite(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();const auto held=f.shared.take(Queue::Core);QVERIFY(held);f.entry("maxmempool")->editText("500");f.domain();held();QVERIFY(f.settle());QCOMPARE(f.writes,0);QVERIFY(f.model->dirty());QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("500"));}
-    void cancelledWriteIsKnownNotStartedAndCanBeRetried(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();QVERIFY(f.step(Queue::Core));f.domain();const auto held=f.shared.take(Queue::Core);QVERIFY(held);f.cancel_write=true;f.domain();held();QVERIFY(f.settle());QCOMPARE(f.writes,0);QVERIFY(f.model->lastSaveKnown());QVERIFY(!f.model->lastSavePersisted());QVERIFY(f.model->canSave());f.model->save();QVERIFY(f.settle());QCOMPARE(f.writes,1);QVERIFY(f.model->lastSavePersisted());}
-    void rejectedWriteAdmissionRetainsTheDirtyBatch(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();QVERIFY(f.step(Queue::Core));f.shared.reject_core = true;f.domain();QVERIFY(f.settle());QCOMPARE(f.checks,1);QCOMPARE(f.writes,0);QVERIFY(f.model->dirty());QVERIFY(f.model->lastSaveKnown());QVERIFY(!f.model->lastSavePersisted());QVERIFY(f.model->canSave());}
+    void editHeldAgainstValidationPreventsTheOldWrite(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();const auto held=f.shared.take(Queue::Node);QVERIFY(held);f.entry("maxmempool")->editText("500");f.domain();held();QVERIFY(f.settle());QCOMPARE(f.writes,0);QVERIFY(f.model->dirty());QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("500"));}
+    void cancelledWriteIsKnownNotStartedAndCanBeRetried(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();QVERIFY(f.step(Queue::Node));f.domain();const auto held=f.shared.take(Queue::Node);QVERIFY(held);f.cancel_write=true;f.domain();held();QVERIFY(f.settle());QCOMPARE(f.writes,0);QVERIFY(f.model->lastSaveKnown());QVERIFY(!f.model->lastSavePersisted());QVERIFY(f.model->canSave());f.model->save();QVERIFY(f.settle());QCOMPARE(f.writes,1);QVERIFY(f.model->lastSavePersisted());}
+    void rejectedWriteAdmissionRetainsTheDirtyBatch(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();QVERIFY(f.step(Queue::Node));f.shared.reject_core = true;f.domain();QVERIFY(f.settle());QCOMPARE(f.checks,1);QCOMPARE(f.writes,0);QVERIFY(f.model->dirty());QVERIFY(f.model->lastSaveKnown());QVERIFY(!f.model->lastSavePersisted());QVERIFY(f.model->canSave());}
     void liveEditorOwnsOnlyItsBoundedLifetimeRegistrations(){Fixture f;QVERIFY(f.settle());QCOMPARE(f.reads,1);QVERIFY(f.model->fresh());QVERIFY(f.shared.quiescent());f.model.reset();QVERIFY(f.settle());QVERIFY(f.shared.quiescent());}
-    void successorEditSurvivesACompletedWrite(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();QVERIFY(f.step(Queue::Core));f.domain();const auto held=f.shared.take(Queue::Core);QVERIFY(held);f.entry("maxmempool")->editText("500");f.domain();held();QVERIFY(f.settle());QCOMPARE(f.writes,1);QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("500"));QVERIFY(f.model->dirty());QVERIFY(f.model->lastSavePersisted());}
-    void refreshBurstsOwnOnlyOneNecessarySuccessor(){Fixture f;f.domain();const auto held=f.shared.take(Queue::Core);QVERIFY(held);for(int i=0;i<256;++i)f.model->refresh();f.domain();QCOMPARE(f.reads,0);held();QVERIFY(f.settle());QCOMPARE(f.reads,2);QVERIFY(f.model->fresh());}
+    void successorEditSurvivesACompletedWrite(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();QVERIFY(f.step(Queue::Node));f.domain();const auto held=f.shared.take(Queue::Node);QVERIFY(held);f.entry("maxmempool")->editText("500");f.domain();held();QVERIFY(f.settle());QCOMPARE(f.writes,1);QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("500"));QVERIFY(f.model->dirty());QVERIFY(f.model->lastSavePersisted());}
+    void refreshBurstsOwnOnlyOneNecessarySuccessor(){Fixture f;f.domain();const auto held=f.shared.take(Queue::Node);QVERIFY(held);for(int i=0;i<256;++i)f.model->refresh();f.domain();QCOMPARE(f.reads,0);held();QVERIFY(f.settle());QCOMPARE(f.reads,2);QVERIFY(f.model->fresh());}
     void failedReadRetainsVisibleStaleValues(){Fixture f;QVERIFY(f.settle());f.throw_read=true;f.model->refresh();QVERIFY(f.settle());QVERIFY(!f.model->fresh());QCOMPARE(f.entry("maxmempool")->text(),QStringLiteral("300"));QVERIFY(!f.model->error().isEmpty());QVERIFY(!f.model->canSave());}
     void ordinaryCloseRejectsNewSaveEvenWithLifetimeScope(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.shared.reject_utility=true;QSignalSpy rejected{f.model.get(),&SettingsEditorModel::commandRejected};f.model->save();QCOMPARE(rejected.count(),1);QVERIFY(f.settle());QCOMPARE(f.writes,0);QVERIFY(f.model->dirty());}
-    void admittedSaveDrainsAfterParentClose(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();QVERIFY(f.step(Queue::Core));f.domain();f.model->dispose();QVERIFY(f.settle());QCOMPARE(f.writes,1);QVERIFY(f.model->lastSavePersisted());}
+    void admittedSaveDrainsAfterParentClose(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();QVERIFY(f.step(Queue::Node));f.domain();f.model->dispose();QVERIFY(f.settle());QCOMPARE(f.writes,1);QVERIFY(f.model->lastSavePersisted());}
     void originalOptionsOwnerWaitsForADeletedEditorsNativeWrite()
     {
         QTemporaryDir directory;
@@ -242,7 +242,7 @@ private Q_SLOTS:
         node.map_port_fn = [&](bool) { if (closed) ++reads_after_close; };
 
         std::deque<std::function<void()>> gui;
-        ManualStartupExecution shared;
+        ManualScheduler shared;
         const auto publish = [&] {
             while (!gui.empty()) {
                 auto turn = std::move(gui.front());
@@ -252,7 +252,7 @@ private Q_SLOTS:
         };
         const auto settle = [&] {
             for (int i = 0; i < 4096; ++i) {
-                if (shared.step(Queue::Core) || shared.step(Queue::Utility)) continue;
+                if (shared.step(Queue::Node) || shared.step(Queue::Utility)) continue;
                 if (gui.empty()) return shared.quiescent();
                 publish();
             }
@@ -276,7 +276,7 @@ private Q_SLOTS:
             editor->save();
             utility();
             QCOMPARE(editor->phase(), SettingsEditorModel::Checking);
-            QVERIFY(shared.step(Queue::Core)); // Review.
+            QVERIFY(shared.step(Queue::Node)); // Review.
             utility();
             QCOMPARE(editor->phase(), SettingsEditorModel::Saving);
             QVERIFY(args.GetPersistentSetting("natpmp").isNull());
@@ -287,7 +287,7 @@ private Q_SLOTS:
             options.beginShutdown();
             utility();
             QCOMPARE(drained.count(), 0);
-            QVERIFY(shared.step(Queue::Core)); // The accepted write survives editor deletion.
+            QVERIFY(shared.step(Queue::Node)); // The accepted write survives editor deletion.
             QVERIFY(args.GetPersistentSetting("natpmp").isTrue());
             publish();
             QCOMPARE(drained.count(), 0);
@@ -318,12 +318,12 @@ private Q_SLOTS:
     }
 
     void nativeRetirementDoesNotWaitForGuiPublication(){Fixture f;QVERIFY(f.settle());QSignalSpy closed{f.model.get(),&SettingsEditorModel::closed};bool acknowledged{false};f.model->dispose([&]{acknowledged=true;});f.shared.drain();QVERIFY(f.native_released);QVERIFY(f.shared.quiescent());QVERIFY(!acknowledged);QVERIFY(!f.gui.empty());QVERIFY(f.model);QVERIFY(f.settle());QVERIFY(acknowledged);QCOMPARE(f.model->phase(),SettingsEditorModel::Closed);QCOMPARE(closed.count(),1);f.model->dispose();QVERIFY(f.settle());QCOMPARE(closed.count(),1);}
-    void admittedWriteRetiresNativelyWithTheFacadeAndGuiDeliveryHeld(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();QVERIFY(f.step(Queue::Core));f.domain();const auto held=f.shared.take(Queue::Core);QVERIFY(held);f.model->dispose();f.shared.drain();QCOMPARE(f.writes,0);QVERIFY(!f.native_released);held();f.shared.drain();QCOMPARE(f.writes,1);QVERIFY(f.native_released);QVERIFY(f.shared.quiescent());QVERIFY(f.model);QVERIFY(f.settle());QVERIFY(f.model->lastSavePersisted());QCOMPARE(f.model->phase(),SettingsEditorModel::Closed);}
+    void admittedWriteRetiresNativelyWithTheFacadeAndGuiDeliveryHeld(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();QVERIFY(f.step(Queue::Node));f.domain();const auto held=f.shared.take(Queue::Node);QVERIFY(held);f.model->dispose();f.shared.drain();QCOMPARE(f.writes,0);QVERIFY(!f.native_released);held();f.shared.drain();QCOMPARE(f.writes,1);QVERIFY(f.native_released);QVERIFY(f.shared.quiescent());QVERIFY(f.model);QVERIFY(f.settle());QVERIFY(f.model->lastSavePersisted());QCOMPARE(f.model->phase(),SettingsEditorModel::Closed);}
     void immediateSaveIntentRejectsADuplicateWithoutReplacingItsReceipt(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());QSignalSpy rejected{f.model.get(),&SettingsEditorModel::commandRejected};f.model->save();QVERIFY(f.model->busy());QVERIFY(!f.model->canSave());f.model->save();QCOMPARE(rejected.count(),1);QCOMPARE(rejected.front().front().toString(),QStringLiteral("save"));QVERIFY(!f.model->lastSavePresent());QVERIFY(f.settle());QCOMPARE(f.writes,1);QVERIFY(f.model->lastSavePersisted());QVERIFY(!f.model->busy());QCOMPARE(rejected.count(),1);}
-    void saveRejectedBehindAHeldReadReportsItsOwnIntent(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->refresh();f.domain();const auto held=f.shared.take(Queue::Core);QVERIFY(held);QSignalSpy rejected{f.model.get(),&SettingsEditorModel::commandRejected};f.model->save();f.domain();QCOMPARE(rejected.count(),1);QCOMPARE(f.writes,0);QVERIFY(!f.model->lastSavePresent());QVERIFY(f.model->dirty());held();QVERIFY(f.settle());f.model->save();QVERIFY(f.settle());QCOMPARE(f.writes,1);QVERIFY(f.model->lastSavePersisted());}
+    void saveRejectedBehindAHeldReadReportsItsOwnIntent(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->refresh();f.domain();const auto held=f.shared.take(Queue::Node);QVERIFY(held);QSignalSpy rejected{f.model.get(),&SettingsEditorModel::commandRejected};f.model->save();f.domain();QCOMPARE(rejected.count(),1);QCOMPARE(f.writes,0);QVERIFY(!f.model->lastSavePresent());QVERIFY(f.model->dirty());held();QVERIFY(f.settle());f.model->save();QVERIFY(f.settle());QCOMPARE(f.writes,1);QVERIFY(f.model->lastSavePersisted());}
     void retirementReleasesWorkerLifetimesWhileTheFacadeRemainsAlive(){Fixture f;QVERIFY(f.settle());QVERIFY(f.shared.quiescent());bool drained{false};f.model->dispose([&]{drained=true;});QVERIFY(f.settle());QVERIFY(drained);QVERIFY(f.model);QCOMPARE(f.model->phase(),SettingsEditorModel::Closed);QVERIFY(f.shared.quiescent());bool later{false};f.model->dispose([&]{later=true;});QVERIFY(!later);QVERIFY(f.settle());QVERIFY(later);}
-    void retirementWaitsForPhysicalWriteOutcome(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();QVERIFY(f.step(Queue::Core));f.domain();const auto held=f.shared.take(Queue::Core);QVERIFY(held);bool drained{false};f.model->dispose([&]{drained=true;});f.domain();QVERIFY(!drained);held();QVERIFY(f.settle());QCOMPARE(f.writes,1);QVERIFY(drained);QVERIFY(f.model->lastSavePersisted());QCOMPARE(f.model->phase(),SettingsEditorModel::Closed);}
-    void disappearingProjectionDoesNotCancelTheWrite(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();QVERIFY(f.step(Queue::Core));f.domain();const auto held=f.shared.take(Queue::Core);QVERIFY(held);f.model.reset();f.domain();QVERIFY(!f.native_released);held();QVERIFY(f.settle());QVERIFY(f.native_released);QCOMPARE(f.writes,1);QCOMPARE(std::get<int64_t>(f.source.fields[8].committed),400);}
+    void retirementWaitsForPhysicalWriteOutcome(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();QVERIFY(f.step(Queue::Node));f.domain();const auto held=f.shared.take(Queue::Node);QVERIFY(held);bool drained{false};f.model->dispose([&]{drained=true;});f.domain();QVERIFY(!drained);held();QVERIFY(f.settle());QCOMPARE(f.writes,1);QVERIFY(drained);QVERIFY(f.model->lastSavePersisted());QCOMPARE(f.model->phase(),SettingsEditorModel::Closed);}
+    void disappearingProjectionDoesNotCancelTheWrite(){Fixture f;QVERIFY(f.settle());f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();f.domain();QVERIFY(f.step(Queue::Node));f.domain();const auto held=f.shared.take(Queue::Node);QVERIFY(held);f.model.reset();f.domain();QVERIFY(!f.native_released);held();QVERIFY(f.settle());QVERIFY(f.native_released);QCOMPARE(f.writes,1);QCOMPARE(std::get<int64_t>(f.source.fields[8].committed),400);}
     void unknownWriteQueryNeverRepeatsTheMutation(){Fixture f;QVERIFY(f.settle());f.throw_write=true;f.entry("maxmempool")->editText("400");QVERIFY(f.settle());f.model->save();QVERIFY(f.settle());QCOMPARE(f.model->phase(),SettingsEditorModel::Uncertain);QCOMPARE(f.writes,1);f.model->refresh();f.model->recheck();f.model->save();QVERIFY(f.settle());QCOMPARE(f.writes,1);QVERIFY(!f.model->lastSaveKnown());}
     void knownSavedFileIsNotErasedByRuntimeFailure(){Fixture f;QVERIFY(f.settle());f.runtime_failure=true;f.entry("natpmp")->editBoolean(true);QVERIFY(f.settle());f.model->save();QVERIFY(f.settle());QCOMPARE(f.writes,1);QVERIFY(f.model->lastSavePersisted());QVERIFY(f.model->lastSaveKnown());QVERIFY(!f.model->dirty());QVERIFY(!f.model->restartRequired());QVERIFY(!f.model->error().isEmpty());}
     void liveOnlyChangesDoNotRequestARestart(){Fixture f;QVERIFY(f.settle());f.entry("natpmp")->editBoolean(true);QVERIFY(f.settle());f.model->save();QVERIFY(f.settle());QVERIFY(!f.model->restartRequired());QCOMPARE(f.entry("natpmp")->effectiveText(),QStringLiteral("true"));}

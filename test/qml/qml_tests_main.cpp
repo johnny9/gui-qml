@@ -30,7 +30,7 @@
 #include <qml/onboarding_storage.h>
 #include <QCryptographicHash>
 #include <test/mocks/manualexecutionenvironment.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/receiveqmlfixture.h>
 #include <qml/models/sendimportcontroller.h>
 #include <qml/models/preparationoperation.h>
@@ -4166,7 +4166,7 @@ Q_SIGNALS:
     void provisioningChanged();
 private:
     const std::shared_ptr<SignerPresentationFacts> m_signer_facts{std::make_shared<SignerPresentationFacts>()};
-    ManualStartupExecution m_signer_worker;
+    ManualScheduler m_signer_worker;
     SignerDiscoveryModel* m_signers{nullptr};
     std::function<void()> m_held_signer;
 
@@ -4588,7 +4588,7 @@ private:
 namespace {
 struct ControlledSettings {
     std::deque<std::function<void()>> gui;
-    ManualStartupExecution transport;
+    ManualScheduler transport;
 };
 struct MockSettingsStore {
     std::mutex mutex;
@@ -8324,7 +8324,7 @@ public Q_SLOTS:
 private:
     struct ControlledPreferences {
         std::deque<std::function<void()>> gui;
-        ManualStartupExecution transport;
+        ManualScheduler transport;
         QTemporaryDir directory;
         QPointer<QQmlEngine> engine;
         QPointer<UiPreferencesStore> original, store;

@@ -350,33 +350,46 @@ private Q_SLOTS:
         QCOMPARE(result.get(), name.toStdString());
     }
 
-    void walletCatalogAndNodeQueriesShareTheCoreWorker()
+    void nodeQueriesRunIndependentlyOfWalletCatalog()
     {
         auto* node = qmltest::Model<NodeModel>(m_app, "nodeModel");
         auto* wallet = qmltest::Model<WalletController>(m_app, "walletController");
         QVERIFY(node);
         QVERIFY(wallet);
 
-        const auto worker = [](const auto& post) {
-            auto reply_promise = std::make_shared<std::promise<std::thread::id>>();
-            auto result = reply_promise->get_future();
-            const auto accepted = post(execution::MakeTask(
-                [] { return std::this_thread::get_id(); },
-                [reply_promise](std::thread::id id) { reply_promise->set_value(id); }, {}));
-            return accepted ? std::move(result) : std::future<std::thread::id>{};
-        };
-        const auto post_node = node->postNative(execution::Queue::Core);
+        const auto post_node = node->postNative(execution::Queue::Node);
         QVERIFY(post_node);
-        auto node_worker = worker(post_node);
-        auto wallet_worker = worker([wallet](auto task) { return wallet->postNative(std::move(task)); });
-        QVERIFY(node_worker.valid());
-        QVERIFY(wallet_worker.valid());
+
+        std::promise<std::thread::id> wallet_started, node_done;
+        std::promise<void> release_wallet;
+        auto wallet_wait = wallet_started.get_future();
+        auto node_wait = node_done.get_future();
+        auto release_future = release_wallet.get_future().share();
+        const auto unblock = qScopeGuard([&] {
+            try { release_wallet.set_value(); } catch (...) {}
+        });
+
+        QVERIFY(wallet->postNative(execution::MakeTask([&] {
+            wallet_started.set_value(std::this_thread::get_id());
+            release_future.wait();
+        }, [] {}, {})));
+
         using namespace std::chrono_literals;
-        QTRY_VERIFY(node_worker.wait_for(0ms) == std::future_status::ready);
-        QTRY_VERIFY(wallet_worker.wait_for(0ms) == std::future_status::ready);
-        const auto node_thread = node_worker.get();
+        QCOMPARE(wallet_wait.wait_for(5s), std::future_status::ready);
+        const auto wallet_thread = wallet_wait.get();
+
+        // While the wallet catalog strand is held, node queries still run on
+        // the dedicated node worker thread.
+        QVERIFY(post_node(execution::MakeTask(
+            [] { return std::this_thread::get_id(); },
+            [&](std::thread::id id) { node_done.set_value(id); }, {})));
+        QCOMPARE(node_wait.wait_for(5s), std::future_status::ready);
+        const auto node_thread = node_wait.get();
+
+        release_wallet.set_value();
         QVERIFY(node_thread != std::this_thread::get_id());
-        QVERIFY(node_thread == wallet_worker.get());
+        QVERIFY(wallet_thread != std::this_thread::get_id());
+        QVERIFY(node_thread != wallet_thread);
     }
 
     void restoredModernNamesKeepTheirExactDatabaseIdentity_data()

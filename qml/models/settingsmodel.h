@@ -138,7 +138,7 @@ class SettingsModel : public SettingsEditorFactoryInterface
 public:
     explicit SettingsModel(interfaces::Node& node, execution::Executor& executor, ArgsManager& args = gArgs,
                              guithread::Post post = {}, UiServices* ui_services = nullptr,
-                             execution::Queue queue_kind = execution::Queue::Core);
+                             execution::Queue queue_kind = execution::Queue::Node);
 
     Q_INVOKABLE void refreshDisplaySettings();
     ~SettingsModel() override;

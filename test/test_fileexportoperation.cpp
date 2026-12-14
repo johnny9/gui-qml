@@ -6,8 +6,7 @@
 #include <qml/executor.h>
 #include <qml/psbtwork.h>
 #include <chainparams.h>
-#include <test/mocks/manualnodeobservations.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/psbtfeefixture.h>
 #include <test/qt_test_registry.h>
 
@@ -26,7 +25,7 @@
 
 namespace {
 struct Fixture {
-    ManualNodeObservations execution;
+    ManualScheduler execution;
 
     ~Fixture() { QVERIFY(DrainManualNodeTurns(execution)); }
 
@@ -849,7 +848,7 @@ private Q_SLOTS:
             QCOMPARE(file.write(original), qint64(original.size()));
         }
         Fixture gui;
-        ManualStartupExecution workers;
+        ManualScheduler workers;
         backup::Services services;
         services.utility = std::make_shared<execution::SerialQueue>(workers.executor().makeQueue(execution::Queue::Utility));
         services.post = gui.services().post;

@@ -5,7 +5,7 @@
 #include <qml/applicationmodels.h>
 #include <qml/executor.h>
 #include <qml/startupdiagnostics.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 #include <QScopeGuard>
 #include <QSemaphore>
@@ -18,7 +18,7 @@
 
 namespace {
 struct Fixture {
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     std::deque<std::function<void()>> publications;
     guithread::Post post = [this](auto work) { publications.push_back(std::move(work)); };
     std::shared_ptr<execution::SerialQueue> cleanup_queue =

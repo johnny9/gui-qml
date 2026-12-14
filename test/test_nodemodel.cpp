@@ -6,7 +6,7 @@
 
 #include <test/mocks/mocknode.h>
 #include <test/mocks/manualexecutionenvironment.h>
-#include <test/mocks/manualnodeobservations.h>
+#include <test/mocks/manualnodeservices.h>
 #include <test/mocks/testexecutor.h>
 #include <test/qt_test_registry.h>
 
@@ -189,7 +189,7 @@ void ConfigureManualTips(MockNode& node, ManualTipState& tips)
     node.handle_notify_num_connections_changed_fn = [&](auto callback) { tips.peers = std::move(callback); return MakeNoopHandler(); };
 }
 
-NodeModel::Services ManualTipServices(ManualNodeObservations& env, ManualTipState& tips)
+NodeModel::Services ManualTipServices(ManualNodeServices& env, ManualTipState& tips)
 {
     auto services = env.services();
     services.wall_seconds = [&] { return tips.now; };
@@ -228,7 +228,7 @@ private Q_SLOTS:
         ConfigureNodeModelDefaults(node);
         MempoolState mempool;
         ConfigureMempoolGetters(node,mempool);
-        ManualNodeObservations env;
+        ManualNodeServices env;
         auto services = env.services();
         auto model=std::make_unique<NodeModel>(node,false,std::move(services));
         bool rejection{false},armed{false};
@@ -270,7 +270,7 @@ private Q_SLOTS:
         node.handle_notify_network_active_changed_fn=[&](auto callback){notice=std::move(callback);return MakeNoopHandler();};
         node.get_network_active_fn=[&]{return active;};
         node.set_active=[&](bool value){++writes;if(active!=value){active=value;if(notice)notice(value);}};
-        ManualNodeObservations env;
+        ManualNodeServices env;
         auto services = env.services();
         auto model=std::make_unique<NodeModel>(node,true,std::move(services));
         const auto cleanup=qScopeGuard([&]{
@@ -302,7 +302,7 @@ private Q_SLOTS:
             void setNetworkActive(bool value) override { set_active(value); }
         } node;
         MempoolState mempool;ConfigureNodeModelDefaults(node);ConfigureMempoolGetters(node,mempool);
-        ManualNodeObservations env;
+        ManualNodeServices env;
         std::map<NodeModel::Poll,std::function<void()>> deadlines;
         auto services = env.services();
         services.schedule=[&](auto poll,auto,auto turn){deadlines[poll]=std::move(turn);};
@@ -319,10 +319,10 @@ private Q_SLOTS:
         QVERIFY(settle());QVERIFY(model->networkActionReady());QVERIFY(network_changed);QVERIFY(!model->pause());
         model->setPause(true);
         // Hold the queued Core effect and its original Utility outcome separately.
-        for (int turn = 0; turn < 8 && !env.hasWork(execution::Queue::Core); ++turn) {
+        for (int turn = 0; turn < 8 && !env.hasWork(execution::Queue::Node); ++turn) {
             QVERIFY(env.step(execution::Queue::Utility));
         }
-        QVERIFY(env.step(execution::Queue::Core));
+        QVERIFY(env.step(execution::Queue::Node));
         QCOMPARE(writes,std::vector<bool>{false});QVERIFY(model->networkActionPending());
         // Resume is a new GUI intent while the first Domain/GUI outcome is held.
         model->setPause(false);
@@ -346,7 +346,7 @@ private Q_SLOTS:
         MockNode node; ConfigureNodeModelDefaults(node); MempoolState mempool; ConfigureMempoolGetters(node, mempool);
         interfaces::Node::MessageBoxFn message_box;
         node.handle_message_box_fn = [&](auto callback) { message_box = std::move(callback); return MakeNoopHandler(); };
-        ManualNodeObservations env;
+        ManualNodeServices env;
         auto loss = std::make_shared<std::atomic_bool>(false);
         auto services = env.services();
         services.diagnostic_loss = loss;
@@ -383,7 +383,7 @@ private Q_SLOTS:
     }
     void fatalLifecycleDiagnosticUsesOriginalScopeAfterQuietClose() {
         QFETCH(bool, workers_stopped);
-        ManualNodeObservations env;
+        ManualNodeServices env;
         MockNode node; ConfigureNodeModelDefaults(node);
         MempoolState mempool; ConfigureMempoolGetters(node, mempool);
         auto loss = std::make_shared<std::atomic_bool>(false);
@@ -394,7 +394,7 @@ private Q_SLOTS:
             env.drain(); env.publishAll();
             model.close();
             if (workers_stopped) { model.beginShutdown(); env.drain(); env.publishAll(); }
-            QVERIFY(!model.postNative(execution::Queue::Core)(execution::MakeTask([] {}, [] {}, {})));
+            QVERIFY(!model.postNative(execution::Queue::Node)(execution::MakeTask([] {}, [] {}, {})));
             const auto core_submissions = env.coreSubmissions();
             const QString diagnostic = QString(300'000, QLatin1Char('x')) + QStringLiteral(" original lifecycle fatal tail");
             QSignalSpy diagnostics_changed{&model, &NodeModel::startupDiagnosticsChanged};
@@ -435,7 +435,7 @@ private Q_SLOTS:
                 QTRY_VERIFY_WITH_TIMEOUT(step_output(), ASYNC_TIMEOUT_MS);
                 QVERIFY(output.error().isEmpty());
             }
-            QVERIFY(!model.postNative(execution::Queue::Core)(execution::MakeTask([] {}, [] {}, {})));
+            QVERIFY(!model.postNative(execution::Queue::Node)(execution::MakeTask([] {}, [] {}, {})));
             model.close(); model.beginShutdown();
             QVERIFY(DrainManualNodeTurns(env));
             QVERIFY(model.isDrained()); // Quiet publication must not require facade destruction.
@@ -540,7 +540,7 @@ void NodeModelTests::acceptedNetworkActionOutlivesFacade()
     } node;
     ConfigureNodeModelDefaults(node);
     node.get_network_active_fn = [&] { return node.active; };
-    ManualNodeObservations env;
+    ManualNodeServices env;
     auto services = env.services();
     auto model = std::make_unique<NodeModel>(node, false, std::move(services));
     env.drain(); env.publishAll(); QVERIFY(model->notificationsReady());
@@ -564,10 +564,10 @@ void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose()
 {
     QFETCH(int, kind);
     using execution::Queue;
-    const Queue queue_kind = kind == 0 ? Queue::Core : Queue::Priority;
+    const Queue queue_kind = kind == 0 ? Queue::Node : Queue::Priority;
     QSemaphore entered, release;
     std::atomic_bool pause{false};
-    ManualNodeObservations env{[&](Queue dispatched) {
+    ManualNodeServices env{[&](Queue dispatched) {
         if (dispatched != queue_kind || !pause.exchange(false)) return;
         entered.release();
         release.acquire();
@@ -596,7 +596,7 @@ void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose()
     });
     QVERIFY(entered.tryAcquire(1, ASYNC_TIMEOUT_MS));
     model.close();
-    QVERIFY(!model.postNative(Queue::Core)(execution::MakeTask([] {}, [] {}, {})));
+    QVERIFY(!model.postNative(Queue::Node)(execution::MakeTask([] {}, [] {}, {})));
     model.beginShutdown();
     QVERIFY(DrainManualNodeTurns(env));
     QCOMPARE(effects, 0);
@@ -619,7 +619,7 @@ void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
     using execution::Queue;
     MockNode node;
     ConfigureNodeModelDefaults(node);
-    ManualNodeObservations env;
+    ManualNodeServices env;
     NodeModel model{node, false, env.services()};
     execution::TaskLedger work{env.executor(), env.post()};
     const auto values = std::make_shared<execution::OffGuiDeleter>(
@@ -652,10 +652,10 @@ void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
     }, [&](int) { ++published; }, [](std::exception_ptr) {}));
     const auto submit = work.queuePost();
     model.close();
-    QVERIFY(!model.postNative(Queue::Core)(execution::MakeTask([] {}, [] {}, {})));
+    QVERIFY(!model.postNative(Queue::Node)(execution::MakeTask([] {}, [] {}, {})));
     work.close([&] { work_drained = true; });
     QVERIFY(!work.submit([] { return 0; }, [](int) {}, [](std::exception_ptr) {}));
-    QVERIFY(submit(Queue::Core, execution::MakeTask([&] { ++effects; return 7; }, [&](int result) {
+    QVERIFY(submit(Queue::Node, execution::MakeTask([&] { ++effects; return 7; }, [&](int result) {
         QCOMPARE(result, 7);
         ++outcomes;
         value = execution::DeleteOffGui<Value>(values->reserve(),
@@ -705,7 +705,7 @@ void NodeModelTests::localizedInformationDatesUseTheCapturedSystemConvention()
     const auto timestamp = QDateTime(QDate{2026, 11, 15}, QTime{18, 30}).toSecsSinceEpoch();
     node.get_header_tip_fn = [timestamp](int& height, int64_t& time) { height = 1; time = timestamp; return true; };
     node.get_num_blocks_fn = [] { return 1; }; node.get_last_block_time_fn = [timestamp] { return timestamp; };
-    ManualNodeObservations env; auto services = env.services();
+    ManualNodeServices env; auto services = env.services();
     NodeModel model{node, false, std::move(services)};
     const auto cleanup = qScopeGuard([&] { model.beginShutdown(); QVERIFY(DrainManualNodeTurns(env)); QVERIFY(model.isDrained()); });
     env.drain(); env.publishAll(); model.initializeResult(true, {}, false, false);
@@ -724,7 +724,7 @@ void NodeModelTests::manualInitializationWaitsForNativeSubscriptionAndPublicatio
     node.handle_question_fn = [&](auto) {
         return interfaces::MakeCleanupHandler([&] { ++disconnected; });
     };
-    ManualNodeObservations env;
+    ManualNodeServices env;
     auto services = env.services();
     NodeModel model{node, false, std::move(services)};
     const auto cleanup = qScopeGuard([&] { model.beginShutdown(); QVERIFY(DrainManualNodeTurns(env)); QVERIFY(model.isDrained()); });
@@ -732,7 +732,7 @@ void NodeModelTests::manualInitializationWaitsForNativeSubscriptionAndPublicatio
     model.startNodeInitializionThread(); model.startNodeInitializionThread();
     QCOMPARE(initialize.size(), 0); QVERIFY(!model.notificationsReady());
     QCOMPARE(node.calls.handleQuestion.load(), 0);
-    QVERIFY(env.step(execution::Queue::Core)); // Core installs all public notification handlers.
+    QVERIFY(env.step(execution::Queue::Node)); // Core installs all public notification handlers.
     QCOMPARE(node.calls.handleQuestion.load(), 1); QCOMPARE(initialize.size(), 0);
     QCOMPARE(disconnected, 0);
     QVERIFY(env.step(execution::Queue::Utility)); // Utility records subscription outcome.
@@ -753,7 +753,7 @@ void NodeModelTests::manualPollingCachesFactsAndRejectsStaleDeadlines()
     MempoolState mempool; ConfigureMempoolGetters(node, mempool); mempool.count = 7;
     node.ExpectNoCalls(node.calls.getTotalBytesRecv);
     node.ExpectNoCalls(node.calls.getTotalBytesSent);
-    ManualNodeObservations env;
+    ManualNodeServices env;
     std::map<NodeModel::Poll, std::function<void()>> deadlines;
     std::map<NodeModel::Poll, std::chrono::milliseconds> delays;
     auto services = env.services();
@@ -846,10 +846,10 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
     NodeModel model{node, true, std::move(services)};
     const auto cleanup = qScopeGuard([&] {
         model.beginShutdown();
-        while (step(Queue::Core) || step(Queue::Priority) || step(Queue::Utility)) {}
+        while (step(Queue::Node) || step(Queue::Priority) || step(Queue::Utility)) {}
         env.publishAll();
     });
-    const auto post_core = model.postNative(Queue::Core);
+    const auto post_core = model.postNative(Queue::Node);
     QVERIFY(post_core);
     env.publishAll();
     QVERIFY(!model.notificationsReady());
@@ -865,11 +865,11 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
     QCOMPARE(node.calls.shutdownRequested.load(), 1);
     QCOMPARE(node.calls.getMempoolSize.load(), 0);
     QCOMPARE(node.calls.handleQuestion.load(), 0);
-    QVERIFY(step(Queue::Core));
+    QVERIFY(step(Queue::Node));
     QCOMPARE(node.calls.handleQuestion.load(), 1);
-    QVERIFY(registration_lane == Queue::Core);
+    QVERIFY(registration_lane == Queue::Node);
     QVERIFY(!model.notificationsReady());
-    while (step(Queue::Core)) {}
+    while (step(Queue::Node)) {}
     QCOMPARE(node.calls.getMempoolSize.load(), 1);
     QCOMPARE(node.calls.getNodeCount.load(), 2);
     QCOMPARE(model.mempoolTransactionCount(), 0);
@@ -883,7 +883,7 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
 
     mempool.count = 19;
     model.refreshMempoolInfo();
-    QVERIFY(step(Queue::Core));
+    QVERIFY(step(Queue::Node));
     model.refreshMempoolInfo(); // Coalesce a follow-up while Utility holds the result.
     QSignalSpy drained{&model, &NodeModel::workDrained};
     model.close();
@@ -894,7 +894,7 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
     QCOMPARE(disconnected, 0);
     QVERIFY(step(Queue::Utility));
     while (step(Queue::Utility)) {}
-    QVERIFY(!step(Queue::Core));
+    QVERIFY(!step(Queue::Node));
     QCOMPARE(disconnected, 1);
     QVERIFY(cleanup_lane == Queue::Utility);
     QCOMPARE(drained.size(), 0);
@@ -1240,7 +1240,7 @@ void NodeModelTests::peerAdmissionDoesNotWaitForNetworkObservation()
     ConfigureMempoolGetters(node, mempool);
     int effects{0};
     node.disconnect_by_id_fn = [&](NodeId id) { ++effects; return id == 7; };
-    ManualNodeObservations env;
+    ManualNodeServices env;
     NodeModel model{node, false, env.services()};
     QObject receiver;
     const auto cleanup = qScopeGuard([&] {
@@ -1288,7 +1288,7 @@ void NodeModelTests::peerAdmissionDoesNotWaitForNetworkObservation()
     QCOMPARE(effects, 0);
     QCOMPARE(drained.count(), 0);
     for (int turn = 0; turn < 4 && effects == 0; ++turn) {
-        QVERIFY(env.step(execution::Queue::Core));
+        QVERIFY(env.step(execution::Queue::Node));
     }
     QCOMPARE(effects, 1);
     QVERIFY(env.step(execution::Queue::Utility));
@@ -2108,7 +2108,7 @@ void NodeModelTests::manualStartupCallbacksKeepTheirPresentationPhase()
     interfaces::Node::QuestionFn ask;
     node.handle_message_box_fn = [&](auto callback) { message_box = std::move(callback); return MakeNoopHandler(); };
     node.handle_question_fn = [&](auto callback) { ask = std::move(callback); return MakeNoopHandler(); };
-    ManualNodeObservations env;
+    ManualNodeServices env;
     auto loss = std::make_shared<std::atomic_bool>(false);
     auto services = env.services();
     services.diagnostic_loss = loss;
@@ -2183,7 +2183,7 @@ void NodeModelTests::manualStartupSummaryReportsAFullRuntimeQueue()
     ConfigureMempoolGetters(node, mempool);
     interfaces::Node::MessageBoxFn message_box;
     node.handle_message_box_fn = [&](auto callback) { message_box = std::move(callback); return MakeNoopHandler(); };
-    ManualNodeObservations env;
+    ManualNodeServices env;
     auto loss = std::make_shared<std::atomic_bool>(false);
     auto services = env.services();
     services.diagnostic_loss = loss;
@@ -2248,7 +2248,7 @@ void NodeModelTests::manualStartupSummaryPreservesDiagnosticsWhenDialogTextBudge
     ConfigureMempoolGetters(node, mempool);
     interfaces::Node::MessageBoxFn message_box;
     node.handle_message_box_fn = [&](auto callback) { message_box = std::move(callback); return MakeNoopHandler(); };
-    ManualNodeObservations env;
+    ManualNodeServices env;
     auto loss = std::make_shared<std::atomic_bool>(false);
     auto services = env.services();
     services.diagnostic_loss = loss;
@@ -2309,7 +2309,7 @@ void NodeModelTests::manualStartupSummaryRejectsReentrantShutdown()
     ConfigureNodeModelDefaults(node);
     MempoolState mempool;
     ConfigureMempoolGetters(node, mempool);
-    ManualNodeObservations env;
+    ManualNodeServices env;
     auto services = env.services();
     NodeModel model{node, false, std::move(services)};
     const auto cleanup = qScopeGuard([&] {
@@ -2375,7 +2375,7 @@ void NodeModelTests::manualInitializationStopsAfterPublicReentrancy()
     node.handle_notify_header_tip_fn = [&](auto callback) { header_tip = std::move(callback); return MakeNoopHandler(); };
     node.handle_notify_network_active_changed_fn = [&](auto callback) { network_active = std::move(callback); return MakeNoopHandler(); };
     node.handle_banned_list_changed_fn = [&](auto callback) { banned = std::move(callback); return MakeNoopHandler(); };
-    ManualNodeObservations env;
+    ManualNodeServices env;
     int64_t milliseconds{0};
     int scheduled{0};
     std::vector<std::function<void()>> deadlines;
@@ -2574,7 +2574,7 @@ void NodeModelTests::runtimeQuestionUnsupportedAnswerCannotConsumeThePendingQues
     MockNode node;MempoolState mempool;ConfigureNodeModelDefaults(node);ConfigureMempoolGetters(node,mempool);
     interfaces::Node::QuestionFn question;
     node.handle_question_fn=[&](auto callback){question=std::move(callback);return MakeNoopHandler();};
-    ManualNodeObservations env;
+    ManualNodeServices env;
     NodeModel model{node,false,env.services()};
     const auto pump=[&]{for(int turn=0;turn<8;++turn){env.drain();env.publishAll();}};
     pump();QVERIFY(model.notificationsReady());model.initializeResult(true,{},false,false);pump();QVERIFY(question);
@@ -3195,7 +3195,7 @@ void NodeModelTests::nodeInformationRowsAvoidChainmanBeforeInitialization()
     node.ExpectNoCalls(node.calls.getNetLocalAddresses);
     node.ExpectExactly(node.calls.getNetworkActive, 1);
 
-    ManualNodeObservations env;
+    ManualNodeServices env;
     NodeModel model{node, true, env.services()};
     const auto drain = qScopeGuard([&] { model.beginShutdown(); QVERIFY(DrainManualNodeTurns(env)); QVERIFY(model.isDrained()); });
     // Hold the actual initial Core reads. Before an observation, network state
@@ -3292,7 +3292,7 @@ void NodeModelTests::informationRowsReopenFromCacheWhileStatusReadIsHeld()
     MockNode node; ManualTipState tips; ConfigureManualTips(node, tips);
     std::atomic_bool fail{false};
     node.get_warnings_fn = [&] { if (fail) throw std::runtime_error("Held status read failed"); return bilingual_str{}; };
-    ManualNodeObservations env;
+    ManualNodeServices env;
     NodeModel model{node, false, ManualTipServices(env, tips)};
     const auto cleanup = qScopeGuard([&] { model.beginShutdown(); QVERIFY(DrainManualNodeTurns(env)); QVERIFY(model.isDrained()); });
     QVERIFY(DrainManualNodeTurns(env)); QVERIFY(model.notificationsReady()); QVERIFY(tips.block_tip);
@@ -3342,7 +3342,7 @@ void NodeModelTests::manualRewindUsesCurrentHeaderReadback()
 {
     QFETCH(int, depth); QFETCH(bool, invalidate_header); QFETCH(bool, header_available);
     MockNode node; ManualTipState tips; ConfigureManualTips(node, tips);
-    ManualNodeObservations env;
+    ManualNodeServices env;
     NodeModel model{node, false, ManualTipServices(env, tips)};
     const auto cleanup = qScopeGuard([&] { model.beginShutdown(); QVERIFY(DrainManualNodeTurns(env)); QVERIFY(model.isDrained()); });
     QVERIFY(DrainManualNodeTurns(env)); QVERIFY(model.notificationsReady()); QVERIFY(tips.block_tip);
@@ -3382,7 +3382,7 @@ void NodeModelTests::manualBlockRowsRejectOlderStatusRead()
 {
     QFETCH(bool, domain_first);
     MockNode node; ManualTipState tips; ConfigureManualTips(node, tips);
-    ManualNodeObservations env;
+    ManualNodeServices env;
     NodeModel model{node, false, ManualTipServices(env, tips)};
     const auto cleanup = qScopeGuard([&] { model.beginShutdown(); QVERIFY(DrainManualNodeTurns(env)); QVERIFY(model.isDrained()); });
     QVERIFY(DrainManualNodeTurns(env)); QVERIFY(tips.block_tip); QVERIFY(tips.peers);
@@ -3392,7 +3392,7 @@ void NodeModelTests::manualBlockRowsRejectOlderStatusRead()
     }, false, false);
     QVERIFY(DrainManualNodeTurns(env));
     tips.peers(1); env.publishAll();
-    QVERIFY(env.step(execution::Queue::Core)); // Native status read owns the old 200/200 facts.
+    QVERIFY(env.step(execution::Queue::Node)); // Native status read owns the old 200/200 facts.
     if (domain_first) QVERIFY(env.step(execution::Queue::Utility));
     tips.block = tips.header = 170; tips.block_time = tips.header_time = tips.now - 30;
     tips.block_tip(SynchronizationState::POST_INIT, interfaces::BlockTip{170, tips.block_time, uint256{}}, 0.9999);
@@ -3415,7 +3415,7 @@ void NodeModelTests::manualBlockRowsRejectOlderStatusRead()
 void NodeModelTests::manualReadbackDoesNotReplayPendingTip()
 {
     MockNode node; ManualTipState tips; ConfigureManualTips(node, tips);
-    ManualNodeObservations env;
+    ManualNodeServices env;
     NodeModel model{node, false, ManualTipServices(env, tips)};
     const auto cleanup = qScopeGuard([&] { model.beginShutdown(); QVERIFY(DrainManualNodeTurns(env)); QVERIFY(model.isDrained()); });
     QVERIFY(DrainManualNodeTurns(env)); QVERIFY(tips.block_tip); QVERIFY(tips.peers);
@@ -3447,7 +3447,7 @@ void NodeModelTests::manualReadbackDoesNotReplayPendingTip()
 void NodeModelTests::manualReadbackPreservesPresync()
 {
     MockNode node; ManualTipState tips; ConfigureManualTips(node, tips);
-    ManualNodeObservations env;
+    ManualNodeServices env;
     NodeModel model{node, false, ManualTipServices(env, tips)};
     const auto cleanup = qScopeGuard([&] { model.beginShutdown(); QVERIFY(DrainManualNodeTurns(env)); QVERIFY(model.isDrained()); });
     QVERIFY(DrainManualNodeTurns(env)); QVERIFY(tips.header_tip); QVERIFY(tips.peers);
@@ -3470,7 +3470,7 @@ void NodeModelTests::manualReadbackPreservesPresync()
 void NodeModelTests::manualHeaderProjectionCannotOverwriteReentrantBlockTip()
 {
     MockNode node; ManualTipState tips; ConfigureManualTips(node, tips);
-    ManualNodeObservations env;
+    ManualNodeServices env;
     NodeModel model{node, false, ManualTipServices(env, tips)};
     const auto cleanup = qScopeGuard([&] { model.beginShutdown(); QVERIFY(DrainManualNodeTurns(env)); QVERIFY(model.isDrained()); });
     QVERIFY(DrainManualNodeTurns(env)); QVERIFY(tips.block_tip); QVERIFY(tips.peers);

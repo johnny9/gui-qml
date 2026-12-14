@@ -4,7 +4,7 @@
 
 #include <qml/models/signverifymessagemodel.h>
 #include <qml/executor.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/walletsession.h>
 #include <test/mocks/mockwallet.h>
 #include <test/qt_test_registry.h>
@@ -42,7 +42,7 @@ struct MessageWallet : StubWallet {
     }
 };
 struct Fixture {
-    ManualStartupExecution commands;
+    ManualScheduler commands;
     std::shared_ptr<MessageWallet> wallet{std::make_shared<MessageWallet>()};
     std::shared_ptr<walletopening::Session> opening;
     std::deque<std::function<void()>> publications;
@@ -314,7 +314,7 @@ private Q_SLOTS:
         int unexpected_dispatches{0};
         std::deque<std::function<void()>> utility, publications;
         execution::Executor executor{[&](execution::Queue queue_kind, execution::UtilityWorker worker, auto turn) {
-            if (queue_kind != execution::Queue::Utility || worker != execution::UtilityWorker::IO) {
+            if (queue_kind != execution::Queue::Utility || worker != execution::UtilityWorker::Control) {
                 ++unexpected_dispatches;
                 return false;
             }

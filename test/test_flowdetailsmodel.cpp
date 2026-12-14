@@ -6,7 +6,7 @@
 #include <qml/executor.h>
 #include <qml/offguideleter.h>
 #include <qml/walletopening.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
 #include <QScopeGuard>
@@ -26,7 +26,7 @@ QString Field(QAbstractItemModel* model, const QString& field) {
 }
 struct Fixture {
     using Queue = execution::Queue;
-    ManualStartupExecution commands;
+    ManualScheduler commands;
     execution::SerialQueue outcomes{commands.executor().makeQueue(Queue::Utility)};
     const std::shared_ptr<execution::OffGuiDeleter> values{std::make_shared<execution::OffGuiDeleter>(
         std::make_shared<execution::SerialQueue>(commands.executor().makeQueue(Queue::Utility)))};
@@ -246,7 +246,7 @@ private Q_SLOTS:
                 turn();
             }
         };
-        ManualStartupExecution worker;
+        ManualScheduler worker;
         const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
 #ifdef ENABLE_WALLET
         const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Core));

@@ -7,7 +7,7 @@
 #include <chainparams.h>
 #include <common/args.h>
 #include <init.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/testexecutor.h>
 #include <qml/guiargs.h>
 #include <qml/models/core_settings_model.h>
@@ -95,12 +95,12 @@ void OnboardingAsyncTests::manualPreparationOwnershipAndSignalOrder_data()
 }
 void OnboardingAsyncTests::manualPreparationOwnershipAndSignalOrder()
 {
-    QFETCH(QString,outcome);ManualStartupExecution transport;std::deque<std::function<void()>> gui;
+    QFETCH(QString,outcome);ManualScheduler transport;std::deque<std::function<void()>> gui;
     QTemporaryDir directory;QVERIFY(directory.isValid());ArgsManager args;SetupServerArgs(args,false);SetupQmlGuiArgs(args);
     args.ForceSetArg("-regtest","1");args.ForceSetArg("-datadir",directory.path().toStdString());
     OnboardingOptionsModel model{Arguments(directory.path()),false,transport.executor(),nullptr,[&](auto turn){gui.push_back(std::move(turn));}};
     auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
-    auto settle=[&]{for(int turn=0;turn<100;++turn){if(transport.step(execution::Queue::Core) || transport.step(execution::Queue::Utility))continue;if(publish())continue;return true;}return false;};
+    auto settle=[&]{for(int turn=0;turn<100;++turn){if(transport.step(execution::Queue::Node) || transport.step(execution::Queue::Utility))continue;if(publish())continue;return true;}return false;};
     QVERIFY(settle());QVERIFY(!model.validationPending());
     model.configureSettingsCommit(args);QVERIFY(model.canFinish());model.commitSettings();QVERIFY(settle());QVERIFY(model.setupCommitted());
     QStringList signals;connect(&model,&OnboardingOptionsModel::nodePrepared,this,[&]{signals<<"prepared";});
@@ -109,7 +109,7 @@ void OnboardingAsyncTests::manualPreparationOwnershipAndSignalOrder()
     QCOMPARE(model.preparationState(),OnboardingOptionsModel::PreparationPending);QCOMPARE(calls,0);
     QVERIFY(transport.step(execution::Queue::Utility));
     model.beginShutdown();QVERIFY(signals.empty());
-    QVERIFY(transport.step(execution::Queue::Core));QCOMPARE(calls,1);QVERIFY(signals.empty());
+    QVERIFY(transport.step(execution::Queue::Node));QCOMPARE(calls,1);QVERIFY(signals.empty());
     QCOMPARE(model.preparationState(),outcome=="success"?OnboardingOptionsModel::PreparationSucceeded:
         outcome=="failure"?OnboardingOptionsModel::PreparationFailed:OnboardingOptionsModel::PreparationUncertain);
     QVERIFY(transport.step(execution::Queue::Utility));QVERIFY(signals.empty());
@@ -118,20 +118,20 @@ void OnboardingAsyncTests::manualPreparationOwnershipAndSignalOrder()
 }
 void OnboardingAsyncTests::manualSelectionAndDefaultGettersAreOwned()
 {
-    ManualStartupExecution transport;std::deque<std::function<void()>> gui;
+    ManualScheduler transport;std::deque<std::function<void()>> gui;
     QTemporaryDir first,second;QVERIFY(first.isValid());QVERIFY(second.isValid());
     OnboardingOptionsModel model{Arguments(first.path()),false,transport.executor(),nullptr,[&](auto turn){gui.push_back(std::move(turn));}};
     auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
-    auto settle=[&]{for(int turn=0;turn<150;++turn){if(transport.step(execution::Queue::Core) || transport.step(execution::Queue::Utility))continue;if(publish())continue;return true;}return false;};
+    auto settle=[&]{for(int turn=0;turn<150;++turn){if(transport.step(execution::Queue::Node) || transport.step(execution::Queue::Utility))continue;if(publish())continue;return true;}return false;};
     QVERIFY(model.getDefaultDataDirString().isEmpty());QVERIFY(model.getDefaultDataDirectory().isEmpty());
-    QVERIFY(transport.step(execution::Queue::Core));QVERIFY(model.getDefaultDataDirString().isEmpty());
+    QVERIFY(transport.step(execution::Queue::Node));QVERIFY(model.getDefaultDataDirString().isEmpty());
     // Settings initialization has independent Domain decisions ahead of the
     // Native startup result. Hold every GUI publication while they complete.
     transport.drain();QVERIFY(model.getDefaultDataDirString().isEmpty());
     for(int turn=0;turn<16&&model.getDefaultDataDirString().isEmpty();++turn)QVERIFY(publish());
     QVERIFY(!model.getDefaultDataDirString().isEmpty());
     QVERIFY(settle());QVERIFY(model.selectCustomDataDir(first.path()));
-    QVERIFY(transport.step(execution::Queue::Core));QVERIFY(transport.step(execution::Queue::Utility));
+    QVERIFY(transport.step(execution::Queue::Node));QVERIFY(transport.step(execution::Queue::Utility));
     QVERIFY(model.selectCustomDataDir(second.path()));QVERIFY(publish());
     QVERIFY(settle());QCOMPARE(model.dataDir(),second.path());QVERIFY(!model.validationPending());
     QVERIFY(!model.storageCheckPending());

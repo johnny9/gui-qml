@@ -11,7 +11,7 @@
 
 inline NativeListModel::Queues NativeListQueues(execution::Executor& executor)
 {
-    auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
+    auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Node));
     auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
     auto deleter = std::make_shared<execution::OffGuiDeleter>(
         std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)));

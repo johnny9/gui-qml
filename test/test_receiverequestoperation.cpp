@@ -9,7 +9,7 @@
 #include <qml/models/walletreceivemodel.h>
 #include <qml/walletsettings.h>
 #include <test/mocks/walletmodelservices.h>
-#include <test/mocks/manualnodeobservations.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/manualwalletdrain.h>
 #include <test/mocks/mockwallet.h>
 #include <test/qt_test_registry.h>
@@ -79,7 +79,7 @@ struct Wallet : StubWallet {
 };
 struct Fixture {
     QJsonArray trace;
-    ManualNodeObservations env{[this](execution::Queue queue_kind) { trace.append(int(queue_kind)); }};
+    ManualScheduler env{[this](execution::Queue queue_kind) { trace.append(int(queue_kind)); }};
     std::shared_ptr<Wallet> wallet{std::make_shared<Wallet>()};
     std::unique_ptr<WalletModel> model{new WalletModel{
         WalletWithQueues(wallet, env.executor(), {}, "request-consumer"), nullptr,

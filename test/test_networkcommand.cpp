@@ -4,7 +4,7 @@
 #include <qml/networkcommand.h>
 #include <qml/models/networkmodel.h>
 #include <qml/executor.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 
 #include <QCoreApplication>
@@ -36,7 +36,7 @@ Effect Applied(uint64_t id, bool active, uint64_t before, uint64_t after)
     return result;
 }
 struct Fixture {
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     const std::shared_ptr<execution::SerialQueue> retirement_queue =
         std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     UiServices ui_services{{{}, retirement_queue, retirement_queue}};
@@ -49,7 +49,7 @@ struct Fixture {
     {
         NetworkModel::Callbacks ports;
         ports.queues = {
-            std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Core)),
+            std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Node)),
             std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility)),
             ui_services.offGuiDelete(),
         };
@@ -74,7 +74,7 @@ struct Fixture {
     void publish() { while (!gui.empty()) { auto turn = std::move(gui.front()); gui.pop_front(); turn(); } }
     bool step(execution::Queue queue_kind)
     {
-        return worker.step(queue_kind == execution::Queue::Core ? queue_kind : execution::Queue::Utility);
+        return worker.step(queue_kind == execution::Queue::Node ? queue_kind : execution::Queue::Utility);
     }
     void settle()
     {
@@ -136,7 +136,7 @@ private Q_SLOTS:
         fixture.ready();
         QVERIFY(fixture.model->requestActive(false));
         QVERIFY(fixture.step(execution::Queue::Utility));
-        QVERIFY(fixture.step(execution::Queue::Core));
+        QVERIFY(fixture.step(execution::Queue::Node));
         QCOMPARE(fixture.writes, 1);
         QVERIFY(!fixture.active);
         // The original physical read is held before Domain accounting. The
@@ -188,7 +188,7 @@ private Q_SLOTS:
         QCOMPARE(fixture.writes, 0);
         QVERIFY(fixture.step(execution::Queue::Utility));
         QCOMPARE(fixture.writes, 0);
-        QVERIFY(fixture.step(execution::Queue::Core));
+        QVERIFY(fixture.step(execution::Queue::Node));
         QCOMPARE(fixture.writes, 1);
         fixture.settle();
         QVERIFY(fixture.active);
@@ -339,7 +339,7 @@ private Q_SLOTS:
         Fixture fixture;
         fixture.model->setAvailable(true);
         QVERIFY(fixture.step(execution::Queue::Utility));
-        const auto held = fixture.worker.take(execution::Queue::Core); QVERIFY(held);
+        const auto held = fixture.worker.take(execution::Queue::Node); QVERIFY(held);
         fixture.model->setAvailable(true);
         while (fixture.step(execution::Queue::Utility)) {}
         fixture.worker.reject_core = true;
@@ -358,7 +358,7 @@ private Q_SLOTS:
         Fixture fixture; fixture.ready();
         QVERIFY(fixture.model->requestActive(false));
         QVERIFY(fixture.step(execution::Queue::Utility));
-        const auto held = fixture.worker.take(execution::Queue::Core);
+        const auto held = fixture.worker.take(execution::Queue::Node);
         QVERIFY(held);
         for (int n = 0; n < 100; ++n) QVERIFY(fixture.model->requestActive(n % 2 != 0));
         QCOMPARE(fixture.writes, 0); QCOMPARE(fixture.reads, 1);
@@ -389,7 +389,7 @@ private Q_SLOTS:
         Fixture fixture; fixture.ready();
         QVERIFY(fixture.model->requestActive(false));
         QVERIFY(fixture.step(execution::Queue::Utility));
-        QVERIFY(fixture.step(execution::Queue::Core)); // Captured first result; Domain receipt remains held.
+        QVERIFY(fixture.step(execution::Queue::Node)); // Captured first result; Domain receipt remains held.
         QCOMPARE(fixture.writes, 1);
         QVERIFY(fixture.model->requestActive(true));
         fixture.rpc(true); fixture.rpc(false); // Both transitions notify on real Core.
@@ -421,7 +421,7 @@ private Q_SLOTS:
         Fixture fixture; fixture.ready();
         QVERIFY(fixture.model->requestActive(false));
         QVERIFY(fixture.step(execution::Queue::Utility));
-        QVERIFY(fixture.step(execution::Queue::Core));
+        QVERIFY(fixture.step(execution::Queue::Node));
         fixture.model->observe(fixture.active, fixture.generation);
         QVERIFY(fixture.model->requestActive(true));
         fixture.settle();
@@ -434,7 +434,7 @@ private Q_SLOTS:
         Fixture fixture; fixture.ready();
         QVERIFY(fixture.model->requestActive(false));
         QVERIFY(fixture.step(execution::Queue::Utility));
-        QVERIFY(fixture.step(execution::Queue::Core));
+        QVERIFY(fixture.step(execution::Queue::Node));
         fixture.rpc(true);
         fixture.model->observe(fixture.active, fixture.generation);
         fixture.settle();
@@ -477,7 +477,7 @@ private Q_SLOTS:
         Fixture fixture; fixture.ready(); fixture.throw_write = true;
         QVERIFY(fixture.model->requestActive(false));
         QVERIFY(fixture.step(execution::Queue::Utility));
-        QVERIFY(fixture.step(execution::Queue::Core));
+        QVERIFY(fixture.step(execution::Queue::Node));
         fixture.worker.reject_core = true;
         fixture.settle();
         QCOMPARE(fixture.model->outcome(), NetworkModel::Uncertain); QVERIFY(!fixture.model->pending());
@@ -540,7 +540,7 @@ private Q_SLOTS:
         QVERIFY(fixture.model->requestActive(false));
         QVERIFY(fixture.step(execution::Queue::Utility));
         fixture.worker.reject_utility = true; // Preserve the accepted receipt if Utility refuses delivery.
-        QVERIFY(fixture.step(execution::Queue::Core));
+        QVERIFY(fixture.step(execution::Queue::Node));
         QVERIFY(!fixture.worker.reject_utility);
         fixture.settle();
         QCOMPARE(fixture.writes, 1);
@@ -554,7 +554,7 @@ private Q_SLOTS:
         QSignalSpy drained{fixture.model.get(), &NetworkModel::shutdownFinished};
         QVERIFY(fixture.model->requestActive(false));
         QVERIFY(fixture.step(execution::Queue::Utility));
-        QVERIFY(fixture.step(execution::Queue::Core));
+        QVERIFY(fixture.step(execution::Queue::Node));
         fixture.model->close();
         QVERIFY(!fixture.model->drained());
         fixture.settle();
@@ -602,7 +602,7 @@ private Q_SLOTS:
         QSemaphore entered, release;
         NetworkModel::Callbacks ports;
         ports.queues = {
-            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core)),
+            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Node)),
             std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)),
             ui_services.offGuiDelete(),
         };

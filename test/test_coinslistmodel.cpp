@@ -4,7 +4,7 @@
 #include <QtTest/QtTest>
 #include <test/mocks/mockwallet.h>
 #include <test/mocks/walletmodelservices.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/walletsession.h>
 #include <test/qt_test_registry.h>
 #include <qml/models/walletmodel.h>
@@ -72,7 +72,7 @@ public:
     }
 };
 struct ManualCoins {
-    ManualStartupExecution commands, cleanup_queue;
+    ManualScheduler commands, cleanup_queue;
     std::shared_ptr<CoinWallet> wallet{std::make_shared<CoinWallet>()};
     std::shared_ptr<walletopening::Session> opening;
     std::deque<std::function<void()>> publications;
@@ -703,7 +703,7 @@ private Q_SLOTS:
     void selectionAndMarksUseSessionQueueWithSchedulerClosed()
     {
         using execution::Queue;
-        ManualStartupExecution worker;
+        ManualScheduler worker;
         const auto opening = MakeWalletSession(worker.executor(), [] {});
         std::deque<std::function<void()>> publications;
         const auto publish = [&] {

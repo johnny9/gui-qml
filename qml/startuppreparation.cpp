@@ -39,7 +39,7 @@ struct Service::UpdateRecord {
 struct Service::State {
     struct Queues {
         explicit Queues(execution::Executor& executor)
-            : core(executor.makeQueue(execution::Queue::Core)),
+            : core(executor.makeQueue(execution::Queue::Node)),
               utility(std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))),
               outcomes(std::make_shared<execution::OutcomeQueue>(utility)),
               deleter(std::make_shared<execution::OffGuiDeleter>(utility)) {}

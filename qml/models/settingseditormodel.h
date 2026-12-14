@@ -115,7 +115,7 @@ public:
         std::function<effectivesettings::Result(const settingsedit::Save&)> write;
         std::function<void()> disposed{};
         execution::Executor* executor{nullptr};
-        execution::Queue queue_kind{execution::Queue::Core};
+        execution::Queue queue_kind{execution::Queue::Node};
     };
     static Callbacks PublicCallbacks(interfaces::Node& node,ArgsManager& args,guithread::Post post);
     explicit SettingsEditorModel(Callbacks callbacks,QObject* parent=nullptr);

@@ -4,8 +4,7 @@
 
 #include <qml/models/monospaceoutputmodel.h>
 #include <qml/executor.h>
-#include <test/mocks/manualnodeobservations.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 
 #include <QScopeGuard>
 #include <QSemaphore>
@@ -78,8 +77,8 @@ public:
     QHash<int, QByteArray> roleNames() const override { return {{Qt::UserRole, "content"}}; }
 };
 struct Callbacks {
-    ManualNodeObservations env;
-    ManualStartupExecution cleanup_env;
+    ManualScheduler env;
+    ManualScheduler cleanup_env;
     std::shared_ptr<execution::SerialQueue> utility{std::make_shared<execution::SerialQueue>(env.executor().makeQueue(execution::Queue::Utility))};
     std::shared_ptr<execution::SerialQueue> cleanup{std::make_shared<execution::SerialQueue>(cleanup_env.executor().makeQueue(execution::Queue::Utility))};
     std::unique_ptr<UiServices> ui_services;
@@ -451,7 +450,7 @@ private Q_SLOTS:
 
     void projectionAndSearchWaitForWorkerAndPresentation()
     {
-        ManualStartupExecution worker;
+        ManualScheduler worker;
         Callbacks ports;
         ports.utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
         Source source; source.lines = {"first line<br>İstanbul SAVINGS", "last .*+?"};
@@ -497,7 +496,7 @@ private Q_SLOTS:
 
     void retirementWaitsForAcceptedUtilityWorkAfterViewClose()
     {
-        ManualStartupExecution worker;
+        ManualScheduler worker;
         Callbacks ports;
         ports.utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
         Source source;

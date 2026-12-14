@@ -4,7 +4,7 @@
 #include <qml/executor.h>
 #include <qml/models/feeestimatereader.h>
 #include <qml/models/feeselectionmodel.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
 #include <QScopeGuard>
@@ -19,7 +19,7 @@ namespace {
 using execution::Queue;
 
 struct PolicyFixture {
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     std::deque<std::function<void()>> gui;
     FeeSelectionModel model;
     PolicyFixture()

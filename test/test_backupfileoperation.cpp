@@ -4,7 +4,7 @@
 
 #include <qml/executor.h>
 #include <qml/models/backupfileoperation.h>
-#include <test/mocks/manualnodeobservations.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 
 #include <QEventLoop>
@@ -30,7 +30,7 @@ bool WaitFor(const std::function<bool()>& ready)
     return ready();
 }
 struct Fixture {
-    ManualNodeObservations environment;
+    ManualScheduler environment;
     int inspected{0}, written{0};
     backup::Proposal proposal{"/final.bak", "hash", true};
     backup::WriteResult result;

@@ -297,7 +297,8 @@ SettingsModel::SettingsModel(interfaces::Node& node, execution::Executor& execut
         m_link_post = ui_services->statusPost();
     }
     if (!m_link_post) {
-        m_link_queue = std::make_shared<execution::SerialQueue>(m_executor.makeQueue(execution::Queue::Utility));
+        m_link_queue = std::make_shared<execution::SerialQueue>(
+            m_executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
         m_link_post = [queue = m_link_queue](auto packet) {
             const bool accepted = queue->post([packet = std::move(packet)] {
                 packet->execute();

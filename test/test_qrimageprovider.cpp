@@ -6,7 +6,7 @@
 #include <qml/executor.h>
 #include <qml/models/uipreferences.h>
 #include <qml/qrimageprovider.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 
 #include <QQmlComponent>
@@ -153,7 +153,7 @@ private Q_SLOTS:
         Q_UNUSED(preferences_type);
         QTemporaryDir directory; QVERIFY(directory.isValid());
         std::deque<std::function<void()>> preferences_gui;
-        ManualStartupExecution preferences_transport;
+        ManualScheduler preferences_transport;
         UiPreferencesNamespace identity; identity.file = directory.filePath(QStringLiteral("preferences.ini"));
         UiPreferencesStore preferences{&preferences_transport.executor(), execution::Queue::Core,
             [&](auto turn) { preferences_gui.push_back(std::move(turn)); }, std::move(identity)};

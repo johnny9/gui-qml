@@ -5,7 +5,7 @@
 #include <QtTest/QtTest>
 
 #include <test/mocks/mocknode.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/nativelistqueues.h>
 #include <test/mocks/testexecutor.h>
 #include <qml/models/banlistmodel.h>
@@ -103,7 +103,7 @@ void PeerListModelTests::displayedPeerIdSearchPreservesOrdinaryText_data()
 void PeerListModelTests::displayedPeerIdSearchPreservesOrdinaryText()
 {
     QFETCH(QString, query); QFETCH(qint64, expected_id); QFETCH(int, count);
-    ManualStartupExecution transport; std::deque<std::function<void()>> gui;
+    ManualScheduler transport; std::deque<std::function<void()>> gui;
     auto stats = MakeStats({MakeNodeStats(72,"10.0.0.72:8333",false,ConnectionType::MANUAL,NET_IPV4),
         MakeNodeStats(71,"10.0.0.71:8333",true,ConnectionType::INBOUND,NET_IPV4),
         MakeNodeStats(9,"10.0.0.9:8333",false,ConnectionType::MANUAL,NET_IPV4)});
@@ -127,7 +127,7 @@ void PeerListModelTests::displayedPeerIdSearchPreservesOrdinaryText()
 
 void PeerListModelTests::networkFilterMatchesCjdnsAndLocalPeers()
 {
-    ManualStartupExecution transport; std::deque<std::function<void()>> gui;
+    ManualScheduler transport; std::deque<std::function<void()>> gui;
     const auto stats = MakeStats({
         MakeNodeStats(1, "10.0.0.1:8333", false, ConnectionType::OUTBOUND_FULL_RELAY, NET_IPV4),
         MakeNodeStats(2, "[fc00::1]:8333", false, ConnectionType::OUTBOUND_FULL_RELAY, NET_CJDNS),
@@ -170,7 +170,7 @@ void PeerListModelTests::copiedDetailsRejectReplacementConnection_data()
 }
 void PeerListModelTests::copiedDetailsRejectReplacementConnection()
 {
-    QFETCH(int,change); ManualStartupExecution transport; std::deque<std::function<void()>> gui;
+    QFETCH(int,change); ManualScheduler transport; std::deque<std::function<void()>> gui;
     auto stats = MakeStats({MakeNodeStats(72,"10.0.0.72:8333",false,ConnectionType::MANUAL,NET_IPV4)});
     std::get<0>(stats.front()).m_session_id = "original";
     MockNode node; node.get_nodes_stats_fn = [&](auto& out) { out = stats; return true; };
@@ -207,14 +207,14 @@ void PeerListModelTests::neutralPresentationObserversPreserveBoundedDeliveryAndL
         void update(const PeerSnapshot& value, bool current) override { ++updates; available = current; user_agent = value.userAgent; }
         void markDisconnected() override { ++removals; }
     };
-    ManualStartupExecution transport;
+    ManualScheduler transport;
     std::deque<std::function<void()>> gui;
     auto stats = MakeStats({MakeNodeStats(2, "10.0.0.2:8333", true, ConnectionType::INBOUND, NET_IPV4)});
     MockNode node;
     node.get_nodes_stats_fn = [&](auto& result) { result = stats; return true; };
     PeerListModel model{node, nullptr, true, [&](auto turn) { gui.push_back(std::move(turn)); }, [] { return NodeClock::now(); }, NativeListQueues(transport.executor())};
     const auto publish = [&] { if (gui.empty()) return false; auto turn = std::move(gui.front()); gui.pop_front(); turn(); return true; };
-    QVERIFY(transport.step(execution::Queue::Core)); while (transport.step(execution::Queue::Utility)) {}
+    QVERIFY(transport.step(execution::Queue::Node)); while (transport.step(execution::Queue::Utility)) {}
     QVERIFY(!gui.empty());
     while (publish()) {}
     QCOMPARE(model.rowCount(), 1);
@@ -222,7 +222,7 @@ void PeerListModelTests::neutralPresentationObserversPreserveBoundedDeliveryAndL
     for (int i = 0; i < 65; ++i) { auto observer = std::make_unique<Observer>(); model.watchDetails(2, observer.get()); observers.push_back(std::move(observer)); }
     const auto updates = [&] { int total{0}; for (const auto& observer : observers) if (observer) total += observer->updates; return total; };
     std::get<0>(stats.front()).cleanSubVer = "updated-neutral-port";
-    model.refresh(); QVERIFY(transport.step(execution::Queue::Core)); while (transport.step(execution::Queue::Utility)) {}
+    model.refresh(); QVERIFY(transport.step(execution::Queue::Node)); while (transport.step(execution::Queue::Utility)) {}
     QVERIFY(!gui.empty());
     QVERIFY(publish()); QCOMPARE(updates(), 32);
     observers.front().reset(); // QObject destruction unregisters a port before a queued continuation.
@@ -232,7 +232,7 @@ void PeerListModelTests::neutralPresentationObserversPreserveBoundedDeliveryAndL
         QCOMPARE(observer->user_agent, QStringLiteral("updated-neutral-port"));
     }
     stats.clear(); model.refresh();
-    QVERIFY(transport.step(execution::Queue::Core)); while (transport.step(execution::Queue::Utility)) {}
+    QVERIFY(transport.step(execution::Queue::Node)); while (transport.step(execution::Queue::Utility)) {}
     QVERIFY(!gui.empty());
     while (publish()) {}
     QCOMPARE(model.rowCount(), 0);
@@ -242,7 +242,7 @@ void PeerListModelTests::neutralPresentationObserversPreserveBoundedDeliveryAndL
 
 void PeerListModelTests::manualQuerySeparatesCoreOutcomeAndPresentation()
 {
-    ManualStartupExecution transport;
+    ManualScheduler transport;
     std::deque<std::function<void()>> gui;
     auto stats = MakeStats({MakeNodeStats(2, "10.0.0.2:8333", true, ConnectionType::INBOUND, NET_IPV4)});
     MockNode node;
@@ -252,7 +252,7 @@ void PeerListModelTests::manualQuerySeparatesCoreOutcomeAndPresentation()
     for (int i = 0; i < 100; ++i) model.refresh();
     QCOMPARE(node.calls.getNodesStats.load(), 0);
     QTRY_COMPARE(model.rowCount(), 0);
-    QVERIFY(transport.step(execution::Queue::Core));
+    QVERIFY(transport.step(execution::Queue::Node));
     QCOMPARE(node.calls.getNodesStats.load(), 1);
     QTRY_COMPARE(model.rowCount(), 0);
     QVERIFY(gui.empty());
@@ -268,7 +268,7 @@ void PeerListModelTests::manualQuerySeparatesCoreOutcomeAndPresentation()
     stats = MakeStats({MakeNodeStats(1, "10.0.0.1:8333", false, ConnectionType::MANUAL, NET_IPV4),
                       MakeNodeStats(2, "10.0.0.2:8333", true, ConnectionType::INBOUND, NET_IPV4)});
     // All 100 requests while the first read was pending create one follow-up.
-    QVERIFY(transport.step(execution::Queue::Core));
+    QVERIFY(transport.step(execution::Queue::Node));
     QVERIFY(transport.step(execution::Queue::Utility));
     QCOMPARE(gui.size(), size_t{1});
     publish = std::move(gui.front()); gui.pop_front(); publish();
@@ -288,14 +288,14 @@ void PeerListModelTests::manualQuerySeparatesCoreOutcomeAndPresentation()
 void PeerListModelTests::sharedQueuesDeliverListsAndFinishAcceptedUnbanAfterClose()
 {
     using execution::Queue;
-    ManualStartupExecution transport, retirement_transport;
+    ManualScheduler transport, retirement_transport;
     const auto list_outcomes = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(Queue::Utility));
     const auto list_cleanup = std::make_shared<execution::SerialQueue>(retirement_transport.executor().makeQueue(Queue::Utility));
     std::deque<std::function<void()>> gui;
     const guithread::Post post = [&](auto turn) { gui.push_back(std::move(turn)); };
     UiServices list_values{{post, list_outcomes, list_cleanup}};
     NativeListModel::Queues queues{
-        std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(Queue::Core)),
+        std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(Queue::Node)),
         list_outcomes, list_values.offGuiDelete(),
     };
     const auto publish = [&] {
@@ -335,10 +335,10 @@ void PeerListModelTests::sharedQueuesDeliverListsAndFinishAcceptedUnbanAfterClos
     bans.refresh();
     QCOMPARE(node.calls.getNodesStats.load(), 0);
     QCOMPARE(node.calls.getBanned.load(), 0);
-    QVERIFY(transport.step(Queue::Core));
+    QVERIFY(transport.step(Queue::Node));
     QCOMPARE(node.calls.getNodesStats.load(), 1);
     QCOMPARE(node.calls.getBanned.load(), 0);
-    QVERIFY(transport.step(Queue::Core));
+    QVERIFY(transport.step(Queue::Node));
     QCOMPARE(node.calls.getBanned.load(), 1);
     QVERIFY(gui.empty());
     while (transport.step(Queue::Utility)) {}
@@ -365,7 +365,7 @@ void PeerListModelTests::sharedQueuesDeliverListsAndFinishAcceptedUnbanAfterClos
     });
     QCOMPARE(node.calls.unban.load(), 0);
     QVERIFY(!drained);
-    QVERIFY(transport.step(Queue::Core));
+    QVERIFY(transport.step(Queue::Node));
     QCOMPARE(node.calls.unban.load(), 1);
     QVERIFY(unbanned && *unbanned == subnet);
     QVERIFY(!drained);
@@ -387,7 +387,7 @@ void PeerListModelTests::acceptedCommandRetainsOutcomeAfterObserverLoss()
         using NativeListModel::NativeListModel;
         using NativeListModel::startCommand;
     };
-    ManualStartupExecution transport;
+    ManualScheduler transport;
     auto queues = NativeListQueues(transport.executor());
     List list{{}, nullptr, queues};
     int effects{0}, notices{0};
@@ -400,7 +400,7 @@ void PeerListModelTests::acceptedCommandRetainsOutcomeAfterObserverLoss()
     QVERIFY(!command->result());
     observer_alive = false;
     queues.core->close();
-    QVERIFY(transport.step(execution::Queue::Core));
+    QVERIFY(transport.step(execution::Queue::Node));
     QCOMPARE(effects, 1);
     QVERIFY(!command->result());
     QVERIFY(transport.step(execution::Queue::Utility));
@@ -702,7 +702,7 @@ void PeerListModelTests::sortProxySortsByRoles()
 
 void PeerListModelTests::manualProjectionBudgetsAndPersistentIndexes()
 {
-    ManualStartupExecution transport;
+    ManualScheduler transport;
     std::deque<std::function<void()>> gui;
     interfaces::Node::NodesStats stats;
     for (int id=0; id<96; ++id) stats.emplace_back(MakeNodeStats(id,"127.0.0.1:8333",false,ConnectionType::MANUAL,NET_IPV4),true,CNodeStateStats{});
@@ -711,7 +711,7 @@ void PeerListModelTests::manualProjectionBudgetsAndPersistentIndexes()
     PeerListModel model{node,nullptr,true,[&](auto turn) { gui.push_back(std::move(turn)); },
         [] { return NodeClock::time_point{std::chrono::seconds{1060}}; }, NativeListQueues(transport.executor())};
     auto publish=[&] { if(gui.empty())return false; auto turn=std::move(gui.front());gui.pop_front();turn();return true; };
-    QVERIFY(transport.step(execution::Queue::Core)); QVERIFY(transport.step(execution::Queue::Utility));
+    QVERIFY(transport.step(execution::Queue::Node)); QVERIFY(transport.step(execution::Queue::Utility));
     QVERIFY(publish()); QCOMPARE(model.rowCount(),32); QVERIFY(model.updatePending());
     QVERIFY(publish()); QCOMPARE(model.rowCount(),64);
     QPersistentModelIndex persistent{model.index(model.rowForId(60))};
@@ -723,7 +723,7 @@ void PeerListModelTests::manualProjectionBudgetsAndPersistentIndexes()
     QSignalSpy reset{&model,&QAbstractItemModel::modelReset};
     stats.erase(stats.begin(),stats.begin()+40);
     std::get<0>(stats[20]).m_addr_name="updated.example:8333";
-    model.refresh(); QVERIFY(transport.step(execution::Queue::Core)); QVERIFY(transport.step(execution::Queue::Utility));
+    model.refresh(); QVERIFY(transport.step(execution::Queue::Node)); QVERIFY(transport.step(execution::Queue::Utility));
     while(publish()) {}
     QCOMPARE(model.rowCount(),56); QVERIFY(persistent.isValid()); QCOMPARE(persistent.row(),20);
     QCOMPARE(model.data(persistent,PeerListModel::NetNodeId).toLongLong(),qint64{60});
@@ -734,7 +734,7 @@ void PeerListModelTests::manualProjectionBudgetsAndPersistentIndexes()
 
 void PeerListModelTests::manualFilterStaleAndQuietClose()
 {
-    ManualStartupExecution transport;
+    ManualScheduler transport;
     std::deque<std::function<void()>> gui;
     const qint64 large_id=(qint64{1}<<40)+7;
     auto stats=MakeStats({MakeNodeStats(1,"alpha:8333",false,ConnectionType::MANUAL,NET_IPV4),
@@ -743,7 +743,7 @@ void PeerListModelTests::manualFilterStaleAndQuietClose()
     node.get_nodes_stats_fn=[&](auto& result) { result=stats;return true; };
     PeerListModel model{node,nullptr,true,[&](auto turn) { gui.push_back(std::move(turn)); }, [] { return NodeClock::now(); }, NativeListQueues(transport.executor())};
     auto publish=[&] { if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true; };
-    QVERIFY(transport.step(execution::Queue::Core)); QVERIFY(transport.step(execution::Queue::Utility)); QVERIFY(publish());
+    QVERIFY(transport.step(execution::Queue::Node)); QVERIFY(transport.step(execution::Queue::Utility)); QVERIFY(publish());
     PeerListProxyModel proxy{nullptr}; proxy.setSourceModel(&model);
     QVERIFY(transport.step(execution::Queue::Utility)); while (transport.step(execution::Queue::Utility)) {} QVERIFY(publish());
     QCOMPARE(proxy.rowCount(),2); QCOMPARE(proxy.indexOfNodeId(large_id),1);
@@ -777,7 +777,7 @@ void PeerListModelTests::realThreadReadsNeverRunOnGui()
 
 void PeerListModelTests::unchangedRefreshSkipsRedundantNoticesAndDisjointFilterDoesNotDrainToZero()
 {
-    ManualStartupExecution transport;
+    ManualScheduler transport;
     std::deque<std::function<void()>> gui;
     interfaces::Node::NodesStats stats;
     for (int i = 0; i < 40; ++i) {

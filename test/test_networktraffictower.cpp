@@ -5,7 +5,7 @@
 #include <QtTest/QtTest>
 
 #include <test/mocks/mocknode.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 
 #include <qml/models/networktraffictower.h>
@@ -290,7 +290,7 @@ void NetworkTrafficTowerTests::stopsSamplingWhenDestroyedWhileActive()
 
 void NetworkTrafficTowerTests::manualSamplesAndActivationFence()
 {
-    ManualStartupExecution transport;std::deque<std::function<void()>> gui;
+    ManualScheduler transport;std::deque<std::function<void()>> gui;
     auto timer=std::make_shared<ManualTrafficTimer>();
     MockNode node;
     int64_t received{100},sent{200};
@@ -304,7 +304,7 @@ void NetworkTrafficTowerTests::manualSamplesAndActivationFence()
         return true;
     };
     auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
-    auto complete=[&]{return transport.step(execution::Queue::Core)&&deliver()&&publish();};
+    auto complete=[&]{return transport.step(execution::Queue::Node)&&deliver()&&publish();};
     tower.setActive(true);tower.startSampling();QCOMPARE(node.calls.getTotalBytesRecv.load(),0);
     QVERIFY(complete());
     QCOMPARE(node.calls.getTotalBytesRecv.load(),0); // Configuration cannot sample inline.
@@ -316,7 +316,7 @@ void NetworkTrafficTowerTests::manualSamplesAndActivationFence()
     QCOMPARE(tower.totalBytesReceived(), quint64{0}); QCOMPARE(tower.totalBytesSent(), quint64{0});
     QVERIFY(complete());QCOMPARE(tower.totalBytesReceived(),quint64{100}); QCOMPARE(tower.totalBytesSent(),quint64{200});
     QCOMPARE(node.calls.getTotalBytesRecv.load(),1);
-    received=140;sent=260;timer->advance();QVERIFY(transport.step(execution::Queue::Core));
+    received=140;sent=260;timer->advance();QVERIFY(transport.step(execution::Queue::Node));
     QCOMPARE(tower.totalBytesReceived(),quint64{100}); QCOMPARE(tower.totalBytesSent(),quint64{200}); QVERIFY(deliver());
     tower.setActive(false);QVERIFY(publish());QCOMPARE(tower.totalBytesReceived(),quint64{100});
     QCOMPARE(node.calls.getTotalBytesRecv.load(),2);
@@ -338,7 +338,7 @@ void NetworkTrafficTowerTests::manualSamplesAndActivationFence()
 }
 void NetworkTrafficTowerTests::manualFailureRejectionAndDrain()
 {
-    ManualStartupExecution transport;std::deque<std::function<void()>> gui;
+    ManualScheduler transport;std::deque<std::function<void()>> gui;
     auto timer=std::make_shared<ManualTrafficTimer>();
     MockNode node;
     bool fail{false};node.get_total_bytes_recv_fn=[&]() -> int64_t {if(fail)throw std::runtime_error("read failed");return 100;};
@@ -352,9 +352,9 @@ void NetworkTrafficTowerTests::manualFailureRejectionAndDrain()
         return true;
     };
     auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
-    tower.startSampling();QVERIFY(transport.step(execution::Queue::Core));QVERIFY(deliver());QVERIFY(publish());
+    tower.startSampling();QVERIFY(transport.step(execution::Queue::Node));QVERIFY(deliver());QVERIFY(publish());
     fail=true;timer->advance();tower.updateFilterWindowSize(2);
-    QVERIFY(transport.step(execution::Queue::Core));QVERIFY(deliver());QVERIFY(publish());
+    QVERIFY(transport.step(execution::Queue::Node));QVERIFY(deliver());QVERIFY(publish());
     QVERIFY(!tower.readError().isEmpty());QVERIFY(!tower.samplePending());
     // The coalesced request is an independently controlled presentation turn,
     // never a recursive submission from the failure callback.
@@ -362,13 +362,13 @@ void NetworkTrafficTowerTests::manualFailureRejectionAndDrain()
     QVERIFY(transport.quiescent());
     QCOMPARE(gui.size(),size_t{1});
     fail=false;QVERIFY(publish());QVERIFY(tower.samplePending());
-    QVERIFY(transport.step(execution::Queue::Core));QVERIFY(deliver());QVERIFY(publish());
+    QVERIFY(transport.step(execution::Queue::Node));QVERIFY(deliver());QVERIFY(publish());
     QVERIFY(tower.readError().isEmpty());QVERIFY(!tower.samplePending());
     transport.reject_core = true;timer->advance();QVERIFY(publish());QVERIFY(!tower.readError().isEmpty());
     fail=false;timer->advance();QSignalSpy drained{&tower,&NetworkTrafficTower::drained};
     QSignalSpy history{&tower,&NetworkTrafficTower::receivedRateListChanged};
     tower.close();tower.beginShutdown();QCOMPARE(drained.size(),0);
-    QVERIFY(transport.step(execution::Queue::Core));QCOMPARE(drained.size(),0);
+    QVERIFY(transport.step(execution::Queue::Node));QCOMPARE(drained.size(),0);
     QVERIFY(transport.step(execution::Queue::Utility));
     transport.drain(); while(publish()){}
     QCOMPARE(drained.size(),1);QCOMPARE(history.size(),0);QVERIFY(!timer->tick);
@@ -386,7 +386,7 @@ void NetworkTrafficTowerTests::sharedQueuesKeepLateTrafficSnapshotsOutOfTheClose
 {
     QFETCH(bool, outcome_ready);
     using execution::Queue;
-    ManualStartupExecution transport;
+    ManualScheduler transport;
     std::deque<std::function<void()>> gui;
     const auto step = [&](Queue queue_kind) { return transport.step(queue_kind); };
     const auto publish = [&] {
@@ -404,16 +404,16 @@ void NetworkTrafficTowerTests::sharedQueuesKeepLateTrafficSnapshotsOutOfTheClose
     NetworkTrafficTower tower{node, transport.executor(), 1000, [&](auto turn) { gui.push_back(std::move(turn)); }, timer};
     const auto cleanup = qScopeGuard([&] {
         tower.beginShutdown();
-        while (step(Queue::Core) || step(Queue::Utility)) {}
+        while (step(Queue::Node) || step(Queue::Utility)) {}
         publish();
     });
     tower.setActive(true);
-    QVERIFY(step(Queue::Core));
+    QVERIFY(step(Queue::Node));
     QVERIFY(step(Queue::Utility));
     publish();
     QCOMPARE(node.calls.getTotalBytesRecv.load(), 0);
     tower.startSampling();
-    QVERIFY(step(Queue::Core));
+    QVERIFY(step(Queue::Node));
     QCOMPARE(node.calls.getTotalBytesRecv.load(), 1);
     QCOMPARE(tower.totalBytesReceived(), quint64{0});
     QVERIFY(step(Queue::Utility));
@@ -423,7 +423,7 @@ void NetworkTrafficTowerTests::sharedQueuesKeepLateTrafficSnapshotsOutOfTheClose
     received = 150;
     timer->advance();
     if (outcome_ready) {
-        QVERIFY(step(Queue::Core));
+        QVERIFY(step(Queue::Node));
         QVERIFY(step(Queue::Utility)); // Hold the result at the GUI boundary.
     }
     received = 200;
@@ -440,13 +440,13 @@ void NetworkTrafficTowerTests::sharedQueuesKeepLateTrafficSnapshotsOutOfTheClose
         while (step(Queue::Utility)) {}
         publish();
         QCOMPARE(drained.count(), 0);
-        QVERIFY(step(Queue::Core));
+        QVERIFY(step(Queue::Node));
     }
     QVERIFY(step(Queue::Utility));
     while (step(Queue::Utility)) {}
     publish();
     QCOMPARE(drained.count(), 1);
-    QVERIFY(!step(Queue::Core));
+    QVERIFY(!step(Queue::Node));
     QCOMPARE(node.calls.getTotalBytesRecv.load(), 2);
     QCOMPARE(history.count(), 0);
     QCOMPARE(tower.totalBytesReceived(), quint64{100});

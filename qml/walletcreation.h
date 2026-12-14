@@ -209,6 +209,9 @@ struct Backend {
     walletopening::Source wallet;
     std::shared_ptr<walletloading::Release> release;
     std::shared_ptr<walletloading::ObservedLoad> notification;
+    // Keeps a deferred handleLoadWallet unload subscription alive until the
+    // backend is published or retired off the GUI thread.
+    std::shared_ptr<walletloading::ObservedLoad> deferred_watch;
     ~Backend();
 
     interfaces::Wallet* get() const;

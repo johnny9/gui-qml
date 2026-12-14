@@ -95,7 +95,7 @@ public:
     explicit CoreSettingsModel(QObject* parent=nullptr);
     CoreSettingsModel(QmlCoreSettings::Values values,QmlCoreSettings::StatusSnapshot statuses={},QObject* parent=nullptr);
     ~CoreSettingsModel() override;
-    void configureServices(guithread::Post post, execution::Executor& executor, execution::Queue queue_kind = execution::Queue::Core);
+    void configureServices(guithread::Post post, execution::Executor& executor, execution::Queue queue_kind = execution::Queue::Node);
     void close();
     void whenEffectsDrained(std::function<void()> done){if(m_work)m_work->close(std::move(done));else if(done)done();}
     void whenEffectQueuesDrained(std::function<void()> done) { m_work->whenQueuesDrained(std::move(done)); }

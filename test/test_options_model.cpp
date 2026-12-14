@@ -18,7 +18,7 @@
 #include <QTimer>
 #include <qml/executor.h>
 #include <test/mocks/mocknode.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/testexecutor.h>
 #include <chainparams.h>
 #include <qml/core_settings.h>
@@ -54,7 +54,7 @@ const TranslateFn G_TRANSLATION_FUN{nullptr};
 namespace {
 struct TestSettingsModel : private testutil::OwnedExecutor, public SettingsModel {
     explicit TestSettingsModel(interfaces::Node& node, ArgsManager& args = gArgs, guithread::Post post = {},
-                               UiServices* ui_services = nullptr, execution::Queue queue_kind = execution::Queue::Core)
+                               UiServices* ui_services = nullptr, execution::Queue queue_kind = execution::Queue::Node)
         : SettingsModel(node, executor, args, std::move(post), ui_services, queue_kind) {}
 };
 struct TestOnboardingOptionsModel : private testutil::OwnedExecutor, public OnboardingOptionsModel {
@@ -104,7 +104,7 @@ bool ApplyOnboardingModelRequest(const OnboardingOptionsModel& model,ArgsManager
 }
 
 struct OnboardingStorageWork {
-    ManualStartupExecution worker;
+    ManualScheduler worker;
     std::deque<std::function<void()>> posts;
 
     std::function<void()> takePost()
@@ -135,7 +135,7 @@ struct OnboardingStorageWork {
     {
         for (int turn = 0; turn < 1024; ++turn) {
             if (model.dataDir() == path && !model.validationPending() && model.storageCheckPending() &&
-                worker.hasWork(execution::Queue::Core) && !worker.hasWork(execution::Queue::Utility) && posts.empty()) {
+                worker.hasWork(execution::Queue::Node) && !worker.hasWork(execution::Queue::Utility) && posts.empty()) {
                 return true;
             }
             if (!step()) break;
@@ -145,7 +145,7 @@ struct OnboardingStorageWork {
 
     bool step()
     {
-        return publish() || worker.step(execution::Queue::Utility) || worker.step(execution::Queue::Core);
+        return publish() || worker.step(execution::Queue::Utility) || worker.step(execution::Queue::Node);
     }
 };
 }
@@ -795,7 +795,7 @@ void OptionsModelTests::acceptedRuntimeWriteDrainsOnSharedQueues()
         QSignalSpy published{&model, &SettingsModel::dbcacheSizeMiBChanged};
         model.beginShutdown();
         QCOMPARE(drained.size(), 0);
-        QVERIFY(shared.step(execution::Queue::Core));
+        QVERIFY(shared.step(execution::Queue::Node));
         QFile settings_file{path};
         QVERIFY(settings_file.open(QIODevice::ReadOnly));
         UniValue persisted;
@@ -851,7 +851,7 @@ void OptionsModelTests::acceptedCoreSettingCompletesAfterQuietClose()
         while (graph.publish()) {}
         QVERIFY(args.GetPersistentSetting("natpmp").isNull());
         QCOMPARE(drained.size(), 0);
-        QVERIFY(shared.step(execution::Queue::Core));
+        QVERIFY(shared.step(execution::Queue::Node));
         const auto persisted = args.GetPersistentSetting("natpmp");
         QVERIFY(persisted.isBool());
         QCOMPARE(persisted.isTrue(), !original);
@@ -1141,7 +1141,7 @@ void OptionsModelTests::signerValidationKeepsLatestManualIntent()
         QCOMPARE(validation_changed.size(), 2);
         QCOMPARE(shared.coreSubmissions(), core_submissions + 1);
 
-        QVERIFY(shared.step(execution::Queue::Core));
+        QVERIFY(shared.step(execution::Queue::Node));
         QVERIFY(model.signerPathValidationPending());
         QVERIFY(graph.posts.empty());
         // The original effect has finished; its owned outcome is still held
@@ -1157,7 +1157,7 @@ void OptionsModelTests::signerValidationKeepsLatestManualIntent()
         QVERIFY(graph.publish());
         QVERIFY(model.signerPathValidationPending());
         QCOMPARE(shared.coreSubmissions(), core_submissions + 2);
-        QVERIFY(shared.step(execution::Queue::Core));
+        QVERIFY(shared.step(execution::Queue::Node));
         QVERIFY(model.signerPathValidationPending());
         QVERIFY(graph.posts.empty());
         QVERIFY(shared.step(execution::Queue::Utility));
@@ -1236,12 +1236,12 @@ void OptionsModelTests::signerValidationRunsOnCoreWorker()
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
 
     execution::Executor workers{execution::Executor::Config{}};
-    auto core = workers.makeQueue(execution::Queue::Core);
+    auto core = workers.makeQueue(execution::Queue::Node);
     auto utility = workers.makeQueue(execution::Queue::Utility);
     std::atomic<QThread*> core_thread{nullptr};
     std::atomic<size_t> core_executions{0};
     execution::Executor executor{[&](auto queue_kind, auto, auto turn) {
-        if (queue_kind != execution::Queue::Core) return utility.post(std::move(turn));
+        if (queue_kind != execution::Queue::Node) return utility.post(std::move(turn));
         return core.post([&, turn = std::move(turn)] {
             core_thread = QThread::currentThread();
             ++core_executions;
@@ -2950,7 +2950,7 @@ void OptionsModelTests::onboardingStorageCheckDoesNotPublishStalePath()
 
         // The first queued Core task is the stale-path disk result. Its outcome
         // must not publish while the replacement path is being previewed.
-        QVERIFY(graph.worker.step(execution::Queue::Core));
+        QVERIFY(graph.worker.step(execution::Queue::Node));
         QVERIFY(graph.posts.empty());
         QVERIFY(graph.worker.step(execution::Queue::Utility));
         auto disk_publication = graph.takePost();
@@ -2962,7 +2962,7 @@ void OptionsModelTests::onboardingStorageCheckDoesNotPublishStalePath()
         QCOMPARE(storage_changed.size(), changes_before_stale_result);
 
         QVERIFY(graph.driveToStorageCheck(model, latest_path));
-        QVERIFY(graph.worker.step(execution::Queue::Core));
+        QVERIFY(graph.worker.step(execution::Queue::Node));
         QVERIFY(graph.posts.empty());
         QVERIFY(graph.worker.step(execution::Queue::Utility));
         QVERIFY(graph.publish());
@@ -3006,7 +3006,7 @@ void OptionsModelTests::onboardingStorageProjectionCoalescesPublicPruneChoice()
         QSignalSpy can_finish_changed{&model, &OnboardingOptionsModel::canFinishChanged};
         QVERIFY(model.selectCustomDataDir(selected_path));
         QVERIFY(graph.driveToStorageCheck(model, selected_path));
-        QVERIFY(graph.worker.step(execution::Queue::Core));
+        QVERIFY(graph.worker.step(execution::Queue::Node));
         QVERIFY(graph.posts.empty());
         QVERIFY(graph.worker.step(execution::Queue::Utility));
         QVERIFY(graph.publish());

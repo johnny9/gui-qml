@@ -8,7 +8,7 @@
 #include <qml/walletopening.h>
 #include <test/mocks/psbtfeefixture.h>
 #include <test/mocks/mocknode.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/feepreviewchain.h>
 #include <test/qt_test_registry.h>
 
@@ -122,7 +122,7 @@ private Q_SLOTS:
         const auto document = std::make_shared<const PartiallySignedTransaction>(Witness(CScript{} << OP_TRUE));
         const auto seed = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(*document));
         std::function<void()> publish;
-        ManualStartupExecution worker;
+        ManualScheduler worker;
         const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Core));
         const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
         const auto cleanup = std::make_shared<execution::OffGuiDeleter>(utility);
@@ -175,7 +175,7 @@ private Q_SLOTS:
         QFETCH(bool, close_before_read);
         using execution::Queue;
         std::function<void()> publish;
-        ManualStartupExecution worker;
+        ManualScheduler worker;
         const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Core));
         const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
         auto opening = std::make_shared<walletopening::Session>(
@@ -575,7 +575,7 @@ private Q_SLOTS:
     void missingServicePortsRejectAdmission()
     {
         QFETCH(QString, missing);
-        ManualStartupExecution worker;
+        ManualScheduler worker;
         const auto document = std::make_shared<const PartiallySignedTransaction>(Amounts({2000}, {1500}));
         const auto seed = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(*document));
         bool published{false};

@@ -287,9 +287,14 @@ void Service::loadResult(NativeResult& out, const QString& name, size_t index)
     if (!wallet) return;
     const auto actual = walletidentity::Canonical(QString::fromStdString(wallet->getWalletName()), m_info.wallet_directory);
     out.names[index] = actual;
-    if (!out.load_events[index].unloaded && m_load_watcher) out.load_events[index] = m_load_watcher->resolve(actual, [directory = m_info.wallet_directory](interfaces::Wallet& value) { return walletidentity::Canonical(QString::fromStdString(value.getWalletName()), directory); });
+    std::shared_ptr<walletloading::ObservedLoad> deferred_watch;
+    if (!out.load_events[index].unloaded && m_load_watcher) {
+        auto observed = m_load_watcher->find(actual, [directory = m_info.wallet_directory](interfaces::Wallet& value) { return walletidentity::Canonical(QString::fromStdString(value.getWalletName()), directory); });
+        deferred_watch = std::move(observed.wallet);
+        out.load_events[index] = std::move(observed.events);
+    }
     if (out.key_scheme.isEmpty()) out.key_scheme = Metadata(*wallet);
-    { std::lock_guard lock{m_mutex}; m_backends[index]->wallet = std::move(source); }
+    { std::lock_guard lock{m_mutex}; m_backends[index]->wallet = std::move(source); m_backends[index]->deferred_watch = std::move(deferred_watch); }
     ++out.count;
 }
 NativeResult Service::effect()
@@ -324,8 +329,13 @@ NativeResult Service::performEffect()
                 auto wallet = std::move(*restored);
                 out.primary = walletidentity::Canonical(QString::fromStdString(wallet->getWalletName()), m_info.wallet_directory);
                 out.names[0] = out.primary; out.primary_index = 0; out.key_scheme = Metadata(*wallet); out.count = 1;
-                if (m_load_watcher) out.load_events[0] = m_load_watcher->resolve(out.primary, [directory = m_info.wallet_directory](interfaces::Wallet& value) { return walletidentity::Canonical(QString::fromStdString(value.getWalletName()), directory); });
-                { std::lock_guard lock{m_mutex}; m_backends[0]->wallet = std::move(wallet); }
+                std::shared_ptr<walletloading::ObservedLoad> deferred_watch;
+                if (m_load_watcher) {
+                    auto observed = m_load_watcher->find(out.primary, [directory = m_info.wallet_directory](interfaces::Wallet& value) { return walletidentity::Canonical(QString::fromStdString(value.getWalletName()), directory); });
+                    deferred_watch = std::move(observed.wallet);
+                    out.load_events[0] = std::move(observed.events);
+                }
+                { std::lock_guard lock{m_mutex}; m_backends[0]->wallet = std::move(wallet); m_backends[0]->deferred_watch = std::move(deferred_watch); }
                 return out;
             }
         }
@@ -344,8 +354,13 @@ NativeResult Service::performEffect()
                 auto wallet = std::move(migrated->wallet);
                 out.primary = walletidentity::Canonical(QString::fromStdString(wallet->getWalletName()), m_info.wallet_directory); out.names[0] = out.primary;
                 out.primary_index = 0; out.key_scheme = Metadata(*wallet); out.count = 1;
-                if (m_load_watcher) out.load_events[0] = m_load_watcher->resolve(out.primary, [directory = m_info.wallet_directory](interfaces::Wallet& value) { return walletidentity::Canonical(QString::fromStdString(value.getWalletName()), directory); });
-                { std::lock_guard lock{m_mutex}; m_backends[0]->wallet = std::move(wallet); }
+                std::shared_ptr<walletloading::ObservedLoad> deferred_watch;
+                if (m_load_watcher) {
+                    auto observed = m_load_watcher->find(out.primary, [directory = m_info.wallet_directory](interfaces::Wallet& value) { return walletidentity::Canonical(QString::fromStdString(value.getWalletName()), directory); });
+                    deferred_watch = std::move(observed.wallet);
+                    out.load_events[0] = std::move(observed.events);
+                }
+                { std::lock_guard lock{m_mutex}; m_backends[0]->wallet = std::move(wallet); m_backends[0]->deferred_watch = std::move(deferred_watch); }
             } else {
                 for (const auto& [id, format] : m_services.node->walletLoader().listWalletDir()) {
                     if (walletidentity::Canonical(QString::fromStdString(id), m_info.wallet_directory) == m_target && format == "sqlite") { loadResult(out, m_target, 0); if (out.count) out.primary_index = 0; break; }

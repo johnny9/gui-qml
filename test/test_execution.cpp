@@ -11,8 +11,7 @@
 #include <qml/models/feereadstate.h>
 #include <qml/walletlifecyclestate.h>
 #include <test/mocks/manualexecutionenvironment.h>
-#include <test/mocks/manualnodeobservations.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 
 #include <QtTest/QtTest>
@@ -54,7 +53,7 @@ class ExecutionTests : public QObject
     static void checkCleanupInterleaving(bool close_executor)
     {
         using namespace execution;
-        ManualStartupExecution worker;
+        ManualScheduler worker;
         auto queue = std::make_shared<SerialQueue>(worker.executor().makeQueue(Queue::Utility));
         auto values = std::make_shared<OffGuiDeleter>(queue);
         std::vector<std::shared_ptr<void>> held;
@@ -92,7 +91,7 @@ private Q_SLOTS:
     {
         QFETCH(bool, stop_executor);
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto delivery = std::make_shared<OutcomeQueue>(
             std::make_shared<SerialQueue>(env.executor().makeQueue(Queue::Utility)));
         auto cleanup = std::make_shared<OffGuiDeleter>(
@@ -238,7 +237,7 @@ private Q_SLOTS:
     {
         QFETCH(bool, accepted);
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto delivery = outcomeQueue(env.executor());
         auto cleanup = cleanupQueue(env.executor());
         int effects{0}, outcomes{0}, disposed{0};
@@ -269,7 +268,7 @@ private Q_SLOTS:
     void newQueuesCannotReuseAClosedOwnersAdmission()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto original = env.executor().makeQueue(Queue::Core);
         int first{0}, second{0};
         const auto finish = qScopeGuard([&] { env.drain(); });
@@ -291,7 +290,7 @@ private Q_SLOTS:
     }
     void ownersRetainBothOriginalDrainCallbacks()
     {
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto first = cleanupQueue(env.executor());
         auto second = cleanupQueue(env.executor());
         std::vector<int> drained;
@@ -314,7 +313,7 @@ private Q_SLOTS:
     void closingOneObservationLeavesItsSiblingAlone()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto submit = postTask(env.core, env.outcomes);
         int original_reads{0}, original_notices{0}, sibling_reads{0}, sibling_notices{0};
         auto original = std::make_shared<SnapshotQuery<int>>([&] { return ++original_reads; },
@@ -341,7 +340,7 @@ private Q_SLOTS:
     void releasingABorrowKeepsTheOriginalOwnerAlive()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto values = cleanupQueue(env.executor());
         int disposed{0};
         auto original = values->hold([&] { ++disposed; });
@@ -360,7 +359,7 @@ private Q_SLOTS:
     void retiredOwnerWaitsForTheLastBorrowAndItsCleanup()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto values = cleanupQueue(env.executor());
         int disposed{0}, drained{0};
         auto held = values->hold([&] { ++disposed; });
@@ -388,7 +387,7 @@ private Q_SLOTS:
     {
         QFETCH(bool, control);
         using namespace execution;
-        ManualNodeObservations env;
+        ManualScheduler env;
         const auto queue_kind = control ? Queue::Priority : Queue::Core;
         auto work = env.executor().makeQueue(queue_kind);
         auto values = cleanupQueue(env.executor());
@@ -432,7 +431,7 @@ private Q_SLOTS:
         QVERIFY(!execution::DeleteOffGui<int>(execution::OffGuiDelete{}, factory));
         QCOMPARE(constructed, 0);
 
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto queue = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(execution::Queue::Utility));
         auto values = std::make_shared<execution::OffGuiDeleter>(queue);
         bool drained{false};
@@ -449,7 +448,7 @@ private Q_SLOTS:
     void rejectedProvisionalHoldRetiresItsReservation()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto queue = std::make_shared<SerialQueue>(env.executor().makeQueue(Queue::Utility));
         auto values = std::make_shared<OffGuiDeleter>(queue);
         int constructed{0}, disposed{0};
@@ -471,7 +470,7 @@ private Q_SLOTS:
     void staleTransportCannotResolveANewerTask()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         const auto submit = postTask(env.core, env.outcomes);
         int original_effects{0}, original_outcomes{0}, next_effects{0}, next_outcomes{0};
         const auto cleanup = qScopeGuard([&] { env.drain(); });
@@ -500,7 +499,7 @@ private Q_SLOTS:
     void discardedObservationFailureDoesNotEraseTheNextSuccess()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         int reads{0}, notices{0}; bool fail{true};
         auto query = std::make_shared<SnapshotQuery<int>>( [&] {
             ++reads; if (fail) throw std::runtime_error{"read unavailable"}; return 42;
@@ -521,7 +520,7 @@ private Q_SLOTS:
         auto command = std::make_shared<AsyncCommand<int>>([&] { ++notices; });
         std::weak_ptr<SerialQueue> queue;
         {
-            ManualStartupExecution env;
+            ManualScheduler env;
             auto core = std::make_shared<SerialQueue>(env.executor().makeQueue(Queue::Core));
             queue = core;
             QVERIFY(command->startWith([&](auto done, auto failed) {
@@ -561,7 +560,7 @@ private Q_SLOTS:
     }
     void feeReceiptKeepsConcurrentNativeFactsIndependent()
     {
-        ManualNodeObservations env;
+        ManualScheduler env;
         auto core = env.executor().makeQueue(execution::Queue::Core);
         auto utility = env.executor().makeQueue(execution::Queue::Utility);
         int reads{0}, fee_observed{0}, facts_observed{0}, outcome_value{0};
@@ -618,7 +617,7 @@ private Q_SLOTS:
     void routedNativeCleanupIngressKeepsOriginalManualOutcome()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto values = cleanupQueue(env.executor());
         int disposed{0}, outcomes{0};
         auto held = values->hold([&] { ++disposed; });
@@ -717,7 +716,7 @@ private Q_SLOTS:
     }
     void manualTransportNativeIngressKeepsDeliveryControlled()
     {
-        ManualNodeObservations env;
+        ManualScheduler env;
         auto core = env.executor().makeQueue(execution::Queue::Core);
         auto utility = env.executor().makeQueue(execution::Queue::Utility);
         const auto submit = postTask(core, utility);
@@ -828,7 +827,7 @@ private Q_SLOTS:
     void controlSnapshotRunsWhileOrdinaryObservationIsHeld()
     {
         using namespace execution;
-        ManualNodeObservations env;
+        ManualScheduler env;
         auto core = env.executor().makeQueue(Queue::Core);
         auto priority = env.executor().makeQueue(Queue::Priority);
         auto outcomes = env.executor().makeQueue(Queue::Utility);
@@ -856,7 +855,7 @@ private Q_SLOTS:
     void originalBorrowKeepsCleanupAliveAfterItsOwnerCloses()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto values = cleanupQueue(env.executor());
         int disposed{0};
         auto held = values->hold([&] { ++disposed; });
@@ -876,7 +875,7 @@ private Q_SLOTS:
     void closingOneOwnerCannotRetireItsSiblingsResource()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto first = cleanupQueue(env.executor());
         auto second = cleanupQueue(env.executor());
         int first_retired{0}, second_retired{0};
@@ -908,7 +907,7 @@ private Q_SLOTS:
     void retiredOwnerRejectsLaterWorkForItsResource()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto values = cleanupQueue(env.executor());
         int disposed{0}, touched_after_retirement{0};
         auto held = values->hold([&] { ++disposed; });
@@ -941,7 +940,7 @@ private Q_SLOTS:
     void cancellingWaitingCoreAndPriorityWorkOwnsEveryOutcome()
     {
         using namespace execution;
-        ManualNodeObservations env;
+        ManualScheduler env;
         auto core = env.executor().makeQueue(Queue::Core);
         auto other = env.executor().makeQueue(Queue::Core);
         auto priority = env.executor().makeQueue(Queue::Priority);
@@ -977,7 +976,7 @@ private Q_SLOTS:
     void cancelledPacketRetiresItsCaptureAndKeepsItsFailure()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto values = cleanupQueue(env.executor());
         int effects{0}, failures{0}, disposed{0};
         auto held = values->hold([&] { ++disposed; });
@@ -1002,7 +1001,7 @@ private Q_SLOTS:
     void cancellingOneWaitingReadPreservesItsSuccessor()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         const auto post = postTask(env.core, env.outcomes);
         std::vector<int> effects, outcomes;
         const auto finish = qScopeGuard([&] { env.drain(); });
@@ -1029,7 +1028,7 @@ private Q_SLOTS:
     void reservedCleanupWaitsForTheOutcomeAndTheBorrow()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto values = cleanupQueue(env.executor());
         auto delivery = outcomeQueue(env.executor());
         int effects{0}, outcomes{0}, disposed{0}, drained{0};
@@ -1062,7 +1061,7 @@ private Q_SLOTS:
     void parentClosureActivatesCleanupWithoutAnotherAdmission()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto values = cleanupQueue(env.executor());
         int disposed{0};
         auto borrowed = values->hold([&] { ++disposed; });
@@ -1117,7 +1116,7 @@ private Q_SLOTS:
     void observationsAndActionsBothProgress()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto core_queue = env.executor().makeQueue(Queue::Core);
         std::vector<int> effects;
         const auto cleanup = qScopeGuard([&] { env.drain(); });
@@ -1141,7 +1140,7 @@ private Q_SLOTS:
     void coreQueuesAreFairAndOutcomeConsumptionIsSeparate()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto second = env.executor().makeQueue(Queue::Core);
         auto third = env.executor().makeQueue(Queue::Core);
         std::vector<int> effects, outcomes;
@@ -1172,7 +1171,7 @@ private Q_SLOTS:
     void rpcCanFinishWhileCoreIsHeldAndShutdownWorkRemainsAvailable()
     {
         using namespace execution;
-        ManualNodeObservations env;
+        ManualScheduler env;
         auto core = env.executor().makeQueue(Queue::Core);
         auto rpc = env.executor().makeQueue(Queue::Rpc);
         auto control = env.executor().makeQueue(Queue::Priority);
@@ -1215,7 +1214,7 @@ private Q_SLOTS:
     void cancelledObservationAndRejectedReadHaveDistinctOutcomes()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         auto second = env.executor().makeQueue(Queue::Core);
         int reads{0}, cancelled_notices{0}, failed_notices{0};
         auto cancelled = std::make_shared<SnapshotQuery<int>>([&] { return ++reads; },
@@ -1247,7 +1246,7 @@ private Q_SLOTS:
     void transportRejectionAndInvalidWorkAdmitNothing()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         int effects{0}, outcomes{0};
         const auto finish = qScopeGuard([&] { env.drain(); });
         const auto submit = [&] {
@@ -1272,7 +1271,7 @@ private Q_SLOTS:
     void executionOutcomeAndObservationAreSeparate()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         int effect{0}, domain{0}, observed{0};
         std::function<void()> callback;
         const auto cleanup = qScopeGuard([&] { env.drain(); });
@@ -1300,7 +1299,7 @@ private Q_SLOTS:
     void rejectionExceptionAndFifo()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         const auto submit = postTask(env.core, env.outcomes);
         int effects{0}, results{0}, failures{0};
         std::vector<int> order;
@@ -1329,7 +1328,7 @@ private Q_SLOTS:
     void completionCanSubmitAnotherOwnedCommand()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         const auto submit = postTask(env.core, env.outcomes);
         int effects{0}, outcomes{0};
         const auto cleanup = qScopeGuard([&] { env.drain(); });
@@ -1345,7 +1344,7 @@ private Q_SLOTS:
     void ownedResultsAreReleasedAfterAccounting()
     {
         using namespace execution;
-        ManualStartupExecution env;
+        ManualScheduler env;
         int released{0};
         const auto cleanup = qScopeGuard([&] { env.drain(); });
         struct Value { int& count; ~Value() { ++count; } };

@@ -7,7 +7,7 @@
 #include <qml/walletrequests.h>
 #include <qml/walletpayments.h>
 #include <qml/walletreceivecallbacks.h>
-#include <test/mocks/manualstartupexecution.h>
+#include <test/mocks/manualscheduler.h>
 #include <test/mocks/mockwallet.h>
 #include <test/qt_test_registry.h>
 
@@ -101,7 +101,7 @@ struct Wallet : StubWallet {
     }
 };
 struct Fixture {
-    ManualStartupExecution commands, cleanup_queue;
+    ManualScheduler commands, cleanup_queue;
     std::shared_ptr<Wallet> wallet{std::make_shared<Wallet>()};
     std::shared_ptr<walletopening::Session> opening;
     std::shared_ptr<interfaces::Wallet> client;
@@ -837,7 +837,7 @@ private Q_SLOTS:
     void historyLoadingYieldsWithItsOriginalOutcomeAndAllData()
     {
         QFETCH(int, count); QFETCH(int, payload); QFETCH(int, maximum);
-        ManualStartupExecution workers;
+        ManualScheduler workers;
         const auto opening = MakeWalletSession(workers.executor(), [] {});
         auto unrelated = workers.executor().makeQueue(Queue::Utility);
         const auto wallet = std::make_shared<Wallet>();
@@ -1183,7 +1183,7 @@ private Q_SLOTS:
     }
     void presentationRetirementYieldsToOtherDomainWork()
     {
-        ManualStartupExecution worker;
+        ManualScheduler worker;
         auto opening = MakeWalletSession(worker.executor(), [] {});
         const auto wallet = std::make_shared<Wallet>();
         auto client = opening->start(wallet).borrower;
@@ -1657,8 +1657,8 @@ private Q_SLOTS:
     }
     void paymentEditorDrainsAcceptedSaveWithSchedulerClosed()
     {
-        ManualStartupExecution ui;
-        ManualStartupExecution worker;
+        ManualScheduler ui;
+        ManualScheduler worker;
         auto opening = MakeWalletSession(worker.executor(), [] {});
         const auto wallet = std::make_shared<Wallet>();
         wallet->stored["1"] = Encode(Entry());
@@ -1717,8 +1717,8 @@ private Q_SLOTS:
     }
     void savedRequestUsesUtilityForCopyAndExportWithSchedulerClosed()
     {
-        ManualStartupExecution ui;
-        ManualStartupExecution worker;
+        ManualScheduler ui;
+        ManualScheduler worker;
         auto opening = MakeWalletSession(worker.executor(), [] {});
         const auto wallet = std::make_shared<Wallet>();
         wallet->stored["1"] = Encode(Entry());
