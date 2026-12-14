@@ -173,6 +173,7 @@ private Q_SLOTS:
         QVERIFY(!f.receive->editor()->canSave());
         // A draft has no saved details to protect, so the paid address
         // reports no public-detail conflict.
+        QCOMPARE(f.receive->editor()->phase(), PaymentRequestEditorModel::Editing);
         QVERIFY(f.receive->editor()->conflicts().isEmpty());
         QVERIFY(!f.receive->editor()->error().message.contains(QStringLiteral("public payment")));
         const auto editor = f.receive->editor()->editorId();

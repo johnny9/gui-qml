@@ -334,8 +334,8 @@ Variants run every scene: `default` (dark, English, 1280x800), `light`, `rtl`
 change appearance through the Display settings; scenes without them have it
 written before the GUI starts. The output holds one folder of screenshots per
 variant, `manifest.json` with every stop's result, image statistics,
-cut-off texts and layout issues, and `index.html`, a contact sheet. CI runs the default variant
-and uploads the report as the `qml-tour` artifact.
+cut-off texts and layout issues, and `index.html`, a contact sheet. Run the
+tour locally on demand rather than as a CI gate.
 
 Screenshots are not compared with saved images: fonts, Qt versions and
 dates change pixels between runs. Compare two reports by eye, or by the

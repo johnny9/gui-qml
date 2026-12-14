@@ -459,7 +459,7 @@ PaymentRequestEditorModel::Phase PaymentRequestEditorModel::phase() const
 {
     if (m_stopped && m_shared->drained.load()) return Closed;
     if (m_pending_save) return Checking;
-    if (m_snapshot && m_snapshot->editor.phase() == persistentedit::Phase::Editing && m_snapshot->source.used && !m_snapshot->erase) {
+    if (m_snapshot && m_snapshot->editor.phase() == persistentedit::Phase::Editing && m_snapshot->source.used && m_snapshot->source.id > 0 && !m_snapshot->erase) {
         for (const auto field : {requestedit::Label, requestedit::Message, requestedit::Amount})
             if (m_snapshot->editor.draft()[field] != m_snapshot->source.values[field]) return Conflict;
     }
