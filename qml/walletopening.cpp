@@ -33,6 +33,21 @@
 #include <utility>
 
 namespace walletopening {
+namespace {
+thread_local const Session* g_active_core_session{nullptr};
+
+class ActiveStrandScope {
+public:
+    explicit ActiveStrandScope(const Session* session)
+        : m_previous(std::exchange(g_active_core_session, session)) {}
+    ~ActiveStrandScope() { g_active_core_session = m_previous; }
+    ActiveStrandScope(const ActiveStrandScope&) = delete;
+    ActiveStrandScope& operator=(const ActiveStrandScope&) = delete;
+private:
+    const Session* m_previous;
+};
+} // namespace
+
 struct Session::Resources {
     std::unique_ptr<interfaces::Wallet> wallet;
     std::shared_ptr<interfaces::Wallet> shared_wallet;
@@ -159,7 +174,7 @@ Session::Start Session::startWith(const std::function<void(Resources&)>& acquire
         m_refresh_pending = true;
         m_started = true;
     }
-    auto client = borrow();
+    auto client = borrowInternal();
     const auto started = read([self](interfaces::Wallet& value) {
         const auto weak = self->weak_from_this();
         auto& handlers = self->m_resources->handlers;
@@ -196,11 +211,35 @@ Session::Start Session::startWith(const std::function<void(Resources&)>& acquire
     return {started, std::move(client)};
 }
 
-std::shared_ptr<interfaces::Wallet> Session::borrow() const
+bool Session::hasNativeWallet() const
+{
+    std::lock_guard lock{m_mutex};
+    return updatesOpen() && m_resources && m_resources->get();
+}
+
+std::shared_ptr<interfaces::Wallet> Session::borrowInternal() const
 {
     std::lock_guard lock{m_mutex};
     if (!updatesOpen() || !m_resources || !m_resources->get()) return {};
     return {m_resources, m_resources->get()};
+}
+
+std::shared_ptr<interfaces::Wallet> Session::borrowForTesting() const
+{
+    return borrowInternal();
+}
+
+bool Session::onCoreStrand() const
+{
+    return g_active_core_session == this;
+}
+
+std::shared_ptr<interfaces::Wallet> Session::strandWallet() const
+{
+    if (!onCoreStrand()) {
+        throw std::logic_error{"Wallet interface access must run on the owning Session's Core strand"};
+    }
+    return borrowInternal();
 }
 
 void Session::close()
@@ -319,6 +358,9 @@ void Session::releaseWork()
 
 interfaces::Wallet& Session::nativeWallet() const
 {
+    if (!onCoreStrand()) {
+        throw std::logic_error{"Wallet interface access must run on the owning Session's Core strand"};
+    }
     std::lock_guard lock{m_mutex};
     auto* wallet = m_resources ? m_resources->get() : nullptr;
     if (!wallet) throw std::logic_error{"The wallet opening has no native wallet"};
@@ -327,9 +369,24 @@ interfaces::Wallet& Session::nativeWallet() const
 
 execution::SubmitResult Session::postCore(std::shared_ptr<execution::Task> packet)
 {
+    if (!packet) return {execution::Rejection::Invalid};
+    struct StrandTask final : execution::Task {
+        std::shared_ptr<const Session> session;
+        std::shared_ptr<execution::Task> inner;
+        StrandTask(std::shared_ptr<const Session> owner, std::shared_ptr<execution::Task> task)
+            : session(std::move(owner)), inner(std::move(task)) {}
+        void execute() override
+        {
+            ActiveStrandScope active{session.get()};
+            inner->execute();
+        }
+        void deliver() override { inner->deliver(); }
+        void notStarted(execution::NotStarted::Cause cause) override { inner->notStarted(cause); }
+    };
     // Reserve Utility delivery before starting Core work. A rejected Core
     // submission releases the reservation with no completed packet.
-    return m_outcome_delivery->post(*m_core_queue, std::move(packet));
+    return m_outcome_delivery->post(*m_core_queue,
+        std::make_shared<StrandTask>(shared_from_this(), std::move(packet)));
 }
 
 execution::SubmitResult Session::planAction(const std::shared_ptr<const Action>& action,

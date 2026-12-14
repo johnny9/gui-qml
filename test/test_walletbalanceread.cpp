@@ -68,7 +68,7 @@ private Q_SLOTS:
         QTRY_VERIFY(metadata_ready->available() > 0);
         const auto update = opening->take();
         QVERIFY(update && update->metadata);
-        auto reader = std::make_shared<walletbalance::Reader>(core, utility, walletbalance::WalletRead(opening),
+        auto reader = std::make_shared<walletbalance::Reader>(opening->statusPost(), walletbalance::WalletRead(opening),
             [state] { ++state->notices; }, closed);
         QCOMPARE(reader->refresh(), execution::Rejection::None);
         QTRY_VERIFY(state->entered.available() > 0);
@@ -101,6 +101,38 @@ private Q_SLOTS:
         const auto result = read();
         QCOMPARE(result.status, Status::Unavailable);
         QVERIFY(!result.snapshot);
+    }
+    void directOffStrandWalletReadThrows()
+    {
+        execution::Executor executor{execution::Executor::Config{}};
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
+        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto closed = std::make_shared<std::atomic_bool>(false);
+        const auto stopped = std::make_shared<std::atomic_bool>(false);
+        const auto opening = std::make_shared<walletopening::Session>(
+            closed, [] {}, walletopening::Session::Preferences{},
+            std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
+            walletopening::Session::Queues{utility, [core](auto done) {
+                core->close();
+                core->whenDrained(std::move(done));
+            }, core, utility});
+        const auto release_on_exit = qScopeGuard([&] {
+            opening->stop(false, [stopped] { stopped->store(true); });
+            QVERIFY(QTest::qWaitFor([&] { return stopped->load(); }, 5000));
+            executor.stopAndJoin();
+        });
+        std::unique_ptr<interfaces::Wallet> wallet = std::make_unique<StubWallet>();
+        std::unique_ptr<interfaces::Handler> unload;
+        QVERIFY(opening->start(wallet, unload));
+
+        auto read = walletbalance::WalletRead(opening);
+        bool threw{false};
+        try {
+            (void)read();
+        } catch (const std::logic_error&) {
+            threw = true;
+        }
+        QVERIFY(threw);
     }
 };
 

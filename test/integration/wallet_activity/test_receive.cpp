@@ -141,7 +141,7 @@ class ReceiveIntegrationTests : public QObject
     std::vector<std::string> storedRequests(WalletModel& wallet)
     {
         const auto opening = wallet.opening();
-        const auto native = opening ? opening->borrow() : nullptr;
+        const auto native = opening ? opening->borrowForTesting() : nullptr;
         if (!native) throw std::runtime_error{"The test wallet is unavailable"};
         return qmltest::Call(m_app, [native](interfaces::Node*) { return native->getAddressReceiveRequests(); });
     }
@@ -556,7 +556,7 @@ private Q_SLOTS:
         auto* wallet = qmltest::CreateWallet(m_app, "busy-receive"); QVERIFY(wallet); auto* receive = wallet->receive(); QVERIFY(receive);
         QTRY_VERIFY(receive->editor() && receive->ensureAddress() && receive->reservation()->available() && receive->editor()->canSave());
         const auto first = receive->reservation()->address(); QVERIFY(!first.isEmpty());
-        const auto native = wallet->opening()->borrow();
+        const auto native = wallet->opening()->borrowForTesting();
         QVERIFY(native);
         auto* core = native->wallet(); QVERIFY(core);
         // While the wallet lock is held, the GUI action must return and the

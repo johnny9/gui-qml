@@ -14,12 +14,14 @@ Reader::Read WalletRead(std::weak_ptr<walletopening::Session> opening)
 {
     return [opening = std::move(opening)] {
         const auto session = opening.lock();
-        const auto handle = session ? session->borrow() : nullptr;
-        if (!handle) return Result{Status::Unavailable, {}};
-        interfaces::WalletBalances balances;
-        uint256 observed_block;
-        if (!handle->tryGetBalances(balances, observed_block)) return Result{Status::Busy, {}};
-        return Result{Status::Ready, Snapshot{balances.balance, observed_block.ToString()}};
+        if (!session) return Result{Status::Unavailable, {}};
+        const auto read = session->readOnStrand([](interfaces::Wallet& wallet) {
+            interfaces::WalletBalances balances;
+            uint256 observed_block;
+            if (!wallet.tryGetBalances(balances, observed_block)) return Result{Status::Busy, {}};
+            return Result{Status::Ready, Snapshot{balances.balance, observed_block.ToString()}};
+        });
+        return read ? *read : Result{Status::Unavailable, {}};
     };
 }
 } // namespace walletbalance

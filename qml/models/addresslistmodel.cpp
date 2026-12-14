@@ -606,15 +606,17 @@ void AddressListModel::rebuild()
     m_query = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const Snapshot>>>(
         [opening = m_opening, previous = m_visible, root = m_root, category = m_category, show_used = m_show_used, unit = m_display_unit] {
             (void)previous; // Retains immutable source roots throughout Native planning.
-            auto wallet = opening->borrow();
-            if (!wallet) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-            auto snapshot = walletopening::DeleteOffGui<Snapshot>(opening, [&] {
-                auto value = std::make_unique<Snapshot>();
-                value->Build(root, collectEntries(*wallet, category, show_used, unit, &value->hidden));
-                return value;
+            auto snapshot = opening->readOnStrand([&](interfaces::Wallet& wallet) {
+                auto value = walletopening::DeleteOffGui<Snapshot>(opening, [&] {
+                    auto built = std::make_unique<Snapshot>();
+                    built->Build(root, collectEntries(wallet, category, show_used, unit, &built->hidden));
+                    return built;
+                });
+                if (!value) throw std::runtime_error("Address list view is unavailable");
+                return std::shared_ptr<const Snapshot>{std::move(value)};
             });
-            if (!snapshot) throw std::runtime_error("Address list view is unavailable");
-            return std::shared_ptr<const Snapshot>{std::move(snapshot)};
+            if (!snapshot) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
+            return std::move(*snapshot);
         }, [post = m_post, observer, generation] {
             post([observer, generation] { if (observer && observer->m_query_generation == generation) observer->publishSnapshot(); });
         }, m_opening->statusPost());

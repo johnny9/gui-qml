@@ -213,29 +213,31 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
         native_query = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const Native>>>(
             [opening = opening, revision = lock_revision, selected_revision = selection_epoch] {
                 const auto observed = revision->load(), observed_selection = selected_revision->load();
-                auto wallet = opening->borrow();
-                if (!wallet) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-                auto value = walletopening::DeleteOffGui<Native>(opening, [&] {
-                    auto result = std::make_unique<Native>(); result->lock_revision = observed; result->selection_revision = observed_selection;
-                    for (const auto& [ancestor, outputs] : wallet->listCoins()) {
-                        for (const auto& [outpoint, output] : outputs) {
-                            if (output.is_spent) continue;
-                            CTxDestination destination;
-                            if (!ExtractDestination(output.txout.scriptPubKey, destination)) destination = ancestor;
-                            std::string label; wallet->getAddress(destination, &label, nullptr);
-                            Coin coin; coin.outpoint = outpoint;
-                            coin.id = QString::fromStdString(outpoint.hash.GetHex()) + ":" + QString::number(outpoint.n);
-                            coin.address = QString::fromStdString(EncodeDestination(destination)); coin.note = QString::fromStdString(label);
-                            coin.amount = output.txout.nValue; coin.amount_text = BitcoinAmount::satsToBtcString(coin.amount);
-                            coin.date = QDateTime::fromSecsSinceEpoch(output.time); coin.locked = wallet->isLockedCoin(outpoint);
-                            result->by_id.emplace(coin.id, result->coins.size()); result->outpoints.insert(outpoint);
-                            result->coins.push_back(std::move(coin));
+                auto value = opening->readOnStrand([&](interfaces::Wallet& wallet) {
+                    auto snapshot = walletopening::DeleteOffGui<Native>(opening, [&] {
+                        auto result = std::make_unique<Native>(); result->lock_revision = observed; result->selection_revision = observed_selection;
+                        for (const auto& [ancestor, outputs] : wallet.listCoins()) {
+                            for (const auto& [outpoint, output] : outputs) {
+                                if (output.is_spent) continue;
+                                CTxDestination destination;
+                                if (!ExtractDestination(output.txout.scriptPubKey, destination)) destination = ancestor;
+                                std::string label; wallet.getAddress(destination, &label, nullptr);
+                                Coin coin; coin.outpoint = outpoint;
+                                coin.id = QString::fromStdString(outpoint.hash.GetHex()) + ":" + QString::number(outpoint.n);
+                                coin.address = QString::fromStdString(EncodeDestination(destination)); coin.note = QString::fromStdString(label);
+                                coin.amount = output.txout.nValue; coin.amount_text = BitcoinAmount::satsToBtcString(coin.amount);
+                                coin.date = QDateTime::fromSecsSinceEpoch(output.time); coin.locked = wallet.isLockedCoin(outpoint);
+                                result->by_id.emplace(coin.id, result->coins.size()); result->outpoints.insert(outpoint);
+                                result->coins.push_back(std::move(coin));
+                            }
                         }
-                    }
-                    return result;
+                        return result;
+                    });
+                    if (!snapshot) throw std::runtime_error{"Coin snapshot cleanup could not be reserved"};
+                    return std::shared_ptr<const Native>{std::move(snapshot)};
                 });
-                if (!value) throw std::runtime_error{"Coin snapshot cleanup could not be reserved"};
-                return std::shared_ptr<const Native>{std::move(value)};
+                if (!value) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
+                return std::move(*value);
             }, [weak] { if (const auto self = weak.lock()) self->consumeNative(); },
             opening->statusPost());
         view_query = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const View>>>(

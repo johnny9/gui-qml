@@ -23,6 +23,8 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -159,9 +161,22 @@ public:
     Start start(Source& source, std::unique_ptr<interfaces::Handler>& unload_handler);
     // Close a transfer that start did not acquire, before requesting stop.
     void cleanupUnclaimed(Source& source, std::unique_ptr<interfaces::Handler>& unload_handler);
-    // A counted public-interface borrower. The final interface and handler
-    // release runs on the cleanup worker.
-    std::shared_ptr<interfaces::Wallet> borrow() const;
+    // Test-only counted borrower for lifetime/cleanup inspection. Production
+    // wallet access must run on this Session's Core strand via read(),
+    // perform(), or readOnStrand().
+    std::shared_ptr<interfaces::Wallet> borrowForTesting() const;
+    bool onCoreStrand() const;
+    // Execute a synchronous wallet read while already running on this
+    // Session's Core strand (for example inside statusPost()). Throws
+    // std::logic_error if invoked off-strand or on another Session's strand.
+    // Returns std::nullopt when the opening is closed or unloaded.
+    template <typename Work>
+    auto readOnStrand(Work&& work) const -> std::optional<std::invoke_result_t<Work, interfaces::Wallet&>>
+    {
+        const auto wallet = strandWallet();
+        if (!wallet) return std::nullopt;
+        return std::forward<Work>(work)(*wallet);
+    }
     Opening identity() const { return m_identity; }
     std::shared_ptr<execution::SerialQueue> coreQueue() const { return m_core_queue; }
     std::shared_ptr<execution::SerialQueue> utilityQueue() const { return m_outcomes; }
@@ -251,7 +266,7 @@ public:
             if (!action) return {execution::Rejection::Closed};
             return perform(action, std::move(work), std::move(done), std::move(failed));
         }
-        if (!borrow()) return {execution::Rejection::Closed};
+        if (!hasNativeWallet()) return {execution::Rejection::Closed};
         return postCore(execution::MakeTask([self = shared_from_this(), work = std::move(work)]() mutable {
             if (self->m_closed->load() || (self->m_shutdown_gate && self->m_shutdown_gate->load())) {
                 throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
@@ -261,6 +276,9 @@ public:
     }
 private:
     struct Resources;
+    bool hasNativeWallet() const;
+    std::shared_ptr<interfaces::Wallet> borrowInternal() const;
+    std::shared_ptr<interfaces::Wallet> strandWallet() const;
     interfaces::Wallet& nativeWallet() const;
     execution::SubmitResult postCore(std::shared_ptr<execution::Task> packet);
     Start startWith(const std::function<void(Resources&)>& acquire);

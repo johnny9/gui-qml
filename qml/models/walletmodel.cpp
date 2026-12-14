@@ -899,31 +899,33 @@ void WalletModel::initializeFeeEstimator()
     m_flow_details->setServices(m_fee_read_services.post, std::move(submit_flow), std::move(hold_flow));
     if (!m_fee_read_services.read) {
         m_fee_read_services.read = [opening = m_opening](const FeeReadInput& input) {
-            FeeReadResult result;
-            const auto wallet = opening ? opening->borrow() : nullptr;
-            if (!wallet) return result;
-            std::vector<wallet::CRecipient> recipients;
-            recipients.reserve(input.recipients.size());
-            for (const auto& recipient : input.recipients) {
-                const auto destination = DecodeDestination(recipient.address);
-                if (!IsValidDestination(destination)) return result;
-                recipients.push_back({destination, recipient.amount, false});
-            }
-            if (recipients.empty()) return result;
-            const auto change_type = input.coin_control.m_change_type.value_or(wallet->getDefaultAddressType());
-            const auto custom_rate = input.custom_rate_per_kvb;
-            for (const unsigned int target : STANDARD_FEE_TARGETS) {
-                QString error;
-                bool estimator_unavailable{false};
-                if (const auto estimate = EstimatePreviewFee(*wallet, recipients, input.coin_control, input.input_mode, change_type, target, input.remainder_index, &error, &estimator_unavailable)) result.estimates.insert(target, *estimate);
-                else {
-                    if (estimator_unavailable) result.estimator_unavailable.insert(target);
-                    result.errors.insert(target, error.isEmpty() ? tr("Fee estimation is unavailable. Choose Custom to enter a rate.") : error);
+            if (!opening) return FeeReadResult{};
+            auto read = opening->readOnStrand([&input](interfaces::Wallet& wallet) {
+                FeeReadResult result;
+                std::vector<wallet::CRecipient> recipients;
+                recipients.reserve(input.recipients.size());
+                for (const auto& recipient : input.recipients) {
+                    const auto destination = DecodeDestination(recipient.address);
+                    if (!IsValidDestination(destination)) return result;
+                    recipients.push_back({destination, recipient.amount, false});
                 }
-            }
-            if (input.custom_fee_enabled && custom_rate) result.custom = EstimateCustomPreviewFee(*wallet, recipients, input.coin_control, input.input_mode, change_type, *custom_rate, input.remainder_index, &result.custom_error);
-            if (result.estimates.isEmpty() && !result.custom) { result.error = feeestimate::Error::Unavailable; result.message = input.custom_fee_enabled ? result.custom_error : result.errors.value(input.coin_control.m_confirm_target.value_or(DEFAULT_STANDARD_FEE_TARGET)); }
-            return result;
+                if (recipients.empty()) return result;
+                const auto change_type = input.coin_control.m_change_type.value_or(wallet.getDefaultAddressType());
+                const auto custom_rate = input.custom_rate_per_kvb;
+                for (const unsigned int target : STANDARD_FEE_TARGETS) {
+                    QString error;
+                    bool estimator_unavailable{false};
+                    if (const auto estimate = EstimatePreviewFee(wallet, recipients, input.coin_control, input.input_mode, change_type, target, input.remainder_index, &error, &estimator_unavailable)) result.estimates.insert(target, *estimate);
+                    else {
+                        if (estimator_unavailable) result.estimator_unavailable.insert(target);
+                        result.errors.insert(target, error.isEmpty() ? tr("Fee estimation is unavailable. Choose Custom to enter a rate.") : error);
+                    }
+                }
+                if (input.custom_fee_enabled && custom_rate) result.custom = EstimateCustomPreviewFee(wallet, recipients, input.coin_control, input.input_mode, change_type, *custom_rate, input.remainder_index, &result.custom_error);
+                if (result.estimates.isEmpty() && !result.custom) { result.error = feeestimate::Error::Unavailable; result.message = input.custom_fee_enabled ? result.custom_error : result.errors.value(input.coin_control.m_confirm_target.value_or(DEFAULT_STANDARD_FEE_TARGET)); }
+                return result;
+            });
+            return read ? std::move(*read) : FeeReadResult{};
         };
     }
     auto policy_post = m_opening ? m_opening->statusPost(execution::Queue::Utility) : nullptr;
@@ -941,8 +943,15 @@ void WalletModel::initializeFeeEstimator()
     auto notify = [post = guithread::ReliablePost(m_fee_read_services.post), fee_observer] {
         post([fee_observer] { if (fee_observer) fee_observer->publishFeeEstimates(); });
     };
-    m_fee_reader = std::make_shared<feeestimate::Reader>(m_services.core,
-        m_opening ? m_services.cleanup : m_services.outcomes, m_fee_read_services.read, std::move(notify));
+    if (m_opening) {
+        m_fee_reader = std::make_shared<feeestimate::Reader>(
+            m_opening->statusPost(execution::Queue::Core),
+            m_opening->statusPost(execution::Queue::Utility),
+            m_fee_read_services.read, std::move(notify));
+    } else {
+        m_fee_reader = std::make_shared<feeestimate::Reader>(
+            m_services.core, m_services.outcomes, m_fee_read_services.read, std::move(notify));
+    }
     connect(m_fees, &FeeSelectionModel::refreshRequested, this, [this] {
         ++m_fee_backend_revision;
         scheduleFeeEstimates();
@@ -1846,30 +1855,32 @@ void WalletModel::requestSendLimits()
                     maximum_id = input->maximum_id;
                     revision = input->revision;
                 }
-                auto wallet = opening->borrow();
-                if (!wallet) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-                if (selected) for (const auto& outpoint : *selected) control.Select(outpoint);
-                ApplySelectedInputsPolicy(control, input_mode);
-                SendLimits limits;
-                wallet::CCoinControl automatic_control;
-                ApplySelectedInputsPolicy(automatic_control, coinselection::InputMode::Automatic);
-                limits.available = wallet->getAvailableBalance(automatic_control);
-                limits.selected = wallet->getAvailableBalance(control);
-                if (draft) limits.gross_remainder = senddraft::GrossRemainder(*draft, maximum_id, limits.selected);
-                limits.dust = node ? node->getDustRelayFee().GetFeePerK() : DUST_RELAY_TX_FEE;
-                limits.minimum_relay = policy.minimum_relay ? std::max<CAmount>(DEFAULT_MIN_RELAY_TX_FEE, policy.minimum_relay()) : DEFAULT_MIN_RELAY_TX_FEE;
-                limits.revision = revision;
-                for (const auto target : CUSTOM_FEE_TARGETS) {
-                    auto target_control = control;
-                    target_control.m_feerate.reset();
-                    target_control.m_confirm_target = target;
-                    limits.target_rates.insert(target, wallet->getMinimumFee(FEE_RATE_BASIS_VBYTES, target_control, nullptr, nullptr));
-                }
-                control.m_feerate.reset();
-                feeestimate::ApplyAutomaticPolicy(*wallet, control);
-                limits.selected_target_rate = control.m_feerate ? control.m_feerate->GetFeePerK()
-                    : wallet->getMinimumFee(FEE_RATE_BASIS_VBYTES, control, nullptr, nullptr);
-                return limits;
+                auto limits = opening->readOnStrand([&](interfaces::Wallet& wallet) {
+                    if (selected) for (const auto& outpoint : *selected) control.Select(outpoint);
+                    ApplySelectedInputsPolicy(control, input_mode);
+                    SendLimits out;
+                    wallet::CCoinControl automatic_control;
+                    ApplySelectedInputsPolicy(automatic_control, coinselection::InputMode::Automatic);
+                    out.available = wallet.getAvailableBalance(automatic_control);
+                    out.selected = wallet.getAvailableBalance(control);
+                    if (draft) out.gross_remainder = senddraft::GrossRemainder(*draft, maximum_id, out.selected);
+                    out.dust = node ? node->getDustRelayFee().GetFeePerK() : DUST_RELAY_TX_FEE;
+                    out.minimum_relay = policy.minimum_relay ? std::max<CAmount>(DEFAULT_MIN_RELAY_TX_FEE, policy.minimum_relay()) : DEFAULT_MIN_RELAY_TX_FEE;
+                    out.revision = revision;
+                    for (const auto target : CUSTOM_FEE_TARGETS) {
+                        auto target_control = control;
+                        target_control.m_feerate.reset();
+                        target_control.m_confirm_target = target;
+                        out.target_rates.insert(target, wallet.getMinimumFee(FEE_RATE_BASIS_VBYTES, target_control, nullptr, nullptr));
+                    }
+                    control.m_feerate.reset();
+                    feeestimate::ApplyAutomaticPolicy(wallet, control);
+                    out.selected_target_rate = control.m_feerate ? control.m_feerate->GetFeePerK()
+                        : wallet.getMinimumFee(FEE_RATE_BASIS_VBYTES, control, nullptr, nullptr);
+                    return out;
+                });
+                if (!limits) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
+                return std::move(*limits);
             }, [post = m_fee_read_services.post, observer] {
                 post([observer] { if (observer) observer->publishSendLimits(); });
             }, m_opening->statusPost());
@@ -3440,9 +3451,11 @@ void WalletModel::requestCurrentFlow()
                 }
                 ReviewFlowResult result; result.revision = revision;
                 try {
-                    auto wallet = opening->borrow();
-                    if (!wallet) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-                    result.flow = psbtwork::CollectReviewFlow(*wallet, transaction, document, proof, recipients, unit, notes);
+                    auto flow = opening->readOnStrand([&](interfaces::Wallet& wallet) {
+                        return psbtwork::CollectReviewFlow(wallet, transaction, document, proof, recipients, unit, notes);
+                    });
+                    if (!flow) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
+                    result.flow = std::move(*flow);
                 } catch (...) {
                     result.flow.clear();
                     result.error = tr("The transaction flow could not be refreshed.");

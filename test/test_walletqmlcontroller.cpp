@@ -665,6 +665,9 @@ private Q_SLOTS:
     void creationUnloadBeforePublicationNeverOffersAPhantomFacade();
     void concurrentLoadSubscriptionDuringCreationDefersPrematurePublication_data();
     void concurrentLoadSubscriptionDuringCreationDefersPrematurePublication();
+    void manualCreationAndImportConvergeInBothArrivalOrders_data();
+    void manualCreationAndImportConvergeInBothArrivalOrders();
+    void backupScreeningUsesManagerWalletNamesWithoutCallingGetWallets();
     void creationEditorOwnsTheOriginalSubmission_data();
     void creationEditorOwnsTheOriginalSubmission();
     void canonicalCatalogIdentityPreservesTheExactNativeRpcNamespace();
@@ -1513,6 +1516,197 @@ void WalletQmlControllerTests::concurrentLoadSubscriptionDuringCreationDefersPre
         QVERIFY(operation->canOpenResult());
         QCOMPARE(inventory.size(), 1);
     }
+}
+
+void WalletQmlControllerTests::manualCreationAndImportConvergeInBothArrivalOrders_data()
+{
+    QTest::addColumn<int>("mode"); // 0 = software create, 1 = watch-only import, 2 = restore
+    QTest::addColumn<bool>("notification_first");
+    QTest::newRow("software-notification-first") << 0 << true;
+    QTest::newRow("software-result-first") << 0 << false;
+    QTest::newRow("watchonly-notification-first") << 1 << true;
+    QTest::newRow("watchonly-result-first") << 1 << false;
+    QTest::newRow("restore-notification-first") << 2 << true;
+    QTest::newRow("restore-result-first") << 2 << false;
+}
+
+void WalletQmlControllerTests::manualCreationAndImportConvergeInBothArrivalOrders()
+{
+    QFETCH(int, mode);
+    QFETCH(bool, notification_first);
+
+    MockNode node;
+    FakeWalletLoader loader;
+    FakeWallet::State state;
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    loader.wallet_dir = temp_dir.filePath("wallets").toStdString();
+    QVERIFY(QDir().mkpath(QString::fromStdString(loader.wallet_dir)));
+    ConfigureExpectedControllerInitialization(node, loader);
+    state.import_fn = [](auto& requests) { return std::vector<wallet::ImportResult>(requests.size()); };
+
+    std::atomic_int destroyed{0};
+    std::atomic_bool destroyed_on_gui{false};
+    ManualControllerGraph graph{node};
+    auto& controller = *graph.controller;
+    controller.initialize();
+    QVERIFY(graph.until([&] { return controller.initialized(); }));
+
+    struct TrackedWallet final : FakeWallet {
+        std::atomic_int& count;
+        std::atomic_bool& gui;
+        std::atomic<int>& lane;
+        TrackedWallet(const std::string& name, State* s, std::atomic_int& c, std::atomic_bool& g, std::atomic<int>& l)
+            : FakeWallet(name, s), count(c), gui(g), lane(l) {}
+        ~TrackedWallet() override {
+            if (lane.load() < 0) gui = true;
+            ++count;
+        }
+    };
+
+    const QString target_name = QStringLiteral("converge");
+    const auto make_pair = [&](const std::string& name, bool watch_only) -> std::unique_ptr<interfaces::Wallet> {
+        auto notified = std::make_unique<TrackedWallet>(name, &state, destroyed, destroyed_on_gui, graph.queue_kind);
+        notified->private_keys_disabled = watch_only;
+        loader.captured_load_wallet_fn(std::move(notified));
+        auto returned = std::make_unique<TrackedWallet>(name, &state, destroyed, destroyed_on_gui, graph.queue_kind);
+        returned->private_keys_disabled = watch_only;
+        return returned;
+    };
+
+    loader.create_wallet_fn = [&](const std::string& name, const SecureString&, uint64_t, std::vector<bilingual_str>&)
+        -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        return make_pair(name, mode == 1);
+    };
+    loader.restore_wallet_fn = [&]() -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        if (!QDir().mkpath(QDir(QString::fromStdString(loader.wallet_dir)).filePath(target_name)) ||
+            !WriteDatabaseHint(QDir(QString::fromStdString(loader.wallet_dir)).filePath(target_name + "/wallet.dat"))) {
+            return util::Error{Untranslated("Failed to stage restored wallet")};
+        }
+        return std::unique_ptr<interfaces::Wallet>{};
+    };
+    loader.load_wallet_fn = [&](const std::string& name, std::vector<bilingual_str>&)
+        -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        return make_pair(name, false);
+    };
+
+    QSignalSpy inserted{controller.openWalletModel(), &QAbstractItemModel::rowsInserted};
+    QSignalSpy inventory{&controller, &WalletController::openWalletsChanged};
+
+    WalletLifecycleOperation* operation{nullptr};
+    if (mode == 2) {
+        const QString backup = temp_dir.filePath("converge.bak");
+        QVERIFY(WriteDatabaseHint(backup));
+        operation = controller.creation()->restorePath(backup);
+    } else {
+        operation = controller.creation()->create(
+            mode == 1 ? WalletCreationModel::WatchOnly : WalletCreationModel::Software,
+            target_name,
+            mode == 1 ? VALID_XPUB : QString{},
+            QString{});
+    }
+    QVERIFY(operation);
+    QVERIFY(operation->accepted());
+
+    // Drive through preflight/inspect until Core actually creates or loads the wallet.
+    const auto core_called = [&] { return mode == 2 ? loader.load_wallet_calls > 0 : loader.create_wallet_calls > 0; };
+    for (int turn = 0; !core_called() && turn < 32; ++turn) {
+        if (!graph.posts.empty()) {
+            auto next = std::move(graph.posts.front());
+            graph.posts.pop_front();
+            next();
+        } else if (graph.wallet_list.hasWork(execution::Queue::Utility)) {
+            QVERIFY(graph.stepShared(execution::Queue::Utility));
+        } else if (graph.wallet_list.hasWork(execution::Queue::Core)) {
+            QVERIFY(graph.stepShared(execution::Queue::Core));
+        } else {
+            QVERIFY(graph.stepShared(execution::Queue::Node));
+        }
+    }
+    QVERIFY(core_called());
+
+    if (mode == 1) {
+        // Watch-only: drive LoadSubscription::scan() before setup if notification_first,
+        // and verify no premature WalletModel is attached before importDescriptors finishes.
+        if (notification_first) {
+            while (graph.workers.hasWork(execution::Queue::Core)) QVERIFY(graph.stepShared(execution::Queue::Core));
+            while (!graph.posts.empty()) {
+                auto next = std::move(graph.posts.front());
+                graph.posts.pop_front();
+                next();
+            }
+            QVERIFY(!controller.walletForName(target_name));
+            QCOMPARE(inserted.size(), 0);
+        }
+    } else if (!notification_first) {
+        // Result-first: drive wallet_list (operation result + publication)
+        // to terminal before LoadSubscription::scan() runs on workers.
+        for (int turn = 0; !operation->terminal() && turn < 32; ++turn) {
+            while (graph.wallet_list.hasWork(execution::Queue::Utility)) QVERIFY(graph.stepShared(execution::Queue::Utility));
+            if (!graph.posts.empty()) {
+                auto next = std::move(graph.posts.front());
+                graph.posts.pop_front();
+                next();
+            }
+        }
+        QVERIFY(operation->terminal());
+    } else {
+        // Notification-first: run LoadSubscription::scan() and all native work,
+        // keeping notification posts ahead of operation result posts.
+        graph.runNative();
+    }
+
+    QVERIFY(graph.until([&] {
+        auto* wallet = controller.walletForName(target_name);
+        return operation->terminal() && !controller.walletLoadInProgress() && wallet && wallet->capabilitiesKnown();
+    }));
+
+    auto* wallet = controller.walletForName(target_name);
+    QVERIFY(wallet);
+    QCOMPARE(operation->phase(), WalletLifecycleOperation::Succeeded);
+    QCOMPARE(operation->resultWallet(), wallet);
+    QVERIFY(operation->canOpenResult());
+    QCOMPARE(controller.openWallets().size(), 1);
+    QCOMPARE(inserted.size(), 1);
+    QCOMPARE(inventory.size(), 1);
+
+    graph.shutdown();
+    QCOMPARE(destroyed.load(), 2);
+    QVERIFY(!destroyed_on_gui.load());
+}
+
+void WalletQmlControllerTests::backupScreeningUsesManagerWalletNamesWithoutCallingGetWallets()
+{
+    MockNode node;
+    FakeWalletLoader loader;
+    FakeWallet::State external_state;
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    loader.wallet_dir = temp_dir.filePath("wallets").toStdString();
+    const QString external_dir = temp_dir.filePath("external-wallet");
+    QVERIFY(QDir().mkpath(QString::fromStdString(loader.wallet_dir)));
+    QVERIFY(QDir().mkpath(external_dir));
+    QVERIFY(WriteDatabaseHint(QDir(external_dir).filePath("wallet.dat")));
+    ConfigureExpectedControllerInitialization(node, loader);
+    loader.get_wallets_fn = [&] {
+        std::vector<std::unique_ptr<interfaces::Wallet>> wallets;
+        wallets.push_back(std::make_unique<FakeWallet>(external_dir.toStdString(), &external_state));
+        return wallets;
+    };
+
+    ManualControllerGraph graph{node};
+    auto& controller = *graph.controller;
+    controller.initialize();
+    QVERIFY(graph.until([&] { return controller.initialized() && controller.walletForName(external_dir); }));
+    QCOMPARE(loader.get_wallets_calls, 1);
+
+    const auto files = controller.m_backup_installs->wallet_files();
+    const std::string expected = QDir(external_dir).filePath("wallet.dat").toStdString();
+    QVERIFY(std::find(files.begin(), files.end(), expected) != files.end());
+    // Must use WalletManager::walletNames(), never calling loader.getWallets() again.
+    QCOMPARE(loader.get_wallets_calls, 1);
+
+    graph.shutdown();
 }
 
 void WalletQmlControllerTests::creationEditorOwnsTheOriginalSubmission_data()
@@ -3070,7 +3264,7 @@ void WalletQmlControllerTests::manualMatchingLoadNotificationAndResult()
     std::shared_ptr<interfaces::Wallet> held;
     if (later_selection == 4) {
         closing = controller.walletForName("standby"); QVERIFY(closing);
-        auto borrow = closing->opening()->borrow(); QVERIFY(borrow);
+        auto borrow = closing->opening()->borrowForTesting(); QVERIFY(borrow);
         held = std::move(borrow);
         controller.closeWallet("standby");
         QVERIFY(graph.until([&] { return !controller.isWalletOpen("standby"); }));
@@ -3456,7 +3650,7 @@ void WalletQmlControllerTests::manualOldOpeningPromptAndOutcomeCannotResolveReop
     controller.requestCloseWallet(original);
     QVERIFY(graph.until([&] { return original->closePrompt() != nullptr; }));
     const QPointer<WalletClosePrompt> old_question{original->closePrompt()};
-    auto held = original_opening->borrow();
+    auto held = original_opening->borrowForTesting();
     QVERIFY(held);
     const auto* native_original = held.get();
     std::optional<bool> original_outcome;
@@ -4041,7 +4235,7 @@ void WalletQmlControllerTests::manualIndependentSelectionsKeepExactRegistryMembe
     QPointer<WalletModel> alpha{controller.walletForName("alpha")};
     auto* beta = controller.walletForName("beta"); QVERIFY(alpha); QVERIFY(beta);
     const auto old_opening = alpha->opening()->identity();
-    auto held = alpha->opening()->borrow(); QVERIFY(held);
+    auto held = alpha->opening()->borrowForTesting(); QVERIFY(held);
     WalletSelectionModel second{controller.m_empty_wallet, [&](auto* wallet) { return controller.rowForWallet(wallet) >= 0; }};
     QVERIFY(second.select(alpha));
     QVERIFY(controller.selectWallet(beta));
@@ -4177,7 +4371,7 @@ void WalletQmlControllerTests::manualResultRetirementDoesNotResolveByName()
     QPointer<WalletModel> result{OpenResult(controller)}; QVERIFY(result);
     const auto identity = result->opening()->identity();
     QVERIFY(OpenCanOpen(controller)); QCOMPARE(controller.selectedWallet(), empty);
-    auto held = result->opening()->borrow(); QVERIFY(held);
+    auto held = result->opening()->borrowForTesting(); QVERIFY(held);
     controller.closeWallet("same");
     QCOMPARE(OpenResult(controller), result.data());
     QVERIFY(!OpenCanOpen(controller)); QVERIFY(!controller.selectWallet(result));

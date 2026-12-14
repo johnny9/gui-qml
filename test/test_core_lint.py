@@ -9,7 +9,82 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+
+
+def check_wallet_single_writer_gate(build_dir: Path) -> int:
+    script = Path(__file__).resolve().parents[1] / "ci/lint/check_wallet_single_writer.py"
+    cases = {
+        "single-writer-clean": (
+            {
+                "qml/models/probe.cpp": (
+                    "// session->borrow() in comment is ignored\n"
+                    "auto value = session->readOnStrand([](interfaces::Wallet& w) { return w.getWalletName(); });\n"
+                ),
+                "qml/walletcontroller.cpp": (
+                    "auto capture = [&] { return node->walletLoader().getWallets(); };\n"
+                ),
+                "qml/walletcreation.cpp": (
+                    "if (cancelled()) wallet.abortRescan();\n"
+                ),
+            },
+            0,
+        ),
+        "single-writer-borrow": (
+            {"qml/models/probe.cpp": "auto w = opening->borrow();\n"},
+            1,
+        ),
+        "single-writer-borrow-for-testing": (
+            {"qml/models/probe.cpp": "auto w = opening->borrowForTesting();\n"},
+            1,
+        ),
+        "single-writer-borrower": (
+            {"qml/models/probe.cpp": "auto w = started.borrower;\n"},
+            1,
+        ),
+        "single-writer-getwallets-outside-controller": (
+            {"qml/models/probe.cpp": "for (auto& w : loader.getWallets()) {}\n"},
+            1,
+        ),
+        "single-writer-extra-getwallets-in-controller": (
+            {
+                "qml/walletcontroller.cpp": (
+                    "auto a = node->walletLoader().getWallets();\n"
+                    "auto b = loader.getWallets();\n"
+                ),
+            },
+            1,
+        ),
+        "single-writer-wallet-ownership": (
+            {"qml/models/probe.cpp": "std::unique_ptr<interfaces::Wallet> w;\n"},
+            1,
+        ),
+        "single-writer-loader-acquire": (
+            {"qml/models/probe.cpp": "auto w = node.walletLoader().loadWallet(\"a\", warnings);\n"},
+            1,
+        ),
+        "single-writer-abort-rescan": (
+            {"qml/models/probe.cpp": "wallet.abortRescan();\n"},
+            1,
+        ),
+    }
+    for name, (files, expected) in cases.items():
+        with tempfile.TemporaryDirectory(prefix="single-writer-lint-", dir=build_dir) as temporary:
+            root = Path(temporary)
+            for rel, text in files.items():
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(script), "--root", str(root)],
+                capture_output=True, text=True, check=False,
+            )
+            if result.returncode != expected:
+                print(f"{name}: expected {expected}, got {result.returncode}\n{result.stdout}{result.stderr}")
+                return 1
+            print(f"Core lint gate: {name} passed", flush=True)
+    return 0
 
 
 def main():
@@ -59,7 +134,7 @@ def main():
                 print(f"{name}: expected {expected}, got {result.returncode}\n{result.stdout}{result.stderr}")
                 return 1
             print(f"Core lint gate: {name} passed", flush=True)
-    return 0
+    return check_wallet_single_writer_gate(args.build_dir)
 
 
 if __name__ == "__main__":

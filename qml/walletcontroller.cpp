@@ -85,9 +85,11 @@ QString NormalizeWalletPath(const QString& path)
     return QFileInfo(normalized).absoluteFilePath();
 }
 
-//! The database file of every wallet in the wallet folder and of every loaded
-//! wallet. A wallet folder holds wallet.dat; a legacy wallet is the file itself.
-std::vector<std::string> WalletDatabaseFiles(interfaces::Node& node)
+//! The database file of every wallet in the wallet folder and of every open
+//! wallet tracked by WalletManager. A wallet folder holds wallet.dat; a legacy
+//! wallet is the file itself.
+std::vector<std::string> WalletDatabaseFiles(interfaces::Node& node,
+                                             const std::shared_ptr<WalletNameList>& open_names)
 {
     auto& loader = node.walletLoader();
     const fs::path directory{fs::PathFromString(loader.getWalletDir())};
@@ -99,7 +101,14 @@ std::vector<std::string> WalletDatabaseFiles(interfaces::Node& node)
         files.push_back(fs::PathToString(fs::is_directory(wallet, error) ? wallet / "wallet.dat" : wallet));
     };
     for (const auto& [name, format] : loader.listWalletDir()) add(name);
-    for (const auto& wallet : loader.getWallets()) add(wallet->getWalletName());
+    if (open_names) {
+        std::set<QString> open;
+        {
+            std::lock_guard lock{open_names->mutex};
+            open = open_names->names;
+        }
+        for (const auto& name : open) add(name.toStdString());
+    }
     return files;
 }
 
@@ -545,8 +554,6 @@ WalletController::WalletController(interfaces::Node& node, walletopening::Sessio
     , m_empty_wallet(new WalletModel(&node, walletServices(/*detached=*/true), this))
     , m_notification_bridge(guithread::MakeGuiObject())
 {
-    // Saves run on workers until shutdown drains them; the node outlives that.
-    m_backup_installs->wallet_files = [node = &m_node] { return WalletDatabaseFiles(*node); };
     m_services.post = guithread::ReliablePost(std::move(m_services.post));
     auto host = std::make_shared<WalletManager::Callbacks>();
     host->owner = this;
@@ -599,6 +606,13 @@ WalletController::WalletController(interfaces::Node& node, walletopening::Sessio
     };
     m_manager = std::make_shared<WalletManager>(std::move(host), WalletManager::Services{
         m_notification_bridge, m_empty_wallet, m_services.post, std::move(shutdown), std::move(off_gui_delete)});
+    // Saves run on workers until shutdown drains them; the node outlives that.
+    // Open wallet names come from WalletManager rather than loader.getWallets().
+    // Keep a weak_ptr so m_backup_installs never holds WalletManager's
+    // off-GUI-deleted OpenWalletListModel::State alive across beginShutdown().
+    m_backup_installs->wallet_files = [node = &m_node, names = std::weak_ptr<WalletNameList>{m_manager->walletNames()}] {
+        return WalletDatabaseFiles(*node, names.lock());
+    };
     if (const auto reserve = m_manager->offGuiDelete()) m_empty_wallet->setPsbtOffGuiDelete(reserve);
     m_selection = new WalletSelectionModel(m_empty_wallet, [this](WalletModel* wallet) { return m_manager->containsExact(wallet); }, this);
     connect(m_selection, &WalletSelectionModel::selectedWalletChanged, this, [this] {

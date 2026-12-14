@@ -4913,7 +4913,8 @@ private Q_SLOTS:
 
         QVERIFY(QTest::qWaitFor([&] {
             fixture.settle();
-            return model->sendRecipientList()->allValid() && !model->sendRecipientList()->currentRecipient()->validationPending() && model->feeEstimatePending();
+            return model->sendRecipientList()->allValid() && !model->sendRecipientList()->currentRecipient()->validationPending() && model->feeEstimatePending() &&
+                fixture.transport.quiescent() && fixture.clock->publicationsIdle();
         }, 3000));
         QCOMPARE(captured, std::vector<CAmount>{50000});
         QCOMPARE(model->estimatedFeeForTarget(6), QString{});

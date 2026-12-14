@@ -1061,7 +1061,7 @@ private Q_SLOTS:
     {
         Fixture fixture;
         fixture.session->dispose();
-        QVERIFY(!fixture.session->available()); QVERIFY(!fixture.session->borrow());
+        QVERIFY(!fixture.session->available()); QVERIFY(!fixture.session->borrowForTesting());
         QVERIFY(!fixture.session->startAction());
         QCOMPARE(fixture.session->read([](auto&) { return 1; }, [](int) {}).rejection, execution::Rejection::Closed);
         QVERIFY(fixture.commands.quiescent()); QVERIFY(fixture.cleanup_queue.quiescent());
@@ -1263,7 +1263,7 @@ private Q_SLOTS:
         QCOMPARE(result->failed, disconnect_fails || remove_fails);
         QCOMPARE(native->disconnects, 1); QCOMPARE(native->removes, 1);
         QVERIFY(cleanup_queue.quiescent()); QVERIFY(commands.quiescent());
-        QVERIFY(!session->borrow());
+        QVERIFY(!session->borrowForTesting());
     }
     void unloadClockSaturationStillFencesTheOriginalOpening()
     {
@@ -1318,7 +1318,7 @@ private Q_SLOTS:
         QVERIFY(!native->unload);
         const auto update = session->take();
         QVERIFY(update && update->phase == Phase::Closed);
-        QVERIFY(!session->borrow());
+        QVERIFY(!session->borrowForTesting());
         QVERIFY(!session->startAction());
         QCOMPARE(session->start(native).submitted.rejection, execution::Rejection::Closed);
         QVERIFY(commands.quiescent());
@@ -1727,7 +1727,7 @@ private Q_SLOTS:
         Fixture f; f.start();
         QCOMPARE(f.session->start(f.wallet).submitted.rejection, execution::Rejection::Invalid);
         QVERIFY(f.session->available());
-        QVERIFY(f.session->borrow());
+        QVERIFY(f.session->borrowForTesting());
     }
     void registrationAndCaptureWaitForCoreAndDomain()
     {
@@ -1897,7 +1897,7 @@ private Q_SLOTS:
     void currentConsentFencesAdmissionAndWaitsForBorrower()
     {
         Fixture f; f.start();
-        auto held = f.session->borrow(); QVERIFY(held);
+        auto held = f.session->borrowForTesting(); QVERIFY(held);
         const auto question = f.question();
         f.session->answerClose(question, true);
         f.commands.drain();
@@ -1905,7 +1905,7 @@ private Q_SLOTS:
         f.session->stop(true, {});
         f.commands.drain();
         QVERIFY(!f.session->acceptAction());
-        QVERIFY(!f.session->borrow());
+        QVERIFY(!f.session->borrowForTesting());
         QVERIFY(!f.cleanup_queue.step(Queue::Utility));
         const auto before_outcome = f.session->take();
         QVERIFY(before_outcome && before_outcome->phase == Phase::Closing);
@@ -1918,7 +1918,7 @@ private Q_SLOTS:
     void rejectedLatePreferenceCannotReopenClosingPublication()
     {
         Fixture f; f.start();
-        auto held = f.session->borrow();
+        auto held = f.session->borrowForTesting();
         f.session->answerClose(f.question(), true); f.commands.drain();
         QVERIFY(!f.session->available());
         QCOMPARE(f.session->setReceivePreference("legacy").rejection, execution::Rejection::Closed);
@@ -2015,6 +2015,69 @@ private Q_SLOTS:
         QVERIFY(update && update->status && update->metadata);
         f.commands.drain();
         QCOMPARE(f.wallet->reads, reads);
+    }
+
+    void readOnStrandEnforcesOwningCoreStrand()
+    {
+        Fixture alpha;
+        alpha.start();
+        Fixture beta;
+        beta.start();
+
+        // Direct off-strand call on the GUI thread must throw.
+        bool gui_threw{false};
+        try {
+            (void)alpha.session->readOnStrand([](interfaces::Wallet& wallet) { return wallet.getWalletName(); });
+        } catch (const std::logic_error&) {
+            gui_threw = true;
+        }
+        QVERIFY(gui_threw);
+
+        // Call on Session's Utility/control lane must throw.
+        bool utility_threw{false};
+        QVERIFY(alpha.session->statusPost(Queue::Utility)(execution::MakeTask(
+            [&] {
+                try {
+                    (void)alpha.session->readOnStrand([](interfaces::Wallet& wallet) { return wallet.getWalletName(); });
+                } catch (const std::logic_error&) {
+                    utility_threw = true;
+                }
+            },
+            [] {}, {})));
+        alpha.commands.drain();
+        QVERIFY(utility_threw);
+
+        // Call on a DIFFERENT Session's Core strand must throw.
+        bool cross_session_threw{false};
+        QVERIFY(beta.session->statusPost(Queue::Core)(execution::MakeTask(
+            [&] {
+                QVERIFY(beta.session->onCoreStrand());
+                QVERIFY(!alpha.session->onCoreStrand());
+                try {
+                    (void)alpha.session->readOnStrand([](interfaces::Wallet& wallet) { return wallet.getWalletName(); });
+                } catch (const std::logic_error&) {
+                    cross_session_threw = true;
+                }
+            },
+            [] {}, {})));
+        beta.commands.drain();
+        QVERIFY(cross_session_threw);
+
+        // Call on Session's own Core strand succeeds, and returns nullopt if closed mid-task.
+        std::optional<std::string> observed;
+        std::optional<std::string> after_dispose{"sentinel"};
+        QVERIFY(alpha.session->statusPost(Queue::Core)(execution::MakeTask(
+            [&] {
+                QVERIFY(alpha.session->onCoreStrand());
+                observed = alpha.session->readOnStrand([](interfaces::Wallet& wallet) { return wallet.getWalletName(); });
+                alpha.session->dispose();
+                after_dispose = alpha.session->readOnStrand([](interfaces::Wallet& wallet) { return wallet.getWalletName(); });
+            },
+            [] {}, {})));
+        alpha.commands.drain();
+        QVERIFY(observed.has_value());
+        QCOMPARE(*observed, std::string{"original"});
+        QVERIFY(!after_dispose.has_value());
     }
 
 };
