@@ -450,15 +450,6 @@ private Q_SLOTS:
     void originalAdmissionIsCountedBeforeQuietClose_data();
     void originalAdmissionIsCountedBeforeQuietClose();
     void manualOriginalActionScopeOwnsLateStagesAndNativeCleanup();
-    void sharedRetirementUsesControlledCleanupAndActualDrain_data() {
-        QTest::addColumn<bool>("fence_first");
-        QTest::addColumn<bool>("shared_executor");
-        QTest::newRow("ordinary-submitted-open") << false << false;
-        QTest::newRow("ordinary-submitted-closed") << true << false;
-        QTest::newRow("shared-submitted-open") << false << true;
-        QTest::newRow("shared-submitted-closed") << true << true;
-    }
-    void sharedRetirementUsesControlledCleanupAndActualDrain();
     void manualInitializationWaitsForNativeSubscriptionAndPublication();
     void manualPollingCachesFactsAndRejectsStaleDeadlines();
     void sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutdown();
@@ -568,13 +559,12 @@ void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose_data()
     QTest::addColumn<int>("kind");
     QTest::newRow("scope-origin") << 0;
     QTest::newRow("ordinary-packet") << 1;
-    QTest::newRow("owned-cleanup-reservation") << 2;
 }
 void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose()
 {
     QFETCH(int, kind);
     using execution::Queue;
-    const Queue queue_kind = kind == 0 ? Queue::Core : kind == 1 ? Queue::Priority : Queue::Utility;
+    const Queue queue_kind = kind == 0 ? Queue::Core : Queue::Priority;
     QSemaphore entered, release;
     std::atomic_bool pause{false};
     ManualNodeObservations env{[&](Queue dispatched) {
@@ -589,7 +579,6 @@ void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose()
     QVERIFY(model.notificationsReady());
 
     const auto original = model.postNative(queue_kind);
-    const auto dispose = model.valueCleanup();
     int effects{0}, outcomes{0};
     bool started{false};
     std::thread producer;
@@ -603,8 +592,7 @@ void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose()
 
     pause = true;
     producer = std::thread([&] {
-        if (kind == 2) started = dispose([&] { ++effects; });
-        else started = bool(original(execution::MakeTask([&] { ++effects; }, [&] { ++outcomes; }, {})));
+        started = bool(original(execution::MakeTask([&] { ++effects; }, [&] { ++outcomes; }, {})));
     });
     QVERIFY(entered.tryAcquire(1, ASYNC_TIMEOUT_MS));
     model.close();
@@ -614,7 +602,7 @@ void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose()
     QCOMPARE(effects, 0);
     QCOMPARE(outcomes, 0);
     // The worker has not received the callback yet, but close already
-    // accounts for the original Core, Priority or cleanup submission.
+    // accounts for the original Core or Priority submission.
     QVERIFY(!model.isDrained());
 
     release.release();
@@ -622,78 +610,7 @@ void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose()
     QVERIFY(started);
     QVERIFY(DrainManualNodeTurns(env));
     QCOMPARE(effects, 1);
-    QCOMPARE(outcomes, kind == 2 ? 0 : 1);
-    QVERIFY(model.isDrained());
-}
-
-void NodeModelTests::sharedRetirementUsesControlledCleanupAndActualDrain()
-{
-    QFETCH(bool, fence_first);
-    QFETCH(bool, shared_executor);
-    using execution::Queue;
-    MockNode node;
-    ConfigureNodeModelDefaults(node);
-    ManualNodeObservations env;
-    testutil::OwnedUiServices owned;
-    NodeModel::Services local_services;
-    local_services.status_executor = &owned.executor;
-    local_services.diagnostics = &owned.ui_services;
-    NodeModel model{node, false, shared_executor ? env.services() : std::move(local_services)};
-    QSemaphore started, release;
-    std::atomic_int disposed{0};
-    std::atomic_bool off_gui{false};
-    const auto* gui = QThread::currentThread();
-    const auto cleanup = qScopeGuard([&] {
-        release.release();
-        if (shared_executor) {
-            model.beginShutdown();
-            QVERIFY(DrainManualNodeTurns(env));
-            QVERIFY(model.isDrained());
-        } else {
-            DrainNodeModel(model);
-        }
-    });
-    if (shared_executor) QVERIFY(DrainManualNodeTurns(env));
-    QTRY_VERIFY_WITH_TIMEOUT(model.notificationsReady(), ASYNC_TIMEOUT_MS);
-
-    if (fence_first) {
-        model.close();
-        QVERIFY(!model.postNative(Queue::Core)(execution::MakeTask([] {}, [] {}, {})));
-    }
-    const auto dispose = model.valueCleanup();
-    QVERIFY(dispose([&] {
-        off_gui = QThread::currentThread() != gui;
-        started.release();
-        if (!shared_executor) release.acquire();
-        ++disposed;
-    }));
-    if (shared_executor) {
-        QVERIFY(env.hasWork(Queue::Utility));
-        QVERIFY(!env.hasWork(Queue::Core));
-        QVERIFY(!env.hasWork(Queue::Priority));
-    } else {
-        QVERIFY(started.tryAcquire(1, ASYNC_TIMEOUT_MS));
-    }
-    QCOMPARE(disposed.load(), 0);
-
-    model.beginShutdown();
-    QVERIFY(!model.isDrained());
-    QCOMPARE(disposed.load(), 0);
-    QVERIFY(!dispose([&] { disposed += 100; }));
-    if (shared_executor) {
-        // The GUI and Core can process their own turns while cleanup is held.
-        while (env.step(Queue::Core) || env.step(Queue::Priority)) {}
-        env.publishAll();
-        QCOMPARE(disposed.load(), 0);
-        QVERIFY(!model.isDrained());
-        QVERIFY(DrainManualNodeTurns(env));
-        QVERIFY(started.tryAcquire());
-    } else {
-        release.release();
-        QTRY_VERIFY_WITH_TIMEOUT(model.isDrained(), ASYNC_TIMEOUT_MS);
-        QVERIFY(off_gui.load());
-    }
-    QCOMPARE(disposed.load(), 1);
+    QCOMPARE(outcomes, 1);
     QVERIFY(model.isDrained());
 }
 

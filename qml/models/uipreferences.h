@@ -5,6 +5,7 @@
 #define BITCOIN_QML_MODELS_UIPREFERENCES_H
 #include <qml/executor.h>
 #include <qml/guithread.h>
+#include <qml/outcomequeue.h>
 #include <qml/settingsnamespace.h>
 #include <qml/preferenceswatch.h>
 #include <QObject>
@@ -63,7 +64,7 @@ private:
     void publish(std::shared_ptr<const Result>,quint64);
     bool attach(AppPreferences*);void notifyViews();void notifyTurn();
     execution::SerialQueue m_effects;
-    std::shared_ptr<execution::SerialQueue> m_outcomes;
+    std::shared_ptr<execution::OutcomeQueue> m_outcomes;
     guithread::Post m_post;
     std::shared_ptr<Native> m_native;
     std::shared_ptr<const Result> m_result;

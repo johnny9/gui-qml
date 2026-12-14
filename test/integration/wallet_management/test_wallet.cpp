@@ -250,10 +250,8 @@ private Q_SLOTS:
         const QString name = QStringLiteral("close-after-work");
         auto* wallet = qmltest::CreateWallet(m_app, name);
         auto* controller = qmltest::Model<WalletController>(m_app, "walletController");
-        auto* node = qmltest::Model<NodeModel>(m_app, "nodeModel");
         QVERIFY(wallet);
         QVERIFY(controller);
-        QVERIFY(node);
         const auto opening = wallet->opening();
         QVERIFY(opening);
         QTRY_VERIFY(!wallet->receiveRequestRefreshPending());
@@ -278,18 +276,19 @@ private Q_SLOTS:
         controller->closeWallet(name);
         const auto reply_promise = std::make_shared<std::promise<bool>>();
         auto loaded = reply_promise->get_future();
-        QVERIFY(node->valueCleanup()([reply_promise, core = &m_app.node(), name = name.toStdString()] {
+        std::thread rpc_probe([reply_promise, core = &m_app.node(), name = name.toStdString()] {
             try {
                 const auto wallets = core->executeRpc("listwallets", UniValue{UniValue::VARR}, "");
                 reply_promise->set_value(std::ranges::any_of(wallets.getValues(), [&name](const auto& value) { return value.get_str() == name; }));
             } catch (...) {
                 reply_promise->set_exception(std::current_exception());
             }
-        }));
-        // This worker has run any previously posted native cleanup. The
-        // closing opening must still exist in Core until its own work settles.
+        });
+        const auto join_probe = qScopeGuard([&] { if (rpc_probe.joinable()) rpc_probe.join(); });
+        // The closing opening must still exist in Core until its own work settles.
         using namespace std::chrono_literals;
         QTRY_VERIFY(loaded.wait_for(0ms) == std::future_status::ready);
+        rpc_probe.join();
         QVERIFY(loaded.get());
         QCOMPARE(stopped.size(), 0);
 

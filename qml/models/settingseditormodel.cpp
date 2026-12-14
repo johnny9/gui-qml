@@ -4,6 +4,8 @@
 #include <qml/models/settingseditormodel.h>
 #include <qml/execution.h>
 #include <qml/guithread.h>
+#include <qml/offguideleter.h>
+#include <qml/outcomequeue.h>
 #include <QCoreApplication>
 #include <QPointer>
 #include <QUuid>
@@ -30,11 +32,14 @@ struct SettingsEditorModel::SharedState {
 struct SettingsEditorModel::State : std::enable_shared_from_this<State> {
     struct Queues {
         Queues(execution::Executor& executor, execution::Queue queue_kind)
-            : core(executor.makeQueue(queue_kind)), utility(executor.makeQueue(execution::Queue::Utility)) {}
-        execution::SerialQueue core, utility;
-        // A refused outcome dispatch falls back on Core. Serialize that
-        // delivery with any new Utility input before touching the state machine.
-        std::recursive_mutex state_core;
+            : core(executor.makeQueue(queue_kind)),
+              utility(std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))),
+              outcomes(std::make_shared<execution::OutcomeQueue>(utility)),
+              deleter(std::make_shared<execution::OffGuiDeleter>(utility)) {}
+        execution::SerialQueue core;
+        const std::shared_ptr<execution::SerialQueue> utility;
+        const std::shared_ptr<execution::OutcomeQueue> outcomes;
+        const std::shared_ptr<execution::OffGuiDeleter> deleter;
     };
 
     State(QString id, Callbacks callbacks, std::shared_ptr<SharedState> shared_state, std::function<void()> notify,
@@ -42,6 +47,20 @@ struct SettingsEditorModel::State : std::enable_shared_from_this<State> {
         : session({id.toStdString(), "effective-settings"}, settingsedit::Editor::Mask{}.set()),
           callbacks(std::move(callbacks)), queues(std::move(worker_queues)),
           notify(std::move(notify)), shared_state(std::move(shared_state)) {}
+
+    ~State()
+    {
+        // The last State reference accounts for the whole accepted save,
+        // including its transfers, even if the editor has been deleted.
+        queues->core.close();
+        queues->core.whenDrained([queues = queues, shared_state = shared_state,
+                                  disposed = callbacks.disposed, notify = notify] {
+            queues->deleter->close({});
+            queues->outcomes->close([shared_state, disposed, notify] {
+                acknowledge(shared_state, disposed, notify);
+            });
+        });
+    }
 
     settingsedit::Session session;
     const Callbacks callbacks;
@@ -66,47 +85,15 @@ struct SettingsEditorModel::State : std::enable_shared_from_this<State> {
         notify();
     }
 
-    static void destroy(State* state)
-    {
-        const auto queues = state->queues;
-        const auto dispose = [state, queues] {
-            const auto shared_state = state->shared_state;
-            const auto disposed = state->callbacks.disposed;
-            const auto notify = state->notify;
-            delete state;
-            // The last State reference accounts for the whole accepted save,
-            // including its transfers, even if the editor has been deleted.
-            queues->core.close();
-            queues->core.whenDrained([queues, shared_state, disposed, notify] {
-                queues->utility.close();
-                queues->utility.whenDrained([shared_state, disposed, notify] {
-                    acknowledge(shared_state, disposed, notify);
-                });
-            });
-        };
-        if (!queues->utility.post(dispose)) dispose();
-    }
-
     template <typename Work, typename Done>
     bool submit(Work work, Done done,
                 std::function<void(std::exception_ptr)> failed, execution::Queue queue_kind)
     {
         auto task = execution::MakeTask(std::move(work), std::move(done), std::move(failed));
         if (queue_kind == execution::Queue::Utility) {
-            return queues->utility.post([queues = queues, task = std::move(task)] {
-                std::lock_guard lock{queues->state_core};
-                task->execute();
-                task->deliver();
-            });
+            return bool(queues->outcomes->postUtility(std::move(task)));
         }
-        return queues->core.post([queues = queues, task = std::move(task)]() mutable {
-            task->execute();
-            const auto deliver = [queues, task = std::move(task)] {
-                std::lock_guard lock{queues->state_core};
-                task->deliver();
-            };
-            if (!queues->utility.post(deliver)) deliver();
-        });
+        return bool(queues->outcomes->post(queues->core, std::move(task)));
     }
 
     bool post(std::function<void(State&)> command, std::function<void(std::exception_ptr)> failed = {})
@@ -214,7 +201,11 @@ SettingsEditorModel::SettingsEditorModel(Callbacks callbacks, QObject* parent)
     };
     if (callbacks.executor) {
         const auto queues = std::make_shared<State::Queues>(*callbacks.executor, callbacks.queue_kind);
-        m_owner = std::shared_ptr<State>{new State{m_id, std::move(callbacks), m_shared, notify, queues}, State::destroy};
+        m_owner = execution::DeleteOffGui<State>(queues->deleter->reserve(), [&] {
+            return std::make_unique<State>(m_id, std::move(callbacks), m_shared, notify, queues);
+        });
+    }
+    if (m_owner) {
         m_state = m_owner;
         refresh();
     } else {

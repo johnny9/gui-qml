@@ -352,6 +352,7 @@ struct RpcConsoleState {
         releaseClosed(); events.clear(); commands.reset();
         const auto workers = {&queues->rpc, &queues->priority, &queues->outcomes};
         const auto remaining = std::make_shared<std::atomic_size_t>(workers.size());
+        outcome_delivery->close({});
         for (auto* worker : workers) {
             worker->close();
             worker->whenDrained([remaining, drain = drain] {
@@ -397,17 +398,11 @@ execution::SubmitResult SubmitConsole(const std::shared_ptr<RpcConsoleState>& sh
     const auto queues = shared_state->queues;
 
     auto packet = execution::MakeTask(std::move(work), std::move(done), std::move(failed));
-    bool accepted;
     if (queue_kind == Queue::Utility) {
-        accepted = queues->outcomes.post([packet = std::move(packet)] {
-            packet->execute();
-            packet->deliver();
-        });
-    } else {
-        auto& worker = queue_kind == Queue::Priority ? queues->priority : queues->rpc;
-        return shared_state->outcome_delivery->post(worker, std::move(packet));
+        return shared_state->outcome_delivery->postUtility(std::move(packet));
     }
-    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    auto& worker = queue_kind == Queue::Priority ? queues->priority : queues->rpc;
+    return shared_state->outcome_delivery->post(worker, std::move(packet));
 }
 } // namespace
 

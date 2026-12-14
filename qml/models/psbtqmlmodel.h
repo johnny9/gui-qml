@@ -15,6 +15,7 @@
 #include <mutex>
 
 namespace psbtdocument { class Store; }
+namespace execution { class OutcomeQueue; }
 namespace interfaces { class Node; }
 
 class PsbtQmlModel : public QObject
@@ -124,6 +125,7 @@ private:
     std::shared_ptr<ActionStatus> m_action_status, m_submission_status;
     std::shared_ptr<walletopening::Session> m_opening;
     psbtfee::Services m_services;
+    std::shared_ptr<execution::OutcomeQueue> m_outcome_delivery;
     interfaces::Node* m_node{nullptr};
     bool m_wallet_expected{false}, m_closed{false};
     std::shared_ptr<Operation> m_active;

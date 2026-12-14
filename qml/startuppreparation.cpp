@@ -3,6 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/startuppreparation.h>
 #include <qml/executor.h>
+#include <qml/offguideleter.h>
+#include <qml/outcomequeue.h>
 
 #include <atomic>
 #include <cassert>
@@ -35,62 +37,77 @@ struct Service::UpdateRecord {
     std::atomic<Phase> phase{Phase::Idle};
 };
 struct Service::State {
-    struct Queues : std::enable_shared_from_this<Queues> {
+    struct Queues {
         explicit Queues(execution::Executor& executor)
             : core(executor.makeQueue(execution::Queue::Core)),
-              utility(std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))) {}
-
-        ~Queues()
-        {
-            core.close();
-            core.whenDrained([utility = utility] { utility->close(); });
-        }
-
-        bool post(Done command)
-        {
-            return utility->post(serialize(std::move(command)));
-        }
-
-        void deliver(Done command)
-        {
-            const auto delivery = serialize(std::move(command));
-            if (!utility->post(delivery)) delivery();
-        }
-
-        template <typename T>
-        std::shared_ptr<T> retain(std::unique_ptr<T> value)
-        {
-            return {value.release(), [queues = shared_from_this()](T* value) mutable {
-                auto owner = std::exchange(queues, {});
-                owner->deliver([value] { delete value; });
-            }};
-        }
+              utility(std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))),
+              outcomes(std::make_shared<execution::OutcomeQueue>(utility)),
+              deleter(std::make_shared<execution::OffGuiDeleter>(utility)) {}
 
         execution::SerialQueue core;
         const std::shared_ptr<execution::SerialQueue> utility;
-
-    private:
-        Done serialize(Done command)
-        {
-            return [self = shared_from_this(), command = std::move(command)] {
-                std::lock_guard lock{self->mutex};
-                command();
-            };
-        }
-
-        std::recursive_mutex mutex;
+        const std::shared_ptr<execution::OutcomeQueue> outcomes;
+        const std::shared_ptr<execution::OffGuiDeleter> deleter;
     };
-    struct Reply {
-        explicit Reply(std::shared_ptr<State> state) : m_state(std::move(state)) {}
-        std::shared_ptr<State> take()
-        {
-            std::lock_guard lock{mutex};
-            return std::exchange(m_state, {});
-        }
-
-    private:
+    struct TransportReply {
+        struct Payload {
+            std::mutex mutex;
+            std::optional<transport::StartResult> result;
+        };
+        std::shared_ptr<Payload> payload{std::make_shared<Payload>()};
         std::mutex mutex;
-        std::shared_ptr<State> m_state;
+        std::shared_ptr<void> delivery;
+
+        void complete(transport::StartResult value)
+        {
+            std::shared_ptr<void> finish;
+            {
+                std::lock_guard lock{mutex};
+                finish = std::exchange(delivery, {});
+            }
+            if (!finish) return;
+            {
+                std::lock_guard lock{payload->mutex};
+                payload->result = std::move(value);
+            }
+        }
+        bool cancel()
+        {
+            std::shared_ptr<void> finish;
+            {
+                std::lock_guard lock{mutex};
+                finish = std::exchange(delivery, {});
+            }
+            return bool(finish);
+        }
+    };
+    struct CloseReply {
+        struct Payload {
+            std::atomic_bool completed{false};
+        };
+        std::shared_ptr<Payload> payload{std::make_shared<Payload>()};
+        std::mutex mutex;
+        std::shared_ptr<void> delivery;
+
+        void complete()
+        {
+            std::shared_ptr<void> finish;
+            {
+                std::lock_guard lock{mutex};
+                finish = std::exchange(delivery, {});
+            }
+            if (!finish) return;
+            payload->completed.store(true);
+        }
+        bool cancel()
+        {
+            std::shared_ptr<void> finish;
+            {
+                std::lock_guard lock{mutex};
+                finish = std::exchange(delivery, {});
+            }
+            return bool(finish);
+        }
     };
     struct Prepared { bool started{false}; std::optional<startup::PreparationOutcome> outcome; };
     const std::shared_ptr<Queues> queues;
@@ -112,21 +129,25 @@ struct Service::State {
         : queues(std::move(queues)), callbacks(std::move(callbacks)), update_record(std::move(update_record)),
           first(std::move(first)), stopped(std::move(stopped)) {}
 
-    void deliver(Done command) { queues->deliver(std::move(command)); }
+    ~State()
+    {
+        queues->core.close();
+        queues->core.whenDrained([queues = queues] {
+            queues->deleter->close({});
+            queues->outcomes->close({});
+        });
+    }
 
     execution::SubmitResult post(Done command)
     {
-        return {queues->post(std::move(command)) ? execution::Rejection::None : execution::Rejection::Transport};
+        return queues->outcomes->postUtility(execution::MakeTask(std::move(command), [] {}, {}));
     }
 
     template <typename Work, typename Complete>
     bool submitCore(Work work, Complete complete, std::function<void(std::exception_ptr)> failed)
     {
-        auto task = execution::MakeTask(std::move(work), std::move(complete), std::move(failed));
-        return queues->core.post([queues = queues, task = std::move(task)]() mutable {
-            task->execute();
-            queues->deliver([task = std::move(task)] { task->deliver(); });
-        });
+        return bool(queues->outcomes->post(
+            queues->core, execution::MakeTask(std::move(work), std::move(complete), std::move(failed))));
     }
 
     void stage(Phase phase) { update_record->phase = phase; }
@@ -173,14 +194,25 @@ struct Service::State {
         if (disposing) return;
         disposing = true;
         stage(Phase::Closing);
-        const auto reply = std::make_shared<Reply>(owner.lock());
+        const auto self = owner.lock();
+        const auto reply = std::make_shared<CloseReply>();
+        reply->delivery = queues->outcomes->reserve([self, payload = reply->payload] {
+            if (payload->completed.load()) self->disposed();
+        });
+        if (!reply->delivery) {
+            if (physicallyClosed()) {
+                disposed();
+                return;
+            }
+            disposing = false;
+            stage(Phase::CloseBlocked);
+            return;
+        }
         try {
-            const auto submitted = callbacks.close_transport([reply] {
-                if (const auto self = reply->take()) self->deliver([self] { self->disposed(); });
-            });
+            const auto submitted = callbacks.close_transport([reply] { reply->complete(); });
             if (submitted) return;
         } catch (...) {}
-        if (!reply->take()) return;
+        if (!reply->cancel()) return;
         // The transport can finish stopping between the first check and
         // registering the callback. Its physical cleanup is sufficient.
         if (physicallyClosed()) {
@@ -270,17 +302,28 @@ struct Service::State {
         }
         if (closing) { cancel(QStringLiteral("Startup was closed before the request was sent.")); return; }
         stage(Phase::StartingTransport);
-        const auto reply = std::make_shared<Reply>(owner.lock());
+        const auto self = owner.lock();
+        const auto reply = std::make_shared<TransportReply>();
+        reply->delivery = queues->outcomes->reserve([self, payload = reply->payload] {
+            std::optional<transport::StartResult> result;
+            {
+                std::lock_guard lock{payload->mutex};
+                result = std::move(payload->result);
+            }
+            if (result) self->transported(std::move(*result));
+        });
+        if (!reply->delivery) {
+            settle(Status::Failed, QStringLiteral("The request could not be sent to the running app."));
+            return;
+        }
         try {
             const auto submitted = callbacks.start_transport(*value.profile, [reply](transport::StartResult result) {
-                if (const auto self = reply->take()) {
-                    self->deliver([self, result = std::move(result)]() mutable { self->transported(std::move(result)); });
-                }
+                reply->complete(std::move(result));
             });
-            if (submitted || !reply->take()) return;
+            if (submitted || !reply->cancel()) return;
             settle(Status::Failed, QStringLiteral("The request could not be sent to the running app."));
         } catch (...) {
-            if (!reply->take()) return;
+            if (!reply->cancel()) return;
             settle(Status::Uncertain, Error(std::current_exception(), QStringLiteral("It is not known whether the request reached the running app.")));
         }
     }
@@ -344,11 +387,15 @@ Service::Service(execution::Executor& executor, Callbacks callbacks)
 {
     CheckCallbacks(callbacks);
     const auto queues = std::make_shared<State::Queues>(executor);
-    auto first = queues->retain(std::make_unique<Result>());
-    auto stopped = queues->retain(std::make_unique<Result>());
-    m_owner = queues->retain(std::make_unique<State>(std::move(callbacks), m_update,
-                                                     std::move(first), std::move(stopped), queues));
-    m_owner->owner = m_owner;
+    m_utility = queues->utility;
+    auto first = execution::DeleteOffGui<Result>(queues->deleter->reserve(), [] { return std::make_unique<Result>(); });
+    auto stopped = execution::DeleteOffGui<Result>(queues->deleter->reserve(), [] { return std::make_unique<Result>(); });
+    if (!first || !stopped) return;
+    m_owner = execution::DeleteOffGui<State>(queues->deleter->reserve(), [&] {
+        return std::make_unique<State>(std::move(callbacks), m_update,
+                                       std::move(first), std::move(stopped), queues);
+    });
+    if (m_owner) m_owner->owner = m_owner;
 }
 
 Service::~Service() = default; // Observer loss does not cancel accepted work or a transferred endpoint.
@@ -399,8 +446,8 @@ execution::SubmitResult Service::retryCleanup()
 }
 void Service::whenDrained(Done done)
 {
-    assert(m_owner && m_owner->queues);
-    m_owner->queues->utility->whenDrained(std::move(done));
+    assert(m_utility);
+    m_utility->whenDrained(std::move(done));
 }
 std::shared_ptr<const Result> Service::result() const
 {

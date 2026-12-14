@@ -290,7 +290,7 @@ bool SerialQueue::post(Callback task)
     return state && state->post(std::move(task));
 }
 
-bool SerialQueue::reserveCleanup()
+bool SerialQueue::reserveSlot()
 {
     const auto state = m_state;
     if (!state) return false;
@@ -300,7 +300,7 @@ bool SerialQueue::reserveCleanup()
     return true;
 }
 
-void SerialQueue::cancelReservedCleanup()
+void SerialQueue::cancelReservation()
 {
     const auto state = m_state;
     std::vector<Callback> ready;
@@ -314,9 +314,9 @@ void SerialQueue::cancelReservedCleanup()
     state->notify(std::move(ready));
 }
 
-bool SerialQueue::postReservedCleanup(Callback cleanup)
+bool SerialQueue::postReserved(Callback task)
 {
-    return m_state->post(std::move(cleanup), true);
+    return m_state->post(std::move(task), true);
 }
 
 void SerialQueue::close()

@@ -8,6 +8,7 @@
 #include <qml/guithread.h>
 #include <qml/psbtdocument.h>
 #include <qml/offguideleter.h>
+#include <qml/outcomequeue.h>
 #include <limits>
 #include <QClipboard>
 #include <QGuiApplication>
@@ -22,17 +23,6 @@ std::shared_ptr<T> RetainValue(const psbtfee::Services& services, const std::sha
     if (opening) return walletopening::DeleteOffGui<T>(opening, std::move(make));
     if (!services.off_gui_delete) return {};
     return execution::DeleteOffGui<T>(services.off_gui_delete, std::move(make));
-}
-
-execution::SubmitResult PostTask(execution::SerialQueue& queue, std::shared_ptr<execution::Task> task,
-                                 std::shared_ptr<execution::SerialQueue> outcomes = {})
-{
-    const bool accepted = queue.post([task = std::move(task), outcomes = std::move(outcomes)]() mutable {
-        task->execute();
-        const auto deliver = [task] { task->deliver(); };
-        if (!outcomes || !outcomes->post(deliver)) deliver();
-    });
-    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 
 psbtwork::Result ReadForInspection(psbtwork::Request& request)
@@ -115,6 +105,7 @@ void PsbtQmlModel::setFeeServices(psbtfee::Services services)
     closeDocumentOwner();
     m_services = std::move(services);
     m_services.post=guithread::ReliablePost(std::move(m_services.post));
+    m_outcome_delivery = m_services.utility ? std::make_shared<execution::OutcomeQueue>(m_services.utility) : nullptr;
 }
 void PsbtQmlModel::ensureServices()
 {
@@ -246,8 +237,10 @@ void PsbtQmlModel::ensureSummaryQuery()
         submit = [opening = m_opening](auto task) {
             return opening->postDomainTask(std::move(task), execution::WorkClass::Read);
         };
-    } else if (m_services.utility) {
-        submit = [utility = m_services.utility](auto task) { return PostTask(*utility, std::move(task), utility); };
+    } else if (m_services.utility && m_outcome_delivery) {
+        submit = [utility = m_services.utility, outcomes = m_outcome_delivery](auto task) {
+            return outcomes->post(*utility, std::move(task));
+        };
     } else {
         return;
     }
@@ -460,24 +453,24 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
             }, std::move(analyzed), std::move(failed));
         });
         else started = {execution::Rejection::Closed};
-    } else if (m_services.core && m_services.utility) {
-        started = operation->startWith([core = m_services.core, utility = m_services.utility, input, context, consume](auto done, auto failed) {
+    } else if (m_services.core && m_services.utility && m_outcome_delivery) {
+        started = operation->startWith([core = m_services.core, utility = m_services.utility, outcomes = m_outcome_delivery, input, context, consume](auto done, auto failed) {
             auto analyzed = consume(std::move(done), failed);
             auto work = [input, context] { return psbtwork::Execute(nullptr, std::move(*input), context); };
             if (input->kind == psbtwork::Kind::Clipboard) {
-                return PostTask(*utility, execution::MakeTask(std::move(work), std::move(analyzed), std::move(failed)));
+                return outcomes->post(*utility, execution::MakeTask(std::move(work), std::move(analyzed), std::move(failed)));
             }
             if (input->kind != psbtwork::Kind::Load) {
-                return PostTask(*core, execution::MakeTask(std::move(work), std::move(analyzed), std::move(failed)), utility);
+                return outcomes->post(*core, execution::MakeTask(std::move(work), std::move(analyzed), std::move(failed)));
             }
-            const bool accepted = utility->post([core, utility, input, work = std::move(work), analyzed = std::move(analyzed), failed]() mutable {
+            const bool accepted = utility->post([core, outcomes, input, work = std::move(work), analyzed = std::move(analyzed), failed]() mutable {
                 auto result = ReadForInspection(*input);
                 if (!result.error.isEmpty()) {
                     analyzed(std::move(result));
                     return;
                 }
                 try {
-                    if (PostTask(*core, execution::MakeTask(std::move(work), std::move(analyzed), failed), utility)) return;
+                    if (outcomes->post(*core, execution::MakeTask(std::move(work), std::move(analyzed), failed))) return;
                     failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
                 } catch (...) {
                     failed(std::current_exception());

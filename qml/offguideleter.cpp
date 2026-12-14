@@ -23,7 +23,7 @@ struct OffGuiDeleter::Hold {
     {
         if (!owner) return;
         owner->enqueueDeletion();
-        if (!owner->m_queue->postReservedCleanup([owner = owner, on_delete = std::move(on_delete)]() mutable {
+        if (!owner->m_queue->postReserved([owner = owner, on_delete = std::move(on_delete)]() mutable {
             try { on_delete(); } catch (...) {}
             on_delete = {};
             owner->finishDeletion();
@@ -36,7 +36,7 @@ std::shared_ptr<void> OffGuiDeleter::hold(std::function<void()> on_delete)
     auto guard = std::make_shared<Hold>();
     guard->on_delete = std::move(on_delete);
     std::lock_guard lock{m_mutex};
-    if (m_closed || !m_queue->reserveCleanup()) return {};
+    if (m_closed || !m_queue->reserveSlot()) return {};
     guard->owner = shared_from_this();
     ++m_held;
     return guard;

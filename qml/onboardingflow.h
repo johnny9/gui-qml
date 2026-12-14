@@ -96,6 +96,9 @@ private:
     struct State;
     std::weak_ptr<State> m_state;
     std::shared_ptr<State> m_owner;
+    std::shared_ptr<void> m_close_delivery;
+    Publish m_closed_publish;
+    std::function<void()> m_closed_drained;
 };
 } // namespace onboarding
 #endif // BITCOIN_QML_ONBOARDINGFLOW_H

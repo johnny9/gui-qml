@@ -21,7 +21,7 @@
 
 class WalletModel;
 namespace interfaces { class Node; }
-namespace execution { class SerialQueue; }
+namespace execution { class OutcomeQueue; class SerialQueue; }
 
 /** The app's wallet names and files: display names for open wallets, the
  * home folder for file dialogs, and showing a wallet's file location. It
@@ -92,6 +92,7 @@ private:
     execution::SnapshotQuery<std::shared_ptr<const Aliases>>::Post utilityPost() const;
 
     Services m_services;
+    std::shared_ptr<execution::OutcomeQueue> m_outcome_delivery;
     bool m_closed{false};
     QString m_home_path;
     std::shared_ptr<execution::SnapshotQuery<std::shared_ptr<const Aliases>>> m_query;

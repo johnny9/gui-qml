@@ -6,16 +6,10 @@
 #define BITCOIN_QML_EXECUTION_H
 
 #include <cstdint>
-#include <deque>
 #include <exception>
 #include <functional>
-#include <map>
 #include <memory>
-#include <limits>
-#include <list>
-#include <mutex>
 #include <optional>
-#include <set>
 #include <type_traits>
 #include <utility>
 #include <variant>

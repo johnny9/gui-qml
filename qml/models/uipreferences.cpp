@@ -96,7 +96,8 @@ UiPreferencesStore::UiPreferencesStore(execution::Executor* executor, execution:
     : QObject(parent),
       m_effects(executor ? executor->makeQueue(queue_kind)
                          : throw std::invalid_argument("UI preferences require the shared application executor")),
-      m_outcomes(std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility))),
+      m_outcomes(std::make_shared<execution::OutcomeQueue>(
+          std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility)))),
       m_post(guithread::ReliablePost(std::move(post))),
       m_native(std::make_shared<Native>(Native{std::move(id), {}, 0}))
 {
@@ -184,7 +185,8 @@ bool UiPreferencesStore::submit(quint64 operation_id, std::function<void(Result&
     const auto mark_failed = [write_status] {
         if (write_status && write_status->load() == Pending) *write_status = Failed;
     };
-    if (m_effects.post([outcomes = m_outcomes, effect = std::move(effect), deliver, mark_failed] {
+    auto task = execution::MakeTask(
+        [effect = std::move(effect), mark_failed]() mutable {
             std::shared_ptr<const Result> result;
             try {
                 auto output = std::make_shared<Result>();
@@ -193,8 +195,10 @@ bool UiPreferencesStore::submit(quint64 operation_id, std::function<void(Result&
             } catch (...) {
                 mark_failed();
             }
-            if (!outcomes->post([deliver, result] { deliver(result); })) deliver(std::move(result));
-        })) return true;
+            return result;
+        },
+        deliver, {});
+    if (m_outcomes->post(m_effects, std::move(task))) return true;
 
     mark_failed();
     if (observer && !m_closed) {
@@ -230,7 +234,7 @@ void UiPreferencesStore::close()
     m_closed = true;
     m_pending = 0;
     m_effects.close();
-    m_effects.whenDrained([outcomes = m_outcomes] { outcomes->close(); });
+    m_effects.whenDrained([outcomes = m_outcomes] { outcomes->close({}); });
     m_result.reset();
     m_native.reset();
 }

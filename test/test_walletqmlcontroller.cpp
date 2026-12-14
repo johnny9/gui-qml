@@ -6709,6 +6709,7 @@ void WalletQmlControllerTests::walletDisplayNameWriteSettlesAfterExecutorStop()
     QVERIFY(graph.names.setDisplayName(name, QStringLiteral("Savings")));
     graph.executor.stopAndJoin();
     QVERIFY(graph.step(graph.utility));
+    QVERIFY(graph.step(graph.utility));
     QVERIFY(graph.names.nameWriteSucceeded());
     QVERIFY(graph.names.nameWritePending());
     QVERIFY(graph.step(graph.gui));

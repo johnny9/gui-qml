@@ -7,6 +7,7 @@
 #include <qml/execution.h>
 #include <qml/guithread.h>
 #include <qml/offguideleter.h>
+#include <qml/outcomequeue.h>
 
 #include <logging.h>
 #include <util/threadnames.h>
@@ -134,8 +135,9 @@ struct DebugLogModel::SharedState {
             : reads(executor.makeQueue(execution::Queue::Utility)), outcomes(executor.makeQueue(execution::Queue::Utility)) {}
         execution::SerialQueue reads, outcomes;
     };
-    explicit SharedState(std::shared_ptr<DrainState> value, std::shared_ptr<Queues> worker_queues)
-        : drain(std::move(value)), queues(std::move(worker_queues)) {}
+    explicit SharedState(std::shared_ptr<DrainState> value, std::shared_ptr<Queues> worker_queues,
+                         std::shared_ptr<execution::OutcomeQueue> delivery)
+        : drain(std::move(value)), queues(std::move(worker_queues)), outcome_delivery(std::move(delivery)) {}
     ~SharedState() {
         // Final cleanup owns the remaining payloads, including values
         // whose eager cleanup was refused.
@@ -143,10 +145,11 @@ struct DebugLogModel::SharedState {
         drain->disposed = true;
         try { drain->notify(); } catch (...) {}
         queues->reads.close();
-        queues->outcomes.close();
+        outcome_delivery->close({});
     }
     std::shared_ptr<DrainState> drain;
     const std::shared_ptr<Queues> queues;
+    const std::shared_ptr<execution::OutcomeQueue> outcome_delivery;
     std::mutex mutex;
     std::shared_ptr<Update> update;
     std::vector<std::shared_ptr<const void>> disposed;
@@ -183,11 +186,12 @@ DebugLogModel::DebugLogModel(const fs::path& path, bool log_to_file, execution::
       m_drain_state(std::make_shared<DrainState>())
 {
     auto queues = std::make_shared<SharedState::Queues>(executor);
-    auto deleter = std::make_shared<execution::OffGuiDeleter>(
-        std::shared_ptr<execution::SerialQueue>{queues, &queues->outcomes});
+    auto outcomes = std::shared_ptr<execution::SerialQueue>{queues, &queues->outcomes};
+    auto deleter = std::make_shared<execution::OffGuiDeleter>(outcomes);
+    auto delivery = std::make_shared<execution::OutcomeQueue>(std::move(outcomes));
     m_shared = execution::DeleteOffGui<SharedState>(
         deleter->reserve(),
-        [&] { return std::make_unique<SharedState>(m_drain_state, queues); });
+        [&] { return std::make_unique<SharedState>(m_drain_state, queues, std::move(delivery)); });
     if (m_shared) m_state = std::make_shared<State>();
     const QPointer<DebugLogModel> observer{this};
     m_drain_state->notify = [observer, post = guithread::ReliablePost(std::move(post))] {
@@ -409,11 +413,7 @@ void DebugLogModel::requestUpdate(bool read_file, bool full_load, bool force_res
     };
     const auto queues = shared_state->queues;
     auto packet = execution::MakeTask(read_log, completed, on_failure);
-    const bool submitted = queues->reads.post([queues, packet = std::move(packet)] {
-        packet->execute();
-        const auto deliver = [packet] { packet->deliver(); };
-        if (!queues->outcomes.post(deliver)) deliver();
-    });
+    const bool submitted = bool(shared_state->outcome_delivery->post(queues->reads, std::move(packet)));
     if (!owns()) return;
     if (!submitted) {
         m_read_in_flight = false;

@@ -30,9 +30,9 @@ private:
     friend class Executor;
     friend class OffGuiDeleter;
     friend class OutcomeQueue;
-    bool reserveCleanup();
-    void cancelReservedCleanup();
-    bool postReservedCleanup(std::function<void()> cleanup);
+    bool reserveSlot();
+    void cancelReservation();
+    bool postReserved(std::function<void()> task);
     struct State;
     explicit SerialQueue(std::shared_ptr<State> state);
     std::shared_ptr<State> m_state;

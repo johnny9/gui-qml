@@ -6,6 +6,7 @@
 
 #include <qml/executor.h>
 #include <qml/models/walletmodel.h>
+#include <qml/outcomequeue.h>
 #include <qml/walletidentity.h>
 
 #include <interfaces/node.h>
@@ -19,7 +20,9 @@
 #include <QSettings>
 
 WalletNamesController::WalletNamesController(Services services, QObject* parent)
-    : QObject(parent), m_services(std::move(services)), m_home_path(qEnvironmentVariable("HOME")),
+    : QObject(parent), m_services(std::move(services)),
+      m_outcome_delivery(m_services.outcomes ? std::make_shared<execution::OutcomeQueue>(m_services.outcomes) : nullptr),
+      m_home_path(qEnvironmentVariable("HOME")),
       m_open_local_path([](const QString& path) { return QDesktopServices::openUrl(QUrl::fromLocalFile(path)); })
 {
 }
@@ -198,20 +201,14 @@ void WalletNamesController::close()
     m_write.reset(); m_write_pending = false;
     m_location.reset(); m_location_pending = false;
     m_services.utility->close();
-    m_services.utility->whenDrained([outcomes = m_services.outcomes] { outcomes->close(); });
+    m_services.utility->whenDrained([outcomes = m_outcome_delivery] { if (outcomes) outcomes->close({}); });
 }
 
 execution::SnapshotQuery<std::shared_ptr<const WalletNamesController::Aliases>>::Post WalletNamesController::utilityPost() const
 {
-    return [utility = m_services.utility, outcomes = m_services.outcomes](std::shared_ptr<execution::Task> task) {
-        const bool accepted = utility->post([outcomes, task = std::move(task)]() mutable {
-            task->execute();
-            auto deliver = [task = std::move(task)] { task->deliver(); };
-            // Both queues use the same Utility worker. Finish an accepted task
-            // here if shutdown has closed the outcome queue.
-            if (!outcomes->post(deliver)) deliver();
-        });
-        return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    return [utility = m_services.utility, outcomes = m_outcome_delivery](std::shared_ptr<execution::Task> task) {
+        if (!utility || !outcomes) return execution::SubmitResult{execution::Rejection::Closed};
+        return outcomes->post(*utility, std::move(task));
     };
 }
 

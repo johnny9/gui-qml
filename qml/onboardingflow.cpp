@@ -3,6 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/onboardingflow.h>
 #include <qml/executor.h>
+#include <qml/offguideleter.h>
+#include <qml/outcomequeue.h>
 
 #include <limits>
 #include <exception>
@@ -119,36 +121,56 @@ void Flow::queryUnavailable(QString error)
 struct Service::State {
     struct Queues {
         explicit Queues(execution::Executor& executor)
-            : core(executor.makeQueue(execution::Queue::Core)), utility(executor.makeQueue(execution::Queue::Utility)) {}
-        execution::SerialQueue core, utility;
-        std::recursive_mutex state_core;
-
-        void deliver(std::function<void()> callback)
-        {
-            if (!utility.post(callback)) callback();
-        }
+            : core(executor.makeQueue(execution::Queue::Core)),
+              utility(std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))),
+              outcomes(std::make_shared<execution::OutcomeQueue>(utility)),
+              deleter(std::make_shared<execution::OffGuiDeleter>(utility)) {}
+        execution::SerialQueue core;
+        const std::shared_ptr<execution::SerialQueue> utility;
+        const std::shared_ptr<execution::OutcomeQueue> outcomes;
+        const std::shared_ptr<execution::OffGuiDeleter> deleter;
     };
 
     struct PreparationReply {
         using Value = std::shared_ptr<const startup::preparation::Result>;
-        using Complete = std::function<void(Value, std::exception_ptr)>;
+        struct Payload {
+            std::mutex mutex;
+            Value result;
+            std::exception_ptr failure;
+        };
+        std::shared_ptr<Payload> payload{std::make_shared<Payload>()};
         std::mutex mutex;
-        Complete complete;
-        Complete take() {
-            std::lock_guard lock{mutex};
-            return std::exchange(complete, {});
+        std::shared_ptr<void> delivery;
+
+        void settle(Value value, std::exception_ptr error)
+        {
+            std::shared_ptr<void> finish;
+            {
+                std::lock_guard lock{mutex};
+                finish = std::exchange(delivery, {});
+            }
+            if (!finish) return;
+            {
+                std::lock_guard lock{payload->mutex};
+                payload->result = std::move(value);
+                payload->failure = std::move(error);
+            }
         }
-        void accept(Value value) {
-            if (auto callback = take()) callback(std::move(value), {});
-        }
-        void reject(std::exception_ptr error) {
-            if (auto callback = take()) callback({}, std::move(error));
-        }
+        void accept(Value value) { settle(std::move(value), {}); }
+        void reject(std::exception_ptr error) { settle({}, std::move(error)); }
     };
     std::function<void()> drained;
     std::weak_ptr<State> owner;
     State(Publish publish, std::function<void()> drained, std::shared_ptr<Queues> queues)
         : drained(std::move(drained)), publish(std::move(publish)), queues(std::move(queues)) {}
+    ~State()
+    {
+        queues->core.close();
+        queues->core.whenDrained([queues = queues, drained = std::move(drained)] {
+            queues->deleter->close({});
+            queues->outcomes->close(drained);
+        });
+    }
     const Publish publish;
     const std::shared_ptr<Queues> queues;
     Flow flow;
@@ -171,43 +193,18 @@ struct Service::State {
             preparation_finished,flow.preparationUnknown(),flow.result().uncertain,flow.error(),
             preparation_status});
     }
-    static void destroy(State* state)
-    {
-        const auto queues = state->queues;
-        queues->deliver([state, queues] {
-            auto drained = std::move(state->drained);
-            delete state;
-            queues->core.close();
-            queues->core.whenDrained([queues, drained = std::move(drained)] {
-                queues->utility.close();
-                queues->utility.whenDrained(drained);
-            });
-        });
-    }
 
     template <typename Work, typename Done>
     bool submitCore(Work work, Done done, std::function<void(std::exception_ptr)> failed)
     {
-        auto task = execution::MakeTask(std::move(work), std::move(done), std::move(failed));
-        return queues->core.post([queues = queues, task = std::move(task)]() mutable {
-            task->execute();
-            queues->deliver([queues, task = std::move(task)] {
-                // Serialize fallback delivery with new Utility work.
-                std::lock_guard lock{queues->state_core};
-                task->deliver();
-            });
-        });
+        return bool(queues->outcomes->post(
+            queues->core, execution::MakeTask(std::move(work), std::move(done), std::move(failed))));
     }
 
     bool post(std::function<void(State&)> command)
     {
-        auto task = execution::MakeTask(
-            [self = owner.lock(), command = std::move(command)] { command(*self); }, [] {}, {});
-        return queues->utility.post([queues = queues, task = std::move(task)] {
-            std::lock_guard lock{queues->state_core};
-            task->execute();
-            task->deliver();
-        });
+        return bool(queues->outcomes->postUtility(execution::MakeTask(
+            [self = owner.lock(), command = std::move(command)] { command(*self); }, [] {}, {})));
     }
     void check(Checks value, std::function<QString()> validate) {
         if (disposed || flow.pending() || flow.result().replacement_written || flow.result().uncertain) return;
@@ -395,13 +392,21 @@ struct Service::State {
         }
         const auto self = owner.lock();
         auto reply = std::make_shared<PreparationReply>();
-        reply->complete = [self](auto result, std::exception_ptr failure) {
-            const auto& queues = self->queues;
-            queues->deliver([self, queues, result = std::move(result), failure] {
-                std::lock_guard lock{queues->state_core};
-                self->completePreparation(result, failure);
-            });
-        };
+        reply->delivery = queues->outcomes->reserve([self, payload = reply->payload] {
+            PreparationReply::Value result;
+            std::exception_ptr failure;
+            {
+                std::lock_guard lock{payload->mutex};
+                result = std::move(payload->result);
+                failure = std::move(payload->failure);
+            }
+            self->completePreparation(std::move(result), std::move(failure));
+        });
+        if (!reply->delivery) {
+            requestPreparationClose(preparation);
+            completePreparation({}, std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
+            return;
+        }
         active_preparation = std::move(preparation);
         startPreparation(reply);
         notify();
@@ -416,9 +421,17 @@ struct Service::State {
 Service::Service(execution::Executor& executor, Publish publish, std::function<void()> drained)
 {
     auto queues = std::make_shared<State::Queues>(executor);
-    m_owner = std::shared_ptr<State>{new State{std::move(publish), std::move(drained), std::move(queues)}, State::destroy};
-    m_state = m_owner;
-    m_owner->owner = m_owner;
+    m_owner = execution::DeleteOffGui<State>(queues->deleter->reserve(), [&] {
+        return std::make_unique<State>(publish, drained, queues);
+    });
+    if (m_owner) {
+        m_state = m_owner;
+        m_owner->owner = m_owner;
+        m_close_delivery = queues->outcomes->reserve([state = m_owner] { state->dispose(); });
+    } else {
+        m_closed_publish = std::move(publish);
+        m_closed_drained = std::move(drained);
+    }
 }
 Service::~Service() { close(); }
 bool Service::check(Checks checks, std::function<QString()> validate)
@@ -471,13 +484,14 @@ bool Service::prepareAsync(AsyncPreparation preparation)
 }
 void Service::close()
 {
-    const auto state = m_state.lock();
     m_state.reset();
+    m_close_delivery.reset();
     m_owner.reset();
-    if (!state) return;
-    if (!state->post([](State& state) { state.dispose(); })) {
-        std::lock_guard lock{state->queues->state_core};
-        state->dispose();
+    if (auto publish = std::exchange(m_closed_publish, {})) {
+        Snapshot closed;
+        closed.phase = Phase::Closed;
+        publish(std::move(closed));
     }
+    if (auto drained = std::exchange(m_closed_drained, {})) drained();
 }
 } // namespace onboarding

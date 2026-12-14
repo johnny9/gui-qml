@@ -23,7 +23,7 @@ struct OutcomeQueue::Delivery {
     ~Delivery()
     {
         if (!owner) return;
-        if (!owner->m_queue->postReservedCleanup([owner = owner, deliver = std::move(deliver)]() mutable {
+        if (!owner->m_queue->postReserved([owner = owner, deliver = std::move(deliver)]() mutable {
             try { deliver(); } catch (...) {}
             deliver = {};
             owner->release();
@@ -36,7 +36,7 @@ std::shared_ptr<void> OutcomeQueue::reserve(std::function<void()> deliver)
     auto delivery = std::make_shared<Delivery>();
     delivery->deliver = std::move(deliver);
     std::lock_guard lock{m_mutex};
-    if (m_closed || !m_queue->reserveCleanup()) return {};
+    if (m_closed || !m_queue->reserveSlot()) return {};
     delivery->owner = shared_from_this();
     ++m_in_flight;
     return delivery;
@@ -58,7 +58,7 @@ SubmitResult OutcomeQueue::post(SerialQueue& worker, std::shared_ptr<Task> task)
         // Worker never ran. Consume the unused reservation even if the
         // dispatcher also refuses Utility work.
         delivery->owner.reset();
-        m_queue->cancelReservedCleanup();
+        m_queue->cancelReservation();
         release();
         return {Rejection::Transport};
     }

@@ -59,7 +59,7 @@ private:
     bool m_started{false};
     std::optional<Result> m_result;
 };
-/** A coalesced status check with Core work and Domain outcome ownership.
+/** A coalesced status check with Core work and Utility outcome ownership.
  * Notify only enqueues a UI turn. A failed read retains the last
  * successful snapshot in the model; it never masquerades as an empty read.
  * Requests arriving during a read cause one follow-up, without an idle loop.

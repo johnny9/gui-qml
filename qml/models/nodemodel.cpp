@@ -8,6 +8,7 @@
 #include <qml/localeformat.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
+#include <qml/outcomequeue.h>
 #include <qml/models/settings_keys.h>
 #include <qml/settingsnamespace.h>
 
@@ -210,13 +211,13 @@ struct NodeModel::StatusQueues {
     explicit StatusQueues(execution::Executor& executor)
         : core(executor.makeQueue(execution::Queue::Core)),
           priority(executor.makeQueue(execution::Queue::Priority)),
-          outcomes(executor.makeQueue(execution::Queue::Utility)),
-          cleanup_queue(executor.makeQueue(execution::Queue::Utility)) {}
+          outcomes(std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))),
+          outcome_delivery(std::make_shared<execution::OutcomeQueue>(outcomes)) {}
 
     execution::SerialQueue core;
     execution::SerialQueue priority;
-    execution::SerialQueue outcomes;
-    execution::SerialQueue cleanup_queue;
+    const std::shared_ptr<execution::SerialQueue> outcomes;
+    const std::shared_ptr<execution::OutcomeQueue> outcome_delivery;
 };
 
 NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services services)
@@ -369,15 +370,6 @@ void NodeModel::beginShutdown()
     if (observer) finishDrain();
 }
 
-std::function<bool(std::function<void()>)> NodeModel::valueCleanup() const
-{
-    return [queues = m_watchers](std::function<void()> release) {
-        return queues->cleanup_queue.post([release = std::move(release)] {
-            try { release(); } catch (...) {}
-        });
-    };
-}
-
 void NodeModel::finishDrain()
 {
     if (!m_workers_stopping || m_drained || !m_watchers_drained ||
@@ -391,13 +383,7 @@ std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> NodeMod
     if (queue_kind != execution::Queue::Core && queue_kind != execution::Queue::Priority) return {};
     auto* worker = queue_kind == execution::Queue::Priority ? &m_watchers->priority : &m_watchers->core;
     return [worker, queues = m_watchers](std::shared_ptr<execution::Task> packet) {
-        if (!packet) return execution::SubmitResult{execution::Rejection::Invalid};
-        const bool accepted = worker->post([queues, packet = std::move(packet)]() mutable {
-            packet->execute();
-            const auto deliver = [packet = std::move(packet)] { packet->deliver(); };
-            if (!queues->outcomes.post(deliver)) deliver();
-        });
-        return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
+        return queues->outcome_delivery->post(*worker, std::move(packet));
     };
 }
 
@@ -411,13 +397,12 @@ void NodeModel::closeWatchers()
             observer->finishDrain();
         });
     };
-    const auto workers = {&queues->core, &queues->priority, &queues->cleanup_queue};
+    const auto workers = {&queues->core, &queues->priority};
     const auto close_outcomes = [queues, subscriptions = std::move(m_subscriptions), remaining = std::make_shared<std::atomic_size_t>(workers.size()), done] {
         // Accepted Core work can still hand off its result to Utility. Core has
         // also stopped using the handler collection by the time Utility drains.
         if (remaining->fetch_sub(1) != 1) return;
-        queues->outcomes.close();
-        queues->outcomes.whenDrained([subscriptions, done] {
+        queues->outcome_delivery->close([subscriptions, done] {
             subscriptions->disconnect();
             done();
         });

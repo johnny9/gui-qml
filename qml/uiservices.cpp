@@ -70,6 +70,6 @@ void UiServices::whenClosed(QObject* receiver, std::function<void()> done)
         if (deleter) deleter->close(std::move(finish));
         else finish();
     };
-    if (m_closed && m_callbacks.utility) m_callbacks.utility->whenDrained(std::move(wait_deleter));
+    if (m_callbacks.utility) m_callbacks.utility->whenDrained(std::move(wait_deleter));
     else wait_deleter();
 }
