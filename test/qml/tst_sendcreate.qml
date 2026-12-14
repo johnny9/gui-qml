@@ -156,18 +156,26 @@ TestCase {
     function test_equal_fee_rates_preserve_actual_provenance(data) {
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
         testWalletModel.publishFeeResultForTest(data.source, "")
-        compare(findChild(page, "feeEstimateSourceText").visible, data.warning)
+        const footer = findChild(page, "sendNetworkFeeSectionFooter")
+        verify(footer !== null)
+        compare(footer.visible, data.warning)
+        if (data.warning) {
+            compare(footer.text, "Fee estimates aren't available yet. Using the wallet fallback rate without a confirmation target.")
+        }
         compare(testWalletModel.fees.hasEstimatorTarget, !data.warning)
         compare(testWalletModel.fees.estimatedRate, "2.500")
     }
-    function test_failed_maximum_exposes_original_cause_and_refresh() {
+    function test_failed_maximum_exposes_original_cause_without_duplicate_controls() {
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
         findChild(page, "sendUseMaximumButton").clicked()
         testWalletModel.sendAmountExhaustsBalance = true
         testWalletModel.publishFeeResultForTest(FeeSelectionModel.Unknown, "Transaction too large.")
         compare(page.formErrorText, "Transaction too large.")
-        compare(findChild(page, "feeEstimateErrorText").text, "Transaction too large.")
-        compare(findChild(page, "feeRefreshButton").visible, true)
+        compare(findChild(page, "sendPrepareTransactionErrorText").visible, true)
+        compare(findChild(page, "sendPrepareTransactionErrorText").text, "Transaction too large.")
+        compare(findChild(page, "feeEstimateErrorText"), null)
+        compare(findChild(page, "feeRefreshButton"), null)
+        compare(findChild(page, "sendNetworkFeeSectionFooter").visible, false)
         compare(findChild(page, "sendAmountStatusText").text, "Previous amount; maximum could not be calculated.")
         compare(findChild(page, "sendReviewButton").enabled, false)
     }
@@ -3276,7 +3284,7 @@ TestCase {
 
     Component { id: feeRefreshSpy; SignalSpy { signalName: "refreshRequested" } }
     function test_new_block_retries_an_unavailable_preset_estimate() {
-        const page = createTemporaryObject(sendComponent, this)
+        const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
         verify(page !== null)
         const fees = testWalletModel.fees
         const refreshes = createTemporaryObject(feeRefreshSpy, this, {target: fees})
@@ -3286,12 +3294,28 @@ TestCase {
         compare(fees.error, FeeSelectionModel.Unavailable)
         nodeModel.blockTipHeight += 1
         compare(refreshes.count, 1)
-        // A custom rate does not depend on estimates.
+        tryCompare(fees, "selectionPending", false)
+        // A custom rate does not depend on estimator availability on new blocks,
+        // but a rejected custom estimate still refreshes automatically.
         fees.chooseCustom()
         tryCompare(fees, "mode", FeeSelectionModel.Manual)
+        tryCompare(fees, "selectionPending", false)
         testWalletModel.publishUnavailableFeesForTest()
         nodeModel.blockTipHeight += 1
         compare(refreshes.count, 1)
+        testWalletModel.publishRejectedFeesForTest()
+        compare(fees.error, FeeSelectionModel.Rejected)
+        nodeModel.blockTipHeight += 1
+        compare(refreshes.count, 2)
+        tryCompare(fees, "selectionPending", false)
+        // Returning to Send automatically refreshes a failed estimate.
+        testWalletModel.publishRejectedFeesForTest()
+        compare(fees.error, FeeSelectionModel.Rejected)
+        page.visible = false
+        compare(refreshes.count, 2)
+        page.visible = true
+        compare(refreshes.count, 3)
+        tryCompare(fees, "selectionPending", false)
         testWalletModel.resetFeePolicyForTest()
     }
 }

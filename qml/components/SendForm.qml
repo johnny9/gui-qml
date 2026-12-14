@@ -120,7 +120,10 @@ GridLayout {
             title: qsTranslate("SendCreate", "Network fee")
             footerText: !root.recipients ? ""
                 : root.fees && root.fees.estimatePending ? qsTranslate("SendCreate", "Estimating…")
+                : root.fees && root.fees.estimateFresh && root.fees.feeSource === FeeSelectionModel.Fallback
+                    ? qsTranslate("SendCreate", "Fee estimates aren't available yet. Using the wallet fallback rate without a confirmation target.")
                 : root.estimatedFeeSatoshi >= 0 ? ""
+                : root.fees && !root.fees.estimatePending && root.fees.errorText.length > 0 ? ""
                 : root.recipients && root.recipients.allValid ? qsTranslate("SendCreate", "Fee estimate unavailable")
                 : qsTranslate("SendCreate", "Enter a valid recipient address and amount to estimate the fee")
             SendFeeSelection {

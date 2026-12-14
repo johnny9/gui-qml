@@ -186,12 +186,18 @@ std::optional<SendFeePreview> EstimateInsufficientSelectedInputsFee(
 
 std::optional<SendFeePreview> TryPreviewFee(interfaces::Wallet& wallet,
     const std::vector<wallet::CRecipient>& recipients, const wallet::CCoinControl& control,
-    int remainder_index = -1, QString* error = nullptr)
+    int remainder_index = -1, QString* error = nullptr, bool* estimator_unavailable = nullptr)
 {
+    if (estimator_unavailable) *estimator_unavailable = false;
     const auto result = remainder_index >= 0
         ? CreateSendAllTransaction(wallet, recipients, control, remainder_index, false)
         : wallet.createTransaction(recipients, control, false, std::nullopt);
     if (!result) {
+        if (estimator_unavailable && !control.m_feerate) {
+            FeeReason reason{FeeReason::REQUIRED};
+            *estimator_unavailable = wallet.getMinimumFee(FEE_RATE_BASIS_VBYTES, control, nullptr, &reason) == 0
+                && reason == FeeReason::FALLBACK;
+        }
         if (error) { const auto text = util::ErrorString(result); *error = QString::fromStdString(text.translated.empty() ? text.original : text.translated).left(4096); }
         return remainder_index < 0 ? EstimateInsufficientSelectedInputsFee(wallet, recipients, control) : std::nullopt;
     }
@@ -208,13 +214,14 @@ std::optional<SendFeePreview> TryPreviewFee(interfaces::Wallet& wallet,
 
 std::optional<SendFeePreview> EstimatePreviewFee(interfaces::Wallet& wallet,
     const std::vector<wallet::CRecipient>& recipients, const wallet::CCoinControl& base, coinselection::InputMode input_mode,
-    OutputType preview_change_type, unsigned int target, int remainder_index = -1, QString* error = nullptr)
+    OutputType preview_change_type, unsigned int target, int remainder_index = -1, QString* error = nullptr,
+    bool* estimator_unavailable = nullptr)
 {
     wallet::CCoinControl control{base}; ApplySelectedInputsPolicy(control, input_mode);
     control.m_feerate.reset(); control.m_confirm_target = target;
     ApplyPreviewChangeDestination(control, preview_change_type); //048 remains held pending a supported nonmutating policy callback.
     feeestimate::ApplyAutomaticPolicy(wallet, control);
-    auto result = TryPreviewFee(wallet, recipients, control, remainder_index, error);
+    auto result = TryPreviewFee(wallet, recipients, control, remainder_index, error, estimator_unavailable);
     if (result && Params().GetChainType() == ChainType::REGTEST) result->feeSource = feeestimate::FeeSource::Static;
     return result; // No synthetic rate can masquerade as a successful Core estimate.
 }
@@ -907,8 +914,12 @@ void WalletModel::initializeFeeEstimator()
             const auto custom_rate = input.custom_rate_per_kvb;
             for (const unsigned int target : STANDARD_FEE_TARGETS) {
                 QString error;
-                if (const auto estimate = EstimatePreviewFee(*wallet, recipients, input.coin_control, input.input_mode, change_type, target, input.remainder_index, &error)) result.estimates.insert(target, *estimate);
-                else result.errors.insert(target, error.isEmpty() ? tr("Fee estimation is unavailable. Choose Custom to enter a rate.") : error);
+                bool estimator_unavailable{false};
+                if (const auto estimate = EstimatePreviewFee(*wallet, recipients, input.coin_control, input.input_mode, change_type, target, input.remainder_index, &error, &estimator_unavailable)) result.estimates.insert(target, *estimate);
+                else {
+                    if (estimator_unavailable) result.estimator_unavailable.insert(target);
+                    result.errors.insert(target, error.isEmpty() ? tr("Fee estimation is unavailable. Choose Custom to enter a rate.") : error);
+                }
             }
             if (input.custom_fee_enabled && custom_rate) result.custom = EstimateCustomPreviewFee(*wallet, recipients, input.coin_control, input.input_mode, change_type, *custom_rate, input.remainder_index, &result.custom_error);
             if (result.estimates.isEmpty() && !result.custom) { result.error = feeestimate::Error::Unavailable; result.message = input.custom_fee_enabled ? result.custom_error : result.errors.value(input.coin_control.m_confirm_target.value_or(DEFAULT_STANDARD_FEE_TARGET)); }
@@ -1164,8 +1175,10 @@ void WalletModel::publishBalance()
     case walletbalance::Status::Closed: state = BalanceState::Closed; break;
     }
     const bool block_changed = result->snapshot && m_fee_observed_block != result->snapshot->observed_block;
-    if (block_changed) { m_fee_observed_block = result->snapshot->observed_block; ++m_fee_backend_revision; }
     const bool changed = result->snapshot && (!m_balance_known || m_balance != result->snapshot->trusted);
+    const bool refresh_fees = block_changed || (changed && m_fees && m_fees->error() != FeeSelectionModel::NoError);
+    if (block_changed) m_fee_observed_block = result->snapshot->observed_block;
+    if (refresh_fees) ++m_fee_backend_revision;
     const bool status_changed = state != m_balance_state || (result->snapshot && !m_balance_known);
     m_balance_state = state;
     if (result->snapshot) {
@@ -1175,7 +1188,7 @@ void WalletModel::publishBalance()
     const QPointer<WalletModel> observer{this};
     if (status_changed) Q_EMIT balanceStatusChanged();
     if (observer && updatesAllowed() && changed) Q_EMIT balanceChanged();
-    if (observer && updatesAllowed() && block_changed && !m_stopping) scheduleFeeEstimates();
+    if (observer && updatesAllowed() && refresh_fees && !m_stopping) scheduleFeeEstimates();
 }
 
 QString WalletModel::estimatedFee() const

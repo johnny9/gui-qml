@@ -53,14 +53,16 @@ PageStack {
 
     signal viewTransactionInActivity(string txid)
 
-    // A new block can make fee estimation available without a form edit.
-    // The fee reader coalesces requests, so blocks while syncing queue at most
-    // one more read.
+    // A new block or returning to the Send page refreshes failed estimates
+    // automatically without requiring a manual refresh control.
     Connections {
         target: ApplicationModels.nodeModel
         function onBlockTipHeightChanged() {
             const fees = root.wallet ? root.wallet.fees : null
-            if (fees && fees.mode === FeeSelectionModel.Automatic && fees.error === FeeSelectionModel.Unavailable) fees.refresh()
+            if (fees && !fees.estimatePending && fees.error !== FeeSelectionModel.NoError && fees.error !== FeeSelectionModel.Closed
+                && (fees.mode === FeeSelectionModel.Automatic || fees.error === FeeSelectionModel.Rejected || fees.error === FeeSelectionModel.Backend)) {
+                fees.refresh()
+            }
         }
     }
 
@@ -176,7 +178,15 @@ PageStack {
         sendPage.expandedRecipient = index
     }
 
-    onVisibleChanged: if (!visible) root.hiddenCount++
+    onVisibleChanged: {
+        if (!visible) {
+            root.hiddenCount++
+        } else if (root.wallet && root.wallet.fees && !root.wallet.fees.estimatePending
+                   && root.wallet.fees.error !== FeeSelectionModel.NoError
+                   && root.wallet.fees.error !== FeeSelectionModel.Closed) {
+            root.wallet.fees.refresh()
+        }
+    }
     onWalletChanged: {
         if (transactionReviewPopup.opened) {
             transactionReviewPopup.close()

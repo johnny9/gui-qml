@@ -8,6 +8,7 @@
 #include <wallet/coincontrol.h>
 #include <util/fees.h>
 #include <QHash>
+#include <QSet>
 #include <QString>
 #include <memory>
 #include <optional>
@@ -55,6 +56,7 @@ struct FeeReadResult {
     QHash<unsigned int, SendFeePreview> estimates;
     std::optional<SendFeePreview> custom;
     QHash<unsigned int, QString> errors;
+    QSet<unsigned int> estimator_unavailable;
     QString custom_error;
     feeestimate::Error error{feeestimate::Error::None};
     QString message;

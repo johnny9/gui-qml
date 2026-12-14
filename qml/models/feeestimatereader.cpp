@@ -152,9 +152,10 @@ void Reader::complete(Request intent, FeeReadResult result)
     if (!desired) return;
     result.message = result.message.left(4096);
     result.custom_error = result.custom_error.left(4096);
-    if (result.estimates.size() > 3 || result.errors.size() > 3) {
+    if (result.estimates.size() > 3 || result.errors.size() > 3 || result.estimator_unavailable.size() > 3) {
         result.estimates.clear();
         result.errors.clear();
+        result.estimator_unavailable.clear();
         result.custom.reset();
         result.error = Error::Invalid; result.message = QStringLiteral("The fee estimate exceeds the supported result limits.");
     }

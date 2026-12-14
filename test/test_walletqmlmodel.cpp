@@ -4673,6 +4673,7 @@ private Q_SLOTS:
     void coreFallbackFeeReachesPresetsAndReview();
     void withoutFeeEstimatesOnlyACustomRateIsReady();
     void presetFeeErrorsBlockDraftReadyUntilCustomRateIsSet();
+    void feeGuidanceDistinguishesPartialUnavailableCoreErrorsAndBalanceRefresh();
     void activeDescriptorsNameReceiveTypesAndChange();
     void cleanupTestCase();
     void feeTargetIndex_mapsStandardTargets();
@@ -10143,7 +10144,11 @@ void WalletQmlModelTests::withoutFeeEstimatesOnlyACustomRateIsReady()
         selected = COutPoint{tx->GetHash(), 0};
     }
     const auto configure = [owner = &raw_wallet](MockWallet& wallet) {
-        wallet.get_minimum_fee_fn = [owner](const wallet::CCoinControl& control) { return wallet::GetMinimumFee(wallet::GetMinimumFeeRate(*owner, control), 1000); };
+        wallet.get_minimum_fee_reason_fn = [owner](const wallet::CCoinControl& control, FeeReason* reason) {
+            const auto rate = wallet::GetMinimumFeeRate(*owner, control);
+            if (reason) *reason = rate.fee_reason;
+            return wallet::GetMinimumFee(rate, 1000);
+        };
         wallet.get_required_fee_fn = [owner](unsigned int bytes) { return wallet::GetRequiredFee(*owner, bytes); };
     };
     ManualFeeModel fixture{{}, configure, wallet_owner};
@@ -10160,10 +10165,102 @@ void WalletQmlModelTests::withoutFeeEstimatesOnlyACustomRateIsReady()
     };
     model->fees()->choosePreset(6); model->scheduleFeeEstimates(); QVERIFY(settle());
     QCOMPARE(model->fees()->error(), FeeSelectionModel::Unavailable); QVERIFY(model->estimatedFeeSatoshi() < 0);
+    QCOMPARE(model->fees()->errorText(), QStringLiteral("Fee estimates aren't available yet. Choose Custom in Speed to set a fee rate, or wait for more blocks."));
     QVERIFY(!model->sendDraft()->draftReady());
     model->setCustomFeeEnabled(true); model->setCustomFeeRate("20"); model->scheduleFeeEstimates(); QVERIFY(settle());
     QVERIFY2(model->fees()->estimateFresh(), qPrintable(model->fees()->errorText()));
     QVERIFY(model->sendDraft()->draftReady());
+    fixture.finish();
+    QVERIFY2(chain->unexpected.empty(), chain->unexpected.empty() ? "" : chain->unexpected.front().c_str());
+}
+
+void WalletQmlModelTests::feeGuidanceDistinguishesPartialUnavailableCoreErrorsAndBalanceRefresh()
+{
+    ChainSelectionGuard chain_guard{ChainType::MAIN};
+    class PartialEstimatorChain final : public FeePreviewChain {
+    public:
+        std::atomic<bool> priority_ready{false};
+        util::Expected<FeeRateEstimation, FeeRateEstimationError> getFeeRateEstimate(int num_blocks, bool) const override
+        {
+            if (num_blocks <= 2 && !priority_ready.load()) {
+                return EstimationError(FeeRateEstimatorType::AUTO, 0, {});
+            }
+            const CAmount sat_per_kvb = num_blocks <= 2 ? 15'000 : num_blocks <= 6 ? 12'000 : 8'000;
+            return FeeRateEstimation{FeeRateEstimatorType::AUTO, FeePerVSize{sat_per_kvb, 1000}, num_blocks};
+        }
+    };
+    auto chain = std::make_shared<PartialEstimatorChain>();
+    const auto wallet_owner = std::shared_ptr<wallet::CWallet>{
+        new wallet::CWallet{chain.get(), "partial-estimates", wallet::MakeInMemoryWalletDatabase()},
+        [chain](wallet::CWallet* wallet) { delete wallet; }};
+    auto& raw_wallet = *wallet_owner;
+    CTxDestination own_destination; COutPoint selected; COutPoint dust_coin;
+    {
+        LOCK(raw_wallet.cs_wallet);
+        raw_wallet.m_keypool_size = 1; raw_wallet.SetWalletFlag(wallet::WALLET_FLAG_DESCRIPTORS); raw_wallet.SetupDescriptorScriptPubKeyMans();
+        const auto generated = raw_wallet.GetNewDestination(OutputType::BECH32, ""); QVERIFY(generated); own_destination = *generated;
+        raw_wallet.SetLastBlockProcessed(1, uint256{});
+        raw_wallet.m_min_fee = CFeeRate{1'000}; raw_wallet.m_fallback_fee = CFeeRate{0}; raw_wallet.m_allow_fallback_fee = false;
+        CMutableTransaction funding; funding.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+        funding.vout.emplace_back(1'000'000, GetScriptForDestination(own_destination));
+        funding.vout.emplace_back(600, GetScriptForDestination(own_destination));
+        const auto tx = MakeTransactionRef(funding); QVERIFY(raw_wallet.AddToWallet(tx, wallet::TxStateInMempool{}));
+        selected = COutPoint{tx->GetHash(), 0};
+        dust_coin = COutPoint{tx->GetHash(), 1};
+    }
+    std::atomic<CAmount> reported_balance{1'000'600};
+    const auto configure = [owner = &raw_wallet, &reported_balance](MockWallet& wallet) {
+        wallet.get_minimum_fee_reason_fn = [owner](const wallet::CCoinControl& control, FeeReason* reason) {
+            const auto rate = wallet::GetMinimumFeeRate(*owner, control);
+            if (reason) *reason = rate.fee_reason;
+            return wallet::GetMinimumFee(rate, 1000);
+        };
+        wallet.get_required_fee_fn = [owner](unsigned int bytes) { return wallet::GetRequiredFee(*owner, bytes); };
+        wallet.try_get_balances_fn = [&reported_balance](interfaces::WalletBalances& balances, uint256& tip) {
+            balances.balance = reported_balance.load();
+            tip = uint256::ONE;
+            return true;
+        };
+    };
+    ManualFeeModel fixture{{}, configure, wallet_owner};
+    auto& model = fixture.wallet.model;
+    fixture.setRecipient(QString::fromStdString(EncodeDestination(own_destination)));
+    QVERIFY(model->coinsListModel()->setManualInputSelection(true)); model->selectCoin(selected);
+    const auto pump = [&] { fixture.transport.drain(); fixture.clock->publishAll(); QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall); };
+    const auto settle = [&] {
+        return QTest::qWaitFor([&] {
+            pump(); if (model->coinSelectionPending() || model->fees()->selectionPending() || !model->sendRecipientList()->allValid()) return false;
+            fixture.clock->advance(std::chrono::milliseconds{250}); pump();
+            return !model->feeEstimatePending() && fixture.transport.quiescent() && fixture.clock->publicationsIdle();
+        }, 5000);
+    };
+    // Priority (2 blocks) lacks an estimate while Standard and Flexible succeed.
+    model->fees()->choosePreset(2); model->scheduleFeeEstimates(); QVERIFY(settle());
+    QCOMPARE(model->fees()->error(), FeeSelectionModel::Unavailable);
+    QCOMPARE(model->fees()->errorText(), QStringLiteral("No fee estimate for Priority yet. Choose Standard, Flexible, or Custom in Speed."));
+    QVERIFY(!model->sendDraft()->draftReady());
+
+    // A balance change while errored refreshes estimates automatically (without a new block).
+    chain->priority_ready.store(true);
+    reported_balance.store(2'000'600);
+    model->refreshBalance();
+    QVERIFY(settle());
+    QCOMPARE(model->fees()->error(), FeeSelectionModel::NoError);
+    QVERIFY(model->fees()->estimateFresh());
+    QVERIFY(model->sendDraft()->draftReady());
+
+    // Non-estimator Core failure (Use maximum on a 600-sat coin at 12 sat/vB -> dust) keeps Core's cause verbatim.
+    model->fees()->choosePreset(6);
+    model->unselectCoin(selected);
+    model->selectCoin(dust_coin);
+    model->useMaximum();
+    QVERIFY(settle());
+    QCOMPARE(model->fees()->error(), FeeSelectionModel::Unavailable);
+    QVERIFY(!model->fees()->errorText().isEmpty());
+    QVERIFY(!model->fees()->errorText().contains(QStringLiteral("Choose Custom in Speed")));
+    QVERIFY(!model->fees()->errorText().contains(QStringLiteral("Fallbackfee")));
+    QVERIFY(!model->sendDraft()->draftReady());
+
     fixture.finish();
     QVERIFY2(chain->unexpected.empty(), chain->unexpected.empty() ? "" : chain->unexpected.front().c_str());
 }

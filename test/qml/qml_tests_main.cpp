@@ -2449,6 +2449,13 @@ public:
     {
         m_fees->publishEstimate(feeestimate::Phase::Current, FeeReadResult{}, true);
     }
+    Q_INVOKABLE void publishRejectedFeesForTest()
+    {
+        FeeReadResult rejected;
+        rejected.error = feeestimate::Error::Rejected;
+        rejected.message = QStringLiteral("The fee estimate could not be updated. Try again.");
+        m_fees->publishEstimate(feeestimate::Phase::Failed, std::move(rejected), false);
+    }
     Q_INVOKABLE void setFeeEstimate(const int target, const QString& estimate)
     {
         if (estimate.isEmpty()) {

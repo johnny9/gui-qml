@@ -130,37 +130,5 @@ ColumnLayout {
         valueUnit: fee.unitLabel
     }
 
-    NeutralButton {
-        objectName: "feeRefreshButton"
-        visible: root.fees && root.fees.errorText.length > 0
-        enabled: root.fees && !root.fees.selectionPending && !root.fees.estimatePending
-        buttonSize: NeutralButton.Large
-        textStyle: Theme.text.buttonStrong
-        text: qsTr("Refresh estimate")
-        onClicked: root.fees.refresh()
-    }
-    CoreText {
-        objectName: "feePreviousEstimateText"
-        Layout.fillWidth: true
-        visible: root.fees && root.fees.hasPreviousEstimate
-        text: root.fees ? qsTr("Previous estimate: %1 sat/vB. Waiting for a current estimate.").arg(root.fees.estimatedRate) : ""
-        wrapMode: Text.WordWrap
-        color: Theme.color.neutral7
-    }
-    CoreText {
-        objectName: "feeEstimateSourceText"
-        Layout.fillWidth: true
-        visible: root.fees && root.fees.estimateFresh && root.fees.feeSource === FeeSelectionModel.Fallback
-        text: qsTr("Fee estimation is unavailable. The wallet fallback rate is shown; it has no confirmation target.")
-        wrapMode: Text.WordWrap
-    }
-    CoreText {
-        objectName: "feeEstimateErrorText"
-        Layout.fillWidth: true
-        visible: root.fees && !root.fees.estimatePending && root.fees.errorText.length > 0
-        text: root.fees ? root.fees.errorText : ""
-        wrapMode: Text.WordWrap
-        color: Theme.color.dangerText
-    }
     CoreText { objectName: "feeSelectionCustomEstimateLabel"; visible: false; text: fee.displayWithUnit }
 }

@@ -417,6 +417,78 @@ private Q_SLOTS:
         QVERIFY(!result->fresh);
         QVERIFY(!reader->take());
     }
+    void estimatorUnavailableAndRejectedMessagesGuideNextAction() {
+        PolicyFixture f;
+        f.model.choosePreset(6); f.finish();
+        // All presets lack estimator data: hide raw -fallbackfee hints and guide to Custom.
+        FeeReadResult all_missing;
+        all_missing.error = feeestimate::Error::Unavailable;
+        all_missing.message = QStringLiteral("Fee estimation failed. Fallbackfee is disabled. Wait a few blocks or enable -fallbackfee.");
+        for (unsigned int target : {2U, 6U, 10U}) {
+            all_missing.errors.insert(target, all_missing.message);
+            all_missing.estimator_unavailable.insert(target);
+        }
+        f.model.publishEstimate(feeestimate::Phase::Failed, std::move(all_missing), false, {1, 1, 1, 1, 1, 1}, true);
+        QCOMPARE(f.model.error(), FeeSelectionModel::Unavailable);
+        QCOMPARE(f.model.errorText(), QStringLiteral("Fee estimates aren't available yet. Choose Custom in Speed to set a fee rate, or wait for more blocks."));
+
+        // Partial estimator unavailability names the available speeds.
+        f.model.choosePreset(2); f.finish();
+        FeeReadResult two_available;
+        two_available.errors.insert(2, QStringLiteral("Fee estimation failed. Fallbackfee is disabled."));
+        two_available.estimator_unavailable.insert(2);
+        two_available.estimates.insert(6, SendFeePreview{500, 1, 2500, {}, false, feeestimate::FeeSource::Estimated, 6});
+        two_available.estimates.insert(10, SendFeePreview{300, 1, 1500, {}, false, feeestimate::FeeSource::Estimated, 10});
+        f.model.publishEstimate(feeestimate::Phase::Current, std::move(two_available), true, {1, 1, 1, 2, 1, 1}, true);
+        QCOMPARE(f.model.error(), FeeSelectionModel::Unavailable);
+        QCOMPARE(f.model.errorText(), QStringLiteral("No fee estimate for Priority yet. Choose Standard, Flexible, or Custom in Speed."));
+
+        f.model.choosePreset(6); f.finish();
+        FeeReadResult one_available;
+        one_available.errors.insert(6, QStringLiteral("Fee estimation failed. Fallbackfee is disabled."));
+        one_available.estimator_unavailable.insert(6);
+        one_available.estimates.insert(10, SendFeePreview{300, 1, 1500, {}, false, feeestimate::FeeSource::Estimated, 10});
+        f.model.publishEstimate(feeestimate::Phase::Current, std::move(one_available), true, {1, 1, 1, 3, 1, 1}, true);
+        QCOMPARE(f.model.error(), FeeSelectionModel::Unavailable);
+        QCOMPARE(f.model.errorText(), QStringLiteral("No fee estimate for Standard yet. Choose Flexible or Custom in Speed."));
+
+        // Non-estimator transaction errors keep Core's original cause verbatim.
+        FeeReadResult core_cause;
+        core_cause.error = feeestimate::Error::Unavailable;
+        core_cause.message = QStringLiteral("The inputs size exceeds the maximum weight.");
+        core_cause.errors.insert(6, core_cause.message);
+        f.model.publishEstimate(feeestimate::Phase::Failed, std::move(core_cause), false, {1, 1, 1, 3, 2, 1}, true);
+        QCOMPARE(f.model.error(), FeeSelectionModel::Unavailable);
+        QCOMPARE(f.model.errorText(), QStringLiteral("The inputs size exceeds the maximum weight."));
+
+        // Rejected reads give mode-appropriate guidance.
+        FeeReadResult rejected;
+        rejected.error = feeestimate::Error::Rejected;
+        rejected.message = QStringLiteral("The fee estimate could not be updated. Try again.");
+        f.model.publishEstimate(feeestimate::Phase::Failed, rejected, false);
+        QCOMPARE(f.model.error(), FeeSelectionModel::Rejected);
+        QCOMPARE(f.model.errorText(), QStringLiteral("The fee estimate couldn't be updated. Choose Custom in Speed to set a fee rate, or try again shortly."));
+
+        f.model.chooseCustom(); f.finish();
+        f.model.publishEstimate(feeestimate::Phase::Failed, std::move(rejected), false);
+        QCOMPARE(f.model.error(), FeeSelectionModel::Rejected);
+        QCOMPARE(f.model.errorText(), QStringLiteral("The fee estimate couldn't be updated. Edit the fee rate or try again shortly."));
+
+        // Oversized estimator_unavailable sets are bounded like estimates/errors.
+        ReaderQueues queues;
+        auto reader = std::make_shared<feeestimate::Reader>(queues.core, queues.utility, [](const FeeReadInput&) {
+            FeeReadResult oversized;
+            oversized.estimator_unavailable = {2, 6, 10, 25};
+            return oversized;
+        }, [] {});
+        const auto dispose = qScopeGuard([&] { reader->close(); queues.drain(); });
+        QVERIFY(reader->request(1, Input(1)));
+        queues.drain();
+        const auto snap = reader->take();
+        QVERIFY(snap);
+        QCOMPARE(snap->result.error, feeestimate::Error::Invalid);
+        QVERIFY(snap->result.estimator_unavailable.isEmpty());
+    }
 };
 BITCOINQML_REGISTER_QT_TEST(FeeSelectionTests)
 #include <test_feeselection.moc>

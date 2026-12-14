@@ -5,12 +5,20 @@
 #include <qml/guithread.h>
 #include <QLocale>
 #include <QPointer>
+#include <QStringList>
 #include <algorithm>
 #include <array>
 #include <limits>
 #include <mutex>
 namespace {
 constexpr std::array<unsigned int, 7> TARGETS{2, 3, 4, 6, 10, 25, 50};
+constexpr std::array<unsigned int, 3> PRESET_TARGETS{2, 6, 10};
+QString PresetLabel(unsigned int target)
+{
+    if (target == 2) return FeeSelectionModel::tr("Priority");
+    if (target == 10) return FeeSelectionModel::tr("Flexible");
+    return FeeSelectionModel::tr("Standard");
+}
 int NearestTarget(unsigned int target)
 {
     auto nearest = TARGETS.begin();
@@ -187,12 +195,35 @@ void FeeSelectionModel::publishEstimate(feeestimate::Phase phase, FeeReadResult 
     if (fresh && !selected) {
         fresh = false; phase = feeestimate::Phase::Failed;
         if (result.error == feeestimate::Error::None) result.error = feeestimate::Error::Unavailable;
-        if (result.message.isEmpty()) result.message = text.isEmpty() ? tr("Fee estimation is unavailable. Choose Custom to enter a rate.") : text;
     }
-    m_estimate_state = static_cast<EstimateState>(phase); m_fresh = fresh; m_error = static_cast<Error>(result.error); m_error_text = result.message;
+    const bool estimator_unavailable = !m_manual_mode && !fresh && result.error == feeestimate::Error::Unavailable
+        && (result.estimator_unavailable.contains(m_target) || (text.isEmpty() && result.message.isEmpty()));
+    QString message;
+    if (estimator_unavailable) {
+        QStringList available;
+        for (const unsigned int target : PRESET_TARGETS) {
+            if (target != m_target && result.estimates.contains(target)) available.append(PresetLabel(target));
+        }
+        if (available.isEmpty()) {
+            message = tr("Fee estimates aren't available yet. Choose Custom in Speed to set a fee rate, or wait for more blocks.");
+        } else if (available.size() == 1) {
+            message = tr("No fee estimate for %1 yet. Choose %2 or Custom in Speed.").arg(PresetLabel(m_target), available.at(0));
+        } else {
+            message = tr("No fee estimate for %1 yet. Choose %2, %3, or Custom in Speed.").arg(PresetLabel(m_target), available.at(0), available.at(1));
+        }
+    } else if (!fresh && result.error == feeestimate::Error::Rejected) {
+        message = m_manual_mode
+            ? tr("The fee estimate couldn't be updated. Edit the fee rate or try again shortly.")
+            : tr("The fee estimate couldn't be updated. Choose Custom in Speed to set a fee rate, or try again shortly.");
+    } else {
+        message = result.message.isEmpty() ? text : result.message;
+        if (!fresh && result.error == feeestimate::Error::Unavailable && message.isEmpty()) {
+            message = tr("Fee estimates aren't available yet. Choose Custom in Speed to set a fee rate, or wait for more blocks.");
+        }
+    }
+    m_estimate_state = static_cast<EstimateState>(phase); m_fresh = fresh; m_error = static_cast<Error>(result.error); m_error_text = std::move(message);
     // A successful other preset cannot replace the selected policy's last
     // valid data after a partial failure. Keep its exact previous feeSource.
     if (fresh || retain_previous) { m_estimates = std::move(result); m_estimate_dependencies = dependencies; }
-    if (m_error_text.isEmpty()) m_error_text = text;
     Q_EMIT estimateChanged();
 }
