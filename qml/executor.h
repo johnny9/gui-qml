@@ -6,7 +6,9 @@
 #define BITCOIN_QML_EXECUTOR_H
 
 #include <chrono>
+#ifndef Q_MOC_RUN
 #include <compare>
+#endif
 #include <cstddef>
 #include <cstdint>
 #include <functional>
