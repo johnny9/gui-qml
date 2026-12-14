@@ -165,11 +165,12 @@ Popup {
                 required property var balanceSatoshi;
                 required property int keySchemeKind;
                 required property bool restoring;
-                // A restore keeps running in the background, so the wallets
-                // already open stay selectable. Other loads block every row.
+                // A restore runs on its own strand in the background, so other
+                // wallets (already open or closed) stay selectable while the
+                // restoring wallet itself stays disabled.
                 readonly property bool selectable: !ApplicationModels.walletController.walletLoadInProgress
                     || (ApplicationModels.walletController.creation.restoring !== null
-                        && loadState === WalletListModel.Open && !restoring)
+                        && loadState !== WalletListModel.Loading && !restoring)
 
                 readonly property string iconSource: {
                     if (loadState !== WalletListModel.Open) return "image://images/wallet"

@@ -160,7 +160,7 @@ walletcreation::Snapshot FailureFrame(Failure reason, const QString& error, cons
 Service::Service(walletcreation::Services services, Request request, Notify notify,
     std::shared_ptr<walletloading::Release> release, std::shared_ptr<walletloading::LoadWatcher> load_watcher, secretinput::Captured secret)
     : m_services(std::move(services)), m_request(std::move(request)), m_notify(std::move(notify)), m_secret(std::move(secret)), m_release(std::move(release)), m_load_watcher(std::move(load_watcher)), m_confirmed(m_request.confirmed) { m_snapshot.target_id = m_request.kind == Kind::Migrate ? m_request.source : QString{}; }
-Service::~Service() { if (!m_backend_retained && m_release) m_release->release(); if (m_detached.load() || !m_started) m_services.creation_guard->uiUpdated(m_request.id); }
+Service::~Service() { if (!m_backend_retained && m_release) m_release->release(); m_services.creation_guard->releaseName(m_request.id); if (m_detached.load() || !m_started) m_services.creation_guard->uiUpdated(m_request.id); }
 std::shared_ptr<Service> Service::Make(walletcreation::Services services, Request request, Notify notify,
     std::shared_ptr<walletloading::Release> release, std::shared_ptr<walletloading::LoadWatcher> load_watcher)
 {
@@ -211,6 +211,7 @@ void Service::inspected()
     } else if (m_request.kind == Kind::Migrate && !m_reload_only) {
         complete(Phase::Failed, Failure::Backend, Text("This wallet is already in a modern format; no migration was started.")); return;
     }
+    if (!m_target.isEmpty()) (void)m_services.creation_guard->reserveName(m_request.id, m_target);
     perform();
 }
 void Service::prompt(Phase phase, QString error, Failure reason)
@@ -224,6 +225,7 @@ void Service::prompt(Phase phase, QString error, Failure reason)
         if (!error.isEmpty()) { const auto prepared = FailureFrame(reason, error, m_target, m_copied || m_actual.effect_started); m_snapshot.error = prepared.error; m_snapshot.error_title = prepared.error_title; m_snapshot.error_description = prepared.error_description; }
     }
     if (m_release) m_release->release();
+    m_services.creation_guard->releaseName(m_request.id);
     notify();
 }
 void Service::answer(QString command_id, QString expected_prompt, std::shared_ptr<walletloading::Release> release,
@@ -488,6 +490,7 @@ void Service::complete(Phase phase, Failure reason, QString error)
     // reserved Cleanup tasks can finish later without holding the controller's
     // aggregate shutdown boundary. Nonempty, unconsumed cells remain owned.
     if (m_release && (!m_backend_retained || no_native_wallet)) m_release->release();
+    m_services.creation_guard->releaseName(m_request.id);
     if (m_detached.load()) m_services.creation_guard->uiUpdated(m_request.id);
     notify(); m_keep_alive.reset();
 }

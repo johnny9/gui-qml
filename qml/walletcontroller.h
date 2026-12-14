@@ -192,7 +192,8 @@ private:
         QString name, error_description, open_intent_warning;
     };
     using Command = execution::AsyncCommand<CommandResult>;
-    walletcreation::Services commandServices() const;
+    walletcreation::Services commandServices(bool allocate_core = false) const;
+    bool creationTargetsWallet(const QString& path) const;
     bool submitWalletCommand(std::function<CommandResult(std::unique_ptr<interfaces::Wallet>&)> effect,
         std::function<void(const CommandResult&)> done, std::function<void(std::exception_ptr)> failed,
         bool open_intent = false);

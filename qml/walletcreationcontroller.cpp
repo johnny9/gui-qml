@@ -32,11 +32,14 @@ bool WalletCreationController::canCreateExternalSignerWallet() const
         m_signers->error().code == SignerDiscoveryError::None;
 }
 
-WalletCreationModel::Services WalletCreationController::creationServices()
+WalletCreationModel::Services WalletCreationController::creationServices(bool allocate_core)
 {
     WalletCreationModel::Services services;
+    auto core = allocate_core && m_host.wallet_list_queues.make_core
+        ? m_host.wallet_list_queues.make_core()
+        : m_host.wallet_list_queues.core;
     services.operation.native = {m_host.node, m_host.post, m_host.creation_guard, m_host.manager->walletNames(),
-        m_host.names_ready, m_host.shutdown_gate, m_host.wallet_list_queues.core, m_host.wallet_list_queues.outcomes,
+        m_host.names_ready, m_host.shutdown_gate, std::move(core), m_host.wallet_list_queues.outcomes,
         m_host.manager->offGuiDelete(), m_history_start};
     services.operation.publisher = m_host.manager; services.operation.parent_view = this;
     const QPointer<WalletCreationController> controller{this};
@@ -49,7 +52,7 @@ WalletCreationModel::Services WalletCreationController::creationServices()
     return services;
 }
 
-WalletLifecycleOperation::Services WalletCreationController::operationServices() { return creationServices().operation; }
+WalletLifecycleOperation::Services WalletCreationController::operationServices() { return creationServices(/*allocate_core=*/false).operation; }
 
 WalletCreationModel* WalletCreationController::newCreation()
 {

@@ -114,7 +114,7 @@ Q_SIGNALS:
 
 private:
     friend class WalletQmlControllerTests;
-    WalletCreationModel::Services creationServices();
+    WalletCreationModel::Services creationServices(bool allocate_core = true);
     void track(WalletLifecycleOperation* operation);
     //! Keeps a refused operation as the active one so its error shows.
     void showRefused(WalletLifecycleOperation* operation);

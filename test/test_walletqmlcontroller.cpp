@@ -57,7 +57,9 @@
 #include <map>
 #include <vector>
 #include <atomic>
+#include <latch>
 #include <mutex>
+#include <thread>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -100,6 +102,7 @@ public:
         creation()->setSignerExecutor(owned.executor);
         connect(this, &WalletController::walletsDrained, this, [this] { m_drained = true; });
     }
+    execution::Executor& executor() { return owned.executor; }
     ~DrainingWalletController()
     {
         disconnect(this, nullptr, nullptr, nullptr);
@@ -299,6 +302,7 @@ public:
             std::atomic<int> imports{0}, private_accesses{0};
             std::function<std::vector<wallet::ImportResult>(std::vector<wallet::ImportDescriptorRequest>&)> import_fn;
             std::atomic<int> aborts{0};
+            std::atomic<std::thread::id> abort_thread{};
             interfaces::Wallet::ShowProgressFn show_progress;
             std::mutex mutex;
             std::map<uint64_t, interfaces::Wallet::UnloadFn> unload_handlers;
@@ -320,6 +324,7 @@ public:
         std::mutex& mutex{retained->mutex};
         std::function<std::vector<wallet::ImportResult>(std::vector<wallet::ImportDescriptorRequest>&)>& import_fn{retained->import_fn};
         std::atomic<int>& aborts{retained->aborts};
+        std::atomic<std::thread::id>& abort_thread{retained->abort_thread};
         //! Reports rescan progress to the handler the wallet's owner registered.
         void progress(int percent) { interfaces::Wallet::ShowProgressFn fn; { std::lock_guard lock{retained->mutex}; fn = retained->show_progress; } if (fn) fn("Rescanning", percent); }
         State() = default;
@@ -341,7 +346,7 @@ public:
     util::Expected<void, wallet::WalletError> unlock(const SecureString&) override { return {}; }
     bool isLocked() override { return false; }
     util::Expected<void, wallet::WalletError> changeWalletPassphrase(const SecureString&, const SecureString&) override { return {}; }
-    void abortRescan() override { if (m_state) ++m_state->aborts; }
+    void abortRescan() override { if (m_state) { m_state->abort_thread.store(std::this_thread::get_id()); ++m_state->aborts; } }
     bool backupWallet(const std::string&) override { return true; }
     std::string getWalletName() override { if (m_state) ++m_state->name_reads; return m_wallet_name; }
     util::Result<CTxDestination> getNewDestination(const OutputType, const std::string&) override
@@ -523,6 +528,9 @@ struct ManualControllerGraph {
         };
         services.wallet_list_queues.core = std::make_shared<execution::SerialQueue>(wallet_list.executor().makeQueue(execution::Queue::Core));
         services.wallet_list_queues.outcomes = std::make_shared<execution::SerialQueue>(wallet_list.executor().makeQueue(execution::Queue::Utility));
+        services.wallet_list_queues.make_core = [this] {
+            return std::make_shared<execution::SerialQueue>(wallet_list.executor().makeQueue(execution::Queue::Core));
+        };
         services.wallet_list_queues.outcomes->whenDrained([this] { ++physical_completions; });
         services.post = [this](auto callback) { posts.push_back(std::move(callback)); };
         controller = std::make_unique<WalletController>(node, std::move(services));
@@ -668,6 +676,9 @@ private Q_SLOTS:
     void manualCreationAndImportConvergeInBothArrivalOrders_data();
     void manualCreationAndImportConvergeInBothArrivalOrders();
     void backupScreeningUsesManagerWalletNamesWithoutCallingGetWallets();
+    void openingWalletBProceedsWhileWalletARestoreIsHeld();
+    void nodeQueriesAndWalletBOpenProceedWhileWatchOnlyImportRescans();
+    void cancellingWatchOnlyImportAbortsRescanCooperativelyOnOwningStrand();
     void creationEditorOwnsTheOriginalSubmission_data();
     void creationEditorOwnsTheOriginalSubmission();
     void canonicalCatalogIdentityPreservesTheExactNativeRpcNamespace();
@@ -1020,14 +1031,18 @@ void WalletQmlControllerTests::restoringKeepsOpenWalletsSelectable()
     QSignalSpy changes{controller.creation(), &WalletCreationController::operationChanged};
     auto* operation = controller.creation()->restore(QUrl::fromLocalFile(backup)); QVERIFY(operation); QVERIFY(DriveCreationToCore(graph, *operation));
     QCOMPARE(controller.creation()->restoring(), operation); QVERIFY(controller.walletLoadInProgress()); QVERIFY(changes.count() > 0);
-    // The restore runs in the background: open wallets stay selectable, but
-    // no other wallet opens until it finishes.
+    // The restore runs on its own strand in the background: already-open
+    // wallets stay selectable, the restoring wallet itself cannot be opened
+    // again while in flight, and unrelated closed wallets can open in parallel.
+    loader.wallet_dir_entries.emplace_back("closed", "sqlite");
     controller.setSelectedWallet("second"); QCOMPARE(controller.selectedWallet(), second);
-    controller.setSelectedWallet("closed"); QCOMPARE(controller.selectedWallet(), second);
+    controller.setSelectedWallet("imported");
+    controller.setSelectedWallet("closed");
     QVERIFY(graph.until([&] { return operation->terminal() && !controller.walletLoadInProgress(); }));
-    QCOMPARE(loader.load_wallet_calls, 1);
+    QCOMPARE(loader.load_wallet_calls, 2);
     QCOMPARE(operation->phase(), WalletLifecycleOperation::Succeeded); QVERIFY(!controller.creation()->restoring());
-    QCOMPARE(controller.creation()->operation(), operation); QCOMPARE(controller.selectedWallet(), second); QVERIFY(controller.walletForName("imported"));
+    QCOMPARE(controller.creation()->operation(), operation); QCOMPARE(controller.selectedWallet(), second);
+    QVERIFY(controller.walletForName("imported")); QVERIFY(controller.walletForName("closed"));
     // Only a restore is reported as one.
     loader.create_wallet_fn = [](const auto& name, const SecureString&, uint64_t, auto&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
         return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, nullptr)};
@@ -1707,6 +1722,245 @@ void WalletQmlControllerTests::backupScreeningUsesManagerWalletNamesWithoutCalli
     QCOMPARE(loader.get_wallets_calls, 1);
 
     graph.shutdown();
+}
+
+void WalletQmlControllerTests::openingWalletBProceedsWhileWalletARestoreIsHeld()
+{
+    QTemporaryDir source, wallets;
+    QVERIFY(source.isValid());
+    QVERIFY(wallets.isValid());
+    const QString backup = source.filePath("wallet-a.bak");
+    QVERIFY(WriteDatabaseHint(backup));
+
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    FakeWallet::State state_a, state_b;
+    loader.wallet_dir = wallets.path().toStdString();
+    loader.wallet_dir_entries = {{"wallet-b", "sqlite"}};
+    ConfigureExpectedControllerInitialization(node, loader);
+
+    DrainingWalletController controller{node};
+    controller.initialize();
+    QTRY_VERIFY(controller.initialized());
+
+    struct Gate {
+        std::latch restore_entered{1};
+        std::latch release_restore{1};
+        std::atomic_bool released{false};
+        std::atomic<std::thread::id> restore_thread{}, open_b_thread{};
+    };
+    const auto gate = std::make_shared<Gate>();
+    const auto unblock = qScopeGuard([gate] {
+        if (!gate->released.exchange(true)) gate->release_restore.count_down();
+    });
+
+    loader.restore_detailed_fn = [&, gate](const fs::path&, const std::string& name, std::vector<bilingual_str>&, bool load)
+        -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        if (load) return util::Error{Untranslated("Unexpected combined restore/load")};
+        gate->restore_thread.store(std::this_thread::get_id());
+        gate->restore_entered.count_down();
+        gate->release_restore.wait();
+        const QString destination = wallets.filePath(QString::fromStdString(name));
+        if (!QDir().mkpath(destination) || !QFile::copy(backup, QDir(destination).filePath("wallet.dat"))) {
+            return util::Error{Untranslated("Copy failed")};
+        }
+        return std::unique_ptr<interfaces::Wallet>{};
+    };
+    loader.load_wallet_fn = [&, gate](const std::string& name, std::vector<bilingual_str>&)
+        -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        if (name == "wallet-b") {
+            gate->open_b_thread.store(std::this_thread::get_id());
+            loader.captured_load_wallet_fn(std::make_unique<FakeWallet>(name, &state_b));
+            return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, &state_b)};
+        }
+        loader.captured_load_wallet_fn(std::make_unique<FakeWallet>(name, &state_a));
+        return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, &state_a)};
+    };
+
+    QSignalSpy loaded{&controller, &WalletController::walletLoadSucceeded};
+    auto* restore = controller.creation()->restore(QUrl::fromLocalFile(backup));
+    QVERIFY(restore);
+    QVERIFY(restore->accepted());
+
+    // Wait for Wallet A's restore to be actively blocked in Core on its strand.
+    gate->restore_entered.wait();
+    QVERIFY(!restore->terminal());
+    QCOMPARE(controller.creation()->restoring(), restore);
+
+    // Same-name open of Wallet A must be ignored while Wallet A is restoring.
+    controller.setSelectedWallet("wallet-a", "sqlite");
+    // Unrelated Wallet B must open cleanly on its own strand while A is held!
+    controller.setSelectedWallet("wallet-b", "sqlite");
+    QTRY_VERIFY_WITH_TIMEOUT(controller.walletForName("wallet-b") && controller.walletForName("wallet-b")->capabilitiesKnown(), 5000);
+    QCOMPARE(loaded.size(), 1);
+    QCOMPARE(loaded.front().front().value<WalletModel*>(), controller.walletForName("wallet-b"));
+    QVERIFY(gate->open_b_thread.load() != gate->restore_thread.load());
+    // Wallet A is STILL held while Wallet B has already opened completely.
+    QVERIFY(!restore->terminal());
+    QVERIFY(!controller.walletForName("wallet-a"));
+
+    // Release Wallet A and confirm both operations settle cleanly.
+    if (!gate->released.exchange(true)) gate->release_restore.count_down();
+    QTRY_VERIFY_WITH_TIMEOUT(restore->terminal() && !controller.walletLoadInProgress(), 5000);
+    QCOMPARE(restore->phase(), WalletLifecycleOperation::Succeeded);
+    QVERIFY(controller.walletForName("wallet-a"));
+    QVERIFY(controller.walletForName("wallet-b"));
+    QCOMPARE(controller.openWallets().size(), 2);
+}
+
+void WalletQmlControllerTests::nodeQueriesAndWalletBOpenProceedWhileWatchOnlyImportRescans()
+{
+    QTemporaryDir wallets;
+    QVERIFY(wallets.isValid());
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    FakeWallet::State watch_state, state_b;
+    loader.wallet_dir = wallets.path().toStdString();
+    loader.wallet_dir_entries = {{"wallet-b", "sqlite"}};
+    ConfigureExpectedControllerInitialization(node, loader);
+
+    DrainingWalletController controller{node};
+    controller.initialize();
+    QTRY_VERIFY(controller.initialized());
+
+    struct Gate {
+        std::latch rescan_entered{1};
+        std::latch release_rescan{1};
+        std::atomic_bool released{false};
+        std::atomic<std::thread::id> rescan_thread{}, node_thread{}, open_b_thread{};
+    };
+    const auto gate = std::make_shared<Gate>();
+    const auto unblock = qScopeGuard([gate] {
+        if (!gate->released.exchange(true)) gate->release_rescan.count_down();
+    });
+
+    watch_state.import_fn = [&, gate](auto& requests) {
+        gate->rescan_thread.store(std::this_thread::get_id());
+        watch_state.progress(15);
+        gate->rescan_entered.count_down();
+        gate->release_rescan.wait();
+        watch_state.progress(100);
+        return std::vector<wallet::ImportResult>(requests.size());
+    };
+    loader.create_wallet_fn = [&](const std::string& name, const SecureString&, uint64_t, std::vector<bilingual_str>&)
+        -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        auto notified = std::make_unique<FakeWallet>(name, &watch_state);
+        notified->private_keys_disabled = true;
+        loader.captured_load_wallet_fn(std::move(notified));
+        auto wallet = std::make_unique<FakeWallet>(name, &watch_state);
+        wallet->private_keys_disabled = true;
+        return std::unique_ptr<interfaces::Wallet>{std::move(wallet)};
+    };
+    loader.load_wallet_fn = [&, gate](const std::string& name, std::vector<bilingual_str>&)
+        -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        gate->open_b_thread.store(std::this_thread::get_id());
+        loader.captured_load_wallet_fn(std::make_unique<FakeWallet>(name, &state_b));
+        return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, &state_b)};
+    };
+
+    auto* operation = controller.creation()->create(WalletCreationModel::WatchOnly, QStringLiteral("watch-a"), VALID_XPUB);
+    QVERIFY(operation);
+    QVERIFY(operation->accepted());
+
+    gate->rescan_entered.wait();
+    QTRY_VERIFY_WITH_TIMEOUT(operation->phase() == WalletLifecycleOperation::SettingUp && operation->canCancel(), 5000);
+
+    // 1. Node queries (Queue::Node) must advance on the dedicated node thread while rescan runs.
+    auto node_queue = controller.executor().makeQueue(execution::Queue::Node);
+    std::latch node_done{1};
+    QVERIFY(node_queue.post([&] {
+        gate->node_thread.store(std::this_thread::get_id());
+        node_done.count_down();
+    }));
+    node_done.wait();
+    QVERIFY(gate->node_thread.load() != gate->rescan_thread.load());
+
+    // 2. Opening Wallet B must succeed on its own strand while watch-a rescans.
+    controller.setSelectedWallet("wallet-b", "sqlite");
+    QTRY_VERIFY_WITH_TIMEOUT(controller.walletForName("wallet-b") && controller.walletForName("wallet-b")->capabilitiesKnown(), 5000);
+    QVERIFY(gate->open_b_thread.load() != gate->rescan_thread.load());
+    QVERIFY(!operation->terminal());
+    QVERIFY(!controller.walletForName("watch-a"));
+
+    // Release the rescan and confirm watch-a finishes cleanly too.
+    if (!gate->released.exchange(true)) gate->release_rescan.count_down();
+    QTRY_VERIFY_WITH_TIMEOUT(operation->terminal() && !controller.walletLoadInProgress(), 5000);
+    QCOMPARE(operation->phase(), WalletLifecycleOperation::Succeeded);
+    QVERIFY(controller.walletForName("watch-a"));
+    QVERIFY(controller.walletForName("wallet-b"));
+    QCOMPARE(controller.openWallets().size(), 2);
+}
+
+void WalletQmlControllerTests::cancellingWatchOnlyImportAbortsRescanCooperativelyOnOwningStrand()
+{
+    QTemporaryDir wallets;
+    QVERIFY(wallets.isValid());
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    FakeWallet::State watch_state;
+    loader.wallet_dir = wallets.path().toStdString();
+    ConfigureExpectedControllerInitialization(node, loader);
+
+    DrainingWalletController controller{node};
+    controller.initialize();
+    QTRY_VERIFY(controller.initialized());
+
+    struct Gate {
+        std::latch rescan_entered{1};
+        std::latch cancel_sent{1};
+        std::atomic_bool released{false};
+        std::atomic<std::thread::id> import_thread{};
+    };
+    const auto gate = std::make_shared<Gate>();
+    const auto unblock = qScopeGuard([gate] {
+        if (!gate->released.exchange(true)) gate->cancel_sent.count_down();
+    });
+
+    watch_state.import_fn = [&, gate](auto& requests) {
+        gate->import_thread.store(std::this_thread::get_id());
+        watch_state.progress(25);
+        gate->rescan_entered.count_down();
+        gate->cancel_sent.wait();
+        // Next ShowProgress tick polls the shared atomic cancel flag and calls
+        // wallet.abortRescan() synchronously on this owning strand.
+        watch_state.progress(26);
+        if (watch_state.aborts.load() > 0) {
+            return std::vector<wallet::ImportResult>{
+                wallet::ImportResult{wallet::WalletErrorCode::MiscError, "Rescan aborted by user.", {}, true}};
+        }
+        watch_state.progress(100);
+        return std::vector<wallet::ImportResult>(requests.size());
+    };
+    loader.create_wallet_fn = [&](const std::string& name, const SecureString&, uint64_t, std::vector<bilingual_str>&)
+        -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        auto wallet = std::make_unique<FakeWallet>(name, &watch_state);
+        wallet->private_keys_disabled = true;
+        return std::unique_ptr<interfaces::Wallet>{std::move(wallet)};
+    };
+
+    auto* operation = controller.creation()->create(WalletCreationModel::WatchOnly, QStringLiteral("cancel-watch"), VALID_XPUB);
+    QVERIFY(operation);
+    QVERIFY(operation->accepted());
+
+    gate->rescan_entered.wait();
+    QTRY_VERIFY_WITH_TIMEOUT(operation->phase() == WalletLifecycleOperation::SettingUp &&
+                             operation->progress() == 25 && operation->canCancel(), 5000);
+
+    // Cancel flips the shared atomic flag directly from GUI without queueing on control.
+    QVERIFY(operation->cancel().accepted);
+    if (!gate->released.exchange(true)) gate->cancel_sent.count_down();
+
+    QTRY_VERIFY_WITH_TIMEOUT(operation->terminal() && !controller.walletLoadInProgress(), 5000);
+    QCOMPARE(operation->phase(), WalletLifecycleOperation::Partial);
+    QCOMPARE(operation->error().code, QStringLiteral("ImportCancelled"));
+    QVERIFY(watch_state.aborts.load() >= 1);
+    QCOMPARE(watch_state.abort_thread.load(), gate->import_thread.load());
+    QVERIFY(watch_state.abort_thread.load() != std::this_thread::get_id());
+    QCOMPARE(watch_state.remove_calls.load(), 1);
+    QVERIFY(!controller.walletForName("cancel-watch"));
 }
 
 void WalletQmlControllerTests::creationEditorOwnsTheOriginalSubmission_data()
@@ -2657,7 +2911,7 @@ void WalletQmlControllerTests::manualShutdownFencesInventoryBeforeBoundedRetirem
     auto controller = std::make_unique<WalletController>(node, CatalogServices(owned.executor));
     controller->creation()->setSignerExecutor(owned.executor);
     controller->setCleanupPostForTesting([&turns](auto callback) { turns.push_back(std::move(callback)); });
-    const std::weak_ptr<execution::SerialQueue> wallet_list = controller->creation()->creationServices().operation.native.core;
+    const std::weak_ptr<execution::SerialQueue> wallet_list = controller->creation()->operationServices().native.core;
     QVERIFY(!wallet_list.expired());
     const auto cleanup = qScopeGuard([&] { DrainControlledController(controller, turns, wallet_list); testutil::StopAndJoinExecutor(owned.executor); });
     controller->initialize(); QTRY_VERIFY(controller->initialized());
@@ -2716,7 +2970,7 @@ void WalletQmlControllerTests::manualShutdownSurvivesOwnerDestructionDuringFirst
     auto controller = std::make_unique<WalletController>(node, CatalogServices(owned.executor));
     controller->creation()->setSignerExecutor(owned.executor);
     controller->setCleanupPostForTesting([&turns](auto callback) { turns.push_back(std::move(callback)); });
-    const std::weak_ptr<execution::SerialQueue> wallet_list = controller->creation()->creationServices().operation.native.core;
+    const std::weak_ptr<execution::SerialQueue> wallet_list = controller->creation()->operationServices().native.core;
     QVERIFY(!wallet_list.expired());
     const auto cleanup = qScopeGuard([&] { DrainControlledController(controller, turns, wallet_list); testutil::StopAndJoinExecutor(owned.executor); });
     controller->initialize(); QTRY_VERIFY(controller->initialized());

@@ -28,6 +28,9 @@ public:
     struct Queues {
         std::shared_ptr<execution::SerialQueue> core;
         std::shared_ptr<execution::SerialQueue> outcomes;
+        // Optional per-request pre-session Core strand factory (defaults to
+        // WalletController's shared executor).
+        std::function<std::shared_ptr<execution::SerialQueue>()> make_core{};
     };
     WalletValidationModel(interfaces::Node& node, guithread::Post post, QObject* parent,
         std::shared_ptr<std::atomic_bool> names_ready, std::shared_ptr<WalletNameList> manager,

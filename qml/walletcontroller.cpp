@@ -263,20 +263,34 @@ execution::SubmitResult WalletController::postNative(std::shared_ptr<execution::
     return commandServices().post(execution::Queue::Core, std::move(task));
 }
 
-walletcreation::Services WalletController::commandServices() const
+walletcreation::Services WalletController::commandServices(bool allocate_core) const
 {
     walletcreation::Services services;
-    services.core = m_services.wallet_list_queues.core;
+    services.core = allocate_core && m_services.wallet_list_queues.make_core
+        ? m_services.wallet_list_queues.make_core()
+        : m_services.wallet_list_queues.core;
     services.outcomes = m_services.wallet_list_queues.outcomes;
     services.off_gui_delete = m_manager->offGuiDelete();
     return services;
 }
 
+bool WalletController::creationTargetsWallet(const QString& path) const
+{
+    if (!m_creation_guard || !m_creation_guard->creationPending()) return false;
+    const QString trimmed = path.trimmed();
+    if (trimmed.isEmpty()) return false;
+    if (m_creation_guard->isNameReserved(trimmed)) return true;
+    const auto* active = m_creations ? m_creations->operation() : nullptr;
+    return active && active->busy() && !active->targetWalletId().isEmpty()
+        && active->targetWalletId().trimmed().compare(trimmed, Qt::CaseInsensitive) == 0;
+}
+
 bool WalletController::submitWalletCommand(std::function<CommandResult(std::unique_ptr<interfaces::Wallet>&)> effect,
     std::function<void(const CommandResult&)> done, std::function<void(std::exception_ptr)> failed, bool open_intent)
 {
-    if (m_shutting_down || m_publishing_command || m_creation_guard->creationPending()) return false;
-    m_creations->supersede(); m_creation_guard->setLegacyBusy(true);
+    if (m_shutting_down || m_publishing_command) return false;
+    if (!m_creation_guard->creationPending()) m_creations->supersede();
+    m_creation_guard->setLegacyBusy(true);
     const QPointer<WalletController> observer{this};
     const auto id = m_creation_guard->allocate();
     if (!id) { m_creation_guard->setLegacyBusy(false); return false; }
@@ -288,7 +302,7 @@ bool WalletController::submitWalletCommand(std::function<CommandResult(std::uniq
     m_result_wallet.clear();
     m_command_attached = false;
     m_open_resolution.reset(); m_open_resolution_wallet.clear(); m_open_resolution_rejected = false;
-    const auto services = commandServices();
+    const auto services = commandServices(/*allocate_core=*/true);
     const auto post = m_services.post;
     auto origin = newOpenOrigin();
     if (!observer || observer->m_shutting_down || id != observer->m_command_id) return false;
@@ -519,23 +533,92 @@ backup::Services WalletController::backupServices() const
 }
 
 namespace {
+struct PreSessionStrands {
+    PreSessionStrands(std::function<std::shared_ptr<execution::SerialQueue>()> make_core,
+                      std::shared_ptr<execution::SerialQueue> shared,
+                      std::shared_ptr<execution::SerialQueue> outcomes_queue)
+        : factory(std::move(make_core)), shared_core(std::move(shared)), outcomes(std::move(outcomes_queue)) {}
+
+    std::function<std::shared_ptr<execution::SerialQueue>()> factory;
+    std::shared_ptr<execution::SerialQueue> shared_core;
+    std::shared_ptr<execution::SerialQueue> outcomes;
+    std::mutex mutex;
+    bool closed{false};
+    std::vector<std::weak_ptr<execution::SerialQueue>> active;
+
+    std::shared_ptr<execution::SerialQueue> nextCore()
+    {
+        auto strand = factory ? factory() : shared_core;
+        if (!strand) return {};
+        std::lock_guard lock{mutex};
+        std::erase_if(active, [](const auto& weak) { return weak.expired(); });
+        if (closed) {
+            strand->close();
+            return strand;
+        }
+        active.push_back(strand);
+        return strand;
+    }
+
+    void closeAndDrain(std::function<void()> done)
+    {
+        std::vector<std::shared_ptr<execution::SerialQueue>> strands;
+        {
+            std::lock_guard lock{mutex};
+            closed = true;
+            for (const auto& weak : active) {
+                if (auto live = weak.lock()) strands.push_back(std::move(live));
+            }
+            active.clear();
+        }
+        if (shared_core && std::find(strands.begin(), strands.end(), shared_core) == strands.end()) {
+            strands.push_back(shared_core);
+        }
+        struct DrainState {
+            DrainState(std::shared_ptr<execution::SerialQueue> outcomes_queue, std::function<void()> finish, size_t count)
+                : outcomes(std::move(outcomes_queue)), done(std::move(finish)), remaining(count) {}
+            std::shared_ptr<execution::SerialQueue> outcomes;
+            std::function<void()> done;
+            std::atomic<size_t> remaining;
+            void oneDone()
+            {
+                if (remaining.fetch_sub(1) == 1) {
+                    outcomes->close();
+                    outcomes->whenDrained(std::move(done));
+                }
+            }
+        };
+        const auto state = std::make_shared<DrainState>(outcomes, std::move(done), strands.size() + 1);
+        for (const auto& strand : strands) {
+            strand->close();
+            strand->whenDrained([state] { state->oneDone(); });
+        }
+        state->oneDone();
+    }
+};
+
 WalletController::Services ValidateControllerServices(WalletController::Services services)
 {
     if (!services.executor || !services.post || !services.make_wallet_services || services.shutdown ||
         bool(services.wallet_list_queues.core) != bool(services.wallet_list_queues.outcomes))
         throw std::invalid_argument("Incomplete wallet list queues");
+    std::function<std::shared_ptr<execution::SerialQueue>()> raw_factory = services.wallet_list_queues.make_core;
     if (!services.wallet_list_queues.core) {
         services.wallet_list_queues.core = std::make_shared<execution::SerialQueue>(services.executor->makeQueue(execution::Queue::Core));
         services.wallet_list_queues.outcomes = std::make_shared<execution::SerialQueue>(services.executor->makeQueue(execution::Queue::Utility));
+        if (!raw_factory) {
+            raw_factory = [executor = services.executor] {
+                return std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Core));
+            };
+        }
     }
-    services.shutdown = [core = services.wallet_list_queues.core, outcomes = services.wallet_list_queues.outcomes](auto done) {
+    const auto strands = std::make_shared<PreSessionStrands>(
+        std::move(raw_factory), services.wallet_list_queues.core, services.wallet_list_queues.outcomes);
+    services.wallet_list_queues.make_core = [strands] { return strands->nextCore(); };
+    services.shutdown = [strands](auto done) {
         // The manager has drained its retained values, including owners
         // that could still submit a dependent Core stage.
-        core->close();
-        core->whenDrained([outcomes, done = std::move(done)]() mutable {
-            outcomes->close();
-            outcomes->whenDrained(std::move(done));
-        });
+        strands->closeAndDrain(std::move(done));
     };
     return services;
 }
@@ -689,7 +772,7 @@ void WalletController::setSelectedWallet(QString path, QString wallet_format)
         clearWalletLoadStatus();
         return;
     }
-    if (m_shutting_down || m_starting_command || m_creations->startingWork() || m_publishing_command || m_creation_guard->creationPending() || m_command_state == WalletOperationState::WalletOperationPending) return;
+    if (m_shutting_down || m_starting_command || m_creations->startingWork() || m_publishing_command || m_command_state == WalletOperationState::WalletOperationPending || creationTargetsWallet(path)) return;
     m_starting_command = true;
     const QPointer<WalletController> observer{this};
     const auto start_guard = qScopeGuard([observer] { if (observer) observer->m_starting_command = false; });
@@ -919,9 +1002,11 @@ void WalletController::recordCommandWallet(WalletModel* attached)
 
 void WalletController::clearWalletLoadStatus()
 {
-    if (m_creation_guard->creationPending()) return;
     const QPointer<WalletController> guard{this};
-    if (m_command_state != WalletOperationState::WalletOperationPending) { setWalletLoadInProgress(false); if (!guard) return; }
+    if (m_command_state != WalletOperationState::WalletOperationPending && m_wallet_load_in_progress) {
+        setWalletLoadInProgress(false);
+        if (!guard) return;
+    }
     setWalletLoadError({}); if (guard) setWalletLoadWarnings({});
 }
 
@@ -1029,7 +1114,11 @@ void WalletController::updateNotificationContext()
 {
     if (!m_load_subscription || m_shutting_down) return;
     const auto subscription = m_load_subscription;
-    auto origin = walletLoadInProgress() && m_manager->commandOrigin() ? m_manager->commandOrigin() : m_manager->notificationOrigin();
+    auto origin = m_wallet_load_in_progress && m_manager->commandOrigin()
+        ? m_manager->commandOrigin()
+        : (m_creation_guard->creationPending() && m_manager->creationOrigin()
+            ? m_manager->creationOrigin()
+            : m_manager->notificationOrigin());
     if (!origin) {
         subscription->rejectNotificationContext();
         return;
@@ -1275,7 +1364,7 @@ void WalletController::startWalletLoad(const QString& path, const QString& walle
 {
     const QPointer<WalletController> start_observer{this};
     m_command_requested_target = path;
-    if (m_shutting_down || m_command_state == WalletOperationState::WalletOperationPending || m_creation_guard->creationPending()) return;
+    if (m_shutting_down || m_command_state == WalletOperationState::WalletOperationPending || creationTargetsWallet(path)) return;
     m_command_state = WalletOperationState::WalletOperationPending;
     clearWalletLoadStatus(); if (!start_observer || m_shutting_down) return;
     setWalletLoadInProgress(true); if (!start_observer || m_shutting_down) return;

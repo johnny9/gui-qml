@@ -85,9 +85,20 @@ bool StartGuard::request(quint64 id)
 bool StartGuard::reserveName(quint64 id, const QString& name)
 {
     std::lock_guard lock{m_mutex};
-    if (m_legacy.load() || m_display.load() != id) return false;
+    if (m_display.load() != id) return false;
     for (const auto& [operation, pending] : m_names) if (operation != id && pending.compare(name, Qt::CaseInsensitive) == 0) return false;
     m_names.emplace(id, name); return true;
+}
+bool StartGuard::isNameReserved(const QString& name) const
+{
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty()) return false;
+    std::lock_guard lock{m_mutex};
+    for (const auto& [operation, pending] : m_names) {
+        (void)operation;
+        if (pending.trimmed().compare(trimmed, Qt::CaseInsensitive) == 0) return true;
+    }
+    return false;
 }
 void StartGuard::releaseName(quint64 id) { std::lock_guard lock{m_mutex}; m_names.erase(id); }
 void StartGuard::uiUpdated(quint64 id) { m_display.compare_exchange_strong(id, 0); }
@@ -273,10 +284,17 @@ QString Setup(interfaces::Wallet& wallet, const Request& request, const SetupPro
     if (!descriptors) return QString::fromStdString(util::ErrorString(descriptors).original);
     std::vector<wallet::ImportResult> results;
     {
-        // The import rescans from the oldest timestamp and reports how far it got.
+        // Cooperative rescan cancellation contract: Core's ShowProgress runs
+        // synchronously on the owning strand's thread, polls the shared atomic
+        // cancel flag, and calls wallet.abortRescan() directly on that strand
+        // (never routed through control). Polling from ShowProgress is required
+        // because ChainScanner::TryReserve clears an earlier abort flag.
+        const auto should_cancel = [&] {
+            return (progress.cancel_flag && progress.cancel_flag->load()) ||
+                (progress.cancelled && progress.cancelled());
+        };
         const auto handler = wallet.handleShowProgress([&](const std::string&, int percent) {
-            // Starting a rescan clears an earlier abort, so a cancel is applied here.
-            if (progress.cancelled && progress.cancelled()) wallet.abortRescan();
+            if (should_cancel()) wallet.abortRescan();
             if (progress.report) progress.report(percent < 100 ? percent : -1);
         });
         results = wallet.importDescriptors(*descriptors);
@@ -347,7 +365,7 @@ void Service::start()
     const auto weak = weak_from_this();
     m_info = std::make_shared<execution::AsyncCommand<ValidationInfo>>([weak] { if (const auto owner = weak.lock()) owner->infoReady(); });
     const auto started = m_services.start(*m_info, [self = shared_from_this()] {
-        if ((self->m_services.shutdown && self->m_services.shutdown->load()) || self->m_cancelled.load()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
+        if ((self->m_services.shutdown && self->m_services.shutdown->load()) || self->m_cancelled->load()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
         return ReadInfo(*self->m_services.node, self->m_request, self->m_services.open_names);
     });
     if (!started) complete(Phase::Rejected, Error("TransportRejected", Text("Wallet creation could not start. No wallet was created.")));
@@ -355,7 +373,7 @@ void Service::start()
 void Service::infoReady()
 {
     const auto result = m_info->result(); if (!result) return;
-    if (m_cancelled.load() || (m_services.shutdown && m_services.shutdown->load())) { complete(Phase::Cancelled); return; }
+    if (m_cancelled->load() || (m_services.shutdown && m_services.shutdown->load())) { complete(Phase::Cancelled); return; }
     if (!result->value) { complete(Phase::Failed, Error("ValidationUnavailable", Text("Wallet details could not be checked. No wallet was created."))); return; }
     if (!m_services.initialized || !m_services.initialized->load()) { complete(Phase::Failed, Error("Unavailable", Text("Wallets are still loading. Try again in a moment."))); return; }
     m_decision = Validate(m_request, *result->value);
@@ -369,7 +387,7 @@ void Service::prepareUpdate(std::shared_ptr<walletloading::Release> release)
     const auto self = shared_from_this();
     const auto started = m_services.post(execution::Queue::Utility, [self, release = std::move(release)] {
         if (!release) { self->complete(Phase::Rejected, Error("LoadUnavailable", Text("Wallet creation could not start. No wallet was created."))); return; }
-        if (self->m_cancelled.load() || self->m_detached.load() || (self->m_services.shutdown && self->m_services.shutdown->load())) { release->release(); self->complete(Phase::Cancelled); return; }
+        if (self->m_cancelled->load() || self->m_detached.load() || (self->m_services.shutdown && self->m_services.shutdown->load())) { release->release(); self->complete(Phase::Cancelled); return; }
         auto retained_backend = self->m_services.deleteOffGui<Backend>([release] { auto value = std::make_unique<Backend>(); value->release = release; return value; });
         if (!retained_backend) { release->release(); self->complete(Phase::Rejected, Error("TransportRejected", Text("Wallet creation could not start. No wallet was created."))); return; }
         { std::lock_guard lock{self->m_mutex}; self->m_snapshot.update_requested = false; }
@@ -379,7 +397,7 @@ void Service::prepareUpdate(std::shared_ptr<walletloading::Release> release)
         const auto backend = retained_backend;
         { std::lock_guard lock{self->m_mutex}; self->m_backend = std::move(retained_backend); self->m_backend_retained = true; }
         const auto started = self->m_services.start(*self->m_create, [self, backend] {
-            if (self->m_cancelled.load()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
+            if (self->m_cancelled->load()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
             std::unique_ptr<interfaces::Wallet> wallet;
             auto result = Create(*self->m_services.node, self->m_request, self->m_decision, wallet, self->m_services.history_start);
             backend->wallet = std::move(wallet);
@@ -418,13 +436,15 @@ void Service::created()
     const auto started = m_services.start(*m_setup, [self = shared_from_this(), backend] {
         QString error;
         const std::weak_ptr<Service> weak_self{self};
-        const SetupProgress progress{[weak_self](int percent) { if (const auto owner = weak_self.lock()) owner->progress(percent); },
-                                     [weak_self] { const auto owner = weak_self.lock(); return !owner || owner->m_cancelled.load(); }};
+        const SetupProgress progress{
+            [weak_self](int percent) { if (const auto owner = weak_self.lock()) owner->progress(percent); },
+            [shutdown = self->m_services.shutdown] { return shutdown && shutdown->load(); },
+            self->m_cancelled};
         try { error = Setup(*backend->get(), self->m_request, progress); }
         catch (...) { error = Text("The wallet file was created, but its keys may not have been set up. Check the wallet directory before trying again."); }
         // A cancel stops the rescan, which then reports an error. A cancel
         // after the rescan ended leaves a complete wallet.
-        if (!error.isEmpty() && self->m_cancelled.load()) self->m_setup_cancelled = true;
+        if (!error.isEmpty() && self->m_cancelled->load()) self->m_setup_cancelled = true;
         if (!error.isEmpty()) try { backend->get()->remove(); } catch (...) { error += QLatin1Char('\n') + Text("The incomplete wallet could not be unloaded."); }
         return error;
     });
@@ -500,12 +520,12 @@ void Service::complete(Phase phase, WalletLifecycleOperationError error)
     if (m_detached.load()) m_services.creation_guard->uiUpdated(m_request.id);
     notify(); m_keep_alive.reset();
 }
-void Service::cancel() { m_cancelled = true; }
+void Service::cancel() { m_cancelled->store(true); }
 void Service::detach()
 {
     m_detached = true;
     const auto frame = snapshot();
-    if (frame.phase == Phase::Requested || frame.phase == Phase::Validating) m_cancelled = true;
+    if (frame.phase == Phase::Requested || frame.phase == Phase::Validating) m_cancelled->store(true);
     if (frame.phase == Phase::Opening || frame.update_requested) {
         const auto self = shared_from_this();
         (void)m_services.post(execution::Queue::Utility, [self] { if (self->m_native_created) self->complete(Phase::Partial, Error("OperationClosed", Text("Wallet storage was created after the view closed."))); else self->complete(Phase::Cancelled); });

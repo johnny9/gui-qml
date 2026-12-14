@@ -197,11 +197,12 @@ public:
     std::shared_ptr<walletopening::NativeEventClock> eventClock() const { return m_open_clock; }
     std::shared_ptr<OpenOrigin> notificationOrigin() const { return m_notification_origin; }
     std::shared_ptr<OpenOrigin> commandOrigin() const { return m_command_origin; }
+    std::shared_ptr<OpenOrigin> creationOrigin() const { return m_creation_origin; }
     void setNotificationOrigin(std::shared_ptr<OpenOrigin> origin) { m_notification_origin = std::move(origin); }
     void setCommandOrigin(std::shared_ptr<OpenOrigin> origin) { m_command_origin = std::move(origin); }
     std::shared_ptr<OpenOrigin> exchangePublishingOrigin(std::shared_ptr<OpenOrigin> origin) { return std::exchange(m_publishing_origin, std::move(origin)); }
     void clearCommandOrigin() { m_command_origin.reset(); }
-    void clearOrigins() { m_command_origin.reset(); m_notification_origin.reset(); m_publishing_origin.reset(); }
+    void clearOrigins() { m_command_origin.reset(); m_creation_origin.reset(); m_notification_origin.reset(); m_publishing_origin.reset(); }
     template <typename T, typename Factory>
     std::shared_ptr<T> deleteOffGui(Factory factory) const
     {
@@ -221,7 +222,7 @@ private:
     std::shared_ptr<WalletNameList> m_name_list;
     OpenWalletListModel* m_open_wallet_model{nullptr};
     std::shared_ptr<Cleanup> m_cleanup;
-    std::shared_ptr<OpenOrigin> m_notification_origin, m_command_origin, m_publishing_origin;
+    std::shared_ptr<OpenOrigin> m_notification_origin, m_command_origin, m_creation_origin, m_publishing_origin;
     const std::shared_ptr<walletopening::NativeEventClock> m_open_clock{std::make_shared<walletopening::NativeEventClock>()};
     uint64_t m_origin_sequence{0}, m_close_cutoff_sequence{0}, m_open_unavailable_event_cutoff{0};
 };

@@ -941,7 +941,7 @@ std::shared_ptr<walletloading::WalletListReservation> WalletManager::reserveCrea
     if (!native_events) return {};
     auto release = std::make_shared<ResultLifetime>(); origin->result_lifetime = release;
     auto reservation = std::make_shared<ManagerCreationReservation>(std::move(release), std::move(native_events), weak_from_this(), origin);
-    m_command_origin = std::move(origin);
+    m_creation_origin = std::move(origin);
     m_host->contextChanged();
     return reservation;
 }
@@ -963,8 +963,8 @@ walletloading::Result WalletManager::publishWithLifetime(const std::shared_ptr<w
         const auto binding = reservation->origin->bindings.find(wallet_id);
         if (binding != reservation->origin->bindings.end()) retainResult(binding->second->opening->model, cell);
     }
-    if (reservation->load_watcher->failed() || (m_command_origin && m_command_origin != reservation->origin)) return {};
-    m_command_origin = reservation->origin;
+    if (reservation->load_watcher->failed() || (m_creation_origin && m_creation_origin != reservation->origin)) return {};
+    m_creation_origin = reservation->origin;
     const auto previous = exchangePublishingOrigin(reservation->origin);
     const auto restore = qScopeGuard([lifetime, previous] { lifetime->exchangePublishingOrigin(previous); });
     const auto original_lifetime = reservation->origin->result_lifetime;
@@ -992,8 +992,8 @@ void WalletManager::finishCreation(const std::shared_ptr<walletloading::WalletLi
         }
     }
     if (!m_host->owner || m_host->stopping()) return;
-    if (m_command_origin != reservation->origin) return;
-    m_command_origin.reset();
+    if (m_creation_origin != reservation->origin) return;
+    m_creation_origin.reset();
     m_notification_origin = newOrigin();
     if (m_host->owner && !m_host->stopping()) m_host->contextChanged();
 }

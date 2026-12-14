@@ -324,6 +324,32 @@ TestCase {
         compare(findChild(open, "walletSelectActions_testwallet").enabled, false)
     }
 
+    function test_restore_keeps_closed_wallets_selectable() {
+        const model = createTemporaryObject(typedWalletModel, this)
+        model.append({ name: "closedwallet", displayName: "Closed wallet",
+            format: "sqlite", loadState: 0, errorMessage: "",
+            balance: "", balanceSatoshi: 0, balanceKnown: false, keySchemeKind: 0, walletSection: "closed", restoring: false })
+        model.append({ name: "importingwallet", displayName: "Importing wallet",
+            format: "sqlite", loadState: 2, errorMessage: "",
+            balance: "", balanceSatoshi: 0, balanceKnown: false, keySchemeKind: 0, walletSection: "closed", restoring: true })
+        walletController.holdRestore = true
+        const restore = walletController.restoreLocalFile("/backups/importingwallet.bak")
+        verify(restore.busy)
+        const popup = createTemporaryObject(walletSelectComponent, this, { model: model })
+        verify(popup !== null)
+        popup.open()
+        tryCompare(popup, "opened", true)
+        const list = findChild(popup, "walletSelectList")
+        tryVerify(function() { return list.itemAtIndex(0) !== null && list.itemAtIndex(1) !== null })
+        const closedRow = list.itemAtIndex(0)
+        const restoringRow = list.itemAtIndex(1)
+        compare(restoringRow.enabled, false)
+        compare(closedRow.enabled, true)
+        closedRow.clicked()
+        compare(walletController.lastSelectedWalletName, "closedwallet")
+        walletController.finishRestore()
+    }
+
     function test_load_completion_keeps_the_picker_and_selection() {
         const popup = openWalletSelect()
         const original = walletController.selectedWallet

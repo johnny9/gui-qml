@@ -94,6 +94,7 @@ public:
     quint64 allocate();
     bool request(quint64 id);
     bool reserveName(quint64 id, const QString& name);
+    bool isNameReserved(const QString& name) const;
     void releaseName(quint64 id);
     void uiUpdated(quint64 id);
     bool creationPending() const { return m_display.load() != 0; }
@@ -102,7 +103,7 @@ public:
 private:
     std::atomic<quint64> m_sequence{0}, m_display{0};
     std::atomic_bool m_legacy{false};
-    std::mutex m_mutex;
+    mutable std::mutex m_mutex;
     std::map<quint64, QString> m_names;
 };
 struct SignerSnapshot {
@@ -237,10 +238,13 @@ ValidationInfo ReadInfo(interfaces::Node& node, const Request& request, const st
 Decision Validate(const Request& request, const ValidationInfo& info);
 NativeResult Create(interfaces::Node& node, const Request& request, const Decision& decision, std::unique_ptr<interfaces::Wallet>& created_wallet,
                     const HistoryStart& history_start = {});
-//! Reports a watch-only import's rescan progress, and asks whether to stop it.
+//! Reports a watch-only import's rescan progress, and polls cooperative cancel.
+//! When cancel_flag (or cancelled()) is set, Core's ShowProgress callback calls
+//! wallet.abortRescan() directly on the owning strand's thread.
 struct SetupProgress {
     std::function<void(int)> report;
     std::function<bool()> cancelled;
+    std::shared_ptr<std::atomic_bool> cancel_flag{};
 };
 QString Setup(interfaces::Wallet& wallet, const Request& request, const SetupProgress& progress = {});
 //! The descriptors a watch-only request imports, with its address type and birth time.
@@ -353,7 +357,8 @@ private:
     std::shared_ptr<Backend> m_backend;
     Decision m_decision;
     NativeResult m_actual;
-    std::atomic_bool m_cancelled{false}, m_detached{false}, m_setup_cancelled{false};
+    const std::shared_ptr<std::atomic_bool> m_cancelled{std::make_shared<std::atomic_bool>(false)};
+    std::atomic_bool m_detached{false}, m_setup_cancelled{false};
     bool m_started{false}, m_backend_retained{false}, m_native_created{false}, m_update_awaited{false}, m_rechecked{false};
 };
 } // namespace walletcreation
