@@ -44,11 +44,41 @@ QML page
 The application owns one `execution::Executor` and injects it (or its
 `SerialQueue`s) into models, controllers, and services rather than creating
 fallback private executors. Each model, service, or store uses its own
-`SerialQueue`s on the shared workers. Core runs ordinary node and wallet
-work. Priority runs node interruption, shutdown polling, and an explicit
-console stop. Rpc runs ordinary console commands. Utility handles outcomes,
-file work, and cleanup, with separate workers for signer discovery and for
-releasing native wallets, which can wait for Core.
+`SerialQueue` strands (identified by typed `StrandId` handles) mapped onto
+three physical worker groups:
+
+- **Dedicated `node` thread (`Queue::Node`):** node, chain, peer, settings,
+  and startup-preparation reads so node status never waits behind wallet work.
+- **Dedicated `control` thread (`Queue::Priority`, `UtilityWorker::Control`,
+  and `SerialQueue::whenDrained`):** node interruption, shutdown polling,
+  explicit console stop, outcome delivery, and short non-blocking coordination.
+- **Elastic `BlockingPool`** (warm floor 2, 30s idle timeout, zero detached
+  threads; all workers joined on `stopAndJoin()`): per-wallet `Queue::Core`
+  strands, per-wallet `UtilityWorker::Cleanup` (`native_cleanup`) strands,
+  per-request pre-session wallet strands, `Queue::Rpc`, blocking file/directory
+  and QR work (`UtilityWorker::IO`), and `UtilityWorker::Signer`.
+
+Each open `interfaces::Wallet` has one owning `walletopening::Session` whose
+`Queue::Core` strand serializes all post-session app-model reads and mutations
+(`Session::read()`, `Session::perform()`, and `Session::readOnStrand()`). An
+active-strand scope enforces this at runtime and
+`ci/lint/check_wallet_single_writer.py` enforces it statically across `qml/`.
+Each open wallet also owns its own `UtilityWorker::Cleanup` strand so one
+wallet's blocking native teardown cannot stall another wallet's cleanup or
+`control`. Debug console RPCs (`interfaces::Node::executeRpc`) and Bitcoin
+Core's internal threads remain outside the app-model `Session` strand and rely
+on Core's own wallet locking.
+
+Pre-session wallet loads, creations, restorations, migrations, and watch-only
+imports each run on a tracked per-request `Queue::Core` strand drained on
+shutdown, so a restore or watch-only import rescan does not head-of-line block
+node queries or opening another wallet. Rescans that already hold an
+`interfaces::Wallet` handle (such as watch-only descriptor imports) cancel
+cooperatively through a shared `std::shared_ptr<std::atomic_bool>` flag polled
+synchronously from Core's `ShowProgress` callback on the owning strand to call
+`wallet.abortRescan()` directly (never routed through `control`). Catch-up
+rescans inside Core's `CWallet::AttachChain` during load/restore cannot be
+cancelled individually and stop only on Core shutdown.
 
 Two small helpers sit on top of `SerialQueue` for cross-thread handoffs:
 `execution::OffGuiDeleter` (`execution::DeleteOffGui<T>`) reserves Utility
@@ -57,27 +87,29 @@ so dropping the last reference on the GUI thread never runs heavy or blocking
 destructors there; small plain UI values stay ordinary values on the GUI
 thread. `execution::OutcomeQueue` pairs a worker submission with a reserved
 Utility delivery slot so an accepted task's outcome still runs on Utility
-after `close()`.
+after `close()`. `ShutdownCoordinator` delivers worker task completions back
+to the GUI thread through `guithread::Post` before inspecting its `QPointer`.
 
 `QmlInitExecutor` owns one thread for `appInitMain()`, its subscription
-cleanup, and `appShutdown()`. This leaves Core available for accepted
-settings writes during initialization. The payment-link transport owns one
-Qt thread for its local server, sockets, and timers. Its request service uses
-shared Utility. `QtLogHandler` owns one process-wide logging thread outside the
-shared executor so Qt diagnostics emitted during `QApplication` teardown are
-still flushed before exit.
+cleanup, and `appShutdown()`. This leaves the `node` and `control` threads
+available for settings writes during initialization. The payment-link transport
+owns one Qt thread for its local server, sockets, and timers. Its request
+service uses shared Utility. `QtLogHandler` owns one process-wide logging
+thread outside the shared executor so Qt diagnostics emitted during
+`QApplication` teardown are still flushed before exit.
 
 On quit, the application stops accepting new work and cancels waiting prompts.
 It waits for settings and startup work and joins the payment-link thread
-before interrupting the node on Priority. Settings use Priority and UI
-preferences use Utility, so neither waits for a wallet load that holds Core
-until the interrupt. It then drains the remaining
-features before running `appShutdown()` and joining the node lifecycle
-thread. After destroying the QML engine and models, it flushes deferred
-deletions, joins the shared executor, and destroys the native interfaces
-on a final thread. Qt continues processing events during the final joins.
-After `QApplication` is destroyed, `QtLogHandler::finishAfterGui()` flushes
-and joins the logging thread before choosing the final exit status.
+before interrupting the node on `Queue::Priority` (`control`). Settings use
+`Queue::Node`/`Queue::Priority` and UI preferences use `UtilityWorker::IO` /
+`UtilityWorker::Control`, so neither waits for a wallet load until the
+interrupt. It then drains the remaining features and pre-session strands before
+running `appShutdown()` and joining the node lifecycle thread. After destroying
+the QML engine and models, it flushes deferred deletions, joins the shared
+executor, and destroys the native interfaces on a final thread. Qt continues
+processing events during the final joins. After `QApplication` is destroyed,
+`QtLogHandler::finishAfterGui()` flushes and joins the logging thread before
+choosing the final exit status.
 
 ## Rules
 
