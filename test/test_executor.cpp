@@ -380,6 +380,7 @@ private Q_SLOTS:
         using namespace execution;
         Executor executor{Executor::Config{.min_pool_threads = 1, .pool_idle_timeout = 20ms}};
         std::vector<SerialQueue> strands;
+        strands.reserve(4);
         for (int i = 0; i < 4; ++i) strands.push_back(executor.makeQueue(Queue::Core));
 
         std::latch all_running{4};

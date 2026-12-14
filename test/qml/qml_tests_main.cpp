@@ -4782,7 +4782,8 @@ public:
         if (!m_controlled_settings) return false;
         auto& state = *m_controlled_settings;
         for (int turn = 0; turn < 4096; ++turn) {
-            if (state.transport.step(execution::Queue::Core) || state.transport.step(execution::Queue::Utility)) continue;
+            if (state.transport.step(execution::Queue::Node) || state.transport.step(execution::Queue::Core) ||
+                state.transport.step(execution::Queue::Utility)) continue;
             if (!state.gui.empty()) { auto callback = std::move(state.gui.front()); state.gui.pop_front(); callback(); continue; }
             return state.transport.quiescent();
         }
