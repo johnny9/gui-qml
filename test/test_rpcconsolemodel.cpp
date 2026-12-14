@@ -294,6 +294,7 @@ private Q_SLOTS:
     void unavailableInputKeepsIndependentStop();
     void outputCapDropsWholeEntries();
     void requestRowsCarryTheRunnableCommand();
+    void entryForCommandTracksCommandAcrossFrontTrimming();
     void publicOutputAppendCannotExceedBudgets();
     void outputTruncatedWhenResultTooLong();
     void jsonReplyKeyColoringSkipsStringsContainingColons();
@@ -1383,6 +1384,33 @@ void RpcConsoleModelTests::requestRowsCarryTheRunnableCommand()
     QVERIFY(facts.last().value("command").toString().isEmpty());
     QCOMPARE(facts.last().value("redacted").toBool(), true);
     for (const auto& fact : facts) QVERIFY(!fact.value("command").toString().contains("unique-rpc-secret-92"));
+}
+
+void RpcConsoleModelTests::entryForCommandTracksCommandAcrossFrontTrimming()
+{
+    RpcOutputListModel output;
+    RpcOutputListModel::Batch initial;
+    initial.append({QStringLiteral("00:00:01"), QStringLiteral("cmd1"), RpcConsoleModel::CMD_REQUEST, false, 10, 1, {}, QStringLiteral("first"), false});
+    initial.append({QStringLiteral("00:00:01"), QStringLiteral("rep1"), RpcConsoleModel::CMD_REPLY, false, 10, 1, {}, {}, false});
+    initial.append({QStringLiteral("00:00:02"), QStringLiteral("cmd2"), RpcConsoleModel::CMD_REQUEST, false, 11, 2, {}, QStringLiteral("second"), false});
+    initial.append({QStringLiteral("00:00:02"), QStringLiteral("rep2"), RpcConsoleModel::CMD_REPLY, false, 11, 2, {}, {}, false});
+    output.appendRows(initial, 0, initial.size());
+
+    QCOMPARE(output.entryForCommand(11, RpcConsoleModel::CMD_REQUEST).value("command").toString(), QStringLiteral("second"));
+    QVERIFY(output.entryForCommand(11, RpcConsoleModel::CMD_REPLY).value("command").toString().isEmpty());
+    QVERIFY(output.entryForCommand(0, RpcConsoleModel::CMD_REQUEST).isEmpty());
+
+    // Push past kMaxRows so command 10 is trimmed off the front and command 11 shifts to row 0.
+    RpcOutputListModel::Batch filler;
+    filler.reserve(RpcOutputListModel::kMaxRows - 2);
+    for (int i = 0; i < RpcOutputListModel::kMaxRows - 2; ++i) {
+        filler.append({i == 0 ? QStringLiteral("00:00:03") : QString{}, QStringLiteral("x"), RpcConsoleModel::CMD_REPLY, false, 12, 3, {}, {}, false});
+    }
+    output.appendRows(filler, 0, filler.size());
+
+    QVERIFY(output.entryForCommand(10, RpcConsoleModel::CMD_REQUEST).isEmpty());
+    QCOMPARE(output.entryForCommand(11, RpcConsoleModel::CMD_REQUEST).value("command").toString(), QStringLiteral("second"));
+    QVERIFY(output.entryForCommand(11, RpcConsoleModel::CMD_REPLY).value("command").toString().isEmpty());
 }
 
 void RpcConsoleModelTests::argumentConversionDiagnosticsFollowRequestRedaction_data()

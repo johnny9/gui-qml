@@ -83,7 +83,7 @@ struct MonospaceOutputModel::Diff {
         const auto note = [&](int old_row, int new_row) {
             const Row& a{prev[old_row]};
             const Row& b{next[new_row]};
-            if (a.source_row == b.source_row && a.entry_first == b.entry_first && a.entry_last == b.entry_last) return;
+            if (a.source_row == b.source_row && a.entry_first == b.entry_first && a.entry_last == b.entry_last && a.group == b.group) return;
             diff.moved_first = diff.moved_first < 0 ? new_row : std::min(diff.moved_first, new_row);
             diff.moved_last = std::max(diff.moved_last, new_row);
         };
@@ -409,7 +409,7 @@ void MonospaceOutputModel::captureNext(const std::shared_ptr<Snapshot>& snapshot
                 if (snapshot->bytes + bytes > SNAPSHOT_BYTES || snapshot->rows.size() + chunks.size() >= OUTPUT_ROWS) { snapshot->truncated = true; break; }
                 snapshot->bytes += bytes;
                 chunks.append({std::move(content), text, start == 0 ? source.left : QString{}, start == 0 ? source.right : QString{}, source.category,
-                    start == 0 ? source.continuation : plain[start - 1] != QLatin1Char('\n'), -1, -1, source.source_row});
+                    start == 0 ? source.continuation : plain[start - 1] != QLatin1Char('\n'), -1, -1, source.source_row, source.group});
                 start = end + (newline == end ? 1 : 0);
                 if (start == end && end == plain.size()) break;
             } while (start <= plain.size());
@@ -766,5 +766,6 @@ QVariantMap MonospaceOutputModel::rowInfo(int row) const
     if (!m_rows || row < 0 || row >= m_rows->size()) return {};
     const auto& value = m_rows->at(row);
     return {{QStringLiteral("entryFirst"), value.entry_first}, {QStringLiteral("entryLast"), value.entry_last},
-            {QStringLiteral("sourceRow"), value.source_row}};
+            {QStringLiteral("sourceRow"), value.source_row}, {QStringLiteral("group"), value.group},
+            {QStringLiteral("category"), value.category}};
 }

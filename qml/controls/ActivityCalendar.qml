@@ -16,6 +16,8 @@ import org.bitcoincore.qt 1.0
 ColumnLayout {
     id: root
     readonly property real calendarCellWidth: {
+        // Subscribe to font and text-scale changes; advanceWidth() is a method call.
+        if (weekdayMetrics.font.pixelSize < 0 || Theme.textScale <= 0) return 36
         let width = 36
         for (let day = 1; day <= 7; ++day)
             width = Math.max(width, weekdayMetrics.advanceWidth(root.namesLocale.dayName(day, root.dayNameFormat)) + Theme.space.m)

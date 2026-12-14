@@ -106,13 +106,18 @@ Page {
     property bool walletContext: false
     property bool targetAvailable: true
 
-    // Facts of the entry under the pointer or the context menu, read from the
-    // output model's first row of that entry.
+    // Facts of the entry under the pointer or the context menu, looked up by
+    // command id and category so front-trimming before the display snapshot
+    // updates cannot resolve another entry's command.
     function entryFacts(row) {
         const info = outputView.rowInfo(row)
         if (info.entryFirst === undefined) return ({})
         const first = outputView.rowInfo(info.entryFirst)
-        const facts = ApplicationModels.rpcConsoleModel.outputModel.entry(first.sourceRow)
+        const commandId = first.group !== undefined ? Number(first.group) : 0
+        const category = first.category !== undefined ? Number(first.category) : -1
+        const facts = commandId > 0
+            ? ApplicationModels.rpcConsoleModel.outputModel.entryForCommand(commandId, category)
+            : ({})
         facts.entryFirst = info.entryFirst
         facts.entryLast = info.entryLast
         return facts

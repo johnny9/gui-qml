@@ -1715,7 +1715,9 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         // Retranslate the QML UI immediately when the user picks a new language.
         QObject::connect(&options_model, &SettingsModel::languageChanged, [&]() {
             install_language(options_model.language());
-            engine->setUiLanguage(QmlLocaleName(QmlNamesLocale()));
+            const QString next = QmlLocaleName(QmlNamesLocale());
+            if (engine->uiLanguage() == next) engine->retranslate();
+            else engine->setUiLanguage(next);
         });
 
         desktop_tray_icon_controller.setBasePixmap(

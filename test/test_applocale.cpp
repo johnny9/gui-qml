@@ -5,6 +5,7 @@
 #include <QtTest/QtTest>
 
 #include <qml/applocale.h>
+#include <qml/localeformat.h>
 
 #include <QCoreApplication>
 #include <QFile>
@@ -28,6 +29,7 @@ private Q_SLOTS:
     void missingScriptFallsBackToEnglish();
     void untranslatedLanguageNamesFallBackToEnglish();
     void arabicVerifyMessageStatusIsTranslated();
+    void latinDigitsNormalizesNamesLocaleUnderDifferentRegionalLocale();
 };
 
 void AppLocaleTests::systemDefaultInstallsSystemLanguageTranslations()
@@ -200,6 +202,35 @@ void AppLocaleTests::arabicVerifyMessageStatusIsTranslated()
              QString::fromUtf8("فشل التحقق من الرسالة."));
     QCOMPARE(QCoreApplication::translate("SignVerifyMessageModel", "Message verification could not be completed."),
              QString::fromUtf8("تعذّر إكمال التحقق من الرسالة."));
+}
+
+void AppLocaleTests::latinDigitsNormalizesNamesLocaleUnderDifferentRegionalLocale()
+{
+    const QLocale original_default;
+    QmlTranslations translations;
+    auto restore = qScopeGuard([&] {
+        QLocale::setDefault(original_default);
+        LocaleFormat::setLanguage(QString{});
+        translations.install(QString{});
+    });
+
+    // Simulate LANG=ar with LC_TIME=en: regional LocaleFormat::locale() has
+    // Latin zeroDigit ('0'), while QmlNamesLocale() uses Arabic-Indic digits.
+    const QLocale regional = QLocale::system() == QLocale{QStringLiteral("en_US")}
+        ? QLocale{QStringLiteral("en_GB")}
+        : QLocale{QStringLiteral("en_US")};
+    QLocale::setDefault(regional);
+    LocaleFormat::setLanguage(QString{});
+    translations.install(QString{}, QLocale{QStringLiteral("ar_EG")});
+    QCOMPARE(LocaleFormat::locale().zeroDigit(), QStringLiteral("0"));
+    QCOMPARE(QmlNamesLocale().zeroDigit(), QString::fromUtf8("٠"));
+
+    const QDate date(2026, 11, 10);
+    const QString formatted = QmlNamesLocale().toString(date, LocaleFormat::instance().monthYearPattern());
+    QVERIFY2(formatted.contains(QString::fromUtf8("٢٠٢٦")), qPrintable(formatted));
+    const QString normalized = LocaleFormat::instance().latinDigits(formatted);
+    QVERIFY2(normalized.contains(QStringLiteral("2026")), qPrintable(normalized));
+    QVERIFY2(!normalized.contains(QString::fromUtf8("٢")), qPrintable(normalized));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

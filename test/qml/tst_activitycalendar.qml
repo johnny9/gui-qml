@@ -53,4 +53,17 @@ TestCase {
         for (let day = 1; day <= 7; ++day)
             verify(names.indexOf(locale.dayName(day, Locale.ShortFormat)) >= 0, names.join(" "))
     }
+
+    function test_calendar_cell_width_updates_when_text_scale_changes() {
+        const savedScale = Theme.textScale
+        try {
+            Theme.textScale = 1.0
+            const calendar = createCalendar({ dateLocale: Qt.locale("en_US") })
+            const normalWidth = calendar.calendarCellWidth
+            Theme.textScale = 2.0
+            tryVerify(function() { return calendar.calendarCellWidth > normalWidth })
+        } finally {
+            Theme.textScale = savedScale
+        }
+    }
 }

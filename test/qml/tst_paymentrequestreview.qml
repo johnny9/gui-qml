@@ -27,6 +27,16 @@ TestCase {
     }
 
     Component {
+        id: desktopRequestsComponent
+        DesktopRequestModel {}
+    }
+
+    Component {
+        id: reviewHostComponent
+        PaymentRequestReviewHost {}
+    }
+
+    Component {
         id: spyComponent
         SignalSpy {}
     }
@@ -111,7 +121,7 @@ TestCase {
             // Wide enough for both buttons side by side: neither label truncates.
             const wideEnough = Math.ceil(combinedWidth) + popup.leftPadding + popup.rightPadding + 20
             const wideHost = Qt.createQmlObject(
-                "import QtQuick 2.15; Item { width: " + (wideEnough + 2 * popup.edgeMargin + 40) + "; height: 900 }",
+                "import QtQuick 2.15; Item { width: " + Math.max(900, wideEnough + 2 * popup.edgeMargin + 40) + "; height: 900 }",
                 testCase)
             try {
                 const widePopup = createTemporaryObject(reviewComponent, wideHost, {
@@ -137,5 +147,49 @@ TestCase {
         } finally {
             Theme.textScale = savedScale
         }
+    }
+
+    function test_host_opens_only_for_inspected_payment_requests() {
+        const mailbox = createTemporaryObject(desktopRequestsComponent, testCase)
+        verify(mailbox !== null)
+        const host = createTemporaryObject(reviewHostComponent, testCase, {
+            desktopRequests: mailbox,
+            canApply: true,
+            blocked: false
+        })
+        verify(host !== null)
+        const popup = findChild(host, "desktopPaymentRequestReview")
+        verify(popup !== null)
+        compare(popup.visible, false)
+
+        // A failed URI request must stay out of the payment-request review dialog
+        // so the error in DesktopRequestsBar is not hidden behind a blank popup.
+        const failed = BitcoinUri.requestImportText("bitcoin://invalid", null, null, testCase)
+        verify(failed !== null)
+        tryCompare(failed, "state", PaymentImportOperation.Failed)
+        mailbox.pendingRequest = failed
+        wait(0)
+        compare(popup.visible, false)
+        compare(popup.opened, false)
+
+        // A PSBT inspection must not open the payment-request review dialog either.
+        const psbt = BitcoinUri.captureImport(null, null, testCase)
+        verify(psbt !== null)
+        verify(psbt.requestFile("file:///tmp/sample.psbt"))
+        tryCompare(psbt, "state", PaymentImportOperation.Inspecting)
+        compare(psbt.sourceKind, PaymentImportOperation.PsbtSource)
+        mailbox.pendingRequest = psbt
+        wait(0)
+        compare(popup.visible, false)
+        compare(popup.opened, false)
+
+        // A valid inspected payment URI opens the dialog.
+        const valid = BitcoinUri.requestImportText("bitcoin:bcrt1qreviewhost", null, null, testCase)
+        verify(valid !== null)
+        tryCompare(valid, "state", PaymentImportOperation.Inspecting)
+        compare(valid.sourceKind, PaymentImportOperation.PaymentSource)
+        mailbox.pendingRequest = valid
+        tryCompare(popup, "opened", true)
+        compare(findChild(popup, "paymentRequestReviewAddress").address, "bcrt1qreviewhost")
     }
 }

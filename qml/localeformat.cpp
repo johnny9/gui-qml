@@ -65,6 +65,11 @@ QString LocaleFormat::latinDigits(QString text, const QLocale& locale)
     return text;
 }
 
+QString LocaleFormat::latinDigits(const QString& text) const
+{
+    return latinDigits(latinDigits(text, locale()), QmlNamesLocale());
+}
+
 QString LocaleFormat::format(const QDateTime& date_time, const QString& pattern)
 {
     const QLocale current = locale();

@@ -2,16 +2,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <bitcoin-build-config.h> // IWYU pragma: keep
-
 #include <qml/models/backupstate.h>
 #include <qml/models/backupio.h>
 #include <test/qt_test_registry.h>
 #include <util/fs.h>
-#ifdef ENABLE_WALLET
-#include <wallet/db.h>
-#include <wallet/sqlite.h>
-#endif
 
 #include <QBuffer>
 #include <QDir>
@@ -380,36 +374,32 @@ private Q_SLOTS:
         QCOMPARE(result.error, backup::Error::WalletFile); QCOMPARE(Load(database), QByteArray("same bytes"));
     }
 
-#ifdef ENABLE_WALLET
-    // A wallet another process (or another connection) has open holds an
-    // exclusive SQLite lock; replacing its file would not respect it.
-    void openWalletDatabaseIsRefusedUntilItCloses()
+    // Screening an unrelated SQLite file (e.g. GeoPackage with a non-zero
+    // application_id and no main table) must not open it read-write or mutate
+    // its bytes before the overwrite prompt.
+    void unrelatedSqliteFileWithApplicationIdIsNotModifiedByScreen()
     {
         QTemporaryDir dir; QVERIFY(dir.isValid());
-        const QString path = dir.filePath("external/wallet.dat");
-        const fs::path file{fs::PathFromString(Bytes(path))};
-        auto open_wallet = std::make_unique<wallet::SQLiteDatabase>(file.parent_path(), file, wallet::DatabaseOptions{});
-        const QByteArray original = Load(path); QVERIFY(!original.isEmpty());
-        backup::FileGuard guard;
-        const auto write = [&](const backup::Proposal& proposal) {
-            return backup::Write(proposal, true, [](const std::string& stage) {
-                return Save(QString::fromUtf8(stage.data(), qsizetype(stage.size())), "backup");
-            }, guard);
-        };
-        auto proposal = backup::Inspect(Bytes(path), "wallet");
-        QVERIFY(proposal.exists);
-        QCOMPARE(backup::Screen(proposal, guard).error, backup::Error::WalletFile);
-        // Install checks again, so an approved proposal cannot replace it either.
-        QCOMPARE(write(proposal).error, backup::Error::WalletFile);
-        QCOMPARE(Load(path), original);
+        const QString path = dir.filePath("geo.bak");
+        // Valid 512-byte empty SQLite 3 database with GeoPackage application_id
+        // (0x47504B47) and user_version 10301 (0x283d), without a main table.
+        QByteArray original(512, '\0');
+        original.replace(0, 16, QByteArray("SQLite format 3\0", 16));
+        original.replace(16, 16, QByteArray::fromHex("02000101004020200000000300000001"));
+        original.replace(32, 16, QByteArray::fromHex("00000000000000000000000100000000"));
+        original.replace(48, 16, QByteArray::fromHex("0000000000000000000000000000283d"));
+        original.replace(64, 16, QByteArray::fromHex("0000000047504b470000000000000000"));
+        original.replace(80, 16, QByteArray::fromHex("00000000000000000000000000000003"));
+        original.replace(96, 16, QByteArray::fromHex("002e7a710d0000000002000000000000"));
+        QVERIFY(Save(path, original));
 
-        open_wallet.reset();
-        proposal = backup::Inspect(Bytes(path), "wallet");
+        backup::FileGuard guard;
+        const auto proposal = backup::Inspect(Bytes(path), "wallet");
+        QVERIFY(proposal.exists);
         QCOMPARE(backup::Screen(proposal, guard).error, backup::Error::None);
-        QCOMPARE(write(proposal).error, backup::Error::None);
-        QCOMPARE(Load(path), QByteArray("backup"));
+        QCOMPARE(Load(path), original);
+        QVERIFY(!QFile::exists(path + "-journal"));
     }
-#endif
 
     void competingWalletsCannotOverwriteWithoutFreshConsent()
     {

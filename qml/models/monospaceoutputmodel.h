@@ -125,6 +125,7 @@ private:
         bool continuation{false};
         // Display rows of the same source entry, and the source row shown.
         int entry_first{-1}, entry_last{-1}, source_row{-1};
+        QVariant group;
         bool operator==(const Row&) const = default;
     };
     struct Match { int row, start, end; };

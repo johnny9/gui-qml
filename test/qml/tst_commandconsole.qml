@@ -113,4 +113,34 @@ TestCase {
         c.console.tabActive = false
         tryCompare(menu, "visible", false)
     }
+
+    function test_run_again_tracks_command_id_while_trimming_lags_display() {
+        output.appendForTest("first", 0, 11, "first")
+        output.appendForTest("second", 0, 12, "second")
+        output.appendForTest("third", 0, 13, "third")
+        const c = createConsole()
+        tryCompare(c.view, "count", 3)
+
+        // Trim the front row synchronously; MonospaceOutputModel updates
+        // asynchronously, so the display snapshot still holds stale sourceRow
+        // indices until the next turn.
+        output.removeFirstForTest(1)
+        compare(c.view.count, 3)
+
+        // Display row 1 (command 12) must still resolve "second", not "third".
+        const kept = c.console.entryFacts(1)
+        compare(kept.command, "second")
+        verify(c.console.canRunAgain(kept))
+        const before = ApplicationModels.rpcConsoleModel.commandCount
+        c.console.runAgain(kept)
+        compare(ApplicationModels.rpcConsoleModel.commandCount, before + 1)
+        compare(ApplicationModels.rpcConsoleModel.lastCommand, "second")
+
+        // Display row 0 (trimmed command 11) must resolve empty instead of
+        // picking up command 12's entry.
+        const trimmed = c.console.entryFacts(0)
+        verify(!c.console.canRunAgain(trimmed))
+        verify(!c.console.runAgain(trimmed))
+        compare(ApplicationModels.rpcConsoleModel.commandCount, before + 1)
+    }
 }

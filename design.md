@@ -420,8 +420,10 @@ network's GUI settings.
   `Accessible.announce()`).
 - Don't put a Repeater directly inside a Quick Layout (RowLayout,
   ColumnLayout, GridLayout); wrap it in a Column, Row or Flow, and bind
-  `Layout.fillWidth` or `Layout.preferredWidth` on the wrapper so delegates
-  do not collapse to zero width on Qt 6.4.
+  `Layout.preferredWidth` (e.g. `parent ? parent.width : 0`, alongside
+  `Layout.fillWidth: true`) on the wrapper so delegates do not collapse to
+  zero width on Qt 6.4 (`Layout.fillWidth` alone leaves a 0x0 wrapper on
+  Qt 6.4 once child rows bind to the wrapper's width).
 - Keep `ContextMenu` and `Popup` horizontal `implicitWidth` derived from
   unwrapped text (`wrap: false`, `naturalWidth` or `FontMetrics`), never from
   a wrapping child's width, to avoid Qt 6.4 `Popup`/`ColumnLayout` polish

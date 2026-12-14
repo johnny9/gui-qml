@@ -13,7 +13,7 @@ Item {
 
     property bool canApply: false
     property bool blocked: false
-    readonly property DesktopRequestModel desktopRequests: ApplicationModels.desktopRequestModel
+    property DesktopRequestModel desktopRequests: ApplicationModels.desktopRequestModel
 
     signal applyRequested()
 
@@ -23,8 +23,10 @@ Item {
         dismissible: false
         request: root.desktopRequests !== null ? root.desktopRequests.pendingRequest : null
         visible: !root.blocked && request !== null && !root.desktopRequests.pendingRequestLoading
+            && request.sourceKind === PaymentImportOperation.PaymentSource
+            && request.state === PaymentImportOperation.Inspecting
         canApply: root.canApply && root.desktopRequests !== null && root.desktopRequests.canContinue
         onApplyRequested: root.applyRequested()
-        onDiscardRequested: root.desktopRequests.closePendingRequest()
+        onDiscardRequested: if (root.desktopRequests) root.desktopRequests.closePendingRequest()
     }
 }

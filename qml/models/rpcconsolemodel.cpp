@@ -72,13 +72,28 @@ QHash<int, QByteArray> RpcOutputListModel::roleNames() const
     };
 }
 
-QVariantMap RpcOutputListModel::entry(int row) const
+namespace {
+QVariantMap EntryFacts(const RpcOutputListModel::Row& r)
 {
-    if (row < 0 || row >= m_rows.size()) return {};
-    const Row& r = m_rows.at(row);
     return {{QStringLiteral("commandId"), QVariant::fromValue(r.command_id)}, {QStringLiteral("command"), r.command},
         {QStringLiteral("redacted"), r.redacted}, {QStringLiteral("walletContext"), r.context.target == RpcCommandContext::Target::Wallet},
         {QStringLiteral("walletName"), r.context.wallet_name}};
+}
+} // namespace
+
+QVariantMap RpcOutputListModel::entry(int row) const
+{
+    if (row < 0 || row >= m_rows.size()) return {};
+    return EntryFacts(m_rows.at(row));
+}
+
+QVariantMap RpcOutputListModel::entryForCommand(quint64 command_id, int category) const
+{
+    if (command_id == 0) return {};
+    for (const Row& r : m_rows) {
+        if (r.command_id == command_id && r.category == category) return EntryFacts(r);
+    }
+    return {};
 }
 
 void RpcOutputListModel::appendRows(const Batch& rows, int offset, int count)

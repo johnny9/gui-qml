@@ -85,6 +85,8 @@ public:
     void appendRows(const Batch& rows, int offset, int count);
     /** The entry facts of @p row for the view's per-entry actions. */
     Q_INVOKABLE QVariantMap entry(int row) const;
+    /** The entry facts of @p command_id and @p category, stable across front trimming. */
+    Q_INVOKABLE QVariantMap entryForCommand(quint64 command_id, int category) const;
     std::shared_ptr<const Batch> releaseRows(bool notify = true);
 
 Q_SIGNALS:

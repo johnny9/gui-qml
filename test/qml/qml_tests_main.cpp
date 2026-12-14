@@ -7510,6 +7510,14 @@ public:
         return {{QStringLiteral("commandId"), QVariant::fromValue(line.command_id)}, {QStringLiteral("command"), line.command},
             {QStringLiteral("redacted"), line.redacted}, {QStringLiteral("walletContext"), line.wallet_context}, {QStringLiteral("walletName"), line.wallet_name}};
     }
+    Q_INVOKABLE QVariantMap entryForCommand(quint64 command_id, int category) const
+    {
+        if (command_id == 0) return {};
+        for (int i = 0; i < m_lines.size(); ++i) {
+            if (m_lines.at(i).command_id == command_id && m_lines.at(i).category == category) return entry(i);
+        }
+        return {};
+    }
     Q_INVOKABLE void appendForTest(const QString& content, int category, quint64 command_id, const QString& command = {}, bool redacted = false,
                                    bool wallet_context = false, const QString& wallet_name = {})
     {

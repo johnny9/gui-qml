@@ -242,6 +242,10 @@ private Q_SLOTS:
         QCOMPARE(bounds(3), (std::pair{2, 4}));
         QCOMPARE(bounds(5), (std::pair{5, 5}));
         QCOMPARE(model.rowInfo(3).value("sourceRow").toInt(), 3);
+        QCOMPARE(model.rowInfo(1).value("group").toInt(), 7);
+        QCOMPARE(model.rowInfo(1).value("category").toInt(), 0);
+        QCOMPARE(model.rowInfo(3).value("group").toInt(), 7);
+        QCOMPARE(model.rowInfo(3).value("category").toInt(), 1);
         QVERIFY(model.rowInfo(99).isEmpty());
     }
     // Rows that keep their text but move, by a trimmed head or a longer

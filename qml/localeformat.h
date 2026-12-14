@@ -46,10 +46,7 @@ public:
     {
         return format(date_time, pattern);
     }
-    Q_INVOKABLE QString latinDigits(const QString& text) const
-    {
-        return latinDigits(text, locale());
-    }
+    Q_INVOKABLE QString latinDigits(const QString& text) const;
 
 Q_SIGNALS:
     void localeChanged();

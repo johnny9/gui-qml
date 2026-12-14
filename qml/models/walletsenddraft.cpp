@@ -130,9 +130,9 @@ bool WalletSendDraft::draftReady() const
         !wallet->feeEstimatePending() && !wallet->preparationBusy() &&
         !wallet->customFeeTargetPending() && !wallet->coinSelectionPending() && !wallet->coinSelectionBlocked() &&
         !wallet->sendAmountExhaustsBalance() && (!wallet->maximumRecipient() || fees->errorText().isEmpty()) &&
-        // Without an estimate for the chosen preset, preparation would fail
-        // after the password prompt; only a custom rate can continue.
-        (wallet->customFeeEnabled() ? wallet->customFeeRateValid() : fees->error() != FeeSelectionModel::Unavailable);
+        // Without a usable estimate for the chosen preset, preparation would
+        // fail after the password prompt; only a custom rate can continue.
+        (wallet->customFeeEnabled() ? wallet->customFeeRateValid() : fees->error() == FeeSelectionModel::NoError);
 }
 
 bool WalletSendDraft::sweepsWallet() const
