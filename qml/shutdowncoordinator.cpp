@@ -22,21 +22,20 @@ void ShutdownCoordinator::addTask(std::function<void(std::function<void()>)> beg
     const QPointer<ShutdownCoordinator> observer{this};
     const auto completed = std::make_shared<bool>(false);
     auto& participants = before_interrupt ? m_before_interrupt_participants : m_after_interrupt_participants;
-    participants.emplace_back([observer, completed, before_interrupt, begin = std::move(begin)] {
-        begin([observer, completed, before_interrupt] {
-            if (!observer) return;
-            QMetaObject::invokeMethod(observer, [observer, completed, before_interrupt] {
+    participants.emplace_back([observer, completed, before_interrupt, post = m_post, begin = std::move(begin)] {
+        begin([observer, completed, before_interrupt, post] {
+            post([observer, completed, before_interrupt] {
                 if (!observer) return;
                 const bool draining = before_interrupt ? observer->m_draining_before_interrupt : observer->m_draining_after_interrupt;
                 if (!draining || std::exchange(*completed, true)) return;
                 observer->participantFinished(before_interrupt);
-            }, Qt::QueuedConnection);
+            });
         });
     });
 }
 
 ShutdownCoordinator::ShutdownCoordinator(QmlInitExecutor& executor, QObject* parent)
-    : QObject(parent), m_executor(executor)
+    : QObject(parent), m_executor(executor), m_post(guithread::QueuedPost())
 {
     connect(&executor, &QmlInitExecutor::shutdownResult, this, &ShutdownCoordinator::finished);
     connect(&executor, &QmlInitExecutor::interruptResult, this, &ShutdownCoordinator::drainAfterInterrupt);

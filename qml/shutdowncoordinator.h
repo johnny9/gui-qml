@@ -5,6 +5,8 @@
 #ifndef BITCOIN_QML_SHUTDOWNCOORDINATOR_H
 #define BITCOIN_QML_SHUTDOWNCOORDINATOR_H
 
+#include <qml/guithread.h>
+
 #include <QObject>
 
 #include <functional>
@@ -69,6 +71,7 @@ private:
     void participantFinished(bool before_interrupt);
 
     QmlInitExecutor& m_executor;
+    guithread::Post m_post;
     std::vector<std::function<void()>> m_stop_hooks;
     std::vector<std::function<void()>> m_after_interrupt_participants;
     std::vector<std::function<void()>> m_before_interrupt_participants;

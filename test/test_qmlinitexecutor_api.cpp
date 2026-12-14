@@ -8,6 +8,7 @@
 #include <qml/asyncjoin.h>
 #include <qml/execution.h>
 #include <qml/executor.h>
+#include <qml/guithread.h>
 #include <qml/initexecutor.h>
 #include <qml/shutdowncoordinator.h>
 #include <test/mocks/mocknode.h>
@@ -20,7 +21,9 @@
 #include <QTimer>
 
 #include <atomic>
+#include <memory>
 #include <stdexcept>
+#include <thread>
 
 Q_DECLARE_METATYPE(interfaces::BlockAndHeaderTipInfo)
 
@@ -325,6 +328,7 @@ private Q_SLOTS:
     void interruptionBypassesBlockedInitialization();
     void shutdownWaitsForInterruptionAndEveryParticipant();
     void asynchronousRetirementPrecedesInterrupt();
+    void taskCompletionRacingCoordinatorDestructionIsSafe();
     void portMappingDrainsBeforeSingleInterruption();
 };
 
@@ -697,6 +701,44 @@ void QmlInitExecutorApiTests::asynchronousRetirementPrecedesInterrupt()
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, SIGNAL_TIMEOUT);
     QCOMPARE(node.calls.startShutdown.load(), 1);
     QCOMPARE(node.calls.appShutdown.load(), 1);
+}
+
+void QmlInitExecutorApiTests::taskCompletionRacingCoordinatorDestructionIsSafe()
+{
+    PassiveStartupNode node;
+    node.is_initial_block_download_fn = [] { return false; };
+    node.shutdown_requested_fn = [] { return false; };
+    node.start_shutdown_fn = [] {};
+    node.app_shutdown_fn = [] {};
+    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, makePriorityQueue()};
+
+    // Exercise both concurrent and post-destruction task completion from a worker
+    // thread. ShutdownCoordinator must never inspect QPointer or invokeMethod on
+    // itself off the GUI thread.
+    for (int iteration = 0; iteration < 50; ++iteration) {
+        auto guard = std::make_unique<ShutdownCoordinator>(executor);
+        std::atomic_bool go{false};
+        std::thread worker;
+        guard->addBeforeInterruptTask([&](std::function<void()> done) {
+            worker = std::thread([&go, done = std::move(done)] {
+                while (!go.load(std::memory_order_acquire)) {}
+                done();
+            });
+        });
+        guard->requestShutdown();
+        if (iteration % 2 == 0) {
+            go.store(true, std::memory_order_release);
+            guard.reset();
+        } else {
+            guard.reset();
+            go.store(true, std::memory_order_release);
+        }
+        worker.join();
+        guithread::FlushCleanups();
+    }
+    QCOMPARE(node.calls.startShutdown.load(), 0);
+    QCOMPARE(node.calls.appShutdown.load(), 0);
 }
 
 void QmlInitExecutorApiTests::shutdownWaitsForInterruptionAndEveryParticipant()
