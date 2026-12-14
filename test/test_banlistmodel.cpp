@@ -16,7 +16,6 @@
 #include <QPersistentModelIndex>
 #include <QThread>
 #include <atomic>
-#include <test/mocks/drainexecutors.h>
 #include <qml/models/banlistmodel.h>
 #include <util/translation.h>
 
@@ -74,7 +73,7 @@ void BanListModelTests::localizedBanExpiryUsesTheLocaleTimeConvention()
 {
     QFETCH(QString, name); const QLocale previous; const QLocale locale{name}; QLocale::setDefault(locale);
     const auto restore = qScopeGuard([&] { QLocale::setDefault(previous); });
-    MockNode node; const auto drain = DrainExecutorsBeforeNativeOwnerDestruction();
+    MockNode node;
     const auto timestamp = QDateTime(QDate{2026, 11, 15}, QTime{18, 30}).toSecsSinceEpoch();
     node.get_banned_fn = [&](banmap_t& result) { result = {{ParseSubnet("10.0.0.0/8"), MakeBanEntry(timestamp)}}; return true; };
     TestBanListModel model{node, nullptr}; model.refresh(); QTRY_COMPARE(model.rowCount(), 1);
@@ -92,7 +91,6 @@ void BanListModelTests::refreshPopulatesRolesAndRows()
     banned.emplace(subnet_b, MakeBanEntry(2'000'000'000));
 
     MockNode node;
-    const auto drain_native_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     node.get_banned_fn = [&](banmap_t& result) {
         result = banned;
         return true;
@@ -138,7 +136,6 @@ void BanListModelTests::unbanAtTargetsSelectedSubnet()
     banned.emplace(subnet, MakeBanEntry(1'900'000'000));
 
     MockNode node;
-    const auto drain_native_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     node.get_banned_fn = [&](banmap_t& result) {
         result = banned;
         return true;
@@ -168,7 +165,6 @@ void BanListModelTests::unbanOutcomeReportsNodeRejection()
     banned.emplace(ParseSubnet("10.0.0.0/8"), MakeBanEntry(1'900'000'000));
 
     MockNode node;
-    const auto drain_native_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     node.get_banned_fn = [&](banmap_t& result) {
         result = banned;
         return true;
@@ -193,7 +189,6 @@ void BanListModelTests::unbanAtIgnoresInvalidRows()
     banned.emplace(ParseSubnet("10.0.0.0/8"), MakeBanEntry(1'900'000'000));
 
     MockNode node;
-    const auto drain_native_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     node.get_banned_fn = [&](banmap_t& result) {
         result = banned;
         return true;
@@ -218,7 +213,6 @@ void BanListModelTests::expiredBanDisappearsOnRefreshAndStaleUnban()
     banned.emplace(expires_later, MakeBanEntry(2'000'000'000));
 
     MockNode node;
-    const auto drain_native_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     node.get_banned_fn = [&](banmap_t& result) {
         result = banned;
         return true;
@@ -265,7 +259,6 @@ void BanListModelTests::manualReadFailureAndRejection()
     bool fail{false};
     banmap_t banned{{ParseSubnet("10.0.0.0/8"),MakeBanEntry(1'900'000'000)}};
     MockNode node;
-    const auto drain_native_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     node.get_banned_fn=[&](auto& result) { result=banned;return !fail; };
     BanListModel model{node,nullptr,true,[&](auto turn) { gui.push_back(std::move(turn)); }, NativeListQueues(transport.executor())};
     auto publish=[&] { if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true; };
@@ -290,7 +283,6 @@ void BanListModelTests::manualUnbanKeepsOriginalSubnetAndAcceptedEffect()
     const auto original=ParseSubnet("10.0.0.0/8");
     banmap_t banned{{original,MakeBanEntry(1'900'000'000)}};
     MockNode node;
-    const auto drain_native_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     node.get_banned_fn=[&](auto& result){result=banned;return true;};
     std::string actual;
     node.unban_fn=[&](const auto& subnet){actual=subnet.ToString();return true;};
@@ -310,7 +302,6 @@ void BanListModelTests::manualUnbanKeepsOriginalSubnetAndAcceptedEffect()
 void BanListModelTests::realThreadReadsNeverRunOnGui()
 {
     MockNode node;
-    const auto drain_native_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     const auto* gui=QThread::currentThread();std::atomic<bool> off_gui{false};
     node.get_banned_fn=[&](auto& result){off_gui=QThread::currentThread()!=gui;
         result={{ParseSubnet("10.0.0.0/8"),MakeBanEntry(1'900'000'000)}};return true;};

@@ -10,7 +10,6 @@
 #include <QTimeZone>
 #include <map>
 #include <set>
-#include <qml/asyncjoin.h>
 #include <qml/guithread.h>
 #include <qml/offguideleter.h>
 #include <test/mocks/manualnodeobservations.h>
@@ -65,21 +64,27 @@ activityexport::Files DirectFiles()
     return files;
 }
 
+execution::Executor*& ActiveExecutor()
+{
+    static execution::Executor* executor{nullptr};
+    return executor;
+}
+
 class TestActivityModel : public QAbstractListModel, public activityview::Source
 {
     Q_OBJECT
     Q_INTERFACES(activityview::Source)
 public:
     explicit TestActivityModel(std::shared_ptr<walletopening::Session> opening = {})
-        : m_executor(opening ? nullptr : std::make_shared<execution::Executor>(execution::Executor::Config{})),
-          m_opening(opening ? std::move(opening) : MakeWalletSession(*m_executor, [] {}))
+        : m_owns_opening(!opening),
+          m_opening(opening ? std::move(opening) : MakeWalletSession(*ActiveExecutor(), [] {}))
     {
-        if (m_executor && !m_opening->start(std::make_shared<StubWallet>())) {
+        if (m_owns_opening && !m_opening->start(std::make_shared<StubWallet>())) {
             throw std::logic_error{"Activity fixture wallet could not start"};
         }
     }
     explicit TestActivityModel(ManualNodeObservations& worker)
-        : m_opening(MakeWalletSession(worker.executor(), [] {})), m_worker(&worker)
+        : m_owns_opening(true), m_opening(MakeWalletSession(worker.executor(), [] {})), m_worker(&worker)
     {
         if (!m_opening->start(std::make_shared<StubWallet>())) {
             throw std::logic_error{"Activity fixture wallet could not start"};
@@ -89,15 +94,9 @@ public:
     ~TestActivityModel() override
     {
         m_snapshot.reset();
-        if (m_worker) {
+        if (m_owns_opening) {
             m_opening->stop(false, {});
-            m_worker->drain();
-        }
-        if (m_executor) {
-            // The proxy may still hold the current snapshot until QObject
-            // destruction notifies it that its source has gone away.
-            auto drained = JoinThreadAfterDrain([executor = m_executor] { executor->stopAndJoin(); }, qApp, [] {});
-            m_opening->stop(false, std::move(drained));
+            if (m_worker) m_worker->drain();
         }
     }
     std::shared_ptr<const activityview::Hold> preparedSnapshot() const override { return m_snapshot; }
@@ -265,7 +264,7 @@ private:
         hold->hold_guard = std::move(submitted); m_snapshot = std::move(hold);
         Q_EMIT preparedChanged();
     }
-    std::shared_ptr<execution::Executor> m_executor;
+    bool m_owns_opening{false};
     std::shared_ptr<walletopening::Session> m_opening;
     ManualNodeObservations* m_worker{nullptr};
     std::shared_ptr<const activityview::Hold> m_snapshot;
@@ -335,14 +334,22 @@ using activityfiltertest::WaitForProxy;
 class ActivityFilterProxyModelTests : public QObject
 {
     Q_OBJECT
+    std::unique_ptr<execution::Executor> m_executor;
 
 private Q_SLOTS:
+    void init()
+    {
+        m_executor = std::make_unique<execution::Executor>(execution::Executor::Config{});
+        activityfiltertest::ActiveExecutor() = m_executor.get();
+    }
     void cleanup()
     {
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        bool drained{false};
-        WaitForThreadJoins(this, [&] { drained = true; });
-        QTRY_VERIFY_WITH_TIMEOUT(drained, 5000);
+        activityfiltertest::ActiveExecutor() = nullptr;
+        if (m_executor) {
+            m_executor->stopAndJoin();
+            m_executor.reset();
+        }
     }
     void persistentValuesShareUnchangedPathsAndPreserveIndependentSnapshots();
     void incrementalSourceChangeVisitsOnlyExactChangedRows();

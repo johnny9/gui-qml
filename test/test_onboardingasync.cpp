@@ -7,7 +7,6 @@
 #include <chainparams.h>
 #include <common/args.h>
 #include <init.h>
-#include <qml/asyncjoin.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/testexecutor.h>
 #include <qml/guiargs.h>
@@ -40,14 +39,6 @@
 #endif
 
 namespace {
-void WaitForOnboardingThreadJoins()
-{
-    QEventLoop loop;
-    bool joined{false};
-    WaitForThreadJoins(&loop, [&] { joined = true; loop.quit(); });
-    while (!joined) loop.exec();
-}
-
 bool WriteFile(const QString& path, const QByteArray& contents)
 {
     QFile file(path);
@@ -162,7 +153,6 @@ void OnboardingAsyncTests::prepareAfterShutdownReportsFailure()
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     ArgsManager args;
-    const auto drain = qScopeGuard(WaitForOnboardingThreadJoins);
     TestOnboardingOptionsModel model(Arguments(directory.path()), false);
     if (wait_for_preview) QTRY_VERIFY(!model.validationPending());
     QSignalSpy prepared(&model, &OnboardingOptionsModel::nodePrepared);
@@ -207,7 +197,6 @@ void OnboardingAsyncTests::shutdownDuringPreparationPreservesCompletion()
     QVERIFY2(args.ParseParameters(static_cast<int>(raw.size()), raw.data(), error), error.c_str());
     QSemaphore entered, release;
     std::atomic_int calls{0};
-    const auto drain = qScopeGuard(WaitForOnboardingThreadJoins);
     TestOnboardingOptionsModel model(argv, false);
     const auto unblock = qScopeGuard([&] { release.release(); });
     QSignalSpy prepared(&model, &OnboardingOptionsModel::nodePrepared);
@@ -264,7 +253,6 @@ void OnboardingAsyncTests::shutdownObserverCanDestroyPreparedModel()
     const auto cleanup = qScopeGuard([&] {
         release.release();
         delete model.data();
-        WaitForOnboardingThreadJoins();
     });
     int prepared{0};
     int shutdown{0};

@@ -9,7 +9,6 @@
 #include <interfaces/handler.h>
 #include <interfaces/node.h>
 #include <interfaces/wallet.h>
-#include <qml/asyncjoin.h>
 #include <qml/models/rpcconsolemodel.h>
 #include <test/mocks/stubnode.h>
 #include <test/mocks/testexecutor.h>
@@ -261,10 +260,6 @@ private Q_SLOTS:
     }
     void unavailableCleanupRejectsConsoleCommands();
     void parentDestructionRetiresMailboxBeforeFirstCommand();
-    void cleanup() {
-        bool done{false}; WaitForThreadJoins(this, [&] { done = true; });
-        QTRY_VERIFY(done);
-    }
     void manualExecutionSeparatesEffectOutcomeAndPublication();
     void acceptedCommandSurvivesObserverLoss();
     void sharedSchedulerClosureWaitsForActualNativeRetirement();

@@ -6,15 +6,11 @@
 #define BITCOIN_QML_ASYNCJOIN_H
 
 #include <QCoreApplication>
-#include <QDebug>
 #include <QMetaObject>
 #include <QPointer>
 #include <QThread>
 
-#include <atomic>
 #include <functional>
-#include <future>
-#include <memory>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -63,39 +59,6 @@ inline void JoinThreadAsync(std::function<void()> join, QObject* receiver, std::
             async_join_detail::GetJoinList().notifyIfDrained();
         }, Qt::QueuedConnection);
     }).detach();
-}
-
-// Register the join now so application teardown can see it. The returned
-// callback releases the join once the worker's owners have drained and is
-// safe to invoke more than once.
-inline std::function<void()> JoinThreadAfterDrain(std::function<void()> join, QObject* receiver, std::function<void()> done)
-{
-    const auto drained = std::make_shared<std::promise<void>>();
-    const auto released = std::make_shared<std::atomic_flag>();
-    auto ready = drained->get_future().share();
-    JoinThreadAsync([join = std::move(join), ready = std::move(ready)] {
-        ready.wait();
-        join();
-    }, receiver, std::move(done));
-    return [drained, released] {
-        if (!released->test_and_set()) drained->set_value();
-    };
-}
-
-inline void JoinThreadAsync(QThread* worker_thread, QObject* receiver, std::function<void()> done)
-{
-    auto* const app = QCoreApplication::instance();
-    Q_ASSERT(app && QThread::currentThread() == app->thread());
-    worker_thread->setParent(nullptr);
-    qDebug() << __func__ << ": Joining thread" << worker_thread;
-    JoinThreadAsync(
-        [worker_thread] { (void)worker_thread->wait(); },
-        app,
-        [worker_thread, receiver_guard = QPointer<QObject>{receiver}, done = std::move(done)] {
-            qDebug() << "JoinThreadAsync: Stopped thread" << worker_thread;
-            delete worker_thread;
-            if (receiver_guard) done();
-        });
 }
 
 #endif // BITCOIN_QML_ASYNCJOIN_H

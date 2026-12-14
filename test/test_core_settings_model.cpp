@@ -2,7 +2,6 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/core_settings_model.h>
-#include <qml/asyncjoin.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
 #include <qml/offguideleter.h>

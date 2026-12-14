@@ -10,7 +10,6 @@
 #include <qml/models/nodemodel.h>
 #include <qml/models/settings_keys.h>
 #include <test/mocks/mocknode.h>
-#include <test/mocks/drainexecutors.h>
 #include <test/mocks/manualnodeobservations.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/testexecutor.h>
@@ -19,6 +18,7 @@
 #include <util/translation.h>
 
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QScopeGuard>
 #include <QSemaphore>
@@ -74,7 +74,6 @@ struct Fixture {
     }
     ~Fixture()
     {
-        {const auto drain=DrainExecutorsBeforeNativeOwnerDestruction();}
         QSettings settings;
         settings.clear();
         for (auto it = saved_settings.cbegin(); it != saved_settings.cend(); ++it) settings.setValue(it.key(), it.value());
@@ -179,6 +178,12 @@ private Q_SLOTS:
                 fixture.args.GetPersistentSetting("maxmempool")).value_or(0) == amount;
         };
         auto priority = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Priority));
+        const auto wait_lifecycle_join = qScopeGuard([] {
+            QEventLoop loop;
+            bool drained{false};
+            WaitForThreadJoins(&loop, [&] { drained = true; loop.quit(); });
+            while (!drained) loop.exec();
+        });
         QmlInitExecutor lifecycle{fixture.node, priority};
         ShutdownCoordinator guard{lifecycle};
         guard.addStopHook([&] { node.close(); });

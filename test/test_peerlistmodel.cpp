@@ -5,7 +5,6 @@
 #include <QtTest/QtTest>
 
 #include <test/mocks/mocknode.h>
-#include <test/mocks/drainexecutors.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/nativelistqueues.h>
 #include <test/mocks/testexecutor.h>
@@ -212,7 +211,6 @@ void PeerListModelTests::neutralPresentationObserversPreserveBoundedDeliveryAndL
     std::deque<std::function<void()>> gui;
     auto stats = MakeStats({MakeNodeStats(2, "10.0.0.2:8333", true, ConnectionType::INBOUND, NET_IPV4)});
     MockNode node;
-    const auto drain_native_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     node.get_nodes_stats_fn = [&](auto& result) { result = stats; return true; };
     PeerListModel model{node, nullptr, true, [&](auto turn) { gui.push_back(std::move(turn)); }, [] { return NodeClock::now(); }, NativeListQueues(transport.executor())};
     const auto publish = [&] { if (gui.empty()) return false; auto turn = std::move(gui.front()); gui.pop_front(); turn(); return true; };
@@ -248,7 +246,6 @@ void PeerListModelTests::manualQuerySeparatesCoreOutcomeAndPresentation()
     std::deque<std::function<void()>> gui;
     auto stats = MakeStats({MakeNodeStats(2, "10.0.0.2:8333", true, ConnectionType::INBOUND, NET_IPV4)});
     MockNode node;
-    const auto drain_native_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     node.get_nodes_stats_fn = [&](interfaces::Node::NodesStats& result) { result = stats; return true; };
     PeerListModel model{node, nullptr, true,
         [&](std::function<void()> turn) { gui.push_back(std::move(turn)); }, [] { return NodeClock::now(); }, NativeListQueues(transport.executor())};
@@ -422,7 +419,6 @@ void PeerListModelTests::mapsRoleData()
     std::get<2>(stats[0]).m_addr_processed = 1'076;
     std::get<2>(stats[0]).m_addr_rate_limited = 3;
     MockNode node;
-    const auto drain_native_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     node.get_nodes_stats_fn = [&](interfaces::Node::NodesStats& result) {
         result = stats;
         return true;
@@ -489,7 +485,6 @@ void PeerListModelTests::refreshUpdatesRows()
     })};
 
     MockNode node;
-    const auto drain_native_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     const std::vector<interfaces::Node::NodesStats> responses{stats_initial, stats_remove, stats_insert};
     size_t response_index{0};
     node.get_nodes_stats_fn = [&](interfaces::Node::NodesStats& result) {
@@ -518,7 +513,6 @@ void PeerListModelTests::refreshHandlesGetNodesStatsFailure()
     const auto stats{MakeStats({MakeNodeStats(1, "10.0.0.1:8333", true, ConnectionType::INBOUND, NET_IPV4)})};
 
     MockNode node;
-    const auto drain_native_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     node.get_nodes_stats_fn = [&](interfaces::Node::NodesStats& result) {
         if (node.calls.getNodesStats.load() == 1) {
             result = stats;
@@ -543,7 +537,6 @@ void PeerListModelTests::startStopAutoRefresh()
     const auto stats{MakeStats({MakeNodeStats(1, "10.0.0.1:8333", true, ConnectionType::INBOUND, NET_IPV4)})};
 
     MockNode node;
-    const auto drain_native_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     std::atomic<int> get_nodes_stats_calls{0};
     node.get_nodes_stats_fn = [&](interfaces::Node::NodesStats& out_stats) {
         ++get_nodes_stats_calls;
@@ -598,7 +591,6 @@ void PeerListModelTests::sortProxySortsByRoles()
     };
 
     MockNode node;
-    const auto drain_native_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     node.get_nodes_stats_fn = [&](interfaces::Node::NodesStats& result) {
         result = stats;
         return true;
@@ -715,7 +707,6 @@ void PeerListModelTests::manualProjectionBudgetsAndPersistentIndexes()
     interfaces::Node::NodesStats stats;
     for (int id=0; id<96; ++id) stats.emplace_back(MakeNodeStats(id,"127.0.0.1:8333",false,ConnectionType::MANUAL,NET_IPV4),true,CNodeStateStats{});
     MockNode node;
-    const auto drain_native_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     node.get_nodes_stats_fn=[&](auto& result) { result=stats; return true; };
     PeerListModel model{node,nullptr,true,[&](auto turn) { gui.push_back(std::move(turn)); },
         [] { return NodeClock::time_point{std::chrono::seconds{1060}}; }, NativeListQueues(transport.executor())};
@@ -749,7 +740,6 @@ void PeerListModelTests::manualFilterStaleAndQuietClose()
     auto stats=MakeStats({MakeNodeStats(1,"alpha:8333",false,ConnectionType::MANUAL,NET_IPV4),
                           MakeNodeStats(large_id,"beta:8333",true,ConnectionType::INBOUND,NET_IPV6)});
     MockNode node;
-    const auto drain_native_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     node.get_nodes_stats_fn=[&](auto& result) { result=stats;return true; };
     PeerListModel model{node,nullptr,true,[&](auto turn) { gui.push_back(std::move(turn)); }, [] { return NodeClock::now(); }, NativeListQueues(transport.executor())};
     auto publish=[&] { if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true; };
@@ -778,7 +768,6 @@ void PeerListModelTests::manualFilterStaleAndQuietClose()
 void PeerListModelTests::realThreadReadsNeverRunOnGui()
 {
     MockNode node;
-    const auto drain_native_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     const auto* gui=QThread::currentThread(); std::atomic<bool> off_gui{false};
     node.get_nodes_stats_fn=[&](auto& result) { off_gui=QThread::currentThread()!=gui;
         result=MakeStats({MakeNodeStats(5,"real-thread:8333",false,ConnectionType::MANUAL,NET_IPV4)});return true; };
@@ -799,7 +788,6 @@ void PeerListModelTests::unchangedRefreshSkipsRedundantNoticesAndDisjointFilterD
     }
     const auto fixed_now = NodeClock::time_point{std::chrono::seconds{2'000}};
     MockNode node;
-    const auto drain_native_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     node.get_nodes_stats_fn = [&](auto& result) { result = stats; return true; };
 
     PeerListModel model{node, nullptr, true, [&](auto turn) { gui.push_back(std::move(turn)); },

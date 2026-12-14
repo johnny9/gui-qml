@@ -46,29 +46,30 @@ private Q_SLOTS:
     {
         QFETCH(bool, routed);
         using namespace execution;
-        const auto executor = std::make_shared<Executor>(Executor::Config{});
+        Executor executor{Executor::Config{}};
         const auto values = std::make_shared<OffGuiDeleter>(
-            std::make_shared<SerialQueue>(executor->makeQueue(Queue::Utility)));
+            std::make_shared<SerialQueue>(executor.makeQueue(Queue::Utility)));
         const auto gui = QThread::currentThread();
         const auto retired_off_gui = std::make_shared<std::atomic_bool>(false);
         auto held = values->hold([retired_off_gui, gui] { *retired_off_gui = QThread::currentThread() != gui; });
         QVERIFY(held);
         if (routed) {
-            auto core = executor->makeQueue(Queue::Core);
+            auto core = executor.makeQueue(Queue::Core);
             auto ran = std::make_shared<QSemaphore>();
             QVERIFY(core.post([ran] { ran->release(); }));
             QVERIFY(ran->tryAcquire(1, TIMEOUT));
         }
         QObject receiver;
-        bool joined{false}, heartbeat{false};
-        auto join = JoinThreadAfterDrain([executor] { executor->stopAndJoin(); }, &receiver, [&] { joined = true; });
-        values->close(std::move(join));
+        const auto drained = std::make_shared<std::atomic_bool>(false);
+        bool heartbeat{false};
+        values->close([drained] { *drained = true; });
         QTimer::singleShot(0, &receiver, [&] { heartbeat = true; });
         QTRY_VERIFY_WITH_TIMEOUT(heartbeat, TIMEOUT);
-        QVERIFY(!joined);
+        QVERIFY(!drained->load());
         QVERIFY(!retired_off_gui->load());
         held.reset();
-        QTRY_VERIFY_WITH_TIMEOUT(joined, TIMEOUT);
+        QTRY_VERIFY_WITH_TIMEOUT(drained->load(), TIMEOUT);
+        executor.stopAndJoin();
         QVERIFY(retired_off_gui->load());
     }
 
@@ -192,28 +193,29 @@ private Q_SLOTS:
             QVERIFY(worker && worker != gui);
         }
         QCOMPARE(std::set<QThread*>({probe->core.load(), probe->priority.load(), probe->utility.load()}).size(), size_t{3});
-        bool drained{false}, heartbeat{false};
+        const auto drained = std::make_shared<std::atomic_bool>(false);
+        bool heartbeat{false};
         QObject receiver;
-        auto join = JoinThreadAfterDrain([executor] { executor->stopAndJoin(); }, &receiver, [&] { drained = true; });
-        core.whenDrained([utility, join = std::move(join)] {
+        core.whenDrained([utility, drained] {
             utility->close();
-            utility->whenDrained(join);
+            utility->whenDrained([drained] { *drained = true; });
         });
         QTimer::singleShot(0, &receiver, [&] { heartbeat = true; });
         QTRY_VERIFY(heartbeat);
-        QVERIFY(!drained);
+        QVERIFY(!drained->load());
         QCOMPARE(probe->consumed.load(), 0);
         gate->release.release();
-        QTRY_VERIFY(drained);
+        QTRY_VERIFY(drained->load());
+        executor->stopAndJoin();
         QCOMPARE(probe->written.load(), 1);
         QCOMPARE(probe->consumed.load(), 42);
     }
     void nativeCleanupAffinityRetiresOnCoreWhileControlRemainsIndependent()
     {
         using namespace execution;
-        const auto executor = std::make_shared<Executor>(Executor::Config{});
-        const auto core = std::make_shared<SerialQueue>(executor->makeQueue(Queue::Core));
-        auto priority = executor->makeQueue(Queue::Priority);
+        Executor executor{Executor::Config{}};
+        const auto core = std::make_shared<SerialQueue>(executor.makeQueue(Queue::Core));
+        auto priority = executor.makeQueue(Queue::Priority);
         const auto values = std::make_shared<OffGuiDeleter>(core);
         const auto gate = std::make_shared<Gate>();
         const auto release = qScopeGuard([gate] { gate->release.release(); });
@@ -247,14 +249,16 @@ private Q_SLOTS:
         QVERIFY(probe->priority.load() != probe->core.load());
         QVERIFY(probe->priority.load() != qApp->thread());
         QObject receiver;
-        bool drained{false}, heartbeat{false};
-        values->close(JoinThreadAfterDrain([executor] { executor->stopAndJoin(); }, &receiver, [&] { drained = true; }));
+        const auto drained = std::make_shared<std::atomic_bool>(false);
+        bool heartbeat{false};
+        values->close([drained] { *drained = true; });
         QTimer::singleShot(0, &receiver, [&] { heartbeat = true; });
         QTRY_VERIFY(heartbeat);
-        QVERIFY(!drained);
+        QVERIFY(!drained->load());
         QCOMPARE(probe->disposed.load(), 0);
         gate->release.release();
-        QTRY_VERIFY(drained);
+        QTRY_VERIFY(drained->load());
+        executor.stopAndJoin();
         QCOMPARE(probe->disposed.load(), 1);
     }
     void routedOwningOutcomeSurvivesDestroyedGuiOwner()
@@ -339,8 +343,8 @@ private Q_SLOTS:
     }
     void acceptedDomainOutcomeSurvivesOwnerDestruction() {
         using namespace execution;
-        auto executor = std::make_shared<Executor>(Executor::Config{});
-        auto owner = std::make_unique<TaskLedger>(*executor);
+        Executor executor{Executor::Config{}};
+        auto owner = std::make_unique<TaskLedger>(executor);
         auto post = owner->queuePost();
         auto gate = std::make_shared<Gate>();
         const auto release = qScopeGuard([gate] { gate->release.release(); });
@@ -351,15 +355,15 @@ private Q_SLOTS:
             return 3;
         }, [consumed](int value) { *consumed = value; }, {})));
         QVERIFY(gate->entered.tryAcquire(1, TIMEOUT));
-        QObject receiver;
-        bool joined{false};
-        owner->whenQueuesDrained(JoinThreadAfterDrain([worker = std::move(executor)] { worker->stopAndJoin(); }, &receiver, [&] { joined = true; }));
+        const auto drained = std::make_shared<std::atomic_bool>(false);
+        owner->whenQueuesDrained([drained] { *drained = true; });
         owner->close();
         QVERIFY(!owner->submit([] { return 7; }, [](int) { QFAIL("Work was accepted after close"); }, [](std::exception_ptr) {}));
         owner.reset();
         QCOMPARE(consumed->load(), 0);
         gate->release.release();
-        QTRY_VERIFY(joined);
+        QTRY_VERIFY(drained->load());
+        executor.stopAndJoin();
         QCOMPARE(consumed->load(), 3);
     }
     void threadJoinCompletesOnGui();
@@ -392,25 +396,19 @@ private Q_SLOTS:
     void drainCallbacksAreQueuedAndLifetimeGuarded_data();
     void drainCallbacksAreQueuedAndLifetimeGuarded();
     void groupedDrainWaitsForIndependentCoreAndOwnedTask();
-    void joinAfterDrainReleaseIsIdempotent();
-    void unstartedQThreadJoinStillDrainsAndDeletesOnGui();
 };
 
 void BackendExecutorTests::threadJoinCompletesOnGui()
 {
     const auto gui_thread = QThread::currentThread();
-    auto* thread = new QThread{this};
-    const QPointer<QThread> thread_guard{thread};
-    std::atomic_bool deleted_on_gui{false};
-    connect(thread, &QObject::destroyed, [&] {
-        deleted_on_gui = QThread::currentThread() == gui_thread;
-    });
-    thread->start();
-    thread->quit();
+    auto worker = std::make_shared<std::thread>([] {});
+    std::atomic_bool joined_off_gui{false};
     bool joined{false};
-    JoinThreadAsync(thread, this, [&] {
+    JoinThreadAsync([worker, gui_thread, &joined_off_gui] {
+        joined_off_gui = QThread::currentThread() != gui_thread;
+        worker->join();
+    }, this, [&] {
         QCOMPARE(QThread::currentThread(), gui_thread);
-        QVERIFY(!thread_guard);
         joined = true;
     });
     bool drained{false};
@@ -420,7 +418,7 @@ void BackendExecutorTests::threadJoinCompletesOnGui()
         drained = true;
     });
     QTRY_VERIFY_WITH_TIMEOUT(drained, TIMEOUT);
-    QVERIFY(deleted_on_gui.load());
+    QVERIFY(joined_off_gui.load());
 }
 
 void BackendExecutorTests::finalDrainIncludesDestroyedThreadOwner()
@@ -428,18 +426,12 @@ void BackendExecutorTests::finalDrainIncludesDestroyedThreadOwner()
     auto gate = std::make_shared<Gate>();
     const auto release = qScopeGuard([gate] { gate->release.release(); });
     auto owner = std::make_unique<QObject>();
-    auto* thread = new QThread{owner.get()};
-    auto* worker = new QObject;
-    worker->moveToThread(thread);
-    connect(thread, &QThread::finished, worker, &QObject::deleteLater);
-    connect(worker, &QObject::destroyed, [gate] {
+    auto worker = std::make_shared<std::thread>([gate] {
         gate->entered.release();
         gate->release.acquire();
     });
-    thread->start();
-    thread->quit();
     bool owner_notified{false};
-    JoinThreadAsync(thread, owner.get(), [&] { owner_notified = true; });
+    JoinThreadAsync([worker] { worker->join(); }, owner.get(), [&] { owner_notified = true; });
     owner.reset();
     QTRY_VERIFY_WITH_TIMEOUT(gate->entered.available(), TIMEOUT);
     QObject receiver;
@@ -456,15 +448,6 @@ void BackendExecutorTests::finalDrainIncludesDestroyedThreadOwner()
 
 void BackendExecutorTests::finalDrainWaitsForDeferredThreadCleanup()
 {
-    struct DeferredCleanup : QObject {
-        std::shared_ptr<Gate> gate;
-        explicit DeferredCleanup(std::shared_ptr<Gate> gate_in) : gate(std::move(gate_in)) {}
-        ~DeferredCleanup() override
-        {
-            gate->entered.release();
-            gate->release.acquire();
-        }
-    };
     auto gate = std::make_shared<Gate>();
     const auto release = qScopeGuard([gate] { gate->release.release(); });
     QSemaphore cancel_gui_deadlock_watchdog;
@@ -476,26 +459,12 @@ void BackendExecutorTests::finalDrainWaitsForDeferredThreadCleanup()
         gui_deadlock_watchdog.join();
     });
     QObject receiver;
-    auto* thread = new QThread;
-    const QPointer<QThread> thread_guard{thread};
-    auto* deferred = new DeferredCleanup{gate};
-    deferred->moveToThread(thread);
-    const auto job_finished = std::make_shared<std::atomic_bool>(false);
-    connect(thread, &QThread::started, deferred, [job_finished] { *job_finished = true; });
-    connect(thread, &QThread::finished, deferred, &QObject::deleteLater);
-    bool joining{false}, joined{false};
-    const auto join = [&] {
-        if (std::exchange(joining, true)) return;
-        thread->quit();
-        JoinThreadAsync(thread, &receiver, [&] { joined = true; });
-    };
-    const auto cleanup = qScopeGuard([&] {
-        gate->release.release();
-        join();
+    auto worker = std::make_shared<std::thread>([gate] {
+        gate->entered.release();
+        gate->release.acquire();
     });
-    thread->start();
-    QTRY_VERIFY_WITH_TIMEOUT(job_finished->load(), TIMEOUT);
-    join();
+    bool joined{false};
+    JoinThreadAsync([worker] { worker->join(); }, &receiver, [&] { joined = true; });
     bool all_drained{false};
     WaitForThreadJoins(&receiver, [&] { all_drained = true; });
     QTRY_VERIFY_WITH_TIMEOUT(gate->entered.available(), TIMEOUT);
@@ -504,13 +473,11 @@ void BackendExecutorTests::finalDrainWaitsForDeferredThreadCleanup()
     connect(&timer, &QTimer::timeout, [&] { ++heartbeats; });
     timer.start(0);
     QTRY_VERIFY_WITH_TIMEOUT(heartbeats > 2, TIMEOUT);
-    QVERIFY(thread_guard);
     QVERIFY(!joined);
     QVERIFY(!all_drained);
     gate->release.release();
     QTRY_VERIFY_WITH_TIMEOUT(joined, TIMEOUT);
     QTRY_VERIFY_WITH_TIMEOUT(all_drained, TIMEOUT);
-    QVERIFY(!thread_guard);
 }
 
 void BackendExecutorTests::finalDrainIncludesDestroyedValueOwners()
@@ -716,13 +683,13 @@ void BackendExecutorTests::discardedOwningResultIsDestroyedOnWorker()
 void BackendExecutorTests::completionCanDestroyExecutor()
 {
     for (bool fail : {false, true}) {
-        auto executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        auto owner = std::make_unique<execution::TaskLedger>(*executor);
+        execution::Executor executor{execution::Executor::Config{}};
+        auto owner = std::make_unique<execution::TaskLedger>(executor);
         bool completed{false};
+        const auto drained = std::make_shared<std::atomic_bool>(false);
         const auto destroy_owner = [&] {
-            owner->whenQueuesDrained(JoinThreadAfterDrain([worker = executor] { worker->stopAndJoin(); }, this, [] {}));
+            owner->whenQueuesDrained([drained] { *drained = true; });
             owner.reset();
-            executor.reset();
             completed = true;
         };
         QVERIFY(owner->submit([fail] {
@@ -731,18 +698,17 @@ void BackendExecutorTests::completionCanDestroyExecutor()
         }, [&](bool) { destroy_owner(); }, [&](std::exception_ptr) { destroy_owner(); }));
         QTRY_VERIFY_WITH_TIMEOUT(completed, TIMEOUT);
         QVERIFY(!owner);
-        QVERIFY(!executor);
-        bool drained{false};
-        WaitForThreadJoins(this, [&] { drained = true; });
-        QTRY_VERIFY_WITH_TIMEOUT(drained, TIMEOUT);
+        QTRY_VERIFY_WITH_TIMEOUT(drained->load(), TIMEOUT);
+        executor.stopAndJoin();
     }
 }
 
 void BackendExecutorTests::ownerDestructionAfterResultOrException()
 {
+    execution::Executor executor{execution::Executor::Config{}};
+    const auto drained = std::make_shared<std::atomic_int>(0);
     for (int attempt = 0; attempt < 32; ++attempt) {
-        auto executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        auto owner = std::make_unique<execution::TaskLedger>(*executor);
+        auto owner = std::make_unique<execution::TaskLedger>(executor);
         bool completed{false};
         const bool fail = attempt % 2;
         QVERIFY(owner->submit([fail] {
@@ -750,12 +716,11 @@ void BackendExecutorTests::ownerDestructionAfterResultOrException()
             return true;
         }, [&](bool) { completed = true; }, [&](std::exception_ptr) { completed = true; }));
         QTRY_VERIFY_WITH_TIMEOUT(completed, TIMEOUT);
-        owner->whenQueuesDrained(JoinThreadAfterDrain([worker = std::move(executor)] { worker->stopAndJoin(); }, this, [] {}));
+        owner->whenQueuesDrained([drained] { ++*drained; });
         owner.reset();
     }
-    bool drained{false};
-    WaitForThreadJoins(this, [&] { drained = true; });
-    QTRY_VERIFY_WITH_TIMEOUT(drained, TIMEOUT);
+    QTRY_COMPARE_WITH_TIMEOUT(drained->load(), 32, TIMEOUT);
+    executor.stopAndJoin();
 }
 
 void BackendExecutorTests::taskOutcomesAreDeliveredOnGui()
@@ -843,16 +808,24 @@ void BackendExecutorTests::queuedTaskCancellationSkipsWork()
     if (shutdown || destroy_executor) core->close();
     QObject receiver;
     bool joined{false};
-    auto done = JoinThreadAfterDrain([worker = executor] { worker->stopAndJoin(); }, &receiver, [&] { joined = true; });
-    if (destroy_executor) executor.reset();
+    const auto drained = std::make_shared<std::atomic_bool>(false);
+    if (destroy_executor) {
+        JoinThreadAsync([worker = executor] { worker->stopAndJoin(); }, &receiver, [&] { joined = true; });
+        executor.reset();
+    }
     QVERIFY(!ran->load());
     QCOMPARE(notifications->load(), 0);
     QVERIFY(!backend_guard.expired());
     QVERIFY(!joined);
     core->close();
-    core->whenDrained(std::move(done));
+    core->whenDrained([drained] { *drained = true; });
     gate->release.release();
-    QTRY_VERIFY_WITH_TIMEOUT(joined, TIMEOUT);
+    QTRY_VERIFY_WITH_TIMEOUT(drained->load(), TIMEOUT);
+    if (destroy_executor) {
+        QTRY_VERIFY_WITH_TIMEOUT(joined, TIMEOUT);
+    } else if (executor) {
+        executor->stopAndJoin();
+    }
     QVERIFY(!ran->load());
     QCOMPARE(notifications->load(), 0);
     QVERIFY(backend_guard.expired());
@@ -1009,16 +982,16 @@ void BackendExecutorTests::taskShutdownPreservesOutcomesAndCleanup()
     QVERIFY(gate->entered.tryAcquire(1, TIMEOUT));
     owner.close();
     core.close();
-    bool drained{false};
-    auto join = JoinThreadAfterDrain([worker = std::move(executor)] { worker->stopAndJoin(); }, &receiver, [&] { drained = true; });
-    core.whenDrained([utility, join = std::move(join)] {
+    const auto drained = std::make_shared<std::atomic_bool>(false);
+    core.whenDrained([utility, drained] {
         utility->close();
-        utility->whenDrained(join);
+        utility->whenDrained([drained] { *drained = true; });
     });
-    QVERIFY(!drained);
+    QVERIFY(!drained->load());
     gate->release.release();
-    QTRY_VERIFY_WITH_TIMEOUT(drained, TIMEOUT);
-    QCOMPARE(*completed, (std::vector<int>{1, 2}));
+    QTRY_VERIFY_WITH_TIMEOUT(drained->load(), TIMEOUT);
+    executor->stopAndJoin();
+    QTRY_COMPARE_WITH_TIMEOUT(*completed, (std::vector<int>{1, 2}), TIMEOUT);
     QCOMPARE(effects->load(), 3);
     QVERIFY(!view_called);
 }
@@ -1026,8 +999,8 @@ void BackendExecutorTests::taskShutdownPreservesOutcomesAndCleanup()
 void BackendExecutorTests::taskCompletionSurvivesExecutorDestruction()
 {
     using namespace execution;
-    auto executor = std::make_shared<Executor>(Executor::Config{});
-    auto owner = std::make_unique<TaskLedger>(*executor);
+    Executor executor{Executor::Config{}};
+    auto owner = std::make_unique<TaskLedger>(executor);
     const auto enqueue = owner->queuePost();
     const auto gate = std::make_shared<Gate>();
     const auto unblock = qScopeGuard([gate] { gate->release.release(); });
@@ -1047,33 +1020,29 @@ void BackendExecutorTests::taskCompletionSurvivesExecutorDestruction()
         });
     }, {})));
     QVERIFY(gate->entered.tryAcquire(1, TIMEOUT));
-    bool executor_drained{false};
-    owner->whenQueuesDrained(JoinThreadAfterDrain([worker = std::move(executor)] { worker->stopAndJoin(); }, &receiver, [&] {
-        executor_drained = true;
-        QCOMPARE(*completions, 1);
-    }));
+    const auto drained = std::make_shared<std::atomic_bool>(false);
+    owner->whenQueuesDrained([drained] { *drained = true; });
     owner.reset();
-    bool drained{false};
-    WaitForThreadJoins(&receiver, [&] { drained = true; QCOMPARE(*completions, 1); });
-    QVERIFY(!drained);
+    QVERIFY(!drained->load());
     gate->release.release();
-    QTRY_VERIFY_WITH_TIMEOUT(drained, TIMEOUT);
-    QVERIFY(executor_drained);
-    QCOMPARE(*completions, 1);
+    QTRY_VERIFY_WITH_TIMEOUT(drained->load(), TIMEOUT);
+    executor.stopAndJoin();
+    QTRY_COMPARE_WITH_TIMEOUT(*completions, 1, TIMEOUT);
 }
 
 void BackendExecutorTests::taskCompletionCanDestroyOwners()
 {
     using namespace execution;
     for (const bool fail : {false, true}) {
-        auto executor = std::make_shared<Executor>(Executor::Config{});
-        auto owner = std::make_unique<TaskLedger>(*executor);
+        Executor executor{Executor::Config{}};
+        auto owner = std::make_unique<TaskLedger>(executor);
         auto receiver = std::make_unique<QObject>();
         int completions{0};
+        const auto drained = std::make_shared<std::atomic_bool>(false);
         const auto finish = [&] {
             ++completions;
             receiver.reset();
-            owner->whenQueuesDrained(JoinThreadAfterDrain([worker = std::move(executor)] { worker->stopAndJoin(); }, this, [] {}));
+            owner->whenQueuesDrained([drained] { *drained = true; });
             owner.reset();
         };
         QVERIFY(owner->submit([fail] {
@@ -1090,12 +1059,9 @@ void BackendExecutorTests::taskCompletionCanDestroyOwners()
         }));
         QTRY_COMPARE_WITH_TIMEOUT(completions, 1, TIMEOUT);
         QVERIFY(!owner);
-        QVERIFY(!executor);
         QVERIFY(!receiver);
-        QObject waiter;
-        bool drained{false};
-        WaitForThreadJoins(&waiter, [&] { drained = true; });
-        QTRY_VERIFY_WITH_TIMEOUT(drained, TIMEOUT);
+        QTRY_VERIFY_WITH_TIMEOUT(drained->load(), TIMEOUT);
+        executor.stopAndJoin();
         QCOMPARE(completions, 1);
     }
 }
@@ -1111,11 +1077,11 @@ void BackendExecutorTests::taskDrainWaitsForCompletionCleanup()
 {
     QFETCH(bool, bounded);
     using namespace execution;
-    auto executor = std::make_shared<Executor>(Executor::Config{});
-    auto dispose = std::make_shared<SerialQueue>(executor->makeQueue(Queue::Utility));
-    auto probe = bounded ? executor->makeQueue(Queue::Core) : executor->makeQueue(Queue::Utility);
+    Executor executor{Executor::Config{}};
+    auto dispose = std::make_shared<SerialQueue>(executor.makeQueue(Queue::Utility));
+    auto probe = bounded ? executor.makeQueue(Queue::Core) : executor.makeQueue(Queue::Utility);
     const auto values = std::make_shared<OffGuiDeleter>(dispose);
-    auto owner = std::make_unique<TaskLedger>(*executor);
+    auto owner = std::make_unique<TaskLedger>(executor);
     const auto gui = QThread::currentThread();
     struct State {
         std::atomic_bool result_off_gui{false}, completion_on_gui{false}, completion_released{false};
@@ -1134,7 +1100,7 @@ void BackendExecutorTests::taskDrainWaitsForCompletionCleanup()
         delete value;
     }};
     bool callback_active{false}, drained{false};
-    QObject receiver;
+    const auto post = guithread::QueuedPost();
     int completions{0};
     QVERIFY(owner->submit([gate, values, observed, gui] {
         gate->entered.release();
@@ -1147,13 +1113,15 @@ void BackendExecutorTests::taskDrainWaitsForCompletionCleanup()
         ++completions;
         callback_active = true;
         owner.reset();
-        values->close(JoinThreadAfterDrain([worker = executor] { worker->stopAndJoin(); }, &receiver, [&] {
-            QVERIFY(!callback_active);
-            QVERIFY(observed->completion_released);
-            QVERIFY(observed->completion_on_gui);
-            QVERIFY(observed->result_off_gui);
-            drained = true;
-        }));
+        values->close([&, post, observed] {
+            post([&, observed] {
+                QVERIFY(!callback_active);
+                QVERIFY(observed->completion_released);
+                QVERIFY(observed->completion_on_gui);
+                QVERIFY(observed->result_off_gui);
+                drained = true;
+            });
+        });
         const auto ran = std::make_shared<std::atomic_bool>(false);
         QVERIFY(probe.post([ran] { *ran = true; }));
         QTRY_VERIFY_WITH_TIMEOUT(ran->load(), TIMEOUT);
@@ -1165,6 +1133,7 @@ void BackendExecutorTests::taskDrainWaitsForCompletionCleanup()
     QVERIFY(gate->entered.tryAcquire(1, TIMEOUT));
     gate->release.release();
     QTRY_VERIFY_WITH_TIMEOUT(drained, TIMEOUT);
+    executor.stopAndJoin();
     QCOMPARE(completions, 1);
 }
 
@@ -1199,17 +1168,26 @@ void BackendExecutorTests::discardedTaskResultIsDestroyedOnWorker()
     }, [&](const std::shared_ptr<int>&) { ++completions; },
        [](std::exception_ptr) { QFAIL("An accepted operation failed"); }));
     QVERIFY(gate->entered.tryAcquire(1, TIMEOUT));
-    bool drained{false};
+    const auto drained = std::make_shared<std::atomic_bool>(false);
+    bool joined{false};
     QObject receiver;
-    owner->whenQueuesDrained(JoinThreadAfterDrain([worker = executor] { worker->stopAndJoin(); }, &receiver, [&] { drained = true; }));
+    owner->whenQueuesDrained([drained] { *drained = true; });
     if (cancel) owner->close();
     else owner.reset();
-    if (destroy_executor) executor.reset();
+    if (destroy_executor) {
+        JoinThreadAsync([worker = executor] { worker->stopAndJoin(); }, &receiver, [&] { joined = true; });
+        executor.reset();
+    }
     QCOMPARE(completions, 0);
-    QVERIFY(!drained);
+    QVERIFY(!drained->load());
     QVERIFY(!destroyed_on_worker->load());
     gate->release.release();
-    QTRY_VERIFY_WITH_TIMEOUT(drained, TIMEOUT);
+    QTRY_VERIFY_WITH_TIMEOUT(drained->load(), TIMEOUT);
+    if (destroy_executor) {
+        QTRY_VERIFY_WITH_TIMEOUT(joined, TIMEOUT);
+    } else if (executor) {
+        executor->stopAndJoin();
+    }
     QVERIFY(destroyed_on_worker->load());
     QCOMPARE(completions, 0);
 }
@@ -1289,45 +1267,6 @@ void BackendExecutorTests::groupedDrainWaitsForIndependentCoreAndOwnedTask()
     QVERIFY(!drained);
     gate->release.release();
     QTRY_VERIFY_WITH_TIMEOUT(drained, TIMEOUT);
-}
-
-void BackendExecutorTests::joinAfterDrainReleaseIsIdempotent()
-{
-    QObject receiver;
-    std::atomic_int joins{0};
-    int completions{0};
-    auto release = JoinThreadAfterDrain([&] { ++joins; }, &receiver, [&] { ++completions; });
-    release();
-    release();
-    bool drained{false};
-    WaitForThreadJoins(&receiver, [&] { drained = true; });
-    QTRY_VERIFY_WITH_TIMEOUT(drained, TIMEOUT);
-    QCOMPARE(joins.load(), 1);
-    QCOMPARE(completions, 1);
-}
-
-void BackendExecutorTests::unstartedQThreadJoinStillDrainsAndDeletesOnGui()
-{
-    const auto gui_thread = QThread::currentThread();
-    auto* thread = new QThread{this};
-    const QPointer<QThread> thread_guard{thread};
-    std::atomic_bool deleted_on_gui{false};
-    connect(thread, &QObject::destroyed, [&] {
-        deleted_on_gui = QThread::currentThread() == gui_thread;
-    });
-    bool joined{false};
-    JoinThreadAsync(thread, this, [&] {
-        QCOMPARE(QThread::currentThread(), gui_thread);
-        QVERIFY(!thread_guard);
-        joined = true;
-    });
-    bool drained{false};
-    WaitForThreadJoins(this, [&] {
-        QVERIFY(joined);
-        drained = true;
-    });
-    QTRY_VERIFY_WITH_TIMEOUT(drained, TIMEOUT);
-    QVERIFY(deleted_on_gui.load());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

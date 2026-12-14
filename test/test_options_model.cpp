@@ -16,10 +16,8 @@
 #include <QTemporaryFile>
 #include <QThread>
 #include <QTimer>
-#include <qml/asyncjoin.h>
 #include <qml/executor.h>
 #include <test/mocks/mocknode.h>
-#include <test/mocks/drainexecutors.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/testexecutor.h>
 #include <chainparams.h>
@@ -604,7 +602,6 @@ static void PrepareRuntimePersistence(MockNode& node, ArgsManager& args, const Q
 void OptionsModelTests::proxyDisabledPersistsDisabledOverride()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     // Simulate a previously-saved proxy address so that m_proxy_enabled=true on construction.
     node.SetPersistentSetting("proxy", MakeAddress("127.0.0.1:9050"));
 
@@ -631,7 +628,6 @@ void OptionsModelTests::proxyDisabledPersistsDisabledOverride()
 void OptionsModelTests::torDisabledPersistsDisabledOverride()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     node.SetPersistentSetting("onion", MakeAddress("127.0.0.1:9150"));
 
     ArgsManager model_args;
@@ -656,7 +652,6 @@ void OptionsModelTests::torDisabledPersistsDisabledOverride()
 void OptionsModelTests::proxyEnabledWritesAddress()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     // Construct with no saved proxy — m_proxy_enabled=false, m_proxy_address="".
     ArgsManager model_args;
@@ -688,7 +683,6 @@ void OptionsModelTests::proxyEnabledWritesAddress()
 void OptionsModelTests::proxyDirtySetAtRuntime()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -707,7 +701,6 @@ void OptionsModelTests::proxyDirtySetAtRuntime()
 void OptionsModelTests::proxyDirtyResetWhenReverted()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     // Start onboarded with proxy disabled (no saved proxy).
     ArgsManager model_args;
@@ -741,7 +734,6 @@ void OptionsModelTests::proxyDirtyResetWhenReverted()
 void OptionsModelTests::mempoolSizeLoadedFromSettings()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     node.SetPersistentSetting("maxmempool", MakeInt(456));
 
     ArgsManager model_args;
@@ -757,7 +749,6 @@ void OptionsModelTests::mempoolSizeLoadedFromSettings()
 void OptionsModelTests::mempoolSizeWritesSetting()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -883,7 +874,6 @@ void OptionsModelTests::acceptedCoreSettingCompletesAfterQuietClose()
 void OptionsModelTests::mempoolSizeDoesNotRewriteUnchangedSetting()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     node.SetPersistentSetting("maxmempool", MakeInt(456));
 
     ArgsManager model_args;
@@ -904,7 +894,6 @@ void OptionsModelTests::mempoolSizeDoesNotRewriteUnchangedSetting()
 void OptionsModelTests::legacyNumericSettingsWriteStrings()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -930,7 +919,6 @@ void OptionsModelTests::legacyNumericSettingsWriteStrings()
 void OptionsModelTests::externalSignerPathWritesSigner()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -952,7 +940,6 @@ void OptionsModelTests::externalSignerPathWritesSigner()
 void OptionsModelTests::externalSignerPathClearedRemovesKey()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     node.SetPersistentSetting("signer", MakeAddress("hwi"));
 
     ArgsManager model_args;
@@ -975,7 +962,6 @@ void OptionsModelTests::externalSignerPathClearedRemovesKey()
 void OptionsModelTests::walletSettingsDirtyTracksExternalSignerPath()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -999,7 +985,6 @@ void OptionsModelTests::walletSettingsDirtyTracksExternalSignerPath()
 void OptionsModelTests::signerPathLoadedFromSettings()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     node.SetPersistentSetting("signer", MakeAddress("ledger-signer"));
 
     ArgsManager model_args;
@@ -1015,7 +1000,6 @@ void OptionsModelTests::signerPathLoadedFromSettings()
 void OptionsModelTests::signerPathWritesSetting()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -1038,7 +1022,6 @@ void OptionsModelTests::signerPathWritesSetting()
 void OptionsModelTests::signerDirtySetAtRuntime()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -1057,7 +1040,6 @@ void OptionsModelTests::signerDirtySetAtRuntime()
 void OptionsModelTests::signerDirtyResetWhenReverted()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -1080,7 +1062,6 @@ void OptionsModelTests::signerDirtyResetWhenReverted()
 void OptionsModelTests::externalSignerPathValidationRejectsMissingPath()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -1098,7 +1079,6 @@ void OptionsModelTests::externalSignerPathValidationRejectsMissingPath()
 void OptionsModelTests::externalSignerPathValidationAcceptsExecutablePath()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
@@ -1127,7 +1107,6 @@ void OptionsModelTests::signerValidationKeepsLatestManualIntent()
     OnboardingStorageWork graph;
     auto& shared = graph.worker;
     MockNode node;
-    const auto drain_node_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
@@ -1207,7 +1186,6 @@ void OptionsModelTests::signerValidationReportsManualTransportRefusal()
     OnboardingStorageWork graph;
     auto& shared = graph.worker;
     MockNode node;
-    const auto drain_node_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
@@ -1252,7 +1230,6 @@ void OptionsModelTests::signerValidationRunsOnCoreWorker()
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_dir.path());
     SavedSettingsFormat settings_format{QSettings::IniFormat};
     MockNode node;
-    const auto drain_node_owner = DrainExecutorsBeforeNativeOwnerDestruction();
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
@@ -1296,7 +1273,6 @@ void OptionsModelTests::signerValidationRunsOnCoreWorker()
 void OptionsModelTests::connectionDirtyTracksRestartSettings()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     node.SetPersistentSetting("listen", common::SettingsValue{true});
 
     ArgsManager model_args;
@@ -1323,7 +1299,6 @@ void OptionsModelTests::connectionDirtyTracksRestartSettings()
 void OptionsModelTests::natpmpAppliesLiveWithoutRestartDirty()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     ArgsManager args;
     QTemporaryDir directory;
     PrepareRuntimePersistence(node, args, directory);
@@ -1353,7 +1328,6 @@ void OptionsModelTests::natpmpAppliesLiveWithoutRestartDirty()
 void OptionsModelTests::storageDirtyIgnoresDisabledPruneSize()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -1376,7 +1350,6 @@ void OptionsModelTests::storageDirtyIgnoresDisabledPruneSize()
 void OptionsModelTests::pruneDisabledPreservesPreviousValue()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     node.SetPersistentSetting("prune", MakeInt(QmlCoreSettings::PruneGBToMiB(10)));
 
     ArgsManager model_args;
@@ -1405,7 +1378,6 @@ void OptionsModelTests::pruneDisabledPreservesPreviousValue()
 void OptionsModelTests::developerDirtyTracksRestartSettings()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -1430,7 +1402,6 @@ void OptionsModelTests::developerDirtyTracksRestartSettings()
 void OptionsModelTests::mempoolDirtyTracksRestartSettings()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -1459,7 +1430,6 @@ void OptionsModelTests::mempoolDirtyTracksRestartSettings()
 void OptionsModelTests::proxyValidationAndCommit()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -1496,7 +1466,6 @@ void OptionsModelTests::proxyValidationAndCommit()
 void OptionsModelTests::proxyDisabledPreservesPreviousValue()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     node.SetPersistentSetting("proxy", MakeAddress("127.0.0.1:9050"));
 
     ArgsManager model_args;
@@ -1530,7 +1499,6 @@ void OptionsModelTests::customDataDirValidationRejectsFile()
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -1564,7 +1532,6 @@ void OptionsModelTests::customDataDirSelectionCreatesDirectoryAndPersists()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    const auto drain_native_owners=DrainExecutorsBeforeNativeOwnerDestruction();
     TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
@@ -1600,7 +1567,6 @@ void OptionsModelTests::customDataDirSelectionPreservesExistingWalletDiscovery()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    const auto drain_native_owners=DrainExecutorsBeforeNativeOwnerDestruction();
     TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
@@ -1725,7 +1691,6 @@ void OptionsModelTests::runtimeDataDirUsesExplicitDatadirOverSavedGuiSetting()
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     InstallPersistentSettings(node, args);
 
     QTemporaryDir model_settings_dir;
@@ -2451,7 +2416,6 @@ void OptionsModelTests::asynchronousOnboardingPreparation()
     std::atomic_int calls{0};
     std::atomic_bool off_gui{false};
     const auto gui_thread = QThread::currentThread();
-    const auto drain = DrainExecutorsBeforeNativeOwnerDestruction();
     TestOnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
     const auto unblock = qScopeGuard([&] { release.release(); });
     if (outcome == "settings-error") {
@@ -3109,7 +3073,6 @@ void OptionsModelTests::thirdPartyTransactionLinksParseValidUrls()
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -3158,7 +3121,6 @@ void OptionsModelTests::moneyFontChoicePersists()
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -3207,7 +3169,6 @@ void OptionsModelTests::databaseCacheMatchesCoreDefaultAndRange()
 {
     SavedGuiDataDirSettings saved;
     MockNode node;
-    const auto drain = DrainExecutorsBeforeNativeOwnerDestruction();
     ArgsManager args; QTemporaryDir directory; QVERIFY(directory.isValid());
     PrepareRuntimePersistence(node, args, directory);
     TestSettingsModel model{node, args};
@@ -3264,7 +3225,7 @@ void OptionsModelTests::displayReadbackRepairsInvalidStoredUnit()
     QFETCH(QVariant, stored); QFETCH(int, expected);
     SavedGuiDataDirSettings saved; QSettings settings;
     settings.setValue(SettingsKeys::DISPLAY_UNIT, stored); settings.sync();
-    MockNode node; const auto drain = DrainExecutorsBeforeNativeOwnerDestruction();
+    MockNode node;
     ArgsManager args; QTemporaryDir directory; QVERIFY(directory.isValid());
     PrepareRuntimePersistence(node, args, directory);
     TestSettingsModel model{node, args};
@@ -3280,7 +3241,7 @@ void OptionsModelTests::languageReadbackRejectsUnavailablePersistedTag()
 {
     SavedGuiDataDirSettings saved; QSettings settings;
     settings.setValue(SettingsKeys::LANGUAGE, QStringLiteral("invalid_locale_that_has_no_translation")); settings.sync();
-    MockNode node; const auto drain = DrainExecutorsBeforeNativeOwnerDestruction();
+    MockNode node;
     ArgsManager args; QTemporaryDir directory; QVERIFY(directory.isValid());
     PrepareRuntimePersistence(node, args, directory);
     TestSettingsModel model{node, args}; QTRY_VERIFY(model.settingsReady()); QTRY_VERIFY(!model.settingsPending());
@@ -3293,7 +3254,6 @@ void OptionsModelTests::languageReadbackRejectsUnavailablePersistedTag()
 void OptionsModelTests::availableLanguagesHaveAppTranslations()
 {
     MockNode node;
-    const auto drain = DrainExecutorsBeforeNativeOwnerDestruction();
     ArgsManager args;
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -3320,7 +3280,7 @@ void OptionsModelTests::availableLanguagesHaveAppTranslations()
 void OptionsModelTests::invalidCoreLanguageDoesNotEraseAnIndependentGuiPreference()
 {
     SavedGuiDataDirSettings saved;QSettings settings;settings.setValue(SettingsKeys::LANGUAGE,QStringLiteral("de"));settings.sync();
-    MockNode node;const auto drain=DrainExecutorsBeforeNativeOwnerDestruction();ArgsManager args;QTemporaryDir directory;QVERIFY(directory.isValid());PrepareRuntimePersistence(node,args,directory);
+    MockNode node;ArgsManager args;QTemporaryDir directory;QVERIFY(directory.isValid());PrepareRuntimePersistence(node,args,directory);
     args.LockSettings([](common::Settings& values){values.rw_settings["lang"]=std::string{"unavailable_external_core_language"};});
     TestSettingsModel model{node,args};QTRY_VERIFY(model.settingsReady());QTRY_VERIFY(!model.settingsPending());
     settings.sync();QCOMPARE(settings.value(SettingsKeys::LANGUAGE).toString(),QStringLiteral("de"));
@@ -3368,7 +3328,7 @@ void OptionsModelTests::externalDisplayWriterIsObservedWithoutUserEdit()
     SavedSettingsFormat settings_format{QSettings::IniFormat};
     SavedGuiDataDirSettings saved; QSettings settings;
     settings.setValue(SettingsKeys::DISPLAY_UNIT, 0); settings.sync();
-    MockNode node; const auto drain = DrainExecutorsBeforeNativeOwnerDestruction();
+    MockNode node;
     ArgsManager args; QTemporaryDir directory; QVERIFY(directory.isValid());
     PrepareRuntimePersistence(node, args, directory);
     TestSettingsModel model{node, args}; QTRY_VERIFY(model.settingsReady()); QTRY_VERIFY(!model.settingsPending());
@@ -3428,7 +3388,6 @@ void OptionsModelTests::displayUnitUsesQtCompatibleSettingsKey()
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
 
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
@@ -3493,7 +3452,6 @@ DisplayBitcoinUnit=@Variant(\0\0\0\x7f\0\0\0\fBitcoinUnit\0\x3)
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     InstallPersistentSettings(node, args);
 
     QTemporaryDir model_settings_dir;
@@ -3524,7 +3482,6 @@ void OptionsModelTests::displayUnitPrefersQmlSettingOverLegacyQtFallback()
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     InstallPersistentSettings(node, args);
 
     QTemporaryDir model_settings_dir;
@@ -3656,7 +3613,6 @@ void OptionsModelTests::coreSettingsModelEntryMutatesRuntimeModel()
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     InstallPersistentSettings(node, args);
     InstallRwSettingsWriter(node, args);
 
@@ -3848,7 +3804,6 @@ void OptionsModelTests::coreSettingsSessionProxyDisabledPreservesPreviousValue()
 void OptionsModelTests::coreSettingsLoadPersistentPrunePreviousValue()
 {
     MockNode node;
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     node.SetPersistentSetting("prune-prev", MakeInt(QmlCoreSettings::PruneGBToMiB(10)));
 
     const QmlCoreSettings::Values values = QmlCoreSettings::LoadPersistentValues(node);
@@ -3918,7 +3873,6 @@ void OptionsModelTests::coreSettingStatusTracksSourcePrecedence()
 
         MockNode node;
 
-        const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
         InstallPersistentSettings(node, args);
 
         QTemporaryDir model_settings_dir;
@@ -3944,7 +3898,6 @@ void OptionsModelTests::coreSettingStatusTracksSourcePrecedence()
 
         MockNode node;
 
-        const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
         InstallPersistentSettings(node, args);
 
         QTemporaryDir model_settings_dir;
@@ -3969,7 +3922,6 @@ void OptionsModelTests::coreSettingStatusTracksSourcePrecedence()
 
         MockNode node;
 
-        const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
         InstallPersistentSettings(node, args);
 
         QTemporaryDir model_settings_dir;
@@ -3994,7 +3946,6 @@ void OptionsModelTests::runtimeCoreSettingStatusesRefreshAfterWrite()
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     InstallPersistentSettings(node, args);
     InstallRwSettingsWriter(node, args);
 
@@ -4026,7 +3977,6 @@ void OptionsModelTests::commandLineOverriddenSettingDoesNotWrite()
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     InstallPersistentSettings(node, args);
 
     QTemporaryDir model_settings_dir;
@@ -4072,7 +4022,6 @@ void OptionsModelTests::runtimeCommandLineOverridesDisplayEffectiveValues()
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     InstallPersistentSettings(node, args);
 
     QTemporaryDir model_settings_dir;
@@ -4115,7 +4064,6 @@ void OptionsModelTests::runtimeParameterInteractionsDisplayEffectiveValues()
 
     MockNode proxy_node;
 
-    const auto drain_proxy_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     InstallPersistentSettings(proxy_node, proxy_args);
     InstallRwSettingsWriter(proxy_node, proxy_args);
 
@@ -4180,7 +4128,6 @@ void OptionsModelTests::runtimeParameterInteractionsDisplayEffectiveValues()
 
     MockNode blocksonly_node;
 
-    const auto drain_blocksonly_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     InstallPersistentSettings(blocksonly_node, blocksonly_args);
 
     QTemporaryDir blocksonly_model_settings_dir;
@@ -4221,7 +4168,6 @@ void OptionsModelTests::commandLineOverriddenSettingsPreservePersistentValues()
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     InstallPersistentSettings(node, args);
 
     QTemporaryDir model_settings_dir;
@@ -4271,7 +4217,6 @@ void OptionsModelTests::revertingToConfigValuePersistsExplicitOverride()
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     InstallPersistentSettings(node, args);
     InstallRwSettingsWriter(node, args);
 
@@ -4302,7 +4247,6 @@ void OptionsModelTests::revertingToDefaultValuePersistsExplicitOverride()
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     InstallPersistentSettings(node, args);
     InstallRwSettingsWriter(node, args);
 
@@ -4340,7 +4284,6 @@ void OptionsModelTests::languageCommandLineOverrideDoesNotPersist()
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     InstallPersistentSettings(node, args);
 
     QTemporaryDir model_settings_dir;
@@ -4538,7 +4481,6 @@ void OptionsModelTests::legacyQtSettingsMigrateToCoreSettings()
 
     MockNode node;
 
-    const auto drain_node_owner=DrainExecutorsBeforeNativeOwnerDestruction();
     InstallPersistentSettings(node, args);
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());

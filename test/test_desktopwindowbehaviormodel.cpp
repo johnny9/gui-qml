@@ -2,7 +2,6 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <qml/asyncjoin.h>
 #include <qml/models/desktopwindowbehaviormodel.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/testexecutor.h>
@@ -98,10 +97,6 @@ void DesktopWindowBehaviorModelTests::init()
 
 void DesktopWindowBehaviorModelTests::cleanup()
 {
-    bool drained{false};
-    QObject receiver;
-    WaitForThreadJoins(&receiver, [&] { drained = true; });
-    QTRY_VERIFY(drained);
     clearTestSettings();
 }
 

@@ -6,7 +6,6 @@
 
 #include <chainparams.h>
 #include <node/interface_ui.h>
-#include <qml/asyncjoin.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
 #include <qml/models/banlistmodel.h>
@@ -17,7 +16,6 @@
 #include <qml/models/nodemodel.h>
 #include <qml/models/peerlistmodel.h>
 #include <qml/models/rpcconsolemodel.h>
-#include <test/mocks/drainexecutors.h>
 #include <test/mocks/mocknode.h>
 #include <test/mocks/manualnodeobservations.h>
 #include <test/mocks/manualstartupexecution.h>

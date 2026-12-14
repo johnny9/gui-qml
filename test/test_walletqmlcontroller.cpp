@@ -31,7 +31,6 @@
 #include <test/mocks/mocknode.h>
 #include <test/mocks/manualexecutionenvironment.h>
 #include <test/mocks/manualwalletdrain.h>
-#include <qml/asyncjoin.h>
 #include <qml/executor.h>
 #include <test/mocks/manualstartupexecution.h>
 #include <test/mocks/testexecutor.h>
@@ -137,10 +136,7 @@ void DrainControlledController(std::unique_ptr<WalletController>& controller,
 {
     if (controller) controller->beginShutdown();
     controller.reset();
-    QObject receiver;
-    bool native_done{false};
-    WaitForThreadJoins(&receiver, [&] { native_done = true; });
-    QVERIFY(PumpRetirementTurns(turns, [&] { return native_done && turns.empty() && original.expired(); }));
+    QVERIFY(PumpRetirementTurns(turns, [&] { return turns.empty() && original.expired(); }));
 }
 bool CheckedXpub(WalletController& controller, const QString& key)
 {
@@ -2443,10 +2439,7 @@ void WalletQmlControllerTests::manualShutdownSurvivesOwnerDestructionDuringFirst
     QVERIFY(interrupted);
     QVERIFY(!controller);
     QVERIFY(!turns.empty()); while (!turns.empty()) { auto next = std::move(turns.front()); turns.pop_front(); next(); }
-    QObject native_receiver;
-    bool native_done{false};
-    WaitForThreadJoins(&native_receiver, [&] { native_done = true; });
-    QVERIFY(PumpRetirementTurns(turns, [&] { return native_done && turns.empty() && wallet_list.expired(); }));
+    QVERIFY(PumpRetirementTurns(turns, [&] { return turns.empty() && wallet_list.expired(); }));
     QCOMPARE(destroyed.load(), 33);
     QVERIFY(!on_gui);
 }

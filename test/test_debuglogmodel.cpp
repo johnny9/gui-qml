@@ -12,7 +12,6 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 
-#include <qml/asyncjoin.h>
 #include <qml/models/debuglogmodel.h>
 #include <qml/models/rpcconsolemodel.h>
 #include <test/mocks/stubnode.h>
@@ -70,10 +69,6 @@ class DebugLogModelTests : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
-    void cleanup() {
-        bool done{false}; WaitForThreadJoins(this, [&] { done = true; });
-        QTRY_VERIFY(done);
-    }
     void manualReadAndProjectionUseSeparateDeliveryTurns();
     void sharedUtilityReadsAndRetiresWhileCoreIsHeld();
     void observerLossDoesNotCancelAcceptedRead();

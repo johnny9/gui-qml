@@ -5,7 +5,6 @@
 #include <QtTest/QtTest>
 
 #include <qml/models/psbtqmlmodel.h>
-#include <qml/asyncjoin.h>
 #include <qml/models/walletmodel.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
@@ -135,18 +134,24 @@ PartiallySignedTransaction MakeCompletePsbt()
     return psbt;
 }
 
-void Configure(PsbtQmlModel& model, const std::shared_ptr<PsbtTestWallet>& wallet)
-{
-    auto executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-    auto opening = MakeWalletSession(*executor, [] {});
-    const auto started = opening->start(wallet);
-    QVERIFY(started);
-    model.configureSession(opening, {{}, guithread::QueuedPost()});
-    QObject::connect(&model, &QObject::destroyed, [opening, executor] {
-        const auto drained = JoinThreadAfterDrain([executor] { executor->stopAndJoin(); }, qApp, [] {});
-        opening->stop(false, drained);
-    });
-}
+struct ConfiguredPsbtModel {
+    execution::Executor executor{execution::Executor::Config{}};
+    std::shared_ptr<walletopening::Session> opening;
+    PsbtQmlModel model;
+
+    ConfiguredPsbtModel(const std::shared_ptr<PsbtTestWallet>& wallet, interfaces::Node* node = nullptr)
+        : opening(MakeWalletSession(executor, [] {})), model(true, node)
+    {
+        QVERIFY(opening->start(wallet));
+        model.configureSession(opening, {{}, guithread::QueuedPost()});
+    }
+    ~ConfiguredPsbtModel()
+    {
+        model.close();
+        opening->stop(false, {});
+        executor.stopAndJoin();
+    }
+};
 bool AwaitIdle(PsbtQmlModel& model)
 {
     return QTest::qWaitFor([&] { return !model.busy(); }, 5000);
@@ -1103,7 +1108,7 @@ private Q_SLOTS:
         wallet.private_keys_disabled = authority == 0;
         if (authority != 0) wallet.signable = 0;
         if (authority == 2) wallet.fill_error = common::PSBTError::MISSING_INPUTS;
-        PsbtQmlModel model{true, &node}; Configure(model, wallet_owner);
+        ConfiguredPsbtModel configured{wallet_owner, &node}; auto& model = configured.model;
         model.refreshState(); // An absent document has no authority.
         QTemporaryDir directory; QVERIFY(directory.isValid()); const auto path = directory.filePath("partial.psbt");
         QCOMPARE(WritePsbtFile(MakeUnsignedPsbt(), path), QString{});
@@ -1408,7 +1413,7 @@ private Q_SLOTS:
         case 2: psbt.inputs[1].prev_out = psbt.inputs[0].prev_out; break;
         case 3: psbt.inputs[0].witness_utxo = psbt.inputs[0].non_witness_utxo->vout[0]; --psbt.inputs[0].witness_utxo.nValue; break;
         }
-        auto wallet_owner = std::make_shared<PsbtTestWallet>(); auto& wallet = *wallet_owner; MockNode node; PsbtQmlModel model{true, &node}; Configure(model, wallet_owner);
+        auto wallet_owner = std::make_shared<PsbtTestWallet>(); auto& wallet = *wallet_owner; MockNode node; ConfiguredPsbtModel configured{wallet_owner, &node}; auto& model = configured.model;
         QTemporaryDir directory; QVERIFY(directory.isValid()); const auto path = directory.filePath("invalid.psbt");
         QCOMPARE(WritePsbtFile(psbt, path), QString{});
         QCOMPARE(AwaitLoad(model, path), QString{});
@@ -1419,7 +1424,7 @@ private Q_SLOTS:
     }
     void unknownFeeBlocksDirectSigning()
     {
-        auto wallet_owner = std::make_shared<PsbtTestWallet>(); auto& wallet = *wallet_owner; MockNode node; PsbtQmlModel model{true, &node}; Configure(model, wallet_owner);
+        auto wallet_owner = std::make_shared<PsbtTestWallet>(); auto& wallet = *wallet_owner; MockNode node; ConfiguredPsbtModel configured{wallet_owner, &node}; auto& model = configured.model;
         QTemporaryDir directory; QVERIFY(directory.isValid()); const auto path = directory.filePath("unknown.psbt");
         QCOMPARE(WritePsbtFile(psbtfeefixture::Legacy(2, true), path), QString{});
         QCOMPARE(AwaitLoad(model, path), QString{});
@@ -1438,7 +1443,7 @@ private Q_SLOTS:
     {
         QFETCH(bool, throws);
         auto wallet_owner = std::make_shared<PsbtTestWallet>(); auto& wallet = *wallet_owner;
-        PsbtQmlModel model{true, nullptr}; Configure(model, wallet_owner);
+        ConfiguredPsbtModel configured{wallet_owner}; auto& model = configured.model;
         const auto signed_document = psbtfeefixture::Legacy(2, false);
         auto partial = signed_document;
         for (auto& input : partial.inputs) { input.final_script_sig.clear(); input.final_script_witness.SetNull(); }
@@ -1462,7 +1467,7 @@ private Q_SLOTS:
     }
     void signingCannotReplaceApprovedFeeMetadata()
     {
-        auto wallet_owner = std::make_shared<PsbtTestWallet>(); auto& wallet = *wallet_owner; MockNode node; PsbtQmlModel model{true, &node}; Configure(model, wallet_owner);
+        auto wallet_owner = std::make_shared<PsbtTestWallet>(); auto& wallet = *wallet_owner; MockNode node; ConfiguredPsbtModel configured{wallet_owner, &node}; auto& model = configured.model;
         QTemporaryDir directory; QVERIFY(directory.isValid()); const auto path = directory.filePath("approved.psbt");
         const auto approved = psbtfeefixture::Legacy(2, false);
         auto incomplete = approved;
@@ -1534,7 +1539,7 @@ void PsbtQmlModelTests::initTestCase()
 void PsbtQmlModelTests::loadsRawAndBase64Psbt()
 {
     auto wallet_owner = std::make_shared<PsbtTestWallet>();
-    PsbtQmlModel model{true, nullptr}; Configure(model, wallet_owner);
+    ConfiguredPsbtModel configured{wallet_owner}; auto& model = configured.model;
     const PartiallySignedTransaction psbt{MakeUnsignedPsbt()};
 
     QTemporaryDir temp_dir;
@@ -1590,7 +1595,7 @@ void PsbtQmlModelTests::invalidFileSetsErrorAndClearResetsState()
 void PsbtQmlModelTests::signUsesInjectedWallet()
 {
     auto wallet_owner = std::make_shared<PsbtTestWallet>(); auto& wallet = *wallet_owner;
-    PsbtQmlModel model{true, nullptr}; Configure(model, wallet_owner);
+    ConfiguredPsbtModel configured{wallet_owner}; auto& model = configured.model;
 
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
