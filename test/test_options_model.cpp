@@ -312,6 +312,7 @@ private Q_SLOTS:
     void overlappingDisplayEditDoesNotDropCoreRejectionOrUnprunePrompt();
     void commitExceptionRollsBackOptimisticState();
     void overlappingCommitExceptionPreservesEarlierCommittedEdit();
+    void optimisticSettersEmitDirtyAndRestartSignals();
     void numericTextSettersRejectOutOfRangeWithoutPersisting();
     void failedProfileHandoffRetainsLegacyMigrationSource_data();
     void failedProfileHandoffRetainsLegacyMigrationSource();
@@ -4885,6 +4886,8 @@ void OptionsModelTests::overlappingCommitExceptionPreservesEarlierCommittedEdit(
     // Queue Edit 1 (listen=false, succeeds) immediately followed by Edit 2
     // (dbcache=600, throws in readSnapshot). Edit 2's exception rollback must
     // preserve Edit 1's committed state instead of reverting to pre-Edit-1.
+    QSignalSpy connection_dirty_spy(&model, &SettingsModel::connectionSettingsDirtyChanged);
+    QSignalSpy restart_spy(&model, &SettingsModel::restartRequiredChanged);
     fail_on_dbcache.store(1);
     model.setListen(false);
     model.setDbcacheSizeMiB(600);
@@ -4892,8 +4895,125 @@ void OptionsModelTests::overlappingCommitExceptionPreservesEarlierCommittedEdit(
     QVERIFY(!model.dbcacheError().isEmpty());
     QVERIFY(!model.listen());
     QVERIFY(model.connectionSettingsDirty());
+    QVERIFY(model.restartRequired());
+    QCOMPARE(connection_dirty_spy.size(), 1);
+    QCOMPARE(restart_spy.size(), 1);
     QCOMPARE(model.dbcacheSizeMiB(), initial_dbcache);
     fail_on_dbcache.store(0);
+}
+
+void OptionsModelTests::optimisticSettersEmitDirtyAndRestartSignals()
+{
+    MockNode node;
+    ArgsManager args;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    PrepareRuntimePersistence(node, args, dir);
+
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+
+    QSignalSpy connection_spy(&model, &SettingsModel::connectionSettingsDirtyChanged);
+    QSignalSpy developer_spy(&model, &SettingsModel::developerSettingsDirtyChanged);
+    QSignalSpy mempool_spy(&model, &SettingsModel::mempoolSettingsDirtyChanged);
+    QSignalSpy restart_spy(&model, &SettingsModel::restartRequiredChanged);
+
+    // 1. setListen (optimistic): emits connectionSettingsDirtyChanged & restartRequiredChanged.
+    model.setListen(false);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.connectionSettingsDirty());
+    QVERIFY(model.restartRequired());
+    QCOMPARE(connection_spy.size(), 1);
+    QCOMPARE(restart_spy.size(), 1);
+
+    model.setListen(true);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.connectionSettingsDirty());
+    QVERIFY(!model.restartRequired());
+    QCOMPARE(connection_spy.size(), 2);
+    QCOMPARE(restart_spy.size(), 2);
+
+    // 2. setServer (optimistic).
+    model.setServer(true);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.connectionSettingsDirty());
+    QVERIFY(model.restartRequired());
+    QCOMPARE(connection_spy.size(), 3);
+    QCOMPARE(restart_spy.size(), 3);
+
+    model.setServer(false);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.connectionSettingsDirty());
+    QVERIFY(!model.restartRequired());
+    QCOMPARE(connection_spy.size(), 4);
+    QCOMPARE(restart_spy.size(), 4);
+
+    // 3. setDbcacheSizeMiB (optimistic).
+    const int initial_dbcache = model.dbcacheSizeMiB();
+    model.setDbcacheSizeMiB(initial_dbcache + 10);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.developerSettingsDirty());
+    QVERIFY(model.restartRequired());
+    QCOMPARE(developer_spy.size(), 1);
+    QCOMPARE(restart_spy.size(), 5);
+
+    model.setDbcacheSizeMiB(initial_dbcache);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.developerSettingsDirty());
+    QVERIFY(!model.restartRequired());
+    QCOMPARE(developer_spy.size(), 2);
+    QCOMPARE(restart_spy.size(), 6);
+
+    // 4. setScriptThreads (optimistic).
+    const int initial_threads = model.scriptThreads();
+    model.setScriptThreads(initial_threads + 1);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.developerSettingsDirty());
+    QVERIFY(model.restartRequired());
+    QCOMPARE(developer_spy.size(), 3);
+    QCOMPARE(restart_spy.size(), 7);
+
+    model.setScriptThreads(initial_threads);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.developerSettingsDirty());
+    QVERIFY(!model.restartRequired());
+    QCOMPARE(developer_spy.size(), 4);
+    QCOMPARE(restart_spy.size(), 8);
+
+    // 5. setMaxMempoolSizeMB (optimistic).
+    const int initial_mempool = model.maxMempoolSizeMB();
+    model.setMaxMempoolSizeMB(initial_mempool + 10);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.mempoolSettingsDirty());
+    QVERIFY(model.restartRequired());
+    QCOMPARE(mempool_spy.size(), 1);
+    QCOMPARE(restart_spy.size(), 9);
+
+    model.setMaxMempoolSizeMB(initial_mempool);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.mempoolSettingsDirty());
+    QVERIFY(!model.restartRequired());
+    QCOMPARE(mempool_spy.size(), 2);
+    QCOMPARE(restart_spy.size(), 10);
+
+    // 6. A rejected optimistic write must never emit a premature dirty flash.
+    {
+        QFile broken(dir.filePath(QStringLiteral("runtime-settings.json")));
+        QVERIFY(broken.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(broken.write("{not-json"), qint64{9});
+        broken.close();
+    }
+    model.setListen(false);
+    QVERIFY(!model.connectionSettingsDirty());
+    QVERIFY(!model.restartRequired());
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.connectionError().isEmpty());
+    QVERIFY(model.listen());
+    QVERIFY(!model.connectionSettingsDirty());
+    QVERIFY(!model.restartRequired());
+    QCOMPARE(connection_spy.size(), 4);
+    QCOMPARE(restart_spy.size(), 10);
 }
 
 void OptionsModelTests::numericTextSettersRejectOutOfRangeWithoutPersisting()

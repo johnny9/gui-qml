@@ -43,6 +43,7 @@ FormRow {
     function reset() {
         modified = false
         text = value
+        syncFromText()
     }
 
     signal textEdited(string text)

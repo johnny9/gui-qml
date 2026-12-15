@@ -334,7 +334,6 @@ private:
     bool m_unprune_confirmation_required{false};
     bool m_proxy_enabled{false};
     QString m_proxy_address;
-    QString m_proxy_next_start;
     bool m_tor_enabled{false};
     QString m_tor_address;
     QString m_tor_next_start;

@@ -444,10 +444,10 @@ void SettingsModel::finishPreferenceRefresh()
 
 void SettingsModel::applySnapshot(Snapshot snapshot, bool update_status_error)
 {
-    m_last_committed_snapshot = std::make_shared<Snapshot>(snapshot);
     const QPointer<SettingsModel> observer{this};
     const bool initial = !m_ready;
     const DirtySnapshot before = dirtySnapshot();
+    m_last_committed_snapshot = std::make_shared<Snapshot>(snapshot);
 
     if (!m_running_initialized && snapshot.effective.ready) {
         m_running_initialized = true;
@@ -514,7 +514,6 @@ void SettingsModel::applySnapshot(Snapshot snapshot, bool update_status_error)
     }
     m_proxy_enabled = next_proxy_enabled;
     m_proxy_address = next_proxy_address;
-    m_proxy_next_start = NormalizedProxyComparison(snapshot.proxy_next_start);
     m_tor_enabled = next_tor_enabled;
     m_tor_address = next_tor_address;
     m_tor_next_start = NormalizedOnionComparison(snapshot.tor_next_start);
@@ -601,7 +600,9 @@ void SettingsModel::runCommand(std::function<QString(interfaces::Node&, ArgsMana
                 if (!observer || observer->m_stopping) return;
                 if (revision == observer->m_command_revision) observer->applySnapshot(std::move(result.first), /*update_status_error=*/true);
             } else if (result.second.isEmpty()) {
+                const DirtySnapshot before = observer->dirtySnapshot();
                 observer->m_last_committed_snapshot = std::make_shared<Snapshot>(std::move(result.first));
+                observer->emitDirtySignals(before);
             }
             if (!observer || observer->m_stopping) return;
             if (revision == observer->m_command_revision && !result.second.isEmpty()) observer->setError(result.second);
@@ -678,7 +679,6 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
         const int prev_mempool = target->m_max_mempool_size_mb;
         const int prev_dbcache = target->m_dbcache_size_mib;
         const int prev_threads = target->m_script_threads;
-        const DirtySnapshot before_dirty = target->dirtySnapshot();
 
         if (apply_full_snapshot && committed_snapshot) {
             target->applySnapshot(*committed_snapshot, /*update_status_error=*/false);
@@ -732,8 +732,6 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
         case CoreSection::Proxy:
             break;
         }
-        if (!target || target->m_stopping) return;
-        if (!apply_full_snapshot) target->emitDirtySignals(before_dirty);
     };
 
     const bool started = submitWork(
@@ -790,7 +788,10 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
                     observer->applySnapshot(std::move(output.snapshot), /*update_status_error=*/false);
                     if (!observer || observer->m_stopping) return;
                 } else {
+                    const DirtySnapshot before = observer->dirtySnapshot();
                     observer->m_last_committed_snapshot = std::make_shared<Snapshot>(std::move(output.snapshot));
+                    observer->emitDirtySignals(before);
+                    if (!observer || observer->m_stopping) return;
                 }
             } else if (is_latest_section) {
                 rollback_section(observer, section, &output.snapshot, /*apply_full_snapshot=*/is_latest);
@@ -855,32 +856,35 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
 
 bool SettingsModel::connectionSettingsDirty() const
 {
-    if (!m_running_initialized) return false;
-    return m_listen != m_running_listen || m_server != m_running_server;
+    if (!m_running_initialized || !m_last_committed_snapshot) return false;
+    return m_last_committed_snapshot->listen != m_running_listen
+        || m_last_committed_snapshot->server != m_running_server;
 }
 
 bool SettingsModel::storageSettingsDirty() const
 {
-    if (!m_running_initialized) return false;
-    return m_prune_target_mib != m_running_prune_target_mib;
+    if (!m_running_initialized || !m_last_committed_snapshot) return false;
+    return m_last_committed_snapshot->prune_target_mib != m_running_prune_target_mib;
 }
 
 bool SettingsModel::proxySettingsDirty() const
 {
-    if (!m_running_initialized) return false;
-    return m_proxy_next_start != m_running_proxy_value || m_tor_next_start != m_running_tor_value;
+    if (!m_running_initialized || !m_last_committed_snapshot) return false;
+    return NormalizedProxyComparison(m_last_committed_snapshot->proxy_next_start) != m_running_proxy_value
+        || NormalizedOnionComparison(m_last_committed_snapshot->tor_next_start) != m_running_tor_value;
 }
 
 bool SettingsModel::mempoolSettingsDirty() const
 {
-    if (!m_running_initialized) return false;
-    return m_max_mempool_size_mb != m_running_max_mempool_size_mb;
+    if (!m_running_initialized || !m_last_committed_snapshot) return false;
+    return m_last_committed_snapshot->mempool != m_running_max_mempool_size_mb;
 }
 
 bool SettingsModel::developerSettingsDirty() const
 {
-    if (!m_running_initialized) return false;
-    return m_dbcache_size_mib != m_running_dbcache_size_mib || m_script_threads != m_running_script_threads;
+    if (!m_running_initialized || !m_last_committed_snapshot) return false;
+    return m_last_committed_snapshot->dbcache != m_running_dbcache_size_mib
+        || m_last_committed_snapshot->threads != m_running_script_threads;
 }
 
 bool SettingsModel::restartRequired() const

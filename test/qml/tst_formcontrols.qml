@@ -1603,4 +1603,29 @@ TestCase {
         compare(row.field.text, "300")
     }
 
+    Component {
+        id: trackedTextFieldRowComponent
+        TextFieldRow {
+            width: 360
+            title: "Tracked input"
+            tracksValue: true
+            value: "initial"
+        }
+    }
+
+    function test_textFieldRowResetSnapsTrackedInputBack() {
+        const row = createTemporaryObject(trackedTextFieldRowComponent, host)
+        verify(row !== null)
+        compare(row.field.text, "initial")
+        verify(!row.modified)
+        row.field.text = "edited"
+        row.field.textEdited()
+        verify(row.modified)
+        compare(row.field.text, "edited")
+        row.reset()
+        verify(!row.modified)
+        compare(row.text, "initial")
+        compare(row.field.text, "initial")
+    }
+
 }
