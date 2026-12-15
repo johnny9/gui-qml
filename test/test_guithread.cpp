@@ -4,10 +4,9 @@
 
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <qml/outcomequeue.h>
-#include <qml/uiservices.h>
 #include <qml/offguideleter.h>
 #include <qml/outcomequeue.h>
+#include <qml/uiservices.h>
 #include <test/mocks/manualscheduler.h>
 #include <test/qt_test_registry.h>
 
