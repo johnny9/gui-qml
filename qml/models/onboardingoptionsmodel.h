@@ -194,7 +194,7 @@ public:
     Q_INVOKABLE QString defaultProxyAddress() const;
     Q_INVOKABLE QString validateProxyLocation(const QString& location) const { return QmlCoreSettings::ProxyValidationError(location); }
     Q_INVOKABLE bool saveProxySettings(bool proxy_enabled, const QString& proxy_address, bool tor_enabled, const QString& tor_address);
-    bool proxySavePending() const { return m_proxy_save_pending; }
+    bool proxySavePending() const { return false; }
     QString proxySaveError() const { return m_proxy_save_error; }
     QString emptyError() const { return {}; }
 
@@ -313,7 +313,6 @@ private:
     QString m_storage_check_path;
     QString m_storage_path_message;
     QString m_storage_error_text;
-    bool m_proxy_save_pending{false};
     QString m_proxy_save_error;
 };
 

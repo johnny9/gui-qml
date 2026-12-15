@@ -75,7 +75,6 @@ OnboardingOptionsModel::OnboardingOptionsModel(std::vector<std::string> argv, bo
             });
         });
     m_core_settings.setReadyToStart(false);
-    m_core_settings.configureServices(m_post, executor);
     connect(&m_core_settings,&CoreSettingsModel::operationChanged,this,[this]{if(m_stopping)return;const QPointer<OnboardingOptionsModel> guard{this};notifyCanFinish();if(guard&&!m_stopping)Q_EMIT pruneTargetInputChanged();});
     m_argv = std::make_shared<std::vector<std::string>>(std::move(argv));
     m_core_settings.setAfterChangeHandler([this](const QmlCoreSettings::Change& change,CoreSettingsModel::ChangeOrigin origin){
@@ -126,14 +125,11 @@ void OnboardingOptionsModel::drainReaders()
 {
     if (std::exchange(m_readers_draining, true)) return;
     const QPointer<OnboardingOptionsModel> observer{this};
-    const auto remaining = std::make_shared<unsigned>(2);
-    const auto finished = [observer, remaining] {
-        if (--*remaining || !observer) return;
+    m_work->close([observer] {
+        if (!observer) return;
         observer->m_readers_drained = true;
         observer->finishDrain();
-    };
-    m_work->close(finished);
-    m_core_settings.whenEffectsDrained(finished);
+    });
 }
 
 void OnboardingOptionsModel::finishDrain()
@@ -500,7 +496,7 @@ QString OnboardingOptionsModel::defaultProxyAddress() const
 
 bool OnboardingOptionsModel::saveProxySettings(bool proxy_enabled, const QString& proxy_address, bool tor_enabled, const QString& tor_address)
 {
-    if (m_stopping || m_proxy_save_pending) return false;
+    if (m_stopping) return false;
     const QString trimmed_proxy = proxy_address.trimmed();
     const QString trimmed_tor = tor_address.trimmed();
     if (m_core_settings.canEdit(QStringLiteral("proxy")) && proxy_enabled) {
@@ -521,26 +517,13 @@ bool OnboardingOptionsModel::saveProxySettings(bool proxy_enabled, const QString
             return false;
         }
     }
-    m_proxy_save_pending = true;
-    m_proxy_save_error.clear();
     const QPointer<OnboardingOptionsModel> observer{this};
+    const bool accepted = m_core_settings.applyProxyPair(proxy_enabled, trimmed_proxy, tor_enabled, trimmed_tor);
+    if (!observer || m_stopping) return accepted;
+    m_proxy_save_error = accepted ? QString{} : tr("The proxy settings could not be applied.");
     Q_EMIT proxySaveChanged();
-    if (!observer || m_stopping) return false;
-    const quint64 id = m_core_settings.applyProxyPair(proxy_enabled, trimmed_proxy, tor_enabled, trimmed_tor, [observer](bool accepted) {
-        if (!observer || observer->m_stopping) return;
-        observer->m_proxy_save_pending = false;
-        observer->m_proxy_save_error = accepted ? QString{} : tr("The proxy settings could not be applied.");
-        Q_EMIT observer->proxySaveChanged();
-        if (observer && !observer->m_stopping) Q_EMIT observer->proxySaveFinished(accepted, observer->m_proxy_save_error);
-    });
-    if (!id && observer && !m_stopping) {
-        m_proxy_save_pending = false;
-        m_proxy_save_error = tr("The proxy settings could not be applied.");
-        Q_EMIT proxySaveChanged();
-        if (observer && !m_stopping) Q_EMIT proxySaveFinished(false, m_proxy_save_error);
-        return false;
-    }
-    return id != 0;
+    if (observer && !m_stopping) Q_EMIT proxySaveFinished(accepted, m_proxy_save_error);
+    return accepted;
 }
 
 int OnboardingOptionsModel::storageAvailableGB() const
@@ -687,7 +670,7 @@ void OnboardingOptionsModel::queueStorageSync()
 void OnboardingOptionsModel::startStorageSync()
 {
     if(m_stopping)return;
-    m_storage_sync_inflight=true;const auto revision=m_storage_sync_version;const auto core_revision=m_core_settings.publishedUserRevision();
+    m_storage_sync_inflight=true;const auto revision=m_storage_sync_version;const auto core_revision=m_core_settings.userRevision();
     const auto state=storageState();const auto status=m_core_settings.statuses().value(QStringLiteral("prune")).toMap();
     const bool touched=m_core_settings.isTouched(QStringLiteral("prune"))&&!m_prune_auto_recommended;
     const QPointer<OnboardingOptionsModel> observer{this};
@@ -843,14 +826,24 @@ void OnboardingOptionsModel::applyPreview(const QmlOnboardingSettings::PreviewRe
     if(!observer||m_stopping)return;
     }
 
-    const auto revision=request_id;
-    m_core_settings.applyPreviewValuesPreservingTouched(preview.values,QmlCoreSettings::StatusSnapshot{preview.core_setting_statuses},[observer,revision](bool accepted){
-        if(!observer||observer->m_stopping||revision!=observer->m_preview_request_id)return;
-        if(!accepted){observer->setPreviewError(tr("The settings preview could not be applied."));if(observer&&!observer->m_stopping)observer->setPreviewPending(false);return;}
-        observer->m_core_settings.setReadyToStart(true);if(!observer||observer->m_stopping)return;
-        observer->setPreviewError({});if(!observer||observer->m_stopping)return;observer->requestStorageCheck();if(!observer||observer->m_stopping)return;
-        observer->setPreviewPending(false);if(observer&&!observer->m_stopping)Q_EMIT observer->dataDirSelectionFinished(true,{});
-    },directory_changed,{},context);
+    const auto revision = request_id;
+    const bool accepted = m_core_settings.applyPreviewValuesPreservingTouched(
+        preview.values, QmlCoreSettings::StatusSnapshot{preview.core_setting_statuses},
+        directory_changed, {}, context);
+    if (!observer || m_stopping || revision != m_preview_request_id) return;
+    if (!accepted) {
+        setPreviewError(tr("The settings preview could not be applied."));
+        if (observer && !m_stopping) setPreviewPending(false);
+        return;
+    }
+    m_core_settings.setReadyToStart(true);
+    if (!observer || m_stopping) return;
+    setPreviewError({});
+    if (!observer || m_stopping) return;
+    requestStorageCheck();
+    if (!observer || m_stopping) return;
+    setPreviewPending(false);
+    if (observer && !m_stopping) Q_EMIT dataDirSelectionFinished(true, {});
 }
 
 QmlOnboardingSettings::ApplyRequest OnboardingOptionsModel::applyRequest() const

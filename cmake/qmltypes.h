@@ -681,12 +681,6 @@ struct CoreSettingsModelForeign {
     QML_NAMED_ELEMENT(CoreSettingsModel)
     QML_UNCREATABLE("Owned by settings")
 };
-struct CoreProxyDraftForeign {
-    Q_GADGET
-    QML_FOREIGN(CoreProxyDraft)
-    QML_NAMED_ELEMENT(CoreProxyDraft)
-    QML_UNCREATABLE("Owned by a settings form")
-};
 
 struct FlowDetailsModelForeign {
     Q_GADGET

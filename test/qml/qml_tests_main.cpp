@@ -4185,7 +4185,6 @@ void MockWalletCreationModel::setCreation(QObject* creation)
 }
 
 class MockCoreSettingsModel;
-class MockCoreProxyDraft;
 
 class MockCoreSettingEntryModel : public QObject
 {
@@ -4353,80 +4352,6 @@ private:
     QString m_tor_address{QStringLiteral("127.0.0.1:9050")};
     QVariantMap m_statuses;
     QHash<QString, MockCoreSettingEntryModel*> m_entries;
-};
-
-class MockCoreProxyDraft : public QObject
-{
-    Q_OBJECT
-    Q_PROPERTY(bool proxyEnabled READ proxyEnabled WRITE setProxyEnabled NOTIFY changed)
-    Q_PROPERTY(QString proxyAddress READ proxyAddress WRITE setProxyAddress NOTIFY changed)
-    Q_PROPERTY(bool torEnabled READ torEnabled WRITE setTorEnabled NOTIFY changed)
-    Q_PROPERTY(QString torAddress READ torAddress WRITE setTorAddress NOTIFY changed)
-    Q_PROPERTY(QString proxyError READ proxyError NOTIFY changed)
-    Q_PROPERTY(QString torError READ torError NOTIFY changed)
-    Q_PROPERTY(bool pending READ pending NOTIFY changed)
-    Q_PROPERTY(bool ready READ ready NOTIFY changed)
-    Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
-    Q_PROPERTY(bool canApply READ canApply NOTIFY changed)
-    Q_PROPERTY(QString error READ error NOTIFY changed)
-    Q_PROPERTY(quint64 operationId READ operationId NOTIFY changed)
-    Q_PROPERTY(int operationState READ operationState NOTIFY changed)
-    Q_PROPERTY(MockCoreSettingsModel* source READ source WRITE setSource NOTIFY sourceChanged)
-public:
-    explicit MockCoreProxyDraft(QObject* parent=nullptr):QObject(parent){}
-    MockCoreSettingsModel* source() const{return m_source;}
-    void setSource(MockCoreSettingsModel* source){
-        if(m_source==source)return;
-        if(m_source)disconnect(m_source,nullptr,this,nullptr);
-        m_source=source;++m_revision;m_ready=false;
-        if(source){connect(source,&MockCoreSettingsModel::changed,this,&MockCoreProxyDraft::evaluate);connect(source,&MockCoreSettingsModel::statusesChanged,this,&MockCoreProxyDraft::evaluate);}
-        Q_EMIT sourceChanged();if(m_source)reset();else Q_EMIT changed();
-    }
-    bool proxyEnabled() const{return m_proxy;}QString proxyAddress() const{return m_address;}
-    bool torEnabled() const{return m_tor;}QString torAddress() const{return m_onion;}
-    QString proxyError() const{return m_pending?QString{}:m_proxy_error;}QString torError() const{return m_pending?QString{}:m_tor_error;}
-    bool pending() const{return m_pending;}bool ready() const{return m_ready;}bool dirty() const{return m_dirty;}
-    bool canApply() const{return m_ready&&!m_pending&&m_valid&&m_state!=MockCoreSettingsModel::Pending;}
-    QString error() const{return m_error;}quint64 operationId() const{return m_operation;}
-    int operationState() const{return m_state;}
-    void setProxyEnabled(bool value){if(value==m_proxy)return;m_proxy=value;evaluate();}
-    void setProxyAddress(const QString& value){if(value==m_address)return;m_address=value;evaluate();}
-    void setTorEnabled(bool value){if(value==m_tor)return;m_tor=value;evaluate();}
-    void setTorAddress(const QString& value){if(value==m_onion)return;m_onion=value;evaluate();}
-    Q_INVOKABLE void reset(){
-        if(!m_source)return;
-        const auto revision=++m_revision;m_pending=true;m_ready=false;Q_EMIT changed();
-        QTimer::singleShot(0,this,[this,revision]{if(!m_source||revision!=m_revision)return;
-            m_ready=true;m_proxy=m_source->proxyEnabled();m_address=m_source->proxyAddress().isEmpty()?m_source->defaultAddress():m_source->proxyAddress();
-            m_tor=m_source->torEnabled();m_onion=m_source->torAddress().isEmpty()?m_source->defaultAddress():m_source->torAddress();evaluate();});
-    }
-    Q_INVOKABLE bool requestApply(){
-        if(!m_source||!canApply()||m_source->m_refuse_proxy_admission)return false;
-        ++m_operation;m_state=MockCoreSettingsModel::Pending;Q_EMIT changed();
-        const auto source=m_source;const QPointer<MockCoreProxyDraft> observer{this};const bool proxy=m_proxy,tor=m_tor;const auto address=m_address,onion=m_onion;
-        const int requested_state=source->m_proxy_apply_state;
-        source->queueProxyEffect([source,observer,proxy,tor,address,onion,requested_state]{if(!source)return;
-            const bool valid=(!proxy||source->validateAddress(address).isEmpty())&&(!tor||source->validateAddress(onion).isEmpty());
-            if(valid && requested_state==MockCoreSettingsModel::Applied){if(source->canEdit("proxy")){if(source->validateAddress(address).isEmpty())source->setProxyAddress(address);source->setProxyEnabled(proxy);}
-                if(source->canEdit("onion")){if(source->validateAddress(onion).isEmpty())source->setTorAddress(onion);source->setTorEnabled(tor);}}
-            if(observer){observer->m_state=valid?requested_state:MockCoreSettingsModel::Failed;observer->m_error=observer->m_state==MockCoreSettingsModel::Applied?QString{}:valid?QStringLiteral("The original proxy draft could not be applied."):QStringLiteral("Invalid proxy location");Q_EMIT observer->changed();if(observer&&observer->m_state==MockCoreSettingsModel::Applied)Q_EMIT observer->applied();}
-        });return true;
-    }
-Q_SIGNALS:void sourceChanged();void changed();void applied();
-private:
-    void evaluate(){
-        if(!m_source)return;
-        const auto revision=++m_revision;m_pending=true;Q_EMIT changed();
-        QTimer::singleShot(0,this,[this,revision]{if(!m_source||revision!=m_revision)return;
-            m_proxy_error=m_source->validateAddress(m_address);m_tor_error=m_source->validateAddress(m_onion);
-            m_valid=(!m_proxy||m_proxy_error.isEmpty())&&(!m_tor||m_tor_error.isEmpty());
-            m_dirty=(m_source->canEdit("proxy")&&(m_proxy!=m_source->proxyEnabled()||m_address!=m_source->proxyAddress()))
-                ||(m_source->canEdit("onion")&&(m_tor!=m_source->torEnabled()||m_onion!=m_source->torAddress()));
-            m_pending=false;Q_EMIT changed();});
-    }
-    QPointer<MockCoreSettingsModel> m_source;quint64 m_revision{0},m_operation{0};int m_state{MockCoreSettingsModel::Idle};
-    QString m_address,m_onion,m_proxy_error,m_tor_error,m_error;
-    bool m_proxy{false},m_tor{false},m_pending{true},m_valid{false},m_dirty{false},m_ready{false};
 };
 
 MockCoreSettingEntryModel::MockCoreSettingEntryModel(QString key, MockCoreSettingsModel& model, QObject* parent)
@@ -8155,7 +8080,6 @@ public Q_SLOTS:
         qmlRegisterType<MockActivityDetailController>("org.bitcoincore.qt",1,0,"ActivityDetailController");
         qmlRegisterType<AppPreferences>("org.bitcoincore.qt",1,0,"AppPreferences");
         qmlRegisterUncreatableType<MockCoreSettingsModel>("org.bitcoincore.qt",1,0,"CoreSettingsModel","Test fixture");
-        qmlRegisterType<MockCoreProxyDraft>("org.bitcoincore.qt",1,0,"CoreProxyDraft");
         qmlRegisterType<MockSignVerifyMessageModel>("org.bitcoincore.qt", 1, 0, "SignVerifyMessageModel");
         qmlRegisterUncreatableType<MessageSigningPrompt>("org.bitcoincore.qt", 1, 0, "MessageSigningPrompt", "Owned by signing attempt");
         qmlRegisterType<ExactTextDocument>("org.bitcoincore.qt", 1, 0, "ExactTextDocument");
