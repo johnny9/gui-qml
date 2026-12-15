@@ -18,10 +18,11 @@
 
 #include <qml/core_settings.h>
 #include <qml/effectivesettings.h>
+#include <qml/executor.h>
 #include <qml/guithread.h>
 #include <qml/models/settings_keys.h>
+#include <qml/outcomequeue.h>
 #include <qml/preferenceswatch.h>
-#include <qml/taskledger.h>
 
 #include <QFont>
 #include <QObject>
@@ -292,12 +293,17 @@ private:
     DirtySnapshot dirtySnapshot() const;
     void emitDirtySignals(const DirtySnapshot& before);
 
+    void closeQueues(std::function<void()> drained = {});
+    template <typename Work, typename Done, typename Failed>
+    bool submitWork(Work work, Done done, Failed failed);
+
     interfaces::Node& m_node;
     ArgsManager& m_args;
     guithread::Post m_post;
-    execution::Executor& m_executor;
     const execution::Queue m_queue;
-    std::unique_ptr<execution::TaskLedger> m_work;
+    std::shared_ptr<execution::SerialQueue> m_core;
+    std::shared_ptr<execution::OutcomeQueue> m_outcomes;
+    bool m_queues_closing{false};
     preferences::Watch m_preference_watch{[this] { refreshDisplaySettings(); }};
 
     std::shared_ptr<std::atomic<int>> m_operation_state{std::make_shared<std::atomic<int>>(SettingsIdle)};

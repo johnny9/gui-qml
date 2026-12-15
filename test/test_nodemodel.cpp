@@ -14,7 +14,7 @@
 #include <qml/models/nodemodel.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <qml/taskledger.h>
+#include <qml/outcomequeue.h>
 #include <qml/offguideleter.h>
 #include <qml/models/settings_keys.h>
 #include <qml/initexecutor.h>
@@ -621,7 +621,9 @@ void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
     ConfigureNodeModelDefaults(node);
     ManualNodeServices env;
     NodeModel model{node, false, env.services()};
-    execution::TaskLedger work{env.executor(), env.post()};
+    auto work_core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Node));
+    auto work_outcomes = std::make_shared<execution::OutcomeQueue>(
+        std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility)));
     const auto values = std::make_shared<execution::OffGuiDeleter>(
         std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility)));
     struct Value {
@@ -630,55 +632,52 @@ void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
         ~Value() { ++disposed; }
     };
     int effects{0}, outcomes{0}, disposed{0}, published{0};
-    bool work_drained{false}, values_drained{false};
-    std::function<void(int)> finish;
-    std::function<void(std::exception_ptr)> fail;
+    bool work_drained{false}, values_drained{false}, closed{false};
+    std::shared_ptr<void> pending_action;
     std::shared_ptr<Value> value;
     const auto cleanup = qScopeGuard([&] {
         model.beginShutdown();
-        work.close();
-        if (fail) fail(std::make_exception_ptr(std::runtime_error{"Test ended before the action completed"}));
+        closed = true;
+        work_core->close();
+        work_outcomes->close({});
+        pending_action.reset();
         value.reset();
         QVERIFY(DrainManualNodeTurns(env));
     });
     QVERIFY(DrainManualNodeTurns(env));
     QVERIFY(model.notificationsReady());
 
-    // The original feature owns its continuation before shutdown starts.
-    QVERIFY(work.submitAsync<int>([&](auto done, auto failed) {
-        finish = std::move(done);
-        fail = std::move(failed);
-        return true;
-    }, [&](int) { ++published; }, [](std::exception_ptr) {}));
-    const auto submit = work.queuePost();
+    // The original feature owns its reserved delivery before shutdown starts.
+    pending_action = work_outcomes->reserve([&] {
+        env.post()([&] { if (!closed) ++published; });
+    });
+    QVERIFY(pending_action);
     model.close();
     QVERIFY(!model.postNative(Queue::Node)(execution::MakeTask([] {}, [] {}, {})));
-    work.close([&] { work_drained = true; });
-    QVERIFY(!work.submit([] { return 0; }, [](int) {}, [](std::exception_ptr) {}));
-    QVERIFY(submit(Queue::Node, execution::MakeTask([&] { ++effects; return 7; }, [&](int result) {
+    QVERIFY(work_outcomes->post(*work_core, execution::MakeTask([&] { ++effects; return 7; }, [&](int result) {
         QCOMPARE(result, 7);
         ++outcomes;
         value = execution::DeleteOffGui<Value>(values->reserve(),
             [&] { return std::make_unique<Value>(disposed); });
-    }, fail)));
+    }, {})));
+    QVERIFY(work_outcomes->postUtility(execution::MakeTask([&] { effects += 10; }, [&] { ++outcomes; }, {})));
+    closed = true;
+    work_core->close();
+    work_core->whenDrained([work_outcomes, post = env.post(), &work_drained] {
+        work_outcomes->close([post, &work_drained] { post([&work_drained] { work_drained = true; }); });
+    });
+    QVERIFY(!work_outcomes->post(*work_core, execution::MakeTask([] { return 0; }, [](int) {}, {})));
     QCOMPARE(effects, 0);
     model.beginShutdown();
     QVERIFY(DrainManualNodeTurns(env));
-    QCOMPARE(effects, 1);
-    QCOMPARE(outcomes, 1);
+    QCOMPARE(effects, 11);
+    QCOMPARE(outcomes, 2);
     QVERIFY(value);
     values->close([&] { values_drained = true; });
     QVERIFY(model.isDrained());
     QVERIFY(!work_drained);
     QVERIFY(!values_drained);
-
-    QVERIFY(submit(Queue::Utility, execution::MakeTask([&] { effects += 10; }, [&] { ++outcomes; }, fail)));
-    QVERIFY(DrainManualNodeTurns(env));
-    QCOMPARE(effects, 11);
-    QCOMPARE(outcomes, 2);
     QCOMPARE(disposed, 0);
-    QVERIFY(!work_drained);
-    QVERIFY(!values_drained);
 
     value.reset();
     QCOMPARE(disposed, 0);
@@ -687,7 +686,7 @@ void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
     QVERIFY(values_drained);
     QVERIFY(!work_drained);
 
-    finish(7);
+    pending_action.reset();
     QVERIFY(DrainManualNodeTurns(env));
     QVERIFY(work_drained);
     QCOMPARE(published, 0);

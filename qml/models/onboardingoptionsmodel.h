@@ -6,12 +6,13 @@
 #define BITCOIN_QML_MODELS_ONBOARDINGOPTIONSMODEL_H
 
 #include <qml/core_settings.h>
+#include <qml/executor.h>
 #include <qml/guithread.h>
-#include <qml/taskledger.h>
 #include <qml/models/core_settings_model.h>
 #include <qml/onboarding_settings.h>
 #include <qml/onboardingflow.h>
 #include <qml/onboarding_storage.h>
+#include <qml/outcomequeue.h>
 
 #include <QObject>
 #include <QString>
@@ -270,8 +271,14 @@ private:
     std::shared_ptr<std::atomic<int>> m_setup_commit{std::make_shared<std::atomic<int>>(SetupIdle)};
     QString m_setup_error;
     QString m_unprune_consent;
+    void closeQueues(std::function<void()> drained = {});
+    template <typename Work, typename Done, typename Failed>
+    bool submitWork(Work work, Done done, Failed failed, execution::Queue queue_kind = execution::Queue::Node);
+
     guithread::Post m_post;
-    std::unique_ptr<execution::TaskLedger> m_work;
+    std::shared_ptr<execution::SerialQueue> m_core;
+    std::shared_ptr<execution::OutcomeQueue> m_outcomes;
+    bool m_queues_closing{false};
     QString m_default_data_dir;
     QUrl m_default_data_directory;
     bool m_preparation_started{false},m_preparation_terminal_pending{false},m_preparation_published{false},m_shutdown_published{false};
