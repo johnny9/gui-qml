@@ -30,26 +30,56 @@ SettingsPage {
         Layout.fillWidth: true
         //: Title of the field for the external signer executable, such as HWI.
         title: qsTr("Signer executable")
-        infoText: root.discovery && root.discovery.configurationSource === "CommandLine"
-            //: Shown under the signer path when -signer was given on the command line.
-            ? qsTr("Set by command line. Remove the override to edit it here.") : ""
+        infoText: {
+            if (!root.discovery) return ""
+            if (root.discovery.configurationSource === "CommandLine") {
+                //: Shown under the signer path when -signer was given on the command line.
+                return qsTr("Set by command line. Remove the override to edit it here.")
+            }
+            if (root.discovery.configurationSource === "Configuration") {
+                //: Shown under the signer path when signer= came from bitcoin.conf.
+                return qsTr("Loaded from bitcoin.conf. Changing this saves a GUI override in settings.json.")
+            }
+            if (root.discovery.configurationSource === "Disabled") {
+                //: Shown under the signer path when persistent settings are disabled (-nosettings).
+                return qsTr("Persistent settings are disabled for this profile.")
+            }
+            return ""
+        }
         onPathEdited: function(text) { if (root.discovery) root.discovery.editPath(text) }
         onCheckRequested: if (root.discovery) root.discovery.check()
+        onClearRequested: {
+            if (!root.discovery) return
+            root.discovery.editPath("")
+            if (root.discovery.canApply) root.discovery.apply()
+        }
     }
 
     // Under the results it acts on, where wallet creation's setup step has
     // its check button.
-    PrimaryButton {
-        objectName: "externalSignerCheckDeviceButton"
+    RowLayout {
         Layout.alignment: Qt.AlignRight
-        horizontalPadding: Theme.space.xl
-        text: pathSection.checking
-            //: Check device button while the signer command and the device are being checked.
-            ? qsTr("Checking…")
-            //: Button that saves the signer path and checks the command and the connected device.
-            : qsTr("Check device")
-        enabled: pathSection.canCheck
-        onClicked: pathSection.check()
+        spacing: Theme.space.m
+
+        NeutralButton {
+            objectName: "externalSignerClearButton"
+            visible: pathSection.canClear
+            //: Button that clears the configured external signer path.
+            text: qsTr("Clear")
+            onClicked: pathSection.clear()
+        }
+
+        PrimaryButton {
+            objectName: "externalSignerCheckDeviceButton"
+            horizontalPadding: Theme.space.xl
+            text: pathSection.checking
+                //: Check device button while the signer command and the device are being checked.
+                ? qsTr("Checking…")
+                //: Button that saves the signer path and checks the command and the connected device.
+                : qsTr("Check device")
+            enabled: pathSection.canCheck
+            onClicked: pathSection.check()
+        }
     }
 
     // The page shows the last result until a check is asked for. It only

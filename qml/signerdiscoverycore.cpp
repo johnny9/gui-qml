@@ -73,19 +73,34 @@ Callbacks PublicCallbacks(interfaces::Node& node, ArgsManager& args)
     callbacks.available = false;
 #endif
     callbacks.configuration = [&node, &args] {
+        const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
         const auto value = QmlCoreSettings::DisplaySettingValue(node, args, QStringLiteral("signer"));
-        const bool editable = QmlCoreSettings::CanEditCoreSetting(args, QStringLiteral("signer"));
-        return Config(Command(value), editable, editable ? QStringLiteral("Persistent") : QStringLiteral("CommandLine"));
+        const auto status = QmlCoreSettings::CoreSettingStatus(args, QStringLiteral("signer"));
+        const bool editable = status.value(QStringLiteral("canEdit")).toBool();
+        const QString raw_source = status.value(QStringLiteral("source")).toString();
+        const QString source = raw_source == QStringLiteral("command_line") ? QStringLiteral("CommandLine")
+            : !editable ? QStringLiteral("Disabled")
+            : raw_source == QStringLiteral("bitcoin_conf") ? QStringLiteral("Configuration")
+            : QStringLiteral("Persistent");
+        return Config(Command(value), editable, source);
     };
     callbacks.save = [&node, &args, configuration = callbacks.configuration, available = callbacks.available](const QString& input) -> Result {
+        const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
         Configuration current;
         try { current = configuration(); } catch (...) { return Failure(Error::Unavailable, Text("The effective signer configuration could not be read. No setting was changed.")); }
         if (!available) return Failure(Error::Unavailable, Text("External signer support is unavailable in this build."), current);
-        if (!current.editable) return Failure(Error::Unavailable, Text("The signer is set by command line and cannot be edited here."), current);
+        if (!current.editable) {
+            const QString msg = current.source == QStringLiteral("CommandLine")
+                ? Text("The signer is set by command line and cannot be edited here.")
+                : Text("Persistent settings are disabled for this profile.");
+            return Failure(Error::Unavailable, msg, current);
+        }
         if (input.size() > 32768) return Failure(Error::InvalidPath, Text("The signer command is too long."), current);
         const auto command = NormalizeCommand(input);
         if (const auto error = PathError(command); !error.isEmpty()) return Failure(Error::InvalidPath, error, current);
-        const common::SettingsValue value = command.isEmpty() ? common::SettingsValue{} : common::SettingsValue{command.toStdString()};
+        // Write empty string (not null) on clear so clearing overrides any
+        // bitcoin.conf signer= entry instead of falling back to it.
+        const common::SettingsValue value{command.toStdString()};
         QString persisted_command;
         try {
             persisted_command = Command(node.getPersistentSetting("signer"));
@@ -95,7 +110,7 @@ Callbacks PublicCallbacks(interfaces::Node& node, ArgsManager& args)
         const auto snapshot = effectivesettings::Read(args);
         if (!snapshot.ready || !snapshot.persistence_available)
             return Failure(Error::Persistence, snapshot.error.isEmpty() ? Text("The saved settings are unavailable or disabled.") : snapshot.error, current);
-        if (persisted_command != command) {
+        if (persisted_command != command || current.command != command) {
             bool configuration_changed{false};
             QString write_error;
             const bool saved = QmlCoreSettings::WriteRwSettings(args, {QStringLiteral("signer")}, [&] {

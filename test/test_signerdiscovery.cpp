@@ -61,7 +61,7 @@ struct Fixture {
     bool settle()
     {
         for (int i{0}; i < 2048; ++i) {
-            if (worker.step(Queue::Utility) || worker.step(Queue::Node) || worker.step(Queue::Utility, execution::UtilityWorker::Signer) || publish()) continue;
+            if (worker.step(Queue::Utility) || worker.step(Queue::Priority) || worker.step(Queue::Node) || worker.step(Queue::Utility, execution::UtilityWorker::Signer) || publish()) continue;
             return worker.quiescent();
         }
         return false;
@@ -145,7 +145,7 @@ private Q_SLOTS:
         execution::Executor executor{[&](Queue queue_kind, execution::UtilityWorker worker, auto turn) {
             // Hold the configuration read so its result cannot occupy the
             // decision queue when discovery requests admission.
-            if (queue_kind == Queue::Node && !rejected) {
+            if (queue_kind == Queue::Priority && !rejected) {
                 configuration = std::move(turn);
                 return true;
             }
@@ -199,7 +199,7 @@ private Q_SLOTS:
     }
     void rejectedSaveCannotPersistOrRemainBusy() {
         Fixture f; f.model->refresh(); QVERIFY(f.settle()); f.model->editPath(Executable() + " --configuration");
-        f.worker.reject_core = true; QVERIFY(!f.model->apply()); QVERIFY(f.settle());
+        f.worker.rejectNext(Queue::Priority); QVERIFY(!f.model->apply()); QVERIFY(f.settle());
         QCOMPARE(f.writes, 0); QVERIFY(!f.model->saving()); QCOMPARE(f.model->effectivePath(), Executable());
         QCOMPARE(f.model->editError().code, SignerDiscoveryError::Rejected);
     }
@@ -351,7 +351,7 @@ private Q_SLOTS:
     }
     void closeWhileConfigurationIsHeldRetainsItsEffectAndDrain() {
         Fixture f; f.model->refresh(); QVERIFY(f.settle()); f.model->editPath(Executable() + " --new"); QVERIFY(f.model->apply());
-        auto held = f.worker.take(Queue::Node); QVERIFY(held);
+        auto held = f.worker.take(Queue::Priority); QVERIFY(held);
         f.model->close(); while (f.publish()) {} QVERIFY(!f.model->drained()); QCOMPARE(f.writes, 0);
         held(); QVERIFY(f.settle());
         QCOMPARE(f.writes, 1); QVERIFY(f.model->drained()); QVERIFY(!f.model->pending());
@@ -382,7 +382,7 @@ private Q_SLOTS:
     void sharedExecutorSeparatesSettingsFromDiscoveryAndWaitsForTheProcess()
     {
         execution::Executor executor{execution::Executor::Config{}};
-        auto core = executor.makeQueue(Queue::Node);
+        auto core = executor.makeQueue(Queue::Priority);
         auto signer = executor.makeQueue(Queue::Utility, execution::UtilityWorker::Signer);
         std::atomic<QThread*> core_thread{nullptr}, signer_thread{nullptr}, enumeration_thread{nullptr}, save_thread{nullptr};
         QVERIFY(core.post([&] { core_thread = QThread::currentThread(); }));
@@ -447,6 +447,56 @@ private Q_SLOTS:
         services.callbacks.enumerate = [&](const auto&) { native_process = QThread::currentThread() != gui; return Healthy().devices; };
         SignerDiscoveryModel model{std::move(services)}; model.refresh(); QTRY_VERIFY(model.fresh());
         QVERIFY(native_config.load()); QVERIFY(native_process.load()); model.close(); QTRY_VERIFY(model.drained());
+    }
+    void clearConfigSignerPersistsEmptyStringAndReportsProvenance() {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        const auto path = directory.filePath("settings.json");
+        ArgsManager args; SetupServerArgs(args, false);
+        const char* argv[]{"signer-test", "-regtest"};
+        std::string parse_error;
+        QVERIFY(args.ParseParameters(2, argv, parse_error));
+        args.ForceSetArg("-datadir", directory.path().toStdString());
+        args.ForceSetArg("-settings", path.toStdString());
+        args.SelectConfigNetwork("regtest");
+        args.LockSettings([&](common::Settings& settings) {
+            settings.ro_config["regtest"]["signer"] = {Executable().toStdString()};
+        });
+        MockNode node;
+        node.get_persistent_setting_fn = [&](const auto& name) { return args.GetPersistentSetting(name); };
+        auto ports = signerdiscovery::PublicCallbacks(node, args);
+        const auto before = ports.configuration();
+        QCOMPARE(before.command, Executable());
+        QVERIFY(before.editable);
+        QCOMPARE(before.source, QStringLiteral("Configuration"));
+
+        const auto cleared = ports.save(QString{});
+        QCOMPARE(cleared.error, Error::None);
+        QVERIFY(cleared.persisted);
+        QCOMPARE(cleared.configuration.command, QString{});
+        const auto stored = args.GetPersistentSetting("signer");
+        QVERIFY(stored.isStr());
+        QCOMPARE(stored.get_str(), std::string{});
+        QFile input{path}; QVERIFY(input.open(QIODevice::ReadOnly));
+        const auto json = QJsonDocument::fromJson(input.readAll()).object();
+        QVERIFY(json.contains("signer"));
+        QVERIFY(json.value("signer").isString());
+        QCOMPARE(json.value("signer").toString(), QString{});
+        QCOMPARE(ports.configuration().command, QString{});
+    }
+    void nosettingsMarksSignerDisabledAndReadOnly() {
+        ArgsManager args; SetupServerArgs(args, false);
+        const char* argv[]{"signer-test", "-nosettings"};
+        std::string error;
+        QVERIFY(args.ParseParameters(2, argv, error));
+        args.SelectConfigNetwork("regtest");
+        MockNode node;
+        auto ports = signerdiscovery::PublicCallbacks(node, args);
+        const auto cfg = ports.configuration();
+        QVERIFY(!cfg.editable);
+        QCOMPARE(cfg.source, QStringLiteral("Disabled"));
+        const auto saved = ports.save(Executable());
+        QCOMPARE(saved.error, Error::Unavailable);
+        QVERIFY(!saved.persisted);
     }
 };
 BITCOINQML_REGISTER_QT_TEST(SignerDiscoveryTests)

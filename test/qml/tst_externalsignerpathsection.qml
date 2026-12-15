@@ -7,6 +7,7 @@ import QtQuick.Window 2.15
 import QtTest 1.2
 import org.bitcoincore.qt 1.0
 import "../../qml/components"
+import "../../qml/pages/settings"
 
 TestCase {
     id: testCase
@@ -25,6 +26,14 @@ TestCase {
         }
     }
 
+    Component {
+        id: settingsPageComponent
+        ExternalSignerSettingsPage {
+            width: 640
+            height: 540
+        }
+    }
+
     property string executable: ""
 
     function init() {
@@ -34,7 +43,8 @@ TestCase {
         // An earlier case's edit does not carry over.
         ApplicationModels.signers.discardChanges()
         ApplicationModels.signers.refresh()
-        walletController.advanceSignerForTest()
+        tryVerify(function() { walletController.advanceSignerForTest(); return ApplicationModels.signers.effectivePath === executable })
+        ApplicationModels.signers.discardChanges()
     }
 
     function value(section, row) { return findChild(section, "externalSigner" + row + "RowValue").text }
@@ -113,5 +123,21 @@ TestCase {
         walletController.advanceSignerForTest()
         compare(walletController.signerEnumerationCalls, reads)
         ApplicationModels.signers.discardChanges()
+    }
+
+    function test_clear_button_removes_configured_signer() {
+        const page = createTemporaryObject(settingsPageComponent, testCase.Window.window.contentItem)
+        verify(page !== null)
+        const section = findChild(page, "externalSignerPathSection")
+        verify(section !== null)
+        settle(section)
+        const clearButton = findChild(page, "externalSignerClearButton")
+        verify(clearButton !== null)
+        compare(clearButton.visible, true)
+        compare(clearButton.enabled, true)
+        clearButton.clicked()
+        settle(section)
+        compare(section.pathText, "")
+        compare(clearButton.visible, false)
     }
 }

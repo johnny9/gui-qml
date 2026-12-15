@@ -556,7 +556,7 @@ struct ManualControllerGraph {
     void runNative()
     {
         while (stepShared(execution::Queue::Node) || stepShared(execution::Queue::Core) ||
-               stepShared(execution::Queue::Utility) ||
+               stepShared(execution::Queue::Priority) || stepShared(execution::Queue::Utility) ||
                stepShared(execution::Queue::Utility, execution::UtilityWorker::Signer)) {}
     }
     void pump()

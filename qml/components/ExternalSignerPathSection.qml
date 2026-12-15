@@ -31,6 +31,7 @@ FormSection {
     property bool inputPending: false
     signal pathEdited(string text)
     signal checkRequested()
+    signal clearRequested()
 
     // The field and Browse share one height, which grows with larger text
     // so neither label outgrows its control.
@@ -46,6 +47,8 @@ FormSection {
     // A path set on the command line can't be saved, but can still be checked.
     readonly property bool canCheck: discovery !== null && !checking && !inputPending && pathError.length === 0
         && pathText.trim().length > 0 && (edited ? editable : discovery.canRefresh)
+    readonly property bool canClear: discovery !== null && !checking && !inputPending && editable
+        && (discovery.effectivePath.length > 0 || pathText.trim().length > 0)
     readonly property string resultText: discovery && (status === SignerDiscoveryModel.NotResponding
         || status === SignerDiscoveryModel.DeviceNotReady || status === SignerDiscoveryModel.MultipleDevices) ? discovery.error.message : ""
 
@@ -61,6 +64,10 @@ FormSection {
 
     function check() {
         if (root.canCheck) root.checkRequested()
+    }
+
+    function clear() {
+        if (root.canClear) root.clearRequested()
     }
 
     // A long path scrolls to its end after editing; show where it starts
