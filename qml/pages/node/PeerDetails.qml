@@ -156,7 +156,7 @@ Page {
                         Layout.fillWidth: true
                         text: root.details ? root.details.address : ""
                         textStyle: Theme.text.monoDescription
-                        color: Theme.color.neutral6
+                        color: Theme.color.neutral7
                         horizontalAlignment: Text.AlignLeft
                         elide: Text.ElideMiddle
                         wrap: false

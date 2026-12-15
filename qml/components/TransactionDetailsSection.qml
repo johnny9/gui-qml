@@ -152,7 +152,7 @@ ColumnLayout {
                     CoreText {
                         visible: !root.details.rawAvailable
                         text: root.unavailable
-                        color: Theme.color.neutral6
+                        color: Theme.color.neutral7
                         textStyle: Theme.text.monoCaption
                     }
                 }

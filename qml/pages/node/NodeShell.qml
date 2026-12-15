@@ -89,6 +89,7 @@ PageStack {
         id: nodePage
         NodeRunner {
             onSettingsClicked: root.settingsRequested("")
+            onSettingsSectionRequested: function(section) { root.settingsRequested(section) }
             onPeersClicked: root.peersRequested()
         }
     }

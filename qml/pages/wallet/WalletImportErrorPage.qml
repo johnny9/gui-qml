@@ -65,7 +65,7 @@ OnboardingView {
                 width: errorDetails.width
                 text: content
                 textFormat: Text.PlainText
-                color: Theme.color.neutral6
+                color: Theme.color.neutral7
                 textStyle: Theme.text.caption
                 wrap: true
                 horizontalAlignment: Text.AlignLeft

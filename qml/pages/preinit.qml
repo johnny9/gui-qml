@@ -58,9 +58,14 @@ ApplicationWindow {
     OnboardingWizard {
         objectName: "preInitSetupWizard"
         anchors.fill: parent
-        // Keep the wizard's footer above an error shown at the bottom.
-        anchors.bottomMargin: previewErrorText.visible ? previewErrorText.height + 40
-            : commitErrorText.visible ? commitErrorText.height + 20 : 0
+        // Keep the wizard's footer above recovery buttons and errors shown at the bottom.
+        anchors.bottomMargin: {
+            let bottomSpace = 0
+            if (previewErrorText.visible) bottomSpace = Math.max(bottomSpace, previewErrorText.height + 40)
+            if (commitErrorText.visible) bottomSpace = Math.max(bottomSpace, commitErrorText.height + 20)
+            if (recoveryButtonsRow.visible) bottomSpace = Math.max(bottomSpace, recoveryButtonsRow.height + recoveryButtonsRow.anchors.bottomMargin + Theme.space.m)
+            return bottomSpace
+        }
         preInit: true
         settingsModel: ApplicationModels.onboardingOptionsModel
         assumedBlockchainSize: ApplicationModels.onboardingOptionsModel.assumedBlockchainSize
@@ -76,30 +81,38 @@ ApplicationWindow {
         }
     }
     Row {
+        id: recoveryButtonsRow
+        readonly property bool showRetryChecks: ApplicationModels.onboardingOptionsModel.setupCommitError.length > 0 && !ApplicationModels.onboardingOptionsModel.setupPartial && !ApplicationModels.onboardingOptionsModel.setupUncertain
+        readonly property bool showQueryOutcome: ApplicationModels.onboardingOptionsModel.setupUncertain
+        readonly property bool showCompleteSaved: ApplicationModels.onboardingOptionsModel.setupPartial && !ApplicationModels.onboardingOptionsModel.setupUncertain
+        visible: showRetryChecks || showQueryOutcome || showCompleteSaved
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 65
         spacing: Theme.space.m
         NeutralButton {
+            id: retrySetupChecksButton
             objectName: "preInitRetrySetupChecks"
             buttonSize: NeutralButton.Large
             text: qsTr("Retry checks")
-            visible: ApplicationModels.onboardingOptionsModel.setupCommitError.length > 0 && !ApplicationModels.onboardingOptionsModel.setupPartial && !ApplicationModels.onboardingOptionsModel.setupUncertain
+            visible: recoveryButtonsRow.showRetryChecks
             enabled: !ApplicationModels.onboardingOptionsModel.setupCommitPending
             onClicked: ApplicationModels.onboardingOptionsModel.retrySetupChecks()
         }
         NeutralButton {
+            id: querySetupOutcomeButton
             objectName: "preInitQuerySetupOutcome"
             buttonSize: NeutralButton.Large
             text: qsTr("Check setup")
-            visible: ApplicationModels.onboardingOptionsModel.setupUncertain
+            visible: recoveryButtonsRow.showQueryOutcome
             enabled: !ApplicationModels.onboardingOptionsModel.setupCommitPending
             onClicked: ApplicationModels.onboardingOptionsModel.querySetupOutcome()
         }
         PrimaryButton {
+            id: completeSavedSetupButton
             objectName: "preInitCompleteSavedSetup"
             text: qsTr("Complete saved setup")
-            visible: ApplicationModels.onboardingOptionsModel.setupPartial && !ApplicationModels.onboardingOptionsModel.setupUncertain
+            visible: recoveryButtonsRow.showCompleteSaved
             enabled: !ApplicationModels.onboardingOptionsModel.setupCommitPending
             onClicked: ApplicationModels.onboardingOptionsModel.completeSavedSetup()
         }

@@ -119,6 +119,7 @@ SettingsPage {
         Layout.fillWidth: true
 
         ValueRow {
+            id: fingerprintRow
             objectName: "descriptorsFingerprint"
             visible: !!root.exportItem && root.exportItem.fingerprint !== ""
             Layout.fillWidth: true
@@ -126,19 +127,22 @@ SettingsPage {
             title: qsTr("Master fingerprint")
             value: root.exportItem ? root.exportItem.fingerprint : ""
             valueTextStyle: Theme.text.monoDescription
+            showDivider: derivationPathRow.visible || chainsRow.visible
         }
 
         ValueRow {
+            id: derivationPathRow
             objectName: "descriptorsDerivationPath"
             visible: !!root.exportItem && root.exportItem.derivationPath !== ""
             Layout.fillWidth: true
             title: qsTr("Derivation path")
             value: root.exportItem ? root.exportItem.derivationPath : ""
             valueTextStyle: Theme.text.monoDescription
-            showDivider: !root.showsExtendedKey
+            showDivider: chainsRow.visible
         }
 
         ValueRow {
+            id: chainsRow
             objectName: "descriptorsChains"
             visible: !root.showsExtendedKey && !!root.exportItem
             Layout.fillWidth: true

@@ -81,7 +81,7 @@ Page {
                             ? qsTr("No peers match your search or filters")
                             : qsTr("Select a peer to view its details")
                     textStyle: Theme.text.description
-                    color: Theme.color.neutral6
+                    color: Theme.color.neutral7
                 }
             }
         }

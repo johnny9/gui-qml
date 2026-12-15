@@ -124,8 +124,16 @@ ColumnLayout {
     Column {
         id: conflictsColumn
         Layout.fillWidth: true
+        Layout.preferredWidth: 1
         visible: conflictRepeater.count > 0
         spacing: Theme.space.m
+        function fieldDisplayName(fieldId) {
+            if (fieldId === "label") return qsTr("Label")
+            if (fieldId === "message") return qsTr("Message")
+            if (fieldId === "note") return qsTr("Note to self")
+            if (fieldId === "amount") return qsTr("Amount")
+            return fieldId
+        }
         Repeater {
             id: conflictRepeater
             model: root.editor ? root.editor.conflicts : []
@@ -136,7 +144,7 @@ ColumnLayout {
                 spacing: Theme.space.s
                 CoreText {
                     Layout.fillWidth: true
-                    text: conflictRow.modelData.fieldId + ": " + conflictRow.modelData.committedText
+                    text: conflictsColumn.fieldDisplayName(conflictRow.modelData.fieldId) + ": " + conflictRow.modelData.committedText
                     textStyle: Theme.text.caption
                     horizontalAlignment: Text.AlignLeft
                     wrapMode: Text.WordWrap

@@ -32,6 +32,7 @@ FormSection {
     readonly property bool canCollapseOutputs: !!summary.canCollapseOutputs
     readonly property var outputEntries: (canCollapseOutputs && !outputsExpanded
         ? summary.collapsedOutputs : summary.expandedOutputs) || []
+    readonly property bool hasDataOutputs: outputEntries.some(entry => entry.kind === "data")
     readonly property var visibleOutputs: (canCollapseOutputs && !outputsExpanded
         ? summary.collapsedStats : summary.expandedStats) || ({})
     readonly property real diagramWidth: Math.max(560, width - 48)
@@ -219,8 +220,17 @@ FormSection {
                 Layout.fillWidth: true
                 spacing: Theme.space.l
                 Repeater {
-                    model: [{ label: qsTr("Wallet-owned"), color: root.walletColor },
-                        { label: qsTr("Not wallet-owned"), color: root.externalColor }, { label: qsTr("Fee"), color: root.feeColor }]
+                    model: {
+                        const items = [
+                            { label: qsTr("Wallet-owned"), color: root.walletColor },
+                            { label: qsTr("Not wallet-owned"), color: root.externalColor },
+                            { label: qsTr("Fee"), color: root.feeColor }
+                        ]
+                        if (root.hasDataOutputs) {
+                            items.push({ label: qsTr("Data output"), color: root.dataColor })
+                        }
+                        return items
+                    }
                     delegate: Row {
                         id: legendEntry
                         required property var modelData

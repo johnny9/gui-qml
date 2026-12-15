@@ -450,6 +450,7 @@ WalletShellPage {
                 }
                 NodeStatusBar {
                     id: blockClockStatusBar
+                    showStatus: false
                     anchors.top: blockClockBanner.bottom
                     anchors.right: parent.right
                     anchors.topMargin: 16

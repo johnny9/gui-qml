@@ -754,7 +754,8 @@ Page {
         id: exportResultPopup
         objectName: "activityExportResultPopup"
         parent: Overlay.overlay
-        visible: root.visible && activityFilterProxy.exportResultShown
+        shown: root.visible && activityFilterProxy.exportResultShown
+        onCloseRequested: activityFilterProxy.dismissExportResult()
         tone: activityFilterProxy.exportSucceeded ? AlertPopup.Success : AlertPopup.Error
         iconSource: activityFilterProxy.exportSucceeded ? "qrc:/icons/check" : "qrc:/icons/cross"
         title: activityFilterProxy.exportResultTitle

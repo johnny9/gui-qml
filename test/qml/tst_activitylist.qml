@@ -840,7 +840,7 @@ TestCase {
         compare(findChild(mined, "activityRowIcon").iconSource.toString(), "qrc:/icons/coinbase.svg")
         const cancelled = findRow(page, "cancelled")
         verify(cancelled.metadata.endsWith("Cancelled"))
-        compare(cancelled.amountColor, Theme.color.neutral6)
+        compare(cancelled.amountColor, Theme.color.neutral7)
     }
 
     function test_missing_notes_hide_label_lines_but_preserve_request_badges() {

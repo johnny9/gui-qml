@@ -255,8 +255,8 @@ Item {
             }
         }
                 delegate: MonospaceOutputRow {
-                    x: root.horizontalPadding
-                    width: Math.max(0, outputList.width - root.horizontalPadding * 2)
+                    width: outputList.width
+                    viewHorizontalPadding: root.horizontalPadding
                     viewCategoryRole: root.categoryRole
                     viewColumnSpacing: root.columnSpacing
                     viewContentColor: root.contentColor

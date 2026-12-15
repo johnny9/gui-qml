@@ -116,7 +116,8 @@ ColumnLayout {
             rightPadding: root.embedded ? 16 : 0
             bottomPadding: root.embedded ? 14 : 0
             height: root.embedded ? Math.max(52, contentHeight + topPadding + bottomPadding) : Math.max(contentHeight, 32)
-            font: root.textStyle.font
+            // Use the proportional UI font while empty so RTL/Arabic placeholders shape properly.
+            font: text.length > 0 ? root.textStyle.font : Theme.text.description.font
             color: Theme.color.neutral9
             placeholderTextColor: enabled ? Theme.color.placeholder : Theme.color.disabledContent
             background: Rectangle {

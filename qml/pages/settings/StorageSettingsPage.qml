@@ -107,7 +107,9 @@ SettingsPage {
         Layout.fillWidth: true
         title: qsTr("Data directory")
         surfaceLevel: root.onboarding ? 1 : 0
-        description: qsTr("Selected before startup. The data directory cannot be changed while the node is running.")
+        description: root.onboarding
+            ? qsTr("Where Bitcoin Core stores blockchain and wallet data.")
+            : qsTr("Selected before startup. The data directory cannot be changed while the node is running.")
 
         FormRow {
             Layout.fillWidth: true

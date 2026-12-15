@@ -292,7 +292,7 @@ DialogPopup {
                 Layout.fillWidth: true
                 visible: text.length > 0
                 text: root.shownErrorText
-                color: Theme.color.danger
+                color: Theme.color.dangerText
                 textStyle: Theme.text.description
                 wrapMode: Text.Wrap
                 horizontalAlignment: root.messageAlignment

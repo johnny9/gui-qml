@@ -84,7 +84,7 @@ ColumnLayout {
                         x: (LayoutMirroring.enabled ? 1 - fraction : fraction) * (parent.width - width)
                         text: index === root.blockTargets.length - 1 ? qsTr("50+") : modelData
                         textStyle: Theme.text.caption
-                        color: Theme.color.neutral6
+                        color: Theme.color.neutral7
                         horizontalAlignment: Text.AlignHCenter
                     }
                 }
@@ -109,6 +109,7 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("Fee rate")
         description: "sat/vB"
+        fieldBackgroundColor: Theme.color.surface2
         maximumLength: 33 // One character beyond the 32-character limit so overflow is rejected.
         text: root.fees ? root.fees.customRate.text : ""
         //: Placeholder for the empty custom fee rate field, in sat/vB.

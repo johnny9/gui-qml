@@ -17,7 +17,14 @@ AlertPopup {
     signal done()
     signal viewNewTransaction(string txid)
 
-    tone: AlertPopup.Success
+    tone: root.walletSubmissionState === FeeBumpOperation.WalletSubmissionMempool
+        || root.walletSubmissionState === FeeBumpOperation.WalletSubmissionConfirmed
+        ? AlertPopup.Success
+        : root.walletSubmissionState === FeeBumpOperation.WalletSubmissionConflicted
+            || root.walletSubmissionState === FeeBumpOperation.WalletSubmissionAbandoned
+            || root.walletRecordState === FeeBumpOperation.WalletRecordNotFound
+            ? AlertPopup.Error
+            : AlertPopup.Warning
     title: qsTr("Replacement transaction update result")
     // Report only what the wallet observed. It cannot see other nodes, so
     // a replacement in the mempool is not called broadcast.

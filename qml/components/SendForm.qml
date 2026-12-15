@@ -67,6 +67,7 @@ GridLayout {
         Column {
             id: recipientColumn
             Layout.fillWidth: true
+            Layout.preferredWidth: parent ? parent.width : 0
             spacing: 12
 
             Repeater {

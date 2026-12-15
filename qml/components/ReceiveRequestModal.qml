@@ -44,9 +44,18 @@ Popup {
     onContextActiveChanged: if (!contextActive) close()
     onWalletChanged: if (requestView.editorReceive && (!wallet || requestView.editorReceive !== wallet.receive)) close()
     onClosed: requestView.release()
-    Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.6); Behavior on opacity { NumberAnimation { duration: 180 } } }
-    enter: Transition { enabled: Theme.motion.animated; NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 180 } }
-    exit: Transition { enabled: Theme.motion.animated; NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 150 } }
+    Overlay.modal: Rectangle {
+        color: Theme.color.modalOverlay
+        Behavior on opacity {
+            enabled: Theme.motion.animated
+            NumberAnimation {
+                duration: Theme.motion.fade(Theme.motion.exit)
+                easing.type: Theme.motion.easing.move
+            }
+        }
+    }
+    enter: Transition { enabled: Theme.motion.animated; NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(Theme.motion.moderate) } }
+    exit: Transition { enabled: Theme.motion.animated; NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.motion.fade(Theme.motion.normal) } }
     AlertPopup {
         id: failedOpen
         parent: Overlay.overlay
@@ -58,6 +67,7 @@ Popup {
     Shortcut { sequence: "Esc"; enabled: root.visible; onActivated: if (root.openedEditor) root.openedEditor.requestClose() }
     contentItem: ScrollView {
         id: scroll
+        Accessible.role: Accessible.Dialog
         clip: true
         contentWidth: availableWidth
         contentHeight: card.implicitHeight

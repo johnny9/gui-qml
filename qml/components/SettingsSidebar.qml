@@ -96,7 +96,7 @@ Control {
                 }
                 height: Theme.text.captionStrong.lineHeight
                 text: delegate.groupTitle
-                color: Theme.color.neutral6
+                color: Theme.color.neutral7
                 textStyle: Theme.text.captionStrong
                 horizontalAlignment: Text.AlignLeft
                 verticalAlignment: Text.AlignVCenter

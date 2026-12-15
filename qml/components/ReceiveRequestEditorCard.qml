@@ -79,12 +79,10 @@ Pane {
                 activeIconColor: Theme.color.neutral8
                 surfaceLevel: 1
                 checked: moreMenu.opened
-                onClicked: moreMenu.opened ? moreMenu.close() : moreMenu.open()
+                onClicked: moreMenu.opened ? moreMenu.close() : moreMenu.openBelow(moreButton, Theme.space.s)
                 PaymentRequestActionsMenu {
                     id: moreMenu
                     objectName: "paymentRequestMoreMenu"
-                    x: moreButton.width - width
-                    y: moreButton.height + 6
                     modal: true
                     dim: false
                     showsQrActions: root.sharing !== null

@@ -185,7 +185,7 @@ SettingsPage {
             }
             return root.addressModel.showUsed ? qsTr("No receive addresses.") : qsTr("No unused receive addresses.");
         }
-        color: Theme.color.neutral6
+        color: Theme.color.neutral7
         textStyle: Theme.text.description
         horizontalAlignment: Text.AlignLeft
     }

@@ -149,7 +149,7 @@ Popup {
                 text: section === "open" ? qsTr("Open wallets") : qsTr("Closed wallets")
                 horizontalAlignment: Text.AlignLeft
                 textStyle: Theme.text.caption
-                color: Theme.color.neutral6
+                color: Theme.color.neutral7
             }
 
             delegate: ItemDelegate {

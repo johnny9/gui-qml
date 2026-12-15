@@ -152,7 +152,7 @@ Page {
                         text: qsTr("Peers are nodes you exchange transaction data with.")
                         textStyle: Theme.text.description
                         horizontalAlignment: Text.AlignLeft
-                        color: Theme.color.neutral6
+                        color: Theme.color.neutral7
                         wrapMode: Text.WordWrap
                     }
                 }
@@ -426,7 +426,7 @@ Page {
                                     text: delegate.subversion
                                     textStyle: Theme.text.monoCaption
                                     horizontalAlignment: Text.AlignLeft
-                                    color: Theme.color.neutral6
+                                    color: Theme.color.neutral7
                                     elide: Text.ElideRight
                                     wrap: false
                                 }
@@ -467,7 +467,7 @@ Page {
                     text: searchField.text.length > 0 || root.filterCount() > 0
                         ? qsTr("No peers match your filters") : qsTr("No peers connected")
                     textStyle: Theme.text.description
-                    color: Theme.color.neutral6
+                    color: Theme.color.neutral7
                 }
             }
 
@@ -481,7 +481,7 @@ Page {
                     text: qsTr("%1 connected").arg(ApplicationModels.nodeModel.numPeers)
                     textStyle: Theme.text.caption
                     horizontalAlignment: Text.AlignHCenter
-                    color: Theme.color.neutral6
+                    color: Theme.color.neutral7
                 }
 
                 LinkButton {

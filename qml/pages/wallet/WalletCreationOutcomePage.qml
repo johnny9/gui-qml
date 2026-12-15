@@ -39,6 +39,7 @@ OnboardingView {
         Column {
             id: resultWalletsColumn
             Layout.fillWidth: true
+            Layout.preferredWidth: 1
             visible: resultWalletsRepeater.count > 0
             spacing: 8
             Repeater {

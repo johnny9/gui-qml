@@ -231,8 +231,13 @@ TestCase {
         compare(address.background.color, Theme.color.surface2)
         compare(address.background.radius, 10)
         compare(message.background.color, Theme.color.surface2)
-        compare(address.font.family, Theme.text.monoDescription.family)
+        // Empty address fields use proportional font for RTL placeholder shaping,
+        // then switch to monospace once an address is entered.
+        compare(address.font.family, Theme.text.description.family)
         compare(address.font.pixelSize, Theme.text.monoDescription.pixelSize)
+        address.text = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT"
+        compare(address.font.family, Theme.text.monoDescription.family)
+        address.text = ""
         verify(message.height > address.height)
 
         verifyTab.clicked()

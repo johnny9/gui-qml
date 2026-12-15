@@ -67,7 +67,7 @@ Rectangle {
                 height: parent.height
                 text: root.title
                 textFormat: Text.PlainText
-                color: root.accentColor
+                color: Theme.color.textFor(root.accentColor)
                 textStyle: Theme.text.captionStrong
                 elide: Text.ElideRight
                 horizontalAlignment: Text.AlignLeft
@@ -160,6 +160,7 @@ Rectangle {
         // A positioner keeps Repeater delegates out of the Qt 6.4 layout engine.
         Column {
             Layout.fillWidth: true
+            Layout.preferredWidth: parent ? parent.width : 0
             visible: root.requests.length > 0
             spacing: Theme.space.s
 
@@ -194,7 +195,10 @@ Rectangle {
                             horizontalAlignment: Text.AlignLeft
                             elide: Text.ElideRight
                         }
-                        CoreText { text: "→"; color: Theme.color.paymentRequestText; textStyle: Theme.text.caption }
+                        CaretRightIcon {
+                            color: Theme.color.paymentRequestText
+                            size: 16
+                        }
                     }
                     leftPadding: Theme.space.m
                     rightPadding: Theme.space.m

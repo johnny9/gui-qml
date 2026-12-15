@@ -112,7 +112,7 @@ DialogPopup {
                                 Layout.fillWidth: true
                                 text: qsTr("Until %1").arg(bannedPeerRow.banUntil)
                                 textStyle: Theme.text.caption
-                                color: Theme.color.neutral6
+                                color: Theme.color.neutral7
                                 horizontalAlignment: Text.AlignLeft
                                 elide: Text.ElideRight
                                 wrap: false
@@ -135,7 +135,7 @@ DialogPopup {
                 visible: bannedPeersList.count === 0
                 text: qsTr("No banned peers")
                 textStyle: Theme.text.description
-                color: Theme.color.neutral6
+                color: Theme.color.neutral7
             }
         }
     }

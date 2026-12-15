@@ -54,7 +54,7 @@ Item {
     readonly property real rowPadding: compact ? 12 : 20
     readonly property real rowGap: compact ? 12 : 16
     readonly property real amountWidth: compact ? 0 : Math.min(210, width * 0.32)
-    readonly property color amountColor: isInactive ? Theme.color.neutral6
+    readonly property color amountColor: isInactive ? Theme.color.neutral7
         : isPendingRequest ? Theme.color.neutral7
         : netAmountSat > 0 ? Theme.color.txIncoming : Theme.color.neutral9
     readonly property string metadata: {
@@ -171,7 +171,7 @@ Item {
                         width: Math.min(implicitWidth, Math.max(0, parent.width - (requestBadge.visible ? 26 : 0)))
                         text: root.displayLabel
                         textStyle: Theme.text.subheading
-                        color: root.isInactive ? Theme.color.neutral6 : Theme.color.neutral9
+                        color: root.isInactive ? Theme.color.neutral7 : Theme.color.neutral9
                         horizontalAlignment: Text.AlignLeft
                         wrap: false
                         elide: Text.ElideRight
@@ -200,8 +200,8 @@ Item {
                         width: Math.min(displayWidth, Math.max(0, parent.width - (!root.hasLabel && requestBadge.visible ? 26 : 0)))
                         address: root.address
                         compact: root.compact
-                        primaryColor: root.isInactive ? Theme.color.neutral6 : Theme.color.neutral9
-                        secondaryColor: root.isInactive ? Theme.color.neutral6 : Theme.color.neutral7
+                        primaryColor: root.isInactive ? Theme.color.neutral7 : Theme.color.neutral9
+                        secondaryColor: Theme.color.neutral7
                     }
                 }
                 CoreText {
@@ -299,7 +299,7 @@ Item {
                                 width: Math.min(implicitWidth, Math.max(0, parent.width - (childBadge.visible ? 26 : 0)))
                                 text: childRow.actionLabel
                                 textStyle: Theme.text.caption
-                                color: root.isInactive ? Theme.color.neutral6 : Theme.color.neutral9
+                                color: root.isInactive ? Theme.color.neutral7 : Theme.color.neutral9
                                 horizontalAlignment: Text.AlignLeft
                                 wrap: false
                                 elide: Text.ElideRight
@@ -328,8 +328,8 @@ Item {
                                 width: Math.min(displayWidth, Math.max(0, parent.width - (childRow.actionLabel.length === 0 && childBadge.visible ? 26 : 0)))
                                 address: childRow.modelData.address
                                 compact: root.compact
-                                primaryColor: root.isInactive ? Theme.color.neutral6 : Theme.color.neutral9
-                                secondaryColor: root.isInactive ? Theme.color.neutral6 : Theme.color.neutral7
+                                primaryColor: root.isInactive ? Theme.color.neutral7 : Theme.color.neutral9
+                                secondaryColor: Theme.color.neutral7
                             }
                         }
                         CoreText {
@@ -338,7 +338,7 @@ Item {
                             text: childRow.modelData.direction === TransactionActivityModel.ReceiveAction ? qsTr("Received")
                                 : childRow.modelData.direction === TransactionActivityModel.InternalAction ? qsTr("Internal") : qsTr("Sent")
                             textStyle: Theme.text.caption
-                            color: Theme.color.neutral6
+                            color: Theme.color.neutral7
                             horizontalAlignment: Text.AlignLeft
                         }
                         AmountText {

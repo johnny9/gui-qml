@@ -80,6 +80,7 @@ DialogPopup {
                 }
 
                 ValueRow {
+                    id: amountRow
                     Layout.fillWidth: true
                     //: Row label in the payment request review. The value is the amount the request asks for.
                     title: qsTr("Amount")
@@ -90,9 +91,11 @@ DialogPopup {
                     valueObjectName: "paymentRequestReviewAmount"
                     valueMaximumWidth: root.valueWidth
                     valueWrap: true
+                    showDivider: labelRow.visible || messageRow.visible
                 }
 
                 ValueRow {
+                    id: labelRow
                     Layout.fillWidth: true
                     visible: root.request !== null && root.request.publicLabel.length > 0
                     //: Row label in the payment request review. The value is the label the request suggests for the recipient.
@@ -101,9 +104,11 @@ DialogPopup {
                     valueObjectName: "paymentRequestReviewLabel"
                     valueMaximumWidth: root.valueWidth
                     valueWrap: true
+                    showDivider: messageRow.visible
                 }
 
                 ValueRow {
+                    id: messageRow
                     Layout.fillWidth: true
                     visible: root.request !== null && root.request.message.length > 0
                     //: Row label in the payment request review. The value is the message the request carries.

@@ -274,33 +274,33 @@ Page {
         }
 
         SequentialAnimation {
-            PauseAnimation { duration: root.contentAnimationDelay + 100 }
+            PauseAnimation { duration: Theme.motion.delay(root.contentAnimationDelay + 100) }
             ParallelAnimation {
-                NumberAnimation { target: defaultImage; property: "opacity"; from: 0; to: 1; duration: 400; easing.type: Theme.motion.easing.enter }
-                NumberAnimation { target: defaultImageOffset; property: "y"; from: 16; to: 0; duration: 400; easing.type: Theme.motion.easing.enter }
-                NumberAnimation { target: imageLoader; property: "opacity"; from: 0; to: 1; duration: 400; easing.type: Theme.motion.easing.enter }
-                NumberAnimation { target: imageLoaderOffset; property: "y"; from: 16; to: 0; duration: 400; easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: defaultImage; property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: defaultImageOffset; property: "y"; from: Theme.motion.reduced ? 0 : 16; to: 0; duration: Theme.motion.travel(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: imageLoader; property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: imageLoaderOffset; property: "y"; from: Theme.motion.reduced ? 0 : 16; to: 0; duration: Theme.motion.travel(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
             }
         }
         SequentialAnimation {
-            PauseAnimation { duration: root.contentAnimationDelay + 180 }
+            PauseAnimation { duration: Theme.motion.delay(root.contentAnimationDelay + 180) }
             ParallelAnimation {
-                NumberAnimation { target: headingText; property: "opacity"; from: 0; to: 1; duration: 400; easing.type: Theme.motion.easing.enter }
-                NumberAnimation { target: headingOffset; property: "y"; from: 12; to: 0; duration: 400; easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: headingText; property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: headingOffset; property: "y"; from: Theme.motion.reduced ? 0 : 12; to: 0; duration: Theme.motion.travel(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
             }
         }
         SequentialAnimation {
-            PauseAnimation { duration: root.contentAnimationDelay + 260 }
+            PauseAnimation { duration: Theme.motion.delay(root.contentAnimationDelay + 260) }
             ParallelAnimation {
-                NumberAnimation { target: subheadingText; property: "opacity"; from: 0; to: 1; duration: 400; easing.type: Theme.motion.easing.enter }
-                NumberAnimation { target: subheadingOffset; property: "y"; from: 12; to: 0; duration: 400; easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: subheadingText; property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: subheadingOffset; property: "y"; from: Theme.motion.reduced ? 0 : 12; to: 0; duration: Theme.motion.travel(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
             }
         }
         SequentialAnimation {
-            PauseAnimation { duration: root.contentAnimationDelay + 340 }
+            PauseAnimation { duration: Theme.motion.delay(root.contentAnimationDelay + 340) }
             ParallelAnimation {
-                NumberAnimation { target: childLoader; property: "opacity"; from: 0; to: 1; duration: 400; easing.type: Theme.motion.easing.enter }
-                NumberAnimation { target: childOffset; property: "y"; from: 12; to: 0; duration: 400; easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: childLoader; property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: childOffset; property: "y"; from: Theme.motion.reduced ? 0 : 12; to: 0; duration: Theme.motion.travel(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
             }
         }
     }

@@ -33,6 +33,7 @@ Page {
 
                 NodeStatusBar {
                     id: nodeStatusBar
+                    showStatus: false
                     Layout.alignment: Qt.AlignVCenter
                     onRouteRequested: function(action) {
                         root.settingsSectionRequested(action === "debugLog" ? "debug-log" : "connection")

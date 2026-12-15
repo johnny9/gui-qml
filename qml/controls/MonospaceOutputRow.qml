@@ -26,6 +26,7 @@ Item {
     // report a binding loop while the layout resizes the wrapping content.
     implicitHeight: Math.max(leftColumn.visible ? leftColumn.implicitHeight : 0, contentTextEditor.implicitHeight,
                              rightColumn.visible ? rightColumn.implicitHeight : 0)
+    required property real viewHorizontalPadding
     required property string viewCategoryRole
     required property int viewColumnSpacing
     required property color viewContentColor
@@ -133,6 +134,8 @@ Item {
     id: rowLayout
     anchors.left: parent.left
     anchors.right: parent.right
+    anchors.leftMargin: rowRoot.viewHorizontalPadding
+    anchors.rightMargin: rowRoot.viewHorizontalPadding
     spacing: rowRoot.viewColumnSpacing
 
     // Left column (optional)

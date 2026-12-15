@@ -78,6 +78,8 @@ AbstractButton {
 
         ColumnLayout {
             id: partsColumn
+            LayoutMirroring.enabled: false
+            LayoutMirroring.childrenInherit: true
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top

@@ -59,12 +59,10 @@ Page {
                     iconSize: 28
                     Accessible.name: qsTr("Address settings")
                     checked: receiveAddressTypeMenu.opened
-                    onClicked: receiveAddressTypeMenu.opened ? receiveAddressTypeMenu.close() : receiveAddressTypeMenu.open()
+                    onClicked: receiveAddressTypeMenu.opened ? receiveAddressTypeMenu.close() : receiveAddressTypeMenu.openBelow(receiveAddressSettingsButton, Theme.space.m)
                     ContextMenu {
                         id: receiveAddressTypeMenu
                         objectName: "receiveAddressTypeMenu"
-                        x: receiveAddressSettingsButton.width - width
-                        y: receiveAddressSettingsButton.height + 8
                         minMenuWidth: 320
                         modal: true
                         dim: false
@@ -91,12 +89,10 @@ Page {
                     visible: root.walletLoaded
                     Layout.leftMargin: 6
                     checked: receiveMoreMenu.opened
-                    onClicked: receiveMoreMenu.opened ? receiveMoreMenu.close() : receiveMoreMenu.open()
+                    onClicked: receiveMoreMenu.opened ? receiveMoreMenu.close() : receiveMoreMenu.openBelow(receiveMoreButton, Theme.space.m)
                     ContextMenu {
                         id: receiveMoreMenu
                         objectName: "receiveMoreMenu"
-                        x: receiveMoreButton.width - width
-                        y: receiveMoreButton.height + 8
                         modal: true
                         dim: false
                         ContextMenuButton {

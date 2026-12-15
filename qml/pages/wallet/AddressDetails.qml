@@ -84,7 +84,7 @@ ColumnLayout {
             Layout.fillWidth: true
             title: qsTr("Amount")
             value: root.amount
-            valueColor: root.hasAmount ? Theme.color.txIncoming : Theme.color.neutral6
+            valueColor: root.hasAmount ? Theme.color.txIncoming : Theme.color.neutral7
             dividerColor: Theme.color.surfaceDivider
         }
 

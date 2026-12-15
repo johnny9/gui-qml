@@ -69,6 +69,7 @@ Rectangle {
             textFormat: Text.StyledText
             text: "<b>" + root.escaped(root.status.bannerTitle) + "</b> " + root.escaped(root.status.bannerText)
             textStyle: Theme.text.description
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
             horizontalAlignment: Text.AlignLeft
             verticalAlignment: Text.AlignTop
         }

@@ -82,6 +82,7 @@ QtObject {
     property color txIncoming: successText
     property color txOutgoing: accent
     required property color txInternal
+    property color txInternalText: txInternal
     required property color paymentRequest
     property color paymentRequestText: paymentRequest
     // A control that is switched on, such as an applied filter. Neutral; accent fills are for primary actions.
@@ -110,7 +111,8 @@ QtObject {
     // The text role for a hue role, for components that take a tint color.
     function textFor(color) {
         const pairs = [[accent, accentText], [danger, dangerText], [success, successText],
-                       [info, infoText], [warning, warningText], [paymentRequest, paymentRequestText]]
+                       [info, infoText], [warning, warningText], [txInternal, txInternalText],
+                       [paymentRequest, paymentRequestText]]
         for (const pair of pairs) {
             if (Qt.colorEqual(color, pair[0])) return pair[1]
         }
