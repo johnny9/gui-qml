@@ -95,7 +95,8 @@ common::SettingsValue Stored(Key key, const Value& value)
 bool Enabled(Key key, const Value& value)
 {
     if (key == Key::Prune) return std::get<int64_t>(value) != 0;
-    const auto& text = std::get<QString>(value);
+    const QString text = (key == Key::Proxy || key == Key::Onion)
+        ? std::get<QString>(value).trimmed() : std::get<QString>(value);
     return !text.isEmpty() && text != "0";
 }
 Snapshot Project(ArgsManager& current, const common::Settings& source, const std::string& network)
@@ -391,8 +392,9 @@ Result Commit(interfaces::Node& node,ArgsManager& args,const Snapshot& original,
         for (const auto& edit : batch.edits) {
             if (edit.key == Key::Natpmp) {
                 const bool enabled = next->GetBoolArg("-natpmp", false);
-                node.forceSetting("natpmp", enabled);
                 if (!enabled || args.GetBoolArg("-listen", DEFAULT_LISTEN)) {
+                    // Clear any stale startup forced_settings["natpmp"] so rw_settings takes effect cleanly.
+                    node.forceSetting("natpmp", common::SettingsValue{});
                     node.mapPort(enabled);
                 }
             }

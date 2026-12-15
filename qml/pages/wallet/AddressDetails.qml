@@ -30,14 +30,14 @@ ColumnLayout {
 
     function resetNoteEditor() {
         if (!root.editor) {
-            noteRow.text = root.label
+            noteRow.syncFromText()
         }
         root.noteErrorText = ""
     }
 
     onLabelChanged: {
         if (!root.editor && noteRow.field && !noteRow.field.activeFocus) {
-            noteRow.text = root.label
+            noteRow.syncFromText()
         }
     }
 
@@ -108,8 +108,8 @@ ColumnLayout {
             errorText: root.editor ? root.editor.error.message : root.noteErrorText
             dividerColor: Theme.color.surfaceDivider
             onEditingFinished: {
-                if (!root.editor && text !== root.label) {
-                    root.editLabelRequested(root.address, text)
+                if (!root.editor && noteRow.field.text !== root.label) {
+                    root.editLabelRequested(root.address, noteRow.field.text)
                 }
             }
         }

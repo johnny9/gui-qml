@@ -49,11 +49,15 @@ FormRow {
     signal editingFinished()
     signal accepted()
 
+    function syncFromText() {
+        if (!textInput && input.text !== text) input.text = text
+    }
+
     onValueChanged: if (tracksValue && !modified) text = value
     // Also covers a caller that assigned field.text and so replaced its binding.
     // A typed editor's draft owns the field: a changed committed value must
     // not overwrite what the user typed while the draft is unsaved.
-    onTextChanged: if (!textInput && input.text !== text) input.text = text
+    onTextChanged: syncFromText()
     Component.onCompleted: if (tracksValue) reset()
 
     trailingItem: RowLayout {
@@ -104,9 +108,6 @@ FormRow {
                 }
             }
 
-            onTextChanged: {
-                if (!root.textInput && root.text !== text) root.text = text
-            }
             onTextEdited: {
                 if (root.textInput) {
                     root.textInput.edit(text)

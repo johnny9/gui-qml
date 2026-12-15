@@ -64,6 +64,7 @@ SettingsPage {
         NeutralButton {
             objectName: "externalSignerClearButton"
             visible: pathSection.canClear
+            buttonSize: NeutralButton.Large
             //: Button that clears the configured external signer path.
             text: qsTr("Clear")
             onClicked: pathSection.clear()

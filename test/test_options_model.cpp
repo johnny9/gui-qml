@@ -311,6 +311,7 @@ private Q_SLOTS:
     void nosettingsMarksLanguageAndOnboardingNonBlocking();
     void overlappingDisplayEditDoesNotDropCoreRejectionOrUnprunePrompt();
     void commitExceptionRollsBackOptimisticState();
+    void overlappingCommitExceptionPreservesEarlierCommittedEdit();
     void numericTextSettersRejectOutOfRangeWithoutPersisting();
     void failedProfileHandoffRetainsLegacyMigrationSource_data();
     void failedProfileHandoffRetainsLegacyMigrationSource();
@@ -4700,6 +4701,27 @@ void OptionsModelTests::defaultProxySaveDoesNotWriteOnionFalse()
     QVERIFY(healed.isStr());
     QCOMPARE(healed.get_str(), std::string{});
     QVERIFY(heal_model.proxySettingsDirty());
+
+    // A bitcoin.conf onion=0 entry (no rw_settings entry) must NOT be silently
+    // overwritten when saving an unrelated Default proxy change.
+    MockNode conf_node;
+    ArgsManager conf_args;
+    conf_args.SelectConfigNetwork("main");
+    conf_args.LockSettings([](common::Settings& s) {
+        s.ro_config[""]["onion"] = {false};
+    });
+    QTemporaryDir conf_dir;
+    QVERIFY(conf_dir.isValid());
+    PrepareRuntimePersistence(conf_node, conf_args, conf_dir);
+    TestSettingsModel conf_model(conf_node, conf_args);
+    QTRY_VERIFY(conf_model.settingsReady());
+    QTRY_VERIFY(!conf_model.settingsPending());
+    QSignalSpy conf_finished{&conf_model, &SettingsModel::proxySaveFinished};
+    QVERIFY(conf_model.saveProxySettings(true, QStringLiteral("127.0.0.1:9050"), false, conf_model.defaultProxyAddress()));
+    QTRY_COMPARE(conf_finished.count(), 1);
+    QVERIFY(conf_finished.at(0).at(0).toBool());
+    QCOMPARE(ReadRwSetting(conf_args, "proxy").get_str(), std::string{"127.0.0.1:9050"});
+    QVERIFY(ReadRwSetting(conf_args, "onion").isNull());
 }
 
 void OptionsModelTests::configProxyStillAllowsSavingTorProxyInSettingsModel()
@@ -4834,6 +4856,44 @@ void OptionsModelTests::commitExceptionRollsBackOptimisticState()
     QVERIFY(!model.connectionError().isEmpty());
     QVERIFY(model.listen());
     fail_reads.store(false);
+}
+
+void OptionsModelTests::overlappingCommitExceptionPreservesEarlierCommittedEdit()
+{
+    MockNode node;
+    ArgsManager args;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    PrepareRuntimePersistence(node, args, dir);
+
+    std::atomic_int fail_on_dbcache{0};
+    auto original_reader = node.get_persistent_setting_fn;
+    node.get_persistent_setting_fn = [&](const std::string& name) {
+        if (name == "lang" && fail_on_dbcache.load() > 0 && args.GetPersistentSetting("dbcache").isStr()
+            && args.GetPersistentSetting("dbcache").get_str() == "600") {
+            throw std::runtime_error("simulated dbcache snapshot failure");
+        }
+        return original_reader(name);
+    };
+
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+    const int initial_dbcache = model.dbcacheSizeMiB();
+    QVERIFY(model.listen());
+
+    // Queue Edit 1 (listen=false, succeeds) immediately followed by Edit 2
+    // (dbcache=600, throws in readSnapshot). Edit 2's exception rollback must
+    // preserve Edit 1's committed state instead of reverting to pre-Edit-1.
+    fail_on_dbcache.store(1);
+    model.setListen(false);
+    model.setDbcacheSizeMiB(600);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.dbcacheError().isEmpty());
+    QVERIFY(!model.listen());
+    QVERIFY(model.connectionSettingsDirty());
+    QCOMPARE(model.dbcacheSizeMiB(), initial_dbcache);
+    fail_on_dbcache.store(0);
 }
 
 void OptionsModelTests::numericTextSettersRejectOutOfRangeWithoutPersisting()

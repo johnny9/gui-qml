@@ -285,15 +285,32 @@ private Q_SLOTS:
     void liveNatpmpUpdatesForcedSettingAndRespectsRunningListen() {
         QFETCH(bool, listen);
         Profile profile{listen ? QStringList{} : QStringList{"-listen=0"}};
+        // Simulate a stale startup forced_settings entry when listening so we
+        // verify toggling natpmp clears it instead of flipping source to Startup.
+        if (listen) {
+            profile.args.LockSettings([](common::Settings& s) {
+                s.forced_settings["natpmp"] = common::SettingsValue{false};
+            });
+        }
+        profile.node.force_setting_fn = [&](const std::string& name, const common::SettingsValue& value) {
+            profile.args.LockSettings([&](common::Settings& s) {
+                if (value.isNull()) s.forced_settings.erase(name);
+                else s.forced_settings[name] = value;
+            });
+        };
         const auto snap = Read(profile.args);
         QVERIFY(snap.ready);
         const auto result = Commit(profile.node, profile.args, snap, Submit(snap, {{Key::Natpmp, true}}));
         QCOMPARE(result.outcome, Outcome::Applied);
-        QCOMPARE(profile.node.calls.forceSetting.load(), 1);
+        QCOMPARE(profile.node.calls.forceSetting.load(), listen ? 1 : 0);
         QCOMPARE(profile.node.calls.mapPort.load(), listen ? 1 : 0);
-        // Natpmp info text should reflect live application, not a removed batch-save flow.
         const auto* natpmp = Find(result.snapshot, Key::Natpmp);
         QVERIFY(natpmp);
+        if (listen) {
+            QCOMPARE(natpmp->source, Source::Persistent);
+            QVERIFY2(natpmp->information.contains(QStringLiteral("Changes apply immediately")),
+                     qPrintable(natpmp->information));
+        }
         QVERIFY(!natpmp->information.contains(QStringLiteral("confirmed save"), Qt::CaseInsensitive));
     }
     void mempoolClusterPolicyErrorNamesMinimumMB() {

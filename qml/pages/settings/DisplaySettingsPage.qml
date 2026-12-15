@@ -236,7 +236,9 @@ SettingsPage {
             objectName: "displayLanguageRow"
             Layout.fillWidth: true
             title: qsTranslate("SettingsDisplay", "Language")
-            enabled: ((ApplicationModels.optionsModel.coreSettingStatuses || ({})).lang || ({})).canEdit !== false
+            readonly property var langStatus: (ApplicationModels.optionsModel.coreSettingStatuses || ({})).lang || ({})
+            enabled: langStatus.canEdit !== false
+            supportingText: !enabled ? (langStatus.infoText || "") : ""
             showsDisclosureIndicator: true
             disclosureIndicatorObjectName: "displayLanguageDisclosureIndicator"
             trailingItem: CoreText {

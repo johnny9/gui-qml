@@ -75,7 +75,7 @@ QString NormalizedProxyComparison(const QString& value)
 
 QString NormalizedOnionComparison(const QString& value)
 {
-    const QString trimmed = value.trimmed();
+    QString trimmed = value.trimmed();
     if (trimmed == QStringLiteral("0")) return QStringLiteral("0");
     return trimmed;
 }
@@ -600,6 +600,8 @@ void SettingsModel::runCommand(std::function<QString(interfaces::Node&, ArgsMana
                 if (status_check) observer->setStatusError({});
                 if (!observer || observer->m_stopping) return;
                 if (revision == observer->m_command_revision) observer->applySnapshot(std::move(result.first), /*update_status_error=*/true);
+            } else if (result.second.isEmpty()) {
+                observer->m_last_committed_snapshot = std::make_shared<Snapshot>(std::move(result.first));
             }
             if (!observer || observer->m_stopping) return;
             if (revision == observer->m_command_revision && !result.second.isEmpty()) observer->setError(result.second);
@@ -676,6 +678,7 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
         const int prev_mempool = target->m_max_mempool_size_mb;
         const int prev_dbcache = target->m_dbcache_size_mib;
         const int prev_threads = target->m_script_threads;
+        const DirtySnapshot before_dirty = target->dirtySnapshot();
 
         if (apply_full_snapshot && committed_snapshot) {
             target->applySnapshot(*committed_snapshot, /*update_status_error=*/false);
@@ -729,6 +732,8 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
         case CoreSection::Proxy:
             break;
         }
+        if (!target || target->m_stopping) return;
+        if (!apply_full_snapshot) target->emitDirtySignals(before_dirty);
     };
 
     const bool started = submitWork(
@@ -784,6 +789,8 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
                 if (is_latest) {
                     observer->applySnapshot(std::move(output.snapshot), /*update_status_error=*/false);
                     if (!observer || observer->m_stopping) return;
+                } else {
+                    observer->m_last_committed_snapshot = std::make_shared<Snapshot>(std::move(output.snapshot));
                 }
             } else if (is_latest_section) {
                 rollback_section(observer, section, &output.snapshot, /*apply_full_snapshot=*/is_latest);
@@ -1110,13 +1117,14 @@ bool SettingsModel::saveProxySettings(bool proxy_enabled, const QString& proxy_a
     std::vector<effectivesettings::Edit> edits;
     const QString saved_proxy = m_proxy_address.isEmpty() ? defaultProxyAddress() : m_proxy_address.trimmed();
     const QString saved_tor = m_tor_address.isEmpty() ? defaultProxyAddress() : m_tor_address.trimmed();
+    const bool onion_has_rw = coreSettingStatus(QStringLiteral("onion")).value(QStringLiteral("hasRwSetting")).toBool();
     const bool proxy_changed = proxy_enabled != m_proxy_enabled
         || (proxy_enabled && trimmed_proxy != m_proxy_address.trimmed())
         || (!proxy_enabled && !trimmed_proxy.isEmpty() && trimmed_proxy != saved_proxy);
     const bool tor_changed = tor_enabled != m_tor_enabled
         || (tor_enabled && trimmed_tor != m_tor_address.trimmed())
         || (!tor_enabled && !trimmed_tor.isEmpty() && trimmed_tor != saved_tor)
-        || (!tor_enabled && m_tor_next_start == QStringLiteral("0"));
+        || (!tor_enabled && onion_has_rw && m_tor_next_start == QStringLiteral("0"));
     if (proxy_editable && proxy_changed) {
         const QString value = proxy_enabled ? trimmed_proxy : QStringLiteral("0");
         const std::optional<effectivesettings::Value> remembered = !trimmed_proxy.isEmpty()
@@ -1180,7 +1188,7 @@ void SettingsModel::setScriptThreads(int value)
     if (!canEditCoreSetting(QStringLiteral("par"))) return;
     if (value < m_min_script_threads || value > m_max_script_threads) {
         setSectionError(CoreSection::Threads,
-            tr("Enter a thread count between %1 and %2.").arg(m_min_script_threads).arg(m_max_script_threads));
+            tr("Enter a thread count from %1 to %2 (0 for automatic).").arg(m_min_script_threads).arg(m_max_script_threads));
         Q_EMIT scriptThreadsChanged(m_script_threads);
         return;
     }
@@ -1203,7 +1211,7 @@ void SettingsModel::setScriptThreadsText(const QString& text)
     }
     if (*parsed < m_min_script_threads || *parsed > m_max_script_threads) {
         setSectionError(CoreSection::Threads,
-            tr("Enter a thread count between %1 and %2.").arg(m_min_script_threads).arg(m_max_script_threads));
+            tr("Enter a thread count from %1 to %2 (0 for automatic).").arg(m_min_script_threads).arg(m_max_script_threads));
         Q_EMIT scriptThreadsChanged(m_script_threads);
         return;
     }
@@ -1214,8 +1222,7 @@ void SettingsModel::setMaxMempoolSizeMB(int value)
 {
     if (!canEditCoreSetting(QStringLiteral("maxmempool"))) return;
     if (value < 0) {
-        setSectionError(CoreSection::Mempool,
-            tr("Enter a mempool size between 0 and %1 MB.").arg(std::numeric_limits<int>::max()));
+        setSectionError(CoreSection::Mempool, tr("Enter a mempool size of 0 MB or more."));
         Q_EMIT maxMempoolSizeMBChanged(m_max_mempool_size_mb);
         return;
     }
@@ -1237,9 +1244,13 @@ void SettingsModel::setMaxMempoolSizeText(const QString& text)
         setSectionError(CoreSection::Mempool, tr("Enter a whole number."));
         return;
     }
-    if (*parsed < 0 || *parsed > std::numeric_limits<int>::max()) {
-        setSectionError(CoreSection::Mempool,
-            tr("Enter a mempool size between 0 and %1 MB.").arg(std::numeric_limits<int>::max()));
+    if (*parsed < 0) {
+        setSectionError(CoreSection::Mempool, tr("Enter a mempool size of 0 MB or more."));
+        Q_EMIT maxMempoolSizeMBChanged(m_max_mempool_size_mb);
+        return;
+    }
+    if (*parsed > std::numeric_limits<int>::max()) {
+        setSectionError(CoreSection::Mempool, tr("The mempool size is too large."));
         Q_EMIT maxMempoolSizeMBChanged(m_max_mempool_size_mb);
         return;
     }

@@ -22,9 +22,11 @@ ColumnLayout {
         target: ApplicationModels.optionsModel
         function onDbcacheSizeMiBChanged() {
             root.dbcacheText = String(ApplicationModels.optionsModel.dbcacheSizeMiB)
+            dbcacheRow.syncFromText()
         }
         function onScriptThreadsChanged() {
             root.scriptThreadsText = String(ApplicationModels.optionsModel.scriptThreads)
+            scriptThreadsRow.syncFromText()
         }
     }
 
@@ -62,7 +64,7 @@ ColumnLayout {
             onEditingFinished: {
                 if (!ApplicationModels.optionsModel) return
                 if (ApplicationModels.nodeModel && ApplicationModels.nodeModel.shutdownRequested) return
-                ApplicationModels.optionsModel.setDbcacheSizeText(dbcacheRow.text)
+                ApplicationModels.optionsModel.setDbcacheSizeText(dbcacheRow.field.text)
             }
         }
 
@@ -86,7 +88,7 @@ ColumnLayout {
             onEditingFinished: {
                 if (!ApplicationModels.optionsModel) return
                 if (ApplicationModels.nodeModel && ApplicationModels.nodeModel.shutdownRequested) return
-                ApplicationModels.optionsModel.setScriptThreadsText(scriptThreadsRow.text)
+                ApplicationModels.optionsModel.setScriptThreadsText(scriptThreadsRow.field.text)
             }
         }
     }

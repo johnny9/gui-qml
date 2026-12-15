@@ -1570,4 +1570,37 @@ TestCase {
         compare(field.font.family, Theme.text.monoDescription.font.family)
     }
 
+    Component {
+        id: boundTextFieldRowComponent
+        Item {
+            property string draftText: "300"
+            width: 480
+            height: 80
+            TextFieldRow {
+                id: boundRow
+                objectName: "boundTextFieldRow"
+                width: parent.width
+                title: "Mempool size limit (MB)"
+                text: parent.draftText
+                onTextEdited: function(text) { parent.draftText = text }
+            }
+        }
+    }
+
+    function test_textFieldRowPreservesCallerBindingAfterUserEdit() {
+        const container = createTemporaryObject(boundTextFieldRowComponent, host)
+        verify(container !== null)
+        const row = findChild(container, "boundTextFieldRow")
+        verify(row !== null)
+        compare(row.field.text, "300")
+        // Simulate user typing an out-of-range value, then the model resetting the draft.
+        row.field.text = "5000000000"
+        row.field.textEdited()
+        compare(container.draftText, "5000000000")
+        compare(row.text, "5000000000")
+        container.draftText = "300"
+        compare(row.text, "300")
+        compare(row.field.text, "300")
+    }
+
 }

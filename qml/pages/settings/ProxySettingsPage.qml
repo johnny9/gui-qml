@@ -164,7 +164,7 @@ SettingsPage {
             errorText: root.draftProxyEnabled ? root.draftProxyValidationError : ""
             showDivider: false
             onTextEdited: function(text) { root.updateProxyAddress(text) }
-            onEditingFinished: root.updateProxyAddress(proxyAddressRow.text)
+            onEditingFinished: root.updateProxyAddress(proxyAddressRow.field.text)
         }
     }
 
@@ -206,7 +206,7 @@ SettingsPage {
             errorText: root.draftTorEnabled ? root.draftTorValidationError : ""
             showDivider: false
             onTextEdited: function(text) { root.updateTorAddress(text) }
-            onEditingFinished: root.updateTorAddress(torAddressRow.text)
+            onEditingFinished: root.updateTorAddress(torAddressRow.field.text)
         }
     }
 

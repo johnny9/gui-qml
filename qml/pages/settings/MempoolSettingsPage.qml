@@ -23,6 +23,7 @@ SettingsPage {
         target: ApplicationModels.optionsModel
         function onMaxMempoolSizeMBChanged() {
             root.mempoolSizeText = String(ApplicationModels.optionsModel.maxMempoolSizeMB)
+            mempoolSizeRow.syncFromText()
         }
     }
 
@@ -85,7 +86,7 @@ SettingsPage {
             onEditingFinished: {
                 // Quit takes focus away; drop unconfirmed edits during shutdown (#1114).
                 if (ApplicationModels.nodeModel && ApplicationModels.nodeModel.shutdownRequested) return
-                ApplicationModels.optionsModel.setMaxMempoolSizeText(mempoolSizeRow.text)
+                ApplicationModels.optionsModel.setMaxMempoolSizeText(mempoolSizeRow.field.text)
             }
         }
     }

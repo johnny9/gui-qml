@@ -29,6 +29,7 @@ SettingsPage {
         target: root.settingsModel
         function onPruneTargetInputChanged() {
             root.draftPruneText = root.settingsModel.pruneTargetText
+            pruneTargetRow.syncFromText()
         }
     }
 
@@ -71,7 +72,7 @@ SettingsPage {
             onEditingFinished: {
                 if (root.onboarding) return
                 if (ApplicationModels.nodeModel && ApplicationModels.nodeModel.shutdownRequested) return
-                root.settingsModel.editPruneTarget(pruneTargetRow.text)
+                root.settingsModel.editPruneTarget(pruneTargetRow.field.text)
             }
         }
     }
