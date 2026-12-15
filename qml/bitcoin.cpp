@@ -68,12 +68,7 @@
 #include <qml/models/sendimportcontroller.h>
 #include <qml/models/preparationoperation.h>
 #include <qml/models/psbtoperation.h>
-#include <qml/models/paymentrequestdeletecontroller.h>
-#include <qml/models/paymentrequestviewcontroller.h>
 #include <qml/models/senddraftcontroller.h>
-#include <qml/models/feebumpcontroller.h>
-#include <qml/models/walletbackupcontroller.h>
-#include <qml/models/walletpasswordcontroller.h>
 #include <qml/models/senddraftinterface.h>
 #include <qml/models/sendoperation.h>
 #include <qml/models/transactionreviewcontroller.h>
@@ -119,6 +114,11 @@
 #ifdef ENABLE_WALLET
 #include <qml/receivetyperegistration.h>
 #include <qml/models/activitydetailmodel.h>
+#include <qml/models/feebumpcontroller.h>
+#include <qml/models/paymentrequestdeletecontroller.h>
+#include <qml/models/paymentrequestviewcontroller.h>
+#include <qml/models/walletbackupcontroller.h>
+#include <qml/models/walletpasswordcontroller.h>
 #include <wallet/wallet.h>
 #include <qml/models/activityfilterproxymodel.h>
 #include <qml/models/activityexportoperation.h>
@@ -1702,7 +1702,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         engine->setUiLanguage(QmlLocaleName(QmlNamesLocale()));
 
         // Retranslate the QML UI immediately when the user picks a new language.
-        QObject::connect(&options_model, &SettingsModel::languageChanged, [&]() {
+        QObject::connect(&options_model, &SettingsModel::languageChanged, engine.get(), [&]() {
             install_language(options_model.language());
             const QString next = QmlLocaleName(QmlNamesLocale());
             if (engine->uiLanguage() == next) engine->retranslate();
@@ -1716,7 +1716,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         desktop_tray_icon_controller.setVisible(
             app_mode.isDesktop() && desktop_window_behavior_model.showTrayIcon());
         QObject::connect(&desktop_tray_icon_controller, &DesktopTrayIconController::supportedChanged,
-            [&desktop_window_behavior_model](bool supported) {
+            &desktop_window_behavior_model, [&desktop_window_behavior_model](bool supported) {
                 if (!supported) desktop_window_behavior_model.setShowTrayIcon(false);
         });
         engine->rootContext()->setContextProperty("desktopWindowBehaviorModel", &desktop_window_behavior_model);

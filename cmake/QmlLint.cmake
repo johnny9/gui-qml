@@ -5,6 +5,9 @@
 if(Qt6_VERSION VERSION_LESS 6.10)
   message(FATAL_ERROR "ENABLE_QML_LINT requires Qt 6.10 or newer")
 endif()
+if(NOT ENABLE_WALLET)
+  message(FATAL_ERROR "ENABLE_QML_LINT requires ENABLE_WALLET=ON")
+endif()
 
 # Extract the actual C++ properties, methods and signals. The foreign type
 # declarations describe the application's imperative registrations without

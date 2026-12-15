@@ -4,7 +4,9 @@
 #include <qml/secretinput.h>
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 #include <qml/offguideleter.h>
+#ifdef ENABLE_WALLET
 #include <qml/walletopening.h>
+#endif
 #include <support/cleanse.h>
 #include <QByteArray>
 #include <limits>

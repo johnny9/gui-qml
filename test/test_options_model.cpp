@@ -297,6 +297,7 @@ private Q_SLOTS:
     void newDataDirPreviewReadsAbsoluteConfig_data();
     void newDataDirPreviewReadsAbsoluteConfig();
     void newDataDirPreviewReadsExternalSettings();
+    void newDataDirPreviewRespectsDisabledConf();
     void existingDataDirDoesNotRequireWritableParent();
     void unreadableDataDirIsNotAccessible();
     void onboardingStorageCheckUsesResolvedDataDir();
@@ -2796,6 +2797,8 @@ void OptionsModelTests::availableLanguagesHaveAppTranslations()
     QVERIFY(QFile::exists(QStringLiteral(":/translations/translation_coverage.json")));
     QVERIFY(model.languageCoverageNote(QString{}).isEmpty());
     QCOMPARE(model.languageCoverageNote(QStringLiteral("de")), QStringLiteral("Partially translated (0%)"));
+    QVERIFY2(model.languageCoverageNote(QStringLiteral("ar")).startsWith(QStringLiteral("Partially translated (")),
+        qPrintable(model.languageCoverageNote(QStringLiteral("ar"))));
 }
 
 void OptionsModelTests::invalidCoreLanguageDoesNotEraseAnIndependentGuiPreference()
@@ -4486,6 +4489,19 @@ void OptionsModelTests::newDataDirPreviewReadsExternalSettings()
     QVERIFY(preview.values.prune);
     QCOMPARE(preview.values.prune_target_mib, int64_t{9999});
     QVERIFY(!QFileInfo::exists(directory.filePath("new-data")));
+}
+void OptionsModelTests::newDataDirPreviewRespectsDisabledConf()
+{
+    SavedGuiDataDirSettings saved_settings;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString new_data_dir{directory.filePath(QStringLiteral("new-data"))};
+    for (const char* flag : {"-noconf", "-conf="}) {
+        const std::vector<std::string> argv{"bitcoinqml", "-regtest", flag};
+        const auto preview = QmlOnboardingSettings::Preview(argv, false, new_data_dir);
+        QVERIFY2(preview.ok, qPrintable(preview.error));
+        QVERIFY(!QFileInfo::exists(new_data_dir));
+    }
 }
 // An existing writable directory needs no new entry in its parent (#883).
 void OptionsModelTests::existingDataDirDoesNotRequireWritableParent()
