@@ -1429,6 +1429,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                 services.cleanup = wallet_cleanup;
                 services.native_cleanup = std::make_shared<execution::SerialQueue>(
                     executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
+                services.io = std::make_shared<execution::SerialQueue>(
+                    executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
                 return services;
             };
             auto wallet_preferences = walletopening::ChainPreferences(*chain);

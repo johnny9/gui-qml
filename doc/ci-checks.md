@@ -23,6 +23,8 @@ This builds the image from `bitcoin/ci/lint_imagefile`, then runs:
   scripted diffs, whitespace, final newlines, Markdown links and release notes.
 - Core's filename/permission and Python type checks against the app, plus shell
   locale and ShellCheck checks when shell scripts are present.
+- The app wallet single-writer static check (`ci/lint/check_wallet_single_writer.py`),
+  which guards `qml/` against off-strand wallet access and regressions.
 
 Use `--scope app` or `--scope core` to select one scope. Set `COMMIT_RANGE` to
 the app commits being reviewed, for example `origin/qt6..HEAD`. The GitHub job

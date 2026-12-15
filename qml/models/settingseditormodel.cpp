@@ -127,7 +127,7 @@ struct SettingsEditorModel::State : std::enable_shared_from_this<State> {
             else if(owner)owner(true);
         };
         const auto rejected=[complete](std::exception_ptr){effectivesettings::Snapshot failed;failed.error=Failure();complete(std::move(failed));};
-        if(!callbacks.read||!submit(callbacks.read,complete,rejected,execution::Queue::Core)){effectivesettings::Snapshot failed;failed.error=Failure();complete(std::move(failed));}
+        if(!callbacks.read||!submit(callbacks.read,complete,rejected,execution::Queue::Node)){effectivesettings::Snapshot failed;failed.error=Failure();complete(std::move(failed));}
         publish();
     }
     void save(std::optional<uint64_t> prompt_id,std::function<void(bool)> owner){
@@ -155,7 +155,7 @@ struct SettingsEditorModel::State : std::enable_shared_from_this<State> {
             if(!self->post([prompt_id,redownload,owner](State& state){state.write(prompt_id,redownload,owner);},rejected))rejected({});
         };
         const auto failed=[done](std::exception_ptr){Check checked;checked.error=Failure();done(std::move(checked));};
-        if(!callbacks.review||!submit([review=callbacks.review,attempt=*attempt]{return review(attempt);},done,failed,execution::Queue::Core)){Check checked;checked.error=Failure();done(std::move(checked));}
+        if(!callbacks.review||!submit([review=callbacks.review,attempt=*attempt]{return review(attempt);},done,failed,execution::Queue::Node)){Check checked;checked.error=Failure();done(std::move(checked));}
     }
     void write(uint64_t prompt_id,bool redownload,std::function<void(bool)> owner){
         if(!session.active()||session.active()->attempt.attempt_id!=prompt_id){publish();owner(false);return;}
@@ -165,7 +165,7 @@ struct SettingsEditorModel::State : std::enable_shared_from_this<State> {
         const auto failed=[written](std::exception_ptr error){Result result;result.outcome=Outcome::Uncertain;result.error=Failure();
             try{std::rethrow_exception(error);}catch(const execution::NotStarted&){result.outcome=Outcome::Rejected;}catch(...){}
             written(std::move(result));};
-        if(!callbacks.write||!submit([write=callbacks.write,accepted]{return write(accepted);},written,failed,execution::Queue::Core)){Result result;result.outcome=Outcome::Rejected;result.error=Failure();written(std::move(result));}
+        if(!callbacks.write||!submit([write=callbacks.write,accepted]{return write(accepted);},written,failed,execution::Queue::Node)){Result result;result.outcome=Outcome::Rejected;result.error=Failure();written(std::move(result));}
     }
     void finish(const settingsedit::Save& attempt,Result result,bool query,std::function<void(bool)> owner={}){
         if(shared_state->disposed.load())dispose();

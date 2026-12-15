@@ -531,7 +531,7 @@ void WalletModel::initializeOpening(SharedWallet wallet)
             QMetaObject::invokeMethod(bridge.get(), [observer] { if (observer) observer->publishOpening(); }, Qt::QueuedConnection);
         }, std::move(wallet.preferences), std::chrono::steady_clock::now, m_closed.shared(), std::move(wallet.native_events),
         walletopening::Session::Queues{m_services.cleanup, m_services.shutdown, m_services.core, m_services.outcomes,
-                                       m_services.native_cleanup});
+                                       m_services.native_cleanup, m_services.io});
     const QPointer<WalletModel> approval_observer{this};
     const auto approval_post = guithread::ReliablePost(m_fee_read_services.post);
     const auto approval_gate = m_approval_running;
@@ -676,12 +676,21 @@ void WalletModel::initializeBackend()
     m_notification_bridge = guithread::MakeGuiObject();
     m_native_drain = std::make_shared<NativeDrain>();
     if (!m_services.shutdown) {
-        m_services.shutdown = [core = m_services.core, outcomes = m_services.outcomes](auto done) {
-            core->close();
-            core->whenDrained([outcomes, done = std::move(done)]() mutable {
+        m_services.shutdown = [core = m_services.core, outcomes = m_services.outcomes, io = m_services.io](auto done) {
+            auto close_outcomes = [outcomes, done = std::move(done)]() mutable {
                 outcomes->close();
                 outcomes->whenDrained(std::move(done));
-            });
+            };
+            if (io && io != outcomes) {
+                io->close();
+                io->whenDrained([core, close_outcomes = std::move(close_outcomes)]() mutable {
+                    core->close();
+                    core->whenDrained(std::move(close_outcomes));
+                });
+            } else {
+                core->close();
+                core->whenDrained(std::move(close_outcomes));
+            }
         };
     }
     assert(m_services.shutdown);
@@ -2838,7 +2847,7 @@ std::shared_ptr<FileExportRequest> WalletModel::preparePsbtFileExport(
     const QPointer<WalletModel> observer{this};
     const auto opening = m_opening;
     auto services = m_backup_services;
-    services.utility = opening ? opening->utilityQueue() : m_psbt_fee_services.utility;
+    services.utility = opening ? opening->ioQueue() : (m_services.io ? m_services.io : m_psbt_fee_services.utility);
     services.post = guithread::ReliablePost(m_fee_read_services.post);
     services.available = [has_opening = bool(opening), weak = std::weak_ptr<walletopening::Session>{opening}] {
         if (!has_opening) return true;
@@ -2851,7 +2860,7 @@ std::shared_ptr<FileExportRequest> WalletModel::preparePsbtFileExport(
             const auto session = weak.lock();
             const auto action = action_slot->get();
             if (!session || !action) return execution::SubmitResult{execution::Rejection::Closed};
-            return session->planAction(action, [work = std::move(work)] { work({}); });
+            return session->planIo(action, [work = std::move(work)] { work({}); });
         };
     }
     const auto previous_outcome = std::move(services.outcome);
@@ -3166,8 +3175,8 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
         const bool read_only = kind == PsbtActionKind::Import || kind == PsbtActionKind::Recheck;
         const auto action = read_only ? nullptr : opening->startAction();
         if (!owns_pending()) { rejected({}); return id; }
-        if (kind == PsbtActionKind::Import && m_services.outcomes) {
-            submit_result = operation->startWith([opening, utility = m_services.outcomes, load, work](auto done, auto failed) {
+        if (const auto import_queue = opening->ioQueue(); kind == PsbtActionKind::Import && import_queue) {
+            submit_result = operation->startWith([opening, utility = import_queue, load, work](auto done, auto failed) {
                 const bool accepted = utility->post([opening, load, work, done, failed] {
                     try {
                         if (!opening->updatesOpen()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
@@ -3197,7 +3206,7 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
             return opening->perform(action, [work](interfaces::Wallet& wallet) { return work(&wallet); }, std::move(done), std::move(failed));
         });
     } else if (detached_cleanup) {
-        const auto queue = kind == PsbtActionKind::Import ? utility : core;
+        const auto queue = kind == PsbtActionKind::Import ? (m_services.io ? m_services.io : utility) : core;
         submit_result = operation->startWith([queue, utility, work](auto done, auto failed) {
             auto task = execution::MakeTask([work] { return work(nullptr); }, std::move(done), std::move(failed));
             const bool accepted = queue->post([queue, utility, task = std::move(task)] {

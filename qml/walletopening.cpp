@@ -101,12 +101,13 @@ Session::Session(std::shared_ptr<std::atomic_bool> closed, Notify notify, Prefer
                  std::shared_ptr<std::atomic_bool> shutdown_gate, NativeEvents native_events, Queues queues)
     : m_closed(std::move(closed)), m_shutdown_gate(std::move(shutdown_gate)), m_notify(std::move(notify)), m_preferences(std::move(preferences)), m_clock(std::move(clock)), m_native_events(std::move(native_events)),
       m_cleanup_queue(std::move(queues.cleanup)), m_core_queue(std::move(queues.core)), m_outcomes(std::move(queues.outcomes)),
+      m_io_queue(queues.io ? queues.io : m_outcomes),
       m_snapshot_deleter(std::make_shared<execution::OffGuiDeleter>(m_cleanup_queue)),
       m_native_deleter(std::make_shared<execution::OffGuiDeleter>(queues.native_cleanup ? queues.native_cleanup : m_cleanup_queue)),
       m_outcome_delivery(std::make_shared<execution::OutcomeQueue>(m_outcomes)),
       m_stop_work(std::move(queues.stop_work))
 {
-    assert(m_cleanup_queue && m_core_queue && m_outcomes && m_stop_work);
+    assert(m_cleanup_queue && m_core_queue && m_outcomes && m_io_queue && m_stop_work);
 }
 
 Session::Start Session::start(const std::shared_ptr<interfaces::Wallet>& wallet)
@@ -148,7 +149,8 @@ void Session::cleanupUnclaimed(Source& source, std::unique_ptr<interfaces::Handl
         }
     };
     const auto make = [] { return std::make_unique<UnclaimedWallet>(); };
-    const auto unused = walletopening::DeleteOffGui<UnclaimedWallet>(shared_from_this(), make);
+    const auto unused = execution::DeleteOffGui<UnclaimedWallet>(
+        [this](std::function<void()> on_delete) { return holdDeletionOn(m_native_deleter, std::move(on_delete)); }, make);
     if (!unused) std::terminate();
     unused->source = std::move(source);
     unused->handler = std::move(unload_handler);
@@ -298,20 +300,26 @@ execution::SubmitResult Session::cleanupValues(std::function<void()> work)
     return PostUtility(*m_outcomes, std::move(work));
 }
 
-std::shared_ptr<void> Session::holdDeletion(std::function<void()> on_delete)
+std::shared_ptr<void> Session::holdDeletionOn(const std::shared_ptr<execution::OffGuiDeleter>& deleter,
+                                              std::function<void()> on_delete)
 {
     // A rejected callback can release an action and reenter releaseWork().
     // Keep its captures alive until the start lock has been released.
     auto dispose = std::make_shared<Notify>(std::move(on_delete));
     std::lock_guard lock{m_mutex};
     if (m_stop_requested) return {};
-    auto held = m_snapshot_deleter->hold([self = shared_from_this(), dispose] {
+    auto held = deleter->hold([self = shared_from_this(), dispose] {
         try { (*dispose)(); } catch (...) {}
         *dispose = {};
         self->releaseWork();
     });
     if (held) ++m_work_references;
     return held;
+}
+
+std::shared_ptr<void> Session::holdDeletion(std::function<void()> on_delete)
+{
+    return holdDeletionOn(m_snapshot_deleter, std::move(on_delete));
 }
 
 uint64_t Session::transactionRevision() const
@@ -395,6 +403,14 @@ execution::SubmitResult Session::planAction(const std::shared_ptr<const Action>&
     if (!action || action->m_identity != m_identity) return {execution::Rejection::Invalid};
     auto run = [action, work = std::move(work)] { work(); };
     return PostUtility(*m_outcomes, std::move(run));
+}
+
+execution::SubmitResult Session::planIo(const std::shared_ptr<const Action>& action,
+                                        std::function<void()> work)
+{
+    if (!action || action->m_identity != m_identity) return {execution::Rejection::Invalid};
+    auto run = [action, work = std::move(work)] { work(); };
+    return PostUtility(*m_io_queue, std::move(run));
 }
 
 void Session::onTransactions(Transactions consumer)

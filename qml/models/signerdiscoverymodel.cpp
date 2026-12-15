@@ -117,7 +117,7 @@ bool SignerDiscoveryModel::apply()
         [observer, drain, post = m_services.configuration_post] { post([observer] { if (observer) observer->saved(); }); });
     const auto effect = [save = m_services.callbacks.save, command = m_edited, drain] { return save(command); };
     const auto started = m_save->startWith([&](auto done, auto failed) {
-        return m_configuration_submit(execution::MakeTask(effect, std::move(done), std::move(failed)), execution::Queue::Core);
+        return m_configuration_submit(execution::MakeTask(effect, std::move(done), std::move(failed)), execution::Queue::Node);
     });
     if (!started) { m_saving = false; m_fresh = m_read_fresh; m_save.reset(); reject(QStringLiteral("apply"), {SignerDiscoveryError::Rejected, tr("The signer setting could not be changed. Try again.")}); }
     if (observer && !m_closed) Q_EMIT changed();

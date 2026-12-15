@@ -309,7 +309,7 @@ void NodeModel::close()
 {
     const QPointer<NodeModel> observer{this};
     if(std::exchange(m_closed,true))return;
-    // A native question can hold the Core worker needed by an accepted
+    // A native question can hold the Node worker needed by an accepted
     // settings write. Release the waiting producer before pre-interrupt drain.
     if (m_prompt_service) m_prompt_service->close();
     if(m_status_query)m_status_query->close();

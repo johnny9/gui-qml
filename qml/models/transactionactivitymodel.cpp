@@ -381,7 +381,7 @@ activityexport::Files TransactionActivityModel::activityFiles() const
     auto files = activityexport::LocalFiles(m_export_installs);
     const std::weak_ptr<walletopening::Session> opening = m_opening;
     files.available = [opening] { const auto session = opening.lock(); return session && session->available(); };
-    if (m_opening) files.utility = m_opening->utilityQueue();
+    if (m_opening) files.utility = m_opening->ioQueue();
     if (files.utility) {
         files.off_gui_delete = [opening](auto cleanup) -> std::shared_ptr<void> {
             const auto session = opening.lock();

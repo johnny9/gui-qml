@@ -23,6 +23,8 @@ inline WalletModel::Services WalletServices(execution::Executor& executor)
     services.cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
     services.native_cleanup = std::make_shared<execution::SerialQueue>(
         executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
+    services.io = std::make_shared<execution::SerialQueue>(
+        executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
     return services;
 }
 
@@ -50,13 +52,22 @@ struct DetachedWalletOwner {
     {
         auto services = WalletServices(owned.executor);
         detached_deleter = std::make_shared<execution::OffGuiDeleter>(services.cleanup);
-        services.shutdown = [core = services.core, outcomes = services.outcomes, deleter = detached_deleter](auto done) {
-            deleter->close([core, outcomes, done = std::move(done)]() mutable {
-                core->close();
-                core->whenDrained([outcomes, done = std::move(done)]() mutable {
+        services.shutdown = [core = services.core, outcomes = services.outcomes, io = services.io, deleter = detached_deleter](auto done) {
+            deleter->close([core, outcomes, io, done = std::move(done)]() mutable {
+                auto close_outcomes = [outcomes, done = std::move(done)]() mutable {
                     outcomes->close();
                     outcomes->whenDrained(std::move(done));
-                });
+                };
+                if (io && io != outcomes) {
+                    io->close();
+                    io->whenDrained([core, close_outcomes = std::move(close_outcomes)]() mutable {
+                        core->close();
+                        core->whenDrained(std::move(close_outcomes));
+                    });
+                } else {
+                    core->close();
+                    core->whenDrained(std::move(close_outcomes));
+                }
             });
         };
         return services;

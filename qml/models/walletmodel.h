@@ -209,6 +209,7 @@ public:
         std::shared_ptr<execution::SerialQueue> core{};
         std::shared_ptr<execution::SerialQueue> outcomes{};
         std::shared_ptr<execution::SerialQueue> native_cleanup{};
+        std::shared_ptr<execution::SerialQueue> io{};
     };
     struct SharedWallet {
         walletopening::Source wallet;

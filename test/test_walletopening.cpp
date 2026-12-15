@@ -30,7 +30,9 @@
 #include <limits>
 #include <array>
 #include <barrier>
+#include <condition_variable>
 #include <deque>
+#include <mutex>
 #include <thread>
 
 namespace {
@@ -761,6 +763,188 @@ private Q_SLOTS:
 
         a_release->release();
         QTRY_VERIFY(a_drained.load());
+        executor.stopAndJoin();
+    }
+
+    void unclaimedWalletCleanupRunsOnNativeCleanupWithoutBlockingControl()
+    {
+        struct Gate {
+            std::mutex mutex;
+            std::condition_variable cv;
+            bool entered{false};
+            bool released{false};
+            std::thread::id thread_id{};
+            void enterAndWait()
+            {
+                std::unique_lock lock{mutex};
+                entered = true;
+                thread_id = std::this_thread::get_id();
+                cv.notify_all();
+                cv.wait(lock, [this] { return released; });
+            }
+            void release()
+            {
+                std::lock_guard lock{mutex};
+                released = true;
+                cv.notify_all();
+            }
+            bool waitEntered()
+            {
+                std::unique_lock lock{mutex};
+                return cv.wait_for(lock, std::chrono::seconds{5}, [this] { return entered; });
+            }
+            std::thread::id threadId()
+            {
+                std::lock_guard lock{mutex};
+                return thread_id;
+            }
+        };
+
+        execution::Executor executor{execution::Executor::Config{}};
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
+        const auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto native_cleanup = std::make_shared<execution::SerialQueue>(
+            executor.makeQueue(Queue::Utility, execution::UtilityWorker::Cleanup));
+        auto session = std::make_shared<walletopening::Session>(
+            std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
+            std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
+            walletopening::Session::Queues{outcomes, [core, outcomes](auto done) {
+                core->close();
+                core->whenDrained([outcomes, done = std::move(done)]() mutable {
+                    outcomes->close();
+                    outcomes->whenDrained(std::move(done));
+                });
+            }, core, outcomes, native_cleanup});
+
+        const auto gate = std::make_shared<Gate>();
+        const auto unblock = qScopeGuard([gate] { gate->release(); });
+        walletopening::Source unclaimed{std::unique_ptr<interfaces::Wallet>{std::make_unique<StubWallet>()}};
+        auto unload_handler = interfaces::MakeCleanupHandler([gate] { gate->enterAndWait(); });
+        session->cleanupUnclaimed(unclaimed, unload_handler);
+        QVERIFY(gate->waitEntered());
+
+        // Control and Priority must remain responsive while UnclaimedWallet's
+        // handler->disconnect() is blocked on UtilityWorker::Cleanup.
+        auto control = executor.makeQueue(Queue::Utility, execution::UtilityWorker::Control);
+        std::atomic_bool control_ran{false};
+        std::mutex tid_mutex;
+        std::thread::id control_tid{};
+        QVERIFY(control.post([&] {
+            {
+                std::lock_guard lock{tid_mutex};
+                control_tid = std::this_thread::get_id();
+            }
+            control_ran.store(true);
+        }));
+        QTRY_VERIFY(control_ran.load());
+        {
+            std::lock_guard lock{tid_mutex};
+            QVERIFY(gate->threadId() != control_tid);
+        }
+
+        std::atomic_bool stopped{false};
+        session->stop(false, [&] { stopped.store(true); });
+        QVERIFY(!stopped.load());
+        gate->release();
+        QTRY_VERIFY(stopped.load());
+        executor.stopAndJoin();
+    }
+
+    void walletIoWorkRunsOnIoLaneWithoutBlockingControlOrOutcomes()
+    {
+        struct Gate {
+            std::mutex mutex;
+            std::condition_variable cv;
+            bool entered{false};
+            bool released{false};
+            std::thread::id thread_id{};
+            void enterAndWait()
+            {
+                std::unique_lock lock{mutex};
+                entered = true;
+                thread_id = std::this_thread::get_id();
+                cv.notify_all();
+                cv.wait(lock, [this] { return released; });
+            }
+            void release()
+            {
+                std::lock_guard lock{mutex};
+                released = true;
+                cv.notify_all();
+            }
+            bool waitEntered()
+            {
+                std::unique_lock lock{mutex};
+                return cv.wait_for(lock, std::chrono::seconds{5}, [this] { return entered; });
+            }
+            std::thread::id threadId()
+            {
+                std::lock_guard lock{mutex};
+                return thread_id;
+            }
+        };
+
+        execution::Executor executor{execution::Executor::Config{}};
+        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
+        const auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto native_cleanup = std::make_shared<execution::SerialQueue>(
+            executor.makeQueue(Queue::Utility, execution::UtilityWorker::Cleanup));
+        const auto io = std::make_shared<execution::SerialQueue>(
+            executor.makeQueue(Queue::Utility, execution::UtilityWorker::IO));
+        auto session = std::make_shared<walletopening::Session>(
+            std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
+            std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
+            walletopening::Session::Queues{outcomes, [core, outcomes, io](auto done) {
+                io->close();
+                io->whenDrained([core, outcomes, done = std::move(done)]() mutable {
+                    core->close();
+                    core->whenDrained([outcomes, done = std::move(done)]() mutable {
+                        outcomes->close();
+                        outcomes->whenDrained(std::move(done));
+                    });
+                });
+            }, core, outcomes, native_cleanup, io});
+        QVERIFY(session->ioQueue() == io);
+        QVERIFY(session->ioQueue() != session->utilityQueue());
+
+        walletopening::Source source{std::unique_ptr<interfaces::Wallet>{std::make_unique<StubWallet>()}};
+        std::unique_ptr<interfaces::Handler> handler;
+        auto started = session->start(source, handler);
+        QVERIFY(started.submitted);
+        started.borrower.reset();
+
+        const auto gate = std::make_shared<Gate>();
+        const auto unblock = qScopeGuard([gate] { gate->release(); });
+        auto action = session->startAction();
+        QVERIFY(action);
+        QVERIFY(session->planIo(action, [gate] { gate->enterAndWait(); }));
+        action.reset();
+        QVERIFY(gate->waitEntered());
+
+        // While blocking file/QR I/O is held on UtilityWorker::IO, both
+        // control work and Session::read() outcome delivery finish immediately.
+        std::atomic_bool read_done{false};
+        std::mutex tid_mutex;
+        std::thread::id outcome_tid{};
+        QVERIFY(session->read([](interfaces::Wallet& wallet) { return wallet.getWalletName(); },
+            [&](std::string) {
+                {
+                    std::lock_guard lock{tid_mutex};
+                    outcome_tid = std::this_thread::get_id();
+                }
+                read_done.store(true);
+            }));
+        QTRY_VERIFY(read_done.load());
+        {
+            std::lock_guard lock{tid_mutex};
+            QVERIFY(gate->threadId() != outcome_tid);
+        }
+
+        std::atomic_bool stopped{false};
+        session->stop(false, [&] { stopped.store(true); });
+        QVERIFY(!stopped.load());
+        gate->release();
+        QTRY_VERIFY(stopped.load());
         executor.stopAndJoin();
     }
 

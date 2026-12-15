@@ -19,6 +19,7 @@
 
 #include <stdexcept>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <iterator>
 #include <deque>
@@ -36,6 +37,12 @@ struct Probe {
     std::vector<std::optional<Queue>> registrations, captures, disconnects, unload_subscriptions, unload_disconnects;
     std::function<void()> during_name;
     std::vector<size_t> destroyed_before_disconnect;
+
+    std::optional<Queue> swapQueueKind(std::optional<Queue> next)
+    {
+        std::lock_guard lock{mutex};
+        return std::exchange(queue_kind, next);
+    }
 };
 
 class TrackedWallet final : public StubWallet
@@ -75,7 +82,10 @@ struct Fixture {
     explicit Fixture(std::function<uint64_t()> incoming_stamp = {})
     {
         const auto capture = [this] {
-            probe->captures.push_back(probe->queue_kind);
+            {
+                std::lock_guard lock{probe->mutex};
+                probe->captures.push_back(probe->queue_kind);
+            }
             if (capture_failure) throw std::runtime_error("synthetic capture failure");
             if (during_capture) during_capture();
             std::vector<std::unique_ptr<interfaces::Wallet>> wallets;
@@ -86,11 +96,15 @@ struct Fixture {
         };
         owner = std::make_shared<walletlifecycle::LoadSubscription>(&executor,
             [this](walletlifecycle::LoadSubscription::Callback fn) {
-                probe->registrations.push_back(probe->queue_kind);
+                {
+                    std::lock_guard lock{probe->mutex};
+                    probe->registrations.push_back(probe->queue_kind);
+                }
                 callback = std::move(fn);
                 if (during_registration) during_registration();
                 if (registration_missing) return std::unique_ptr<interfaces::Handler>{};
                 return interfaces::MakeCleanupHandler([this] {
+                    std::lock_guard lock{probe->mutex};
                     probe->disconnects.push_back(probe->queue_kind);
                     probe->destroyed_before_disconnect.push_back(probe->destroyed.size());
                 });
@@ -122,8 +136,8 @@ struct Fixture {
             trace.push_back("run:" + util::ToString(turn.id));
             work = std::move(turn.work);
         }
-        const auto previous = std::exchange(probe->queue_kind, queue_kind);
-        const auto restore = qScopeGuard([&] { probe->queue_kind = previous; });
+        const auto previous = probe->swapQueueKind(queue_kind);
+        const auto restore = qScopeGuard([&] { probe->swapQueueKind(previous); });
         auto& before_work = queue_kind == Queue::Core ? before_core : before_utility;
         if (before_work) std::exchange(before_work, {})();
         work();
@@ -151,9 +165,9 @@ struct Fixture {
     }
     void notify(const std::string& name)
     {
-        const auto previous = std::exchange(probe->queue_kind, Queue::Core);
+        const auto previous = probe->swapQueueKind(Queue::Core);
+        const auto restore = qScopeGuard([&] { probe->swapQueueKind(previous); });
         callback(wallet(name));
-        probe->queue_kind = previous;
     }
     int count(UpdateKind kind) const
     {
@@ -1389,6 +1403,86 @@ private Q_SLOTS:
         QCOMPARE(f.count(UpdateKind::Changed), 0);
         QCOMPARE(f.probe->destroyed.back().second, std::optional<Queue>{Queue::Core});
         QVERIFY(f.quiescent());
+    }
+    void blockedLoadSubscriptionCleanupDoesNotBlockControl()
+    {
+        struct Gate {
+            std::mutex mutex;
+            std::condition_variable cv;
+            bool entered{false};
+            bool released{false};
+            std::thread::id thread_id{};
+            void enterAndWait()
+            {
+                std::unique_lock lock{mutex};
+                entered = true;
+                thread_id = std::this_thread::get_id();
+                cv.notify_all();
+                cv.wait(lock, [this] { return released; });
+            }
+            void release()
+            {
+                std::lock_guard lock{mutex};
+                released = true;
+                cv.notify_all();
+            }
+            bool waitEntered()
+            {
+                std::unique_lock lock{mutex};
+                return cv.wait_for(lock, std::chrono::seconds{5}, [this] { return entered; });
+            }
+            std::thread::id threadId()
+            {
+                std::lock_guard lock{mutex};
+                return thread_id;
+            }
+        };
+
+        execution::Executor executor{execution::Executor::Config{}};
+        const auto gate = std::make_shared<Gate>();
+        const auto unblock = qScopeGuard([gate] { gate->release(); });
+        std::atomic_bool ready{false};
+        std::atomic_bool closed{false};
+        auto subscription = std::make_shared<walletlifecycle::LoadSubscription>(
+            &executor,
+            [gate](walletlifecycle::LoadSubscription::Callback) {
+                return interfaces::MakeCleanupHandler([gate] { gate->enterAndWait(); });
+            },
+            [] { return std::vector<std::unique_ptr<interfaces::Wallet>>{}; },
+            [&](walletlifecycle::Update update) {
+                if (update.kind == UpdateKind::Ready) ready.store(true);
+            });
+        QVERIFY(subscription->start());
+        QTRY_VERIFY(ready.load());
+
+        subscription->dispose();
+        subscription->whenClosed([&] { closed.store(true); });
+        QVERIFY(gate->waitEntered());
+        QVERIFY(!closed.load());
+
+        // Control must stay responsive while LoadSubscription::cleanup() is
+        // blocked disconnecting the load handler on UtilityWorker::Cleanup.
+        auto control = executor.makeQueue(Queue::Utility, execution::UtilityWorker::Control);
+        std::atomic_bool control_ran{false};
+        std::mutex tid_mutex;
+        std::thread::id control_tid{};
+        QVERIFY(control.post([&] {
+            {
+                std::lock_guard lock{tid_mutex};
+                control_tid = std::this_thread::get_id();
+            }
+            control_ran.store(true);
+        }));
+        QTRY_VERIFY(control_ran.load());
+        {
+            std::lock_guard lock{tid_mutex};
+            QVERIFY(gate->threadId() != control_tid);
+        }
+
+        gate->release();
+        QTRY_VERIFY(closed.load());
+        subscription.reset();
+        executor.stopAndJoin();
     }
 };
 

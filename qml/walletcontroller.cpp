@@ -680,7 +680,8 @@ WalletController::WalletController(interfaces::Node& node, walletopening::Sessio
     host->contextChanged = [this] { updateNotificationContext(); };
     WalletNamesController::Services names;
     auto& executor = *m_services.executor;
-    auto off_gui_delete = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+    auto off_gui_delete = std::make_shared<execution::SerialQueue>(
+        executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
     names.utility = std::make_shared<execution::SerialQueue>(
         executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
     names.outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));

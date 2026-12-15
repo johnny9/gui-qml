@@ -147,6 +147,8 @@ public:
         std::shared_ptr<execution::SerialQueue> outcomes;
         // Releases the native wallet, which can wait for Core. Defaults to cleanup.
         std::shared_ptr<execution::SerialQueue> native_cleanup{};
+        // Blocking wallet-scoped file I/O and QR exports. Defaults to outcomes.
+        std::shared_ptr<execution::SerialQueue> io{};
     };
     Session(std::shared_ptr<std::atomic_bool> closed, Notify notify, Preferences preferences, Clock clock,
             std::shared_ptr<std::atomic_bool> shutdown_gate, NativeEvents native_events, Queues queues);
@@ -180,6 +182,7 @@ public:
     Opening identity() const { return m_identity; }
     std::shared_ptr<execution::SerialQueue> coreQueue() const { return m_core_queue; }
     std::shared_ptr<execution::SerialQueue> utilityQueue() const { return m_outcomes; }
+    std::shared_ptr<execution::SerialQueue> ioQueue() const { return m_io_queue; }
     std::shared_ptr<execution::SerialQueue> cleanupQueue() const { return m_cleanup_queue; }
     std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> statusPost(
         execution::Queue queue_kind = execution::Queue::Core);
@@ -224,6 +227,8 @@ public:
     std::function<bool()> statusGuard() const;
     execution::SubmitResult planAction(const std::shared_ptr<const Action>& action,
                                     std::function<void()> work);
+    execution::SubmitResult planIo(const std::shared_ptr<const Action>& action,
+                                   std::function<void()> work);
     using Transactions = std::function<void(uint64_t, std::map<Txid, ChangeType>, bool)>;
     // Install the opening's backend result consumer, not a GUI subscription.
     // Its callback is invoked on Domain; it must retain only a weak owner.
@@ -289,6 +294,8 @@ private:
     void publish(Update update);
     void publishState();
     void releaseWork();
+    std::shared_ptr<void> holdDeletionOn(const std::shared_ptr<execution::OffGuiDeleter>& deleter,
+                                         std::function<void()> on_delete);
     void drainWork(std::function<void(Notify)> stop_work);
     bool cleanup(Resources& resources);
     void completeStop(bool failed);
@@ -302,7 +309,7 @@ private:
     const Preferences m_preferences;
     const Clock m_clock;
     const NativeEvents m_native_events;
-    const std::shared_ptr<execution::SerialQueue> m_cleanup_queue, m_core_queue, m_outcomes;
+    const std::shared_ptr<execution::SerialQueue> m_cleanup_queue, m_core_queue, m_outcomes, m_io_queue;
     const std::shared_ptr<execution::OffGuiDeleter> m_snapshot_deleter, m_native_deleter;
     const std::shared_ptr<execution::OutcomeQueue> m_outcome_delivery;
     const std::shared_ptr<ChangeCounter> m_source_epoch{std::make_shared<ChangeCounter>()};

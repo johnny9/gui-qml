@@ -616,7 +616,7 @@ void SettingsModel::runCommand(std::function<QString(interfaces::Node&, ArgsMana
         if(!observer||observer->m_stopping)return;
         if(--observer->m_pending_commands==0)observer->setPending(false);
         if(observer&&!observer->m_stopping&&!status_check&&revision==observer->m_command_revision)Q_EMIT observer->settingsOperationChanged();
-    },execution::Queue::Core);
+    },execution::Queue::Node);
     if(!started)write_status->store(SettingsFailed);
     if(!observer||m_stopping)return;
     if(clear_error)Q_EMIT settingsErrorChanged();
@@ -975,7 +975,7 @@ void SettingsModel::startSignerValidation()
         m_signer_validation_error = tr("Unable to validate the signer path.");
         m_signer_validation_pending = false;
         Q_EMIT signerPathValidationChanged();
-    },execution::Queue::Core);
+    },execution::Queue::Node);
 }
 
 QString SettingsModel::getDefaultDataDirString()

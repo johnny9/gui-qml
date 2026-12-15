@@ -87,6 +87,8 @@ struct DrainingControllerOwner {
             wallet.cleanup = cleanup_queue;
             wallet.native_cleanup = std::make_shared<execution::SerialQueue>(
                 executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
+            wallet.io = std::make_shared<execution::SerialQueue>(
+                executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
             return wallet;
         };
         return services;
@@ -503,6 +505,10 @@ WalletController::Services CatalogServices(execution::Executor& executor)
         wallet.core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
         wallet.outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
         wallet.cleanup = cleanup_queue;
+        wallet.native_cleanup = std::make_shared<execution::SerialQueue>(
+            executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
+        wallet.io = std::make_shared<execution::SerialQueue>(
+            executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
         return wallet;
     };
     return services;
@@ -679,6 +685,7 @@ private Q_SLOTS:
     void openingWalletBProceedsWhileWalletARestoreIsHeld();
     void nodeQueriesAndWalletBOpenProceedWhileWatchOnlyImportRescans();
     void cancellingWatchOnlyImportAbortsRescanCooperativelyOnOwningStrand();
+    void walletManagerCleanupAndWalletIoDoNotBlockControl();
     void creationEditorOwnsTheOriginalSubmission_data();
     void creationEditorOwnsTheOriginalSubmission();
     void canonicalCatalogIdentityPreservesTheExactNativeRpcNamespace();
@@ -1963,6 +1970,114 @@ void WalletQmlControllerTests::cancellingWatchOnlyImportAbortsRescanCooperativel
     QVERIFY(!controller.walletForName("cancel-watch"));
 }
 
+void WalletQmlControllerTests::walletManagerCleanupAndWalletIoDoNotBlockControl()
+{
+    QTemporaryDir wallets;
+    QVERIFY(wallets.isValid());
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    FakeWallet::State open_state;
+    loader.wallet_dir = wallets.path().toStdString();
+    loader.wallet_dir_entries = {{"io-wallet", "sqlite"}};
+    ConfigureExpectedControllerInitialization(node, loader);
+
+    DrainingWalletController controller{node};
+    controller.initialize();
+    QTRY_VERIFY(controller.initialized());
+
+    // 1. Open a wallet and verify its blocking file-I/O lane is separate from
+    //    control/outcomes so held I/O does not block control or read outcomes.
+    loader.load_wallet_fn = [&](const std::string& name, std::vector<bilingual_str>&)
+        -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        loader.captured_load_wallet_fn(std::make_unique<FakeWallet>(name, &open_state));
+        return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, &open_state)};
+    };
+    controller.setSelectedWallet("io-wallet", "sqlite");
+    QTRY_VERIFY_WITH_TIMEOUT(controller.walletForName("io-wallet") &&
+                             controller.walletForName("io-wallet")->capabilitiesKnown(), 5000);
+    auto* wallet_model = controller.walletForName("io-wallet");
+    QVERIFY(wallet_model && wallet_model->opening());
+    const auto opening = wallet_model->opening();
+    QVERIFY(opening->ioQueue());
+    QVERIFY(opening->ioQueue() != opening->utilityQueue());
+
+    struct Gate {
+        std::atomic_bool entered{false};
+        std::latch release{1};
+        std::atomic_bool released{false};
+        std::atomic<std::thread::id> thread_id{};
+    };
+    const auto io_gate = std::make_shared<Gate>();
+    const auto unblock_io = qScopeGuard([io_gate] {
+        if (!io_gate->released.exchange(true)) io_gate->release.count_down();
+    });
+    QVERIFY(opening->ioQueue()->post([io_gate] {
+        io_gate->thread_id.store(std::this_thread::get_id());
+        io_gate->entered.store(true);
+        io_gate->release.wait();
+    }));
+    QTRY_VERIFY_WITH_TIMEOUT(io_gate->entered.load(), 5000);
+
+    auto control = controller.executor().makeQueue(execution::Queue::Utility, execution::UtilityWorker::Control);
+    std::atomic_bool control_done{false};
+    std::atomic<std::thread::id> control_thread{};
+    QVERIFY(control.post([&] {
+        control_thread.store(std::this_thread::get_id());
+        control_done.store(true);
+    }));
+    QTRY_VERIFY_WITH_TIMEOUT(control_done.load(), 5000);
+    QVERIFY(io_gate->thread_id.load() != control_thread.load());
+
+    if (!io_gate->released.exchange(true)) io_gate->release.count_down();
+
+    // 2. A blocked WalletManager off-GUI native cleanup (e.g. a deferred
+    //    ObservedLoad whose handler->disconnect() blocks) runs on
+    //    UtilityWorker::Cleanup and must not block control.
+    struct BlockingDisconnectWallet final : FakeWallet {
+        std::shared_ptr<Gate> gate;
+        BlockingDisconnectWallet(std::string name, State* state, std::shared_ptr<Gate> g)
+            : FakeWallet(std::move(name), state), gate(std::move(g)) {}
+        std::unique_ptr<interfaces::Handler> handleUnload(UnloadFn) override
+        {
+            return interfaces::MakeCleanupHandler([g = gate] {
+                g->thread_id.store(std::this_thread::get_id());
+                g->entered.store(true);
+                g->release.wait();
+            });
+        }
+    };
+    const auto cleanup_gate = std::make_shared<Gate>();
+    const auto unblock_cleanup = qScopeGuard([cleanup_gate] {
+        if (!cleanup_gate->released.exchange(true)) cleanup_gate->release.count_down();
+    });
+    FakeWallet::State failed_state;
+    loader.create_wallet_fn = [&, cleanup_gate](const std::string& name, const SecureString&, uint64_t,
+                                                std::vector<bilingual_str>&)
+        -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        // Trigger a deferred LoadSubscription observation during creation, then
+        // fail creation so WalletManager::finishCreation() drops the retained
+        // ObservedLoad on its off_gui_delete queue (UtilityWorker::Cleanup).
+        loader.captured_load_wallet_fn(std::make_unique<BlockingDisconnectWallet>(name, &failed_state, cleanup_gate));
+        return util::Error{Untranslated("synthetic create failure")};
+    };
+    auto* failed_create = controller.creation()->create(WalletCreationModel::Software, QStringLiteral("cleanup-watch"), {});
+    QVERIFY(failed_create && failed_create->accepted());
+
+    QTRY_VERIFY_WITH_TIMEOUT(cleanup_gate->entered.load(), 5000);
+    std::atomic_bool control_during_cleanup{false};
+    std::atomic<std::thread::id> control_during_cleanup_thread{};
+    QVERIFY(control.post([&] {
+        control_during_cleanup_thread.store(std::this_thread::get_id());
+        control_during_cleanup.store(true);
+    }));
+    QTRY_VERIFY_WITH_TIMEOUT(control_during_cleanup.load(), 5000);
+    QVERIFY(cleanup_gate->thread_id.load() != control_during_cleanup_thread.load());
+
+    if (!cleanup_gate->released.exchange(true)) cleanup_gate->release.count_down();
+    QTRY_VERIFY_WITH_TIMEOUT(failed_create->terminal() && !controller.walletLoadInProgress(), 5000);
+}
+
 void WalletQmlControllerTests::creationEditorOwnsTheOriginalSubmission_data()
 {
     QTest::addColumn<int>("kind"); QTest::addColumn<bool>("discard_editor");
@@ -3055,6 +3170,8 @@ void WalletQmlControllerTests::standaloneControllerSharesCoreAndJoinsAfterWallet
             wallet.cleanup = cleanup_queue;
             wallet.native_cleanup = std::make_shared<execution::SerialQueue>(
                 owned.executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
+            wallet.io = std::make_shared<execution::SerialQueue>(
+                owned.executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
             return wallet;
         };
         WalletController controller{node, std::move(services)};
@@ -5442,7 +5559,12 @@ void WalletQmlControllerTests::walletCreationRetiresCredentialsAndAClosedResultO
     auto services = controller.creation()->creationServices();
     services.operation.native.off_gui_delete = [probe, hold = services.operation.native.off_gui_delete](auto cleanup) {
         auto reservation = hold([probe, cleanup = std::move(cleanup)] {
-            if (QThread::currentThread() != probe->utility_thread.load()) probe->wrong_cleanup_thread = true;
+            // Native wallet and secret teardown runs on UtilityWorker::Cleanup,
+            // never on the GUI thread or the dedicated control thread.
+            if (QThread::currentThread() == QCoreApplication::instance()->thread() ||
+                QThread::currentThread() == probe->utility_thread.load()) {
+                probe->wrong_cleanup_thread = true;
+            }
             cleanup();
             ++probe->disposed;
         });
@@ -5465,7 +5587,7 @@ void WalletQmlControllerTests::walletCreationRetiresCredentialsAndAClosedResultO
     probe->finish_creation.release();
     QTRY_VERIFY(probe->disposing.available() == 1);
     QVERIFY(probe->disposal_thread.load() != QThread::currentThread());
-    QVERIFY(probe->disposal_thread.load() == probe->utility_thread.load());
+    QVERIFY(probe->disposal_thread.load() != probe->utility_thread.load());
     QCOMPARE(drained.size(), 0);
     probe->finish_disposal.release();
     QTRY_COMPARE(drained.size(), 1);

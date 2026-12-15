@@ -412,10 +412,10 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
     if (m_opening) {
         const bool read_only = input->kind == psbtwork::Kind::Load || input->kind == psbtwork::Kind::Inspect;
         const auto action = read_only ? nullptr : m_opening->startAction();
-        if (const auto utility = m_opening->utilityQueue(); input->kind == psbtwork::Kind::Load && utility) {
-            started = operation->startWith([opening = m_opening, utility, input, context, consume](auto done, auto failed) {
+        if (const auto io = m_opening->ioQueue(); input->kind == psbtwork::Kind::Load && io) {
+            started = operation->startWith([opening = m_opening, io, input, context, consume](auto done, auto failed) {
                 auto analyzed = consume(std::move(done), failed);
-                const bool accepted = utility->post([opening, input, context, analyzed = std::move(analyzed), failed]() mutable {
+                const bool accepted = io->post([opening, input, context, analyzed = std::move(analyzed), failed]() mutable {
                     if (!opening->updatesOpen()) {
                         failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled}));
                         return;

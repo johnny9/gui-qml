@@ -54,9 +54,12 @@ three physical worker groups:
   explicit console stop, outcome delivery, and short non-blocking coordination.
 - **Elastic `BlockingPool`** (warm floor 2, 30s idle timeout, zero detached
   threads; all workers joined on `stopAndJoin()`): per-wallet `Queue::Core`
-  strands, per-wallet `UtilityWorker::Cleanup` (`native_cleanup`) strands,
+  strands, `UtilityWorker::Cleanup` strands (per-wallet `native_cleanup`,
+  `LoadSubscription`, and `WalletManager` off-GUI native teardowns),
   per-request pre-session wallet strands, `Queue::Rpc`, blocking file/directory
-  and QR work (`UtilityWorker::IO`), and `UtilityWorker::Signer`.
+  and QR work (`UtilityWorker::IO`, including per-wallet `io` strands for PSBT
+  import/export, Activity CSV export, and QR PNG export), and
+  `UtilityWorker::Signer`.
 
 Each open `interfaces::Wallet` has one owning `walletopening::Session` whose
 `Queue::Core` strand serializes all post-session app-model reads and mutations

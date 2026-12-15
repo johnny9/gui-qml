@@ -90,7 +90,7 @@ WalletReceiveModel::Callbacks MakeReceiveCallbacks(const std::shared_ptr<walleto
         return submit(std::move(command), std::move(done));
     };
     callbacks.sharing.post = post;
-    callbacks.sharing.utility = utility;
+    callbacks.sharing.utility = opening->ioQueue();
     callbacks.sharing.hold = [weak_opening]() -> std::shared_ptr<void> {
         const auto owner = weak_opening.lock();
         return owner && owner->available() ? owner->holdDeletion([] {}) : nullptr;

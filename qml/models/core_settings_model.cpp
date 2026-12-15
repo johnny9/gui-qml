@@ -216,7 +216,7 @@ void CoreSettingsModel::setEffect(Effect effect, std::function<EffectContext()> 
         auto work = [effect, change, context] { return effect(change, context); };
         if (!change.accepted || (!QmlCoreSettings::ValuesChanged(change) && !change.force_write)) {
             done(work());
-        } else if (!post(execution::Queue::Core, execution::MakeTask(std::move(work), done, failed))) {
+        } else if (!post(execution::Queue::Node, execution::MakeTask(std::move(work), done, failed))) {
             failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
         }
     }, std::move(capture), std::move(publish), std::move(abort));

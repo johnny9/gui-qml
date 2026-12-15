@@ -58,7 +58,7 @@ public:
         };
     }
     template<typename Work,typename Done,typename Failed>
-    bool submit(Work work,Done done,Failed failed,Queue queue_kind=Queue::Core) {
+    bool submit(Work work,Done done,Failed failed,Queue queue_kind=Queue::Node) {
         using Value=std::invoke_result_t<Work>;
         using Pending=Result<Value,Done,Failed>;
         using Packet = typename Pending::Packet;
