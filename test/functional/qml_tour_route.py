@@ -352,12 +352,12 @@ def build_wallet(session):
     immature = [entry for entry in session.rpc("listtransactions", ["*", 200], wallet="Everyday") if entry["category"] == "immature"]
     session.data["immature_txid"] = immature[-1]["txid"]
     tmp = Path(harness.tmpdir)
-    # A PSBT with a data (OP_RETURN) output, for the import review.
+    # An unsigned PSBT for the import review.
     psbt_to = session.rpc("getnewaddress", wallet="Merchant", node="source")
     session.data["psbt_recipient"] = psbt_to
-    funded = session.rpc("walletcreatefundedpsbt", [[], [{psbt_to: 0.3}, {"data": "426974636f696e20436f726520417070"}]], wallet="Everyday")
-    (tmp / "tour-data-output.psbt").write_text(funded["psbt"], encoding="utf8")
-    session.data["psbt_path"] = str(tmp / "tour-data-output.psbt")
+    funded = session.rpc("walletcreatefundedpsbt", [[], [{psbt_to: 0.3}]], wallet="Everyday")
+    (tmp / "tour-import.psbt").write_text(funded["psbt"], encoding="utf8")
+    session.data["psbt_path"] = str(tmp / "tour-import.psbt")
     # Pre-existing files so SaveConfirmationPopup opens deterministically.
     (tmp / "tour-existing.psbt").write_text("existing\n", encoding="utf8")
     session.data["existing_psbt_path"] = str(tmp / "tour-existing.psbt")
@@ -1537,7 +1537,7 @@ WALLET = [
     Stop("coin-selection", "wallet", "Coin selection", go_coin_selection, ("coinSelectionPopup",), leave=leave_coin_selection),
     Stop("send-review", "wallet", "Review a payment", go_send_review, ("sendTransactionReviewPage",)),
     Stop("send-complete", "wallet", "Payment sent", go_send_complete, ("sendCompletePage",), leave=leave_send_complete),
-    Stop("psbt-review", "wallet", "Review an imported PSBT with a data output", import_psbt("psbt_path"),
+    Stop("psbt-review", "wallet", "Review an imported PSBT", import_psbt("psbt_path"),
          ("sendTransactionReviewPage",)),
     Stop("psbt-save-confirm", "wallet", "Replace an existing PSBT file", go_psbt_save_confirm, ("psbtExportOverwritePopup",),
          leave=leave_psbt_save_confirm),

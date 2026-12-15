@@ -1343,14 +1343,7 @@ private Q_SLOTS:
         else if (review) {
             QVERIFY(result.review); QVERIFY(result.document);
             QCOMPARE(Bytes(*result.document), original);
-            // A data output is reviewed as one, after the payment it follows.
-            QCOMPARE(result.review->recipients.size(), mode == 9 ? 2 : 1);
-            if (mode == 9) {
-                QVERIFY(result.review->recipients[1].data_output); QCOMPARE(result.review->recipients[1].amount, CAmount{0});
-                QVERIFY(result.review->recipients[1].address.isEmpty()); QVERIFY(!result.review->destinations.contains(QString{}));
-                QCOMPARE(result.review->formatted.size(), 2); QVERIFY(result.review->formatted[1].toMap().value("dataOutput").toBool());
-            }
-            QVERIFY(!result.review->recipients[0].data_output);
+            QCOMPARE(result.review->recipients.size(), 1);
             QCOMPARE(result.review->recipients[0].amount, CAmount{1'500});
             QCOMPARE(result.review->recipients[0].label, QStringLiteral("Original review label"));
             QCOMPARE(result.review->amount, CAmount{1'500}); QCOMPARE(result.review->fee, mode == 6 ? CAmount{0} : FEE);
@@ -1615,16 +1608,17 @@ private Q_SLOTS:
         }
     }
 
-    void pureOpReturnPsbtReviewsAndComputesFeeRate()
+    void finalizedPsbtComputesRealizedFeeRate()
     {
         CMutableTransaction prev;
         prev.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
-        prev.vout.emplace_back(2'000, CScript{} << OP_DROP << OP_TRUE);
+        prev.vout.emplace_back(3'000, CScript{} << OP_DROP << OP_TRUE);
         const auto parent = MakeTransactionRef(prev);
 
+        const auto destination = DecodeDestination("1BoatSLRHtKNngkdXEeobR76b53LETtpyT");
         CMutableTransaction tx;
         tx.vin.emplace_back(COutPoint{parent->GetHash(), 0});
-        tx.vout.emplace_back(0, CScript{} << OP_RETURN << std::vector<unsigned char>{0xde, 0xad, 0xbe, 0xef});
+        tx.vout.emplace_back(1'000, GetScriptForDestination(destination));
 
         PartiallySignedTransaction document{tx, 2};
         document.inputs[0].non_witness_utxo = parent;
@@ -1635,7 +1629,7 @@ private Q_SLOTS:
         const auto result = psbtwork::PrepareReview(wallet, source, {}, 0);
         QVERIFY2(result.status == psbtwork::ImportResult::Status::Review, qPrintable(result.message));
         QVERIFY(result.review);
-        QCOMPARE(result.review->amount, CAmount{0});
+        QCOMPARE(result.review->amount, CAmount{1'000});
         QCOMPARE(result.review->fee, CAmount{2'000});
         // Unsigned PSBT keeps fee_rate empty until finalized & verified.
         QVERIFY(result.review->fee_rate.isEmpty());

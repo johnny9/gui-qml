@@ -290,14 +290,10 @@ Page {
                             Layout.fillWidth: true
                             showDivider: recipientCell.index < recipientRows.count - 1
                             minimumRowHeight: 72
-                            //: Title of a transaction output that carries data instead of paying an address.
-                            title: recipientCell.entry.dataOutput ? qsTr("Data output") : recipientCell.entry.label || ""
-                            description: (recipientCell.entry.dataOutput
-                                ? (recipientCell.entry.dataHex || recipientCell.entry.scriptHex)
-                                : recipientCell.entry.formattedAddress) || ""
+                            title: recipientCell.entry.label || ""
+                            description: recipientCell.entry.formattedAddress || ""
                             titleTextStyle: Theme.text.subheading
                             descriptionTextStyle: Theme.text.monoCaption
-                            descriptionWrapMode: recipientCell.entry.dataOutput ? Text.WrapAnywhere : Text.WordWrap
                             descriptionColor: Theme.color.neutral9
                             showLeadingItem: !!recipientCell.entry.hasPaymentRequest
                             leadingItem: ActivityRequestBadge {

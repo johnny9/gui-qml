@@ -682,21 +682,11 @@ ImportResult PrepareReview(interfaces::Wallet& wallet, std::shared_ptr<const Par
         review->display_unit = display_unit;
         review->can_send = snapshot->proof->amount.has_value() && may_send
             && psbtpolicy::Evaluate(snapshot->node_info).state != psbtpolicy::State::Blocked;
-        bool has_data_output{false};
         for (const auto& output : tx->vout) {
             CTxDestination destination;
             if (!ExtractDestination(output.scriptPubKey, destination)) {
                 if (output.nValue == 0 && !output.scriptPubKey.empty()
                     && output.scriptPubKey[0] == OP_RETURN && output.scriptPubKey.size() <= MAX_SCRIPT_SIZE) {
-                    // A data output pays no one, but the review shows what it carries.
-                    const auto data = DataOutput(output.scriptPubKey);
-                    if (!data.isEmpty()) {
-                        walletreview::Recipient recipient; recipient.data_output = true;
-                        recipient.data_hex = data.value(QStringLiteral("dataHex"), data.value(QStringLiteral("scriptHex"))).toString();
-                        recipient.data_text = data.value(QStringLiteral("dataText")).toString();
-                        review->recipients.append(std::move(recipient));
-                        has_data_output = true;
-                    }
                     continue;
                 }
                 result.message = Tr("Only PSBTs with standard address outputs are supported right now."); return result;
@@ -715,7 +705,7 @@ ImportResult PrepareReview(interfaces::Wallet& wallet, std::shared_ptr<const Par
         }
         if (review->recipients.empty()) { result.message = Tr("The PSBT does not have any recipient outputs to review."); return result; }
         if (review->recipients.size() > 25) { result.message = Tr("The PSBT has more recipients than this send flow supports."); return result; }
-        if (review->amount <= 0 && !has_data_output) { result.message = Tr("The PSBT does not send a positive amount."); return result; }
+        if (review->amount <= 0) { result.message = Tr("The PSBT does not send a positive amount."); return result; }
         review->formatted = walletreview::FormatRecipients(review->recipients, display_unit);
         review->flow = CollectReviewFlow(wallet, review->transaction, assessment, snapshot->proof, review->destinations, display_unit, review->notes);
         auto output_rows = review->flow.value(QStringLiteral("outputs")).toList();
