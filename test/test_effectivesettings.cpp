@@ -66,7 +66,7 @@ private Q_SLOTS:
         QTest::newRow("explicit-listenonion-listen-off")<<2<<false;QTest::newRow("onlynet-onion-explicitly-forbidden")<<3<<false;
         QTest::newRow("onlynet-onion-route-absent")<<4<<false;QTest::newRow("cluster250-mempool9")<<5<<false;
         QTest::newRow("cluster250-mempool10")<<6<<true;QTest::newRow("default-policy-mempool9")<<7<<true;
-        QTest::newRow("unlimited-mempool")<<8<<true;QTest::newRow("prune-txindex")<<9<<false;
+        QTest::newRow("zero-mempool")<<8<<true;QTest::newRow("prune-txindex")<<9<<false;
         QTest::newRow("prune-reindex-chainstate")<<10<<false;QTest::newRow("manual-pruning")<<11<<true;
         QTest::newRow("automatic-prune550")<<12<<true;QTest::newRow("automatic-prune549")<<13<<false;
         QTest::newRow("valid-onion-route")<<14<<true;QTest::newRow("no-bind-listen-off")<<15<<true;
@@ -223,6 +223,88 @@ private Q_SLOTS:
         Profile profile{{"-nosettings"},false};const auto snapshot=Read(profile.args);QVERIFY(snapshot.ready);QVERIFY(!snapshot.persistence_available);
         for(const auto& field:snapshot.fields)QVERIFY(!field.editable);
         const auto result=Commit(profile.node,profile.args,snapshot,Submit(snapshot,{{Key::Server,true}}));QVERIFY(result.outcome!=Outcome::Applied);QVERIFY(!result.write_completed);
+    }
+    void configProxyBlocksProxyEditButAllowsOnionEdit() {
+        Profile profile;
+        profile.config("proxy", std::string{"127.0.0.1:9050"});
+        const auto snap = Read(profile.args);
+        QVERIFY(snap.ready);
+        const auto* proxy = Find(snap, Key::Proxy);
+        const auto* onion = Find(snap, Key::Onion);
+        QVERIFY(proxy && onion);
+        QVERIFY(!proxy->editable);
+        QVERIFY(onion->editable);
+
+        const auto rejected = Commit(profile.node, profile.args, snap, Submit(snap, {{Key::Proxy, QStringLiteral("10.0.0.1:9050")}}));
+        QCOMPARE(rejected.outcome, Outcome::Rejected);
+        QVERIFY(!profile.disk().contains("proxy"));
+
+        const auto applied = Commit(profile.node, profile.args, snap, Submit(snap, {{Key::Onion, QStringLiteral("127.0.0.1:9150")}}));
+        QCOMPARE(applied.outcome, Outcome::Applied);
+        QVERIFY(applied.persisted);
+        QCOMPARE(profile.disk().value("onion").toString(), QStringLiteral("127.0.0.1:9150"));
+        QVERIFY(!profile.disk().contains("proxy"));
+    }
+    void onlynetOnionIsCaseInsensitiveAndRejectsDisabledProxy() {
+        Profile profile;
+        profile.config("onlynet", std::string{"ONION"});
+        profile.config("listen", false);
+        profile.config("listenonion", false);
+        profile.args.LockSettings([](common::Settings& s) {
+            s.rw_settings["proxy"] = common::SettingsValue{"127.0.0.1:9050"};
+        });
+        QVERIFY(profile.args.WriteSettingsFile());
+        const auto snap = Read(profile.args);
+        QVERIFY(snap.ready);
+
+        const auto disable_proxy = Commit(profile.node, profile.args, snap, Submit(snap, {{Key::Proxy, QStringLiteral("0")}}));
+        QCOMPARE(disable_proxy.outcome, Outcome::Rejected);
+        QVERIFY(disable_proxy.validation.errors.contains(Key::Onion));
+
+        const auto disable_onion = Commit(profile.node, profile.args, snap, Submit(snap, {{Key::Onion, QStringLiteral("0")}}));
+        QCOMPARE(disable_onion.outcome, Outcome::Rejected);
+        QVERIFY(disable_onion.validation.errors.contains(Key::Onion));
+    }
+    void directProxyEditsTrimWhitespaceAndRejectNumericHostname() {
+        Profile profile;
+        const auto snap = Read(profile.args);
+        QVERIFY(snap.ready);
+        const auto trimmed = Commit(profile.node, profile.args, snap, Submit(snap, {{Key::Onion, QStringLiteral("  127.0.0.1:9150  ")}}));
+        QCOMPARE(trimmed.outcome, Outcome::Applied);
+        QCOMPARE(profile.disk().value("onion").toString(), QStringLiteral("127.0.0.1:9150"));
+
+        QVERIFY(!QmlCoreSettings::ProxyValidationError(QStringLiteral("0")).isEmpty());
+        QVERIFY(!QmlCoreSettings::ProxyValidationError(QStringLiteral(" 0 ")).isEmpty());
+        QVERIFY(!QmlCoreSettings::ProxyValidationError(QStringLiteral("123:9050")).isEmpty());
+    }
+    void liveNatpmpUpdatesForcedSettingAndRespectsRunningListen_data() {
+        QTest::addColumn<bool>("listen");
+        QTest::newRow("listening") << true;
+        QTest::newRow("not-listening") << false;
+    }
+    void liveNatpmpUpdatesForcedSettingAndRespectsRunningListen() {
+        QFETCH(bool, listen);
+        Profile profile{listen ? QStringList{} : QStringList{"-listen=0"}};
+        const auto snap = Read(profile.args);
+        QVERIFY(snap.ready);
+        const auto result = Commit(profile.node, profile.args, snap, Submit(snap, {{Key::Natpmp, true}}));
+        QCOMPARE(result.outcome, Outcome::Applied);
+        QCOMPARE(profile.node.calls.forceSetting.load(), 1);
+        QCOMPARE(profile.node.calls.mapPort.load(), listen ? 1 : 0);
+        // Natpmp info text should reflect live application, not a removed batch-save flow.
+        const auto* natpmp = Find(result.snapshot, Key::Natpmp);
+        QVERIFY(natpmp);
+        QVERIFY(!natpmp->information.contains(QStringLiteral("confirmed save"), Qt::CaseInsensitive));
+    }
+    void mempoolClusterPolicyErrorNamesMinimumMB() {
+        Profile profile;
+        const auto snap = Read(profile.args);
+        QVERIFY(snap.ready);
+        const auto result = Commit(profile.node, profile.args, snap, Submit(snap, {{Key::Mempool, int64_t{1}}}));
+        QCOMPARE(result.outcome, Outcome::Rejected);
+        QVERIFY(result.validation.errors.contains(Key::Mempool));
+        QVERIFY2(result.validation.errors.at(Key::Mempool).contains(QStringLiteral("5 MB")),
+                 qPrintable(result.validation.errors.at(Key::Mempool)));
     }
 };
 BITCOINQML_REGISTER_QT_TEST(EffectiveSettingsTests)

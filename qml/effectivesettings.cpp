@@ -87,7 +87,8 @@ common::SettingsValue Stored(Key key, const Value& value)
 {
     if (const auto* item = std::get_if<bool>(&value)) return *item;
     if (const auto* item = std::get_if<int64_t>(&value)) return *item;
-    const auto& text = std::get<QString>(value);
+    const auto& raw = std::get<QString>(value);
+    const QString text = (key == Key::Proxy || key == Key::Onion) ? raw.trimmed() : raw;
     if ((key == Key::Proxy && (text.isEmpty() || text == "0")) || (key == Key::Onion && text == "0")) return false;
     return text.toStdString();
 }
@@ -107,15 +108,31 @@ Snapshot Project(ArgsManager& current, const common::Settings& source, const std
         const auto status = QmlCoreSettings::CoreSettingStatus(current, name);
         const auto stored = source.rw_settings.find(name.toStdString());
         const auto source_name = status.value("source").toString();
-        Field field{key,Type(key),Scalar(key,current.GetSetting(argument)),Scalar(key,current.GetSetting(argument)),Scalar(key,next->GetSetting(argument))};
+        const auto scalar_value = [&](const ArgsManager& target) -> Value {
+            if (key == Key::Proxy) {
+                const auto routes = target.GetArgs(argument);
+                if (!routes.empty()) {
+                    QString effective;
+                    for (const auto& entry : routes) {
+                        if (entry.find('=') != std::string::npos) continue;
+                        effective = (entry.empty() || entry == "0") ? QString{} : QString::fromStdString(entry);
+                    }
+                    return effective;
+                }
+            }
+            return Scalar(key, target.GetSetting(argument));
+        };
+        Field field{key,Type(key),scalar_value(current),scalar_value(current),scalar_value(*next)};
         field.has_override = stored != source.rw_settings.end() && !stored->second.isNull();
         if (field.has_override) field.committed = Scalar(key, stored->second);
         field.editable = status.value("canEdit").toBool();
         field.source = source_name == "command_line" ? Source::CommandLine : source_name == "startup" ? Source::Startup : source_name == "settings_json" ? Source::Persistent : source_name == "bitcoin_conf" ? Source::Configuration : Source::Default;
         field.applicability = key == Key::Natpmp || key == Key::Signer ? Applicability::Live : Applicability::Restart;
         field.information = status.value("infoText").toString().left(4096);
-        if (field.applicability == Applicability::Live && field.editable) field.information = Text("This setting is applied to the running application after a confirmed save.");
-        if (key == Key::Proxy || key == Key::Onion) {
+        if (field.applicability == Applicability::Live && field.editable && field.information.isEmpty()) {
+            field.information = Text("Changes apply immediately to the running application.");
+        }
+        if (key == Key::Proxy) {
             const auto values = current.GetArgs(argument);
             if (values.size() > 1 || (!values.empty() && values.front().find('=') != std::string::npos)) {
                 field.editable=false;
@@ -162,7 +179,8 @@ Constraints Inspect(const ArgsManager& args)
     Constraints result;
     result.binds = !args.GetArgs("-bind").empty() || !args.GetArgs("-whitebind").empty();
     result.listen_onion_explicit = args.GetBoolArg("-listenonion",true);
-    const auto networks = args.GetArgs("-onlynet"); result.only_onion = std::find(networks.begin(),networks.end(),"onion") != networks.end();
+    const auto networks = args.GetArgs("-onlynet");
+    result.only_onion = std::any_of(networks.begin(), networks.end(), [](const std::string& net) { return ParseNetwork(net) == NET_ONION; });
     result.inbound_onion = args.GetBoolArg("-listen",true) && args.GetBoolArg("-listenonion",true);
     result.indexes = args.GetBoolArg("-txindex",false) || args.GetBoolArg("-txospenderindex",false);
     result.reindex_chainstate = args.GetBoolArg("-reindex-chainstate",false); result.dns = args.GetBoolArg("-dns",true);
@@ -210,7 +228,7 @@ Validation Policy(const Snapshot& candidate,const Batch& batch,const Constraints
     if(prune<0||(prune>1&&prune<550))result.errors[Key::Prune]=Text("Use disabled, manual pruning, or a target of at least 550 MiB.");
     if(prune>0&&(constraints.indexes||constraints.reindex_chainstate))result.errors[Key::Prune]=Text("Pruning conflicts with the effective index or reindex-chainstate configuration.");
     if(prune==0&&constraints.pruned_chain) {result.requires_redownload=true;if(!batch.accept_redownload)result.errors[Key::Prune]=Text("Returning to full storage after pruning may require rebuilding and downloading the blockchain again. Confirm this recovery requirement before saving.");}
-    if(Integer(candidate,Key::Mempool)<0||(Integer(candidate,Key::Mempool)>0&&Integer(candidate,Key::Mempool)<constraints.minimum_mempool_mb))result.errors[Key::Mempool]=Text("The mempool limit is smaller than the effective cluster policy permits.");
+    if(Integer(candidate,Key::Mempool)<0||(Integer(candidate,Key::Mempool)>0&&Integer(candidate,Key::Mempool)<constraints.minimum_mempool_mb))result.errors[Key::Mempool]=Text("The mempool limit must be at least %1 MB for the effective cluster policy.").arg(constraints.minimum_mempool_mb);
     // These preserve the pinned Core scalar representations, not RAM limits.
     if(Integer(candidate,Key::Mempool)>std::numeric_limits<int64_t>::max()/1'000'000)result.errors[Key::Mempool]=Text("The mempool size exceeds its byte representation.");
     if(prune>static_cast<int64_t>(std::numeric_limits<uint64_t>::max()/(1024*1024)))result.errors[Key::Prune]=Text("The pruning target exceeds its byte representation.");
@@ -230,6 +248,7 @@ Validation Validate(const Snapshot& candidate,const Batch& batch,const Constrain
 }
 Check ReviewCurrent(ArgsManager& args)
 {
+    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
     try {
         const auto source=Capture(args);const auto network=args.GetChainTypeString();auto current=CapturedArgs(source,network);
         if(current->GetSettingsPath(nullptr)&&!SameSavedValues(source.rw_settings,Disk(*current)))return {false,{}, {},Text("Active overrides and the settings file disagree. Refresh after the other writer finishes.")};
@@ -242,6 +261,7 @@ Check ReviewCurrent(ArgsManager& args)
 }
 Snapshot Read(ArgsManager& args)
 {
+    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
     try {
         const auto settings=Capture(args);const auto network=args.GetChainTypeString();auto current=CapturedArgs(settings,network);
         if (current->GetSettingsPath(nullptr) && !SameSavedValues(settings.rw_settings, Disk(*current))) return {{},{},false,Text("Active overrides and the settings file disagree. Refresh after the other writer finishes, or reload the saved settings explicitly.")};
@@ -291,7 +311,11 @@ Prepared Prepare(ArgsManager& args,const Snapshot& original,const Batch& batch,b
         }
     };
     auto proposed=source; apply(proposed);
-    prepared.next=NextArgs(proposed,network);const auto& next=prepared.next;const auto candidate=Project(*next,proposed,network);auto constraints=Inspect(*next);constraints.pruned_chain=Integer(original,Key::Prune)>0;prepared.result.validation=Validate(candidate,batch,constraints);
+    prepared.next=NextArgs(proposed,network);const auto& next=prepared.next;const auto candidate=Project(*next,proposed,network);auto constraints=Inspect(*next);
+    const auto* prune_field=Find(original,Key::Prune);
+    const bool running_pruned=prune_field&&std::holds_alternative<int64_t>(prune_field->effective)&&std::get<int64_t>(prune_field->effective)>0;
+    constraints.pruned_chain=running_pruned||Integer(original,Key::Prune)>0;
+    prepared.result.validation=Validate(candidate,batch,constraints);
     if(!prepared.result.validation.valid()){prepared.result.snapshot=original;prepared.result.error=prepared.result.validation.errors.begin()->second;return prepared;}
     prepared.ready=true;
     return prepared;
@@ -299,6 +323,7 @@ Prepared Prepare(ArgsManager& args,const Snapshot& original,const Batch& batch,b
 } // namespace
 Check ReviewStaged(ArgsManager& args,const Batch& input)
 {
+    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
     try {
         const auto source=Capture(args);const auto network=args.GetChainTypeString();auto current=CapturedArgs(source,network);
         const auto original=Project(*current,source,network);
@@ -317,12 +342,14 @@ Check ReviewStaged(ArgsManager& args,const Batch& input)
 
 Check Review(ArgsManager& args,const Snapshot& original,const Batch& batch)
 {
+    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
     try {const auto prepared=Prepare(args,original,batch);return {prepared.ready,prepared.result.snapshot,prepared.result.validation,prepared.result.error};}
     catch(const std::exception& error){return {false,{}, {},QString::fromUtf8(error.what()).left(4096)};}
     catch(...){return {false,{}, {},Text("The effective batch could not be checked.")};}
 }
 Result Commit(interfaces::Node& node,ArgsManager& args,const Snapshot& original,const Batch& batch)
 {
+    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
     Result result;
     bool write_attempted{false};
     try {
@@ -362,7 +389,13 @@ Result Commit(interfaces::Node& node,ArgsManager& args,const Snapshot& original,
             result.remembered_values[key] = memory == disk.end() ? std::nullopt : std::make_optional(Scalar(key, memory->second));
         }
         for (const auto& edit : batch.edits) {
-            if (edit.key == Key::Natpmp) node.mapPort(next->GetBoolArg("-natpmp", false));
+            if (edit.key == Key::Natpmp) {
+                const bool enabled = next->GetBoolArg("-natpmp", false);
+                node.forceSetting("natpmp", enabled);
+                if (!enabled || args.GetBoolArg("-listen", DEFAULT_LISTEN)) {
+                    node.mapPort(enabled);
+                }
+            }
             if (edit.key == Key::Signer) node.forceSetting("signer", next->GetSetting("-signer"));
         }
         result.snapshot = Read(args);

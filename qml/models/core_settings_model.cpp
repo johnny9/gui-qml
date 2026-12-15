@@ -330,12 +330,22 @@ bool CoreSettingsModel::applyProxyPair(bool proxy_enabled, const QString& proxy_
         auto change = Observe(session);
         auto candidate = session;
         if (candidate.canEdit(QStringLiteral("proxy"))) {
-            if (candidate.validateProxyLocation(proxy_address).isEmpty()) candidate.changeProxyLocation(proxy_address);
-            candidate.changeProxyEnabled(proxy_enabled);
+            const QString trimmed = proxy_address.trimmed();
+            const bool changed = proxy_enabled != candidate.values().proxy_enabled
+                || (proxy_enabled && trimmed != candidate.values().proxy_address.trimmed());
+            if (changed) {
+                if (candidate.validateProxyLocation(trimmed).isEmpty()) candidate.changeProxyLocation(trimmed);
+                candidate.changeProxyEnabled(proxy_enabled);
+            }
         }
         if (candidate.canEdit(QStringLiteral("onion"))) {
-            if (candidate.validateProxyLocation(tor_address).isEmpty()) candidate.changeTorLocation(tor_address);
-            candidate.changeTorEnabled(tor_enabled);
+            const QString trimmed = tor_address.trimmed();
+            const bool changed = tor_enabled != candidate.values().tor_enabled
+                || (tor_enabled && trimmed != candidate.values().tor_address.trimmed());
+            if (changed) {
+                if (candidate.validateProxyLocation(trimmed).isEmpty()) candidate.changeTorLocation(trimmed);
+                candidate.changeTorEnabled(tor_enabled);
+            }
         }
         session = std::move(candidate);
         change.accepted = true;

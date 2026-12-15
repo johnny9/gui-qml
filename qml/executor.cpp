@@ -105,6 +105,7 @@ public:
     bool post(Callback callback)
     {
         std::vector<std::thread> to_join;
+        bool posted{true};
         {
             std::lock_guard lock{m_mutex};
             if (m_closed) return false;
@@ -116,16 +117,16 @@ public:
                 } catch (...) {
                     if (m_live == 0) {
                         m_tasks.pop_back();
-                        return false;
+                        posted = false;
                     }
                 }
             }
         }
-        m_ready.notify_one();
+        if (posted) m_ready.notify_one();
         for (auto& thread : to_join) {
             if (thread.joinable()) thread.join();
         }
-        return true;
+        return posted;
     }
 
     void close()

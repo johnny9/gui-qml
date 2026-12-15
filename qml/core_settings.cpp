@@ -148,6 +148,7 @@ bool IsValidHostnameSyntax(const std::string& host)
 
     const std::string hostname = TrimTrailingRootDot(host);
     if (hostname.empty() || IsDottedNumericHost(hostname)) return false;
+    if (std::all_of(hostname.begin(), hostname.end(), [](unsigned char c) { return c >= '0' && c <= '9'; })) return false;
 
     size_t label_len{0};
     unsigned char previous{0};
@@ -266,6 +267,9 @@ QString ProxyValidationError(const QString& location)
     if (!SplitHostPort(value, port, host) || host.empty()) {
         return QObject::tr("Enter a proxy location as host, host:port, [IPv6], [IPv6]:port, or unix:/path.");
     }
+    if (std::all_of(host.begin(), host.end(), [](unsigned char c) { return c >= '0' && c <= '9'; })) {
+        return QObject::tr("The supplied proxy location is invalid.");
+    }
 
     const CService service{LookupNumeric(value, DEFAULT_PROXY_PORT)};
     const Proxy proxy{service, /*tor_stream_isolation=*/true};
@@ -282,6 +286,17 @@ common::SettingsValue ProxySetting(bool enabled, const QString& address)
     return enabled && !trimmed.isEmpty()
         ? common::SettingsValue{trimmed.toStdString()}
         : common::SettingsValue{false};
+}
+
+common::SettingsValue OnionSetting(bool enabled, const QString& address)
+{
+    const QString trimmed = address.trimmed();
+    // An empty string leaves -onion unset so Core inherits -proxy (if set)
+    // without disabling .onion connectivity. Writing false/-onion=0 would
+    // explicitly forbid .onion connections.
+    return enabled && !trimmed.isEmpty()
+        ? common::SettingsValue{trimmed.toStdString()}
+        : common::SettingsValue{std::string{}};
 }
 
 bool ProxyRequiresNameLookup(const QString& location)
@@ -334,7 +349,16 @@ Values LoadEffectiveValues(ArgsManager& args)
         : PruneSizeGBFromSetting(args.GetPersistentSetting("prune-prev"));
     values.prune_target_mib = SettingTo<int64_t>(values.prune ? prune_setting : args.GetPersistentSetting("prune-prev")).value_or(-1);
 
-    const QString proxy_setting = ProxyAddressFromSetting(args.GetSetting("-proxy"));
+    QString proxy_setting;
+    const auto proxy_routes = args.GetArgs("-proxy");
+    if (!proxy_routes.empty()) {
+        for (const auto& entry : proxy_routes) {
+            if (entry.find('=') != std::string::npos) continue;
+            proxy_setting = (entry.empty() || entry == "0") ? QString{} : QString::fromStdString(entry);
+        }
+    } else {
+        proxy_setting = ProxyAddressFromSetting(args.GetSetting("-proxy"));
+    }
     values.proxy_enabled = !proxy_setting.isEmpty();
     values.proxy_address = values.proxy_enabled
         ? proxy_setting
@@ -498,8 +522,9 @@ bool CoreSettingValuesEqual(const QString& name, const common::SettingsValue& le
     if (IsOptionalStringCoreSetting(name)) {
         const std::optional<std::string> left_string = SettingToString(left);
         const std::optional<std::string> right_string = SettingToString(right);
-        const bool left_empty = !left_string || left_string->empty() || *left_string == "0";
-        const bool right_empty = !right_string || right_string->empty() || *right_string == "0";
+        const bool zero_means_empty = name != QStringLiteral("onion");
+        const bool left_empty = !left_string || left_string->empty() || (zero_means_empty && *left_string == "0");
+        const bool right_empty = !right_string || right_string->empty() || (zero_means_empty && *right_string == "0");
         if (left_empty && right_empty) return true;
         return left_string && right_string && *left_string == *right_string;
     }
@@ -540,20 +565,29 @@ QVariantMap CoreSettingStatus(ArgsManager& args, const QString& name)
         source = QStringLiteral("bitcoin_conf");
     }
 
-    // A per-network or multiple proxy list has no single-field form; editing
-    // it here would negate or broaden Core's routes, so it stays read-only.
+    // Core reads -proxy via GetArgs() (list), where non-negated bitcoin.conf
+    // entries are appended after settings.json and override GUI string edits.
+    // -onion is read via scalar GetArg() and remains editable even when
+    // bitcoin.conf sets proxy= or onion=.
     std::vector<std::string> routes;
-    if (name == QStringLiteral("proxy") || name == QStringLiteral("onion")) routes = args.GetArgs("-" + key);
+    if (name == QStringLiteral("proxy")) routes = args.GetArgs("-" + key);
     const bool structured = routes.size() > 1 || (!routes.empty() && routes.front().find('=') != std::string::npos);
-    const bool can_edit = !command_line_overridden && !structured;
+    const bool config_proxy_blocks_edit = name == QStringLiteral("proxy") && has_config_setting
+        && !(config_value.isBool() && !config_value.get_bool());
+    const bool persistence_available = args.GetSettingsPath(nullptr);
+    const bool can_edit = persistence_available && !command_line_overridden && !structured && !config_proxy_blocks_edit;
     const bool creates_gui_override = can_edit && !has_rw_setting && (has_config_setting || startup_adjusted);
     QString info_text;
     if (command_line_overridden) {
         info_text = QCoreApplication::translate("SettingsModel", "Set by command line (-%1). Remove the command-line option to change this here.").arg(name);
+    } else if (!persistence_available) {
+        info_text = QCoreApplication::translate("SettingsModel", "Persistent settings are disabled for this profile.");
     } else if (structured) {
         QStringList shown;
         for (size_t i = 0; i < std::min<size_t>(routes.size(), 32); ++i) shown.push_back(QString::fromStdString(routes[i].substr(0, 128)));
         info_text = QCoreApplication::translate("SettingsModel", "This per-network or multiple proxy configuration is read-only here. Change it in its original configuration:") + QLatin1Char('\n') + shown.join(QLatin1Char('\n'));
+    } else if (config_proxy_blocks_edit) {
+        info_text = QCoreApplication::translate("SettingsModel", "Loaded from bitcoin.conf. Proxy settings configured in bitcoin.conf are read-only here; change them in bitcoin.conf.");
     } else if (startup_adjusted) {
         info_text = has_rw_setting
             ? QCoreApplication::translate("SettingsModel", "Adjusted by related startup options. The saved GUI override will apply after restart.")
@@ -635,15 +669,18 @@ bool WriteProxySetting(ArgsManager& args, const QString& key, bool enabled, cons
     const QString trimmed = address.trimmed();
     if (enabled && !ProxyValidationError(trimmed).isEmpty()) return false;
 
+    const bool is_onion = key == QStringLiteral("onion");
     const QString prev_key = key + QStringLiteral("-prev");
     if (enabled) {
-        if (!WriteCoreSettingOverride(args, key, ProxySetting(true, trimmed))) return false;
+        const auto value = is_onion ? OnionSetting(true, trimmed) : ProxySetting(true, trimmed);
+        if (!WriteCoreSettingOverride(args, key, value)) return false;
         SetRwSetting(args, prev_key, {});
     } else {
         if (!trimmed.isEmpty()) {
             SetRwSetting(args, prev_key, common::SettingsValue{trimmed.toStdString()});
         }
-        if (!WriteCoreSettingOverride(args, key, ProxySetting(false, trimmed))) return false;
+        const auto value = is_onion ? OnionSetting(false, trimmed) : ProxySetting(false, trimmed);
+        if (!WriteCoreSettingOverride(args, key, value)) return false;
     }
     return true;
 }
@@ -672,7 +709,7 @@ common::SettingsValue Session::settingValue(const QString& name) const
     if (name == QStringLiteral("server")) return m_values.server;
     if (name == QStringLiteral("prune")) return PruneSetting(m_values);
     if (name == QStringLiteral("proxy")) return ProxySetting(m_values.proxy_enabled, m_values.proxy_address);
-    if (name == QStringLiteral("onion")) return ProxySetting(m_values.tor_enabled, m_values.tor_address);
+    if (name == QStringLiteral("onion")) return OnionSetting(m_values.tor_enabled, m_values.tor_address);
     return {};
 }
 
@@ -899,13 +936,18 @@ bool Session::setListen(bool listen)
     return ValuesChanged(changeListen(listen));
 }
 
+std::recursive_mutex& SettingsWriterMutex()
+{
+    static std::recursive_mutex writer_mutex;
+    return writer_mutex;
+}
+
 bool WriteRwSettings(ArgsManager& args, const QStringList& keys,
                      const std::function<bool()>& mutation, QString* error)
 {
     // Independent of cs_args (acquired non-recursively by ArgsManager methods).
     // Serializes GUI settings writers (SettingsModel, SignerDiscoveryModel, onboarding).
-    static std::mutex writer_mutex;
-    const std::lock_guard lock{writer_mutex};
+    const std::lock_guard lock{SettingsWriterMutex()};
     std::map<std::string, std::optional<common::SettingsValue>> before;
     args.LockSettings([&](common::Settings& settings) {
         for (const auto& key : keys) {

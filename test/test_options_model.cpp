@@ -306,6 +306,12 @@ private Q_SLOTS:
     void chooserFlagEscapesUnavailableSavedDataDir();
     void savedProfileReadFailureNeverSelectsDefault();
     void legacyNativeOrganizationDomainMatchesWriter();
+    void defaultProxySaveDoesNotWriteOnionFalse();
+    void configProxyStillAllowsSavingTorProxyInSettingsModel();
+    void nosettingsMarksLanguageAndOnboardingNonBlocking();
+    void overlappingDisplayEditDoesNotDropCoreRejectionOrUnprunePrompt();
+    void commitExceptionRollsBackOptimisticState();
+    void numericTextSettersRejectOutOfRangeWithoutPersisting();
     void failedProfileHandoffRetainsLegacyMigrationSource_data();
     void failedProfileHandoffRetainsLegacyMigrationSource();
     void failedOnboardingWriteKeepsLegacyProxyForRetry();
@@ -613,8 +619,13 @@ void OptionsModelTests::torDisabledPersistsDisabledOverride()
     QVERIFY(QFile::exists(model_settings_dir.filePath(QStringLiteral("runtime-settings.json"))));
     QVERIFY(!model.settingsPending());
     const auto onion_write = ReadRwSetting(model_args, "onion");
-    QVERIFY(onion_write.isBool());
-    QVERIFY(!onion_write.get_bool());
+    // Disabling separate Tor proxy writes "" (not false) so Core still routes
+    // .onion over the default proxy when configured.
+    QVERIFY(onion_write.isStr());
+    QCOMPARE(onion_write.get_str(), std::string{});
+    const auto onion_prev = ReadRwSetting(model_args, "onion-prev");
+    QVERIFY(onion_prev.isStr());
+    QCOMPARE(onion_prev.get_str(), std::string{"127.0.0.1:9150"});
 }
 
 void OptionsModelTests::proxyEnabledWritesAddress()
@@ -4649,6 +4660,211 @@ void OptionsModelTests::legacyNativeOrganizationDomainMatchesWriter()
     const auto restore=qScopeGuard([&]{if(present)writer.setValue(SettingsKeys::DATA_DIR,original);else writer.remove(SettingsKeys::DATA_DIR);writer.sync();QCoreApplication::setOrganizationName(organization);QCoreApplication::setOrganizationDomain(domain);QCoreApplication::setApplicationName(application);});
     QTemporaryDir directory;QVERIFY(directory.isValid());writer.setValue(SettingsKeys::DATA_DIR,directory.path());writer.sync();QCOMPARE(writer.status(),QSettings::NoError);
     QCOMPARE(QmlLegacySettings::ReadLegacyGuiDataDir(),directory.path());
+}
+
+void OptionsModelTests::defaultProxySaveDoesNotWriteOnionFalse()
+{
+    MockNode node;
+    ArgsManager args;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    PrepareRuntimePersistence(node, args, dir);
+
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+
+    QSignalSpy finished{&model, &SettingsModel::proxySaveFinished};
+    QVERIFY(model.saveProxySettings(true, QStringLiteral("127.0.0.1:9050"), false, model.defaultProxyAddress()));
+    QTRY_COMPARE(finished.count(), 1);
+    QVERIFY(finished.at(0).at(0).toBool());
+    QCOMPARE(ReadRwSetting(args, "proxy").get_str(), std::string{"127.0.0.1:9050"});
+    QVERIFY(ReadRwSetting(args, "onion").isNull());
+    QCOMPARE(args.GetArg("-onion", ""), std::string{});
+
+    // If a pre-existing settings.json has "onion": false, saving with Tor OFF
+    // heals it to "" (not false) so Tor .onion routes through the default proxy.
+    args.LockSettings([](common::Settings& s) {
+        s.rw_settings["onion"] = common::SettingsValue{false};
+    });
+    QVERIFY(args.WriteSettingsFile());
+    TestSettingsModel heal_model(node, args);
+    QTRY_VERIFY(heal_model.settingsReady());
+    QTRY_VERIFY(!heal_model.settingsPending());
+    QVERIFY(!heal_model.torEnabled());
+    QSignalSpy heal_finished{&heal_model, &SettingsModel::proxySaveFinished};
+    QVERIFY(heal_model.saveProxySettings(true, QStringLiteral("127.0.0.1:9050"), false, heal_model.defaultProxyAddress()));
+    QTRY_COMPARE(heal_finished.count(), 1);
+    QVERIFY(heal_finished.at(0).at(0).toBool());
+    const auto healed = ReadRwSetting(args, "onion");
+    QVERIFY(healed.isStr());
+    QCOMPARE(healed.get_str(), std::string{});
+    QVERIFY(heal_model.proxySettingsDirty());
+}
+
+void OptionsModelTests::configProxyStillAllowsSavingTorProxyInSettingsModel()
+{
+    MockNode node;
+    ArgsManager args;
+    args.SelectConfigNetwork("main");
+    args.LockSettings([](common::Settings& s) {
+        s.ro_config[""]["proxy"] = {std::string{"127.0.0.1:9050"}};
+    });
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    PrepareRuntimePersistence(node, args, dir);
+
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.coreSettingStatus(QStringLiteral("proxy")).value(QStringLiteral("canEdit")).toBool());
+    QVERIFY(model.coreSettingStatus(QStringLiteral("onion")).value(QStringLiteral("canEdit")).toBool());
+
+    QSignalSpy finished{&model, &SettingsModel::proxySaveFinished};
+    QVERIFY(model.saveProxySettings(true, QStringLiteral("127.0.0.1:9050"), true, QStringLiteral("127.0.0.1:9150")));
+    QTRY_COMPARE(finished.count(), 1);
+    QVERIFY2(finished.at(0).at(0).toBool(), qPrintable(finished.at(0).at(1).toString()));
+    QCOMPARE(ReadRwSetting(args, "onion").get_str(), std::string{"127.0.0.1:9150"});
+    QVERIFY(ReadRwSetting(args, "proxy").isNull());
+}
+
+void OptionsModelTests::nosettingsMarksLanguageAndOnboardingNonBlocking()
+{
+    ArgsManager args;
+    SetupServerArgs(args, false);
+    const char* argv[]{"bitcoin-qt", "-regtest", "-nosettings"};
+    std::string error;
+    QVERIFY(args.ParseParameters(3, argv, error));
+    args.SelectConfigNetwork("regtest");
+    const auto lang_status = QmlCoreSettings::CoreSettingStatus(args, QStringLiteral("lang"));
+    QVERIFY(!lang_status.value(QStringLiteral("canEdit")).toBool());
+    QVERIFY(lang_status.value(QStringLiteral("infoText")).toString().contains(QStringLiteral("Persistent settings are disabled")));
+    const auto signer_status = QmlCoreSettings::CoreSettingStatus(args, QStringLiteral("signer"));
+    QVERIFY(!signer_status.value(QStringLiteral("canEdit")).toBool());
+    QVERIFY(signer_status.value(QStringLiteral("infoText")).toString().contains(QStringLiteral("Persistent settings are disabled")));
+
+    for (const char* flag : {"-choosedatadir", "-resetguisettings"}) {
+        const auto status = QmlOnboardingSettings::ResolveOnboardingStartupStatus(
+            {"bitcoin-qt", "-regtest", flag, "-nosettings"}, /*can_listen_ipc=*/false);
+        QVERIFY2(status.ok, qPrintable(status.error));
+        QVERIFY(!status.should_show_onboarding);
+        QVERIFY(!status.settings_enabled);
+    }
+}
+
+void OptionsModelTests::overlappingDisplayEditDoesNotDropCoreRejectionOrUnprunePrompt()
+{
+    MockNode node;
+    ArgsManager args;
+    args.SelectConfigNetwork("main");
+    args.LockSettings([](common::Settings& s) {
+        s.rw_settings["prune"] = common::SettingsValue{"1907"};
+    });
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    PrepareRuntimePersistence(node, args, dir);
+
+    QSettings settings;
+    const bool had_unit = settings.contains(SettingsKeys::DISPLAY_UNIT);
+    const QVariant prev_unit = settings.value(SettingsKeys::DISPLAY_UNIT);
+    const auto restore_unit = qScopeGuard([&] {
+        if (had_unit) settings.setValue(SettingsKeys::DISPLAY_UNIT, prev_unit);
+        else settings.remove(SettingsKeys::DISPLAY_UNIT);
+        settings.sync();
+    });
+
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.prune());
+
+    // Queue an unprune rejection immediately followed by a display preference
+    // edit so m_command_revision advances before the Core edit finishes.
+    model.setPrune(false);
+    model.setDisplayUnit(model.displayUnit() == 0 ? 1 : 0);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.unpruneConfirmationRequired());
+    QVERIFY(model.prune());
+
+    // Same for a section rejection error: overlapping display edit must not drop it.
+    ArgsManager bind_args;
+    bind_args.SelectConfigNetwork("main");
+    bind_args.LockSettings([](common::Settings& s) {
+        s.ro_config[""]["bind"] = {std::string{"127.0.0.1:18444"}};
+    });
+    QTemporaryDir bind_dir;
+    QVERIFY(bind_dir.isValid());
+    MockNode bind_node;
+    PrepareRuntimePersistence(bind_node, bind_args, bind_dir);
+    TestSettingsModel bind_model(bind_node, bind_args);
+    QTRY_VERIFY(bind_model.settingsReady());
+    QTRY_VERIFY(!bind_model.settingsPending());
+    QVERIFY(bind_model.listen());
+
+    bind_model.setListen(false);
+    bind_model.setDisplayUnit(bind_model.displayUnit() == 0 ? 1 : 0);
+    QTRY_VERIFY(!bind_model.settingsPending());
+    QVERIFY(!bind_model.connectionError().isEmpty());
+    QVERIFY(bind_model.listen());
+}
+
+void OptionsModelTests::commitExceptionRollsBackOptimisticState()
+{
+    MockNode node;
+    ArgsManager args;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    PrepareRuntimePersistence(node, args, dir);
+
+    std::atomic_bool fail_reads{false};
+    auto original_reader = node.get_persistent_setting_fn;
+    node.get_persistent_setting_fn = [&](const std::string& name) {
+        if (fail_reads.load()) throw std::runtime_error("simulated snapshot failure");
+        return original_reader(name);
+    };
+
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.listen());
+
+    fail_reads.store(true);
+    model.setListen(false);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.connectionError().isEmpty());
+    QVERIFY(model.listen());
+    fail_reads.store(false);
+}
+
+void OptionsModelTests::numericTextSettersRejectOutOfRangeWithoutPersisting()
+{
+    MockNode node;
+    ArgsManager args;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    PrepareRuntimePersistence(node, args, dir);
+
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+    const int initial_mempool = model.maxMempoolSizeMB();
+    const int initial_dbcache = model.dbcacheSizeMiB();
+    const int initial_threads = model.scriptThreads();
+
+    model.setMaxMempoolSizeText(QStringLiteral("5000000000"));
+    model.setDbcacheSizeText(QStringLiteral("5000000000"));
+    model.setScriptThreadsText(QStringLiteral("999"));
+    QTRY_VERIFY(!model.settingsPending());
+
+    QVERIFY(!model.mempoolError().isEmpty());
+    QVERIFY(!model.dbcacheError().isEmpty());
+    QVERIFY(!model.scriptThreadsError().isEmpty());
+    QCOMPARE(model.maxMempoolSizeMB(), initial_mempool);
+    QCOMPARE(model.dbcacheSizeMiB(), initial_dbcache);
+    QCOMPARE(model.scriptThreads(), initial_threads);
+    QVERIFY(ReadRwSetting(args, "maxmempool").isNull());
+    QVERIFY(ReadRwSetting(args, "dbcache").isNull());
+    QVERIFY(ReadRwSetting(args, "par").isNull());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

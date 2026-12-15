@@ -73,6 +73,13 @@ QString NormalizedProxyComparison(const QString& value)
     return ProxyValueEnabled(value) ? value.trimmed() : QString{};
 }
 
+QString NormalizedOnionComparison(const QString& value)
+{
+    const QString trimmed = value.trimmed();
+    if (trimmed == QStringLiteral("0")) return QStringLiteral("0");
+    return trimmed;
+}
+
 QString SaveGuiSetting(const QString& key, const QVariant& value)
 {
     QSettings settings;
@@ -437,6 +444,7 @@ void SettingsModel::finishPreferenceRefresh()
 
 void SettingsModel::applySnapshot(Snapshot snapshot, bool update_status_error)
 {
+    m_last_committed_snapshot = std::make_shared<Snapshot>(snapshot);
     const QPointer<SettingsModel> observer{this};
     const bool initial = !m_ready;
     const DirtySnapshot before = dirtySnapshot();
@@ -447,7 +455,7 @@ void SettingsModel::applySnapshot(Snapshot snapshot, bool update_status_error)
         m_running_server = snapshot.running_server;
         m_running_prune_target_mib = snapshot.running_prune_mib;
         m_running_proxy_value = NormalizedProxyComparison(snapshot.running_proxy);
-        m_running_tor_value = NormalizedProxyComparison(snapshot.running_tor);
+        m_running_tor_value = NormalizedOnionComparison(snapshot.running_tor);
         m_running_dbcache_size_mib = snapshot.running_dbcache;
         m_running_max_mempool_size_mb = snapshot.running_mempool;
         m_running_script_threads = snapshot.running_threads;
@@ -509,7 +517,7 @@ void SettingsModel::applySnapshot(Snapshot snapshot, bool update_status_error)
     m_proxy_next_start = NormalizedProxyComparison(snapshot.proxy_next_start);
     m_tor_enabled = next_tor_enabled;
     m_tor_address = next_tor_address;
-    m_tor_next_start = NormalizedProxyComparison(snapshot.tor_next_start);
+    m_tor_next_start = NormalizedOnionComparison(snapshot.tor_next_start);
     m_dbcache_size_mib = snapshot.dbcache;
     m_max_mempool_size_mb = snapshot.mempool;
     m_script_threads = snapshot.threads;
@@ -638,6 +646,7 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
     auto write_status = std::make_shared<std::atomic<int>>(SettingsPending);
     m_operation_state = write_status;
     const quint64 revision = ++m_command_revision;
+    const quint64 section_revision = ++m_section_revisions[static_cast<size_t>(section)];
     ++m_pending_commands;
     const bool was_pending = m_pending;
     m_pending = true;
@@ -657,6 +666,71 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
         Snapshot snapshot;
     };
 
+    const auto rollback_section = [](const QPointer<SettingsModel>& target, CoreSection target_section,
+                                     const Snapshot* committed_snapshot, bool apply_full_snapshot) {
+        if (!target || target->m_stopping) return;
+        const bool prev_listen = target->m_listen;
+        const bool prev_natpmp = target->m_natpmp;
+        const bool prev_server = target->m_server;
+        const bool prev_prune = target->prune();
+        const int prev_mempool = target->m_max_mempool_size_mb;
+        const int prev_dbcache = target->m_dbcache_size_mib;
+        const int prev_threads = target->m_script_threads;
+
+        if (apply_full_snapshot && committed_snapshot) {
+            target->applySnapshot(*committed_snapshot, /*update_status_error=*/false);
+            if (!target || target->m_stopping) return;
+        } else if (committed_snapshot) {
+            switch (target_section) {
+            case CoreSection::Connection:
+                target->m_listen = committed_snapshot->listen;
+                target->m_natpmp = committed_snapshot->natpmp;
+                target->m_server = committed_snapshot->server;
+                break;
+            case CoreSection::Storage:
+                target->m_prune_target_mib = committed_snapshot->prune_target_mib;
+                break;
+            case CoreSection::Mempool:
+                target->m_max_mempool_size_mb = committed_snapshot->mempool;
+                break;
+            case CoreSection::Dbcache:
+                target->m_dbcache_size_mib = committed_snapshot->dbcache;
+                break;
+            case CoreSection::Threads:
+                target->m_script_threads = committed_snapshot->threads;
+                break;
+            case CoreSection::Proxy:
+                break;
+            }
+        }
+
+        // Snap back switches/fields when a Core save failed and applySnapshot
+        // did not already emit a rollback notification.
+        const bool emit_if_changed_already = !apply_full_snapshot;
+        switch (target_section) {
+        case CoreSection::Connection:
+            if (emit_if_changed_already || target->m_listen == prev_listen) { Q_EMIT target->listenChanged(target->m_listen); if (!target || target->m_stopping) return; }
+            if (emit_if_changed_already || target->m_natpmp == prev_natpmp) { Q_EMIT target->natpmpChanged(target->m_natpmp); if (!target || target->m_stopping) return; }
+            if (emit_if_changed_already || target->m_server == prev_server) { Q_EMIT target->serverChanged(target->m_server); }
+            break;
+        case CoreSection::Storage:
+            if (emit_if_changed_already || target->prune() == prev_prune) { Q_EMIT target->pruneChanged(target->prune()); if (!target || target->m_stopping) return; }
+            Q_EMIT target->pruneTargetInputChanged();
+            break;
+        case CoreSection::Mempool:
+            if (emit_if_changed_already || target->m_max_mempool_size_mb == prev_mempool) Q_EMIT target->maxMempoolSizeMBChanged(target->m_max_mempool_size_mb);
+            break;
+        case CoreSection::Dbcache:
+            if (emit_if_changed_already || target->m_dbcache_size_mib == prev_dbcache) Q_EMIT target->dbcacheSizeMiBChanged(target->m_dbcache_size_mib);
+            break;
+        case CoreSection::Threads:
+            if (emit_if_changed_already || target->m_script_threads == prev_threads) Q_EMIT target->scriptThreadsChanged(target->m_script_threads);
+            break;
+        case CoreSection::Proxy:
+            break;
+        }
+    };
+
     const bool started = submitWork(
         [node = &m_node, args = &m_args, edits = std::move(edits), accept_redownload, write_status]() mutable {
             auto committed = effectivesettings::CommitEdits(*node, *args, std::move(edits), accept_redownload);
@@ -669,73 +743,56 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
             }
             return CommitOutput{std::move(committed), readSnapshot(*node, *args)};
         },
-        [observer, revision, section, is_proxy_save](CommitOutput output) {
+        [observer, revision, section_revision, section, is_proxy_save, rollback_section](CommitOutput output) {
             if (!observer || observer->m_stopping) return;
             const bool is_latest = (revision == observer->m_command_revision);
+            const bool is_latest_section = (section_revision == observer->m_section_revisions[static_cast<size_t>(section)]);
             const auto& committed = output.commit;
             const bool ok = committed.outcome == effectivesettings::Outcome::Applied;
             const bool needs_redownload = committed.validation.requires_redownload;
 
-            if (is_latest) {
+            if (is_latest_section) {
                 if (ok) {
-                    observer->m_prune_input_error.clear();
-                    observer->setUnpruneConfirmationRequired(false);
+                    if (section == CoreSection::Storage) {
+                        observer->m_prune_input_error.clear();
+                        observer->setUnpruneConfirmationRequired(false);
+                    }
                     observer->setSectionError(section, {});
-                    observer->setError({});
+                    if (is_latest) observer->setError({});
                 } else if (needs_redownload) {
                     observer->setUnpruneConfirmationRequired(true);
                     observer->setSectionError(section, {});
-                    observer->setError({});
+                    if (is_latest) observer->setError({});
                 } else {
                     const QString message = committed.error.isEmpty()
                         ? tr("Unable to save settings.") : committed.error;
                     observer->setSectionError(section, message);
                     if (!observer || observer->m_stopping) return;
-                    observer->setError(message);
-                    if (!observer || observer->m_stopping) return;
+                    if (is_latest) {
+                        observer->setError(message);
+                        if (!observer || observer->m_stopping) return;
+                    }
                     if (section == CoreSection::Storage && committed.validation.errors.contains(effectivesettings::Key::Prune)) {
                         observer->m_prune_input_error = committed.validation.errors.at(effectivesettings::Key::Prune);
                         Q_EMIT observer->pruneTargetInputChanged();
                     }
                 }
                 if (!observer || observer->m_stopping) return;
-                const bool prev_listen = observer->m_listen;
-                const bool prev_natpmp = observer->m_natpmp;
-                const bool prev_server = observer->m_server;
-                const bool prev_prune = observer->prune();
-                const int prev_mempool = observer->m_max_mempool_size_mb;
-                const int prev_dbcache = observer->m_dbcache_size_mib;
-                const int prev_threads = observer->m_script_threads;
-                observer->applySnapshot(std::move(output.snapshot), /*update_status_error=*/false);
-                if (!observer || observer->m_stopping) return;
-                // Snap back switches/fields when a Core save was rejected and
-                // applySnapshot did not already emit a rollback notification.
-                if (!ok) {
-                    switch (section) {
-                    case CoreSection::Connection:
-                        if (observer->m_listen == prev_listen) { Q_EMIT observer->listenChanged(observer->m_listen); if (!observer || observer->m_stopping) return; }
-                        if (observer->m_natpmp == prev_natpmp) { Q_EMIT observer->natpmpChanged(observer->m_natpmp); if (!observer || observer->m_stopping) return; }
-                        if (observer->m_server == prev_server) { Q_EMIT observer->serverChanged(observer->m_server); }
-                        break;
-                    case CoreSection::Storage:
-                        if (observer->prune() == prev_prune) { Q_EMIT observer->pruneChanged(observer->prune()); if (!observer || observer->m_stopping) return; }
-                        Q_EMIT observer->pruneTargetInputChanged();
-                        break;
-                    case CoreSection::Mempool:
-                        if (observer->m_max_mempool_size_mb == prev_mempool) Q_EMIT observer->maxMempoolSizeMBChanged(observer->m_max_mempool_size_mb);
-                        break;
-                    case CoreSection::Dbcache:
-                        if (observer->m_dbcache_size_mib == prev_dbcache) Q_EMIT observer->dbcacheSizeMiBChanged(observer->m_dbcache_size_mib);
-                        break;
-                    case CoreSection::Threads:
-                        if (observer->m_script_threads == prev_threads) Q_EMIT observer->scriptThreadsChanged(observer->m_script_threads);
-                        break;
-                    case CoreSection::Proxy:
-                        break;
-                    }
+            }
+
+            if (ok) {
+                if (is_latest) {
+                    observer->applySnapshot(std::move(output.snapshot), /*update_status_error=*/false);
                     if (!observer || observer->m_stopping) return;
                 }
+            } else if (is_latest_section) {
+                rollback_section(observer, section, &output.snapshot, /*apply_full_snapshot=*/is_latest);
+                if (!observer || observer->m_stopping) return;
+            } else if (is_latest) {
+                observer->applySnapshot(std::move(output.snapshot), /*update_status_error=*/false);
+                if (!observer || observer->m_stopping) return;
             }
+
             if (is_proxy_save) {
                 observer->m_proxy_save_pending = false;
                 Q_EMIT observer->proxySaveChanged();
@@ -747,18 +804,28 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
             if (observer && !observer->m_stopping && is_latest) Q_EMIT observer->settingsOperationChanged();
             if (observer && !observer->m_stopping) observer->finishPreferenceRefresh();
         },
-        [observer, write_status, revision, section, is_proxy_save](std::exception_ptr exception) {
+        [observer, write_status, revision, section_revision, section, is_proxy_save, rollback_section](std::exception_ptr exception) {
             if (write_status->load() == SettingsPending) write_status->store(SettingsFailed);
             if (!observer || observer->m_stopping) return;
+            const bool is_latest = (revision == observer->m_command_revision);
+            const bool is_latest_section = (section_revision == observer->m_section_revisions[static_cast<size_t>(section)]);
             QString error;
             try { std::rethrow_exception(exception); }
             catch (const std::exception& e) { error = QString::fromUtf8(e.what()); }
             catch (...) { error = tr("Unable to save settings."); }
-            if (revision == observer->m_command_revision) {
+            if (is_latest_section) {
                 observer->setSectionError(section, error);
-                observer->setError(error);
+                if (!observer || observer->m_stopping) return;
             }
-            if (!observer || observer->m_stopping) return;
+            if (is_latest) {
+                observer->setError(error);
+                if (!observer || observer->m_stopping) return;
+            }
+            if (is_latest_section) {
+                const auto last_snapshot = observer->m_last_committed_snapshot;
+                rollback_section(observer, section, last_snapshot.get(), /*apply_full_snapshot=*/is_latest);
+                if (!observer || observer->m_stopping) return;
+            }
             if (is_proxy_save) {
                 observer->m_proxy_save_pending = false;
                 Q_EMIT observer->proxySaveChanged();
@@ -767,7 +834,7 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
                 if (!observer || observer->m_stopping) return;
             }
             if (--observer->m_pending_commands == 0) observer->setPending(false);
-            if (observer && !observer->m_stopping && revision == observer->m_command_revision) {
+            if (observer && !observer->m_stopping && is_latest) {
                 Q_EMIT observer->settingsOperationChanged();
             }
         });
@@ -1041,14 +1108,25 @@ bool SettingsModel::saveProxySettings(bool proxy_enabled, const QString& proxy_a
     }
 
     std::vector<effectivesettings::Edit> edits;
-    if (proxy_editable) {
+    const QString saved_proxy = m_proxy_address.isEmpty() ? defaultProxyAddress() : m_proxy_address.trimmed();
+    const QString saved_tor = m_tor_address.isEmpty() ? defaultProxyAddress() : m_tor_address.trimmed();
+    const bool proxy_changed = proxy_enabled != m_proxy_enabled
+        || (proxy_enabled && trimmed_proxy != m_proxy_address.trimmed())
+        || (!proxy_enabled && !trimmed_proxy.isEmpty() && trimmed_proxy != saved_proxy);
+    const bool tor_changed = tor_enabled != m_tor_enabled
+        || (tor_enabled && trimmed_tor != m_tor_address.trimmed())
+        || (!tor_enabled && !trimmed_tor.isEmpty() && trimmed_tor != saved_tor)
+        || (!tor_enabled && m_tor_next_start == QStringLiteral("0"));
+    if (proxy_editable && proxy_changed) {
         const QString value = proxy_enabled ? trimmed_proxy : QStringLiteral("0");
         const std::optional<effectivesettings::Value> remembered = !trimmed_proxy.isEmpty()
             ? std::make_optional<effectivesettings::Value>(trimmed_proxy) : std::nullopt;
         edits.push_back({effectivesettings::Key::Proxy, value, remembered});
     }
-    if (onion_editable) {
-        const QString value = tor_enabled ? trimmed_tor : QStringLiteral("0");
+    if (onion_editable && tor_changed) {
+        // Write empty string (not "0"/false) when disabling separate Tor proxy
+        // so Core continues routing .onion over the default proxy when set.
+        const QString value = tor_enabled ? trimmed_tor : QString{};
         const std::optional<effectivesettings::Value> remembered = !trimmed_tor.isEmpty()
             ? std::make_optional<effectivesettings::Value>(trimmed_tor) : std::nullopt;
         edits.push_back({effectivesettings::Key::Onion, value, remembered});
@@ -1065,6 +1143,12 @@ bool SettingsModel::saveProxySettings(bool proxy_enabled, const QString& proxy_a
 void SettingsModel::setDbcacheSizeMiB(int value)
 {
     if (!canEditCoreSetting(QStringLiteral("dbcache"))) return;
+    if (value < m_min_dbcache_size_mib || value > m_max_dbcache_size_mib) {
+        setSectionError(CoreSection::Dbcache,
+            tr("Enter a cache size between %1 and %2 MiB.").arg(m_min_dbcache_size_mib).arg(m_max_dbcache_size_mib));
+        Q_EMIT dbcacheSizeMiBChanged(m_dbcache_size_mib);
+        return;
+    }
     const QPointer<SettingsModel> observer{this};
     if (m_dbcache_size_mib != value) {
         m_dbcache_size_mib = value;
@@ -1082,12 +1166,24 @@ void SettingsModel::setDbcacheSizeText(const QString& text)
         setSectionError(CoreSection::Dbcache, tr("Enter a whole number."));
         return;
     }
+    if (*parsed < m_min_dbcache_size_mib || *parsed > m_max_dbcache_size_mib) {
+        setSectionError(CoreSection::Dbcache,
+            tr("Enter a cache size between %1 and %2 MiB.").arg(m_min_dbcache_size_mib).arg(m_max_dbcache_size_mib));
+        Q_EMIT dbcacheSizeMiBChanged(m_dbcache_size_mib);
+        return;
+    }
     commitCoreEdits({{effectivesettings::Key::Dbcache, *parsed}}, CoreSection::Dbcache);
 }
 
 void SettingsModel::setScriptThreads(int value)
 {
     if (!canEditCoreSetting(QStringLiteral("par"))) return;
+    if (value < m_min_script_threads || value > m_max_script_threads) {
+        setSectionError(CoreSection::Threads,
+            tr("Enter a thread count between %1 and %2.").arg(m_min_script_threads).arg(m_max_script_threads));
+        Q_EMIT scriptThreadsChanged(m_script_threads);
+        return;
+    }
     const QPointer<SettingsModel> observer{this};
     if (m_script_threads != value) {
         m_script_threads = value;
@@ -1105,12 +1201,24 @@ void SettingsModel::setScriptThreadsText(const QString& text)
         setSectionError(CoreSection::Threads, tr("Enter a whole number."));
         return;
     }
+    if (*parsed < m_min_script_threads || *parsed > m_max_script_threads) {
+        setSectionError(CoreSection::Threads,
+            tr("Enter a thread count between %1 and %2.").arg(m_min_script_threads).arg(m_max_script_threads));
+        Q_EMIT scriptThreadsChanged(m_script_threads);
+        return;
+    }
     commitCoreEdits({{effectivesettings::Key::Threads, *parsed}}, CoreSection::Threads);
 }
 
 void SettingsModel::setMaxMempoolSizeMB(int value)
 {
     if (!canEditCoreSetting(QStringLiteral("maxmempool"))) return;
+    if (value < 0) {
+        setSectionError(CoreSection::Mempool,
+            tr("Enter a mempool size between 0 and %1 MB.").arg(std::numeric_limits<int>::max()));
+        Q_EMIT maxMempoolSizeMBChanged(m_max_mempool_size_mb);
+        return;
+    }
     if (m_max_mempool_size_mb == value && coreSettingStatus(QStringLiteral("maxmempool")).value(QStringLiteral("hasRwSetting")).toBool()) return;
     const QPointer<SettingsModel> observer{this};
     if (m_max_mempool_size_mb != value) {
@@ -1127,6 +1235,12 @@ void SettingsModel::setMaxMempoolSizeText(const QString& text)
     const auto parsed = settingsparse::Integer(text);
     if (!parsed) {
         setSectionError(CoreSection::Mempool, tr("Enter a whole number."));
+        return;
+    }
+    if (*parsed < 0 || *parsed > std::numeric_limits<int>::max()) {
+        setSectionError(CoreSection::Mempool,
+            tr("Enter a mempool size between 0 and %1 MB.").arg(std::numeric_limits<int>::max()));
+        Q_EMIT maxMempoolSizeMBChanged(m_max_mempool_size_mb);
         return;
     }
     commitCoreEdits({{effectivesettings::Key::Mempool, *parsed}}, CoreSection::Mempool);

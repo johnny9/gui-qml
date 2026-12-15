@@ -414,7 +414,7 @@ QString CheckIntent(ArgsManager& args, const QSet<QString>& touched_settings, co
         else if(key==effectivesettings::Key::Server)value=values.server;
         else if(key==effectivesettings::Key::Prune)value=SettingTo<int64_t>(QmlCoreSettings::PruneSetting(values)).value_or(0);
         else if(key==effectivesettings::Key::Proxy)value=values.proxy_enabled?values.proxy_address:QStringLiteral("0");
-        else value=values.tor_enabled?values.tor_address:QStringLiteral("0");
+        else value=values.tor_enabled?values.tor_address:QString{};
         batch.edits.push_back({key,std::move(value)});
     }
     const auto checked=effectivesettings::ReviewStaged(args,batch);
@@ -552,6 +552,18 @@ OnboardingStartupStatus ResolveOnboardingStartupStatus(const std::vector<std::st
         return status;
     }
 
+    // Only check whether settings are enabled here. Resolving a Core settings
+    // path would consult global BaseParams(), which startup has not selected.
+    // Check this before chooser/reset flags so -choosedatadir -nosettings or
+    // -resetguisettings -nosettings never trap the user on an un-committable wizard.
+    if (!preview_args.GetSettingsPath()) {
+        status.ok = true;
+        status.settings_enabled = false;
+        status.qml_onboarded = true;
+        status.should_show_onboarding = false;
+        return status;
+    }
+
     // A config file can select an existing profile even when the default data
     // directory is absent. Check the resolved path, retaining command-line
     // -datadir precedence over chooser requests (except -resetguisettings).
@@ -559,16 +571,6 @@ OnboardingStartupStatus ResolveOnboardingStartupStatus(const std::vector<std::st
         status.ok = true;
         status.qml_onboarded = false;
         status.should_show_onboarding = true;
-        return status;
-    }
-
-    // Only check whether settings are enabled here. Resolving a Core settings
-    // path would consult global BaseParams(), which startup has not selected.
-    if (!preview_args.GetSettingsPath()) {
-        status.ok = true;
-        status.settings_enabled = false;
-        status.qml_onboarded = true;
-        status.should_show_onboarding = false;
         return status;
     }
 

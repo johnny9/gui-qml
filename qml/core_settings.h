@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 
 class ArgsManager;
 namespace interfaces {
@@ -113,6 +114,7 @@ QString DefaultProxyAddress();
 QString ProxyValidationError(const QString& location);
 bool ProxyRequiresNameLookup(const QString& location);
 common::SettingsValue ProxySetting(bool enabled, const QString& address);
+common::SettingsValue OnionSetting(bool enabled, const QString& address);
 
 Values LoadPersistentValues(interfaces::Node& node);
 Values LoadEffectiveValues(ArgsManager& args);
@@ -132,6 +134,10 @@ common::SettingsValue LegacyCompatibleRwSettingValue(const QString& name, const 
 void SetRwSetting(ArgsManager& args, const QString& name, const common::SettingsValue& value);
 bool WriteCoreSettingOverride(ArgsManager& args, const QString& name, const common::SettingsValue& value);
 bool WriteProxySetting(ArgsManager& args, const QString& key, bool enabled, const QString& address);
+
+/** Shared recursive mutex serializing GUI settings reads/writes with ArgsManager
+ * and settings.json (independent of cs_args). */
+std::recursive_mutex& SettingsWriterMutex();
 
 /** Worker-only persistence. Serializes GUI writers and restores the named
  * keys in memory if WriteSettingsFile() fails so gArgs and settings.json

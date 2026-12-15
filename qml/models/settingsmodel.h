@@ -31,6 +31,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -44,7 +45,8 @@ class Node;
 
 /** Post-startup application and Bitcoin Core settings model.
  * Core setting writes validate and commit atomically through effectivesettings
- * on Queue::Node; display and language preferences persist off the GUI thread.
+ * on the configured settings queue (Queue::Priority in production); display
+ * and language preferences persist off the GUI thread.
  */
 class SettingsModel : public QObject
 {
@@ -311,6 +313,8 @@ private:
     bool m_pending{false};
     int m_pending_commands{0};
     quint64 m_command_revision{0};
+    std::array<quint64, 6> m_section_revisions{};
+    std::shared_ptr<Snapshot> m_last_committed_snapshot;
     size_t m_submitting_commands{0};
     bool m_stopping{false};
     bool m_shutdown_started{false};

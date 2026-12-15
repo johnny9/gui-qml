@@ -359,10 +359,11 @@ bool MigrateProxySettings(ArgsManager& args, QSettings& settings, const QString&
         }
     }
 
+    const bool is_onion = core_name == QStringLiteral("onion");
     const bool enabled=has_enabled&&settings.value(enabled_key).toBool();
     const auto address=has_address?ParsedProxyAddress(settings.value(address_key)):QmlCoreSettings::DefaultProxyAddress();
-    auto actual=args.GetPersistentSetting(core_name.toStdString());if(actual.isNull())actual=BoolValue(false);
-    const auto desired=QmlCoreSettings::ProxySetting(enabled,address);
+    auto actual=args.GetPersistentSetting(core_name.toStdString());if(actual.isNull())actual=is_onion?StringValue(QString{}):BoolValue(false);
+    const auto desired=is_onion?QmlCoreSettings::OnionSetting(enabled,address):QmlCoreSettings::ProxySetting(enabled,address);
     const bool previous_matches=enabled||!has_address||args.GetPersistentSetting(QString(core_name+QStringLiteral("-prev")).toStdString()).write()==StringValue(address).write();
     if(MigrationValuesEqual(core_name,desired,actual)&&previous_matches){
         if(has_enabled)consumed.insert(enabled_key);

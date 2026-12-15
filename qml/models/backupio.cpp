@@ -163,7 +163,7 @@ backup::WriteResult backup::Write(const Proposal& approved, bool destination_app
     const QFileInfo staged_info{staged_path};
     if (!staged_info.isFile() || staged_info.isSymLink()) return {Error::CoreBackup};
 #ifndef Q_OS_WIN
-    QFile::setPermissions(staged_path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    if (!QFile::setPermissions(staged_path, QFileDevice::ReadOwner | QFileDevice::WriteOwner)) return {Error::Staging};
 #endif
     // Serialize the final check/install across application wallets. Core's
     // wallet lock has already been released by its backup call at this point.
