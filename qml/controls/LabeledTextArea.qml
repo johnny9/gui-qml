@@ -115,7 +115,8 @@ LabeledField {
             horizontalAlignment: TextEdit.AlignLeft
             verticalAlignment: TextEdit.AlignVCenter
             textFormat: TextEdit.PlainText
-            font: root.textStyle.font
+            // Use the proportional UI font while empty so RTL/Arabic placeholders shape properly.
+            font: text.length > 0 ? root.textStyle.font : Theme.text.description.font
             color: Theme.color.neutral9
             placeholderTextColor: enabled ? Theme.color.placeholder : Theme.color.disabledContent
             background: Item {}

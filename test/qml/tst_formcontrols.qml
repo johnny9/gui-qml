@@ -1523,7 +1523,6 @@ TestCase {
                 objectName: "wrappingNeutralButton",
                 buttonSize: NeutralButton.Medium,
                 width: 220,
-                height: undefined,
                 wrapText: true,
                 text: "Allow rebuilding and downloading blocks if this profile was pruned"
             })
@@ -1548,6 +1547,27 @@ TestCase {
         } finally {
             Theme.textScale = savedScale
         }
+    }
+
+    Component {
+        id: labeledTextAreaComponent
+        LabeledTextArea {
+            width: 320
+            label: "Descriptor"
+            placeholderText: "أدخل الوصف"
+            textStyle: Theme.text.monoDescription
+            inputObjectName: "labeledTextAreaRegressionField"
+        }
+    }
+
+    function test_labeled_text_area_uses_proportional_font_when_empty() {
+        const area = createTemporaryObject(labeledTextAreaComponent, this)
+        verify(area !== null)
+        const field = findChild(area, "labeledTextAreaRegressionField")
+        verify(field !== null)
+        compare(field.font.family, Theme.text.description.font.family)
+        field.text = "wpkh(xpub...)"
+        compare(field.font.family, Theme.text.monoDescription.font.family)
     }
 
 }

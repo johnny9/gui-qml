@@ -25,7 +25,7 @@ SettingsPage {
             Layout.fillWidth: true
             visible: root.windowBehaviorModel.persistenceError.length > 0
             title: qsTr("Desktop preferences")
-            description: root.windowBehaviorModel.persistenceError
+            errorText: root.windowBehaviorModel.persistenceError
             trailingItem: LinkButton {
                 text: qsTr("Retry")
                 enabled: !root.windowBehaviorModel.persistencePending

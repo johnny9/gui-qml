@@ -29,7 +29,7 @@ SettingsPage {
     function formatMegabytes(valueMb) {
         const rounded = Math.round(valueMb)
         const decimals = Math.abs(valueMb - rounded) < 0.005 ? 0 : 2
-        return qsTr("%1 MB").arg(Number(valueMb).toLocaleString(Qt.locale(), "f", decimals))
+        return qsTr("%1 MB").arg(LocaleFormat.latinDigits(Number(valueMb).toLocaleString(Qt.locale(LocaleFormat.name), "f", decimals)))
     }
 
     ToastBanner {
@@ -48,7 +48,7 @@ SettingsPage {
             objectName: "mempoolTransactionsRow"
             Layout.fillWidth: true
             title: qsTr("Transactions")
-            value: Number(ApplicationModels.nodeModel.mempoolTransactionCount).toLocaleString(Qt.locale(), "f", 0)
+            value: LocaleFormat.latinDigits(Number(ApplicationModels.nodeModel.mempoolTransactionCount).toLocaleString(Qt.locale(LocaleFormat.name), "f", 0))
         }
 
         ValueRow {
@@ -65,11 +65,14 @@ SettingsPage {
             objectName: "mempoolSizeLimitRow"
             Layout.fillWidth: true
             title: qsTr("Mempool size limit (MB)")
+            titleWrap: true
+            stacksTrailingItem: root.width < 460 || Theme.textScale > 1.25
             enabled: ApplicationModels.optionsModel.settingsReady !== false
                 && !ApplicationModels.optionsModel.settingsPending
                 && root.maxMempoolStatus.canEdit !== false
             fieldObjectName: "mempoolSizeLimitInput"
-            fieldWidth: 80
+            fieldWidth: 100
+            fieldBackgroundColor: Theme.color.surface2
             text: root.mempoolSizeText
             errorText: root.mempoolError
             supportingText: root.mempoolError.length === 0

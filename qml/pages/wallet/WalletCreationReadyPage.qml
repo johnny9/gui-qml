@@ -34,6 +34,7 @@ OnboardingView {
     primaryButtonText: ""
     secondaryButtonText: qsTr("Go to wallet")
     secondaryButtonObjectName: "createWalletReadyDoneButton"
+    secondaryButtonEnabled: !backup.busy
     onSecondaryClicked: root.done()
 
     Component.onCompleted: ApplicationModels.walletController.names.clearLocationError()

@@ -77,6 +77,9 @@ TestCase {
         verify(intro.text.indexOf("receiving and change keys") !== -1)
         verify(intro.text.indexOf("earlier backups") !== -1)
         verify(intro.text.indexOf("fresh backup") !== -1)
+        const acknowledgement = findChild(page, "walletPasswordConfirmToggle")
+        verify(acknowledgement.text.indexOf("will lose access") !== -1)
+        verify(acknowledgement.text.indexOf("might lose access") === -1)
     }
 
     function test_encrypted_wallet_keeps_recovery_guidance_and_backup_action() {

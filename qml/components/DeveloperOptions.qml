@@ -46,12 +46,15 @@ ColumnLayout {
             id: dbcacheRow
             Layout.fillWidth: true
             title: qsTr("Database cache size (MiB)")
-            dividerColor: Theme.color.surface(root.surfaceLevel + 2)
+            titleWrap: true
+            stacksTrailingItem: root.width < 460 || Theme.textScale > 1.25
+            dividerColor: Theme.color.surfaceDivider
             enabled: ApplicationModels.optionsModel !== null && root.dbcacheStatus.canEdit !== false
             supportingText: root.dbcacheStatus.infoText || ""
             errorText: ApplicationModels.optionsModel ? (ApplicationModels.optionsModel.dbcacheError || "") : ""
             fieldObjectName: "developerDbcacheField"
-            fieldWidth: 88
+            fieldWidth: 100
+            fieldBackgroundColor: Theme.color.surface(root.surfaceLevel + 2)
             text: root.dbcacheText
             onTextEdited: function(text) {
                 root.dbcacheText = text
@@ -67,12 +70,15 @@ ColumnLayout {
             id: scriptThreadsRow
             Layout.fillWidth: true
             title: qsTr("Script verification threads")
+            titleWrap: true
+            stacksTrailingItem: root.width < 460 || Theme.textScale > 1.25
             showDivider: false
             enabled: ApplicationModels.optionsModel !== null && root.threadsStatus.canEdit !== false
             supportingText: root.threadsStatus.infoText || ""
             errorText: ApplicationModels.optionsModel ? (ApplicationModels.optionsModel.scriptThreadsError || "") : ""
             fieldObjectName: "developerScriptThreadsField"
-            fieldWidth: 88
+            fieldWidth: 100
+            fieldBackgroundColor: Theme.color.surface(root.surfaceLevel + 2)
             text: root.scriptThreadsText
             onTextEdited: function(text) {
                 root.scriptThreadsText = text

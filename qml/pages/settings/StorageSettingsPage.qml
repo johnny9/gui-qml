@@ -41,6 +41,7 @@ SettingsPage {
             objectName: "pruneSettingRow"
             Layout.fillWidth: true
             title: qsTr("Store recent blocks only")
+            titleWrap: true
             dividerColor: Theme.color.surfaceDivider
             supportingText: root.pruneInfoText
             enabled: root.pruneCanEdit
@@ -52,13 +53,16 @@ SettingsPage {
         TextFieldRow {
             id: pruneTargetRow
             Layout.fillWidth: true
-            title: qsTr("Block storage target (MiB; 1 is manual)")
+            title: qsTr("Block storage target (MiB)")
+            description: qsTr("Minimum 550 MiB, or 1 for manual pruning.")
+            titleWrap: true
+            stacksTrailingItem: root.width < 460 || Theme.textScale > 1.25
             enabled: root.settingsModel.prune && root.pruneCanEdit
             fieldObjectName: "pruneTargetInput"
-            fieldWidth: 80
+            fieldWidth: 100
+            fieldBackgroundColor: Theme.color.surface(root.onboarding ? 3 : 2)
             text: root.onboarding ? root.settingsModel.pruneTargetText : root.draftPruneText
             errorText: root.pruneTargetError
-            supportingText: root.pruneTargetError.length === 0 ? root.pruneInfoText : ""
             showDivider: false
             onTextEdited: function(text) {
                 if (root.onboarding) root.settingsModel.editPruneTarget(text)
@@ -95,11 +99,17 @@ SettingsPage {
 
     NeutralButton {
         objectName: "onboardingConfirmUnpruning"
-        visible: root.onboarding && !root.settingsModel.prune
+        visible: root.onboarding
+            && root.settingsModel.existingProfile === true
+            && root.settingsModel.currentStorageChoice > 0
+            && !root.settingsModel.prune
+        enabled: root.settingsModel.unpruningConfirmed !== true
         Layout.fillWidth: true
         Layout.minimumWidth: 0
         wrapText: true
-        text: qsTr("Allow rebuilding and downloading blocks if this profile was pruned")
+        text: root.settingsModel.unpruningConfirmed === true
+            ? qsTr("Full blockchain redownload allowed")
+            : qsTr("Allow rebuilding and downloading blocks if this profile was pruned")
         onClicked: root.settingsModel.confirmUnpruning()
     }
 
@@ -122,7 +132,7 @@ SettingsPage {
                 color: Theme.color.neutral7
                 textStyle: Theme.text.monoCaption
                 horizontalAlignment: Text.AlignLeft
-                wrap: true
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
             }
         }
     }

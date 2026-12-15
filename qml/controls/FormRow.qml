@@ -173,6 +173,7 @@ Control {
                 enabled: root.enabled
                 Layout.row: root.stacksTrailingItem ? 1 : 0
                 Layout.column: root.stacksTrailingItem ? 1 : 2
+                Layout.fillWidth: root.stacksTrailingItem
                 Layout.alignment: Qt.AlignVCenter
                 spacing: 0
             }

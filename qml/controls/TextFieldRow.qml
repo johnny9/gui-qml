@@ -57,6 +57,7 @@ FormRow {
     Component.onCompleted: if (tracksValue) reset()
 
     trailingItem: RowLayout {
+        Layout.fillWidth: root.stacksTrailingItem
         spacing: Theme.space.xs
 
         TextField {
@@ -64,8 +65,9 @@ FormRow {
             objectName: root.fieldObjectName.length > 0
                 ? root.fieldObjectName
                 : root.objectName.length > 0 ? root.objectName + "Field" : ""
-            Layout.preferredWidth: root.fieldWidth
-            implicitHeight: root.fieldHeight
+            Layout.fillWidth: root.stacksTrailingItem
+            Layout.preferredWidth: root.stacksTrailingItem ? -1 : Math.round(root.fieldWidth * Math.max(1, Theme.textScale))
+            implicitHeight: Math.max(root.fieldHeight, root.fieldTextStyle.lineHeight + Theme.space.s)
             enabled: root.enabled
             readOnly: root.readOnly
             Binding {
@@ -84,7 +86,7 @@ FormRow {
             rightPadding: Theme.space.m
             color: root.fieldColor
             font: root.fieldTextStyle.font
-            horizontalAlignment: root.textAlignment
+            horizontalAlignment: root.stacksTrailingItem ? Text.AlignLeft : root.textAlignment
             verticalAlignment: TextInput.AlignVCenter
             Accessible.name: root.title
             Accessible.description: root.description

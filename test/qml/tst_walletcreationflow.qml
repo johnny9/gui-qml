@@ -371,7 +371,7 @@ TestCase {
             compare(inlineKey.visible, false)
             compare(keyLine.text, "[d34db33f/86h/0h/0h]")
             tryCompare(keyLine, "truncated", false)
-            verify(keyLine.mapToItem(row, 0, 0).y > findChild(row, "watchOnlyImportRowCoverage").mapToItem(row, 0, 0).y)
+            tryVerify(function() { return keyLine.mapToItem(row, 0, 0).y > findChild(row, "watchOnlyImportRowCoverage").mapToItem(row, 0, 0).y })
         } finally {
             Theme.textScale = scale
         }
@@ -931,10 +931,23 @@ TestCase {
             const backupDialog = findChild(ready, "createWalletBackupDialog")
             verify(backupDialog !== null)
             compare(backupDialog.suggestedName, testSecondWalletModel.backupFileName)
+            const doneButton = findChild(ready, "createWalletReadyDoneButton")
+            verify(doneButton !== null)
+            compare(doneButton.enabled, true)
+
+            testSecondWalletModel.prepareBackupConfirmationTestState("/tmp/created-wallet.bak", false)
+            backupDialog.chosen(backupController, "file:///tmp/created-wallet.bak")
+            tryCompare(backupController, "busy", true)
+            compare(doneButton.enabled, false)
+            const confirmPopup = findChild(ready, "createWalletBackupOverwritePopup")
+            tryCompare(confirmPopup, "visible", true)
+            testSetup.findVisualDescendant(confirmPopup.contentItem, "createWalletBackupOverwriteApproveButton").clicked()
+            tryCompare(backupController, "busy", false)
+            compare(doneButton.enabled, true)
 
             let finishedWallet = null
             flow.finished.connect(function(openActivity, wallet) { if (openActivity) finishedWallet = wallet })
-            findChild(ready, "createWalletReadyDoneButton").clicked()
+            doneButton.clicked()
             compare(finishedWallet, testSecondWalletModel)
         } finally {
             walletController.setOpenWallets([testWalletModel])

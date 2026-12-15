@@ -137,6 +137,7 @@ SettingsPage {
             Layout.fillWidth: true
             dividerColor: Theme.color.surfaceDivider
             title: qsTr("Enable")
+            titleWrap: true
             supportingText: root.proxyStatus.infoText || ""
             enabled: root.proxyCanEdit && !root.awaitingApply
             switchObjectName: "proxyEnableSwitch"
@@ -152,9 +153,12 @@ SettingsPage {
             objectName: "proxyAddressRow"
             Layout.fillWidth: true
             title: qsTr("Proxy location")
+            titleWrap: true
+            stacksTrailingItem: root.width < 520 || Theme.textScale > 1.25
             enabled: root.draftProxyEnabled && root.proxyCanEdit && !root.awaitingApply
             fieldObjectName: "proxyAddressInput"
             fieldWidth: 220
+            fieldBackgroundColor: Theme.color.surface(root.onboardingModal ? 3 : 2)
             text: root.draftProxyAddress
             placeholderText: root.defaultProxy
             errorText: root.draftProxyEnabled ? root.draftProxyValidationError : ""
@@ -175,6 +179,7 @@ SettingsPage {
             Layout.fillWidth: true
             dividerColor: Theme.color.surfaceDivider
             title: qsTr("Enable")
+            titleWrap: true
             supportingText: root.onionStatus.infoText || ""
             enabled: root.onionCanEdit && !root.awaitingApply
             switchObjectName: "torEnableSwitch"
@@ -190,9 +195,12 @@ SettingsPage {
             objectName: "torAddressRow"
             Layout.fillWidth: true
             title: qsTr("Proxy location")
+            titleWrap: true
+            stacksTrailingItem: root.width < 520 || Theme.textScale > 1.25
             enabled: root.draftTorEnabled && root.onionCanEdit && !root.awaitingApply
             fieldObjectName: "torAddressInput"
             fieldWidth: 220
+            fieldBackgroundColor: Theme.color.surface(root.onboardingModal ? 3 : 2)
             text: root.draftTorAddress
             placeholderText: root.defaultProxy
             errorText: root.draftTorEnabled ? root.draftTorValidationError : ""
@@ -205,7 +213,8 @@ SettingsPage {
     PrimaryButton {
         objectName: "proxySettingsSaveButton"
         Layout.alignment: Qt.AlignRight
-        Layout.preferredWidth: 140
+        Layout.minimumWidth: 140
+        Layout.preferredWidth: Math.max(140, implicitWidth)
         text: qsTr("Save")
         enabled: root.canSaveProxyDraft
         onClicked: root.save()
@@ -228,7 +237,7 @@ SettingsPage {
 
         AlertAction {
             text: qsTr("Save")
-            role: AlertAction.Normal
+            role: AlertAction.Neutral
             buttonObjectName: "discardProxyChangesSaveButton"
             enabled: root.canSaveProxyDraft
             onTriggered: root.commitProxyDraft()

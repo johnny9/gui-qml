@@ -4487,6 +4487,7 @@ class MockOptionsModel : public QObject
     Q_PROPERTY(bool prune READ prune WRITE setPrune NOTIFY pruneChanged)
     Q_PROPERTY(int pruneSizeGB READ pruneSizeGB WRITE setPruneSizeGB NOTIFY pruneSizeGBChanged)
     Q_PROPERTY(bool unpruneConfirmationRequired MEMBER m_unprune_confirmation_required NOTIFY unpruneConfirmationRequiredChanged)
+    Q_PROPERTY(bool unpruningConfirmed MEMBER m_unpruning_confirmed NOTIFY unpruningConfirmedChanged)
     Q_PROPERTY(QString connectionError MEMBER m_connection_error NOTIFY connectionErrorChanged)
     Q_PROPERTY(QString storageError MEMBER m_storage_error NOTIFY storageErrorChanged)
     Q_PROPERTY(QString mempoolError MEMBER m_mempool_error NOTIFY mempoolErrorChanged)
@@ -4701,22 +4702,22 @@ public:
         m_setup_error=phase==QStringLiteral("failed")?QStringLiteral("Setup was not written."):m_setup_partial?QStringLiteral("Profile written; legacy cleanup incomplete."):m_setup_uncertain?QStringLiteral("Original outcome unknown."):QString{};
         Q_EMIT setupCommitChanged();if(m_setup_committed)Q_EMIT settingsCommitted();
     }
-    bool m_setup_pending{false},m_setup_committed{false};
+    bool m_setup_pending{false},m_setup_committed{false},m_unpruning_confirmed{false};
     QString m_setup_error;
     bool setupCommitPending()const{return m_setup_pending;}
     bool setupCommitted()const{return m_setup_committed;}
     QString setupCommitError()const{return m_setup_error;}
-    Q_INVOKABLE void confirmUnpruning(){}
+    Q_INVOKABLE void confirmUnpruning(){m_unpruning_confirmed=true;Q_EMIT unpruningConfirmedChanged();}
     Q_INVOKABLE void commitSettings(){if(!canFinish()||m_setup_pending||m_setup_committed)return;m_setup_pending=true;Q_EMIT setupCommitChanged();QTimer::singleShot(0,this,[this]{m_setup_pending=false;m_setup_committed=true;Q_EMIT setupCommitChanged();Q_EMIT settingsCommitted();});}
     Q_INVOKABLE void resetSettingsEditorsForTest(){
         m_settings_writes=0;m_rejected_save_error={};
         m_connection_error={};m_storage_error={};m_mempool_error={};m_dbcache_error={};m_script_threads_error={};
-        m_proxy_save_pending=false;m_proxy_save_error={};m_unprune_confirmation_required=false;
+        m_proxy_save_pending=false;m_proxy_save_error={};m_unprune_confirmation_required=false;m_unpruning_confirmed=false;
         m_setup_pending=m_setup_committed=m_setup_partial=m_setup_uncertain=false;
         m_setup_queries=m_setup_completions=m_setup_rechecks=0;m_setup_error={};
         Q_EMIT setupCommitChanged();Q_EMIT connectionErrorChanged();Q_EMIT storageErrorChanged();
         Q_EMIT mempoolErrorChanged();Q_EMIT developerErrorChanged();Q_EMIT proxySaveChanged();
-        Q_EMIT unpruneConfirmationRequiredChanged();
+        Q_EMIT unpruneConfirmationRequiredChanged();Q_EMIT unpruningConfirmedChanged();
     }
     Q_INVOKABLE int settingsWritesForTest()const{return m_settings_writes;}
     Q_INVOKABLE void rejectSettingsForTest(const QString& error){m_rejected_save_error=error;}
@@ -4731,6 +4732,7 @@ Q_SIGNALS:
     void proxySaveChanged();
     void proxySaveFinished(bool success, const QString& error);
     void unpruneConfirmationRequiredChanged();
+    void unpruningConfirmedChanged();
     void connectionErrorChanged();
     void storageErrorChanged();
     void mempoolErrorChanged();

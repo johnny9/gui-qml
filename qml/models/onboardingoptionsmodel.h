@@ -61,6 +61,7 @@ class OnboardingOptionsModel : public QObject
     Q_PROPERTY(bool storageSettingsDirty READ dirtyState CONSTANT)
     Q_PROPERTY(bool proxySettingsDirty READ dirtyState CONSTANT)
     Q_PROPERTY(bool unpruneConfirmationRequired READ dirtyState CONSTANT)
+    Q_PROPERTY(bool unpruningConfirmed READ unpruningConfirmed NOTIFY unpruningConfirmedChanged)
     Q_PROPERTY(QString connectionError READ emptyError CONSTANT)
     Q_PROPERTY(QString storageError READ emptyError CONSTANT)
     Q_PROPERTY(bool proxySavePending READ proxySavePending NOTIFY proxySaveChanged)
@@ -116,6 +117,7 @@ public:
     QString setupAttemptId() const { return QString::number(m_flow_state.attempt); }
     Q_INVOKABLE void commitSettings();
     QString unpruneConsentKey()const;
+    bool unpruningConfirmed() const { return !m_unprune_consent.isEmpty() && m_unprune_consent == unpruneConsentKey(); }
     //! Accepts unpruning for the current settings and data directory.
     Q_INVOKABLE void confirmUnpruning();
     bool setupCommitPending()const{return m_flow_command_pending||m_setup_commit->load()==SetupPending;}
@@ -232,9 +234,11 @@ Q_SIGNALS:
     void canFinishChanged();
     void assumedSizesChanged();
     void storageStatusChanged();
+    void unpruningConfirmedChanged();
 
 private:
     bool checksAvailable() const;
+    void syncUnpruningConfirmed();
     void notifyCanFinish();
     void drainReaders();
     void finishDrain();
@@ -273,6 +277,7 @@ private:
     std::shared_ptr<std::atomic<int>> m_setup_commit{std::make_shared<std::atomic<int>>(SetupIdle)};
     QString m_setup_error;
     QString m_unprune_consent;
+    bool m_last_unpruning_confirmed{false};
     void closeQueues(std::function<void()> drained = {});
     template <typename Work, typename Done, typename Failed>
     bool submitWork(Work work, Done done, Failed failed, execution::Queue queue_kind = execution::Queue::Node);

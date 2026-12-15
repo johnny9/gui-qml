@@ -150,7 +150,7 @@ SettingsPage {
                 objectName: "walletPasswordConfirmToggle"
                 visible: !root.updating
                 width: parent.width
-                text: qsTr("I understand that if I lose or forget this password I might lose access to the bitcoin stored in this wallet.")
+                text: qsTr("I understand that if I lose or forget this password I will lose access to the bitcoin stored in this wallet.")
             }
 
             ToastBanner {

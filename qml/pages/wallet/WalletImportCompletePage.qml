@@ -57,7 +57,7 @@ OnboardingView {
             id: recoveryPathsRow
             visible: root.operation.result.recoveryPaths.length > 0
             Layout.fillWidth: true
-            title: root.operation.result.recoveryPaths.length === 1 ? qsTr("Recovery file") : qsTr("Recovery files")
+            title: root.operation.result.recoveryPaths.length === 1 ? qsTr("Wallet file") : qsTr("Wallet files")
             value: root.operation.result.recoveryPaths.join("\n")
             valueTextStyle: Theme.text.monoDescription
             valueWrap: true

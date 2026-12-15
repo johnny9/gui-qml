@@ -766,4 +766,37 @@ TestCase {
         compare(reduceOption.checked, true)
         compare(customOption.checked, false)
     }
+
+    function test_onboarding_storage_unprune_button_only_shows_for_pruned_existing_profile() {
+        optionsModel.resetSettingsEditorsForTest()
+        optionsModel.existingProfile = false
+        optionsModel.currentStorageChoice = -1
+        optionsModel.prune = false
+        const page = createTemporaryObject(storageSettings, this)
+        verify(page !== null)
+        const unpruneButton = findChild(page, "onboardingConfirmUnpruning")
+        verify(unpruneButton !== null)
+        compare(unpruneButton.visible, false)
+
+        const dataDir = findChild(page, "dataDirectoryValue")
+        verify(dataDir !== null)
+        compare(dataDir.wrapMode, Text.WrapAtWordBoundaryOrAnywhere)
+
+        const pruneInput = findChild(page, "pruneTargetInput")
+        verify(pruneInput !== null)
+        verify(pruneInput.background.color !== Qt.rgba(0, 0, 0, 0))
+
+        optionsModel.existingProfile = true
+        optionsModel.currentStorageChoice = CoreSettingsModel.ReducedStorage
+        compare(unpruneButton.visible, true)
+        compare(unpruneButton.enabled, true)
+        unpruneButton.clicked()
+        compare(optionsModel.unpruningConfirmed, true)
+        compare(unpruneButton.enabled, false)
+        verify(unpruneButton.text.indexOf("allowed") !== -1)
+
+        optionsModel.existingProfile = false
+        optionsModel.currentStorageChoice = -1
+        optionsModel.resetSettingsEditorsForTest()
+    }
 }

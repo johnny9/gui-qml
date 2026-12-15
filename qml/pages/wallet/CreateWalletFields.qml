@@ -329,6 +329,7 @@ ColumnLayout {
                     objectName: "watchOnlyAddressType_" + modelData.id
                     width: watchOnlyAddressTypeColumn.width
                     surfaceSelectionStyle: true
+                    baseSurfaceColor: Theme.color.surface2
                     text: modelData.label
                     selected: fields.editor !== null && fields.editor.addressType === modelData.id
                     onClicked: if (fields.editor) fields.editor.chooseAddressType(modelData.id)
@@ -370,6 +371,7 @@ ColumnLayout {
                     width: watchOnlyBirthDateColumn.width
                     enabled: modelData.available
                     surfaceSelectionStyle: true
+                    baseSurfaceColor: Theme.color.surface2
                     text: labels[modelData.choice].text
                     description: modelData.available ? labels[modelData.choice].description
                         : qsTr("This node doesn't have the blocks from then, so it can't find those transactions.")

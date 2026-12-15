@@ -244,9 +244,22 @@ QString OnboardingOptionsModel::unpruneConsentKey()const
 {
     return QString::number(m_core_settings.userRevision())+QLatin1Char(':')+QString::number(m_path_revision);
 }
+void OnboardingOptionsModel::syncUnpruningConfirmed()
+{
+    const bool confirmed = unpruningConfirmed();
+    if (m_last_unpruning_confirmed == confirmed) return;
+    m_last_unpruning_confirmed = confirmed;
+    Q_EMIT unpruningConfirmedChanged();
+}
 void OnboardingOptionsModel::confirmUnpruning()
 {
-    if(!m_stopping&&!setupCommitPending()&&!setupCommitted()&&!setupPartial()&&!setupUncertain())m_unprune_consent=unpruneConsentKey();
+    if (!m_stopping && !setupCommitPending() && !setupCommitted() && !setupPartial() && !setupUncertain()) {
+        m_unprune_consent = unpruneConsentKey();
+        const QPointer<OnboardingOptionsModel> observer{this};
+        syncUnpruningConfirmed();
+        if (!observer || m_stopping) return;
+        notifyCanFinish();
+    }
 }
 bool OnboardingOptionsModel::checksAvailable() const
 {
@@ -257,6 +270,9 @@ bool OnboardingOptionsModel::checksAvailable() const
 }
 void OnboardingOptionsModel::notifyCanFinish()
 {
+    const QPointer<OnboardingOptionsModel> observer{this};
+    syncUnpruningConfirmed();
+    if (!observer || m_stopping) return;
     m_flow_ready = false;
     if (m_flow && !m_stopping && !m_flow_command_pending && !setupCommitted() && !setupPartial() && !setupUncertain()) {
         const auto revision = ++m_flow_revision;
