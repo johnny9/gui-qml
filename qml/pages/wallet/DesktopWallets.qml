@@ -33,9 +33,6 @@ WalletShellPage {
         && (navigationTabs.checkedButton as WalletNavigationTab).index <= 2
     readonly property Item walletSettingsHost: settingsLoader.item ? (settingsLoader.item as SettingsView).walletSettingsHost : null
     readonly property SettingsView settingsView: settingsLoader.item as SettingsView
-    modalNavigationBlocked: settingsView !== null
-        && (settingsView.navigation.pending
-            || (settingsView.navigation.editor !== null && settingsView.navigation.editor.hasClosePrompt))
     readonly property alias walletViews: walletViews
 
     ButtonGroup { id: navigationTabs }

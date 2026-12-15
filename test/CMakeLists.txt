@@ -70,8 +70,6 @@ add_executable(bitcoinqml_unit_tests
   test_core_settings_model.cpp
   test_settingspreservation.cpp
   test_effectivesettings.cpp
-  test_settingssession.cpp
-  test_settingseditormodel.cpp
   test_setupcommit.cpp
   test_prunedraft.cpp
   test_uipreferences.cpp
@@ -333,11 +331,6 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/signerdiscovery.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/onboarding_storage.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/settingsvalues.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/settingssession.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/settingseditormodel.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/settingseditorfactoryinterface.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/settingsnavigationcontroller.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/settingsnavigationcontroller.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/peercommandoperation.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/peeractionsinterface.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/peercommandcontroller.cpp

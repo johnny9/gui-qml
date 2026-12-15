@@ -20,10 +20,10 @@ ContextMenu {
     property bool copyRawTransactionEnabled: true
     property string itemObjectNamePrefix: "transaction"
     property var clipboard: Clipboard
-    readonly property SettingsTransactionLinks transactionLinks: SettingsTransactionLinks {
-        source: ApplicationModels.optionsModel
-        txid: root.txid
-    }
+    readonly property var explorerLinks: root.txid.length > 0
+        && ApplicationModels.optionsModel !== null
+        && ApplicationModels.optionsModel.thirdPartyTransactionUrls.length > 0
+        ? ApplicationModels.optionsModel.thirdPartyTransactionLinks(root.txid) : []
 
     // Explorer links send the transaction ID to a third party, so the host
     // confirms them.
@@ -50,7 +50,7 @@ ContextMenu {
         }
     }
     ContextMenuDivider {
-        visible: explorerLinkRepeater.count > 0
+        visible: root.explorerLinks.length > 0
     }
     // A positioner keeps Repeater delegates out of the Qt 6.4 layout engine.
     // The preferred width stands in for its implicit width, which a Column
@@ -65,22 +65,19 @@ ContextMenu {
             }
             return widest
         }
-        visible: explorerLinkRepeater.count > 0
+        visible: root.explorerLinks.length > 0
 
         Repeater {
             id: explorerLinkRepeater
-            model: root.transactionLinks ? root.transactionLinks.links : null
+            model: root.explorerLinks
             delegate: ContextMenuButton {
+                required property var modelData
                 required property int index
-                required property string host
-                required property string url
                 objectName: "transactionExplorerLink_" + index
                 width: parent ? parent.width : 0
-                text: qsTr("Show in %1").arg(host)
+                text: qsTr("Show in %1").arg(modelData.host)
                 iconSource: "image://images/export"
-                enabled: root.transactionLinks && !root.transactionLinks.pending
-                    && root.transactionLinks.error.length === 0
-                onTriggered: root.explorerLinkRequested(url)
+                onTriggered: root.explorerLinkRequested(modelData.url)
             }
         }
     }

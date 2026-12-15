@@ -19,7 +19,6 @@ enum class Key { Listen, Natpmp, Server, Prune, Proxy, Onion, Dbcache, Threads, 
 enum class Kind { Boolean, Integer, Text };
 enum class Source { Default, Configuration, Persistent, CommandLine, Startup };
 enum class Applicability { Restart, Live };
-enum class Intent { ExplicitOverride, RemoveOverride };
 using Value = std::variant<bool, int64_t, QString>;
 struct Field {
     Key key;
@@ -38,7 +37,7 @@ struct Snapshot {
     QString error;
     bool persistence_available{true};
 };
-struct Edit { Key key; Value value; Intent intent{Intent::ExplicitOverride}; std::optional<Value> remembered{}; };
+struct Edit { Key key; Value value; std::optional<Value> remembered{}; };
 struct Batch { QString base_revision; std::vector<Edit> edits; bool accept_redownload{false}; };
 struct Constraints {
     bool binds{false}, listen_onion_explicit{false}, only_onion{false}, inbound_onion{false};
@@ -80,5 +79,6 @@ Check ReviewCurrent(ArgsManager& args);
 Check ReviewStaged(ArgsManager& args, const Batch& batch);
 Check Review(ArgsManager& args, const Snapshot& original, const Batch& batch);
 Result Commit(interfaces::Node& node, ArgsManager& args, const Snapshot& original, const Batch& batch);
+Result CommitEdits(interfaces::Node& node, ArgsManager& args, std::vector<Edit> edits, bool accept_redownload = false);
 } // namespace effectivesettings
 #endif // BITCOIN_QML_EFFECTIVESETTINGS_H

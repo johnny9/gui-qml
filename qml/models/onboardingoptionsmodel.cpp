@@ -498,6 +498,51 @@ QString OnboardingOptionsModel::defaultProxyAddress() const
     return m_core_settings.defaultProxyAddress();
 }
 
+bool OnboardingOptionsModel::saveProxySettings(bool proxy_enabled, const QString& proxy_address, bool tor_enabled, const QString& tor_address)
+{
+    if (m_stopping || m_proxy_save_pending) return false;
+    const QString trimmed_proxy = proxy_address.trimmed();
+    const QString trimmed_tor = tor_address.trimmed();
+    if (m_core_settings.canEdit(QStringLiteral("proxy")) && proxy_enabled) {
+        const QString err = validateProxyLocation(trimmed_proxy);
+        if (!err.isEmpty()) {
+            m_proxy_save_error = err;
+            Q_EMIT proxySaveChanged();
+            Q_EMIT proxySaveFinished(false, err);
+            return false;
+        }
+    }
+    if (m_core_settings.canEdit(QStringLiteral("onion")) && tor_enabled) {
+        const QString err = validateProxyLocation(trimmed_tor);
+        if (!err.isEmpty()) {
+            m_proxy_save_error = err;
+            Q_EMIT proxySaveChanged();
+            Q_EMIT proxySaveFinished(false, err);
+            return false;
+        }
+    }
+    m_proxy_save_pending = true;
+    m_proxy_save_error.clear();
+    const QPointer<OnboardingOptionsModel> observer{this};
+    Q_EMIT proxySaveChanged();
+    if (!observer || m_stopping) return false;
+    const quint64 id = m_core_settings.applyProxyPair(proxy_enabled, trimmed_proxy, tor_enabled, trimmed_tor, [observer](bool accepted) {
+        if (!observer || observer->m_stopping) return;
+        observer->m_proxy_save_pending = false;
+        observer->m_proxy_save_error = accepted ? QString{} : tr("The proxy settings could not be applied.");
+        Q_EMIT observer->proxySaveChanged();
+        if (observer && !observer->m_stopping) Q_EMIT observer->proxySaveFinished(accepted, observer->m_proxy_save_error);
+    });
+    if (!id && observer && !m_stopping) {
+        m_proxy_save_pending = false;
+        m_proxy_save_error = tr("The proxy settings could not be applied.");
+        Q_EMIT proxySaveChanged();
+        if (observer && !m_stopping) Q_EMIT proxySaveFinished(false, m_proxy_save_error);
+        return false;
+    }
+    return id != 0;
+}
+
 int OnboardingOptionsModel::storageAvailableGB() const
 {
     return storageInfo().available_gb;

@@ -133,22 +133,11 @@ void SetRwSetting(ArgsManager& args, const QString& name, const common::Settings
 bool WriteCoreSettingOverride(ArgsManager& args, const QString& name, const common::SettingsValue& value);
 bool WriteProxySetting(ArgsManager& args, const QString& key, bool enabled, const QString& address);
 
-/** Worker-only persistence. Serialize GUI writers and restore only the named
- * keys after failure, without overwriting unrelated or subsequently changed
- * settings. mutation must only change these keys and must not call this helper.
- */
-bool PersistSettings(ArgsManager& args, const QStringList& keys,
+/** Worker-only persistence. Serializes GUI writers and restores the named
+ * keys in memory if WriteSettingsFile() fails so gArgs and settings.json
+ * stay in sync. mutation must only change these keys. */
+bool WriteRwSettings(ArgsManager& args, const QStringList& keys,
                      const std::function<bool()>& mutation, QString* error = nullptr);
-struct PersistenceResult {
-    bool persisted{false};
-    bool completed{false};
-    QString error;
-};
-/** Keep the app writer reservation through runtime application/readback.
- * A post-save exception retains known persistence and never rolls it back.
- * skip_unchanged is for an explicit retry of an already observed saved value. */
-PersistenceResult PersistTransaction(ArgsManager& args, const QStringList& keys,
-    const std::function<bool()>& mutation, const std::function<void()>& after_save = {}, bool skip_unchanged = false);
 
 enum class StorageChoice {Full,Reduced,Custom};
 class Session

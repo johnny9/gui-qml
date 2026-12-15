@@ -27,12 +27,10 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
-#include <QTranslator>
 #include <QtTest/QtTest>
 
 #include <atomic>
 #include <stdexcept>
-#include <thread>
 
 #ifndef BITCOINQML_NO_TEST_MAIN
 const TranslateFn G_TRANSLATION_FUN{nullptr};
@@ -41,18 +39,27 @@ const TranslateFn G_TRANSLATION_FUN{nullptr};
 namespace {
 struct TestSettingsModel : private testutil::OwnedExecutor, public SettingsModel {
     explicit TestSettingsModel(interfaces::Node& node, ArgsManager& args = gArgs, guithread::Post post = {},
-                               UiServices* ui_services = nullptr, execution::Queue queue_kind = execution::Queue::Node)
-        : SettingsModel(node, executor, args, std::move(post), ui_services, queue_kind) {}
+                               execution::Queue queue_kind = execution::Queue::Node)
+        : SettingsModel(node, executor, args, std::move(post), queue_kind) {}
 };
 struct ScopedSemaphoreRelease {
     QSemaphore& semaphore;
     ~ScopedSemaphoreRelease() { semaphore.release(); }
 };
 
-bool SettleManualOptions(ManualScheduler& transport,std::deque<std::function<void()>>& gui)
+bool SettleManualOptions(ManualScheduler& transport, std::deque<std::function<void()>>& gui)
 {
-    for(int turn=0;turn<1024;++turn){transport.drain();
-        if(!gui.empty()){auto callback=std::move(gui.front());gui.pop_front();callback();continue;}return transport.quiescent();}return false;
+    for (int turn = 0; turn < 1024; ++turn) {
+        transport.drain();
+        if (!gui.empty()) {
+            auto callback = std::move(gui.front());
+            gui.pop_front();
+            callback();
+            continue;
+        }
+        return transport.quiescent();
+    }
+    return false;
 }
 
 struct Fixture {
@@ -60,17 +67,26 @@ struct Fixture {
     ArgsManager args;
     MockNode node;
     QVariantMap saved_settings;
+    QString settings_path;
+    QString blocked_settings_path;
 
     Fixture()
     {
         QSettings settings;
         for (const auto& key : settings.allKeys()) saved_settings.insert(key, settings.value(key));
         SetupServerArgs(args, false);
+        settings_path = directory.filePath(QStringLiteral("settings.json"));
+        blocked_settings_path = directory.filePath(QStringLiteral("blocked-settings"));
+        QDir().mkpath(blocked_settings_path);
         args.ForceSetArg("-datadir", directory.path().toStdString());
-        args.ForceSetArg("-settings", directory.filePath("settings.json").toStdString());
+        args.ForceSetArg("-settings", settings_path.toStdString());
         SelectParams(ChainType::REGTEST);
         args.SelectConfigNetwork("regtest");
         node.get_persistent_setting_fn = [this](const std::string& name) { return args.GetPersistentSetting(name); };
+    }
+    void blockWrites(bool block)
+    {
+        args.ForceSetArg("-settings", (block ? blocked_settings_path : settings_path).toStdString());
     }
     ~Fixture()
     {
@@ -101,20 +117,6 @@ private Q_SLOTS:
         QCoreApplication::setApplicationName(m_application);
     }
 
-    void signerSetterRejectsMissingExecutableBeforePersistence()
-    {
-        Fixture fixture; TestSettingsModel model{fixture.node, fixture.args};
-        QTRY_VERIFY(model.settingsReady() && !model.settingsPending());
-        const auto previous = model.externalSignerPath();
-        const auto forced = fixture.node.calls.forceSetting.load();
-        model.setExternalSignerPath("this-signer-executable-does-not-exist");
-        QTRY_VERIFY(!model.settingsPending());
-        QVERIFY2(!model.settingsError().isEmpty(), "A direct model command must reject a missing executable.");
-        QCOMPARE(model.externalSignerPath(), previous);
-        QVERIFY(fixture.args.GetPersistentSetting("signer").isNull());
-        QCOMPARE(fixture.node.calls.forceSetting.load(), forced);
-    }
-
     void blockedInitialReadLeavesGuiAndGettersResponsive()
     {
         Fixture fixture;
@@ -141,8 +143,7 @@ private Q_SLOTS:
             model.coreSettingStatus(QStringLiteral("unknown"));
             model.coreSettingStatuses();
             model.dataDir();
-            model.externalSignerPathValidationError(QStringLiteral("/missing"));
-            model.validateCustomDataDir(QStringLiteral("/missing"));
+            model.thirdPartyTransactionLinks(QStringLiteral("txid"));
         }
         QCOMPARE(calls.load(), 1);
         gate.release();
@@ -189,7 +190,7 @@ private Q_SLOTS:
         guard.addStopHook([&] { node.close(); });
         guard.addStopHook([&] { settings.close(); });
         guard.addBeforeInterruptParticipant(&settings, &SettingsModel::shutdownFinished,
-                                                  [&] { settings.beginShutdown(); });
+                                            [&] { settings.beginShutdown(); });
         guard.addParticipant(&node, &NodeModel::workDrained, [&] { node.beginShutdown(); });
         QSignalSpy finished{&guard, &ShutdownCoordinator::finished};
         auto core = executor.makeQueue(execution::Queue::Node);
@@ -216,15 +217,14 @@ private Q_SLOTS:
         TestSettingsModel model(fixture.node, fixture.args);
         QTRY_VERIFY(model.settingsReady());
         const int initial = model.maxMempoolSizeMB();
-        const QString blocked = fixture.directory.filePath("blocked-settings");
-        QVERIFY(QDir().mkpath(blocked));
-        fixture.args.ForceSetArg("-settings", blocked.toStdString());
+        fixture.blockWrites(true);
         QSignalSpy mempool_changed(&model, &SettingsModel::maxMempoolSizeMBChanged);
         QSignalSpy language_changed(&model, &SettingsModel::languageChanged);
         model.setMaxMempoolSizeMB(initial + 10);
         QVERIFY(model.settingsPending());
         QTRY_VERIFY(!model.settingsPending());
         QVERIFY(!model.settingsError().isEmpty());
+        QVERIFY(!model.mempoolError().isEmpty());
         QCOMPARE(model.maxMempoolSizeMB(), initial);
         QVERIFY(fixture.args.GetPersistentSetting("maxmempool").isNull());
         QVERIFY(!model.mempoolSettingsDirty());
@@ -243,16 +243,19 @@ private Q_SLOTS:
         const auto cleanup = qScopeGuard([&] { model.close(); SettleManualOptions(transport, gui); });
         QVERIFY(SettleManualOptions(transport, gui));
         QVERIFY(model.settingsReady());
-        model.setExternalSignerPath(QStringLiteral("this-signer-does-not-exist-original-receipt"));
+        fixture.blockWrites(true);
+        const int initial = model.maxMempoolSizeMB();
+        model.setMaxMempoolSizeMB(initial + 10);
         QVERIFY(model.settingsPending());
         QVERIFY(SettleManualOptions(transport, gui));
+        fixture.blockWrites(false);
         QVERIFY(!model.settingsPending());
         QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsFailed);
         const auto original_id = model.settingsOperationId();
         const auto original_error = model.settingsError();
         QVERIFY(!original_error.isEmpty());
-        QVERIFY(model.externalSignerPath().isEmpty());
-        QVERIFY(fixture.args.GetPersistentSetting("signer").isNull());
+        QCOMPARE(model.maxMempoolSizeMB(), initial);
+        QVERIFY(fixture.args.GetPersistentSetting("maxmempool").isNull());
 
         // An observation can load a fresh snapshot, but is not a successor
         // user intent and must not replace this known failed write receipt.
@@ -269,7 +272,7 @@ private Q_SLOTS:
         QCOMPARE(model.settingsError(), original_error);
         QCOMPARE(operations.size(), 0);
         QCOMPARE(fixture.node.calls.forceSetting.load(), forced_before_refresh);
-        QVERIFY(fixture.args.GetPersistentSetting("signer").isNull());
+        QVERIFY(fixture.args.GetPersistentSetting("maxmempool").isNull());
     }
 
     void observationFailureKeepsUserOutcomeAndPublishesItsOwnReadError_data()
@@ -286,19 +289,22 @@ private Q_SLOTS:
         std::deque<std::function<void()>> gui;
         Fixture fixture;
         const auto reads = std::make_shared<std::atomic<int>>(0);
-        const auto throw_read = std::make_shared<std::atomic_bool>(!reject_transport);
+        const auto throw_read = std::make_shared<std::atomic_bool>(false);
         SettingsModel model{fixture.node, transport.executor(), fixture.args,
             [&](auto turn) { gui.push_back(std::move(turn)); }};
         const auto cleanup = qScopeGuard([&] { model.close(); SettleManualOptions(transport, gui); });
         QVERIFY(SettleManualOptions(transport, gui));
         QVERIFY(model.settingsReady());
-        model.setExternalSignerPath(QStringLiteral("original-failed-signer-intent-does-not-exist"));
+        fixture.blockWrites(true);
+        model.setMaxMempoolSizeMB(model.maxMempoolSizeMB() + 10);
         QVERIFY(SettleManualOptions(transport, gui));
+        fixture.blockWrites(false);
         QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsFailed);
         const auto original_id = model.settingsOperationId();
         const auto original_error = model.settingsError();
         QVERIFY(!original_error.isEmpty());
         const auto original_writes = fixture.node.calls.forceSetting.load();
+        throw_read->store(!reject_transport);
         fixture.node.get_persistent_setting_fn = [&fixture, reads, throw_read](const std::string& name) {
             ++*reads;
             if (throw_read->load()) throw std::runtime_error("Observed settings read failed");
@@ -324,6 +330,7 @@ private Q_SLOTS:
         QCOMPARE(fixture.node.calls.forceSetting.load(), original_writes);
 
         // A successful fresh read resolves only its own observation diagnostic.
+        transport.reject_core = false;
         throw_read->store(false);
         model.refreshDisplaySettings();
         QVERIFY(SettleManualOptions(transport, gui));
@@ -333,7 +340,7 @@ private Q_SLOTS:
         QCOMPARE(model.settingsError(), original_error);
         QCOMPARE(operations.size(), 0);
         QCOMPARE(fixture.node.calls.forceSetting.load(), original_writes);
-        QVERIFY(fixture.args.GetPersistentSetting("signer").isNull());
+        QVERIFY(fixture.args.GetPersistentSetting("maxmempool").isNull());
     }
 
     void successorIntentOwnsItsErrorWhileEarlierPublicationIsHeld_data()
@@ -356,17 +363,20 @@ private Q_SLOTS:
         const auto cleanup = qScopeGuard([&] { model.close(); SettleManualOptions(transport, gui); });
         QVERIFY(SettleManualOptions(transport, gui));
         QVERIFY(model.settingsReady());
-        model.setExternalSignerPath(QStringLiteral("original-failure-with-a-held-successor-read"));
+        fixture.blockWrites(true);
+        model.setMaxMempoolSizeMB(model.maxMempoolSizeMB() + 5);
         QVERIFY(SettleManualOptions(transport, gui));
         QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsFailed);
         QVERIFY(!model.settingsError().isEmpty());
         const auto original_id = model.settingsOperationId();
-        if (earlier == 1) fixture.node.get_persistent_setting_fn = [](const std::string&) -> common::SettingsValue {
-            throw std::runtime_error("Old observation failure must not replace its successor");
-        };
+        if (earlier == 1) {
+            fixture.node.get_persistent_setting_fn = [](const std::string&) -> common::SettingsValue {
+                throw std::runtime_error("Old observation failure must not replace its successor");
+            };
+        }
         if (earlier == 2) transport.reject_core = true;
         if (earlier == 3) {
-            model.setExternalSignerPath(QStringLiteral("older-user-operation-also-fails-before-save"));
+            model.setMaxMempoolSizeMB(model.maxMempoolSizeMB() + 7);
         } else {
             model.refreshDisplaySettings();
         }
@@ -376,6 +386,8 @@ private Q_SLOTS:
         }
         QVERIFY(!gui.empty());
         QVERIFY(model.settingsPending());
+        transport.reject_core = false;
+        fixture.blockWrites(false);
         fixture.node.get_persistent_setting_fn = [&fixture](const std::string& name) { return fixture.args.GetPersistentSetting(name); };
         const auto before_successor = model.settingsOperationId();
         const auto amount = model.maxMempoolSizeMB() + 10;
@@ -423,8 +435,10 @@ private Q_SLOTS:
         const auto cleanup = qScopeGuard([&] { model.close(); SettleManualOptions(transport, gui); });
         QVERIFY(SettleManualOptions(transport, gui));
         QVERIFY(model.settingsReady());
-        model.setExternalSignerPath(QStringLiteral("failed-user-signer-before-observation-recovery"));
+        fixture.blockWrites(true);
+        model.setMaxMempoolSizeMB(model.maxMempoolSizeMB() + 5);
         QVERIFY(SettleManualOptions(transport, gui));
+        fixture.blockWrites(false);
         original_error = model.settingsError();
         QVERIFY(!original_error.isEmpty());
         const auto original_id = model.settingsOperationId();
@@ -464,10 +478,8 @@ private Q_SLOTS:
         QSignalSpy dbcache(&model, &SettingsModel::dbcacheSizeMiBChanged);
         QSignalSpy mempool(&model, &SettingsModel::maxMempoolSizeMBChanged);
         QSignalSpy threads(&model, &SettingsModel::scriptThreadsChanged);
-        QSignalSpy signer(&model, &SettingsModel::externalSignerPathChanged);
         QSignalSpy data_dir(&model, &SettingsModel::dataDirChanged);
         QSignalSpy defaults(&model, &SettingsModel::dataDirDefaultsChanged);
-        QSignalSpy custom_data_dir(&model, &SettingsModel::customDataDirStringChanged);
         QSignalSpy language(&model, &SettingsModel::languageChanged);
         QSignalSpy display_unit(&model, &SettingsModel::displayUnitChanged);
         QSignalSpy urls(&model, &SettingsModel::thirdPartyTransactionUrlsChanged);
@@ -480,8 +492,8 @@ private Q_SLOTS:
         QVERIFY2(model.settingsError().isEmpty(), qPrintable(model.settingsError()));
         QCOMPARE(model.displayUnit(), unit);
         QCOMPARE(display_unit.size(), 1); // Saving the optimistic value adds no notification.
-        for (const auto* spy : {&dbcache, &mempool, &threads, &signer, &data_dir, &defaults,
-                               &custom_data_dir, &language, &urls, &font_choice, &font}) {
+        for (const auto* spy : {&dbcache, &mempool, &threads, &data_dir, &defaults,
+                               &language, &urls, &font_choice, &font}) {
             QVERIFY(spy->empty());
         }
     }
@@ -534,22 +546,6 @@ private Q_SLOTS:
         QVERIFY(!gui_call.load());
     }
 
-    void editorRetirementCanDestroyStandaloneOptions()
-    {
-        Fixture fixture;
-        testutil::OwnedExecutor owned;
-        auto model = std::make_unique<SettingsModel>(fixture.node, owned.executor, fixture.args);
-        QTRY_VERIFY(model->settingsReady());
-        const QPointer<SettingsEditorModel> editor{model->createSettingsEditor()};
-        QVERIFY(editor);
-        connect(editor, &SettingsEditorModel::changed, this, [&] { model.reset(); });
-
-        model->beginShutdown();
-        QVERIFY(!model);
-        QVERIFY(!editor);
-        owned.executor.stopAndJoin();
-    }
-
     void queuedTogglesKeepLastRequestedValue()
     {
         Fixture fixture;
@@ -576,216 +572,148 @@ private Q_SLOTS:
 
     void manualReadWriteOutcomeAndQuietDrain()
     {
-        ManualScheduler transport;std::deque<std::function<void()>> gui;
-        Fixture fixture;
-        SettingsModel model{fixture.node,transport.executor(),fixture.args,[&](auto turn){gui.push_back(std::move(turn));}};
-        auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
-        QVERIFY(!model.settingsReady());QCOMPARE(fixture.node.calls.getPersistentSetting.load(),0);
-        QVERIFY(transport.step(execution::Queue::Node));QVERIFY(!model.settingsReady());
-        transport.drain();QVERIFY(!model.settingsReady());
-        QVERIFY(SettleManualOptions(transport,gui));QVERIFY(model.settingsReady());QVERIFY(!model.settingsPending());
-        const int initial=model.maxMempoolSizeMB();model.setMaxMempoolSizeMB(initial+10);
-        const auto operation_id=model.settingsOperationId();QVERIFY(operation_id);QCOMPARE(model.settingsOperationState(),SettingsModel::SettingsPending);
-        QVERIFY(transport.step(execution::Queue::Node));
-        QCOMPARE(model.settingsOperationState(),SettingsModel::SettingsApplied);
-        QCOMPARE(SettingTo<int64_t>(fixture.args.GetPersistentSetting("maxmempool")).value_or(0),int64_t{initial+10});
-        QSignalSpy changes{&model,&SettingsModel::settingsPendingChanged};QSignalSpy drained{&model,&SettingsModel::shutdownFinished};
-        model.close();model.beginShutdown();QCOMPARE(drained.size(),0);
-        transport.drain();while(publish()){}
-        QCOMPARE(drained.size(),1);QCOMPARE(changes.size(),0);QCOMPARE(model.settingsOperationId(),operation_id);
-        QCOMPARE(model.settingsOperationState(),SettingsModel::SettingsApplied);
-        transport.drain();QVERIFY(transport.quiescent());
-    }
-    void manualAdmissionFailureAndSignerRevision()
-    {
-        ManualScheduler transport;std::deque<std::function<void()>> gui;
-        Fixture fixture;
-        SettingsModel model{fixture.node,transport.executor(),fixture.args,[&](auto turn){gui.push_back(std::move(turn));}};
-        auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
-        QVERIFY(SettleManualOptions(transport,gui));QVERIFY(model.settingsReady());
-        transport.reject_core = true;model.setMaxMempoolSizeMB(model.maxMempoolSizeMB()+10);
-        QCOMPARE(model.settingsOperationState(),SettingsModel::SettingsFailed);QVERIFY(publish());
-        QVERIFY(SettleManualOptions(transport,gui));QVERIFY(!model.settingsPending());QVERIFY(!model.settingsError().isEmpty());
-        model.requestExternalSignerPathValidation("/missing/original");
-        QVERIFY(transport.step(execution::Queue::Node));QVERIFY(transport.step(execution::Queue::Utility));
-        model.requestExternalSignerPathValidation(QCoreApplication::applicationFilePath());QVERIFY(publish());QVERIFY(model.signerPathValidationPending());
-        QVERIFY(!transport.step(execution::Queue::Node)); // Follow-up cannot recurse in the old outcome callback.
-        QVERIFY(publish());
-        QVERIFY(transport.step(execution::Queue::Node));QVERIFY(transport.step(execution::Queue::Utility));QVERIFY(publish());
-        QVERIFY(!model.signerPathValidationPending());QVERIFY(model.signerPathError().isEmpty());
-        model.requestExternalSignerPathValidation("/missing/quiet-original");
-        QVERIFY(transport.step(execution::Queue::Node));QVERIFY(transport.step(execution::Queue::Utility));
-        model.requestExternalSignerPathValidation(QCoreApplication::applicationFilePath());QVERIFY(publish());
-        QVERIFY(!transport.step(execution::Queue::Node));
-        model.close();
-        QSignalSpy quiet{&model,&SettingsModel::signerPathValidationChanged};
-        QVERIFY(SettleManualOptions(transport,gui));QCOMPARE(quiet.size(),0);
-        transport.drain();QVERIFY(transport.quiescent());
-    }
-
-    void manualTransactionLinksRetainExactTxidAndRetireOnSourceClose()
-    {
-        using execution::Queue;
+        ManualScheduler transport;
         std::deque<std::function<void()>> gui;
         Fixture fixture;
-        QSettings settings;
-        settings.setValue(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS, "https://example.test/tx/%s|file://host/%s");
-        settings.sync();
-
-        ManualScheduler worker;
-        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
-        const auto cleanup_queue = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
-        const auto post = [&](auto turn) { gui.push_back(std::move(turn)); };
-        UiServices ui_services{{post, utility, cleanup_queue}};
-        SettingsModel model{fixture.node, worker.executor(), fixture.args, post, &ui_services};
-        const auto publish = [&] {
+        SettingsModel model{fixture.node, transport.executor(), fixture.args,
+            [&](auto turn) { gui.push_back(std::move(turn)); }};
+        auto publish = [&] {
             if (gui.empty()) return false;
             auto turn = std::move(gui.front());
             gui.pop_front();
             turn();
             return true;
         };
-        for (int turn{0}; turn < 32 && (!worker.quiescent() || !gui.empty()); ++turn) {
-            worker.drain();
-            while (publish()) {}
-        }
+        QVERIFY(!model.settingsReady());
+        QCOMPARE(fixture.node.calls.getPersistentSetting.load(), 0);
+        QVERIFY(transport.step(execution::Queue::Node));
+        QVERIFY(!model.settingsReady());
+        transport.drain();
+        QVERIFY(!model.settingsReady());
+        QVERIFY(SettleManualOptions(transport, gui));
         QVERIFY(model.settingsReady());
-        QVERIFY(worker.quiescent());
-        QCOMPARE(ui_services.pendingDeletions(), size_t{0});
-        const auto core_submissions = worker.coreSubmissions();
-
-        std::unique_ptr<SettingsTransactionLinks> links{model.createTransactionLinks()};
-        QVERIFY(links);
-        QVERIFY(utility->post([] {}));
-        links->setTxid("old");
-        QVERIFY(links->pending());
-        QCOMPARE(links->rowCount(), 0);
-        QVERIFY(worker.step(Queue::Utility));
-        QVERIFY(gui.empty()); // The preceding presentation task had its own turn.
-        QVERIFY(worker.step(Queue::Utility));
-        QVERIFY(!gui.empty());
-        links->setTxid("new");
-        QVERIFY(publish());
-        QVERIFY(links->pending());
-        QCOMPARE(links->rowCount(), 0);
-        worker.drain();
-        QVERIFY(publish());
-        QVERIFY(!links->pending());
-        QCOMPARE(links->rowCount(), 1);
-        QCOMPARE(links->data(links->index(0), SettingsTransactionLinks::UrlRole).toString(), QStringLiteral("https://example.test/tx/new"));
-
-        links->setTxid("closed");
-        QSignalSpy changed{links.get(), &SettingsTransactionLinks::resultChanged};
-        ui_services.close();
+        QVERIFY(!model.settingsPending());
+        const int initial = model.maxMempoolSizeMB();
+        model.setMaxMempoolSizeMB(initial + 10);
+        const auto operation_id = model.settingsOperationId();
+        QVERIFY(operation_id);
+        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsPending);
+        QVERIFY(transport.step(execution::Queue::Node));
+        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsApplied);
+        QCOMPARE(SettingTo<int64_t>(fixture.args.GetPersistentSetting("maxmempool")).value_or(0), int64_t{initial + 10});
+        QSignalSpy changes{&model, &SettingsModel::settingsPendingChanged};
+        QSignalSpy drained{&model, &SettingsModel::shutdownFinished};
         model.close();
-        bool drained{false};
-        QObject receiver;
-        ui_services.whenClosed(&receiver, [&] { drained = true; });
-        worker.drain();
-        QTRY_VERIFY(drained);
-        QCOMPARE(ui_services.pendingDeletions(), size_t{0});
-        QVERIFY(!gui.empty());
+        model.beginShutdown();
+        QCOMPARE(drained.size(), 0);
+        transport.drain();
         while (publish()) {}
-        QCOMPARE(changed.size(), 0);
-        QCOMPARE(links->rowCount(), 0);
-        QCOMPARE(worker.coreSubmissions(), core_submissions);
-        QVERIFY(worker.quiescent());
-    }
-
-    // #1136: a links view that is already open follows the setting. The view is
-    // rebuilt from the new value, so an old host cannot stay offered.
-    void manualTransactionLinksFollowTheSettingWhileAViewIsOpen()
-    {
-        ManualScheduler transport;std::deque<std::function<void()>> gui;Fixture fixture;
-        QSettings settings;settings.setValue(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS,"https://one.example/tx/%s");settings.sync();
-        SettingsModel model{fixture.node,transport.executor(),fixture.args,[&](auto turn){gui.push_back(std::move(turn));}};
-        QVERIFY(SettleManualOptions(transport,gui));QVERIFY(model.settingsReady());
-        std::unique_ptr<SettingsTransactionLinks> links{model.createTransactionLinks()};QVERIFY(links);
-        const auto settle=[&]{QVERIFY(SettleManualOptions(transport,gui));};
-        const auto url=[&](int row){return links->data(links->index(row),SettingsTransactionLinks::UrlRole).toString();};
-        links->setTxid("tx");settle();
-        QCOMPARE(links->rowCount(),1);QCOMPARE(url(0),QStringLiteral("https://one.example/tx/tx"));
-
-        model.setThirdPartyTransactionUrls("https://two.example/tx/%s");settle();
-        QCOMPARE(links->rowCount(),1);QCOMPARE(url(0),QStringLiteral("https://two.example/tx/tx"));
-
-        model.setThirdPartyTransactionUrls("");settle();
-        QCOMPARE(links->rowCount(),0);
-
-        model.setThirdPartyTransactionUrls("https://three.example/tx/%s");settle();
-        QCOMPARE(links->rowCount(),1);QCOMPARE(url(0),QStringLiteral("https://three.example/tx/tx"));
-        model.close();transport.drain();while(!gui.empty()){auto turn=std::move(gui.front());gui.pop_front();turn();}
+        QCOMPARE(drained.size(), 1);
+        QCOMPARE(changes.size(), 0);
+        QCOMPARE(model.settingsOperationId(), operation_id);
+        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsApplied);
+        transport.drain();
         QVERIFY(transport.quiescent());
     }
 
-    void manualTransactionLinkPresentationUsesBoundedTurns()
+    void manualAdmissionFailurePublishesError()
     {
-        ManualScheduler transport;std::deque<std::function<void()>> gui;Fixture fixture;
-        QStringList templates;for(int row=0;row<96;++row)templates<<QStringLiteral("https://example.test/%1/%s").arg(row);
-        QSettings settings;settings.setValue(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS,templates.join('|'));settings.sync();
-        SettingsModel model{fixture.node,transport.executor(),fixture.args,[&](auto turn){gui.push_back(std::move(turn));}};
-        auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
-        QVERIFY(SettleManualOptions(transport,gui));QVERIFY(model.settingsReady());
-        std::unique_ptr<SettingsTransactionLinks> links{model.createTransactionLinks()};QVERIFY(links);links->setTxid("exact");
-        QVERIFY(transport.step(execution::Queue::Utility));
-        QVERIFY(publish());QCOMPARE(links->rowCount(),32);QVERIFY(links->pending());
-        QVERIFY(publish());QCOMPARE(links->rowCount(),64);QVERIFY(links->pending());
-        QVERIFY(publish());QCOMPARE(links->rowCount(),96);QVERIFY(!links->pending());
-        QCOMPARE(links->data(links->index(95),SettingsTransactionLinks::UrlRole).toString(),QStringLiteral("https://example.test/95/exact"));
-        links->setTxid("later");QVERIFY(transport.step(execution::Queue::Utility));
-        QVERIFY(publish());QCOMPARE(links->rowCount(),64);QSignalSpy changed{links.get(),&QAbstractItemModel::rowsRemoved};model.close();
-        while(publish()){}QCOMPARE(changed.size(),0);transport.drain();QVERIFY(transport.quiescent());
+        ManualScheduler transport;
+        std::deque<std::function<void()>> gui;
+        Fixture fixture;
+        SettingsModel model{fixture.node, transport.executor(), fixture.args,
+            [&](auto turn) { gui.push_back(std::move(turn)); }};
+        auto publish = [&] {
+            if (gui.empty()) return false;
+            auto turn = std::move(gui.front());
+            gui.pop_front();
+            turn();
+            return true;
+        };
+        QVERIFY(SettleManualOptions(transport, gui));
+        QVERIFY(model.settingsReady());
+        transport.reject_core = true;
+        model.setMaxMempoolSizeMB(model.maxMempoolSizeMB() + 10);
+        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsFailed);
+        QVERIFY(publish());
+        QVERIFY(SettleManualOptions(transport, gui));
+        QVERIFY(!model.settingsPending());
+        QVERIFY(!model.settingsError().isEmpty());
+        model.close();
+        transport.drain();
+        QVERIFY(transport.quiescent());
     }
 
-    void trackedOptionsIntentSurvivesCloseBeforeNativeAdmission()
+    // #1136: transaction explorer links are derived synchronously from the
+    // current setting, filter disallowed schemes, and update immediately when
+    // the setting changes.
+    void thirdPartyTransactionLinksFollowSettingAndFilterSchemes()
+    {
+        ManualScheduler transport;
+        std::deque<std::function<void()>> gui;
+        Fixture fixture;
+        QSettings settings;
+        settings.setValue(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS,
+                          "https://one.example/tx/%s|file://host/%s|javascript:alert(%s)");
+        settings.sync();
+        SettingsModel model{fixture.node, transport.executor(), fixture.args,
+            [&](auto turn) { gui.push_back(std::move(turn)); }};
+        QVERIFY(SettleManualOptions(transport, gui));
+        QVERIFY(model.settingsReady());
+        const auto core_submissions = transport.coreSubmissions();
+
+        auto links = model.thirdPartyTransactionLinks(QStringLiteral("tx123"));
+        QCOMPARE(links.size(), 1);
+        QCOMPARE(links.first().toMap().value(QStringLiteral("host")).toString(), QStringLiteral("one.example"));
+        QCOMPARE(links.first().toMap().value(QStringLiteral("url")).toString(), QStringLiteral("https://one.example/tx/tx123"));
+        QCOMPARE(transport.coreSubmissions(), core_submissions);
+
+        model.setThirdPartyTransactionUrls(QStringLiteral("https://two.example/tx/%s"));
+        links = model.thirdPartyTransactionLinks(QStringLiteral("tx123"));
+        QCOMPARE(links.size(), 1);
+        QCOMPARE(links.first().toMap().value(QStringLiteral("url")).toString(), QStringLiteral("https://two.example/tx/tx123"));
+
+        model.setThirdPartyTransactionUrls(QString{});
+        QVERIFY(model.thirdPartyTransactionLinks(QStringLiteral("tx123")).isEmpty());
+
+        model.setThirdPartyTransactionUrls(QStringLiteral("https://three.example/tx/%s"));
+        links = model.thirdPartyTransactionLinks(QStringLiteral("tx123"));
+        QCOMPARE(links.size(), 1);
+        QCOMPARE(links.first().toMap().value(QStringLiteral("url")).toString(), QStringLiteral("https://three.example/tx/tx123"));
+        QVERIFY(SettleManualOptions(transport, gui));
+        model.close();
+        QVERIFY(SettleManualOptions(transport, gui));
+    }
+
+    void trackedOptionsIntentSurvivesQuietCloseAndDrainsBeforeShutdownFinished()
     {
         using execution::Queue;
         Fixture fixture;
-        QSemaphore dispatch_entered, allow_dispatch;
-        std::atomic_bool hold_core{false};
-        ManualNodeServices env{[&](Queue queue_kind) {
-            if (queue_kind != Queue::Node || !hold_core.exchange(false)) return;
-            dispatch_entered.release();
-            allow_dispatch.acquire();
-        }};
-        NodeModel original_node{fixture.node, false, env.services()};
+        ManualNodeServices env;
         SettingsModel model{fixture.node, env.executor(), fixture.args, env.post()};
-        bool requested{false}, planned{false};
-        int mapping_calls{0};
-        std::thread planner;
         const auto dispose = qScopeGuard([&] {
-            allow_dispatch.release();
-            if (planner.joinable()) planner.join();
             model.beginShutdown();
-            original_node.beginShutdown();
             QVERIFY(DrainManualNodeTurns(env));
-            QVERIFY(original_node.isDrained());
         });
         QVERIFY(DrainManualNodeTurns(env));
         QVERIFY(model.settingsReady());
         QVERIFY(!model.settingsPending());
 
-        requested = !model.natpmp();
+        const bool requested = !model.natpmp();
+        int mapping_calls{0};
         fixture.node.map_port_fn = [&](bool value) { QCOMPARE(value, requested); ++mapping_calls; };
-        hold_core = true;
         model.setNatpmp(requested);
         const auto operation_id = model.settingsOperationId();
         QVERIFY(operation_id);
         QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsPending);
-        planner = std::thread([&] { planned = env.step(Queue::Utility); });
-        QVERIFY(dispatch_entered.tryAcquire(1, 5000));
         QCOMPARE(mapping_calls, 0);
+
         QSignalSpy drained{&model, &SettingsModel::shutdownFinished};
         QSignalSpy values{&model, &SettingsModel::natpmpChanged};
-        original_node.close();
         model.close();
         model.beginShutdown();
         QCOMPARE(drained.size(), 0);
 
-        allow_dispatch.release();
-        planner.join();
-        QVERIFY(planned);
-        QCOMPARE(mapping_calls, 0);
         QVERIFY(env.step(Queue::Node));
         QCOMPARE(mapping_calls, 1);
         QCOMPARE(SettingToBool(fixture.args.GetPersistentSetting("natpmp")).value_or(!requested), requested);
@@ -873,86 +801,6 @@ private Q_SLOTS:
         TestSettingsModel restarted(restarted_node, restarted_args);
         QTRY_VERIFY(restarted.settingsReady());
         QCOMPARE(restarted.language(), QString{});
-    }
-
-    void signerErrorsKeepSpanishTranslations_data()
-    {
-        QTest::addColumn<QString>("kind");
-        QTest::addColumn<QString>("expected");
-        QTest::newRow("missing") << QStringLiteral("missing") << QStringLiteral("La ruta configurada del firmante no existe.");
-        QTest::newRow("directory") << QStringLiteral("directory") << QStringLiteral("La ruta configurada del firmante no es un archivo.");
-        QTest::newRow("not-executable") << QStringLiteral("not-executable") << QStringLiteral("La ruta configurada del firmante no es ejecutable.");
-    }
-
-    void signerErrorsKeepSpanishTranslations()
-    {
-        QFETCH(QString, kind);
-        QFETCH(QString, expected);
-        Q_INIT_RESOURCE(qml_gui_translations);
-        QTranslator translator;
-        QVERIFY(translator.load(QStringLiteral(":/translations/bitcoin_qml_es.qm")));
-        QVERIFY(QCoreApplication::installTranslator(&translator));
-        struct RemoveTranslator {
-            QTranslator& translator;
-            ~RemoveTranslator() { QCoreApplication::removeTranslator(&translator); }
-        } remove_translator{translator};
-        Fixture fixture;
-        const QString path = fixture.directory.filePath(kind);
-        if (kind == QStringLiteral("directory")) {
-            QVERIFY(QDir().mkpath(path));
-        } else if (kind == QStringLiteral("not-executable")) {
-            QFile file(path);
-            QVERIFY(file.open(QIODevice::WriteOnly));
-            file.close();
-            QVERIFY(file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner));
-        }
-        TestSettingsModel model(fixture.node, fixture.args);
-        QTRY_VERIFY(model.settingsReady());
-        model.requestExternalSignerPathValidation(path);
-        QTRY_VERIFY(!model.signerPathValidationPending());
-        QCOMPARE(model.signerPathError(), expected);
-        model.setExternalSignerPath(path);
-        QTRY_VERIFY(!model.settingsPending());
-        QCOMPARE(model.settingsError(), expected);
-        QVERIFY(model.externalSignerPath().isEmpty());
-    }
-
-    void signerValidationAndDataDirectoryReturnOwnedResults()
-    {
-        Fixture fixture;
-        TestSettingsModel model(fixture.node, fixture.args);
-        QTRY_VERIFY(model.settingsReady());
-        model.setExternalSignerPath(QStringLiteral("/definitely/missing/signer"));
-        QTRY_VERIFY(!model.settingsPending());
-        QVERIFY(!model.settingsError().isEmpty());
-        QVERIFY(model.externalSignerPath().isEmpty());
-        const QString signer_path = fixture.directory.filePath(QStringLiteral("fake-signer.exe"));
-        QFile signer{signer_path};
-        QVERIFY(signer.open(QIODevice::WriteOnly));
-        QCOMPARE(signer.write("#!/bin/sh\nexit 0\n"), qint64{17});
-        signer.close();
-        QVERIFY(signer.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        model.requestExternalSignerPathValidation(QStringLiteral("/definitely/missing/signer"));
-        model.requestExternalSignerPathValidation(signer_path);
-        QTRY_VERIFY(!model.signerPathValidationPending());
-        QVERIFY(model.signerPathError().isEmpty());
-        QSignalSpy selected(&model, &SettingsModel::dataDirSelectionFinished);
-        QString completed_directory;
-        connect(&model, &SettingsModel::dataDirSelectionFinished, this, [&](bool success, const QString&) {
-            if (success) completed_directory = model.dataDir();
-        });
-        const QString path = fixture.directory.filePath("new-directory");
-        QVERIFY(model.selectCustomDataDir(path));
-        QVERIFY(model.validationPending());
-        QTRY_COMPARE(selected.size(), 1);
-        QVERIFY(selected.front().front().toBool());
-        // Capture the original selection result at its publication boundary.
-        // A later settings refresh correctly restores the effective -datadir
-        // fixture override; the saved GUI choice is for a later startup.
-        QCOMPARE(completed_directory, path);
-        QSettings saved;
-        QCOMPARE(saved.value(SettingsKeys::DATA_DIR).toString(), path);
-        QVERIFY(QDir(path).exists());
     }
 };
 

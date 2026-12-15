@@ -259,12 +259,18 @@ inline bool ClickQuickItem(QQuickItem* raw_item, QString* error_out = nullptr, i
     const QMetaMethod clicked_signal = FindClickedSignal(item->metaObject());
     if (clicked_signal.isValid()) {
         QSignalSpy clicked{item, clicked_signal};
+        // A toggleable control whose onToggled handler disables the control
+        // (for instance while an async save starts) suppresses clicked() in
+        // QQuickAbstractButton even though the click delivered toggled().
+        const auto toggled = item->metaObject()->indexOfSignal("toggled()") < 0
+            ? nullptr
+            : std::make_unique<QSignalSpy>(item, SIGNAL(toggled()));
         const auto pressed = item->metaObject()->indexOfSignal("pressed()") < 0
             ? nullptr
             : std::make_unique<QSignalSpy>(item, SIGNAL(pressed()));
         QTest::mouseClick(item->window(), Qt::LeftButton, Qt::NoModifier, pos);
-        if (clicked.isEmpty()) QCoreApplication::processEvents();
-        if (clicked.isEmpty()) {
+        if (clicked.isEmpty() && (!toggled || toggled->isEmpty())) QCoreApplication::processEvents();
+        if (clicked.isEmpty() && (!toggled || toggled->isEmpty())) {
             return fail(QStringLiteral("Mouse click did not trigger clicked() (pressed=%1)")
                             .arg(pressed ? pressed->count() : -1));
         }

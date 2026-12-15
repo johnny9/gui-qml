@@ -370,48 +370,6 @@ TestCase {
         }
     }
 
-    function test_settings_close_question_keeps_its_original_route_data() {
-        return [{tag: "wallet-shell", wallet: true}, {tag: "node-shell", wallet: false}]
-    }
-    function test_settings_close_question_keeps_its_original_route(data) {
-        optionsModel.resetSettingsEditorsForTest()
-        const window = createMain(data.wallet)
-        const actions = findChild(window, "desktopMenuActions")
-        actions.settings.trigger()
-        tryVerify(function() { return findChild(window, "settingsView") !== null })
-        const settings = findChild(window, "settingsView")
-        settings.selectSection("connection")
-        tryCompare(settings.navigation.editor, "fresh", true)
-        settings.navigation.editor.entry("proxy").editText("127.0.0.1:9250")
-        tryCompare(settings.navigation.editor, "dirty", true)
-        settings.navigation.request("storage", false)
-        // The public request already owns the disposition before its Domain
-        // answer is projected. A native menu must not use that interval.
-        actions.nodeView.trigger()
-        compare(settings.visible, true)
-        tryCompare(settings.navigation.editor, "hasClosePrompt", true)
-        const original = settings.navigation.editor
-        const consent = original.closePrompt
-        verify(consent !== null)
-        actions.nodeView.trigger()
-        window.openSettings("about")
-        compare(settings.visible, true)
-        compare(settings.selectedSectionId, "connection")
-        compare(settings.navigation.pendingSection, "storage")
-        compare(settings.navigation.editor, original)
-        compare(original.closePrompt, consent)
-        compare(original.entry("proxy").text, "127.0.0.1:9250")
-        compare(optionsModel.settingsWritesForTest(), 0)
-        compare(actions.nodeView.enabled, false)
-        consent.answer(TextEditClosePrompt.KeepEditing)
-        tryCompare(original, "hasClosePrompt", false)
-        tryCompare(actions.nodeView, "enabled", true)
-        actions.nodeView.trigger()
-        if (data.wallet) compare(findChild(window, "blockClockTabButton").checked, true)
-        else tryVerify(function() { return findChild(window, "nodeRunner").visible })
-        compare(optionsModel.settingsWritesForTest(), 0)
-    }
-
     function test_shutdown_invalidates_the_deferred_onboarding_modal() {
         const window = createMain(true, true, true, false, false)
         walletController.setInitialized(true)
@@ -475,10 +433,13 @@ TestCase {
         tryVerify(function() { return findChild(window, "settingsView") !== null })
         const original = findChild(window, "settingsView")
         original.selectSection("connection")
-        tryCompare(original.navigation.editor, "fresh", true)
-        const editor = original.navigation.editor
-        editor.entry("proxy").editText("127.0.0.1:9251")
-        tryCompare(editor, "dirty", true)
+        tryVerify(function() { return findChild(original, "proxySettingsRow") !== null })
+        findChild(original, "proxySettingsRow").clicked()
+        tryVerify(function() { return findChild(original, "proxySettingsPage") !== null })
+        const proxyPage = findChild(original, "proxySettingsPage")
+        proxyPage.draftProxyEnabled = true
+        proxyPage.updateProxyAddress("127.0.0.1:9251")
+        compare(proxyPage.hasUnsavedDraft, true)
         actions.nodeView.trigger()
         if (data.wallet) compare(findChild(window, "blockClockTabButton").checked, true)
         else tryVerify(function() { return findChild(window, "nodeRunner").visible })
@@ -489,9 +450,9 @@ TestCase {
         })
         const returned = findChild(window, "settingsView")
         compare(returned, original)
-        compare(returned.navigation.editor, editor)
-        compare(editor.entry("proxy").text, "127.0.0.1:9251")
-        compare(editor.dirty, true)
+        compare(findChild(returned, "proxySettingsPage"), proxyPage)
+        compare(proxyPage.draftProxyAddress, "127.0.0.1:9251")
+        compare(proxyPage.hasUnsavedDraft, true)
         compare(optionsModel.settingsWritesForTest(), 0)
     }
 

@@ -98,9 +98,9 @@ TestCase {
                 "TransactionFlow", "WalletCreationModal", "WalletMigrationPopup", "WalletPassphrasePopup",
                 "BannedPeersPopup", "NodeFatalErrorPopup", "NodeRuntimeDialog",
                 "NodeWarningsPopup", "OnboardingSettingsPopup", "WalletLifecycleOperationWarnings", "WalletShellPage",
-                "DesktopRequestsBar", "EffectiveSettingRow", "ReceiveEditorClosePrompt",
+                "DesktopRequestsBar", "ReceiveEditorClosePrompt",
                 "ReceiveEditorFields", "ReceiveRequestEditorCard", "ReceiveRequestModal", "SavedRequestSharing",
-                "SendRecipientCard", "SettingsEditorBar", "TransactionEntriesList", "TransactionEntryPopup",
+                "SendRecipientCard", "TransactionEntriesList", "TransactionEntryPopup",
                 "WalletLifecycleOperationDialog"]
         }
         const exemptions = {}

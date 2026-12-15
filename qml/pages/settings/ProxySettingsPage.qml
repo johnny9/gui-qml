@@ -5,7 +5,6 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
-import org.bitcoincore.qt 1.0
 
 import "../../controls"
 import "../../components"
@@ -18,48 +17,86 @@ SettingsPage {
 
     required property var settingsModel
     property bool onboardingModal: false
-    property var coreSettingsModel: settingsModel.coreSettings
-    readonly property var proxySetting: coreSettingsModel.entry("proxy")
-    readonly property var onionSetting: coreSettingsModel.entry("onion")
-    readonly property CoreProxyDraft proxyDraft: CoreProxyDraft { source: root.coreSettingsModel }
-    readonly property bool draftProxyEnabled: proxyDraft.proxyEnabled
-    readonly property string draftProxyAddress: proxyDraft.proxyAddress
-    readonly property string draftProxyValidationError: proxyDraft.proxyError
-    readonly property bool draftTorEnabled: proxyDraft.torEnabled
-    readonly property string draftTorAddress: proxyDraft.torAddress
-    readonly property string draftTorValidationError: proxyDraft.torError
-    readonly property bool proxyDraftDirty: proxyDraft.dirty
-    readonly property bool canSaveProxyDraft: proxyDraft.canApply && proxyDraft.dirty
-    readonly property bool awaitingApply: proxyDraft.operationState === CoreSettingsModel.Pending
-    Connections {
-        target: root.proxyDraft
-        function onApplied() {
-            root.exitAllowed()
-            root.closeRequested()
-        }
-    }
+
+    readonly property var proxyStatus: (settingsModel.coreSettingStatuses || ({})).proxy || ({})
+    readonly property var onionStatus: (settingsModel.coreSettingStatuses || ({})).onion || ({})
+    readonly property bool proxyCanEdit: proxyStatus.canEdit !== false
+    readonly property bool onionCanEdit: onionStatus.canEdit !== false
+    readonly property string defaultProxy: settingsModel.defaultProxyAddress()
+
+    property bool draftProxyEnabled: false
+    property string draftProxyAddress: ""
+    property bool draftTorEnabled: false
+    property string draftTorAddress: ""
+    property string saveError: ""
+
+    readonly property string draftProxyValidationError: root.draftProxyEnabled
+        ? root.settingsModel.validateProxyLocation(root.draftProxyAddress) : ""
+    readonly property string draftTorValidationError: root.draftTorEnabled
+        ? root.settingsModel.validateProxyLocation(root.draftTorAddress) : ""
+    readonly property string effectiveSavedProxyAddress: root.settingsModel.proxyAddress.length > 0
+        ? root.settingsModel.proxyAddress : root.defaultProxy
+    readonly property string effectiveSavedTorAddress: root.settingsModel.torAddress.length > 0
+        ? root.settingsModel.torAddress : root.defaultProxy
+    readonly property bool proxyDraftDirty: (root.proxyCanEdit
+        && (root.draftProxyEnabled !== root.settingsModel.proxyEnabled
+            || root.draftProxyAddress !== root.effectiveSavedProxyAddress))
+        || (root.onionCanEdit
+        && (root.draftTorEnabled !== root.settingsModel.torEnabled
+            || root.draftTorAddress !== root.effectiveSavedTorAddress))
+    readonly property bool hasUnsavedDraft: root.proxyDraftDirty
+    readonly property bool awaitingApply: root.settingsModel.proxySavePending === true
+    readonly property bool canSaveProxyDraft: root.proxyDraftDirty && !root.awaitingApply
+        && (!root.proxyCanEdit || root.draftProxyValidationError.length === 0)
+        && (!root.onionCanEdit || root.draftTorValidationError.length === 0)
 
     signal closeRequested()
 
-    CoreText {
-        Layout.fillWidth: true
-        text: root.proxyDraft.error
-        visible: text.length > 0
-        wrapMode: Text.WordWrap
+    Connections {
+        target: root.settingsModel
+        function onProxySaveFinished(success, error) {
+            if (success) {
+                root.saveError = ""
+                root.exitAllowed()
+                root.closeRequested()
+            } else {
+                root.saveError = error
+            }
+        }
     }
 
-    function resetProxyDraft() { proxyDraft.reset() }
-    function updateProxyAddress(address) { proxyDraft.proxyAddress = address }
-    function updateTorAddress(address) { proxyDraft.torAddress = address }
+    function resetProxyDraft() {
+        root.draftProxyEnabled = root.settingsModel.proxyEnabled
+        root.draftProxyAddress = root.effectiveSavedProxyAddress
+        root.draftTorEnabled = root.settingsModel.torEnabled
+        root.draftTorAddress = root.effectiveSavedTorAddress
+        root.saveError = ""
+    }
+
+    function updateProxyAddress(address) {
+        root.draftProxyAddress = address
+        root.saveError = ""
+    }
+
+    function updateTorAddress(address) {
+        root.draftTorAddress = address
+        root.saveError = ""
+    }
+
     function commitProxyDraft() {
-        return canSaveProxyDraft && !awaitingApply && proxyDraft.requestApply()
+        if (!root.canSaveProxyDraft || root.awaitingApply) return false
+        root.saveError = ""
+        return root.settingsModel.saveProxySettings(
+            root.draftProxyEnabled, root.draftProxyAddress,
+            root.draftTorEnabled, root.draftTorAddress)
     }
-    function save() { commitProxyDraft() }
 
-    function requestExit() { requestBack() }
+    function save() { root.commitProxyDraft() }
+
+    function requestExit() { root.requestBack() }
 
     function requestBack() {
-        if (awaitingApply) return
+        if (root.awaitingApply) return
         if (root.proxyDraftDirty) {
             discardProxyChangesPopup.open()
             return
@@ -70,6 +107,17 @@ SettingsPage {
 
     onBack: root.requestBack()
     Component.onCompleted: root.resetProxyDraft()
+
+    CoreText {
+        objectName: "proxySettingsError"
+        Layout.fillWidth: true
+        text: root.saveError
+        visible: text.length > 0
+        color: Theme.color.dangerText
+        textStyle: Theme.text.caption
+        horizontalAlignment: Text.AlignLeft
+        wrapMode: Text.WordWrap
+    }
 
     ToastBanner {
         objectName: "proxyRestartNotice"
@@ -89,11 +137,14 @@ SettingsPage {
             Layout.fillWidth: true
             dividerColor: Theme.color.surfaceDivider
             title: qsTr("Enable")
-            supportingText: root.proxySetting.infoText
-            enabled: root.proxySetting.canEdit && root.proxyDraft.ready && !root.awaitingApply
+            supportingText: root.proxyStatus.infoText || ""
+            enabled: root.proxyCanEdit && !root.awaitingApply
             switchObjectName: "proxyEnableSwitch"
             checked: root.draftProxyEnabled
-            onToggled: root.proxyDraft.proxyEnabled = checked
+            onToggled: {
+                root.draftProxyEnabled = checked
+                root.saveError = ""
+            }
         }
 
         TextFieldRow {
@@ -101,17 +152,15 @@ SettingsPage {
             objectName: "proxyAddressRow"
             Layout.fillWidth: true
             title: qsTr("Proxy location")
-            enabled: root.draftProxyEnabled && root.proxySetting.canEdit && root.proxyDraft.ready && !root.awaitingApply
+            enabled: root.draftProxyEnabled && root.proxyCanEdit && !root.awaitingApply
             fieldObjectName: "proxyAddressInput"
             fieldWidth: 220
             text: root.draftProxyAddress
-            placeholderText: root.proxySetting.defaultAddress()
+            placeholderText: root.defaultProxy
             errorText: root.draftProxyEnabled ? root.draftProxyValidationError : ""
             showDivider: false
             onTextEdited: function(text) { root.updateProxyAddress(text) }
-            onEditingFinished: {
-                root.updateProxyAddress(proxyAddressRow.text)
-            }
+            onEditingFinished: root.updateProxyAddress(proxyAddressRow.text)
         }
     }
 
@@ -126,11 +175,14 @@ SettingsPage {
             Layout.fillWidth: true
             dividerColor: Theme.color.surfaceDivider
             title: qsTr("Enable")
-            supportingText: root.onionSetting.infoText
-            enabled: root.onionSetting.canEdit && root.proxyDraft.ready && !root.awaitingApply
+            supportingText: root.onionStatus.infoText || ""
+            enabled: root.onionCanEdit && !root.awaitingApply
             switchObjectName: "torEnableSwitch"
             checked: root.draftTorEnabled
-            onToggled: root.proxyDraft.torEnabled = checked
+            onToggled: {
+                root.draftTorEnabled = checked
+                root.saveError = ""
+            }
         }
 
         TextFieldRow {
@@ -138,17 +190,15 @@ SettingsPage {
             objectName: "torAddressRow"
             Layout.fillWidth: true
             title: qsTr("Proxy location")
-            enabled: root.draftTorEnabled && root.onionSetting.canEdit && root.proxyDraft.ready && !root.awaitingApply
+            enabled: root.draftTorEnabled && root.onionCanEdit && !root.awaitingApply
             fieldObjectName: "torAddressInput"
             fieldWidth: 220
             text: root.draftTorAddress
-            placeholderText: root.onionSetting.defaultAddress()
+            placeholderText: root.defaultProxy
             errorText: root.draftTorEnabled ? root.draftTorValidationError : ""
             showDivider: false
             onTextEdited: function(text) { root.updateTorAddress(text) }
-            onEditingFinished: {
-                root.updateTorAddress(torAddressRow.text)
-            }
+            onEditingFinished: root.updateTorAddress(torAddressRow.text)
         }
     }
 

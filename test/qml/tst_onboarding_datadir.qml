@@ -67,6 +67,7 @@ TestCase {
             width: 640
             height: 665
             settingsModel: optionsModel
+            onboarding: true
         }
     }
 
@@ -110,6 +111,10 @@ TestCase {
         optionsModel.coreSettings.entry("onion").enabled = false
         optionsModel.coreSettings.entry("proxy").address = "127.0.0.1:9050"
         optionsModel.coreSettings.entry("onion").address = "127.0.0.1:9050"
+        optionsModel.proxyEnabled = false
+        optionsModel.proxyAddress = optionsModel.defaultProxyAddress()
+        optionsModel.torEnabled = false
+        optionsModel.torAddress = optionsModel.defaultProxyAddress()
         optionsModel.existingProfile = false
         optionsModel.prune = true
         optionsModel.pruneSizeGB = 2
@@ -390,20 +395,18 @@ TestCase {
         findChild(popup, "proxySettingsRow").clicked()
         tryVerify(() => findChild(popup, "proxySettingsPage") !== null)
         const proxy = findChild(popup, "proxySettingsPage")
-        tryCompare(proxy.proxyDraft, "ready", true)
         const toggle = findChild(proxy, "proxyEnableSwitch")
         toggle.checked = true; toggle.toggled()
         const input = findChild(proxy, "proxyAddressInput")
         input.text = "127.0.0.1:9155"; input.textEdited()
-        tryCompare(proxy.proxyDraft, "pending", false)
         tryCompare(proxy, "proxyDraftDirty", true)
-        const effects = optionsModel.coreSettings.proxyApplyCallsForTest
+        const effects = optionsModel.settingsWritesForTest()
         if (data.escape) { popup.contentItem.forceActiveFocus(); keyClick(Qt.Key_Escape) }
         else findChild(popup, "onboardingConnectionSettingsCloseButton").clicked()
         compare(popup.opened, true)
         const question = findChild(proxy, "discardProxyChangesPopup")
         verify(question !== null); tryCompare(question, "opened", true)
-        compare(optionsModel.coreSettings.entry("proxy").enabled, false)
+        compare(optionsModel.proxyEnabled, false)
         const action = data.choice === "keep" ? "discardProxyChangesCancelButton" : data.choice === "save" ? "discardProxyChangesSaveButton" : "discardProxyChangesConfirmButton"
         tryVerify(() => findChild(question.contentItem, action) !== null)
         findChild(question.contentItem, action).clicked()
@@ -412,13 +415,13 @@ TestCase {
             compare(popup.visible, true)
             compare(proxy.draftProxyAddress, "127.0.0.1:9155")
             compare(proxy.proxyDraftDirty, true)
-            compare(optionsModel.coreSettings.entry("proxy").enabled, false)
-            compare(optionsModel.coreSettings.proxyApplyCallsForTest, effects)
+            compare(optionsModel.proxyEnabled, false)
+            compare(optionsModel.settingsWritesForTest(), effects)
         } else {
             tryCompare(popup, "visible", false)
-            compare(optionsModel.coreSettings.entry("proxy").enabled, data.choice === "save")
-            compare(optionsModel.coreSettings.proxyApplyCallsForTest, effects + (data.choice === "save" ? 1 : 0))
-            if (data.choice === "save") compare(optionsModel.coreSettings.entry("proxy").address, "127.0.0.1:9155")
+            compare(optionsModel.proxyEnabled, data.choice === "save")
+            compare(optionsModel.settingsWritesForTest(), effects + (data.choice === "save" ? 1 : 0))
+            if (data.choice === "save") compare(optionsModel.proxyAddress, "127.0.0.1:9155")
         }
     }
 

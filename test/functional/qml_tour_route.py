@@ -1408,23 +1408,6 @@ def leave_network_traffic_range(session):
         session.gui.wait_for_property("networkTrafficRangePicker", "currentIndex", 0, timeout_ms=10000)
 
 
-def go_effective_settings_dirty(session):
-    gui = session.gui
-    if not visible(session, "mempoolSummarySection"):
-        settings_section("mempool", "mempoolSummarySection")(session)
-    gui.wait_for_property("maxmempoolSettingInput", "enabled", True, timeout_ms=10000)
-    gui.set_text("maxmempoolSettingInput", "350")
-    gui.wait_for_property("settingsView", "navigation.editor.inputPending", False, timeout_ms=30000)
-    gui.wait_for_property("settingsDiscardBatchButton", "enabled", True, timeout_ms=15000)
-
-
-def leave_effective_settings_dirty(session):
-    gui = session.gui
-    if visible(session, "settingsDiscardBatchButton") and gui.get_property("settingsDiscardBatchButton", "enabled"):
-        gui.click("settingsDiscardBatchButton")
-        gui.wait_for_property("settingsDiscardBatchButton", "enabled", False, timeout_ms=15000)
-
-
 def debug_log_menu(button, menu):
     def go(session):
         settings_section("debug-log", "debugLogView")(session)
@@ -1658,14 +1641,14 @@ WALLET = [
     Stop("storage", "settings", "Storage", settings_section("storage", "storageSettingsPage"), ("storageSettingsPage",)),
     Stop("connection", "settings", "Connection", settings_section("connection", "connectionSettingsPage"),
          ("connectionSettingsPage",)),
+    Stop("proxy", "settings", "Proxy settings", settings_subpage("connection", "connectionSettingsPage",
+         "proxySettingsRow", "proxySettingsPage"), ("proxySettingsPage",), leave=reset_settings_section("connection")),
     Stop("network-traffic", "settings", "Network traffic", settings_section("network-traffic", "networkTrafficSettingsPage"),
          ("networkTrafficSettingsPage",)),
     Stop("network-traffic-range", "settings", "Network traffic over 1 hour", go_network_traffic_range,
          ("networkTrafficSettingsPage",), leave=leave_network_traffic_range),
     Stop("mempool", "settings", "Mempool information", settings_section("mempool", "mempoolSummarySection"),
          ("mempoolSummarySection",)),
-    Stop("effective-settings-dirty", "settings", "Unsaved node setting edits", go_effective_settings_dirty,
-         ("settingsDiscardBatchButton",), leave=leave_effective_settings_dirty),
     Stop("rpc-console", "settings", "RPC console", go_console_with_output, ("rpcConsoleSettingsPage",)),
     Stop("console-autocomplete", "settings", "Console suggestions", go_console_autocomplete, ("consoleAutocompletePopup",),
          leave=leave_console_autocomplete),

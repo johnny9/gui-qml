@@ -1,52 +1,39 @@
-// Copyright (c) 2022 The Bitcoin Core developers
+// Copyright (c) 2022-2026 The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/settingsmodel.h>
-#include <qml/signerdiscovery.h>
-#include <qml/models/signerdiscoverymodel.h>
 
 #include <common/args.h>
 #include <common/settings.h>
+#include <univalue.h>
 #include <common/system.h>
 #include <interfaces/node.h>
-#include <mapport.h>
-#include <qml/bitcoinunits.h>
-#include <net.h>
-#include <qml/core_settings.h>
-#include <node/chainstatemanager_args.h>
 #include <node/caches.h>
+#include <node/chainstatemanager_args.h>
+#include <qml/bitcoinunits.h>
+#include <qml/core_settings.h>
 #include <qml/datadir.h>
 #include <qml/guiconstants.h>
 #include <qml/legacy_settings_migration.h>
-#include <univalue.h>
+#include <qml/settingsparse.h>
 
-#include <cassert>
-#include <stdexcept>
-#include <limits>
-#include <tuple>
-#include <utility>
-
-#include <QDebug>
-#include <QPointer>
-#include <QQmlEngine>
-#include <map>
-#include <qml/guithread.h>
 #include <QDir>
 #include <QFile>
-#include <QFileInfo>
 #include <QFontDatabase>
 #include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
-#include <QRegularExpression>
-#include <QSettings>
-#include <QSet>
+#include <QPointer>
 #include <QScopeGuard>
-#include <QStringList>
+#include <QSettings>
 #include <QUrl>
-#include <QVariantMap>
+
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -64,190 +51,180 @@ bool IsThirdPartyTransactionUrlSchemeAllowed(const QUrl& url)
     return scheme == QStringLiteral("http") || scheme == QStringLiteral("https");
 }
 
-QVariantMap CoreSettingStatusesForNames(const QVariantMap& statuses, const QStringList& names)
+QString SourceString(effectivesettings::Source source)
 {
-    QVariantMap subset;
-    for (const QString& name : names) {
-        const auto it = statuses.constFind(name);
-        if (it != statuses.constEnd()) {
-            subset.insert(name, *it);
-        }
+    switch (source) {
+    case effectivesettings::Source::CommandLine: return QStringLiteral("command_line");
+    case effectivesettings::Source::Startup: return QStringLiteral("startup");
+    case effectivesettings::Source::Persistent: return QStringLiteral("settings_json");
+    case effectivesettings::Source::Configuration: return QStringLiteral("bitcoin_conf");
+    case effectivesettings::Source::Default: return QStringLiteral("default");
     }
-    return subset;
+    return QStringLiteral("default");
 }
+
+bool ProxyValueEnabled(const QString& value)
+{
+    return !value.isEmpty() && value != QStringLiteral("0");
+}
+
+QString NormalizedProxyComparison(const QString& value)
+{
+    return ProxyValueEnabled(value) ? value.trimmed() : QString{};
+}
+
+QString SaveGuiSetting(const QString& key, const QVariant& value)
+{
+    QSettings settings;
+    const QVariant previous = settings.value(key);
+    if (value.isValid()) settings.setValue(key, value);
+    else settings.remove(key);
+    settings.sync();
+    if (settings.status() == QSettings::NoError) return {};
+    if (previous.isValid()) settings.setValue(key, previous);
+    else settings.remove(key);
+    settings.sync();
+    return QObject::tr("Unable to save application settings.");
+}
+
+QVariantMap StatusMapFromEffectiveField(const effectivesettings::Field& field, const QVariantMap& base_status)
+{
+    QVariantMap status = base_status;
+    status.insert(QStringLiteral("canEdit"), field.editable);
+    status.insert(QStringLiteral("source"), SourceString(field.source));
+    status.insert(QStringLiteral("hasRwSetting"), field.has_override);
+    status.insert(QStringLiteral("infoText"), field.information);
+    return status;
+}
+
+int ClampToInt(int64_t value)
+{
+    return static_cast<int>(std::clamp<int64_t>(value, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
+}
+
 } // namespace
 
-struct OptionsLinksState {std::shared_ptr<const QVariantList> links,next;};
-struct SettingsModel::LinksMap {std::map<quint64,std::shared_ptr<OptionsLinksState>> views;};
-
-namespace {
-QVariantList BuildTransactionLinks(const QString& templates,const QString& txid)
-{
-    QVariantList links;
-    const QStringList urls = templates.split(QLatin1Char('|'), Qt::SkipEmptyParts);
-    for (QString url : urls) {
-        url = url.trimmed();
-        if (!url.contains(QStringLiteral("%s"))) continue;
-        const QUrl parsed{url, QUrl::StrictMode};
-        if (!IsThirdPartyTransactionUrlSchemeAllowed(parsed)) continue;
-        const QString host = parsed.host();
-        if (host.isEmpty()) continue;
-        QVariantMap link;
-        link.insert(QStringLiteral("host"), host);
-        link.insert(QStringLiteral("url"), url.replace(QStringLiteral("%s"), txid));
-        links.push_back(link);
-    }
-    return links;
- }
-}
-SettingsTransactionLinks::SettingsTransactionLinks(QObject* parent):QAbstractListModel(parent){}
-void SettingsTransactionLinks::setSource(SettingsModel* source)
-{
-    if(m_source==source)return;
-    const QPointer<SettingsTransactionLinks> guard{this};
-    beginResetModel();
-    if(m_source){disconnect(m_source,nullptr,this,nullptr);m_source->removeLinks(m_id);}
-    m_source=nullptr;m_state.reset();m_id=0;m_visible=0;++m_revision;m_pending=false;m_error.clear();
-    if(source&&source->attachLinks(*this)){
-        m_source=source;
-        connect(source,&SettingsModel::thirdPartyTransactionUrlsChanged,this,&SettingsTransactionLinks::refresh);
-    }
-    endResetModel();
-    if(!guard)return;
-    Q_EMIT sourceChanged();
-    if(guard&&!m_txid.isEmpty())refresh();
-}
-SettingsTransactionLinks::~SettingsTransactionLinks(){if(m_source)m_source->removeLinks(m_id);}
-void SettingsTransactionLinks::setTxid(const QString& txid){if(m_txid==txid)return;m_txid=txid;const QPointer<SettingsTransactionLinks> guard{this};refresh();if(guard)Q_EMIT txidChanged();}
-void SettingsTransactionLinks::refresh(){if(m_source&&m_source->uiOpen())m_source->refreshLinks(this);}
-int SettingsTransactionLinks::rowCount(const QModelIndex& parent) const {return parent.isValid()||!m_source||!m_source->uiOpen()?0:m_visible;}
-QVariant SettingsTransactionLinks::data(const QModelIndex& index,int role) const {
-    if(index.model()!=this||index.row()<0||index.row()>=rowCount())return {};
-    const auto state=m_state.lock();if(!state||!state->links)return {};
-    const auto map=state->links->at(index.row()).toMap();return map.value(role==HostRole?QStringLiteral("host"):role==UrlRole?QStringLiteral("url"):QString{});
-}
-void SettingsTransactionLinks::applyRows(quint64 revision){
-    if(!m_source||!m_source->uiOpen()||revision!=m_revision)return;
-    const auto state=m_state.lock();if(!state)return;
-    const QPointer<SettingsTransactionLinks> observer{this};
-    for(int size_limit=0;size_limit<32;++size_limit){
-        if(m_clearing&&m_visible){beginRemoveRows({},m_visible-1,m_visible-1);if(!observer)return;--m_visible;endRemoveRows();}
-        else {
-            if(m_clearing){state->links=std::move(state->next);m_clearing=false;}
-            if(!state->links||m_visible==state->links->size()){m_pending=false;Q_EMIT resultChanged();return;}
-            beginInsertRows({},m_visible,m_visible);if(!observer)return;++m_visible;endInsertRows();
-        }
-        if(!observer||!m_source||!m_source->uiOpen()||revision!=m_revision)return;
-    }
-    if(!m_clearing&&state->links&&m_visible==state->links->size()){m_pending=false;Q_EMIT resultChanged();return;}
-    try {m_source->m_post([observer,revision]{if(observer)observer->applyRows(revision);});}
-    catch(...){m_pending=false;m_error=tr("Transaction links could not be presented.");Q_EMIT resultChanged();}
-}
-bool SettingsModel::attachLinks(SettingsTransactionLinks& view){
-    if(m_stopping)return false;
-    if(!m_links){setError(tr("Transaction link is unavailable."));return false;}
-    auto state = std::make_shared<OptionsLinksState>();
-    const auto id=++m_next_links;m_links->views.emplace(id,state);
-    view.m_state=state;view.m_id=id;return true;
-}
-SettingsTransactionLinks* SettingsModel::createTransactionLinks(){
-    auto view=std::make_unique<SettingsTransactionLinks>();view->setSource(this);
-    return view->source()?view.release():nullptr;
-}
-void SettingsModel::removeLinks(quint64 id){if(m_links)m_links->views.erase(id);}
-void SettingsModel::refreshLinks(SettingsTransactionLinks* view)
-{
-    if (m_stopping || !m_links) return;
-    const auto revision = ++view->m_revision;
-    view->m_pending = true;
-    view->m_error.clear();
-    const QPointer<SettingsTransactionLinks> observer{view};
-    const QPointer<SettingsModel> source{this};
-    auto work = [templates = m_third_party_transaction_urls, txid = view->m_txid] {
-        auto rows = BuildTransactionLinks(templates, txid);
-        if (rows.size() > std::numeric_limits<int>::max()) throw std::length_error("Transaction links exceed Qt row capacity");
-        return std::make_shared<const QVariantList>(std::move(rows));
-    };
-    auto done = [source, observer, state = view->m_state, revision](std::shared_ptr<const QVariantList> result) {
-        if (!source || !source->uiOpen() || !observer || observer->m_revision != revision) return;
-        const auto cached = state.lock();
-        if (!cached) return;
-        cached->next = std::move(result);
-        observer->m_clearing = true;
-        observer->applyRows(revision);
-    };
-    auto failed = [source, observer, revision](std::exception_ptr) {
-        if (!source || !source->uiOpen() || !observer || observer->m_revision != revision) return;
-        observer->m_pending = false;
-        observer->m_error = tr("Transaction links could not be prepared.");
-        Q_EMIT observer->resultChanged();
-    };
-    m_work->submitAsync<std::shared_ptr<const QVariantList>>(
-        [post = m_link_post, work = std::move(work)](auto complete, auto failure) mutable {
-            return post(execution::MakeTask(std::move(work), std::move(complete), std::move(failure)));
-        }, std::move(done), std::move(failed));
-    if (observer && source && source->uiOpen()) Q_EMIT observer->resultChanged();
-}
-
 struct SettingsModel::Snapshot {
-    QmlCoreSettings::Values core;
-    QmlCoreSettings::Values effective_core;
+    effectivesettings::Snapshot effective;
     QVariantMap statuses;
-    QmlCoreSettings::StatusSnapshot entry_statuses;
     preferences::WatchPaths watch;
-    int dbcache;
-    int mempool;
-    int effective_mempool;
-    int threads;
-    int min_threads;
-    QString signer;
+    bool listen{true};
+    bool natpmp{false};
+    bool server{false};
+    int64_t prune_target_mib{0};
+    int64_t remembered_prune_mib{0};
+    QString proxy_next_start;
+    QString proxy_remembered;
+    QString tor_next_start;
+    QString tor_remembered;
+    int dbcache{DEFAULT_KERNEL_CACHE / 1_MiB};
+    int mempool{DEFAULT_MAX_MEMPOOL_SIZE_MB};
+    int threads{DEFAULT_SCRIPTCHECK_THREADS};
+    int min_threads{-1};
+    // Running-process values from effective snapshot
+    bool running_listen{true};
+    bool running_server{false};
+    int64_t running_prune_mib{0};
+    QString running_proxy;
+    QString running_tor;
+    int running_dbcache{DEFAULT_KERNEL_CACHE / 1_MiB};
+    int running_mempool{DEFAULT_MAX_MEMPOOL_SIZE_MB};
+    int running_threads{DEFAULT_SCRIPTCHECK_THREADS};
+
     QString data_dir;
     QString default_data_dir;
-    QString custom_data_dir;
-    QString custom_data_dir_display;
     QString language;
-    int display_unit;
-    QString transaction_urls;
-    QString money_font;
     QStringList languages;
-    bool hide_amounts;
+    int display_unit{0};
+    QString transaction_urls;
+    QString money_font{QString::fromLatin1(MONEY_FONT_EMBEDDED)};
+    bool hide_amounts{false};
+    QString core_error;
 };
 
 SettingsModel::Snapshot SettingsModel::readSnapshot(interfaces::Node& node, ArgsManager& args)
 {
     Snapshot result;
-    result.languages=buildAvailableLanguages();
-    result.core = QmlCoreSettings::LoadDisplayValues(node, args);
-    result.effective_core = result.core;
-    result.effective_mempool = SettingTo<int64_t>(QmlCoreSettings::DisplaySettingValue(node, args, QStringLiteral("maxmempool"))).value_or(DEFAULT_MAX_MEMPOOL_SIZE_MB);
+    result.languages = buildAvailableLanguages();
+    result.min_threads = -GetNumCores();
     result.statuses = QmlCoreSettings::BuildCoreSettingStatuses(args, QmlCoreSettings::CoreSettingNames());
-    result.entry_statuses=QmlCoreSettings::CaptureStatuses(CoreSettingStatusesForNames(result.statuses,QmlCoreSettings::OnboardingCoreSettingNames()));
-    // Startup interactions remain effective until restart. Once the user saves
-    // an override, show that saved request while retaining the source/status
-    // explaining the running node's startup adjustment.
-    const auto saved_override = [&](const QString& name) {
-        const auto status = result.statuses.value(name).toMap();
-        return status.value(QStringLiteral("startupAdjusted")).toBool()
-            && status.value(QStringLiteral("hasRwSetting")).toBool();
-    };
-    const auto display_value = [&](const QString& name) {
-        return saved_override(name) ? node.getPersistentSetting(name.toStdString())
-                                    : QmlCoreSettings::DisplaySettingValue(node, args, name);
-    };
-    if (saved_override(QStringLiteral("listen"))) result.core.listen = SettingToBool(display_value(QStringLiteral("listen"))).value_or(result.core.listen);
-    if (saved_override(QStringLiteral("natpmp"))) result.core.natpmp = SettingToBool(display_value(QStringLiteral("natpmp"))).value_or(result.core.natpmp);
-    result.dbcache = SettingTo<int64_t>(display_value(QStringLiteral("dbcache"))).value_or(node::GetDefaultDBCache() / 1_MiB);
-    result.mempool = SettingTo<int64_t>(display_value(QStringLiteral("maxmempool"))).value_or(DEFAULT_MAX_MEMPOOL_SIZE_MB);
-    result.min_threads=-GetNumCores();
-    result.threads = SettingTo<int64_t>(display_value(QStringLiteral("par"))).value_or(DEFAULT_SCRIPTCHECK_THREADS);
-    result.signer = QString::fromStdString(SettingToString(QmlCoreSettings::DisplaySettingValue(node, args, QStringLiteral("signer"))).value_or(""));
+    result.effective = effectivesettings::Read(args);
+
+    if (result.effective.ready) {
+        const auto get_field = [&](effectivesettings::Key key) -> const effectivesettings::Field* {
+            return effectivesettings::Find(result.effective, key);
+        };
+        for (const auto& field : result.effective.fields) {
+            const QString name = effectivesettings::Name(field.key);
+            result.statuses.insert(name, StatusMapFromEffectiveField(field, result.statuses.value(name).toMap()));
+        }
+        if (const auto* f = get_field(effectivesettings::Key::Listen)) {
+            result.listen = std::get<bool>(f->next_start);
+            result.running_listen = std::get<bool>(f->effective);
+        }
+        if (const auto* f = get_field(effectivesettings::Key::Natpmp)) {
+            result.natpmp = std::get<bool>(f->next_start);
+        }
+        if (const auto* f = get_field(effectivesettings::Key::Server)) {
+            result.server = std::get<bool>(f->next_start);
+            result.running_server = std::get<bool>(f->effective);
+        }
+        if (const auto* f = get_field(effectivesettings::Key::Prune)) {
+            result.prune_target_mib = std::get<int64_t>(f->next_start);
+            result.running_prune_mib = std::get<int64_t>(f->effective);
+            if (f->remembered) result.remembered_prune_mib = std::get<int64_t>(*f->remembered);
+        }
+        if (const auto* f = get_field(effectivesettings::Key::Proxy)) {
+            result.proxy_next_start = std::get<QString>(f->next_start);
+            result.running_proxy = std::get<QString>(f->effective);
+            if (f->remembered) result.proxy_remembered = std::get<QString>(*f->remembered);
+        }
+        if (const auto* f = get_field(effectivesettings::Key::Onion)) {
+            result.tor_next_start = std::get<QString>(f->next_start);
+            result.running_tor = std::get<QString>(f->effective);
+            if (f->remembered) result.tor_remembered = std::get<QString>(*f->remembered);
+        }
+        if (const auto* f = get_field(effectivesettings::Key::Dbcache)) {
+            result.dbcache = ClampToInt(std::get<int64_t>(f->next_start));
+            result.running_dbcache = ClampToInt(std::get<int64_t>(f->effective));
+        }
+        if (const auto* f = get_field(effectivesettings::Key::Mempool)) {
+            result.mempool = ClampToInt(std::get<int64_t>(f->next_start));
+            result.running_mempool = ClampToInt(std::get<int64_t>(f->effective));
+        }
+        if (const auto* f = get_field(effectivesettings::Key::Threads)) {
+            result.threads = ClampToInt(std::get<int64_t>(f->next_start));
+            result.running_threads = ClampToInt(std::get<int64_t>(f->effective));
+        }
+    } else {
+        result.core_error = result.effective.error;
+        const auto fallback = QmlCoreSettings::LoadEffectiveValues(args);
+        result.listen = fallback.listen;
+        result.natpmp = fallback.natpmp;
+        result.server = fallback.server;
+        result.prune_target_mib = fallback.prune ? (fallback.prune_target_mib > 0 ? fallback.prune_target_mib : QmlCoreSettings::PruneGBToMiB(fallback.prune_size_gb)) : 0;
+        result.proxy_next_start = fallback.proxy_enabled ? fallback.proxy_address : QString{};
+        result.tor_next_start = fallback.tor_enabled ? fallback.tor_address : QString{};
+        result.dbcache = ClampToInt(SettingTo<int64_t>(QmlCoreSettings::DisplaySettingValue(node, args, QStringLiteral("dbcache"))).value_or(node::GetDefaultDBCache() / 1_MiB));
+        result.mempool = ClampToInt(SettingTo<int64_t>(QmlCoreSettings::DisplaySettingValue(node, args, QStringLiteral("maxmempool"))).value_or(DEFAULT_MAX_MEMPOOL_SIZE_MB));
+        result.threads = ClampToInt(SettingTo<int64_t>(QmlCoreSettings::DisplaySettingValue(node, args, QStringLiteral("par"))).value_or(DEFAULT_SCRIPTCHECK_THREADS));
+        result.running_listen = result.listen;
+        result.running_server = result.server;
+        result.running_prune_mib = result.prune_target_mib;
+        result.running_proxy = result.proxy_next_start;
+        result.running_tor = result.tor_next_start;
+        result.running_dbcache = result.dbcache;
+        result.running_mempool = result.mempool;
+        result.running_threads = result.threads;
+    }
+
     const QString gui_data_dir = QmlDataDir::ReadGuiDataDir();
     const QString active_data_dir = QString::fromStdString(args.GetDataDirBase().utf8string());
     result.default_data_dir = QmlDataDir::DefaultDataDirString();
     result.data_dir = !active_data_dir.isEmpty() &&
         (QmlDataDir::HasExplicitDataDirArg(args) || QmlDataDir::IsDefaultDataDir(gui_data_dir))
         ? active_data_dir : gui_data_dir;
-    if (!QmlDataDir::IsDefaultDataDir(result.data_dir)) result.custom_data_dir = result.data_dir;
+
     QSettings settings;
     settings.sync();
     result.watch = preferences::Paths(settings);
@@ -259,8 +236,9 @@ SettingsModel::Snapshot SettingsModel::readSnapshot(interfaces::Node& node, Args
     }
     const QString command_line_language = QString::fromStdString(args.GetArg("-lang", ""));
     if (!command_line_language.isEmpty()) result.language = command_line_language;
-    const int fallback = QmlLegacySettings::ReadLegacyGuiDisplayUnit(QString::fromStdString(args.GetChainTypeString()), 0);
-    const auto stored_unit = settings.value(SettingsKeys::DISPLAY_UNIT, fallback);
+
+    const int fallback_unit = QmlLegacySettings::ReadLegacyGuiDisplayUnit(QString::fromStdString(args.GetChainTypeString()), 0);
+    const auto stored_unit = settings.value(SettingsKeys::DISPLAY_UNIT, fallback_unit);
     bool unit_valid{false};
     const auto unit = stored_unit.toInt(&unit_valid);
     if (stored_unit.metaType().id() == QMetaType::Double && stored_unit.toDouble() != unit) unit_valid = false;
@@ -269,8 +247,6 @@ SettingsModel::Snapshot SettingsModel::readSnapshot(interfaces::Node& node, Args
         settings.setValue(SettingsKeys::DISPLAY_UNIT, result.display_unit);
         settings.sync();
     }
-    // Validate app-controlled language data against the installed wallet list.
-    // An explicit CLI language remains the external Core request.
     if (gui_language && !result.languages.contains(result.language) && command_line_language.isEmpty()) {
         result.language.clear();
         if (settings.contains(SettingsKeys::LANGUAGE)) {
@@ -278,156 +254,40 @@ SettingsModel::Snapshot SettingsModel::readSnapshot(interfaces::Node& node, Args
             settings.sync();
         }
     }
-    if (settings.status() != QSettings::NoError) throw std::runtime_error("Display preferences could not be read or repaired.");
-    result.custom_data_dir_display=QmlDataDir::DisplayPath(result.custom_data_dir);
+    if (settings.status() != QSettings::NoError) {
+        throw std::runtime_error("Display preferences could not be read or repaired.");
+    }
     result.transaction_urls = settings.value(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS, "").toString();
     result.money_font = settings.value(SettingsKeys::MONEY_FONT_CHOICE, MONEY_FONT_EMBEDDED).toString();
-    if (result.money_font != MONEY_FONT_EMBEDDED && result.money_font != MONEY_FONT_BEST_SYSTEM) result.money_font = MONEY_FONT_EMBEDDED;
+    if (result.money_font != MONEY_FONT_EMBEDDED && result.money_font != MONEY_FONT_BEST_SYSTEM) {
+        result.money_font = MONEY_FONT_EMBEDDED;
+    }
     result.hide_amounts = settings.value(SettingsKeys::HIDE_AMOUNTS, false).toBool();
     return result;
 }
 
-namespace {struct NativeSettingsWrite {quint64 revision;std::shared_ptr<std::atomic<int>> write_status;};}
 SettingsModel::SettingsModel(interfaces::Node& node, execution::Executor& executor, ArgsManager& args,
-                                 guithread::Post post, UiServices* ui_services, execution::Queue queue_kind)
+                             guithread::Post post, execution::Queue queue_kind)
     : m_node{node}, m_args{args},
-      m_post{std::move(post)}, m_executor{executor}, m_queue{queue_kind}
+      m_post{post ? std::move(post) : guithread::QueuedPost()},
+      m_executor{executor}, m_queue{queue_kind},
+      m_work{std::make_unique<execution::TaskLedger>(m_executor, m_post, queue_kind)}
 {
-    if (ui_services) {
-        m_link_post = ui_services->statusPost();
-    }
-    if (!m_link_post) {
-        m_link_queue = std::make_shared<execution::SerialQueue>(
-            m_executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
-        m_link_post = [queue = m_link_queue](auto packet) {
-            const bool accepted = queue->post([packet = std::move(packet)] {
-                packet->execute();
-                packet->deliver();
-            });
-            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
-        };
-    }
-    if (!m_post) m_post = guithread::QueuedPost();
-    m_work = std::make_unique<execution::TaskLedger>(m_executor, m_post, queue_kind);
-    m_links = std::make_shared<LinksMap>();
-    m_core_settings.setReadyToStart(false);
-    m_core_settings.configureServices(m_post, m_executor, queue_kind);
-    resetDirtySnapshots();
-    refreshCoreSettingStatuses();
-    m_core_settings.setBeforeChangeHandler([this](CoreSettingsModel::ChangeOrigin) {
-        m_core_change_dirty_snapshot = dirtySnapshot();
-    });
-    m_core_settings.setAfterChangeHandler([this](const QmlCoreSettings::Change& change, CoreSettingsModel::ChangeOrigin origin) {
-        Q_UNUSED(origin);applyRuntimeCoreChange(change,m_core_change_dirty_snapshot);
-    });
-    const QPointer<SettingsModel> observer{this};
-    m_core_settings.setEffect([node = &m_node, args = &m_args](
-        const QmlCoreSettings::Change& change, CoreSettingsModel::EffectContext opaque) {
-        const auto context = std::static_pointer_cast<const NativeSettingsWrite>(opaque);
-        if (!change.accepted || (!QmlCoreSettings::ValuesChanged(change) && !change.force_write)) {
-            if (context) context->write_status->store(change.accepted ? SettingsApplied : SettingsFailed);
-            return CoreSettingsModel::EffectResult{};
-        }
-        try {
-            QStringList names;
-            if (change.setting_name.isEmpty()) {
-                if (QmlCoreSettings::ProxyEnabledChanged(change) || QmlCoreSettings::ProxyAddressChanged(change)) names << QStringLiteral("proxy");
-                if (QmlCoreSettings::TorEnabledChanged(change) || QmlCoreSettings::TorAddressChanged(change)) names << QStringLiteral("onion");
-            } else {
-                names << change.setting_name;
-            }
-            QStringList keys = names;
-            for (const auto& name : names) keys << name + QStringLiteral("-prev");
-            QString error;
-            const QmlCoreSettings::Session session{change.after};
-            const bool saved = QmlCoreSettings::PersistSettings(*args, keys, [&] {
-                for (const auto& name : names) if (!session.writeToArgs(*args, name)) return false;
-                return true;
-            }, &error);
-            if (saved && names.contains(QStringLiteral("natpmp"))) node->mapPort(session.values().natpmp);
-            if (context) context->write_status->store(saved ? SettingsApplied : SettingsFailed);
-            auto snapshot = std::make_shared<Snapshot>(readSnapshot(*node, *args));
-            return CoreSettingsModel::EffectResult{error, snapshot->core, snapshot->statuses, std::move(snapshot)};
-        } catch (...) {
-            if (context && context->write_status->load() == SettingsPending) context->write_status->store(SettingsUncertain);
-            throw;
-        }
-    },[this]()->CoreSettingsModel::EffectContext{
-        auto write_status=std::make_shared<std::atomic<int>>(SettingsPending);m_operation_state=write_status;
-        return std::make_shared<NativeSettingsWrite>(NativeSettingsWrite{++m_command_revision,std::move(write_status)});
-    },[observer](CoreSettingsModel::EffectContext opaque,const CoreSettingsModel::EffectResult& result){
-        if(!observer||observer->m_stopping)return;
-        const auto context=std::static_pointer_cast<const NativeSettingsWrite>(opaque);
-        if(!result.error.isEmpty()){observer->setError(result.error);if(!observer||observer->m_stopping)return;}
-        if(!context||context->revision!=observer->m_command_revision)return;
-        if(result.snapshot)observer->applySnapshot(*std::static_pointer_cast<const Snapshot>(result.snapshot),true);
-        if(!observer||observer->m_stopping)return;
-        if(observer&&!observer->m_stopping)Q_EMIT observer->settingsOperationChanged();
-        if(observer&&!observer->m_stopping)observer->finishPreferenceRefresh();
-    },[](CoreSettingsModel::EffectContext opaque){const auto context=std::static_pointer_cast<const NativeSettingsWrite>(opaque);
-        if(context&&context->write_status->load()==SettingsPending)context->write_status->store(SettingsFailed);});
-    connect(&m_core_settings,&CoreSettingsModel::operationChanged,this,[this]{if(m_stopping)return;const QPointer<SettingsModel> guard{this};Q_EMIT settingsPendingChanged();if(guard&&!m_stopping)Q_EMIT settingsErrorChanged();if(guard&&!m_stopping)Q_EMIT pruneTargetInputChanged();if(guard&&!m_stopping)finishPreferenceRefresh();});
     runCommand([](interfaces::Node&, ArgsManager&) { return QString{}; });
 }
 
-SettingsEditorModel* SettingsModel::createSettingsEditor()
-{
-    if(m_stopping)return nullptr;
-    m_editors.removeIf([](const auto& editor){return !editor;});
-    if(m_editors.size()>=16){setError(tr("Close another settings editor before opening a new one."));return nullptr;}
-    SettingsEditorModel* editor{nullptr};
-    const bool started=m_work->submitAsync<bool>([&](auto done,auto){
-        auto callbacks = SettingsEditorModel::PublicCallbacks(m_node, m_args, m_post);
-        callbacks.executor = &m_executor;
-        callbacks.queue_kind = m_queue;
-        callbacks.disposed = [done] { done(true); };
-        editor=new SettingsEditorModel(std::move(callbacks),this);
-        return true;
-    },[](bool){},[](std::exception_ptr){});
-    if(!started)return nullptr;
-    m_editors.push_back(editor);
-    const auto previous=std::make_shared<QString>();
-    connect(editor,&SettingsEditorModel::changed,this,[this,editor,previous]{
-        if(m_stopping||!editor->lastSavePresent()||!editor->lastSavePersisted()||*previous==editor->lastSaveId())return;
-        *previous=editor->lastSaveId();
-        const QPointer<SettingsModel> guard{this};
-        runCommand([](interfaces::Node&,ArgsManager&){return QString{};});
-        if(guard&&m_signer_model)m_signer_model->refresh();
-    });
-    connect(editor,&SettingsEditorModel::closed,editor,[editor]{const QPointer<SettingsEditorModel> guard{editor};editor->dispose([guard]{if(guard)guard->deleteLater();});});
-    return editor;
-}
 SettingsModel::~SettingsModel()
 {
     close();
-}
-
-void SettingsModel::whenLinksDrained(std::function<void()> done)
-{
-    m_work->whenQueuesDrained([queue = m_link_queue, done = std::move(done)] {
-        if (queue) {
-            queue->close();
-            queue->whenDrained(done);
-        } else if (done) {
-            done();
-        }
-    });
 }
 
 void SettingsModel::close()
 {
     if (std::exchange(m_stopping, true)) return;
     m_preference_watch.stop();
-    m_pending=false; m_forwarded_signer_pending=false; m_validation_pending=false;m_signer_validation_pending=false; ++m_signer_validation_revision;
-    m_work->close();m_links.reset();m_core_settings.close();
-    if (m_link_queue) {
-        whenLinksDrained({});
-    }
-
-    // Editor cleanup can emit a signal that destroys the options model.
-    for (const auto& editor : std::exchange(m_editors, {})) {
-        if (editor) editor->dispose();
-    }
+    m_pending = false;
+    m_proxy_save_pending = false;
+    m_work->close();
 }
 
 void SettingsModel::beginShutdown()
@@ -436,13 +296,16 @@ void SettingsModel::beginShutdown()
     const QPointer<SettingsModel> observer{this};
     close();
     if (!observer) return;
-    const auto remaining = std::make_shared<int>(m_link_queue ? 3 : 2);
-    const auto finish = [observer, remaining] {
-        if (--*remaining == 0 && observer) Q_EMIT observer->shutdownFinished();
-    };
-    if (m_link_queue) whenLinksDrained([post = m_post, finish] { post(finish); });
-    m_work->close(finish);
-    m_core_settings.whenEffectsDrained(finish);
+    m_work->close([observer] {
+        if (observer) Q_EMIT observer->shutdownFinished();
+    });
+}
+
+QString SettingsModel::settingsError() const
+{
+    if (m_error.isEmpty()) return m_status_error;
+    if (m_status_error.isEmpty()) return m_error;
+    return m_error + QLatin1Char('\n') + m_status_error;
 }
 
 void SettingsModel::setError(const QString& error)
@@ -463,99 +326,45 @@ void SettingsModel::setPending(bool pending)
 {
     if (m_pending == pending) return;
     m_pending = pending;
-    refreshCoreSettingStatuses();
     Q_EMIT settingsPendingChanged();
 }
 
-void SettingsModel::applySnapshot(Snapshot snapshot,bool core_attached)
+void SettingsModel::setSectionError(CoreSection section, const QString& error)
 {
-    const QPointer<SettingsModel> observer{this};
-    if(!core_attached){
-        const auto expected=m_core_settings.userRevision();const auto revision=m_command_revision;
-        m_core_settings.applyPreviewValuesPreservingTouched(snapshot.core,snapshot.entry_statuses,
-            [observer,snapshot,revision](bool accepted){if(!observer||observer->m_stopping||revision!=observer->m_command_revision)return;
-                if(accepted||observer->m_ready)observer->applySnapshot(snapshot,true);else observer->setError(tr("The node settings could not be loaded."));},true,expected);
-        return;
+    switch (section) {
+    case CoreSection::Connection:
+        if (m_connection_error != error) { m_connection_error = error; Q_EMIT connectionErrorChanged(); }
+        break;
+    case CoreSection::Storage:
+        if (m_storage_error != error) { m_storage_error = error; Q_EMIT storageErrorChanged(); }
+        break;
+    case CoreSection::Proxy:
+        if (m_proxy_save_error != error) { m_proxy_save_error = error; Q_EMIT proxySaveChanged(); }
+        break;
+    case CoreSection::Mempool:
+        if (m_mempool_error != error) { m_mempool_error = error; Q_EMIT mempoolErrorChanged(); }
+        break;
+    case CoreSection::Dbcache:
+        if (m_dbcache_error != error) { m_dbcache_error = error; Q_EMIT developerErrorChanged(); }
+        break;
+    case CoreSection::Threads:
+        if (m_script_threads_error != error) { m_script_threads_error = error; Q_EMIT developerErrorChanged(); }
+        break;
     }
-    const bool initial = !m_ready;
-    const DirtySnapshot before = dirtySnapshot();
-    const bool dbcache_changed = m_dbcache_size_mib != snapshot.dbcache;
-    const bool mempool_changed = m_max_mempool_size_mb != snapshot.mempool;
-    const bool threads_changed = m_script_threads != snapshot.threads;
-    const bool limits_changed=m_min_script_threads!=snapshot.min_threads;
-    const auto signer_path = m_signer_model && m_signer_model->configurationKnown() ? m_signer_model->effectivePath() : snapshot.signer;
-    const bool signer_changed = m_external_signer_path != signer_path;
-    const bool data_dir_changed = m_dataDir != snapshot.data_dir;
-    const bool default_data_dir_changed = m_default_data_dir != snapshot.default_data_dir;
-    const bool custom_data_dir_changed = m_custom_datadir_string != snapshot.custom_data_dir;
-    const bool language_changed = m_language != snapshot.language;
-    const bool display_unit_changed = m_display_unit != snapshot.display_unit;
-    const bool transaction_urls_changed = m_third_party_transaction_urls != snapshot.transaction_urls;
-    const bool hide_amounts_changed = m_hide_amounts != snapshot.hide_amounts;
-    const bool money_font_changed = m_money_font_choice != snapshot.money_font;
-    m_core_setting_statuses = std::move(snapshot.statuses);m_entry_statuses=std::move(snapshot.entry_statuses);
-    m_dbcache_size_mib = snapshot.dbcache;
-    m_max_mempool_size_mb = snapshot.mempool;
-    m_script_threads = snapshot.threads;m_min_script_threads=snapshot.min_threads;
-    m_external_signer_path = signer_path;
-    m_dataDir = std::move(snapshot.data_dir);
-    m_default_data_dir = std::move(snapshot.default_data_dir);
-    m_custom_datadir_string = std::move(snapshot.custom_data_dir);
-    m_custom_datadir_display=std::move(snapshot.custom_data_dir_display);
-    m_language = std::move(snapshot.language);
-    m_display_unit = snapshot.display_unit;
-    m_third_party_transaction_urls = std::move(snapshot.transaction_urls);
-    m_money_font_choice = std::move(snapshot.money_font);
-    m_available_languages=std::move(snapshot.languages);
-    m_preference_watch.update(std::move(snapshot.watch));
-    m_hide_amounts = snapshot.hide_amounts;
-    m_ready = true;m_core_settings.setReadyToStart(true);
-    if(!observer||m_stopping)return;
-    if (initial) {
-        resetDirtySnapshots();
-        m_initial_core_values = snapshot.effective_core;
-        m_initial_max_mempool_size_mb = snapshot.effective_mempool;
-    }
-    if(initial)Q_EMIT availableLanguagesChanged();
-    if(!observer||m_stopping)return;
-    if (dbcache_changed) Q_EMIT dbcacheSizeMiBChanged(m_dbcache_size_mib);
-    if(!observer||m_stopping)return;
-    if (mempool_changed) Q_EMIT maxMempoolSizeMBChanged(m_max_mempool_size_mb);
-    if(!observer||m_stopping)return;
-    if(limits_changed)Q_EMIT threadLimitsChanged();
-    if(!observer||m_stopping)return;
-    if (threads_changed) Q_EMIT scriptThreadsChanged(m_script_threads);
-    if(!observer||m_stopping)return;
-    if (signer_changed) Q_EMIT externalSignerPathChanged(m_external_signer_path);
-    if(!observer||m_stopping)return;
-    if (data_dir_changed) Q_EMIT dataDirChanged(m_dataDir);
-    if(!observer||m_stopping)return;
-    if (default_data_dir_changed) Q_EMIT dataDirDefaultsChanged();
-    if(!observer||m_stopping)return;
-    if (custom_data_dir_changed) Q_EMIT customDataDirStringChanged(m_custom_datadir_string);
-    if(!observer||m_stopping)return;
-    if (language_changed) Q_EMIT languageChanged();
-    if(!observer||m_stopping)return;
-    if (display_unit_changed) Q_EMIT displayUnitChanged(m_display_unit);
-    if(!observer||m_stopping)return;
-    if (transaction_urls_changed) Q_EMIT thirdPartyTransactionUrlsChanged();
-    if(!observer||m_stopping)return;
-    if (hide_amounts_changed) Q_EMIT hideAmountsChanged();
-    if(!observer||m_stopping)return;
-    if (money_font_changed) {
-        Q_EMIT moneyFontChoiceChanged();
-    if(!observer||m_stopping)return;
-        Q_EMIT moneyFontChanged();
-    if(!observer||m_stopping)return;
-    }
-    refreshCoreSettingStatuses();
-    if(!observer||m_stopping)return;
-    emitDirtySignals(before);
-    if(!observer||m_stopping)return;
-    if (initial) Q_EMIT settingsReadyChanged();
-    if(!observer||m_stopping)return;
 }
 
+void SettingsModel::setUnpruneConfirmationRequired(bool required)
+{
+    if (m_unprune_confirmation_required == required) return;
+    m_unprune_confirmation_required = required;
+    Q_EMIT unpruneConfirmationRequiredChanged();
+}
+
+void SettingsModel::refresh()
+{
+    if (m_stopping) return;
+    runCommand([](interfaces::Node&, ArgsManager&) { return QString{}; }, /*status_check=*/true);
+}
 
 void SettingsModel::refreshDisplaySettings()
 {
@@ -563,95 +372,417 @@ void SettingsModel::refreshDisplaySettings()
     m_preference_refresh_requested = true;
     finishPreferenceRefresh();
 }
-// Do not resume from synchronous start failure: report it, retain demand,
-// and wait for a fresh trigger. Successful asynchronous outcomes can continue.
+
 void SettingsModel::finishPreferenceRefresh()
 {
-    if (m_stopping || m_pending_commands || m_submitting_commands || m_core_settings.pending() || !m_preference_refresh_requested) return;
+    if (m_stopping || m_pending_commands || m_submitting_commands || !m_preference_refresh_requested) return;
     m_preference_refresh_requested = false;
-    runCommand([](interfaces::Node&, ArgsManager&) { return QString{}; },/*status check=*/true);
+    runCommand([](interfaces::Node&, ArgsManager&) { return QString{}; }, /*status_check=*/true);
 }
 
-void SettingsModel::runCommand(std::function<QString(interfaces::Node&, ArgsManager&)> command,bool status_check)
+void SettingsModel::applySnapshot(Snapshot snapshot, bool update_status_error)
 {
-    if(m_stopping)return;
+    const QPointer<SettingsModel> observer{this};
+    const bool initial = !m_ready;
+    const DirtySnapshot before = dirtySnapshot();
+
+    if (!m_running_initialized && snapshot.effective.ready) {
+        m_running_initialized = true;
+        m_running_listen = snapshot.running_listen;
+        m_running_server = snapshot.running_server;
+        m_running_prune_target_mib = snapshot.running_prune_mib;
+        m_running_proxy_value = NormalizedProxyComparison(snapshot.running_proxy);
+        m_running_tor_value = NormalizedProxyComparison(snapshot.running_tor);
+        m_running_dbcache_size_mib = snapshot.running_dbcache;
+        m_running_max_mempool_size_mb = snapshot.running_mempool;
+        m_running_script_threads = snapshot.running_threads;
+    }
+
+    const bool listen_changed = m_listen != snapshot.listen;
+    const bool natpmp_changed = m_natpmp != snapshot.natpmp;
+    const bool server_changed = m_server != snapshot.server;
+    const bool prev_prune = prune();
+    const bool next_prune = snapshot.prune_target_mib > 0;
+    const bool prune_changed = prev_prune != next_prune;
+    const int next_prune_gb = next_prune ? QmlCoreSettings::PruneMiBToGB(snapshot.prune_target_mib)
+        : (snapshot.remembered_prune_mib > 0 ? QmlCoreSettings::PruneMiBToGB(snapshot.remembered_prune_mib) : m_prune_size_gb);
+    const bool prune_gb_changed = m_prune_size_gb != next_prune_gb;
+    const QString next_prune_text = next_prune ? QString::number(snapshot.prune_target_mib)
+        : (snapshot.remembered_prune_mib > 0 ? QString::number(snapshot.remembered_prune_mib) : m_prune_input_text);
+    const bool prune_text_changed = m_prune_input_text != next_prune_text || !m_prune_input_error.isEmpty();
+
+    const bool next_proxy_enabled = ProxyValueEnabled(snapshot.proxy_next_start);
+    const QString next_proxy_address = next_proxy_enabled ? snapshot.proxy_next_start
+        : (!snapshot.proxy_remembered.isEmpty() ? snapshot.proxy_remembered : m_proxy_address);
+    const bool proxy_enabled_changed = m_proxy_enabled != next_proxy_enabled;
+    const bool proxy_address_changed = m_proxy_address != next_proxy_address;
+
+    const bool next_tor_enabled = ProxyValueEnabled(snapshot.tor_next_start);
+    const QString next_tor_address = next_tor_enabled ? snapshot.tor_next_start
+        : (!snapshot.tor_remembered.isEmpty() ? snapshot.tor_remembered : m_tor_address);
+    const bool tor_enabled_changed = m_tor_enabled != next_tor_enabled;
+    const bool tor_address_changed = m_tor_address != next_tor_address;
+
+    const bool dbcache_changed = m_dbcache_size_mib != snapshot.dbcache;
+    const bool mempool_changed = m_max_mempool_size_mb != snapshot.mempool;
+    const bool threads_changed = m_script_threads != snapshot.threads;
+    const bool limits_changed = m_min_script_threads != snapshot.min_threads;
+    const bool data_dir_changed = m_data_dir != snapshot.data_dir;
+    const bool default_data_dir_changed = m_default_data_dir != snapshot.default_data_dir;
+    const bool language_changed = m_language != snapshot.language;
+    const bool display_unit_changed = m_display_unit != snapshot.display_unit;
+    const bool transaction_urls_changed = m_third_party_transaction_urls != snapshot.transaction_urls;
+    const bool hide_amounts_changed = m_hide_amounts != snapshot.hide_amounts;
+    const bool money_font_changed = m_money_font_choice != snapshot.money_font;
+    const bool statuses_changed = initial || m_core_setting_statuses != snapshot.statuses;
+
+    m_listen = snapshot.listen;
+    m_natpmp = snapshot.natpmp;
+    m_server = snapshot.server;
+    m_prune_target_mib = snapshot.prune_target_mib;
+    if (snapshot.prune_target_mib > 0) {
+        m_remembered_prune_target_mib = snapshot.prune_target_mib;
+    } else if (snapshot.remembered_prune_mib > 0) {
+        m_remembered_prune_target_mib = snapshot.remembered_prune_mib;
+    }
+    m_prune_size_gb = next_prune_gb;
+    if (m_prune_input_error.isEmpty() || next_prune) {
+        m_prune_input_text = next_prune_text;
+    }
+    m_proxy_enabled = next_proxy_enabled;
+    m_proxy_address = next_proxy_address;
+    m_proxy_next_start = NormalizedProxyComparison(snapshot.proxy_next_start);
+    m_tor_enabled = next_tor_enabled;
+    m_tor_address = next_tor_address;
+    m_tor_next_start = NormalizedProxyComparison(snapshot.tor_next_start);
+    m_dbcache_size_mib = snapshot.dbcache;
+    m_max_mempool_size_mb = snapshot.mempool;
+    m_script_threads = snapshot.threads;
+    m_min_script_threads = snapshot.min_threads;
+    m_data_dir = std::move(snapshot.data_dir);
+    m_default_data_dir = std::move(snapshot.default_data_dir);
+    m_core_setting_statuses = std::move(snapshot.statuses);
+    m_language = std::move(snapshot.language);
+    m_available_languages = std::move(snapshot.languages);
+    m_display_unit = snapshot.display_unit;
+    m_third_party_transaction_urls = std::move(snapshot.transaction_urls);
+    m_money_font_choice = std::move(snapshot.money_font);
+    m_hide_amounts = snapshot.hide_amounts;
+    m_preference_watch.update(std::move(snapshot.watch));
+    m_ready = true;
+
+    if (update_status_error && !snapshot.core_error.isEmpty()) {
+        setStatusError(snapshot.core_error);
+        if (!observer || m_stopping) return;
+    }
+
+    if (initial) { Q_EMIT availableLanguagesChanged(); if (!observer || m_stopping) return; }
+    if (listen_changed) { Q_EMIT listenChanged(m_listen); if (!observer || m_stopping) return; }
+    if (natpmp_changed) { Q_EMIT natpmpChanged(m_natpmp); if (!observer || m_stopping) return; }
+    if (server_changed) { Q_EMIT serverChanged(m_server); if (!observer || m_stopping) return; }
+    if (prune_changed) { Q_EMIT pruneChanged(prune()); if (!observer || m_stopping) return; }
+    if (prune_gb_changed) { Q_EMIT pruneSizeGBChanged(m_prune_size_gb); if (!observer || m_stopping) return; }
+    if (prune_text_changed) { Q_EMIT pruneTargetInputChanged(); if (!observer || m_stopping) return; }
+    if (proxy_enabled_changed) { Q_EMIT proxyEnabledChanged(m_proxy_enabled); if (!observer || m_stopping) return; }
+    if (proxy_address_changed) { Q_EMIT proxyAddressChanged(m_proxy_address); if (!observer || m_stopping) return; }
+    if (tor_enabled_changed) { Q_EMIT torEnabledChanged(m_tor_enabled); if (!observer || m_stopping) return; }
+    if (tor_address_changed) { Q_EMIT torAddressChanged(m_tor_address); if (!observer || m_stopping) return; }
+    if (dbcache_changed) { Q_EMIT dbcacheSizeMiBChanged(m_dbcache_size_mib); if (!observer || m_stopping) return; }
+    if (mempool_changed) { Q_EMIT maxMempoolSizeMBChanged(m_max_mempool_size_mb); if (!observer || m_stopping) return; }
+    if (limits_changed) { Q_EMIT threadLimitsChanged(); if (!observer || m_stopping) return; }
+    if (threads_changed) { Q_EMIT scriptThreadsChanged(m_script_threads); if (!observer || m_stopping) return; }
+    if (data_dir_changed) { Q_EMIT dataDirChanged(m_data_dir); if (!observer || m_stopping) return; }
+    if (default_data_dir_changed) { Q_EMIT dataDirDefaultsChanged(); if (!observer || m_stopping) return; }
+    if (language_changed) { Q_EMIT languageChanged(); if (!observer || m_stopping) return; }
+    if (display_unit_changed) { Q_EMIT displayUnitChanged(m_display_unit); if (!observer || m_stopping) return; }
+    if (transaction_urls_changed) { Q_EMIT thirdPartyTransactionUrlsChanged(); if (!observer || m_stopping) return; }
+    if (hide_amounts_changed) { Q_EMIT hideAmountsChanged(); if (!observer || m_stopping) return; }
+    if (money_font_changed) {
+        Q_EMIT moneyFontChoiceChanged();
+        if (!observer || m_stopping) return;
+        Q_EMIT moneyFontChanged();
+        if (!observer || m_stopping) return;
+    }
+    if (statuses_changed) { Q_EMIT coreSettingStatusesChanged(); if (!observer || m_stopping) return; }
+    emitDirtySignals(before);
+    if (!observer || m_stopping) return;
+    if (initial) Q_EMIT settingsReadyChanged();
+}
+
+void SettingsModel::runCommand(std::function<QString(interfaces::Node&, ArgsManager&)> command, bool status_check)
+{
+    if (m_stopping) return;
     const QPointer<SettingsModel> observer{this};
     ++m_submitting_commands;
-    const auto submitting=qScopeGuard([observer]{if(observer)--observer->m_submitting_commands;});
-    auto write_status=std::make_shared<std::atomic<int>>(SettingsPending);
-    if(!status_check)m_operation_state=write_status;
-    const quint64 revision=status_check?m_command_revision:++m_command_revision;
+    const auto submitting = qScopeGuard([observer] { if (observer) --observer->m_submitting_commands; });
+    auto write_status = std::make_shared<std::atomic<int>>(SettingsPending);
+    if (!status_check) m_operation_state = write_status;
+    const quint64 revision = status_check ? m_command_revision : ++m_command_revision;
     ++m_pending_commands;
-    const bool clear_error=!status_check&&(!m_error.isEmpty()||!m_status_error.isEmpty());
-    const bool was_pending=m_pending; m_pending=true;
-    if(clear_error){m_error.clear();m_status_error.clear();}
-    const bool started=m_work->submit([node=&m_node,args=&m_args,command=std::move(command),write_status] {
-        QString error;
-        try {error=command(*node,*args);} catch (...) {write_status->store(SettingsUncertain);throw;}
-        write_status->store(error.isEmpty()?SettingsApplied:SettingsFailed);
-        return std::make_pair(readSnapshot(*node,*args),error);
-    },[observer,revision,status_check](auto result) {
-        if(!observer||observer->m_stopping)return;
-        if(revision==observer->m_command_revision) {
-            if(status_check)observer->setStatusError({});
-            if(!observer||observer->m_stopping)return;
-            if(revision==observer->m_command_revision)observer->applySnapshot(std::move(result.first));
-        }
-        if(!observer||observer->m_stopping)return;
-        if(revision==observer->m_command_revision&&!result.second.isEmpty())observer->setError(result.second);
-        if(!observer||observer->m_stopping)return;
-        if(--observer->m_pending_commands==0)observer->setPending(false);
-        if(observer&&!observer->m_stopping&&!status_check&&revision==observer->m_command_revision)Q_EMIT observer->settingsOperationChanged();
-        if(observer&&!observer->m_stopping)observer->finishPreferenceRefresh();
-    },[observer,write_status,revision,status_check](std::exception_ptr exception) {
-        if(write_status->load()==SettingsPending)write_status->store(SettingsFailed);
-        if(!observer||observer->m_stopping)return;
-        QString error;try{std::rethrow_exception(exception);}catch(const std::exception& e){error=QString::fromUtf8(e.what());}
-        catch(...){error=tr("Unable to load or save settings.");}
-        if(status_check) {
-            if(revision==observer->m_command_revision)observer->setStatusError(error);
-        } else if(revision==observer->m_command_revision) {
-            observer->setError(error);
-        }
-        if(!observer||observer->m_stopping)return;
-        if(--observer->m_pending_commands==0)observer->setPending(false);
-        if(observer&&!observer->m_stopping&&!status_check&&revision==observer->m_command_revision)Q_EMIT observer->settingsOperationChanged();
-    },execution::Queue::Node);
-    if(!started)write_status->store(SettingsFailed);
-    if(!observer||m_stopping)return;
-    if(clear_error)Q_EMIT settingsErrorChanged();
-    if(!observer||m_stopping)return;
-    refreshCoreSettingStatuses();if(!observer||m_stopping)return;
-    if(!was_pending&&m_pending)Q_EMIT settingsPendingChanged();
-    if(!observer||m_stopping)return;
-    if(!status_check)Q_EMIT settingsOperationChanged();
+    const bool clear_error = !status_check && (!m_error.isEmpty() || !m_status_error.isEmpty());
+    const bool was_pending = m_pending;
+    m_pending = true;
+    if (clear_error) { m_error.clear(); m_status_error.clear(); }
+
+    const bool started = m_work->submit(
+        [node = &m_node, args = &m_args, command = std::move(command), write_status] {
+            QString error;
+            try { error = command(*node, *args); } catch (...) { write_status->store(SettingsUncertain); throw; }
+            write_status->store(error.isEmpty() ? SettingsApplied : SettingsFailed);
+            return std::make_pair(readSnapshot(*node, *args), error);
+        },
+        [observer, revision, status_check](auto result) {
+            if (!observer || observer->m_stopping) return;
+            if (revision == observer->m_command_revision) {
+                if (status_check) observer->setStatusError({});
+                if (!observer || observer->m_stopping) return;
+                if (revision == observer->m_command_revision) observer->applySnapshot(std::move(result.first), /*update_status_error=*/true);
+            }
+            if (!observer || observer->m_stopping) return;
+            if (revision == observer->m_command_revision && !result.second.isEmpty()) observer->setError(result.second);
+            if (!observer || observer->m_stopping) return;
+            if (--observer->m_pending_commands == 0) observer->setPending(false);
+            if (observer && !observer->m_stopping && !status_check && revision == observer->m_command_revision) {
+                Q_EMIT observer->settingsOperationChanged();
+            }
+            if (observer && !observer->m_stopping) observer->finishPreferenceRefresh();
+        },
+        [observer, write_status, revision, status_check](std::exception_ptr exception) {
+            if (write_status->load() == SettingsPending) write_status->store(SettingsFailed);
+            if (!observer || observer->m_stopping) return;
+            QString error;
+            try { std::rethrow_exception(exception); }
+            catch (const std::exception& e) { error = QString::fromUtf8(e.what()); }
+            catch (...) { error = tr("Unable to load or save settings."); }
+            if (status_check) {
+                if (revision == observer->m_command_revision) observer->setStatusError(error);
+            } else if (revision == observer->m_command_revision) {
+                observer->setError(error);
+            }
+            if (!observer || observer->m_stopping) return;
+            if (--observer->m_pending_commands == 0) observer->setPending(false);
+            if (observer && !observer->m_stopping && !status_check && revision == observer->m_command_revision) {
+                Q_EMIT observer->settingsOperationChanged();
+            }
+        },
+        m_queue);
+
+    if (!started) write_status->store(SettingsFailed);
+    if (!observer || m_stopping) return;
+    if (clear_error) { Q_EMIT settingsErrorChanged(); if (!observer || m_stopping) return; }
+    if (!was_pending && m_pending) { Q_EMIT settingsPendingChanged(); if (!observer || m_stopping) return; }
+    if (!status_check) Q_EMIT settingsOperationChanged();
+}
+
+void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, CoreSection section,
+                                    bool accept_redownload, bool is_proxy_save)
+{
+    if (m_stopping || edits.empty()) return;
+    const QPointer<SettingsModel> observer{this};
+    ++m_submitting_commands;
+    const auto submitting = qScopeGuard([observer] { if (observer) --observer->m_submitting_commands; });
+    auto write_status = std::make_shared<std::atomic<int>>(SettingsPending);
+    m_operation_state = write_status;
+    const quint64 revision = ++m_command_revision;
+    ++m_pending_commands;
+    const bool was_pending = m_pending;
+    m_pending = true;
+    const bool clear_error = !m_error.isEmpty() || !m_status_error.isEmpty();
+    m_error.clear();
+    m_status_error.clear();
+    setSectionError(section, {});
+    if (!observer || m_stopping) return;
+    if (is_proxy_save) {
+        m_proxy_save_pending = true;
+        Q_EMIT proxySaveChanged();
+        if (!observer || m_stopping) return;
+    }
+
+    struct CommitOutput {
+        effectivesettings::Result commit;
+        Snapshot snapshot;
+    };
+
+    const bool started = m_work->submit(
+        [node = &m_node, args = &m_args, edits = std::move(edits), accept_redownload, write_status]() mutable {
+            auto committed = effectivesettings::CommitEdits(*node, *args, std::move(edits), accept_redownload);
+            if (committed.outcome == effectivesettings::Outcome::Applied) {
+                write_status->store(SettingsApplied);
+            } else if (committed.outcome == effectivesettings::Outcome::Uncertain) {
+                write_status->store(SettingsUncertain);
+            } else {
+                write_status->store(SettingsFailed);
+            }
+            return CommitOutput{std::move(committed), readSnapshot(*node, *args)};
+        },
+        [observer, revision, section, is_proxy_save](CommitOutput output) {
+            if (!observer || observer->m_stopping) return;
+            const bool is_latest = (revision == observer->m_command_revision);
+            const auto& committed = output.commit;
+            const bool ok = committed.outcome == effectivesettings::Outcome::Applied;
+            const bool needs_redownload = committed.validation.requires_redownload;
+
+            if (is_latest) {
+                if (ok) {
+                    observer->m_prune_input_error.clear();
+                    observer->setUnpruneConfirmationRequired(false);
+                    observer->setSectionError(section, {});
+                    observer->setError({});
+                } else if (needs_redownload) {
+                    observer->setUnpruneConfirmationRequired(true);
+                    observer->setSectionError(section, {});
+                    observer->setError({});
+                } else {
+                    const QString message = committed.error.isEmpty()
+                        ? tr("Unable to save settings.") : committed.error;
+                    observer->setSectionError(section, message);
+                    if (!observer || observer->m_stopping) return;
+                    observer->setError(message);
+                    if (!observer || observer->m_stopping) return;
+                    if (section == CoreSection::Storage && committed.validation.errors.contains(effectivesettings::Key::Prune)) {
+                        observer->m_prune_input_error = committed.validation.errors.at(effectivesettings::Key::Prune);
+                        Q_EMIT observer->pruneTargetInputChanged();
+                    }
+                }
+                if (!observer || observer->m_stopping) return;
+                const bool prev_listen = observer->m_listen;
+                const bool prev_natpmp = observer->m_natpmp;
+                const bool prev_server = observer->m_server;
+                const bool prev_prune = observer->prune();
+                const int prev_mempool = observer->m_max_mempool_size_mb;
+                const int prev_dbcache = observer->m_dbcache_size_mib;
+                const int prev_threads = observer->m_script_threads;
+                observer->applySnapshot(std::move(output.snapshot), /*update_status_error=*/false);
+                if (!observer || observer->m_stopping) return;
+                // Snap back switches/fields when a Core save was rejected and
+                // applySnapshot did not already emit a rollback notification.
+                if (!ok) {
+                    switch (section) {
+                    case CoreSection::Connection:
+                        if (observer->m_listen == prev_listen) { Q_EMIT observer->listenChanged(observer->m_listen); if (!observer || observer->m_stopping) return; }
+                        if (observer->m_natpmp == prev_natpmp) { Q_EMIT observer->natpmpChanged(observer->m_natpmp); if (!observer || observer->m_stopping) return; }
+                        if (observer->m_server == prev_server) { Q_EMIT observer->serverChanged(observer->m_server); }
+                        break;
+                    case CoreSection::Storage:
+                        if (observer->prune() == prev_prune) { Q_EMIT observer->pruneChanged(observer->prune()); if (!observer || observer->m_stopping) return; }
+                        Q_EMIT observer->pruneTargetInputChanged();
+                        break;
+                    case CoreSection::Mempool:
+                        if (observer->m_max_mempool_size_mb == prev_mempool) Q_EMIT observer->maxMempoolSizeMBChanged(observer->m_max_mempool_size_mb);
+                        break;
+                    case CoreSection::Dbcache:
+                        if (observer->m_dbcache_size_mib == prev_dbcache) Q_EMIT observer->dbcacheSizeMiBChanged(observer->m_dbcache_size_mib);
+                        break;
+                    case CoreSection::Threads:
+                        if (observer->m_script_threads == prev_threads) Q_EMIT observer->scriptThreadsChanged(observer->m_script_threads);
+                        break;
+                    case CoreSection::Proxy:
+                        break;
+                    }
+                    if (!observer || observer->m_stopping) return;
+                }
+            }
+            if (is_proxy_save) {
+                observer->m_proxy_save_pending = false;
+                Q_EMIT observer->proxySaveChanged();
+                if (!observer || observer->m_stopping) return;
+                Q_EMIT observer->proxySaveFinished(ok, ok ? QString{} : (committed.error.isEmpty() ? tr("Unable to save proxy settings.") : committed.error));
+                if (!observer || observer->m_stopping) return;
+            }
+            if (--observer->m_pending_commands == 0) observer->setPending(false);
+            if (observer && !observer->m_stopping && is_latest) Q_EMIT observer->settingsOperationChanged();
+            if (observer && !observer->m_stopping) observer->finishPreferenceRefresh();
+        },
+        [observer, write_status, revision, section, is_proxy_save](std::exception_ptr exception) {
+            if (write_status->load() == SettingsPending) write_status->store(SettingsFailed);
+            if (!observer || observer->m_stopping) return;
+            QString error;
+            try { std::rethrow_exception(exception); }
+            catch (const std::exception& e) { error = QString::fromUtf8(e.what()); }
+            catch (...) { error = tr("Unable to save settings."); }
+            if (revision == observer->m_command_revision) {
+                observer->setSectionError(section, error);
+                observer->setError(error);
+            }
+            if (!observer || observer->m_stopping) return;
+            if (is_proxy_save) {
+                observer->m_proxy_save_pending = false;
+                Q_EMIT observer->proxySaveChanged();
+                if (!observer || observer->m_stopping) return;
+                Q_EMIT observer->proxySaveFinished(false, error);
+                if (!observer || observer->m_stopping) return;
+            }
+            if (--observer->m_pending_commands == 0) observer->setPending(false);
+            if (observer && !observer->m_stopping && revision == observer->m_command_revision) {
+                Q_EMIT observer->settingsOperationChanged();
+            }
+        },
+        m_queue);
+
+    if (!started) write_status->store(SettingsFailed);
+    if (!observer || m_stopping) return;
+    if (clear_error) { Q_EMIT settingsErrorChanged(); if (!observer || m_stopping) return; }
+    if (!was_pending && m_pending) { Q_EMIT settingsPendingChanged(); if (!observer || m_stopping) return; }
+    Q_EMIT settingsOperationChanged();
 }
 
 bool SettingsModel::connectionSettingsDirty() const
 {
-    const QmlCoreSettings::Values& values = m_core_settings.values();
-    return values.listen != m_initial_core_values.listen || values.server != m_initial_core_values.server;
+    if (!m_running_initialized) return false;
+    return m_listen != m_running_listen || m_server != m_running_server;
 }
 
 bool SettingsModel::storageSettingsDirty() const
 {
-    const QmlCoreSettings::Values& values = m_core_settings.values();
-    return !QmlCoreSettings::CoreSettingValuesEqual(QStringLiteral("prune"), QmlCoreSettings::PruneSetting(values), QmlCoreSettings::PruneSetting(m_initial_core_values));
+    if (!m_running_initialized) return false;
+    return m_prune_target_mib != m_running_prune_target_mib;
+}
+
+bool SettingsModel::proxySettingsDirty() const
+{
+    if (!m_running_initialized) return false;
+    return m_proxy_next_start != m_running_proxy_value || m_tor_next_start != m_running_tor_value;
+}
+
+bool SettingsModel::mempoolSettingsDirty() const
+{
+    if (!m_running_initialized) return false;
+    return m_max_mempool_size_mb != m_running_max_mempool_size_mb;
 }
 
 bool SettingsModel::developerSettingsDirty() const
 {
-    return m_dbcache_size_mib != m_initial_dbcache_size_mib ||
-           m_script_threads != m_initial_script_threads;
+    if (!m_running_initialized) return false;
+    return m_dbcache_size_mib != m_running_dbcache_size_mib || m_script_threads != m_running_script_threads;
 }
 
 bool SettingsModel::restartRequired() const
 {
-    return connectionSettingsDirty() ||
-           storageSettingsDirty() ||
-           developerSettingsDirty() ||
-           mempoolSettingsDirty() ||
-           proxySettingsDirty();
+    return connectionSettingsDirty() || storageSettingsDirty() || proxySettingsDirty()
+        || mempoolSettingsDirty() || developerSettingsDirty();
+}
+
+SettingsModel::DirtySnapshot SettingsModel::dirtySnapshot() const
+{
+    return {
+        connectionSettingsDirty(),
+        storageSettingsDirty(),
+        proxySettingsDirty(),
+        mempoolSettingsDirty(),
+        developerSettingsDirty(),
+        restartRequired(),
+    };
+}
+
+void SettingsModel::emitDirtySignals(const DirtySnapshot& before)
+{
+    const QPointer<SettingsModel> observer{this};
+    if (connectionSettingsDirty() != before.connection) { Q_EMIT connectionSettingsDirtyChanged(); if (!observer || m_stopping) return; }
+    if (storageSettingsDirty() != before.storage) { Q_EMIT storageSettingsDirtyChanged(); if (!observer || m_stopping) return; }
+    if (proxySettingsDirty() != before.proxy) { Q_EMIT proxySettingsDirtyChanged(); if (!observer || m_stopping) return; }
+    if (mempoolSettingsDirty() != before.mempool) { Q_EMIT mempoolSettingsDirtyChanged(); if (!observer || m_stopping) return; }
+    if (developerSettingsDirty() != before.developer) { Q_EMIT developerSettingsDirtyChanged(); if (!observer || m_stopping) return; }
+    if (restartRequired() != before.restart) Q_EMIT restartRequiredChanged();
 }
 
 QVariantMap SettingsModel::coreSettingStatuses() const
@@ -672,394 +803,286 @@ QVariantMap SettingsModel::coreSettingStatus(const QString& name) const
     return coreSettingStatuses().value(name).toMap();
 }
 
-void SettingsModel::resetDirtySnapshots()
-{
-    m_initial_core_values = m_core_settings.values();
-    m_initial_dbcache_size_mib = m_dbcache_size_mib;
-    m_initial_max_mempool_size_mb = m_max_mempool_size_mb;
-    m_initial_script_threads = m_script_threads;
-    m_initial_external_signer_path = m_external_signer_path;
-}
-
-SettingsModel::DirtySnapshot SettingsModel::dirtySnapshot() const
-{
-    DirtySnapshot snapshot;
-    snapshot.connection = connectionSettingsDirty();
-    snapshot.storage = storageSettingsDirty();
-    snapshot.developer = developerSettingsDirty();
-    snapshot.mempool = mempoolSettingsDirty();
-    snapshot.proxy = proxySettingsDirty();
-    snapshot.wallet = walletSettingsDirty();
-    snapshot.restart = restartRequired();
-    return snapshot;
-}
-
-void SettingsModel::emitDirtySignals(const DirtySnapshot& before)
-{
-    const QPointer<SettingsModel> observer{this};
-    if (connectionSettingsDirty() != before.connection) Q_EMIT connectionSettingsDirtyChanged();
-    if(!observer||m_stopping)return;
-    if (storageSettingsDirty() != before.storage) Q_EMIT storageSettingsDirtyChanged();
-    if(!observer||m_stopping)return;
-    if (developerSettingsDirty() != before.developer) Q_EMIT developerSettingsDirtyChanged();
-    if(!observer||m_stopping)return;
-    if (mempoolSettingsDirty() != before.mempool) Q_EMIT mempoolSettingsDirtyChanged();
-    if(!observer||m_stopping)return;
-    if (proxySettingsDirty() != before.proxy) Q_EMIT proxySettingsDirtyChanged();
-    if(!observer||m_stopping)return;
-    if (walletSettingsDirty() != before.wallet) Q_EMIT walletSettingsDirtyChanged();
-    if(!observer||m_stopping)return;
-    if (restartRequired() != before.restart) Q_EMIT restartRequiredChanged();
-    if(!observer||m_stopping)return;
-}
-
-
-void SettingsModel::applyRuntimeCoreChange(const QmlCoreSettings::Change& change,const DirtySnapshot& before)
-{
-    const QPointer<SettingsModel> observer{this};QmlCoreSettings::EmitCoreSettingSignals(*this,change);if(observer&&!m_stopping&&m_ready)emitDirtySignals(before);
-}
-
-common::SettingsValue SettingsModel::currentCoreSettingValue(const QString& name) const
-{
-    if (name == QStringLiteral("dbcache")) return m_dbcache_size_mib;
-    if (name == QStringLiteral("par")) return m_script_threads;
-    if (name == QStringLiteral("maxmempool")) return m_max_mempool_size_mb;
-    if (name == QStringLiteral("signer")) return common::SettingsValue{m_external_signer_path.toStdString()};
-    if (name == QStringLiteral("lang")) return common::SettingsValue{m_language.toStdString()};
-    return {};
-}
-
 bool SettingsModel::canEditCoreSetting(const QString& name) const
 {
-    if (!m_ready || m_stopping || m_validation_pending) return false;
+    if (!m_ready || m_stopping) return false;
     return coreSettingStatus(name).value(QStringLiteral("canEdit"), false).toBool();
 }
 
-bool SettingsModel::writeCoreSettingOverride(const QString& name, const common::SettingsValue& value)
+void SettingsModel::setListen(bool value)
 {
-    if (!canEditCoreSetting(name)) return false;
-    runCommand([name, value](interfaces::Node& node, ArgsManager& args) {
-        QString error;
-        const bool saved = QmlCoreSettings::PersistSettings(args, {name},
-            [&] { return QmlCoreSettings::WriteCoreSettingOverride(args, name, value); }, &error);
-        if (saved && name == QStringLiteral("signer")) node.forceSetting("signer", value);
-        return error;
-    });
-    return true;
-}
-
-void SettingsModel::refreshCoreSettingStatuses()
-{
+    if (!canEditCoreSetting(QStringLiteral("listen"))) return;
     const QPointer<SettingsModel> observer{this};
-    m_core_settings.setStatuses(m_entry_statuses);
-    if(observer&&!m_stopping)Q_EMIT coreSettingStatusesChanged();
+    if (m_listen != value) {
+        m_listen = value;
+        Q_EMIT listenChanged(m_listen);
+        if (!observer || m_stopping) return;
+    }
+    commitCoreEdits({{effectivesettings::Key::Listen, value}}, CoreSection::Connection);
 }
 
-void SettingsModel::setDbcacheSizeMiB(int new_dbcache_size_mib)
+void SettingsModel::setNatpmp(bool value)
 {
-    if (!canEditCoreSetting(QStringLiteral("dbcache"))) return;
-    if (new_dbcache_size_mib != m_dbcache_size_mib) {
-        const DirtySnapshot before = dirtySnapshot();
-        m_dbcache_size_mib = new_dbcache_size_mib;
-        writeCoreSettingOverride(QStringLiteral("dbcache"), currentCoreSettingValue(QStringLiteral("dbcache")));
-        Q_EMIT dbcacheSizeMiBChanged(new_dbcache_size_mib);
-        emitDirtySignals(before);
+    if (!canEditCoreSetting(QStringLiteral("natpmp"))) return;
+    const QPointer<SettingsModel> observer{this};
+    if (m_natpmp != value) {
+        m_natpmp = value;
+        Q_EMIT natpmpChanged(m_natpmp);
+        if (!observer || m_stopping) return;
+    }
+    commitCoreEdits({{effectivesettings::Key::Natpmp, value}}, CoreSection::Connection);
+}
+
+void SettingsModel::setServer(bool value)
+{
+    if (!canEditCoreSetting(QStringLiteral("server"))) return;
+    const QPointer<SettingsModel> observer{this};
+    if (m_server != value) {
+        m_server = value;
+        Q_EMIT serverChanged(m_server);
+        if (!observer || m_stopping) return;
+    }
+    commitCoreEdits({{effectivesettings::Key::Server, value}}, CoreSection::Connection);
+}
+
+void SettingsModel::setPrune(bool enabled)
+{
+    if (!canEditCoreSetting(QStringLiteral("prune"))) return;
+    if (enabled) {
+        setUnpruneConfirmationRequired(false);
+        const int64_t target = m_remembered_prune_target_mib > 0
+            ? m_remembered_prune_target_mib
+            : QmlCoreSettings::PruneGBToMiB(std::max(1, m_prune_size_gb));
+        commitCoreEdits({{effectivesettings::Key::Prune, target}}, CoreSection::Storage);
+    } else {
+        const std::optional<effectivesettings::Value> remembered = m_prune_target_mib > 0
+            ? std::make_optional<effectivesettings::Value>(m_prune_target_mib)
+            : (m_remembered_prune_target_mib > 0
+                ? std::make_optional<effectivesettings::Value>(m_remembered_prune_target_mib)
+                : std::nullopt);
+        commitCoreEdits({{effectivesettings::Key::Prune, int64_t{0}, remembered}}, CoreSection::Storage, /*accept_redownload=*/false);
     }
 }
 
-void SettingsModel::setListen(bool new_listen)
+void SettingsModel::setPruneSizeGB(int size_gb)
 {
-    if (m_stopping) return;
-    m_core_settings.changeListen(new_listen);
-}
-
-void SettingsModel::setMaxMempoolSizeMB(int new_max_mempool_size_mb)
-{
-    if (!canEditCoreSetting(QStringLiteral("maxmempool"))) return;
-    if (new_max_mempool_size_mb != m_max_mempool_size_mb) {
-        const DirtySnapshot before = dirtySnapshot();
-        m_max_mempool_size_mb = new_max_mempool_size_mb;
-        writeCoreSettingOverride(QStringLiteral("maxmempool"), currentCoreSettingValue(QStringLiteral("maxmempool")));
-        Q_EMIT maxMempoolSizeMBChanged(new_max_mempool_size_mb);
-        emitDirtySignals(before);
+    if (!canEditCoreSetting(QStringLiteral("prune"))) return;
+    const int clamped = std::max(1, size_gb);
+    const int64_t target = QmlCoreSettings::PruneGBToMiB(clamped);
+    if (!prune()) {
+        m_prune_size_gb = clamped;
+        m_remembered_prune_target_mib = target;
+        m_prune_input_text = QString::number(target);
+        m_prune_input_error.clear();
+        Q_EMIT pruneSizeGBChanged(m_prune_size_gb);
+        Q_EMIT pruneTargetInputChanged();
+        return;
     }
+    commitCoreEdits({{effectivesettings::Key::Prune, target}}, CoreSection::Storage);
 }
 
-void SettingsModel::setNatpmp(bool new_natpmp)
+void SettingsModel::editPruneTarget(const QString& text)
 {
-    if (m_stopping) return;
-    m_core_settings.changeNatpmp(new_natpmp);
-}
-
-void SettingsModel::setPrune(bool new_prune)
-{
-    if (m_stopping) return;
-    m_core_settings.changePrune(new_prune);
-}
-
-void SettingsModel::setPruneSizeGB(int new_prune_size_gb)
-{
-    if (m_stopping) return;
-    m_core_settings.changePruneSizeGB(new_prune_size_gb);
-}
-
-void SettingsModel::setScriptThreads(int new_script_threads)
-{
-    if (!canEditCoreSetting(QStringLiteral("par"))) return;
-    if (new_script_threads != m_script_threads) {
-        const DirtySnapshot before = dirtySnapshot();
-        m_script_threads = new_script_threads;
-        writeCoreSettingOverride(QStringLiteral("par"), currentCoreSettingValue(QStringLiteral("par")));
-        Q_EMIT scriptThreadsChanged(new_script_threads);
-        emitDirtySignals(before);
+    if (!canEditCoreSetting(QStringLiteral("prune"))) return;
+    m_prune_input_text = text.left(65);
+    const auto parsed = settingsparse::Integer(m_prune_input_text);
+    if (!parsed) {
+        m_prune_input_error = tr("Enter a whole number.");
+        Q_EMIT pruneTargetInputChanged();
+        return;
     }
+    if (*parsed == 0) {
+        m_prune_input_error.clear();
+        Q_EMIT pruneTargetInputChanged();
+        setPrune(false);
+        return;
+    }
+    if (*parsed < 0 || (*parsed > 1 && *parsed < 550)) {
+        m_prune_input_error = tr("Use disabled, manual pruning (1), or a target of at least 550 MiB.");
+        Q_EMIT pruneTargetInputChanged();
+        return;
+    }
+    m_prune_input_error.clear();
+    Q_EMIT pruneTargetInputChanged();
+    commitCoreEdits({{effectivesettings::Key::Prune, *parsed}}, CoreSection::Storage);
 }
 
-void SettingsModel::setServer(bool new_server)
+void SettingsModel::discardPruneInput()
 {
-    if (m_stopping) return;
-    m_core_settings.changeServer(new_server);
+    const QString restored = m_prune_target_mib > 0 ? QString::number(m_prune_target_mib)
+        : (m_remembered_prune_target_mib > 0 ? QString::number(m_remembered_prune_target_mib) : QString{});
+    if (m_prune_input_text == restored && m_prune_input_error.isEmpty()) return;
+    m_prune_input_text = restored;
+    m_prune_input_error.clear();
+    setSectionError(CoreSection::Storage, {});
+    Q_EMIT pruneTargetInputChanged();
+}
+
+void SettingsModel::confirmUnprune()
+{
+    if (!canEditCoreSetting(QStringLiteral("prune"))) return;
+    setUnpruneConfirmationRequired(false);
+    const std::optional<effectivesettings::Value> remembered = m_prune_target_mib > 0
+        ? std::make_optional<effectivesettings::Value>(m_prune_target_mib)
+        : (m_remembered_prune_target_mib > 0
+            ? std::make_optional<effectivesettings::Value>(m_remembered_prune_target_mib)
+            : std::nullopt);
+    commitCoreEdits({{effectivesettings::Key::Prune, int64_t{0}, remembered}}, CoreSection::Storage, /*accept_redownload=*/true);
+}
+
+void SettingsModel::cancelUnprune()
+{
+    setUnpruneConfirmationRequired(false);
+    Q_EMIT pruneChanged(prune());
 }
 
 void SettingsModel::setProxyEnabled(bool enabled)
 {
-    if (m_stopping) return;
-    m_core_settings.changeProxyEnabled(enabled);
+    if (!canEditCoreSetting(QStringLiteral("proxy"))) return;
+    const QString addr = m_proxy_address.isEmpty() ? defaultProxyAddress() : m_proxy_address;
+    saveProxySettings(enabled, addr, m_tor_enabled, m_tor_address);
 }
 
 void SettingsModel::setProxyAddress(const QString& address)
 {
-    if (m_stopping) return;
-    m_core_settings.changeProxyLocation(address);
+    if (!canEditCoreSetting(QStringLiteral("proxy"))) return;
+    saveProxySettings(m_proxy_enabled, address, m_tor_enabled, m_tor_address);
 }
 
 void SettingsModel::setTorEnabled(bool enabled)
 {
-    if (m_stopping) return;
-    m_core_settings.changeTorEnabled(enabled);
+    if (!canEditCoreSetting(QStringLiteral("onion"))) return;
+    const QString addr = m_tor_address.isEmpty() ? defaultProxyAddress() : m_tor_address;
+    saveProxySettings(m_proxy_enabled, m_proxy_address, enabled, addr);
 }
 
 void SettingsModel::setTorAddress(const QString& address)
 {
-    if (m_stopping) return;
-    m_core_settings.changeTorLocation(address);
+    if (!canEditCoreSetting(QStringLiteral("onion"))) return;
+    saveProxySettings(m_proxy_enabled, m_proxy_address, m_tor_enabled, address);
 }
 
-QString SettingsModel::defaultProxyAddress() const
+bool SettingsModel::saveProxySettings(bool proxy_enabled, const QString& proxy_address, bool tor_enabled, const QString& tor_address)
 {
-    return m_core_settings.defaultProxyAddress();
+    if (!m_ready || m_stopping || m_proxy_save_pending) return false;
+    const QString trimmed_proxy = proxy_address.trimmed();
+    const QString trimmed_tor = tor_address.trimmed();
+    const bool proxy_editable = canEditCoreSetting(QStringLiteral("proxy"));
+    const bool onion_editable = canEditCoreSetting(QStringLiteral("onion"));
+
+    if (proxy_editable && proxy_enabled) {
+        const QString err = validateProxyLocation(trimmed_proxy);
+        if (!err.isEmpty()) {
+            setSectionError(CoreSection::Proxy, err);
+            Q_EMIT proxySaveFinished(false, err);
+            return false;
+        }
+    }
+    if (onion_editable && tor_enabled) {
+        const QString err = validateProxyLocation(trimmed_tor);
+        if (!err.isEmpty()) {
+            setSectionError(CoreSection::Proxy, err);
+            Q_EMIT proxySaveFinished(false, err);
+            return false;
+        }
+    }
+
+    std::vector<effectivesettings::Edit> edits;
+    if (proxy_editable) {
+        const QString value = proxy_enabled ? trimmed_proxy : QStringLiteral("0");
+        const std::optional<effectivesettings::Value> remembered = !trimmed_proxy.isEmpty()
+            ? std::make_optional<effectivesettings::Value>(trimmed_proxy) : std::nullopt;
+        edits.push_back({effectivesettings::Key::Proxy, value, remembered});
+    }
+    if (onion_editable) {
+        const QString value = tor_enabled ? trimmed_tor : QStringLiteral("0");
+        const std::optional<effectivesettings::Value> remembered = !trimmed_tor.isEmpty()
+            ? std::make_optional<effectivesettings::Value>(trimmed_tor) : std::nullopt;
+        edits.push_back({effectivesettings::Key::Onion, value, remembered});
+    }
+    if (edits.empty()) {
+        Q_EMIT proxySaveFinished(true, {});
+        return true;
+    }
+
+    commitCoreEdits(std::move(edits), CoreSection::Proxy, /*accept_redownload=*/false, /*is_proxy_save=*/true);
+    return true;
 }
 
-namespace {
-QString SaveGuiSetting(const QString& key, const QVariant& value)
+void SettingsModel::setDbcacheSizeMiB(int value)
 {
-    QSettings settings;
-    const QVariant previous = settings.value(key);
-    if (value.isValid()) settings.setValue(key, value);
-    else settings.remove(key);
-    settings.sync();
-    if (settings.status() == QSettings::NoError) return {};
-    if (previous.isValid()) settings.setValue(key, previous);
-    else settings.remove(key);
-    settings.sync();
-    return QObject::tr("Unable to save application settings.");
+    if (!canEditCoreSetting(QStringLiteral("dbcache"))) return;
+    const QPointer<SettingsModel> observer{this};
+    if (m_dbcache_size_mib != value) {
+        m_dbcache_size_mib = value;
+        Q_EMIT dbcacheSizeMiBChanged(m_dbcache_size_mib);
+        if (!observer || m_stopping) return;
+    }
+    commitCoreEdits({{effectivesettings::Key::Dbcache, int64_t{value}}}, CoreSection::Dbcache);
 }
-} // namespace
 
-void SettingsModel::setExternalSignerPath(const QString& path)
+void SettingsModel::setDbcacheSizeText(const QString& text)
 {
-    if (m_stopping) return;
-    if (!canEditCoreSetting(QStringLiteral("signer"))) return;
-    if(path.size()>32768){setError(tr("The signer path is too long."));return;}
-    if (m_signer_model) {
-        const QPointer<SettingsModel> observer{this}; const auto model = m_signer_model;
-        model->editPath(path); if (!observer || m_stopping || !model) return;
-        m_forwarded_signer_command = true;
-        model->apply();
+    if (!canEditCoreSetting(QStringLiteral("dbcache"))) return;
+    const auto parsed = settingsparse::Integer(text);
+    if (!parsed) {
+        setSectionError(CoreSection::Dbcache, tr("Enter a whole number."));
         return;
     }
-    const QString& normalized_path = path;
-    if (normalized_path == m_external_signer_path) return;
-    const auto before = dirtySnapshot();
-    m_external_signer_path = normalized_path;
+    commitCoreEdits({{effectivesettings::Key::Dbcache, *parsed}}, CoreSection::Dbcache);
+}
+
+void SettingsModel::setScriptThreads(int value)
+{
+    if (!canEditCoreSetting(QStringLiteral("par"))) return;
     const QPointer<SettingsModel> observer{this};
-    runCommand([path=normalized_path](interfaces::Node& node, ArgsManager& args) {
-        const auto normalized_path=signerdiscovery::NormalizeCommand(path);
-        QString error = signerdiscovery::PathError(normalized_path);
-        if (!error.isEmpty()) return error;
-        const common::SettingsValue value = normalized_path.isEmpty()
-            ? common::SettingsValue{} : common::SettingsValue{normalized_path.toStdString()};
-        if (QmlCoreSettings::PersistSettings(args, {QStringLiteral("signer")},
-                [&] { return QmlCoreSettings::WriteCoreSettingOverride(args, QStringLiteral("signer"), value); }, &error)) {
-            node.forceSetting("signer", value);
-        }
-        return error;
-    });
-    if(!observer||m_stopping)return;
-    Q_EMIT externalSignerPathChanged(m_external_signer_path);
-    if(observer&&!m_stopping)emitDirtySignals(before);
+    if (m_script_threads != value) {
+        m_script_threads = value;
+        Q_EMIT scriptThreadsChanged(m_script_threads);
+        if (!observer || m_stopping) return;
+    }
+    commitCoreEdits({{effectivesettings::Key::Threads, int64_t{value}}}, CoreSection::Threads);
 }
 
-void SettingsModel::setSignerDiscoveryModel(SignerDiscoveryModel* model)
+void SettingsModel::setScriptThreadsText(const QString& text)
 {
-    if (m_stopping || !model || m_signer_model) return;
-    m_signer_model = model;
-    const QPointer<SignerDiscoveryModel> model_ref{model};
-    const auto project = [this, model_ref] {
-        if (m_stopping || !model_ref) return;
-        const QPointer<SettingsModel> observer{this}; const auto before = dirtySnapshot();
-        const bool pending_changed = m_forwarded_signer_pending != model_ref->saving();
-        m_forwarded_signer_pending = model_ref->saving();
-        if (model_ref->configurationKnown() && m_external_signer_path != model_ref->effectivePath()) {
-            m_external_signer_path = model_ref->effectivePath();
-            Q_EMIT externalSignerPathChanged(m_external_signer_path);
-            if (!observer || m_stopping || !model_ref) return;
-        }
-        if (m_forwarded_signer_command && !m_forwarded_signer_pending) {
-            m_forwarded_signer_command = false; setError(model_ref->editError().message);
-            if (!observer || m_stopping) return;
-        }
-        if (pending_changed) { Q_EMIT settingsPendingChanged(); if (!observer || m_stopping) return; }
-        emitDirtySignals(before);
-    };
-    connect(model, &SignerDiscoveryModel::changed, this, project);
-    connect(model, &SignerDiscoveryModel::editedChanged, this, project);
-    project();
+    if (!canEditCoreSetting(QStringLiteral("par"))) return;
+    const auto parsed = settingsparse::Integer(text);
+    if (!parsed) {
+        setSectionError(CoreSection::Threads, tr("Enter a whole number."));
+        return;
+    }
+    commitCoreEdits({{effectivesettings::Key::Threads, *parsed}}, CoreSection::Threads);
 }
 
-QString SettingsModel::externalSignerPathValidationError(const QString& path) const
+void SettingsModel::setMaxMempoolSizeMB(int value)
 {
-    return path == m_validated_signer_path ? m_signer_validation_error : QString{};
-}
-
-void SettingsModel::requestExternalSignerPathValidation(const QString& path)
-{
-    if (m_stopping) return;
-    m_requested_signer_path = path;
-    ++m_signer_validation_revision;
-    m_signer_validation_pending = true;
-    m_signer_validation_error.clear();
+    if (!canEditCoreSetting(QStringLiteral("maxmempool"))) return;
+    if (m_max_mempool_size_mb == value && coreSettingStatus(QStringLiteral("maxmempool")).value(QStringLiteral("hasRwSetting")).toBool()) return;
     const QPointer<SettingsModel> observer{this};
-    if (!m_signer_validation_in_flight) startSignerValidation();
-    if(observer&&!m_stopping)Q_EMIT signerPathValidationChanged();
+    if (m_max_mempool_size_mb != value) {
+        m_max_mempool_size_mb = value;
+        Q_EMIT maxMempoolSizeMBChanged(m_max_mempool_size_mb);
+        if (!observer || m_stopping) return;
+    }
+    commitCoreEdits({{effectivesettings::Key::Mempool, int64_t{value}}}, CoreSection::Mempool);
 }
 
-void SettingsModel::queueSignerValidation()
+void SettingsModel::setMaxMempoolSizeText(const QString& text)
 {
-    if (m_stopping) return;
-    m_signer_validation_in_flight = true;
-    const QPointer<SettingsModel> observer{this};
-    guithread::ReliablePost(m_post)([observer] {
-        if (observer && !observer->m_stopping) observer->startSignerValidation();
-    });
-}
-
-void SettingsModel::startSignerValidation()
-{
-    if(m_stopping)return;
-    const QString normalized = m_requested_signer_path;
-    const quint64 revision = m_signer_validation_revision;
-    m_signer_validation_in_flight = true;
-    m_work->submit( [normalized] { return normalized.size()>32768?tr("The signer path is too long."):signerdiscovery::PathError(signerdiscovery::NormalizeCommand(normalized)); }, [this, normalized, revision](const QString& error) {
-        if(m_stopping)return;
-        m_signer_validation_in_flight = false;
-        if (revision != m_signer_validation_revision) { queueSignerValidation(); return; }
-        m_validated_signer_path = normalized;
-        m_signer_validation_error = error;
-        m_signer_validation_pending = false;
-        Q_EMIT signerPathValidationChanged();
-    }, [this, revision](std::exception_ptr) {
-        if(m_stopping)return;
-        m_signer_validation_in_flight = false;
-        if (revision != m_signer_validation_revision) { queueSignerValidation(); return; }
-        m_signer_validation_error = tr("Unable to validate the signer path.");
-        m_signer_validation_pending = false;
-        Q_EMIT signerPathValidationChanged();
-    },execution::Queue::Node);
-}
-
-QString SettingsModel::getDefaultDataDirString()
-{
-    return m_default_data_dir;
-}
-
-
-QString SettingsModel::getCustomDataDirString(){return m_custom_datadir_display;}
-
-QString SettingsModel::validateCustomDataDir(const QString& path) const
-{
-    return path==m_data_dir_validation_source||path==m_validated_data_dir?m_data_dir_validation_error:QString{};
-}
-bool SettingsModel::selectCustomDataDir(const QString& path)
-{
-    if(!m_ready||m_stopping||m_pending||m_validation_pending)return false;
-    if(path.size()>32768){setError(tr("The data directory path is too long."));return false;}
-    const auto revision=++m_data_dir_revision;m_data_dir_validation_source=path;m_validation_pending=true;
-    const QPointer<SettingsModel> observer{this};
-    const bool started=m_work->submit([path]{const auto normalized=QmlDataDir::NormalizeLocalPath(path);QString error;
-        const bool saved=QmlDataDir::PersistGuiDataDirSelection(normalized,&error);
-        if(!saved&&error.isEmpty())error=tr("Unable to save the selected data directory.");
-        return std::tuple{normalized,QmlDataDir::DisplayPath(normalized),error};},
-        [observer,revision](const auto& result){
-            if(!observer||observer->m_stopping||observer->m_data_dir_revision!=revision)return;
-            const auto& [path,display,error]=result;observer->m_validated_data_dir=path;observer->m_data_dir_validation_error=error;
-            if(error.isEmpty()) {observer->m_custom_datadir_string=path;observer->m_custom_datadir_display=display;Q_EMIT observer->customDataDirStringChanged(path);
-                if(!observer||observer->m_stopping)return;
-                observer->useDataDir(path);}
-            if(!observer||observer->m_stopping)return;
-            observer->setError(error);if(!observer||observer->m_stopping)return;
-            observer->m_validation_pending=false;Q_EMIT observer->validationPendingChanged();
-            if(observer&&!observer->m_stopping)Q_EMIT observer->dataDirSelectionFinished(error.isEmpty(),error);
-        },[observer,revision](std::exception_ptr){
-            if(!observer||observer->m_stopping||observer->m_data_dir_revision!=revision)return;
-            const auto error=tr("Unable to select the data directory.");observer->setError(error);if(!observer||observer->m_stopping)return;
-            observer->m_validation_pending=false;Q_EMIT observer->validationPendingChanged();
-            if(observer&&!observer->m_stopping)Q_EMIT observer->dataDirSelectionFinished(false,error);
-        });
-    if(observer&&!m_stopping){Q_EMIT validationPendingChanged();if(observer&&!m_stopping&&started)setError({});}
-    return started;
-}
-void SettingsModel::useDefaultDataDir()
-{
-    if(!m_ready||m_stopping||m_pending||m_validation_pending)return;
-    const auto revision=++m_data_dir_revision;m_validation_pending=true;const QPointer<SettingsModel> observer{this};
-    m_work->submit([]{QString error;const bool saved=QmlDataDir::PersistDefaultDataDirSelection(&error);
-        if(!saved&&error.isEmpty())error=tr("Unable to save the default data directory.");
-        return error;},
-        [observer,revision](const QString& error){
-            if(!observer||observer->m_stopping||observer->m_data_dir_revision!=revision)return;
-            if(error.isEmpty()){observer->m_custom_datadir_string.clear();observer->m_custom_datadir_display.clear();Q_EMIT observer->customDataDirStringChanged({});
-                if(!observer||observer->m_stopping)return;
-                observer->useDataDir(observer->m_default_data_dir);}
-            if(!observer||observer->m_stopping)return;
-            observer->setError(error);if(!observer||observer->m_stopping)return;
-            observer->m_validation_pending=false;Q_EMIT observer->validationPendingChanged();
-            if(observer&&!observer->m_stopping)Q_EMIT observer->dataDirSelectionFinished(error.isEmpty(),error);
-        },[observer,revision](std::exception_ptr){
-            if(!observer||observer->m_stopping||observer->m_data_dir_revision!=revision)return;
-            const auto error=tr("Unable to select the data directory.");observer->setError(error);if(!observer||observer->m_stopping)return;
-            observer->m_validation_pending=false;Q_EMIT observer->validationPendingChanged();
-            if(observer&&!observer->m_stopping)Q_EMIT observer->dataDirSelectionFinished(false,error);
-        });
-    if(observer&&!m_stopping)Q_EMIT validationPendingChanged();
-}
-void SettingsModel::setDataDir(QString path)
-{
-    if(m_stopping)return;
-    const auto revision=++m_data_dir_revision;const QPointer<SettingsModel> observer{this};
-    m_work->submit([path]{return QmlDataDir::NormalizeLocalPath(path);},[observer,revision](const QString& normalized){
-        if(observer&&!observer->m_stopping&&observer->m_data_dir_revision==revision)observer->useDataDir(normalized);
-    },[observer](std::exception_ptr){if(observer&&!observer->m_stopping)observer->setError(tr("Unable to check the data directory."));});
-}
-void SettingsModel::useDataDir(const QString& normalized)
-{
-    const auto effective=normalized.isEmpty()?m_default_data_dir:normalized;if(effective==m_dataDir)return;m_dataDir=effective;Q_EMIT dataDirChanged(m_dataDir);
+    if (!canEditCoreSetting(QStringLiteral("maxmempool"))) return;
+    const auto parsed = settingsparse::Integer(text);
+    if (!parsed) {
+        setSectionError(CoreSection::Mempool, tr("Enter a whole number."));
+        return;
+    }
+    commitCoreEdits({{effectivesettings::Key::Mempool, *parsed}}, CoreSection::Mempool);
 }
 
 QStringList SettingsModel::buildAvailableLanguages()
 {
     QStringList languages;
-    languages << "";  // empty = system default
+    languages << QString{};
 
     // Core's bitcoin_<tag>.qm only covers the Widgets GUI, so list the
     // languages that have an app translation.
@@ -1098,7 +1121,7 @@ QString SettingsModel::languageCoverageNote(const QString& locale_tag) const
 
 void SettingsModel::persistGuiSetting(const QString& key, const QVariant& value)
 {
-    if (!m_ready || m_stopping || m_validation_pending) return;
+    if (!m_ready || m_stopping) return;
     runCommand([key, value](interfaces::Node&, ArgsManager&) { return SaveGuiSetting(key, value); });
 }
 
@@ -1109,16 +1132,13 @@ void SettingsModel::setLanguage(const QString& new_language)
     runCommand([new_language](interfaces::Node&, ArgsManager& args) {
         if (!buildAvailableLanguages().contains(new_language)) return tr("The selected language is not available.");
         QString error;
-        if (QmlCoreSettings::PersistSettings(args, {QStringLiteral("lang")}, [&] {
+        if (QmlCoreSettings::WriteRwSettings(args, {QStringLiteral("lang")}, [&] {
                 return QmlCoreSettings::WriteCoreSettingOverride(args, QStringLiteral("lang"), common::SettingsValue{new_language.toStdString()});
-            }, &error)) error = SaveGuiSetting(SettingsKeys::LANGUAGE, new_language);
+            }, &error)) {
+            error = SaveGuiSetting(SettingsKeys::LANGUAGE, new_language);
+        }
         return error;
     });
-}
-
-QString SettingsModel::languageSummary() const
-{
-    return languageLabel(m_language);
 }
 
 QString SettingsModel::languageLabel(const QString& locale_tag) const
@@ -1132,10 +1152,8 @@ QString SettingsModel::languageLabel(const QString& locale_tag) const
     if (native.isEmpty()) {
         return locale_tag;
     }
-    // Capitalize first letter of native name.
     native[0] = native[0].toUpper();
     QString english = QLocale::languageToString(locale.language());
-    // Append territory disambiguation when the tag includes a territory code.
     if (locale_tag.contains('_')) {
         QString native_territory = locale.nativeTerritoryName();
         if (!native_territory.isEmpty()) {
@@ -1149,40 +1167,61 @@ QString SettingsModel::languageLabel(const QString& locale_tag) const
 void SettingsModel::setDisplayUnit(int new_display_unit)
 {
     new_display_unit = NormalizeDisplayUnit(new_display_unit);
-    if (!m_ready || m_stopping || m_validation_pending || new_display_unit == m_display_unit) return;
+    if (!m_ready || m_stopping || new_display_unit == m_display_unit) return;
     m_display_unit = new_display_unit;
     const QPointer<SettingsModel> observer{this};
     persistGuiSetting(SettingsKeys::DISPLAY_UNIT, new_display_unit);
-    if(observer&&!m_stopping)Q_EMIT displayUnitChanged(m_display_unit);
+    if (observer && !m_stopping) Q_EMIT displayUnitChanged(m_display_unit);
 }
 
 void SettingsModel::setThirdPartyTransactionUrls(const QString& urls)
 {
-    if (!m_ready || m_stopping || m_validation_pending || urls == m_third_party_transaction_urls) return;
+    if (!m_ready || m_stopping || urls == m_third_party_transaction_urls) return;
     m_third_party_transaction_urls = urls;
     const QPointer<SettingsModel> observer{this};
     persistGuiSetting(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS, urls);
-    if(observer&&!m_stopping)Q_EMIT thirdPartyTransactionUrlsChanged();
+    if (observer && !m_stopping) Q_EMIT thirdPartyTransactionUrlsChanged();
+}
+
+QVariantList SettingsModel::thirdPartyTransactionLinks(const QString& txid) const
+{
+    if (txid.isEmpty() || m_third_party_transaction_urls.isEmpty()) return {};
+    QVariantList links;
+    const QStringList urls = m_third_party_transaction_urls.split(QLatin1Char('|'), Qt::SkipEmptyParts);
+    for (QString url : urls) {
+        url = url.trimmed();
+        if (!url.contains(QStringLiteral("%s"))) continue;
+        const QUrl parsed{url, QUrl::StrictMode};
+        if (!IsThirdPartyTransactionUrlSchemeAllowed(parsed)) continue;
+        const QString host = parsed.host();
+        if (host.isEmpty()) continue;
+        QVariantMap link;
+        link.insert(QStringLiteral("host"), host);
+        link.insert(QStringLiteral("url"), url.replace(QStringLiteral("%s"), txid));
+        links.push_back(link);
+    }
+    return links;
 }
 
 void SettingsModel::setMoneyFontChoice(const QString& choice)
 {
     const QString normalized = choice == MONEY_FONT_BEST_SYSTEM ? QString{MONEY_FONT_BEST_SYSTEM} : QString{MONEY_FONT_EMBEDDED};
-    if (!m_ready || m_stopping || m_validation_pending || normalized == m_money_font_choice) return;
+    if (!m_ready || m_stopping || normalized == m_money_font_choice) return;
     m_money_font_choice = normalized;
     const QPointer<SettingsModel> observer{this};
     persistGuiSetting(SettingsKeys::MONEY_FONT_CHOICE, normalized);
-    if(!observer||m_stopping)return;
+    if (!observer || m_stopping) return;
     Q_EMIT moneyFontChoiceChanged();
-    if(observer&&!m_stopping)Q_EMIT moneyFontChanged();
+    if (observer && !m_stopping) Q_EMIT moneyFontChanged();
 }
 
 void SettingsModel::setHideAmounts(bool hide)
 {
-    if (!m_ready || m_stopping || m_validation_pending || hide == m_hide_amounts) return;
+    if (!m_ready || m_stopping || hide == m_hide_amounts) return;
     m_hide_amounts = hide;
+    const QPointer<SettingsModel> observer{this};
     Q_EMIT hideAmountsChanged();
-    persistGuiSetting(SettingsKeys::HIDE_AMOUNTS, hide);
+    if (observer && !m_stopping) persistGuiSetting(SettingsKeys::HIDE_AMOUNTS, hide);
 }
 
 QFont SettingsModel::moneyFont() const

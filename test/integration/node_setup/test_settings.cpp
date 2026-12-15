@@ -4,8 +4,6 @@
 
 #include <test/integration/runner/test_cases.h>
 #include <test/integration/fixture/test_util.h>
-#include <qml/models/core_settings_model.h>
-#include <qml/models/settingseditormodel.h>
 #include <qml/models/desktopwindowbehaviormodel.h>
 #include <qml/models/settingsmodel.h>
 #include <qml/models/rpcconsolemodel.h>
@@ -45,24 +43,35 @@ class SettingsIntegrationTests : public QObject
     QObject* openProxySettings()
     {
         if (!qmltest::SelectSettings(m_app, "connection")) return nullptr;
-        auto* page=qmltest::WaitForVisible(m_app,"connectionSettingsPage");
-        auto* editor=settingsEditor();
-        if(!editor||!QTest::qWaitFor([&]{return editor->fresh();}))return nullptr;
-        return page;
+        if (!qmltest::WaitForVisible(m_app, "connectionSettingsPage")) return nullptr;
+        if (!qmltest::Click(m_app, "proxySettingsRow")) return nullptr;
+        return qmltest::WaitForVisible(m_app, "proxySettingsPage");
     }
-    SettingsEditorModel* settingsEditor()
+
+    QObject* openDeveloperSettings()
     {
-        auto* view=qmltest::Find(m_app,"settingsView");
-        auto* navigation=view?view->property("navigation").value<QObject*>():nullptr;
-        return navigation?navigation->property("editor").value<SettingsEditorModel*>():nullptr;
+        if (!qmltest::SelectSettings(m_app, "about")) return nullptr;
+        if (!qmltest::WaitForVisible(m_app, "aboutSettingsPage")) return nullptr;
+        if (!qmltest::Click(m_app, "aboutDeveloperRow")) return nullptr;
+        return qmltest::WaitForVisible(m_app, "settingsDeveloper");
+    }
+
+    bool commitTextField(const char* name, const QString& text)
+    {
+        if (!qmltest::SetText(m_app, name, text)) return false;
+        QTest::keyClick(m_app.window(), Qt::Key_Return);
+        return true;
     }
 
     // What settings.json holds, without bitcoin.conf values.
     common::SettingsValue savedSetting(const std::string& name)
     {
-        fs::path path;std::map<std::string,common::SettingsValue> values;std::vector<std::string> errors;
-        if(!gArgs.GetSettingsPath(&path)||!common::ReadSettings(path,values,errors))return {};
-        const auto found=values.find(name);return found==values.end()?common::SettingsValue{}:found->second;
+        fs::path path;
+        std::map<std::string, common::SettingsValue> values;
+        std::vector<std::string> errors;
+        if (!gArgs.GetSettingsPath(&path) || !common::ReadSettings(path, values, errors)) return {};
+        const auto found = values.find(name);
+        return found == values.end() ? common::SettingsValue{} : found->second;
     }
 
     QString persistentProxy(const std::string& key)
@@ -74,10 +83,10 @@ class SettingsIntegrationTests : public QObject
     // Closes the window and waits until shutdown has visibly started.
     void quitAndWaitForShutdownPage()
     {
-        QSignalSpy requested{&m_app.nodeModel(),&NodeModel::requestedShutdown};
+        QSignalSpy requested{&m_app.nodeModel(), &NodeModel::requestedShutdown};
         m_app.window()->close();
-        QTRY_COMPARE(requested.count(),1);
-        QVERIFY(qmltest::WaitForVisible(m_app,"shutdownPage"));
+        QTRY_COMPARE(requested.count(), 1);
+        QVERIFY(qmltest::WaitForVisible(m_app, "shutdownPage"));
         QTest::qWait(500); // A write admitted by the focus change would land here.
     }
 public:
@@ -128,22 +137,16 @@ private Q_SLOTS:
         QTRY_VERIFY(options->settingsReady());
         QTRY_VERIFY(!options->settingsPending());
         QVERIFY(savedSetting("dbcache").isNull());
-        QVERIFY(qmltest::SelectSettings(m_app, "storage"));
-        auto* editor = settingsEditor();
-        QVERIFY(editor);
-        QTRY_VERIFY(editor->fresh());
-        QVERIFY(qmltest::SetText(m_app, "dbcacheSettingInput", "700"));
-        QTRY_VERIFY(editor->canSave());
+        QVERIFY(openDeveloperSettings());
+        QVERIFY(qmltest::WaitForVisible(m_app, "developerDbcacheField"));
 
         const auto tip = qmltest::Call(m_app, &interfaces::Node::executeRpc,
                                       "getbestblockhash", UniValue{UniValue::VARR}, "").get_str();
         QVERIFY(console->submitNodeCommand(QString::fromStdString("waitfornewblock 0 " + tip)));
         QTRY_VERIFY(qmltest::RpcCommandRunning(m_app, "waitfornewblock"));
 
-        editor->save();
-        // Quitting can discard an edit still awaiting validation. Wait until
-        // the write is accepted while the RPC remains blocked.
-        QTRY_VERIFY(editor->phase() == SettingsEditorModel::Saving || editor->lastSavePersisted());
+        QVERIFY(commitTextField("developerDbcacheField", "700"));
+        QTRY_VERIFY(options->settingsPending() || savedSetting("dbcache").getValStr() == "700");
         QVERIFY(console->executing());
         QSignalSpy requested{&m_app.nodeModel(), &NodeModel::requestedShutdown};
         m_app.window()->close();
@@ -179,150 +182,177 @@ private Q_SLOTS:
         }
     }
 
-
     // #1114: quitting with a settings edit nobody confirmed drops it; nothing
-    // is written during shutdown. A number field's unsaved draft (the editor
-    // asks before its section can be left, so it cannot sit hidden) and a
-    // text field that still has the focus when the window closes.
+    // is written during shutdown when focus leaves a number or text field.
     void quitDropsAnUnsavedNumberSettingDraft()
     {
-        auto* options=qmltest::Model<SettingsModel>(m_app,"optionsModel");QVERIFY(options);QTRY_VERIFY(options->settingsReady());QTRY_VERIFY(!options->settingsPending());
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        QTRY_VERIFY(options->settingsReady() && !options->settingsPending());
         QVERIFY(savedSetting("dbcache").isNull());
-        QVERIFY(qmltest::SelectSettings(m_app,"storage"));auto* editor=settingsEditor();QVERIFY(editor);QTRY_VERIFY(editor->fresh());
-        QVERIFY(qmltest::SetText(m_app,"dbcacheSettingInput","450"));QTRY_VERIFY(editor->canSave());
+        QVERIFY(openDeveloperSettings());
+        auto* field = qobject_cast<QQuickItem*>(qmltest::WaitForVisible(m_app, "developerDbcacheField"));
+        QVERIFY(field);
+        QVERIFY(qmltest::SetText(m_app, "developerDbcacheField", "450"));
+        QVERIFY(field->hasActiveFocus());
         quitAndWaitForShutdownPage();
         QVERIFY(savedSetting("dbcache").isNull());
     }
+
     void quitDropsAFocusedTextSettingEdit()
     {
-        auto* options=qmltest::Model<SettingsModel>(m_app,"optionsModel");QVERIFY(options);QTRY_VERIFY(options->settingsReady());QTRY_VERIFY(!options->settingsPending());
-        const auto urls_before=QSettings{}.value(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS);
-        QVERIFY(qmltest::SelectSettings(m_app,"display"));QVERIFY(qmltest::WaitForVisible(m_app,"displaySettingsPage"));
-        QVERIFY(qmltest::Click(m_app,"displayTransactionUrlsRow"));
-        auto* urls=qobject_cast<QQuickItem*>(qmltest::WaitForVisible(m_app,"thirdPartyTransactionUrlsInput"));QVERIFY(urls);
-        QVERIFY(qmltest::SetText(m_app,"thirdPartyTransactionUrlsInput","https://typed.example/tx/%s"));
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        QTRY_VERIFY(options->settingsReady() && !options->settingsPending());
+        const auto urls_before = QSettings{}.value(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS);
+        QVERIFY(qmltest::SelectSettings(m_app, "display"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "displaySettingsPage"));
+        QVERIFY(qmltest::Click(m_app, "displayTransactionUrlsRow"));
+        auto* urls = qobject_cast<QQuickItem*>(qmltest::WaitForVisible(m_app, "thirdPartyTransactionUrlsInput"));
+        QVERIFY(urls);
+        QVERIFY(qmltest::SetText(m_app, "thirdPartyTransactionUrlsInput", "https://typed.example/tx/%s"));
         QVERIFY(urls->hasActiveFocus());
         quitAndWaitForShutdownPage();
-        QCOMPARE(QSettings{}.value(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS),urls_before);
-        QCOMPARE(options->thirdPartyTransactionUrls(),urls_before.toString());
+        QCOMPARE(QSettings{}.value(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS), urls_before);
+        QCOMPARE(options->thirdPartyTransactionUrls(), urls_before.toString());
     }
 
     void databaseCacheUsesCoreDefaultAndKeepsExplicitOverride()
     {
-        auto* options=qmltest::Model<SettingsModel>(m_app,"optionsModel");QVERIFY(options);QTRY_VERIFY(options->settingsReady());QTRY_VERIFY(!options->settingsPending());
-        const auto expected=node::GetDefaultDBCache()/1_MiB;
-        QCOMPARE(options->dbcacheSizeMiB(),int(expected));QVERIFY(options->maxDbcacheSizeMiB()>=1636);
-        QVERIFY(qmltest::Call(m_app,&interfaces::Node::getPersistentSetting,"dbcache").isNull());
-        QVERIFY(qmltest::SelectSettings(m_app,"storage"));auto* editor=settingsEditor();QVERIFY(editor);QTRY_VERIFY(editor->fresh());
-        QCOMPARE(editor->entry(QStringLiteral("dbcache"))->effectiveText(),QString::number(expected));
-        QVERIFY(qmltest::SetText(m_app,"dbcacheSettingInput","450"));QTRY_VERIFY(editor->canSave());
-        QVERIFY(qmltest::Click(m_app,"settingsSaveBatchButton"));QTRY_VERIFY(editor->lastSavePersisted()&&!editor->busy());
-        const auto saved=qmltest::Call(m_app,&interfaces::Node::getPersistentSetting,"dbcache");
-        QCOMPARE(SettingTo<int64_t>(saved).value_or(-1),int64_t{450});
-        QCOMPARE(editor->entry(QStringLiteral("dbcache"))->effectiveText(),QString::number(expected));
-        QCOMPARE(editor->entry(QStringLiteral("dbcache"))->nextStartText(),QStringLiteral("450"));
-        QVERIFY(editor->saveResult().actualValues.contains(QStringLiteral("dbcache = 450")));
-    }
-
-    // A close question's Save that cannot start must not close the editor after
-    // a later save: the page lost its field and showed an unavailable editor.
-    void invalidSaveBeforeLeavingKeepsTheMempoolFieldAfterALaterSave()
-    {
-        auto* options=qmltest::Model<SettingsModel>(m_app,"optionsModel");QVERIFY(options);QTRY_VERIFY(options->settingsReady()&&!options->settingsPending());
-        QVERIFY(qmltest::SelectSettings(m_app,"mempool"));QVERIFY(qmltest::WaitForVisible(m_app,"maxmempoolSettingInput"));
-        QPointer<SettingsEditorModel> editor{settingsEditor()};QVERIFY(editor);QTRY_VERIFY(editor->fresh());
-        QVERIFY(qmltest::SetText(m_app,"maxmempoolSettingInput",""));QTRY_VERIFY(editor->dirty()&&!editor->inputPending());
-        QVERIFY(qmltest::Click(m_app,"settingsSidebar_storage"));
-        QVERIFY(qmltest::WaitForVisible(m_app,"settingsCloseSave"));QVERIFY(qmltest::Click(m_app,"settingsCloseSave"));
-        QTRY_VERIFY(editor&&!editor->hasClosePrompt()&&!editor->busy());
-        QCOMPARE(qmltest::PropertyOf(m_app,"settingsView", "selectedSectionId").toString(),QStringLiteral("mempool"));
-        QVERIFY(qmltest::Call(m_app,&interfaces::Node::getPersistentSetting,"maxmempool").isNull());
-        QTRY_VERIFY(qmltest::TransitionsFinished(m_app.window()));
-        QVERIFY(qmltest::SetText(m_app,"maxmempoolSettingInput","400"));QTRY_VERIFY(editor&&editor->canSave());
-        QVERIFY(qmltest::Click(m_app,"settingsSaveBatchButton"));
-        QTRY_COMPARE(SettingTo<int64_t>(qmltest::Call(m_app,&interfaces::Node::getPersistentSetting,"maxmempool")).value_or(-1),int64_t{400});
-        QTRY_VERIFY(editor&&!editor->busy());
-        QCOMPARE(settingsEditor(),editor.data());
-        QPointer<QObject> input{qmltest::WaitForVisible(m_app,"maxmempoolSettingInput")};QVERIFY(input);
-        // A settings refresh after the save disables the field until it ends.
-        QTRY_VERIFY(input&&input->property("enabled").toBool());
-        QCOMPARE(input->property("text").toString(),QStringLiteral("400"));
-        // The field still edits, and this save does not leave the page either.
-        QVERIFY(qmltest::SetText(m_app,"maxmempoolSettingInput","450"));QTRY_VERIFY(editor&&editor->canSave());
-        QVERIFY(qmltest::Click(m_app,"settingsSaveBatchButton"));
-        QTRY_COMPARE(SettingTo<int64_t>(qmltest::Call(m_app,&interfaces::Node::getPersistentSetting,"maxmempool")).value_or(-1),int64_t{450});
-        QTRY_VERIFY(editor&&!editor->busy());QVERIFY(qmltest::WaitForVisible(m_app,"maxmempoolSettingInput"));
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        QTRY_VERIFY(options->settingsReady() && !options->settingsPending());
+        const auto expected = node::GetDefaultDBCache() / 1_MiB;
+        QCOMPARE(options->dbcacheSizeMiB(), int(expected));
+        QVERIFY(options->maxDbcacheSizeMiB() >= 1636);
+        QVERIFY(qmltest::Call(m_app, &interfaces::Node::getPersistentSetting, "dbcache").isNull());
+        QVERIFY(openDeveloperSettings());
+        QCOMPARE(qmltest::VisiblePropertyOf(m_app, "developerDbcacheField", "text").toString(), QString::number(expected));
+        QVERIFY(commitTextField("developerDbcacheField", "450"));
+        QTRY_COMPARE(SettingTo<int64_t>(qmltest::Call(m_app, &interfaces::Node::getPersistentSetting, "dbcache")).value_or(-1), int64_t{450});
+        QTRY_VERIFY(!options->settingsPending());
+        QCOMPARE(options->dbcacheSizeMiB(), 450);
+        QVERIFY(options->developerSettingsDirty());
+        QVERIFY(options->restartRequired());
     }
 
     // #1075: prune=550 from bitcoin.conf survives off/on in Settings -> Storage
     // and saves 550, not the 953 of a GB round trip. The restart notice shows
-    // only while the saved target differs from the running one, leaving pruning
-    // warns about rebuilding first, and Use configuration keeps pruning.
+    // only while the saved target differs from the running one, and leaving
+    // pruning warns about rebuilding first.
     void configuredPruneTargetSurvivesToggleAndRestartNotice()
     {
-        QVERIFY(qmltest::SelectSettings(m_app,"storage"));auto* editor=settingsEditor();QVERIFY(editor);QTRY_VERIFY(editor->fresh());
-        auto* prune=editor->entry(QStringLiteral("prune"));QVERIFY(prune);QVERIFY(prune->editable());
-        const auto saved_prune=[&]{return savedSetting("prune");};
-        const auto save=[&]{return qmltest::Click(m_app,"settingsSaveBatchButton")&&QTest::qWaitFor([&]{return editor->lastSavePersisted()&&!editor->busy();},30'000);};
-        QCOMPARE(prune->text(),QStringLiteral("550"));QCOMPARE(prune->effectiveText(),QStringLiteral("550"));QCOMPARE(prune->nextStartText(),QStringLiteral("550"));
-        QVERIFY(saved_prune().isNull());QVERIFY(!editor->restartNoticeVisible());
-        // Off and on again, through the model's mode switch and the field.
-        editor->setPruneMode(SettingsEditorModel::Disabled);QTRY_COMPARE(prune->text(),QStringLiteral("0"));
-        editor->setPruneMode(SettingsEditorModel::Automatic);QTRY_COMPARE(prune->text(),QStringLiteral("550"));
-        QVERIFY(qmltest::SetText(m_app,"pruneSettingInput","0"));QTRY_COMPARE(prune->text(),QStringLiteral("0"));
-        QVERIFY(qmltest::SetText(m_app,"pruneSettingInput","550"));QTRY_VERIFY(editor->canSave());
-        QVERIFY(save());
-        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1),int64_t{550});QCOMPARE(prune->nextStartText(),QStringLiteral("550"));
-        QVERIFY(!editor->restartRequired());QVERIFY(!editor->restartNoticeVisible());
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        QTRY_VERIFY(options->settingsReady() && !options->settingsPending());
+        QVERIFY(qmltest::SelectSettings(m_app, "storage"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "storageSettingsPage"));
+        const auto saved_prune = [&] { return savedSetting("prune"); };
+        QVERIFY(options->prune());
+        QCOMPARE(options->pruneTargetText(), QStringLiteral("550"));
+        QCOMPARE(qmltest::VisiblePropertyOf(m_app, "pruneTargetInput", "text").toString(), QStringLiteral("550"));
+        QVERIFY(saved_prune().isNull());
+        QVERIFY(!options->storageSettingsDirty());
+
         // Leaving pruning warns about rebuilding before anything is saved.
-        QVERIFY(qmltest::SetText(m_app,"pruneSettingInput","0"));QTRY_VERIFY(editor->canSave());
-        QVERIFY(qmltest::Click(m_app,"settingsSaveBatchButton"));QTRY_VERIFY(editor->redownloadWarning()&&!editor->busy());
-        QVERIFY(!prune->error().isEmpty());QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1),int64_t{550});QVERIFY(!editor->restartNoticeVisible());
-        QVERIFY(qmltest::WaitForVisible(m_app,"settingsConfirmRedownload"));QVERIFY(qmltest::Click(m_app,"settingsConfirmRedownload"));QTRY_VERIFY(prune->error().isEmpty());
-        QVERIFY(save());
-        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1),int64_t{0});QCOMPARE(prune->nextStartText(),QStringLiteral("0"));QTRY_VERIFY(editor->restartNoticeVisible());
-        // Keep pruning: Use configuration returns to bitcoin.conf's exact target
-        // and the notice goes away because nothing differs from the running node.
-        QVERIFY(qmltest::WaitForVisible(m_app,"pruneUseConfigurationButton"));QVERIFY(qmltest::Click(m_app,"pruneUseConfigurationButton"));QTRY_VERIFY(editor->canSave());
-        QVERIFY(save());
-        QVERIFY(saved_prune().isNull());QCOMPARE(prune->nextStartText(),QStringLiteral("550"));QCOMPARE(prune->text(),QStringLiteral("550"));
-        QTRY_VERIFY(!editor->restartNoticeVisible());QVERIFY(!editor->restartRequired());
+        QVERIFY(qmltest::Click(m_app, "pruneSwitch"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "unpruneConfirmationPopup"));
+        QVERIFY(saved_prune().isNull());
+        QVERIFY(!options->storageSettingsDirty());
+        QVERIFY(qmltest::Click(m_app, "unpruneConfirmationCancel"));
+        QTRY_VERIFY(!options->unpruneConfirmationRequired());
+        QVERIFY(options->prune());
+        QCOMPARE(options->pruneTargetText(), QStringLiteral("550"));
+        QVERIFY(saved_prune().isNull());
+
+        // Confirming disables pruning and shows the restart notice.
+        QVERIFY(qmltest::Click(m_app, "pruneSwitch"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "unpruneConfirmationPopup"));
+        QVERIFY(qmltest::Click(m_app, "unpruneConfirmationConfirm"));
+        QTRY_VERIFY(!options->settingsPending() && !options->unpruneConfirmationRequired());
+        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1), int64_t{0});
+        QVERIFY(!options->prune());
+        QVERIFY(options->storageSettingsDirty());
+
+        // Re-enabling restores the exact 550 MiB target and clears the notice.
+        QVERIFY(qmltest::Click(m_app, "pruneSwitch"));
+        QTRY_VERIFY(!options->settingsPending() && options->prune());
+        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1), int64_t{550});
+        QCOMPARE(options->pruneTargetText(), QStringLiteral("550"));
+        QVERIFY(!options->storageSettingsDirty());
+        QVERIFY(!options->restartRequired());
     }
 
-    // #1075: manual pruning (prune=1) shows as 1, not off; off and back keeps 1,
-    // and turning it off asks about rebuilding and then saves 0 with a notice.
+    // #1075: manual pruning (prune=1) shows as 1, not off; editing and
+    // reverting keeps 1, and turning it off asks about rebuilding first.
     void manualPruneIsShownAndTurnsOffOnlyAfterTheRebuildWarning()
     {
-        QVERIFY(qmltest::SelectSettings(m_app,"storage"));auto* editor=settingsEditor();QVERIFY(editor);QTRY_VERIFY(editor->fresh());
-        auto* prune=editor->entry(QStringLiteral("prune"));QVERIFY(prune);QVERIFY(prune->editable());
-        const auto saved_prune=[&]{return savedSetting("prune");};
-        const auto save=[&]{return qmltest::Click(m_app,"settingsSaveBatchButton")&&QTest::qWaitFor([&]{return editor->lastSavePersisted()&&!editor->busy();},30'000);};
-        QCOMPARE(prune->text(),QStringLiteral("1"));QCOMPARE(prune->effectiveText(),QStringLiteral("1"));QCOMPARE(prune->nextStartText(),QStringLiteral("1"));
-        QCOMPARE(qmltest::PropertyOf(m_app,"pruneSettingInput", "text").toString(),QStringLiteral("1"));
-        editor->setPruneMode(SettingsEditorModel::Automatic);QTRY_COMPARE(prune->text(),QStringLiteral("550"));
-        editor->setPruneMode(SettingsEditorModel::Manual);QTRY_COMPARE(prune->text(),QStringLiteral("1"));QTRY_VERIFY(editor->canSave());
-        QVERIFY(save());
-        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1),int64_t{1});QCOMPARE(prune->nextStartText(),QStringLiteral("1"));QVERIFY(!editor->restartNoticeVisible());
-        QVERIFY(qmltest::SetText(m_app,"pruneSettingInput","0"));QTRY_VERIFY(editor->canSave());
-        QVERIFY(qmltest::Click(m_app,"settingsSaveBatchButton"));QTRY_VERIFY(editor->redownloadWarning()&&!editor->busy());
-        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1),int64_t{1});QVERIFY(!editor->restartNoticeVisible());
-        QVERIFY(qmltest::Click(m_app,"settingsConfirmRedownload"));QTRY_VERIFY(prune->error().isEmpty());
-        QVERIFY(save());
-        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1),int64_t{0});QCOMPARE(prune->nextStartText(),QStringLiteral("0"));QTRY_VERIFY(editor->restartNoticeVisible());
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        QTRY_VERIFY(options->settingsReady() && !options->settingsPending());
+        QVERIFY(qmltest::SelectSettings(m_app, "storage"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "storageSettingsPage"));
+        const auto saved_prune = [&] { return savedSetting("prune"); };
+        QVERIFY(options->prune());
+        QCOMPARE(options->pruneTargetText(), QStringLiteral("1"));
+        QCOMPARE(qmltest::VisiblePropertyOf(m_app, "pruneTargetInput", "text").toString(), QStringLiteral("1"));
+        QVERIFY(!options->storageSettingsDirty());
+
+        QVERIFY(commitTextField("pruneTargetInput", "550"));
+        QTRY_VERIFY(!options->settingsPending());
+        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1), int64_t{550});
+        QCOMPARE(options->pruneTargetText(), QStringLiteral("550"));
+        QVERIFY(options->storageSettingsDirty());
+
+        QVERIFY(commitTextField("pruneTargetInput", "1"));
+        QTRY_VERIFY(!options->settingsPending());
+        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1), int64_t{1});
+        QCOMPARE(options->pruneTargetText(), QStringLiteral("1"));
+        QVERIFY(!options->storageSettingsDirty());
+
+        QVERIFY(qmltest::Click(m_app, "pruneSwitch"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "unpruneConfirmationPopup"));
+        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1), int64_t{1});
+        QVERIFY(!options->storageSettingsDirty());
+        QVERIFY(qmltest::Click(m_app, "unpruneConfirmationConfirm"));
+        QTRY_VERIFY(!options->settingsPending() && !options->unpruneConfirmationRequired());
+        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1), int64_t{0});
+        QVERIFY(!options->prune());
+        QVERIFY(options->storageSettingsDirty());
     }
 
     void externalPreferencesRefreshTheOpenDisplayAndWindowModels()
     {
-        auto* options=qmltest::Model<SettingsModel>(m_app,"optionsModel");
-        auto* behavior=qmltest::Model<DesktopWindowBehaviorModel>(m_app,"desktopWindowBehaviorModel");QVERIFY(options);QVERIFY(behavior);
-        QTRY_VERIFY(options->settingsReady());QTRY_VERIFY(behavior->settingsReady());
-        QVERIFY(qmltest::SelectSettings(m_app,"display"));auto* picker=qmltest::WaitForVisible(m_app,"displayUnitPicker");QVERIFY(picker);
-        {QSettings external;external.setValue(SettingsKeys::DISPLAY_UNIT,2);external.setValue("fHideTrayIcon",true);external.sync();QCOMPARE(external.status(),QSettings::NoError);}
-        QTRY_COMPARE(picker->property("currentValue").toInt(),2);QTRY_COMPARE(options->displayUnit(),2);QTRY_VERIFY(!behavior->showTrayIcon());
-        QVERIFY(qmltest::SelectSettings(m_app,"window-behavior"));QVERIFY(qmltest::WaitForVisible(m_app,"windowBehaviorSettingsPage"));
-        QTRY_VERIFY(!qmltest::PropertyOf(m_app,"showTrayIconSwitch", "checked").toBool());
-        {QSettings external;external.remove("fHideTrayIcon");external.setValue(SettingsKeys::DISPLAY_UNIT,0);external.sync();}
-        QTRY_VERIFY(behavior->showTrayIcon());QTRY_COMPARE(options->displayUnit(),0);
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        auto* behavior = qmltest::Model<DesktopWindowBehaviorModel>(m_app, "desktopWindowBehaviorModel");
+        QVERIFY(options);
+        QVERIFY(behavior);
+        QTRY_VERIFY(options->settingsReady());
+        QTRY_VERIFY(behavior->settingsReady());
+        QVERIFY(qmltest::SelectSettings(m_app, "display"));
+        auto* picker = qmltest::WaitForVisible(m_app, "displayUnitPicker");
+        QVERIFY(picker);
+        {
+            QSettings external;
+            external.setValue(SettingsKeys::DISPLAY_UNIT, 2);
+            external.setValue("fHideTrayIcon", true);
+            external.sync();
+            QCOMPARE(external.status(), QSettings::NoError);
+        }
+        QTRY_COMPARE(picker->property("currentValue").toInt(), 2);
+        QTRY_COMPARE(options->displayUnit(), 2);
+        QTRY_VERIFY(!behavior->showTrayIcon());
+        QVERIFY(qmltest::SelectSettings(m_app, "window-behavior"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "windowBehaviorSettingsPage"));
+        QTRY_VERIFY(!qmltest::PropertyOf(m_app, "showTrayIconSwitch", "checked").toBool());
+        {
+            QSettings external;
+            external.remove("fHideTrayIcon");
+            external.setValue(SettingsKeys::DISPLAY_UNIT, 0);
+            external.sync();
+        }
+        QTRY_VERIFY(behavior->showTrayIcon());
+        QTRY_COMPARE(options->displayUnit(), 0);
     }
 
     void displayControlsUpdateUnitsAndTranslations()
@@ -390,115 +420,168 @@ private Q_SLOTS:
     void proxyValidationKeepsInvalidDraftsOutOfCoreSettings()
     {
         QFETCH(bool, tor);
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
         QVERIFY(openProxySettings());
-        auto* editor=settingsEditor();QVERIFY(editor);
-        const auto key=tor?"onion":"proxy";
-        const auto address=tor?"onionSettingInput":"proxySettingInput";
-        const auto original=persistentProxy(key);
-        QVERIFY(!editor->restartRequired());
-        QVERIFY(qmltest::SetText(m_app,address,"999.999.999.999:9050"));
-        QTRY_VERIFY(editor->dirty());
-        QVERIFY(qmltest::Click(m_app,"settingsSaveBatchButton"));
-        QTRY_VERIFY(!editor->busy()&&!editor->error().isEmpty());
-        QVERIFY(editor->dirty());QCOMPARE(persistentProxy(key),original);
-        QVERIFY(!editor->lastSavePersisted());QVERIFY(!editor->restartRequired());
-        QCOMPARE(editor->entry(QString::fromLatin1(key))->text(),QStringLiteral("999.999.999.999:9050"));
-        QVERIFY(qmltest::SetText(m_app,address,"127.0.0.1:9050"));
-        QTRY_VERIFY(editor->canSave());QCOMPARE(persistentProxy(key),original);
-        editor->discard();QTRY_VERIFY(!editor->dirty());
-        QCOMPARE(persistentProxy(key),original);
+        const auto key = tor ? "onion" : "proxy";
+        const auto toggle = tor ? "torEnableSwitch" : "proxyEnableSwitch";
+        const auto address = tor ? "torAddressInput" : "proxyAddressInput";
+        const auto original = persistentProxy(key);
+        QVERIFY(!options->restartRequired());
+        QVERIFY(qmltest::Click(m_app, toggle));
+        QVERIFY(qmltest::SetText(m_app, address, "999.999.999.999:9050"));
+        QTRY_VERIFY(!qmltest::VisiblePropertyOf(m_app, "proxySettingsSaveButton", "enabled").toBool());
+        QCOMPARE(persistentProxy(key), original);
+        QVERIFY(!options->restartRequired());
+        QCOMPARE(qmltest::VisiblePropertyOf(m_app, address, "text").toString(), QStringLiteral("999.999.999.999:9050"));
+        QVERIFY(qmltest::SetText(m_app, address, "127.0.0.1:9050"));
+        QTRY_VERIFY(qmltest::VisiblePropertyOf(m_app, "proxySettingsSaveButton", "enabled").toBool());
+        QCOMPARE(persistentProxy(key), original);
+        QVERIFY(qmltest::Click(m_app, "proxySettingsBackButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "discardProxyChangesPopup"));
+        QVERIFY(qmltest::Click(m_app, "discardProxyChangesConfirmButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "connectionSettingsPage"));
+        QCOMPARE(persistentProxy(key), original);
     }
 
     void cancellingBackPreservesProxyDraftAndConfirmingDiscardsIt()
     {
-        QVERIFY(openProxySettings());auto* editor=settingsEditor();QVERIFY(editor);
-        const auto original=persistentProxy("proxy");
-        QVERIFY(qmltest::SetText(m_app,"proxySettingInput","10.0.0.5:9050"));
-        QTRY_VERIFY(editor->dirty());
-        QVERIFY(qmltest::SelectSettings(m_app,"storage"));
-        QTRY_VERIFY(editor->hasClosePrompt());
-        QVERIFY(qmltest::Click(m_app,"settingsCloseKeep"));
-        QTRY_VERIFY(!editor->hasClosePrompt());
-        QCOMPARE(qmltest::PropertyOf(m_app,"settingsView", "selectedSectionId").toString(),QStringLiteral("connection"));
-        QCOMPARE(editor->entry(QStringLiteral("proxy"))->text(),QStringLiteral("10.0.0.5:9050"));
-        QVERIFY(qmltest::SelectSettings(m_app,"storage"));QTRY_VERIFY(editor->hasClosePrompt());
-        QVERIFY(qmltest::Click(m_app,"settingsCloseDiscard"));
-        QTRY_COMPARE(qmltest::PropertyOf(m_app,"settingsView", "selectedSectionId").toString(),QStringLiteral("storage"));
-        QVERIFY(openProxySettings());QTRY_VERIFY(!settingsEditor()->dirty());
-        QCOMPARE(settingsEditor()->entry(QStringLiteral("proxy"))->text(),original);
-        QCOMPARE(persistentProxy("proxy"),original);
+        QVERIFY(openProxySettings());
+        const auto original = persistentProxy("proxy");
+        QVERIFY(qmltest::Click(m_app, "proxyEnableSwitch"));
+        QVERIFY(qmltest::SetText(m_app, "proxyAddressInput", "10.0.0.5:9050"));
+        QVERIFY(qmltest::Click(m_app, "proxySettingsBackButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "discardProxyChangesPopup"));
+        QVERIFY(qmltest::Click(m_app, "discardProxyChangesCancelButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "proxySettingsPage"));
+        QCOMPARE(qmltest::VisiblePropertyOf(m_app, "proxyAddressInput", "text").toString(), QStringLiteral("10.0.0.5:9050"));
+        QVERIFY(qmltest::Click(m_app, "proxySettingsBackButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "discardProxyChangesPopup"));
+        QVERIFY(qmltest::Click(m_app, "discardProxyChangesConfirmButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "connectionSettingsPage"));
+        QCOMPARE(persistentProxy("proxy"), original);
     }
 
     // #1065: clicking Connection again in the sidebar with an unsaved proxy
-    // edit returns to the section's root but must keep the draft.
+    // edit must keep the open proxy page and its draft.
     void reselectingConnectionKeepsTheProxyDraft()
     {
-        QVERIFY(openProxySettings());QPointer<SettingsEditorModel> editor{settingsEditor()};QVERIFY(editor);
-        const auto original=persistentProxy("proxy");
-        QVERIFY(qmltest::SetText(m_app,"proxySettingInput","10.0.0.7:9050"));
-        QTRY_VERIFY(editor->dirty());
-        QVERIFY(qmltest::SelectSettings(m_app,"connection"));
-        QVERIFY(qmltest::WaitForVisible(m_app,"connectionSettingsPage"));QTRY_VERIFY(qmltest::TransitionsFinished(m_app.window()));
-        QCOMPARE(qmltest::PropertyOf(m_app,"settingsView", "selectedSectionId").toString(),QStringLiteral("connection"));
-        QCOMPARE(settingsEditor(),editor.data());QVERIFY(editor->dirty());QVERIFY(!editor->hasClosePrompt());
-        QCOMPARE(editor->entry(QStringLiteral("proxy"))->text(),QStringLiteral("10.0.0.7:9050"));
-        QTRY_COMPARE(qmltest::PropertyOf(m_app,"proxySettingInput", "text").toString(),QStringLiteral("10.0.0.7:9050"));
-        QCOMPARE(persistentProxy("proxy"),original);
-        editor->discard();QTRY_VERIFY(!editor->dirty());QCOMPARE(persistentProxy("proxy"),original);
+        QVERIFY(openProxySettings());
+        const auto original = persistentProxy("proxy");
+        QVERIFY(qmltest::Click(m_app, "proxyEnableSwitch"));
+        QVERIFY(qmltest::SetText(m_app, "proxyAddressInput", "10.0.0.7:9050"));
+        QVERIFY(qmltest::SelectSettings(m_app, "connection"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "proxySettingsPage"));
+        QTRY_VERIFY(qmltest::TransitionsFinished(m_app.window()));
+        QCOMPARE(qmltest::PropertyOf(m_app, "settingsView", "selectedSectionId").toString(), QStringLiteral("connection"));
+        QTRY_COMPARE(qmltest::VisiblePropertyOf(m_app, "proxyAddressInput", "text").toString(), QStringLiteral("10.0.0.7:9050"));
+        QCOMPARE(persistentProxy("proxy"), original);
+        QVERIFY(qmltest::Click(m_app, "proxySettingsBackButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "discardProxyChangesPopup"));
+        QVERIFY(qmltest::Click(m_app, "discardProxyChangesConfirmButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "connectionSettingsPage"));
+        QCOMPARE(persistentProxy("proxy"), original);
     }
 
     void readOnlyNetworkProxyKeepsOtherSettingsWritable()
     {
-        const auto routes=[&]{std::map<std::string,std::string> result;const auto info=qmltest::Call(m_app,&interfaces::Node::executeRpc,"getnetworkinfo",UniValue{UniValue::VARR},"");for(const auto& network:info.find_value("networks").getValues())result.emplace(network.find_value("name").get_str(),network.find_value("proxy").get_str());return result;};
-        const auto original=routes();QCOMPARE(original.at("ipv4"),std::string{"127.0.0.1:9050"});QCOMPARE(original.at("onion"),std::string{});
-        QVERIFY(openProxySettings());auto* editor=settingsEditor();QVERIFY(editor);QVERIFY(!editor->entry(QStringLiteral("proxy"))->editable());
-        const auto running=editor->entry(QStringLiteral("maxmempool"))->effectiveText();
-        QVERIFY(qmltest::SelectSettings(m_app,"mempool"));QVERIFY(qmltest::WaitForVisible(m_app,"maxmempoolSettingInput"));QVERIFY(qmltest::SetText(m_app,"maxmempoolSettingInput","400"));QTRY_VERIFY(editor->canSave());
-        QVERIFY(qmltest::Click(m_app,"settingsSaveBatchButton"));QTRY_VERIFY(editor->lastSavePersisted()&&!editor->busy());
-        const auto saved=qmltest::Call(m_app,&interfaces::Node::getPersistentSetting,"maxmempool");QVERIFY(saved.isNum());QCOMPARE(saved.getInt<int64_t>(),400);QVERIFY(qmltest::Call(m_app,&interfaces::Node::getPersistentSetting,"proxy").isNull());
-        QVERIFY(routes()==original);QCOMPARE(editor->entry(QStringLiteral("maxmempool"))->effectiveText(),running);QCOMPARE(editor->entry(QStringLiteral("maxmempool"))->nextStartText(),QStringLiteral("400"));QVERIFY(editor->restartRequired());
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        const auto routes = [&] {
+            std::map<std::string, std::string> result;
+            const auto info = qmltest::Call(m_app, &interfaces::Node::executeRpc, "getnetworkinfo", UniValue{UniValue::VARR}, "");
+            for (const auto& network : info.find_value("networks").getValues()) {
+                result.emplace(network.find_value("name").get_str(), network.find_value("proxy").get_str());
+            }
+            return result;
+        };
+        const auto original = routes();
+        QCOMPARE(original.at("ipv4"), std::string{"127.0.0.1:9050"});
+        QCOMPARE(original.at("onion"), std::string{});
+        QVERIFY(openProxySettings());
+        QVERIFY(!qmltest::VisiblePropertyOf(m_app, "proxyEnableSwitch", "enabled").toBool());
+        QVERIFY(!qmltest::VisiblePropertyOf(m_app, "proxyAddressInput", "enabled").toBool());
+        QVERIFY(qmltest::SelectSettings(m_app, "mempool"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "mempoolSizeLimitInput"));
+        QVERIFY(commitTextField("mempoolSizeLimitInput", "400"));
+        QTRY_VERIFY(!options->settingsPending());
+        const auto saved = qmltest::Call(m_app, &interfaces::Node::getPersistentSetting, "maxmempool");
+        QVERIFY(saved.isNum());
+        QCOMPARE(saved.getInt<int64_t>(), 400);
+        QVERIFY(qmltest::Call(m_app, &interfaces::Node::getPersistentSetting, "proxy").isNull());
+        QVERIFY(routes() == original);
+        QCOMPARE(options->maxMempoolSizeMB(), 400);
+        QVERIFY(options->mempoolSettingsDirty());
+        QVERIFY(options->restartRequired());
     }
 
     // #594: an onion-only proxy from bitcoin.conf is shown read-only, a direct
     // edit cannot save over it, and saving another setting keeps Core's routes.
     void configuredPerNetworkProxySurvivesSettingsEdits()
     {
-        const auto routes=[&]{std::map<std::string,std::string> result;const auto info=qmltest::Call(m_app,&interfaces::Node::executeRpc,"getnetworkinfo",UniValue{UniValue::VARR},"");for(const auto& network:info.find_value("networks").getValues())result.emplace(network.find_value("name").get_str(),network.find_value("proxy").get_str());return result;};
-        const auto original=routes();QCOMPARE(original.at("onion"),std::string{"127.0.0.1:9050"});QCOMPARE(original.at("ipv4"),std::string{});
-        QVERIFY(openProxySettings());auto* editor=settingsEditor();QVERIFY(editor);auto* proxy=editor->entry(QStringLiteral("proxy"));QVERIFY(proxy);
-        QVERIFY(!proxy->editable());QVERIFY(proxy->information().contains(QStringLiteral("127.0.0.1:9050=onion")));QVERIFY(!proxy->overridden());
-        auto* input=qmltest::WaitForVisible(m_app,"proxySettingInput");QVERIFY(input);QVERIFY(!input->property("enabled").toBool());
-        const auto next=proxy->nextStartText();
-        for(const auto& value:{QStringLiteral("0"),QStringLiteral("127.0.0.2:9051")}){
-            proxy->editText(value);
-            if(editor->canSave()){const auto id=editor->lastSaveId();QVERIFY(qmltest::Click(m_app,"settingsSaveBatchButton"));QTRY_VERIFY(!editor->busy()&&editor->lastSaveId()!=id&&editor->lastSaveKnown());}
-            QVERIFY(savedSetting("proxy").isNull());QCOMPARE(proxy->nextStartText(),next);
-            if(editor->dirty()){editor->discard();QTRY_VERIFY(!editor->dirty());}
-        }
-        QVERIFY(qmltest::SelectSettings(m_app,"mempool"));QVERIFY(qmltest::WaitForVisible(m_app,"maxmempoolSettingInput"));QVERIFY(qmltest::SetText(m_app,"maxmempoolSettingInput","400"));QTRY_VERIFY(editor->canSave());
-        QVERIFY(qmltest::Click(m_app,"settingsSaveBatchButton"));QTRY_VERIFY(editor->lastSavePersisted()&&!editor->busy());
-        QVERIFY(savedSetting("proxy").isNull());QVERIFY(savedSetting("proxy-prev").isNull());QCOMPARE(proxy->nextStartText(),next);QVERIFY(!proxy->editable());QVERIFY(routes()==original);
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        const auto routes = [&] {
+            std::map<std::string, std::string> result;
+            const auto info = qmltest::Call(m_app, &interfaces::Node::executeRpc, "getnetworkinfo", UniValue{UniValue::VARR}, "");
+            for (const auto& network : info.find_value("networks").getValues()) {
+                result.emplace(network.find_value("name").get_str(), network.find_value("proxy").get_str());
+            }
+            return result;
+        };
+        const auto original = routes();
+        QCOMPARE(original.at("onion"), std::string{"127.0.0.1:9050"});
+        QCOMPARE(original.at("ipv4"), std::string{});
+        QVERIFY(openProxySettings());
+        const auto status = options->coreSettingStatus(QStringLiteral("proxy"));
+        QVERIFY(!status.value(QStringLiteral("canEdit")).toBool());
+        QVERIFY(status.value(QStringLiteral("infoText")).toString().contains(QStringLiteral("127.0.0.1:9050=onion")));
+        QVERIFY(!qmltest::VisiblePropertyOf(m_app, "proxyEnableSwitch", "enabled").toBool());
+        QVERIFY(!qmltest::VisiblePropertyOf(m_app, "proxyAddressInput", "enabled").toBool());
+
+        options->setProxyEnabled(false);
+        QTRY_VERIFY(!options->settingsPending());
+        QVERIFY(savedSetting("proxy").isNull());
+        options->setProxyAddress(QStringLiteral("127.0.0.2:9051"));
+        options->setProxyEnabled(true);
+        QTRY_VERIFY(!options->settingsPending());
+        QVERIFY(savedSetting("proxy").isNull());
+
+        QVERIFY(qmltest::SelectSettings(m_app, "mempool"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "mempoolSizeLimitInput"));
+        QVERIFY(commitTextField("mempoolSizeLimitInput", "400"));
+        QTRY_VERIFY(!options->settingsPending());
+        QVERIFY(savedSetting("proxy").isNull());
+        QVERIFY(savedSetting("proxy-prev").isNull());
+        QVERIFY(!options->coreSettingStatus(QStringLiteral("proxy")).value(QStringLiteral("canEdit")).toBool());
+        QVERIFY(routes() == original);
     }
 
     void savingProxyDraftCommitsBothEntries()
     {
-        QVERIFY(openProxySettings());auto* editor=settingsEditor();QVERIFY(editor);
-        for(const auto& [address,value]:{std::pair{"proxySettingInput","10.0.0.1:9050"},std::pair{"onionSettingInput","127.0.0.1:9150"}})QVERIFY(qmltest::SetText(m_app,address,value));
-        QTRY_VERIFY(editor->canSave());
-        QVERIFY(qmltest::Click(m_app,"settingsSaveBatchButton"));
-        QTRY_VERIFY(editor->lastSavePersisted()&&!editor->busy());
-        QTRY_COMPARE(persistentProxy("proxy"),QStringLiteral("10.0.0.1:9050"));
-        QTRY_COMPARE(persistentProxy("onion"),QStringLiteral("127.0.0.1:9150"));
-        const auto result=editor->saveResult();QVERIFY(result.outcomeKnown);QCOMPARE(result.outcome,SettingsSaveResult::Saved);
-        QVERIFY(result.actualValues.contains(QStringLiteral("proxy = 10.0.0.1:9050")));
-        QVERIFY(result.actualValues.contains(QStringLiteral("onion = 127.0.0.1:9150")));
-        QVERIFY(!editor->dirty());QVERIFY(editor->restartRequired());
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        QVERIFY(openProxySettings());
+        QVERIFY(qmltest::Click(m_app, "proxyEnableSwitch"));
+        QVERIFY(qmltest::SetText(m_app, "proxyAddressInput", "10.0.0.1:9050"));
+        QVERIFY(qmltest::Click(m_app, "torEnableSwitch"));
+        QVERIFY(qmltest::SetText(m_app, "torAddressInput", "127.0.0.1:9150"));
+        QTRY_VERIFY(qmltest::VisiblePropertyOf(m_app, "proxySettingsSaveButton", "enabled").toBool());
+        QVERIFY(qmltest::Click(m_app, "proxySettingsSaveButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "connectionSettingsPage"));
+        QTRY_VERIFY(!options->settingsPending());
+        QTRY_COMPARE(persistentProxy("proxy"), QStringLiteral("10.0.0.1:9050"));
+        QTRY_COMPARE(persistentProxy("onion"), QStringLiteral("127.0.0.1:9150"));
+        QVERIFY(options->proxySettingsDirty());
+        QVERIFY(options->restartRequired());
     }
 
     // #1093: when the settings file cannot be written, saving both proxies
     // must persist neither, keep both edits for a retry, and say it failed.
     void proxySaveWriteFailureKeepsBothEditsAndPersistsNothing()
     {
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
         fs::path settings_path;
         QVERIFY(gArgs.GetSettingsPath(&settings_path));
         const auto settings_file = QString::fromStdString(fs::PathToString(settings_path));
@@ -507,10 +590,12 @@ private Q_SLOTS:
         const auto original_proxy = persistentProxy("proxy"), original_onion = persistentProxy("onion"), original_onion_prev = persistentProxy("onion-prev");
         const auto original_bytes = read_file();
 
-        QVERIFY(openProxySettings()); auto* editor = settingsEditor(); QVERIFY(editor);
-        QVERIFY(qmltest::SetText(m_app, "proxySettingInput", "127.0.0.1:9151"));
-        QVERIFY(qmltest::SetText(m_app, "onionSettingInput", "127.0.0.1:9152"));
-        QTRY_VERIFY(editor->canSave());
+        QVERIFY(openProxySettings());
+        QVERIFY(qmltest::Click(m_app, "proxyEnableSwitch"));
+        QVERIFY(qmltest::SetText(m_app, "proxyAddressInput", "127.0.0.1:9151"));
+        QVERIFY(qmltest::Click(m_app, "torEnableSwitch"));
+        QVERIFY(qmltest::SetText(m_app, "torAddressInput", "127.0.0.1:9152"));
+        QTRY_VERIFY(qmltest::VisiblePropertyOf(m_app, "proxySettingsSaveButton", "enabled").toBool());
 
         // Core writes settings.json.tmp next to settings.json and renames it,
         // so a read-only directory fails the one write the save depends on.
@@ -521,20 +606,21 @@ private Q_SLOTS:
             QFile probe{QDir{directory}.filePath(QStringLiteral("write-probe"))};
             if (probe.open(QIODevice::WriteOnly)) { probe.close(); probe.remove(); QSKIP("Cannot make the data directory read-only here (running as root?)."); }
         }
-        QVERIFY(qmltest::Click(m_app, "settingsSaveBatchButton"));
-        QTRY_VERIFY_WITH_TIMEOUT(editor->lastSaveKnown() && !editor->busy(), 15'000);
+        QSignalSpy finished{options, &SettingsModel::proxySaveFinished};
+        QVERIFY(qmltest::Click(m_app, "proxySettingsSaveButton"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 15'000);
         QVERIFY(QFile::setPermissions(directory, permissions));
 
         // Reported: the save failed and nothing was persisted.
-        QVERIFY(!editor->lastSavePersisted());
-        const auto failed = editor->saveResult();
-        QVERIFY(failed.outcome != SettingsSaveResult::Saved && failed.outcome != SettingsSaveResult::Partial);
-        QVERIFY(!failed.persisted); QVERIFY(!failed.error.isEmpty());
-        // The editor stays open with both edits ready for a retry.
-        QVERIFY(qmltest::PropertyOf(m_app, "connectionSettingsPage", "visible").toBool());
-        QVERIFY(editor->dirty()); QVERIFY(editor->canSave());
-        QCOMPARE(editor->entry(QStringLiteral("proxy"))->text(), QStringLiteral("127.0.0.1:9151"));
-        QCOMPARE(editor->entry(QStringLiteral("onion"))->text(), QStringLiteral("127.0.0.1:9152"));
+        QVERIFY(!finished.front().at(0).toBool());
+        QVERIFY(!finished.front().at(1).toString().isEmpty());
+        QTRY_VERIFY(!options->settingsPending() && !options->proxySavePending());
+        // The page stays open with both edits ready for a retry.
+        QVERIFY(qmltest::WaitForVisible(m_app, "proxySettingsPage"));
+        QVERIFY(!qmltest::VisiblePropertyOf(m_app, "proxySettingsError", "text").toString().isEmpty());
+        QCOMPARE(qmltest::VisiblePropertyOf(m_app, "proxyAddressInput", "text").toString(), QStringLiteral("127.0.0.1:9151"));
+        QCOMPARE(qmltest::VisiblePropertyOf(m_app, "torAddressInput", "text").toString(), QStringLiteral("127.0.0.1:9152"));
+        QVERIFY(qmltest::VisiblePropertyOf(m_app, "proxySettingsSaveButton", "enabled").toBool());
         // Neither the live settings nor the file took half of the change.
         QCOMPARE(persistentProxy("proxy"), original_proxy);
         QCOMPARE(persistentProxy("onion"), original_onion);
@@ -542,12 +628,12 @@ private Q_SLOTS:
         QCOMPARE(read_file(), original_bytes);
 
         // Retrying once the directory is writable saves both.
-        QVERIFY(qmltest::Click(m_app, "settingsSaveBatchButton"));
-        QTRY_VERIFY_WITH_TIMEOUT(editor->lastSavePersisted() && !editor->busy(), 30'000);
-        QCOMPARE(editor->saveResult().outcome, SettingsSaveResult::Saved);
+        QVERIFY(qmltest::Click(m_app, "proxySettingsSaveButton"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 30'000);
+        QVERIFY(finished.back().at(0).toBool());
+        QVERIFY(qmltest::WaitForVisible(m_app, "connectionSettingsPage"));
         QCOMPARE(persistentProxy("proxy"), QStringLiteral("127.0.0.1:9151"));
         QCOMPARE(persistentProxy("onion"), QStringLiteral("127.0.0.1:9152"));
-        QVERIFY(!editor->dirty());
     }
 
     void windowBehaviorControlsUpdateTheLiveModelAndRetainNavigation()
@@ -588,23 +674,20 @@ private Q_SLOTS:
     // back to bitcoin.conf on the next start.
     void returningBooleanSettingToDefaultOverConfigPersistsExplicitOverride()
     {
-        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel"); QVERIFY(options);
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
         QTRY_VERIFY(options->settingsReady() && !options->settingsPending());
         QVERIFY(qmltest::SelectSettings(m_app, "connection"));
-        QPointer<SettingsEditorModel> editor{settingsEditor()}; QVERIFY(editor);
-        QTRY_VERIFY(editor->fresh());
-        auto* server = editor->entry(QStringLiteral("server")); QVERIFY(server); QVERIFY(server->editable());
-        QCOMPARE(server->text(), QStringLiteral("true"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "serverSwitch"));
+        QVERIFY(qmltest::VisiblePropertyOf(m_app, "serverSwitch", "checked").toBool());
         QVERIFY(savedSetting("server").isNull());
-        server->editBoolean(false);
-        QTRY_COMPARE(server->text(), QStringLiteral("false"));
-        QTRY_VERIFY(editor->dirty() && editor->canSave());
-        QVERIFY(qmltest::Click(m_app, "settingsSaveBatchButton"));
-        QTRY_VERIFY_WITH_TIMEOUT(editor->lastSavePersisted() && !editor->busy(), 30'000);
+        QVERIFY(qmltest::Click(m_app, "serverSwitch"));
+        QTRY_VERIFY_WITH_TIMEOUT(!options->settingsPending() && !options->server(), 30'000);
         const auto persisted = savedSetting("server");
         QVERIFY(persisted.isBool());
         QCOMPARE(persisted.get_bool(), false);
-        QVERIFY(editor->restartRequired());
+        QVERIFY(options->connectionSettingsDirty());
+        QVERIFY(options->restartRequired());
     }
 };
 
@@ -615,7 +698,7 @@ std::unique_ptr<QObject> CreateSettingsTests(BitcoinQmlApplication& app, WalletM
 
 QStringList SettingsTestArguments(const QString& selector)
 {
-    if(selector==QStringLiteral("readOnlyNetworkProxyKeepsOtherSettingsWritable"))return {QStringLiteral("-proxy=127.0.0.1:9050=ipv4")};
+    if (selector == QStringLiteral("readOnlyNetworkProxyKeepsOtherSettingsWritable")) return {QStringLiteral("-proxy=127.0.0.1:9050=ipv4")};
     // #1075 / #1089 start from bitcoin.conf, not the command line, so settings.json can override it.
     // The child runs in its own profile directory.
     const auto conf = selector == QStringLiteral("configuredPruneTargetSurvivesToggleAndRestartNotice") ? "prune=550"
@@ -623,10 +706,13 @@ QStringList SettingsTestArguments(const QString& selector)
         : selector == QStringLiteral("configuredPerNetworkProxySurvivesSettingsEdits") ? "proxy=127.0.0.1:9050=onion"
         : selector == QStringLiteral("returningBooleanSettingToDefaultOverConfigPersistsExplicitOverride") ? "server=1"
         : nullptr;
-    if(!conf)return {};
-    const auto path=QDir::current().absoluteFilePath(QStringLiteral("prune.conf"));QFile config{path};
-    if(!config.open(QIODevice::WriteOnly|QIODevice::Truncate)||config.write(QByteArray{conf}+'\n')<=0)throw std::runtime_error("Cannot write the startup configuration");
-    return {QStringLiteral("-conf=")+path};
+    if (!conf) return {};
+    const auto path = QDir::current().absoluteFilePath(QStringLiteral("prune.conf"));
+    QFile config{path};
+    if (!config.open(QIODevice::WriteOnly | QIODevice::Truncate) || config.write(QByteArray{conf} + '\n') <= 0) {
+        throw std::runtime_error("Cannot write the startup configuration");
+    }
+    return {QStringLiteral("-conf=") + path};
 }
 
 #include <test_settings.moc>

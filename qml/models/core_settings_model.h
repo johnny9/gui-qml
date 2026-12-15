@@ -146,6 +146,7 @@ public:
     quint64 changeTorEnabled(bool value);
     quint64 changeProxyLocation(const QString& value);
     quint64 changeTorLocation(const QString& value);
+    quint64 applyProxyPair(bool proxy_enabled, const QString& proxy_address, bool tor_enabled, const QString& tor_address, Completion completion = {});
     quint64 changePruneRecommendation(bool prune,int size,bool touched,std::optional<quint64> expected_user={});
     quint64 applyPreviewValuesPreservingTouched(const QmlCoreSettings::Values& values,const QmlCoreSettings::StatusSnapshot& statuses,
         Completion completion={},bool reset_touched=false,std::optional<quint64> expected_user={},std::optional<quint64> expected_context={});

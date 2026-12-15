@@ -59,7 +59,6 @@
         <file>tst_signverifymessage.qml</file>
         <file>tst_settingsheader.qml</file>
         <file>tst_settingsnavigation.qml</file>
-        <file>tst_effectivesettings.qml</file>
         <file>tst_settingsstatus.qml</file>
         <file>tst_themecontrast.qml</file>
         <file>tst_thememotion.qml</file>

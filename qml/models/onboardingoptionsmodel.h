@@ -59,6 +59,11 @@ class OnboardingOptionsModel : public QObject
     Q_PROPERTY(bool connectionSettingsDirty READ dirtyState CONSTANT)
     Q_PROPERTY(bool storageSettingsDirty READ dirtyState CONSTANT)
     Q_PROPERTY(bool proxySettingsDirty READ dirtyState CONSTANT)
+    Q_PROPERTY(bool unpruneConfirmationRequired READ dirtyState CONSTANT)
+    Q_PROPERTY(QString connectionError READ emptyError CONSTANT)
+    Q_PROPERTY(QString storageError READ emptyError CONSTANT)
+    Q_PROPERTY(bool proxySavePending READ proxySavePending NOTIFY proxySaveChanged)
+    Q_PROPERTY(QString proxySaveError READ proxySaveError NOTIFY proxySaveChanged)
     Q_PROPERTY(int assumedBlockchainSize READ assumedBlockchainSize NOTIFY assumedSizesChanged)
     Q_PROPERTY(int assumedChainstateSize READ assumedChainstateSize NOTIFY assumedSizesChanged)
     // The last custom directory chosen, kept after switching to the default one
@@ -137,6 +142,9 @@ public:
     QString pruneTargetText()const{return m_core_settings.pruneTargetText();}
     QString pruneTargetError()const{return m_core_settings.pruneTargetError();}
     Q_INVOKABLE void editPruneTarget(const QString& text){m_core_settings.changePruneTargetText(text);}
+    Q_INVOKABLE void discardPruneInput(){m_core_settings.discardPruneInput();}
+    Q_INVOKABLE void confirmUnprune() {}
+    Q_INVOKABLE void cancelUnprune() {}
     bool prune() const { return m_core_settings.values().prune; }
     void setPrune(bool prune);
     int pruneSizeGB() const { return m_core_settings.values().prune_size_gb; }
@@ -183,7 +191,12 @@ public:
     bool storageEnoughForReduced()const{return m_storage_info.enough_for_reduced;}
     bool storageEnoughForCustom()const{return m_storage_info.enough_for_custom;}
 
-    QString defaultProxyAddress() const;
+    Q_INVOKABLE QString defaultProxyAddress() const;
+    Q_INVOKABLE QString validateProxyLocation(const QString& location) const { return QmlCoreSettings::ProxyValidationError(location); }
+    Q_INVOKABLE bool saveProxySettings(bool proxy_enabled, const QString& proxy_address, bool tor_enabled, const QString& tor_address);
+    bool proxySavePending() const { return m_proxy_save_pending; }
+    QString proxySaveError() const { return m_proxy_save_error; }
+    QString emptyError() const { return {}; }
 
     QmlOnboardingSettings::ApplyRequest applyRequest() const;
 
@@ -206,6 +219,8 @@ Q_SIGNALS:
     void proxyAddressChanged(QString address);
     void torEnabledChanged(bool enabled);
     void torAddressChanged(QString address);
+    void proxySaveChanged();
+    void proxySaveFinished(bool success, const QString& error);
     void coreSettingStatusesChanged();
     void previewErrorChanged();
     void validationPendingChanged();
@@ -298,6 +313,8 @@ private:
     QString m_storage_check_path;
     QString m_storage_path_message;
     QString m_storage_error_text;
+    bool m_proxy_save_pending{false};
+    QString m_proxy_save_error;
 };
 
 #endif // BITCOIN_QML_MODELS_ONBOARDINGOPTIONSMODEL_H

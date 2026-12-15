@@ -635,14 +635,13 @@ def run_native_startup_failure_reopens_saved_setup_flow():
         gui.wait_for_property("proxyEnableSwitch", "checked", True)
         gui.click("proxyEnableSwitch")
         gui.wait_for_property("proxyEnableSwitch", "checked", False)
-        gui.wait_for_property("proxySettingsPage", "proxyDraft.pending", False)
         gui.wait_for_property("proxySettingsSaveButton", "enabled", True)
         gui.click("proxySettingsSaveButton")
         gui.wait_for_page("connectionSettingsPage")
         # A visible underlying page during the stack transition does not prove
         # the asynchronous draft was applied. Observe its authoritative model.
         gui.wait_for_property("connectionSettingsPage", "settingsModel.proxyEnabled", False)
-        gui.wait_for_property("connectionSettingsPage", "coreSettingsModel.pending", False)
+        gui.wait_for_property("connectionSettingsPage", "settingsModel.proxySavePending", False)
         gui.click("onboardingConnectionSettingsCloseButton")
         gui.wait_for_property("onboardingConnectionSettingsPopup", "visible", False)
         click_onboarding_button(gui, "onboardingConnectionButton")

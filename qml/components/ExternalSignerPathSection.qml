@@ -20,8 +20,7 @@ FormSection {
     //: Title of the file dialog for choosing the external signer executable, such as HWI.
     property string pathDialogTitle: qsTr("Select signer executable")
     property SignerDiscoveryModel discovery: ApplicationModels.signers
-    // The path shown, and the edit state. By default the discovery edits and
-    // saves its own path; the settings page edits it through its editor.
+    // The path shown and its edit state, driven by discovery unless overridden.
     property string pathText: discovery ? discovery.editedPath : ""
     property bool editable: discovery !== null && discovery.configurationKnown && discovery.editable && !discovery.saving
     property bool edited: discovery !== null && discovery.editedPath !== discovery.effectivePath

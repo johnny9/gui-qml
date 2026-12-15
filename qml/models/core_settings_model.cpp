@@ -386,6 +386,26 @@ quint64 CoreSettingsModel::changeProxyEnabled(bool value){return mutate(ChangeOr
 quint64 CoreSettingsModel::changeTorEnabled(bool value){return mutate(ChangeOrigin::User,[value](auto& session){auto change=session.changeTorEnabled(value);if(!change.accepted&&session.canEdit(QStringLiteral("onion"))&&session.values().tor_enabled==value)change.accepted=true;return change;});}
 quint64 CoreSettingsModel::changeProxyLocation(const QString& value){return mutate(ChangeOrigin::User,[value](auto& session){return session.changeProxyLocation(value);},{},{},{});}
 quint64 CoreSettingsModel::changeTorLocation(const QString& value){return mutate(ChangeOrigin::User,[value](auto& session){return session.changeTorLocation(value);},{},{},{});}
+quint64 CoreSettingsModel::applyProxyPair(bool proxy_enabled, const QString& proxy_address, bool tor_enabled, const QString& tor_address, Completion completion)
+{
+    return mutate(ChangeOrigin::User, [proxy_enabled, proxy_address, tor_enabled, tor_address](QmlCoreSettings::Session& session) {
+        auto change = Observe(session);
+        auto candidate = session;
+        if (candidate.canEdit(QStringLiteral("proxy"))) {
+            if (candidate.validateProxyLocation(proxy_address).isEmpty()) candidate.changeProxyLocation(proxy_address);
+            candidate.changeProxyEnabled(proxy_enabled);
+        }
+        if (candidate.canEdit(QStringLiteral("onion"))) {
+            if (candidate.validateProxyLocation(tor_address).isEmpty()) candidate.changeTorLocation(tor_address);
+            candidate.changeTorEnabled(tor_enabled);
+        }
+        session = std::move(candidate);
+        change.accepted = true;
+        change.after = session.values();
+        change.after_statuses = session.statuses();
+        return change;
+    }, std::move(completion));
+}
 quint64 CoreSettingsModel::changePruneRecommendation(bool prune,int size,bool touched,std::optional<quint64> expected_user){return mutate(ChangeOrigin::Recommendation,[prune,size,touched](auto& session){return session.changePruneRecommendation(prune,size,touched);},{},expected_user);}
 CoreSettingEntryModel* CoreSettingsModel::ensureEntry(const QString& key)
 {

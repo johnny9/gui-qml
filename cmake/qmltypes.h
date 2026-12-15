@@ -36,7 +36,6 @@
 #include <qml/models/walletbackupcontroller.h>
 #include <qml/models/feebumpcontroller.h>
 #include <qml/models/peercommandcontroller.h>
-#include <qml/models/settingsnavigationcontroller.h>
 #include <qml/models/senddraftinterface.h>
 #include <qml/models/sendoperation.h>
 #include <qml/models/transactionreviewcontroller.h>
@@ -65,7 +64,6 @@
 #include <qml/uiservices.h>
 #include <qml/models/onboardingoptionsmodel.h>
 #include <qml/models/settingsmodel.h>
-#include <qml/models/settingseditormodel.h>
 #include <qml/models/uipreferences.h>
 #include <qml/models/peerdetailsmodel.h>
 #include <qml/models/peercommandmodel.h>
@@ -677,37 +675,6 @@ struct SettingsModelForeign {
     QML_ANONYMOUS
 };
 
-struct SettingsSaveResultForeign {
-    Q_GADGET
-    QML_FOREIGN(SettingsSaveResult)
-    QML_NAMED_ELEMENT(SettingsSaveResult)
-    QML_UNCREATABLE("Retained settings outcome")
-};
-struct SettingsEditorFactoryInterfaceForeign {
-    Q_GADGET
-    QML_FOREIGN(SettingsEditorFactoryInterface)
-    QML_NAMED_ELEMENT(SettingsEditorFactoryInterface)
-    QML_UNCREATABLE("The options")
-};
-
-struct SettingsNavigationControllerForeign {
-    Q_GADGET
-    QML_FOREIGN(SettingsNavigationController)
-    QML_NAMED_ELEMENT(SettingsNavigationController)
-};
-
-struct SettingsEditorModelForeign {
-    Q_GADGET
-    QML_FOREIGN(SettingsEditorModel)
-    QML_NAMED_ELEMENT(SettingsEditorModel)
-    QML_UNCREATABLE("Owned by the settings form")
-};
-struct SettingsEntryModelForeign {
-    Q_GADGET
-    QML_FOREIGN(SettingsEntryModel)
-    QML_NAMED_ELEMENT(SettingsEntryModel)
-    QML_UNCREATABLE("Owned by a settings editor")
-};
 struct CoreSettingsModelForeign {
     Q_GADGET
     QML_FOREIGN(CoreSettingsModel)
@@ -719,13 +686,6 @@ struct CoreProxyDraftForeign {
     QML_FOREIGN(CoreProxyDraft)
     QML_NAMED_ELEMENT(CoreProxyDraft)
     QML_UNCREATABLE("Owned by a settings form")
-};
-
-struct SettingsTransactionLinksForeign {
-    Q_GADGET
-    QML_FOREIGN(SettingsTransactionLinks)
-    QML_NAMED_ELEMENT(SettingsTransactionLinks)
-    QML_UNCREATABLE("Owned by options")
 };
 
 struct FlowDetailsModelForeign {

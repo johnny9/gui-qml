@@ -40,21 +40,28 @@ SavedValues Disk(ArgsManager& args)
 }
 bool SameSavedValues(const SavedValues& left, const SavedValues& right)
 {
-    if (left.size() != right.size()) return false;
-    for (const auto& [name,value] : left) {
-        const auto item = right.find(name);
-        if (item == right.end() || item->second.write() != value.write()) return false;
-    }
-    return true;
+    auto compare = [](const SavedValues& a, const SavedValues& b) {
+        for (const auto& [name, value] : a) {
+            // Core updates the wallet list on wallet threads outside GUI settings.
+            if (name == "wallet") continue;
+            const auto item = b.find(name);
+            if (item == b.end() || item->second.write() != value.write()) return false;
+        }
+        return true;
+    };
+    return compare(left, right) && compare(right, left);
 }
 QString Revision(const common::Settings& settings, const std::string& network)
 {
     QByteArray bytes = QByteArray::fromStdString(network);
     const auto frame = [&](const std::string& value) { bytes += QByteArray::number(qulonglong(value.size())); bytes += ':'; bytes += QByteArray::fromStdString(value); };
-    const auto add = [&](const auto& values) {
-        for (const auto& [key, value] : values) { frame(key); frame(value.write()); }
+    const auto add = [&](const auto& values, bool skip_wallet) {
+        for (const auto& [key, value] : values) {
+            if (skip_wallet && key == "wallet") continue;
+            frame(key); frame(value.write());
+        }
     };
-    add(settings.rw_settings); bytes += '|'; add(settings.forced_settings); bytes += '|';
+    add(settings.rw_settings, true); bytes += '|'; add(settings.forced_settings, false); bytes += '|';
     const auto lists = [&](const auto& values) { for (const auto& [key, items] : values) { frame(key); bytes += QByteArray::number(qulonglong(items.size())); bytes += '['; for (const auto& item : items) frame(item.write()); bytes += ']'; } };
     lists(settings.command_line_options); bytes += '|';
     for (const auto& [section, values] : settings.ro_config) { frame(section); lists(values); }
@@ -138,9 +145,8 @@ Validation Shape(const Snapshot& candidate, const Batch& batch)
     Validation result; std::set<Key> seen;
     for(const auto& edit:batch.edits) {
         const auto* field=Find(candidate,edit.key);
-        if(!candidate.persistence_available||!field||(!field->editable && !(edit.intent == Intent::RemoveOverride && field->source != Source::CommandLine))) { result.errors[edit.key]=Text("This setting is not editable in the current configuration.");continue; }
+        if(!candidate.persistence_available||!field||!field->editable) { result.errors[edit.key]=Text("This setting is not editable in the current configuration.");continue; }
         if(!seen.insert(edit.key).second) { result.errors[edit.key]=Text("The settings batch contains a duplicate field.");continue; }
-        if(edit.intent==Intent::RemoveOverride)continue;
         const bool typed = Type(edit.key)==Kind::Boolean ? std::holds_alternative<bool>(edit.value) : Type(edit.key)==Kind::Integer ? std::holds_alternative<int64_t>(edit.value) : std::holds_alternative<QString>(edit.value);
         if(!typed) { result.errors[edit.key]=Text("The setting has the wrong value type.");continue; }
         if(const auto* text=std::get_if<QString>(&edit.value);text&&(text->size()>32768||text->contains(QChar::Null)))result.errors[edit.key]=Text("The setting text exceeds its size limit or contains an invalid character.");
@@ -209,7 +215,7 @@ Validation Policy(const Snapshot& candidate,const Batch& batch,const Constraints
     if(Integer(candidate,Key::Mempool)>std::numeric_limits<int64_t>::max()/1'000'000)result.errors[Key::Mempool]=Text("The mempool size exceeds its byte representation.");
     if(prune>static_cast<int64_t>(std::numeric_limits<uint64_t>::max()/(1024*1024)))result.errors[Key::Prune]=Text("The pruning target exceeds its byte representation.");
     if(Integer(candidate,Key::Threads)<std::numeric_limits<int>::min()||Integer(candidate,Key::Threads)>std::numeric_limits<int>::max())result.errors[Key::Threads]=Text("The thread setting is too large.");
-    const auto editing=[&batch](Key key){return std::any_of(batch.edits.begin(),batch.edits.end(),[key](const auto& edit){return edit.key==key&&edit.intent==Intent::ExplicitOverride;});};
+    const auto editing=[&batch](Key key){return std::any_of(batch.edits.begin(),batch.edits.end(),[key](const auto& edit){return edit.key==key;});};
     // Core raises a smaller -dbcache to its minimum and starts, so only an
     // edit made here is held to it; a configured value never blocks a save.
     if(editing(Key::Dbcache)&&Integer(candidate,Key::Dbcache)<4)result.errors[Key::Dbcache]=Text("The database cache must be at least 4 MiB.");
@@ -264,15 +270,17 @@ Prepared Prepare(ArgsManager& args,const Snapshot& original,const Batch& batch,b
     auto& writes=prepared.writes;
     for (const auto& edit : batch.edits) {
         const auto name = Name(edit.key).toStdString();
-        writes[name] = edit.intent == Intent::RemoveOverride ? std::nullopt : std::make_optional(QmlCoreSettings::LegacyCompatibleRwSettingValue(Name(edit.key), Stored(edit.key, edit.value)));
+        writes[name] = QmlCoreSettings::LegacyCompatibleRwSettingValue(Name(edit.key), Stored(edit.key, edit.value));
         if (edit.key == Key::Prune || edit.key == Key::Proxy || edit.key == Key::Onion) {
             const auto previous = name + "-prev";
-            const bool enabled = edit.intent != Intent::RemoveOverride && Enabled(edit.key, edit.value);
-            if (edit.intent == Intent::RemoveOverride || enabled) writes[previous] = std::nullopt;
-            else {
+            if (Enabled(edit.key, edit.value)) {
+                writes[previous] = std::nullopt;
+            } else {
                 const auto* field = Find(original, edit.key);
-                const auto memory = edit.remembered ? edit.remembered : field ? Enabled(edit.key, field->effective) ? std::make_optional(field->effective) : field->remembered : std::nullopt;
-                if (memory) writes[previous] = QmlCoreSettings::LegacyCompatibleRwSettingValue(QString::fromStdString(previous), Stored(edit.key,*memory));
+                const auto memory = edit.remembered ? edit.remembered
+                    : field ? (Enabled(edit.key, field->effective) ? std::make_optional(field->effective) : field->remembered)
+                            : std::nullopt;
+                if (memory) writes[previous] = QmlCoreSettings::LegacyCompatibleRwSettingValue(QString::fromStdString(previous), Stored(edit.key, *memory));
             }
         }
     }
@@ -323,9 +331,12 @@ Result Commit(interfaces::Node& node,ArgsManager& args,const Snapshot& original,
     if(!prepared.ready)return result;
     const auto& writes=prepared.writes;const auto& next=prepared.next;const auto& network=prepared.network;
     const auto apply=[&](common::Settings& settings){for(const auto& [name,value]:writes){if(value)settings.rw_settings[name]=*value;else settings.rw_settings.erase(name);}};
-    QStringList keys;for(const auto& [name,value]:writes)keys.push_back(QString::fromStdString(name));bool conflict{false};
+    QStringList keys;
+    for (const auto& [name, value] : writes) keys.push_back(QString::fromStdString(name));
+    bool conflict{false};
     write_attempted = true;
-    const auto persistence = QmlCoreSettings::PersistTransaction(args, keys, [&] {
+    QString write_error;
+    const bool persisted = QmlCoreSettings::WriteRwSettings(args, keys, [&] {
         bool accepted{false};
         args.LockSettings([&](common::Settings& current) {
             if (Revision(current, network) != original.revision) { conflict = true; return; }
@@ -333,38 +344,39 @@ Result Commit(interfaces::Node& node,ArgsManager& args,const Snapshot& original,
             accepted = true;
         });
         return accepted;
-    }, [&] {
-        const auto actual = Capture(args);
+    }, &write_error);
+    if (!persisted) {
+        result.outcome = conflict ? Outcome::Conflict : Outcome::Failed;
+        result.error = write_error;
+        if (!result.snapshot.ready) result.snapshot = Read(args);
+        return result;
+    }
+    result.write_completed = true;
+    result.persisted = true;
+    try {
         const auto disk = Disk(args);
-        for (const auto& [name,value] : writes) {
-            const auto it = actual.rw_settings.find(name);
-            const bool matches = value ? it != actual.rw_settings.end() && it->second.write() == value->write() : it == actual.rw_settings.end();
-            if (!matches) throw std::runtime_error("Another writer changed the settings before saving finished. Refresh before retrying.");
-            const auto stored = disk.find(name);
-            const bool on_disk = value ? stored != disk.end() && stored->second.write() == value->write() : stored == disk.end();
-            if (!on_disk) throw std::runtime_error("The settings file no longer contains the whole captured batch. Refresh before retrying.");
-        }
         for (const auto key : KEYS) {
             const auto item = disk.find(Name(key).toStdString());
-            result.persisted_values[key] = item == disk.end() ? std::nullopt : std::make_optional(Scalar(key,item->second));
+            result.persisted_values[key] = item == disk.end() ? std::nullopt : std::make_optional(Scalar(key, item->second));
             const auto memory = disk.find(Name(key).toStdString() + "-prev");
-            result.remembered_values[key] = memory == disk.end() ? std::nullopt : std::make_optional(Scalar(key,memory->second));
+            result.remembered_values[key] = memory == disk.end() ? std::nullopt : std::make_optional(Scalar(key, memory->second));
         }
-        result.persisted = true;
         for (const auto& edit : batch.edits) {
-            if (edit.key == Key::Natpmp) node.mapPort(next->GetBoolArg("-natpmp",false));
-            if (edit.key == Key::Signer) node.forceSetting("signer",next->GetSetting("-signer"));
+            if (edit.key == Key::Natpmp) node.mapPort(next->GetBoolArg("-natpmp", false));
+            if (edit.key == Key::Signer) node.forceSetting("signer", next->GetSetting("-signer"));
         }
         result.snapshot = Read(args);
         if (!result.snapshot.ready) throw std::runtime_error("The saved settings could not be read back.");
         result.runtime_confirmed = true;
-    });
-    result.write_completed = persistence.persisted;
-    result.error = persistence.error;
-    result.outcome = persistence.completed ? Outcome::Applied : result.write_completed ? Outcome::Uncertain : conflict ? Outcome::Conflict : Outcome::Failed;
-    if (result.write_completed && !persistence.completed) result.error = Text("The settings file was written, but it may not be complete. Refresh before trying again.") + QLatin1Char(' ') + result.error;
+        result.outcome = Outcome::Applied;
+    } catch (const std::exception& error) {
+        result.outcome = Outcome::Uncertain;
+        result.error = Text("The settings were saved, but runtime application could not be confirmed.") + QLatin1Char(' ') + QString::fromUtf8(error.what()).left(4096);
+    } catch (...) {
+        result.outcome = Outcome::Uncertain;
+        result.error = Text("The settings were saved, but runtime application could not be confirmed.");
+    }
     if (!result.snapshot.ready) result.snapshot = Read(args);
-
     return result;
     } catch (const std::exception& error) {
         result.outcome = write_attempted ? Outcome::Uncertain : Outcome::Failed;
@@ -375,5 +387,16 @@ Result Commit(interfaces::Node& node,ArgsManager& args,const Snapshot& original,
         result.error = Text("The settings operation could not be completed. Refresh before retrying.");
         return result;
     }
+}
+Result CommitEdits(interfaces::Node& node, ArgsManager& args, std::vector<Edit> edits, bool accept_redownload)
+{
+    const auto current = Read(args);
+    if (!current.ready) {
+        Result result;
+        result.outcome = Outcome::Failed;
+        result.error = current.error.isEmpty() ? Text("The settings could not be read.") : current.error;
+        return result;
+    }
+    return Commit(node, args, current, Batch{current.revision, std::move(edits), accept_redownload});
 }
 } // namespace effectivesettings

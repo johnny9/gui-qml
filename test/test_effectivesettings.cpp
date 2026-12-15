@@ -109,7 +109,7 @@ private Q_SLOTS:
     void perNetworkProxySurvivesEveryEditorPath_data(){
         QTest::addColumn<int>("scenario");QTest::addColumn<bool>("accepted");
         QTest::newRow("switch-off")<<0<<false;QTest::newRow("plain-address-broadens")<<1<<false;QTest::newRow("resave-shown-entry")<<2<<false;
-        QTest::newRow("tor-proxy-edit")<<3<<true;QTest::newRow("reset-to-configuration")<<4<<true;
+        QTest::newRow("tor-proxy-edit")<<3<<true;
     }
     void perNetworkProxySurvivesEveryEditorPath(){
         QFETCH(int,scenario);QFETCH(bool,accepted);Profile profile;profile.config("proxy",std::string{"127.0.0.1:9050=onion"});
@@ -118,7 +118,6 @@ private Q_SLOTS:
         if(scenario==1)edit={Key::Proxy,QStringLiteral("127.0.0.2:9051")};
         if(scenario==2)edit={Key::Proxy,QStringLiteral("127.0.0.1:9050=onion")};
         if(scenario==3)edit={Key::Onion,QStringLiteral("127.0.0.1:9150")};
-        if(scenario==4)edit={Key::Proxy,QString{},Intent::RemoveOverride};
         const auto result=Commit(profile.node,profile.args,original,Submit(original,{edit}));QCOMPARE(result.outcome,accepted?Outcome::Applied:Outcome::Rejected);
         if(!accepted){QVERIFY(result.validation.errors.contains(Key::Proxy));QVERIFY(!result.write_completed);QCOMPARE(profile.bytes(),bytes);}
         QVERIFY(!profile.disk().contains("proxy"));QVERIFY(!profile.disk().contains("proxy-prev"));QCOMPARE(profile.args.GetArgs("-proxy"),native);
@@ -159,10 +158,29 @@ private Q_SLOTS:
         const auto result=Commit(profile.node,profile.args,base,Submit(base,{{Key::Listen,true}}));QCOMPARE(result.outcome,Outcome::Applied);QVERIFY(result.persisted);QVERIFY(result.runtime_confirmed);
         QVERIFY(profile.disk().value("listen").toBool());QVERIFY(Find(result.snapshot,Key::Listen)->has_override);
     }
-    void explicitResetRestoresConfigInsteadOfWritingADefault() {
-        Profile profile;profile.config("listen",false);QmlCoreSettings::SetRwSetting(profile.args,"listen",true);QVERIFY(profile.args.WriteSettingsFile());const auto base=Read(profile.args);
-        const auto result=Commit(profile.node,profile.args,base,Submit(base,{{Key::Listen,false,Intent::RemoveOverride}}));QCOMPARE(result.outcome,Outcome::Applied);
-        QVERIFY(!profile.disk().contains("listen"));QVERIFY(!std::get<bool>(Find(result.snapshot,Key::Listen)->next_start));
+    void walletKeyChangeDoesNotConflictWithCoreSettings() {
+        Profile profile;
+        const auto base = Read(profile.args);
+        QVERIFY(base.ready);
+        // Simulate Core updating the "wallet" key in rw_settings on wallet load.
+        profile.args.LockSettings([](common::Settings& settings) {
+            UniValue wallets{UniValue::VARR};
+            wallets.push_back("default");
+            settings.rw_settings["wallet"] = std::move(wallets);
+        });
+        const auto result = Commit(profile.node, profile.args, base, Submit(base, {{Key::Server, true}}));
+        QCOMPARE(result.outcome, Outcome::Applied);
+        QVERIFY(result.persisted);
+        QVERIFY(profile.disk().value("server").toBool());
+    }
+    void commitEditsReadsAndAppliesAtomically() {
+        Profile profile;
+        const auto result = CommitEdits(profile.node, profile.args, {{Key::Server, true}, {Key::Natpmp, true}});
+        QCOMPARE(result.outcome, Outcome::Applied);
+        QVERIFY(result.persisted);
+        QVERIFY(profile.disk().value("server").toBool());
+        QVERIFY(profile.disk().value("natpmp").toBool());
+        QCOMPARE(profile.node.calls.mapPort.load(), 1);
     }
     void changedBackendCannotBeOverwrittenByAnOldBatch() {
         Profile profile;const auto base=Read(profile.args);QmlCoreSettings::SetRwSetting(profile.args,"server",true);QVERIFY(profile.args.WriteSettingsFile());const auto bytes=profile.bytes();
@@ -176,9 +194,17 @@ private Q_SLOTS:
         QVERIFY(result.persisted_values.at(Key::Natpmp));QVERIFY(std::get<bool>(*result.persisted_values.at(Key::Natpmp)));
         const auto replay=Commit(profile.node,profile.args,base,batch);QCOMPARE(replay.outcome,Outcome::Conflict);QCOMPARE(profile.node.calls.mapPort.load(),1);
     }
-    void transactionAfterSaveExceptionNeverRollsBackTheSavedMap() {
-        Profile profile;const auto result=QmlCoreSettings::PersistTransaction(profile.args,{"server"},[&]{QmlCoreSettings::SetRwSetting(profile.args,"server",true);return true;},[]{throw std::runtime_error("Post-save failure");});
-        QVERIFY(result.persisted);QVERIFY(!result.completed);QVERIFY(profile.args.GetPersistentSetting("server").isTrue());QVERIFY(profile.disk().value("server").toBool());
+    void writeRwSettingsRollsBackMemoryOnDiskFailure() {
+        Profile profile;
+        QVERIFY(QDir{profile.directory.path()}.mkdir("settings.json.tmp"));
+        QString error;
+        const bool ok = QmlCoreSettings::WriteRwSettings(profile.args, {"server"}, [&] {
+            QmlCoreSettings::SetRwSetting(profile.args, "server", true);
+            return true;
+        }, &error);
+        QVERIFY(!ok);
+        QVERIFY(!error.isEmpty());
+        QVERIFY(profile.args.GetPersistentSetting("server").isNull());
     }
     void independentFileEditCannotBeOverwrittenByAnOldBatch() {
         Profile profile;const auto base=Read(profile.args);QFile file{profile.directory.filePath("settings.json")};QVERIFY(file.open(QIODevice::WriteOnly|QIODevice::Truncate));const auto changed=QJsonDocument{QJsonObject{{"server",true}}}.toJson();QCOMPARE(file.write(changed),changed.size());file.close();

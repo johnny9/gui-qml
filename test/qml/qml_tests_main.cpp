@@ -25,7 +25,6 @@
 #include <qml/models/walletlifecyclequeuemodel.h>
 #include <qml/models/uipreferences.h>
 #include <qml/models/signerdiscoverymodel.h>
-#include <qml/models/settingseditormodel.h>
 #include <qml/settingsparse.h>
 #include <qml/onboarding_storage.h>
 #include <QCryptographicHash>
@@ -41,8 +40,6 @@
 #include <qml/models/peercommandoperation.h>
 #include <qml/models/peeractionsinterface.h>
 #include <qml/models/securityoperation.h>
-#include <qml/models/settingseditorfactoryinterface.h>
-#include <qml/models/settingsnavigationcontroller.h>
 #include <qml/models/senddraftcontroller.h>
 #include <qml/models/feebumpcontroller.h>
 #include <qml/models/walletbackupcontroller.h>
@@ -4539,76 +4536,7 @@ QString MockCoreSettingEntryModel::defaultAddress() const
     return m_model.defaultAddress();
 }
 
-class MockSettingsTransactionLinks : public QAbstractListModel
-{
-    Q_OBJECT
-    Q_PROPERTY(QObject* source READ source WRITE setSource NOTIFY sourceChanged)
-    Q_PROPERTY(QString txid READ txid WRITE setTxid NOTIFY txidChanged)
-    Q_PROPERTY(QAbstractItemModel* links READ links CONSTANT)
-    Q_PROPERTY(bool pending READ pending NOTIFY resultChanged)
-    Q_PROPERTY(QString error READ error NOTIFY resultChanged)
-public:
-    explicit MockSettingsTransactionLinks(QObject* parent = nullptr) : QAbstractListModel(parent) {}
-    QObject* source() const { return m_source; }
-    void setSource(QObject* source);
-    QString txid() const { return m_txid; }
-    QAbstractItemModel* links() { return this; }
-    int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : m_links.size(); }
-    QHash<int, QByteArray> roleNames() const override { return {{Qt::UserRole, "host"}, {Qt::UserRole + 1, "url"}}; }
-    QVariant data(const QModelIndex& index, int role) const override {
-        if (!index.isValid() || index.row() < 0 || index.row() >= m_links.size()) return {};
-        const auto row = m_links[index.row()].toMap();
-        return role == Qt::UserRole ? row.value("host") : role == Qt::UserRole + 1 ? row.value("url") : QVariant{};
-    }
-    bool pending() const { return m_pending; }
-    QString error() const { return {}; }
-    void setTxid(const QString& value) { if (value == m_txid) return; m_txid = value; Q_EMIT txidChanged(); refresh(); }
-    void refresh() {
-        const auto revision = ++m_revision;
-        m_pending = true; Q_EMIT resultChanged();
-        QTimer::singleShot(0, this, [this, revision] {
-            if (revision != m_revision) return;
-            beginResetModel(); m_links = m_read ? m_read(m_txid) : QVariantList{}; endResetModel();
-            m_pending = false; Q_EMIT resultChanged();
-        });
-    }
-Q_SIGNALS:
-    void sourceChanged();
-    void txidChanged();
-    void resultChanged();
-private:
-    QPointer<QObject> m_source;
-    std::function<QVariantList(const QString&)> m_read;
-    QString m_txid;
-    QVariantList m_links;
-    quint64 m_revision{0};
-    bool m_pending{false};
-};
-
-namespace {
-struct ControlledSettings {
-    std::deque<std::function<void()>> gui;
-    ManualScheduler transport;
-};
-struct MockSettingsStore {
-    std::mutex mutex;
-    effectivesettings::Snapshot snapshot;
-    std::array<effectivesettings::Value,settingsedit::FIELDS> configured;
-    QString rejected;
-    int writes{0};
-    MockSettingsStore(){
-        using namespace effectivesettings;snapshot.ready=true;snapshot.revision=QStringLiteral("settings-0");
-        for(size_t i=0;i<settingsedit::FIELDS;++i){const auto key=static_cast<Key>(i);Value value=Type(key)==Kind::Boolean?Value{key==Key::Listen}:Type(key)==Kind::Text?Value{QString{}}:Value{int64_t{key==Key::Prune?550:key==Key::Threads?0:key==Key::Dbcache?450:300}};configured[i]=value;Field field{key,Type(key),value,value,value};if(key==Key::Signer||key==Key::Natpmp)field.applicability=Applicability::Live;snapshot.fields.push_back(std::move(field));}
-    }
-};
-QList<QPointer<SettingsEditorModel>>& MockSettingsOwners(){static QList<QPointer<SettingsEditorModel>> result;return result;}
-std::atomic_size_t& MockSettingsPending()
-{
-    static std::atomic_size_t pending{0};
-    return pending;
-}
-}
-class MockOptionsModel : public SettingsEditorFactoryInterface
+class MockOptionsModel : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool settingsReady MEMBER m_settings_ready NOTIFY settingsReadyChanged)
@@ -4618,6 +4546,12 @@ class MockOptionsModel : public SettingsEditorFactoryInterface
     Q_PROPERTY(bool listen READ listen WRITE setListen NOTIFY listenChanged)
     Q_PROPERTY(bool natpmp READ natpmp WRITE setNatpmp NOTIFY natpmpChanged)
     Q_PROPERTY(bool server READ server WRITE setServer NOTIFY serverChanged)
+    Q_PROPERTY(bool proxyEnabled READ proxyEnabled WRITE setProxyEnabled NOTIFY proxyEnabledChanged)
+    Q_PROPERTY(QString proxyAddress READ proxyAddress WRITE setProxyAddress NOTIFY proxyAddressChanged)
+    Q_PROPERTY(bool torEnabled READ torEnabled WRITE setTorEnabled NOTIFY torEnabledChanged)
+    Q_PROPERTY(QString torAddress READ torAddress WRITE setTorAddress NOTIFY torAddressChanged)
+    Q_PROPERTY(bool proxySavePending MEMBER m_proxy_save_pending NOTIFY proxySaveChanged)
+    Q_PROPERTY(QString proxySaveError MEMBER m_proxy_save_error NOTIFY proxySaveChanged)
     Q_PROPERTY(int dbcacheSizeMiB MEMBER m_dbcache_size_mib NOTIFY dbcacheSizeMiBChanged)
     Q_PROPERTY(int minDbcacheSizeMiB MEMBER m_min_dbcache_size_mib CONSTANT)
     Q_PROPERTY(int maxDbcacheSizeMiB MEMBER m_max_dbcache_size_mib CONSTANT)
@@ -4627,6 +4561,12 @@ class MockOptionsModel : public SettingsEditorFactoryInterface
     Q_PROPERTY(int maxMempoolSizeMB READ maxMempoolSizeMB WRITE setMaxMempoolSizeMB NOTIFY maxMempoolSizeMBChanged)
     Q_PROPERTY(bool prune READ prune WRITE setPrune NOTIFY pruneChanged)
     Q_PROPERTY(int pruneSizeGB READ pruneSizeGB WRITE setPruneSizeGB NOTIFY pruneSizeGBChanged)
+    Q_PROPERTY(bool unpruneConfirmationRequired MEMBER m_unprune_confirmation_required NOTIFY unpruneConfirmationRequiredChanged)
+    Q_PROPERTY(QString connectionError MEMBER m_connection_error NOTIFY connectionErrorChanged)
+    Q_PROPERTY(QString storageError MEMBER m_storage_error NOTIFY storageErrorChanged)
+    Q_PROPERTY(QString mempoolError MEMBER m_mempool_error NOTIFY mempoolErrorChanged)
+    Q_PROPERTY(QString dbcacheError MEMBER m_dbcache_error NOTIFY developerErrorChanged)
+    Q_PROPERTY(QString scriptThreadsError MEMBER m_script_threads_error NOTIFY developerErrorChanged)
     Q_PROPERTY(QString dataDir MEMBER m_data_dir NOTIFY dataDirChanged)
     Q_PROPERTY(QString getDefaultDataDirString READ getDefaultDataDirString CONSTANT)
     Q_PROPERTY(int displayUnit READ displayUnit WRITE setDisplayUnit NOTIFY displayUnitChanged)
@@ -4688,6 +4628,12 @@ public:
     bool m_listen{true};
     bool m_natpmp{false};
     bool m_server{false};
+    bool m_proxy_enabled{false};
+    QString m_proxy_address{QStringLiteral("127.0.0.1:9050")};
+    bool m_tor_enabled{false};
+    QString m_tor_address{QStringLiteral("127.0.0.1:9050")};
+    bool m_proxy_save_pending{false};
+    QString m_proxy_save_error;
     int m_dbcache_size_mib{450};
     int m_min_dbcache_size_mib{4};
     int m_max_dbcache_size_mib{std::numeric_limits<int>::max()};
@@ -4697,6 +4643,12 @@ public:
     int m_max_mempool_size_mb{300};
     bool m_prune{true};
     int m_prune_size_gb{2};
+    bool m_unprune_confirmation_required{false};
+    QString m_connection_error;
+    QString m_storage_error;
+    QString m_mempool_error;
+    QString m_dbcache_error;
+    QString m_script_threads_error;
     QString m_data_dir{QStringLiteral("/tmp/bitcoin-default")};
     QString m_custom_data_dir{QStringLiteral("/tmp/bitcoin-custom")};
     bool m_connection_settings_dirty{false};
@@ -4728,10 +4680,80 @@ public:
     QString pruneTargetText()const{return m_core_settings.pruneTargetText();}
     QString pruneTargetError()const{return m_core_settings.pruneTargetError();}
     Q_INVOKABLE void editPruneTarget(const QString& text){m_core_settings.stagePruneLiteral(text);}
-    std::shared_ptr<MockSettingsStore> m_settings_store;
-    execution::Executor& m_executor;
-    std::shared_ptr<ControlledSettings> m_controlled_settings;
-    std::vector<QPointer<SettingsEditorModel>> m_controlled_settings_owners;
+    Q_INVOKABLE void discardPruneInput(){m_core_settings.discardPruneInput();}
+    Q_INVOKABLE void confirmUnprune(){m_unprune_confirmation_required=false;setPrune(false);Q_EMIT unpruneConfirmationRequiredChanged();}
+    Q_INVOKABLE void cancelUnprune(){m_unprune_confirmation_required=false;Q_EMIT unpruneConfirmationRequiredChanged();Q_EMIT pruneChanged();}
+    Q_INVOKABLE QString validateProxyLocation(const QString& location) const { return m_core_settings.validateAddress(location); }
+    Q_INVOKABLE bool saveProxySettings(bool proxy_enabled, const QString& proxy_address, bool tor_enabled, const QString& tor_address) {
+        if (!m_rejected_save_error.isEmpty()) {
+            m_proxy_save_error = m_rejected_save_error;
+            Q_EMIT proxySaveChanged();
+            Q_EMIT proxySaveFinished(false, m_proxy_save_error);
+            return false;
+        }
+        m_core_settings.setProxyEnabled(proxy_enabled);
+        m_core_settings.setProxyAddress(proxy_address);
+        m_core_settings.setTorEnabled(tor_enabled);
+        m_core_settings.setTorAddress(tor_address);
+        m_proxy_enabled = proxy_enabled;
+        m_proxy_address = proxy_address;
+        m_tor_enabled = tor_enabled;
+        m_tor_address = tor_address;
+        m_proxy_save_error.clear();
+        ++m_settings_writes;
+        Q_EMIT proxyEnabledChanged();
+        Q_EMIT proxyAddressChanged();
+        Q_EMIT torEnabledChanged();
+        Q_EMIT torAddressChanged();
+        Q_EMIT proxySaveChanged();
+        Q_EMIT proxySaveFinished(true, {});
+        return true;
+    }
+    Q_INVOKABLE void setMaxMempoolSizeText(const QString& text) {
+        const auto parsed = settingsparse::Integer(text);
+        if (!parsed || *parsed < 0) {
+            m_mempool_error = QStringLiteral("Enter a whole number.");
+            Q_EMIT mempoolErrorChanged();
+            return;
+        }
+        m_mempool_error.clear();
+        Q_EMIT mempoolErrorChanged();
+        ++m_settings_writes;
+        setMaxMempoolSizeMB(static_cast<int>(*parsed));
+    }
+    Q_INVOKABLE void setDbcacheSizeText(const QString& text) {
+        const auto parsed = settingsparse::Integer(text);
+        if (!parsed || *parsed < m_min_dbcache_size_mib) {
+            m_dbcache_error = QStringLiteral("The database cache must be at least 4 MiB.");
+            Q_EMIT developerErrorChanged();
+            return;
+        }
+        m_dbcache_error.clear();
+        Q_EMIT developerErrorChanged();
+        ++m_settings_writes;
+        m_dbcache_size_mib = static_cast<int>(*parsed);
+        m_developer_settings_dirty = true;
+        Q_EMIT dbcacheSizeMiBChanged();
+        Q_EMIT developerSettingsDirtyChanged();
+    }
+    Q_INVOKABLE void setScriptThreadsText(const QString& text) {
+        const auto parsed = settingsparse::Integer(text);
+        if (!parsed) {
+            m_script_threads_error = QStringLiteral("Enter a whole number.");
+            Q_EMIT developerErrorChanged();
+            return;
+        }
+        m_script_threads_error.clear();
+        Q_EMIT developerErrorChanged();
+        ++m_settings_writes;
+        m_script_threads = static_cast<int>(*parsed);
+        m_developer_settings_dirty = true;
+        Q_EMIT scriptThreadsChanged();
+        Q_EMIT developerSettingsDirtyChanged();
+    }
+
+    int m_settings_writes{0};
+    QString m_rejected_save_error;
     MockWalletController* m_settings_signer{nullptr};
     void setSettingsSignerForTest(MockWalletController* signer){m_settings_signer=signer;}
     Q_PROPERTY(bool setupCommitPending READ setupCommitPending NOTIFY setupCommitChanged)
@@ -4761,93 +4783,35 @@ public:
     QString setupCommitError()const{return m_setup_error;}
     Q_INVOKABLE void confirmUnpruning(){}
     Q_INVOKABLE void commitSettings(){if(!canFinish()||m_setup_pending||m_setup_committed)return;m_setup_pending=true;Q_EMIT setupCommitChanged();QTimer::singleShot(0,this,[this]{m_setup_pending=false;m_setup_committed=true;Q_EMIT setupCommitChanged();Q_EMIT settingsCommitted();});}
-    Q_INVOKABLE void resetSettingsEditorsForTest(){for(const auto& editor:MockSettingsOwners())if(editor)editor->close();m_settings_store.reset();m_setup_pending=m_setup_committed=m_setup_partial=m_setup_uncertain=false;m_setup_queries=m_setup_completions=m_setup_rechecks=0;m_setup_error={};Q_EMIT setupCommitChanged();}
-    Q_INVOKABLE bool beginControlledSettingsForTest() {
-        if (m_controlled_settings) return false;
-        m_controlled_settings = std::make_shared<ControlledSettings>();
-        return true;
+    Q_INVOKABLE void resetSettingsEditorsForTest(){
+        m_settings_writes=0;m_rejected_save_error={};
+        m_connection_error={};m_storage_error={};m_mempool_error={};m_dbcache_error={};m_script_threads_error={};
+        m_proxy_save_pending=false;m_proxy_save_error={};m_unprune_confirmation_required=false;
+        m_setup_pending=m_setup_committed=m_setup_partial=m_setup_uncertain=false;
+        m_setup_queries=m_setup_completions=m_setup_rechecks=0;m_setup_error={};
+        Q_EMIT setupCommitChanged();Q_EMIT connectionErrorChanged();Q_EMIT storageErrorChanged();
+        Q_EMIT mempoolErrorChanged();Q_EMIT developerErrorChanged();Q_EMIT proxySaveChanged();
+        Q_EMIT unpruneConfirmationRequiredChanged();
     }
-    Q_INVOKABLE bool stepControlledSettingsDomainForTest() {
-        return m_controlled_settings && m_controlled_settings->transport.step(execution::Queue::Utility);
-    }
-    Q_INVOKABLE bool publishControlledSettingsForTest() {
-        if (!m_controlled_settings) return false;
-        auto& gui = m_controlled_settings->gui;
-        for (int turn = 0; turn < 4096 && !gui.empty(); ++turn) {
-            auto callback = std::move(gui.front()); gui.pop_front(); callback();
-        }
-        return gui.empty();
-    }
-    Q_INVOKABLE bool settleControlledSettingsForTest() {
-        if (!m_controlled_settings) return false;
-        auto& state = *m_controlled_settings;
-        for (int turn = 0; turn < 4096; ++turn) {
-            if (state.transport.step(execution::Queue::Node) || state.transport.step(execution::Queue::Core) ||
-                state.transport.step(execution::Queue::Utility)) continue;
-            if (!state.gui.empty()) { auto callback = std::move(state.gui.front()); state.gui.pop_front(); callback(); continue; }
-            return state.transport.quiescent();
-        }
-        return false;
-    }
-    Q_INVOKABLE bool endControlledSettingsForTest() {
-        if (!m_controlled_settings) return true;
-        const auto owners = m_controlled_settings_owners;
-        for (const auto& editor : owners) if (editor) editor->close();
-        const bool settled = settleControlledSettingsForTest();
-        const bool drained = m_controlled_settings->transport.quiescent() && m_controlled_settings->gui.empty();
-        m_controlled_settings_owners.clear(); m_controlled_settings.reset();
-        return settled && drained;
-    }
-    Q_INVOKABLE int settingsWritesForTest()const{if(!m_settings_store)return 0;std::lock_guard lock{m_settings_store->mutex};return m_settings_store->writes;}
-    Q_INVOKABLE void rejectSettingsForTest(const QString& error){if(!m_settings_store)m_settings_store=std::make_shared<MockSettingsStore>();std::lock_guard lock{m_settings_store->mutex};m_settings_store->rejected=error;}
-    SettingsEditorModel* createSettingsEditor() override{
-        using namespace effectivesettings;if(!m_settings_store)m_settings_store=std::make_shared<MockSettingsStore>();const auto store=m_settings_store;
-        if(m_settings_signer){const auto config=m_settings_signer->signerConfigurationForTest();std::lock_guard lock{store->mutex};auto& field=store->snapshot.fields[size_t(Key::Signer)];field.committed=field.effective=field.next_start=config.command;field.editable=config.editable;field.source=config.editable?Source::Persistent:Source::CommandLine;}
-        SettingsEditorModel::Callbacks ports;
-        if (const auto* ui_services = MockUiServices()) ports.post = ui_services->callbacks().post;
-        ports.executor = &m_executor;
-        if (const auto controlled = m_controlled_settings) {
-            ports.post = [controlled](auto turn) { controlled->gui.push_back(std::move(turn)); };
-            ports.executor = &controlled->transport.executor();
-        }
-        const auto signer = QPointer<MockWalletController>{m_settings_signer};
-        const auto notify = ports.post;
-        ports.read=[store]{std::lock_guard lock{store->mutex};return store->snapshot;};
-        ports.review=[store](const settingsedit::Save& save){std::lock_guard lock{store->mutex};const bool current=save.original.revision==store->snapshot.revision;QString error=store->rejected;for(const auto& edit:save.batch.edits)if(edit.key==Key::Signer&&edit.intent==Intent::ExplicitOverride)if(const auto path_error=signerdiscovery::PathError(std::get<QString>(edit.value));!path_error.isEmpty())error=path_error;return Check{current&&error.isEmpty(),{},{},current?error:QStringLiteral("Configuration changed")};};
-        ports.write=[store, signer, notify](const settingsedit::Save& save) {
-            Result result; std::optional<QString> applied_signer;
-            {
-                std::lock_guard lock{store->mutex};
-                if (save.original.revision != store->snapshot.revision) { result.outcome=Outcome::Conflict; result.error=QStringLiteral("Configuration changed"); return result; }
-                ++store->writes;
-                for (const auto& edit : save.batch.edits) {
-                    auto& field=store->snapshot.fields[size_t(edit.key)]; field.has_override=edit.intent==Intent::ExplicitOverride;
-                    field.committed=field.has_override?edit.value:store->configured[size_t(edit.key)]; field.next_start=field.committed;
-                    if (field.applicability == Applicability::Live) field.effective=field.committed;
-                    field.source=field.has_override?Source::Persistent:Source::Default;
-                    result.persisted_values[edit.key]=field.has_override?std::make_optional(field.committed):std::nullopt;
-                    if (edit.key == Key::Signer) applied_signer=std::get<QString>(field.committed);
-                }
-                store->snapshot.revision=QStringLiteral("settings-")+QString::number(store->writes); result.snapshot=store->snapshot;
-                result.outcome=Outcome::Applied; result.persisted=result.write_completed=result.runtime_confirmed=true;
-            }
-            // Mirror the actual original write/forceSetting notification. A
-            // later GUI draft or reconciliation cannot retarget this effect.
-            if (applied_signer) notify([signer, command=std::move(*applied_signer)] { if (signer) signer->settingsSignerSavedForTest(command); });
-            return result;
-        };
-        ++MockSettingsPending();
-        ports.disposed = [] { --MockSettingsPending(); };
-        auto* editor=new SettingsEditorModel(std::move(ports),this);
-        if (m_controlled_settings) m_controlled_settings_owners.emplace_back(editor);
-        MockSettingsOwners().removeIf([](const auto& item){return !item;});MockSettingsOwners().push_back(editor);connect(editor,&SettingsEditorModel::closed,editor,[editor]{editor->close();editor->deleteLater();});return editor;
-    }
+    Q_INVOKABLE int settingsWritesForTest()const{return m_settings_writes;}
+    Q_INVOKABLE void rejectSettingsForTest(const QString& error){m_rejected_save_error=error;}
 Q_SIGNALS:
     void pruneTargetInputChanged();
     void setupCommitChanged();
     void settingsCommitted();
+    void proxyEnabledChanged();
+    void proxyAddressChanged();
+    void torEnabledChanged();
+    void torAddressChanged();
+    void proxySaveChanged();
+    void proxySaveFinished(bool success, const QString& error);
+    void unpruneConfirmationRequiredChanged();
+    void connectionErrorChanged();
+    void storageErrorChanged();
+    void mempoolErrorChanged();
+    void developerErrorChanged();
 public:
-    explicit MockOptionsModel(execution::Executor& executor) : m_executor(executor)
+    explicit MockOptionsModel(execution::Executor&)
     {
         connect(&m_core_settings, &MockCoreSettingsModel::changed, this, &MockOptionsModel::syncCoreSettingsFromDocument);
         connect(&m_core_settings,&MockCoreSettingsModel::changed,this,&MockOptionsModel::pruneTargetInputChanged);
@@ -4863,6 +4827,14 @@ public:
     void setListen(bool value) { m_core_settings.setListen(value); }
     bool natpmp() const { return m_core_settings.natpmp(); }
     void setNatpmp(bool value) { m_core_settings.setNatpmp(value); }
+    bool proxyEnabled() const { return m_proxy_enabled; }
+    void setProxyEnabled(bool value) { if (m_proxy_enabled != value) { m_proxy_enabled = value; m_core_settings.setProxyEnabled(value); Q_EMIT proxyEnabledChanged(); } }
+    QString proxyAddress() const { return m_proxy_address; }
+    void setProxyAddress(const QString& value) { if (m_proxy_address != value) { m_proxy_address = value; m_core_settings.setProxyAddress(value); Q_EMIT proxyAddressChanged(); } }
+    bool torEnabled() const { return m_tor_enabled; }
+    void setTorEnabled(bool value) { if (m_tor_enabled != value) { m_tor_enabled = value; m_core_settings.setTorEnabled(value); Q_EMIT torEnabledChanged(); } }
+    QString torAddress() const { return m_tor_address; }
+    void setTorAddress(const QString& value) { if (m_tor_address != value) { m_tor_address = value; m_core_settings.setTorAddress(value); Q_EMIT torAddressChanged(); } }
     bool server() const { return m_core_settings.server(); }
     void setServer(bool value) { m_core_settings.setServer(value); }
     int maxMempoolSizeMB() const { return m_max_mempool_size_mb; }
@@ -4966,7 +4938,7 @@ public:
         status.insert(QStringLiteral("infoText"), QString{});
         return status;
     }
-    QVariantList preparedTransactionLinks(const QString& txid) const {
+    Q_INVOKABLE QVariantList thirdPartyTransactionLinks(const QString& txid) const {
         QVariantList result;
         if (m_third_party_transaction_urls.isEmpty()) return result;
         // Build the link from the configured template, like the real model does,
@@ -5080,19 +5052,6 @@ private:
     int m_displayUnit{0};
     QString m_language;
 };
-
-void MockSettingsTransactionLinks::setSource(QObject* source)
-{
-    if (m_source == source) return;
-    if (m_source) disconnect(m_source, nullptr, this, nullptr);
-    m_source = source; ++m_revision;
-    auto* options = qobject_cast<MockOptionsModel*>(source);
-    m_read = options ? std::function<QVariantList(const QString&)>{[options = QPointer<MockOptionsModel>{options}](const QString& txid) { return options ? options->preparedTransactionLinks(txid) : QVariantList{}; }} : nullptr;
-    if (options) connect(options, &MockOptionsModel::thirdPartyTransactionUrlsChanged, this, &MockSettingsTransactionLinks::refresh);
-    beginResetModel(); m_links.clear(); endResetModel();
-    Q_EMIT sourceChanged();
-    if (!m_txid.isEmpty()) refresh();
-}
 
 class MockChainModel : public QObject
 {
@@ -7955,12 +7914,6 @@ public Q_SLOTS:
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settings.path());
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, m_settings.path());
         m_executor = std::make_unique<execution::Executor>(execution::Executor::Config{});
-        qmlRegisterUncreatableMetaObject(SettingsSaveResult::staticMetaObject,"org.bitcoincore.qt",1,0,"SettingsSaveResult","Retained settings outcome");
-        qRegisterMetaType<SettingsSaveResult>();
-        qmlRegisterUncreatableType<SettingsEditorModel>("org.bitcoincore.qt",1,0,"SettingsEditorModel","Actual controlled editor");
-        qmlRegisterUncreatableType<SettingsEditorFactoryInterface>("org.bitcoincore.qt",1,0,"SettingsEditorFactoryInterface","The options");
-        qmlRegisterType<SettingsNavigationController>("org.bitcoincore.qt",1,0,"SettingsNavigationController");
-        qmlRegisterUncreatableType<SettingsEntryModel>("org.bitcoincore.qt",1,0,"SettingsEntryModel","Actual controlled setting");
         qmlRegisterUncreatableType<FeeSelectionModel>("org.bitcoincore.qt", 1, 0, "FeeSelectionModel", "Owned fee policy");
         qmlRegisterUncreatableType<FeeRateEntry>("org.bitcoincore.qt", 1, 0, "FeeRateEntry", "Owned fee input");
         const auto cleanup_queue = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility));
@@ -8054,12 +8007,6 @@ public Q_SLOTS:
         for(const auto& store:m_preferences_stores)if(store)store->close();
         for (const auto& owner : MockFeeOwners()) if (owner) owner->close();
         QEventLoop loop;
-        const auto editors = MockSettingsOwners();
-        for (const auto& editor : editors) if (editor) editor->close();
-        if (!QTest::qWaitFor([] { return MockSettingsPending() == 0; }, 5000)) {
-            m_had_warnings = true;
-            std::cerr << "Settings editors did not drain\n";
-        }
         MockUiServices() = nullptr;
         bool disposed{false};
         m_ui_services->close();
@@ -8209,7 +8156,6 @@ public Q_SLOTS:
         qmlRegisterType<AppPreferences>("org.bitcoincore.qt",1,0,"AppPreferences");
         qmlRegisterUncreatableType<MockCoreSettingsModel>("org.bitcoincore.qt",1,0,"CoreSettingsModel","Test fixture");
         qmlRegisterType<MockCoreProxyDraft>("org.bitcoincore.qt",1,0,"CoreProxyDraft");
-        qmlRegisterType<MockSettingsTransactionLinks>("org.bitcoincore.qt", 1, 0, "SettingsTransactionLinks");
         qmlRegisterType<MockSignVerifyMessageModel>("org.bitcoincore.qt", 1, 0, "SignVerifyMessageModel");
         qmlRegisterUncreatableType<MessageSigningPrompt>("org.bitcoincore.qt", 1, 0, "MessageSigningPrompt", "Owned by signing attempt");
         qmlRegisterType<ExactTextDocument>("org.bitcoincore.qt", 1, 0, "ExactTextDocument");

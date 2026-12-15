@@ -706,7 +706,7 @@ PreviewResult Preview(const std::vector<std::string>& argv, bool can_listen_ipc,
 bool SetQmlOnboarded(ArgsManager& args,bool completed,QString* error)
 {
     fs::path path;if(args.GetSettingsPath(&path)&&!EnsureSettingsDirectory(args,path,error))return false;
-    return QmlCoreSettings::PersistSettings(args,{QString::fromLatin1(QML_ONBOARDED_KEY)},[&]{QmlCoreSettings::SetRwSetting(args,QString::fromLatin1(QML_ONBOARDED_KEY),common::SettingsValue{completed});return true;},error);
+    return QmlCoreSettings::WriteRwSettings(args,{QString::fromLatin1(QML_ONBOARDED_KEY)},[&]{QmlCoreSettings::SetRwSetting(args,QString::fromLatin1(QML_ONBOARDED_KEY),common::SettingsValue{completed});return true;},error);
 }
 
 bool MarkQmlOnboarded(ArgsManager& args,QString* error){return SetQmlOnboarded(args,true,error);}
@@ -789,17 +789,18 @@ bool ApplyToArgs(ArgsManager& args, const DataDirSelection& data_dir_selection, 
     recovery->persist_directory = ShouldPersistGuiDataDirSelection(data_dir_selection.source, explicit_datadir);
     recovery->migration = migration_result;
     recovery->directory_cleanup=QmlLegacySettings::CaptureLegacyGuiDataDir();
-    const auto persistence = QmlCoreSettings::PersistTransaction(args, keys, [&] {
+    QString write_error;
+    const bool persisted = QmlCoreSettings::WriteRwSettings(args, keys, [&] {
         if (!core_settings.writeTouchedToArgs(args)) return false;
         QmlCoreSettings::SetRwSetting(args, QString::fromLatin1(QML_ONBOARDED_KEY), common::SettingsValue{mark_completed});
         QmlLegacySettings::CaptureMigrationTarget(args, migration_result);
         args.GetSettingsPath(&recovery->target);
         args.LockSettings([&](const common::Settings& settings) { recovery->expected = settings.rw_settings; });
         return true;
-    });
-    status->replacement_written = persistence.persisted;
-    if (!persistence.completed) {
-        if (error) *error = persistence.error.isEmpty() ? QStringLiteral("The setup settings could not be saved.") : persistence.error;
+    }, &write_error);
+    status->replacement_written = persisted;
+    if (!persisted) {
+        if (error) *error = write_error.isEmpty() ? QStringLiteral("The setup settings could not be saved.") : write_error;
         return false;
     }
     // This is an ordered transfer, not a cross-file transaction. Once the Core

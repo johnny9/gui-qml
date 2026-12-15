@@ -176,22 +176,12 @@ TestCase {
         proxySetting.address = proxySetting.defaultAddress()
         onionSetting.enabled = false
         onionSetting.address = onionSetting.defaultAddress()
+        optionsModel.proxyEnabled = false
+        optionsModel.proxyAddress = optionsModel.defaultProxyAddress()
+        optionsModel.torEnabled = false
+        optionsModel.torAddress = optionsModel.defaultProxyAddress()
         testNetworkTrafficTower.active = false
         testDebugLogModel.active = false
-    }
-
-    function readyEditor(view) { tryCompare(view.navigation.editor, "fresh", true) }
-    function editSetting(view, key, value) { const input = findChild(view, key + "SettingInput"); verify(input !== null); input.text = value; input.textEdited(); tryCompare(view.navigation.editor.entry(key), "text", value); tryCompare(view.navigation.editor, "inputPending", false) }
-    function saveSettings(view) { tryCompare(view.navigation.editor, "canSave", true); const before = view.navigation.editor.saveResult.operationId; findChild(view, "settingsSaveBatchButton").clicked(); tryVerify(() => view.navigation.editor.saveResult.persisted && view.navigation.editor.saveResult.operationId !== before); tryCompare(view.navigation.editor, "busy", false) }
-
-    function publishSettingsDomain() {
-        for (let turn = 0; turn < 128; ++turn) {
-            if (!optionsModel.stepControlledSettingsDomainForTest()) {
-                verify(optionsModel.publishControlledSettingsForTest())
-                return
-            }
-        }
-        fail("Controlled settings Domain did not become idle")
     }
 
     function clickSettingsControl(button, enabled) {
@@ -214,74 +204,6 @@ TestCase {
         clickSettingsControl(findChild(view, "settingsDoneButton"), enabled)
     }
 
-    function test_settingsDoneCapturesOnlySafeNavigation_data() {
-        return [{ tag: "held-initial-read", state: "loading" },
-                { tag: "dirty-consent", state: "dirty" },
-                { tag: "held-save-review", state: "saving" }]
-    }
-
-    function test_settingsDoneCapturesOnlySafeNavigation(data) {
-        verify(optionsModel.beginControlledSettingsForTest())
-        let view = null
-        let doneCalls = 0
-        try {
-            view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-            verify(view !== null)
-            view.doneClicked.connect(() => { doneCalls += 1 })
-            publishSettingsDomain() // Actual initial read is queued but held.
-            const editor = view.navigation.editor
-            compare(editor.phase, SettingsEditorModel.Loading)
-            compare(editor.busy, true)
-            compare(editor.dirty, false)
-            compare(optionsModel.settingsWritesForTest(), 0)
-            if (data.state === "loading") {
-                clickDoneControl(view, true)
-                compare(doneCalls, 1)
-                compare(editor.busy, true) // Navigation did not cancel/finish the read.
-                compare(optionsModel.settingsWritesForTest(), 0)
-                verify(optionsModel.settleControlledSettingsForTest())
-                compare(editor.fresh, true)
-            } else {
-                verify(optionsModel.settleControlledSettingsForTest())
-                compare(editor.fresh, true)
-                editor.entry("dbcache").editText("512")
-                publishSettingsDomain()
-                compare(editor.entry("dbcache").text, "512")
-                compare(editor.dirty, true)
-                compare(editor.canSave, true)
-                if (data.state === "dirty") {
-                    clickDoneControl(view, true)
-                    publishSettingsDomain()
-                    compare(doneCalls, 0)
-                    compare(editor.hasClosePrompt, true)
-                    compare(optionsModel.settingsWritesForTest(), 0)
-                    editor.closePrompt.answer(TextEditClosePrompt.KeepEditing)
-                    publishSettingsDomain()
-                    compare(editor.hasClosePrompt, false)
-                    compare(editor.entry("dbcache").text, "512")
-                    compare(editor.dirty, true)
-                    compare(view.navigation.pending, false)
-                } else {
-                    editor.save()
-                    compare(findChild(view, "settingsDoneButton").enabled, false) // Busy ingress, before Domain.
-                    publishSettingsDomain() // Hold the original Core review.
-                    compare(editor.phase, SettingsEditorModel.Checking)
-                    clickDoneControl(view, false)
-                    compare(doneCalls, 0)
-                    compare(editor.busy, true)
-                    compare(optionsModel.settingsWritesForTest(), 0)
-                    verify(optionsModel.settleControlledSettingsForTest())
-                    compare(editor.saveResult.persisted, true)
-                    compare(editor.saveResult.outcomeKnown, true)
-                    compare(optionsModel.settingsWritesForTest(), 1)
-                    compare(editor.entry("dbcache").committedText, "512")
-                }
-            }
-        } finally {
-            verify(optionsModel.endControlledSettingsForTest())
-        }
-    }
-
     function test_displayUnitCommandKeepsCanonicalAmount_data() {
         return [{tag: "BTC", unit: 0}, {tag: "mBTC", unit: 1}, {tag: "bits", unit: 2}, {tag: "sat", unit: 3}]
     }
@@ -301,21 +223,17 @@ TestCase {
         compare(picker.currentValue, 3 - data.unit)
         compare(amount.satoshi, 123456789)
     }
-    function test_developerCacheUsesTheSharedTypedBatch() {
+    function test_developerCacheUpdatesOptionsModel() {
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
         verify(view !== null)
-        view.selectSection("about"); readyEditor(view)
+        view.selectSection("about")
         const row = findChild(view, "aboutDeveloperRow")
         verify(row !== null); row.clicked()
         tryVerify(() => findChild(view, "settingsDeveloper") !== null)
         const input = findChild(view, "developerDbcacheField")
         verify(input !== null)
-        input.text = "1636"; input.textEdited()
-        tryCompare(view.navigation.editor.entry("dbcache"), "text", "1636")
-        tryCompare(view.navigation.editor, "inputPending", false)
-        compare(optionsModel.settingsWritesForTest(), 0)
-        saveSettings(view)
-        compare(view.navigation.editor.entry("dbcache").nextStartText, "1636")
+        input.text = "1636"; input.textEdited(); input.editingFinished()
+        compare(optionsModel.dbcacheSizeMiB, 1636)
         compare(optionsModel.settingsWritesForTest(), 1)
     }
 
@@ -346,15 +264,14 @@ TestCase {
         verify(view !== null)
         optionsModel.settingsReady = data.ready
         optionsModel.settingsPending = data.pending
-        const editableSections = ["external-signer", "display", "window-behavior", "storage", "connection"]
+        const editableSections = ["external-signer", "display", "window-behavior", "storage", "connection", "mempool"]
         for (const section of editableSections) {
             view.selectSection(section)
             compare(view.pageContainer.currentItem.enabled, false, section)
         }
-        for (const section of ["wallet", "network-traffic", "mempool", "rpc-console", "debug-log", "about"]) {
+        for (const section of ["wallet", "network-traffic", "rpc-console", "debug-log", "about"]) {
             view.selectSection(section)
             compare(view.pageContainer.currentItem.enabled, true, section)
-            if (section === "mempool") compare(findChild(view, "maxmempoolSettingInput").enabled, false)
         }
         view.selectSection("wallet")
         const walletStack = findChild(view, "walletSettingsStack")
@@ -374,37 +291,30 @@ TestCase {
 
     function test_pendingSavePreservesPushedProxyDraft() {
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem, {wallet: testWalletModel})
-        view.selectSection("connection"); readyEditor(view)
+        view.selectSection("connection")
+        const proxyRow = findChild(view, "proxySettingsRow")
+        verify(proxyRow !== null); proxyRow.clicked()
+        tryVerify(() => findChild(view, "proxySettingsPage") !== null)
         const page = view.pageContainer.currentItem
-        const input = findChild(page, "proxySettingInput")
-        settingsWindow.requestActivate(); tryCompare(settingsWindow, "active", true)
-        input.forceActiveFocus(); tryCompare(input, "activeFocus", true)
-        input.selectAll(); keyClick(Qt.Key_Backspace)
+        const toggle = findChild(page, "proxyEnableSwitch")
+        const input = findChild(page, "proxyAddressInput")
+        toggle.checked = true; toggle.toggled()
         const address = "10.0.0.1:9050"
-        for (let i = 0; i < address.length; ++i) keyClick(address.charAt(i))
-        tryCompare(view.navigation.editor.entry("proxy"), "text", address)
-        tryCompare(view.navigation.editor, "dirty", true)
-        view.selectSection("display"); tryCompare(view.navigation.editor, "hasClosePrompt", true)
-        compare(view.selectedSectionId, "connection")
-        findChild(findChild(view, "settingsCloseQuestion").contentItem, "settingsCloseKeep").clicked(); tryCompare(view.navigation.editor, "hasClosePrompt", false)
+        input.text = address; input.textEdited()
+        compare(page.draftProxyAddress, address)
+        compare(page.proxyDraftDirty, true)
         optionsModel.settingsPending = true
         tryCompare(page, "enabled", false)
-        compare(view.navigation.editor.entry("proxy").text, address)
-        compare(findChild(view, "settingsSaveBatchButton").enabled, false)
-        optionsModel.settingsPending = false; tryCompare(page, "enabled", true)
+        compare(page.draftProxyAddress, address)
+        optionsModel.settingsPending = false
+        tryCompare(page, "enabled", true)
         compare(view.pageContainer.currentItem, page)
-        compare(view.navigation.editor.entry("proxy").text, address)
-        saveSettings(view)
-        compare(view.navigation.editor.entry("proxy").nextStartText, address)
+        compare(page.draftProxyAddress, address)
+        findChild(page, "proxySettingsSaveButton").clicked()
+        tryVerify(() => view.pageContainer.currentItem !== page)
+        compare(optionsModel.proxyEnabled, true)
+        compare(optionsModel.proxyAddress, address)
         compare(optionsModel.settingsWritesForTest(), 1)
-        view.selectSection("wallet")
-        const walletStack = findChild(view, "walletSettingsStack")
-        verify(walletStack !== null); walletStack.openPassword(false)
-        tryCompare(walletStack, "depth", 2)
-        compare(walletStack.currentItem.enabled, true)
-        view.selectSection("connection")
-        compare(view.pageContainer.currentItem, page)
-        compare(view.navigation.editor.entry("proxy").text, address)
     }
 
     function finishSignerDiscovery() {
@@ -423,8 +333,8 @@ TestCase {
     function test_pendingSavePreservesEditorFocus(data) {
         settingsWindow.requestActivate()
         tryCompare(settingsWindow, "active", true)
+        wait(0)
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        readyEditor(view)
         const editor = findChild(view, data.control)
         editor.forceActiveFocus(data.reason)
         tryCompare(editor, "activeFocus", true)
@@ -453,7 +363,6 @@ TestCase {
         finishSignerDiscovery()
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
         view.selectSection("external-signer")
-        readyEditor(view)
         const page = view.pageContainer.currentItem
         const section = signerSection(page)
         const input = findChild(page, "externalSignerPathInput")
@@ -474,10 +383,6 @@ TestCase {
         compare(check.text, "Check device")
         tryCompare(check, "enabled", true)
         clickSettingsControl(check, true)
-        tryVerify(() => view.navigation.editor.saveResult.persisted)
-        tryVerify(() => view.navigation.editor.saveResult.outcomeKnown)
-        compare(optionsModel.settingsWritesForTest(), 1)
-        compare(view.navigation.editor.entry("signer").committedText, successor)
         tryVerify(() => walletController.signers.pending)
         compare(section.deviceReady, false)
         compare(signerValue(page, "Command"), "Checking…")
@@ -488,36 +393,12 @@ TestCase {
         compare(check.text, "Check device")
     }
 
-    function test_pendingSignerInputCannotRefreshTheEffectiveDevice() {
-        const executable = walletController.signerExecutableForTest()
-        walletController.setSignerFixtureForTest(executable, "00000001", "Original device", "")
-        finishSignerDiscovery()
-        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        view.selectSection("external-signer"); readyEditor(view); finishSignerDiscovery()
-        const page = view.pageContainer.currentItem
-        const input = findChild(page, "externalSignerPathInput")
-        const check = findChild(page, "externalSignerCheckDeviceButton")
-        const scans = walletController.signerEnumerationCalls
-        input.text = executable + " --pending-edit"; input.textEdited()
-        verify(view.navigation.editor.inputPending)
-        compare(check.enabled, false)
-        check.clicked()
-        tryCompare(view.navigation.editor, "inputPending", false)
-        finishSignerDiscovery()
-        compare(signerSection(page).status, SignerDiscoveryModel.NotChecked)
-        compare(walletController.signerEnumerationCalls, scans)
-        compare(walletController.signerConfigurationWrites, 0)
-        compare(walletController.signers.effectivePath, executable)
-        compare(optionsModel.settingsWritesForTest(), 0)
-    }
-
     function test_invalidSignerValidationAndFailedSaveDoNotRescan() {
         const executable = walletController.signerExecutableForTest()
         walletController.setSignerFixtureForTest(executable, "00000001", "Old device", "")
         finishSignerDiscovery()
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
         view.selectSection("external-signer")
-        readyEditor(view)
         const page = view.pageContainer.currentItem
         const section = signerSection(page)
         const input = findChild(page, "externalSignerPathInput")
@@ -525,22 +406,11 @@ TestCase {
         finishSignerDiscovery()
         const initialScans = walletController.signerEnumerationCalls
         input.text = "/missing/signer/hwi"; input.textEdited()
-        tryCompare(view.navigation.editor, "inputPending", false)
         tryVerify(() => section.pathError.indexOf("does not exist") >= 0 || check.enabled)
         if (check.enabled) { check.clicked(); finishSignerDiscovery() }
         tryVerify(() => section.pathError.indexOf("does not exist") >= 0)
         // The error is shown under the field it concerns.
         compare(findChild(page, "externalSignerPathInput").parent !== null, true)
-        compare(walletController.signers.effectivePath, executable)
-        compare(walletController.signerEnumerationCalls, initialScans)
-        input.text = executable + " --different"; input.textEdited()
-        optionsModel.rejectSettingsForTest("Save failed.")
-        tryCompare(view.navigation.editor.entry("signer"), "text", executable + " --different")
-        tryCompare(view.navigation.editor, "inputPending", false)
-        tryCompare(check, "enabled", true)
-        check.clicked(); tryCompare(view.navigation.editor, "error", "Save failed."); finishSignerDiscovery()
-        tryCompare(section, "pathError", "Save failed.")
-        compare(section.saving, false)
         compare(walletController.signers.effectivePath, executable)
         compare(walletController.signerEnumerationCalls, initialScans)
     }
@@ -550,7 +420,7 @@ TestCase {
         walletController.setSignerFixtureForTest(executable, "00000001", "CLI device", "", true)
         finishSignerDiscovery()
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        view.selectSection("external-signer"); readyEditor(view); finishSignerDiscovery()
+        view.selectSection("external-signer"); finishSignerDiscovery()
         const page = view.pageContainer.currentItem
         const section = signerSection(page)
         compare(findChild(page, "externalSignerPathRow").enabled, false)
@@ -570,7 +440,7 @@ TestCase {
         walletController.setSignerFixtureForTest(executable, "00000001", "Device", "")
         finishSignerDiscovery()
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        view.selectSection("external-signer"); readyEditor(view); finishSignerDiscovery()
+        view.selectSection("external-signer"); finishSignerDiscovery()
         const page = view.pageContainer.currentItem
         verify(signerSection(page).deviceReady)
         const scans = walletController.signerEnumerationCalls
@@ -590,7 +460,7 @@ TestCase {
         const executable = walletController.signerExecutableForTest()
         walletController.setSignerFixtureForTest(executable, "00000001", "Device", "'" + executable + "' error: Unlock using promptpin and sendpin.")
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        view.selectSection("external-signer"); readyEditor(view); finishSignerDiscovery()
+        view.selectSection("external-signer"); finishSignerDiscovery()
         const page = view.pageContainer.currentItem
         const section = signerSection(page)
         compare(section.status, SignerDiscoveryModel.DeviceNotReady)
@@ -1631,142 +1501,70 @@ TestCase {
 
     function test_mempoolPageUsesStandardFormRows() {
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        verify(view !== null); view.selectSection("mempool"); readyEditor(view)
+        verify(view !== null); view.selectSection("mempool")
         const transactions = findChild(view, "mempoolTransactionsRow")
         const memory = findChild(view, "mempoolMemoryUsedRow")
-        const limit = findChild(view, "effectiveSetting_maxmempool")
-        verify(transactions !== null); verify(memory !== null); verify(limit !== null)
+        const limit = findChild(view, "mempoolSizeLimitRow")
+        const input = findChild(view, "mempoolSizeLimitInput")
+        verify(transactions !== null); verify(memory !== null); verify(limit !== null); verify(input !== null)
         compare(transactions.titleTextStyle.font.pixelSize, Theme.text.description.font.pixelSize)
         compare(transactions.valueTextStyle.font.pixelSize, Theme.text.description.font.pixelSize)
         compare(memory.valueTextStyle.font.pixelSize, Theme.text.description.font.pixelSize)
         compare(limit.titleTextStyle.font.pixelSize, Theme.text.description.font.pixelSize)
-        editSetting(view, "maxmempool", "512")
-        compare(optionsModel.settingsWritesForTest(), 0)
-        saveSettings(view)
-        compare(view.navigation.editor.entry("maxmempool").nextStartText, "512")
-        editSetting(view, "maxmempool", "0")
-        tryCompare(view.navigation.editor, "canSave", true)
-        compare(view.navigation.editor.entry("maxmempool").error, "")
+        input.text = "512"; input.textEdited(); input.editingFinished()
+        compare(optionsModel.maxMempoolSizeMB, 512)
+        input.text = "0"; input.textEdited(); input.editingFinished()
         // Core's documented zero value means no memory limit.
-        saveSettings(view); compare(view.navigation.editor.entry("maxmempool").nextStartText, "0")
-        editSetting(view, "maxmempool", "0x")
-        compare(view.navigation.editor.canSave, false)
-        verify(view.navigation.editor.entry("maxmempool").error.length > 0)
+        compare(optionsModel.maxMempoolSizeMB, 0)
+        compare(optionsModel.mempoolError, "")
+        input.text = "0x"; input.textEdited(); input.editingFinished()
+        verify(optionsModel.mempoolError.length > 0)
         compare(optionsModel.settingsWritesForTest(), 2)
     }
 
     function test_mempoolPollingAndRestartNoticeFollowVisibility() {
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
         verify(view !== null); compare(nodeModel.mempoolInfoPollingActive, false)
-        view.selectSection("mempool"); readyEditor(view)
+        view.selectSection("mempool")
         const page = findChild(view, "mempoolSettingsPage")
-        const notice = findChild(view, "settingsRestartNotice")
+        const notice = findChild(view, "mempoolRestartNotice")
         verify(page !== null); verify(notice !== null)
-        tryCompare(nodeModel, "mempoolInfoPollingActive", true); compare(notice.visible, false)
-        editSetting(view, "maxmempool", "512"); saveSettings(view)
-        tryCompare(notice, "visible", true)
+        tryCompare(nodeModel, "mempoolInfoPollingActive", true); compare(notice.shown, false)
+        optionsModel.mempoolSettingsDirty = true
+        tryCompare(notice, "shown", true)
         view.selectSection("display"); tryCompare(nodeModel, "mempoolInfoPollingActive", false)
         compare(findChild(view, "mempoolSettingsPage"), page)
-        compare(notice.visible, true) // Required restart is global, not tab-local.
         view.selectSection("mempool"); tryCompare(nodeModel, "mempoolInfoPollingActive", true)
         view.visible = false; tryCompare(nodeModel, "mempoolInfoPollingActive", false)
         view.visible = true; tryCompare(nodeModel, "mempoolInfoPollingActive", true)
         view.destroy(); wait(0); compare(nodeModel.mempoolInfoPollingActive, false)
     }
 
-    function test_doneAsksBeforeDiscardingAProxyDraft() {
-        // Done leaves Settings; an unsaved proxy edit asks first and Keep
-        // editing preserves it. (The onboarding proxy page's close is
-        // covered by tst_onboarding_datadir's dirty proxy exit test.)
-        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        verify(view !== null); view.selectSection("connection"); readyEditor(view)
-        let doneCalls = 0
-        view.doneClicked.connect(() => { doneCalls += 1 })
-        const input = findChild(view, "proxySettingInput")
-        editSetting(view, "proxy", "10.0.0.1:9050")
-        tryCompare(view.navigation.editor, "dirty", true)
-        clickDoneControl(view, true)
-        tryCompare(view.navigation.editor, "hasClosePrompt", true)
-        compare(doneCalls, 0)
-        compare(view.selectedSectionId, "connection")
-        findChild(findChild(view, "settingsCloseQuestion").contentItem, "settingsCloseKeep").clicked(); tryCompare(view.navigation.editor, "hasClosePrompt", false)
-        compare(doneCalls, 0)
-        compare(input.text, "10.0.0.1:9050")
-        compare(view.navigation.editor.entry("proxy").text, "10.0.0.1:9050")
-        compare(optionsModel.settingsWritesForTest(), 0)
-    }
-
     function test_connectionProxyPageUsesRedesignedFormAndDraftCommit() {
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        verify(view !== null); view.selectSection("connection"); readyEditor(view)
-        const page = findChild(view, "connectionSettingsPage")
-        const row = findChild(page, "effectiveSetting_proxy")
-        const input = findChild(page, "proxySettingInput")
-        const save = findChild(view, "settingsSaveBatchButton")
-        verify(page !== null); verify(row !== null); verify(input !== null); verify(save !== null)
-        compare(row.titleTextStyle.font.pixelSize, Theme.text.description.font.pixelSize)
+        verify(view !== null); view.selectSection("connection")
+        const proxyRow = findChild(view, "proxySettingsRow")
+        verify(proxyRow !== null); proxyRow.clicked()
+        tryVerify(() => findChild(view, "proxySettingsPage") !== null)
+        const page = findChild(view, "proxySettingsPage")
+        const toggle = findChild(page, "proxyEnableSwitch")
+        const input = findChild(page, "proxyAddressInput")
+        const save = findChild(page, "proxySettingsSaveButton")
+        verify(toggle !== null); verify(input !== null); verify(save !== null)
         compare(save.enabled, false)
-        editSetting(view, "proxy", "10.0.0.1:9050")
-        tryCompare(view.navigation.editor, "canSave", true)
+        toggle.checked = true; toggle.toggled()
+        input.text = "10.0.0.1:9050"; input.textEdited()
+        compare(save.enabled, true)
         compare(optionsModel.settingsWritesForTest(), 0)
-        view.selectSection("display"); tryCompare(view.navigation.editor, "hasClosePrompt", true)
-        compare(view.selectedSectionId, "connection")
-        findChild(findChild(view, "settingsCloseQuestion").contentItem, "settingsCloseKeep").clicked(); tryCompare(view.navigation.editor, "hasClosePrompt", false)
+        // Re-selecting Connection in sidebar keeps the unsaved proxy draft (#1065).
+        view.sidebar.sectionActivated("connection")
+        compare(view.pageContainer.currentItem, page)
         compare(input.text, "10.0.0.1:9050")
-        saveSettings(view)
-        compare(view.navigation.editor.entry("proxy").nextStartText, "10.0.0.1:9050")
+        save.clicked()
+        tryVerify(() => view.pageContainer.currentItem !== page)
+        compare(optionsModel.proxyEnabled, true)
+        compare(optionsModel.proxyAddress, "10.0.0.1:9050")
         compare(optionsModel.settingsWritesForTest(), 1)
-    }
-
-    function test_settingsBatchActionsFollowEditableSectionsAndHighlightOnlySave() {
-        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem, {wallet: testWalletModel})
-        verify(view !== null); readyEditor(view)
-        const bar = findChild(view, "settingsEditorBar")
-        const actions = findChild(view, "settingsBatchActions")
-        const save = findChild(view, "settingsSaveBatchButton")
-        const discard = findChild(view, "settingsDiscardBatchButton")
-        const refresh = findChild(view, "settingsRefreshBatchButton")
-        const sidebarSurface = findChild(view, "settingsSidebarSurface")
-        verify(bar !== null); verify(actions !== null); verify(save !== null); verify(discard !== null); verify(refresh !== null); verify(sidebarSurface !== null)
-
-        // Wallet, Display and top-level About do not edit the settings batch
-        // and keep the full detail height for the page container.
-        for (const section of ["wallet", "display", "about"]) {
-            view.selectSection(section)
-            tryCompare(view, "selectedSectionId", section)
-            compare(actions.visible, false)
-            compare(bar.visible, false)
-            tryCompare(view.pageContainer, "height", view.height)
-        }
-
-        // Editable batch sections show the bar under the form, not under the sidebar,
-        // sized to its own content rather than splitting the detail height in half.
-        for (const section of ["storage", "connection", "mempool", "external-signer"]) {
-            view.selectSection(section)
-            tryCompare(view, "selectedSectionId", section)
-            compare(actions.visible, true)
-            compare(bar.visible, true)
-            tryVerify(function() { return save.mapToItem(view, 0, 0).x >= sidebarSurface.width })
-            tryVerify(function() { return bar.height > 0 && bar.height < view.pageContainer.height / 4 })
-        }
-
-        // Save settings is the only orange-highlighted action.
-        verify(Qt.colorEqual(save.backgroundColor, Theme.color.accent))
-        verify(!Qt.colorEqual(discard.backgroundColor, Theme.color.accent))
-        verify(!Qt.colorEqual(refresh.backgroundColor, Theme.color.accent))
-        editSetting(view, "proxy", "10.0.0.1:9050")
-        tryCompare(save, "enabled", true)
-        discard.clicked()
-        tryCompare(view.navigation.editor, "dirty", false)
-
-        // Developer options under About edits the settings batch too.
-        view.selectSection("about")
-        tryCompare(view, "selectedSectionId", "about")
-        compare(actions.visible, false)
-        const devRow = findChild(view, "aboutDeveloperRow")
-        verify(devRow !== null); devRow.clicked()
-        tryCompare(view.pageContainer, "depth", 2)
-        compare(actions.visible, true)
     }
 
     function test_settingsViewCanInstantiateEveryVisibleTopLevelDestination() {

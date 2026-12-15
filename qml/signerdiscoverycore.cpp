@@ -92,30 +92,37 @@ Callbacks PublicCallbacks(interfaces::Node& node, ArgsManager& args)
         } catch (...) {
             return Failure(Error::Unavailable, Text("The saved signer configuration could not be read. No setting was changed."), current);
         }
-        // Share the app writer reservation through runtime transfer/readback.
-        // A newer settings batch cannot be followed by this older transfer.
         const auto snapshot = effectivesettings::Read(args);
         if (!snapshot.ready || !snapshot.persistence_available)
             return Failure(Error::Persistence, snapshot.error.isEmpty() ? Text("The saved settings are unavailable or disabled.") : snapshot.error, current);
-        bool configuration_changed{false};
-        Configuration applied_configuration;
-        const auto persistence = QmlCoreSettings::PersistTransaction(args, {QStringLiteral("signer")}, [&] {
-            if (configuration().id != current.id) {
-                configuration_changed = true;
-                return false;
+        if (persisted_command != command) {
+            bool configuration_changed{false};
+            QString write_error;
+            const bool saved = QmlCoreSettings::WriteRwSettings(args, {QStringLiteral("signer")}, [&] {
+                if (configuration().id != current.id) {
+                    configuration_changed = true;
+                    return false;
+                }
+                return QmlCoreSettings::WriteCoreSettingOverride(args, QStringLiteral("signer"), value);
+            }, &write_error);
+            if (!saved) {
+                return Failure(configuration_changed ? Error::ConfigurationChanged : Error::Persistence, write_error, current);
             }
-            return QmlCoreSettings::WriteCoreSettingOverride(args, QStringLiteral("signer"), value);
-        }, [&] {
-            node.forceSetting("signer", value);
-            applied_configuration = configuration();
-        }, persisted_command == command);
-        if (persistence.completed) return {applied_configuration, {}, Error::None, {}, true, true};
-        auto result = Failure(configuration_changed ? Error::ConfigurationChanged : Error::Persistence, persistence.error, current);
-        result.persisted = persistence.persisted;
-        if (persistence.persisted) {
-            result.message = Text("The signer setting was saved, but its runtime update could not be confirmed. Refresh the effective configuration before retrying.") + QLatin1Char(' ') + persistence.error;
-            result.configuration_known = false;
         }
+        QString runtime_error;
+        try {
+            node.forceSetting("signer", value);
+            return {configuration(), {}, Error::None, {}, true, true};
+        } catch (const std::exception& error) {
+            runtime_error = QString::fromUtf8(error.what()).left(4096);
+        } catch (...) {
+            runtime_error = Text("Unable to apply the signer setting.");
+        }
+        auto result = Failure(Error::Persistence,
+            Text("The signer setting was saved, but its runtime update could not be confirmed. Refresh the effective configuration before retrying.") + QLatin1Char(' ') + runtime_error,
+            current);
+        result.persisted = true;
+        result.configuration_known = false;
         try {
             result.configuration = configuration();
             result.configuration_known = true;

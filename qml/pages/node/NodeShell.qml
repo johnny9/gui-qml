@@ -22,9 +22,7 @@ PageStack {
     property bool pendingSettingsOpen: false
     property string pendingSettingsSection: ""
     readonly property SettingsView settingsView: nodeSettings.item as SettingsView
-    readonly property bool modalNavigationBlocked: settingsView !== null && settingsView.visible
-        && (settingsView.navigation.pending
-            || (settingsView.navigation.editor !== null && settingsView.navigation.editor.hasClosePrompt))
+    readonly property bool modalNavigationBlocked: false
     initialItem: nodePage
 
     onStoppingChanged: if (root.stopping) root.pendingSettingsOpen = false

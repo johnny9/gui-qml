@@ -899,48 +899,31 @@ bool Session::setListen(bool listen)
     return ValuesChanged(changeListen(listen));
 }
 
-PersistenceResult PersistTransaction(ArgsManager& args, const QStringList& keys,
-                     const std::function<bool()>& mutation, const std::function<void()>& after_save, bool skip_unchanged)
+bool WriteRwSettings(ArgsManager& args, const QStringList& keys,
+                     const std::function<bool()>& mutation, QString* error)
 {
-    // This lock is independent of cs_args: ArgsManager methods acquire that
-    // non-recursive lock internally. Backend writers remain free to update
-    // unrelated settings while GUI commands are serialized here.
+    // Independent of cs_args (acquired non-recursively by ArgsManager methods).
+    // Serializes GUI settings writers (SettingsModel, SignerDiscoveryModel, onboarding).
     static std::mutex writer_mutex;
     const std::lock_guard lock{writer_mutex};
-    using Saved = std::map<std::string, std::optional<common::SettingsValue>>;
-    auto read = [&] {
-        Saved values;
-        args.LockSettings([&](common::Settings& settings) {
-            for (const auto& key : keys) {
-                const std::string name{key.toStdString()};
-                const auto it = settings.rw_settings.find(name);
-                values.emplace(name, it == settings.rw_settings.end()
-                    ? std::nullopt : std::make_optional(it->second));
-            }
-        });
-        return values;
-    };
-    PersistenceResult result;
-    const Saved before = read();
+    std::map<std::string, std::optional<common::SettingsValue>> before;
+    args.LockSettings([&](common::Settings& settings) {
+        for (const auto& key : keys) {
+            const std::string name{key.toStdString()};
+            const auto it = settings.rw_settings.find(name);
+            before.emplace(name, it == settings.rw_settings.end()
+                ? std::nullopt : std::make_optional(it->second));
+        }
+    });
     QString failure;
-    Saved attempted;
     try {
-        const bool accepted = mutation();
-        attempted = read();
-        if (!accepted) {
+        if (!mutation()) {
             failure = QCoreApplication::translate("SettingsModel", "This setting cannot be changed.");
         } else {
             std::vector<std::string> errors;
-            bool unchanged = before.size() == attempted.size();
-            for (const auto& [key, value] : before) {
-                const auto& other = attempted.at(key);
-                unchanged &= bool(value) == bool(other) && (!value || value->write() == other->write());
-            }
-            if ((skip_unchanged && unchanged) || args.WriteSettingsFile(&errors)) {
-                result.persisted = true;
-                if (after_save) after_save();
-                result.completed = true;
-                return result;
+            if (args.WriteSettingsFile(&errors)) {
+                if (error) error->clear();
+                return true;
             }
             for (const auto& message : errors) {
                 if (!failure.isEmpty()) failure += QLatin1Char('\n');
@@ -952,34 +935,15 @@ PersistenceResult PersistTransaction(ArgsManager& args, const QStringList& keys,
     } catch (...) {
         failure = QCoreApplication::translate("SettingsModel", "Unable to save settings.");
     }
-    if (result.persisted) {
-        result.error = failure.isEmpty() ? QCoreApplication::translate("SettingsModel", "The settings were saved, but runtime application could not be confirmed.") : failure.left(4096);
-        return result;
-    }
-    if (attempted.empty()) attempted = read();
     args.LockSettings([&](common::Settings& settings) {
         for (const auto& [key, old_value] : before) {
-            const auto current = settings.rw_settings.find(key);
-            const auto& written = attempted.at(key);
-            const bool still_ours = written
-                ? current != settings.rw_settings.end() && current->second.write() == written->write()
-                : current == settings.rw_settings.end();
-            if (!still_ours) continue;
             if (old_value) settings.rw_settings[key] = *old_value;
             else settings.rw_settings.erase(key);
         }
     });
     if (failure.isEmpty()) failure = QCoreApplication::translate("SettingsModel", "Unable to save settings.");
-    result.error = failure.left(4096);
-    return result;
-}
-
-bool PersistSettings(ArgsManager& args, const QStringList& keys,
-                     const std::function<bool()>& mutation, QString* error)
-{
-    const auto result = PersistTransaction(args, keys, mutation);
-    if (error) *error = result.error;
-    return result.completed;
+    if (error) *error = failure.left(4096);
+    return false;
 }
 
 bool Session::writeToArgs(ArgsManager& args, const QString& name) const

@@ -21,15 +21,6 @@ Page {
     // that stack when the wallet section is re-selected.
     signal walletSettingsResetRequested()
 
-    //! The settings editor and the navigation guard for its unsaved edits.
-    readonly property SettingsNavigationController navigation: SettingsNavigationController {
-        objectName: "settingsNavigationController"
-        source: ApplicationModels.optionsModel
-        onNavigate: function(section, done, reload) {
-            if (done) root.doneClicked()
-            else root.showSection(section, reload)
-        }
-    }
     property bool showDoneButton: true
     // The active wallet's settings stack is shown in walletSettingsHost when
     // the shell provides one; otherwise the wallet section shows the
@@ -53,11 +44,6 @@ Page {
     readonly property bool compact: splitView.isCompact
     readonly property SettingsSidebar sidebar: splitView.primaryItem ? splitView.primaryItem.sidebar : null // qmllint disable missing-property
     readonly property SettingsPageContainer pageContainer: splitView.detailItem ? splitView.detailItem.pageContainer : null // qmllint disable missing-property
-    readonly property bool sectionUsesSettingsEditor: root.selectedSectionId === "storage"
-        || root.selectedSectionId === "connection"
-        || root.selectedSectionId === "mempool"
-        || root.selectedSectionId === "external-signer"
-        || (root.selectedSectionId === "about" && root.pageContainer !== null && root.pageContainer.depth > 1)
     readonly property var groupTitles: ({
         "wallet": qsTr("Wallet"),
         "general": qsTr("General"),
@@ -162,10 +148,6 @@ Page {
         return ""
     }
 
-    // Navigation that may leave unsaved settings edits asks first.
-    function selectSection(sectionId, forceReload) { root.navigation.request(sectionId, false) }
-
-    // Shows a section without asking; callers have already resolved edits.
     function applySection(sectionId, forceReload) {
         if (!root.pageContainer) return
         const resolvedId = root.sectionIsVisible(sectionId) ? sectionId : root.firstVisibleSectionId()
@@ -189,12 +171,16 @@ Page {
         root.showSectionPage(sectionId, forceReload)
     }
 
+    function selectSection(sectionId, forceReload) {
+        root.showSectionPage(sectionId, forceReload)
+    }
+
     function ensureVisibleSelection() {
         if (!root.sectionIsVisible(root.selectedSectionId)) root.applySection(root.firstVisibleSectionId())
     }
 
     function openWalletSettings() {
-        root.navigation.request("wallet", false)
+        root.showSectionPage("wallet")
     }
 
     background: null
@@ -273,13 +259,15 @@ Page {
                         // Re-selecting the current section from the sidebar
                         // returns to its root; pushed sub-pages such as the
                         // address list otherwise survive tab round trips.
+                        // Keep an open sub-page that holds an unsaved draft (#1065).
                         if (sectionId === root.selectedSectionId) {
-                            root.pageContainer.resetSection(sectionId)
-                            if (sectionId === "wallet") root.walletSettingsResetRequested()
-                            root.showSectionPage(sectionId)
-                            return
+                            const activeItem = root.pageContainer ? root.pageContainer.currentItem : null
+                            if (!activeItem || activeItem.hasUnsavedDraft !== true) {
+                                root.pageContainer.resetSection(sectionId)
+                                if (sectionId === "wallet") root.walletSettingsResetRequested()
+                            }
                         }
-                        root.navigation.request(sectionId, false)
+                        root.showSectionPage(sectionId)
                     }
                 }
 
@@ -287,10 +275,9 @@ Page {
                     objectName: "settingsDoneButton"
                     visible: root.showDoneButton
                     text: qsTr("Done")
-                    enabled: root.navigation.doneEnabled
                     Layout.alignment: Qt.AlignHCenter
                     Layout.bottomMargin: Theme.space.xl
-                    onClicked: root.navigation.request("", true)
+                    onClicked: root.doneClicked()
                 }
             }
         }
@@ -305,7 +292,7 @@ Page {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 disabledSectionIds: root.optionsEditable ? []
-                    : ["external-signer", "display", "window-behavior", "storage", "connection"]
+                    : ["external-signer", "display", "window-behavior", "storage", "connection", "mempool"]
                 showRootBackButton: splitView.isCompact
                 onRootBackRequested: splitView.showPrimary()
             }
@@ -322,21 +309,6 @@ Page {
                     : ApplicationModels.optionsModel.settingsPending ? qsTr("Saving settings…") : "")
                 color: ApplicationModels.optionsModel.settingsError ? Theme.color.dangerText : Theme.color.neutral7
                 textStyle: Theme.text.caption
-            }
-
-            SettingsEditorBar {
-                id: settingsEditorBar
-                objectName: "settingsEditorBar"
-                editor: root.navigation.editor
-                visible: settingsEditorBar.hasVisibleContent
-                Layout.fillWidth: true
-                Layout.fillHeight: false
-                Layout.leftMargin: Theme.space.xxl
-                Layout.rightMargin: Theme.space.xxl
-                Layout.topMargin: settingsEditorBar.hasVisibleContent ? Theme.space.s : 0
-                Layout.bottomMargin: settingsEditorBar.hasVisibleContent ? Theme.space.l : 0
-                enabled: root.optionsEditable
-                showActions: root.sectionUsesSettingsEditor
             }
         }
     }
@@ -379,7 +351,7 @@ Page {
 
     Component {
         id: externalSignerPage
-        SettingsPages.ExternalSignerSettingsPage { editor: root.navigation.editor }
+        SettingsPages.ExternalSignerSettingsPage {}
     }
 
     Component {
@@ -394,23 +366,22 @@ Page {
 
     Component {
         id: storagePage
-        SettingsPages.EffectiveSettingsPage { editor: root.navigation.editor; settingsEditable: root.optionsEditable; section: "storage" }
+        SettingsPages.StorageSettingsPage { settingsModel: ApplicationModels.optionsModel }
     }
 
     Component {
         id: connectionPage
-        SettingsPages.EffectiveSettingsPage { editor: root.navigation.editor; settingsEditable: root.optionsEditable; section: "connection" }
+        SettingsPages.ConnectionSettingsPage { settingsModel: ApplicationModels.optionsModel }
     }
 
     Component {
         id: networkTrafficPage
-
         SettingsPages.NetworkTrafficSettingsPage {}
     }
 
     Component {
         id: mempoolPage
-        SettingsPages.EffectiveSettingsPage { editor: root.navigation.editor; settingsEditable: root.optionsEditable; section: "mempool" }
+        SettingsPages.MempoolSettingsPage {}
     }
 
     Component {
@@ -425,12 +396,11 @@ Page {
 
     Component {
         id: debugLogPage
-
         SettingsPages.SettingsDebugLogView {}
     }
 
     Component {
         id: aboutPage
-        SettingsPages.AboutSettingsPage { editor: root.navigation.editor }
+        SettingsPages.AboutSettingsPage {}
     }
 }

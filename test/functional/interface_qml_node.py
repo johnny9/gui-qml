@@ -46,8 +46,7 @@ def open_settings(gui, section):
 def open_connection_settings(gui):
     open_settings(gui, "connection")
     gui.wait_for_page("connectionSettingsPage")
-    gui.wait_for_property("settingsView", "navigation.editor.fresh", True, timeout_ms=30000)
-    gui.wait_for_property("settingsView", "navigation.editor.busy", False, timeout_ms=30000)
+    gui.wait_for_property("proxySettingsRow", "visible", True, timeout_ms=30000)
 
 
 def node_smoke(harness, checkpoint):
@@ -68,40 +67,24 @@ def node_smoke(harness, checkpoint):
     checkpoint("node shell started with saved geometry")
 
     open_connection_settings(gui)
+    gui.click("proxySettingsRow")
+    gui.wait_for_page("proxySettingsPage")
     expected_proxies = {"proxy": "127.0.0.1:9050", "onion": "127.0.0.1:9150"}
-    for key, value in expected_proxies.items():
-        field = key + "SettingInput"
-        gui.wait_for_property(field, "enabled", True)
-        gui.wait_for_property(field, "text", "")
-        gui.set_text(field, value)
-        gui.wait_for_property("settingsView", "navigation.editor.inputPending", False, timeout_ms=30000)
-        assert gui.get_property("effectiveSetting_" + key, "entry.error") in (None, "")
-    gui.wait_for_property("settingsSaveBatchButton", "enabled", True)
-    editor_id = gui.get_property("settingsView", "navigation.editor.editorId")
-    # lastSaveId is the token in saveResult.operationId. Only this one Save
-    # is requested, so its original receipt must have the next editor token.
-    save_token = str(int(gui.get_property("settingsView", "navigation.editor.lastSaveId")) + 1)
-    gui.click("settingsSaveBatchButton")
-    def original_proxy_saved():
-        assert gui.get_property("settingsView", "navigation.editor.editorId") == editor_id
-        observed = gui.get_property("settingsView", "navigation.editor.lastSaveId")
-        if observed != save_token:
-            assert int(observed) < int(save_token), "Another save replaced the original settings receipt"
-            return False
-        if gui.get_property("settingsView", "navigation.editor.busy"):
-            return False
-        assert gui.get_property("settingsView", "navigation.editor.lastSavePresent")
-        assert gui.get_property("settingsView", "navigation.editor.lastSaveKnown")
-        assert gui.get_property("settingsView", "navigation.editor.lastSavePersisted")
-        assert gui.get_property("settingsView", "navigation.editor.error") in (None, "")
-        assert gui.get_property("settingsView", "navigation.editor.lastSaveId") == save_token
-        return True
-    wait_until(original_proxy_saved, "the original proxy settings batch Save receipt")
-    actual_values = gui.get_property("settingsActualSaveResult", "text").splitlines()
-    saved = json.loads(Path(harness.gui_settings_path).read_text(encoding="utf8"))
-    for key, value in expected_proxies.items():
-        assert f"{key} = {value}" in actual_values, actual_values
-        assert saved[key] == value, saved
+    gui.wait_for_property("proxyEnableSwitch", "enabled", True)
+    gui.click("proxyEnableSwitch")
+    gui.wait_for_property("proxyAddressInput", "enabled", True)
+    gui.set_text("proxyAddressInput", expected_proxies["proxy"])
+    gui.wait_for_property("torEnableSwitch", "enabled", True)
+    gui.click("torEnableSwitch")
+    gui.wait_for_property("torAddressInput", "enabled", True)
+    gui.set_text("torAddressInput", expected_proxies["onion"])
+    gui.wait_for_property("proxySettingsSaveButton", "enabled", True)
+    gui.click("proxySettingsSaveButton")
+    gui.wait_for_page("connectionSettingsPage")
+    def proxies_saved():
+        saved = json.loads(Path(harness.gui_settings_path).read_text(encoding="utf8"))
+        return all(saved.get(k) == v for k, v in expected_proxies.items())
+    wait_until(proxies_saved, "proxy settings written to settings.json")
     checkpoint("proxy settings saved")
 
     open_settings(gui, "window-behavior")
@@ -167,9 +150,12 @@ def node_smoke(harness, checkpoint):
     gui.wait_for_property("showTrayIconSwitch", "checked", False)
     gui.wait_for_property("minimizeOnCloseSwitch", "checked", True)
     open_connection_settings(gui)
-    for key, value in expected_proxies.items():
-        gui.wait_for_property(key + "SettingInput", "text", value)
-        gui.wait_for_property("effectiveSetting_" + key, "entry.effectiveText", value)
+    gui.click("proxySettingsRow")
+    gui.wait_for_page("proxySettingsPage")
+    gui.wait_for_property("proxyEnableSwitch", "checked", True)
+    gui.wait_for_property("proxyAddressInput", "text", expected_proxies["proxy"])
+    gui.wait_for_property("torEnableSwitch", "checked", True)
+    gui.wait_for_property("torAddressInput", "text", expected_proxies["onion"])
     networks = {network["name"]: network for network in rpc_call(harness.gui_rpc_port, "getnetworkinfo")["networks"]}
     assert networks["ipv4"]["proxy"] == expected_proxies["proxy"], networks
     assert networks["ipv6"]["proxy"] == expected_proxies["proxy"], networks

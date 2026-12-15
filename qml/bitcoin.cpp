@@ -74,7 +74,6 @@
 #include <qml/models/feebumpcontroller.h>
 #include <qml/models/walletbackupcontroller.h>
 #include <qml/models/walletpasswordcontroller.h>
-#include <qml/models/settingsnavigationcontroller.h>
 #include <qml/models/senddraftinterface.h>
 #include <qml/models/sendoperation.h>
 #include <qml/models/transactionreviewcontroller.h>
@@ -483,15 +482,8 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterUncreatableType<RuntimePromptModel>("org.bitcoincore.qt",1,0,"RuntimePromptModel","Owned by the node prompt");
     qmlRegisterUncreatableMetaObject(nodelifecycle::staticMetaObject,"org.bitcoincore.qt",1,0,"NodeLifecycle","Lifecycle phase");
     qmlRegisterAnonymousType<NativeListModel>("org.bitcoincore.qt", 1);
-    qmlRegisterUncreatableMetaObject(SettingsSaveResult::staticMetaObject,"org.bitcoincore.qt",1,0,"SettingsSaveResult","Retained settings outcome");
-    qRegisterMetaType<SettingsSaveResult>();
-    qmlRegisterUncreatableType<SettingsEditorModel>("org.bitcoincore.qt",1,0,"SettingsEditorModel","Owned by the settings form");
-    qmlRegisterUncreatableType<SettingsEditorFactoryInterface>("org.bitcoincore.qt",1,0,"SettingsEditorFactoryInterface","The options");
-    qmlRegisterType<SettingsNavigationController>("org.bitcoincore.qt",1,0,"SettingsNavigationController");
-    qmlRegisterUncreatableType<SettingsEntryModel>("org.bitcoincore.qt",1,0,"SettingsEntryModel","Owned by a settings editor");
     qmlRegisterUncreatableType<CoreSettingsModel>("org.bitcoincore.qt",1,0,"CoreSettingsModel","Owned by settings");
     qmlRegisterType<CoreProxyDraft>("org.bitcoincore.qt",1,0,"CoreProxyDraft");
-    qmlRegisterType<SettingsTransactionLinks>("org.bitcoincore.qt", 1, 0, "SettingsTransactionLinks");
     qmlRegisterUncreatableType<FlowDetailsModel>("org.bitcoincore.qt", 1, 0, "FlowDetailsModel", "Owned by a transaction review");
     qmlRegisterUncreatableType<DebugLogModel>("org.bitcoincore.qt", 1, 0, "DebugLogModel", "");
     qmlRegisterUncreatableType<RpcConsoleModel>("org.bitcoincore.qt", 1, 0, "RpcConsoleModel", "");
@@ -1688,17 +1680,12 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         }
 #endif
 
-        SettingsModel options_model(*node, executor, gArgs, ui_post, &ui_services,
+        SettingsModel options_model(*node, executor, gArgs, ui_post,
                                     execution::Queue::Priority);
         shutdown_coordinator.addStopHook([&] { options_model.close(); });
         shutdown_coordinator.addBeforeInterruptParticipant(&options_model, &SettingsModel::shutdownFinished,
                                             [&] { options_model.beginShutdown(); });
 #ifdef ENABLE_WALLET
-        if (wallet_controller) {
-            QObject::connect(wallet_controller->creation(), &WalletCreationController::signersChanged, &options_model,
-                [&options_model, creation = wallet_controller->creation()] { options_model.setSignerDiscoveryModel(creation->signers()); });
-            options_model.setSignerDiscoveryModel(wallet_controller->creation()->signers());
-        }
         if (wallet_list_model) {
             wallet_list_model->setDisplayUnit(options_model.displayUnit());
             QObject::connect(&options_model, &SettingsModel::displayUnitChanged,

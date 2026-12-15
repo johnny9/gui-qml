@@ -242,10 +242,6 @@ private Q_SLOTS:
         discovery->editPath("this-signer-executable-does-not-exist"); QVERIFY(discovery->apply());
         QTRY_VERIFY(!discovery->saving()); QCOMPARE(discovery->editError().code, SignerDiscoveryError::InvalidPath);
         QCOMPARE(discovery->effectivePath(), fixture.command()); QCOMPARE(fixture.calls(), 3);
-        auto* legacy = qmltest::Model<SettingsModel>(m_app, "optionsModel"); QVERIFY(legacy);
-        legacy->setExternalSignerPath("another-missing-signer-executable");
-        QTRY_VERIFY(!legacy->settingsPending()); QVERIFY(!legacy->settingsError().isEmpty());
-        QCOMPARE(legacy->externalSignerPath(), discovery->effectivePath()); QCOMPARE(fixture.calls(), 3);
     }
     void heldSignerProcessAllowsSoftwareSelectionAndConfigurationChanges()
     {
@@ -279,11 +275,11 @@ private Q_SLOTS:
         auto* first = qmltest::CreateWallet(m_app, "picker-first"); QVERIFY(first);
         auto* second = qmltest::CreateWallet(m_app, "picker-second"); QVERIFY(second);
         auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller); QVERIFY(controller->selectWallet(first));
-        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel"); QVERIFY(options);
+        auto* discovery = controller->creation()->signers(); QVERIFY(discovery); QTRY_VERIFY(discovery->configurationKnown());
         SignerProcessFixture fixture; fixture.set(true, "00000001", {});
         bool released{false}; const auto cleanup = qScopeGuard([&] { if (!released && QFileInfo::exists(fixture.entered)) fixture.release(); });
-        options->setExternalSignerPath(fixture.command()); QTRY_VERIFY(!options->settingsPending()); QVERIFY(options->settingsError().isEmpty());
-        controller->creation()->refreshSigners(); QTRY_VERIFY(QFileInfo::exists(fixture.entered)); QVERIFY(SignerPending(controller->creation()));
+        discovery->editPath(fixture.command()); QVERIFY(discovery->apply());
+        QTRY_VERIFY(QFileInfo::exists(fixture.entered)); QVERIFY(SignerPending(controller->creation()));
         auto* wallet_list = qmltest::Model<WalletListModel>(m_app, "walletListModel"); QVERIFY(wallet_list);
         wallet_list->refresh(); QTRY_VERIFY(!wallet_list->updatePending()); QVERIFY(wallet_list->fresh());
         QVERIFY(qmltest::Click(m_app, "walletBadge")); QVERIFY(qmltest::WaitForVisible(m_app, "walletSelectPopup"));
