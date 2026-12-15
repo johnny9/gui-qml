@@ -118,15 +118,14 @@ struct ShareOperation::Work : std::enable_shared_from_this<Work> {
             { std::lock_guard lock{self->cell->mutex}; self->cell->phase = requestshare::Phase::Preparing; }
             self->cell->notify();
             const auto payload = source.payload;
-            const auto submitted = requestshare::Submit(scope,
+            const auto submitted = requestshare::Submit(scope.work,
                 [render = self->services.render, payload] { return render(payload); },
                 [self, scope, source = std::move(source)](QImage image) mutable {
                     if (image.isNull() || image.width() <= 1 || image.width() != image.height() || image.width() > 736) {
                         self->fail(requestshare::Error::QrEncoding); return;
                     }
                     self->prepared(std::move(source), std::move(image), std::move(scope));
-                }, [self](std::exception_ptr) { self->fail(requestshare::Error::QrEncoding); },
-                execution::Queue::Utility);
+                }, [self](std::exception_ptr) { self->fail(requestshare::Error::QrEncoding); });
             if (!submitted) self->fail(requestshare::Error::Rejected);
         });
         if (!submitted) fail(requestshare::Error::Rejected);
@@ -147,8 +146,8 @@ ShareOperation::ShareOperation(requestshare::Kind kind, int64_t request_id, requ
     work->expected = std::move(expected);
     const auto scope = requestshare::WorkScope(work->services, /*retain=*/true);
     if (!scope) { work->fail(requestshare::Error::Rejected); return; }
-    const auto submitted = requestshare::Submit(scope, [] { return true; },
-        [work, scope](bool) { work->begin(scope); }, [work](std::exception_ptr) { work->fail(requestshare::Error::Rejected); }, execution::Queue::Utility);
+    const auto submitted = requestshare::Submit(scope.work, [] { return true; },
+        [work, scope](bool) { work->begin(scope); }, [work](std::exception_ptr) { work->fail(requestshare::Error::Rejected); });
     if (!submitted) work->fail(requestshare::Error::Rejected);
 }
 ShareOperation::~ShareOperation() { cancel(); }
@@ -236,12 +235,12 @@ void RequestSharingModel::refresh()
         if (!cache->source.opening || cache->source.request_id != id || cache->source.record_revision == 0) { cache->source.error = requestshare::Error::Changed; finish(cache); return; }
         if (cache->source.payload.isEmpty()) { cache->source.error = requestshare::Error::Missing; finish(cache); return; }
         if (cache->source.payload.size() > 16'384) { cache->source.error = requestshare::Error::Oversize; finish(cache); return; }
-        const auto submitted = requestshare::Submit(scope, [render, payload = cache->source.payload] { return render ? render(payload) : QImage{}; },
+        const auto submitted = requestshare::Submit(scope.work, [render, payload = cache->source.payload] { return render ? render(payload) : QImage{}; },
             [cache, finish](QImage image) {
                 if (image.isNull() || image.width() <= 1 || image.width() != image.height() || image.width() > 736) cache->qr_error = requestshare::Error::QrEncoding;
                 else cache->image = std::move(image);
                 finish(cache);
-            }, [cache, finish](std::exception_ptr) { cache->qr_error = requestshare::Error::QrEncoding; finish(cache); }, execution::Queue::Utility);
+            }, [cache, finish](std::exception_ptr) { cache->qr_error = requestshare::Error::QrEncoding; finish(cache); });
         if (!submitted) { cache->qr_error = requestshare::Error::Rejected; finish(cache); }
     });
     if (!submitted) { auto cache = std::make_shared<Cache>(); cache->source.error = requestshare::Error::Rejected; finish(cache); }

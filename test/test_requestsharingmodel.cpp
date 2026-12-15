@@ -26,9 +26,9 @@ struct Fixture {
     void toHeldWrite(RequestImageExportOperation& operation)
     {
         QVERIFY(operation.choose(QUrl::fromLocalFile("/controlled/request.png")));
-        while (ports.execution.step(Queue::Utility)) {}
-        QVERIFY(ports.execution.step(Queue::Core));
-        while (ports.execution.step(Queue::Utility)) {}
+        while (ports.execution.step(Queue::Utility, execution::UtilityWorker::Control)) {}
+        QVERIFY(ports.execution.step(ports.file_io));
+        while (ports.execution.step(Queue::Utility, execution::UtilityWorker::Control)) {}
         QCOMPARE(operation.phase(), RequestImageExportOperation::Writing); QCOMPARE(ports.file_writes, 0);
     }
 };
@@ -320,7 +320,7 @@ private Q_SLOTS:
         services.hold = [] { return std::make_shared<int>(); };
         const auto read = requestshare::WorkScope(services, /*retain=*/false);
         services.read = [read](int64_t id, auto done) {
-            return requestshare::Submit(read, [id] {
+            return requestshare::Submit(read.work, [id] {
                 requestshare::Source source;
                 source.request_id = id;
                 source.record_revision = 1;
@@ -328,7 +328,7 @@ private Q_SLOTS:
                 source.payload = "bitcoin:original";
                 source.current = [] { return true; };
                 return source;
-            }, std::move(done), {}, Queue::Utility);
+            }, std::move(done), {});
         };
         services.render = [](const QString&) { QImage image{21, 21, QImage::Format_RGB32}; image.fill(Qt::black); return image; };
         auto files = std::make_shared<requestimageexport::Services>();

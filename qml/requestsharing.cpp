@@ -19,18 +19,25 @@ requestshare::Scope requestshare::WorkScope(const Services& services, bool retai
     const auto hold_guard = retain && services.hold ? services.hold() : nullptr;
     if (retain && !hold_guard) return {};
     if (services.utility) {
-        return [queue = services.utility, hold_guard](std::shared_ptr<execution::Task> task, execution::Queue) {
+        Post post = [queue = services.utility, hold_guard](std::shared_ptr<execution::Task> task) {
             const bool accepted = queue->post([task = std::move(task), hold_guard] {
                 task->execute();
                 task->deliver();
             });
             return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
+        return {post, post};
     }
     if (!services.submit) return {};
-    return [submit = services.submit, hold_guard](std::shared_ptr<execution::Task> task, execution::Queue queue_kind) {
-        return submit(std::move(task), queue_kind);
+    Post work = [submit = services.submit, hold_guard](std::shared_ptr<execution::Task> task) {
+        return submit(std::move(task));
     };
+    Post file_io = services.submit_file_io
+        ? Post{[submit = services.submit_file_io, hold_guard](std::shared_ptr<execution::Task> task) {
+              return submit(std::move(task));
+          }}
+        : work;
+    return {std::move(work), std::move(file_io)};
 }
 
 bool requestshare::View::active(uint64_t expected, std::optional<uint64_t> input_revision) const

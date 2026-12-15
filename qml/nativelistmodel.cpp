@@ -239,12 +239,12 @@ NativeRowHandle NativeListModel::rowHandle(const QModelIndex& index) const {
 NativeRowHandle NativeListModel::rowForKey(const QString& key) const { if (!m_view) return {}; const auto found = m_view->slots.find(key); return found == m_view->slots.end() ? NativeRowHandle{} : found->second.row; }
 int NativeListModel::indexForKey(const QString& key) const { if (!m_view) return -1; const auto found = m_view->slots.find(key); return found == m_view->slots.end() ? -1 : m_view->order.indexOf(const_cast<View::Slot*>(&found->second)); }
 std::vector<NativeRowHandle> NativeListModel::Rows(const NativeVersionHandle& version) { std::vector<NativeRowHandle> rows; if (version) { rows.reserve(Size(version->root)); Collect(version->root, rows); } return rows; }
-void NativeListModel::setRead(Read read, execution::Queue queue_kind) { m_queue = queue_kind; Q_ASSERT(!m_query); Q_ASSERT(m_input); m_read = std::move(read); }
-execution::SnapshotQuery<NativeListModel::PlanHandle>::Post NativeListModel::postNative(execution::Queue queue_kind) const
+void NativeListModel::setRead(Read read) { m_read_on_utility = false; Q_ASSERT(!m_query); Q_ASSERT(m_input); m_read = std::move(read); }
+void NativeListModel::setUtilityRead(Read read) { m_read_on_utility = true; Q_ASSERT(!m_query); Q_ASSERT(m_input); m_read = std::move(read); }
+execution::SnapshotQuery<NativeListModel::PlanHandle>::Post NativeListModel::postTo(const std::shared_ptr<execution::SerialQueue>& worker) const
 {
-    const bool on_utility = queue_kind == execution::Queue::Utility;
-    auto worker = on_utility ? m_queues.utility : m_queues.core;
-    return [worker = std::move(worker), utility = m_queues.utility, on_utility](std::shared_ptr<execution::Task> packet) {
+    const bool on_utility = worker == m_queues.utility;
+    return [worker, utility = m_queues.utility, on_utility](std::shared_ptr<execution::Task> packet) {
         const bool accepted = worker->post([utility, on_utility, packet = std::move(packet)] {
             packet->execute();
             const auto deliver = [packet] { packet->deliver(); };
@@ -265,7 +265,8 @@ void NativeListModel::refreshNative()
             auto rows = read(); auto plan = queues.deleteOffGui<Plan>([&] { auto value = std::make_unique<Plan>(); value->Build(base, std::move(rows), epoch); return value; });
             if (!plan) throw std::runtime_error("Native list view is unavailable");
             return PlanHandle{std::move(plan)};
-        }, [guard, post = m_post] { post([guard] { if (guard) guard->publishQuery(); }); }, postNative(m_queue));
+        }, [guard, post = m_post] { post([guard] { if (guard) guard->publishQuery(); }); },
+           postTo(m_read_on_utility ? m_queues.utility : m_queues.core));
     }
     m_pending = true; m_query->request(); Q_EMIT stateChanged();
 }
@@ -305,11 +306,14 @@ void NativeListModel::rebase(PlanHandle target)
         });
     }); *weak = command; m_rebase = command;
     const auto base = m_version;
-    if (!startCommand(*command, [queues = m_queues, base, target = std::move(target)] {
-        auto plan = queues.deleteOffGui<Plan>([&] { auto value = std::make_unique<Plan>(); value->Build(base, target->target, target->epoch); return value; });
-        if (!plan) throw std::runtime_error("Native list view is unavailable");
-        return PlanHandle{std::move(plan)};
-    }, execution::Queue::Utility)) { m_pending = false; setError(tr("The view could not be updated. Try again.")); }
+    auto submit = postTo(m_queues.utility);
+    if (!command->startWith([&](auto done, auto failed) {
+        return submit(execution::MakeTask([queues = m_queues, base, target = std::move(target)] {
+            auto plan = queues.deleteOffGui<Plan>([&] { auto value = std::make_unique<Plan>(); value->Build(base, target->target, target->epoch); return value; });
+            if (!plan) throw std::runtime_error("Native list view is unavailable");
+            return PlanHandle{std::move(plan)};
+        }, std::move(done), std::move(failed)));
+    })) { m_pending = false; setError(tr("The view could not be updated. Try again.")); }
 }
 void NativeListModel::applyTurn(quint64 generation)
 {

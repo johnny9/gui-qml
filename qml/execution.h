@@ -16,7 +16,7 @@
 
 namespace execution {
 enum class Rejection { None, Closed, Transport, Capacity, Invalid };
-// Physical Executor routing lanes:
+// Physical Executor routing queues:
 // - Node: dedicated node thread (node, chain, startup, peer/banlist, settings).
 // - Core: elastic blocking pool (per-wallet and pre-session wallet strands).
 // - Priority: dedicated control thread (urgent interrupts, shutdown, settings).

@@ -72,11 +72,12 @@ Q_SIGNALS:
     void snapshotReady();
 protected:
     void configureServices(guithread::Post post, Queues queues = {});
-    void setRead(Read read, execution::Queue queue_kind = execution::Queue::Core);
+    void setRead(Read read);
+    void setUtilityRead(Read read);
     template <typename Value, typename Work>
-    execution::SubmitResult startCommand(execution::AsyncCommand<Value>& command, Work work, execution::Queue queue_kind = execution::Queue::Core) const
+    execution::SubmitResult startCommand(execution::AsyncCommand<Value>& command, Work work) const
     {
-        auto submit = postNative(queue_kind);
+        auto submit = postTo(m_queues.core);
         return command.startWith([&](auto done, auto failed) {
             return submit(execution::MakeTask(std::move(work), std::move(done), std::move(failed)));
         });
@@ -91,7 +92,7 @@ private:
     struct View;
     struct Plan;
     using PlanHandle = std::shared_ptr<const Plan>;
-    execution::SnapshotQuery<PlanHandle>::Post postNative(execution::Queue queue_kind) const;
+    execution::SnapshotQuery<PlanHandle>::Post postTo(const std::shared_ptr<execution::SerialQueue>& worker) const;
     void publishQuery();
     void acceptPlan(PlanHandle plan);
     bool stagePlan(PlanHandle plan);
@@ -109,7 +110,7 @@ private:
     Queues m_queues;
     std::shared_ptr<QObject> m_bridge;
     Read m_read;
-    execution::Queue m_queue{execution::Queue::Core};
+    bool m_read_on_utility{false};
     QString m_error;
     quint64 m_generation{0};
     size_t m_step{0};

@@ -2,6 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/signerdiscovery.h>
+#include <qml/executor.h>
+#include <qml/outcomequeue.h>
 #include <QCoreApplication>
 #include <QRegularExpression>
 #include <QSet>
@@ -32,9 +34,11 @@ Result Discover(const Callbacks& callbacks)
     catch (...) { return Failure(Error::Backend, Text("The signer check failed with an unknown error."), config); }
 }
 Reader::Drain::~Drain() { if (notify) notify(); }
-Reader::Reader(Submit submit, std::function<Result()> read, std::function<void()> notify,
-    std::function<void()> drained)
-    : m_submit(std::move(submit)),
+Reader::Reader(std::shared_ptr<execution::SerialQueue> worker,
+               std::shared_ptr<execution::OutcomeQueue> outcomes,
+               std::function<Result()> read, std::function<void()> notify,
+               std::function<void()> drained)
+    : m_worker(std::move(worker)), m_outcomes(std::move(outcomes)),
       m_read(std::move(read)), m_notify(std::move(notify)),
       m_drain(std::make_shared<Drain>(std::move(drained))) {}
 execution::SubmitResult Reader::request(quint64 revision)
@@ -57,8 +61,8 @@ execution::SubmitResult Reader::wake()
         drain = m_drain;
     }
     const auto self = shared_from_this();
-    const auto result = m_submit(execution::MakeTask([self, drain] { self->consume(); }, [drain] {},
-        [self, drain](std::exception_ptr) { self->rejected(); }), execution::Queue::Utility);
+    const auto result = m_outcomes->postUtility(execution::MakeTask([self, drain] { self->consume(); }, [drain] {},
+        [self, drain](std::exception_ptr) { self->rejected(); }));
     if (!result) rejected();
     return result;
 }
@@ -104,10 +108,9 @@ void Reader::consume()
         }
         drain = m_drain;
     }
-    const auto submitted = m_submit(execution::MakeTask([self, drain] { return self->m_read(); },
+    const auto submitted = m_outcomes->post(*m_worker, execution::MakeTask([self, drain] { return self->m_read(); },
         [self, drain, desired](Result result) { self->complete(desired, std::move(result)); },
-        [self, drain, desired](std::exception_ptr) { self->complete(desired, Failure(Error::Backend, Text("The signer check failed."))); }),
-        execution::Queue::Core);
+        [self, drain, desired](std::exception_ptr) { self->complete(desired, Failure(Error::Backend, Text("The signer check failed."))); }));
     if (!submitted) { m_active.reset(); m_active_flag = false; m_completed = desired; publish({desired, m_source, Phase::Failed, Failure(Error::Rejected, Text("The signer program could not start. Try again.")), false, false}); }
 }
 void Reader::complete(quint64 revision, Result result)

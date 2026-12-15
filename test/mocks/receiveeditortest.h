@@ -20,6 +20,7 @@ struct ReceiveEditorCallbacks {
     using Values = requestedit::Editor::Values;
     using Error = walletrequests::Error;
     ManualScheduler execution;
+    execution::SerialQueue file_io{execution.executor().makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO)};
     const std::shared_ptr<execution::OutcomeQueue> outcomes{std::make_shared<execution::OutcomeQueue>(
         std::make_shared<execution::SerialQueue>(execution.executor().makeQueue(execution::Queue::Utility)))};
     ManualScheduler editor_work;
@@ -172,7 +173,8 @@ struct ReceiveEditorCallbacks {
     {
         requestshare::Services ports;
         ports.post = [this](auto turn) { gui.push_back(std::move(turn)); };
-        ports.submit = [this](auto task, auto queue_kind) { return outcomes->post(queue_kind == execution::Queue::Core ? execution.core : execution.outcomes, std::move(task)); };
+        ports.submit = [this](auto task) { return outcomes->post(execution.outcomes, std::move(task)); };
+        ports.submit_file_io = [this](auto task) { return outcomes->post(file_io, std::move(task)); };
         ports.hold = [] { return std::make_shared<int>(); };
         ports.read = [this](int64_t id, auto done) {
             auto task = execution::MakeTask([this, id] {
@@ -219,7 +221,8 @@ struct ReceiveEditorCallbacks {
     void drain() { for (size_t turns{0}; turns < 1000; ++turns) { drainWorkers(); if (gui.empty()) return; publish(); } }
     void domain()
     {
-        while (execution.step(execution::Queue::Utility) || editor_work.step(execution::Queue::Utility)) {}
+        while (execution.step(execution::Queue::Utility, execution::UtilityWorker::Control) ||
+               editor_work.step(execution::Queue::Utility, execution::UtilityWorker::Control)) {}
         publish();
     }
     bool quiescent() { return execution.quiescent() && editor_work.quiescent(); }

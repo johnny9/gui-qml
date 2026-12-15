@@ -88,7 +88,7 @@ void PeerListProxyModel::setSourceModel(QAbstractItemModel* source) {
     m_input = queues().deleteOffGui<Input>([] { return std::make_unique<Input>(); });
     m_details = queues().deleteOffGui<DetailCache>([] { return std::make_unique<DetailCache>(); });
     if (!m_input || !m_details) throw std::runtime_error("Peer list capacity unavailable");
-    setRead([input = m_input] {
+    setUtilityRead([input = m_input] {
         NativeVersionHandle version; int role; bool ascending; QString search; QStringList directions, connections, networks, transports;
         { std::lock_guard lock{input->mutex}; version=input->source; role=input->role; ascending=input->ascending; search=input->search.trimmed();
           directions=input->directions; connections=input->connections; networks=input->networks; transports=input->transports; }
@@ -129,7 +129,7 @@ void PeerListProxyModel::setSourceModel(QAbstractItemModel* source) {
             if (!result) result=compare(a.nodeid,b.nodeid);
             return ascending ? result < 0 : result > 0;
         }); return rows;
-    }, execution::Queue::Utility);
+    });
     QAbstractProxyModel::setSourceModel(source);
     connect(peer, &NativeListModel::snapshotReady, this, &PeerListProxyModel::refreshSnapshot);
     refreshSnapshot();

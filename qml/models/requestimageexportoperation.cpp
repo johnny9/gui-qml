@@ -74,11 +74,11 @@ struct RequestImageExportOperation::Work : std::enable_shared_from_this<Work> {
         finish(RequestImageExportError::Cancelled); return true;
     }
     template<typename Effect, typename Done>
-    bool step(Scope scope, execution::Queue queue_kind, Effect effect, Done done, bool mutation = false)
+    bool stepOn(Scope scope, const requestshare::Post& target, Effect effect, Done done, bool mutation = false)
     {
-        if (!scope) { finish(RequestImageExportError::Rejected); return false; }
+        if (!scope || !target) { finish(RequestImageExportError::Rejected); return false; }
         const auto self = shared_from_this();
-        const auto submitted = requestshare::Submit(scope, std::move(effect),
+        const auto submitted = requestshare::Submit(target, std::move(effect),
             [self, scope, done = std::move(done)](auto result) mutable { done(std::move(result), std::move(scope)); },
             [self, scope, mutation](std::exception_ptr failure) {
                 // A thrown native writer can have installed a file. Only an
@@ -87,9 +87,21 @@ struct RequestImageExportOperation::Work : std::enable_shared_from_this<Work> {
                 catch (const execution::NotStarted&) { self->finish(RequestImageExportError::Rejected); return; }
                 catch (...) { }
                 self->finish(mutation ? RequestImageExportError::Unknown : RequestImageExportError::Rejected, requestshare::Error::None, false, mutation);
-            }, queue_kind);
+            });
         if (!submitted) { finish(RequestImageExportError::Rejected); return false; }
         return true;
+    }
+    template<typename Effect, typename Done>
+    bool stepWork(Scope scope, Effect effect, Done done)
+    {
+        const auto target = scope.work;
+        return stepOn(std::move(scope), target, std::move(effect), std::move(done));
+    }
+    template<typename Effect, typename Done>
+    bool stepFileIo(Scope scope, Effect effect, Done done, bool mutation = false)
+    {
+        const auto target = scope.file_io;
+        return stepOn(std::move(scope), target, std::move(effect), std::move(done), mutation);
     }
     void begin(Scope scope)
     {
@@ -121,7 +133,7 @@ struct RequestImageExportOperation::Work : std::enable_shared_from_this<Work> {
                 self->cell->result.requestId = QString::number(source.request_id);
                     }
             self->notice();
-            self->step(std::move(scope), execution::Queue::Utility,
+            self->stepWork(std::move(scope),
                 [render = self->services.render, payload = std::move(source.payload)] { return render(payload); },
                 [self](QImage image, Scope work_scope) {
                     if (self->stopped()) return;
@@ -141,7 +153,7 @@ struct RequestImageExportOperation::Work : std::enable_shared_from_this<Work> {
         if (stopped()) return;
         policy = backup::Advance(policy, backup::Event::Start).snapshot;
         const auto self = shared_from_this();
-        step(std::move(scope), execution::Queue::Core,
+        stepFileIo(std::move(scope),
             [inspect = services.files->inspect, destination = std::move(destination)] { return inspect(destination); },
             [self](backup::Proposal proposal, Scope work_scope) {
                 if (self->stopped()) return;
@@ -170,7 +182,7 @@ struct RequestImageExportOperation::Work : std::enable_shared_from_this<Work> {
         { std::lock_guard lock{cell->mutex}; cell->phase = Writing; share_request = cell->share_request; }
         notice();
         const auto self = shared_from_this();
-        step(std::move(scope), execution::Queue::Core,
+        stepFileIo(std::move(scope),
             [writer = services.files->write, target = policy.target, approved = policy.destination_approved, pixels = image, share_request] {
                 return writer(target, approved, pixels, share_request);
             }, [self, share_request](backup::WriteResult result, Scope) {
@@ -200,7 +212,7 @@ RequestImageExportOperation::RequestImageExportOperation(int64_t id, requestshar
     m_cell->notify = [observer, post] { post([observer] { if (observer) Q_EMIT observer->changed(); }); };
     auto scope = requestshare::WorkScope(m_work->services, /*retain=*/true);
     const auto work = m_work;
-    if (scope) work->step(scope, execution::Queue::Utility, [] { return true; }, [work](bool, Scope work_scope) { work->begin(std::move(work_scope)); });
+    if (scope) work->stepWork(scope, [] { return true; }, [work](bool, Scope work_scope) { work->begin(std::move(work_scope)); });
     else work->finish(RequestImageExportError::Rejected);
 }
 RequestImageExportOperation::~RequestImageExportOperation() { cancel(); }
@@ -241,7 +253,7 @@ bool RequestImageExportOperation::choose(const QUrl& destination)
     }
     auto scope = requestshare::WorkScope(m_work->services, /*retain=*/true);
     const auto work = m_work;
-    const bool started = work->step(scope, execution::Queue::Utility, [destination] { return destination; },
+    const bool started = work->stepWork(scope, [destination] { return destination; },
         [work](QUrl target, Scope work_scope) { work->inspect(std::move(target), std::move(work_scope)); });
     Q_EMIT changed(); return started;
 }
@@ -254,7 +266,7 @@ bool RequestImageExportOperation::confirm()
     }
     auto scope = requestshare::WorkScope(m_work->services, /*retain=*/true);
     const auto work = m_work;
-    const bool started = work->step(scope, execution::Queue::Utility, [] { return true; },
+    const bool started = work->stepWork(scope, [] { return true; },
         [work](bool, Scope work_scope) {
             const auto decision = backup::Advance(work->policy, backup::Event::Approve);
             if (!decision.accepted) { work->finish(RequestImageExportError::Rejected); return; }

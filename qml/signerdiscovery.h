@@ -12,6 +12,7 @@
 #include <optional>
 #include <vector>
 class ArgsManager;
+namespace execution { class OutcomeQueue; class SerialQueue; }
 namespace interfaces { class Node; }
 namespace signerdiscovery {
 enum class Phase { Idle, Scheduled, Reading, ReadingWithPendingWork, Applying, Current, Failed, Stopping, Stopped };
@@ -72,9 +73,10 @@ struct Snapshot {
  * Every decision/shape check runs on Domain; GUI only takes updates. */
 class Reader final : public std::enable_shared_from_this<Reader> {
 public:
-    using Submit = std::function<execution::SubmitResult(std::shared_ptr<execution::Task>, execution::Queue)>;
-    Reader(Submit submit, std::function<Result()> read, std::function<void()> notify,
-        std::function<void()> drained = {});
+    Reader(std::shared_ptr<execution::SerialQueue> worker,
+           std::shared_ptr<execution::OutcomeQueue> outcomes,
+           std::function<Result()> read, std::function<void()> notify,
+           std::function<void()> drained = {});
     execution::SubmitResult request(quint64 revision);
     void expire(quint64 revision);
     void close();
@@ -85,7 +87,8 @@ private:
     void complete(quint64 revision, Result result);
     void publish(Snapshot value);
     void rejected();
-    const Submit m_submit;
+    const std::shared_ptr<execution::SerialQueue> m_worker;
+    const std::shared_ptr<execution::OutcomeQueue> m_outcomes;
     const std::function<Result()> m_read;
     const std::function<void()> m_notify;
     struct Drain { std::function<void()> notify; ~Drain(); };

@@ -73,10 +73,16 @@ struct Result {
     Error error{Error::None};
     bool accepted{false}, performed{false};
 };
-using Scope = std::function<execution::SubmitResult(std::shared_ptr<execution::Task>, execution::Queue)>;
+using Post = std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)>;
+struct Scope {
+    Post work;
+    Post file_io;
+    explicit operator bool() const { return bool(work) && bool(file_io); }
+};
 struct Services {
     guithread::Post post;
-    Scope submit;
+    Post submit;
+    Post submit_file_io;
     std::function<execution::SubmitResult(int64_t, std::function<void(Source)>)> read;
     std::function<QImage(const QString&)> render;
     // Necessary native transfer, on GUI only. Its result describes this local
@@ -89,11 +95,11 @@ struct Services {
 Scope WorkScope(const Services& services, bool retain);
 
 template <typename Work, typename Done>
-execution::SubmitResult Submit(const Scope& scope, Work work, Done done,
-                               std::function<void(std::exception_ptr)> failed, execution::Queue queue_kind)
+execution::SubmitResult Submit(const Post& target, Work work, Done done,
+                               std::function<void(std::exception_ptr)> failed)
 {
-    if (!scope) return {execution::Rejection::Closed};
-    return scope(execution::MakeTask(std::move(work), std::move(done), std::move(failed)), queue_kind);
+    if (!target) return {execution::Rejection::Closed};
+    return target(execution::MakeTask(std::move(work), std::move(done), std::move(failed)));
 }
 QString ErrorText(Error error);
 QImage RenderQr(const QString& payload);
