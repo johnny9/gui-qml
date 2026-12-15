@@ -12,7 +12,6 @@ import "../../components"
 
 Page {
     signal settingsClicked
-    signal settingsSectionRequested(string section)
     signal peersClicked
     id: root
     objectName: "nodeRunner"
@@ -31,14 +30,8 @@ Page {
                 anchors.rightMargin: 12
                 spacing: 4
 
-                NodeStatusBar {
-                    id: nodeStatusBar
-                    showStatus: false
+                NodeStatusActions {
                     Layout.alignment: Qt.AlignVCenter
-                    onRouteRequested: function(action) {
-                        root.settingsSectionRequested(action === "debugLog" ? "debug-log" : "connection")
-                    }
-                    onWarningsRequested: nodeWarnings.open()
                 }
                 IconButton {
                     objectName: "peersTabButton"
@@ -64,40 +57,10 @@ Page {
 
     Component.onCompleted: ApplicationModels.nodeModel.startNodeInitializionThread();
 
-    function openNodeDetails() {
-        nodeDetails.open()
-    }
-
-    NodeBanner {
-        anchors.top: parent.top
-        anchors.left: parent.left
-        anchors.right: parent.right
-        z: 2
-    }
-
     BlockClock {
         parentWidth: parent.width - 40
         parentHeight: parent.height
         anchors.centerIn: parent
         renderingActive: root.visible
-        showDetailsLink: true
-        onDetailsRequested: nodeDetails.open()
-        onWarningsRequested: nodeWarnings.open()
-    }
-
-    NodeWarningsPopup {
-        id: nodeWarnings
-    }
-
-    NodeDetailsPopup {
-        id: nodeDetails
-        onActionTriggered: function(action) { nodeStatusBar.trigger(action) }
-    }
-
-    NewBlockToast {
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 72
-        active: root.visible
     }
 }

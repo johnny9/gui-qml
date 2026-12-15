@@ -201,7 +201,7 @@ QtObject {
         onTriggered: root.receiveRequested()
     }
     readonly property MenuCommand information: MenuCommand {
-        text: qsTr("Node Details")
+        text: qsTr("Information")
         shortcut: qsTr("Ctrl+I")
         enabled: root.routeEnabled
         onTriggered: root.informationRequested()

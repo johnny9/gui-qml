@@ -445,14 +445,14 @@ def go_block_clock(session):
 
 def go_node_details(session):
     go_block_clock(session)
-    session.gui.click("blockClockDetailsArea")
-    session.gui.wait_for_property("nodeDetailsPopup", "opened", True)
+    session.gui.click("nodeInformationButton")
+    session.gui.wait_for_property("nodeInformationPopup", "opened", True)
 
 
 def go_node_warnings(session):
     go_block_clock(session)
-    if visible(session, "nodeStatusBarWarnings"):
-        session.gui.click("nodeStatusBarWarnings")
+    if visible(session, "nodeWarningsButton"):
+        session.gui.click("nodeWarningsButton")
     else:
         # Without a warning the button is hidden; open the list as it would.
         session.gui.invoke("nodeWarningsPopup", "open")
@@ -468,12 +468,6 @@ def leave_runtime_dialog(session):
     session.gui.answer_runtime_dialog(RUNTIME_OK)
     # The answered dialog is destroyed.
     wait_until(session, lambda: not visible(session, "nodeRuntimeDialog"), "the dialog to close", timeout=10)
-
-
-def go_pause_confirmation(session):
-    go_block_clock(session)
-    session.gui.click("nodeStatusPrimaryAction")
-    session.gui.wait_for_property("pauseNetworkConfirmation", "opened", True)
 
 
 def go_peers(session):
@@ -1450,11 +1444,9 @@ HIDDEN_GO, HIDDEN_LEAVE = display_option(flip_hide_amounts, flip_hide_amounts, "
 WALLET = [
     # Node
     Stop("block-clock", "node", "Block clock", go_block_clock, ("blockClock",)),
-    Stop("node-details", "node", "Node details", go_node_details, ("nodeDetailsPopup",), leave=closes("nodeDetailsPopup")),
+    Stop("node-details", "node", "Node information", go_node_details, ("nodeInformationPopup",), leave=closes("nodeInformationPopup")),
     Stop("node-warnings", "node", "Node warnings", go_node_warnings, ("nodeWarningsPopup",), leave=closes("nodeWarningsPopup")),
     Stop("runtime-dialog", "node", "A message from the node", go_runtime_dialog, ("nodeRuntimeDialog",), leave=leave_runtime_dialog),
-    Stop("pause-network", "node", "Pause the network", go_pause_confirmation, ("pauseNetworkConfirmation",),
-         leave=closes("pauseNetworkConfirmation")),
     Stop("peers", "node", "Peers", go_peers, ("peersList",)),
     Stop("peers-sort", "node", "Sort peers", peers_menu("peerSortButton", "peerSortMenu"), ("peerSortMenu",),
          leave=closes("peerSortMenu")),
@@ -1751,14 +1743,14 @@ def restart_node_states(session):
 
 def go_node_paused(session):
     session.rpc("setnetworkactive", [False])
-    session.gui.wait_for_property("nodeStatusBar", "status.paused", True, timeout_ms=10000)
+    session.gui.wait_for_property("blockClock", "paused", True, timeout_ms=10000)
 
 
 NODE_STATES = [
     Stop("finding-peers", "node-states", "Looking for peers, days behind", lambda s: s.gui.wait_for_page("nodeRunner"), ("blockClock",)),
-    Stop("finding-peers-details", "node-states", "Node details before syncing",
-         lambda s: (s.gui.click("blockClockDetailsArea"), s.gui.wait_for_property("nodeDetailsPopup", "opened", True)),
-         ("nodeDetailsPopup",), leave=closes("nodeDetailsPopup")),
+    Stop("finding-peers-details", "node-states", "Node information before syncing",
+         lambda s: (s.gui.click("nodeInformationButton"), s.gui.wait_for_property("nodeInformationPopup", "opened", True)),
+         ("nodeInformationPopup",), leave=closes("nodeInformationPopup")),
     Stop("paused", "node-states", "Network paused", go_node_paused, ("blockClock",)),
     Stop("pruned-storage", "node-states", "Storage on a pruned node", lambda s: (s.gui.click("nodeSettingsButton"),
          s.gui.wait_for_page("settingsView", timeout_ms=10000), s.gui.click("settingsSidebar_storage"),

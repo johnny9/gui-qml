@@ -1355,8 +1355,6 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         node_services.status_executor = &executor;
         node_services.diagnostics = &node_values;
         node_services.network_cleanup = node_values.offGuiDelete();
-        // NodeModel captures the per-network UI preferences namespace, so select it first.
-        setupChainQSettings(&app, runtime.chain.toUpper());
         NodeModel node_model{*node, backend_ready, std::move(node_services)};
         // Background services for UI objects that QML creates.
         UiServices ui_services{{ui_post,
@@ -1506,8 +1504,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 
         ChainModel chain_model{runtime.chain};
         BlockClockModel block_clock_model{block_clock_history, ui_services};
-        block_clock_model.setTipTime(node_model.blockTipTime());
-        QObject::connect(&node_model, &NodeModel::blockTipTimeChanged, &block_clock_model, &BlockClockModel::setTipTime);
+        setupChainQSettings(&app, chain_model.networkName());
 
 
 

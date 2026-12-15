@@ -44,7 +44,6 @@ WalletShellPage {
     onVerifyMessageRequested: root.openSignVerifyMessage(SignVerifyMessage.VerifyTab)
     onPsbtImportRequested: root.openPsbtImporter()
     onNodeRequested: root.openNode()
-    onNodeDetailsRequested: root.openNodeDetails()
     onActivityRequested: root.openActivity()
     onSendRequested: root.openSend()
     onReceiveRequested: root.openReceive()
@@ -137,11 +136,6 @@ WalletShellPage {
 
     function openNode() {
         blockClockTabButton.checked = true
-    }
-
-    function openNodeDetails() {
-        blockClockTabButton.checked = true
-        blockClockDetails.open()
     }
 
     // Show a wallet's Activity, as long as that wallet is still open.
@@ -294,7 +288,8 @@ WalletShellPage {
         rightItem: RowLayout {
             spacing: 5
             NetworkIndicator {
-                Layout.alignment: Qt.AlignVCenter
+                textStyle: Theme.text.caption
+                shorten: true
             }
             WalletNavigationTab {
                 id: blockClockTabButton
@@ -441,48 +436,19 @@ WalletShellPage {
 
             Item {
                 id: blockClockTab
-                NodeBanner {
-                    id: blockClockBanner
+                NodeStatusActions {
                     anchors.top: parent.top
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    z: 2
-                }
-                NodeStatusBar {
-                    id: blockClockStatusBar
-                    showStatus: false
-                    anchors.top: blockClockBanner.bottom
                     anchors.right: parent.right
                     anchors.topMargin: 16
                     anchors.rightMargin: 16
                     z: 2
-                    onRouteRequested: function(action) {
-                        root.openSettingsRoute(action === "debugLog" ? "debug-log" : "connection")
-                    }
-                    onWarningsRequested: blockClockWarnings.open()
                 }
                 BlockClock {
                     parentWidth: blockClockTab.width - 40
                     parentHeight: blockClockTab.height
                     anchors.centerIn: blockClockTab
                     showNetworkIndicator: false
-                    showDetailsLink: true
                     renderingActive: root.visible && blockClockTabButton.checked
-                    onDetailsRequested: blockClockDetails.open()
-                    onWarningsRequested: blockClockWarnings.open()
-                }
-                NodeWarningsPopup {
-                    id: blockClockWarnings
-                }
-                NodeDetailsPopup {
-                    id: blockClockDetails
-                    onActionTriggered: function(action) { blockClockStatusBar.trigger(action) }
-                }
-                NewBlockToast {
-                    anchors.horizontalCenter: blockClockTab.horizontalCenter
-                    anchors.bottom: blockClockTab.bottom
-                    anchors.bottomMargin: 72
-                    active: root.visible && blockClockTabButton.checked
                 }
             }
             PeersView {

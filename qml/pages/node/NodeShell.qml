@@ -59,11 +59,6 @@ PageStack {
     }
 
     function openNode() { root.resetToRoot() }
-    function openNodeDetails() {
-        root.resetToRoot()
-        const page = root.currentItem as NodeRunner
-        if (page !== null) page.openNodeDetails()
-    }
     function openPeers() {
         root.resetToRoot()
         ApplicationModels.peerTableModel.startAutoRefresh()
@@ -89,7 +84,6 @@ PageStack {
         id: nodePage
         NodeRunner {
             onSettingsClicked: root.settingsRequested("")
-            onSettingsSectionRequested: function(section) { root.settingsRequested(section) }
             onPeersClicked: root.peersRequested()
         }
     }
