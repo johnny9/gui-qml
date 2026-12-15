@@ -12,12 +12,16 @@ DialogPopup {
     id: root
     objectName: "backupWalletPopup"
 
+    property string walletName: ""
     property bool watchOnly: false
     property bool encrypted: false
 
     signal locationRequested()
 
-    title: qsTr("Back up or export wallet")
+    title: root.walletName.length > 0
+        //: %1 is the name of the wallet being backed up or exported.
+        ? qsTr("Back up or export %1").arg(root.walletName)
+        : qsTr("Back up or export wallet")
     implicitWidth: 520
 
     contentItem: ColumnLayout {
@@ -39,6 +43,7 @@ DialogPopup {
                 Layout.fillWidth: true
                 selected: !root.watchOnly
                 surfaceSelectionStyle: true
+                baseSurfaceColor: Theme.color.surface2
                 text: qsTr("Full backup")
                 description: qsTr("Includes private keys. Restores a wallet that can spend.")
                 onClicked: root.watchOnly = false
@@ -49,6 +54,7 @@ DialogPopup {
                 Layout.fillWidth: true
                 selected: root.watchOnly
                 surfaceSelectionStyle: true
+                baseSurfaceColor: Theme.color.surface2
                 text: qsTr("Watch-only copy")
                 //: Describes a watch-only wallet file for restoring on another Bitcoin Core node.
                 description: qsTr("No private keys. Shows balance and history, but cannot spend.")
@@ -60,7 +66,7 @@ DialogPopup {
             objectName: "backupWalletWarning"
             Layout.fillWidth: true
             text: root.watchOnly
-                ? qsTr("Anyone with this file can see your balance and every transaction.")
+                ? qsTr("This file cannot recover funds. Anyone with this file can see your balance, transaction history, address labels, and payment memos.")
                 : root.encrypted
                 ? qsTr("Anyone with this file and your password can spend your bitcoin. Keep it somewhere safe.")
                 : qsTr("Anyone with this file can spend your bitcoin. Keep it somewhere safe.")

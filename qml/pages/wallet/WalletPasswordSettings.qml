@@ -33,7 +33,9 @@ SettingsPage {
     contentSpacing: 24
 
     function clearField(field) {
-        if (!field || field.text.length === 0) return
+        if (!field) return
+        field.passwordVisible = false
+        if (field.text.length === 0) return
         field.text = Array(field.text.length + 1).join(" ")
         field.text = ""
     }

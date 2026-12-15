@@ -18,7 +18,7 @@ OnboardingView {
 
     title: ""
     heading: qsTr("Import complete")
-    subheading: qsTr("Your wallet was added successfully. We recommend running a health check to make sure that everything works as expected.")
+    subheading: qsTr("Your wallet was added successfully. Check that your balance and history match what you expect before sending bitcoin.")
     maximumContentWidth: 800
     showBackButton: false
     showCloseButton: false
@@ -51,9 +51,18 @@ OnboardingView {
             valueObjectName: "importWalletSuccessKeyScheme"
             value: root.operation.keyScheme.length > 0 ? root.operation.keyScheme : qsTr("Unknown")
             valueWrap: true
+            showDivider: recoveryPathsRow.visible
+        }
+        ValueRow {
+            id: recoveryPathsRow
+            visible: root.operation.result.recoveryPaths.length > 0
+            Layout.fillWidth: true
+            title: root.operation.result.recoveryPaths.length === 1 ? qsTr("Recovery file") : qsTr("Recovery files")
+            value: root.operation.result.recoveryPaths.join("\n")
+            valueTextStyle: Theme.text.monoDescription
+            valueWrap: true
             showDivider: false
         }
         WalletLifecycleOperationWarnings { Layout.fillWidth: true; operation: root.operation }
-        CoreText { Layout.fillWidth: true; text: root.operation.result.recoveryPaths.join("\n"); textFormat: Text.PlainText; wrapMode: Text.WordWrap }
     }
 }

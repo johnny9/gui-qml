@@ -738,11 +738,11 @@ private Q_SLOTS:
         wallet_list->listWalletDir(); QTRY_VERIFY(wallet_list->fresh()); QCOMPARE(rows(), one_open_row); QVERIFY(listed() == (std::set<std::string>{"trail2/"}));
         QVERIFY(qmltest::Click(m_app, "walletBadge")); QVERIFY(qmltest::WaitForVisible(m_app, "walletSelectPopup")); QVERIFY(qmltest::Click(m_app, "walletSelectAddWalletButton")); QVERIFY(qmltest::Click(m_app, "walletTypeRegular"));
         QVERIFY(qmltest::SetText(m_app, "createWalletPasswordInput", "trail password")); QVERIFY(qmltest::SetText(m_app, "createWalletPasswordRepeatInput", "trail password")); QVERIFY(qmltest::Click(m_app, "createWalletPasswordConfirmToggle"));
-        auto* create = qmltest::Find(m_app, "createWalletFormCreateButton"); QVERIFY(create); auto* error = qmltest::Find(m_app, "createWalletFormErrorText"); QVERIFY(error);
+        auto* create = qmltest::Find(m_app, "createWalletFormCreateButton"); QVERIFY(create); auto* name_entry = qmltest::Find(m_app, "createWalletNameEntry"); QVERIFY(name_entry);
         QVERIFY(qmltest::SetText(m_app, "createWalletNameInput", "trail3")); QTRY_VERIFY(create->property("enabled").toBool());
         for (const auto* name : {"trail3/", "trail2/"}) {
             QVERIFY(qmltest::SetText(m_app, "createWalletNameInput", name)); QTRY_VERIFY(!create->property("enabled").toBool());
-            QTRY_COMPARE(error->property("text").toString(), QStringLiteral("Use a relative wallet name without a trailing separator or parent path."));
+            QTRY_COMPARE(name_entry->property("errorText").toString(), QStringLiteral("Use a relative wallet name without a trailing separator or parent path."));
         }
         QVERIFY(!controller->walletLoadInProgress());
         QVERIFY(qmltest::Rpc(m_app, "listwalletdir").write().find("trail3") == std::string::npos); QVERIFY(listed() == (std::set<std::string>{"trail2/"}));
@@ -822,9 +822,9 @@ private Q_SLOTS:
             QTRY_VERIFY(editor->name()->text() == QString::fromUtf8(name) && !editor->pendingValidation());
             QVERIFY(editor->name()->error().contains("already exists"));
             QVERIFY(!button->property("enabled").toBool());
-            auto* error = qmltest::Find(m_app, "createWalletFormErrorText");
-            QVERIFY(error);
-            QTRY_VERIFY(error->property("text").toString().contains("already exists"));
+            auto* name_entry = qmltest::Find(m_app, "createWalletNameEntry");
+            QVERIFY(name_entry);
+            QTRY_VERIFY(name_entry->property("errorText").toString().contains("already exists"));
             // The declarative form rejects before submission. The Native
             // command must independently reject the same original name too.
             const QPointer<WalletLifecycleOperation> rejected{controller->creation()->create(WalletCreationModel::Software, QString::fromUtf8(name), {}, QStringLiteral("test wallet password"))};

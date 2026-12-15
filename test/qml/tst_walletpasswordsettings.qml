@@ -115,20 +115,33 @@ TestCase {
         compare(testWalletModel.backupWalletCalls, 0)
         findChild(popup, "backupTypeWatchOnly").clicked()
         verify(popup.watchOnly)
+        verify(findChild(popup, "backupWalletWarning").text.indexOf("cannot recover funds") >= 0)
         verify(findChild(popup, "backupWalletWarning").text.indexOf("see your balance") >= 0)
+        verify(findChild(popup, "backupWalletWarning").text.indexOf("labels") >= 0)
         compare(findChild(popup, "backupChooseLocation").text, "Save watch-only copy…")
         const dialog = findChild(page, "walletSettingsBackupDialog")
         verify(dialog.suggestedName.endsWith("-watchonly.dat"))
         compare(dialog.defaultSuffix, "dat")
-        // The dialog's choice starts the copy it was opened for.
+        // The dialog's choice starts the copy it was opened for and labels
+        // both confirmation and completion as a watch-only copy, not a backup.
+        testWalletModel.prepareBackupConfirmationTestState("/tmp/watch.dat", false)
         popup.close()
         dialog.chosen(findChild(page, "walletBackupController"), "file:///tmp/watch.dat")
         compare(testWalletModel.backupWalletCalls, 1)
         compare(testWalletModel.lastBackupKindForTest(), 1)
         compare(testWalletModel.lastBackupPath, "file:///tmp/watch.dat")
-        // Full is the other choice, and the default.
-        findChild(popup, "backupTypeFull").clicked()
+        const confirmPopup = findChild(page, "walletBackupOverwritePopup")
+        tryCompare(confirmPopup, "visible", true)
+        compare(confirmPopup.title, "Save watch-only copy?")
+        testSetup.findVisualDescendant(confirmPopup.contentItem, "walletBackupOverwriteApproveButton").clicked()
+        tryCompare(confirmPopup, "visible", false)
+        compare(action.supportingText, "Watch-only copy saved.")
+        // Reopening the backup popup resets to Full backup by default.
+        action.clicked()
+        tryCompare(popup, "opened", true)
+        compare(popup.watchOnly, false)
         verify(dialog.suggestedName.endsWith(".bak"))
+        popup.close()
         testWalletModel.resetWalletSettingsTestState()
     }
 

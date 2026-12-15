@@ -793,7 +793,8 @@ TestCase {
         compare(form.canCreate, false)
         unencryptedAcknowledgement.toggle()
         create.clicked()
-        verify(warning.message.indexOf("won't be able to set a password later") !== -1)
+        verify(warning.message.indexOf("set a password later") !== -1)
+        verify(warning.message.indexOf("fresh backup") !== -1)
         compare(warning.visibleActions[1].role, 0)
         warning.close()
         warning.visibleActions[1].triggered()
@@ -924,8 +925,12 @@ TestCase {
             compare(flow.completedWallet, testSecondWalletModel)
             compare(ready.wallet, testSecondWalletModel)
 
-            findChild(ready, "createWalletBackupViewFileButton").clicked()
-            compare(walletController.names.lastLocationWallet, testSecondWalletModel)
+            const backupController = findChild(ready, "createWalletBackupController")
+            verify(backupController !== null)
+            compare(backupController.backups, testSecondWalletModel.backups)
+            const backupDialog = findChild(ready, "createWalletBackupDialog")
+            verify(backupDialog !== null)
+            compare(backupDialog.suggestedName, testSecondWalletModel.backupFileName)
 
             let finishedWallet = null
             flow.finished.connect(function(openActivity, wallet) { if (openActivity) finishedWallet = wallet })

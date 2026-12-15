@@ -33,7 +33,9 @@ ColumnLayout {
 
     function clearSecrets() {
         passwordEntry.text = ""
+        passwordEntry.passwordVisible = false
         confirmEntry.text = ""
+        confirmEntry.passwordVisible = false
     }
     function openUnencryptedWarning() {
         unencryptedWarning.open()
@@ -53,6 +55,7 @@ ColumnLayout {
         labelSpacing: 6
         messageSpacing: 8
         fieldBackgroundColor: Theme.color.surface2
+        errorText: fields.nameError
         onTextEdited: {
             fields.nameEdited()
             fields.nameInputEdited(nameEntry.text)
@@ -69,7 +72,7 @@ ColumnLayout {
         visible: !fields.watchOnly
         Layout.fillWidth: true
         text: qsTr("SECURITY")
-        color: Theme.color.neutral6
+        color: Theme.color.neutral7
         textStyle: Theme.text.captionStrong
         horizontalAlignment: Text.AlignLeft
     }
@@ -128,7 +131,7 @@ ColumnLayout {
         objectName: "createWalletPasswordConfirmToggle"
         visible: !fields.watchOnly && encryptCheck.checked
         Layout.fillWidth: true
-        text: qsTr("I understand that if I lose or forget this password I might lose access to the bitcoin stored in this wallet.")
+        text: qsTr("I understand that if I lose or forget this password I will lose access to the bitcoin stored in this wallet.")
     }
 
     CheckBox {
@@ -136,7 +139,7 @@ ColumnLayout {
         objectName: "createWalletUnencryptedConfirmToggle"
         visible: !fields.watchOnly && !encryptCheck.checked
         Layout.fillWidth: true
-        text: qsTr("I understand this wallet will be unencrypted. Anyone with access to its file may be able to spend my bitcoin. I cannot set a password later.")
+        text: qsTr("I understand this wallet will be unencrypted. Anyone with access to its file may be able to spend my bitcoin. If I set a password later, I will need to make a fresh backup.")
     }
 
     LabeledTextArea {
@@ -202,6 +205,7 @@ ColumnLayout {
         visible: fields.watchOnly && fields.validXpub && fields.editor !== null
             && fields.editor.importKind !== WalletCreationModel.ExtendedKeyImport
         Layout.fillWidth: true
+        Layout.preferredWidth: 1
         spacing: 4
 
         TextMetrics {
@@ -311,16 +315,24 @@ ColumnLayout {
         title: qsTr("Which addresses does this key use?")
         description: qsTr("An xpub does not say. Check the wallet it came from.")
         rowSpacing: 10
-        Repeater {
-            model: fields.editor ? fields.editor.addressTypeOptions : []
-            OptionButton {
-                required property var modelData
-                objectName: "watchOnlyAddressType_" + modelData.id
-                Layout.fillWidth: true
-                surfaceSelectionStyle: true
-                text: modelData.label
-                selected: fields.editor !== null && fields.editor.addressType === modelData.id
-                onClicked: if (fields.editor) fields.editor.chooseAddressType(modelData.id)
+        // Keep repeated options in a Column positioner, not FormSection's ColumnLayout:
+        // a Repeater inside a Quick Layout crashes on Qt 6.4 (QTBUG-111792).
+        Column {
+            id: watchOnlyAddressTypeColumn
+            Layout.fillWidth: true
+            Layout.preferredWidth: parent ? parent.width : 0
+            spacing: 10
+            Repeater {
+                model: fields.editor ? fields.editor.addressTypeOptions : []
+                OptionButton {
+                    required property var modelData
+                    objectName: "watchOnlyAddressType_" + modelData.id
+                    width: watchOnlyAddressTypeColumn.width
+                    surfaceSelectionStyle: true
+                    text: modelData.label
+                    selected: fields.editor !== null && fields.editor.addressType === modelData.id
+                    onClicked: if (fields.editor) fields.editor.chooseAddressType(modelData.id)
+                }
             }
         }
     }
@@ -333,31 +345,37 @@ ColumnLayout {
         showBackground: false
         title: qsTr("When was this wallet created?")
         rowSpacing: 10
-        Repeater {
-            // The model orders the periods and says which the node has blocks for.
-            model: fields.editor ? fields.editor.birthOptions : []
-            OptionButton {
-                required property var modelData
-                readonly property var labels: ({
-                    "month": { "text": qsTr("In the last month"),
-                               "description": qsTr("Fastest. Finds transactions from the last 31 days.") },
-                    "year": { "text": qsTr("In the last year"),
-                              "description": qsTr("Finds transactions from the last 12 months.") },
-                    "unknown": { "text": qsTr("Earlier, or not sure"),
-                                 "description": qsTr("Searches the whole blockchain. This can take hours.") },
-                    //: %1 is the date of the oldest block this node has.
-                    "kept": { "text": qsTr("Since %1").arg(LocaleFormat.formatDate(new Date(modelData.time * 1000), LocaleFormat.longDatePattern)),
-                              "description": qsTr("Finds transactions since the oldest block this node has. Earlier ones won't show.") }
-                })
-                objectName: "watchOnlyBirth_" + modelData.choice
-                Layout.fillWidth: true
-                enabled: modelData.available
-                surfaceSelectionStyle: true
-                text: labels[modelData.choice].text
-                description: modelData.available ? labels[modelData.choice].description
-                    : qsTr("This node doesn't have the blocks from then, so it can't find those transactions.")
-                selected: modelData.available && fields.editor !== null && fields.editor.birthPeriod === modelData.period
-                onClicked: if (fields.editor) fields.editor.chooseBirthPeriod(modelData.period)
+        Column {
+            id: watchOnlyBirthDateColumn
+            Layout.fillWidth: true
+            Layout.preferredWidth: parent ? parent.width : 0
+            spacing: 10
+            Repeater {
+                // The model orders the periods and says which the node has blocks for.
+                model: fields.editor ? fields.editor.birthOptions : []
+                OptionButton {
+                    required property var modelData
+                    readonly property var labels: ({
+                        "month": { "text": qsTr("In the last month"),
+                                   "description": qsTr("Fastest. Finds transactions from the last 31 days.") },
+                        "year": { "text": qsTr("In the last year"),
+                                  "description": qsTr("Finds transactions from the last 12 months.") },
+                        "unknown": { "text": qsTr("Earlier, or not sure"),
+                                     "description": qsTr("Searches the whole blockchain. This can take hours.") },
+                        //: %1 is the date of the oldest block this node has.
+                        "kept": { "text": qsTr("Since %1").arg(LocaleFormat.formatDate(new Date(modelData.time * 1000), LocaleFormat.longDatePattern)),
+                                  "description": qsTr("Finds transactions since the oldest block this node has. Earlier ones won't show.") }
+                    })
+                    objectName: "watchOnlyBirth_" + modelData.choice
+                    width: watchOnlyBirthDateColumn.width
+                    enabled: modelData.available
+                    surfaceSelectionStyle: true
+                    text: labels[modelData.choice].text
+                    description: modelData.available ? labels[modelData.choice].description
+                        : qsTr("This node doesn't have the blocks from then, so it can't find those transactions.")
+                    selected: modelData.available && fields.editor !== null && fields.editor.birthPeriod === modelData.period
+                    onClicked: if (fields.editor) fields.editor.chooseBirthPeriod(modelData.period)
+                }
             }
         }
     }
@@ -366,8 +384,7 @@ ColumnLayout {
         objectName: "createWalletFormErrorText"
         visible: text.length > 0
         Layout.fillWidth: true
-        text: fields.nameError.length > 0 ? fields.nameError
-            : fields.submissionError.length > 0 ? fields.submissionError : fields.operation ? fields.operation.error.message : ""
+        text: fields.submissionError.length > 0 ? fields.submissionError : fields.operation ? fields.operation.error.message : ""
         color: Theme.color.dangerText
         textStyle: Theme.text.caption
         wrapMode: Text.WordWrap
@@ -438,8 +455,7 @@ ColumnLayout {
         objectName: "createWalletUnencryptedWarning"
         parent: Overlay.overlay
         title: qsTr("Create without encryption?")
-        message: qsTr("This wallet file will be unencrypted. Anyone with access to it may be able to spend your bitcoin. You won't be able to set a password later.")
-        // Return outside a button must not create a wallet that can never be encrypted.
+        message: qsTr("This wallet file will be unencrypted. Anyone with access to it may be able to spend your bitcoin. You can set a password later in Wallet settings, but you will need to make a fresh backup afterward.")
         returnAction: warningCancelAction
         AlertAction {
             id: warningCancelAction

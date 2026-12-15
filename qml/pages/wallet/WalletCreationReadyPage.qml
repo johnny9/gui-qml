@@ -38,6 +38,40 @@ OnboardingView {
 
     Component.onCompleted: ApplicationModels.walletController.names.clearLocationError()
 
+    WalletBackupController {
+        id: backup
+        objectName: "createWalletBackupController"
+        backups: root.wallet ? root.wallet.backups : null
+        active: root.visible && root.backupRequired
+    }
+
+    AppFileDialog {
+        id: backupDialog
+        objectName: "createWalletBackupDialog"
+        fileMode: AppFileDialog.SaveFile
+        currentFolder: ApplicationModels.walletController.names.homeUrl
+        suggestedName: root.wallet ? root.wallet.backupFileName : "wallet.bak"
+        defaultSuffix: "bak"
+        confirmOverwrite: false
+        nameFilters: [qsTr("Wallet backup files (*.bak *.dat)"), qsTr("All files (*)")]
+        contextObject: backup
+        enabled: backup.available
+        onChosen: (context, file) => {
+            if (context === backup) backup.begin(file.toString(), WalletBackupInterface.Full)
+        }
+    }
+
+    SaveConfirmationPopup {
+        objectName: "createWalletBackupOverwritePopup"
+        operation: backup.operation
+        active: backup.active
+        saveTitle: qsTr("Save backup?")
+        replaceTitle: qsTr("Replace backup?")
+        pathObjectName: "createWalletBackupFinalPathText"
+        approveObjectName: "createWalletBackupOverwriteApproveButton"
+        refuseObjectName: "createWalletBackupOverwriteRejectButton"
+    }
+
     imageView: WalletSuccessBadge {
         objectName: "walletCreationSuccessBadge"
     }
@@ -56,24 +90,26 @@ OnboardingView {
                 objectName: "walletCreationBackupSection"
                 Layout.fillWidth: true
                 showBackground: false
-                title: qsTr("Keep a copy of your wallet file")
+                title: qsTr("Save a backup of your wallet file")
                 description: root.encryptedWallet
-                    ? qsTr("Save it somewhere secure, separate from this computer. You will need both the file and your password to restore access.")
-                    : qsTr("Save it somewhere secure, separate from this computer. Anyone with access to an unencrypted copy may be able to spend your bitcoin.")
+                    ? qsTr("Bitcoin Core uses a wallet file instead of a recovery phrase. Save a backup somewhere secure, separate from this computer. You will need both the backup file and your password to restore access.")
+                    : qsTr("Bitcoin Core uses a wallet file instead of a recovery phrase. Save a backup somewhere secure, separate from this computer. Anyone with access to an unencrypted copy may be able to spend your bitcoin.")
 
                 NeutralButton {
                     objectName: "createWalletBackupViewFileButton"
                     Layout.topMargin: 16
                     Layout.leftMargin: 4
                     buttonSize: NeutralButton.Large
-                    text: qsTr("View file")
-                    onClicked: ApplicationModels.walletController.names.openLocation(root.wallet)
+                    enabled: backup.canStart
+                    text: backup.busy ? qsTr("Preparing backup…")
+                        : backup.saved ? qsTr("Backup saved") : qsTr("Save backup…")
+                    onClicked: backupDialog.open()
                 }
                 CoreText {
                     objectName: "createWalletBackupErrorText"
                     visible: text.length > 0
                     Layout.fillWidth: true
-                    text: ApplicationModels.walletController.names.locationError
+                    text: backup.error
                     color: Theme.color.dangerText
                     textStyle: Theme.text.caption
                     wrapMode: Text.WordWrap

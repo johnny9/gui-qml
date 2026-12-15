@@ -21,6 +21,7 @@ AbstractButton {
     property string image: ""
     property string customDir: ""
     property bool surfaceSelectionStyle: false
+    property color baseSurfaceColor: Theme.color.surface1
     readonly property int cornerRadius: Theme.radius.field
 
     padding: 15
@@ -47,7 +48,7 @@ AbstractButton {
         border.color: !button.enabled ? Theme.color.disabledContent : button.checked ? Theme.color.neutral9 : button.hovered ? Theme.color.neutral7 : Theme.color.neutral5
         radius: button.cornerRadius
         color: button.surfaceSelectionStyle
-            ? Qt.tint(Theme.color.surface1, button.down ? Theme.color.surfacePressed
+            ? Qt.tint(button.baseSurfaceColor, button.down ? Theme.color.surfacePressed
                 : button.checked ? Theme.color.surfaceSelected
                 : button.hovered ? Theme.color.surfaceHover : "transparent")
             : "transparent"

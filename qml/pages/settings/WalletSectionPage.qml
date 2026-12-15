@@ -25,6 +25,7 @@ SettingsPage {
     readonly property bool canManagePassphrase: root.wallet !== null && root.wallet.canManagePassphrase
     // A wallet with private keys can also save a watch-only copy (#1057).
     readonly property bool canExportWatchOnly: backup.backups !== null && backup.backups.canExportWatchOnly
+    property bool activeBackupWatchOnly: false
 
     signal selectWalletRequested()
     signal passwordRequested()
@@ -39,13 +40,14 @@ SettingsPage {
         if (backupAutomationPath.text.length > 0) {
             const automatedPath = backupAutomationPath.text
             backupAutomationPath.text = ""
+            root.activeBackupWatchOnly = false
             backup.begin(automatedPath)
             return
         }
+        backupPopup.watchOnly = false
         if (root.canExportWatchOnly) {
             backupPopup.open()
         } else {
-            backupPopup.watchOnly = false
             backupDialog.open()
         }
     }
@@ -74,12 +76,16 @@ SettingsPage {
         contextObject: backup
         enabled: backup.available
         onChosen: (context, file) => {
-            if (context === backup) backup.begin(file.toString(), backupPopup.watchOnly ? WalletBackupInterface.WatchOnly : WalletBackupInterface.Full)
+            if (context === backup) {
+                root.activeBackupWatchOnly = backupPopup.watchOnly
+                backup.begin(file.toString(), backupPopup.watchOnly ? WalletBackupInterface.WatchOnly : WalletBackupInterface.Full)
+            }
         }
     }
 
     BackupWalletPopup {
         id: backupPopup
+        walletName: root.wallet ? root.wallet.displayName : ""
         encrypted: root.wallet !== null && root.wallet.isEncrypted
         onLocationRequested: {
             backupPopup.close()
@@ -97,8 +103,8 @@ SettingsPage {
         objectName: "walletBackupOverwritePopup"
         operation: backup.operation
         active: backup.active
-        saveTitle: qsTr("Save backup?")
-        replaceTitle: qsTr("Replace backup?")
+        saveTitle: root.activeBackupWatchOnly ? qsTr("Save watch-only copy?") : qsTr("Save backup?")
+        replaceTitle: root.activeBackupWatchOnly ? qsTr("Replace watch-only copy?") : qsTr("Replace backup?")
         pathObjectName: "walletBackupFinalPathText"
         approveObjectName: "walletBackupOverwriteApproveButton"
         refuseObjectName: "walletBackupOverwriteRejectButton"
@@ -199,8 +205,11 @@ SettingsPage {
             Layout.fillWidth: true
             title: root.canExportWatchOnly ? qsTr("Back up or export wallet") : qsTr("Back up wallet")
             enabled: backup.canStart
-            supportingText: backup.busy ? qsTr("Preparing backup...")
-                : backup.saved ? qsTr("Backup saved.") : ""
+            supportingText: backup.busy
+                ? (root.activeBackupWatchOnly ? qsTr("Preparing watch-only copy...") : qsTr("Preparing backup..."))
+                : backup.saved
+                    ? (root.activeBackupWatchOnly ? qsTr("Watch-only copy saved.") : qsTr("Backup saved."))
+                    : ""
             description: root.wallet && root.wallet.isEncrypted
                 ? qsTr("After setting a password, earlier backups may not cover new receiving addresses or change. Make a fresh backup. Keep your older backups in a safe place.")
                 : ""
