@@ -1,6 +1,7 @@
 // Copyright (c) 2026 The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
+#include <qml/datadir.h>
 #include <qml/startupdiagnostics.h>
 #include <qml/startupeffects.h>
 #include <qml/quithandler.h>
@@ -110,6 +111,18 @@ private Q_SLOTS:
             if (reset) { QFile backup{settings_path + QStringLiteral(".bak")}; QVERIFY(backup.open(QIODevice::ReadOnly)); QCOMPARE(backup.readAll(), corrupt); }
             QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), corrupt); file.close();
         }
+        // A second backup preserves the existing .bak and writes .bak.1 instead.
+        const QByteArray second_corrupt{"{ second corrupt"};
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(file.write(second_corrupt), second_corrupt.size());
+        file.close();
+        QVERIFY(QmlDataDir::BackUpUnreadableSettings(fs::PathFromString(settings_path.toStdString())));
+        QFile first_backup{settings_path + QStringLiteral(".bak")};
+        QVERIFY(first_backup.open(QIODevice::ReadOnly));
+        QCOMPARE(first_backup.readAll(), corrupt);
+        QFile second_backup{settings_path + QStringLiteral(".bak.1")};
+        QVERIFY(second_backup.open(QIODevice::ReadOnly));
+        QCOMPARE(second_backup.readAll(), second_corrupt);
     }
     void readonlyProfileResolutionPreservesTargets() {
         QFETCH(bool, existing_settings);

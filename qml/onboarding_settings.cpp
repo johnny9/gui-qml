@@ -186,12 +186,13 @@ bool ReadSettingsFileIfPresent(ArgsManager& args, QString* error)
 // create a selected directory, but an explicit -conf still applies to it.
 bool ReadConfigForNewDataDir(PreviewArgsManager& args, const QString& data_dir, QString* error)
 {
-    if (!args.IsArgSet("-conf")) {
+    const fs::path conf_arg{args.GetPathArg("-conf")};
+    if (!args.IsArgSet("-conf") || conf_arg.empty()) {
         args.SelectConfigNetwork(args.GetChainTypeString());
         return true;
     }
 
-    const fs::path config_path{(QmlDataDir::QStringToPath(data_dir) / args.GetPathArg("-conf")).lexically_normal()};
+    const fs::path config_path{fsbridge::AbsPathJoin(QmlDataDir::QStringToPath(data_dir), conf_arg).lexically_normal()};
 
     const auto read_file = [&](const fs::path& path) {
         if (fs::is_directory(path)) {

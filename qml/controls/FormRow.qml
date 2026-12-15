@@ -32,6 +32,7 @@ Control {
     // wide to sit beside it on a narrow page.
     property bool stacksTrailingItem: false
     property bool titleWrap: false
+    property int descriptionWrapMode: Text.WordWrap
     property string disclosureIndicatorObjectName: root.objectName.length > 0
         ? root.objectName + "DisclosureIndicator"
         : ""
@@ -150,7 +151,7 @@ Control {
                     color: root.descriptionColor
                     textStyle: root.descriptionTextStyle
                     horizontalAlignment: Text.AlignLeft
-                    wrap: true
+                    wrapMode: root.descriptionWrapMode
                     Accessible.ignored: root.trailingItemNamedByRow
                 }
 

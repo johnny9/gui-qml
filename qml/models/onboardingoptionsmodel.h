@@ -88,6 +88,7 @@ class OnboardingOptionsModel : public QObject
     Q_PROPERTY(bool storageEnoughForFull READ storageEnoughForFull NOTIFY storageStatusChanged)
     Q_PROPERTY(bool storageEnoughForReduced READ storageEnoughForReduced NOTIFY storageStatusChanged)
     Q_PROPERTY(bool storageEnoughForCustom READ storageEnoughForCustom NOTIFY storageStatusChanged)
+    Q_PROPERTY(bool storageRecommendPrune READ storageRecommendPrune NOTIFY storageStatusChanged)
 
 public:
     explicit OnboardingOptionsModel(std::vector<std::string> argv, bool can_listen_ipc,
@@ -191,6 +192,7 @@ public:
     bool storageEnoughForFull() const;
     bool storageEnoughForReduced()const{return m_storage_info.enough_for_reduced;}
     bool storageEnoughForCustom()const{return m_storage_info.enough_for_custom;}
+    bool storageRecommendPrune() const { return m_storage_info.recommend_prune; }
 
     Q_INVOKABLE QString defaultProxyAddress() const;
     Q_INVOKABLE QString validateProxyLocation(const QString& location) const { return QmlCoreSettings::ProxyValidationError(location); }

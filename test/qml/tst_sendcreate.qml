@@ -602,6 +602,10 @@ TestCase {
         compare(findChild(popup, "sendTransactionReviewSendButton").visible, false)
         compare(findChild(popup, "sendTransactionReviewSaveButton").visible, true)
         compare(findChild(popup, "sendTransactionReviewWarning").visible, true)
+        // Imported PSBTs show Network fee when a verified fee rate is present,
+        // and hide it when no fee rate could be computed.
+        compare(findChild(popup, "sendTransactionReviewNetworkFee").visible, true)
+        testWalletTransaction.reviewFeeRate = ""
         compare(findChild(popup, "sendTransactionReviewNetworkFee").visible, false)
         verify(findChild(popup.contentItem, "sendTransactionReviewReadyPill") === null)
         popup.close()

@@ -58,6 +58,7 @@ SettingsPage {
 
     FormSection {
         objectName: "descriptorsTypeList"
+        visible: root.completeExports.length > 0
         Layout.fillWidth: true
         title: qsTr("Address types")
         // Imported descriptors can cover receive addresses only.
@@ -72,37 +73,47 @@ SettingsPage {
                 : qsTr("Fingerprint %1.").arg(root.sharedFingerprint)
         }
 
-        Repeater {
-            model: root.completeExports
+        // Keep repeated rows in a Column positioner, not FormSection's ColumnLayout:
+        // a Repeater inside a Quick Layout crashes on Qt 6.4 (QTBUG-111792).
+        Column {
+            id: descriptorRowsColumn
+            Layout.fillWidth: true
+            Layout.preferredWidth: parent ? parent.width : 0
+            spacing: 0
 
-            ListRow {
-                id: typeRow
-                required property var modelData
-                required property int index
-                readonly property bool inactive: typeRow.index >= root.exports.length
-                readonly property string rowId: typeRow.inactive ? "inactive" + (typeRow.index - root.exports.length) : typeRow.modelData.id
-                objectName: "descriptorsType_" + typeRow.rowId
-                Layout.fillWidth: true
-                title: typeRow.modelData.label
-                description: typeRow.inactive
-                    //: Shown under an address type in the descriptors list for keys that no longer give out new addresses, such as keys from before a password was set. %1 is a shortened descriptor.
-                    ? qsTr("Previous key %1").arg(root.shortDescriptor(typeRow.modelData))
-                    : root.shortDescriptor(typeRow.modelData)
-                showDivider: typeRow.index < root.completeExports.length - 1
-                showsDisclosureIndicator: !typeRow.inactive
-                onClicked: if (!typeRow.inactive) root.descriptorRequested(typeRow.modelData.id)
-                trailingItem: CopyButton {
-                    objectName: "descriptorsTypeCopy_" + typeRow.rowId
-                    displayMode: CopyButton.IconOnly
-                    Accessible.name: qsTr("Copy %1 descriptor").arg(typeRow.modelData.label)
-                    onCopyRequested: root.clipboard.setText(typeRow.modelData.descriptor)
+            Repeater {
+                model: root.completeExports
+
+                ListRow {
+                    id: typeRow
+                    required property var modelData
+                    required property int index
+                    readonly property bool inactive: typeRow.index >= root.exports.length
+                    readonly property string rowId: typeRow.inactive ? "inactive" + (typeRow.index - root.exports.length) : typeRow.modelData.id
+                    objectName: "descriptorsType_" + typeRow.rowId
+                    width: descriptorRowsColumn.width
+                    interactive: !typeRow.inactive
+                    title: typeRow.modelData.label
+                    description: typeRow.inactive
+                        //: Shown under an address type in the descriptors list for keys that no longer give out new addresses, such as keys from before a password was set. %1 is a shortened descriptor.
+                        ? qsTr("Previous key %1").arg(root.shortDescriptor(typeRow.modelData))
+                        : root.shortDescriptor(typeRow.modelData)
+                    showDivider: typeRow.index < root.completeExports.length - 1
+                    showsDisclosureIndicator: !typeRow.inactive
+                    onClicked: if (!typeRow.inactive) root.descriptorRequested(typeRow.modelData.id)
+                    trailingItem: CopyButton {
+                        objectName: "descriptorsTypeCopy_" + typeRow.rowId
+                        displayMode: CopyButton.IconOnly
+                        Accessible.name: qsTr("Copy %1 descriptor").arg(typeRow.modelData.label)
+                        onCopyRequested: root.clipboard.setText(typeRow.modelData.descriptor)
+                    }
                 }
             }
         }
     }
 
     DescriptorCopyAll {
-        visible: root.completeExports.length > 0
+        visible: root.completeExports.length > 0 || (root.backups !== null && root.backups.descriptorImportJson.length > 0)
         Layout.fillWidth: true
         backups: root.backups
         clipboard: root.clipboard

@@ -19,7 +19,7 @@ enum class Rejection { None, Closed, Transport, Capacity, Invalid };
 // Physical Executor routing queues:
 // - Node: dedicated node thread (node, chain, startup, peer/banlist, settings).
 // - Core: elastic blocking pool (per-wallet and pre-session wallet strands).
-// - Priority: dedicated control thread (urgent interrupts, shutdown, settings).
+// - Priority: dedicated priority thread (urgent interrupts, shutdown, settings).
 // - Rpc: elastic blocking pool (console RPC strand).
 // - Utility: Control on dedicated control thread (outcomes, whenDrained, domain);
 //   IO, Signer, and per-wallet Cleanup on the elastic blocking pool.

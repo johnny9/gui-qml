@@ -611,7 +611,7 @@ TestCase {
         verify(fullOption !== null)
         compare(reduceOption.enabled, true)
         compare(fullOption.enabled, false)
-        compare(reduceOption.description, "Uses about 14 GB with older data pruned, suitable for regular wallet use.")
+        compare(reduceOption.description, "Downloads and verifies the full blockchain, then keeps about 14 GB of recent data. Suitable for regular wallet use.")
         compare(fullOption.description, "Uses about 622 GB. Support the network.")
     }
 

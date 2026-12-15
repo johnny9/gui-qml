@@ -38,6 +38,7 @@ struct Info {
     bool enough_for_selected{false};
     bool enough_for_full{false};
     bool enough_for_reduced{false},enough_for_custom{false};
+    bool recommend_prune{false};
 };
 
 Info Evaluate(const State& state);

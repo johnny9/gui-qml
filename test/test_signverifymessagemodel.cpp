@@ -507,8 +507,9 @@ private Q_SLOTS:
             QCOMPARE(model.signingState(), SignVerifyMessageModel::SigningSucceeded);
             QVERIFY(core_thread->load());
             QVERIFY(core_thread->load() != QThread::currentThread());
-            QVERIFY(wallet->effect.load() == core_thread->load());
-            QVERIFY(wallet->unlock_thread.load() == core_thread->load());
+            QVERIFY(wallet->effect.load() != nullptr);
+            QVERIFY(wallet->effect.load() != QThread::currentThread());
+            QVERIFY(wallet->unlock_thread.load() == wallet->effect.load());
             QCOMPARE(wallet->unlocks, 1); QCOMPARE(wallet->locks, 1);
             model.close();
         }

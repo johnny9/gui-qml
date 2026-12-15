@@ -307,7 +307,9 @@ private Q_SLOTS:
         QVERIFY(a_thread.load() != b_thread.load());
         QVERIFY(node_thread.load() != a_thread.load());
         QVERIFY(node_thread.load() != b_thread.load());
-        QVERIFY(priority_thread.load() == control_thread.load());
+        QVERIFY(priority_thread.load() != control_thread.load());
+        QVERIFY(priority_thread.load() != a_thread.load());
+        QVERIFY(priority_thread.load() != node_thread.load());
         QVERIFY(drain_thread.load() == control_thread.load());
         QVERIFY(control_thread.load() != a_thread.load());
         QVERIFY(control_thread.load() != node_thread.load());
@@ -670,7 +672,7 @@ private Q_SLOTS:
             QVERIFY(worker && worker != gui);
         }
         QVERIFY(probe->core.load() != probe->priority.load());
-        QVERIFY(probe->priority.load() == probe->utility.load());
+        QVERIFY(probe->priority.load() != probe->utility.load());
         const auto drained = std::make_shared<std::atomic_bool>(false);
         bool heartbeat{false};
         QObject receiver;

@@ -45,13 +45,17 @@ The application owns one `execution::Executor` and injects it (or its
 `SerialQueue`s) into models, controllers, and services rather than creating
 fallback private executors. Each model, service, or store uses its own
 `SerialQueue` strands (identified by typed `StrandId` handles) mapped onto
-three physical worker groups:
+four physical worker groups:
 
 - **Dedicated `node` thread (`Queue::Node`):** node, chain, peer, settings,
   and startup-preparation reads so node status never waits behind wallet work.
-- **Dedicated `control` thread (`Queue::Priority`, `UtilityWorker::Control`,
-  and `SerialQueue::whenDrained`):** node interruption, shutdown polling,
-  explicit console stop, outcome delivery, and short non-blocking coordination.
+- **Dedicated `priority` thread (`Queue::Priority`):** node interruption,
+  shutdown polling, explicit console stop, and live settings writes, isolated
+  from `UtilityWorker::Control` so a blocked IPC poll or disk write cannot
+  stall outcome delivery or fatal diagnostics.
+- **Dedicated `control` thread (`UtilityWorker::Control` and
+  `SerialQueue::whenDrained`):** outcome delivery, drain notifications, and
+  short non-blocking coordination.
 - **Elastic `BlockingPool`** (warm floor 2, 30s idle timeout, zero detached
   threads; all workers joined on `stopAndJoin()`): per-wallet `Queue::Core`
   strands, `UtilityWorker::Cleanup` strands (per-wallet `native_cleanup`,
@@ -103,7 +107,7 @@ thread outside the shared executor so Qt diagnostics emitted during
 
 On quit, the application stops accepting new work and cancels waiting prompts.
 It waits for settings and startup work and joins the payment-link thread
-before interrupting the node on `Queue::Priority` (`control`). Settings use
+before interrupting the node on `Queue::Priority` (`priority`). Settings use
 `Queue::Node`/`Queue::Priority` and UI preferences use `UtilityWorker::IO` /
 `UtilityWorker::Control`, so neither waits for a wallet load until the
 interrupt. It then drains the remaining features and pre-session strands before

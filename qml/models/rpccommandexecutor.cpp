@@ -25,12 +25,15 @@
 namespace {
 
 // Redact arguments before storing either request output or recall history.
-// Keep the pinned Qt Widgets historyFilter policy, plus addhdkey's private key.
+// Keep the pinned Qt Widgets historyFilter policy, plus descriptor commands
+// that may carry private keys or extended secrets.
 // The parity regression requires an explicit review when Core's policy changes.
 const QStringList HISTORY_FILTER = QStringList()
     << "addhdkey"
     << "createwallet"
     << "createwalletdescriptor"
+    << "getdescriptorinfo"
+    << "importdescriptors"
     << "migratewallet"
     << "signmessagewithprivkey"
     << "signrawtransactionwithkey"

@@ -91,7 +91,7 @@ OnboardingOptionsModel::OnboardingOptionsModel(std::vector<std::string> argv, bo
             emitStorageStatusChanged();
         }
     });
-    if(!m_argv){m_preview_error=tr("Startup settings is unavailable.");m_preview_pending=false;return;}
+    if(!m_argv){m_preview_error=tr("Startup settings are unavailable.");m_preview_pending=false;return;}
     m_preview_in_flight=true;const auto request_id=++m_preview_request_id;
     const QPointer<OnboardingOptionsModel> observer{this};
     submitWork([argv=m_argv,ipc,identity=m_settings_namespace]{InitialOnboarding result;result.default_path=QmlDataDir::DefaultDataDirString();result.default_url=QUrl::fromLocalFile(result.default_path);

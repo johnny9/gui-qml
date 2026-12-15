@@ -16,6 +16,7 @@
 #include <node/psbt.h>
 #include <node/types.h>
 #include <node/transaction.h>
+#include <policy/policy.h>
 #include <script/solver.h>
 #include <streams.h>
 #include <util/result.h>
@@ -403,8 +404,15 @@ Result Execute(interfaces::Wallet* wallet, Request request, const Context& conte
             if (wallet->isCrypted() && wallet->isLocked()) {
                 if (!request.passphrase) { result.code = Error::NeedsUnlock; result.error = Tr("Enter your wallet password to sign this transaction."); return finishAfterRelock(); }
                 relock_required = true;
-                if (!wallet->unlock(*request.passphrase)) { result.code = Error::IncorrectPassphrase; result.error = Tr("The wallet password is incorrect."); return finishAfterRelock(); }
+                const auto unlocked = wallet->unlock(*request.passphrase);
+                request.passphrase.reset();
+                if (!unlocked) {
+                    result.code = Error::IncorrectPassphrase;
+                    result.error = Tr("The wallet password is incorrect.");
+                    return finishAfterRelock();
+                }
             }
+            request.passphrase.reset();
             auto candidate = *request.document;
             psbtfee::FillMissing(candidate, *request.proof);
             bool complete{false}; size_t signed_inputs{0};
@@ -663,13 +671,23 @@ ImportResult PrepareReview(interfaces::Wallet& wallet, std::shared_ptr<const Par
         if (snapshot->signature_state == SignatureState::Verified) review->node_policy_status = psbtpolicy::Evaluate(snapshot->node_info).explanation;
         review->proof = snapshot->proof;
         review->fee = snapshot->proof->amount.value_or(0);
+        if (snapshot->signature_state == SignatureState::Verified && snapshot->proof->amount.has_value() && review->transaction) {
+            const int64_t vsize = GetVirtualTransactionSize(*review->transaction);
+            if (vsize > 0 && vsize <= std::numeric_limits<int32_t>::max()) {
+                const CFeeRate rate{review->fee, static_cast<int32_t>(vsize)};
+                review->fee_rate = QString::number(rate.GetFeePerK() / 1000)
+                    + QLatin1Char{'.'} + QString::number(rate.GetFeePerK() % 1000).rightJustified(3, QLatin1Char{'0'});
+            }
+        }
         review->display_unit = display_unit;
         review->can_send = snapshot->proof->amount.has_value() && may_send
             && psbtpolicy::Evaluate(snapshot->node_info).state != psbtpolicy::State::Blocked;
+        bool has_data_output{false};
         for (const auto& output : tx->vout) {
             CTxDestination destination;
             if (!ExtractDestination(output.scriptPubKey, destination)) {
-                if (output.nValue == 0 && output.scriptPubKey.IsUnspendable()) {
+                if (output.nValue == 0 && !output.scriptPubKey.empty()
+                    && output.scriptPubKey[0] == OP_RETURN && output.scriptPubKey.size() <= MAX_SCRIPT_SIZE) {
                     // A data output pays no one, but the review shows what it carries.
                     const auto data = DataOutput(output.scriptPubKey);
                     if (!data.isEmpty()) {
@@ -677,6 +695,7 @@ ImportResult PrepareReview(interfaces::Wallet& wallet, std::shared_ptr<const Par
                         recipient.data_hex = data.value(QStringLiteral("dataHex"), data.value(QStringLiteral("scriptHex"))).toString();
                         recipient.data_text = data.value(QStringLiteral("dataText")).toString();
                         review->recipients.append(std::move(recipient));
+                        has_data_output = true;
                     }
                     continue;
                 }
@@ -696,7 +715,7 @@ ImportResult PrepareReview(interfaces::Wallet& wallet, std::shared_ptr<const Par
         }
         if (review->recipients.empty()) { result.message = Tr("The PSBT does not have any recipient outputs to review."); return result; }
         if (review->recipients.size() > 25) { result.message = Tr("The PSBT has more recipients than this send flow supports."); return result; }
-        if (review->amount <= 0) { result.message = Tr("The PSBT does not send a positive amount."); return result; }
+        if (review->amount <= 0 && !has_data_output) { result.message = Tr("The PSBT does not send a positive amount."); return result; }
         review->formatted = walletreview::FormatRecipients(review->recipients, display_unit);
         review->flow = CollectReviewFlow(wallet, review->transaction, assessment, snapshot->proof, review->destinations, display_unit, review->notes);
         auto output_rows = review->flow.value(QStringLiteral("outputs")).toList();

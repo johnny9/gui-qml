@@ -49,6 +49,7 @@ backup::Decision backup::Advance(const Snapshot& state, Event event, const Propo
     case Event::Written:
         if (state.phase != Phase::Writing) return decision;
         next.error = result.error;
+        next.detail = std::move(result.detail);
         next.phase = result.error == Error::None ? Phase::Succeeded : Phase::Failed;
         break;
     case Event::Close:

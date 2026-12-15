@@ -26,12 +26,14 @@ struct Proposal {
 };
 struct WriteResult {
     Error error{Error::None};
+    std::string detail{};
 };
 struct Snapshot {
     uint64_t sequence{0};
     Phase phase{Phase::Queued};
     Proposal target;
     Error error{Error::None};
+    std::string detail{};
     bool destination_approved{false};
 };
 struct Decision {

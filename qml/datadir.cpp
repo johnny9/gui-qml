@@ -231,7 +231,11 @@ bool BackUpUnreadableSettings(const fs::path& settings_path, QString* error)
     fs::path backup_path{settings_path};
     backup_path += ".bak";
     try {
-        fs::copy_file(settings_path, backup_path, fs::copy_options::overwrite_existing);
+        for (int suffix = 1; fs::exists(backup_path) && suffix <= 1000; ++suffix) {
+            backup_path = settings_path;
+            backup_path += ".bak." + std::to_string(suffix);
+        }
+        fs::copy_file(settings_path, backup_path, fs::copy_options::none);
     } catch (const fs::filesystem_error& e) {
         if (error) {
             //: Error shown when a settings file that cannot be read is about to be reset. %1 is the backup path.

@@ -222,6 +222,7 @@ private:
 
 struct Workers {
     Worker node;
+    Worker priority;
     Worker control;
     BlockingPool pool;
 
@@ -232,7 +233,7 @@ struct Workers {
     {
         switch (queue_kind) {
         case Queue::Node: return node.post(std::move(callback));
-        case Queue::Priority: return control.post(std::move(callback));
+        case Queue::Priority: return priority.post(std::move(callback));
         case Queue::Core:
         case Queue::Rpc:
             return pool.post(std::move(callback));
@@ -252,9 +253,11 @@ struct Workers {
     void stopAndJoin()
     {
         node.close();
+        priority.close();
         control.close();
         pool.close();
         node.join();
+        priority.join();
         control.join();
         pool.join();
     }

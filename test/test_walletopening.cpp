@@ -2264,6 +2264,27 @@ private Q_SLOTS:
         QVERIFY(!after_dispose.has_value());
     }
 
+    void preferredReceiveTypeFallsBackWhenTaprootDisabled()
+    {
+        struct NonTaprootWallet final : StubWallet {
+            std::string getWalletName() override { return "no-taproot"; }
+            bool taprootEnabled() override { return false; }
+            OutputType getDefaultAddressType() override { return OutputType::BECH32M; }
+        };
+        ManualScheduler commands, cleanup_queue;
+        walletopening::Session::Preferences prefs;
+        prefs.read = [](const std::string&) { return std::string{"bech32m"}; };
+        auto session = std::make_shared<walletopening::Session>(
+            std::make_shared<std::atomic_bool>(false), [] {}, std::move(prefs),
+            std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
+            WalletSessionQueues(commands.executor(), cleanup_queue.executor()));
+        NonTaprootWallet wallet;
+        QCOMPARE(session->preferredReceiveType(wallet), OutputType::BECH32);
+        session->stop(false, {});
+        commands.drain();
+        cleanup_queue.drain();
+    }
+
 };
 
 #include <test_walletopening.moc>

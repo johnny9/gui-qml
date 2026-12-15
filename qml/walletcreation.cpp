@@ -673,14 +673,16 @@ std::optional<std::pair<int64_t, int64_t>> ReadRange(const UniValue& value)
 std::pair<int64_t, int64_t> SetUpRange(const ImportDescriptorRequest& request, int64_t keypool)
 {
     const int64_t start{request.range ? request.range->first : 0};
-    const int64_t end{request.range ? request.range->second + 1 : keypool};
-    return {start, std::max(end, request.next_index.value_or(start) + keypool)};
+    const int64_t clamped_keypool{std::clamp<int64_t>(keypool, 1, MAX_RANGE_END)};
+    const int64_t end{request.range ? std::min<int64_t>(request.range->second, MAX_RANGE_END) + 1 : clamped_keypool};
+    const int64_t next{std::min<int64_t>(request.next_index.value_or(start), MAX_RANGE_END)};
+    return {start, std::max(end, std::min<int64_t>(next, MAX_RANGE_END) + clamped_keypool)};
 }
 
 // The parser runs on a worker, never on the GUI thread.
 int64_t KeypoolSize()
 {
-    return std::max(gArgs.GetIntArg("-keypool", wallet::DEFAULT_KEYPOOL_SIZE), int64_t{1});
+    return std::clamp<int64_t>(gArgs.GetIntArg("-keypool", wallet::DEFAULT_KEYPOOL_SIZE), 1, MAX_RANGE_END);
 }
 
 // The wallet derives each range's keys while it blocks and can't be cancelled.

@@ -153,9 +153,19 @@ void OnboardingStorageTests::pruneRecommendationUsesValidityAndMargin()
     state.error_text.clear();
     state.available_bytes = GB(621);
     QVERIFY(QmlOnboardingStorage::ShouldRecommendPrune(state));
+    {
+        const auto info = QmlOnboardingStorage::Evaluate(state);
+        QVERIFY(info.enough_for_full);
+        QVERIFY(info.recommend_prune);
+    }
 
     state.available_bytes = GB(622);
     QVERIFY(!QmlOnboardingStorage::ShouldRecommendPrune(state));
+    {
+        const auto info = QmlOnboardingStorage::Evaluate(state);
+        QVERIFY(info.enough_for_full);
+        QVERIFY(!info.recommend_prune);
+    }
 }
 
 void OnboardingStorageTests::existingProfileDoesNotRecommendPruneOrRequireFreshChainSpace()

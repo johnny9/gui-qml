@@ -52,6 +52,7 @@ Info Evaluate(const State& state)
     const auto enough=[&](int required){return state.result_valid&&!state.check_pending&&state.error_text.isEmpty()&&state.available_bytes>=GBToBytes(state.existing_profile?info.minimum_required_gb:required);};
     info.enough_for_reduced=enough(info.reduced_required_gb);
     info.enough_for_custom=enough(state.custom_manual_pruning?info.full_required_gb:SumGB(state.custom_prune_size_gb,state.assumed_chainstate_size_gb));
+    info.recommend_prune = ShouldRecommendPrune(state);
     if (state.check_pending) {
         info.status = QStringLiteral("checking");
         info.available_text = QObject::tr("Checking available storage…");

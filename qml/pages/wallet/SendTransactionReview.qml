@@ -115,7 +115,9 @@ Page {
     }
 
     function defaultSavePsbtFileUrl() {
-        return "file://" + ApplicationModels.walletController.names.homePath() + "/transaction-"
+        const base = ApplicationModels.walletController.names.homeUrl.toString()
+        const separator = base.endsWith("/") ? "" : "/"
+        return base + separator + "transaction-"
             + Qt.formatDateTime(new Date(), "yyyy-MM-dd-HHmm") + ".psbt"
     }
 
@@ -172,7 +174,7 @@ Page {
         objectName: "sendTransactionReviewSaveDialog"
         title: sendController.saveSignerResult ? qsTr("Export unverified signer result") : qsTr("Save transaction as PSBT")
         fileMode: AppFileDialog.SaveFile
-        currentFolder: "file://" + ApplicationModels.walletController.names.homePath()
+        currentFolder: ApplicationModels.walletController.names.homeUrl
         defaultSuffix: "psbt"
         nameFilters: [qsTr("Partially Signed Bitcoin Transactions (*.psbt)"), qsTr("All files (*)")]
         // The controller knows which save this answers; another review or
@@ -256,8 +258,12 @@ Page {
                 CoreText {
                     objectName: "sendReviewImportedOutputsNotice"
                     Layout.fillWidth: true
+                    Layout.leftMargin: Theme.space.cardInset
+                    Layout.rightMargin: Theme.space.cardInset
+                    Layout.topMargin: Theme.space.ml
                     visible: root.importedPsbt
                     text: qsTr("All transaction outputs are shown. Wallet-owned outputs may include change.")
+                    horizontalAlignment: Text.AlignLeft
                     wrapMode: Text.WordWrap
                     color: Theme.color.neutral7
                 }
@@ -286,9 +292,12 @@ Page {
                             minimumRowHeight: 72
                             //: Title of a transaction output that carries data instead of paying an address.
                             title: recipientCell.entry.dataOutput ? qsTr("Data output") : recipientCell.entry.label || ""
-                            description: (recipientCell.entry.dataOutput ? recipientCell.entry.dataHex : recipientCell.entry.formattedAddress) || ""
+                            description: (recipientCell.entry.dataOutput
+                                ? (recipientCell.entry.dataHex || recipientCell.entry.scriptHex)
+                                : recipientCell.entry.formattedAddress) || ""
                             titleTextStyle: Theme.text.subheading
                             descriptionTextStyle: Theme.text.monoCaption
+                            descriptionWrapMode: recipientCell.entry.dataOutput ? Text.WrapAnywhere : Text.WordWrap
                             descriptionColor: Theme.color.neutral9
                             showLeadingItem: !!recipientCell.entry.hasPaymentRequest
                             leadingItem: ActivityRequestBadge {
@@ -307,6 +316,8 @@ Page {
                         }
                         LinkButton {
                             objectName: "sendTransactionReviewRecipientFields" + recipientCell.index
+                            Layout.leftMargin: Theme.space.cardInset
+                            Layout.bottomMargin: Theme.space.s
                             text: recipientCell.entry.textTruncated ? qsTr("View complete recipient") : qsTr("View recipient fields")
                             onClicked: root.openReviewEntry("recipients", recipientCell.index)
                         }
@@ -331,7 +342,7 @@ Page {
 
             FormSection {
                 objectName: "sendTransactionReviewNetworkFee"
-                visible: root.wallet && !root.importedPsbt
+                visible: root.wallet && (!root.importedPsbt || (root.transaction && root.transaction.reviewFeeRate.length > 0))
                 Layout.fillWidth: true
                 title: qsTr("Network fee")
                 ValueRow {
@@ -358,6 +369,7 @@ Page {
                 Layout.fillWidth: true
                 visible: root.transaction && root.transaction.reviewUsesFallback
                 text: qsTr("The wallet fallback fee was used. A confirmation target is unavailable.")
+                horizontalAlignment: Text.AlignLeft
                 wrapMode: Text.WordWrap
                 color: Theme.color.neutral7
             }

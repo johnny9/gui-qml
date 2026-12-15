@@ -40,7 +40,10 @@ public:
     enum Kind { Full, WatchOnly };
     Q_ENUM(Kind)
     virtual bool busy() const = 0;
-    bool canShowDescriptors() const { return !m_descriptors.active.isEmpty() || !m_descriptors.inactive.isEmpty(); }
+    bool canShowDescriptors() const
+    {
+        return !m_descriptors.active.isEmpty() || !m_descriptors.inactive.isEmpty() || !m_descriptors.import_json.isEmpty();
+    }
     QVariantList descriptorExports() const { return m_descriptors.active; }
     QVariantList inactiveDescriptorExports() const { return m_descriptors.inactive; }
     QString descriptorImportJson() const { return m_descriptors.import_json; }

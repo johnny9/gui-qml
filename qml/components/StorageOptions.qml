@@ -17,6 +17,9 @@ ColumnLayout {
     readonly property bool storageOptionsEditable: pruneSetting.canEdit
     // An existing profile marks its current card instead of recommending one.
     readonly property int currentChoice: settingsModel.currentStorageChoice
+    readonly property bool recommendsReduced: settingsModel.storageRecommendPrune !== undefined
+        ? settingsModel.storageRecommendPrune === true
+        : !settingsModel.storageEnoughForFull
     spacing: 10
     CoreText {
         objectName: "storagePruneCommandLineInfo"
@@ -33,9 +36,9 @@ ColumnLayout {
         Layout.fillWidth: true
         surfaceSelectionStyle: true
         text: qsTr("Reduce storage")
-        description: qsTr("Uses about %1 GB with older data pruned, suitable for regular wallet use.").arg(root.settingsModel.reducedStorageRequiredGB)
+        description: qsTr("Downloads and verifies the full blockchain, then keeps about %1 GB of recent data. Suitable for regular wallet use.").arg(root.settingsModel.reducedStorageRequiredGB)
         enabled: root.pruneSetting.canEdit && root.settingsModel.storageEnoughForReduced === true
-        recommended: root.currentChoice < 0 && !root.settingsModel.storageEnoughForFull && enabled
+        recommended: root.currentChoice < 0 && root.recommendsReduced && enabled
         badgeText: root.currentChoice === CoreSettingsModel.ReducedStorage ? qsTr("Your current setting")
             : recommended ? qsTr("Recommended") : ""
         selected: root.coreSettingsModel.storageChoice === CoreSettingsModel.ReducedStorage
@@ -48,7 +51,7 @@ ColumnLayout {
         text: qsTr("Store all data")
         description: qsTr("Uses about %1 GB. Support the network.").arg(root.settingsModel.fullStorageRequiredGB)
         enabled: root.pruneSetting.canEdit && root.settingsModel.storageEnoughForFull === true
-        recommended: root.currentChoice < 0 && enabled
+        recommended: root.currentChoice < 0 && !root.recommendsReduced && enabled
         badgeText: root.currentChoice === CoreSettingsModel.FullStorage ? qsTr("Your current setting")
             : recommended ? qsTr("Recommended") : ""
         errorText: root.settingsModel.fullStorageAdvisory

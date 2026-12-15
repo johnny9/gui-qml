@@ -1571,11 +1571,22 @@ BackupFileOperation* WalletModel::startBackup(const QString& path, QString& why,
                     work({});
                 } else {
                     work([&wallet, &guard, kind](const backup::Proposal& target, bool replace) {
-                        return backup::Write(target, replace, [&wallet, kind](const std::string& staged) {
+                        std::string export_detail;
+                        auto result = backup::Write(target, replace, [&wallet, kind, &export_detail](const std::string& staged) {
                             // A watch-only copy holds the wallet lock while it copies every transaction.
-                            if (kind == WalletBackupInterface::WatchOnly) return bool(wallet.exportWatchOnlyWallet(fs::PathFromString(staged)));
+                            if (kind == WalletBackupInterface::WatchOnly) {
+                                auto exported = wallet.exportWatchOnlyWallet(fs::PathFromString(staged));
+                                if (!exported) {
+                                    const auto message = util::ErrorString(exported);
+                                    export_detail = (message.translated.empty() ? message.original : message.translated).substr(0, 4096);
+                                    return false;
+                                }
+                                return true;
+                            }
                             return wallet.backupWallet(staged);
                         }, *guard);
+                        if (result.error == backup::Error::CoreBackup && !export_detail.empty()) result.detail = std::move(export_detail);
+                        return result;
                     });
                 }
                 return true;

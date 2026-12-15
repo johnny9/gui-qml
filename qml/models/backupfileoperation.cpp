@@ -299,7 +299,8 @@ QString BackupFileOperation::error() const
     case backup::Error::UnsupportedTarget: return tr("Choose a regular file as the backup destination.");
     case backup::Error::WalletFile: return tr("Choose a file that is not a wallet.");
     case backup::Error::Staging: return tr("A backup could not be created in that directory.");
-    case backup::Error::CoreBackup: return tr("The wallet could not be backed up.");
+    case backup::Error::CoreBackup:
+        return m_snapshot.detail.empty() ? tr("The wallet could not be backed up.") : QString::fromStdString(m_snapshot.detail);
     case backup::Error::Changed: return tr("The destination changed. Choose the backup location again.");
     case backup::Error::Install: return tr("The backup could not be installed. Check the destination before retrying.");
     case backup::Error::Unknown: return tr("The backup may not have been saved. Check the backup file before trying again.");

@@ -23,6 +23,7 @@ AbstractButton {
     property alias disclosureIndicatorObjectName: row.disclosureIndicatorObjectName
     property alias disclosureIndicatorColor: row.disclosureIndicatorColor
     property bool selected: false
+    property bool interactive: true
     property int accessibleRole: Accessible.ListItem
     property int cornerRadius: Theme.radius.listRow
     property color selectedBackgroundColor: Theme.color.surfaceSelected
@@ -39,22 +40,22 @@ AbstractButton {
     Accessible.role: accessibleRole
     checkable: trailingControl !== null && trailingControl.checkable === true
     checked: checkable && trailingControl.checked
-    hoverEnabled: AppMode.isDesktop
-    focusPolicy: Qt.StrongFocus
+    hoverEnabled: root.interactive && AppMode.isDesktop
+    focusPolicy: root.interactive ? Qt.StrongFocus : Qt.NoFocus
     padding: 0
     implicitWidth: row.implicitWidth
     implicitHeight: row.implicitHeight
 
     HoverHandler {
-        enabled: root.enabled && AppMode.isDesktop
+        enabled: root.interactive && root.enabled && AppMode.isDesktop
         cursorShape: Qt.PointingHandCursor
     }
 
     background: StateBackground {
         radius: root.cornerRadius
-        stateColor: root.down ? root.pressedBackgroundColor
+        stateColor: (root.interactive && root.down) ? root.pressedBackgroundColor
             : root.selected ? root.selectedBackgroundColor
-            : root.hovered ? root.hoverBackgroundColor
+            : (root.interactive && root.hovered) ? root.hoverBackgroundColor
             : "transparent"
 
         // Inset, so the clipped FormSection card does not cut the ring off.

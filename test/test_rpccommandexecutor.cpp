@@ -201,7 +201,8 @@ void RpcCommandExecutorTests::secretCommandMatrix_data()
     const QString secret = "unique-rpc-secret-92";
     const QString redacted = QString::fromUtf8("(…)");
     for (const QString& name : {QString("createwallet"), QString("migratewallet"), QString("addhdkey"),
-                               QString("createwalletdescriptor"), QString("walletpassphrase"),
+                               QString("createwalletdescriptor"), QString("getdescriptorinfo"),
+                               QString("importdescriptors"), QString("walletpassphrase"),
                                QString("walletpassphrasechange"), QString("encryptwallet"),
                                QString("signmessagewithprivkey"), QString("signrawtransactionwithkey")}) {
         QTest::newRow(qPrintable(name + "-space")) << name + " " + secret << name + redacted;

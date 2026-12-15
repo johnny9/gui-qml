@@ -1614,6 +1614,66 @@ private Q_SLOTS:
             QVERIFY(result.message.isEmpty());
         }
     }
+
+    void pureOpReturnPsbtReviewsAndComputesFeeRate()
+    {
+        CMutableTransaction prev;
+        prev.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+        prev.vout.emplace_back(2'000, CScript{} << OP_DROP << OP_TRUE);
+        const auto parent = MakeTransactionRef(prev);
+
+        CMutableTransaction tx;
+        tx.vin.emplace_back(COutPoint{parent->GetHash(), 0});
+        tx.vout.emplace_back(0, CScript{} << OP_RETURN << std::vector<unsigned char>{0xde, 0xad, 0xbe, 0xef});
+
+        PartiallySignedTransaction document{tx, 2};
+        document.inputs[0].non_witness_utxo = parent;
+
+        WorkWallet wallet;
+        wallet.owned_inputs = true;
+        const auto source = std::make_shared<const PartiallySignedTransaction>(document);
+        const auto result = psbtwork::PrepareReview(wallet, source, {}, 0);
+        QVERIFY2(result.status == psbtwork::ImportResult::Status::Review, qPrintable(result.message));
+        QVERIFY(result.review);
+        QCOMPARE(result.review->amount, CAmount{0});
+        QCOMPARE(result.review->fee, CAmount{2'000});
+        // Unsigned PSBT keeps fee_rate empty until finalized & verified.
+        QVERIFY(result.review->fee_rate.isEmpty());
+
+        // A finalized & verified PSBT populates the realized fee_rate.
+        auto verified_doc = document;
+        verified_doc.inputs[0].final_script_sig = CScript{} << std::vector<unsigned char>{};
+        const auto verified_source = std::make_shared<const PartiallySignedTransaction>(verified_doc);
+        const auto verified = psbtwork::PrepareReview(wallet, verified_source, {}, 0);
+        QVERIFY2(verified.status == psbtwork::ImportResult::Status::Review, qPrintable(verified.message));
+        QVERIFY(verified.review);
+        QVERIFY2(!verified.review->fee_rate.isEmpty(), "verified PSBT should report realized fee rate");
+    }
+
+    void oversizedNonOpReturnUnspendableOutputIsRejected()
+    {
+        CMutableTransaction prev;
+        prev.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+        prev.vout.emplace_back(5'000, CScript{} << OP_DROP << OP_TRUE);
+        const auto parent = MakeTransactionRef(prev);
+
+        const auto destination = DecodeDestination("1BoatSLRHtKNngkdXEeobR76b53LETtpyT");
+        CMutableTransaction tx;
+        tx.vin.emplace_back(COutPoint{parent->GetHash(), 0});
+        tx.vout.emplace_back(1'000, GetScriptForDestination(destination));
+        // A script longer than MAX_SCRIPT_SIZE is IsUnspendable() without OP_RETURN.
+        const std::vector<unsigned char> oversized(MAX_SCRIPT_SIZE + 1, OP_NOP);
+        tx.vout.emplace_back(2'000, CScript{oversized.begin(), oversized.end()});
+
+        PartiallySignedTransaction document{tx, 2};
+        document.inputs[0].non_witness_utxo = parent;
+
+        WorkWallet wallet;
+        wallet.owned_inputs = true;
+        const auto source = std::make_shared<const PartiallySignedTransaction>(document);
+        const auto result = psbtwork::PrepareReview(wallet, source, {}, 0);
+        QVERIFY(result.status != psbtwork::ImportResult::Status::Review);
+    }
 };
 
 #ifdef BITCOINQML_NO_TEST_MAIN

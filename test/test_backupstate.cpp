@@ -417,6 +417,34 @@ private Q_SLOTS:
         QVERIFY(results[0].error == backup::Error::Changed || results[1].error == backup::Error::Changed);
         const auto bytes = Load(path); QVERIFY(bytes == "wallet-A" || bytes == "wallet-B");
     }
+
+    void writtenBackupHasOwnerOnlyPermissionsAndPropagatesDetail()
+    {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString path = dir.filePath("owner-only.bak");
+        const auto proposal = backup::Inspect(Bytes(path), "wallet");
+        backup::FileGuard guard;
+        const auto ok = backup::Write(proposal, false, [](const std::string& stage) {
+            return Save(QString::fromUtf8(stage.data(), qsizetype(stage.size())), "secret-backup");
+        }, guard);
+        QCOMPARE(ok.error, backup::Error::None);
+#ifndef _WIN32
+        const auto perms = QFile::permissions(path);
+        QVERIFY(perms.testFlag(QFileDevice::ReadOwner));
+        QVERIFY(perms.testFlag(QFileDevice::WriteOwner));
+        QVERIFY(!perms.testFlag(QFileDevice::ReadGroup));
+        QVERIFY(!perms.testFlag(QFileDevice::WriteGroup));
+        QVERIFY(!perms.testFlag(QFileDevice::ReadOther));
+        QVERIFY(!perms.testFlag(QFileDevice::WriteOther));
+#endif
+        backup::Snapshot writing;
+        writing.phase = backup::Phase::Writing;
+        const auto failed = backup::Advance(writing, backup::Event::Written, {},
+            backup::WriteResult{backup::Error::CoreBackup, "watch-only export refused"});
+        QCOMPARE(failed.snapshot.phase, backup::Phase::Failed);
+        QCOMPARE(failed.snapshot.error, backup::Error::CoreBackup);
+        QCOMPARE(failed.snapshot.detail, std::string{"watch-only export refused"});
+    }
 };
 
 BITCOINQML_REGISTER_QT_TEST(BackupPolicyTests)

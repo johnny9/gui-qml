@@ -628,7 +628,9 @@ OutputType Session::preferredReceiveType(interfaces::Wallet& wallet) const
         : gArgs.IsArgSet("-addresstype") ? wallet.getDefaultAddressType()
         : wallet.taprootEnabled() ? OutputType::BECH32M : wallet.getDefaultAddressType();
     std::lock_guard lock{m_receive_types_mutex};
-    if (!m_unavailable_receive_types.contains(preferred)) return preferred;
+    if (!(preferred == OutputType::BECH32M && !wallet.taprootEnabled()) && !m_unavailable_receive_types.contains(preferred)) {
+        return preferred;
+    }
     // #1088: fall back in the order Receive lists types. Without a Core
     // capability query, a type is only known unavailable once it has failed.
     for (const OutputType type : {OutputType::BECH32M, OutputType::BECH32, OutputType::P2SH_SEGWIT, OutputType::LEGACY}) {

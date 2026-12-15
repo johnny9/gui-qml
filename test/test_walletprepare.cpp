@@ -15,20 +15,21 @@
 #include <test/qt_test_registry.h>
 #include <chainparams.h>
 #include <key_io.h>
+#include <policy/policy.h>
 #include <util/fees.h>
 #include <wallet/wallet.h>
 #include <QtTest/QtTest>
 
 namespace {
 struct PrepareWallet : StubWallet {
-    bool encrypted{false}, locked{true}, fail_relock{false}, throw_create{false}, unknown_sweep{false}, coin_locked{false};
+    bool encrypted{false}, locked{true}, fail_relock{false}, throw_create{false}, unknown_sweep{false}, coin_locked{false}, watch_only{false};
     int creates{0}, unlocks{0}, locks{0}, internals{0};
     FeeReason reason{FeeReason::FALLBACK};
     std::string expected_password{"secret"};std::atomic<QThread*> unlock_thread{nullptr};
     COutPoint input{Txid::FromUint256(uint256::ONE), 0};
     CScript own_script{CScript{} << OP_TRUE};
     wallet::CWallet* wallet() override { ++internals; throw std::runtime_error{"Private wallet access forbidden"}; }
-    bool privateKeysDisabled() override { return false; }
+    bool privateKeysDisabled() override { return watch_only; }
     bool hasExternalSigner() override { return false; }
     bool isCrypted() override { return encrypted; }
     bool isLocked() override { return locked; }
@@ -95,22 +96,32 @@ private Q_SLOTS:
     void initTestCase() { SelectParams(ChainType::MAIN); }
     void reviewFeeFactsComeFromOriginalNativeRequest_data()
     {
-        QTest::addColumn<int>("reason"); QTest::addColumn<bool>("explicit_rate");
-        QTest::newRow("fallback-without-authoritative-rate") << int(FeeReason::FALLBACK) << false;
-        QTest::newRow("estimator-without-authoritative-rate") << int(FeeReason::FEE_RATE_ESTIMATOR) << false;
-        QTest::newRow("explicit-rate") << int(FeeReason::USER_SPECIFIED) << true;
+        QTest::addColumn<int>("reason"); QTest::addColumn<bool>("explicit_rate"); QTest::addColumn<bool>("watch_only");
+        QTest::newRow("fallback-signed-realized-rate") << int(FeeReason::FALLBACK) << false << false;
+        QTest::newRow("estimator-signed-realized-rate") << int(FeeReason::FEE_RATE_ESTIMATOR) << false << false;
+        QTest::newRow("estimator-unsigned-without-rate") << int(FeeReason::FEE_RATE_ESTIMATOR) << false << true;
+        QTest::newRow("explicit-rate") << int(FeeReason::USER_SPECIFIED) << true << false;
     }
     void reviewFeeFactsComeFromOriginalNativeRequest()
     {
-        QFETCH(int, reason); QFETCH(bool, explicit_rate); PrepareWallet wallet; wallet.reason = static_cast<FeeReason>(reason);
+        QFETCH(int, reason); QFETCH(bool, explicit_rate); QFETCH(bool, watch_only);
+        PrepareWallet wallet; wallet.reason = static_cast<FeeReason>(reason); wallet.watch_only = watch_only;
         auto request = Request(); request.fee_rate = QStringLiteral("777");
         if (explicit_rate) request.control.m_feerate = CFeeRate{2500};
         const auto result = walletprepare::Execute(wallet, request); QCOMPARE(result.error, walletprepare::Error::None); QVERIFY(result.review);
         QCOMPARE(result.review->fee, CAmount{100}); QCOMPARE(result.review->fee_source, feeestimate::FeeSourceFor(wallet.reason));
-        QCOMPARE(result.review->fee_rate, explicit_rate ? QStringLiteral("2.500") : QString{});
+        QString expected_rate;
+        if (explicit_rate) {
+            expected_rate = QStringLiteral("2.500");
+        } else if (!watch_only) {
+            const CFeeRate realized{CAmount{100}, static_cast<int32_t>(GetVirtualTransactionSize(*result.review->transaction))};
+            expected_rate = QString::number(realized.GetFeePerK() / 1000) + QLatin1Char{'.'}
+                + QString::number(realized.GetFeePerK() % 1000).rightJustified(3, QLatin1Char{'0'});
+        }
+        QCOMPARE(result.review->fee_rate, expected_rate);
         request.fee_rate = QStringLiteral("999"); request.target_blocks = 50; request.control.m_feerate = CFeeRate{17000};
         QCOMPARE(result.review->fee, CAmount{100}); QCOMPARE(result.review->target_blocks, 6);
-        QCOMPARE(result.review->fee_rate, explicit_rate ? QStringLiteral("2.500") : QString{}); QCOMPARE(wallet.creates, 1); QCOMPARE(wallet.internals, 0);
+        QCOMPARE(result.review->fee_rate, expected_rate); QCOMPARE(wallet.creates, 1); QCOMPARE(wallet.internals, 0);
     }
     void acknowledgedBalanceRefusesBeforeUnlock_data()
     {

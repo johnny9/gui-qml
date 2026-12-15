@@ -8,6 +8,7 @@
 #include <qml/wallettransaction.h>
 #include <qml/psbtwork.h>
 #include <key_io.h>
+#include <policy/policy.h>
 #include <wallet/wallet.h> // Public CRecipient value required by interfaces::Wallet.
 
 #include <QCoreApplication>
@@ -120,10 +121,20 @@ Result Execute(interfaces::Wallet& wallet, Request request)
         review->target_blocks = request.target_blocks;
         review->display_unit = request.display_unit;
         // An earlier preview is not source of truth for the fee rate of this transaction.
-        // Explicit policy is known from this very Core request; the public
-        // result otherwise exposes the actual fee/reason but no nominal rate.
-        if (request.control.m_feerate) review->fee_rate = QString::number(request.control.m_feerate->GetFeePerK() / 1000)
-            + QLatin1Char{'.'} + QString::number(request.control.m_feerate->GetFeePerK() % 1000).rightJustified(3, QLatin1Char{'0'});
+        // Use the explicit policy rate when set; otherwise compute the realized
+        // fee rate from the signed transaction's exact virtual size.
+        const auto format_rate = [](const CFeeRate& rate) -> QString {
+            return QString::number(rate.GetFeePerK() / 1000)
+                + QLatin1Char{'.'} + QString::number(rate.GetFeePerK() % 1000).rightJustified(3, QLatin1Char{'0'});
+        };
+        if (request.control.m_feerate) {
+            review->fee_rate = format_rate(*request.control.m_feerate);
+        } else if (sign && created->tx) {
+            const int64_t vsize = GetVirtualTransactionSize(*created->tx);
+            if (vsize > 0 && vsize <= std::numeric_limits<int32_t>::max()) {
+                review->fee_rate = format_rate(CFeeRate{created->fee, static_cast<int32_t>(vsize)});
+            }
+        }
         std::vector<bool> used(created->tx->vout.size(), false);
         if (created->change_pos && *created->change_pos < used.size()) used[*created->change_pos] = true;
         for (int row = 0; row < request.recipients.size(); ++row) {
