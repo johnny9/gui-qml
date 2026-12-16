@@ -369,6 +369,25 @@ private Q_SLOTS:
         QVERIFY(!m_wallet->currentTransaction()); QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
     }
 
+    void clipboardOfferComparesPublicMessageIndependentlyOfPrivateNote() {
+        auto* recipient = m_wallet->sendRecipientList()->currentRecipient();
+        const QString original = "bitcoin:" + m_address + "?amount=0.007&label=Public&message=Original";
+        auto* page = qmltest::Find(m_app, "walletSendPage"); QVERIFY(page);
+        QVERIFY(Imports(page)); Imports(page)->importText(original, SendImportController::Source::ManualEntry);
+        QTRY_COMPARE(recipient->message(), QStringLiteral("Original"));
+        QVERIFY(recipient->editPrivateNote(QStringLiteral("Private bookkeeping")));
+        const QString reordered = "BITCOIN:" + m_address + "?message=%4Friginal&label=Public&amount=0.00700000";
+        QGuiApplication::clipboard()->setText(reordered);
+        QTRY_VERIFY(Imports(page)->clipboardCheck());
+        QTRY_VERIFY(!Imports(page)->clipboardCheck()->property("pending").toBool());
+        auto* button = qmltest::Find(m_app, "clipboardUriPasteButton"); QVERIFY(button);
+        QVERIFY(!button->property("visible").toBool());
+        QGuiApplication::clipboard()->setText("bitcoin:" + m_address + "?amount=0.007&label=Public&message=Changed");
+        QTRY_VERIFY(button->property("visible").toBool()); QVERIFY(qmltest::Click(m_app, "clipboardUriPasteButton"));
+        QTRY_COMPARE(recipient->message(), QStringLiteral("Changed"));
+        QCOMPARE(recipient->label(), QStringLiteral("Private bookkeeping")); QCOMPARE(recipient->amount()->satoshi(), 700'000);
+        QVERIFY(!m_wallet->currentTransaction()); QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
+    }
 
     void droppedTextAndUrlsReachTheProductionDropArea_data()
     {
