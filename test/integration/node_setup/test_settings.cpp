@@ -524,7 +524,84 @@ private Q_SLOTS:
         QVERIFY(routes() == original);
     }
 
+    void savingProxyDraftCommitsBothEntries()
+    {
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        QVERIFY(openProxySettings());
+        QVERIFY(qmltest::Click(m_app, "proxyEnableSwitch"));
+        QVERIFY(qmltest::SetText(m_app, "proxyAddressInput", "10.0.0.1:9050"));
+        QVERIFY(qmltest::Click(m_app, "torEnableSwitch"));
+        QVERIFY(qmltest::SetText(m_app, "torAddressInput", "127.0.0.1:9150"));
+        QTRY_VERIFY(qmltest::VisiblePropertyOf(m_app, "proxySettingsSaveButton", "enabled").toBool());
+        QVERIFY(qmltest::Click(m_app, "proxySettingsSaveButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "connectionSettingsPage"));
+        QTRY_VERIFY(!options->settingsPending());
+        QTRY_COMPARE(persistentProxy("proxy"), QStringLiteral("10.0.0.1:9050"));
+        QTRY_COMPARE(persistentProxy("onion"), QStringLiteral("127.0.0.1:9150"));
+        QVERIFY(options->proxySettingsDirty());
+        QVERIFY(options->restartRequired());
+    }
 
+    // #1093: when the settings file cannot be written, saving both proxies
+    // must persist neither, keep both edits for a retry, and say it failed.
+    void proxySaveWriteFailureKeepsBothEditsAndPersistsNothing()
+    {
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        fs::path settings_path;
+        QVERIFY(gArgs.GetSettingsPath(&settings_path));
+        const auto settings_file = QString::fromStdString(fs::PathToString(settings_path));
+        const auto directory = QFileInfo{settings_file}.absolutePath();
+        const auto read_file = [&] { QFile file{settings_file}; return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{}; };
+        const auto original_proxy = persistentProxy("proxy"), original_onion = persistentProxy("onion"), original_onion_prev = persistentProxy("onion-prev");
+        const auto original_bytes = read_file();
+
+        QVERIFY(openProxySettings());
+        QVERIFY(qmltest::Click(m_app, "proxyEnableSwitch"));
+        QVERIFY(qmltest::SetText(m_app, "proxyAddressInput", "127.0.0.1:9151"));
+        QVERIFY(qmltest::Click(m_app, "torEnableSwitch"));
+        QVERIFY(qmltest::SetText(m_app, "torAddressInput", "127.0.0.1:9152"));
+        QTRY_VERIFY(qmltest::VisiblePropertyOf(m_app, "proxySettingsSaveButton", "enabled").toBool());
+
+        // Core writes settings.json.tmp next to settings.json and renames it,
+        // so a read-only directory fails the one write the save depends on.
+        const auto permissions = QFileInfo{directory}.permissions();
+        const auto restore = qScopeGuard([&] { QFile::setPermissions(directory, permissions); });
+        QVERIFY(QFile::setPermissions(directory, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        {
+            QFile probe{QDir{directory}.filePath(QStringLiteral("write-probe"))};
+            if (probe.open(QIODevice::WriteOnly)) { probe.close(); probe.remove(); QSKIP("Cannot make the data directory read-only here (running as root?)."); }
+        }
+        QSignalSpy finished{options, &SettingsModel::proxySaveFinished};
+        QVERIFY(qmltest::Click(m_app, "proxySettingsSaveButton"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 15'000);
+        QVERIFY(QFile::setPermissions(directory, permissions));
+
+        // Reported: the save failed and nothing was persisted.
+        QVERIFY(!finished.front().at(0).toBool());
+        QVERIFY(!finished.front().at(1).toString().isEmpty());
+        QTRY_VERIFY(!options->settingsPending() && !options->proxySavePending());
+        // The page stays open with both edits ready for a retry.
+        QVERIFY(qmltest::WaitForVisible(m_app, "proxySettingsPage"));
+        QVERIFY(!qmltest::VisiblePropertyOf(m_app, "proxySettingsError", "text").toString().isEmpty());
+        QCOMPARE(qmltest::VisiblePropertyOf(m_app, "proxyAddressInput", "text").toString(), QStringLiteral("127.0.0.1:9151"));
+        QCOMPARE(qmltest::VisiblePropertyOf(m_app, "torAddressInput", "text").toString(), QStringLiteral("127.0.0.1:9152"));
+        QVERIFY(qmltest::VisiblePropertyOf(m_app, "proxySettingsSaveButton", "enabled").toBool());
+        // Neither the live settings nor the file took half of the change.
+        QCOMPARE(persistentProxy("proxy"), original_proxy);
+        QCOMPARE(persistentProxy("onion"), original_onion);
+        QCOMPARE(persistentProxy("onion-prev"), original_onion_prev);
+        QCOMPARE(read_file(), original_bytes);
+
+        // Retrying once the directory is writable saves both.
+        QVERIFY(qmltest::Click(m_app, "proxySettingsSaveButton"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 30'000);
+        QVERIFY(finished.back().at(0).toBool());
+        QVERIFY(qmltest::WaitForVisible(m_app, "connectionSettingsPage"));
+        QCOMPARE(persistentProxy("proxy"), QStringLiteral("127.0.0.1:9151"));
+        QCOMPARE(persistentProxy("onion"), QStringLiteral("127.0.0.1:9152"));
+    }
 
     void windowBehaviorControlsUpdateTheLiveModelAndRetainNavigation()
     {
