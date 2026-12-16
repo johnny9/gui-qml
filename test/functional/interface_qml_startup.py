@@ -462,6 +462,26 @@ def boot_mode(extra_args, config_disabled=False, settings_disabled=False, wallet
                 assert gui.get_context_property(context_property)["exists"] == wallet_enabled, context_property
 
 
+def existing_relative_datadir():
+    harness = QmlTestHarness(use_datadir_arg=False, extra_args=["-regtest", "-disablewallet", "-connect=0", "-lang=en"])
+    datadir = Path(harness.tmpdir) / "relative-datadir"
+    datadir.mkdir(parents=True, exist_ok=True)
+    harness.extra_args.append(f"-datadir={os.path.relpath(datadir)}")
+    try:
+        harness.start()
+        gui = harness.driver
+        gui.wait_for_page("nodeRunner", timeout_ms=30000)
+        assert not gui.object_exists("initErrorHeading")
+    finally:
+        process = harness.process
+        harness.stop()
+        if process is not None:
+            _, stderr = process.communicate()
+            text = stderr.decode("utf8", errors="replace")
+            assert process.returncode == 0, (process.returncode, text)
+            unexpected = unexpected_gui_stderr(text, socket_path=harness.socket_path)
+            assert not unexpected, unexpected
+            check_gui_exit(process.returncode, stderr.decode("utf8", errors="replace"), socket_path=harness.socket_path)
 
 
 def run_case(action):
@@ -821,6 +841,9 @@ if __name__ == "__main__":
         scenario("startup-error-close", 2, run_startup_error_case, "close"),
         scenario("startup-failure-cli-networks", 2, run_startup_failure_case, "cli-networks"),
         scenario("startup-failure-config-networks", 2, run_startup_failure_case, "config-networks"),
+        scenario("startup-failure-missing-datadir", 2, run_startup_failure_case, "missing-datadir"),
+        scenario("startup-failure-missing-relative-datadir", 2, run_startup_failure_case, "missing-relative-datadir"),
+        scenario("existing-relative-datadir", 2, existing_relative_datadir),
         scenario("startup-failure-configured-datadir-unavailable", 2, run_startup_failure_case, "configured-datadir-unavailable"),
         scenario("startup-failure-settings-write-failure", 2, run_startup_failure_case, "settings-write-failure"),
         scenario("startup-failure-missing-blocksdir", 2, run_startup_failure_case, "missing-blocksdir"),
