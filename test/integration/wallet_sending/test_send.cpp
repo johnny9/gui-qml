@@ -206,6 +206,39 @@ private Q_SLOTS:
         qInfo() << "048 accepted preview limitation; authoritative displayed review" << address_type << preview << actual << expected_display;
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), size_t{0});
     }
+    void uppercaseBech32RecipientRemainsRecipientOutput()
+    {
+        auto* wallet = qmltest::LoadFundedWallet(m_app, "sender"); QVERIFY(wallet);
+        const auto address = qmltest::NewAddress(m_app, wallet->name());
+        const auto uppercase_address = address.toUpper();
+        QVERIFY(address != uppercase_address);
+
+        QVERIFY(qmltest::Click(m_app, "sendTabButton"));
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", uppercase_address));
+        QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "0.01"));
+        QTRY_VERIFY(!wallet->sendRecipientList()->validationPending() && wallet->sendRecipientList()->allValid());
+        auto* review_button = qmltest::Find(m_app, "sendReviewButton"); QVERIFY(review_button);
+        QVERIFY(QMetaObject::invokeMethod(review_button, "forceActiveFocus"));
+        QTRY_VERIFY(!qmltest::PropertyOf(m_app, "sendAddressInput", "activeFocus").toBool());
+        QTRY_VERIFY(!wallet->sendRecipientList()->validationPending() && wallet->sendRecipientList()->allValid());
+        QTRY_VERIFY(!wallet->feeEstimatePending() && !wallet->fees()->selectionPending());
+        QTRY_VERIFY_WITH_TIMEOUT(review_button->property("enabled").toBool(), 30'000);
+        QVERIFY(qmltest::Click(m_app, "sendReviewButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
+        QCOMPARE(wallet->preparationState(), WalletModel::PreparationState::PreparationReady);
+        auto* review = wallet->currentTransaction(); QVERIFY(review && review->getWtx());
+
+        const auto outputs = wallet->currentTransactionFlow().value("outputs").toList();
+        bool found_recipient{false};
+        for (const auto& value : outputs) {
+            const auto output = value.toMap();
+            if (output.value("address").toString() != address) continue;
+            found_recipient = true;
+            QVERIFY(!output.value("isChange").toBool());
+        }
+        QVERIFY(found_recipient);
+        QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), size_t{0});
+    }
     void explicitPublicChangePolicyMatchesThePreview_data()
     {
         QTest::addColumn<QString>("address_type"); QTest::addColumn<qint64>("expected_fee");
