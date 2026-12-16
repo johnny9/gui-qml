@@ -284,6 +284,7 @@ private Q_SLOTS:
     void languageCommandLineOverrideDoesNotPersist();
     void legacyQtSettingsMigrateToCoreSettings();
     void knownSavedProfileFinishesOnlyRemainingDirectoryAndCleanup();
+    void capturedResetKeepsOriginalBackupAcrossCompletion();
     void capturedResetRejectsChangedLegacySource();
     void corruptStoredPreferenceFailsWithoutDefaultFallback();
     void migrationChecksExactReplacementAndSources_data();
@@ -313,6 +314,7 @@ private Q_SLOTS:
     void numericTextSettersRejectOutOfRangeWithoutPersisting();
     void failedProfileHandoffRetainsLegacyMigrationSource_data();
     void failedProfileHandoffRetainsLegacyMigrationSource();
+    void failedOnboardingWriteKeepsLegacyProxyForRetry();
     void coreApiHistoricalCacheMigration_data();
     void coreApiHistoricalCacheMigration();
     void legacyQtSettingsPreviewDoesNotRemoveQSettings();
@@ -3789,6 +3791,47 @@ void OptionsModelTests::failedProfileHandoffRetainsLegacyMigrationSource()
     QCOMPARE(legacy.settings().value(QStringLiteral("fListen")).toBool(), false);
 }
 
+// #1073: onboarding whose settings.json.tmp cannot be created must keep the
+// legacy proxy, and a retry once the target is writable migrates it.
+void OptionsModelTests::failedOnboardingWriteKeepsLegacyProxyForRetry()
+{
+    SavedGuiDataDirSettings saved_settings;
+    SavedNamedSettings current{QStringLiteral("BitcoinCore"), QStringLiteral("BitcoinCore-App-regtest")};
+    SavedNamedSettings legacy{QStringLiteral("Bitcoin"), QStringLiteral("Bitcoin-Qt-regtest")};
+    legacy.settings().setValue(QStringLiteral("fUseProxy"), true);
+    legacy.settings().setValue(QStringLiteral("addrProxy"), QStringLiteral("10.23.45.67:9150"));
+    legacy.settings().sync();
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    // Each attempt is a fresh onboarding: preview, then persist its values.
+    const auto attempt = [&] {
+        const auto preview = PreviewOnNative(TestArgvWithDataDir(directory.path()), /*can_listen_ipc=*/false, directory.path());
+        ArgsManager args; PrepareArgsForDataDir(args, directory.path());
+        QmlOnboardingSettings::ApplyRequest request; request.data_dir = {directory.path(), QmlOnboardingSettings::DataDirSource::ExplicitArg};
+        request.values = preview.values;
+        return std::pair{preview.values, QmlOnboardingSettings::PersistProfile(args, request)};
+    };
+    fs::path target;
+    {ArgsManager args; PrepareArgsForDataDir(args, directory.path()); QVERIFY(EnsureReplacementParent(args)); QVERIFY(args.GetSettingsPath(&target));}
+    const auto settings_file = QString::fromStdString(target.utf8string());
+    // A directory in its place makes Core's settings.json.tmp write fail.
+    QVERIFY(QDir{}.mkdir(settings_file + QStringLiteral(".tmp")));
+    const auto [preview, failed] = attempt();
+    QVERIFY(preview.proxy_enabled); QCOMPARE(preview.proxy_address, QStringLiteral("10.23.45.67:9150"));
+    QVERIFY(!failed.completed); QVERIFY(!failed.replacement_written); QVERIFY(!failed.error.isEmpty());
+    QVERIFY(!QFileInfo::exists(settings_file));
+    legacy.settings().sync();
+    QVERIFY(legacy.settings().value(QStringLiteral("fUseProxy")).toBool());
+    QCOMPARE(legacy.settings().value(QStringLiteral("addrProxy")).toString(), QStringLiteral("10.23.45.67:9150"));
+
+    QVERIFY(QDir{}.rmdir(settings_file + QStringLiteral(".tmp")));
+    const auto [retry_preview, retried] = attempt();
+    QVERIFY(retry_preview.proxy_enabled); QCOMPARE(retry_preview.proxy_address, QStringLiteral("10.23.45.67:9150"));
+    QVERIFY2(retried.completed, qPrintable(retried.error)); QVERIFY(retried.replacement_written);
+    ArgsManager args; PrepareArgsForDataDir(args, directory.path()); std::vector<std::string> errors; QVERIFY(args.ReadSettingsFile(&errors));
+    QCOMPARE(QString::fromStdString(args.GetPersistentSetting("proxy").get_str()), QStringLiteral("10.23.45.67:9150"));
+    legacy.settings().sync();
+    QVERIFY(!legacy.settings().contains(QStringLiteral("fUseProxy"))); QVERIFY(!legacy.settings().contains(QStringLiteral("addrProxy")));
+}
 
 void OptionsModelTests::legacyQtSettingsMigrateToCoreSettings()
 {
@@ -4240,6 +4283,22 @@ void OptionsModelTests::knownSavedProfileFinishesOnlyRemainingDirectoryAndCleanu
     reject=false;const auto finished=QmlOnboardingSettings::CompleteProfile(args,original);
     QVERIFY2(finished.completed,qPrintable(finished.error));QVERIFY(finished.directory_saved);QVERIFY(finished.cleanup_completed);
     QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),replacement);
+}
+void OptionsModelTests::capturedResetKeepsOriginalBackupAcrossCompletion()
+{
+    SavedNamedSettings current{QStringLiteral("BitcoinCore"),QStringLiteral("BitcoinCore-App-regtest")};
+    SavedNamedSettings legacy{QStringLiteral("Bitcoin"),QStringLiteral("Bitcoin-Qt-regtest")};
+    SavedNamedSettings legacy_default{QStringLiteral("Bitcoin"),QStringLiteral("Bitcoin-Qt")};
+    QTemporaryDir directory;QVERIFY(directory.isValid());ArgsManager args;PrepareArgsForDataDir(args,directory.path());
+    QmlCoreSettings::SetRwSetting(args,QStringLiteral("dbcache"),common::SettingsValue{int64_t{512}});
+    QmlCoreSettings::SetRwSetting(args,QStringLiteral("prune"),common::SettingsValue{int64_t{953}});
+    std::vector<std::string> errors;QVERIFY(EnsureReplacementParent(args));QVERIFY(args.WriteSettingsFile(&errors));
+    fs::path path;QVERIFY(args.GetSettingsPath(&path));QFile before{QString::fromStdString(path.utf8string())};QVERIFY(before.open(QIODevice::ReadOnly));const auto original_bytes=before.readAll();before.close();
+    args.ForceSetArg("-resetguisettings","1");QmlOnboardingSettings::ApplyRequest request;request.data_dir={directory.path(),QmlOnboardingSettings::DataDirSource::ExplicitArg};
+    const auto original=QmlOnboardingSettings::PersistProfile(args,request);QVERIFY2(original.completed,qPrintable(original.error));
+    const auto complete=QmlOnboardingSettings::CompleteProfile(args,original);QVERIFY2(complete.completed,qPrintable(complete.error));
+    QFile backup{QString::fromStdString(path.utf8string())+QStringLiteral(".bak")};QVERIFY(backup.open(QIODevice::ReadOnly));QCOMPARE(backup.readAll(),original_bytes);
+    QVERIFY(args.GetPersistentSetting("dbcache").isNull());QVERIFY(args.GetPersistentSetting("prune").isNull());
 }
 void OptionsModelTests::capturedResetRejectsChangedLegacySource()
 {
