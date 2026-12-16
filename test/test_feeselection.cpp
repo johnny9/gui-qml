@@ -137,6 +137,34 @@ private Q_SLOTS:
         QCOMPARE(f.worker.coreSubmissions(), size_t{0});
         QVERIFY(f.worker.quiescent());
     }
+    void exactRateTransport_data() {
+        QTest::addColumn<QString>("text"); QTest::addColumn<qint64>("rate");
+        QTest::newRow("minimum") << QStringLiteral("0.1") << qint64{100};
+        QTest::newRow("padded") << QStringLiteral(" 0.100 ") << qint64{100};
+        QTest::newRow("fraction") << QStringLiteral("17.125") << qint64{17125};
+        QTest::newRow("empty") << QStringLiteral("") << qint64{-1};
+        QTest::newRow("zero") << QStringLiteral("0") << qint64{-1};
+        QTest::newRow("below-minimum") << QStringLiteral("0.099") << qint64{-1};
+        QTest::newRow("negative") << QStringLiteral("-1") << qint64{-1};
+        QTest::newRow("uint64-wrap-window") << QStringLiteral("18446744073709552") << qint64{-1};
+        QTest::newRow("maximum-exact") << QStringLiteral("9223372036854775.807") << std::numeric_limits<qint64>::max();
+        QTest::newRow("scaled-sum-overflow") << QStringLiteral("9223372036854775.808") << qint64{-1};
+        QTest::newRow("scaled-whole-overflow") << QStringLiteral("9223372036854776") << qint64{-1};
+        QTest::newRow("whole-overflow") << QStringLiteral("9223372036854775808") << qint64{-1};
+        QTest::newRow("excess-precision") << QStringLiteral("0.1001") << qint64{-1};
+        QTest::newRow("exponent") << QStringLiteral("1e3") << qint64{-1};
+        QTest::newRow("trailing-junk") << QStringLiteral("17x") << qint64{-1};
+        QTest::newRow("original-over-budget") << (QStringLiteral("1") + QString(40, QLatin1Char{' '})) << qint64{-1};
+    }
+    void exactRateTransport() {
+        QFETCH(QString, text); QFETCH(qint64, rate); PolicyFixture f;
+        f.model.chooseCustom(); f.finish(); f.model.customRate()->edit(text);
+        QVERIFY(f.model.selectionPending()); QVERIFY(!f.model.ratePerKvB()); f.finish();
+        QCOMPARE(f.model.customRate()->text(), text.left(33));
+        QCOMPARE(f.model.customRate()->valid(), rate >= 0);
+        if (rate >= 0) QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{rate});
+        else { QVERIFY(!f.model.ratePerKvB()); QVERIFY(!f.model.customRate()->error().isEmpty()); }
+    }
     void rejectedValidationRecoversOnlyWithExplicitInterest()
     {
         PolicyFixture f; f.model.chooseCustom(); f.finish(); f.worker.reject_utility = true;
