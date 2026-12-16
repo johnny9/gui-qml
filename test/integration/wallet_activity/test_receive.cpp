@@ -1314,6 +1314,62 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "verifyMessageButton")); QTRY_VERIFY(!model->verificationBusy());
         QVERIFY(!model->verificationValid()); QCOMPARE(model->verificationState(), SignVerifyMessageModel::VerificationInvalid);
     }
+    void publishedNbspSignatureVerifiesThroughTheNativeEditor()
+    {
+        auto* wallet = qmltest::CreateWallet(m_app, "nbsp-vector"); QVERIFY(wallet);
+        const QString address{"mhfTimpyFDvD3n5TQ8jZtEDUh2cJE9um4z"}, message = QStringLiteral("Audit\u00a0statement");
+        const QString signature{"H0NCrVXRxVR5PGH/S9LePF1qq/Qj5oGZNZ0xRTKcYey2Dw+62BnSCqU6iU53npgV3C69d9fF9L0ayZTUulOlipY="};
+        UniValue parameters{UniValue::VARR}; parameters.push_back(address.toStdString()); parameters.push_back(signature.toStdString()); parameters.push_back(message.toStdString());
+        QVERIFY(qmltest::Rpc(m_app, "verifymessage", parameters).get_bool());
+        QVERIFY(openMessages()); QVERIFY(qmltest::Click(m_app, "verifyMessageTab"));
+        QVERIFY(qmltest::SetText(m_app, "verifyMessageAddressField", address));
+        QVERIFY(qmltest::SetText(m_app, "verifyMessageMessageField", message));
+        QVERIFY(qmltest::SetText(m_app, "verifyMessageSignatureField", signature));
+        QVERIFY(qmltest::Click(m_app, "verifyMessageButton"));
+        auto* model = wallet->signVerifyMessageModel(); QTRY_VERIFY(!model->verificationBusy());
+        QVERIFY(model->verificationValid());
+        QVERIFY(qmltest::SetText(m_app, "verifyMessageMessageField", "Audit statement"));
+        QVERIFY(qmltest::Click(m_app, "verifyMessageButton")); QTRY_VERIFY(!model->verificationBusy());
+        QVERIFY(!model->verificationValid());
+    }
+    // #1091: a non-breaking space that arrives through paste() reaches Verify
+    // and then Sign unchanged; Core's signmessage and verifymessage decide.
+    void pastedNbspMessageKeepsExactBytesForVerifyAndSign()
+    {
+        auto* wallet = qmltest::CreateWallet(m_app, "nbsp-paste"); QVERIFY(wallet);
+        const auto address = qmltest::NewAddress(m_app, wallet->name(), "legacy");
+        const QString message = QStringLiteral("Audit statement"), ordinary = QStringLiteral("Audit statement");
+        const auto core_verifies = [&](const QString& signature, const QString& text) {
+            UniValue parameters{UniValue::VARR}; parameters.push_back(address.toStdString()); parameters.push_back(signature.toStdString()); parameters.push_back(text.toStdString());
+            return qmltest::Rpc(m_app, "verifymessage", parameters).get_bool();
+        };
+        UniValue sign{UniValue::VARR}; sign.push_back(address.toStdString()); sign.push_back(message.toStdString());
+        const auto core_signature = QString::fromStdString(qmltest::Rpc(m_app, "signmessage", sign, wallet->name()).get_str());
+        QVERIFY(core_verifies(core_signature, message)); QVERIFY(!core_verifies(core_signature, ordinary));
+        const auto paste = [&](const char* name) {
+            QPointer<QQuickItem> field{qobject_cast<QQuickItem*>(qmltest::WaitForVisible(m_app, name))};
+            if (!field) return false;
+            field->forceActiveFocus();
+            if (!field->hasActiveFocus() || !QMetaObject::invokeMethod(field, "selectAll")) return false;
+            QTest::keyClick(field->window(), Qt::Key_Backspace, Qt::NoModifier, 1);
+            QGuiApplication::clipboard()->setText(message);
+            return field && QMetaObject::invokeMethod(field, "paste") && !field->property("text").toString().isEmpty();
+        };
+        QVERIFY(openMessages()); QVERIFY(qmltest::Click(m_app, "verifyMessageTab"));
+        QVERIFY(qmltest::SetText(m_app, "verifyMessageAddressField", address));
+        QVERIFY(paste("verifyMessageMessageField"));
+        QVERIFY(qmltest::SetText(m_app, "verifyMessageSignatureField", core_signature));
+        auto* model = wallet->signVerifyMessageModel();
+        QVERIFY(qmltest::Click(m_app, "verifyMessageButton")); QTRY_VERIFY(!model->verificationBusy());
+        QCOMPARE(model->verificationMessage(), message); QVERIFY(model->verificationValid());
+        QVERIFY(qmltest::Click(m_app, "signMessageTab"));
+        QVERIFY(qmltest::SetText(m_app, "signMessageAddressField", address));
+        QVERIFY(paste("signMessageMessageField"));
+        QVERIFY(qmltest::Click(m_app, "signMessageButton")); QTRY_VERIFY(model->signingSucceeded());
+        QCOMPARE(model->signingMessage(), message);
+        const auto signature = model->signature(); QVERIFY(!signature.isEmpty());
+        QVERIFY(core_verifies(signature, message)); QVERIFY(!core_verifies(signature, ordinary));
+    }
     void cancelledMessageAuthorizationClearsItsErrorAndRetainsEarlierSignature_data()
     {
         QTest::addColumn<bool>("prior_signature");
