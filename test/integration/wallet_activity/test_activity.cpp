@@ -480,6 +480,21 @@ private Q_SLOTS:
         QCOMPARE(m_filter->index(0, 0).data(TransactionActivityModel::RequestIdRole).toString(), m_request_id);
     }
 
+    void sharedSendReviewAddressFormattingFindsTheOriginalActivityAndCsv()
+    {
+        QVERIFY(createPendingRequestAndMiningReward());
+        const auto displayed = BitcoinAddress::formattedAddress(m_request_address); QVERIFY(displayed.contains(' '));
+        // Send review uses this exact shared formatter through its typed
+        // recipient entry. Core independently proves the canonical address.
+        UniValue params{UniValue::VARR}; params.push_back(m_request_address.toStdString());
+        QVERIFY(qmltest::Rpc(m_app, "getaddressinfo", params, m_wallet->name()).find_value("ismine").get_bool());
+        QVERIFY(qmltest::SetText(m_app, "activitySearchField", displayed));
+        QTRY_VERIFY(!m_filter->busy()); QTRY_COMPARE(m_filter->rowCount(), 1);
+        QCOMPARE(m_filter->index(0).data(TransactionActivityModel::RequestIdRole).toString(), m_request_id);
+        QTemporaryDir directory; QVERIFY(directory.isValid()); QString csv;
+        QVERIFY(ExportActivityCsv(m_app, directory.filePath("grouped-address.csv"), csv));
+        QVERIFY(csv.contains('"' + m_request_address + '"')); QVERIFY(!csv.contains(m_reward_txid));
+    }
 
     void csvConsentKeepsItsOriginalSnapshotUnitAndTargetAcrossLiveFilterChanges()
     {
