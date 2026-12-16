@@ -1562,6 +1562,120 @@ private Q_SLOTS:
         QGuiApplication::clipboard()->clear();
     }
 
+    void originalReorgRepaintsTheOpenRequestFromActualCurrentCredit_data()
+    {
+        QTest::addColumn<bool>("invalidate");
+        QTest::newRow("active-receipt-control") << false;
+        QTest::newRow("original-reorg-to-zero") << true;
+    }
+    void originalReorgRepaintsTheOpenRequestFromActualCurrentCredit()
+    {
+        QFETCH(bool, invalidate);
+        auto* wallet = qmltest::CreateWallet(m_app, "original-reorg"); QVERIFY(wallet);
+        const auto saved = SaveTypedRequest(*wallet, [](PaymentRequestEditorModel& editor) {
+            editor.amount()->setSatoshi(100'000'000); editor.message()->edit("Original reorg receipt");
+        });
+        QVERIFY(saved); const auto id = saved->id, address = saved->address;
+        QVERIFY(qmltest::Click(m_app, "activityTabButton"));
+        QPointer<PaymentRequestEditorModel> detail{openFromActivity(id)}; QVERIFY(detail);
+        QObject view;
+        auto* sharing = wallet->receive()->sharingRequest(id, &view); QVERIFY(sharing); sharing->setActive(true);
+        // The saved request renders actual reconciled credit, while its
+        // independent immutable address-use guard remains set.
+        QPointer<QObject> status = qmltest::Find(m_app, "savedRequestPaymentStatus");
+        QVERIFY(status);
+        const auto status_text = [&] { return status ? status->property("text").toString() : QString{}; };
+        UniValue mine{UniValue::VARR}; mine.push_back(1); mine.push_back(address.toStdString());
+        const auto blocks = qmltest::Rpc(m_app, "generatetoaddress", mine);
+        UniValue block{UniValue::VARR}; block.push_back(blocks[0].get_str());
+        qmltest::Rpc(m_app, "syncwithvalidationinterfacequeue");
+        QTRY_COMPARE_WITH_TIMEOUT(detail->payments()->receivedAmountSatoshi(), qint64{50 * COIN}, 30'000);
+        QTRY_COMPARE_WITH_TIMEOUT(status_text(), QStringLiteral("Payment received"), 30'000);
+        if (invalidate) {
+            qmltest::Rpc(m_app, "invalidateblock", block); qmltest::Rpc(m_app, "syncwithvalidationinterfacequeue");
+            QTRY_COMPARE_WITH_TIMEOUT(detail->payments()->receivedAmountSatoshi(), qint64{0}, 30'000);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!wallet->receiveRequestRefreshPending(), 30'000);
+        QTRY_VERIFY_WITH_TIMEOUT(detail->historicallyUsed(), 30'000);
+        QTRY_VERIFY_WITH_TIMEOUT(!sharing->canCopyQr() && !sharing->canExportQr(), 30'000);
+        QTRY_COMPARE_WITH_TIMEOUT(status_text(), invalidate ? QStringLiteral("Awaiting payment") : QStringLiteral("Payment received"), 30'000);
+        QCOMPARE(detail->requestId(), id); QCOMPARE(detail->address(), address);
+        QVERIFY(qmltest::PropertyOf(m_app, "paymentRequestModal", "visible").toBool());
+    }
+    // #1042: an RBF replacement paying elsewhere takes the request's only
+    // credit, first in the mempool and then mined as a conflict. The status
+    // must return to Awaiting payment while the address stays used, after a
+    // reopen and after reloading the wallet with the request open.
+    void replacementPayingElsewhereReturnsTheOpenRequestToAwaitingPayment()
+    {
+        auto* payer = qmltest::CreateWallet(m_app, "rbf-payer"); QVERIFY(payer); QVERIFY(qmltest::FundWallet(m_app, *payer));
+        auto* wallet = qmltest::CreateWallet(m_app, "rbf-receiver"); QVERIFY(wallet); const auto name = wallet->name();
+        const auto saved = SaveTypedRequest(*wallet, [](PaymentRequestEditorModel& editor) {
+            editor.amount()->setSatoshi(200'000); editor.message()->edit("Replaced elsewhere");
+        });
+        QVERIFY(saved); const auto id = saved->id, address = saved->address;
+        QVERIFY(qmltest::Click(m_app, "activityTabButton"));
+        QPointer<PaymentRequestEditorModel> editor{openFromActivity(id)}; QVERIFY(editor);
+        QObject view;
+        QPointer<RequestSharingModel> sharing{wallet->receive()->sharingRequest(id, &view)}; QVERIFY(sharing); sharing->setActive(true);
+        const auto status_text = [&] { auto* status = qmltest::Find(m_app, "savedRequestPaymentStatus"); return status ? status->property("text").toString() : QString{}; };
+        const auto payer_address = qmltest::NewAddress(m_app, payer->name()), change = qmltest::NewAddress(m_app, payer->name());
+        const auto coins = qmltest::Rpc(m_app, "listunspent", {}, payer->name()); QVERIFY(coins.size() > 0);
+        UniValue input{UniValue::VOBJ}; input.pushKV("txid", coins[0].find_value("txid")); input.pushKV("vout", coins[0].find_value("vout"));
+        UniValue inputs{UniValue::VARR}; inputs.push_back(input); const auto value = AmountFromValue(coins[0].find_value("amount"));
+        const auto broadcast = [&](const UniValue& outputs) {
+            UniValue create{UniValue::VARR}; create.push_back(inputs); create.push_back(outputs); create.push_back(0); create.push_back(true);
+            UniValue raw{UniValue::VARR}; raw.push_back(qmltest::Rpc(m_app, "createrawtransaction", create));
+            const auto signed_tx = qmltest::Rpc(m_app, "signrawtransactionwithwallet", raw, payer->name());
+            UniValue hex{UniValue::VARR}; hex.push_back(signed_tx.find_value("hex"));
+            return signed_tx.find_value("complete").get_bool() ? qmltest::Rpc(m_app, "sendrawtransaction", hex).get_str() : std::string{};
+        };
+        UniValue paying{UniValue::VOBJ}; paying.pushKV(address.toStdString(), ValueFromAmount(200'000)); paying.pushKV(change.toStdString(), ValueFromAmount(value - 200'000 - 1'000));
+        const auto original = broadcast(paying); QVERIFY(!original.empty());
+        QTRY_VERIFY_WITH_TIMEOUT(hasTransaction(*wallet, QString::fromStdString(original)), 30'000);
+        QTRY_COMPARE_WITH_TIMEOUT(editor->payments()->receivedAmountSatoshi(), qint64{200'000}, 30'000);
+        QTRY_COMPARE_WITH_TIMEOUT(status_text(), QStringLiteral("Payment received"), 30'000);
+        UniValue elsewhere{UniValue::VOBJ}; elsewhere.pushKV(payer_address.toStdString(), ValueFromAmount(value - 20'000));
+        const auto replacement = broadcast(elsewhere); QVERIFY(!replacement.empty()); QVERIFY(replacement != original);
+        qmltest::Rpc(m_app, "syncwithvalidationinterfacequeue");
+        // Mempool replacement: no output to the request remains.
+        QTRY_COMPARE_WITH_TIMEOUT(editor->payments()->receivedAmountSatoshi(), qint64{0}, 30'000);
+        QTRY_VERIFY_WITH_TIMEOUT(!wallet->receiveRequestRefreshPending(), 30'000);
+        QTRY_COMPARE_WITH_TIMEOUT(status_text(), QStringLiteral("Awaiting payment"), 10'000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor->historicallyUsed(), 30'000); QVERIFY(editor->payments()->historicallyUsed());
+        QTRY_VERIFY_WITH_TIMEOUT(!sharing->canCopyQr() && !sharing->canExportQr(), 30'000);
+        // The replacement confirms, so the original is now a mined conflict.
+        UniValue mine{UniValue::VARR}; mine.push_back(1); mine.push_back(payer_address.toStdString());
+        qmltest::Rpc(m_app, "generatetoaddress", mine); qmltest::Rpc(m_app, "syncwithvalidationinterfacequeue");
+        UniValue tx{UniValue::VARR}; tx.push_back(replacement);
+        QCOMPARE(qmltest::Rpc(m_app, "gettransaction", tx, payer->name()).find_value("confirmations").getInt<int>(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!wallet->receiveRequestRefreshPending(), 30'000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor->payments()->fresh() && editor->payments()->receivedAmountSatoshi() == 0, 30'000);
+        QCOMPARE(status_text(), QStringLiteral("Awaiting payment")); QVERIFY(editor->historicallyUsed());
+        // Reopening the request reads the same current credit.
+        QVERIFY(qmltest::Click(m_app, "savedRequestCloseButton"));
+        QPointer<QObject> modal{qmltest::Find(m_app, "paymentRequestModal")}; QTRY_VERIFY(!modal->property("visible").toBool());
+        editor = openFromActivity(id); QVERIFY(editor);
+        QTRY_VERIFY_WITH_TIMEOUT(editor->payments()->fresh(), 30'000);
+        QCOMPARE(editor->payments()->receivedAmountSatoshi(), qint64{0}); QVERIFY(editor->payments()->historicallyUsed());
+        QTRY_COMPARE_WITH_TIMEOUT(status_text(), QStringLiteral("Awaiting payment"), 10'000);
+        // Reload the wallet while the request is still open.
+        UniValue unload{UniValue::VARR}; unload.push_back(name.toStdString());
+        qmltest::Rpc(m_app, "unloadwallet", unload);
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
+        QTRY_VERIFY(!controller->walletForName(name));
+        QTRY_VERIFY(status_text() != QStringLiteral("Payment received"));
+        qmltest::Rpc(m_app, "loadwallet", unload);
+        wallet = qmltest::SelectOpenWalletForSetup(m_app, name); QVERIFY(wallet);
+        QVERIFY(qmltest::Click(m_app, "activityTabButton"));
+        // The wallet switch may retire the old modal; only a fresh open counts.
+        QPointer<QObject> reloaded{qmltest::Find(m_app, "paymentRequestModal")};
+        if (reloaded && reloaded->property("visible").toBool()) { QVERIFY(qmltest::Click(m_app, "savedRequestCloseButton")); QTRY_VERIFY(!reloaded || !reloaded->property("visible").toBool()); }
+        editor = openFromActivity(id); QVERIFY(editor);
+        QTRY_VERIFY_WITH_TIMEOUT(editor->payments()->fresh(), 30'000);
+        QCOMPARE(editor->payments()->receivedAmountSatoshi(), qint64{0}); QVERIFY(editor->payments()->historicallyUsed()); QVERIFY(editor->historicallyUsed());
+        QTRY_COMPARE_WITH_TIMEOUT(status_text(), QStringLiteral("Awaiting payment"), 10'000);
+    }
     void typedCurrentCreditSurvivesReorgAndWalletReload_data()
     {
         QTest::addColumn<bool>("restore_block");
