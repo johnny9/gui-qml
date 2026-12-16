@@ -156,6 +156,61 @@ private Q_SLOTS:
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
     }
 
+    void openUriWhileConfirmPasteIsOpen_data()
+    {
+        QTest::addColumn<bool>("accept");
+        QTest::newRow("accepted-uri-retires-the-paste") << true;
+        QTest::newRow("cancelled-uri-keeps-the-paste") << false;
+    }
+    // #1067: accepting File > Open URI while Confirm paste? is open closes that
+    // stale confirmation and clears the pending paste; cancelling keeps both.
+    void openUriWhileConfirmPasteIsOpen()
+    {
+        QFETCH(bool, accept);
+        auto* recipient = m_wallet->sendRecipientList()->currentRecipient();
+        recipient->setAddress(m_address); recipient->amount()->setSatoshi(10'000'000);
+        const auto older = qmltest::NewAddress(m_app, m_wallet->name()), newer = qmltest::NewAddress(m_app, m_wallet->name());
+        QGuiApplication::clipboard()->setText("bitcoin:" + older + "?amount=0.2&label=older-paste");
+        QVERIFY(qmltest::Click(m_app, "sendAddressInput"));
+        auto* field = qmltest::Find(m_app, "sendAddressInput"); QVERIFY(field);
+        QVERIFY(QMetaObject::invokeMethod(field, "forceActiveFocus")); QTest::keyClick(m_app.window(), Qt::Key_V, Qt::ControlModifier);
+        auto* confirm = qmltest::Find(m_app, "sendPaymentUriOverwritePopup"); QVERIFY(confirm);
+        QVERIFY2(QTest::qWaitFor([&] { return confirm->property("opened").toBool(); }, 5000), qPrintable(importDiagnostic(nullptr)));
+        auto* page = qmltest::Find(m_app, "walletSendPage"); QVERIFY(page);
+        QPointer<QObject> pasted{Imports(page)->operation()}; QVERIFY(pasted);
+        QTRY_VERIFY(pasted->property("promptId").toULongLong() != 0);
+        QSignalSpy closed{confirm, SIGNAL(aboutToHide())};
+        auto* actions = qmltest::Find(m_app, "desktopMenuActions"); QVERIFY(actions);
+        auto* open_uri = actions->property("openUri").value<QObject*>(); QVERIFY(open_uri); QVERIFY(open_uri->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(open_uri, "trigger"));
+        auto* dialog = qmltest::WaitForVisible(m_app, "sendUriImportPopup"); QVERIFY(dialog); QTRY_VERIFY(dialog->property("opened").toBool());
+        if (!accept) {
+            QVERIFY(qmltest::SetText(m_app, "sendUriImportInput", "bitcoin:" + newer + "?amount=0.3&label=newer-import"));
+            QTest::keyClick(m_app.window(), Qt::Key_Escape); QTRY_VERIFY(!dialog->property("visible").toBool());
+            QCOMPARE(closed.count(), 0); QVERIFY(confirm->property("opened").toBool());
+            QCOMPARE(static_cast<QObject*>(Imports(page)->operation()), pasted.data());
+            QVERIFY(qmltest::Click(m_app, "sendPaymentUriOverwriteConfirmButton"));
+            QTRY_COMPARE(recipient->amount()->satoshi(), 20'000'000);
+            QCOMPARE(recipient->address()->address(), older); QCOMPARE(recipient->paymentRequestLabel(), QStringLiteral("older-paste"));
+            QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
+            return;
+        }
+        QVERIFY(qmltest::SetText(m_app, "sendUriImportInput", "bitcoin:" + newer + "?amount=0.3&label=newer-import"));
+        QVERIFY(qmltest::Click(m_app, "sendUriImportApplyButton"));
+        QVERIFY2(QTest::qWaitFor([&] { return Imports(page)->operation() != pasted.data(); }, 5000), qPrintable(importDiagnostic(pasted)));
+        QCOMPARE(closed.count(), 1);
+        QVERIFY(!pasted || !pasted->property("pending").toBool());
+        // The newer request asks for its own consent before replacing the draft.
+        QTRY_VERIFY(confirm->property("opened").toBool());
+        QVERIFY(qmltest::Click(m_app, "sendPaymentUriOverwriteConfirmButton"));
+        QTRY_COMPARE(recipient->amount()->satoshi(), 30'000'000);
+        QCOMPARE(recipient->address()->address(), newer); QCOMPARE(recipient->paymentRequestLabel(), QStringLiteral("newer-import"));
+        QTRY_VERIFY(!confirm->property("opened").toBool());
+        // The URI action settles after the import commits, not with the dialog.
+        QTRY_VERIFY(!Imports(page)->pending());
+        QCOMPARE(field->property("text").toString().remove(QLatin1Char(' ')), newer);
+        QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
+    }
 
     // RC20: a request opened behind the completion page is a newer draft than
     // the sent one, so closing the completion page must not clear it. The

@@ -268,6 +268,15 @@ private Q_SLOTS:
         f.owner->apply(); f.drain(); QVERIFY(f.snapshot.prompt->id != old);
         f.owner->replace(f.snapshot.prompt->id); f.drain(); QCOMPARE(f.writes, 1);
     }
+    void changedTargetRetiresOldReplacementAndRequiresFreshConsent() {
+        Fixture f; f.target_info.conflicts = true; f.inspect(); f.owner->apply(); f.drain();
+        QVERIFY(f.snapshot.prompt); const auto old = f.snapshot.prompt->id;
+        f.target_info.revision = 8; f.owner->replace(old); f.drain();
+        QCOMPARE(f.writes, 0); QCOMPARE(f.dispatches, 1); QCOMPARE(f.snapshot.phase, paymentimport::Phase::AwaitingReplacement);
+        QVERIFY(f.snapshot.prompt); QVERIFY(f.snapshot.prompt->id != old); QCOMPARE(f.snapshot.prompt->target.revision, uint64_t{8});
+        f.owner->replace(old); f.drain(); QCOMPARE(f.dispatches, 1); QCOMPARE(f.writes, 0);
+        f.owner->replace(f.snapshot.prompt->id); f.drain(); QCOMPARE(f.writes, 1); QCOMPARE(f.dispatches, 2);
+    }
     void lostReviewFactoryAcknowledgmentQueriesOriginalResultWithoutReplay() {
         Fixture f; int creates{0}, view_states{0};
         auto services = ReviewPorts(f.target); services.view = 7; services.current = [] { return true; };
