@@ -182,7 +182,40 @@ private Q_SLOTS:
         }
     }
 
+    // #1114: quitting with a settings edit nobody confirmed drops it; nothing
+    // is written during shutdown when focus leaves a number or text field.
+    void quitDropsAnUnsavedNumberSettingDraft()
+    {
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        QTRY_VERIFY(options->settingsReady() && !options->settingsPending());
+        QVERIFY(savedSetting("dbcache").isNull());
+        QVERIFY(openDeveloperSettings());
+        auto* field = qobject_cast<QQuickItem*>(qmltest::WaitForVisible(m_app, "developerDbcacheField"));
+        QVERIFY(field);
+        QVERIFY(qmltest::SetText(m_app, "developerDbcacheField", "450"));
+        QVERIFY(field->hasActiveFocus());
+        quitAndWaitForShutdownPage();
+        QVERIFY(savedSetting("dbcache").isNull());
+    }
 
+    void quitDropsAFocusedTextSettingEdit()
+    {
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        QTRY_VERIFY(options->settingsReady() && !options->settingsPending());
+        const auto urls_before = QSettings{}.value(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS);
+        QVERIFY(qmltest::SelectSettings(m_app, "display"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "displaySettingsPage"));
+        QVERIFY(qmltest::Click(m_app, "displayTransactionUrlsRow"));
+        auto* urls = qobject_cast<QQuickItem*>(qmltest::WaitForVisible(m_app, "thirdPartyTransactionUrlsInput"));
+        QVERIFY(urls);
+        QVERIFY(qmltest::SetText(m_app, "thirdPartyTransactionUrlsInput", "https://typed.example/tx/%s"));
+        QVERIFY(urls->hasActiveFocus());
+        quitAndWaitForShutdownPage();
+        QCOMPARE(QSettings{}.value(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS), urls_before);
+        QCOMPARE(options->thirdPartyTransactionUrls(), urls_before.toString());
+    }
 
     void databaseCacheUsesCoreDefaultAndKeepsExplicitOverride()
     {
