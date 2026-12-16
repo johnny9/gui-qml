@@ -843,6 +843,19 @@ private Q_SLOTS:
             QCOMPARE(reopened->defaultReceiveAddressType(), type);
         }
     }
+    void addressPreferenceWriteReportsDisabledSettings()
+    {
+        auto* wallet = qmltest::CreateWallet(m_app, "preference-disabled");
+        QVERIFY(wallet); QTRY_VERIFY(wallet->capabilitiesKnown());
+        QVERIFY(!gArgs.GetSettingsPath());
+        QVERIFY(wallet->setDefaultReceiveAddressType("legacy"));
+        QTRY_VERIFY(!wallet->receivePreferencePending());
+        QVERIFY(!wallet->receivePreferenceError().isEmpty());
+        // Core keeps the effective value in memory even when persistence fails.
+        // Present that value while retaining the failed persistence outcome.
+        QCOMPARE(wallet->defaultReceiveAddressType(), QString{"legacy"});
+        QVERIFY(wallet->available());
+    }
 
 
     void privateNotesSyncWithoutChangingPublicPaymentMetadata()
