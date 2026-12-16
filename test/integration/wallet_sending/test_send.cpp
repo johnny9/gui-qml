@@ -1758,6 +1758,37 @@ private Q_SLOTS:
         QVERIFY2(after.empty(), "Core persisted a temporary-lock upgrade but did not erase it on successful unlock; this needs an upstream Core disposition.");
     }
 
+    // #1130: keys typed into the Custom fee-rate field must not turn one valid
+    // rate into another. Each key goes through the window's key path, as typing
+    // does; a committed string would not exercise a per-key filter.
+    void customRateTypedWithLeadingPeriodKeepsItsValue()
+    {
+        auto* wallet = qmltest::LoadFundedWallet(m_app, "sender"); QVERIFY(wallet);
+        const auto address = qmltest::NewAddress(m_app, wallet->name());
+        QVERIFY(qmltest::Click(m_app, "sendTabButton")); QVERIFY(qmltest::SetText(m_app, "sendAddressInput", address));
+        QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "0.01"));
+        QVERIFY(qmltest::Click(m_app, "feeSelectionPickerButton")); QVERIFY(qmltest::Click(m_app, "feeSelectionOption3"));
+        auto* picker = qmltest::Find(m_app, "feeSelectionPicker");
+        QVERIFY(picker);
+        QTRY_VERIFY(!picker->property("opened").toBool());
+        QTRY_VERIFY(!wallet->fees()->selectionPending() && !wallet->fees()->customDefaultPending());
+        QPointer<QQuickItem> field{qobject_cast<QQuickItem*>(qmltest::WaitForVisible(m_app, "feeSelectionCustomRateInput"))};
+        QVERIFY(field);
+        QTRY_VERIFY(field && field->isEnabled());
+        field->forceActiveFocus();
+        QVERIFY(field->hasActiveFocus());
+        QVERIFY(QMetaObject::invokeMethod(field, "selectAll"));
+        QTest::keyClick(field->window(), Qt::Key_Backspace, Qt::NoModifier, 1);
+        QTest::keyClick(field->window(), Qt::Key_Period, Qt::NoModifier, 1);
+        QTest::keyClick(field->window(), Qt::Key_5, Qt::NoModifier, 1);
+        QTRY_COMPARE(field->property("text").toString(), QStringLiteral(".5"));
+        QTRY_COMPARE(wallet->customFeeRate(), QStringLiteral(".5"));
+        QTRY_VERIFY(!wallet->fees()->selectionPending() && !wallet->feeEstimatePending() && wallet->customFeeRateValid());
+        const auto prepare_id = wallet->requestPrepareTransaction(); QVERIFY(prepare_id); QTRY_VERIFY(!wallet->preparationBusy());
+        QCOMPARE(wallet->preparationState(), WalletModel::PreparationState::PreparationReady);
+        auto* review = wallet->currentTransaction(); QVERIFY(review);
+        QCOMPARE(review->reviewFeeRate(), QStringLiteral("0.500"));
+    }
     void emptyManualSelectionCannotBroadenToWalletInputs()
     {
         auto* destination = qmltest::CreateWallet(m_app, "empty_manual_destination");
