@@ -4,6 +4,7 @@
 
 #ifndef BITCOIN_QML_CORE_SETTINGS_H
 #define BITCOIN_QML_CORE_SETTINGS_H
+#include <QPointer>
 
 #include <common/settings.h>
 
@@ -12,8 +13,11 @@
 #include <QStringList>
 #include <QVariantMap>
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
 
 class ArgsManager;
 namespace interfaces {
@@ -32,7 +36,15 @@ struct Values {
     QString proxy_address{};
     bool tor_enabled{false};
     QString tor_address{};
+    // Exact configured target, retained while disabled. -1 is the legacy
+    // constructor's GB-derived value; 1 represents manual pruning.
+    int64_t prune_target_mib{-1};
 };
+
+/** Worker/test-only metadata envelope. The producer measures structural values
+ * once on Native; GUI start reads only the cached byte count. */
+struct StatusSnapshot {QVariantMap values;std::shared_ptr<const char> identity{};};
+StatusSnapshot CaptureStatuses(QVariantMap values);
 
 struct Change {
     bool accepted{false};
@@ -41,6 +53,7 @@ struct Change {
     Values after;
     QVariantMap before_statuses;
     QVariantMap after_statuses;
+    bool force_write{false};
 };
 
 bool ValuesEqual(const Values& left, const Values& right);
@@ -60,16 +73,33 @@ template <typename Model>
 void EmitCoreSettingSignals(Model& model, const Change& change)
 {
     if (!change.accepted) return;
+    const QPointer<Model> observer{&model};
+    const auto open=[&] {
+        if(!observer)return false;
+        if constexpr(requires {observer->uiOpen();})return observer->uiOpen();
+        return true;
+    };
+    if(!open())return;
     if (StatusesChanged(change)) model.coreSettingStatusesChanged();
+    if(!open())return;
     if (PruneChanged(change)) model.pruneChanged(change.after.prune);
+    if(!open())return;
     if (PruneSizeGBChanged(change)) model.pruneSizeGBChanged(change.after.prune_size_gb);
+    if(!open())return;
     if (ListenChanged(change)) model.listenChanged(change.after.listen);
+    if(!open())return;
     if (NatpmpChanged(change)) model.natpmpChanged(change.after.natpmp);
+    if(!open())return;
     if (ServerChanged(change)) model.serverChanged(change.after.server);
+    if(!open())return;
     if (ProxyAddressChanged(change)) model.proxyAddressChanged(change.after.proxy_address);
+    if(!open())return;
     if (ProxyEnabledChanged(change)) model.proxyEnabledChanged(change.after.proxy_enabled);
+    if(!open())return;
     if (TorAddressChanged(change)) model.torAddressChanged(change.after.tor_address);
+    if(!open())return;
     if (TorEnabledChanged(change)) model.torEnabledChanged(change.after.tor_enabled);
+    if(!open())return;
 }
 
 const QStringList& CoreSettingNames();
@@ -78,10 +108,13 @@ const QStringList& OnboardingCoreSettingNames();
 int PruneMiBToGB(int64_t mib);
 int64_t PruneGBToMiB(int gb);
 common::SettingsValue PruneSetting(bool enabled, int prune_size_gb);
+common::SettingsValue PruneSetting(const Values& values);
 
 QString DefaultProxyAddress();
 QString ProxyValidationError(const QString& location);
+bool ProxyRequiresNameLookup(const QString& location);
 common::SettingsValue ProxySetting(bool enabled, const QString& address);
+common::SettingsValue OnionSetting(bool enabled, const QString& address);
 
 Values LoadPersistentValues(interfaces::Node& node);
 Values LoadEffectiveValues(ArgsManager& args);
@@ -89,7 +122,6 @@ Values LoadDisplayValues(interfaces::Node& node, ArgsManager& args);
 
 common::SettingsValue DefaultCoreSettingValue(const QString& name);
 common::SettingsValue DisplaySettingValue(interfaces::Node& node, ArgsManager& args, const QString& name);
-common::SettingsValue ConfigCoreSettingValue(ArgsManager& args, const QString& name);
 bool CoreSettingValuesEqual(const QString& name, const common::SettingsValue& left, const common::SettingsValue& right);
 
 QVariantMap CoreSettingStatus(ArgsManager& args, const QString& name);
@@ -98,18 +130,22 @@ bool IsCommandLineOverridden(ArgsManager& args, const QString& name);
 bool CanEditCoreSetting(ArgsManager& args, const QString& name);
 
 common::SettingsValue GuiOverrideValue(ArgsManager& args, const QString& name, const common::SettingsValue& value);
+common::SettingsValue LegacyCompatibleRwSettingValue(const QString& name, const common::SettingsValue& value);
 void SetRwSetting(ArgsManager& args, const QString& name, const common::SettingsValue& value);
-void UpdateRwSetting(interfaces::Node& node, const QString& name, const common::SettingsValue& value);
 bool WriteCoreSettingOverride(ArgsManager& args, const QString& name, const common::SettingsValue& value);
 bool WriteProxySetting(ArgsManager& args, const QString& key, bool enabled, const QString& address);
 
-/** Worker-only persistence. Serialize GUI writers and restore only the named
- * keys after failure, without overwriting unrelated or subsequently changed
- * settings. mutation must only change these keys and must not call this helper.
- */
-bool PersistSettings(ArgsManager& args, const QStringList& keys,
+/** Shared recursive mutex serializing GUI settings reads/writes with ArgsManager
+ * and settings.json (independent of cs_args). */
+std::recursive_mutex& SettingsWriterMutex();
+
+/** Worker-only persistence. Serializes GUI writers and restores the named
+ * keys in memory if WriteSettingsFile() fails so gArgs and settings.json
+ * stay in sync. mutation must only change these keys. */
+bool WriteRwSettings(ArgsManager& args, const QStringList& keys,
                      const std::function<bool()>& mutation, QString* error = nullptr);
 
+enum class StorageChoice {Full,Reduced,Custom};
 class Session
 {
 public:
@@ -137,6 +173,13 @@ public:
     Change changeServer(bool server);
     Change changePrune(bool prune);
     Change changePruneSizeGB(int prune_size_gb);
+    Change changePruneTargetText(const QString& text);
+    QString pruneTargetText()const;
+    int64_t customPruneTarget()const;
+    Change chooseStorage(StorageChoice choice);
+    Change discardPruneInput();
+    QString pruneTargetError()const{return m_prune_input_error;}
+    void preservePruneInput(const Session& original){m_prune_input=original.m_prune_input;m_prune_input_error=original.m_prune_input_error;m_custom_prune_target=original.m_custom_prune_target;}
     Change changeProxyEnabled(bool enabled);
     Change changeTorEnabled(bool enabled);
     Change changeProxyLocation(const QString& location);
@@ -145,25 +188,16 @@ public:
     Change applyPreviewValuesPreservingTouched(const Values& values, const QVariantMap& statuses);
 
     bool setListen(bool listen);
-    bool setNatpmp(bool natpmp);
-    bool setServer(bool server);
-    bool setPrune(bool prune);
-    bool setPruneSizeGB(int prune_size_gb);
-    bool setProxyEnabled(bool enabled);
-    bool setTorEnabled(bool enabled);
-    bool commitProxyLocation(const QString& location);
-    bool commitTorLocation(const QString& location);
-    void setPruneRecommendation(bool prune, int prune_size_gb, bool mark_touched);
 
     bool writeToArgs(ArgsManager& args, const QString& name) const;
     bool writeTouchedToArgs(ArgsManager& args) const;
-    bool writeToNode(interfaces::Node& node, ArgsManager& args, const QString& name) const;
-    bool writeTouchedToNode(interfaces::Node& node, ArgsManager& args) const;
 
 private:
     Change beginChange(const QString& setting_name) const;
     Change finishChange(Change change, bool accepted) const;
 
+    QString m_prune_input,m_prune_input_error;
+    int64_t m_custom_prune_target{-1};
     Values m_values;
     QSet<QString> m_touched_settings;
     QVariantMap m_statuses;

@@ -15,8 +15,10 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QSettings>
+#include <QTemporaryFile>
 #include <QUrl>
 
 #include <string>
@@ -25,15 +27,34 @@
 namespace {
 constexpr const char* RESET_GUI_SETTINGS_KEY{"fReset"};
 
-QString DataDirTr(const char* source_text)
-{
-    return QCoreApplication::translate("DataDirectory", source_text);
-}
-
 QString CleanComparablePath(const QString& path)
 {
     const QString normalized = QmlDataDir::NormalizeLocalPath(path);
     return normalized.isEmpty() ? QString{} : QDir::cleanPath(normalized);
+}
+
+bool HasReadablePreferencesSource(const QSettings& settings)
+{
+    bool ini = settings.format() == QSettings::IniFormat;
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
+    ini = ini || settings.format() == QSettings::NativeFormat;
+#endif
+    if (!ini || !QFileInfo::exists(settings.fileName())) return true;
+    // Qt shares a parsed INI cache across instances but does not retain its
+    // FormatError in every later instance. Ask Qt's own parser to validate a
+    // bounded, uniquely named snapshot so repeated startup reads cannot turn
+    // a malformed present preference into an absent/default preference.
+    constexpr qint64 MAX_PREFERENCE_BYTES{1024 * 1024};
+    QFile source{settings.fileName()};
+    if (!source.open(QIODevice::ReadOnly)) return false;
+    const auto bytes = source.read(MAX_PREFERENCE_BYTES + 1);
+    if (source.error() != QFileDevice::NoError || bytes.size() > MAX_PREFERENCE_BYTES) return false;
+    QTemporaryFile snapshot;
+    if (!snapshot.open() || snapshot.write(bytes) != bytes.size() || !snapshot.flush()) return false;
+    QSettings parsed{snapshot.fileName(), QSettings::IniFormat};
+    parsed.setFallbacksEnabled(false);
+    (void)parsed.allKeys();
+    return parsed.status() == QSettings::NoError;
 }
 } // namespace
 
@@ -42,6 +63,14 @@ namespace QmlDataDir {
 QString DefaultDataDirString()
 {
     return QString::fromStdString(GetDefaultDataDir().utf8string());
+}
+
+QString DisplayPath(QString path)
+{
+#ifdef __ANDROID__
+    path.replace("content://com.android.externalstorage.documents/tree/primary%3A", "/storage/self/primary/");
+#endif
+    return path;
 }
 
 QString NormalizeLocalPath(QString path)
@@ -61,28 +90,34 @@ fs::path QStringToPath(const QString& path)
     return fs::u8path(path.toStdString());
 }
 
-GuiDataDir ReadGuiDataDirWithSource()
+GuiDataDir ReadGuiDataDirWithSource(const UiPreferencesNamespace* identity)
 {
-    QSettings settings;
+    const auto owner=OpenPreferences(identity?*identity:UiPreferencesNamespace::Capture());QSettings& settings=*owner;
     const QString default_dir = DefaultDataDirString();
+    settings.sync();
+    if (!HasReadablePreferencesSource(settings) || settings.status() != QSettings::NoError)
+        return {{}, GuiDataDirSource::Invalid, QCoreApplication::translate("DataDirectory", "The saved data directory setting could not be read. It was kept; restore access and start again.")};
     if (settings.contains(SettingsKeys::DATA_DIR)) {
-        const QString data_dir = NormalizeLocalPath(settings.value(SettingsKeys::DATA_DIR, default_dir).toString());
-        if (data_dir.isEmpty() || IsDefaultDataDir(data_dir)) {
-            return {default_dir, GuiDataDirSource::Default};
+        const QVariant stored = settings.value(SettingsKeys::DATA_DIR);
+        if (stored.metaType().id() != QMetaType::QString || stored.toString().trimmed().isEmpty())
+            return {{}, GuiDataDirSource::Invalid, QCoreApplication::translate("DataDirectory", "The saved data directory setting is not valid. It was kept; correct it before starting again.")};
+        const QString data_dir = NormalizeLocalPath(stored.toString());
+        if (IsDefaultDataDir(data_dir)) {
+            return {default_dir, GuiDataDirSource::Default, {}, true};
         }
-        return {data_dir, GuiDataDirSource::Settings};
+        return {data_dir, GuiDataDirSource::Settings, {}, true};
     }
 
     const QString legacy_data_dir = NormalizeLocalPath(QmlLegacySettings::ReadLegacyGuiDataDir());
     if (!legacy_data_dir.isEmpty()) {
         if (IsDefaultDataDir(legacy_data_dir)) {
-            return {default_dir, GuiDataDirSource::Default};
+            return {default_dir, GuiDataDirSource::Default, {}};
         }
-        return {legacy_data_dir, GuiDataDirSource::LegacySettings};
+        return {legacy_data_dir, GuiDataDirSource::LegacySettings, {}};
     }
 
     const QString data_dir = NormalizeLocalPath(settings.value(SettingsKeys::DATA_DIR, default_dir).toString());
-    return {data_dir.isEmpty() ? default_dir : data_dir, GuiDataDirSource::Default};
+    return {data_dir.isEmpty() ? default_dir : data_dir, GuiDataDirSource::Default, {}};
 }
 
 QString ReadGuiDataDir()
@@ -100,19 +135,31 @@ QString ValidateCustomDataDir(const QString& path)
 {
 #ifdef __ANDROID__
     Q_UNUSED(path);
-    return DataDirTr("Custom data directories are not supported on this platform yet.");
+    return QCoreApplication::translate("DataDirectory", "Custom data directories are not supported on this platform yet.");
 #else
     const QString local_path = NormalizeLocalPath(path);
     if (local_path.isEmpty()) {
-        return DataDirTr("Choose a data directory.");
+        return QCoreApplication::translate("DataDirectory", "Choose a data directory.");
     }
 
     QFileInfo target_info(local_path);
-    if (target_info.exists() && !target_info.isDir()) {
-        return DataDirTr("The selected path exists and is not a directory.");
-    }
-    if (target_info.exists() && !target_info.isWritable()) {
-        return DataDirTr("The selected directory is not writable.");
+    if (target_info.exists()) {
+        if (!target_info.isDir()) {
+            return QCoreApplication::translate("DataDirectory", "The selected path exists and is not a directory.");
+        }
+        bool accessible{target_info.isReadable()};
+#ifndef Q_OS_WIN
+        accessible = accessible && target_info.isExecutable();
+#endif
+        if (!accessible) {
+            //: Error shown during onboarding when the selected data directory cannot be read or entered.
+            return QCoreApplication::translate("DataDirectory", "The selected directory is not accessible.");
+        }
+        if (!target_info.isWritable()) {
+            return QCoreApplication::translate("DataDirectory", "The selected directory is not writable.");
+        }
+        // An existing directory does not need a new entry in its parent.
+        return {};
     }
 
     QString parent_path = target_info.absoluteDir().absolutePath();
@@ -120,12 +167,12 @@ QString ValidateCustomDataDir(const QString& path)
         const QString current = parent_path;
         parent_path = QFileInfo(parent_path).absoluteDir().absolutePath();
         if (parent_path.isEmpty() || parent_path == current) {
-            return DataDirTr("The data directory cannot be created here.");
+            return QCoreApplication::translate("DataDirectory", "The data directory cannot be created here.");
         }
     }
     QFileInfo parent_info(parent_path);
     if (!parent_info.isDir() || !parent_info.isWritable()) {
-        return DataDirTr("The parent directory is not writable.");
+        return QCoreApplication::translate("DataDirectory", "The parent directory is not writable.");
     }
     return {};
 #endif
@@ -136,7 +183,7 @@ StorageSpaceResult CheckStorageSpace(const QString& path)
     StorageSpaceResult result;
     result.path = NormalizeLocalPath(path);
     if (result.path.isEmpty()) {
-        result.message = DataDirTr("Choose a data directory.");
+        result.message = QCoreApplication::translate("DataDirectory", "Choose a data directory.");
         return result;
     }
 
@@ -151,7 +198,7 @@ StorageSpaceResult CheckStorageSpace(const QString& path)
         }
 
         if (!fs::exists(parent_dir)) {
-            result.message = DataDirTr("Cannot create data directory here.");
+            result.message = QCoreApplication::translate("DataDirectory", "Cannot create data directory here.");
             return result;
         }
 
@@ -165,18 +212,40 @@ StorageSpaceResult CheckStorageSpace(const QString& path)
         if (result.path_exists) {
             if (result.path_is_directory) {
                 result.ok = true;
-                result.message = DataDirTr("Directory already exists.");
+                result.message = QCoreApplication::translate("DataDirectory", "Directory already exists.");
             } else {
-                result.message = DataDirTr("Path already exists, and is not a directory.");
+                result.message = QCoreApplication::translate("DataDirectory", "Path already exists, and is not a directory.");
             }
         } else {
             result.ok = true;
-            result.message = DataDirTr("A new data directory will be created.");
+            result.message = QCoreApplication::translate("DataDirectory", "A new data directory will be created.");
         }
     } catch (const fs::filesystem_error&) {
-        result.message = DataDirTr("Cannot create data directory here.");
+        result.message = QCoreApplication::translate("DataDirectory", "Cannot create data directory here.");
     }
     return result;
+}
+
+bool BackUpUnreadableSettings(const fs::path& settings_path, QString* error)
+{
+    fs::path backup_path{settings_path};
+    backup_path += ".bak";
+    try {
+        for (int suffix = 1; fs::exists(backup_path) && suffix <= 1000; ++suffix) {
+            backup_path = settings_path;
+            backup_path += ".bak." + std::to_string(suffix);
+        }
+        fs::copy_file(settings_path, backup_path, fs::copy_options::none);
+    } catch (const fs::filesystem_error& e) {
+        if (error) {
+            //: Error shown when a settings file that cannot be read is about to be reset. %1 is the backup path.
+            *error = QCoreApplication::translate("DataDirectory", "The unreadable settings file could not be backed up to %1, so it was not reset.")
+                .arg(QString::fromStdString(fs::PathToString(backup_path))) + QStringLiteral(" ") + QString::fromStdString(e.what());
+        }
+        return false;
+    }
+    if (error) error->clear();
+    return true;
 }
 
 bool EnsureDataDir(const QString& path, QString* error)
@@ -194,7 +263,7 @@ bool EnsureDataDir(const QString& path, QString* error)
             TryCreateDirectories(data_dir_path / "wallets");
         }
     } catch (const fs::filesystem_error&) {
-        if (error) *error = DataDirTr("The selected data directory could not be created.");
+        if (error) *error = QCoreApplication::translate("DataDirectory", "The selected data directory could not be created.");
         return false;
     }
     if (error) error->clear();
@@ -202,13 +271,15 @@ bool EnsureDataDir(const QString& path, QString* error)
 }
 
 namespace {
-bool SaveDataDirSelection(const QString& local_path, QString* error)
+bool SaveDataDirSelection(const QString& local_path, QString* error, bool consume_legacy, const UiPreferencesNamespace* identity)
 {
-    QSettings settings;
+    const auto cleanup=consume_legacy?QmlLegacySettings::CaptureLegacyGuiDataDir():nullptr;
+    const auto owner=OpenPreferences(identity?*identity:UiPreferencesNamespace::Capture());QSettings& settings=*owner;
     const QVariant old_path = settings.value(SettingsKeys::DATA_DIR);
     const QVariant old_reset = settings.value(RESET_GUI_SETTINGS_KEY);
-    if (IsDefaultDataDir(local_path)) settings.remove(SettingsKeys::DATA_DIR);
-    else settings.setValue(SettingsKeys::DATA_DIR, local_path);
+    // An explicit default remains a valid historical path value. Retain it
+    // across restart so obsolete legacy fallback cannot retarget this choice.
+    settings.setValue(SettingsKeys::DATA_DIR, local_path);
     settings.setValue(RESET_GUI_SETTINGS_KEY, false);
     settings.sync();
     if (settings.status() != QSettings::NoError) {
@@ -220,63 +291,66 @@ bool SaveDataDirSelection(const QString& local_path, QString* error)
         if (error) *error = QObject::tr("Unable to save the selected data directory.");
         return false;
     }
-    QmlLegacySettings::ClearLegacyGuiSettings(QString::fromStdString(Params().GetChainTypeString()));
+    // Known successful replacement remains known even if obsolete-source
+    // cleanup cannot be confirmed. Onboarding owns its separate typed result.
     if (error) error->clear();
+    if (consume_legacy) QmlLegacySettings::CompleteLegacyGuiDataDir(cleanup,error);
     return true;
 }
 } // namespace
 
-bool PersistGuiDataDirSelection(const QString& path, QString* error)
+bool PersistGuiDataDirSelection(const QString& path, QString* error, bool consume_legacy, const UiPreferencesNamespace* identity)
 {
     const QString local_path = NormalizeLocalPath(path);
-    return EnsureDataDir(local_path, error) && SaveDataDirSelection(local_path, error);
+    return EnsureDataDir(local_path, error) && SaveDataDirSelection(local_path, error, consume_legacy, identity);
 }
 
-bool PersistDefaultDataDirSelection(QString* error)
+bool PersistDefaultDataDirSelection(QString* error, bool consume_legacy, const UiPreferencesNamespace* identity)
 {
-    return SaveDataDirSelection(DefaultDataDirString(), error);
+    return SaveDataDirSelection(DefaultDataDirString(), error, consume_legacy, identity);
 }
 
 bool ResetGuiSettings(ArgsManager& args, QString* error)
 {
     if (error) error->clear();
 
-    QSettings settings;
-    settings.clear();
-    settings.setValue(RESET_GUI_SETTINGS_KEY, false);
-
     try {
         SelectParams(args.GetChainType());
         args.SelectConfigNetwork(args.GetChainTypeString());
-        QmlLegacySettings::ClearLegacyGuiSettings(QString::fromStdString(args.GetChainTypeString()));
     } catch (const std::exception& e) {
         if (error) *error = QString::fromStdString(e.what());
         return false;
     }
 
     fs::path settings_path;
-    if (!args.GetSettingsPath(&settings_path) || !fs::exists(settings_path)) {
-        return true;
+    if (args.GetSettingsPath(&settings_path) && fs::exists(settings_path)) {
+        std::vector<std::string> settings_errors;
+        if (!args.ReadSettingsFile(&settings_errors)) {
+            if (error) *error = QString::fromStdString(settings_errors.empty() ? std::string{"Settings file could not be read."} : settings_errors.front());
+            return false;
+        }
+        if (!args.WriteSettingsFile(&settings_errors, /*backup=*/true)) {
+            if (error) *error = QString::fromStdString(settings_errors.empty() ? std::string{"Settings file backup could not be written."} : settings_errors.front());
+            return false;
+        }
+        args.LockSettings([](common::Settings& settings) {
+            settings.rw_settings.clear();
+        });
+        settings_errors.clear();
+        if (!args.WriteSettingsFile(&settings_errors)) {
+            if (error) *error = QString::fromStdString(settings_errors.empty() ? std::string{"Settings file could not be written."} : settings_errors.front());
+            return false;
+        }
     }
-
-    std::vector<std::string> settings_errors;
-    if (!args.ReadSettingsFile(&settings_errors)) {
-        if (error) *error = QString::fromStdString(settings_errors.empty() ? std::string{"Settings file could not be read."} : settings_errors.front());
+    QSettings settings;
+    settings.clear();
+    settings.setValue(RESET_GUI_SETTINGS_KEY, false);
+    settings.sync();
+    if (settings.status() != QSettings::NoError) {
+        if (error) *error = QCoreApplication::translate("DataDirectory", "The reset settings were saved, but GUI preference cleanup could not be confirmed.");
         return false;
     }
-    if (!args.WriteSettingsFile(&settings_errors, /*backup=*/true)) {
-        if (error) *error = QString::fromStdString(settings_errors.empty() ? std::string{"Settings file backup could not be written."} : settings_errors.front());
-        return false;
-    }
-    args.LockSettings([](common::Settings& settings) {
-        settings.rw_settings.clear();
-    });
-    settings_errors.clear();
-    if (!args.WriteSettingsFile(&settings_errors)) {
-        if (error) *error = QString::fromStdString(settings_errors.empty() ? std::string{"Settings file could not be written."} : settings_errors.front());
-        return false;
-    }
-    return true;
+    return QmlLegacySettings::ClearLegacyGuiSettings(QString::fromStdString(args.GetChainTypeString()), error);
 }
 
 bool HasExplicitDataDirArg(const ArgsManager& args)

@@ -64,8 +64,8 @@ DesktopTrayIconController::DesktopTrayIconController(QObject* parent)
         });
 
 #if defined(Q_OS_MACOS)
-    MacDockIconHandler* dockHandler = MacDockIconHandler::instance();
-    connect(dockHandler, &MacDockIconHandler::dockIconClicked, this,
+    auto* dockHandler = appdesktop::MacDockIconHandler::instance();
+    connect(dockHandler, &appdesktop::MacDockIconHandler::dockIconClicked, this,
         [this] { Q_EMIT showRequested(); });
 #endif
 }
@@ -123,6 +123,15 @@ void DesktopTrayIconController::showMainWindow()
     }
     m_main_window->raise();
     m_main_window->requestActivate();
+}
+
+void DesktopTrayIconController::activateMainWindow()
+{
+    if (!m_main_window) return;
+    auto states = m_main_window->windowStates();
+    states.setFlag(Qt::WindowMinimized, false);
+    m_main_window->setWindowStates(states);
+    showMainWindow();
 }
 
 bool DesktopTrayIconController::supported() const
