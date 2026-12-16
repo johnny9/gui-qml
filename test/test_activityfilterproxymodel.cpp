@@ -356,6 +356,8 @@ private Q_SLOTS:
     void relativeDateRefreshUsesManualClockAndRejectsYesterdayBeforePublish();
     void automaticDateTimerMovesTodayPastMidnightWithoutAnotherEdit();
     void localeWeekAndClockFormatUseOneCapturedPolicy();
+    void skippedCivilDayDoesNotExcludeValidInclusiveEnd_data();
+    void skippedCivilDayDoesNotExcludeValidInclusiveEnd();
     void groupedAddressSearchPreservesOrdinaryNoteWhitespace();
     void clearDateLeavesSearchTypesAndAmountsUntouched();
     void terminalExportReceiptSurvivesReentrantObserverDeletionAndSuccessorAdmission();
@@ -480,6 +482,27 @@ void ActivityFilterProxyModelTests::localeWeekAndClockFormatUseOneCapturedPolicy
     ActivityFilterProxyModel uk{services}; uk.setSourceModel(&source); uk.setDateFilter(ActivityFilterProxyModel::ThisWeek); uk.setGroupBy(ActivityFilterProxyModel::Day); QVERIFY(WaitForProxy(uk)); QCOMPARE(uk.rowCount(), 2);
     const auto expected = QLocale{QLocale::English, QLocale::UnitedKingdom}.toString(QTime{18, 30}, QLocale::ShortFormat);
     QCOMPARE(uk.index(0).data(ActivityFilterProxyModel::DateTimeLabelRole).toString(), expected);
+}
+void ActivityFilterProxyModelTests::skippedCivilDayDoesNotExcludeValidInclusiveEnd_data()
+{
+    QTest::addColumn<QDate>("selected");
+    QTest::newRow("ordinary-successor-control") << QDate{2011, 12, 31};
+    QTest::newRow("original-skipped-next-civil-day") << QDate{2011, 12, 29};
+}
+void ActivityFilterProxyModelTests::skippedCivilDayDoesNotExcludeValidInclusiveEnd()
+{
+    QFETCH(QDate, selected);
+    const QByteArray previous = qgetenv("TZ"); qputenv("TZ", "Pacific/Apia"); TzSet();
+    const auto restore = qScopeGuard([&] { if (previous.isEmpty()) qunsetenv("TZ"); else qputenv("TZ", previous); TzSet(); });
+    const QTimeZone apia{QByteArrayLiteral("Pacific/Apia")}; QVERIFY(apia.isValid());
+    TestActivityModel source; source.setRows({MakeRow("Inclusive", Transaction::RecvWithAddress, QDateTime(QDate{2011, 12, 29}, QTime{12, 0}, apia).toSecsSinceEpoch(), "a"), MakeRow("Successor", Transaction::RecvWithAddress, QDateTime(QDate{2011, 12, 31}, QTime{0, 0}, apia).toSecsSinceEpoch(), "b")});
+    ActivityFilterProxyModel proxy; proxy.setSourceModel(&source);
+    const auto day = selected.toString(Qt::ISODate); QVERIFY(proxy.applyCustomRange(day, day)); QVERIFY(WaitForProxy(proxy));
+    QCOMPARE(proxy.rowCount(), 1); const QString expected = selected.day() == 29 ? QStringLiteral("Inclusive") : QStringLiteral("Successor");
+    QCOMPARE(proxy.index(0).data(TransactionActivityModel::LabelRole).toString(), expected);
+    QTemporaryDir directory; QVERIFY(directory.isValid()); const auto path = directory.filePath("civil-date.csv"); QVERIFY(Export(proxy, path));
+    QFile file{path}; QVERIFY(file.open(QIODevice::ReadOnly)); const auto csv = file.readAll(); QVERIFY(csv.contains(expected.toUtf8()));
+    QVERIFY(!csv.contains(selected.day() == 29 ? QByteArray{"Successor"} : QByteArray{"Inclusive"}));
 }
 void ActivityFilterProxyModelTests::groupedAddressSearchPreservesOrdinaryNoteWhitespace()
 {
