@@ -532,6 +532,28 @@ private Q_SLOTS:
         QCOMPARE(wallet->maximumRecipient(), recipient);
         QCOMPARE(recipient->amount()->satoshi(), maximum);
     }
+    void maximumHandoverClearsTheFormerRecipient_data()
+    {
+        QTest::addColumn<bool>("with_address"); QTest::newRow("gross-before-address") << false; QTest::newRow("net-after-address") << true;
+    }
+    void maximumHandoverClearsTheFormerRecipient()
+    {
+        QFETCH(bool, with_address); const auto setup = prepareSweep(false); QVERIFY(setup); auto* wallet = setup->wallet;
+        auto* first = wallet->sendRecipientList()->currentRecipient();
+        if (with_address) QVERIFY(qmltest::SetText(m_app, "sendAddressInput", setup->address));
+        QVERIFY(qmltest::Click(m_app, "sendUseMaximumButton")); QTRY_COMPARE(wallet->maximumRecipient(), first);
+        QTRY_VERIFY(first->amount()->satoshi() > 0);
+        QVERIFY(qmltest::Click(m_app, "sendAddRecipientButton"));
+        auto* second = wallet->sendRecipientList()->currentRecipient(); QVERIFY(second != first);
+        const auto second_address = qmltest::NewAddress(m_app, setup->destination_wallet->name());
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", second_address));
+        QTRY_COMPARE(second->address()->address(), second_address);
+        QVERIFY(qmltest::Click(m_app, "sendUseMaximumButton")); QTRY_COMPARE(wallet->maximumRecipient(), second);
+        QTRY_VERIFY(!first->amount()->isSet()); QCOMPARE(first->amount()->satoshi(), CAmount{0});
+        QVERIFY(!wallet->sendRecipientList()->allValid());
+        QVERIFY(!qmltest::PropertyOf(m_app, "sendReviewButton", "enabled").toBool());
+        QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), size_t{0});
+    }
 
     void localizedTypedSendPreparesExactOutput_data()
     {
@@ -1280,6 +1302,29 @@ private Q_SLOTS:
         QCOMPARE(complete->property("descriptionText").toString(), QStringLiteral("Your node accepted the transaction. Confirmation depends on its fee rate."));
         const auto entry = qmltest::Rpc(m_app, "getmempoolentry", qmltest::Json("[\"" + complete->property("txid").toString().toStdString() + "\"]"));
         QCOMPARE(AmountFromValue(entry.find_value("fees").find_value("base")), review->feeAmount()->satoshi());
+    }
+    // #1115: after Use maximum moves to recipient 2, recipient 1 is left without an amount. The form must name
+    // recipient 1 as the one needing attention rather than asking to complete every recipient.
+    void maximumHandoverNamesTheRecipientNeedingAttention()
+    {
+        const auto setup = prepareSweep(false); QVERIFY(setup); auto* wallet = setup->wallet;
+        auto* first = wallet->sendRecipientList()->currentRecipient();
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", setup->address));
+        QVERIFY(qmltest::Click(m_app, "sendUseMaximumButton")); QTRY_COMPARE(wallet->maximumRecipient(), first);
+        QTRY_VERIFY(first->amount()->satoshi() > 0);
+        QVERIFY(qmltest::Click(m_app, "sendAddRecipientButton"));
+        auto* second = wallet->sendRecipientList()->currentRecipient(); QVERIFY(second != first);
+        const auto second_address = qmltest::NewAddress(m_app, setup->destination_wallet->name());
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", second_address));
+        QTRY_COMPARE(second->address()->address(), second_address);
+        QVERIFY(qmltest::Click(m_app, "sendUseMaximumButton")); QTRY_COMPARE(wallet->maximumRecipient(), second);
+        QTRY_VERIFY(!first->amount()->isSet() && !wallet->sendRecipientList()->validationPending());
+        const QString expected{"Complete recipient 1 before continuing."};
+        QCOMPARE(wallet->sendRecipientList()->validationError(), expected);
+        QTRY_COMPARE(qmltest::PropertyOf(m_app, "sendPrepareTransactionErrorText", "text").toString(), expected);
+        QVERIFY(qmltest::PropertyOf(m_app, "sendPrepareTransactionErrorText", "visible").toBool());
+        QVERIFY(!qmltest::PropertyOf(m_app, "sendReviewButton", "enabled").toBool());
+        QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), size_t{0});
     }
     // #1106: a send-all Review prepared in sats follows a global display-unit change made while it is open: its
     // amount rows and the final "Send all available funds?" warning switch to BTC.
