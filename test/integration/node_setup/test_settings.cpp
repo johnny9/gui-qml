@@ -559,6 +559,26 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "minimizeOnCloseSwitch"));
     }
 
+    // #1089: returning a boolean setting to its default over a bitcoin.conf value
+    // persists an explicit override instead of deleting the setting and falling
+    // back to bitcoin.conf on the next start.
+    void returningBooleanSettingToDefaultOverConfigPersistsExplicitOverride()
+    {
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        QTRY_VERIFY(options->settingsReady() && !options->settingsPending());
+        QVERIFY(qmltest::SelectSettings(m_app, "connection"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "serverSwitch"));
+        QVERIFY(qmltest::VisiblePropertyOf(m_app, "serverSwitch", "checked").toBool());
+        QVERIFY(savedSetting("server").isNull());
+        QVERIFY(qmltest::Click(m_app, "serverSwitch"));
+        QTRY_VERIFY_WITH_TIMEOUT(!options->settingsPending() && !options->server(), 30'000);
+        const auto persisted = savedSetting("server");
+        QVERIFY(persisted.isBool());
+        QCOMPARE(persisted.get_bool(), false);
+        QVERIFY(options->connectionSettingsDirty());
+        QVERIFY(options->restartRequired());
+    }
 };
 
 std::unique_ptr<QObject> CreateSettingsTests(BitcoinQmlApplication& app, WalletMode)

@@ -267,6 +267,7 @@ private Q_SLOTS:
     void coreSettingsSessionCommandLineSettingDoesNotWrite();
     void coreSettingsSessionDoesNotCopyUntouchedConfig();
     void coreSettingsSessionWritesTouchedConfigOverride();
+    void coreSettingsSessionRevertingToDefaultPersistsExplicitOverride();
     void coreSettingsSessionPruneDisabledPreservesPreviousValue();
     void coreSettingsSessionPruneEnabledClearsPreviousValue();
     void coreSettingsSessionProxyDisabledPreservesPreviousValue();
@@ -281,6 +282,7 @@ private Q_SLOTS:
     void runtimeParameterInteractionsDisplayEffectiveValues();
     void commandLineOverriddenSettingsPreservePersistentValues();
     void revertingToConfigValuePersistsExplicitOverride();
+    void revertingToDefaultValuePersistsExplicitOverride();
     void languageCommandLineOverrideDoesNotPersist();
     void legacyQtSettingsMigrateToCoreSettings();
     void knownSavedProfileFinishesOnlyRemainingDirectoryAndCleanup();
@@ -3207,6 +3209,27 @@ void OptionsModelTests::coreSettingsSessionWritesTouchedConfigOverride()
     QVERIFY(listen_override.get_bool());
 }
 
+void OptionsModelTests::coreSettingsSessionRevertingToDefaultPersistsExplicitOverride()
+{
+    ArgsManager args;
+    args.SelectConfigNetwork("main");
+    args.LockSettings([](common::Settings& settings) {
+        settings.rw_settings["listen"] = common::SettingsValue{false};
+    });
+
+    QmlCoreSettings::Values values;
+    values.listen = DEFAULT_LISTEN;
+    QmlCoreSettings::Session session{values, QmlCoreSettings::BuildCoreSettingStatuses(args, QmlCoreSettings::OnboardingCoreSettingNames())};
+    session.markTouched(QStringLiteral("listen"));
+    QVERIFY(session.writeTouchedToArgs(args));
+
+    bool has_listen_override{true};
+    args.LockSettings([&](common::Settings& settings) {
+        has_listen_override = settings.rw_settings.contains("listen");
+    });
+    QVERIFY(has_listen_override);
+    QCOMPARE(SettingToBool(args.GetPersistentSetting("listen")).value_or(!DEFAULT_LISTEN), DEFAULT_LISTEN);
+}
 
 void OptionsModelTests::coreSettingsSessionPruneDisabledPreservesPreviousValue()
 {
@@ -3709,6 +3732,37 @@ void OptionsModelTests::revertingToConfigValuePersistsExplicitOverride()
     QVERIFY(listen_write.get_bool());
 }
 
+void OptionsModelTests::revertingToDefaultValuePersistsExplicitOverride()
+{
+
+    ArgsManager args;
+    args.SelectConfigNetwork("main");
+    args.LockSettings([](common::Settings& settings) {
+        settings.rw_settings["maxmempool"] = common::SettingsValue{456};
+    });
+
+    MockNode node;
+
+    InstallPersistentSettings(node, args);
+    InstallRwSettingsWriter(node, args);
+
+    QTemporaryDir model_settings_dir;
+    QVERIFY(model_settings_dir.isValid());
+    PrepareRuntimePersistence(node, args, model_settings_dir);
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+    QCOMPARE(model.maxMempoolSizeMB(), 456);
+
+    model.setMaxMempoolSizeMB(DEFAULT_MAX_MEMPOOL_SIZE_MB);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(QFile::exists(model_settings_dir.filePath(QStringLiteral("runtime-settings.json"))));
+    const auto mempool_write = ReadRwSetting(args, "maxmempool");
+    // maxmempool is a native integer setting; only dbcache/par/prune use
+    // the legacy numeric-string persistence representation.
+    QVERIFY(mempool_write.isNum());
+    QCOMPARE(mempool_write.getInt<int>(), DEFAULT_MAX_MEMPOOL_SIZE_MB);
+}
 
 void OptionsModelTests::languageCommandLineOverrideDoesNotPersist()
 {
