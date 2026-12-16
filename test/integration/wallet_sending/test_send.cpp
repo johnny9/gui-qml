@@ -1483,6 +1483,64 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(!coins->loading() && coins->coinCount() == 2, 30'000);
     }
 
+    void preparedReviewAndExportRemainStableWhenMoreFundsArrive()
+    {
+        const auto setup = prepareSweep(false, false, true);
+        QVERIFY(setup);
+        auto* wallet = setup->wallet;
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", setup->address));
+        QVERIFY(qmltest::Click(m_app, "sendUseMaximumButton"));
+        QTRY_COMPARE_WITH_TIMEOUT(wallet->sendRecipientList()->currentRecipient()->amount()->satoshi(), setup->expected_amount, 30'000);
+        QTRY_VERIFY(!wallet->feeEstimatePending());
+        QTRY_VERIFY_WITH_TIMEOUT(wallet->sendDraftSweepsWallet(), 30'000);
+        QVERIFY(qmltest::Click(m_app, "sendReviewButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "sendReviewSweepAlert"));
+        QVERIFY(qmltest::Click(m_app, "sendReviewSweepConfirmButton"));
+        auto* review_popup = qmltest::Find(m_app, "transactionReviewPopup");
+        QVERIFY(review_popup);
+        QTRY_VERIFY(review_popup->property("opened").toBool());
+        QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
+        auto* amount = qmltest::FindVisible(m_app, "sendTransactionReviewRecipient0Amount");
+        auto* destination = qmltest::FindVisible(m_app, "sendTransactionReviewRecipient0Description");
+        QVERIFY(amount && destination);
+        const auto reviewed_amount = amount->property("text").toString();
+        const auto reviewed_destination = destination->property("text").toString();
+        const auto parsed_reviewed_amount = parseBtcAmount(reviewed_amount);
+        QVERIFY(parsed_reviewed_amount);
+        QCOMPARE(*parsed_reviewed_amount, setup->expected_amount);
+        const auto incoming = qmltest::NewAddress(m_app, wallet->name());
+        qmltest::Rpc(m_app, "sendtoaddress", qmltest::Json("{\"address\":\"" + incoming.toStdString() + "\",\"amount\":0.5,\"fee_rate\":1}"), setup->destination_wallet->name());
+        qmltest::Rpc(m_app, "generatetoaddress", qmltest::Json("[1,\"" + setup->address.toStdString() + "\"]"));
+        QTRY_VERIFY_WITH_TIMEOUT(wallet->sendRecipientList()->currentRecipient()->amount()->satoshi() > setup->expected_amount, 30'000);
+        QCOMPARE(amount->property("text").toString(), reviewed_amount);
+        QCOMPARE(destination->property("text").toString(), reviewed_destination);
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("review-snapshot.psbt");
+        auto* save_path = qmltest::Find(m_app, "sendTransactionReviewSavePsbtPathField");
+        QVERIFY(save_path && save_path->setProperty("text", path));
+        QVERIFY(qmltest::Click(m_app, "sendTransactionReviewSaveButton"));
+        QTRY_VERIFY(QFileInfo{path}.size() > 0);
+        QFile psbt{path};
+        QVERIFY(psbt.open(QIODevice::ReadOnly));
+        const auto decoded = qmltest::Rpc(m_app, "decodepsbt", qmltest::Json("[\"" + psbt.readAll().toBase64().toStdString() + "\"]"));
+        // #1112: a file the app creates is version 0, which Core before v32 reads.
+        QCOMPARE(decoded.find_value("psbt_version").getInt<int>(), 0);
+        CAmount exported_amount{0};
+        int matching_outputs{0};
+        const bool has_transaction = !decoded.find_value("tx").isNull();
+        const auto& outputs = has_transaction ? decoded.find_value("tx").find_value("vout") : decoded.find_value("outputs");
+        for (const auto& output : outputs.getValues()) {
+            const auto& address = output.find_value(has_transaction ? "scriptPubKey" : "script").find_value("address");
+            if (address.isStr() && address.get_str() == setup->address.toStdString()) {
+                ++matching_outputs;
+                exported_amount += AmountFromValue(output.find_value(has_transaction ? "value" : "amount"));
+            }
+        }
+        QCOMPARE(matching_outputs, 1);
+        QCOMPARE(exported_amount, setup->expected_amount);
+    }
 
     void multipleRecipientsShareTheMaximumAndKeepTheirDraftOnCancel()
     {

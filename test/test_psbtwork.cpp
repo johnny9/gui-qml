@@ -979,6 +979,66 @@ private Q_SLOTS:
         QCOMPARE(wallet.sign_calls, 0); QCOMPARE(wallet.inspect_calls, 1);
     }
 
+    void exportReviewOwnsOriginalDocument_data()
+    {
+        QTest::addColumn<int>("mode");
+        const std::array names{"no-transaction", "source-only", "reviewed-only", "source-and-review",
+            "malformed-source", "different-review", "fee-before-fill", "metadata-success",
+            "metadata-error", "metadata-changes-output", "metadata-removes-unsigned",
+            "metadata-changes-fee", "metadata-throws", "readonly-without-approved-fee"};
+        for (int mode = 0; mode < int(names.size()); ++mode) QTest::newRow(names[mode]) << mode;
+    }
+    void exportReviewOwnsOriginalDocument()
+    {
+        QFETCH(int, mode);
+        WorkWallet wallet;
+        auto document = Document(true);
+        const auto proof = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(document));
+        const auto approved = *document.GetUnsignedTx();
+        auto transaction = approved;
+        if (mode == 4) IncompatibleTimeLocks(document);
+        if (mode == 5) transaction.vout[0].nValue = 1'499;
+        const auto source = mode == 0 || mode == 2 ? nullptr : std::make_shared<const PartiallySignedTransaction>(document);
+        const auto original = source ? Bytes(*source) : QByteArray{};
+        const auto reviewed = mode == 2 || mode == 3 || mode == 5 ? MakeTransactionRef(transaction) : CTransactionRef{};
+        const bool fill = mode >= 6 && mode <= 12;
+        if (mode == 8) wallet.inspect_error = common::PSBTError::EXTERNAL_SIGNER_FAILED;
+        wallet.throw_inspect = mode == 12;
+        wallet.inspect_effect = [mode](auto& candidate) {
+            if (mode == 9) candidate.outputs[0].amount = 1'499;
+            if (mode == 10) IncompatibleTimeLocks(candidate);
+            if (mode == 11) candidate.inputs[0].witness_utxo = CTxOut{1'999,
+                candidate.inputs[0].non_witness_utxo->vout[0].scriptPubKey};
+        };
+        const auto result = psbtwork::ExportReview(wallet, source, reviewed, fill, proof,
+            mode == 13 ? std::optional<CAmount>{} : std::optional<CAmount>{mode == 6 ? FEE + 1 : FEE});
+        const bool success = mode == 1 || mode == 2 || mode == 3 || mode == 7 || mode == 13;
+        QCOMPARE(bool(result.document), success);
+        QCOMPARE(wallet.inspect_calls, mode >= 7 && mode <= 12 ? 1 : 0);
+        QCOMPARE(wallet.sign_calls, 0); QCOMPARE(wallet.unlock_calls, 0); QCOMPARE(wallet.lock_calls, 0);
+        if (wallet.inspect_calls) QCOMPARE(wallet.options, (std::vector<std::pair<bool,bool>>{{false,true}}));
+        if (source) QCOMPARE(Bytes(*source), original);
+        if (success) {
+            QVERIFY(result.error.isEmpty());
+            QVERIFY(MatchesUnsignedTransaction(approved, *result.document->GetUnsignedTx()));
+            if (mode == 2) {
+                // #1112: a document the app creates is version 0.
+                const PartiallySignedTransaction unsigned_document{approved, 0};
+                QCOMPARE(Bytes(*result.document), Bytes(unsigned_document));
+                QCOMPARE(result.document->GetVersion(), uint32_t{0});
+                QVERIFY(result.document->inputs[0].final_script_sig.empty());
+            } else QCOMPARE(Bytes(*result.document), original);
+        } else {
+            QString expected;
+            if (mode == 0) expected = QStringLiteral("No transaction is prepared.");
+            else if (mode == 4 || mode == 5) expected = QStringLiteral("The reviewed transaction changed.");
+            else if (mode == 6 || mode == 11) expected = QStringLiteral("The transaction fee changed after review.");
+            else if (mode == 8) expected = QString::fromStdString(common::PSBTErrorString(common::PSBTError::EXTERNAL_SIGNER_FAILED).translated);
+            else if (mode == 9 || mode == 10) expected = QStringLiteral("The wallet changed the reviewed transaction.");
+            else expected = QStringLiteral("The PSBT could not be exported.");
+            QCOMPARE(result.error, expected);
+        }
+    }
 
     void importedLegacyIdentityUsesFinalizedTransaction()
     {
