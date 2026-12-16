@@ -191,6 +191,25 @@ TestCase {
         compare(submittedPassphrase, "Correct-Horse-7\n")
     }
 
+    // #1133: a reveal is for the passphrase being typed. The next opening of
+    // the same prompt starts masked again.
+    function test_reopen_starts_masked_after_a_reveal() {
+        const popup = createPopup()
+        const field = findObjectByName(popup, "testPassphraseField")
+        verify(field !== null)
+        compare(field.echoMode, TextInput.Password)
+        const show = findByAccessibleName(popup.contentItem, "Show password")
+        verify(show !== null)
+        mouseClick(show)
+        tryCompare(field, "echoMode", TextInput.Normal)
+
+        popup.close()
+        tryCompare(popup, "opened", false)
+        popup.open()
+        tryCompare(popup, "opened", true)
+        compare(field.echoMode, TextInput.Password)
+        verify(findByAccessibleName(popup.contentItem, "Show password") !== null)
+    }
 
 
     function test_editing_password_clears_shown_error() {
