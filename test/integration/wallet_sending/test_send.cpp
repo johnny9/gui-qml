@@ -275,6 +275,121 @@ private Q_SLOTS:
         QCOMPARE(AmountFromValue(rpc[0].find_value("fees").find_value("base")), fee);
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), size_t{0});
     }
+    void oversizedMaximumPreservesCoreCauseAndRecoversWithFewerCoins()
+    {
+        QElapsedTimer setup_time; setup_time.start();
+        const auto milestone = [&](const char* phase) { qInfo() << "Oversized setup" << phase << "elapsed ms" << setup_time.elapsed(); };
+        auto* source = qmltest::LoadFundedWallet(m_app, "sender"); QVERIFY(source);
+        milestone("source-wallet-ready");
+        const auto mining = qmltest::NewAddress(m_app, source->name());
+        auto* wallet = qmltest::CreateWallet(m_app, "many-coins"); QVERIFY(wallet);
+        milestone("receiving-wallet-ready");
+        QVERIFY(!qmltest::Rpc(m_app, "getwalletinfo", {}, wallet->name()).find_value("avoid_reuse").get_bool());
+        // The input-weight oracle requires 1600 distinct outpoints, not 1600
+        // scripts. One real receiving script keeps setup bounded and stresses
+        // exact vout identity for many coins belonging to the same address.
+        const auto destination = DecodeDestination(qmltest::NewAddress(m_app, wallet->name()).toStdString());
+        QVERIFY(IsValidDestination(destination));
+        const auto script = GetScriptForDestination(destination);
+        milestone("receiving-script-ready");
+        CMutableTransaction funding;
+        for (size_t coin{0}; coin < 1600; ++coin) funding.vout.emplace_back(100'000, script);
+        UniValue fund{UniValue::VOBJ}, options{UniValue::VOBJ};
+        fund.pushKV("hexstring", EncodeHexTx(CTransaction{funding}));
+        options.pushKV("fee_rate", 2); fund.pushKV("options", options);
+        const auto funded = qmltest::Rpc(m_app, "fundrawtransaction", fund, source->name());
+        milestone("transaction-funded");
+        UniValue sign{UniValue::VOBJ}; sign.pushKV("hexstring", funded.find_value("hex"));
+        const auto signed_funding = qmltest::Rpc(m_app, "signrawtransactionwithwallet", sign, source->name());
+        QVERIFY(signed_funding.find_value("complete").get_bool());
+        milestone("transaction-signed");
+        UniValue send{UniValue::VARR}; send.push_back(signed_funding.find_value("hex"));
+        // Keep the original GUI event-loop/RPC helper semantics while separating
+        // physical Core completion from delivery delayed by a long GUI event.
+        const auto rpc_started = std::chrono::steady_clock::now();
+        const auto native_ms = std::make_shared<std::atomic<qint64>>(-1);
+        qint64 last_heartbeat{setup_time.elapsed()}, maximum_gui_gap{0};
+        int heartbeats{0};
+        QTimer heartbeat;
+        heartbeat.setInterval(60);
+        connect(&heartbeat, &QTimer::timeout, &heartbeat, [&] {
+            const auto now = setup_time.elapsed();
+            maximum_gui_gap = std::max(maximum_gui_gap, now - last_heartbeat);
+            last_heartbeat = now;
+            ++heartbeats;
+        });
+        const auto stop_heartbeat = qScopeGuard([&] { heartbeat.stop(); });
+        heartbeat.start();
+        const auto measured_rpc = [native_ms](interfaces::Node* node, UniValue arguments) {
+            const auto started = std::chrono::steady_clock::now();
+            const auto record_completion = qScopeGuard([&] {
+                const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - started).count();
+                native_ms->store(duration, std::memory_order_relaxed);
+                const std::string line = "FUNDING_NATIVE_COMPLETE elapsed_ms=" + util::ToString(duration) + "\n";
+                std::fwrite(line.data(), 1, line.size(), stdout);
+                std::fflush(stdout);
+            });
+            try {
+                return node->executeRpc("sendrawtransaction", arguments, "");
+            } catch (const UniValue& error) {
+                throw std::runtime_error{"RPC sendrawtransaction failed: " + error.write()};
+            }
+        };
+        const auto funding_id = qmltest::Call(m_app, measured_rpc, send).get_str();
+        maximum_gui_gap = std::max(maximum_gui_gap, setup_time.elapsed() - last_heartbeat);
+        heartbeat.stop();
+        qInfo() << "Oversized funding delivery native-ms" << native_ms->load(std::memory_order_relaxed)
+                << "gui-return-ms" << std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now() - rpc_started).count()
+                << "heartbeats" << heartbeats << "maximum-gui-gap-ms" << maximum_gui_gap;
+        milestone("transaction-published");
+        qmltest::Rpc(m_app, "generatetoaddress", qmltest::Json("[1,\"" + mining.toStdString() + "\"]"));
+        milestone("funding-mined");
+        const auto coins = qmltest::Rpc(m_app, "listunspent", {}, wallet->name()); QCOMPARE(coins.size(), size_t{1600});
+        milestone("unspent-catalog-read");
+        std::set<int> output_indices;
+        for (size_t coin{0}; coin < coins.size(); ++coin) {
+            QCOMPARE(coins[coin].find_value("txid").get_str(), funding_id);
+            QVERIFY(output_indices.insert(coins[coin].find_value("vout").getInt<int>()).second);
+        }
+        QCOMPARE(output_indices.size(), size_t{1600});
+        QTRY_COMPARE(wallet->balanceSatoshi(), CAmount{160'000'000});
+        QVERIFY(qmltest::Click(m_app, "sendTabButton")); QVERIFY(qmltest::Click(m_app, "sendUseMaximumButton"));
+        QTRY_COMPARE(wallet->sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{160'000'000});
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", mining));
+        QTRY_VERIFY(!wallet->feeEstimatePending() && !wallet->fees()->errorText().isEmpty());
+        QCOMPARE(wallet->fees()->errorText(), QStringLiteral("The inputs size exceeds the maximum weight. Please try sending a smaller amount or manually consolidating your wallet's UTXOs"));
+        QCOMPARE(qmltest::PropertyOf(m_app, "sendPrepareTransactionErrorText", "text").toString(), wallet->fees()->errorText());
+        QCOMPARE(qmltest::PropertyOf(m_app, "sendAmountStatusText", "text").toString(), QStringLiteral("Previous amount; maximum could not be calculated."));
+        QVERIFY(!qmltest::PropertyOf(m_app, "sendReviewButton", "enabled").toBool());
+        QString rpc_error;
+        try { qmltest::Rpc(m_app, "sendall", qmltest::Json("{\"recipients\":[\"" + mining.toStdString() + "\"],\"fee_rate\":2,\"options\":{\"add_to_wallet\":false}}"), wallet->name()); }
+        catch (const std::runtime_error& error) { rpc_error = QString::fromUtf8(error.what()); }
+        QVERIFY2(rpc_error.contains("Transaction too large"), qPrintable(rpc_error));
+        // #1077: entering the address before Use maximum must surface the same
+        // Core cause, not an empty amount and a generic recipient prompt.
+        auto* recipient = wallet->sendRecipientList()->currentRecipient();
+        QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "")); QVERIFY(qmltest::SetText(m_app, "sendAddressInput", ""));
+        QTRY_VERIFY(wallet->maximumRecipient() == nullptr && !wallet->feeEstimatePending() && wallet->fees()->errorText().isEmpty());
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", mining)); QTRY_VERIFY(!recipient->validationPending() && recipient->address()->address() == mining);
+        QVERIFY(qmltest::Click(m_app, "sendUseMaximumButton")); QTRY_COMPARE(wallet->maximumRecipient(), recipient);
+        QTRY_VERIFY(!wallet->feeEstimatePending() && !wallet->fees()->errorText().isEmpty());
+        QCOMPARE(wallet->fees()->errorText(), QStringLiteral("The inputs size exceeds the maximum weight. Please try sending a smaller amount or manually consolidating your wallet's UTXOs"));
+        QCOMPARE(qmltest::PropertyOf(m_app, "sendPrepareTransactionErrorText", "text").toString(), wallet->fees()->errorText());
+        QCOMPARE(recipient->amountMode(), SendRecipient::AmountMode::Maximum);
+        QVERIFY(!qmltest::PropertyOf(m_app, "sendReviewButton", "enabled").toBool());
+        // A legal user-side consolidation/selection change is a new request;
+        // retaining the first failure must not prevent a viable 100-coin sweep.
+        UniValue locked{UniValue::VARR};
+        for (size_t i{100}; i < coins.size(); ++i) { UniValue coin{UniValue::VOBJ}; coin.pushKV("txid", coins[i].find_value("txid")); coin.pushKV("vout", coins[i].find_value("vout")); locked.push_back(coin); }
+        QVERIFY(qmltest::Rpc(m_app, "lockunspent", qmltest::Json("[false," + locked.write() + "]"), wallet->name()).get_bool());
+        wallet->fees()->refresh();
+        QTRY_VERIFY(!wallet->feeEstimatePending() && wallet->fees()->estimateFresh() && wallet->estimatedFeeSatoshi() > 0);
+        QCOMPARE(wallet->sendRecipientList()->currentRecipient()->amount()->satoshi() + wallet->estimatedFeeSatoshi(), CAmount{10'000'000});
+        QVERIFY(wallet->fees()->errorText().isEmpty()); QTRY_VERIFY(qmltest::PropertyOf(m_app, "sendReviewButton", "enabled").toBool());
+        QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), size_t{0});
+    }
     void sendMonetaryBoundaryPreservesEveryEnteredDigit_data()
     {
         QTest::addColumn<int>("unit"); QTest::addColumn<QString>("text"); QTest::addColumn<int>("producer");

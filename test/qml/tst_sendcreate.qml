@@ -165,6 +165,20 @@ TestCase {
         compare(testWalletModel.fees.hasEstimatorTarget, !data.warning)
         compare(testWalletModel.fees.estimatedRate, "2.500")
     }
+    function test_failed_maximum_exposes_original_cause_without_duplicate_controls() {
+        const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
+        findChild(page, "sendUseMaximumButton").clicked()
+        testWalletModel.sendAmountExhaustsBalance = true
+        testWalletModel.publishFeeResultForTest(FeeSelectionModel.Unknown, "Transaction too large.")
+        compare(page.formErrorText, "Transaction too large.")
+        compare(findChild(page, "sendPrepareTransactionErrorText").visible, true)
+        compare(findChild(page, "sendPrepareTransactionErrorText").text, "Transaction too large.")
+        compare(findChild(page, "feeEstimateErrorText"), null)
+        compare(findChild(page, "feeRefreshButton"), null)
+        compare(findChild(page, "sendNetworkFeeSectionFooter").visible, false)
+        compare(findChild(page, "sendAmountStatusText").text, "Previous amount; maximum could not be calculated.")
+        compare(findChild(page, "sendReviewButton").enabled, false)
+    }
     function test_review_provenance_is_immutable_presentation() {
         testWalletTransaction.reviewFeeSource = FeeSelectionModel.Fallback
         testWalletTransaction.reviewUsesFallback = true
