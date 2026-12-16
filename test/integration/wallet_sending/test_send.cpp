@@ -275,6 +275,30 @@ private Q_SLOTS:
         QCOMPARE(AmountFromValue(rpc[0].find_value("fees").find_value("base")), fee);
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), size_t{0});
     }
+    void reselectingCustomPreservesTheReviewedExplicitRate()
+    {
+        auto* wallet = qmltest::LoadFundedWallet(m_app, "sender"); QVERIFY(wallet);
+        const auto address = qmltest::NewAddress(m_app, wallet->name());
+        QVERIFY(qmltest::Click(m_app, "sendTabButton")); QVERIFY(qmltest::SetText(m_app, "sendAddressInput", address));
+        QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "0.01"));
+        QVERIFY(qmltest::Click(m_app, "feeSelectionPickerButton")); QVERIFY(qmltest::Click(m_app, "feeSelectionOption3"));
+        QTRY_VERIFY(!wallet->fees()->selectionPending()); QVERIFY(qmltest::SetText(m_app, "feeSelectionCustomRateInput", "17"));
+        QTRY_VERIFY(!wallet->fees()->selectionPending() && !wallet->feeEstimatePending() && wallet->customFeeRateValid());
+        QVERIFY(qmltest::Click(m_app, "sendReviewButton")); QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
+        const auto first = wallet->currentTransaction()->feeAmount()->satoshi();
+        QCOMPARE(wallet->currentTransaction()->reviewFeeRate(), QStringLiteral("17.000"));
+        QVERIFY(qmltest::Click(m_app, "sendTransactionReviewCloseButton"));
+        QVERIFY(qmltest::Click(m_app, "feeSelectionPickerButton")); QVERIFY(qmltest::Click(m_app, "feeSelectionOption3"));
+        QCOMPARE(wallet->customFeeRate(), QStringLiteral("17"));
+        QTRY_VERIFY(!wallet->fees()->selectionPending() && !wallet->feeEstimatePending());
+        QVERIFY(qmltest::Click(m_app, "sendReviewButton")); QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
+        QCOMPARE(wallet->currentTransaction()->reviewFeeRate(), QStringLiteral("17.000"));
+        QCOMPARE(wallet->currentTransaction()->feeAmount()->satoshi(), first);
+        const auto reviewed = wallet->currentTransaction();
+        wallet->fees()->choosePreset(2); QTRY_VERIFY(!wallet->fees()->selectionPending());
+        QCOMPARE(reviewed->reviewFeeRate(), QStringLiteral("17.000")); QCOMPARE(reviewed->feeAmount()->satoshi(), first);
+        QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), size_t{0});
+    }
     void oversizedMaximumPreservesCoreCauseAndRecoversWithFewerCoins()
     {
         QElapsedTimer setup_time; setup_time.start();
