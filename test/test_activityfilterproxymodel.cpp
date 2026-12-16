@@ -353,6 +353,8 @@ private Q_SLOTS:
     void persistentValuesShareUnchangedPathsAndPreserveIndependentSnapshots();
     void incrementalSourceChangeVisitsOnlyExactChangedRows();
     void staleDeltaBaseFallsBackWithoutLosingOriginalRows();
+    void relativeDateRefreshUsesManualClockAndRejectsYesterdayBeforePublish();
+    void automaticDateTimerMovesTodayPastMidnightWithoutAnotherEdit();
     void localeWeekAndClockFormatUseOneCapturedPolicy();
     void groupedAddressSearchPreservesOrdinaryNoteWhitespace();
     void clearDateLeavesSearchTypesAndAmountsUntouched();
@@ -441,6 +443,32 @@ void ActivityFilterProxyModelTests::staleDeltaBaseFallsBackWithoutLosingOriginal
     QVERIFY(!proxy.busy()); QCOMPARE(proxy.rowCount(), 2); QVERIFY(!proxy.lastWork().delta); QCOMPARE(proxy.lastWork().examined, size_t{2});
     QCOMPARE(proxy.index(0).data(TransactionActivityModel::NetAmountSatRole).toLongLong(), 222); QCOMPARE(proxy.index(1).data(TransactionActivityModel::NetAmountSatRole).toLongLong(), 111);
     proxy.close(); env.drain(); env.publishAll();
+}
+void ActivityFilterProxyModelTests::relativeDateRefreshUsesManualClockAndRejectsYesterdayBeforePublish()
+{
+    const QTimeZone zone{QByteArrayLiteral("UTC")}; QDate today{2026, 1, 1};
+    ManualScheduler env;
+    TestActivityModel source{env}; source.setRows({MakeRow("Yesterday", Transaction::RecvWithAddress, QDateTime(today, QTime{12, 0}, zone).toSecsSinceEpoch(), "a"), MakeRow("Successor", Transaction::RecvWithAddress, QDateTime(today.addDays(1), QTime{12, 0}, zone).toSecsSinceEpoch(), "b")});
+    int writes{0}; ActivityFilterProxyModel::Services services; services.write = [&](const auto& request) { ++writes; return ActivityFilterProxyModel::CsvResult{true, request.path, {}}; }; services.automaticDateRefresh = false; services.today = [&] { return today; }; services.timezone = [zone] { return QTimeZone{zone}; }; services.post = env.post();
+    ActivityFilterProxyModel proxy{services}; proxy.setSourceModel(&source); proxy.setDateFilter(ActivityFilterProxyModel::Today); QCoreApplication::processEvents(); env.drain();
+    today = today.addDays(1); env.publishAll(); QCoreApplication::processEvents(); QCOMPARE(proxy.rowCount(), 0); // stale day never publishes
+    env.drain(); env.publishAll(); QCoreApplication::processEvents(); QVERIFY(!proxy.busy()); QCOMPARE(proxy.rowCount(), 1); QCOMPARE(proxy.index(0).data(TransactionActivityModel::LabelRole).toString(), QStringLiteral("Successor"));
+    today = today.addDays(1); QCOMPARE(proxy.requestExportCsv(QStringLiteral("unadmitted.csv")), quint64{0}); QVERIFY(proxy.busy());
+    proxy.setDateFilter(ActivityFilterProxyModel::Today); QCoreApplication::processEvents(); env.drain(); env.publishAll(); QCoreApplication::processEvents(); QCOMPARE(proxy.rowCount(), 0); QCOMPARE(writes, 0);
+    proxy.close(); env.drain(); env.publishAll();
+}
+// #1099: the real date timer, not a filter edit, moves an open Today filter past local midnight.
+void ActivityFilterProxyModelTests::automaticDateTimerMovesTodayPastMidnightWithoutAnotherEdit()
+{
+    const QTimeZone zone{QByteArrayLiteral("UTC")}; QDate today{2026, 10, 16};
+    TestActivityModel source; source.setRows({MakeRow("Before midnight", Transaction::RecvWithAddress, QDateTime(today, QTime{23, 55}, zone).toSecsSinceEpoch(), "a"), MakeRow("After midnight", Transaction::RecvWithAddress, QDateTime(today.addDays(1), QTime{0, 5}, zone).toSecsSinceEpoch(), "b")});
+    ActivityFilterProxyModel::Services services; services.today = [&] { return today; }; services.timezone = [zone] { return QTimeZone{zone}; };
+    QVERIFY(services.automaticDateRefresh);
+    ActivityFilterProxyModel proxy{services}; proxy.setSourceModel(&source); proxy.setDateFilter(ActivityFilterProxyModel::Today); QVERIFY(WaitForProxy(proxy));
+    QCOMPARE(proxy.rowCount(), 1); QVERIFY(ContainsLabel(proxy, "Before midnight"));
+    today = today.addDays(1); // The clock crosses midnight; no search, filter or source change follows.
+    QTRY_VERIFY_WITH_TIMEOUT(!proxy.busy() && ContainsLabel(proxy, "After midnight"), 5000);
+    QCOMPARE(proxy.rowCount(), 1); QVERIFY(!ContainsLabel(proxy, "Before midnight")); QCOMPARE(proxy.dateFilter(), ActivityFilterProxyModel::Today);
 }
 void ActivityFilterProxyModelTests::localeWeekAndClockFormatUseOneCapturedPolicy()
 {
