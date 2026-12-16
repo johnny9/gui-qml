@@ -786,6 +786,7 @@ private Q_SLOTS:
     void validateXpubRejectsEmpty();
     void validateXpubTrimsWhitespace();
     void createWatchOnlyInvalidXpubSetsError();
+    void createWatchOnlyCleansUpWhenDescriptorImportFails();
     void createWatchOnlyUsesPublicDescriptorImport_data();
     void createWatchOnlyUsesPublicDescriptorImport();
     void externalSignerCreationRequiresConfiguredPath();
@@ -5650,6 +5651,49 @@ void WalletQmlControllerTests::createWatchOnlyInvalidXpubSetsError()
     QCOMPARE(error_spy.count(), 1);
 }
 
+void WalletQmlControllerTests::createWatchOnlyCleansUpWhenDescriptorImportFails()
+{
+    FakeWallet::State wallet_state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    ConfigureExpectedControllerInitialization(node, loader);
+
+    DrainingWalletController controller(node);
+    controller.initialize();
+    QTRY_VERIFY(controller.initialized());
+    QVERIFY(loader.captured_load_wallet_fn);
+
+    loader.create_wallet_fn = [&](const std::string& name,
+                                  const SecureString&,
+                                  uint64_t,
+                                  std::vector<bilingual_str>&) {
+        // Mimic the real WalletLoader: NotifyWalletLoaded fires synchronously
+        // with the new wallet before createWallet returns. The controller's
+        // defer-adoption intercept should stash this wallet instead of
+        // publishing a model for it.
+        loader.captured_load_wallet_fn(std::make_unique<FakeWallet>(name, &wallet_state));
+        return util::Result<std::unique_ptr<interfaces::Wallet>>{
+            std::make_unique<FakeWallet>(name, &wallet_state)};
+    };
+
+    OutcomeSpy create_spy{controller.creation(), OutcomeSpy::Kind::Created};
+    OutcomeSpy error_spy{controller.creation(), OutcomeSpy::Kind::ErrorChanged};
+
+    // The public descriptor import reports failure, so reject the incomplete wallet,
+    // call remove() on it, and surface a load error without registering a model.
+    controller.creation()->create(WalletCreationModel::WatchOnly, "watch_wallet", VALID_XPUB);
+    QVERIFY(AwaitWalletOperation(controller));
+
+    QTRY_COMPARE_WITH_TIMEOUT(error_spy.count(), 1, 5000);
+    QVERIFY(!OperationError(controller.creation()).isEmpty());
+    QCOMPARE(CreationState(controller.creation()), WalletController::WalletOperationState::WalletOperationIncomplete);
+    QCOMPARE((controller.creation()->operation() ? controller.creation()->operation()->targetWalletId() : QString{}), QStringLiteral("watch_wallet"));
+    QCOMPARE(wallet_state.remove_calls.load(), 1);
+    QCOMPARE(create_spy.count(), 0);
+    QVERIFY(!controller.isWalletLoaded());
+    QVERIFY(!controller.walletLoadInProgress());
+}
 
 void WalletQmlControllerTests::createWatchOnlyUsesPublicDescriptorImport_data()
 {

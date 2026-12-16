@@ -358,6 +358,79 @@ private Q_SLOTS:
     }
 
 
+    // #737: Core writes the blank wallet before the descriptors are imported.
+    // A failed import must report the wallet it left on disk, not "no wallet",
+    // and must not let the user repeat creation over it.
+    void failedXpubImportReportsTheBlankWalletLeftOnDisk()
+    {
+        auto* source = qmltest::CreateWallet(m_app, "xpub-source"); QVERIFY(source);
+        const auto xpub = ReceiveXpub(m_app, source->name()); QVERIFY(!xpub.isEmpty());
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
+        const QDir wallet_dir{QString::fromStdString(qmltest::Call(m_app, [](interfaces::Node* node) { return node->walletLoader().getWalletDir(); }))};
+        const QString name{QStringLiteral("xpub-import-fails")};
+        const auto path = wallet_dir.filePath(name);
+        QVERIFY(!QFileInfo::exists(path));
+
+        // A key at the maximum BIP32 depth decodes, but Core cannot derive
+        // /0/* from it. The form refuses it before any wallet file exists.
+        auto key = DecodeExtPubKey(xpub.toStdString()); QVERIFY(key.pubkey.IsValid());
+        key.nDepth = std::numeric_limits<unsigned char>::max();
+        CExtPubKey child; QVERIFY(!key.Derive(child, 0));
+        const auto underivable = QString::fromStdString(EncodeExtPubKey(key));
+        const std::unique_ptr<WalletCreationModel> refused{controller->creation()->newCreation()}; QVERIFY(refused);
+        refused->chooseKind(WalletCreationModel::WatchOnly);
+        refused->name()->edit(name); refused->extendedPublicKey()->edit(underivable);
+        QTRY_VERIFY(refused->needsAddressType()); refused->chooseAddressType("bech32");
+        QTRY_VERIFY(!refused->extendedPublicKey()->error().isEmpty()); QVERIFY(!refused->canCreate());
+
+        // The form refuses what Core's importer would, so Core is made to fail
+        // where the form cannot see it: the node prunes the blocks a rescan
+        // from the descriptor's date needs, and the form's history check is
+        // left unset. The real importDescriptors call then fails after
+        // createWallet has succeeded.
+        const auto address = qmltest::NewAddress(m_app, source->name());
+        const auto generate = [&](int blocks) { qmltest::Rpc(m_app, "generatetoaddress", qmltest::Json("[" + std::to_string(blocks) + ",\"" + address.toStdString() + "\"]")); };
+        generate(700);
+        QVERIFY(qmltest::Rpc(m_app, "pruneblockchain", qmltest::Json("[300]")).getInt<int>() > 0);
+        controller->creation()->setHistoryStart({});
+        const auto descriptor = "wpkh(" + xpub.toStdString() + "/0/*)";
+        const auto dated = QString::fromStdString("[{\"desc\":\"" + descriptor + "\",\"timestamp\":0,\"active\":true}]");
+        const std::unique_ptr<WalletCreationModel> editor{controller->creation()->newCreation()}; QVERIFY(editor);
+        editor->chooseKind(WalletCreationModel::WatchOnly);
+        editor->name()->edit(name); editor->extendedPublicKey()->edit(dated);
+        QTRY_VERIFY(editor->canCreate());
+        auto* operation = editor->create({}, {}); QVERIFY(operation); QVERIFY(operation->accepted());
+        QTRY_VERIFY_WITH_TIMEOUT(operation->terminal(), 30'000);
+
+        // The report: storage was created, setup did not finish, do not retry.
+        QCOMPARE(operation->phase(), WalletLifecycleOperation::Partial);
+        QVERIFY(operation->outcomeKnown());
+        QCOMPARE(operation->result().effect, WalletLifecycleOperationResult::SetupIncomplete);
+        QCOMPARE(operation->error().code, QStringLiteral("SetupIncomplete"));
+        QVERIFY2(operation->error().message.contains("Rescan failed for descriptor"), qPrintable(operation->error().message));
+        QVERIFY(!operation->error().recovery.isEmpty());
+        QCOMPARE(operation->result().recovery_paths.size(), 1);
+        QCOMPARE(QFileInfo{operation->result().recovery_paths.front()}.canonicalFilePath(), QFileInfo{path}.canonicalFilePath());
+        QVERIFY(!operation->resultWallet()); QVERIFY(!operation->canOpenResult()); QVERIFY(!operation->canRetry());
+        QVERIFY(!controller->walletForName(name));
+
+        // The disk agrees with the report: the wallet exists, is listed, is not
+        // loaded, and holds the descriptor Core added before its rescan failed.
+        QVERIFY(QFileInfo::exists(path));
+        QVERIFY(Contains(qmltest::Rpc(m_app, "listwalletdir").find_value("wallets"), name.toStdString()));
+        QVERIFY(!Contains(qmltest::Rpc(m_app, "listwallets"), name.toStdString()));
+        qmltest::Rpc(m_app, "loadwallet", qmltest::Json("[\"" + name.toStdString() + "\"]"));
+        QCOMPARE(qmltest::Rpc(m_app, "listdescriptors", {}, name).find_value("descriptors").size(), size_t{1});
+        QVERIFY(!qmltest::Rpc(m_app, "getwalletinfo", {}, name).find_value("private_keys_enabled").get_bool());
+        qmltest::Rpc(m_app, "unloadwallet", qmltest::Json("[\"" + name.toStdString() + "\"]"));
+
+        // Creating again under that name is refused before Core is called.
+        const std::unique_ptr<WalletCreationModel> again{controller->creation()->newCreation()}; QVERIFY(again);
+        again->chooseKind(WalletCreationModel::WatchOnly);
+        again->name()->edit(name); again->extendedPublicKey()->edit(xpub);
+        QTRY_VERIFY(!again->name()->error().isEmpty());
+        QVERIFY(!again->canCreate());
+    }
 
     // #1144: listdescriptors output keeps the creation times, so the rescan finds earlier payments.
     void listDescriptorsOutputRestoresHistory()
