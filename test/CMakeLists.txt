@@ -75,6 +75,7 @@ add_executable(bitcoinqml_unit_tests
   test_settingspreservation.cpp
   test_effectivesettings.cpp
   test_setupcommit.cpp
+  test_prunedraft.cpp
   test_uipreferences.cpp
   test_flowformat.cpp
   test_flowdetailsmodel.cpp

@@ -203,7 +203,90 @@ private Q_SLOTS:
         QVERIFY(options->restartRequired());
     }
 
+    // #1075: prune=550 from bitcoin.conf survives off/on in Settings -> Storage
+    // and saves 550, not the 953 of a GB round trip. The restart notice shows
+    // only while the saved target differs from the running one, and leaving
+    // pruning warns about rebuilding first.
+    void configuredPruneTargetSurvivesToggleAndRestartNotice()
+    {
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        QTRY_VERIFY(options->settingsReady() && !options->settingsPending());
+        QVERIFY(qmltest::SelectSettings(m_app, "storage"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "storageSettingsPage"));
+        const auto saved_prune = [&] { return savedSetting("prune"); };
+        QVERIFY(options->prune());
+        QCOMPARE(options->pruneTargetText(), QStringLiteral("550"));
+        QCOMPARE(qmltest::VisiblePropertyOf(m_app, "pruneTargetInput", "text").toString(), QStringLiteral("550"));
+        QVERIFY(saved_prune().isNull());
+        QVERIFY(!options->storageSettingsDirty());
 
+        // Leaving pruning warns about rebuilding before anything is saved.
+        QVERIFY(qmltest::Click(m_app, "pruneSwitch"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "unpruneConfirmationPopup"));
+        QVERIFY(saved_prune().isNull());
+        QVERIFY(!options->storageSettingsDirty());
+        QVERIFY(qmltest::Click(m_app, "unpruneConfirmationCancel"));
+        QTRY_VERIFY(!options->unpruneConfirmationRequired());
+        QVERIFY(options->prune());
+        QCOMPARE(options->pruneTargetText(), QStringLiteral("550"));
+        QVERIFY(saved_prune().isNull());
+
+        // Confirming disables pruning and shows the restart notice.
+        QVERIFY(qmltest::Click(m_app, "pruneSwitch"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "unpruneConfirmationPopup"));
+        QVERIFY(qmltest::Click(m_app, "unpruneConfirmationConfirm"));
+        QTRY_VERIFY(!options->settingsPending() && !options->unpruneConfirmationRequired());
+        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1), int64_t{0});
+        QVERIFY(!options->prune());
+        QVERIFY(options->storageSettingsDirty());
+
+        // Re-enabling restores the exact 550 MiB target and clears the notice.
+        QVERIFY(qmltest::Click(m_app, "pruneSwitch"));
+        QTRY_VERIFY(!options->settingsPending() && options->prune());
+        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1), int64_t{550});
+        QCOMPARE(options->pruneTargetText(), QStringLiteral("550"));
+        QVERIFY(!options->storageSettingsDirty());
+        QVERIFY(!options->restartRequired());
+    }
+
+    // #1075: manual pruning (prune=1) shows as 1, not off; editing and
+    // reverting keeps 1, and turning it off asks about rebuilding first.
+    void manualPruneIsShownAndTurnsOffOnlyAfterTheRebuildWarning()
+    {
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        QTRY_VERIFY(options->settingsReady() && !options->settingsPending());
+        QVERIFY(qmltest::SelectSettings(m_app, "storage"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "storageSettingsPage"));
+        const auto saved_prune = [&] { return savedSetting("prune"); };
+        QVERIFY(options->prune());
+        QCOMPARE(options->pruneTargetText(), QStringLiteral("1"));
+        QCOMPARE(qmltest::VisiblePropertyOf(m_app, "pruneTargetInput", "text").toString(), QStringLiteral("1"));
+        QVERIFY(!options->storageSettingsDirty());
+
+        QVERIFY(commitTextField("pruneTargetInput", "550"));
+        QTRY_VERIFY(!options->settingsPending());
+        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1), int64_t{550});
+        QCOMPARE(options->pruneTargetText(), QStringLiteral("550"));
+        QVERIFY(options->storageSettingsDirty());
+
+        QVERIFY(commitTextField("pruneTargetInput", "1"));
+        QTRY_VERIFY(!options->settingsPending());
+        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1), int64_t{1});
+        QCOMPARE(options->pruneTargetText(), QStringLiteral("1"));
+        QVERIFY(!options->storageSettingsDirty());
+
+        QVERIFY(qmltest::Click(m_app, "pruneSwitch"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "unpruneConfirmationPopup"));
+        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1), int64_t{1});
+        QVERIFY(!options->storageSettingsDirty());
+        QVERIFY(qmltest::Click(m_app, "unpruneConfirmationConfirm"));
+        QTRY_VERIFY(!options->settingsPending() && !options->unpruneConfirmationRequired());
+        QCOMPARE(SettingTo<int64_t>(saved_prune()).value_or(-1), int64_t{0});
+        QVERIFY(!options->prune());
+        QVERIFY(options->storageSettingsDirty());
+    }
 
     void externalPreferencesRefreshTheOpenDisplayAndWindowModels()
     {
