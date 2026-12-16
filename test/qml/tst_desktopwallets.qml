@@ -84,6 +84,29 @@ TestCase {
         tryCompare(popup.contentItem, "activeFocus", true)
     }
 
+    // #1139: Return outside a button must not close the wallet.
+    function test_return_key_in_the_close_prompt_keeps_the_wallet_open() {
+        const page = createDesktopWallets()
+        try {
+            testWalletModel.available = true
+            walletController.requestCloseWallet(testWalletModel)
+            const questions = findChild(page, "walletCloseQuestions")
+            tryCompare(questions, "count", 1)
+            const popup = questions.itemAt(0).confirmation
+            verify(popup !== null)
+            tryCompare(popup, "opened", true)
+            focusPopup(popup)
+            keyClick(Qt.Key_Return)
+            // Cancel answers the question, which retires the prompt.
+            tryCompare(questions, "count", 0)
+            compare(walletController.closeWalletCalls, 0)
+            compare(testWalletModel.available, true)
+        } finally {
+            walletController.reset()
+            testWalletModel.available = true
+            testWalletModel.clearClosePromptForTest()
+        }
+    }
 
     // #1127: on a pruned node the Close wallet question says a wallet left
     // closed for too long needs the whole chain again; otherwise it does not.
@@ -110,6 +133,20 @@ TestCase {
         }
     }
 
+    // #1139: Return outside a button must not start a wallet update.
+    function test_return_key_in_the_update_prompt_does_not_confirm_it() {
+        const popup = createTemporaryObject(migrationPopupComponent, testWindow.contentItem,
+                                            {width: 420, descriptionText: "Legacy wallet"})
+        verify(popup !== null)
+        let confirmed = 0
+        popup.confirmed.connect(function() { ++confirmed })
+        popup.open()
+        tryCompare(popup, "opened", true)
+        focusPopup(popup)
+        keyClick(Qt.Key_Return)
+        tryCompare(popup, "visible", false)
+        compare(confirmed, 0)
+    }
 
     function test_old_close_prompt_keeps_original_pair_after_same_name_reopen() {
         const page = createDesktopWallets()
