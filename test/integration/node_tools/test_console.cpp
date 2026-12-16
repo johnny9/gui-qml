@@ -279,7 +279,84 @@ private Q_SLOTS:
         QVERIFY(searchMatches("", 0));
     }
 
+    void secretRequestsStayRedactedAfterClear_data()
+    {
+        QTest::addColumn<QString>("method"); QTest::addColumn<QString>("arguments"); QTest::addColumn<bool>("sensitive");
+        QTest::newRow("createwallet-passphrase") << "createwallet" << "privacy-rpc false false unique-native-secret-92" << true;
+        QTest::newRow("migratewallet-passphrase") << "migratewallet" << "privacy-rpc unique-native-secret-92" << true;
+        QTest::newRow("addhdkey-private-key") << "addhdkey" << "unique-native-secret-92" << true;
+        QTest::newRow("walletpassphrase-control") << "walletpassphrase" << "unique-native-secret-92 10" << true;
+        QTest::newRow("ordinary-control") << "help" << "getblockcount" << false;
+    }
 
+    void secretRequestsStayRedactedAfterClear()
+    {
+        QFETCH(QString, method); QFETCH(QString, arguments); QFETCH(bool, sensitive);
+        const bool wallet_enabled = m_mode == WalletMode::Enabled;
+#ifdef ENABLE_WALLET
+        WalletModel* wallet{nullptr};
+        UniValue loaded_before;
+        if (wallet_enabled) {
+            wallet = qmltest::CreateWallet(m_app, "privacy-rpc"); QVERIFY(wallet);
+            QVERIFY(wallet->encryptWallet("owned test fixture password"));
+            QTRY_COMPARE_WITH_TIMEOUT(wallet->securityState(), WalletModel::SecurityState::SecuritySucceeded, qmltest::kSecurityStateTimeoutMs);
+            // Success precedes the refreshed lock observation; wait for it.
+            QTRY_VERIFY(wallet->isLocked());
+            loaded_before = qmltest::Rpc(m_app, "listwallets");
+            QVERIFY(qmltest::SelectSettings(m_app, "rpc-console"));
+            QVERIFY(qmltest::WaitForVisible(m_app, "rpcConsole"));
+        }
+#endif
+        auto* model = qmltest::Model<RpcConsoleModel>(m_app, "rpcConsoleModel"); QVERIFY(model);
+        auto* targeted_console = qmltest::Find(m_app, "rpcConsole"); QVERIFY(targeted_console);
+        QTRY_COMPARE(targeted_console->property("walletContext").toBool(), wallet_enabled);
+        QTRY_VERIFY(targeted_console->property("targetAvailable").toBool());
+#ifdef ENABLE_WALLET
+        if (wallet_enabled) QCOMPARE(targeted_console->property("walletName").toString(), wallet->rpcName());
+#endif
+        const QString command = arguments.isEmpty() ? method : method + " " + arguments;
+        QVERIFY(submitCommand(command));
+        QVERIFY(waitForOutput());
+        auto* output = model->outputModel();
+        const QString expected_request = sensitive ? method + QString::fromUtf8("(…)") : command;
+        QVERIFY(searchMatches(expected_request, 1));
+        QVERIFY(searchMatches(sensitive ? QStringLiteral("(code ") : QStringLiteral("Returns the height"), 1));
+        const bool request_safe = QTest::qWaitFor([&] { return hasLogicalExchange(sensitive ? RpcConsoleModel::CMD_ERROR : RpcConsoleModel::CMD_REPLY,
+                                                     "unique-native-secret-92",
+                                                     wallet_enabled ? QStringLiteral("Executing command using \"privacy-rpc\" wallet") : QString{}); });
+        QVERIFY(request_safe);
+        QVERIFY(searchMatches("unique-native-secret-92", 0));
+        QVERIFY(searchMatches("", 0));
+        auto* console = qmltest::Find(m_app, "rpcConsole"); QVERIFY(console);
+        QVERIFY(QMetaObject::invokeMethod(console, "clearInputOrOutput")); QTRY_COMPARE(output->rowCount(), 0);
+        QVERIFY(waitForOutput());
+        QTRY_COMPARE(outputModel()->rowCount(), 0);
+        QVERIFY(searchMatches("unique-native-secret-92", 0));
+        QVERIFY(searchMatches("", 0));
+        auto* input = qmltest::Find(m_app, "consoleInput"); QVERIFY(input);
+        QVERIFY(QMetaObject::invokeMethod(input, "forceActiveFocus"));
+        QTest::keyClick(m_app.window(), Qt::Key_Up, Qt::NoModifier, 1);
+        QTRY_VERIFY(!input->property("text").toString().isEmpty());
+        const QString recalled = input->property("text").toString();
+        const bool recall_safe = !recalled.contains("unique-native-secret-92");
+        auto* completion = qmltest::Find(m_app, "consoleAutocompletePopup");
+        if (completion && completion->property("visible").toBool()) {
+            QTest::keyClick(m_app.window(), Qt::Key_Escape, Qt::NoModifier, 1);
+            QTRY_VERIFY(!completion->property("visible").toBool());
+            QCOMPARE(input->property("text").toString(), recalled);
+        }
+        QTest::keyClick(m_app.window(), Qt::Key_Down, Qt::NoModifier, 1); QTRY_COMPARE(input->property("text").toString(), QString{});
+#ifdef ENABLE_WALLET
+        if (wallet_enabled) {
+            QTRY_VERIFY(wallet->isLocked());
+            QCOMPARE(qmltest::Rpc(m_app, "listwallets").write(), loaded_before.write());
+        }
+#endif
+        qInfo() << "Native RPC privacy oracle" << method << "wallet enabled" << wallet_enabled
+                << "request safe" << request_safe << "recall after Clear safe" << recall_safe;
+        QVERIFY(request_safe); QVERIFY(recall_safe);
+        QCOMPARE(recalled, sensitive ? method + QString::fromUtf8("(…)") : command);
+    }
 
     void enterUsesTypedInputUnlessKeyboardSelected_data()
     {
