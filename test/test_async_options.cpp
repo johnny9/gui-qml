@@ -644,6 +644,46 @@ private Q_SLOTS:
         QVERIFY(transport.quiescent());
     }
 
+    // #1136: transaction explorer links are derived synchronously from the
+    // current setting, filter disallowed schemes, and update immediately when
+    // the setting changes.
+    void thirdPartyTransactionLinksFollowSettingAndFilterSchemes()
+    {
+        ManualScheduler transport;
+        std::deque<std::function<void()>> gui;
+        Fixture fixture;
+        QSettings settings;
+        settings.setValue(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS,
+                          "https://one.example/tx/%s|file://host/%s|javascript:alert(%s)");
+        settings.sync();
+        SettingsModel model{fixture.node, transport.executor(), fixture.args,
+            [&](auto turn) { gui.push_back(std::move(turn)); }};
+        QVERIFY(SettleManualOptions(transport, gui));
+        QVERIFY(model.settingsReady());
+        const auto core_submissions = transport.coreSubmissions();
+
+        auto links = model.thirdPartyTransactionLinks(QStringLiteral("tx123"));
+        QCOMPARE(links.size(), 1);
+        QCOMPARE(links.first().toMap().value(QStringLiteral("host")).toString(), QStringLiteral("one.example"));
+        QCOMPARE(links.first().toMap().value(QStringLiteral("url")).toString(), QStringLiteral("https://one.example/tx/tx123"));
+        QCOMPARE(transport.coreSubmissions(), core_submissions);
+
+        model.setThirdPartyTransactionUrls(QStringLiteral("https://two.example/tx/%s"));
+        links = model.thirdPartyTransactionLinks(QStringLiteral("tx123"));
+        QCOMPARE(links.size(), 1);
+        QCOMPARE(links.first().toMap().value(QStringLiteral("url")).toString(), QStringLiteral("https://two.example/tx/tx123"));
+
+        model.setThirdPartyTransactionUrls(QString{});
+        QVERIFY(model.thirdPartyTransactionLinks(QStringLiteral("tx123")).isEmpty());
+
+        model.setThirdPartyTransactionUrls(QStringLiteral("https://three.example/tx/%s"));
+        links = model.thirdPartyTransactionLinks(QStringLiteral("tx123"));
+        QCOMPARE(links.size(), 1);
+        QCOMPARE(links.first().toMap().value(QStringLiteral("url")).toString(), QStringLiteral("https://three.example/tx/tx123"));
+        QVERIFY(SettleManualOptions(transport, gui));
+        model.close();
+        QVERIFY(SettleManualOptions(transport, gui));
+    }
 
     void trackedOptionsIntentSurvivesQuietCloseAndDrainsBeforeShutdownFinished()
     {
