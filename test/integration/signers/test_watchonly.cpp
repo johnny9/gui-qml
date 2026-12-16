@@ -357,6 +357,96 @@ private Q_SLOTS:
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), size_t{0});
     }
 
+    void createFromXpubAndPrepareUnsignedTransaction()
+    {
+        auto* source = qmltest::CreateWallet(m_app, "source");
+        QVERIFY(source);
+        const auto descriptors = qmltest::Rpc(m_app, "listdescriptors", {}, source->name());
+        QString xpub;
+        for (const auto& entry : descriptors.find_value("descriptors").getValues()) {
+            const auto descriptor = QString::fromStdString(entry.find_value("desc").get_str());
+            if (!descriptor.startsWith("wpkh(") || entry.find_value("internal").get_bool()) continue;
+            xpub = QRegularExpression{QStringLiteral("([tx]pub[A-Za-z0-9]+)")}.match(descriptor).captured(1);
+            break;
+        }
+        QVERIFY(!xpub.isEmpty());
+        QVERIFY(qmltest::Click(m_app, "walletBadge"));
+        QVERIFY(qmltest::Click(m_app, "walletSelectAddWalletButton"));
+        QVERIFY(qmltest::Click(m_app, "walletTypeViewOnly"));
+        QVERIFY(qmltest::SetText(m_app, "createWalletNameInput", "watchonly"));
+        QVERIFY(qmltest::SetText(m_app, "watchOnlyXpubInput", xpub));
+        // A bare key does not say its address type or when it was created.
+        QVERIFY(qmltest::WaitForVisible(m_app, "watchOnlyAddressType"));
+        QVERIFY(qmltest::Click(m_app, "watchOnlyBirth_unknown"));
+        QVERIFY(!qmltest::Find(m_app, "createWalletFormCreateButton")->property("enabled").toBool());
+        QVERIFY(qmltest::Click(m_app, "watchOnlyAddressType_bech32"));
+        QVERIFY(qmltest::Click(m_app, "createWalletFormCreateButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "walletCreationReadyPage"));
+        QVERIFY(qmltest::Click(m_app, "createWalletReadyDoneButton"));
+        auto* wallet = qmltest::WaitForWallet(m_app, "watchonly");
+        QVERIFY(wallet);
+        QCOMPARE(wallet->keySchemeKind(), WalletModel::KeyScheme::WatchOnly);
+        QVERIFY(!wallet->canManagePassphrase());
+        QVERIFY(!qmltest::Rpc(m_app, "getwalletinfo", {}, wallet->name()).find_value("private_keys_enabled").get_bool());
+        // Keep one mature input and one immature reward without 99 unused rewards.
+        const auto mining_address = qmltest::NewAddress(m_app, wallet->name());
+        qmltest::Rpc(m_app, "generatetoaddress", qmltest::Json("[2,\"" + mining_address.toStdString() + "\"]"));
+        qmltest::Rpc(m_app, "generatetodescriptor", qmltest::Json("[99,\"raw(6a)\"]"));
+        QTRY_COMPARE(wallet->balanceSatoshi(), 50 * COIN);
+        QCOMPARE(AmountFromValue(qmltest::Rpc(m_app, "getbalances", {}, wallet->name()).find_value("mine").find_value("immature")), 50 * COIN);
+        QCOMPARE(qmltest::Rpc(m_app, "listunspent", {}, wallet->name()).size(), 1U);
+        QVERIFY(qmltest::Click(m_app, "sendTabButton"));
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", qmltest::NewAddress(m_app, source->name())));
+        QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "1"));
+        wallet->setCustomFeeEnabled(true);
+        wallet->setCustomFeeRate("2");
+        auto* review = qmltest::FindVisible(m_app, "sendReviewButton");
+        QVERIFY(review);
+        // macOS buttons normally keep text focus; exercise the Linux focus
+        // handoff too, without pre-blurring the amount or bypassing the click.
+        QVERIFY(review->setProperty("focusPolicy", Qt::StrongFocus));
+        QSignalSpy reviewed{review, SIGNAL(clicked())};
+        QVERIFY(qmltest::Click(m_app, "sendReviewButton"));
+        QCOMPARE(reviewed.count(), 1);
+        QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
+        auto* review_popup = qmltest::Find(m_app, "transactionReviewPopup");
+        auto* send_button = qmltest::Find(m_app, "sendTransactionReviewSendButton");
+        auto* save_button = qmltest::FindVisible(m_app, "sendTransactionReviewSaveButton");
+        QVERIFY(review_popup && send_button && save_button);
+        QTRY_VERIFY(review_popup->property("opened").toBool());
+        QVERIFY(!send_button->property("visible").toBool());
+        QVERIFY(save_button->property("visible").toBool());
+        QVERIFY(wallet->currentTransaction());
+        QVERIFY(!wallet->currentTransactionCanSend());
+        QVERIFY(!wallet->currentTransactionCanBroadcast());
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("watchonly.psbt");
+        auto* save_path = qmltest::Find(m_app, "sendTransactionReviewSavePsbtPathField");
+        QVERIFY(save_path && save_path->setProperty("text", path));
+        QVERIFY(qmltest::Click(m_app, "sendTransactionReviewSaveButton"));
+        QTRY_VERIFY(QFileInfo{path}.size() > 0);
+        // The file can land before the save outcome is published; wait for it.
+        QTRY_COMPARE(wallet->psbtActionState(), WalletModel::PsbtActionState::PsbtSaved);
+        QCOMPARE(wallet->psbtSavedPath(), path);
+        QVERIFY(!AwaitCommittedSend(*wallet));
+        const auto broadcast = wallet->requestBroadcastCurrentTransaction();
+        QVERIFY(AwaitPsbtAction(*wallet, broadcast));
+        QCOMPARE(wallet->psbtActionState(), WalletModel::PsbtActionState::PsbtFailed);
+        QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
+        PartiallySignedTransaction psbt{CMutableTransaction{}, /*version=*/2};
+        QCOMPARE(PsbtQmlModel::LoadPsbtFromFile(path, psbt), QString{});
+        QVERIFY(!psbt.inputs.empty());
+        for (const auto& input : psbt.inputs) QVERIFY(input.partial_sigs.empty());
+        const auto exported = psbt.GetUnsignedTx();
+        QVERIFY(exported);
+        const CMutableTransaction reviewed_tx{*wallet->currentTransaction()->getWtx()};
+        // The real Core producer and export preserve the commitment consumed by
+        // signer approval. Actual hostile-return wiring is exercised by the
+        // two external-signer subprocess scenarios in stage 8.
+        QVERIFY(MatchesUnsignedTransaction(reviewed_tx, *exported));
+        QCOMPARE(exported->GetHash(), reviewed_tx.GetHash());
+    }
 
     // #737: Core writes the blank wallet before the descriptors are imported.
     // A failed import must report the wallet it left on disk, not "no wallet",
