@@ -78,11 +78,51 @@ private Q_SLOTS:
     void manualFilterStaleAndQuietClose();
     void realThreadReadsNeverRunOnGui();
     void neutralPresentationObserversPreserveBoundedDeliveryAndLifetime();
+    void displayedPeerIdSearchPreservesOrdinaryText_data();
+    void displayedPeerIdSearchPreservesOrdinaryText();
     void copiedDetailsRejectReplacementConnection_data();
     void copiedDetailsRejectReplacementConnection();
     void unchangedRefreshSkipsRedundantNoticesAndDisjointFilterDoesNotDrainToZero();
 };
 
+void PeerListModelTests::displayedPeerIdSearchPreservesOrdinaryText_data()
+{
+    QTest::addColumn<QString>("query"); QTest::addColumn<qint64>("expected_id"); QTest::addColumn<int>("count");
+    QTest::newRow("displayed-id") << QStringLiteral("#72") << qint64{72} << 1;
+    QTest::newRow("numeric-control") << QStringLiteral("72") << qint64{72} << 1;
+    QTest::newRow("displayed-trim") << QStringLiteral("  #72  ") << qint64{72} << 1;
+    QTest::newRow("displayed-leading-zero") << QStringLiteral("#0072") << qint64{72} << 1;
+    QTest::newRow("other-peer") << QStringLiteral("#71") << qint64{71} << 1;
+    QTest::newRow("ordinary-hash-tag") << QStringLiteral("#peer") << qint64{9} << 1;
+    QTest::newRow("no-partial-id-token") << QStringLiteral("#7") << qint64{-1} << 0;
+    QTest::newRow("not-a-display-id") << QStringLiteral("#72suffix") << qint64{-1} << 0;
+    QTest::newRow("overflow-does-not-wrap") << QStringLiteral("#9223372036854775808") << qint64{-1} << 0;
+    QTest::newRow("negative-is-not-an-id") << QStringLiteral("#-1") << qint64{-1} << 0;
+}
+void PeerListModelTests::displayedPeerIdSearchPreservesOrdinaryText()
+{
+    QFETCH(QString, query); QFETCH(qint64, expected_id); QFETCH(int, count);
+    ManualScheduler transport; std::deque<std::function<void()>> gui;
+    auto stats = MakeStats({MakeNodeStats(72,"10.0.0.72:8333",false,ConnectionType::MANUAL,NET_IPV4),
+        MakeNodeStats(71,"10.0.0.71:8333",true,ConnectionType::INBOUND,NET_IPV4),
+        MakeNodeStats(9,"10.0.0.9:8333",false,ConnectionType::MANUAL,NET_IPV4)});
+    std::get<0>(stats[2]).cleanSubVer = "/ordinary #peer text/";
+    MockNode node; node.get_nodes_stats_fn = [&](auto& out) { out = stats; return true; };
+    std::unique_ptr<PeerListModel> model; std::unique_ptr<PeerListProxyModel> proxy;
+    const auto cleanup = qScopeGuard([&] { proxy.reset(); model.reset(); transport.drain(); while (!gui.empty()) { auto callback = std::move(gui.front()); gui.pop_front(); callback(); } transport.drain(); });
+    model = std::make_unique<PeerListModel>(node,nullptr,true,[&](auto callback) { gui.push_back(std::move(callback)); }, [] { return NodeClock::now(); }, NativeListQueues(transport.executor()));
+    proxy = std::make_unique<PeerListProxyModel>(nullptr); proxy->setSourceModel(model.get());
+    const auto settle = [&] {
+        for (int turn = 0; turn < 20; ++turn) {
+            transport.drain(); while (!gui.empty()) { auto callback = std::move(gui.front()); gui.pop_front(); callback(); }
+            if (transport.quiescent()) return true;
+        } return false;
+    };
+    QVERIFY(settle()); QCOMPARE(proxy->rowCount(),3); QCOMPARE(node.calls.getNodesStats.load(),1);
+    proxy->setSearchText(query); QVERIFY(settle()); QCOMPARE(proxy->rowCount(),count);
+    if (count) QCOMPARE(proxy->data(proxy->index(0),PeerListModel::NetNodeId).toLongLong(),expected_id);
+    QCOMPARE(node.calls.getNodesStats.load(),1); // Search is a Domain projection over the original public read.
+}
 
 void PeerListModelTests::copiedDetailsRejectReplacementConnection_data()
 {
