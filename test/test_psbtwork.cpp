@@ -1004,6 +1004,16 @@ private Q_SLOTS:
         QVERIFY(!result.review);
     }
 
+    void ownedOutputReviewDoesNotDependOnSigning_data()
+    {
+        QTest::addColumn<bool>("owned_inputs");
+        QTest::addColumn<bool>("keys_disabled");
+        QTest::addColumn<bool>("complete");
+        QTest::newRow("self-transfer-signable") << true << false << false;
+        QTest::newRow("self-transfer-watch-only-incomplete") << true << true << false;
+        QTest::newRow("self-transfer-watch-only-complete") << true << true << true;
+        QTest::newRow("owned-recipient-foreign-input") << false << false << false;
+    }
     void signatureCommitmentsDoNotReplaceImmutableReview_data()
     {
         QTest::addColumn<int>("sighash");
@@ -1129,6 +1139,35 @@ private Q_SLOTS:
         }
     }
 
+    void ownedOutputReviewDoesNotDependOnSigning()
+    {
+        QFETCH(bool, owned_inputs);
+        QFETCH(bool, keys_disabled);
+        QFETCH(bool, complete);
+        WorkWallet wallet;
+        wallet.owned_inputs = owned_inputs;
+        wallet.owned_outputs = true;
+        wallet.keys_disabled = keys_disabled;
+        auto document = Document(complete);
+        const auto destination = DecodeDestination("1BoatSLRHtKNngkdXEeobR76b53LETtpyT");
+        document.outputs[0].script = GetScriptForDestination(destination);
+        const auto source = std::make_shared<const PartiallySignedTransaction>(std::move(document));
+        const auto original = Bytes(*source);
+        const auto result = psbtwork::PrepareReview(wallet, source, {});
+        QCOMPARE(Bytes(*source), original);
+        QCOMPARE(wallet.sign_calls, 0);
+        QCOMPARE(result.status, psbtwork::ImportResult::Status::Review);
+        QVERIFY(result.review);
+        QCOMPARE(result.review->recipients.size(), 1);
+        QCOMPARE(result.review->recipients.front().amount, CAmount{1'500});
+        QCOMPARE(result.review->amount, CAmount{1'500});
+        QCOMPARE(result.review->destinations, QSet<QString>{QString::fromStdString(EncodeDestination(destination))});
+        const auto outputs = result.review->flow.value(QStringLiteral("outputs")).toList();
+        QCOMPARE(outputs.size(), 1);
+        QCOMPARE(outputs.front().toMap().value(QStringLiteral("ownership")).toString(), QStringLiteral("wallet"));
+        QVERIFY(!outputs.front().toMap().value(QStringLiteral("changeKnown")).toBool());
+        QVERIFY(!outputs.front().toMap().value(QStringLiteral("isChange")).toBool());
+    }
 
 
     void importReviewPreservesAuthorityAndOriginal_data()
