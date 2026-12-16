@@ -424,7 +424,35 @@ private Q_SLOTS:
         QVERIFY(controller->selectWallet(operation->resultWallet())); QCOMPARE(controller->selectedWallet(), restored);
     }
 
+    void restoreRejectsInvalidAndDuplicateBackupsWithoutFilenameClassification()
+    {
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
+        QTemporaryDir directory; QVERIFY(directory.isValid()); const auto invalid = directory.filePath("invalid_migration.bak"); QFile invalid_file{invalid}; QVERIFY(invalid_file.open(QIODevice::WriteOnly)); QCOMPARE(invalid_file.write("not a wallet backup"), qint64{19}); invalid_file.close(); const auto invalid_bytes = BackupBytes(invalid);
+        auto* failed = controller->creation()->restore(QUrl::fromLocalFile(invalid)); QVERIFY(failed); QTRY_VERIFY(failed->terminal()); QCOMPARE(failed->phase(), WalletLifecycleOperation::Failed); QCOMPARE(failed->result().effect, WalletLifecycleOperationResult::NoEffect); QCOMPARE(BackupBytes(invalid), invalid_bytes); QVERIFY(!controller->walletForName("invalid_migration"));
+        auto* wallet = qmltest::CreateWallet(m_app, "audit_migration_73"); QVERIFY(wallet); const auto address = qmltest::NewAddress(m_app, wallet->name()); const auto backup = directory.filePath("audit_migration_73.bak"); UniValue request{UniValue::VARR}; request.push_back(backup.toStdString()); qmltest::Rpc(m_app, "backupwallet", request, wallet->name()); const auto valid_bytes = BackupBytes(backup);
+        QPointer<WalletModel> original{wallet}; controller->closeWallet(wallet->name()); QTRY_VERIFY(original.isNull());
+        auto* duplicate = controller->creation()->restore(QUrl::fromLocalFile(backup)); QVERIFY(duplicate); QTRY_VERIFY(duplicate->terminal()); QCOMPARE(duplicate->phase(), WalletLifecycleOperation::Failed); QCOMPARE(duplicate->error().code, QStringLiteral("TargetExists")); QVERIFY(!duplicate->errorTitle().contains("migrat", Qt::CaseInsensitive)); QCOMPARE(duplicate->result().effect, WalletLifecycleOperationResult::NoEffect); QCOMPARE(BackupBytes(backup), valid_bytes);
+        const auto corrected = directory.filePath("restored-control.bak"); QVERIFY(QFile::copy(backup, corrected)); auto* restored = controller->creation()->restore(QUrl::fromLocalFile(corrected)); QVERIFY(restored); QTRY_VERIFY_WITH_TIMEOUT(restored->terminal(), 30'000); QCOMPARE(restored->phase(), WalletLifecycleOperation::Succeeded);
+        UniValue info{UniValue::VARR}; info.push_back(address.toStdString()); QVERIFY(qmltest::Rpc(m_app, "getaddressinfo", info, "restored-control").find_value("ismine").get_bool()); QCOMPARE(BackupBytes(backup), valid_bytes);
+    }
 
+    // #947: importing a backup of a wallet that is still loaded names the
+    // existing wallet as the problem, not the backup, and keeps both intact.
+    void importingABackupOfALoadedWalletExplainsTheExistingWallet()
+    {
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
+        auto* wallet = qmltest::CreateWallet(m_app, "already-imported"); QVERIFY(wallet); const auto address = qmltest::NewAddress(m_app, wallet->name());
+        QTemporaryDir directory; QVERIFY(directory.isValid()); const auto backup = directory.filePath("already-imported.bak"); UniValue request{UniValue::VARR}; request.push_back(backup.toStdString()); qmltest::Rpc(m_app, "backupwallet", request, wallet->name()); const auto bytes = BackupBytes(backup);
+        QVERIFY(qmltest::Click(m_app, "walletBadge")); QVERIFY(qmltest::WaitForVisible(m_app, "walletSelectPopup")); QVERIFY(qmltest::Click(m_app, "walletSelectAddWalletButton")); QVERIFY(qmltest::WaitForVisible(m_app, "createWalletWizard"));
+        auto* import_path = qmltest::Find(m_app, "importWalletPathField"); QVERIFY(import_path); QVERIFY(import_path->setProperty("text", backup)); QVERIFY(qmltest::Click(m_app, "walletTypeImport")); QVERIFY(qmltest::WaitForVisible(m_app, "walletImportErrorPage"));
+        auto* operation = controller->creation()->operation(); QVERIFY(operation); QCOMPARE(operation->kind(), WalletLifecycleOperation::Restore); QCOMPARE(operation->phase(), WalletLifecycleOperation::Failed); QCOMPARE(operation->error().code, QStringLiteral("TargetExists")); QCOMPARE(operation->result().effect, WalletLifecycleOperationResult::NoEffect);
+        auto* title = qmltest::Find(m_app, "importWalletErrorTitle"); QVERIFY(title); auto* description = qmltest::Find(m_app, "importWalletErrorDescription"); QVERIFY(description);
+        QCOMPARE(title->property("text").toString(), QStringLiteral("A wallet with this name already exists"));
+        const auto explanation = description->property("text").toString(); QVERIFY2(explanation.contains("already contains a wallet") && explanation.contains("no existing wallet was overwritten"), qPrintable(explanation));
+        for (const auto& text : {title->property("text").toString(), explanation}) QVERIFY2(!text.contains("valid", Qt::CaseInsensitive) && !text.contains("migrat", Qt::CaseInsensitive), qPrintable(text));
+        QCOMPARE(controller->walletForName("already-imported"), wallet); QCOMPARE(BackupBytes(backup), bytes);
+        UniValue info{UniValue::VARR}; info.push_back(address.toStdString()); QVERIFY(qmltest::Rpc(m_app, "getaddressinfo", info, "already-imported").find_value("ismine").get_bool());
+    }
 
     void restoreSplitKeepsStorageWhenStartupSettingsAreDisabled()
     {
