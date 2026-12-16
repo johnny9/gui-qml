@@ -149,6 +149,22 @@ TestCase {
             compare(findChild(page, "sendReviewButton").enabled, false)
         } finally { testSetup.setNativeClipboardText(previous) }
     }
+    function test_equal_fee_rates_preserve_actual_provenance_data() {
+        return [{tag: "fallback", source: FeeSelectionModel.Fallback, warning: true},
+                {tag: "estimator", source: FeeSelectionModel.Estimated, warning: false}]
+    }
+    function test_equal_fee_rates_preserve_actual_provenance(data) {
+        const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
+        testWalletModel.publishFeeResultForTest(data.source, "")
+        const footer = findChild(page, "sendNetworkFeeSectionFooter")
+        verify(footer !== null)
+        compare(footer.visible, data.warning)
+        if (data.warning) {
+            compare(footer.text, "Fee estimates aren't available yet. Using the wallet fallback rate without a confirmation target.")
+        }
+        compare(testWalletModel.fees.hasEstimatorTarget, !data.warning)
+        compare(testWalletModel.fees.estimatedRate, "2.500")
+    }
     function test_review_provenance_is_immutable_presentation() {
         testWalletTransaction.reviewFeeSource = FeeSelectionModel.Fallback
         testWalletTransaction.reviewUsesFallback = true

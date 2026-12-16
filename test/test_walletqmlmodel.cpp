@@ -4668,6 +4668,8 @@ private Q_SLOTS:
     void initTestCase();
     void coreApiFeePreviews_data();
     void coreApiFeePreviews();
+    void coreFallbackFeeReachesPresetsAndReview_data();
+    void coreFallbackFeeReachesPresetsAndReview();
     void withoutFeeEstimatesOnlyACustomRateIsReady();
     void presetFeeErrorsBlockDraftReadyUntilCustomRateIsSet();
     void feeGuidanceDistinguishesPartialUnavailableCoreErrorsAndBalanceRefresh();
@@ -10313,7 +10315,68 @@ void WalletQmlModelTests::presetFeeErrorsBlockDraftReadyUntilCustomRateIsSet()
     QVERIFY2(chain->unexpected.empty(), chain->unexpected.empty() ? "" : chain->unexpected.front().c_str());
 }
 
+// #1015: a real CWallet without estimator data and with -fallbackfee prices every preset with Core's "Fallback fee".
+// That reason must reach each preset's feeSource and the prepared review, with no estimator target; Custom stays Explicit.
+void WalletQmlModelTests::coreFallbackFeeReachesPresetsAndReview_data()
+{
+    QTest::addColumn<int>("target"); QTest::addColumn<bool>("custom");
+    QTest::newRow("priority") << 2 << false; QTest::newRow("standard") << 6 << false; QTest::newRow("flexible") << 10 << false;
+    QTest::newRow("custom") << 6 << true;
+}
 
+void WalletQmlModelTests::coreFallbackFeeReachesPresetsAndReview()
+{
+    QFETCH(int, target); QFETCH(bool, custom);
+    ChainSelectionGuard chain_guard{ChainType::MAIN};
+    auto chain = std::make_shared<FeePreviewChain>();
+    const auto wallet_owner = std::shared_ptr<wallet::CWallet>{
+        new wallet::CWallet{chain.get(), "core-fallback", wallet::MakeInMemoryWalletDatabase()},
+        [chain](wallet::CWallet* wallet) { delete wallet; }};
+    auto& raw_wallet = *wallet_owner;
+    CTxDestination own_destination; COutPoint selected;
+    {
+        LOCK(raw_wallet.cs_wallet);
+        raw_wallet.m_keypool_size = 1; raw_wallet.SetWalletFlag(wallet::WALLET_FLAG_DESCRIPTORS); raw_wallet.SetupDescriptorScriptPubKeyMans();
+        const auto generated = raw_wallet.GetNewDestination(OutputType::BECH32, ""); QVERIFY(generated); own_destination = *generated;
+        raw_wallet.SetLastBlockProcessed(1, uint256{});
+        raw_wallet.m_min_fee = CFeeRate{1'000}; raw_wallet.m_fallback_fee = CFeeRate{20'000}; raw_wallet.m_allow_fallback_fee = true;
+        CMutableTransaction funding; funding.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+        funding.vout.emplace_back(1'000'000, GetScriptForDestination(own_destination));
+        const auto tx = MakeTransactionRef(funding); QVERIFY(raw_wallet.AddToWallet(tx, wallet::TxStateInMempool{}));
+        selected = COutPoint{tx->GetHash(), 0};
+    }
+    const auto configure = [owner = &raw_wallet](MockWallet& wallet) {
+        wallet.get_minimum_fee_fn = [owner](const wallet::CCoinControl& control) { return wallet::GetMinimumFee(wallet::GetMinimumFeeRate(*owner, control), 1000); };
+        wallet.get_required_fee_fn = [owner](unsigned int bytes) { return wallet::GetRequiredFee(*owner, bytes); };
+    };
+    ManualFeeModel fixture{{}, configure, wallet_owner};
+    auto& model = fixture.wallet.model;
+    fixture.setRecipient(QString::fromStdString(EncodeDestination(own_destination)));
+    // Explicit inputs keep this concrete fee contract off unrelated mempool-policy chain calls.
+    QVERIFY(model->coinsListModel()->setManualInputSelection(true)); model->selectCoin(selected);
+    if (custom) { model->setCustomFeeEnabled(true); model->setCustomFeeRate("20"); }
+    else model->fees()->choosePreset(target);
+    model->scheduleFeeEstimates();
+    const auto pump = [&] { fixture.transport.drain(); fixture.clock->publishAll(); QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall); };
+    QVERIFY(QTest::qWaitFor([&] {
+        pump(); if (model->coinSelectionPending() || !model->isSelectedCoin(selected) || model->fees()->selectionPending() || !model->sendRecipientList()->allValid()) return false;
+        fixture.clock->advance(std::chrono::milliseconds{250}); pump();
+        return !model->feeEstimatePending() && fixture.transport.quiescent() && fixture.clock->publicationsIdle();
+    }, 5000));
+    QVERIFY2(model->fees()->estimateFresh(), qPrintable(model->fees()->errorText()));
+    QCOMPARE(model->fees()->targetBlocks(), target);
+    QCOMPARE(model->fees()->feeSource(), custom ? FeeSelectionModel::Explicit : FeeSelectionModel::Fallback);
+    QVERIFY(!model->fees()->hasEstimatorTarget());
+    QCOMPARE(model->fees()->estimatedRate(), QStringLiteral("20.000"));
+    const auto preview_fee = model->estimatedFeeSatoshi(); QVERIFY(preview_fee > 0);
+    QVERIFY2(AwaitPreparation(*model, {}, pump), qPrintable(model->transactionError()));
+    auto* review = model->currentTransaction(); QVERIFY(review);
+    QCOMPARE(review->reviewFeeSource(), static_cast<int>(custom ? FeeSelectionModel::Explicit : FeeSelectionModel::Fallback));
+    QCOMPARE(review->reviewUsesFallback(), !custom);
+    QCOMPARE(review->feeAmount()->satoshi(), preview_fee);
+    fixture.finish();
+    QVERIFY2(chain->unexpected.empty(), chain->unexpected.empty() ? "" : chain->unexpected.front().c_str());
+}
 
 void WalletQmlModelTests::coreApiFeePreviews_data()
 {

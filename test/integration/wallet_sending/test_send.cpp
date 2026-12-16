@@ -916,6 +916,51 @@ private Q_SLOTS:
         QVERIFY(!row->property("incoming").toBool());
     }
 
+    // #1015: with no estimator data, no Send screen may promise a block target. The presets only name the target they
+    // request, and a typed Custom rate keeps its default 6-block slider value out of Review and the completion text.
+    // (Core's own "Fallback fee" reason is covered by WalletQmlModelTests::coreFallbackFeeReachesPresetsAndReview;
+    // this regtest app prices presets with its static policy instead.)
+    void presetsAndCustomRateMakeNoBlockTargetPromise_data()
+    {
+        QTest::addColumn<int>("option"); QTest::newRow("priority") << 0; QTest::newRow("custom") << 3;
+    }
+    void presetsAndCustomRateMakeNoBlockTargetPromise()
+    {
+        QFETCH(int, option);
+        auto* destination = qmltest::CreateWallet(m_app, "destination"); QVERIFY(destination);
+        const auto address = qmltest::NewAddress(m_app, destination->name());
+        auto* wallet = qmltest::LoadFundedWallet(m_app, "sender"); QVERIFY(wallet);
+        for (const auto* target : {"2", "6", "10"}) QVERIFY(!qmltest::Rpc(m_app, "estimatesmartfee", qmltest::Json(std::string{"["} + target + "]")).find_value("errors").isNull());
+        QVERIFY(qmltest::Click(m_app, "sendTabButton")); QVERIFY(qmltest::SetText(m_app, "sendAddressInput", address));
+        QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "0.01"));
+        const int targets[]{2, 6, 10};
+        QVERIFY(qmltest::Click(m_app, "feeSelectionPickerButton"));
+        for (int index{0}; index < 3; ++index) {
+            auto* row = qmltest::WaitForVisible(m_app, qPrintable(QStringLiteral("feeSelectionOption%1").arg(index))); QVERIFY(row);
+            QCOMPARE(row->property("subtitle").toString(), QStringLiteral("Requested target: %1 blocks").arg(targets[index]));
+        }
+        QVERIFY(qmltest::Click(m_app, qPrintable(QStringLiteral("feeSelectionOption%1").arg(option))));
+        QTRY_VERIFY(!wallet->fees()->selectionPending());
+        if (option == 3) {
+            QVERIFY(qmltest::SetText(m_app, "feeSelectionCustomRateInput", "20"));
+            QTRY_VERIFY(!wallet->fees()->selectionPending() && wallet->customFeeRateValid());
+            QCOMPARE(wallet->fees()->targetBlocks(), 6);
+        } else QCOMPARE(wallet->fees()->targetBlocks(), 2);
+        QTRY_VERIFY2(!wallet->feeEstimatePending() && wallet->fees()->estimateFresh(), qPrintable(wallet->fees()->errorText()));
+        QVERIFY(!wallet->fees()->hasEstimatorTarget());
+        QTRY_VERIFY_WITH_TIMEOUT(qmltest::PropertyOf(m_app, "sendReviewButton", "enabled").toBool(), 30'000);
+        QVERIFY(qmltest::Click(m_app, "sendReviewButton")); QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
+        auto* review = wallet->currentTransaction(); QVERIFY(review);
+        QVERIFY(review->reviewFeeSource() != static_cast<int>(FeeSelectionModel::Estimated));
+        QVERIFY(!qmltest::PropertyOf(m_app, "sendTransactionReviewTargetBlocks", "visible").toBool());
+        QTRY_VERIFY(qmltest::PropertyOf(m_app, "sendTransactionReviewSendButton", "enabled").toBool());
+        QVERIFY(qmltest::Click(m_app, "sendTransactionReviewSendButton"));
+        auto* complete = qmltest::WaitForVisible(m_app, "sendCompletePage"); QVERIFY(complete);
+        QCOMPARE(complete->property("targetBlocks").toInt(), 0);
+        QCOMPARE(complete->property("descriptionText").toString(), QStringLiteral("Your node accepted the transaction. Confirmation depends on its fee rate."));
+        const auto entry = qmltest::Rpc(m_app, "getmempoolentry", qmltest::Json("[\"" + complete->property("txid").toString().toStdString() + "\"]"));
+        QCOMPARE(AmountFromValue(entry.find_value("fees").find_value("base")), review->feeAmount()->satoshi());
+    }
 
     // #1008: with wallet broadcasting enabled, a transaction the local mempool
     // rejects is never reported as sent and is not left in the wallet.
