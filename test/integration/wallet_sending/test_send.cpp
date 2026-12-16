@@ -660,6 +660,67 @@ private Q_SLOTS:
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), size_t{0});
     }
 
+    // #1087: with avoid_reuse on and a clean output available, the badge, Max
+    // and the prepared inputs all exclude reused outputs. The disabled-policy
+    // control shows those same outputs are otherwise spendable.
+    void avoidReusePolicyGovernsMaximumBadgeAndPreparedInputs_data()
+    {
+        QTest::addColumn<bool>("avoid_reuse");
+        QTest::newRow("wallet-policy-enabled") << true; QTest::newRow("wallet-policy-disabled-control") << false;
+    }
+    void avoidReusePolicyGovernsMaximumBadgeAndPreparedInputs()
+    {
+        QFETCH(bool, avoid_reuse);
+        auto* destination = qmltest::CreateWallet(m_app, "reuse_destination"); QVERIFY(destination);
+        const auto destination_address = qmltest::NewAddress(m_app, destination->name());
+        const QString wallet_name = "reuse_sender";
+        UniValue create_params{UniValue::VOBJ}; create_params.pushKV("wallet_name", wallet_name.toStdString()); create_params.pushKV("avoid_reuse", avoid_reuse);
+        qmltest::Rpc(m_app, "createwallet", create_params);
+        auto* wallet = qmltest::SelectOpenWalletForSetup(m_app, wallet_name); QVERIFY(wallet);
+        const auto reused_address = qmltest::NewAddress(m_app, wallet_name);
+        // Two mature outputs at one address; spending one dirties the rest,
+        // while the spend's change is a clean output.
+        qmltest::Rpc(m_app, "generatetoaddress", qmltest::Json("[102,\"" + reused_address.toStdString() + "\"]"));
+        QTRY_COMPARE(qmltest::Rpc(m_app, "listunspent", {}, wallet_name).size(), 2U);
+        qmltest::Rpc(m_app, "sendtoaddress", qmltest::Json("{\"address\":\"" + destination_address.toStdString() + "\",\"amount\":1,\"fee_rate\":1}"), wallet_name);
+        qmltest::Rpc(m_app, "generatetoaddress", qmltest::Json("[1,\"" + reused_address.toStdString() + "\"]"));
+        QCOMPARE(qmltest::Rpc(m_app, "getwalletinfo", {}, wallet_name).find_value("avoid_reuse").get_bool(), avoid_reuse);
+        std::set<COutPoint> clean, dirty; CAmount clean_total{0}, dirty_total{0};
+        const auto unspent = qmltest::Rpc(m_app, "listunspent", {}, wallet_name);
+        for (const auto& coin : unspent.getValues()) {
+            const COutPoint outpoint{Txid::FromHex(coin.find_value("txid").get_str()).value(), coin.find_value("vout").getInt<uint32_t>()};
+            const auto value = AmountFromValue(coin.find_value("amount"));
+            if (coin.find_value("address").get_str() == reused_address.toStdString()) {
+                if (avoid_reuse) QVERIFY(coin.find_value("reused").get_bool());
+                dirty.insert(outpoint); dirty_total += value;
+            } else { clean.insert(outpoint); clean_total += value; }
+        }
+        QVERIFY(!dirty.empty()); QVERIFY(!clean.empty());
+        const CAmount spendable = avoid_reuse ? clean_total : clean_total + dirty_total;
+        QTRY_COMPARE_WITH_TIMEOUT(wallet->balanceSatoshi(), spendable, 30'000);
+        QVERIFY(qmltest::Click(m_app, "sendTabButton"));
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", destination_address));
+        auto* recipient = wallet->sendRecipientList()->currentRecipient();
+        QTRY_VERIFY(!recipient->validationPending() && recipient->address()->address() == destination_address);
+        QVERIFY(qmltest::Click(m_app, "sendUseMaximumButton")); QTRY_COMPARE(wallet->maximumRecipient(), recipient);
+        QTRY_VERIFY_WITH_TIMEOUT(wallet->availableSendBalanceKnown() && !wallet->feeEstimatePending() && wallet->estimatedFeeSatoshi() > 0 && recipient->amount()->satoshi() > 0, 30'000);
+        // Max and the wallet badge agree on the same policy.
+        QCOMPARE(wallet->availableSendBalanceSatoshi(), wallet->balanceSatoshi());
+        QCOMPARE(recipient->amount()->satoshi() + wallet->estimatedFeeSatoshi(), spendable);
+        QVERIFY(recipient->amountError().isEmpty()); QVERIFY(wallet->fees()->errorText().isEmpty());
+        QTRY_VERIFY(wallet->sendDraftSweepsWallet());
+        QTRY_VERIFY(qmltest::PropertyOf(m_app, "sendReviewButton", "enabled").toBool());
+        QVERIFY(qmltest::Click(m_app, "sendReviewButton")); QVERIFY(qmltest::Click(m_app, "sendReviewSweepConfirmButton"));
+        QTRY_VERIFY(qmltest::PropertyOf(m_app, "transactionReviewPopup", "opened").toBool());
+        QVERIFY(wallet->currentTransaction());
+        std::set<COutPoint> spent;
+        for (const auto& in : wallet->currentTransaction()->getWtx()->vin) spent.insert(in.prevout);
+        std::set<COutPoint> expected{clean};
+        if (!avoid_reuse) expected.insert(dirty.begin(), dirty.end());
+        QCOMPARE(spent.size(), expected.size()); QVERIFY(spent == expected);
+        QVERIFY(qmltest::Click(m_app, "sendTransactionReviewCloseButton"));
+        QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), size_t{0});
+    }
 
     void customFeesRespectRelayMinimum_data()
     {
@@ -1807,7 +1868,81 @@ private Q_SLOTS:
         QTRY_VERIFY(!wallet->selectedCoins() || wallet->selectedCoins()->empty());
     }
 
+    void avoidReusePolicyFiltersDirtyOnlyBalance_data()
+    {
+        QTest::addColumn<bool>("avoid_reuse");
+        QTest::newRow("wallet-policy-enabled") << true;
+        QTest::newRow("wallet-policy-disabled-control") << false;
+    }
 
+    void avoidReusePolicyFiltersDirtyOnlyBalance()
+    {
+        QFETCH(bool, avoid_reuse);
+        auto* destination = qmltest::CreateWallet(m_app, avoid_reuse ? "avoid_destination" : "control_destination");
+        QVERIFY(destination);
+        const auto destination_address = qmltest::NewAddress(m_app, destination->name());
+
+        const QString wallet_name = avoid_reuse ? "avoid_sender" : "control_sender";
+        UniValue create_params{UniValue::VOBJ};
+        create_params.pushKV("wallet_name", wallet_name.toStdString());
+        create_params.pushKV("avoid_reuse", avoid_reuse);
+        qmltest::Rpc(m_app, "createwallet", create_params);
+        auto* wallet = qmltest::SelectOpenWalletForSetup(m_app, wallet_name);
+        QVERIFY(wallet);
+
+        const auto reused_address = qmltest::NewAddress(m_app, wallet_name);
+        // Mine two mature outputs at this address: spending one dirties the
+        // other, while its confirmed change remains clean. This establishes
+        // the original dirty-only policy and independent clean-input lock.
+        QElapsedTimer setup_time; setup_time.start();
+        qmltest::Rpc(m_app, "generatetoaddress", qmltest::Json("[102,\"" + reused_address.toStdString() + "\"]"));
+        QTRY_COMPARE(qmltest::Rpc(m_app, "listunspent", {}, wallet_name).size(), 2U);
+        qInfo() << "Avoid reuse mature outputs ready; elapsed ms" << setup_time.elapsed();
+
+        // Spend from the repeated address once. Every remaining output at that
+        // address is now dirty; the wallet's change output remains clean.
+        qmltest::Rpc(m_app, "sendtoaddress", qmltest::Json("{\"address\":\"" + destination_address.toStdString() + "\",\"amount\":1,\"fee_rate\":1}"), wallet_name);
+        qmltest::Rpc(m_app, "generatetoaddress", qmltest::Json("[1,\"" + reused_address.toStdString() + "\"]"));
+        qInfo() << "Avoid reuse spend confirmed; elapsed ms" << setup_time.elapsed();
+        const auto wallet_info = qmltest::Rpc(m_app, "getwalletinfo", {}, wallet_name);
+        QCOMPARE(wallet_info.find_value("avoid_reuse").get_bool(), avoid_reuse);
+
+        const auto unspent = qmltest::Rpc(m_app, "listunspent", {}, wallet_name);
+        UniValue clean_inputs{UniValue::VARR};
+        size_t dirty_count{0};
+        for (const auto& coin : unspent.getValues()) {
+            if (coin.find_value("address").get_str() == reused_address.toStdString()) {
+                ++dirty_count;
+                if (avoid_reuse) QVERIFY(coin.find_value("reused").get_bool());
+            } else {
+                UniValue input{UniValue::VOBJ};
+                input.pushKV("txid", coin.find_value("txid"));
+                input.pushKV("vout", coin.find_value("vout"));
+                clean_inputs.push_back(input);
+            }
+        }
+        QVERIFY(dirty_count > 0);
+        QVERIFY(!clean_inputs.empty());
+        QVERIFY(qmltest::Rpc(m_app, "lockunspent", qmltest::Json("[false," + clean_inputs.write() + "]"), wallet_name).get_bool());
+
+        wallet->coinsListModel()->update();
+        QVERIFY(qmltest::Click(m_app, "sendTabButton"));
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", destination_address));
+        QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "1"));
+        QTRY_VERIFY(wallet->availableSendBalanceKnown());
+        QTRY_VERIFY(!wallet->feeEstimatePending());
+
+        const auto* review = qmltest::Find(m_app, "sendReviewButton");
+        QVERIFY(review);
+        if (avoid_reuse) {
+            QTRY_COMPARE(wallet->availableSendBalanceSatoshi(), qint64{0});
+            QTRY_VERIFY(!review->property("enabled").toBool());
+            QVERIFY(qmltest::Rpc(m_app, "getrawmempool").empty());
+        } else {
+            QTRY_VERIFY(wallet->availableSendBalanceSatoshi() > 0);
+            QTRY_VERIFY(review->property("enabled").toBool());
+        }
+    }
 };
 
 QString SendPreparedWallet(const QString& selector)
