@@ -62,6 +62,7 @@ private Q_SLOTS:
     void failedStorageRetainsTheLastConfirmedValues();
     void filterCommandsPreserveCanonicalSelectionAndIntentKeys_data();
     void filterCommandsPreserveCanonicalSelectionAndIntentKeys();
+    void localAndCjdnsPeersHaveANetworkChoice();
     void parserContextAndUnconfiguredValues_data();
     void parserContextAndUnconfiguredValues();
     void capturedNamespaceKeepsItsNativeStorageIdentity();
@@ -417,6 +418,23 @@ void UiPreferencesTests::failedStorageRetainsTheLastConfirmedValues()
     store.close(); transport.drain(); QVERIFY(transport.quiescent());
 }
 
+// #1113: local-network (unroutable) and CJDNS peers have network choices of
+// their own, and the filter clears only once every network is ticked.
+void UiPreferencesTests::localAndCjdnsPeersHaveANetworkChoice()
+{
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    std::deque<std::function<void()>> gui; ManualScheduler transport;
+    UiPreferencesStore store{&transport.executor(),execution::Queue::Core, [&](auto turn) { gui.push_back(std::move(turn)); }, File(directory.filePath("networks.ini"))};
+    const auto cleanup = qScopeGuard([&] { store.close(); transport.drain(); Settle(transport, gui); });
+    AppPreferences view; view.configure(&store); store.start(); QVERIFY(Settle(transport, gui));
+    QVERIFY(view.togglePeerFilter("network", "unroutable")); QVERIFY(Settle(transport, gui));
+    QVERIFY(view.togglePeerFilter("network", "cjdns")); QVERIFY(Settle(transport, gui));
+    QCOMPARE(view.peerNetworkFilters(), (QStringList{"unroutable", "cjdns"}));
+    for (const auto* network : {"ipv4", "ipv6", "onion"}) { QVERIFY(view.togglePeerFilter("network", network)); QVERIFY(Settle(transport, gui)); }
+    QCOMPARE(view.peerNetworkFilters().size(), 5);
+    QVERIFY(view.togglePeerFilter("network", "i2p")); QVERIFY(Settle(transport, gui));
+    QVERIFY(view.peerNetworkFilters().isEmpty()); // All six ticked is no filter.
+}
 
 void UiPreferencesTests::filterCommandsPreserveCanonicalSelectionAndIntentKeys_data()
 {
