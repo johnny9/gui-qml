@@ -164,6 +164,52 @@ If the timeout is reached:
 ← {"error": "Timed out waiting for page: ImportReview"}
 ```
 
+#### `context_click`
+
+Right-clicks an object, or a row of a list view and a named child of it, to
+open its context menu.
+
+```json
+→ {"cmd": "context_click", "objectName": "activityListView", "index": 0, "childObjectName": "activityRowOpenButton"}
+← {"ok": true}
+```
+
+#### `truncated_texts`
+
+Lists visible text items, in shown windows, whose text is cut off. `location`
+names the item, or its nearest named ancestor and its type.
+
+```json
+→ {"cmd": "truncated_texts"}
+← {"ok": true, "texts": [{"location": "sendForm/QQuickText", "text": "Network fee", "width": 64}]}
+```
+
+#### `layout_issues`
+
+Audits visible `QQuickText`, `QQuickTextInput` and non-scrollable
+`QQuickTextEdit` items across shown windows for three layout defects:
+
+- `text_clipped` — un-elided horizontal overflow (`elide == Qt::ElideNone`) or
+  vertical overflow that is not absorbed inside an immediate padded button,
+  delegate or `TextField` host (`overflowX`, `overflowY`, `width`, `height`).
+- `container_overflow` — painted text extending outside its enclosing leaf
+  `Control`, `Popup` or floating `Tooltip` bounds (`container`, `overflow`).
+- `text_overlap` — two visible text bounding boxes intersecting on the same
+  window or overlay layer (`otherLocation`, `otherText`, `overlapWidth`,
+  `overlapHeight`).
+
+Hidden, zero-opacity and scrolled-off `Flickable` items are ignored, and
+`QQuickPopupItem` and `Tooltip` overlays are audited on separate layers from
+the page underneath.
+
+```json
+→ {"cmd": "layout_issues"}
+← {"ok": true, "issues": [
+     {"kind": "text_clipped", "location": "amountStaticText", "text": "0.00000000 to 50.00000000 BTC", "overflowX": 48.8, "overflowY": 0, "width": 284, "height": 29},
+     {"kind": "container_overflow", "location": "amountStaticText", "container": "ContextMenu", "text": "0.00000000 to 50.00000000 BTC", "overflow": 30.8}
+   ]}
+```
+
 #### `list_objects`
 
 Returns all QML objects in the tree that have a non-empty `objectName`.
@@ -215,44 +261,113 @@ All commands raise `QmlDriverError` on failure.
 
 ## Running tests
 
-Test scripts live in `test/functional/`. They can either launch a fresh
-headless GUI instance automatically, or attach to an already-running app.
-
-### Launch a new instance (default)
+The 11 `interface_qml_*.py` suites in `test/functional/` launch fresh GUI
+processes and report named scenarios with their feature-introduction stages.
+See [integration test ownership](integration-testing.md#functional-scenarios-by-stage)
+for the full mapping.
 
 ```bash
-python3 test/functional/qml_test_bridge_sanity.py
-python3 test/functional/qml_test_onboarding.py
+python3 test/functional/interface_qml_startup.py --list
+python3 test/functional/interface_qml_startup.py --case bridge-protocol
+python3 test/functional/interface_qml_startup.py --stage 2
+python3 test/functional/interface_qml_wallet_sending.py --stage 7
+python3 test/functional/interface_qml_shutdown.py --case 'fatal-*'
 ```
 
-The harness starts `bitcoin-core-app` with `QT_QPA_PLATFORM=offscreen`,
-`-resetguisettings`, and a temporary datadir. The process is shut down
-automatically when the test finishes.
+`--list` emits JSON without launching the GUI. `--stage` selects scenarios
+introduced in that exact stage, and may be repeated. `--case` accepts exact names
+or wildcard patterns and may also be repeated. Combining them selects their
+intersection; an invalid or empty selection fails before launching a process.
+Omitting both runs every scenario in that suite. `--save-screenshots` enables
+checkpoints for journeys that support them. `--socket-path PATH` attaches a
+single attachable scenario (for example, `interface_qml_startup.py --case
+bridge-protocol --socket-path /tmp/test_bridge.sock`) to an already-running GUI
+automation socket instead of launching a new process; multi-scenario and
+non-attachable selections are rejected before launch.
 
-### Attach to a running instance
+The harness uses the selected `QT_QPA_PLATFORM`, software rendering, temporary
+profiles and short automation socket paths. Each scenario owns its setup and
+cleanup, so it can run independently. Successful shared smoke/startup lifetimes
+check process exit status and stderr, including intermediate restarts. Dependency
+skips are reported explicitly with their scenario name and stage.
 
-Start the app with the test bridge enabled:
+## Screen tour
+
+`test/functional/qml_tour.py` walks the user-facing screens and saves a
+screenshot of each, for documentation, visual review and a quick sanity check.
+The route, in `test/functional/qml_tour_route.py`, is a list of scenes. Each
+scene starts its own GUI with the fixture its stops need:
+
+| Scene | Fixture | Shows |
+|---|---|---|
+| `onboarding` | first start, before the node runs | every onboarding page and popup, proxy settings, a data directory another process holds |
+| `wallet` | a wallet with payments both ways, an encrypted wallet, a second node as peer and counterparty, unconfirmed payments, a banned address, PSBT and backup files | node, peers and their menus, Activity with its filters, menus and CSV export, transaction details, speed up and replacement, Receive and saved requests, Send with options, coin selection, fees, review and PSBTs, password prompts, wallet settings, add-wallet outcomes, every settings section |
+| `no-wallet` | no wallet, and a `bitcoin:` URI given at launch | the payment request review, the empty shell and settings, adding the first wallet |
+| `node-only` | `-disablewallet` | the node runner, peers and settings without wallets |
+| `node-states` | a pruned node whose tip is days old, with no peers | looking for peers, node details, a paused network, pruned storage |
+| `startup-error` | a missing `-blocksdir` | the startup error and its details |
+| `external-signer` | the mock signer from `interface_qml_external_signer.py` | a detected device, naming and creating its wallet |
+| `legacy-wallet` | a legacy wallet backup made with `BITCOIND_LEGACY` (v28) | the migration prompt, its password and the result; skipped without that daemon |
+
+Add a stop when a user-facing screen or state is added. A stop navigates from
+where the previous one left the app, using what a user clicks, and its
+`leave` closes what it opened.
+
+```bash
+python3 test/functional/qml_tour.py --list
+python3 test/functional/qml_tour.py --out build/qml-tour
+python3 test/functional/qml_tour.py --variants all --out build/qml-tour
+python3 test/functional/qml_tour.py --stops 'wallet/*,settings/display'
+```
+
+A stop fails when an expected object is not shown, when the GUI writes an
+unexpected warning while it runs, or when the screenshot is blank (stops on
+mostly empty screens say so). At the end of a scene the GUI must exit
+cleanly, unless the scene is about an error. After a failed stop the tour
+starts the GUI again on the same fixture and goes on, so one report shows
+every failure. Visible text that is cut off is listed in the report for
+review; it does not fail a stop, and addresses, keys and txids are exempt
+since they elide by design.
+
+Variants run every scene: `default` (dark, English, 1280x800), `light`, `rtl`
+(Arabic), `large-text` and `minimum` (the smallest window). The wallet scenes
+change appearance through the Display settings; scenes without them have it
+written before the GUI starts. The output holds one folder of screenshots per
+variant, `manifest.json` with every stop's result, image statistics,
+cut-off texts and layout issues, and `index.html`, a contact sheet. Run the
+tour locally on demand rather than as a CI gate.
+
+Screenshots are not compared with saved images: fonts, Qt versions and
+dates change pixels between runs. Compare two reports by eye, or by the
+manifests' statistics.
+
+Not shown: the shutdown page, which closes before a screenshot on regtest;
+the quit prompt during a wallet import, which needs an import that stays busy;
+and the native menu bar (`Qt.labs.platform`), which the operating system draws outside the window.
+
+The tour uses four bridge additions: `save_screenshot` also reports
+`sampledColors` and `dominantFraction` (the share of the most common colour in
+a sampled grid), `truncated_texts` lists visible text items whose text is cut
+off, `layout_issues` audits un-elided clipping, container overflow and
+same-layer text overlap, and `context_click` right-clicks an object or a list
+row to open its context menu.
+
+For interactive inspection, start an application with the bridge enabled and
+connect using the Python driver:
 
 ```bash
 ./build/bin/bitcoin-core-app -test-automation=/tmp/test_bridge.sock
 ```
 
-Then run tests against it:
-
-```bash
-python3 test/functional/qml_test_bridge_sanity.py --socket-path /tmp/test_bridge.sock
-python3 test/functional/qml_test_onboarding.py --socket-path /tmp/test_bridge.sock
+```python
+from qml_driver import QmlDriver
+with_driver = QmlDriver("/tmp/test_bridge.sock")
+print(with_driver.list_objects())
+with_driver.close()
 ```
 
-When `--socket-path` is provided the harness connects to the existing socket
-and does **not** launch or terminate the application.
-
-### Available tests
-
-| Script | Description |
-|---|---|
-| `qml_test_bridge_sanity.py` | Bridge protocol smoke test: list_objects, get_current_page, get_property, error handling, wait_for_page timeout |
-| `qml_test_onboarding.py` | Walks through the full onboarding flow (Cover → Strengthen → Blockclock → StorageLocation → StorageAmount → Connection) |
+The functional suites own their processes. The lower-level `QmlTestHarness`
+continues to support attaching through its `socket_path` constructor argument.
 
 ## Prerequisite: `objectName` annotations
 
@@ -303,8 +418,10 @@ their buttons:
 | `CMakeLists.txt` | `ENABLE_TEST_AUTOMATION` option and conditional compilation |
 | `test/functional/qml_driver.py` | Python `QmlDriver` client |
 | `test/functional/qml_test_harness.py` | Shared test harness (launch / attach, cleanup, tree dump) |
-| `test/functional/qml_test_bridge_sanity.py` | Bridge protocol sanity test |
-| `test/functional/qml_test_onboarding.py` | Onboarding flow walk-through test |
+| `test/functional/qml_scenarios.py` | Named scenario selection and stage reporting |
+| `test/functional/interface_qml_startup.py` | Bridge protocol, onboarding and startup process scenarios |
+| `test/functional/qml_tour.py` | Screen tour: fixture, variants, checks and report |
+| `test/functional/qml_tour_route.py` | The tour's stops, one per screen or state |
 
 ## Security considerations
 
