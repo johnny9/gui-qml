@@ -816,7 +816,48 @@ private Q_SLOTS:
         }, 60'000);
     }
 
+    void listAtTheTopStaysAtTheTopWhenAConfirmationArrives()
+    {
+        const auto payer = fundPayer();
+        constexpr int count{12};
+        QVERIFY(receivePendingPayments(count));
+        auto* list = qobject_cast<QQuickItem*>(qmltest::Find(m_app, "activityListView")); QVERIFY(list);
+        QVERIFY(qmltest::WaitForPolish(list));
+        QCOMPARE(list->property("contentY").toReal(), list->property("originY").toReal());
+        QCOMPARE(firstRowShown(list), 0);
+        QVERIFY(confirmPendingPayments(payer));
+        QVERIFY(qmltest::WaitForPolish(list));
+        QCOMPARE(m_filter->rowCount(), count);
+        QCOMPARE(list->property("contentY").toReal(), list->property("originY").toReal());
+        QCOMPARE(firstRowShown(list), 0);
+    }
 
+    void scrolledListStaysWhereTheUserLeftItWhenAConfirmationArrives()
+    {
+        const auto payer = fundPayer();
+        constexpr int count{12};
+        auto* list = qobject_cast<QQuickItem*>(qmltest::Find(m_app, "activityListView")); QVERIFY(list);
+        // Whether Qt moves the view depends on how it estimates the rows it has
+        // not laid out, so repeat the scenario with a growing history.
+        for (int round{0}; round < 3; ++round) {
+            const int total = (round + 1) * count;
+            for (int i{0}; i < count; ++i) pay("0.00" + QString::number(100 + round * count + i).toStdString());
+            QTRY_VERIFY_WITH_TIMEOUT(m_filter->rowCount() == total, 60'000);
+            QTest::qWait(1'000); // Let the new rows settle before the user scrolls.
+            QVERIFY(QMetaObject::invokeMethod(list, "positionViewAtIndex", Q_ARG(int, total / 2), Q_ARG(int, 0)));
+            QVERIFY(qmltest::WaitForPolish(list));
+            const auto before = list->property("contentY").toReal();
+            QVERIFY(before > list->property("originY").toReal() + 100);
+            mineBlockToAddress(payer);
+            QTRY_VERIFY_WITH_TIMEOUT(m_filter->index(0, 0).data(ActivityFilterProxyModel::SectionLabelRole).toString() != QStringLiteral("Pending"), 60'000);
+            // The confirmation moves rows out of Pending. Give any late jump time
+            // to happen before looking at the view.
+            QTest::qWait(1'000);
+            QVERIFY(qmltest::WaitForPolish(list));
+            QCOMPARE(m_filter->rowCount(), total);
+            QCOMPARE(list->property("contentY").toReal(), before);
+        }
+    }
 
     void clearingFiltersPreservesSearchAndRestoresRows()
     {
