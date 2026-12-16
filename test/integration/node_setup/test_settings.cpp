@@ -328,7 +328,44 @@ private Q_SLOTS:
         QCOMPARE(persistentProxy(key), original);
     }
 
+    void cancellingBackPreservesProxyDraftAndConfirmingDiscardsIt()
+    {
+        QVERIFY(openProxySettings());
+        const auto original = persistentProxy("proxy");
+        QVERIFY(qmltest::Click(m_app, "proxyEnableSwitch"));
+        QVERIFY(qmltest::SetText(m_app, "proxyAddressInput", "10.0.0.5:9050"));
+        QVERIFY(qmltest::Click(m_app, "proxySettingsBackButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "discardProxyChangesPopup"));
+        QVERIFY(qmltest::Click(m_app, "discardProxyChangesCancelButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "proxySettingsPage"));
+        QCOMPARE(qmltest::VisiblePropertyOf(m_app, "proxyAddressInput", "text").toString(), QStringLiteral("10.0.0.5:9050"));
+        QVERIFY(qmltest::Click(m_app, "proxySettingsBackButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "discardProxyChangesPopup"));
+        QVERIFY(qmltest::Click(m_app, "discardProxyChangesConfirmButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "connectionSettingsPage"));
+        QCOMPARE(persistentProxy("proxy"), original);
+    }
 
+    // #1065: clicking Connection again in the sidebar with an unsaved proxy
+    // edit must keep the open proxy page and its draft.
+    void reselectingConnectionKeepsTheProxyDraft()
+    {
+        QVERIFY(openProxySettings());
+        const auto original = persistentProxy("proxy");
+        QVERIFY(qmltest::Click(m_app, "proxyEnableSwitch"));
+        QVERIFY(qmltest::SetText(m_app, "proxyAddressInput", "10.0.0.7:9050"));
+        QVERIFY(qmltest::SelectSettings(m_app, "connection"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "proxySettingsPage"));
+        QTRY_VERIFY(qmltest::TransitionsFinished(m_app.window()));
+        QCOMPARE(qmltest::PropertyOf(m_app, "settingsView", "selectedSectionId").toString(), QStringLiteral("connection"));
+        QTRY_COMPARE(qmltest::VisiblePropertyOf(m_app, "proxyAddressInput", "text").toString(), QStringLiteral("10.0.0.7:9050"));
+        QCOMPARE(persistentProxy("proxy"), original);
+        QVERIFY(qmltest::Click(m_app, "proxySettingsBackButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "discardProxyChangesPopup"));
+        QVERIFY(qmltest::Click(m_app, "discardProxyChangesConfirmButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "connectionSettingsPage"));
+        QCOMPARE(persistentProxy("proxy"), original);
+    }
 
     void readOnlyNetworkProxyKeepsOtherSettingsWritable()
     {
