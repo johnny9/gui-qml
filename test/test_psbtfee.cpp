@@ -393,6 +393,138 @@ private Q_SLOTS:
         QCOMPARE(node.calls.getUnspentOutput.load(), 3);
     }
 
+    void finalizedTransactionAdmissionUsesExactPublicNodeRpc_data()
+    {
+        QTest::addColumn<int>("scenario");
+        QTest::addColumn<int>("expected_admission");
+        QTest::addColumn<int>("expected_state");
+        QTest::newRow("allowed-exact-candidate") << 0 << int(psbtpolicy::MempoolStatus::Allowed) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("bounded-rejection-reason") << 1 << int(psbtpolicy::MempoolStatus::Rejected) << int(psbtpolicy::State::Blocked);
+        QTest::newRow("empty-response-is-unknown") << 2 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("multiple-results-is-unknown") << 3 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("wrong-txid-is-unknown") << 4 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("wrong-wtxid-is-unknown") << 5 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("unfinished-result-is-unknown") << 6 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("malformed-reason-is-unknown") << 7 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("rpc-exception-is-unknown") << 8 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("tip-changes-before-submitted-clears-chain-facts") << 9 << int(psbtpolicy::MempoolStatus::Allowed) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("known-chain-blocker-precedes-submitted") << 10 << int(psbtpolicy::MempoolStatus::Allowed) << int(psbtpolicy::State::Blocked);
+        QTest::newRow("unavailable-chain-and-submitted-stay-unknown") << 11 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::Unknown);
+        QTest::newRow("reorg-during-submitted-clears-both-observations") << 12 << int(psbtpolicy::MempoolStatus::Unknown) << int(psbtpolicy::State::Unknown);
+        // #1071: an allowed conflict names the unconfirmed transaction it evicts.
+        QTest::newRow("allowed-replacement-names-evicted-transaction") << 13 << int(psbtpolicy::MempoolStatus::Allowed) << int(psbtpolicy::State::NoKnownObstacle);
+        // #1071: a failed eviction lookup must not read as "replaces nothing".
+        QTest::newRow("eviction-lookup-exception-is-disclosed") << 14 << int(psbtpolicy::MempoolStatus::Allowed) << int(psbtpolicy::State::NoKnownObstacle);
+        QTest::newRow("malformed-eviction-lookup-is-disclosed") << 15 << int(psbtpolicy::MempoolStatus::Allowed) << int(psbtpolicy::State::NoKnownObstacle);
+        // Submission refuses a fee above its absolute cap; readiness must agree.
+        QTest::newRow("fee-above-submission-cap-blocks") << 16 << int(psbtpolicy::MempoolStatus::Allowed) << int(psbtpolicy::State::Blocked);
+    }
+    void finalizedTransactionAdmissionUsesExactPublicNodeRpc()
+    {
+        QFETCH(int, scenario);
+        QFETCH(int, expected_admission);
+        QFETCH(int, expected_state);
+
+        CMutableTransaction mutable_transaction;
+        const COutPoint outpoint{Txid::FromUint256(uint256::ONE), 4};
+        mutable_transaction.vin.emplace_back(outpoint);
+        mutable_transaction.vout.emplace_back(1'000, CScript{} << OP_TRUE);
+        const auto transaction = MakeTransactionRef(std::move(mutable_transaction));
+
+        AdmissionNode node;
+        AdmissionChain chain;
+        chain.input_spent = scenario == 9 || scenario == 10;
+        chain.unavailable_tip = scenario == 11;
+        node.change_tip_on_read = scenario == 9 ? 3 : scenario == 12 ? 4 : 0;
+        std::string method, uri;
+        UniValue parameters, spending_parameters;
+        const auto evicted = uint256::ONE.ToString();
+        node.execute_rpc_fn = [&](const std::string& called_method, const UniValue& called_parameters, const std::string& called_uri) {
+            if (called_method == "gettxspendingprevout") {
+                spending_parameters = called_parameters;
+                if (scenario == 14) throw std::runtime_error("gettxspendingprevout unavailable");
+                if (scenario == 15) return UniValue{UniValue::VOBJ};
+                UniValue entry{UniValue::VOBJ};
+                entry.pushKV("txid", outpoint.hash.GetHex()); entry.pushKV("vout", 4);
+                if (scenario == 13) entry.pushKV("spendingtxid", evicted);
+                UniValue response{UniValue::VARR}; response.push_back(std::move(entry));
+                return response;
+            }
+            method = called_method; parameters = called_parameters; uri = called_uri;
+            if (scenario == 8) throw std::runtime_error("RPC unavailable");
+            if (scenario == 2 || scenario == 11) return UniValue{UniValue::VARR};
+            UniValue result = AdmissionResult(*transaction, scenario != 1 && scenario != 7,
+                scenario == 1 ? std::string(1'500, 'r') : "policy-rejected");
+            if (scenario == 3) {
+                UniValue response{UniValue::VARR};
+                response.push_back(result); response.push_back(result);
+                return response;
+            }
+            if (scenario == 4 || scenario == 5) {
+                UniValue wrong{UniValue::VOBJ};
+                wrong.pushKV("txid", scenario == 4 ? uint256{}.ToString() : transaction->GetHash().ToString());
+                wrong.pushKV("wtxid", scenario == 5 ? uint256{}.ToString() : transaction->GetWitnessHash().ToString());
+                wrong.pushKV("allowed", true);
+                UniValue response{UniValue::VARR}; response.push_back(std::move(wrong));
+                return response;
+            }
+            if (scenario == 6) {
+                UniValue unfinished{UniValue::VOBJ};
+                unfinished.pushKV("txid", transaction->GetHash().ToString());
+                unfinished.pushKV("wtxid", transaction->GetWitnessHash().ToString());
+                UniValue response{UniValue::VARR}; response.push_back(std::move(unfinished));
+                return response;
+            }
+            if (scenario == 7) {
+                UniValue malformed{UniValue::VOBJ};
+                malformed.pushKV("txid", transaction->GetHash().ToString());
+                malformed.pushKV("wtxid", transaction->GetWitnessHash().ToString());
+                malformed.pushKV("allowed", false);
+                malformed.pushKV("reject-reason", 17);
+                UniValue response{UniValue::VARR}; response.push_back(std::move(malformed));
+                return response;
+            }
+            UniValue response{UniValue::VARR}; response.push_back(std::move(result));
+            return response;
+        };
+
+        const auto info = psbtpolicy::ReadNode(&node, &chain)(transaction, scenario == 16 ? psbtpolicy::MaxFee() + 1 : CAmount{1'000});
+        QCOMPARE(method, std::string("testmempoolaccept"));
+        QCOMPARE(uri, std::string{});
+        QCOMPARE(parameters.size(), size_t{2});
+        QVERIFY(parameters[0].isArray());
+        QCOMPARE(parameters[0].size(), size_t{1});
+        QCOMPARE(parameters[0][0].get_str(), EncodeHexTx(*transaction));
+        QVERIFY(parameters[1].isNum());
+        QCOMPARE(parameters[1].getValStr(), ValueFromAmount(psbtpolicy::MaxFee()).getValStr()); // Submission's fee-rate cap.
+        QCOMPARE(static_cast<int>(info.mempool_status), expected_admission);
+        QCOMPARE(static_cast<int>(psbtpolicy::Evaluate(info).state), expected_state);
+        // Only an allowed admission asks which mempool transactions it would evict.
+        const bool allowed_read = scenario == 0 || scenario == 9 || scenario == 10 || scenario == 12 || scenario == 13 || scenario == 14 || scenario == 15 || scenario == 16;
+        QCOMPARE(node.calls.executeRpc.load(), allowed_read ? 2 : 1);
+        if (allowed_read) { QCOMPARE(spending_parameters[0].size(), size_t{1}); QCOMPARE(spending_parameters[0][0].find_value("txid").get_str(), outpoint.hash.GetHex()); QCOMPARE(spending_parameters[0][0].find_value("vout").getInt<int>(), 4); }
+        QCOMPARE(info.replaces, scenario == 13 ? QStringList{QString::fromStdString(evicted)} : QStringList{});
+        if (scenario == 13) QVERIFY(psbtpolicy::Evaluate(info).explanation.contains(QString::fromStdString(evicted)));
+        QCOMPARE(info.replaces_unknown, scenario == 14 || scenario == 15);
+        if (scenario == 0 || scenario == 14 || scenario == 15) QCOMPARE(psbtpolicy::Evaluate(info).explanation.contains("could not be checked"), scenario != 0);
+        QCOMPARE(node.best_hash_reads, scenario == 11 ? 3 : 4);
+        if (scenario == 1) QCOMPARE(info.start_error.size(), 1024);
+        if (scenario == 9) {
+            QVERIFY(!info.observed);
+            QVERIFY(!info.missing_inputs);
+            QCOMPARE(info.mempool_status, psbtpolicy::MempoolStatus::Allowed);
+        }
+        if (scenario == 10) {
+            QVERIFY(info.observed);
+            QVERIFY(info.missing_inputs);
+            QCOMPARE(info.mempool_status, psbtpolicy::MempoolStatus::Allowed);
+            QVERIFY(psbtpolicy::Evaluate(info).explanation.contains("spent"));
+        }
+        if (scenario == 11 || scenario == 12) QVERIFY(!info.observed);
+        if (scenario == 12) QCOMPARE(info.mempool_status, psbtpolicy::MempoolStatus::Unknown);
+        QCOMPARE(info.within_fee_cap, scenario != 16);
+        if (scenario == 16) QVERIFY(psbtpolicy::Evaluate(info).explanation.contains("maximum"));
+    }
 
     void walletCommitPolicyAllowsRaisedFeeAndReplacementCluster()
     {
