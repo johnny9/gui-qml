@@ -575,12 +575,14 @@ private Q_SLOTS:
     void pendingTotalTracksReplacementRoleChangesWithoutCountChanges();
     void movesReplacedBatchToHistoryAndKeepsReplacementPending();
     void associatesRequestsPerOutputAndUpdatesLive();
+    void usesPrivateRequestNotesWithoutChangingStoredData();
     void restoresRequestsOnConflictAbandonmentReplacementAndDeletion();
     void sharesAddressAssociationsWithoutDuplicatingParents();
     void preservesStatusWhenBusyAndRetries();
     void contendedStatusFallbackUpdatesWithoutAdvancingTheManualClock();
     void blockingPublicStatusFallbackKeepsGuiResponsiveAndUpdatesOnRelease();
     void refreshesOnWalletTipAndSameHeightReorg();
+    void queuesWalletNotificationsAndRetainsStableIndexes();
     void handlesInternalAndMinedTypes();
     void recognizesSelfSendToPaymentRequest_data();
     void recognizesSelfSendToPaymentRequest();
@@ -2308,6 +2310,74 @@ void TransactionActivityModelTests::associatesRequestsPerOutputAndUpdatesLive()
     QCOMPARE(source->rowCount(), 1);
 }
 
+void TransactionActivityModelTests::usesPrivateRequestNotesWithoutChangingStoredData()
+{
+    Fixture f;
+    const auto tx = MakeTx({{50'000, false}}, {{49'000, true}});
+    f.state->locked()->labels[Address(tx).toStdString()] = "Address book name";
+    auto request = Request(1, Address(tx), "Public request name");
+    f.request(request);
+    auto* source = f.model();
+    QVERIFY(source->index(0).data(Model::LabelRole).toString().isEmpty());
+
+    request.recipient.noteSelf = "Private September rent";
+    f.request(request);
+    QCOMPARE(source->index(0).data(Model::LabelRole).toString(), QString("Private September rent"));
+    Proxy proxy;
+    proxy.setSourceModel(source);
+    proxy.setSearchText("Private September");
+    WaitProxy(proxy);
+    QCOMPARE(proxy.rowCount(), 1);
+
+    f.state->put(tx);
+    source->reload();
+    Wait(source);
+    WaitProxy(proxy);
+    QCOMPARE(source->requestCount(), 0);
+    WaitProxy(proxy);
+    QCOMPARE(proxy.rowCount(), 1);
+    WaitProxy(proxy);
+    QCOMPARE(source->transactionDetails(Id(tx)).value("label").toString(), QString("Private September rent"));
+
+    // Clearing a note must not revive the public name or address-book label.
+    request.recipient.noteSelf.clear();
+    f.request(request);
+    WaitProxy(proxy);
+    QCOMPARE(proxy.rowCount(), 0);
+    const auto details = source->transactionDetails(Id(tx));
+    WaitProxy(proxy);
+    QVERIFY(details.value("label").toString().isEmpty());
+    WaitProxy(proxy);
+    QVERIFY(details.value("actions").toList()[0].toMap().value("label").toString().isEmpty());
+    source->refreshStatuses();
+    Wait(source);
+    source->reload();
+    Wait(source);
+    const auto stored = f.wallet->receiveRequests()->entryById("1");
+    WaitProxy(proxy);
+    QVERIFY(stored.has_value());
+    WaitProxy(proxy);
+    QVERIFY(stored->recipient.noteSelf.empty());
+    WaitProxy(proxy);
+    QCOMPARE(stored->recipient.label, std::string("Public request name"));
+    WaitProxy(proxy);
+    QCOMPARE(f.state->locked()->labels.at(Address(tx).toStdString()), std::string("Address book name"));
+    proxy.setSearchText("Public request name");
+    WaitProxy(proxy);
+    QCOMPARE(proxy.rowCount(), 1); // Public metadata remains searchable.
+
+    // #1135: with no request for the address, a payment received there shows
+    // the address label, the wallet's private note since #932, on the row,
+    // in the details and on the wallet's own output.
+    Fixture unnamed;
+    unnamed.state->put(tx);
+    unnamed.state->locked()->labels[Address(tx).toStdString()] = "Rent Alice";
+    auto* plain = unnamed.model();
+    Wait(plain);
+    QCOMPARE(plain->index(0).data(Model::LabelRole).toString(), QString("Rent Alice"));
+    QCOMPARE(plain->transactionDetails(Id(tx)).value("label").toString(), QString("Rent Alice"));
+    QVERIFY(!plain->index(0).data(Model::HasPaymentRequestRole).toBool());
+}
 
 void TransactionActivityModelTests::restoresRequestsOnConflictAbandonmentReplacementAndDeletion()
 {
@@ -2479,6 +2549,49 @@ void TransactionActivityModelTests::refreshesOnWalletTipAndSameHeightReorg()
     QVERIFY(source->index(0).data(Model::IsPendingRole).toBool());
 }
 
+void TransactionActivityModelTests::queuesWalletNotificationsAndRetainsStableIndexes()
+{
+    Fixture f;
+    auto* source = f.model();
+    QAbstractItemModelTester tester(source, QAbstractItemModelTester::FailureReportingMode::QtTest);
+    const auto tx = MakeTx({{50'000, false}}, {{49'000, true}});
+    f.state->put(tx, 2);
+    std::thread notify([&] { f.state->notify(tx, CT_NEW); });
+    notify.join();
+    QCOMPARE(source->rowCount(), 0);
+    QTRY_COMPARE(source->rowCount(), 1);
+    QVERIFY(f.state->locked()->snapshot_on_worker);
+    const QPersistentModelIndex row{source->index(0)};
+    const auto id = row.data(Model::IdRole);
+    QSignalSpy resets(source, &QAbstractItemModel::modelReset);
+    QSignalSpy changes(source, &QAbstractItemModel::dataChanged);
+    source->reload();
+    Wait(source);
+    QCOMPARE(resets.count(), 0);
+    QCOMPARE(changes.count(), 0);
+    f.state->locked()->labels[Address(tx).toStdString()] = "Updated label";
+    Q_EMIT f.wallet->addressListChanged();
+    Wait(f.wallet->transactionActivityModel());
+    QCOMPARE(row.data(Model::LabelRole).toString(), QString("Updated label"));
+    QVERIFY(row.data(Model::SearchTextRole).toString().contains("Updated label"));
+    QVERIFY(changes.count() > 0);
+    QCOMPARE(row.data(Model::IdRole), id);
+    f.request(Request(1, UnpaidAddress()));
+    QVERIFY(row.isValid());
+    QCOMPARE(row.data(Model::IdRole), id);
+    source->reload();
+    Wait(source);
+    QCOMPARE(source->rowCount(), 2);
+    {
+        const auto access = f.state->locked();
+        access->transactions.clear();
+        access->statuses.clear();
+    }
+    source->reload();
+    Wait(source);
+    QVERIFY(!row.isValid());
+    QCOMPARE(source->requestCount(), 1);
+}
 
 void TransactionActivityModelTests::recognizesSelfSendToPaymentRequest_data()
 {
