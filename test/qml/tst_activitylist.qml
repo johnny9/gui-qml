@@ -1079,6 +1079,26 @@ TestCase {
         compare(button.text, "Date")
     }
 
+    function test_open_amount_range_keeps_committed_values_when_history_maximum_changes() {
+        const page = createPage()
+        const proxy = findChild(page, "activityFilterProxyModel")
+        verify(proxy.setAmountRange(100, 500))
+        mouseClick(findChild(page, "activityAmountFilterButton"))
+        const popup = findChild(page, "activityAmountFilterPopup")
+        tryCompare(popup, "opened", true)
+        const slider = findChild(page, "activityAmountRangeSlider")
+        compare(Math.round(slider.lowerValue), 100)
+        compare(Math.round(slider.upperValue), 500)
+        const next = rows()
+        next[6].netAmountSat = 500000000
+        testTransactionActivityModel.setRows(next)
+        tryCompare(slider, "maxValue", 500000000)
+        compare(Math.round(slider.lowerValue), 100)
+        compare(Math.round(slider.upperValue), 500)
+        compare(proxy.minAmount, 100)
+        compare(proxy.maxAmount, 500)
+        compare(popup.opened, true)
+    }
     function test_open_amount_range_retains_lower_only_boundary_after_maximum_shrinks() {
         const page = createPage()
         const proxy = findChild(page, "activityFilterProxyModel")

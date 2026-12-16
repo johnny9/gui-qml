@@ -512,6 +512,51 @@ private Q_SLOTS:
         QVERIFY(m_filter->setAmountRange(0, 4500)); QTRY_VERIFY(!m_filter->busy()); QCOMPARE(m_filter->rowCount(), 0); QCOMPARE(m_filter->availableMaxAmount(), CAmount{9000}); QCOMPARE(m_filter->pendingBalanceSat(), CAmount{0});
         QCOMPARE(slider->property("upperValue").toLongLong(), qint64{4500});
     }
+    // #1095: in mixed history, request amounts above every transaction stay
+    // inside the slider range while the Payment request type filter is on.
+    void requestAmountsAboveTransactionsStayReachableUnderThePaymentRequestFilter()
+    {
+        QVERIFY(saveRequest(200'000)); QVERIFY(saveRequest(500'000));
+        const auto payer = fundPayer(); QCOMPARE(qmltest::SelectOpenWalletForSetup(m_app, m_wallet->name()), m_wallet);
+        pay("0.001"); mineBlockToAddress(payer);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_filter->busy() && m_filter->transactionCount() == 1 && m_filter->requestCount() == 2, 30'000);
+        QCOMPARE(m_filter->availableMaxAmount(), CAmount{500'000});
+        QVERIFY(SelectActivityTypes(m_app, {"activityTypePaymentRequest"}));
+        QTRY_VERIFY(!m_filter->busy() && m_filter->rowCount() == 2 && m_filter->requestCount() == 2);
+        QVERIFY(qmltest::Click(m_app, "activityAmountFilterButton")); auto* slider = qmltest::Find(m_app, "activityAmountRangeSlider"); QVERIFY(slider);
+        QVERIFY(slider->property("enabled").toBool()); QCOMPARE(slider->property("maxValue").toLongLong(), qint64{500'000});
+        QCOMPARE(qRound64(slider->property("upperValue").toDouble()), qint64{500'000});
+        QVERIFY(slider->setProperty("lowerValue", 300'000)); QVERIFY(QMetaObject::invokeMethod(qmltest::Find(m_app, "activityPage"), "applyAmountRange"));
+        QCOMPARE(m_filter->minAmount(), CAmount{300'000}); QTRY_VERIFY(!m_filter->busy() && m_filter->rowCount() == 1);
+        QCOMPARE(m_filter->index(0, 0).data(TransactionActivityModel::NetAmountSatRole).toLongLong(), qint64{500'000});
+        QVERIFY(m_filter->index(0, 0).data(TransactionActivityModel::IsPendingRequestRole).toBool());
+        QVERIFY(QMetaObject::invokeMethod(qmltest::Find(m_app, "activityAmountFilterPopup"), "close"));
+    }
+    // #1095: a larger incoming coin raises the View coins range without moving
+    // the dragged maximum away from the filter it applies.
+    void coinAmountRangeKeepsTheDraggedMaximumWhenALargerCoinArrives()
+    {
+        const auto payer = fundPayer(); QCOMPARE(qmltest::SelectOpenWalletForSetup(m_app, m_wallet->name()), m_wallet);
+        pay("0.08"); pay("0.09"); mineBlockToAddress(payer);
+        QVERIFY(qmltest::SelectSettings(m_app, "wallet")); QVERIFY(qmltest::Click(m_app, "walletCoinsRow")); QVERIFY(qmltest::WaitForVisible(m_app, "walletCoinsPage"));
+        auto* coins = m_wallet->coinsListModel(); QVERIFY(coins);
+        QTRY_VERIFY_WITH_TIMEOUT(!coins->loading() && coins->coinCount() == 2 && coins->availableMaxAmount() == 9'000'000, 30'000);
+        QVERIFY(qmltest::Click(m_app, "coinBrowserAmountFilterButton"));
+        auto* popup = qmltest::Find(m_app, "coinBrowserAmountFilterPopup"); QVERIFY(popup); QTRY_VERIFY(popup->property("opened").toBool());
+        auto* slider = qobject_cast<QQuickItem*>(qmltest::Find(m_app, "coinBrowserAmountRangeSlider")); QVERIFY(slider); QVERIFY(qmltest::WaitForPolish(slider));
+        QTRY_VERIFY(qmltest::TransitionsFinished(popup));
+        auto* upper = slider->property("second").value<QObject*>()->property("handle").value<QQuickItem*>(); QVERIFY(upper);
+        QVERIFY(dragHandle(upper, -int(slider->width() / 2)));
+        QTRY_VERIFY(coins->maxAmount() > 8'000'000 && coins->maxAmount() < 9'000'000);
+        const auto selected = coins->maxAmount(); QTRY_COMPARE(coins->rowCount(), 1);
+        QCOMPARE(qRound64(slider->property("upperValue").toDouble()), selected);
+        pay("0.2"); mineBlockToAddress(payer);
+        QTRY_VERIFY_WITH_TIMEOUT(!coins->loading() && coins->coinCount() == 3 && coins->availableMaxAmount() == 20'000'000, 30'000);
+        QTRY_COMPARE(slider->property("maxValue").toLongLong(), qint64{20'000'000});
+        QCOMPARE(coins->maxAmount(), selected); QCOMPARE(qRound64(slider->property("upperValue").toDouble()), selected);
+        QCOMPARE(coins->rowCount(), 1); QVERIFY(popup->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(popup, "close"));
+    }
 
     // #1084: a wallet notification, the user's own label save and a unit
     // toggle update Addresses in place; the list keeps the address the user
