@@ -231,7 +231,108 @@ private Q_SLOTS:
 #endif
     }
 
+    // #1131: a wallet loaded outside the picker (another RPC client, or
+    // createwallet typed in this console) or unloaded again does not become
+    // the console's target; each later command runs in, and its rows record,
+    // the wallet that was selected when it was typed.
+    // #1131: a command recalled from history never silently runs in a wallet
+    // other than the one it last ran in. The first Enter names both wallets
+    // and runs nothing; a second Enter runs it in the console's current wallet.
+    void recalledCommandAsksBeforeRunningInAnotherWallet()
+    {
+#ifndef ENABLE_WALLET
+        QSKIP("Wallet support is not compiled in");
+#else
+        if (m_mode != WalletMode::Enabled) QSKIP("This integration case requires wallet support");
+        auto* model = qmltest::Model<RpcConsoleModel>(m_app, "rpcConsoleModel"); QVERIFY(model);
+        auto* console = qmltest::Find(m_app, "rpcConsole"); QVERIFY(console);
+        const QString alpha{QStringLiteral("recall-alpha")}, beta{QStringLiteral("recall-beta")};
+        const auto unload = qScopeGuard([&] { for (const auto& name : {alpha, beta}) { UniValue params{UniValue::VARR}; params.push_back(name.toStdString()); try { qmltest::Rpc(m_app, "unloadwallet", params); } catch (const std::exception&) {} } });
+        QVERIFY(qmltest::CreateWallet(m_app, alpha));
+        QTRY_COMPARE(console->property("walletName").toString(), alpha); QTRY_VERIFY(console->property("targetAvailable").toBool());
+        model->clear(); QVERIFY(waitForOutput());
+        auto* source = model->outputModel();
+        const auto replySince = [&](int earlier) {
+            QString reply;
+            for (int row = earlier; row < source->rowCount(); ++row) {
+                const auto index = source->index(row, 0);
+                if (source->data(index, RpcOutputListModel::CategoryRole).toInt() == RpcConsoleModel::CMD_REPLY) reply += source->data(index, RpcOutputListModel::ContentRole).toString();
+            }
+            return reply;
+        };
+        int earlier = source->rowCount();
+        QVERIFY(submitCommand(QStringLiteral("getwalletinfo"))); QVERIFY(waitForOutput());
+        QTRY_VERIFY(replySince(earlier).contains(alpha));
+        // The user switches the app to another wallet; the console follows it.
+        QVERIFY(qmltest::CreateWallet(m_app, beta));
+        QTRY_COMPARE(console->property("walletName").toString(), beta); QTRY_VERIFY(console->property("targetAvailable").toBool());
+        auto* input = qmltest::Find(m_app, "consoleInput"); QVERIFY(input);
+        QVERIFY(QMetaObject::invokeMethod(input, "forceActiveFocus"));
+        QTest::keyClick(m_app.window(), Qt::Key_Up, Qt::NoModifier, 1);
+        QTRY_COMPARE(input->property("text").toString(), QStringLiteral("getwalletinfo"));
+        earlier = source->rowCount();
+        QTest::keyClick(m_app.window(), Qt::Key_Return, Qt::NoModifier, 1);
+        QTRY_VERIFY(model->completionError().contains("\"" + alpha + "\"") && model->completionError().contains("\"" + beta + "\""));
+        QVERIFY(!model->executing());
+        QVERIFY(!QTest::qWaitFor([&] { return source->rowCount() > earlier; }, 500));
+        QCOMPARE(input->property("text").toString(), QStringLiteral("getwalletinfo"));
+        // Pressing Enter again runs it in the current wallet.
+        QTest::keyClick(m_app.window(), Qt::Key_Return, Qt::NoModifier, 1);
+        QVERIFY(waitForOutput());
+        QTRY_VERIFY(replySince(earlier).contains(beta));
+        QVERIFY(!replySince(earlier).contains(alpha));
+#endif
+    }
 
+    void externallyLoadedWalletDoesNotRetargetTheConsole()
+    {
+#ifndef ENABLE_WALLET
+        QSKIP("Wallet support is not compiled in");
+#else
+        if (m_mode != WalletMode::Enabled) QSKIP("This integration case requires wallet support");
+        auto* model = qmltest::Model<RpcConsoleModel>(m_app, "rpcConsoleModel"); QVERIFY(model);
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
+        auto* console = qmltest::Find(m_app, "rpcConsole"); QVERIFY(console);
+        const QString target{QStringLiteral("console-target")}, outside{QStringLiteral("console-outside")}, typed{QStringLiteral("console-typed")};
+        const auto unload = qScopeGuard([&] { for (const auto& name : {target, outside, typed}) { UniValue params{UniValue::VARR}; params.push_back(name.toStdString()); try { qmltest::Rpc(m_app, "unloadwallet", params); } catch (const std::exception&) {} } });
+        auto* selected = qmltest::CreateWallet(m_app, target); QVERIFY(selected);
+        QTRY_COMPARE(console->property("walletName").toString(), target); QTRY_VERIFY(console->property("targetAvailable").toBool());
+        model->clear(); QVERIFY(waitForOutput());
+        const auto banner = QStringLiteral("Executing command using \"%1\" wallet").arg(target);
+        auto* source = model->outputModel();
+        // Runs getwalletinfo from the console input and checks the new rows.
+        const auto run = [&](bool first) -> QString {
+            const int earlier = source->rowCount();
+            if (!submitCommand(QStringLiteral("getwalletinfo")) || !waitForOutput() || !QTest::qWaitFor([&] { return source->rowCount() > earlier + 1; })) return QStringLiteral("getwalletinfo did not complete");
+            QString reply;
+            for (int row = earlier; row < source->rowCount(); ++row) {
+                const auto index = source->index(row, 0);
+                if (!source->data(index, RpcOutputListModel::WalletContextRole).toBool() || source->data(index, RpcOutputListModel::WalletNameRole).toString() != target) return QStringLiteral("row %1 is not tagged with %2").arg(row).arg(target);
+                if (source->data(index, RpcOutputListModel::CategoryRole).toInt() == RpcConsoleModel::CMD_REPLY) reply += source->data(index, RpcOutputListModel::ContentRole).toString();
+            }
+            // Only a changed target is announced, so later exchanges add no banner.
+            if ((source->data(source->index(earlier, 0), RpcOutputListModel::ContentRole).toString() == banner.toHtmlEscaped()) != first) return QStringLiteral("unexpected context banner at row %1").arg(earlier);
+            if (!reply.contains(target) || reply.contains(outside) || reply.contains(typed)) return QStringLiteral("reply names another wallet: ") + reply;
+            return QString{};
+        };
+        const auto still_selected = [&] { return controller->selectedWallet() == selected && console->property("walletName").toString() == target; };
+        QCOMPARE(run(true), QString{});
+        // Another client creates and loads a wallet while the console is open.
+        UniValue params{UniValue::VOBJ}; params.pushKV("wallet_name", outside.toStdString()); qmltest::Rpc(m_app, "createwallet", params);
+        QVERIFY(qmltest::WaitForOpenWallet(m_app, outside)); QTest::qWait(250); QVERIFY(still_selected());
+        QCOMPARE(run(false), QString{});
+        // createwallet typed in this console loads a wallet the same way.
+        const int before = source->rowCount();
+        // Creating a wallet can take longer than a query, for example under sanitizers.
+        QVERIFY(submitCommand(QStringLiteral("createwallet %1").arg(typed))); QVERIFY(waitForOutput(60'000)); QTRY_VERIFY(source->rowCount() > before);
+        QVERIFY(qmltest::WaitForOpenWallet(m_app, typed)); QTest::qWait(250); QVERIFY(still_selected());
+        QCOMPARE(run(false), QString{});
+        // Unloading a wallet from outside leaves the selection where it was.
+        UniValue unload_params{UniValue::VARR}; unload_params.push_back(outside.toStdString()); qmltest::Rpc(m_app, "unloadwallet", unload_params);
+        QTRY_VERIFY(!controller->walletForName(outside)); QTest::qWait(250); QVERIFY(still_selected());
+        QCOMPARE(run(false), QString{});
+#endif
+    }
 
     void executesCommandsAndRecoversFromErrors()
     {

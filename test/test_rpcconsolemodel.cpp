@@ -250,6 +250,14 @@ class RpcConsoleModelTests : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
+    void explicitTargetsReplaceAmbiguousConsoleIngress()
+    {
+        const auto& meta = RpcConsoleModel::staticMetaObject;
+        QCOMPARE(meta.indexOfMethod("submitCommand(QString,QString)"), -1);
+        QVERIFY(meta.indexOfMethod("submitNodeCommand(QString)") >= 0);
+        QVERIFY(meta.indexOfMethod("submitWalletCommand(QString,QString)") >= 0);
+        QVERIFY(meta.indexOfMethod("submitInput(QString,bool,QString,bool)") >= 0);
+    }
     void unavailableCleanupRejectsConsoleCommands();
     void parentDestructionRetiresMailboxBeforeFirstCommand();
     void manualExecutionSeparatesEffectOutcomeAndPublication();
@@ -258,6 +266,7 @@ private Q_SLOTS:
     void aggregateOutputAndRowsStayBounded();
     void historyNavigationOldestToNewest();
     void historyNavigationRestoresPendingText();
+    void historyRecallIsRefusedOnceWhenTheWalletTargetChanged();
     void historyRecallRunsAtOnceForTheSameTargetOrAnEdit();
     void historyDeduplicatesConsecutiveDuplicates();
     void historyTruncatesAtMax();
@@ -476,6 +485,38 @@ void RpcConsoleModelTests::historyNavigationRestoresPendingText()
     QCOMPARE(model.browseHistory(-1, pending), QString("getblock"));
 }
 
+// #1131: a recalled wallet command never silently moves to another wallet.
+// The first Enter names both wallets and runs nothing; a second Enter runs it
+// in the current target.
+void RpcConsoleModelTests::historyRecallIsRefusedOnceWhenTheWalletTargetChanged()
+{
+    UriCapturingNode mock;
+    TestRpcConsoleModel model{mock};
+    QVERIFY(model.submitInput("getbalance", true, "alpha", true));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QString("/wallet/alpha"));
+
+    QCOMPARE(model.browseHistory(1, ""), QString("getbalance"));
+    QVERIFY(!model.submitInput("getbalance", true, "beta", true));
+    QVERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QString("/wallet/alpha"));
+    QVERIFY2(model.completionError().contains("\"alpha\"") && model.completionError().contains("\"beta\""), qPrintable(model.completionError()));
+
+    QVERIFY(model.submitInput("getbalance", true, "beta", true));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QString("/wallet/beta"));
+
+    // The same text is now recorded for beta too, so recalling it there runs at once.
+    QCOMPARE(model.browseHistory(1, ""), QString("getbalance"));
+    QVERIFY(model.submitInput("getbalance", true, "beta", true));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QString("/wallet/beta"));
+
+    // A wallet command recalled while the console has no wallet is guarded too.
+    QCOMPARE(model.browseHistory(1, ""), QString("getbalance"));
+    QVERIFY(!model.submitInput("getbalance", false, QString{}, true));
+    QVERIFY(model.completionError().contains("no wallet"));
+}
 
 void RpcConsoleModelTests::historyRecallRunsAtOnceForTheSameTargetOrAnEdit()
 {
