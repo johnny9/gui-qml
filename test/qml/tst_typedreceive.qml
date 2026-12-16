@@ -330,6 +330,54 @@ TestCase {
         compare(view.control.writes, 0)
         if (!data.replace) compare(view.card.editor.message.text, "original draft")
     }
+    function test_new_editor_does_not_inherit_the_previous_native_undo_context() {
+        const view = makeView(false)
+        edit(view, "receiveAmountInput", "1.25")
+        const oldEditorId = view.card.editor.editorId
+        const oldField = field(view, "receiveAmountInput")
+        verify(view.control.receive.newRequest())
+        view.control.settle()
+        clickVisible(view, "receiveDiscardCloseButton")
+        view.control.settle()
+        verify(view.card.editor.editorId !== oldEditorId)
+        const current = field(view, "receiveAmountInput")
+        verify(current !== oldField)
+        current.forceActiveFocus()
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        view.control.settle()
+        compare(view.card.editor.amount.satoshi, 0)
+        compare(current.text, "")
+        compare(view.control.writes, 0)
+    }
+    // #1083: a blank amount edit followed by a blank next request leaves no
+    // binding change to reset the field, so only a new field drops the undo.
+    function test_blank_amount_edit_cannot_be_undone_into_the_next_blank_request() {
+        const view = makeView(false)
+        edit(view, "receiveAmountInput", "0.00421")
+        const oldEditorId = view.card.editor.editorId
+        const oldField = field(view, "receiveAmountInput")
+        oldField.forceActiveFocus()
+        oldField.selectAll()
+        keyClick(Qt.Key_Backspace)
+        view.control.settle()
+        compare(oldField.text, "")
+        compare(view.card.editor.amount.satoshi, 0)
+        verify(view.control.receive.newRequest())
+        view.control.settle()
+        const discard = findControl(view, "receiveDiscardCloseButton")
+        if (discard && discard.visible) { clickVisible(view, "receiveDiscardCloseButton"); view.control.settle() }
+        tryVerify(function() { return view.card.editor !== null && view.card.editor.editorId !== oldEditorId })
+        compare(view.card.editor.amount.satoshi, 0)
+        const current = field(view, "receiveAmountInput")
+        compare(current.text, "")
+        current.forceActiveFocus()
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        view.control.settle()
+        compare(current.text, "")
+        compare(view.card.editor.amount.satoshi, 0)
+        compare(view.card.editor.amount.inputText, "")
+        compare(view.control.writes, 0)
+    }
     function test_saved_request_shows_its_creation_date_and_a_draft_none() {
         const saved = makeView(true)
         saved.control.settle()

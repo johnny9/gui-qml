@@ -1477,6 +1477,36 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "desktopWalletSettingsTabButton"));
         QVERIFY(qmltest::WaitForVisible(m_app, "addressListPage"));
     }
+    // #1083: Activity reuses its request modal. Clearing A's amount and then
+    // opening blank B changes no text, so Undo must not bring A's amount back.
+    void activityRequestUndoStaysWithTheOpenedRequest()
+    {
+        auto* wallet = qmltest::CreateWallet(m_app, "request-undo"); QVERIFY(wallet); auto* receive = wallet->receive(); QVERIFY(receive);
+        const auto first = saveTypedRequest(receive, 421'000); QVERIFY(!first.isEmpty());
+        const auto second = saveTypedRequest(receive, 0); QVERIFY(!second.isEmpty());
+        QVERIFY(qmltest::Click(m_app, "activityTabButton"));
+        auto* a = openFromActivity(first); QVERIFY(a); const auto a_address = a->address(); QCOMPARE(persistedAmount(*wallet, a_address), std::optional<CAmount>{421'000});
+        QPointer<QQuickItem> amount{qobject_cast<QQuickItem*>(qmltest::WaitForVisible(m_app, "receiveAmountInput"))}; QVERIFY(amount);
+        QVERIFY(!amount->property("text").toString().isEmpty());
+        amount->forceActiveFocus(); QVERIFY(amount->hasActiveFocus()); QVERIFY(QMetaObject::invokeMethod(amount, "selectAll"));
+        QTest::keyClick(amount->window(), Qt::Key_Backspace, Qt::NoModifier, 1);
+        QCOMPARE(amount->property("text").toString(), QString{}); QTRY_COMPARE(a->amount()->satoshi(), CAmount{0});
+        QVERIFY(qmltest::Click(m_app, "receiveSaveRequestButton")); QTRY_COMPARE(persistedAmount(*wallet, a_address), std::optional<CAmount>{0});
+        QTRY_VERIFY(!a->busy());
+        QVERIFY(qmltest::Click(m_app, "savedRequestCloseButton"));
+        auto* modal = qmltest::Find(m_app, "paymentRequestModal"); QTRY_VERIFY(!modal->property("visible").toBool());
+        auto* b = openFromActivity(second); QVERIFY(b); QVERIFY(b != a); const auto b_address = b->address();
+        amount = qobject_cast<QQuickItem*>(qmltest::WaitForVisible(m_app, "receiveAmountInput")); QVERIFY(amount);
+        QCOMPARE(amount->property("text").toString(), QString{}); QCOMPARE(b->amount()->satoshi(), CAmount{0});
+        amount->forceActiveFocus(); QVERIFY(amount->hasActiveFocus());
+        QTest::keyClick(amount->window(), Qt::Key_Z, Qt::ControlModifier, 1);
+        QCOMPARE(amount->property("text").toString(), QString{}); QCOMPARE(b->amount()->satoshi(), CAmount{0});
+        auto* update = qmltest::Find(m_app, "receiveSaveRequestButton"); QVERIFY(update);
+        if (update->property("enabled").toBool()) { QVERIFY(qmltest::Click(update)); QTRY_VERIFY(!b->busy()); }
+        QCOMPARE(persistedAmount(*wallet, b_address), std::optional<CAmount>{0}); QCOMPARE(persistedAmount(*wallet, a_address), std::optional<CAmount>{0});
+        QVERIFY(qmltest::Click(m_app, "savedRequestCloseButton")); QTRY_VERIFY(!modal->property("visible").toBool());
+        b = openFromActivity(second); QVERIFY(b); QCOMPARE(b->amount()->satoshi(), CAmount{0});
+    }
     // draft-185-RC43: switching wallets fades the open request modal; until it is gone it must keep showing
     // the original wallet's request, never the new wallet's previously viewed one.
     void walletSwitchKeepsTheFadingRequestModalOnItsOriginalRequest()
