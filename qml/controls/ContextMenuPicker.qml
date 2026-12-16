@@ -5,7 +5,6 @@
 
 import QtQuick 2.15
 import QtQuick.Layouts 1.15
-import org.bitcoincore.qt 1.0
 
 Item {
     id: root
@@ -17,20 +16,29 @@ Item {
     property string subtitleRole: ""
     property string iconRole: ""
     property string objectNameRole: ""
+    // Without objectNameRole, name each row objectNamePrefix + its value.
+    property string objectNamePrefix: ""
     property string subtitleObjectNameRole: ""
     property bool multiSelect: false
     property var selectedValues: []
     property var currentValue
     property url selectionIconSource: "image://images/check"
     property int iconSize: 18
-    property int rowHeight: Theme.size.control
-    property int subtitleRowHeight: 52
+    property int rowHeight: Math.max(Theme.size.control, Theme.text.menuItem.lineHeight + Theme.space.m)
+    property int subtitleRowHeight: Math.max(52, Theme.text.menuItem.lineHeight + Theme.space.xxs + Theme.text.caption.lineHeight + Theme.space.m)
+    property int maximumRowWidth: 520
+    property FontMetrics itemMetrics: FontMetrics { font: Theme.text.menuItem.font }
+    property FontMetrics subtitleMetrics: FontMetrics { font: Theme.text.caption.font }
     readonly property alias titleItem: _title
 
     signal activated(var value)
 
+    readonly property int _titleWidth: _title.visible
+        ? Math.ceil(_title.implicitWidth) + _title.Layout.leftMargin + _title.Layout.rightMargin
+        : 0
+
     Layout.fillWidth: true
-    implicitWidth: _column.implicitWidth
+    implicitWidth: Math.max(_titleWidth, rowsWidth)
     implicitHeight: _column.implicitHeight
 
     function _rowText(item) {
@@ -55,20 +63,47 @@ Item {
         const iconHeight = icon.toString() !== "" ? iconSize + 12 : 0
         return Math.max(subtitleHeight, iconHeight)
     }
+    function _actualRowHeight(index) {
+        const item = index >= 0 && index < _repeater.count ? _repeater.itemAt(index) : null
+        return item ? item.implicitHeight : _rowHeight(model[index])
+    }
     readonly property int rowsHeight: {
+        const count = model ? model.length : 0
+        if (_repeater.count < 0) return 0
         let total = 0
-        for (let i = 0; i < model.length; ++i) total += _rowHeight(model[i])
+        for (let i = 0; i < count; ++i) total += _actualRowHeight(i)
         return total
     }
+    readonly property int rowsWidth: {
+        // Subscribe to font and text-scale changes; advanceWidth() is a method call.
+        if (itemMetrics.font.pixelSize < 0 || subtitleMetrics.font.pixelSize < 0 || Theme.textScale <= 0) return 0
+        let maxW = 0
+        const count = model ? model.length : 0
+        for (let i = 0; i < count; ++i) {
+            const item = model[i]
+            const label = _rowText(item)
+            const sub = _rowSubtitle(item)
+            const hasIcon = _rowIconSource(item).toString() !== ""
+            const labelW = label ? Math.max(itemMetrics.advanceWidth(label), itemMetrics.boundingRect(label).width) : 0
+            const subW = sub ? Math.max(subtitleMetrics.advanceWidth(sub), subtitleMetrics.boundingRect(sub).width) : 0
+            const chrome = 10 + Theme.space.m + (hasIcon ? root.iconSize + Theme.space.m : 0) + Theme.space.m + 18 + Theme.space.xs
+            maxW = Math.max(maxW, Math.ceil(Math.max(labelW, subW)) + chrome)
+        }
+        return Math.min(maximumRowWidth, maxW)
+    }
     function _rowOffset(index) {
+        if (_repeater.count < 0) return 0
         let offset = 0
-        for (let i = 0; i < index; ++i) offset += _rowHeight(model[i])
+        for (let i = 0; i < index; ++i) offset += _actualRowHeight(i)
         return offset
     }
     function _rowObjectName(item) {
-        if (root.objectNameRole === "" || typeof item !== 'object' || item === null) return ""
-        const v = item[root.objectNameRole]
-        return v === undefined || v === null ? "" : v
+        if (typeof item !== 'object' || item === null) return ""
+        const role = root.objectNameRole !== "" ? root.objectNameRole : root.objectNamePrefix !== "" ? root.valueRole : ""
+        if (role === "") return ""
+        const v = item[role]
+        if (v === undefined || v === null) return ""
+        return root.objectNameRole !== "" ? v : root.objectNamePrefix + v
     }
     function _rowSubtitleObjectName(item) {
         if (root.subtitleObjectNameRole === "" || typeof item !== 'object' || item === null) return ""
@@ -105,7 +140,7 @@ Item {
         Item {
             id: rowsContainer
             Layout.fillWidth: true
-            implicitWidth: 0
+            implicitWidth: root.rowsWidth
             implicitHeight: root.rowsHeight
 
             Repeater {
@@ -123,7 +158,8 @@ Item {
                     property url rowIconSource: root._rowIconSource(rowData)
                     property string subtitleObjectName: root._rowSubtitleObjectName(rowData)
                     objectName: root._rowObjectName(rowData)
-                    readonly property bool selected: root.multiSelect ? root.selectedValues.indexOf(rowValue) >= 0 : root.currentValue === rowValue
+                    highlightSelected: false
+                    selected: root.multiSelect ? root.selectedValues.indexOf(rowValue) >= 0 : root.currentValue === rowValue
                     readonly property int _effectiveHeight: root._rowHeight(rowData)
 
                     Accessible.name: rowText
@@ -133,9 +169,11 @@ Item {
                     autoClose: false
                     text: rowText
                     width: rowsContainer.width
-                    height: _effectiveHeight
                     y: root._rowOffset(index)
-                    implicitHeight: _effectiveHeight
+                    topPadding: _row.subtitle !== "" ? Math.round(Theme.space.m / 2) : 0
+                    bottomPadding: _row.subtitle !== "" ? Math.round(Theme.space.m / 2) : 0
+                    implicitHeight: Math.max(_effectiveHeight, Math.ceil(implicitContentHeight) + topPadding + bottomPadding)
+                    height: implicitHeight
 
                     onTriggered: root.activated(_row.rowValue)
 
@@ -158,11 +196,13 @@ Item {
 
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             Layout.alignment: Qt.AlignVCenter
                             spacing: Theme.space.xxs
 
                             CoreText {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: _row.rowText
                                 horizontalAlignment: Text.AlignLeft
                                 textStyle: Theme.text.menuItem
@@ -175,11 +215,11 @@ Item {
                                 objectName: _row.subtitleObjectName
                                 visible: _row.subtitle !== ""
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: _row.subtitle
                                 horizontalAlignment: Text.AlignLeft
                                 textStyle: Theme.text.caption
-                                wrap: false
-                                elide: Text.ElideRight
+                                wrap: true
                                 color: Theme.color.neutral6
                             }
                         }

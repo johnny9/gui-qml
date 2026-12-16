@@ -19,12 +19,14 @@ AbstractButton {
     property int role: ContextMenuButton.Normal
     property bool autoClose: true
     property bool selected: false
+    // Pickers mark the selected row with a check icon instead.
+    property bool highlightSelected: true
     property color textColor: Theme.color.neutral8
     property color hoverTextColor: Theme.color.neutral9
     property color hoverBackgroundColor: Theme.color.surfacePressed
 
     readonly property bool _destructive: role === ContextMenuButton.Destructive
-    readonly property bool _highlighted: enabled && (selected || hovered || down || visualFocus)
+    readonly property bool _highlighted: enabled && ((selected && highlightSelected) || hovered || down || visualFocus)
     readonly property color _idleColor: _destructive ? Theme.color.dangerText : root.textColor
     readonly property color _hoverColor: _destructive ? Theme.color.dangerText : root.hoverTextColor
 
@@ -34,8 +36,8 @@ AbstractButton {
     Accessible.name: text
     hoverEnabled: AppMode.isDesktop
     focusPolicy: Qt.StrongFocus
-    leftPadding: 10
-    rightPadding: Theme.space.m
+    leftPadding: mirrored ? Theme.space.m : 10
+    rightPadding: mirrored ? 10 : Theme.space.m
     topPadding: 0
     bottomPadding: 0
     opacity: enabled ? 1.0 : 0.5

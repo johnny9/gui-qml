@@ -14,15 +14,21 @@ ContextMenu {
     id: root
 
     property string txid: ""
-    // Returns the raw transaction hex for txid, or "" when unavailable.
-    property var rawTransaction: null
+    // The host copies the raw transaction asynchronously, so the hex never
+    // passes through QML and a late result cannot target another row.
+    property bool showsCopyRawTransaction: false
+    property bool copyRawTransactionEnabled: true
     property string itemObjectNamePrefix: "transaction"
     property var clipboard: Clipboard
-    readonly property var explorerLinks: txid.length > 0 ? optionsModel.thirdPartyTransactionLinks(txid) : []
+    readonly property var explorerLinks: root.txid.length > 0
+        && ApplicationModels.optionsModel !== null
+        && ApplicationModels.optionsModel.thirdPartyTransactionUrls.length > 0
+        ? ApplicationModels.optionsModel.thirdPartyTransactionLinks(root.txid) : []
 
     // Explorer links send the transaction ID to a third party, so the host
     // confirms them.
     signal explorerLinkRequested(string url)
+    signal copyRawTransactionRequested()
 
     ContextMenuButton {
         objectName: root.itemObjectNamePrefix + "CopyTransactionId"
@@ -32,13 +38,15 @@ ContextMenu {
     }
     ContextMenuButton {
         objectName: root.itemObjectNamePrefix + "CopyRawTransaction"
-        visible: typeof root.rawTransaction === "function"
+        visible: root.showsCopyRawTransaction
+        enabled: root.copyRawTransactionEnabled
         text: qsTr("Copy raw transaction hex")
         iconSource: "qrc:/icons/copy.svg"
+        // Request before closing: the host may release per-opening state on close.
+        autoClose: false
         onTriggered: {
-            const hex = root.rawTransaction(root.txid)
-            if (hex.length === 0) return
-            root.clipboard.setText(hex)
+            root.copyRawTransactionRequested()
+            root.close()
         }
     }
     ContextMenuDivider {

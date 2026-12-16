@@ -3,7 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
+import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import org.bitcoincore.qt 1.0
 
 import "../../controls"
 import "../../components"
@@ -14,45 +16,21 @@ SettingsPage {
     title: qsTr("Storage")
     showBackButton: false
 
-    property var settingsModel: optionsModel
+    required property var settingsModel
     property bool onboarding: false
-    property var coreSettingsModel: settingsModel.coreSettings
-    readonly property var pruneSetting: coreSettingsModel.entry("prune")
-    readonly property bool hasStorageResult: root.settingsModel
-        && root.settingsModel["storageAvailableText"] !== undefined
-        && root.settingsModel.storageAvailableText.length > 0
-        && !root.settingsModel.storageCheckPending
-    readonly property int availableStorageGB: root.hasStorageResult
-        ? root.settingsModel.storageAvailableGB
-        : 0
-    readonly property int assumedChainstateSizeGB: root.settingsModel
-        && root.settingsModel["assumedChainstateSize"] !== undefined
-        ? root.settingsModel.assumedChainstateSize
-        : 0
-    readonly property int maxPruneSizeGB: root.hasStorageResult
-        ? Math.max(0, root.availableStorageGB - root.assumedChainstateSizeGB)
-        : 0
-    property string pruneTargetText: String(pruneSetting.value)
-    property string pruneTargetError: ""
+    readonly property var pruneStatus: (settingsModel.coreSettingStatuses || ({})).prune || ({})
+    readonly property bool pruneCanEdit: pruneStatus.canEdit !== false
+    readonly property string pruneInfoText: pruneStatus.infoText || ""
+    readonly property string pruneTargetError: settingsModel.pruneTargetError || ""
+    readonly property string storageError: !root.onboarding && settingsModel.storageError ? settingsModel.storageError : ""
+    property string draftPruneText: settingsModel.pruneTargetText
 
-    signal pruneTargetCommitted(int target)
-
-    function resetPruneTarget() {
-        pruneTargetText = String(pruneSetting.value)
-        pruneTargetError = ""
-    }
-
-    function validatePruneTarget(value) {
-        if (isNaN(value) || value < 1) {
-            return qsTr("Choose a storage limit of at least 1 GB.")
+    Connections {
+        target: root.settingsModel
+        function onPruneTargetInputChanged() {
+            root.draftPruneText = root.settingsModel.pruneTargetText
+            pruneTargetRow.syncFromText()
         }
-        if (root.hasStorageResult && value > root.maxPruneSizeGB) {
-            if (root.maxPruneSizeGB < 1) {
-                return qsTr("There is not enough available storage for reduced storage in this data directory.")
-            }
-            return qsTr("Choose a value between 1 GB and %1 GB for this data directory.").arg(root.maxPruneSizeGB)
-        }
-        return ""
     }
 
     FormSection {
@@ -61,49 +39,88 @@ SettingsPage {
         surfaceLevel: root.onboarding ? 1 : 0
 
         SwitchRow {
+            objectName: "pruneSettingRow"
             Layout.fillWidth: true
             title: qsTr("Store recent blocks only")
+            titleWrap: true
             dividerColor: Theme.color.surfaceDivider
-            supportingText: root.pruneSetting.infoText
-            enabled: root.pruneSetting.canEdit
+            supportingText: root.pruneInfoText
+            enabled: root.pruneCanEdit
             switchObjectName: "pruneSwitch"
-            checked: root.pruneSetting.enabled
-            onToggled: root.pruneSetting.enabled = checked
+            checked: root.settingsModel.prune
+            onToggled: root.settingsModel.prune = checked
         }
 
         TextFieldRow {
             id: pruneTargetRow
             Layout.fillWidth: true
-            title: qsTr("Block storage limit (GB)")
-            enabled: root.pruneSetting.enabled && root.pruneSetting.canEdit
+            title: qsTr("Block storage target (MiB)")
+            description: qsTr("Minimum 550 MiB, or 1 for manual pruning.")
+            titleWrap: true
+            stacksTrailingItem: root.width < 460 || Theme.textScale > 1.25
+            enabled: root.settingsModel.prune && root.pruneCanEdit
             fieldObjectName: "pruneTargetInput"
-            fieldWidth: 80
-            text: root.pruneTargetText
-            validator: IntValidator { bottom: 1 }
+            fieldWidth: 100
+            fieldBackgroundColor: Theme.color.surface(root.onboarding ? 3 : 2)
+            text: root.onboarding ? root.settingsModel.pruneTargetText : root.draftPruneText
             errorText: root.pruneTargetError
-            supportingText: root.pruneTargetError.length === 0 ? root.pruneSetting.infoText : ""
             showDivider: false
             onTextEdited: function(text) {
-                root.pruneTargetText = text
-                root.pruneTargetError = ""
+                if (root.onboarding) root.settingsModel.editPruneTarget(text)
+                else root.draftPruneText = text
             }
             onEditingFinished: {
-                const parsed = parseInt(pruneTargetRow.text)
-                root.pruneTargetError = root.validatePruneTarget(parsed)
-                if (root.pruneTargetError.length === 0) {
-                    root.pruneSetting.value = parsed
-                    root.pruneTargetText = String(parsed)
-                    root.pruneTargetCommitted(parsed)
-                }
+                if (root.onboarding) return
+                if (ApplicationModels.nodeModel && ApplicationModels.nodeModel.shutdownRequested) return
+                root.settingsModel.editPruneTarget(pruneTargetRow.field.text)
             }
         }
+    }
+
+    CoreText {
+        objectName: "storageSettingsError"
+        Layout.fillWidth: true
+        visible: root.storageError.length > 0 && root.storageError !== root.pruneTargetError
+        text: root.storageError
+        color: Theme.color.dangerText
+        textStyle: Theme.text.caption
+        horizontalAlignment: Text.AlignLeft
+        wrap: true
+    }
+
+    NeutralButton {
+        objectName: "restoreValidPruneInput"
+        visible: root.pruneTargetError.length > 0
+        Layout.minimumWidth: 0
+        Layout.maximumWidth: root.contentLayout.width
+        wrapText: true
+        text: qsTr("Restore the last valid target")
+        onClicked: root.settingsModel.discardPruneInput()
+    }
+
+    NeutralButton {
+        objectName: "onboardingConfirmUnpruning"
+        visible: root.onboarding
+            && root.settingsModel.existingProfile === true
+            && root.settingsModel.currentStorageChoice > 0
+            && !root.settingsModel.prune
+        enabled: root.settingsModel.unpruningConfirmed !== true
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        wrapText: true
+        text: root.settingsModel.unpruningConfirmed === true
+            ? qsTr("Full blockchain redownload allowed")
+            : qsTr("Allow rebuilding and downloading blocks if this profile was pruned")
+        onClicked: root.settingsModel.confirmUnpruning()
     }
 
     FormSection {
         Layout.fillWidth: true
         title: qsTr("Data directory")
         surfaceLevel: root.onboarding ? 1 : 0
-        description: qsTr("Selected before startup. The data directory cannot be changed while the node is running.")
+        description: root.onboarding
+            ? qsTr("Where Bitcoin Core stores blockchain and wallet data.")
+            : qsTr("Selected before startup. The data directory cannot be changed while the node is running.")
 
         FormRow {
             Layout.fillWidth: true
@@ -116,7 +133,7 @@ SettingsPage {
                 color: Theme.color.neutral7
                 textStyle: Theme.text.monoCaption
                 horizontalAlignment: Text.AlignLeft
-                wrap: true
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
             }
         }
     }
@@ -127,5 +144,33 @@ SettingsPage {
         Layout.fillWidth: true
         Layout.maximumWidth: root.contentLayout.width
         text: qsTr("Restart the application for these changes to take effect.")
+    }
+
+    AlertPopup {
+        id: unpruneConfirmationPopup
+        objectName: "unpruneConfirmationPopup"
+        parent: Overlay.overlay
+        shown: !root.onboarding && root.settingsModel.unpruneConfirmationRequired === true
+        onCloseRequested: root.settingsModel.cancelUnprune()
+        title: qsTr("Disable block pruning?")
+        message: qsTr("Returning to full storage after pruning may require rebuilding and downloading the blockchain again.")
+        escapeAction: cancelUnpruneAction
+
+        AlertAction {
+            id: cancelUnpruneAction
+            text: qsTr("Cancel")
+            role: AlertAction.Cancel
+            buttonObjectName: "unpruneConfirmationCancel"
+            closesPopup: false
+            onTriggered: root.settingsModel.cancelUnprune()
+        }
+
+        AlertAction {
+            text: qsTr("Disable pruning")
+            role: AlertAction.Normal
+            buttonObjectName: "unpruneConfirmationConfirm"
+            closesPopup: false
+            onTriggered: root.settingsModel.confirmUnprune()
+        }
     }
 }

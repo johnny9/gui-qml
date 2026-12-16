@@ -9,8 +9,8 @@ import "../../controls"
 import "../../components"
 
 // First step of an external signer wallet when HWI is not set up or does not
-// respond. It saves the signer path like External signer settings do, so
-// people don't have to leave wallet creation to configure it.
+// respond. The shared signer discovery saves the path, so people don't have
+// to leave wallet creation to configure it.
 OnboardingView {
     id: root
     objectName: "externalSignerSetupPage"
@@ -21,7 +21,8 @@ OnboardingView {
     // Closing the download warning hides it until the step opens again,
     // like the RPC console's warning.
     property bool downloadWarningShown: true
-    readonly property var pathSection: loadedChildView ? loadedChildView.pathSection : null
+    // Set by the loaded content.
+    property ExternalSignerPathSection pathSection: null
     readonly property bool deviceReady: root.pathSection !== null && root.pathSection.deviceReady
 
     signal cancel()
@@ -58,8 +59,8 @@ OnboardingView {
     }
 
     childView: ColumnLayout {
-        property alias pathSection: pathSection
         spacing: Theme.space.l
+        Binding { target: root; property: "pathSection"; value: pathSection }
 
         // Titled like the "Signer executable" section under it, so the step
         // reads as what to do, then where to do it. The links are part of
@@ -157,6 +158,21 @@ OnboardingView {
             // any signer, HWI or another.
             //: Title of the field for the external signer executable, such as HWI.
             title: qsTr("Signer executable")
+            infoText: {
+                if (!discovery) return ""
+                if (discovery.configurationSource === "CommandLine") {
+                    return qsTr("Set by command line. Remove the override to edit it here.")
+                }
+                if (discovery.configurationSource === "Configuration") {
+                    return qsTr("Loaded from bitcoin.conf. Changing this saves a GUI override in settings.json.")
+                }
+                if (discovery.configurationSource === "Disabled") {
+                    return qsTr("Persistent settings are disabled for this profile.")
+                }
+                return ""
+            }
+            onPathEdited: function(text) { if (discovery) discovery.editPath(text) }
+            onCheckRequested: if (discovery) discovery.check()
         }
     }
 
@@ -171,12 +187,14 @@ OnboardingView {
         spacing: Theme.space.s
 
         CoreText {
+            id: numberText
             Layout.alignment: Qt.AlignBaseline
-            Layout.preferredWidth: Theme.space.l
+            Layout.preferredWidth: Math.max(Math.ceil(Theme.space.l * Theme.textScale), Math.ceil(numberText.implicitWidth))
             //: Number of a step in a list of instructions, such as "1.".
             text: qsTr("%1.").arg(stepRow.number)
             color: Theme.color.neutral7
             textStyle: Theme.text.description
+            wrap: false
             horizontalAlignment: Text.AlignLeft
         }
     }

@@ -3,16 +3,14 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
-import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 
-import org.bitcoincore.qt 1.0
 
 import "../controls"
 
 ColumnLayout {
     id: root
-    property var settingsModel: optionsModel
+    required property var settingsModel
     property int minimumStorageRequiredGB: 0
     property string validationError: ""
     readonly property string storageAvailableText: root.settingsModel.storageAvailableText || ""
@@ -72,10 +70,27 @@ ColumnLayout {
         surfaceSelectionStyle: true
         text: qsTr("Custom")
         description: root.locationDescription(qsTr("Choose the directory and storage device."), checked)
-        customDir: checked && root.settingsModel.dataDir !== root.settingsModel.getDefaultDataDirString ? root.settingsModel.dataDir : ""
+        customDir: root.settingsModel.customDataDir
         selected: root.settingsModel.dataDir !== root.settingsModel.getDefaultDataDirString
         errorText: checked ? root.selectedLocationStorageError : ""
         showErrorText: checked && root.selectedLocationStorageError.length > 0
+        onClicked: {
+            if (root.settingsModel.customDataDir.length > 0) {
+                root.validationError = ""
+                if (!root.settingsModel.selectCustomDataDir(root.settingsModel.customDataDir)) {
+                    //: Error shown if the remembered custom data directory cannot be submitted for validation.
+                    root.validationError = qsTr("The selected data directory could not be checked.")
+                }
+            } else {
+                folderDialog.open()
+            }
+        }
+    }
+    LinkButton {
+        objectName: "onboardingChooseLocationButton"
+        Layout.alignment: Qt.AlignHCenter
+        Layout.topMargin: 6
+        text: qsTr("Choose location…")
         onClicked: folderDialog.open()
     }
     AppFolderDialog {

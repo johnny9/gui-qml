@@ -86,6 +86,15 @@ DesignSystemSection {
             label: "Large, enabled: false"
             NeutralButton { text: "Cancel"; buttonSize: NeutralButton.Large; enabled: false }
         }
+        DesignSystemState {
+            width: 220
+            label: "wrapText: true"
+            NeutralButton {
+                Layout.fillWidth: true
+                wrapText: true
+                text: "Move data directory to another location"
+            }
+        }
     }
 
     DesignSystemSpecimen {

@@ -37,19 +37,27 @@ Button {
     property int backgroundRadius: Theme.radius.s
     property url iconSource: ""
     property var textStyle: bold ? Theme.text.buttonStrong : Theme.text.button
+    readonly property bool hasLeadingVisual: busy || iconSource.toString().length > 0
 
     contentItem: Item {
-        implicitWidth: contentRow.implicitWidth
+        implicitWidth: Math.ceil(contentRow.implicitWidth)
         implicitHeight: contentRow.implicitHeight
 
+        // The row fills the button; spacers centre the content and the label
+        // elides only when the button is narrower than the content. A width
+        // bound to the row's own implicit width loops on Qt 6.2. Ceil the
+        // text's preferred/maximum width so integer layout rounding never
+        // trims a fractional pixel and elides text that fits.
         RowLayout {
             id: contentRow
-            anchors.centerIn: parent
-            width: Math.min(implicitWidth, parent.width)
-            spacing: Theme.space.xs
+            anchors.fill: parent
+            spacing: 0
+
+            Item { visible: root.hasLeadingVisual; Layout.fillWidth: true; Layout.preferredWidth: 0 }
 
             SpinningIndicator {
                 Layout.alignment: Qt.AlignVCenter
+                Layout.rightMargin: root.text.length > 0 ? Theme.space.xs : 0
                 visible: root.busy
                 running: root.busy
                 color: root.textColor
@@ -57,6 +65,7 @@ Button {
 
             Icon {
                 Layout.alignment: Qt.AlignVCenter
+                Layout.rightMargin: root.text.length > 0 ? Theme.space.xs : 0
                 visible: !root.busy && root.iconSource.toString() !== ""
                 source: root.iconSource
                 color: root.textColor
@@ -64,22 +73,30 @@ Button {
             }
 
             CoreText {
+                objectName: root.objectName.length > 0 ? root.objectName + "Label" : ""
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
+                Layout.preferredWidth: Math.ceil(implicitWidth)
+                Layout.maximumWidth: root.hasLeadingVisual
+                    ? Math.ceil(implicitWidth) + 1 : Number.POSITIVE_INFINITY
                 wrap: false
                 elide: Text.ElideRight
                 Layout.alignment: Qt.AlignVCenter
+                visible: root.text.length > 0
                 text: root.text
                 color: root.textColor
                 textStyle: root.textStyle
+                horizontalAlignment: Text.AlignHCenter
             }
+
+            Item { visible: root.hasLeadingVisual; Layout.fillWidth: true; Layout.preferredWidth: 0 }
         }
     }
     background: Rectangle {
         id: bg
         implicitHeight: Theme.size.controlLarge
-        color: backgroundColor
-        border.color: borderColor
+        color: root.backgroundColor
+        border.color: root.borderColor
         radius: root.backgroundRadius
 
         states: [

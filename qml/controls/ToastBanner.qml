@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
-import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 
 Rectangle {
@@ -29,6 +28,7 @@ Rectangle {
     property color backgroundColor: Theme.color.tint(tintColor)
     property bool showsCloseButton: false
     property string actionText: ""
+    property bool actionEnabled: true
     // When > 0, auto-emits dismissed() after this many seconds while visible.
     property int dismissAfter: 0
     // Bind shown rather than visible, so the banner fades out instead of snapping.
@@ -146,7 +146,7 @@ Rectangle {
 
         Icon {
             objectName: root.objectName !== "" ? root.objectName + "Icon" : ""
-            visible: root.iconSource != ""
+            visible: root.iconSource.toString() !== ""
             source: root.iconSource
             color: root.iconColor
             size: Theme.size.icon.xl
@@ -158,7 +158,7 @@ Rectangle {
         CoreText {
             objectName: root.textObjectName
             Layout.fillWidth: true
-            Layout.rightMargin: root.iconSource != ""
+            Layout.rightMargin: root.iconSource.toString() !== ""
                 && root.actionText === ""
                 && !root.showsCloseButton
                 ? 24
@@ -171,7 +171,7 @@ Rectangle {
             textFormat: Text.PlainText
             color: root.textColor
             textStyle: root.messageTextStyle
-            horizontalAlignment: root.iconSource != "" ? Text.AlignLeft : Text.AlignHCenter
+            horizontalAlignment: root.iconSource.toString() !== "" ? Text.AlignLeft : Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
             wrapMode: Text.WordWrap
         }
@@ -180,10 +180,11 @@ Rectangle {
             id: actionButton
             objectName: root.objectName !== "" ? root.objectName + "ActionButton" : ""
             visible: root.actionText !== ""
+            enabled: root.actionEnabled
             text: root.actionText
             textStyle: Theme.text.menuItemStrong
             textColor: Qt.rgba(root.textColor.r, root.textColor.g, root.textColor.b,
-                actionButton.down ? 0.6 : actionButton.hovered ? 0.75 : 1)
+                !actionButton.enabled ? 0.4 : actionButton.down ? 0.6 : actionButton.hovered ? 0.75 : 1)
             onClicked: root.actionTriggered()
         }
 

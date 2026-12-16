@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
-import QtQuick.Controls 2.15
+import org.bitcoincore.qt 1.0
 import QtQuick.Layouts 1.15
 import "../../controls"
 import "../../components"
@@ -15,13 +15,13 @@ SettingsPage {
     title: qsTr("Choose language")
     backButtonObjectName: "settingsLanguageBack"
 
-    readonly property var languageStatus: (optionsModel.coreSettingStatuses || ({})).lang || ({})
+    readonly property var languageStatus: (ApplicationModels.optionsModel.coreSettingStatuses || ({})).lang || ({})
     readonly property var languages: {
-        const all = optionsModel.availableLanguages
+        const all = ApplicationModels.optionsModel.availableLanguages
         if (searchField.text.length === 0) return all
         const query = searchField.text.toLowerCase()
         return all.filter(function(tag) {
-            return optionsModel.languageLabel(tag).toLowerCase().indexOf(query) !== -1
+            return ApplicationModels.optionsModel.languageLabel(tag).toLowerCase().indexOf(query) !== -1
         })
     }
 
@@ -41,6 +41,9 @@ SettingsPage {
         // A positioner keeps the filtered Repeater out of the Qt 6.4 layout engine.
         Column {
             Layout.fillWidth: true
+            // Qt 6.4 positioners skip zero-width rows, so a Column sized only by
+            // fillWidth stays 0x0 once its rows bind to its width.
+            Layout.preferredWidth: parent ? parent.width : 0
 
             Repeater {
                 model: root.languages
@@ -54,14 +57,17 @@ SettingsPage {
                     required property string modelData
                     required property int index
 
-                    readonly property bool current: delegate.modelData === optionsModel.language
+                    readonly property bool current: delegate.modelData === ApplicationModels.optionsModel.language
 
                     objectName: "language_" + delegate.modelData
                     width: parent.width
-                    title: optionsModel.languageLabel(delegate.modelData)
+                    title: ApplicationModels.optionsModel.languageLabel(delegate.modelData)
+                    description: ApplicationModels.optionsModel.languageCoverageNote(delegate.modelData)
                     enabled: root.languageStatus.canEdit !== false
                     showDivider: delegate.index < root.languages.length - 1
-                    Accessible.description: delegate.current ? qsTr("Selected") : ""
+                    Accessible.description: delegate.current
+                        ? [delegate.description, qsTr("Selected")].filter(text => text.length > 0).join(", ")
+                        : delegate.description
                     trailingItem: Icon {
                         visible: delegate.current
                         source: "image://images/check"
@@ -70,8 +76,11 @@ SettingsPage {
                     }
 
                     onClicked: {
-                        optionsModel.language = delegate.modelData
+                        // Retranslating rebuilds this list and destroys the delegate,
+                        // so leave the page before changing the language.
+                        const language = delegate.modelData
                         root.back()
+                        ApplicationModels.optionsModel.language = language
                     }
                 }
             }

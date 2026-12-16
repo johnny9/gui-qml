@@ -48,6 +48,15 @@ DesignSystemSection {
                 onClicked: root.openMenu(overflowButton)
             }
         }
+        DesignSystemState {
+            label: "Custom filter popover"
+            NeutralButton {
+                id: filterPopoverButton
+                objectName: "designSystemFilterPopoverButton"
+                text: "Amount range"
+                onClicked: rangePopover.openBelow(filterPopoverButton)
+            }
+        }
 
         ContextMenu {
             id: exampleMenu
@@ -91,12 +100,44 @@ DesignSystemSection {
                 role: ContextMenuButton.Destructive
             }
         }
+
+        ContextMenu {
+            id: rangePopover
+            objectName: "designSystemRangePopover"
+            parent: Overlay.overlay
+            implicitWidth: Math.min(
+                Math.max(320, Math.ceil(popoverRangeLabel.naturalWidth) + 2 * (Theme.space.ml + rangePopover.menuPadding)),
+                root.width)
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.margins: Theme.space.ml
+                spacing: Theme.space.m
+
+                BitcoinAmountDisplayLabel {
+                    id: popoverRangeLabel
+                    Layout.fillWidth: true
+                    text: "0.00000000 to 50.00000000 BTC"
+                    textStyle: Theme.text.amountDescription
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: 10
+                    horizontalAlignment: Text.AlignLeft
+                }
+                RangeSlider {
+                    Layout.fillWidth: true
+                    lowerValue: 0
+                    upperValue: 100
+                    Accessible.name: "Example amount range"
+                }
+            }
+        }
     }
 
     DesignSystemSpecimen {
         objectName: "designSystemAlertPopup"
         Layout.fillWidth: true
         name: "AlertPopup"
+        shows: ["SaveConfirmationPopup"]
 
         DesignSystemState {
             label: "default action"
@@ -139,11 +180,27 @@ DesignSystemSection {
             }
         }
         DesignSystemState {
+            label: "unspaced path, Text.Wrap"
+            NeutralButton {
+                objectName: "designSystemPathAlertButton"
+                text: "Long path"
+                onClicked: pathAlert.open()
+            }
+        }
+        DesignSystemState {
             label: "content field, errorText, disabled action"
             NeutralButton {
                 objectName: "designSystemInputAlertButton"
                 text: "With a field"
                 onClicked: inputAlert.open()
+            }
+        }
+        DesignSystemState {
+            label: "SaveConfirmationPopup, replacing: Cancel, Destructive"
+            NeutralButton {
+                objectName: "designSystemSaveConfirmationButton"
+                text: "Replace file"
+                onClicked: saveConfirmation.open()
             }
         }
 
@@ -201,6 +258,17 @@ DesignSystemSection {
         }
 
         AlertPopup {
+            id: pathAlert
+            objectName: "designSystemPathAlert"
+            parent: Overlay.overlay
+            tone: AlertPopup.Error
+            iconSource: "image://images/error"
+            title: "Unable to open wallet"
+            message: "Could not read /home/example/.bitcoin/regtest/wallets/extremely-long-wallet-directory-name/wallet.dat."
+            messageAlignment: Text.AlignLeft
+        }
+
+        AlertPopup {
             id: inputAlert
             objectName: "designSystemInputAlert"
             parent: Overlay.overlay
@@ -226,6 +294,18 @@ DesignSystemSection {
                 text: "Apply"
                 enabled: inputAlertField.text.indexOf("bitcoin:") === 0
             }
+        }
+
+        SaveConfirmationPopup {
+            id: saveConfirmation
+            objectName: "designSystemSaveConfirmation"
+            parent: Overlay.overlay
+            replacing: true
+            finalPath: "/home/user/Documents/wallet backup.bak"
+            saveTitle: "Save backup?"
+            replaceTitle: "Replace backup?"
+            onApproved: close()
+            onRefused: close()
         }
 
         AlertPopup {

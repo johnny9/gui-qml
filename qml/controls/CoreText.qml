@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
-import QtQuick.Controls 2.15
 
 Text {
     // A Theme.text role: sets the font, its line height and Text.FixedHeight together.
@@ -21,6 +20,9 @@ Text {
     horizontalAlignment: Text.AlignHCenter
     verticalAlignment: Text.AlignVCenter
     wrapMode: wrap ? Text.WordWrap : Text.NoWrap
+    // Text from payment requests, peers and wallets is shown as written.
+    // Markup needs an explicit RichText or StyledText (#906).
+    textFormat: Text.PlainText
 
     Behavior on color {
         enabled: Theme.motion.animated

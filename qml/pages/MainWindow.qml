@@ -4,12 +4,11 @@
 
 import QtQuick 2.15
 import QtQuick.Controls 2.15
-import QtQuick.Layouts 1.15
+import QtQml.Models 2.15
 import org.bitcoincore.qt 1.0
 import "../components"
 import "../controls"
 import "./node"
-import "./wallet"
 
 ApplicationWindow {
     id: appWindow
@@ -18,6 +17,8 @@ ApplicationWindow {
     minimumWidth: SizeClass.windowMinimumWidth
     minimumHeight: 665
     color: Theme.color.background
+    LayoutMirroring.enabled: LocaleFormat.rightToLeft
+    LayoutMirroring.childrenInherit: true
     palette.window: Theme.color.surface1 // Context menu background
     palette.windowText: Theme.color.neutral8 // Menu item text and icons
     palette.dark: Theme.color.menuBorder // Menu border
@@ -46,20 +47,88 @@ ApplicationWindow {
     readonly property bool desktopWalletMode: walletAvailableForUi && appModeDesktopForUi
     readonly property bool waitForPostOnboardingWalletRoute: preInitOnboardingRanForUi && desktopWalletMode
     property bool postOnboardingWalletRouteResolved: false
+    property bool onboardingWalletPending: false
     property bool shutdownInProgress: false
+    // The restore that was still running when the add wallet dialog closed.
+    // Its result shows in a banner until the user acts on it.
+    property WalletLifecycleOperation backgroundRestore: null
+    readonly property WalletLifecycleOperation runningRestore: appWindow.menuWalletController !== null
+        ? appWindow.menuWalletController.creation.restoring : null
+    footer: DesktopRequestsBar {
+        desktopRequests: ApplicationModels.desktopRequestModel
+        visible: !appWindow.shutdownInProgress && desktopRequests !== null
+            && (desktopRequests.pendingCount > 0 || desktopRequests.hasPendingRequest || desktopRequests.error.length > 0)
+        enabled: appWindow.menuNavigationEnabled
+        continuationAvailable: appWindow.desktopWalletMode && appWindow.menuNavigationEnabled
+            && appWindow.menuWalletController !== null && appWindow.menuWalletController.selectedWallet !== null
+            && appWindow.menuWalletController.selectedWallet.available
+        onContinueRequested: appWindow.continueDesktopRequest()
+    }
+    function continueDesktopRequest() {
+        const desktopRequests = ApplicationModels.desktopRequestModel
+        if (!(appWindow.footer as DesktopRequestsBar).continuationAvailable || !desktopRequests) return
+        const shell = appWindow.desktopShell
+        if (shell) shell.continueImportRequested(desktopRequests)
+    }
     readonly property var menuEditTarget: appWindow.editTarget(appWindow.activeFocusItem)
-    readonly property var menuWalletController: appWindow.desktopWalletMode ? walletController : null
+    readonly property var menuWalletController: appWindow.desktopWalletMode ? ApplicationModels.walletController : null
+    readonly property WalletShellPage desktopShell: main.currentItem as WalletShellPage
+    readonly property WalletCreationPlaceholder walletCreationHost: walletCreationModal.item as WalletCreationPlaceholder
+    readonly property NodeShell nodeShell: main.currentItem as NodeShell
+    // Native menus do not participate in Qt Quick's popup pointer grab. The
+    // same bounded UI gate also rejects a delayed direct route.
+    readonly property bool modalNavigationBlocked: (appWindow.walletCreationHost !== null
+            && appWindow.walletCreationHost.modalVisible)
+        || ApplicationModels.nodeModel.runtimeDialogVisible
+        || (appWindow.desktopShell !== null && appWindow.desktopShell.modalNavigationBlocked)
+        || (appWindow.nodeShell !== null && appWindow.nodeShell.modalNavigationBlocked)
+        || (appWindow.menuWalletController !== null
+            && appWindow.menuWalletController.closeTarget !== null
+            && appWindow.menuWalletController.closeTarget.closePrompt !== null)
     readonly property bool menuNavigationEnabled: main.depth === 1
         && (!appWindow.waitForPostOnboardingWalletRoute || appWindow.postOnboardingWalletRouteResolved)
+        && !appWindow.modalNavigationBlocked
+        && !appWindow.shutdownInProgress && !ApplicationModels.nodeModel.fatalException
+    readonly property bool onboardingWalletReady: appWindow.onboardingWalletPending
+        && appWindow.desktopWalletMode && appWindow.menuNavigationEnabled
+        && walletCreationModal.item !== null && ApplicationModels.walletController.noWalletsFound
 
-    function routeToShell(method, argument) {
-        const shell = main.depth === 1 ? main.currentItem : null
-        if (shell && typeof shell[method] === "function") {
-            if (argument === undefined) {
-                shell[method]()
-            } else {
-                shell[method](argument)
+    onDesktopWalletModeChanged: {
+        if (!appWindow.desktopWalletMode) appWindow.onboardingWalletPending = false
+    }
+
+    enum NavigationRoute { RouteCloseWallet, RouteBackup, RouteImportUri, RouteSignMessage,
+        RouteVerifyMessage, RouteImportPsbt, RouteNode, RouteActivity, RouteSend,
+        RouteReceive, RouteConsole, RouteNetworkTraffic, RoutePeers }
+
+    function routeToShell(route: int) {
+        if (!appWindow.menuNavigationEnabled) return
+        const desktop = appWindow.desktopShell
+        if (desktop !== null) {
+            switch (route) {
+            case MainWindow.RouteCloseWallet: desktop.closeWalletRequested(); break
+            case MainWindow.RouteBackup: desktop.backupRequested(); break
+            case MainWindow.RouteImportUri: desktop.uriImportRequested(); break
+            case MainWindow.RouteSignMessage: desktop.signMessageRequested(); break
+            case MainWindow.RouteVerifyMessage: desktop.verifyMessageRequested(); break
+            case MainWindow.RouteImportPsbt: desktop.psbtImportRequested(); break
+            case MainWindow.RouteNode: desktop.nodeRequested(); break
+            case MainWindow.RouteActivity: desktop.activityRequested(); break
+            case MainWindow.RouteSend: desktop.sendRequested(); break
+            case MainWindow.RouteReceive: desktop.receiveRequested(); break
+            case MainWindow.RouteConsole: desktop.consoleRequested(); break
+            case MainWindow.RouteNetworkTraffic: desktop.networkTrafficRequested(); break
+            case MainWindow.RoutePeers: desktop.peersRequested(); break
             }
+            return
+        }
+        const node = appWindow.nodeShell
+        if (node === null) return
+        switch (route) {
+        case MainWindow.RouteNode: node.openNode(); break
+        case MainWindow.RouteConsole: node.openConsole(); break
+        case MainWindow.RouteNetworkTraffic: node.openNetworkTraffic(); break
+        case MainWindow.RoutePeers: node.openPeers(); break
         }
     }
 
@@ -77,28 +146,75 @@ ApplicationWindow {
         return typeof target.undo === "function"
                 || typeof target.redo === "function"
                 || typeof target.copy === "function"
+                || typeof target.copySelection === "function"
                 || typeof target.paste === "function"
             ? target
             : null
     }
 
+    // Views that select across items, like MonospaceOutputView, expose
+    // hasSelection and copySelection() rather than a TextEdit's copy().
+    function canCopyFrom(target) {
+        if (!target) {
+            return false
+        }
+        if (typeof target.copySelection === "function") {
+            return target.hasSelection === true
+        }
+        return typeof target.copy === "function"
+            && !!target.selectedText
+            && target.selectedText.length > 0
+    }
+
     function invokeEditCommand(method) {
         const target = appWindow.editTarget(appWindow.activeFocusItem)
-        if (!target || typeof target[method] !== "function") {
+        if (!target) {
+            return
+        }
+        if (method === "copy" && typeof target.copySelection === "function") {
+            target.copySelection()
+            return
+        }
+        if (typeof target[method] !== "function") {
             return
         }
         target[method]()
     }
 
-    function openSettings(section) {
-        appWindow.routeToShell("openSettings", section)
+    function openSettings(section: string) {
+        if (!appWindow.menuNavigationEnabled) return
+        if (appWindow.desktopShell !== null) appWindow.desktopShell.settingsRequested(section)
+        else if (appWindow.nodeShell !== null) appWindow.nodeShell.openSettings(section)
+    }
+
+    // Quitting stops a running restore, so the user confirms it first.
+    function requestQuit() {
+        if (appWindow.runningRestore === null || appWindow.shutdownInProgress || ApplicationModels.nodeModel.fatalException) {
+            ApplicationModels.nodeModel.requestShutdown()
+            return
+        }
+        // The tray can ask to quit while the window is hidden.
+        if (!appWindow.visible) ApplicationModels.desktopTrayIconController.showMainWindow()
+        if (appWindow.visibility === Window.Minimized) appWindow.showNormal()
+        appWindow.raise()
+        appWindow.requestActivate()
+        quitDuringRestorePopup.open()
     }
 
     function openWalletCreation() {
-        if (!appWindow.menuNavigationEnabled) {
+        if (!appWindow.desktopWalletMode || !appWindow.menuNavigationEnabled) {
             return
         }
+        appWindow.onboardingWalletPending = false
         walletCreationModal.open()
+    }
+
+    // This consumes the exact retained operation result. Popup exit animation
+    // is UI only and cannot turn its completion into a fresh route.
+    function presentCreatedWallet(wallet: QtObject) {
+        if (appWindow.shutdownInProgress || ApplicationModels.nodeModel.fatalException) return
+        const shell = main.depth === 1 ? appWindow.desktopShell : null
+        if (shell !== null) shell.presentWalletRequested(wallet)
     }
 
     function resolvePostOnboardingWalletRoute() {
@@ -108,28 +224,70 @@ ApplicationWindow {
         if (!appWindow.waitForPostOnboardingWalletRoute) {
             return
         }
-        if (!walletController.initialized || !walletListModel.walletDirLoaded) {
+        if (!ApplicationModels.walletController.initialized || !ApplicationModels.walletListModel.walletDirLoaded) {
             return
         }
         appWindow.postOnboardingWalletRouteResolved = true
-        if (walletController.noWalletsFound) {
-            main.currentItem.openNode()
-            Qt.callLater(function() { walletCreationModal.openForOnboarding() })
+        if (ApplicationModels.walletController.noWalletsFound) {
+            appWindow.onboardingWalletPending = true
         }
     }
 
-    AppSettings {
-        id: windowSettings
-        property real windowX
-        property real windowY
-        property real windowWidth
-        property real windowHeight
+    Timer {
+        id: onboardingWalletResolution
+        interval: 0
+        repeat: false
+        onTriggered: appWindow.resolvePostOnboardingWalletRoute()
     }
 
-    onXChanged: if (visibility === Window.Windowed) windowSettings.windowX = x
-    onYChanged: if (visibility === Window.Windowed) windowSettings.windowY = y
-    onWidthChanged: if (visibility === Window.Windowed) windowSettings.windowWidth = width
-    onHeightChanged: if (visibility === Window.Windowed) windowSettings.windowHeight = height
+    Timer {
+        id: onboardingWalletTimer
+        interval: 0
+        repeat: false
+        running: appWindow.onboardingWalletReady
+        onTriggered: {
+            if (!appWindow.onboardingWalletReady) return
+            appWindow.routeToShell(MainWindow.RouteNode)
+            // Navigation can synchronously publish another owned modal or
+            // stopping state. Retain this UI until it is accepted.
+            if (!appWindow.onboardingWalletReady) return
+            appWindow.onboardingWalletPending = false
+            walletCreationModal.openForOnboarding()
+        }
+    }
+
+    property bool preferenceGeometryRestored: false
+    function restorePreferenceGeometry() {
+        if (preferenceGeometryRestored || !windowSettings.ready) return
+        windowSettings.restoreWindow(appWindow)
+        preferenceGeometryRestored = true
+        if (visibility === Window.Windowed) windowSettings.requestGeometry(x, y, width, height)
+    }
+    AppPreferences { id: windowSettings; onChanged: appWindow.restorePreferenceGeometry() }
+    onActiveChanged: if (active) {
+        windowSettings.refresh()
+        ApplicationModels.optionsModel.refreshDisplaySettings()
+        ApplicationModels.desktopWindowBehaviorModel.refreshSettings()
+    }
+    onXChanged: if (visibility === Window.Windowed && preferenceGeometryRestored && windowSettings.ready) windowSettings.requestGeometry(x, y, width, height)
+    onYChanged: if (visibility === Window.Windowed && preferenceGeometryRestored && windowSettings.ready) windowSettings.requestGeometry(x, y, width, height)
+    onWidthChanged: if (visibility === Window.Windowed && preferenceGeometryRestored && windowSettings.ready) windowSettings.requestGeometry(x, y, width, height)
+    onHeightChanged: if (visibility === Window.Windowed && preferenceGeometryRestored && windowSettings.ready) windowSettings.requestGeometry(x, y, width, height)
+    AlertPopup {
+        objectName: "mainWindowPreferencesError"
+        shown: windowSettings.error.length > 0
+        dismissible: false
+        tone: AlertPopup.Error
+        title: qsTr("Unable to load preferences")
+        message: windowSettings.error
+        AlertAction {
+            text: qsTr("Retry preferences")
+            buttonObjectName: "mainWindowPreferencesRetry"
+            closesPopup: false
+            enabled: !windowSettings.pending
+            onTriggered: windowSettings.retry()
+        }
+    }
 
 
     Behavior on color {
@@ -163,44 +321,42 @@ ApplicationWindow {
                 && appWindow.menuWalletController.selectedWallet !== null
             : false
         walletBusy: appWindow.menuWalletController
-            ? appWindow.menuWalletController.walletLoadInProgress
+            ? appWindow.menuWalletController.walletLoadInProgress && appWindow.runningRestore === null
             : false
+        walletRestoring: appWindow.runningRestore !== null
         canUndo: appWindow.menuEditTarget
             && typeof appWindow.menuEditTarget.undo === "function"
             && appWindow.menuEditTarget.canUndo === true
         canRedo: appWindow.menuEditTarget
             && typeof appWindow.menuEditTarget.redo === "function"
             && appWindow.menuEditTarget.canRedo === true
-        canCopy: appWindow.menuEditTarget
-            && typeof appWindow.menuEditTarget.copy === "function"
-            && appWindow.menuEditTarget.selectedText
-            && appWindow.menuEditTarget.selectedText.length > 0
+        canCopy: appWindow.canCopyFrom(appWindow.menuEditTarget)
         canPaste: appWindow.menuEditTarget
             && typeof appWindow.menuEditTarget.paste === "function"
             && appWindow.menuEditTarget.readOnly !== true
             && appWindow.menuEditTarget.enabled !== false
         navigationEnabled: appWindow.menuNavigationEnabled
-        shuttingDown: appWindow.shutdownInProgress || nodeModel.fatalException
-        fatalException: nodeModel.fatalException
+        shuttingDown: appWindow.shutdownInProgress || ApplicationModels.nodeModel.fatalException
+        fatalException: ApplicationModels.nodeModel.fatalException
         isMacOs: Qt.platform.os === "osx"
-        amountsHidden: optionsModel.hideAmounts
+        amountsHidden: ApplicationModels.optionsModel.hideAmounts
 
         onCreateWalletRequested: appWindow.openWalletCreation()
-        onCloseWalletRequested: appWindow.routeToShell("requestCloseWallet")
-        onBackupWalletRequested: appWindow.routeToShell("startWalletBackup")
-        onOpenUriRequested: appWindow.routeToShell("openUriImporter")
-        onSignMessageRequested: appWindow.routeToShell("openSignVerifyMessage", SignVerifyMessage.SignTab)
-        onVerifyMessageRequested: appWindow.routeToShell("openSignVerifyMessage", SignVerifyMessage.VerifyTab)
-        onLoadPsbtRequested: appWindow.routeToShell("openPsbtImporter")
-        onExitRequested: nodeModel.requestShutdown()
+        onCloseWalletRequested: appWindow.routeToShell(MainWindow.RouteCloseWallet)
+        onBackupWalletRequested: appWindow.routeToShell(MainWindow.RouteBackup)
+        onOpenUriRequested: appWindow.routeToShell(MainWindow.RouteImportUri)
+        onSignMessageRequested: appWindow.routeToShell(MainWindow.RouteSignMessage)
+        onVerifyMessageRequested: appWindow.routeToShell(MainWindow.RouteVerifyMessage)
+        onLoadPsbtRequested: appWindow.routeToShell(MainWindow.RouteImportPsbt)
+        onExitRequested: appWindow.requestQuit()
         onSettingsRequested: appWindow.openSettings("display")
         onUndoRequested: appWindow.invokeEditCommand("undo")
         onRedoRequested: appWindow.invokeEditCommand("redo")
         onCopyRequested: appWindow.invokeEditCommand("copy")
         onPasteRequested: appWindow.invokeEditCommand("paste")
-        onToggleDisplayUnitRequested: optionsModel.displayUnit = optionsModel.displayUnit === BitcoinAmount.SAT
+        onToggleDisplayUnitRequested: ApplicationModels.optionsModel.displayUnit = ApplicationModels.optionsModel.displayUnit === BitcoinAmount.SAT
             ? BitcoinAmount.BTC : BitcoinAmount.SAT
-        onToggleHideAmountsRequested: optionsModel.hideAmounts = !optionsModel.hideAmounts
+        onToggleHideAmountsRequested: ApplicationModels.optionsModel.hideAmounts = !ApplicationModels.optionsModel.hideAmounts
         onMinimizeRequested: appWindow.showMinimized()
         onZoomRequested: {
             if (appWindow.visibility === Window.Maximized) {
@@ -209,15 +365,15 @@ ApplicationWindow {
                 appWindow.showMaximized()
             }
         }
-        onMainWindowRequested: desktopTrayIconController.showMainWindow()
-        onNodeRequested: appWindow.routeToShell("openNode")
-        onActivityRequested: appWindow.routeToShell("openActivity")
-        onSendRequested: appWindow.routeToShell("openSend")
-        onReceiveRequested: appWindow.routeToShell("openReceive")
+        onMainWindowRequested: ApplicationModels.desktopTrayIconController.showMainWindow()
+        onNodeRequested: appWindow.routeToShell(MainWindow.RouteNode)
+        onActivityRequested: appWindow.routeToShell(MainWindow.RouteActivity)
+        onSendRequested: appWindow.routeToShell(MainWindow.RouteSend)
+        onReceiveRequested: appWindow.routeToShell(MainWindow.RouteReceive)
         onInformationRequested: appWindow.openNodeInformation()
-        onConsoleRequested: appWindow.routeToShell("openConsole")
-        onNetworkTrafficRequested: appWindow.routeToShell("openNetworkTraffic")
-        onPeersRequested: appWindow.routeToShell("openPeers")
+        onConsoleRequested: appWindow.routeToShell(MainWindow.RouteConsole)
+        onNetworkTrafficRequested: appWindow.routeToShell(MainWindow.RouteNetworkTraffic)
+        onPeersRequested: appWindow.routeToShell(MainWindow.RoutePeers)
         onRpcDocumentationRequested: rpcDocumentationLinkPopup.openLink("https://bitcoincore.org/en/doc/")
         onAboutRequested: appWindow.openSettings("about")
     }
@@ -231,10 +387,10 @@ ApplicationWindow {
 
     onClosing: (close) => {
         close.accepted = false
-        if (!nodeModel.fatalException && desktopWindowBehaviorModel.shouldMinimizeWindowOnClose()) {
+        if (!ApplicationModels.nodeModel.fatalException && ApplicationModels.desktopWindowBehaviorModel.shouldMinimizeWindowOnClose()) {
             showMinimized()
         } else {
-            nodeModel.requestShutdown()
+            appWindow.requestQuit()
         }
     }
 
@@ -248,28 +404,25 @@ ApplicationWindow {
         // assign that breaks the size binding doesn't re-trigger them), so without
         // this the initial size is never saved (windowWidth/Height stay 0).
         if (visibility === Window.Windowed) {
-            windowSettings.windowX = x
-            windowSettings.windowY = y
-            windowSettings.windowWidth = width
-            windowSettings.windowHeight = height
+            if (windowSettings.ready) windowSettings.requestGeometry(x, y, width, height)
         }
 
         if (visibility === Window.Minimized &&
                 prev !== Window.Hidden &&
-                desktopWindowBehaviorModel.shouldHideToTrayOnMinimize()) {
-            desktopTrayIconController.hideMainWindow()
+                ApplicationModels.desktopWindowBehaviorModel.shouldHideToTrayOnMinimize()) {
+            ApplicationModels.desktopTrayIconController.hideMainWindow()
         }
     }
 
     Connections {
-        target: desktopWindowBehaviorModel
+        target: ApplicationModels.desktopWindowBehaviorModel
         function onShowTrayIconChanged(show) {
-            desktopTrayIconController.visible = AppMode.isDesktop && show
+            ApplicationModels.desktopTrayIconController.visible = AppMode.isDesktop && show
         }
     }
 
     Binding {
-        target: desktopTrayIconController
+        target: ApplicationModels.desktopTrayIconController
         property: "windowVisible"
         value: appWindow.visible &&
                appWindow.visibility !== Window.Hidden &&
@@ -277,50 +430,64 @@ ApplicationWindow {
     }
 
     Connections {
-        target: desktopTrayIconController
+        target: ApplicationModels.desktopTrayIconController
         function onShowRequested() {
-            desktopTrayIconController.showMainWindow()
+            ApplicationModels.desktopTrayIconController.showMainWindow()
         }
         function onHideRequested() {
-            desktopTrayIconController.hideMainWindow()
+            ApplicationModels.desktopTrayIconController.hideMainWindow()
         }
         function onQuitRequested() {
-            nodeModel.requestShutdown()
+            appWindow.requestQuit()
         }
     }
 
     PageStack {
         id: main
         objectName: "mainPageStack"
-        enabled: !appWindow.shutdownInProgress && !nodeModel.fatalException
-        initialItem: appWindow.desktopWalletMode ? desktopWallets : node
+        enabled: !appWindow.shutdownInProgress && !ApplicationModels.nodeModel.fatalException
+        visible: !appWindow.shutdownInProgress
+        initialItem: appWindow.desktopWalletMode ? "qrc:/qml/pages/wallet/DesktopWallets.qml" : nodeShellComponent
         anchors.fill: parent
         focus: true
         Keys.onReleased: (event) => {
             if (event.key == Qt.Key_Back) {
-                nodeModel.requestShutdown()
+                appWindow.requestQuit()
                 event.accepted = true
             }
         }
     }
 
     Connections {
-        target: nodeModel
+        target: ApplicationModels.nodeModel
         function onFatalExceptionChanged() {
-            if (!nodeModel.fatalException) return
+            if (!ApplicationModels.nodeModel.fatalException) return
+            appWindow.onboardingWalletPending = false
             appWindow.showNormal()
             appWindow.raise()
             appWindow.requestActivate()
         }
         function onRequestedShutdown() {
+            appWindow.onboardingWalletPending = false
             appWindow.shutdownInProgress = true
-            main.clear()
-            main.push(shutdown)
+            // The Saving page is the only shutdown notice; a quit from the tray,
+            // the Dock or a signal can arrive with the window hidden or
+            // minimized, so bring it into view (#1126).
+            if (!appWindow.visible && ApplicationModels.desktopTrayIconController) {
+                ApplicationModels.desktopTrayIconController.showMainWindow()
+            }
+            if (!appWindow.visible || appWindow.visibility === Window.Minimized) appWindow.showNormal()
+            appWindow.raise()
         }
     }
 
-    NodeRuntimeDialog {
-        parent: Overlay.overlay
+    Instantiator {
+        model: ApplicationModels.nodeModel.runtimePrompts
+        delegate: NodeRuntimeDialog {
+            required property RuntimePromptModel modelData
+            prompt: modelData
+            parent: appWindow.Overlay.overlay
+        }
     }
 
     NodeFatalErrorPopup {
@@ -354,43 +521,173 @@ ApplicationWindow {
     }
 
     Connections {
-        target: appWindow.desktopWalletMode ? walletController : null
+        target: appWindow.desktopWalletMode ? ApplicationModels.walletController : null
         function onInitializedChanged() {
             appWindow.resolvePostOnboardingWalletRoute()
         }
         function onNoWalletsFoundChanged() {
+            if (!ApplicationModels.walletController.noWalletsFound) appWindow.onboardingWalletPending = false
             appWindow.resolvePostOnboardingWalletRoute()
         }
     }
 
     Connections {
-        target: appWindow.desktopWalletMode ? walletListModel : null
+        target: appWindow.desktopWalletMode ? ApplicationModels.walletListModel : null
         function onWalletDirLoadedChanged() {
             appWindow.resolvePostOnboardingWalletRoute()
         }
     }
 
-    Component {
-        id: desktopWallets
-        DesktopWallets {
-            objectName: "desktopWalletsPage"
-            onAddWallet: {
-                walletCreationModal.open()
-            }
+    Connections {
+        target: appWindow.desktopWalletMode && !appWindow.shutdownInProgress && main.depth === 1
+            ? main.currentItem : null
+        function onAddWallet() { appWindow.openWalletCreation() }
+    }
+
+    // An inspected payment request is reviewed before it fills in Send (#934).
+    Loader {
+        id: paymentRequestReview
+        active: appWindow.desktopWalletMode
+        source: active ? "../components/PaymentRequestReviewHost.qml" : ""
+    }
+    Binding {
+        target: paymentRequestReview.item
+        property: "canApply"
+        value: (appWindow.footer as DesktopRequestsBar).continuationAvailable
+        when: paymentRequestReview.item !== null
+    }
+    Binding {
+        target: paymentRequestReview.item
+        property: "blocked"
+        value: appWindow.shutdownInProgress || appWindow.modalNavigationBlocked
+        when: paymentRequestReview.item !== null
+    }
+    Connections {
+        target: paymentRequestReview.item
+        ignoreUnknownSignals: true
+        function onApplyRequested() { appWindow.continueDesktopRequest() }
+    }
+
+    Loader {
+        id: walletCreationModal
+        active: appWindow.desktopWalletMode
+        source: active ? "../components/WalletCreationHost.qml" : ""
+        function open() { if (item) (item as WalletCreationPlaceholder).openRequested() }
+        function openForOnboarding() { if (item) (item as WalletCreationPlaceholder).onboardingOpenRequested() }
+        function openForRestore(operation: WalletLifecycleOperation) { if (item) (item as WalletCreationPlaceholder).restoreOpenRequested(operation) }
+    }
+
+    Connections {
+        target: appWindow.walletCreationHost
+        function onModalVisibleChanged() {
+            appWindow.backgroundRestore = appWindow.walletCreationHost.modalVisible ? null : appWindow.runningRestore
         }
     }
 
-    WalletCreationModal {
-        id: walletCreationModal
+    AlertPopup {
+        id: quitDuringRestorePopup
+        objectName: "quitDuringImportPopup"
         parent: Overlay.overlay
-        onFinished: function(openActivity, wallet) {
-            if (openActivity) appWindow.routeToShell("openWallet", wallet)
+        //: Title of the confirmation shown when quitting while a wallet file is imported.
+        title: qsTr("Quit while importing?")
+        //: Message of the confirmation shown when quitting while a wallet file is imported.
+        //: %1 is the name of the wallet being imported.
+        message: qsTr("\"%1\" is still being imported. Quitting stops the import, and the wallet will not be available until it is imported again.")
+            .arg(appWindow.runningRestore !== null ? appWindow.runningRestore.targetWalletId : "")
+        messageObjectName: "quitDuringImportMessage"
+        // A finished import has nothing left to stop.
+        Connections {
+            target: appWindow
+            function onRunningRestoreChanged() { if (appWindow.runningRestore === null) quitDuringRestorePopup.close() }
+            function onShutdownInProgressChanged() { quitDuringRestorePopup.close() }
+        }
+        AlertAction {
+            //: Button in the quit confirmation that keeps the app running so the wallet import can finish.
+            text: qsTr("Keep importing")
+            role: AlertAction.Cancel
+            buttonObjectName: "quitDuringImportCancelButton"
+        }
+        AlertAction {
+            //: Button in the quit confirmation that quits the app and stops the wallet import.
+            text: qsTr("Quit")
+            role: AlertAction.Destructive
+            buttonObjectName: "quitDuringImportConfirmButton"
+            onTriggered: ApplicationModels.nodeModel.requestShutdown()
+        }
+    }
+
+    ToastBanner {
+        id: restoreFailedBanner
+        objectName: "walletImportFailedToast"
+        readonly property WalletLifecycleOperation restore: appWindow.backgroundRestore
+        readonly property string walletName: restore !== null ? restore.targetWalletId : ""
+        shown: restore !== null && restore.terminal && restore.phase !== WalletLifecycleOperation.Succeeded
+            && restore.phase !== WalletLifecycleOperation.Cancelled && !appWindow.shutdownInProgress
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 24
+        width: Math.min(480, parent.width - 32)
+        tone: ToastBanner.Error
+        text: walletName.length > 0
+            //: Banner shown when a wallet import running in the background fails. %1 is the name of the wallet.
+            ? qsTr("Wallet \"%1\" could not be imported.").arg(walletName)
+            //: Banner shown when a wallet import running in the background fails and the wallet name is unknown.
+            : qsTr("The wallet could not be imported.")
+        textObjectName: "walletImportFailedToastText"
+        //: Action in the failed import banner. It opens the page that explains why the import failed.
+        actionText: qsTr("Details")
+        actionEnabled: appWindow.menuNavigationEnabled
+        showsCloseButton: true
+        onActionTriggered: walletCreationModal.openForRestore(restore)
+        onDismissed: appWindow.backgroundRestore = null
+    }
+
+    ToastBanner {
+        id: restoreSucceededBanner
+        objectName: "walletImportSucceededToast"
+        readonly property WalletLifecycleOperation restore: appWindow.backgroundRestore
+        readonly property WalletModel wallet: restore !== null ? restore.resultWallet : null
+        shown: restore !== null && restore.phase === WalletLifecycleOperation.Succeeded && restore.canOpenResult
+            && wallet !== null && !appWindow.shutdownInProgress
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 24
+        width: Math.min(480, parent.width - 32)
+        tone: ToastBanner.Success
+        //: Banner shown when a wallet import running in the background finishes. %1 is the name of the wallet.
+        text: qsTr("Wallet \"%1\" was imported.").arg(wallet !== null ? wallet.displayName : "")
+        textObjectName: "walletImportSucceededToastText"
+        //: Action in the finished import banner. It switches to the imported wallet.
+        actionText: qsTr("Open")
+        actionEnabled: appWindow.menuNavigationEnabled
+        showsCloseButton: true
+        onActionTriggered: {
+            const wallet = restoreSucceededBanner.wallet
+            appWindow.backgroundRestore = null
+            appWindow.presentCreatedWallet(wallet)
+        }
+        onDismissed: appWindow.backgroundRestore = null
+    }
+
+    Connections {
+        target: walletCreationModal.item
+        function onFinished(openActivity, wallet) {
+            if (openActivity) appWindow.presentCreatedWallet(wallet)
         }
     }
 
     Component {
         id: shutdown
         Shutdown {}
+    }
+
+    // Keep page/delegate contexts alive until the scene is torn down after
+    // workers drain. Clearing a live Activity ListView during shutdown can
+    // invalidate Qt's pending section/delegate changes (upstream #1116).
+    Loader {
+        anchors.fill: parent
+        active: appWindow.shutdownInProgress
+        sourceComponent: shutdown
     }
 
     Component.onCompleted: {
@@ -400,94 +697,30 @@ ApplicationWindow {
         // no resize of an already-laid-out scene (which crashes Qt 6.4 Quick
         // Layouts). Position is restored imperatively; moving a window does not
         // relayout its contents.
-        if (windowSettings.windowWidth > 0) {
-            width = windowSettings.windowWidth
-        }
-        if (windowSettings.windowHeight > 0) {
-            height = windowSettings.windowHeight
-        }
-        if (windowSettings.windowWidth > 0 && windowSettings.windowHeight > 0) {
-            x = windowSettings.windowX
-            y = windowSettings.windowY
-        }
+        restorePreferenceGeometry()
         visible = true
         if (appWindow.desktopWalletMode) {
-            nodeModel.startNodeInitializionThread()
+            ApplicationModels.nodeModel.startNodeInitializionThread()
             if (appWindow.waitForPostOnboardingWalletRoute) {
-                Qt.callLater(appWindow.resolvePostOnboardingWalletRoute)
+                onboardingWalletResolution.restart()
             }
         }
     }
 
     Component {
-        id: node
-        PageStack {
-            id: nodeStack
-            vertical: true
-            initialItem: node
-
-            function resetToRoot() {
-                peerTableModel.stopAutoRefresh()
-                if (nodeStack.depth > 1) {
-                    nodeStack.pop(null, StackView.Immediate)
-                }
+        id: nodeShellComponent
+        NodeShell {
+            id: nodeShellItem
+            navigationAllowed: appWindow.nodeShell === nodeShellItem && appWindow.menuNavigationEnabled
+            stopping: appWindow.shutdownInProgress || ApplicationModels.nodeModel.fatalException
+            settingsComponent: SettingsView {
+                wallet: typeof walletController !== "undefined" && ApplicationModels.walletController.isWalletLoaded
+                    ? ApplicationModels.walletController.selectedWallet : null
+                activeWalletName: wallet ? wallet.name : ""
+                onDoneClicked: nodeShellItem.closeSettings()
             }
-
-            function openSettings(section) {
-                nodeStack.resetToRoot()
-                const page = nodeStack.push(settingsPage, {}, StackView.Immediate)
-                if (section && page) {
-                    page.selectSection(section)
-                }
-            }
-
-            function openNode() {
-                nodeStack.resetToRoot()
-            }
-
-            function openPeers() {
-                nodeStack.resetToRoot()
-                peerTableModel.startAutoRefresh()
-                nodeStack.push(peersPage, {}, StackView.Immediate)
-            }
-
-            function openConsole() {
-                nodeStack.openSettings("rpc-console")
-            }
-
-            function openNetworkTraffic() {
-                nodeStack.openSettings("network-traffic")
-            }
-            Component {
-                id: node
-                NodeRunner {
-                    onSettingsClicked: {
-                        nodeStack.push(settingsPage)
-                    }
-                    onPeersClicked: {
-                        peerTableModel.startAutoRefresh()
-                        nodeStack.push(peersPage)
-                    }
-                }
-            }
-            Component {
-                id: settingsPage
-                SettingsView {
-                    wallet: typeof walletController !== "undefined" && walletController.isWalletLoaded
-                        ? walletController.selectedWallet : null
-                    activeWalletName: wallet ? wallet.name : ""
-                    onDoneClicked: nodeStack.pop()
-                }
-            }
-            Component {
-                id: peersPage
-                PeersView {
-                    onBack: {
-                        nodeStack.pop()
-                        peerTableModel.stopAutoRefresh()
-                    }
-                }
-            }
+            onSettingsRequested: (section) => appWindow.openSettings(section)
+            onPeersRequested: appWindow.routeToShell(MainWindow.RoutePeers)
         }
     }
 }

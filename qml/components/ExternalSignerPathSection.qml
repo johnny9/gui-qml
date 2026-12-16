@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
-import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import org.bitcoincore.qt 1.0
 
@@ -12,6 +11,7 @@ import "../controls"
 // The signer path and what checking it found. Whether the signer command
 // responds and whether a device was found are separate results: a working
 // HWI with no device connected needs a different fix than a broken path.
+// Checks run only when asked: the check button or Return in the field.
 FormSection {
     id: root
 
@@ -19,21 +19,38 @@ FormSection {
     property string namePrefix: "externalSigner"
     //: Title of the file dialog for choosing the external signer executable, such as HWI.
     property string pathDialogTitle: qsTr("Select signer executable")
+    property SignerDiscoveryModel discovery: ApplicationModels.signers
+    // The path shown and its edit state, driven by discovery unless overridden.
+    property string pathText: discovery ? discovery.editedPath : ""
+    property bool editable: discovery !== null && discovery.configurationKnown && discovery.editable && !discovery.saving
+    property bool edited: discovery !== null && discovery.editedPath !== discovery.effectivePath
+    property bool saving: discovery !== null && discovery.saving
+    property string pathError: discovery ? discovery.editError.message : ""
+    property string infoText: ""
+    // Edited input that is still being validated; checking waits for it.
+    property bool inputPending: false
+    signal pathEdited(string text)
+    signal checkRequested()
+    signal clearRequested()
 
     // The field and Browse share one height, which grows with larger text
     // so neither label outgrows its control.
     readonly property int controlHeight: Math.round(Theme.size.control * Math.max(1, Theme.textScale))
-    readonly property var signerStatus: (optionsModel.coreSettingStatuses || ({})).signer || ({})
-    // The path and the check results live in externalSignerModel, shared by
-    // every page that shows them; the section binds to it and forwards input.
-    readonly property bool editable: externalSignerModel.canEdit
-    readonly property bool canCheck: externalSignerModel.canCheck
-    readonly property string pathText: externalSignerModel.draftPath
-    readonly property string pathError: externalSignerModel.pathError
-    readonly property bool checking: externalSignerModel.checking
-    readonly property int status: externalSignerModel.status
-    readonly property bool commandResponding: externalSignerModel.commandResponding
-    readonly property bool deviceReady: externalSignerModel.deviceReady
+    // A result describes the path it ran with: an edited path has none yet.
+    readonly property int status: discovery === null ? SignerDiscoveryModel.NotSet
+        : saving || discovery.pending ? SignerDiscoveryModel.Checking
+        : edited ? SignerDiscoveryModel.NotChecked : discovery.status
+    readonly property bool checking: status === SignerDiscoveryModel.Checking
+    readonly property bool commandResponding: status === SignerDiscoveryModel.NoDevice || status === SignerDiscoveryModel.DeviceNotReady
+        || status === SignerDiscoveryModel.MultipleDevices || status === SignerDiscoveryModel.Ready
+    readonly property bool deviceReady: status === SignerDiscoveryModel.Ready
+    // A path set on the command line can't be saved, but can still be checked.
+    readonly property bool canCheck: discovery !== null && !checking && !inputPending && pathError.length === 0
+        && pathText.trim().length > 0 && (edited ? editable : discovery.canRefresh)
+    readonly property bool canClear: discovery !== null && !checking && !inputPending && editable
+        && (discovery.effectivePath.length > 0 || pathText.trim().length > 0)
+    readonly property string resultText: discovery && (status === SignerDiscoveryModel.NotResponding
+        || status === SignerDiscoveryModel.DeviceNotReady || status === SignerDiscoveryModel.MultipleDevices) ? discovery.error.message : ""
 
     // The status icons' images pad their shapes differently: the cross fills
     // its image, the check and the alert leave a wide margin. Each gets the
@@ -45,10 +62,12 @@ FormSection {
         return root.statusIconSize
     }
 
-    // Checks only run when asked for. The model saves an edited path first,
-    // then runs the signer command off the GUI thread.
     function check() {
-        externalSignerModel.check()
+        if (root.canCheck) root.checkRequested()
+    }
+
+    function clear() {
+        if (root.canClear) root.clearRequested()
     }
 
     // A long path scrolls to its end after editing; show where it starts
@@ -57,27 +76,12 @@ FormSection {
         if (!pathInput.field.activeFocus) pathInput.field.cursorPosition = 0
     }
 
-    function choosePath() {
-        pathDialog.currentFolder = optionsModel.externalSignerPathFolder(externalSignerModel.draftPath)
-        pathDialog.open()
-    }
-
     Component.onCompleted: root.showPathStart()
+    onPathTextChanged: root.showPathStart()
 
     Connections {
         target: pathInput.field
         function onActiveFocusChanged() { root.showPathStart() }
-    }
-
-    // The path can change from elsewhere: another page, Browse, or the saved
-    // path loading. Typing into the field replaces its binding, so follow
-    // the model's change signal.
-    Connections {
-        target: externalSignerModel
-        function onDraftPathChanged() {
-            if (pathInput.text !== externalSignerModel.draftPath) pathInput.text = externalSignerModel.draftPath
-            root.showPathStart()
-        }
     }
 
     AppFileDialog {
@@ -85,10 +89,16 @@ FormSection {
         objectName: root.namePrefix + "PathDialog"
         title: root.pathDialogTitle
         fileMode: AppFileDialog.OpenFile
+        // Browse opens where the last chosen signer is.
+        property url lastFolder
+        currentFolder: lastFolder
         onAccepted: {
-            if (selectedFile.toString().length === 0) return
-            // A local path, not a file URL. Checking it is a separate step.
-            externalSignerModel.draftPath = walletController.normalizeWalletPath(selectedFile.toString())
+            if (selectedFile.toString().length === 0 || !root.discovery) return
+            lastFolder = ApplicationModels.walletController.names.folderUrlOfFile(selectedFile)
+            // The discovery turns the chosen file into its local path. Choosing
+            // fills in the path; checking it is a separate step.
+            root.discovery.editPath(selectedFile.toString())
+            root.pathEdited(root.discovery.editedPath)
         }
     }
 
@@ -99,8 +109,7 @@ FormSection {
         // stays as it is until the result is in.
         enabled: root.editable && !root.checking
         bodySpacing: 0
-        // Browse sits beside the field it fills, at the same height. A plain
-        // row never reflows, so narrowing the page only narrows the field.
+        // Browse sits beside the field it fills, at the same height.
         bodyItem: RowLayout {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
@@ -117,7 +126,8 @@ FormSection {
                 fieldHeight: root.controlHeight
                 fieldBackgroundColor: Theme.color.surface(root.surfaceLevel + 2)
                 fieldTextStyle: Theme.text.monoDescription
-                text: externalSignerModel.draftPath
+                text: root.pathText
+                maximumLength: 32769
                 // An example path, not an instruction: the section title names the field.
                 placeholderText: Qt.platform.os === "windows"
                     //: Example path shown in the empty signer executable field on Windows. Keep it a file path.
@@ -128,8 +138,8 @@ FormSection {
                         //: Example path shown in the empty signer executable field on Linux. Keep it a file path.
                         : qsTr("/home/you/Downloads/hwi")
                 errorText: root.pathError
-                supportingText: root.signerStatus.infoText || ""
-                onTextChanged: externalSignerModel.draftPath = text
+                supportingText: root.infoText
+                onTextEdited: function(text) { root.pathEdited(text) }
                 onAccepted: root.check()
             }
 
@@ -141,7 +151,7 @@ FormSection {
                 //: Opens a file dialog to choose the external signer executable.
                 text: qsTr("Browse…")
                 enabled: root.editable
-                onClicked: root.choosePath()
+                onClicked: pathDialog.open()
             }
         }
     }
@@ -155,22 +165,22 @@ FormSection {
         value: {
             switch (root.status) {
             //: Signer command status: no signer path is configured.
-            case ExternalSignerModel.NotSet: return qsTr("Not set")
+            case SignerDiscoveryModel.NotSet: return qsTr("Not set")
             //: Signer command status while the signer command and the device are being checked.
-            case ExternalSignerModel.Checking: return qsTr("Checking…")
-            //: Signer command status: the path was edited and has not been checked yet.
-            case ExternalSignerModel.NotChecked: return qsTr("Not checked")
+            case SignerDiscoveryModel.Checking: return qsTr("Checking…")
+            //: Signer command status: the path was edited, or has not been checked yet.
+            case SignerDiscoveryModel.NotChecked: return qsTr("Not checked")
             //: Signer command status: the command could not run or did not return a list of devices.
-            case ExternalSignerModel.NotResponding: return qsTr("Not responding")
+            case SignerDiscoveryModel.NotResponding: return qsTr("Not responding")
             //: Signer command status: the command ran and returned a list of devices.
             default: return qsTr("Responding")
             }
         }
         valueIconSource: root.commandResponding ? "image://images/check"
-            : root.status === ExternalSignerModel.NotResponding ? "image://images/cross-circle-filled" : ""
+            : root.status === SignerDiscoveryModel.NotResponding ? "image://images/cross-circle-filled" : ""
         valueIconSize: root.statusIconBox(valueIconSource.toString())
         valueIconColor: root.commandResponding ? Theme.color.successText : Theme.color.dangerText
-        errorText: root.status === ExternalSignerModel.NotResponding ? externalSignerModel.error : ""
+        errorText: root.status === SignerDiscoveryModel.NotResponding ? root.resultText : ""
     }
 
     ValueRow {
@@ -183,15 +193,15 @@ FormSection {
         title: qsTr("Device")
         value: {
             switch (root.status) {
-            case ExternalSignerModel.Ready:
-                return externalSignerModel.deviceName.length > 0
-                    ? externalSignerModel.deviceName
+            case SignerDiscoveryModel.Ready:
+                return root.discovery.uniqueSignerName.length > 0
+                    ? root.discovery.uniqueSignerName
                     //: Device status: one device was found, but it did not report a name.
                     : qsTr("Found")
             //: Device status: more than one hardware device is connected; only one can be used.
-            case ExternalSignerModel.MultipleDevices: return qsTr("More than one")
+            case SignerDiscoveryModel.MultipleDevices: return qsTr("More than one")
             //: Device status: a device was found but cannot be used yet, for example because it is locked.
-            case ExternalSignerModel.DeviceNotReady: return qsTr("Not ready")
+            case SignerDiscoveryModel.DeviceNotReady: return qsTr("Not ready")
             //: Device status: the signer command works but found no device.
             default: return qsTr("None found")
             }
@@ -203,7 +213,7 @@ FormSection {
         valueIconColor: root.deviceReady ? Theme.color.successText : Theme.color.warningIcon
         supportingText: {
             if (root.deviceReady) return ""
-            if (externalSignerModel.error.length > 0) return externalSignerModel.error
+            if (root.resultText.length > 0) return root.resultText
             //: Shown when the external signer command works but no hardware device was found.
             return qsTr("Connect and unlock your device, then check again.")
         }

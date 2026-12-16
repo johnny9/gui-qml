@@ -21,7 +21,7 @@ OnboardingView {
     heading: qsTr("Verify and store blocks")
     subheading: qsTr("Your node downloads and verifies blocks in order, then stores " +
         "the data it needs on this device. " +
-        "Later, you can choose to keep the full history or prune to save disk space.")
+        "Later, you can choose to keep the full history or discard older blocks (pruning) to save disk space.")
     imageView: motionSpace
     primaryButtonText: qsTr("Next")
     primaryButtonObjectName: "onboardingBlockchainButton"
@@ -52,6 +52,7 @@ OnboardingView {
                     Repeater {
                         model: 10
                         Rectangle {
+                            required property int index
                             width: 14
                             height: 14
                             radius: 2

@@ -13,7 +13,7 @@ OnboardingView {
     objectName: "onboardingConnection"
     signal back()
     signal next()
-    property var settingsModel: optionsModel
+    required property var settingsModel
 
     surfaceLevel: 0
     backButtonInFooter: true
@@ -21,13 +21,16 @@ OnboardingView {
     autoNavigateBack: false
     maximumContentWidth: 640
     childTopMargin: 24
-    heading: qsTr("Starting initial download")
+    heading: qsTr("Connect to the network")
     subheading: qsTr("The application will connect to the Bitcoin network and start downloading and verifying transactions. This may take several hours, or even days, based on your connection.")
     imageSource: Theme.image.storage
     imageSize: 200
     primaryButtonText: qsTr("Start")
     primaryButtonObjectName: "onboardingConnectionButton"
     onBackClicked: root.back()
+    // Pre-init setup can only finish once its model accepts the commit;
+    // otherwise a click would be dropped silently.
+    primaryButtonEnabled: root.settingsModel.canFinish !== false
     onPrimaryClicked: root.next()
 
     childView: RowLayout {

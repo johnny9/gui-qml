@@ -35,7 +35,7 @@ Item {
     readonly property bool compact: width < 560
     readonly property bool hasChildren: actions.length > 1
     readonly property bool showChildren: hasChildren && !isCompact
-    // Group headings are presentation only; they never become a stored note
+    // Group headings are UI only; they never become a stored note
     // or the label passed to transaction details.
     readonly property string displayLabel: {
         if (label.trim().length > 0) return label
@@ -54,7 +54,7 @@ Item {
     readonly property real rowPadding: compact ? 12 : 20
     readonly property real rowGap: compact ? 12 : 16
     readonly property real amountWidth: compact ? 0 : Math.min(210, width * 0.32)
-    readonly property color amountColor: isInactive ? Theme.color.neutral6
+    readonly property color amountColor: isInactive ? Theme.color.neutral7
         : isPendingRequest ? Theme.color.neutral7
         : netAmountSat > 0 ? Theme.color.txIncoming : Theme.color.neutral9
     readonly property string metadata: {
@@ -64,7 +64,8 @@ Item {
         } else if (isInactive) {
             parts.push(replacedByTxid.length > 0 ? qsTr("Replaced")
                 : status === Transaction.Abandoned ? qsTr("Cancelled")
-                : status === Transaction.Conflicted ? qsTr("Conflicted") : qsTr("Not accepted"))
+                : status === Transaction.Conflicted ? qsTr("Conflicted")
+                : status === Transaction.NotAccepted ? qsTr("Not accepted") : qsTr("Not in mempool"))
         } else if (!statusKnown) {
             parts.push(qsTr("Updating status…"))
         } else {
@@ -116,7 +117,7 @@ Item {
         focusPolicy: Qt.StrongFocus
         Accessible.role: Accessible.ListItem
         Accessible.name: root.hasLabel ? root.displayLabel : root.address || qsTr("Transaction")
-        Accessible.description: [!root.hasAmount ? "" : optionsModel.hideAmounts ? qsTr("Hidden amount") : root.amount, root.address, root.metadata,
+        Accessible.description: [!root.hasAmount ? "" : ApplicationModels.optionsModel.hideAmounts ? qsTr("Hidden amount") : root.amount, root.address, root.metadata,
             root.hasChildren ? qsTr("%1 actions").arg(root.actions.length) : ""].filter(function(value) { return value.length > 0 }).join(". ")
         onClicked: root.activated(root.txid, root.requestId, root.isPendingRequest)
         HoverHandler {
@@ -166,10 +167,11 @@ Item {
                     CoreText {
                         id: parentLabel
                         objectName: "activityRowLabel"
+                        anchors.left: parent.left
                         width: Math.min(implicitWidth, Math.max(0, parent.width - (requestBadge.visible ? 26 : 0)))
                         text: root.displayLabel
                         textStyle: Theme.text.subheading
-                        color: root.isInactive ? Theme.color.neutral6 : Theme.color.neutral9
+                        color: root.isInactive ? Theme.color.neutral7 : Theme.color.neutral9
                         horizontalAlignment: Text.AlignLeft
                         wrap: false
                         elide: Text.ElideRight
@@ -181,7 +183,8 @@ Item {
                         visible: root.hasPaymentRequest && !root.isPendingRequest
                         inactive: root.isInactive || !root.statusKnown
                         surfaceColor: rowSurface.color
-                        x: (root.hasLabel ? parentLabel.width : addressText.width) + 8
+                        readonly property real leadingWidth: (root.hasLabel ? parentLabel.width : addressText.width) + 8
+                        x: LayoutMirroring.enabled ? parent.width - leadingWidth - width : leadingWidth
                         anchors.verticalCenter: parent.verticalCenter
                     }
                 }
@@ -193,11 +196,12 @@ Item {
                     ActivityAddress {
                         id: addressText
                         objectName: "activityRowAddress"
+                        anchors.left: parent.left
                         width: Math.min(displayWidth, Math.max(0, parent.width - (!root.hasLabel && requestBadge.visible ? 26 : 0)))
                         address: root.address
                         compact: root.compact
-                        primaryColor: root.isInactive ? Theme.color.neutral6 : Theme.color.neutral9
-                        secondaryColor: root.isInactive ? Theme.color.neutral6 : Theme.color.neutral7
+                        primaryColor: root.isInactive ? Theme.color.neutral7 : Theme.color.neutral9
+                        secondaryColor: Theme.color.neutral7
                     }
                 }
                 CoreText {
@@ -252,7 +256,7 @@ Item {
                 readonly property string actionLabel: modelData.label.trim().length > 0 ? modelData.label : ""
                 Accessible.role: Accessible.ListItem
                 Accessible.name: actionLabel || modelData.address || qsTr("Wallet contribution")
-                Accessible.description: modelData.address + ". " + (optionsModel.hideAmounts ? qsTr("Hidden amount") : modelData.amount)
+                Accessible.description: modelData.address + ". " + (ApplicationModels.optionsModel.hideAmounts ? qsTr("Hidden amount") : modelData.amount)
                 RowLayout {
                     id: childLayout
                     anchors.left: parent.left
@@ -274,7 +278,8 @@ Item {
                             rotation: internal ? -90 : 0
                             size: 24
                             // Offset the asset's transparent padding to align the glyph with the child inset.
-                            x: incoming || internal ? -7 : -6.23
+                            readonly property real glyphOffset: incoming || internal ? -7 : -6.23
+                            x: mirrored ? parent.width - width - glyphOffset : glyphOffset
                             anchors.verticalCenter: parent.verticalCenter
                         }
                     }
@@ -290,10 +295,11 @@ Item {
                             CoreText {
                                 id: childLabel
                                 objectName: "activityActionLabel"
+                                anchors.left: parent.left
                                 width: Math.min(implicitWidth, Math.max(0, parent.width - (childBadge.visible ? 26 : 0)))
                                 text: childRow.actionLabel
                                 textStyle: Theme.text.caption
-                                color: root.isInactive ? Theme.color.neutral6 : Theme.color.neutral9
+                                color: root.isInactive ? Theme.color.neutral7 : Theme.color.neutral9
                                 horizontalAlignment: Text.AlignLeft
                                 wrap: false
                                 elide: Text.ElideRight
@@ -305,7 +311,8 @@ Item {
                                 visible: childRow.modelData.hasPaymentRequest
                                 inactive: root.isInactive || !root.statusKnown
                                 surfaceColor: rowSurface.color
-                                x: (childRow.actionLabel.length > 0 ? childLabel.width : childAddressText.width) + 8
+                                readonly property real leadingWidth: (childRow.actionLabel.length > 0 ? childLabel.width : childAddressText.width) + 8
+                                x: LayoutMirroring.enabled ? parent.width - leadingWidth - width : leadingWidth
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                         }
@@ -317,11 +324,12 @@ Item {
                             ActivityAddress {
                                 id: childAddressText
                                 objectName: "activityActionAddress"
+                                anchors.left: parent.left
                                 width: Math.min(displayWidth, Math.max(0, parent.width - (childRow.actionLabel.length === 0 && childBadge.visible ? 26 : 0)))
                                 address: childRow.modelData.address
                                 compact: root.compact
-                                primaryColor: root.isInactive ? Theme.color.neutral6 : Theme.color.neutral9
-                                secondaryColor: root.isInactive ? Theme.color.neutral6 : Theme.color.neutral7
+                                primaryColor: root.isInactive ? Theme.color.neutral7 : Theme.color.neutral9
+                                secondaryColor: Theme.color.neutral7
                             }
                         }
                         CoreText {
@@ -330,7 +338,7 @@ Item {
                             text: childRow.modelData.direction === TransactionActivityModel.ReceiveAction ? qsTr("Received")
                                 : childRow.modelData.direction === TransactionActivityModel.InternalAction ? qsTr("Internal") : qsTr("Sent")
                             textStyle: Theme.text.caption
-                            color: Theme.color.neutral6
+                            color: Theme.color.neutral7
                             horizontalAlignment: Text.AlignLeft
                         }
                         AmountText {

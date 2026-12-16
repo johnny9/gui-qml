@@ -13,8 +13,10 @@ DesignSystemSection {
     id: root
 
     property int segmentIndex: 0
+    property int unevenSegmentIndex: 0
     property string pickerValue: "day"
     property string menuPickerValue: "date"
+    property string wrappedMenuPickerValue: "compact"
     property var menuPickerValues: ["sent", "received"]
     property string choiceTile: "reduce"
 
@@ -80,13 +82,14 @@ DesignSystemSection {
         objectName: "designSystemSegmentedPicker"
         Layout.fillWidth: true
         name: "SegmentedPicker"
-        note: "Each segment is an inline Segment component."
+        note: "Each segment is an inline Segment component. Size from minimumContentWidth so uneven labels do not clip at 130% text size."
 
         DesignSystemState {
             label: "default"
             SegmentedPicker {
+                id: defaultSegmentPicker
                 Accessible.name: "Example picker"
-                implicitWidth: 300
+                implicitWidth: Math.max(300, defaultSegmentPicker.minimumContentWidth)
                 model: root.pickerOptions
                 currentIndex: root.segmentIndex
                 onSelected: function(index, option) {
@@ -95,10 +98,24 @@ DesignSystemSection {
             }
         }
         DesignSystemState {
+            label: "uneven labels"
+            SegmentedPicker {
+                id: unevenSegmentPicker
+                Accessible.name: "Example section picker"
+                implicitWidth: Math.max(320, unevenSegmentPicker.minimumContentWidth)
+                model: ["Information", "Relay data", "Network traffic"]
+                currentIndex: root.unevenSegmentIndex
+                onSelected: function(index, option) {
+                    root.unevenSegmentIndex = index
+                }
+            }
+        }
+        DesignSystemState {
             label: "enabled: false"
             SegmentedPicker {
+                id: disabledSegmentPicker
                 Accessible.name: "Example picker"
-                implicitWidth: 220
+                implicitWidth: Math.max(220, disabledSegmentPicker.minimumContentWidth)
                 enabled: false
                 model: ["Light", "Dark"]
             }
@@ -184,6 +201,22 @@ DesignSystemSection {
                 ]
                 onActivated: function(value) {
                     root.menuPickerValues = root.toggledValues(root.menuPickerValues, value)
+                }
+            }
+        }
+        DesignSystemState {
+            width: 240
+            label: "wrapped subtitleRole"
+            ContextMenuPicker {
+                title: "Block status size"
+                currentValue: root.wrappedMenuPickerValue
+                subtitleRole: "subtitle"
+                model: [
+                    { text: "Compact", value: "compact", subtitle: "Shows the block count and sync ring with less space around it." },
+                    { text: "Large", value: "large", subtitle: "Gives the block clock extra room on desktop windows." }
+                ]
+                onActivated: function(value) {
+                    root.wrappedMenuPickerValue = value
                 }
             }
         }

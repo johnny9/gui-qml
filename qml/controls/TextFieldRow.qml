@@ -3,12 +3,15 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
+import QtQml 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import org.bitcoincore.qt 1.0
 
 FormRow {
     id: root
 
+    property TextEditInput textInput: null
     property string fieldObjectName: ""
     property string text: ""
     property string placeholderText: ""
@@ -40,18 +43,26 @@ FormRow {
     function reset() {
         modified = false
         text = value
+        syncFromText()
     }
 
     signal textEdited(string text)
     signal editingFinished()
     signal accepted()
 
+    function syncFromText() {
+        if (!textInput && input.text !== text) input.text = text
+    }
+
     onValueChanged: if (tracksValue && !modified) text = value
     // Also covers a caller that assigned field.text and so replaced its binding.
-    onTextChanged: if (input.text !== text) input.text = text
+    // A typed editor's draft owns the field: a changed committed value must
+    // not overwrite what the user typed while the draft is unsaved.
+    onTextChanged: syncFromText()
     Component.onCompleted: if (tracksValue) reset()
 
     trailingItem: RowLayout {
+        Layout.fillWidth: root.stacksTrailingItem
         spacing: Theme.space.xs
 
         TextField {
@@ -59,11 +70,16 @@ FormRow {
             objectName: root.fieldObjectName.length > 0
                 ? root.fieldObjectName
                 : root.objectName.length > 0 ? root.objectName + "Field" : ""
-            Layout.preferredWidth: root.fieldWidth
-            implicitHeight: root.fieldHeight
+            Layout.fillWidth: root.stacksTrailingItem
+            Layout.preferredWidth: root.stacksTrailingItem ? -1 : Math.round(root.fieldWidth * Math.max(1, Theme.textScale))
+            implicitHeight: Math.max(root.fieldHeight, root.fieldTextStyle.lineHeight + Theme.space.s)
             enabled: root.enabled
             readOnly: root.readOnly
-            text: root.text
+            Binding {
+                target: input
+                property: "text"
+                value: root.textInput ? root.textInput.text : root.text
+            }
             placeholderText: root.placeholderText
             placeholderTextColor: root.placeholderColor
             validator: root.validator
@@ -75,7 +91,7 @@ FormRow {
             rightPadding: Theme.space.m
             color: root.fieldColor
             font: root.fieldTextStyle.font
-            horizontalAlignment: root.textAlignment
+            horizontalAlignment: root.stacksTrailingItem ? Text.AlignLeft : root.textAlignment
             verticalAlignment: TextInput.AlignVCenter
             Accessible.name: root.title
             Accessible.description: root.description
@@ -93,11 +109,12 @@ FormRow {
                 }
             }
 
-            onTextChanged: {
-                if (root.text !== text) root.text = text
-            }
             onTextEdited: {
-                if (root.tracksValue) root.modified = text !== root.value
+                if (root.textInput) {
+                    root.textInput.edit(text)
+                } else if (root.tracksValue) {
+                    root.modified = text !== root.value
+                }
                 root.textEdited(text)
             }
             onEditingFinished: root.editingFinished()

@@ -25,6 +25,10 @@ AbstractButton {
 
     property bool showDivider: true
     property string pendingLabel: root.label
+    property AddressListModel addressModel: null
+    property TextEditorModel editor: addressModel ? addressModel.labelEditor(address) : null
+    property string editorError: ""
+    property bool commitOnFocusLoss: true
 
     signal noteDraftEdited(string address, string label)
     signal noteDraftDiscarded(string address)
@@ -39,16 +43,13 @@ AbstractButton {
     hoverEnabled: AppMode.isDesktop
     focusPolicy: Qt.TabFocus
     padding: 0
-    implicitHeight: 76
+    implicitHeight: noteError.visible ? 96 : 76
     height: implicitHeight
     Accessible.name: root.label.length > 0 ? root.label : qsTr("Address details")
     Accessible.description: root.address
     Accessible.role: Accessible.ListItem
 
     onClicked: root.openDetails()
-    onPendingLabelChanged: {
-        if (!noteField.activeFocus) noteField.text = root.pendingLabel
-    }
 
     HoverHandler {
         cursorShape: Qt.PointingHandCursor
@@ -68,6 +69,7 @@ AbstractButton {
 
             AddressLabel {
                 objectName: "addressRowAddressText"
+                anchors.left: parent.left
                 width: Math.min(naturalWidth, parent.width)
                 address: root.address
                 truncateWhenNeeded: true
@@ -82,9 +84,12 @@ AbstractButton {
                 id: noteField
                 objectName: "addressRowNoteField"
                 property string submittedText: root.label
+                anchors.left: parent.left
                 width: Math.min(350, parent.width)
                 implicitHeight: 30
-                text: root.pendingLabel
+                // While the editor loads, show the saved label, but only until the
+                // user types: a publish from that edit must not restore the label.
+                text: root.editor && root.editor.available && (root.editor.phase !== TextEditorModel.Loading || root.editor.hasLocalInput) ? root.editor.text.text : root.pendingLabel
                 placeholderText: root.canEditLabel
                     //: Placeholder shown when an address has no label yet.
                     ? qsTr("Add label…")
@@ -92,7 +97,9 @@ AbstractButton {
                 placeholderTextColor: Theme.color.placeholder
                 color: root.canEditLabel ? Theme.color.neutral9 : Theme.color.neutral7
                 font: Theme.text.description.font
-                readOnly: !root.canEditLabel
+                horizontalAlignment: TextInput.AlignLeft
+                // A saving note stays as it is until the save finishes.
+                readOnly: !root.canEditLabel || (root.editor !== null && root.editor.busy)
                 activeFocusOnPress: root.canEditLabel
                 activeFocusOnTab: root.canEditLabel
                 selectByMouse: root.canEditLabel
@@ -115,11 +122,22 @@ AbstractButton {
                 }
 
                 onActiveFocusChanged: {
-                    if (noteField.activeFocus) noteField.submittedText = root.label
+                    if (noteField.activeFocus) {
+                        noteField.submittedText = root.label
+                        if (root.addressModel && (!root.editor || root.editor.phase === TextEditorModel.Closed)) {
+                            root.editor = root.addressModel.editLabel(root.address)
+                            root.editorError = root.editor ? "" : qsTr("The note editor could not be opened. Close another note editor and try again.")
+                        }
+                    }
                 }
-                onTextEdited: root.noteDraftEdited(root.address, noteField.text)
+                onTextEdited: {
+                    if (root.editor) root.editor.text.edit(noteField.text)
+                    else root.noteDraftEdited(root.address, noteField.text)
+                }
                 onAccepted: noteField.focus = false
                 onEditingFinished: {
+                    if (!root.visible || !root.commitOnFocusLoss) return
+                    if (root.editor) { root.editor.save(); return }
                     if (noteField.text !== root.label
                             && noteField.text !== noteField.submittedText) {
                         noteField.submittedText = noteField.text
@@ -127,12 +145,25 @@ AbstractButton {
                     }
                 }
                 Keys.onEscapePressed: function(event) {
-                    root.noteDraftDiscarded(root.address)
-                    noteField.text = root.label
+                    if (root.editor) root.editor.discard()
+                    else { root.noteDraftDiscarded(root.address); noteField.text = root.label }
                     noteField.focus = false
                     event.accepted = true
                 }
             }
+        }
+
+        CoreText {
+            id: noteError
+            objectName: "addressRowNoteError"
+            anchors.left: parent.left
+            anchors.leftMargin: 16
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 4
+            text: root.editor && root.editor.available ? root.editor.error.message : root.editorError
+            visible: text.length > 0
+            color: Theme.color.dangerText
+            font: Theme.text.caption.font
         }
 
         AbstractButton {

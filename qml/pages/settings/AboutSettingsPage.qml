@@ -47,11 +47,12 @@ SettingsPage {
         }
 
         LinkRow {
+            objectName: "aboutLicenseRow"
             Layout.fillWidth: true
             dividerColor: Theme.color.surfaceDivider
             title: qsTr("License")
             value: "MIT"
-            link: "https://opensource.org/licenses/MIT"
+            link: "https://github.com/bitcoin/bitcoin/blob/master/COPYING"
             onActivated: function(link) { root.openExternalLink(link) }
         }
 
@@ -67,6 +68,8 @@ SettingsPage {
 
         ListRow {
             objectName: "aboutDeveloperRow"
+            visible: ApplicationModels.optionsModel !== null
+            enabled: visible
             Layout.fillWidth: true
             title: qsTr("Developer options")
             description: qsTr("Only use these if you have development experience.")

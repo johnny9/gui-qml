@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
+import org.bitcoincore.qt 1.0
 import QtQuick.Layouts 1.15
 import "../../controls"
 import "../../components"
@@ -16,8 +17,9 @@ OnboardingView {
     property bool modalView: false
     property bool encryptedWallet: false
     // The wallet this page announces, not whichever wallet is selected.
+    property WalletLifecycleOperation operation: null
     property var wallet: null
-    property bool navigationBackEnabled: false
+    navigationBackEnabled: false
     readonly property bool backupRequired: !watchOnly
     signal done()
 
@@ -32,43 +34,83 @@ OnboardingView {
     primaryButtonText: ""
     secondaryButtonText: qsTr("Go to wallet")
     secondaryButtonObjectName: "createWalletReadyDoneButton"
+    secondaryButtonEnabled: !backup.busy
     onSecondaryClicked: root.done()
 
-    Component.onCompleted: walletController.clearWalletLocationOpenError()
+    Component.onCompleted: ApplicationModels.walletController.names.clearLocationError()
+
+    WalletBackupController {
+        id: backup
+        objectName: "createWalletBackupController"
+        backups: root.wallet ? root.wallet.backups : null
+        active: root.visible && root.backupRequired
+    }
+
+    AppFileDialog {
+        id: backupDialog
+        objectName: "createWalletBackupDialog"
+        fileMode: AppFileDialog.SaveFile
+        currentFolder: ApplicationModels.walletController.names.homeUrl
+        suggestedName: root.wallet ? root.wallet.backupFileName : "wallet.bak"
+        defaultSuffix: "bak"
+        confirmOverwrite: false
+        nameFilters: [qsTr("Wallet backup files (*.bak *.dat)"), qsTr("All files (*)")]
+        contextObject: backup
+        enabled: backup.available
+        onChosen: (context, file) => {
+            if (context === backup) backup.begin(file.toString(), WalletBackupInterface.Full)
+        }
+    }
+
+    SaveConfirmationPopup {
+        objectName: "createWalletBackupOverwritePopup"
+        operation: backup.operation
+        active: backup.active
+        saveTitle: qsTr("Save backup?")
+        replaceTitle: qsTr("Replace backup?")
+        pathObjectName: "createWalletBackupFinalPathText"
+        approveObjectName: "createWalletBackupOverwriteApproveButton"
+        refuseObjectName: "createWalletBackupOverwriteRejectButton"
+    }
 
     imageView: WalletSuccessBadge {
         objectName: "walletCreationSuccessBadge"
     }
 
-    childView: backupRequired ? backupContent : null
+    childView: backupRequired || (operation && operation.result.warnings.length > 0) ? backupContent : null
 
     Component {
         id: backupContent
         ColumnLayout {
             spacing: 20
 
+            WalletLifecycleOperationWarnings { Layout.fillWidth: true; operation: root.operation }
+
             FormSection {
+                visible: root.backupRequired
                 objectName: "walletCreationBackupSection"
                 Layout.fillWidth: true
                 showBackground: false
-                title: qsTr("Keep a copy of your wallet file")
+                title: qsTr("Save a backup of your wallet file")
                 description: root.encryptedWallet
-                    ? qsTr("Save it somewhere secure, separate from this computer. You will need both the file and your password to restore access.")
-                    : qsTr("Save it somewhere secure, separate from this computer. Anyone with access to an unencrypted copy may be able to spend your bitcoin.")
+                    ? qsTr("Bitcoin Core uses a wallet file instead of a recovery phrase. Save a backup somewhere secure, separate from this computer. You will need both the backup file and your password to restore access.")
+                    : qsTr("Bitcoin Core uses a wallet file instead of a recovery phrase. Save a backup somewhere secure, separate from this computer. Anyone with access to an unencrypted copy may be able to spend your bitcoin.")
 
                 NeutralButton {
                     objectName: "createWalletBackupViewFileButton"
                     Layout.topMargin: 16
                     Layout.leftMargin: 4
                     buttonSize: NeutralButton.Large
-                    text: qsTr("View file")
-                    onClicked: walletController.openWalletLocation(root.wallet)
+                    enabled: backup.canStart
+                    text: backup.busy ? qsTr("Preparing backup…")
+                        : backup.saved ? qsTr("Backup saved") : qsTr("Save backup…")
+                    onClicked: backupDialog.open()
                 }
                 CoreText {
                     objectName: "createWalletBackupErrorText"
                     visible: text.length > 0
                     Layout.fillWidth: true
-                    text: walletController.walletLocationOpenError
+                    text: backup.error
                     color: Theme.color.dangerText
                     textStyle: Theme.text.caption
                     wrapMode: Text.WordWrap

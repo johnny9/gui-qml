@@ -3,165 +3,114 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
-import QtQuick.Layouts 1.15
-import "../../controls"
+import org.bitcoincore.qt 1.0
 import "../../components"
 
 OnboardingView {
     id: root
+    readonly property ExternalSignerWalletFields fieldsView: root.loadedChildView as ExternalSignerWalletFields
     objectName: "externalSignerWalletFormPage"
     showNavigationBar: false
     usesSharedNavigation: true
 
     property bool modalView: false
     property string defaultWalletName: ""
-    property string nameError: ""
-    property bool nameEdited: false
-    property bool submitted: false
     // Whether the form offers to go back to the setup step, which it does
     // when that step was skipped on the way here.
     property bool canChangeSigner: false
     // Opened while the first check of the signer still runs. If that check
     // finds the command not responding, setup takes this form's place.
     property bool setupIfNotResponding: false
-    readonly property bool checking: externalSignerModel.checking
-    readonly property bool creatingWallet: submitted || walletController.walletLoadInProgress
-    readonly property bool canCreate: walletController.initialized
-        && externalSignerModel.deviceReady
-        && !creatingWallet && !checking && loadedChildView
-        && loadedChildView.walletName.trim().length > 0
+    property bool nameEdited: false
+    readonly property WalletCreationModel editor: WalletCreationModel {
+        creation: ApplicationModels.walletController ? ApplicationModels.walletController.creation : null
+    }
+    property WalletLifecycleOperation operation: editor ? editor.operation : null
+    readonly property string nameError: editor ? editor.name.error : qsTr("Wallet creation is unavailable.")
+    readonly property bool creatingWallet: operation && operation.busy
+    readonly property bool canCreate: editor && editor.canCreate && !creatingWallet
 
     signal cancel()
-    signal created(var wallet)
+    signal operationSubmitted(WalletLifecycleOperation operation)
     signal changeSignerRequested()
     signal setupNeeded()
 
     function submit() {
         if (!canCreate) return
-        nameError = walletController.walletNameAvailabilityError(loadedChildView.walletName)
-        if (nameError.length > 0) return
-        submitted = true
-        if (!walletController.createExternalSignerWallet(loadedChildView.walletName.trim()))
-            submitted = false
+        const accepted = editor.create("", "")
+        if (accepted) operationSubmitted(accepted)
     }
 
     title: ""
     heading: qsTr("External signer wallet")
+    readonly property SignerDiscoveryModel signers: ApplicationModels.signers
+    readonly property string signerError: signers ? signers.error.message : ""
+    readonly property string signerName: signers ? signers.uniqueSignerName : ""
+    readonly property bool checking: signers !== null && (signers.pending || signers.saving)
+    readonly property bool deviceReady: signers !== null && signers.status === SignerDiscoveryModel.Ready
+    // No device is a step of connecting one, not an error.
     subheading: checking
         //: Shown on external signer wallet creation while HWI and the hardware wallet are being checked.
         ? qsTr("Checking your signer…")
-        : externalSignerModel.error.length > 0
-        ? externalSignerModel.error
-        : externalSignerModel.deviceName.length > 0
-          ? qsTr("Connected signer: %1").arg(externalSignerModel.deviceName)
-          //: Shown on external signer wallet creation while HWI responds but no device is found.
-          : qsTr("Connect and unlock your device, then check again.")
+        : signerError.length > 0 && signers.status !== SignerDiscoveryModel.NoDevice ? signerError
+        : signerName.length > 0 ? qsTr("Connected signer: %1").arg(signerName)
+        //: Shown on external signer wallet creation while HWI responds but no device is found.
+        : qsTr("Connect and unlock your device, then check again.")
     maximumContentWidth: 800
     showBackButton: !creatingWallet && navigationStack && navigationStack.depth > 1
     showCloseButton: modalView && !creatingWallet
-    primaryButtonText: creatingWallet ? qsTr("Creating…") : qsTr("Create wallet")
+    primaryButtonText: creatingWallet ? qsTr("Creating…") : editor && editor.pendingValidation ? qsTr("Checking…") : qsTr("Create wallet")
     primaryButtonObjectName: "createExternalWalletButton"
     primaryButtonEnabled: canCreate
     // Only needed until a usable device is found. While a check runs the
     // subheading says so, and the button has nothing to offer.
-    secondaryButtonText: externalSignerModel.deviceReady || checking ? ""
+    secondaryButtonText: root.deviceReady || root.checking ? ""
         //: Looks for the connected hardware wallet again during external signer wallet creation.
         : qsTr("Check again")
     secondaryButtonObjectName: "externalWalletCheckAgainButton"
-    secondaryButtonEnabled: !creatingWallet && !checking
+    secondaryButtonEnabled: !root.creatingWallet && !root.checking && root.signers !== null && root.signers.canRefresh
     onCloseClicked: root.cancel()
     onPrimaryClicked: root.submit()
-    onSecondaryClicked: externalSignerModel.check()
+    onSecondaryClicked: if (root.signers) root.signers.refresh()
+
+    // A finished check sends a command that doesn't respond back to setup,
+    // or names the wallet after the device unless a name was already typed.
+    onCheckingChanged: {
+        if (checking) return
+        if (setupIfNotResponding) {
+            setupIfNotResponding = false
+            if (!signers || !signers.commandResponding) {
+                setupNeeded()
+                return
+            }
+        }
+        if (nameEdited || creatingWallet || !fieldsView || !signers) return
+        fieldsView.walletName = signers.suggestedWalletName
+        if (editor) editor.name.edit(signers.suggestedWalletName)
+    }
 
     // The flow checked the signer, or started checking it, just before
     // showing this form.
-    Component.onCompleted: walletController.clearWalletLoadStatus()
-
-    // A device found by a check names the wallet, unless the name was
-    // already typed.
-    Connections {
-        target: externalSignerModel
-        function onCheckFinished() {
-            if (root.setupIfNotResponding) {
-                root.setupIfNotResponding = false
-                if (!externalSignerModel.commandResponding) {
-                    root.setupNeeded()
-                    return
-                }
-            }
-            if (root.nameEdited || root.creatingWallet || !root.loadedChildView) return
-            root.loadedChildView.walletName = externalSignerModel.suggestedWalletName
+    Component.onCompleted: {
+        if (editor) {
+            editor.chooseKind(WalletCreationModel.ExternalSigner)
+            editor.name.edit(defaultWalletName)
         }
     }
+    Component.onDestruction: if (editor) editor.discard()
 
-    Connections {
-        target: walletController
-        function onWalletLoadSucceeded(wallet) {
-            if (!root.submitted) return
-            root.submitted = false
-            root.created(wallet)
+    childView: ExternalSignerWalletFields {
+        defaultWalletName: root.defaultWalletName
+        nameError: root.nameError
+        creatingWallet: root.creatingWallet
+        operation: root.operation
+        submissionError: root.editor ? root.editor.error.message : ""
+        onNameInputEdited: function(value) {
+            root.nameEdited = true
+            if (root.editor) root.editor.name.edit(value)
         }
-        function onWalletLoadErrorChanged() {
-            if (root.submitted && walletController.walletLoadError.length > 0)
-                root.submitted = false
-        }
+        canChangeSigner: root.canChangeSigner
+        onChangeSignerRequested: root.changeSignerRequested()
     }
 
-    childView: ColumnLayout {
-        id: fields
-        property alias walletName: nameEntry.text
-        spacing: 20
-
-        CoreText {
-            Layout.fillWidth: true
-            text: qsTr("This wallet stores public descriptors on this computer and uses your external signer for addresses and signing.")
-            color: Theme.color.neutral7
-            textStyle: Theme.text.body
-            wrap: true
-            horizontalAlignment: Text.AlignLeft
-        }
-
-        // A working signer skips the setup step on the way here; this goes
-        // back to it to pick another executable. Coming from setup, Back
-        // does that already.
-        LinkButton {
-            objectName: "externalWalletChangeSignerButton"
-            Layout.alignment: Qt.AlignLeft
-            visible: root.canChangeSigner
-            //: Opens the external signer setup step from wallet naming, to choose another signer executable.
-            text: qsTr("Change signer executable")
-            enabled: !root.creatingWallet && !root.checking
-            onClicked: root.changeSignerRequested()
-        }
-
-        LabeledTextField {
-            id: nameEntry
-            objectName: "externalWalletNameEntry"
-            Layout.fillWidth: true
-            label: qsTr("Wallet name")
-            fieldObjectName: "externalWalletNameInput"
-            placeholderText: qsTr("e.g. Hardware wallet")
-            text: root.defaultWalletName
-            supportingText: qsTr("You cannot change this later.")
-            fieldSurface: true
-            fieldBackgroundColor: Theme.color.surface2
-            enabled: !root.creatingWallet
-            onTextEdited: {
-                root.nameEdited = true
-                root.nameError = ""
-                walletController.clearWalletLoadStatus()
-            }
-        }
-
-        CoreText {
-            objectName: "externalWalletNameError"
-            Layout.fillWidth: true
-            visible: text.length > 0
-            text: root.nameError.length > 0 ? root.nameError : walletController.walletLoadError
-            color: Theme.color.dangerText
-            textStyle: Theme.text.caption
-            wrap: true
-            horizontalAlignment: Text.AlignLeft
-        }
-    }
 }

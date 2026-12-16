@@ -13,12 +13,23 @@ DialogPopup {
     id: root
     objectName: "bannedPeersPopup"
 
-    property var model: banListModel
+    property var model: ApplicationModels.banListModel
 
     function unbanPeer(row) {
         if (!root.model.unbanAt(row)) {
             unbanActionError.message = qsTr("Could not unban peer. The ban list may have changed.")
             unbanActionError.open()
+        }
+    }
+
+    // The request is accepted before the node applies the unban; report a late failure.
+    Connections {
+        target: root.model
+        function onUnbanFinished(success) {
+            if (!success && root.opened) {
+                unbanActionError.message = qsTr("Could not unban peer. The ban list may have changed.")
+                unbanActionError.open()
+            }
         }
     }
 
@@ -60,8 +71,8 @@ DialogPopup {
                     required property int index
                     width: bannedPeersList.width
                     height: 72
-                    leftPadding: Theme.space.l
-                    rightPadding: Theme.space.ml
+                    leftPadding: mirrored ? Theme.space.ml : Theme.space.l
+                    rightPadding: mirrored ? Theme.space.l : Theme.space.ml
                     topPadding: 10
                     bottomPadding: 10
                     hoverEnabled: AppMode.isDesktop
@@ -101,7 +112,7 @@ DialogPopup {
                                 Layout.fillWidth: true
                                 text: qsTr("Until %1").arg(bannedPeerRow.banUntil)
                                 textStyle: Theme.text.caption
-                                color: Theme.color.neutral6
+                                color: Theme.color.neutral7
                                 horizontalAlignment: Text.AlignLeft
                                 elide: Text.ElideRight
                                 wrap: false
@@ -124,7 +135,7 @@ DialogPopup {
                 visible: bannedPeersList.count === 0
                 text: qsTr("No banned peers")
                 textStyle: Theme.text.description
-                color: Theme.color.neutral6
+                color: Theme.color.neutral7
             }
         }
     }
@@ -132,7 +143,7 @@ DialogPopup {
     AlertPopup {
         id: unbanActionError
         objectName: "unbanActionErrorPopup"
-        parent: root.parent ? root.parent : root
+        parent: root.parent ? root.parent : root.contentItem
         title: qsTr("Peer action failed")
         messageObjectName: "actionErrorMessage"
 

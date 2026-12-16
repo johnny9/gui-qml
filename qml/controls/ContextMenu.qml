@@ -11,10 +11,17 @@ Popup {
 
     property string title: ""
     property bool keyboardOpening: false
+    // True while the exit transition runs: the menu is still drawn, but its
+    // items no longer take input. A menu that margins moved over its trigger
+    // would otherwise catch the next click meant for that trigger.
+    property bool closing: false
+    onAboutToHide: closing = true
+    onClosed: closing = false
     onAboutToShow: {
+        closing = false
         const window = contentItem ? contentItem.Window.window : null
         const item = window ? window.activeFocusItem : null
-        keyboardOpening = !!item && (item.visualFocus === true || item.keyboardActivation === true)
+        keyboardOpening = !!item && (item.visualFocus === true || item.keyboardActivation === true) // qmllint disable missing-property
     }
     onOpened: if (keyboardOpening) moveFocus("first")
     property int minMenuWidth: 240
@@ -34,12 +41,13 @@ Popup {
     // Keep the menu inside the window.
     margins: Theme.space.ml
 
-    // Open below `trigger`, right edges aligned. Margins keep it on screen.
+    // Open below `trigger`, trailing edges aligned. Margins keep it on screen.
     function openBelow(trigger, gap) {
         const host = root.parent ? root.parent : trigger
         const offset = gap === undefined ? Theme.space.xs : gap
-        const point = trigger.mapToItem(host, trigger.width, trigger.height + offset)
-        root.x = point.x - root.width
+        const mirrored = trigger.LayoutMirroring.enabled
+        const point = trigger.mapToItem(host, mirrored ? 0 : trigger.width, trigger.height + offset)
+        root.x = mirrored ? point.x : point.x - root.width
         root.y = point.y
         root.open()
     }
@@ -90,6 +98,14 @@ Popup {
     height: implicitHeight
 
     background: Rectangle {
+        // Sits above the items while the menu closes and swallows presses.
+        MouseArea {
+            parent: root.contentItem ? root.contentItem.parent : null
+            anchors.fill: parent
+            z: 1
+            visible: root.closing
+            acceptedButtons: Qt.AllButtons
+        }
         color: root.backgroundColor
         border.color: Theme.color.menuBorder
         border.width: 1

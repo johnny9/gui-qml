@@ -16,10 +16,11 @@ Control {
     property int contentSpacing: Theme.space.l
     property var titleTextStyle: Theme.text.headline
     property var descriptionTextStyle: Theme.text.description
-    property int descriptionTextFormat: Text.AutoText
+    property int descriptionTextFormat: Text.PlainText
     property int titleAlignment: Text.AlignLeft
     // Settings intros follow their left-aligned title.
     property int descriptionAlignment: titleAlignment
+    property bool titleWrap: true
 
     Accessible.name: title
     Accessible.description: description
@@ -44,8 +45,8 @@ Control {
                 color: Theme.color.neutral9
                 textStyle: root.titleTextStyle
                 horizontalAlignment: root.titleAlignment
-                wrap: false
-                elide: Text.ElideRight
+                wrap: root.titleWrap
+                elide: root.titleWrap ? Text.ElideNone : Text.ElideRight
             }
 
             CoreText {

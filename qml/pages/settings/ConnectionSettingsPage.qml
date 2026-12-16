@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
-import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 
 import "../../controls"
@@ -15,17 +14,29 @@ SettingsPage {
     title: qsTr("Connection")
     showBackButton: false
 
-    property var settingsModel: optionsModel
+    required property var settingsModel
     property bool onboardingModal: false
-    property var coreSettingsModel: settingsModel.coreSettings
-    readonly property var listenSetting: coreSettingsModel.entry("listen")
-    readonly property var natpmpSetting: coreSettingsModel.entry("natpmp")
-    readonly property var serverSetting: coreSettingsModel.entry("server")
+    readonly property var listenStatus: (settingsModel.coreSettingStatuses || ({})).listen || ({})
+    readonly property var natpmpStatus: (settingsModel.coreSettingStatuses || ({})).natpmp || ({})
+    readonly property var serverStatus: (settingsModel.coreSettingStatuses || ({})).server || ({})
+    readonly property string connectionError: !root.onboardingModal && settingsModel.connectionError ? settingsModel.connectionError : ""
 
     ToastBanner {
+        objectName: "connectionRestartNotice"
         shown: !root.onboardingModal && root.settingsModel.connectionSettingsDirty
         Layout.fillWidth: true
         text: qsTr("Restart the application for these changes to take effect.")
+    }
+
+    CoreText {
+        objectName: "connectionSettingsError"
+        Layout.fillWidth: true
+        visible: root.connectionError.length > 0
+        text: root.connectionError
+        color: Theme.color.dangerText
+        textStyle: Theme.text.caption
+        horizontalAlignment: Text.AlignLeft
+        wrap: true
     }
 
     FormSection {
@@ -39,33 +50,35 @@ SettingsPage {
             title: qsTr("Enable listening")
             dividerColor: Theme.color.surfaceDivider
             description: qsTr("Allow incoming peer connections.")
-            supportingText: root.listenSetting.infoText
-            enabled: root.listenSetting.canEdit
+            supportingText: root.listenStatus.infoText || ""
+            enabled: root.listenStatus.canEdit !== false
             switchObjectName: "listenSwitch"
-            checked: root.listenSetting.value
-            onToggled: root.listenSetting.value = checked
+            checked: root.settingsModel.listen
+            onToggled: root.settingsModel.listen = checked
         }
 
         SwitchRow {
+            objectName: "natpmpSettingRow"
             Layout.fillWidth: true
             title: qsTr("Map port using NAT-PMP")
             dividerColor: Theme.color.surfaceDivider
-            supportingText: root.natpmpSetting.infoText
-            enabled: root.natpmpSetting.canEdit
+            supportingText: root.natpmpStatus.infoText || ""
+            enabled: root.natpmpStatus.canEdit !== false
             switchObjectName: "natpmpSwitch"
-            checked: root.natpmpSetting.value
-            onToggled: root.natpmpSetting.value = checked
+            checked: root.settingsModel.natpmp
+            onToggled: root.settingsModel.natpmp = checked
         }
 
         SwitchRow {
+            objectName: "serverSettingRow"
             Layout.fillWidth: true
             title: qsTr("Enable RPC server")
-            supportingText: root.serverSetting.infoText
-            enabled: root.serverSetting.canEdit
+            supportingText: root.serverStatus.infoText || ""
+            enabled: root.serverStatus.canEdit !== false
             showDivider: false
             switchObjectName: "serverSwitch"
-            checked: root.serverSetting.value
-            onToggled: root.serverSetting.value = checked
+            checked: root.settingsModel.server
+            onToggled: root.settingsModel.server = checked
         }
     }
 
@@ -81,7 +94,7 @@ SettingsPage {
             description: qsTr("Route peer and Tor connections through SOCKS5 proxies.")
             showDivider: false
             showsDisclosureIndicator: true
-            onClicked: root.StackView.view.push(proxyPage)
+            onClicked: root.navigationStack.push(proxyPage)
         }
     }
 
@@ -91,7 +104,7 @@ SettingsPage {
         ProxySettingsPage {
             settingsModel: root.settingsModel
             onboardingModal: root.onboardingModal
-            onCloseRequested: root.StackView.view.pop()
+            onCloseRequested: root.navigationStack.pop()
         }
     }
 }

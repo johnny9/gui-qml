@@ -17,9 +17,11 @@ AbstractButton {
     property string errorText: ""
     property bool showErrorText: errorText.length > 0
     property bool recommended: false
+    property string badgeText: recommended ? qsTr("Recommended") : ""
     property string image: ""
     property string customDir: ""
     property bool surfaceSelectionStyle: false
+    property color baseSurfaceColor: Theme.color.surface1
     readonly property int cornerRadius: Theme.radius.field
 
     padding: 15
@@ -46,13 +48,13 @@ AbstractButton {
         border.color: !button.enabled ? Theme.color.disabledContent : button.checked ? Theme.color.neutral9 : button.hovered ? Theme.color.neutral7 : Theme.color.neutral5
         radius: button.cornerRadius
         color: button.surfaceSelectionStyle
-            ? Qt.tint(Theme.color.surface1, button.down ? Theme.color.surfacePressed
+            ? Qt.tint(button.baseSurfaceColor, button.down ? Theme.color.surfacePressed
                 : button.checked ? Theme.color.surfaceSelected
                 : button.hovered ? Theme.color.surfaceHover : "transparent")
             : "transparent"
 
         Behavior on color {
-            enabled: Theme.motion.animated
+            enabled: Theme.motion.animated && !button.surfaceSelectionStyle
             ColorAnimation { duration: Theme.motion.normal }
         }
         FocusBorder {
@@ -77,6 +79,7 @@ AbstractButton {
             spacing: 3
             Layout.fillWidth: true
             CoreText {
+                objectName: "optionButtonHeader"
                 Layout.fillWidth: true
                 Layout.preferredWidth: 0
                 visible: text.length > 0
@@ -97,10 +100,10 @@ AbstractButton {
                 Accessible.ignored: true
             }
             Rectangle {
-                visible: button.recommended
+                visible: button.badgeText.length > 0
                 Layout.topMargin: 2
-                implicitWidth: recommendedText.implicitWidth + 14
-                implicitHeight: recommendedText.implicitHeight + 4
+                implicitWidth: badgeLabel.implicitWidth + 14
+                implicitHeight: badgeLabel.implicitHeight + 4
                 color: Theme.color.activeFill
                 radius: Theme.radius.xs
 
@@ -110,11 +113,12 @@ AbstractButton {
                 }
 
                 CoreText {
-                    id: recommendedText
+                    id: badgeLabel
+                    objectName: "optionBadge"
                     anchors.centerIn: parent
                     textStyle: Theme.text.captionStrong
                     color: Theme.color.activeForeground
-                    text: qsTr("Recommended")
+                    text: button.badgeText
                     wrap: false
                 }
             }

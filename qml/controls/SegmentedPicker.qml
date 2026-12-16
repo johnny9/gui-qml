@@ -4,7 +4,6 @@
 
 import QtQuick 2.15
 import QtQuick.Controls 2.15
-import QtQuick.Layouts 1.15
 import org.bitcoincore.qt 1.0
 
 TabBar {
@@ -14,7 +13,8 @@ TabBar {
     // Set by a hosting FormRow, whose label names the picker.
     property string rowTitle: ""
     property string rowDescription: ""
-    readonly property string currentText: model.length > currentIndex ? optionText(model[currentIndex]) : ""
+    // No selection (currentIndex -1) has no text.
+    readonly property string currentText: currentIndex >= 0 && currentIndex < model.length ? optionText(model[currentIndex]) : ""
 
     signal selected(int index, var option)
 
@@ -33,8 +33,48 @@ TabBar {
         return option
     }
 
-    implicitHeight: Theme.size.control
-    implicitWidth: 360
+    property FontMetrics labelMetrics: FontMetrics { font: Theme.text.captionStrong.font }
+    readonly property int minimumContentWidth: {
+        // Subscribe to font and text-scale changes; advanceWidth() is a method call.
+        if (labelMetrics.font.pixelSize < 0 || Theme.textScale <= 0 || !model || model.length === 0) return 0
+        let widest = 0
+        for (let i = 0; i < model.length; ++i) {
+            const label = String(optionText(model[i]))
+            const measured = Math.max(labelMetrics.advanceWidth(label), labelMetrics.boundingRect(label).width)
+            widest = Math.max(widest, Math.ceil(measured) + Theme.space.m * 2 + Theme.space.xs)
+        }
+        return widest * model.length + spacing * (model.length - 1) + padding * 2
+    }
+    readonly property var segmentWidths: {
+        // Subscribe to font and text-scale changes; advanceWidth() is a method call.
+        if (labelMetrics.font.pixelSize < 0 || Theme.textScale <= 0 || !model || model.length === 0) return []
+        const count = model.length
+        const usable = Math.max(0, availableWidth - spacing * (count - 1))
+        const equal = usable / count
+        const minPad = Theme.space.xs * 2 + 2
+        const needs = []
+        let widest = 0
+        let totalNeed = 0
+        for (let i = 0; i < count; ++i) {
+            const label = String(optionText(model[i]))
+            const measured = Math.max(labelMetrics.advanceWidth(label), labelMetrics.boundingRect(label).width)
+            const need = Math.ceil(measured) + minPad
+            needs.push(need)
+            widest = Math.max(widest, need)
+            totalNeed += need
+        }
+        if (widest <= equal) {
+            return needs.map(function() { return equal })
+        }
+        if (totalNeed <= usable) {
+            const extra = (usable - totalNeed) / count
+            return needs.map(function(need) { return need + extra })
+        }
+        return needs.map(function(need) { return usable * need / Math.max(1, totalNeed) })
+    }
+
+    implicitHeight: Math.max(Theme.size.control, Theme.text.captionStrong.lineHeight + 2 * root.padding + 6)
+    implicitWidth: Math.max(360, minimumContentWidth)
     padding: 5
     spacing: 5
     Accessible.role: Accessible.PageTabList
@@ -71,15 +111,16 @@ TabBar {
             objectName: typeof modelData === "object" && modelData !== null && modelData.objectName !== undefined
                 ? modelData.objectName
                 : (root.objectName.length > 0 ? root.objectName + "Option_" + index : "")
-            width: Math.max(0, (root.availableWidth - root.spacing * (root.model.length - 1)) / Math.max(1, root.model.length))
+            width: index < root.segmentWidths.length ? root.segmentWidths[index] : 0
             height: root.availableHeight
-            activeFocusOnTab: checked
             autoExclusive: true
             checked: index === root.currentIndex
+            // An option can be {text, enabled: false}, such as a format a wallet can't offer.
+            enabled: typeof modelData !== "object" || modelData === null || modelData.enabled !== false
             text: root.optionText(modelData)
             Accessible.role: Accessible.PageTab
-            Keys.onLeftPressed: root.moveSelection(index - 1)
-            Keys.onRightPressed: root.moveSelection(index + 1)
+            Keys.onLeftPressed: root.moveSelection(index + (root.mirrored ? 1 : -1))
+            Keys.onRightPressed: root.moveSelection(index + (root.mirrored ? -1 : 1))
 
             onClicked: {
                 root.selected(index, modelData)
@@ -93,16 +134,20 @@ TabBar {
 
         checkable: true
         hoverEnabled: AppMode.isDesktop
-        focusPolicy: Qt.StrongFocus
-        leftPadding: Theme.space.ml
-        rightPadding: Theme.space.ml
+        // Roving tab stop; a focused segment stays a stop until focus leaves it.
+        focusPolicy: (segment.checked || segment.activeFocus) ? Qt.StrongFocus : Qt.ClickFocus
+        leftPadding: Theme.space.xs
+        rightPadding: Theme.space.xs
         topPadding: 5
         bottomPadding: 5
 
         contentItem: CoreText {
             text: segment.text
             textStyle: segment.checked ? Theme.text.captionStrong : Theme.text.caption
-            color: segment.checked ? Theme.color.accentForeground : Theme.color.neutral9
+            wrap: false
+            elide: Text.ElideRight
+            color: !segment.enabled ? Theme.color.disabledContent
+                : segment.checked ? Theme.color.accentForeground : Theme.color.neutral9
 
             Behavior on color {
                 enabled: Theme.motion.animated

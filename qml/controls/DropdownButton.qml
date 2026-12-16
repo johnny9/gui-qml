@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
-import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import org.bitcoincore.qt 1.0
 
@@ -43,8 +42,8 @@ NeutralButton {
     scale: 1
 
     implicitHeight: Math.max(30, caretSize + topPadding + bottomPadding)
-    leftPadding: 10
-    rightPadding: Theme.space.xs
+    leftPadding: mirrored ? Theme.space.xs : 10
+    rightPadding: mirrored ? 10 : Theme.space.xs
     topPadding: Theme.space.xxs
     bottomPadding: Theme.space.xxs
     hoverEnabled: AppMode.isDesktop

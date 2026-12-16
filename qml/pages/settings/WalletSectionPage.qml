@@ -16,74 +16,80 @@ SettingsPage {
     title: qsTr("Wallet settings")
     showBackButton: false
 
-    property var wallet: null
-    property string errorText: ""
+    property WalletModel wallet: null
+    readonly property string errorText: root.wallet
+        ? (root.wallet.settingsError.length > 0 ? root.wallet.settingsError : backup.error)
+        : ""
     readonly property bool walletLoaded: root.wallet !== null
-    readonly property bool noWalletsAvailable: walletController.noWalletsFound
+    readonly property bool noWalletsAvailable: ApplicationModels.walletController.noWalletsFound
     readonly property bool canManagePassphrase: root.wallet !== null && root.wallet.canManagePassphrase
+    // A wallet with private keys can also save a watch-only copy (#1057).
+    readonly property bool canExportWatchOnly: backup.backups !== null && backup.backups.canExportWatchOnly
+    property bool activeBackupWatchOnly: false
 
     signal selectWalletRequested()
     signal passwordRequested()
     signal signVerifyMessageRequested()
     signal addressesRequested()
     signal coinsRequested()
-
-    function backupFileName() {
-        const walletName = root.wallet && root.wallet.name.length > 0
-            ? root.wallet.name.replace(/[\\/]/g, "_")
-            : "wallet"
-        return walletName + ".bak"
-    }
-
-    function backupDefaultFileUrl() {
-        return "file://" + walletController.homePath() + "/" + root.backupFileName()
-    }
-
-    function resolvedBackupPath(rawPath) {
-        let normalized = walletController.normalizeWalletPath(rawPath)
-        if (normalized.length === 0) return ""
-
-        const hasKnownSuffix = /\.(bak|dat)$/i.test(normalized)
-        if (walletController.walletPathExists(normalized) && !hasKnownSuffix) {
-            normalized += "/" + root.backupFileName()
-        } else if (!hasKnownSuffix) {
-            normalized += ".bak"
-        }
-        return normalized
-    }
+    signal descriptorsRequested()
 
     function startBackup() {
         if (!root.wallet) return
-        root.errorText = ""
         root.wallet.clearSettingsError()
         if (backupAutomationPath.text.length > 0) {
-            const automatedPath = root.resolvedBackupPath(backupAutomationPath.text)
+            const automatedPath = backupAutomationPath.text
             backupAutomationPath.text = ""
-            if (!root.wallet.backupWallet(automatedPath)) root.errorText = root.wallet.settingsError
+            root.activeBackupWatchOnly = false
+            backup.begin(automatedPath)
             return
         }
-        backupDialog.targetWallet = root.wallet
-        backupDialog.open()
+        backupPopup.watchOnly = false
+        if (root.canExportWatchOnly) {
+            backupPopup.open()
+        } else {
+            backupDialog.open()
+        }
+    }
+
+    // This page's backup. It ends an unwritten backup when the page hides;
+    // the wallet keeps one backup at a time across its pages.
+    WalletBackupController {
+        id: backup
+        objectName: "walletBackupController"
+        backups: root.wallet ? root.wallet.backups : null
+        active: root.visible
     }
 
     AppFileDialog {
         id: backupDialog
         objectName: "walletSettingsBackupDialog"
         fileMode: AppFileDialog.SaveFile
-        currentFolder: "file://" + walletController.homePath()
-        currentFile: root.backupDefaultFileUrl()
-        defaultSuffix: "bak"
+        currentFolder: ApplicationModels.walletController.names.homeUrl
+        suggestedName: !root.wallet ? "wallet.bak"
+            : backupPopup.watchOnly ? root.wallet.backupFileName.replace(/\.bak$/, "-watchonly.dat") : root.wallet.backupFileName
+        defaultSuffix: backupPopup.watchOnly ? "dat" : "bak"
+        confirmOverwrite: false // The operation confirms the resolved final path.
         nameFilters: [qsTr("Wallet backup files (*.bak *.dat)"), qsTr("All files (*)")]
-        property var targetWallet: null
-        onAccepted: {
-            const wallet = targetWallet
-            targetWallet = null
-            if (!wallet || wallet !== root.wallet || backupDialog.selectedFile.toString().length === 0) return
-            const normalized = root.resolvedBackupPath(backupDialog.selectedFile.toString())
-            if (!wallet.backupWallet(normalized)) root.errorText = wallet.settingsError
-            else root.errorText = ""
+        // A late choice reaches only the controller that asked; a disabled
+        // controller starts nothing.
+        contextObject: backup
+        enabled: backup.available
+        onChosen: (context, file) => {
+            if (context === backup) {
+                root.activeBackupWatchOnly = backupPopup.watchOnly
+                backup.begin(file.toString(), backupPopup.watchOnly ? WalletBackupInterface.WatchOnly : WalletBackupInterface.Full)
+            }
         }
-        onRejected: targetWallet = null
+    }
+
+    BackupWalletPopup {
+        id: backupPopup
+        encrypted: root.wallet !== null && root.wallet.isEncrypted
+        onLocationRequested: {
+            backupPopup.close()
+            backupDialog.open()
+        }
     }
 
     TextField {
@@ -92,15 +98,16 @@ SettingsPage {
         visible: false
     }
 
-    Connections {
-        target: root.wallet
-
-        function onSettingsErrorChanged() {
-            root.errorText = root.wallet ? root.wallet.settingsError : ""
-        }
+    SaveConfirmationPopup {
+        objectName: "walletBackupOverwritePopup"
+        operation: backup.operation
+        active: backup.active
+        saveTitle: root.activeBackupWatchOnly ? qsTr("Save watch-only copy?") : qsTr("Save backup?")
+        replaceTitle: root.activeBackupWatchOnly ? qsTr("Replace watch-only copy?") : qsTr("Replace backup?")
+        pathObjectName: "walletBackupFinalPathText"
+        approveObjectName: "walletBackupOverwriteApproveButton"
+        refuseObjectName: "walletBackupOverwriteRejectButton"
     }
-
-    onWalletChanged: root.errorText = ""
 
     PageHeading {
         objectName: "walletSettingsEmptyHeading"
@@ -153,7 +160,7 @@ SettingsPage {
             id: walletExternalSignerRow
             objectName: "walletExternalSignerRow"
             Layout.fillWidth: true
-            visible: BuildInfo.externalSignerSupported
+            visible: BuildInfo.externalSignerSupport
             title: qsTr("External signer")
             value: root.wallet ? root.wallet.externalSignerStatus : ""
             showDivider: false
@@ -195,9 +202,30 @@ SettingsPage {
         ListRow {
             objectName: "walletBackupRow"
             Layout.fillWidth: true
-            title: qsTr("Back up wallet")
+            title: root.canExportWatchOnly ? qsTr("Back up or export wallet") : qsTr("Back up wallet")
+            enabled: backup.canStart
+            supportingText: backup.busy
+                ? (root.activeBackupWatchOnly ? qsTr("Preparing watch-only copy...") : qsTr("Preparing backup..."))
+                : backup.saved
+                    ? (root.activeBackupWatchOnly ? qsTr("Watch-only copy saved.") : qsTr("Backup saved."))
+                    : ""
+            description: root.wallet && root.wallet.isEncrypted
+                ? qsTr("After setting a password, earlier backups may not cover new receiving addresses or change. Make a fresh backup. Keep your older backups in a safe place.")
+                : ""
             showsDisclosureIndicator: true
             onClicked: root.startBackup()
+        }
+
+        ListRow {
+            objectName: "walletDescriptorsRow"
+            visible: root.walletLoaded && backup.backups !== null && backup.backups.canShowDescriptors
+            Layout.fillWidth: true
+            //: Shows the wallet's public output descriptors and extended public keys.
+            title: qsTr("Descriptors")
+            //: Under the Descriptors row, so people looking for their xpub find it here.
+            description: qsTr("Public descriptors and extended keys (xpub) for watch-only wallets.")
+            showsDisclosureIndicator: true
+            onClicked: root.descriptorsRequested()
         }
 
         ListRow {

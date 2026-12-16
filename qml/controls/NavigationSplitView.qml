@@ -54,6 +54,10 @@ Item {
         if (moveFocus) (shownLoader.item || shownLoader).forceActiveFocus()
     }
 
+    function mirroredX(x, itemWidth) {
+        return LayoutMirroring.enabled ? root.width - x - itemWidth : x
+    }
+
     clip: true
 
     // States drive these plain flags rather than the loaders' own visible
@@ -66,12 +70,18 @@ Item {
         property bool primaryActive: true
         property bool detailShown: true
         property bool detailActive: true
+        // Drive column x through plain QML properties: binding QQuickItem's
+        // BINDABLE x inside PropertyChanges leaks QQmlPropertyBinding in Qt 6.4
+        // when the state reverts.
+        property real primaryX: root.mirroredX(0, primaryLoader.width)
+        property real detailX: root.mirroredX(root.isCompact ? 0 : primaryLoader.width + root.separatorWidth, detailLoader.width)
     }
 
     Loader {
         id: primaryLoader
         objectName: "navigationSplitPrimary"
         sourceComponent: root.primaryComponent
+        x: columns.primaryX
         width: root.isCompact ? root.width : root.effectivePrimaryWidth
         height: root.height
         visible: columns.primaryShown
@@ -82,7 +92,7 @@ Item {
         id: separator
         objectName: "navigationSplitSeparator"
         visible: !root.isCompact && root.separatorWidth > 0
-        x: primaryLoader.width
+        x: root.mirroredX(primaryLoader.width, width)
         width: root.separatorWidth
         height: root.height
         color: root.separatorColor
@@ -92,7 +102,7 @@ Item {
         id: detailLoader
         objectName: "navigationSplitDetail"
         sourceComponent: root.detailComponent
-        x: root.isCompact ? 0 : primaryLoader.width + root.separatorWidth
+        x: columns.detailX
         width: root.isCompact
             ? root.width
             : Math.max(0, root.width - primaryLoader.width - root.separatorWidth)
@@ -111,11 +121,13 @@ Item {
             when: root.isCompact && root.compactColumn === NavigationSplitView.Primary
             PropertyChanges {
                 target: detailLoader
-                x: root.width
                 opacity: Theme.motion.reduced ? 0 : 1
             }
             PropertyChanges {
                 target: columns
+                // Compact columns are root.width wide. Use that rather than
+                // the loader's width, which Qt 6.2 may not have updated yet.
+                detailX: root.mirroredX(root.width, root.width)
                 detailActive: false
                 detailShown: false
             }
@@ -125,11 +137,11 @@ Item {
             when: root.isCompact && root.compactColumn === NavigationSplitView.Detail
             PropertyChanges {
                 target: primaryLoader
-                x: -root.width
                 opacity: Theme.motion.reduced ? 0 : 1
             }
             PropertyChanges {
                 target: columns
+                primaryX: root.mirroredX(-root.width, root.width)
                 primaryActive: false
                 primaryShown: false
             }
@@ -146,8 +158,8 @@ Item {
                 PropertyAction { target: columns; property: "detailShown" }
                 ParallelAnimation {
                     NumberAnimation {
-                        targets: [primaryLoader, detailLoader]
-                        property: "x"
+                        target: columns
+                        properties: "primaryX,detailX"
                         duration: Theme.motion.travel(root.transitionDuration)
                         easing.type: Theme.motion.easing.move
                     }
@@ -170,8 +182,8 @@ Item {
                 PropertyAction { target: columns; property: "primaryShown" }
                 ParallelAnimation {
                     NumberAnimation {
-                        targets: [primaryLoader, detailLoader]
-                        property: "x"
+                        target: columns
+                        properties: "primaryX,detailX"
                         duration: Theme.motion.travel(root.transitionDuration)
                         easing.type: Theme.motion.easing.move
                     }

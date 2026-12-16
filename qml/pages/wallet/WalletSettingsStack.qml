@@ -10,13 +10,14 @@ import org.bitcoincore.qt 1.0
 import "../../controls"
 import "../settings" as SettingsPages
 
-// Wallet settings and their sub-pages for one wallet. Shown in the "Wallet
-// settings" section of the shared settings page while its wallet is active.
+// Wallet settings and their sub-pages for one wallet, for the stack's whole
+// life (doc/architecture.md, "Scopes"). Shown in the "Wallet settings" section
+// of the shared settings page while its wallet is active.
 PageStack {
     id: root
     objectName: "walletSettingsStack"
 
-    property WalletQmlModel wallet: null
+    required property WalletModel wallet
 
     signal selectWalletRequested()
     signal receiveRequested()
@@ -46,11 +47,23 @@ PageStack {
         root.push(signVerifyPage, properties, StackView.Immediate)
     }
 
+    // A wallet with one descriptor and no previous keys has nothing to list.
+    function openDescriptors() {
+        const backups = root.wallet ? root.wallet.backups : null
+        if (!backups || !backups.canShowDescriptors) return
+        const exports = backups.descriptorExports
+        if (exports.length === 1 && backups.inactiveDescriptorExports.length === 0) {
+            root.push(descriptorDetailPage, { "addressType": exports[0].id, "standalone": true })
+        } else {
+            root.push(descriptorsPage)
+        }
+    }
+
     function startBackup() {
         if (!root.wallet) return
         root.resetToRoot()
-        if (root.currentItem && typeof root.currentItem.startBackup === "function") {
-            root.currentItem.startBackup()
+        if (root.currentItem && typeof (root.currentItem as SettingsPages.WalletSectionPage).startBackup === "function") {
+            (root.currentItem as SettingsPages.WalletSectionPage).startBackup()
         }
     }
 
@@ -62,10 +75,28 @@ PageStack {
         })
         onSignVerifyMessageRequested: root.push(signVerifyPage)
         onCoinsRequested: root.push(coinsPage)
+        onDescriptorsRequested: root.openDescriptors()
         onAddressesRequested: {
             if (!root.wallet) return
             root.wallet.addressListModel.refresh()
             root.push(addressListPage)
+        }
+    }
+
+    Component {
+        id: descriptorsPage
+        WalletDescriptors {
+            wallet: root.wallet
+            onBack: root.pop()
+            onDescriptorRequested: function(addressType) { root.push(descriptorDetailPage, { "addressType": addressType }) }
+        }
+    }
+
+    Component {
+        id: descriptorDetailPage
+        WalletDescriptorDetail {
+            wallet: root.wallet
+            onBack: root.pop()
         }
     }
 
