@@ -158,21 +158,6 @@ OnboardingView {
             // any signer, HWI or another.
             //: Title of the field for the external signer executable, such as HWI.
             title: qsTr("Signer executable")
-            infoText: {
-                if (!discovery) return ""
-                if (discovery.configurationSource === "CommandLine") {
-                    return qsTr("Set by command line. Remove the override to edit it here.")
-                }
-                if (discovery.configurationSource === "Configuration") {
-                    return qsTr("Loaded from bitcoin.conf. Changing this saves a GUI override in settings.json.")
-                }
-                if (discovery.configurationSource === "Disabled") {
-                    return qsTr("Persistent settings are disabled for this profile.")
-                }
-                return ""
-            }
-            onPathEdited: function(text) { if (discovery) discovery.editPath(text) }
-            onCheckRequested: if (discovery) discovery.check()
         }
     }
 

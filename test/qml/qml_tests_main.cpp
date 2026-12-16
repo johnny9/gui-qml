@@ -3946,6 +3946,7 @@ public:
     QString lastSelectedWalletName() const { return m_last_selected_wallet_name; }
     QString lastClosedWalletName() const { return m_last_closed_wallet_name; }
     int closeWalletCalls() const { return m_close_wallet_calls; }
+    Q_INVOKABLE void ensureSigners() { m_signers->loadConfiguration(); }
     Q_INVOKABLE void refreshSigners() { m_signers->refresh(); }
     //! The mock controller also stands in for its creation controller.
     Q_PROPERTY(QObject* creation READ creation CONSTANT)

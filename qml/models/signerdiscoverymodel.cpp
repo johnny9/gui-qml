@@ -96,6 +96,17 @@ void SignerDiscoveryModel::discardChanges()
     Q_EMIT editedChanged();
     if (guard && !m_closed) Q_EMIT changed();
 }
+void SignerDiscoveryModel::clear()
+{
+    if (m_closed || m_saving || m_pending) return;
+    editPath({});
+    if (canApply()) apply();
+}
+void SignerDiscoveryModel::loadConfiguration()
+{
+    if (m_closed || m_saving) return;
+    m_configuration_reader->request(++m_configuration_revision);
+}
 bool SignerDiscoveryModel::apply()
 {
     if (!canApply() || m_edited.size() > 32768 || !m_services.callbacks.save) {

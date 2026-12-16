@@ -250,6 +250,25 @@ void WalletCreationController::setSignerCallbacks(signerdiscovery::Callbacks cal
     m_signer_callbacks = std::move(callbacks);
 }
 
+void WalletCreationController::ensureSigners()
+{
+    if (m_closed || !m_signer_executor) return;
+    const bool created{!m_signers};
+    if (created) {
+        SignerDiscoveryModel::Services services;
+        services.executor = m_signer_executor;
+        services.discovery_post = m_signer_post ? m_signer_post : m_host.post;
+        services.configuration_post = m_host.post;
+        services.dispose = m_host.post;
+        services.callbacks = m_signer_callbacks.configuration ? m_signer_callbacks : signerdiscovery::PersistentCallbacks(*m_host.node);
+        m_signers = new SignerDiscoveryModel(std::move(services), this);
+        connect(m_signers, &SignerDiscoveryModel::changed, this, [this] { if (!m_closed) Q_EMIT signersChanged(); });
+        connect(m_signers, &SignerDiscoveryModel::shutdownFinished, this, &WalletCreationController::signersDrained);
+    }
+    m_signers->loadConfiguration();
+    if (created && !m_closed) Q_EMIT signersChanged();
+}
+
 void WalletCreationController::refreshSigners()
 {
     if (m_closed || !m_signer_executor) return;

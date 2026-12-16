@@ -721,6 +721,7 @@ private Q_SLOTS:
     void lifecyclePublicationSurvivesReentrantRetirement_data();
     void lifecyclePublicationSurvivesReentrantRetirement();
     void signerDiscoveryUsesDefaultNativeWorker();
+    void initializationLoadsSignerConfigurationWithoutRunningSignerCommand();
     void closeTargetPublicationCanRetireOriginalFacade();
     void standaloneControllerSharesCoreAndJoinsAfterWalletRetirement();
     void shutdownDrainsWalletQueueAndPlaceholder();
@@ -2095,7 +2096,11 @@ void WalletQmlControllerTests::creationEditorOwnsTheOriginalSubmission()
     node.list_external_signers_fn = [] { return MakeSigners({"Device A"}); };
     loader.get_wallets_fn = [&] { std::vector<std::unique_ptr<interfaces::Wallet>> wallets; wallets.push_back(std::make_unique<FakeWallet>("standby", &standby_state)); return wallets; };
     ManualControllerGraph graph{node}; auto& controller = *graph.controller;
-    controller.initialize(); QVERIFY(graph.until([&] { return controller.initialized() && !SignerPending(controller.creation()); }));
+    controller.initialize(); QVERIFY(graph.until([&] { return controller.initialized() && controller.creation()->signers() && controller.creation()->signers()->configurationKnown(); }));
+    if (kind == 3) {
+        controller.creation()->refreshSigners();
+        QVERIFY(graph.until([&] { return !SignerPending(controller.creation()) && controller.creation()->canCreateExternalSignerWallet(); }));
+    }
     auto* standby = controller.walletForName("standby"); QVERIFY(standby);
     std::string native_name, native_password; uint64_t native_flags{0}; bool native_lane{false};
     loader.create_wallet_fn = [&](const auto& name, const SecureString& password, uint64_t flags, auto& warnings) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
@@ -5850,8 +5855,9 @@ void WalletQmlControllerTests::manualExternalSignerCreationRejectsUnavailableSna
     ManualControllerGraph graph{node};
     auto& controller = *graph.controller;
     controller.initialize();
-    QVERIFY(graph.until([&] { return controller.initialized() && !SignerPending(controller.creation()); }));
-    if (snapshot == 0) controller.creation()->refreshSigners();
+    QVERIFY(graph.until([&] { return controller.initialized() && controller.creation()->signers() && controller.creation()->signers()->configurationKnown(); }));
+    controller.creation()->refreshSigners();
+    if (snapshot != 0) QVERIFY(graph.until([&] { return !SignerPending(controller.creation()); }));
     QVERIFY(!controller.creation()->canCreateExternalSignerWallet());
     QSignalSpy loaded{&controller, &WalletController::walletLoadSucceeded};
     OutcomeSpy created{controller.creation(), OutcomeSpy::Kind::Created};
@@ -5904,7 +5910,9 @@ void WalletQmlControllerTests::manualExternalSignerCreationOwnsOriginalOutcome()
     ManualControllerGraph graph{node};
     auto& controller = *graph.controller;
     controller.initialize();
-    QVERIFY(graph.until([&] { return controller.initialized() && !SignerPending(controller.creation()) && controller.walletForName("standby"); }));
+    QVERIFY(graph.until([&] { return controller.initialized() && controller.creation()->signers() && controller.creation()->signers()->configurationKnown() && controller.walletForName("standby"); }));
+    controller.creation()->refreshSigners();
+    QVERIFY(graph.until([&] { return !SignerPending(controller.creation()) && controller.creation()->canCreateExternalSignerWallet(); }));
     QVERIFY(controller.creation()->canCreateExternalSignerWallet());
     auto* original = controller.walletForName("original");
     auto* standby = controller.walletForName("standby");
@@ -6129,6 +6137,31 @@ void WalletQmlControllerTests::signerDiscoveryUsesDefaultNativeWorker()
     QVERIFY(controller.creation()->canCreateExternalSignerWallet());
     QCOMPARE(SignerName(controller.creation()), QStringLiteral("Native signer"));
     QCOMPARE(SignerWalletName(controller.creation()), QStringLiteral("Native_signer"));
+}
+
+void WalletQmlControllerTests::initializationLoadsSignerConfigurationWithoutRunningSignerCommand()
+{
+    MockNode node; FakeWalletLoader loader;
+    ConfigureExpectedControllerInitialization(node, loader);
+    std::atomic<int> signer_calls{0};
+    node.get_persistent_setting_fn = [](const std::string& name) {
+        return name == "signer" ? common::SettingsValue{QCoreApplication::applicationFilePath().toStdString()} : common::SettingsValue{};
+    };
+    node.list_external_signers_fn = [&] {
+        ++signer_calls;
+        return MakeSigners({"Should not run at startup"});
+    };
+    ManualControllerGraph graph{node};
+    auto& controller = *graph.controller;
+    controller.initialize();
+    QVERIFY(graph.until([&] {
+        return controller.initialized()
+            && controller.creation()->signers()
+            && controller.creation()->signers()->configurationKnown();
+    }));
+    QCOMPARE(controller.creation()->signers()->effectivePath(), QCoreApplication::applicationFilePath());
+    QCOMPARE(controller.creation()->signers()->status(), SignerDiscoveryModel::NotChecked);
+    QCOMPARE(signer_calls.load(), 0);
 }
 
 void WalletQmlControllerTests::signerDiscoveryKeepsNewerIntentAcrossHeldPublication()

@@ -79,6 +79,9 @@ public:
     //! Offers to migrate legacy wallet \p wallet_id; the operation asks first.
     Q_INVOKABLE WalletLifecycleOperation* migrate(const QString& wallet_id);
     WalletValidationModel* createValidationModel();
+    //! Creates the shared signer model and loads its configuration without
+    //! running the external signer command.
+    Q_INVOKABLE void ensureSigners();
     Q_INVOKABLE void refreshSigners();
 
     //! Starts creating a wallet without a form.

@@ -20,18 +20,27 @@ FormSection {
     //: Title of the file dialog for choosing the external signer executable, such as HWI.
     property string pathDialogTitle: qsTr("Select signer executable")
     property SignerDiscoveryModel discovery: ApplicationModels.signers
-    // The path shown and its edit state, driven by discovery unless overridden.
-    property string pathText: discovery ? discovery.editedPath : ""
-    property bool editable: discovery !== null && discovery.configurationKnown && discovery.editable && !discovery.saving
-    property bool edited: discovery !== null && discovery.editedPath !== discovery.effectivePath
-    property bool saving: discovery !== null && discovery.saving
-    property string pathError: discovery ? discovery.editError.message : ""
-    property string infoText: ""
-    // Edited input that is still being validated; checking waits for it.
-    property bool inputPending: false
-    signal pathEdited(string text)
-    signal checkRequested()
-    signal clearRequested()
+    readonly property string pathText: discovery ? discovery.editedPath : ""
+    readonly property bool editable: discovery !== null && discovery.configurationKnown && discovery.editable && !discovery.saving
+    readonly property bool edited: discovery !== null && discovery.editedPath !== discovery.effectivePath
+    readonly property bool saving: discovery !== null && discovery.saving
+    readonly property string pathError: discovery ? discovery.editError.message : ""
+    readonly property string infoText: {
+        if (!discovery) return ""
+        if (discovery.configurationSource === "CommandLine") {
+            //: Shown under the signer path when -signer was given on the command line.
+            return qsTr("Set by command line. Remove the override to edit it here.")
+        }
+        if (discovery.configurationSource === "Configuration") {
+            //: Shown under the signer path when signer= came from bitcoin.conf.
+            return qsTr("Loaded from bitcoin.conf. Changing this saves a GUI override in settings.json.")
+        }
+        if (discovery.configurationSource === "Disabled") {
+            //: Shown under the signer path when persistent settings are disabled (-nosettings).
+            return qsTr("Persistent settings are disabled for this profile.")
+        }
+        return ""
+    }
 
     // The field and Browse share one height, which grows with larger text
     // so neither label outgrows its control.
@@ -45,9 +54,9 @@ FormSection {
         || status === SignerDiscoveryModel.MultipleDevices || status === SignerDiscoveryModel.Ready
     readonly property bool deviceReady: status === SignerDiscoveryModel.Ready
     // A path set on the command line can't be saved, but can still be checked.
-    readonly property bool canCheck: discovery !== null && !checking && !inputPending && pathError.length === 0
+    readonly property bool canCheck: discovery !== null && !checking && pathError.length === 0
         && pathText.trim().length > 0 && (edited ? editable : discovery.canRefresh)
-    readonly property bool canClear: discovery !== null && !checking && !inputPending && editable
+    readonly property bool canClear: discovery !== null && !checking && editable
         && (discovery.effectivePath.length > 0 || pathText.trim().length > 0)
     readonly property string resultText: discovery && (status === SignerDiscoveryModel.NotResponding
         || status === SignerDiscoveryModel.DeviceNotReady || status === SignerDiscoveryModel.MultipleDevices) ? discovery.error.message : ""
@@ -63,11 +72,11 @@ FormSection {
     }
 
     function check() {
-        if (root.canCheck) root.checkRequested()
+        if (root.canCheck) root.discovery.check()
     }
 
     function clear() {
-        if (root.canClear) root.clearRequested()
+        if (root.canClear) root.discovery.clear()
     }
 
     // A long path scrolls to its end after editing; show where it starts
@@ -98,7 +107,6 @@ FormSection {
             // The discovery turns the chosen file into its local path. Choosing
             // fills in the path; checking it is a separate step.
             root.discovery.editPath(selectedFile.toString())
-            root.pathEdited(root.discovery.editedPath)
         }
     }
 
@@ -139,7 +147,7 @@ FormSection {
                         : qsTr("/home/you/Downloads/hwi")
                 errorText: root.pathError
                 supportingText: root.infoText
-                onTextEdited: function(text) { root.pathEdited(text) }
+                onTextEdited: function(text) { if (root.discovery) root.discovery.editPath(text) }
                 onAccepted: root.check()
             }
 

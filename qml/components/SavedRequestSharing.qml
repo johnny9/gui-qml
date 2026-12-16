@@ -77,7 +77,7 @@ ColumnLayout {
         Layout.preferredWidth: 240
         Layout.preferredHeight: 240
         bannerLayout: InfoBanner.Layout.Vertical
-        iconSource: "image://images/info-filled"
+        iconSource: "image://images/qr-code"
         iconColor: Theme.color.info
         messageColor: Theme.color.textFor(Theme.color.info)
         backgroundColor: Theme.color.tint(Theme.color.info)

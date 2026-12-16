@@ -1338,7 +1338,7 @@ void WalletController::finishInitialization()
         m_selection->select(m_manager->wallets().front());
         if (!guard || m_shutting_down) return;
     }
-    m_creations->refreshSigners();
+    m_creations->ensureSigners();
     if (!guard || m_shutting_down) return;
     Q_EMIT initializedChanged();
     if (!guard || m_shutting_down) return;

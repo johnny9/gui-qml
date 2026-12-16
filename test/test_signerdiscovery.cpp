@@ -498,6 +498,29 @@ private Q_SLOTS:
         QCOMPARE(saved.error, Error::Unavailable);
         QVERIFY(!saved.persisted);
     }
+    void loadConfigurationDoesNotRunSignerCommand() {
+        Fixture f;
+        f.model->loadConfiguration();
+        QVERIFY(f.settle());
+        QVERIFY(f.model->configurationKnown());
+        QCOMPARE(f.model->effectivePath(), Executable());
+        QCOMPARE(f.model->editedPath(), Executable());
+        QCOMPARE(f.model->status(), SignerDiscoveryModel::NotChecked);
+        QCOMPARE(f.reads, 0);
+        QCOMPARE(f.writes, 0);
+    }
+    void clearPersistsEmptyPath() {
+        Fixture f;
+        f.model->loadConfiguration();
+        QVERIFY(f.settle());
+        QCOMPARE(f.model->effectivePath(), Executable());
+        f.model->clear();
+        QVERIFY(f.settle());
+        QCOMPARE(f.writes, 1);
+        QCOMPARE(f.model->effectivePath(), QString{});
+        QCOMPARE(f.model->editedPath(), QString{});
+        QCOMPARE(f.model->status(), SignerDiscoveryModel::NotSet);
+    }
 };
 BITCOINQML_REGISTER_QT_TEST(SignerDiscoveryTests)
 #include <test_signerdiscovery.moc>

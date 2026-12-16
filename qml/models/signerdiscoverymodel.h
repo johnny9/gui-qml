@@ -102,6 +102,10 @@ public:
     Q_INVOKABLE void editPath(const QString& text);
     //! Puts the effective path back in the field, dropping an unsaved edit.
     Q_INVOKABLE void discardChanges();
+    //! Clears the configured signer path and saves the empty override.
+    Q_INVOKABLE void clear();
+    //! Reads the effective signer configuration without running the signer command.
+    Q_INVOKABLE void loadConfiguration();
     //! Checks the path shown: saves an edited path first, then runs the
     //! signer command. Checks run only when asked.
     Q_INVOKABLE void check();

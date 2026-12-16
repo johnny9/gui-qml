@@ -693,6 +693,56 @@ TestCase {
         compare(form.subheading, "Connected signer: trezor_t")
     }
 
+    function test_external_signer_back_from_setup_keeps_the_saved_executable() {
+        const executable = walletController.signerExecutableForTest()
+        walletController.setSignerFixtureForTest(executable, "00000001", "Coldcard Mk4", "")
+        tryVerify(advanceSigners)
+        const flow = createFlow()
+        findChild(flow, "walletTypeExternalSigner").clicked()
+        tryVerify(function() { advanceSigners(); return flow.currentItem && flow.currentItem.objectName === "externalSignerWalletFormPage" && !flow.currentItem.checking })
+        const form = flow.currentItem
+        const depth = flow.depth
+        compare(form.subheading, "Connected signer: Coldcard Mk4")
+
+        findChild(form, "externalWalletChangeSignerButton").clicked()
+        tryVerify(function() { return flow.currentItem && flow.currentItem.objectName === "externalSignerSetupPage" })
+        const setup = flow.currentItem
+        // Edit the path without checking it; Back must abandon that draft.
+        const input = findChild(setup, "externalSignerSetupPathInput")
+        testSetup.replaceText(input, "/opt/hwi/hwi")
+        compare(walletController.signers.editedPath, "/opt/hwi/hwi")
+        compare(walletController.signers.status, SignerDiscoveryModel.NotChecked)
+        const reads = walletController.signerEnumerationCalls
+
+        flow.goBack()
+        tryVerify(function() { advanceSigners(); return flow.currentItem === form })
+        compare(flow.depth, depth)
+        compare(walletController.signers.editedPath, executable)
+        compare(walletController.signers.effectivePath, executable)
+        // Discarding the unapplied edit restores the cached Ready status without a redundant check.
+        compare(walletController.signerEnumerationCalls, reads)
+        compare(form.subheading, "Connected signer: Coldcard Mk4")
+        compare(form.primaryButton.enabled, true)
+    }
+
+    function test_external_signer_back_from_setup_without_an_edit_checks_nothing() {
+        const executable = walletController.signerExecutableForTest()
+        walletController.setSignerFixtureForTest(executable, "00000001", "Coldcard Mk4", "")
+        tryVerify(advanceSigners)
+        const flow = createFlow()
+        findChild(flow, "walletTypeExternalSigner").clicked()
+        tryVerify(function() { advanceSigners(); return flow.currentItem && flow.currentItem.objectName === "externalSignerWalletFormPage" && !flow.currentItem.checking })
+        const form = flow.currentItem
+        const reads = walletController.signerEnumerationCalls
+
+        findChild(form, "externalWalletChangeSignerButton").clicked()
+        tryVerify(function() { return flow.currentItem && flow.currentItem.objectName === "externalSignerSetupPage" })
+        flow.goBack()
+        tryVerify(function() { advanceSigners(); return flow.currentItem === form })
+        compare(walletController.signerEnumerationCalls, reads)
+        compare(form.subheading, "Connected signer: Coldcard Mk4")
+    }
+
     function test_wallet_form_tab_order_data() {
         return [
             { tag: "encrypted", encrypted: true },

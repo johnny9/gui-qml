@@ -334,6 +334,15 @@ Item {
         ExternalSignerWalletForm {
             id: externalWalletForm
             modalView: root.modalView
+            // Setup opened from here can leave an unsaved path behind when
+            // Back closes it. The form works with the saved signer, so it
+            // goes back to that path, and checks it again if no result is cached.
+            StackView.onActivating: {
+                const signers = ApplicationModels.signers
+                if (!signers) return
+                signers.discardChanges()
+                if (signers.status === SignerDiscoveryModel.NotChecked) signers.check()
+            }
             // Only while the form is on top: one that Back is taking away
             // leaves the wizard where it is.
             onSetupNeeded: {

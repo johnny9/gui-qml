@@ -21,8 +21,6 @@ TestCase {
         ExternalSignerPathSection {
             width: 640
             title: "Signer executable"
-            onPathEdited: function(text) { discovery.editPath(text) }
-            onCheckRequested: discovery.check()
         }
     }
 

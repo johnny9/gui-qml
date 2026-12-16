@@ -30,29 +30,6 @@ SettingsPage {
         Layout.fillWidth: true
         //: Title of the field for the external signer executable, such as HWI.
         title: qsTr("Signer executable")
-        infoText: {
-            if (!root.discovery) return ""
-            if (root.discovery.configurationSource === "CommandLine") {
-                //: Shown under the signer path when -signer was given on the command line.
-                return qsTr("Set by command line. Remove the override to edit it here.")
-            }
-            if (root.discovery.configurationSource === "Configuration") {
-                //: Shown under the signer path when signer= came from bitcoin.conf.
-                return qsTr("Loaded from bitcoin.conf. Changing this saves a GUI override in settings.json.")
-            }
-            if (root.discovery.configurationSource === "Disabled") {
-                //: Shown under the signer path when persistent settings are disabled (-nosettings).
-                return qsTr("Persistent settings are disabled for this profile.")
-            }
-            return ""
-        }
-        onPathEdited: function(text) { if (root.discovery) root.discovery.editPath(text) }
-        onCheckRequested: if (root.discovery) root.discovery.check()
-        onClearRequested: {
-            if (!root.discovery) return
-            root.discovery.editPath("")
-            if (root.discovery.canApply) root.discovery.apply()
-        }
     }
 
     // Under the results it acts on, where wallet creation's setup step has
@@ -84,6 +61,6 @@ SettingsPage {
     }
 
     // The page shows the last result until a check is asked for. It only
-    // creates the shared signer model when nothing has yet.
-    Component.onCompleted: if (!root.discovery) ApplicationModels.walletController.creation.refreshSigners()
+    // creates the shared signer model and loads its configuration when nothing has yet.
+    Component.onCompleted: if (!root.discovery) ApplicationModels.walletController.creation.ensureSigners()
 }
