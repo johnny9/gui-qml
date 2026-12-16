@@ -183,6 +183,22 @@ private Q_SLOTS:
         QCOMPARE(wallet.locks, 0);
     }
 
+    void emptyManualSelectionCannotBroadenToWalletInputs()
+    {
+        PrepareWallet wallet;
+        wallet.encrypted = true;
+        auto request = Request();
+        request.input_mode = coinselection::InputMode::Manual;
+        request.available_balance = 50'000;
+        request.passphrase = SecureString{"secret"};
+
+        const auto result = walletprepare::Execute(wallet, std::move(request));
+        QCOMPARE(result.error, walletprepare::Error::InsufficientSelectedBalance);
+        QVERIFY(!result.review);
+        QCOMPARE(wallet.unlocks, 0);
+        QCOMPARE(wallet.creates, 0);
+        QCOMPARE(wallet.locks, 0);
+    }
     void selectedLockIsCheckedAtTheNativeBoundaryBeforeUnlock()
     {
         PrepareWallet wallet; wallet.encrypted = true; wallet.coin_locked = true;
