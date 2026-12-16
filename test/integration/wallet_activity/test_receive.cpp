@@ -1162,6 +1162,37 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "verifyMessageButton")); QTRY_VERIFY(!model->verificationBusy());
         QVERIFY(!model->verificationValid()); QCOMPARE(model->verificationState(), SignVerifyMessageModel::VerificationInvalid);
     }
+    void cancelledMessageAuthorizationClearsItsErrorAndRetainsEarlierSignature_data()
+    {
+        QTest::addColumn<bool>("prior_signature");
+        QTest::newRow("no-prior-signature") << false; QTest::newRow("retained-signature") << true;
+    }
+    void cancelledMessageAuthorizationClearsItsErrorAndRetainsEarlierSignature()
+    {
+        QFETCH(bool, prior_signature); auto* wallet = qmltest::CreateWallet(m_app, "auth-message"); QVERIFY(wallet);
+        const auto address = qmltest::NewAddress(m_app, wallet->name(), "legacy");
+        QVERIFY(wallet->encryptWallet("signing password")); QTRY_COMPARE_WITH_TIMEOUT(wallet->securityState(), WalletModel::SecurityState::SecuritySucceeded, qmltest::kSecurityStateTimeoutMs);
+        QVERIFY(openMessages()); QVERIFY(qmltest::SetText(m_app, "signMessageAddressField", address));
+        QVERIFY(qmltest::SetText(m_app, "signMessageMessageField", "Exact signing statement"));
+        auto* model = wallet->signVerifyMessageModel(); QString earlier;
+        if (prior_signature) {
+            QVERIFY(qmltest::Click(m_app, "signMessageButton")); QVERIFY(qmltest::WaitForVisible(m_app, "signMessagePassphrasePopup"));
+            QVERIFY(qmltest::SetText(m_app, "signMessagePassphraseField", "signing password"));
+            QVERIFY(qmltest::Click(m_app, "signMessagePassphraseConfirmButton")); QTRY_VERIFY(model->signingSucceeded());
+            earlier = model->signature(); QVERIFY(!earlier.isEmpty());
+        }
+        QVERIFY(qmltest::Click(m_app, "signMessageButton")); QVERIFY(qmltest::WaitForVisible(m_app, "signMessagePassphrasePopup"));
+        QVERIFY(qmltest::SetText(m_app, "signMessagePassphraseField", "wrong password"));
+        QVERIFY(qmltest::Click(m_app, "signMessagePassphraseConfirmButton"));
+        QTRY_VERIFY(!model->signingBusy() && !model->signingError().isEmpty());
+        QVERIFY(qmltest::Click(m_app, "signMessagePassphraseCancelButton"));
+        QTRY_VERIFY(!qmltest::PropertyOf(m_app, "signMessagePassphrasePopup", "visible").toBool());
+        qInfo() << "Cancelled authorization oracle" << model->signingNeedsUnlock() << model->signingError() << model->signature().size();
+        QVERIFY(!model->signingNeedsUnlock()); QVERIFY(model->signingError().isEmpty());
+        QCOMPARE(model->signature(), earlier);
+        QCOMPARE(qmltest::Rpc(m_app, "getwalletinfo", {}, wallet->name()).find_value("unlocked_until").getInt<int64_t>(), 0);
+        QVERIFY(model->signingResult()); QCOMPARE(model->signingResult()->error, walletmessage::Error::IncorrectPassphrase);
+    }
     void addressDraftSurvivesBackWithoutImplicitPersistence()
     {
         auto* wallet = qmltest::CreateWallet(m_app, "draft-back"); QVERIFY(wallet);
