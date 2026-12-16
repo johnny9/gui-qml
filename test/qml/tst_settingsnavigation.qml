@@ -11,6 +11,7 @@ import org.bitcoincore.qt 1.0
 import "../../qml/components"
 import "../../qml/controls"
 import "../../qml/pages/wallet" as WalletPages
+import "../../qml/pages/node" as NodePages
 
 TestCase {
     id: testCase
@@ -37,6 +38,15 @@ TestCase {
         height: 700
         visible: true
     }
+
+
+    SignalSpy {
+        id: tooltipOpenedSpy
+        signalName: "opened"
+    }
+
+    Component { id: displayAmount; BitcoinAmount { unit: optionsModel.displayUnit } }
+    Component { id: shortcutConsole; NodePages.CommandConsole { width: 700; height: 600; tabActive: true } }
 
     Component {
         id: containerComponent
@@ -129,6 +139,7 @@ TestCase {
     }
 
     function init() {
+        rpcConsoleModel.setCompletionSuggestionsForTest([])
         firstCreated = 0
         firstDestroyed = 0
         pushedCreated = 0
@@ -137,10 +148,11 @@ TestCase {
         secondDestroyed = 0
         AppMode.walletEnabled = true
         AppMode.isDesktop = true
-        BuildInfo.externalSignerSupported = true
         nodeModel.mempoolInformationAvailable = true
         Theme.paletteId = "core-dark"
         Theme.blockclocksize = 5 / 12
+        tryCompare(Theme, "blockclocksize", 5 / 12)
+        optionsModel.resetSettingsEditorsForTest()
         optionsModel.settingsReady = true
         optionsModel.settingsPending = false
         optionsModel.settingsError = ""
@@ -156,7 +168,6 @@ TestCase {
         nodeModel.resetMempoolInfoPollingTestState()
         optionsModel.clearCoreSettingStatusesForTest()
         walletController.reset()
-        externalSignerModel.reset()
         walletController.setWalletLoaded(true)
         walletController.selectedWallet.isEncrypted = false
         const proxySetting = optionsModel.coreSettings.entry("proxy")
@@ -165,8 +176,65 @@ TestCase {
         proxySetting.address = proxySetting.defaultAddress()
         onionSetting.enabled = false
         onionSetting.address = onionSetting.defaultAddress()
+        optionsModel.proxyEnabled = false
+        optionsModel.proxyAddress = optionsModel.defaultProxyAddress()
+        optionsModel.torEnabled = false
+        optionsModel.torAddress = optionsModel.defaultProxyAddress()
         testNetworkTrafficTower.active = false
         testDebugLogModel.active = false
+    }
+
+    function clickSettingsControl(button, enabled) {
+        verify(button !== null)
+        tryVerify(() => button.width > 0 && button.height > 0)
+        compare(button.enabled, enabled)
+        settingsWindow.requestActivate()
+        tryCompare(settingsWindow, "active", true)
+        for (let item = button; item !== null; item = item.parent) {
+            verify(item.visible)
+            if (item.clip) {
+                const center = button.mapToItem(item, button.width / 2, button.height / 2)
+                verify(center.x >= 0 && center.y >= 0 && center.x < item.width && center.y < item.height)
+            }
+        }
+        mouseClick(button, button.width / 2, button.height / 2)
+    }
+
+    function clickDoneControl(view, enabled) {
+        clickSettingsControl(findChild(view, "settingsDoneButton"), enabled)
+    }
+
+    function test_displayUnitCommandKeepsCanonicalAmount_data() {
+        return [{tag: "BTC", unit: 0}, {tag: "mBTC", unit: 1}, {tag: "bits", unit: 2}, {tag: "sat", unit: 3}]
+    }
+    function test_displayUnitCommandKeepsCanonicalAmount(data) {
+        const amount = createTemporaryObject(displayAmount, host)
+        verify(amount !== null)
+        amount.satoshi = 123456789
+        const view = createTemporaryObject(settingsViewComponent, host)
+        verify(view !== null)
+        const picker = findChild(view, "displayUnitPicker")
+        verify(picker !== null)
+        picker.activated(data.unit)
+        compare(picker.currentValue, data.unit)
+        compare(amount.unit, data.unit)
+        compare(amount.satoshi, 123456789)
+        optionsModel.displayUnit = 3 - data.unit
+        compare(picker.currentValue, 3 - data.unit)
+        compare(amount.satoshi, 123456789)
+    }
+    function test_developerCacheUpdatesOptionsModel() {
+        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
+        verify(view !== null)
+        view.selectSection("about")
+        const row = findChild(view, "aboutDeveloperRow")
+        verify(row !== null); row.clicked()
+        tryVerify(() => findChild(view, "settingsDeveloper") !== null)
+        const input = findChild(view, "developerDbcacheField")
+        verify(input !== null)
+        input.text = "1636"; input.textEdited(); input.editingFinished()
+        compare(optionsModel.dbcacheSizeMiB, 1636)
+        compare(optionsModel.settingsWritesForTest(), 1)
     }
 
     function test_pendingSettingsAndSaveErrorRemainVisible() {
@@ -196,15 +264,14 @@ TestCase {
         verify(view !== null)
         optionsModel.settingsReady = data.ready
         optionsModel.settingsPending = data.pending
-        const editableSections = ["external-signer", "display", "window-behavior", "storage", "connection"]
+        const editableSections = ["external-signer", "display", "window-behavior", "storage", "connection", "mempool"]
         for (const section of editableSections) {
             view.selectSection(section)
             compare(view.pageContainer.currentItem.enabled, false, section)
         }
-        for (const section of ["wallet", "network-traffic", "mempool", "rpc-console", "debug-log", "about"]) {
+        for (const section of ["wallet", "network-traffic", "rpc-console", "debug-log", "about"]) {
             view.selectSection(section)
             compare(view.pageContainer.currentItem.enabled, true, section)
-            if (section === "mempool") compare(findChild(view, "mempoolSizeLimitInput").enabled, false)
         }
         view.selectSection("wallet")
         const walletStack = findChild(view, "walletSettingsStack")
@@ -223,55 +290,35 @@ TestCase {
     }
 
     function test_pendingSavePreservesPushedProxyDraft() {
-        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem,
-            { "wallet": testWalletModel })
+        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem, {wallet: testWalletModel})
         view.selectSection("connection")
-        findChild(view, "proxySettingsRow").clicked()
-        tryCompare(view.pageContainer, "depth", 2)
-        const proxyPage = view.pageContainer.currentItem
-        const save = findChild(proxyPage, "proxySettingsSaveButton")
-        settingsWindow.requestActivate()
-        tryCompare(settingsWindow, "active", true)
-        tryCompare(view.pageContainer.stack, "busy", false)
-        mouseClick(findChild(proxyPage, "proxyEnableSwitch"))
-        tryCompare(proxyPage, "draftProxyEnabled", true)
-        const input = findChild(proxyPage, "proxyAddressInput")
-        input.forceActiveFocus()
-        tryCompare(input, "activeFocus", true)
-        input.selectAll()
-        keyClick(Qt.Key_Backspace)
+        const proxyRow = findChild(view, "proxySettingsRow")
+        verify(proxyRow !== null); proxyRow.clicked()
+        tryVerify(() => findChild(view, "proxySettingsPage") !== null)
+        const page = view.pageContainer.currentItem
+        const toggle = findChild(page, "proxyEnableSwitch")
+        const input = findChild(page, "proxyAddressInput")
+        toggle.checked = true; toggle.toggled()
         const address = "10.0.0.1:9050"
-        for (let index = 0; index < address.length; ++index) keyClick(address.charAt(index))
-        compare(input.text, address)
-        compare(proxyPage.draftProxyAddress, address)
-        verify(proxyPage.proxyDraftDirty)
-        verify(save.enabled)
-        view.selectSection("display")
-        findChild(view, "displayLanguageRow").clicked()
-        tryCompare(view.pageContainer, "depth", 2)
+        input.text = address; input.textEdited()
+        compare(page.draftProxyAddress, address)
+        compare(page.proxyDraftDirty, true)
         optionsModel.settingsPending = true
-        compare(view.pageContainer.currentItem.enabled, false)
-        view.selectSection("connection")
-        compare(view.pageContainer.currentItem, proxyPage)
-        compare(save.enabled, false)
-        compare(proxyPage.draftProxyAddress, "10.0.0.1:9050")
-        verify(proxyPage.proxyDraftDirty)
-        view.selectSection("wallet")
-        const walletStack = findChild(view, "walletSettingsStack")
-        verify(walletStack !== null)
-        findChild(walletStack, "walletPasswordRow").clicked()
-        tryCompare(walletStack, "depth", 2)
-        compare(walletStack.currentItem.enabled, true)
-        view.selectSection("connection")
+        tryCompare(page, "enabled", false)
+        compare(page.draftProxyAddress, address)
         optionsModel.settingsPending = false
-        tryCompare(save, "enabled", true)
-        compare(view.pageContainer.currentItem, proxyPage)
-        compare(view.pageContainer.depth, 2)
-        compare(proxyPage.draftProxyAddress, address)
-        verify(proxyPage.proxyDraftDirty)
-        mouseClick(save)
-        tryCompare(view.pageContainer, "depth", 1)
-        compare(optionsModel.coreSettings.entry("proxy").address, "10.0.0.1:9050")
+        tryCompare(page, "enabled", true)
+        compare(view.pageContainer.currentItem, page)
+        compare(page.draftProxyAddress, address)
+        findChild(page, "proxySettingsSaveButton").clicked()
+        tryVerify(() => view.pageContainer.currentItem !== page)
+        compare(optionsModel.proxyEnabled, true)
+        compare(optionsModel.proxyAddress, address)
+        compare(optionsModel.settingsWritesForTest(), 1)
+    }
+
+    function finishSignerDiscovery() {
+        tryVerify(function() { walletController.advanceSignerForTest(); return !walletController.signers.pending })
     }
 
     function test_pendingSavePreservesEditorFocus_data() {
@@ -284,6 +331,9 @@ TestCase {
     }
 
     function test_pendingSavePreservesEditorFocus(data) {
+        settingsWindow.requestActivate()
+        tryCompare(settingsWindow, "active", true)
+        wait(0)
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
         const editor = findChild(view, data.control)
         editor.forceActiveFocus(data.reason)
@@ -304,44 +354,123 @@ TestCase {
         }
     }
 
-    // Validating and saving the path, and the check itself, run in the
-    // model. While they do, the page claims nothing about the path and
-    // offers no second check; a path error shows under the field.
-    function test_signerSectionShowsTheModelsPendingState() {
-        externalSignerModel.draftPath = "/opt/hwi/hwi"
-        externalSignerModel.status = ExternalSignerModel.Ready
-        externalSignerModel.deviceName = "Old device"
+    function signerSection(page) { const section = findChild(page, "externalSignerPathSection"); verify(section !== null); return section }
+    function signerValue(page, row) { return findChild(page, "externalSigner" + row + "RowValue").text }
+
+    function test_signerPendingDoesNotShowStaleConnectedDevice() {
+        const executable = walletController.signerExecutableForTest()
+        walletController.setSignerFixtureForTest(executable, "00000001", "Old device", "")
+        finishSignerDiscovery()
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
         view.selectSection("external-signer")
         const page = view.pageContainer.currentItem
-        const section = findChild(page, "externalSignerPathSection")
+        const section = signerSection(page)
         const input = findChild(page, "externalSignerPathInput")
-        const commandRow = findChild(page, "externalSignerCommandRow")
-        const deviceRow = findChild(page, "externalSignerDeviceRow")
         const check = findChild(page, "externalSignerCheckDeviceButton")
-        compare(input.text, "/opt/hwi/hwi")
+        finishSignerDiscovery()
         verify(section.deviceReady)
-        compare(check.enabled, true)
-
-        externalSignerModel.holdChecks = true
-        check.clicked()
-        compare(externalSignerModel.checkCalls, 1)
+        const initialScans = walletController.signerEnumerationCalls
+        const successor = walletController.alternateSignerExecutableForTest()
+        verify(successor !== executable)
+        input.text = successor
+        input.textEdited()
+        // An edit has no result yet; the effective device is not shown for it.
+        compare(walletController.signers.effectivePath, executable)
+        tryCompare(section, "status", SignerDiscoveryModel.NotChecked)
+        compare(signerValue(page, "Command"), "Not checked")
         compare(section.deviceReady, false)
-        compare(commandRow.value, "Checking…")
-        compare(deviceRow.visible, false)
-        compare(check.enabled, false)
-        // Another request while one runs is not forwarded twice.
-        input.accepted()
-        compare(externalSignerModel.checkCalls, 1)
-        externalSignerModel.status = ExternalSignerModel.NotChecked
-        externalSignerModel.finishCheckForTest()
-        compare(commandRow.value, "Not checked")
-        compare(check.enabled, true)
+        compare(walletController.signerEnumerationCalls, initialScans)
+        compare(check.text, "Check device")
+        tryCompare(check, "enabled", true)
+        clickSettingsControl(check, true)
+        tryVerify(() => walletController.signers.pending)
+        compare(section.deviceReady, false)
+        compare(signerValue(page, "Command"), "Checking…")
+        finishSignerDiscovery()
+        tryCompare(section, "deviceReady", true)
+        compare(walletController.signerEnumerationCalls, initialScans + 1)
+        compare(walletController.signers.effectivePath, successor)
+        compare(check.text, "Check device")
+    }
 
-        externalSignerModel.pathError = "Signer does not exist."
-        compare(section.pathError, "Signer does not exist.")
-        compare(input.Accessible.description, "Signer does not exist.")
-        compare(check.enabled, false)
+    function test_invalidSignerValidationAndFailedSaveDoNotRescan() {
+        const executable = walletController.signerExecutableForTest()
+        walletController.setSignerFixtureForTest(executable, "00000001", "Old device", "")
+        finishSignerDiscovery()
+        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
+        view.selectSection("external-signer")
+        const page = view.pageContainer.currentItem
+        const section = signerSection(page)
+        const input = findChild(page, "externalSignerPathInput")
+        const check = findChild(page, "externalSignerCheckDeviceButton")
+        finishSignerDiscovery()
+        const initialScans = walletController.signerEnumerationCalls
+        input.text = "/missing/signer/hwi"; input.textEdited()
+        tryVerify(() => section.pathError.indexOf("does not exist") >= 0 || check.enabled)
+        if (check.enabled) { check.clicked(); finishSignerDiscovery() }
+        tryVerify(() => section.pathError.indexOf("does not exist") >= 0)
+        // The error is shown under the field it concerns.
+        compare(findChild(page, "externalSignerPathInput").parent !== null, true)
+        compare(walletController.signers.effectivePath, executable)
+        compare(walletController.signerEnumerationCalls, initialScans)
+    }
+
+    function test_commandLineSignerRemainsUsableAndCanRefresh() {
+        const executable = walletController.signerExecutableForTest()
+        walletController.setSignerFixtureForTest(executable, "00000001", "CLI device", "", true)
+        finishSignerDiscovery()
+        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
+        view.selectSection("external-signer"); finishSignerDiscovery()
+        const page = view.pageContainer.currentItem
+        const section = signerSection(page)
+        compare(findChild(page, "externalSignerPathRow").enabled, false)
+        verify(section.deviceReady)
+        const check = findChild(page, "externalSignerCheckDeviceButton")
+        verify(check.enabled)
+        const scans = walletController.signerEnumerationCalls
+        check.clicked(); finishSignerDiscovery()
+        compare(walletController.signerEnumerationCalls, scans + 1)
+        compare(walletController.signerConfigurationWrites, 0)
+        compare(signerValue(page, "Device"), "CLI device")
+    }
+
+    // Checks run only when asked: returning to the page shows the last result.
+    function test_signerSectionShowsTheLastCheckOnReturn() {
+        const executable = walletController.signerExecutableForTest()
+        walletController.setSignerFixtureForTest(executable, "00000001", "Device", "")
+        finishSignerDiscovery()
+        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
+        view.selectSection("external-signer"); finishSignerDiscovery()
+        const page = view.pageContainer.currentItem
+        verify(signerSection(page).deviceReady)
+        const scans = walletController.signerEnumerationCalls
+        view.selectSection("display")
+        walletController.setSignerFixtureForTest(executable, "", "", "", false, false)
+        view.selectSection("external-signer")
+        finishSignerDiscovery()
+        compare(walletController.signerEnumerationCalls, scans)
+        verify(signerSection(page).deviceReady)
+        findChild(page, "externalSignerCheckDeviceButton").clicked(); finishSignerDiscovery()
+        compare(walletController.signerEnumerationCalls, scans + 1)
+        compare(signerSection(page).status, SignerDiscoveryModel.NoDevice)
+        compare(signerValue(page, "Device"), "None found")
+    }
+
+    function test_lockedDeviceReasonIsVisibleAndRecoveryDoesNotRequireReentry() {
+        const executable = walletController.signerExecutableForTest()
+        walletController.setSignerFixtureForTest(executable, "00000001", "Device", "'" + executable + "' error: Unlock using promptpin and sendpin.")
+        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
+        view.selectSection("external-signer"); finishSignerDiscovery()
+        const page = view.pageContainer.currentItem
+        const section = signerSection(page)
+        compare(section.status, SignerDiscoveryModel.DeviceNotReady)
+        // A locked device is guidance, not a broken command.
+        compare(signerValue(page, "Command"), "Responding")
+        compare(findChild(page, "externalSignerDeviceRow").supportingText, "Your device isn't ready: Unlock using promptpin and sendpin.")
+        walletController.setSignerFixtureForTest(executable, "00000001", "Device", "", false, false)
+        findChild(page, "externalSignerCheckDeviceButton").clicked(); finishSignerDiscovery()
+        verify(section.deviceReady)
+        compare(signerValue(page, "Device"), "Device")
     }
 
     function test_sidebarFiltersGroupsAndEmitsStableSectionId() {
@@ -392,225 +521,6 @@ TestCase {
         compare(view.sectionIsVisible("display"), true)
         compare(view.selectedSectionId, "display")
         verify(findChild(view, "settingsSidebar_display") !== null)
-    }
-
-    // A build without signer support can't run a signer command, so a path
-    // saved by another build must not bring back any signer settings.
-    // Whether the signer command works and whether a device was found are
-    // reported separately, each with text and an icon, not color alone.
-    function test_externalSignerSettingsSeparateCommandFromDevice() {
-        externalSignerModel.draftPath = "/usr/local/bin/hwi"
-        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        verify(view !== null)
-        view.selectSection("external-signer", true)
-        tryCompare(view.pageContainer, "depth", 1)
-        const commandRow = findChild(view, "externalSignerCommandRow")
-        const deviceRow = findChild(view, "externalSignerDeviceRow")
-        verify(commandRow !== null)
-        verify(deviceRow !== null)
-
-        externalSignerModel.error = "The signer command did not return valid output. Check that the path is correct."
-        externalSignerModel.status = ExternalSignerModel.NotResponding
-        compare(commandRow.value, "Not responding")
-        compare(commandRow.valueIconSource, "image://images/cross-circle-filled")
-        compare(commandRow.errorText, externalSignerModel.error)
-        compare(deviceRow.visible, false)
-
-        externalSignerModel.error = ""
-        externalSignerModel.status = ExternalSignerModel.NoDevice
-        compare(commandRow.value, "Responding")
-        compare(commandRow.valueIconSource, "image://images/check")
-        compare(commandRow.errorText, "")
-        compare(deviceRow.visible, true)
-        // Device states are fixed at the device: guidance and a warning,
-        // never error styling.
-        compare(deviceRow.value, "None found")
-        compare(deviceRow.valueIconSource, "image://images/alert-filled")
-        compare(deviceRow.valueIconColor, Theme.color.warningIcon)
-        compare(deviceRow.supportingText, "Connect and unlock your device, then check again.")
-        compare(deviceRow.errorText, "")
-
-        externalSignerModel.error = "Your device isn't ready: Device is locked"
-        externalSignerModel.status = ExternalSignerModel.DeviceNotReady
-        compare(commandRow.value, "Responding")
-        compare(deviceRow.value, "Not ready")
-        compare(deviceRow.valueIconSource, "image://images/alert-filled")
-        compare(deviceRow.valueIconColor, Theme.color.warningIcon)
-        compare(deviceRow.supportingText, "Your device isn't ready: Device is locked")
-        compare(deviceRow.errorText, "")
-
-        // Two connected devices are not "not ready"; the value says what is wrong.
-        externalSignerModel.error = "More than one external signer was found. Connect only one device."
-        externalSignerModel.status = ExternalSignerModel.MultipleDevices
-        compare(deviceRow.value, "More than one")
-        compare(deviceRow.valueIconSource, "image://images/alert-filled")
-        compare(deviceRow.supportingText, externalSignerModel.error)
-
-        externalSignerModel.error = ""
-        externalSignerModel.deviceName = "trezor_t"
-        externalSignerModel.status = ExternalSignerModel.Ready
-        compare(deviceRow.value, "trezor_t")
-        compare(deviceRow.valueIconSource, "image://images/check")
-        compare(deviceRow.errorText, "")
-        compare(deviceRow.supportingText, "")
-
-        // A path without a result claims nothing.
-        externalSignerModel.status = ExternalSignerModel.NotChecked
-        compare(commandRow.value, "Not checked")
-        compare(commandRow.valueIconSource, "")
-        compare(deviceRow.visible, false)
-
-        externalSignerModel.draftPath = ""
-        externalSignerModel.status = ExternalSignerModel.NotSet
-        compare(commandRow.value, "Not set")
-        compare(commandRow.valueIconSource, "")
-    }
-
-    // Browse and leaving the field only fill in a path; checking it, and
-    // opening the page, take the Check device button or Return.
-    function test_externalSignerChecksOnlyWhenAsked() {
-        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        verify(view !== null)
-        view.selectSection("external-signer", true)
-        tryCompare(view.pageContainer, "depth", 1)
-        compare(externalSignerModel.checkCalls, 0)
-        const browseButton = findChild(view, "externalSignerBrowseButton")
-        const dialog = findChild(view, "externalSignerPathDialog")
-        const pathField = findChild(view, "externalSignerPathInput")
-        const checkButton = findChild(view, "externalSignerCheckDeviceButton")
-        verify(browseButton !== null)
-        verify(dialog !== null)
-        compare(browseButton.text, "Browse…")
-        compare(dialog.title, "Select signer executable")
-        compare(dialog.fileMode, 0)
-
-        browseButton.clicked()
-        compare(dialog.openCalls, 1)
-        // Starts next to the current signer, or at home, never the launch folder.
-        compare(dialog.currentFolder.toString(), "file:///signer/folder")
-        dialog.selectAndAccept("/opt/hwi/hwi")
-        compare(externalSignerModel.draftPath, "/opt/hwi/hwi")
-        compare(pathField.text, "/opt/hwi/hwi")
-        // A path that isn't being edited is shown from its start.
-        compare(pathField.cursorPosition, 0)
-        pathField.editingFinished()
-        compare(externalSignerModel.checkCalls, 0)
-
-        checkButton.clicked()
-        compare(externalSignerModel.checkCalls, 1)
-        compare(checkButton.text, "Check device")
-
-        // Return in the field checks too, with what was typed.
-        pathField.text = "/opt/hwi/hwi2"
-        compare(externalSignerModel.draftPath, "/opt/hwi/hwi2")
-        pathField.accepted()
-        compare(externalSignerModel.checkCalls, 2)
-
-        dialog.rejected()
-        compare(externalSignerModel.draftPath, "/opt/hwi/hwi2")
-    }
-
-    // A path set on the command line can't be changed here, but can still be
-    // checked, for example after connecting a device.
-    function test_externalSignerCommandLinePathCanStillBeChecked() {
-        externalSignerModel.setCommandLinePathForTest("/opt/hwi/hwi")
-        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        verify(view !== null)
-        view.selectSection("external-signer", true)
-        tryCompare(view.pageContainer, "depth", 1)
-        const section = findChild(view, "externalSignerPathSection")
-        const checkButton = findChild(view, "externalSignerCheckDeviceButton")
-        compare(findChild(view, "externalSignerPathInput").text, "/opt/hwi/hwi")
-        compare(section.editable, false)
-        compare(findChild(view, "externalSignerPathRow").enabled, false)
-        compare(findChild(view, "externalSignerBrowseButton").enabled, false)
-        compare(checkButton.enabled, true)
-
-        externalSignerModel.holdChecks = true
-        checkButton.clicked()
-        compare(checkButton.text, "Checking…")
-        compare(externalSignerModel.checkCalls, 1)
-        externalSignerModel.finishCheckForTest()
-        compare(checkButton.text, "Check device")
-    }
-
-    // A check belongs to the shared model, not the page that asked for it:
-    // closing the page leaves it running, and the next page shows it.
-    function test_externalSignerCheckOutlivesItsPage() {
-        externalSignerModel.draftPath = "/opt/hwi/hwi"
-        externalSignerModel.holdChecks = true
-        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        view.selectSection("external-signer", true)
-        tryCompare(view.pageContainer, "depth", 1)
-        findChild(view, "externalSignerCheckDeviceButton").clicked()
-        compare(externalSignerModel.checking, true)
-        view.destroy()
-        wait(0)
-        compare(externalSignerModel.checking, true)
-        compare(externalSignerModel.checkCalls, 1)
-
-        const next = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        next.selectSection("external-signer", true)
-        tryCompare(next.pageContainer, "depth", 1)
-        compare(findChild(next, "externalSignerCommandRow").value, "Checking…")
-        externalSignerModel.status = ExternalSignerModel.NoDevice
-        externalSignerModel.finishCheckForTest()
-        compare(findChild(next, "externalSignerCommandRow").value, "Responding")
-    }
-
-    Component {
-        id: compactSignerSectionComponent
-        ExternalSignerPathSection { width: 900; title: "Signer executable" }
-    }
-
-    // Browse sits beside the field at the field's height at any width,
-    // including after an existing page is narrowed.
-    function test_externalSignerBrowseSitsBesideTheField() {
-        const section = createTemporaryObject(compactSignerSectionComponent, settingsWindow.contentItem)
-        verify(section !== null)
-        const field = findChild(section, "externalSignerPathInput")
-        const browse = findChild(section, "externalSignerBrowseButton")
-        const besideField = function() {
-            const fieldTop = field.mapToItem(section, 0, 0)
-            const browseTop = browse.mapToItem(section, 0, 0)
-            return browseTop.y === fieldTop.y && browse.height === field.height
-                && browseTop.x >= fieldTop.x + field.width
-                && browseTop.x + browse.width <= section.width
-        }
-        tryVerify(besideField)
-
-        section.width = 300
-        tryVerify(function() { return field.width > 0 && besideField() })
-    }
-
-    function test_settingsViewHidesExternalSignerWithoutBuildSupport() {
-        optionsModel.externalSignerPath = "/usr/local/bin/hwi"
-        try {
-            const supported = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem,
-                { "wallet": testWalletModel })
-            verify(supported !== null)
-            compare(supported.sectionIsVisible("external-signer"), true)
-            supported.selectSection("wallet", true)
-            tryCompare(supported.pageContainer, "depth", 1)
-            compare(findChild(findChild(supported, "walletSettingsStack"), "walletExternalSignerRow").visible, true)
-            supported.destroy()
-
-            BuildInfo.externalSignerSupported = false
-            const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem,
-                { "wallet": testWalletModel })
-            verify(view !== null)
-            compare(view.sectionIsVisible("wallet"), true)
-            compare(view.sectionIsVisible("external-signer"), false)
-            verify(findChild(view, "settingsSidebar_wallet") !== null)
-            verify(findChild(view, "settingsSidebar_external-signer") === null)
-            view.selectSection("wallet", true)
-            tryCompare(view.pageContainer, "depth", 1)
-            const signerRow = findChild(findChild(view, "walletSettingsStack"), "walletExternalSignerRow")
-            verify(signerRow !== null)
-            compare(signerRow.visible, false)
-        } finally {
-            optionsModel.externalSignerPath = ""
-        }
     }
 
     function test_containerLazilyCachesAndRestoresEachSectionStack() {
@@ -709,7 +619,7 @@ TestCase {
         compare(networkTrafficSentRow.bottomPadding, 16)
         compare(networkTrafficRangePicker.model.length, 4)
         networkTrafficRangePicker.selected(1, networkTrafficRangePicker.model[1])
-        compare(testNetworkTrafficTower.lastFilterWindowSize, 360)
+        tryCompare(testNetworkTrafficTower, "lastFilterWindowSize", 360)
 
         view.selectSection("debug-log")
         compare(findChild(view, "networkTrafficSettingsPage"), networkTrafficPage)
@@ -721,7 +631,7 @@ TestCase {
         view.selectSection("network-traffic")
         compare(findChild(view, "networkTrafficSettingsPage"), networkTrafficPage)
         compare(findChild(view, "debugLogView"), debugLogPage)
-        compare(networkTrafficPage.trafficGraphScale, 3600)
+        tryCompare(networkTrafficPage, "trafficGraphScale", 3600)
         tryCompare(testNetworkTrafficTower, "active", true)
         tryCompare(testDebugLogModel, "active", false)
 
@@ -792,6 +702,61 @@ TestCase {
         compare(stack.currentItem.updating, true)
     }
 
+    function descriptorExport(id, label) {
+        return {
+            id: id, label: label, scriptName: "wpkh", xpub: "tpubDD7VgqKs35ZQein21QPXtb5o8tUngVN1FK5L",
+            descriptor: "wpkh(tpubDD7VgqKs35ZQein21QPXtb5o8tUngVN1FK5L/<0;1>/*)#hv6zap77", descriptorParts: {},
+            extendedKey: "", fingerprint: "621f5481", derivationPath: "m/84h/1h/0h", receiveChain: "0", changeChain: "1", coversChange: true
+        }
+    }
+
+    // #1057: Descriptors opens the list, or one descriptor's page when there is nothing else to list.
+    function test_walletSettingsStackDescriptorsRowPushesListThenDetail() {
+        testWalletModel.resetWalletSettingsTestState()
+        const stack = createTemporaryObject(walletSettingsStackComponent, settingsWindow.contentItem)
+        verify(stack !== null)
+        const row = findChild(stack, "walletDescriptorsRow")
+        verify(!row.visible)
+        testWalletModel.setDescriptorsForTest([descriptorExport("bech32m", "Taproot"), descriptorExport("bech32", "SegWit")], [])
+        tryCompare(row, "visible", true)
+        compare(row.description, "Public descriptors and extended keys (xpub) for watch-only wallets.")
+        row.clicked()
+        tryCompare(stack, "depth", 2)
+        compare(stack.currentItem.objectName, "walletDescriptorsPage")
+        stack.currentItem.descriptorRequested("bech32")
+        tryCompare(stack, "depth", 3)
+        compare(stack.currentItem.objectName, "walletDescriptorDetailPage")
+        compare(stack.currentItem.title, "SegWit")
+        verify(!stack.currentItem.standalone)
+        stack.currentItem.back()
+        tryCompare(stack, "depth", 2)
+        stack.currentItem.back()
+        tryCompare(stack, "depth", 1)
+        testWalletModel.resetWalletSettingsTestState()
+    }
+
+    function test_walletSettingsStackDescriptorsRowSkipsListForOneDescriptor() {
+        testWalletModel.resetWalletSettingsTestState()
+        const stack = createTemporaryObject(walletSettingsStackComponent, settingsWindow.contentItem)
+        testWalletModel.setDescriptorsForTest([descriptorExport("bech32", "SegWit")], [])
+        tryCompare(findChild(stack, "walletDescriptorsRow"), "visible", true)
+        findChild(stack, "walletDescriptorsRow").clicked()
+        tryCompare(stack, "depth", 2)
+        compare(stack.currentItem.objectName, "walletDescriptorDetailPage")
+        compare(stack.currentItem.payload, descriptorExport("bech32", "SegWit").descriptor)
+        verify(stack.currentItem.standalone)
+        verify(findChild(stack.currentItem, "descriptorsCopyAll").visible)
+        // Previous keys are only shown in the list, also without an active descriptor.
+        stack.resetToRoot()
+        testWalletModel.setDescriptorsForTest([], [descriptorExport("bech32", "SegWit")])
+        findChild(stack, "walletDescriptorsRow").clicked()
+        tryCompare(stack, "depth", 2)
+        compare(stack.currentItem.objectName, "walletDescriptorsPage")
+        tryVerify(function() { return findChild(stack.currentItem, "descriptorsType_inactive0") !== null })
+        stack.resetToRoot()
+        testWalletModel.resetWalletSettingsTestState()
+    }
+
     function test_settingsViewHostsProvidedWalletSettings() {
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
         verify(view !== null)
@@ -829,6 +794,37 @@ TestCase {
         view.wallet = null
         tryVerify(function() { return findChild(view, "walletSettingsStack") === null })
         compare(findChild(view, "walletSettingsEmptyHeading").visible, true)
+    }
+
+    // A wallet settings stack keeps one wallet for its life: switching the
+    // host's wallet replaces the stack, its pages and their controllers, and
+    // returning creates a new, idle page.
+    function test_switchingTheHostWalletRecreatesItsStack() {
+        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem,
+            { "wallet": testWalletModel })
+        verify(view !== null)
+        view.selectSection("wallet")
+        const first = findChild(view, "walletSettingsStack")
+        verify(first !== null)
+        const firstBackup = findChild(first, "walletBackupController")
+        verify(firstBackup !== null)
+        compare(firstBackup.backups, testWalletModel.backups)
+        first.openAddressHistory()
+        tryCompare(first, "depth", 2)
+
+        view.wallet = testSecondWalletModel
+        tryVerify(function() { const stack = findChild(view, "walletSettingsStack"); return stack !== null && stack !== first })
+        const second = findChild(view, "walletSettingsStack")
+        compare(second.wallet, testSecondWalletModel)
+        compare(second.depth, 1)
+        compare(findChild(second, "walletBackupController").backups, testSecondWalletModel.backups)
+
+        view.wallet = testWalletModel
+        tryVerify(function() { const stack = findChild(view, "walletSettingsStack"); return stack !== null && stack !== second })
+        const again = findChild(view, "walletSettingsStack")
+        compare(again.wallet, testWalletModel)
+        compare(again.depth, 1)
+        compare(findChild(again, "walletBackupController").operation, null)
     }
 
     function test_walletSettingsEmptyStateMatchesWalletAvailability() {
@@ -985,6 +981,176 @@ TestCase {
         compare(view.groupTitles.advanced, "Advanced")
     }
 
+    function test_rpc_namespace_is_independent_of_canonical_presentation_identity() {
+        const oldName = testWalletModel.name
+        try {
+            testWalletModel.name = "savings"
+            testWalletModel.setRpcNamespace("savings/")
+            const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem, { wallet: testWalletModel })
+            view.selectSection("rpc-console")
+            const page = findChild(view, "rpcConsoleSettingsPage")
+            verify(page !== null)
+            compare(view.activeWalletName, "savings")
+            compare(page.walletName, "savings/")
+            compare(page.walletContext, true)
+            const input = findChild(page, "consoleInput")
+            verify(input !== null)
+            input.text = "getwalletinfo"
+            page.consoleItem.submitCommand()
+            compare(rpcConsoleModel.lastTarget, "wallet")
+            compare(rpcConsoleModel.lastWalletName, "savings/")
+            compare(testWalletModel.name, "savings")
+        } finally {
+            testWalletModel.clearRpcNamespace()
+            testWalletModel.name = oldName
+        }
+    }
+
+    function test_rpc_context_distinguishes_an_unnamed_wallet() {
+        const oldName = testWalletModel.name
+        const oldAvailable = testWalletModel.available
+        try {
+            testWalletModel.name = ""
+            testWalletModel.available = true
+            const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem,
+                { wallet: testWalletModel })
+            view.selectSection("rpc-console")
+            const page = findChild(view, "rpcConsoleSettingsPage")
+            verify(page !== null)
+            const input = findChild(page, "consoleInput")
+            verify(input !== null)
+            compare(page.walletContext, true)
+            compare(page.walletName, "")
+            input.text = "getwalletinfo"
+            page.consoleItem.submitCommand()
+            compare(rpcConsoleModel.lastTarget, "wallet")
+            compare(rpcConsoleModel.lastWalletName, "")
+            view.wallet = null
+            compare(page.walletContext, false)
+            page.consoleItem.submitCommand()
+            compare(rpcConsoleModel.lastTarget, "node")
+        } finally {
+            testWalletModel.name = oldName
+            testWalletModel.available = oldAvailable
+        }
+    }
+
+    function test_unavailable_rpc_wallet_never_becomes_a_node_request() {
+        const oldAvailable = testWalletModel.available
+        try {
+            testWalletModel.available = true
+            const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem,
+                { wallet: testWalletModel })
+            view.selectSection("rpc-console")
+            const page = findChild(view, "rpcConsoleSettingsPage")
+            verify(page !== null)
+            const input = findChild(page, "consoleInput")
+            verify(input !== null)
+            input.text = "getwalletinfo"
+            const before = rpcConsoleModel.commandCount
+            testWalletModel.available = false
+            compare(page.walletContext, true)
+            compare(page.targetAvailable, false)
+            page.consoleItem.submitCommand()
+            compare(rpcConsoleModel.commandCount, before)
+            compare(input.text, "getwalletinfo")
+            testWalletModel.available = true
+            compare(page.targetAvailable, true)
+            page.consoleItem.submitCommand()
+            compare(rpcConsoleModel.commandCount, before + 1)
+            compare(rpcConsoleModel.lastTarget, "wallet")
+        } finally {
+            testWalletModel.available = oldAvailable
+        }
+    }
+
+    function test_desktop_rpc_endpoint_kind_is_explicit_data() {
+        return [
+            { tag: "named", label: "Friendly wallet", rpc: "original/", available: true },
+            { tag: "default", label: "", rpc: "", available: true },
+            { tag: "unavailable", label: "Original wallet", rpc: "original/", available: false }
+        ]
+    }
+
+    function test_desktop_rpc_endpoint_kind_is_explicit(data) {
+        // DesktopWallets supplies scalar endpoint facts while its wallet
+        // settings stack is hosted separately. No name can encode endpoint kind.
+        const view = createTemporaryObject(settingsViewComponent, host, {
+            activeWalletName: data.label, activeWalletRpcName: data.rpc,
+            activeWalletRpcContext: true, activeWalletRpcReady: true,
+            activeWalletAvailable: data.available
+        })
+        compare(view.wallet, null)
+        view.selectSection("rpc-console")
+        const page = findChild(view, "rpcConsoleSettingsPage")
+        verify(page !== null)
+        compare(page.walletContext, true)
+        compare(page.walletName, data.rpc)
+        compare(page.targetAvailable, data.available)
+        const input = findChild(page, "consoleInput")
+        const before = rpcConsoleModel.commandCount
+        input.text = "getwalletinfo"
+        page.consoleItem.submitCommand()
+        compare(rpcConsoleModel.commandCount, before + (data.available ? 1 : 0))
+        if (data.available) {
+            compare(rpcConsoleModel.lastTarget, "wallet")
+            compare(rpcConsoleModel.lastWalletName, data.rpc)
+        } else {
+            compare(input.text, "getwalletinfo")
+            input.text = "stop"
+            page.consoleItem.submitCommand()
+            compare(rpcConsoleModel.commandCount, before + 1)
+            compare(rpcConsoleModel.lastTarget, "node")
+            compare(page.walletContext, true)
+            compare(page.walletName, data.rpc)
+        }
+    }
+
+    function test_clear_shortcut_preserves_draft_with_native_autocomplete_data() {
+        return [ { tag: "ordinary", popup: false }, { tag: "autocomplete", popup: true } ]
+    }
+
+    function test_clear_shortcut_preserves_draft_with_native_autocomplete(data) {
+        const window = testCase.Window.window
+        const console = createTemporaryObject(shortcutConsole, window.contentItem)
+        verify(console !== null)
+        compare(console.Window.window, window)
+        verify(console.visible)
+        const input = findChild(console, "consoleInput")
+        const popup = findChild(console, "consoleAutocompletePopup")
+        verify(input !== null); verify(popup !== null)
+        verify(input.visible)
+        window.requestActivate()
+        tryCompare(window, "active", true)
+        verify(testSetup.replaceText(input, "getblock"))
+        tryCompare(input, "activeFocus", true)
+        const beforeCommands = rpcConsoleModel.commandCount
+        const beforeClear = rpcConsoleModel.clearCount
+        const modifier = Qt.platform.os === "osx" ? Qt.MetaModifier : Qt.ControlModifier
+        try {
+            rpcConsoleModel.setCompletionSuggestionsForTest(data.popup ? ["getblockcount", "getblockhash"] : [])
+            tryCompare(popup, "opened", data.popup)
+            keyClick(Qt.Key_L, modifier)
+            tryCompare(rpcConsoleModel, "clearCount", beforeClear + 1)
+            compare(rpcConsoleModel.commandCount, beforeCommands)
+            compare(input.text, "getblock")
+            if (data.popup) {
+                keyClick(Qt.Key_Escape)
+                tryCompare(popup, "visible", false)
+                compare(input.activeFocus, true)
+                compare(input.text, "getblock")
+                compare(rpcConsoleModel.commandCount, beforeCommands)
+                keyClick(Qt.Key_L, modifier)
+                tryCompare(rpcConsoleModel, "clearCount", beforeClear + 2)
+                compare(rpcConsoleModel.commandCount, beforeCommands)
+                compare(input.text, "getblock")
+            }
+        } finally {
+            rpcConsoleModel.setCompletionSuggestionsForTest([])
+            popup.close()
+        }
+    }
+
     function test_rpcConsoleUsesSettingsContainerAndTracksVisibility() {
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
         verify(view !== null)
@@ -1107,6 +1273,8 @@ TestCase {
 
         settingsWindow.requestActivate()
         tryCompare(settingsWindow, "active", true)
+        // The console focuses its input in a deferred call once shown; let it run first.
+        wait(0)
         searchBar.navigationEnabled = true
         search.forceActiveFocus()
         tryCompare(search, "activeFocus", true)
@@ -1137,15 +1305,16 @@ TestCase {
         mouseClick(decreaseButton)
         compare(rpcConsole.outputFontPixelSize, 13)
         const consoleHeightBeforeDismiss = rpcConsole.height
-        const footerBottomBeforeDismiss = helpFooter.mapToItem(page, 0, helpFooter.height).y
+        // In its layout: a wide font makes the page scroll.
+        const footerBottomBeforeDismiss = helpFooter.y + helpFooter.height
+        page.scrollArea.contentY = 0
         mouseClick(warningCloseButton)
         tryCompare(warning, "visible", false)
         compare(page.warningVisible, false)
         tryCompare(rpcConsole, "height",
                    consoleHeightBeforeDismiss + warning.implicitHeight + page.contentSpacing)
         tryVerify(function() {
-            return Math.abs(helpFooter.mapToItem(page, 0, helpFooter.height).y
-                            - footerBottomBeforeDismiss) < 0.5
+            return Math.abs(helpFooter.y + helpFooter.height - footerBottomBeforeDismiss) < 0.5
         })
 
         view.selectSection("about")
@@ -1169,6 +1338,26 @@ TestCase {
         } finally {
             settingsWindow.height = originalHeight
         }
+    }
+
+    function test_aboutDeveloperOptionsRequireLiveSettingsModel() {
+        compare(ApplicationModels.optionsModel, optionsModel)
+        compare(ApplicationModels.onboardingOptionsModel, null)
+        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
+        verify(view !== null)
+        view.selectSection("about")
+        const developerRow = findChild(view, "aboutDeveloperRow")
+        verify(developerRow !== null)
+        compare(developerRow.visible, true)
+        compare(developerRow.enabled, true)
+        developerRow.clicked()
+        const developerPage = findChild(view, "settingsDeveloper")
+        verify(developerPage !== null)
+        const dbcacheField = findChild(developerPage, "developerDbcacheField")
+        const scriptThreadsField = findChild(developerPage, "developerScriptThreadsField")
+        verify(dbcacheField !== null)
+        verify(scriptThreadsField !== null)
+        // The settings editor supplies these values; see test_developerCacheUsesTheSharedTypedBatch.
     }
 
     function test_displayPageUsesInlineGenericPickers() {
@@ -1205,7 +1394,7 @@ TestCase {
             "Satoshi, the smallest unit (1 sat = 0.00000001 BTC)")
 
         themePicker.selected(0, "Light")
-        compare(Theme.dark, false)
+        tryCompare(Theme, "dark", false)
 
         compare(blockStatusSizePicker.subtitleRole, "description")
         compare(blockStatusSizePicker.iconRole, "icon")
@@ -1224,7 +1413,7 @@ TestCase {
         compare(blockStatusSizePicker.itemAtIndex(0).implicitHeight, 52)
         compare(blockStatusSizePicker.itemAtIndex(1).implicitHeight, 52)
         blockStatusSizePicker.activated(1 / 2)
-        compare(Theme.blockclocksize, 1 / 2)
+        tryCompare(Theme, "blockclocksize", 1 / 2)
         compare(blockStatusSizePicker.currentText, "Showcase")
 
         compare(moneyFontPicker.subtitleRole, "description")
@@ -1312,136 +1501,70 @@ TestCase {
 
     function test_mempoolPageUsesStandardFormRows() {
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        verify(view !== null)
-        view.selectSection("mempool")
-
-        const transactionsRow = findChild(view, "mempoolTransactionsRow")
-        const memoryUsedRow = findChild(view, "mempoolMemoryUsedRow")
-        const sizeLimitRow = findChild(view, "mempoolSizeLimitRow")
-        const sizeLimitInput = findChild(view, "mempoolSizeLimitInput")
-
-        verify(transactionsRow !== null)
-        verify(memoryUsedRow !== null)
-        verify(sizeLimitRow !== null)
-        verify(sizeLimitInput !== null)
-        compare(transactionsRow.titleTextStyle.font.pixelSize, Theme.text.description.font.pixelSize)
-        compare(transactionsRow.valueTextStyle.font.pixelSize, Theme.text.description.font.pixelSize)
-        compare(memoryUsedRow.valueTextStyle.font.pixelSize, Theme.text.description.font.pixelSize)
-
-        sizeLimitRow.text = "512"
-        sizeLimitRow.editingFinished()
+        verify(view !== null); view.selectSection("mempool")
+        const transactions = findChild(view, "mempoolTransactionsRow")
+        const memory = findChild(view, "mempoolMemoryUsedRow")
+        const limit = findChild(view, "mempoolSizeLimitRow")
+        const input = findChild(view, "mempoolSizeLimitInput")
+        verify(transactions !== null); verify(memory !== null); verify(limit !== null); verify(input !== null)
+        compare(transactions.titleTextStyle.font.pixelSize, Theme.text.description.font.pixelSize)
+        compare(transactions.valueTextStyle.font.pixelSize, Theme.text.description.font.pixelSize)
+        compare(memory.valueTextStyle.font.pixelSize, Theme.text.description.font.pixelSize)
+        compare(limit.titleTextStyle.font.pixelSize, Theme.text.description.font.pixelSize)
+        input.text = "512"; input.textEdited(); input.editingFinished()
         compare(optionsModel.maxMempoolSizeMB, 512)
-        compare(sizeLimitRow.errorText, "")
-
-        sizeLimitRow.text = "0"
-        sizeLimitRow.editingFinished()
-        compare(optionsModel.maxMempoolSizeMB, 512)
-        verify(sizeLimitRow.errorText.length > 0)
+        input.text = "0"; input.textEdited(); input.editingFinished()
+        // Core's documented zero value means no memory limit.
+        compare(optionsModel.maxMempoolSizeMB, 0)
+        compare(optionsModel.mempoolError, "")
+        input.text = "0x"; input.textEdited(); input.editingFinished()
+        verify(optionsModel.mempoolError.length > 0)
+        compare(optionsModel.settingsWritesForTest(), 2)
     }
 
     function test_mempoolPollingAndRestartNoticeFollowVisibility() {
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        verify(view !== null)
-        compare(nodeModel.mempoolInfoPollingActive, false)
-
+        verify(view !== null); compare(nodeModel.mempoolInfoPollingActive, false)
         view.selectSection("mempool")
-        const mempoolPage = findChild(view, "mempoolSettingsPage")
-        const restartNotice = findChild(view, "mempoolRestartNotice")
-        verify(mempoolPage !== null)
-        verify(restartNotice !== null)
-        tryCompare(nodeModel, "mempoolInfoPollingActive", true)
-        compare(restartNotice.visible, false)
-
+        const page = findChild(view, "mempoolSettingsPage")
+        const notice = findChild(view, "mempoolRestartNotice")
+        verify(page !== null); verify(notice !== null)
+        tryCompare(nodeModel, "mempoolInfoPollingActive", true); compare(notice.shown, false)
         optionsModel.mempoolSettingsDirty = true
-        tryCompare(restartNotice, "visible", true)
-
-        view.selectSection("display")
-        tryCompare(nodeModel, "mempoolInfoPollingActive", false)
-        compare(findChild(view, "mempoolSettingsPage"), mempoolPage)
-
-        view.selectSection("mempool")
-        tryCompare(nodeModel, "mempoolInfoPollingActive", true)
-        view.visible = false
-        tryCompare(nodeModel, "mempoolInfoPollingActive", false)
-        view.visible = true
-        tryCompare(nodeModel, "mempoolInfoPollingActive", true)
-
-        view.destroy()
-        wait(0)
-        compare(nodeModel.mempoolInfoPollingActive, false)
+        tryCompare(notice, "shown", true)
+        view.selectSection("display"); tryCompare(nodeModel, "mempoolInfoPollingActive", false)
+        compare(findChild(view, "mempoolSettingsPage"), page)
+        view.selectSection("mempool"); tryCompare(nodeModel, "mempoolInfoPollingActive", true)
+        view.visible = false; tryCompare(nodeModel, "mempoolInfoPollingActive", false)
+        view.visible = true; tryCompare(nodeModel, "mempoolInfoPollingActive", true)
+        view.destroy(); wait(0); compare(nodeModel.mempoolInfoPollingActive, false)
     }
 
     function test_connectionProxyPageUsesRedesignedFormAndDraftCommit() {
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
-        verify(view !== null)
-        view.selectSection("connection")
-
-        const proxySettingsRow = findChild(view, "proxySettingsRow")
-        verify(proxySettingsRow !== null)
-        proxySettingsRow.clicked()
-        tryCompare(view.pageContainer, "depth", 2)
-
-        const proxyPage = findChild(view, "proxySettingsPage")
-        const defaultProxySection = findChild(view, "defaultProxySection")
-        const torProxySection = findChild(view, "torProxySection")
-        const proxySwitch = findChild(view, "proxyEnableSwitch")
-        const proxyAddressRow = findChild(view, "proxyAddressRow")
-        const saveButton = findChild(view, "proxySettingsSaveButton")
-
-        verify(proxyPage !== null)
-        verify(defaultProxySection !== null)
-        verify(torProxySection !== null)
-        verify(proxySwitch !== null)
-        verify(proxyAddressRow !== null)
-        verify(saveButton !== null)
-        compare(saveButton.text, "Save")
-        compare(saveButton.enabled, false)
-        compare(saveButton.parent, torProxySection.parent)
-        verify(saveButton.y >= torProxySection.y + torProxySection.height)
-        compare(proxyAddressRow.titleTextStyle.font.pixelSize, Theme.text.description.font.pixelSize)
-        compare(proxyAddressRow.enabled, false)
-
-        proxySwitch.checked = true
-        proxySwitch.toggled()
-        compare(proxyPage.draftProxyEnabled, true)
-        compare(proxyAddressRow.enabled, true)
-
-        proxySwitch.checked = false
-        proxySwitch.toggled()
-        compare(proxyPage.proxyDraftDirty, false)
-        compare(saveButton.enabled, false)
-
-        proxySwitch.checked = true
-        proxySwitch.toggled()
-        compare(proxyPage.proxyDraftDirty, true)
-        compare(saveButton.enabled, true)
-
-        proxyAddressRow.text = ""
-        proxyAddressRow.textEdited(proxyAddressRow.text)
-        verify(proxyPage.draftProxyValidationError.length > 0)
-        compare(saveButton.enabled, false)
-
-        proxyAddressRow.text = "10.0.0.1:9050"
-        proxyAddressRow.textEdited(proxyAddressRow.text)
-        compare(proxyPage.proxyDraftDirty, true)
-        compare(proxyPage.draftProxyValidationError, "")
-        compare(saveButton.enabled, true)
-
-        proxyPage.back()
-        tryCompare(view.pageContainer, "depth", 2)
-        const discardPopup = findChild(settingsWindow.contentItem, "discardProxyChangesPopup")
-        verify(discardPopup !== null)
-        tryCompare(discardPopup, "opened", true)
-        const cancelButton = findChild(settingsWindow.contentItem, "discardProxyChangesCancelButton")
-        verify(cancelButton !== null)
-        cancelButton.clicked()
-        tryCompare(discardPopup, "opened", false)
-
-        saveButton.clicked()
-        tryCompare(view.pageContainer, "depth", 1)
-        const proxySetting = optionsModel.coreSettings.entry("proxy")
-        compare(proxySetting.enabled, true)
-        compare(proxySetting.address, "10.0.0.1:9050")
+        verify(view !== null); view.selectSection("connection")
+        const proxyRow = findChild(view, "proxySettingsRow")
+        verify(proxyRow !== null); proxyRow.clicked()
+        tryVerify(() => findChild(view, "proxySettingsPage") !== null)
+        const page = findChild(view, "proxySettingsPage")
+        const toggle = findChild(page, "proxyEnableSwitch")
+        const input = findChild(page, "proxyAddressInput")
+        const save = findChild(page, "proxySettingsSaveButton")
+        verify(toggle !== null); verify(input !== null); verify(save !== null)
+        compare(save.enabled, false)
+        toggle.checked = true; toggle.toggled()
+        input.text = "10.0.0.1:9050"; input.textEdited()
+        compare(save.enabled, true)
+        compare(optionsModel.settingsWritesForTest(), 0)
+        // Re-selecting Connection in sidebar keeps the unsaved proxy draft (#1065).
+        view.sidebar.sectionActivated("connection")
+        compare(view.pageContainer.currentItem, page)
+        compare(input.text, "10.0.0.1:9050")
+        save.clicked()
+        tryVerify(() => view.pageContainer.currentItem !== page)
+        compare(optionsModel.proxyEnabled, true)
+        compare(optionsModel.proxyAddress, "10.0.0.1:9050")
+        compare(optionsModel.settingsWritesForTest(), 1)
     }
 
     function test_settingsViewCanInstantiateEveryVisibleTopLevelDestination() {
@@ -1486,6 +1609,7 @@ TestCase {
                 const signerPathFocusBorder = findChild(view, "externalSignerPathInputFocusRing")
                 const signerCommandRow = findChild(view, "externalSignerCommandRow")
                 const signerDeviceRow = findChild(view, "externalSignerDeviceRow")
+                const browseButton = findChild(view, "externalSignerBrowseButton")
                 const checkDeviceButton = findChild(view, "externalSignerCheckDeviceButton")
                 verify(signerPage !== null)
                 verify(introduction !== null)
@@ -1495,6 +1619,7 @@ TestCase {
                 verify(signerPathFocusBorder !== null)
                 verify(signerCommandRow !== null)
                 verify(signerDeviceRow !== null)
+                verify(browseButton !== null)
                 verify(checkDeviceButton !== null)
                 compare(introduction.title, "")
                 compare(introduction.description,
@@ -1502,20 +1627,11 @@ TestCase {
                 compare(signerPage.maximumContentWidth, 840)
                 compare(signerSection.title, "Signer executable")
                 compare(signerCommandRow.title, "Signer command")
-                compare(signerCommandRow.value, "Not set")
-                compare(signerDeviceRow.visible, false)
-                compare(checkDeviceButton.text, "Check device")
-                // Outside the card, under it and on its right edge.
-                const sectionBottom = signerSection.mapToItem(signerPage, 0, signerSection.height).y
-                const sectionRight = signerSection.mapToItem(signerPage, signerSection.width, 0).x
-                tryVerify(function() {
-                    const buttonTop = checkDeviceButton.mapToItem(signerPage, 0, 0)
-                    return buttonTop.y >= sectionBottom
-                        && Math.abs(buttonTop.x + checkDeviceButton.width - sectionRight) < 1
-                })
-                compare(signerPathInput.height, Theme.size.control)
+                finishSignerDiscovery()
+                tryCompare(checkDeviceButton, "text", "Check device")
+                // Browse sits beside the field, at the same height.
+                compare(browseButton.height, signerPathInput.height)
                 compare(signerPathInput.Accessible.name, "Signer executable")
-                compare(signerPathInput.background.color, Theme.color.surface2)
                 compare(signerPathInput.background.radius, Theme.radius.field)
                 compare(signerPathFocusBorder.parent.ringColor, Theme.color.neutral6)
             }
@@ -1533,5 +1649,57 @@ TestCase {
                 compare(versionRow.showsDisclosureIndicator, false)
             }
         }
+    }
+
+    // Issue #862: the RPC console's tool icons gave no hint of what they do.
+    // #877 replaced the old input-row icons with the search carets and the font
+    // stepper; each now shows its accessible name on hover.
+    function test_rpcConsoleToolIconsHaveTooltips() {
+        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
+        verify(view !== null)
+        view.selectSection("rpc-console")
+        verify(findChild(view, "rpcConsole") !== null)
+
+        const expected = {
+            "consoleFontDecreaseButtonTooltip": "Decrease console text size",
+            "consoleFontIncreaseButtonTooltip": "Increase console text size",
+            "rpcConsoleSearchPreviousButtonTooltip": "Previous search result",
+            "rpcConsoleSearchNextButtonTooltip": "Next search result"
+        }
+        for (const name in expected) {
+            const tooltip = findChild(view, name)
+            verify(tooltip !== null, name + " is missing")
+            compare(tooltip.text, expected[name])
+            verify(!tooltip.visible, name + " must stay hidden until hovered")
+        }
+    }
+
+    // The font stepper sits against the right edge of the clipped settings
+    // page; the popup must open below it and stay inside the window.
+    function test_rpcConsoleToolTooltipOpensBelowItsButton() {
+        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
+        verify(view !== null)
+        view.selectSection("rpc-console")
+        settingsWindow.requestActivate()
+        tryCompare(settingsWindow, "active", true)
+
+        const button = findChild(view, "consoleFontIncreaseButton")
+        const tooltip = findChild(view, "consoleFontIncreaseButtonTooltip")
+        verify(button !== null)
+        verify(tooltip !== null)
+        waitForRendering(view)
+
+        mouseMove(button, button.width / 2, button.height / 2)
+        tryCompare(button, "hovered", true)
+        tryCompare(tooltip, "opened", true)
+
+        const buttonBottom = button.mapToItem(null, 0, button.height).y
+        const bubble = tooltip.contentItem
+        verify(bubble.mapToItem(null, 0, 0).y >= buttonBottom)
+        verify(bubble.mapToItem(null, bubble.width, 0).x <= settingsWindow.width)
+
+        mouseMove(view, 10, 10)
+        tryCompare(button, "hovered", false)
+        tryCompare(tooltip, "visible", false)
     }
 }

@@ -1,0 +1,23 @@
+// Copyright (c) 2026 The Bitcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef BITCOIN_QML_TEST_MOCKS_INPUTWORK_H
+#define BITCOIN_QML_TEST_MOCKS_INPUTWORK_H
+
+#include <qml/offguideleter.h>
+#include <test/mocks/manualscheduler.h>
+
+struct InputWork {
+    ManualScheduler worker;
+    const std::shared_ptr<execution::OffGuiDeleter> cleanup =
+        std::make_shared<execution::OffGuiDeleter>(
+            std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility)));
+
+    execution::OffGuiDelete hold() const
+    {
+        return cleanup->reserve();
+    }
+};
+
+#endif // BITCOIN_QML_TEST_MOCKS_INPUTWORK_H

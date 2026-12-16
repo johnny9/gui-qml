@@ -109,6 +109,15 @@ TestCase {
         compare(actionsUnderTest.sendView.enabled, true)
         compare(actionsUnderTest.receiveView.enabled, true)
 
+        // A background restore blocks only adding another wallet.
+        actionsUnderTest.walletRestoring = true
+        compare(actionsUnderTest.createWallet.enabled, false)
+        compare(actionsUnderTest.closeWallet.enabled, true)
+        compare(actionsUnderTest.backupWallet.enabled, true)
+        compare(actionsUnderTest.sendView.enabled, true)
+        actionsUnderTest.walletRestoring = false
+        compare(actionsUnderTest.createWallet.enabled, true)
+
         actionsUnderTest.walletBusy = true
         compare(actionsUnderTest.createWallet.enabled, false)
         compare(actionsUnderTest.closeWallet.enabled, false)

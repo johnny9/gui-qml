@@ -27,7 +27,6 @@ private Q_SLOTS:
 void ImageProviderTests::initTestCase()
 {
     Q_INIT_RESOURCE(bitcoin_qml);
-    Q_INIT_RESOURCE(bitcoin_compat);
 }
 
 void ImageProviderTests::requestPixmap_requiresSizePointer()
@@ -140,4 +139,4 @@ BITCOINQML_REGISTER_QT_TEST(ImageProviderTests)
 #else
 QTEST_MAIN(ImageProviderTests)
 #endif
-#include "test_imageprovider.moc"
+#include <test_imageprovider.moc>

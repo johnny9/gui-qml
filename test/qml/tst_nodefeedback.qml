@@ -98,10 +98,13 @@ TestCase {
     }
 
     function init() {
+        testWindow.visible = true
         testWindow.width = 640
         testWindow.height = 520
         nodeModel.setWarningsForTest([])
         nodeModel.setStartupErrorForTest("")
+        nodeModel.setStartupDiagnosticsForTest([])
+        networkStatusModel.setNetworkOfflineForTest(false)
         shutdownSpy.clear()
         nodeModel.answerRuntimeDialog(DialogButtonBox.Cancel)
         destructiveAlertTriggered = false
@@ -112,7 +115,7 @@ TestCase {
     }
 
     function verifyWraps(textItem) {
-        compare(textItem.wrapMode, Text.WordWrap)
+        compare(textItem.wrapMode, Text.Wrap)
         for (let i = 0; i < 20; ++i) {
             if (textItem.width > 0 && textItem.lineCount > 1) {
                 return
@@ -305,7 +308,7 @@ TestCase {
         tryCompare(popup, "opened", true)
 
         tryCompare(popup, "informationRowCount", 4)
-        tryCompare(popup, "lastInformationValueWrapMode", Text.WordWrap)
+        tryCompare(popup, "lastInformationValueWrapMode", Text.Wrap)
         for (let i = 0; i < 20; ++i) {
             if (popup.lastInformationValueLineCount > 1) {
                 return
@@ -313,6 +316,63 @@ TestCase {
             wait(25)
         }
         verify(popup.lastInformationValueLineCount > 1)
+    }
+
+    function test_delayed_original_button_cannot_answer_a_successor() {
+        nodeModel.setRuntimeDialogForTest("Original", "First question", DialogButtonBox.Ok, true)
+        const original = nodeModel.runtimePrompt
+        const first = createTemporaryObject(runtimeDialogComponent, testWindow.contentItem, {prompt: original})
+        verify(first !== null)
+        tryCompare(first, "opened", true)
+        const oldButton = waitForChild(first.contentItem, "nodeRuntimeDialogButtonOk")
+        verify(oldButton !== null)
+        nodeModel.setRuntimeDialogForTest("Successor", "Second question", DialogButtonBox.Ok, true)
+        const successor = nodeModel.runtimePrompt
+        verify(successor !== original)
+        const second = createTemporaryObject(runtimeDialogComponent, testWindow.contentItem, {prompt: successor})
+        verify(second !== null)
+        tryCompare(second, "opened", true)
+        oldButton.clicked() // Already queued original handler; no new pointer lookup.
+        compare(nodeModel.runtimePrompt, successor)
+        compare(nodeModel.runtimeDialogVisible, true)
+        const currentButton = waitForChild(second.contentItem, "nodeRuntimeDialogButtonOk")
+        verify(currentButton !== null)
+        currentButton.clicked()
+        compare(nodeModel.runtimeDialogVisible, false)
+    }
+
+    Component {
+        id: hiddenWindowComponent
+        Window { width: 640; height: 520; visible: false }
+    }
+
+    function test_question_reveals_its_hidden_native_window() {
+        // Its own window: Qt 6.2 does not activate a window shown again, and
+        // the other tests send keys to testWindow.
+        const window = createTemporaryObject(hiddenWindowComponent, null)
+        verify(window !== null)
+        compare(window.visible, false)
+        nodeModel.setRuntimeDialogForTest("Original", "Reachable question", DialogButtonBox.Ok, true)
+        const popup = createTemporaryObject(runtimeDialogComponent, window.contentItem, {prompt: nodeModel.runtimePrompt})
+        verify(popup !== null)
+        tryCompare(window, "visible", true)
+        tryCompare(popup, "opened", true)
+        verify(waitForChild(popup.contentItem, "nodeRuntimeDialogButtonOk") !== null)
+    }
+
+    function test_retired_popup_resolves_only_its_original_prompt() {
+        nodeModel.setRuntimeDialogForTest("Original", "Closing question", DialogButtonBox.Ok, true)
+        const original = nodeModel.runtimePrompt
+        const popup = runtimeDialogComponent.createObject(testWindow.contentItem, {prompt: original})
+        verify(popup !== null)
+        tryCompare(popup, "opened", true)
+        popup.destroy()
+        tryCompare(nodeModel, "runtimeDialogVisible", false)
+        nodeModel.setRuntimeDialogForTest("Successor", "New question", DialogButtonBox.Ok, true)
+        const successor = nodeModel.runtimePrompt
+        original.unavailable()
+        compare(nodeModel.runtimePrompt, successor)
+        compare(nodeModel.runtimeDialogVisible, true)
     }
 
     function test_runtime_dialog_opens_from_node_model_and_answers() {
@@ -448,5 +508,27 @@ TestCase {
         const text = findChild(popup, "nodeFatalErrorText")
         verify(text !== null)
         verifyWraps(text)
+    }
+
+    function test_fatal_popup_shows_complete_diagnostics_when_available() {
+        const popup = createTemporaryObject(fatalPopupComponent, testWindow.contentItem)
+        verify(popup !== null)
+
+        nodeModel.setStartupErrorForTest("Fatal init failure")
+        tryCompare(popup, "opened", true)
+
+        const button = findChild(popup.contentItem, "nodeFatalDetailsButton")
+        const details = findChild(popup.contentItem, "nodeFatalCompleteDiagnostics")
+        verify(button !== null && details !== null)
+        compare(button.visible, false)
+        compare(details.visible, false)
+
+        nodeModel.setStartupDiagnosticsForTest(["Fatal detail line 1", "Fatal detail line 2"])
+        tryCompare(button, "visible", true)
+        waitForRendering(popup.contentItem, 1000)
+        mouseClick(button)
+        compare(popup.showCompleteDiagnostics, true)
+        compare(details.visible, true)
+        tryCompare(details, "count", 2)
     }
 }

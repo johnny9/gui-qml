@@ -63,7 +63,8 @@ TestCase {
         "designSystemSkeleton", "designSystemSpinningIndicator",
         "designSystemContextMenu",
         "designSystemAlertPopup", "designSystemDialogPopup",
-        "designSystemBitcoinAmountDisplayLabel", "designSystemAddressLabel", "designSystemSelectableText",
+        "designSystemBitcoinAmountDisplayLabel", "designSystemAddressLabel", "designSystemDescriptorText",
+        "designSystemSelectableText",
         "designSystemQRImage"
     ]
 
@@ -75,10 +76,15 @@ TestCase {
         const reasons = {
             "singleton": ["Theme", "SizeClass"],
             "not drawn by itself": ["AlertAction", "AppSettings", "MenuCommand", "AppFolderDialog",
-                "DesktopMenuActions", "DesktopNativeMenuBar"],
+                "DesktopMenuActions", "DesktopNativeMenuBar", "TextEditMenu", "WalletSettingsPlaceholder",
+                "WalletCreationPlaceholder", "WalletCreationHost", "ExternalSignerPathSection"],
+            "part of the descriptor pages, tested with them": ["DescriptorCopyAll", "DescriptorPrivacyNote"],
+            "feature modal built from DialogPopup, tested with its page": ["BackupWalletPopup", "PaymentRequestReviewPopup"],
+            "needs the desktop request model": ["PaymentRequestReviewHost"],
             "base type or part of a shown control": ["BitcoinAmountDigit", "BitcoinAmountDigitBase",
                 "BitcoinAmountDisplayLabelBase", "LabeledField", "FieldBorderRings", "SurfaceGradientBorder",
-                "TransactionFlowRibbon"],
+                "TransactionFlowRibbon", "BitcoinAmountColumn", "BitcoinAmountUnitGlyph", "MonospaceOutputRow",
+                "NodeInformationRow", "NodeWarningRow"],
             "acts for real (opens the browser)": ["ExternalPopup"],
             "feature-specific menu": ["TransactionActionsMenu", "PaymentRequestActionsMenu", "PeerActionsMenu",
                 "SendCreateOptionsPopup"],
@@ -86,11 +92,15 @@ TestCase {
                 "SettingsView", "OnboardingView", "OnboardingFooter", "OnboardingNavigationBar", "DeveloperOptions",
                 "StorageLocations", "StorageOptions", "TransactionDetailsSection"],
             "needs a live wallet or node model": ["BlockClock", "MiniBlockClock", "CoinsList", "NetworkTrafficGraph",
-                "NodeStatusActions", "PaymentRequestCard", "PaymentRequestModal", "PaymentRequestDeleteConfirmation",
-                "SendCoinSelection", "SendFeeSelection", "SendRecipientEditor", "ExternalSignerPathSection", "ExternalSignerReviewActions",
+                "NodeStatusActions", "PaymentRequestDeleteConfirmation",
+                "SendCoinSelection", "SendFeeSelection", "SendForm", "SendRecipientEditor", "ExternalSignerReviewActions",
                 "TransactionFlow", "WalletCreationModal", "WalletMigrationPopup", "WalletPassphrasePopup",
                 "BannedPeersPopup", "NodeFatalErrorPopup", "NodeInformationPopup", "NodeRuntimeDialog",
-                "NodeWarningsPopup", "OnboardingSettingsPopup"]
+                "NodeWarningsPopup", "OnboardingSettingsPopup", "WalletLifecycleOperationWarnings", "WalletShellPage",
+                "DesktopRequestsBar", "ReceiveEditorClosePrompt",
+                "ReceiveEditorFields", "ReceiveRequestEditorCard", "ReceiveRequestModal", "SavedRequestSharing",
+                "SendRecipientCard", "TransactionEntriesList", "TransactionEntryPopup",
+                "WalletLifecycleOperationDialog"]
         }
         const exemptions = {}
         for (const reason in reasons) {
@@ -452,6 +462,7 @@ TestCase {
             ["designSystemSuccessAlertButton", "designSystemSuccessAlert"],
             ["designSystemErrorAlertButton", "designSystemErrorAlert"],
             ["designSystemInputAlertButton", "designSystemInputAlert"],
+            ["designSystemSaveConfirmationButton", "designSystemSaveConfirmation"],
             ["designSystemFeatureModalButton", "designSystemFeatureModal"],
             ["designSystemSheetButton", "designSystemSheet"]
         ]
@@ -717,7 +728,10 @@ TestCase {
         keyClick(Qt.Key_Right)
         compare(picker.currentIndex, 1)
         verify(segments[1].activeFocus)
-        for (let i = 0; i < segments.length; ++i) compare(segments[i].activeFocusOnTab, i === 1)
+        for (let i = 0; i < segments.length; ++i) {
+            compare(segments[i].activeFocusOnTab, i === 1)
+            compare(segments[i].focusPolicy, i === 1 ? Qt.StrongFocus : Qt.ClickFocus)
+        }
         keyClick(Qt.Key_Left)
         compare(picker.currentIndex, 0)
         verify(segments[0].activeFocus)

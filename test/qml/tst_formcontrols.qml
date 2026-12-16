@@ -4,7 +4,9 @@
 
 import QtQuick 2.15
 import QtQuick.Layouts 1.15
+import QtQuick.Window 2.15
 import QtTest 1.2
+import org.bitcoincore.qt 1.0
 import "../../qml/controls"
 import "../../qml/components"
 
@@ -22,13 +24,21 @@ TestCase {
         motionMode = Theme.motion.mode
     }
 
-    function cleanup() {
-        Theme.motion.mode = motionMode
-    }
 
     Item {
         id: host
         anchors.fill: parent
+    }
+
+    Component {
+        id: sizingOptionButtonComponent
+
+        OptionButton {
+            width: 480
+            text: "Store all data"
+            description: "Uses about 870GB. Support the network."
+            surfaceSelectionStyle: true
+        }
     }
 
     Component {
@@ -282,6 +292,66 @@ TestCase {
         }
     }
 
+    Component {
+        id: wrappingValueRowComponent
+        ValueRow {
+            objectName: "exampleWrappingValueRow"
+            width: 480
+            title: "Message"
+            value: "https://example.com/" + "a".repeat(200)
+            valueMaximumWidth: 200
+            valueWrap: true
+        }
+    }
+
+    Component {
+        id: untrustedTextComponent
+        ColumnLayout {
+            width: 480
+            readonly property alias label: label
+            readonly property alias heading: heading
+            CoreText { id: label; Layout.fillWidth: true; text: "<img src=\"http://127.0.0.1:9/pixel.png\" width=\"400\" height=\"400\">" }
+            PageHeading { id: heading; Layout.fillWidth: true; title: "Request"; description: "<b>Alice</b>" }
+        }
+    }
+
+    // #934: a wrapping value breaks inside a long word, such as a URL.
+    function test_wrappingValueRowBreaksTextWithoutSpaces() {
+        const row = createTemporaryObject(wrappingValueRowComponent, host)
+        verify(row !== null)
+        const value = findChild(row, "exampleWrappingValueRowValue")
+        verify(value !== null)
+        tryVerify(function() { return value.lineCount > 1 })
+        verify(value.width <= 200)
+        verify(value.contentWidth <= value.width)
+    }
+
+    // #906: text from outside, such as a payment request's message, is shown as written.
+    function test_textIsPlainUnlessAskedOtherwise() {
+        const column = createTemporaryObject(untrustedTextComponent, host)
+        verify(column !== null)
+        compare(column.label.textFormat, Text.PlainText)
+        // Rich text would reserve the image's size and try to load it.
+        tryVerify(function() { return column.label.contentHeight > 0 })
+        verify(column.label.contentHeight < 400)
+        compare(column.heading.descriptionTextFormat, Text.PlainText)
+    }
+
+    function test_optionButtonSizesWithoutBadgeOrWarning() {
+        const button = createTemporaryObject(sizingOptionButtonComponent, host)
+        const header = findChild(button, "optionButtonHeader")
+        waitForRendering(button)
+        tryVerify(() => header.width > 0 && header.height > 0)
+        verify(button.height >= header.height + button.topPadding + button.bottomPadding)
+        const height = button.height
+        button.checked = true
+        waitForRendering(button)
+        compare(button.height, height)
+        button.checked = false
+        waitForRendering(button)
+        compare(button.height, height)
+    }
+
     function test_formRowLoadsAndDisablesTrailingControl() {
         const row = createTemporaryObject(formRowComponent, host)
         verify(row !== null)
@@ -480,6 +550,16 @@ TestCase {
         }
     }
 
+    function test_segmentedPickerWithoutSelectionHasNoText() {
+        const picker = createTemporaryObject(segmentedPickerComponent, testCase)
+        verify(picker !== null)
+        picker.currentIndex = 1
+        compare(picker.currentText, "Dark")
+        // An unselected picker must not assign undefined (and warn).
+        picker.currentIndex = -1
+        compare(picker.currentText, "")
+    }
+
     function test_switchRowFlipsOnceFromRowOrSwitch() {
         const row = createTemporaryObject(switchRowComponent, host)
         verify(row !== null)
@@ -546,6 +626,53 @@ TestCase {
 
         button.down = false
         tryCompare(button, "scale", 1.0)
+    }
+
+    function test_neutralButtonDoesNotTruncateFittingLabels_data() {
+        return [
+            {tag: "large-cancel", text: "Cancel", size: NeutralButton.Large, icon: ""},
+            {tag: "large-go-to-wallet", text: "Go to wallet", size: NeutralButton.Large, icon: ""},
+            {tag: "large-view-file", text: "View file", size: NeutralButton.Large, icon: ""},
+            {tag: "large-view-transaction", text: "View transaction", size: NeutralButton.Large, icon: ""},
+            {tag: "medium-try-again", text: "Try again", size: NeutralButton.Medium, icon: ""},
+            {tag: "medium-refresh", text: "Refresh", size: NeutralButton.Medium, icon: ""},
+            {tag: "large-icon-cancel", text: "Cancel", size: NeutralButton.Large, icon: "qrc:/icons/cross"}
+        ]
+    }
+
+    function test_neutralButtonDoesNotTruncateFittingLabels(data) {
+        const button = createTemporaryObject(largeNeutralButtonComponent, host, {
+            text: data.text,
+            buttonSize: data.size,
+            iconSource: data.icon
+        })
+        verify(button !== null)
+        const label = findChild(button, "exampleLargeNeutralButtonLabel")
+        verify(label !== null)
+
+        // Natural width, +1/+2 parity widths, OnboardingFooter minimum width,
+        // and wide 2-column dialog widths must all display without elision.
+        const naturalWidth = button.implicitWidth
+        const widths = [
+            naturalWidth,
+            naturalWidth + 1,
+            naturalWidth + 2,
+            Math.max(140, naturalWidth),
+            Math.max(232, naturalWidth + 41),
+            Math.max(233, naturalWidth + 42)
+        ]
+        for (let i = 0; i < widths.length; ++i) {
+            button.width = widths[i]
+            wait(0)
+            compare(label.truncated, false,
+                "Label truncated at width=" + widths[i] + " naturalWidth=" + naturalWidth
+                + " label.width=" + label.width + " implicitWidth=" + label.implicitWidth)
+        }
+
+        // Only when genuinely narrower than its content should the label elide.
+        button.width = Math.max(24, Math.floor(naturalWidth / 2))
+        wait(0)
+        verify(label.truncated)
     }
 
     function test_primaryButtonKeepsAccentColorWhenDisabled() {
@@ -767,6 +894,7 @@ TestCase {
         compare(field.echoMode, TextInput.Password)
     }
 
+
     function test_formRowAcceptsFullWidthBodyContent() {
         const row = createTemporaryObject(bodyRowComponent, host)
         verify(row !== null)
@@ -775,4 +903,700 @@ TestCase {
         compare(row.loadedBodyItem.text, "/Users/example/Bitcoin")
         verify(row.implicitHeight > row.minimumRowHeight)
     }
+
+    property var formHarnesses: []
+    property bool formClipboardOwned: false
+    property string formClipboardBefore: ""
+
+    Component {
+        id: formFieldHarnessComponent
+        FocusScope {
+            id: frame
+            property alias control: control
+            property alias focusSink: focusSink
+            property int copyCalls: 0
+            property int actionCalls: 0
+            property int editCalls: 0
+            property int acceptedCalls: 0
+            property string lastCopiedText: ""
+            property string lastActionText: ""
+            property string lastEditedText: ""
+            x: 16
+            y: 16
+            width: Math.max(0, Math.min(500, testCase.Window.window.contentItem.width - 32))
+            height: focusSink.y + focusSink.height
+            LabeledTextField {
+                id: control
+                objectName: "testFormField"
+                width: frame.width
+                height: implicitHeight
+                label: "Original label"
+                supportingText: "Original supporting text"
+                text: "Original text"
+                fieldSurface: true
+                showCopyButton: true
+                actionText: "Inspect"
+                onCopyRequested: {
+                    frame.copyCalls++
+                    frame.lastCopiedText = text
+                    Clipboard.setText(text)
+                }
+                onActionRequested: { frame.actionCalls++; frame.lastActionText = text }
+                onTextEdited: (text) => { frame.editCalls++; frame.lastEditedText = text }
+                onAccepted: frame.acceptedCalls++
+            }
+            NeutralButton {
+                id: focusSink
+                objectName: "testFormFieldFocusSink"
+                y: control.height + 16
+                width: 200
+                height: 40
+                focusPolicy: Qt.StrongFocus
+                text: "Other control"
+            }
+        }
+    }
+    Component {
+        id: formViewHarnessComponent
+        FocusScope {
+            id: frame
+            property alias control: control
+            property alias focusSink: focusSink
+            property int copyCalls: 0
+            property int actionCalls: 0
+            property int editCalls: 0
+            property string lastCopiedText: ""
+            property string lastActionText: ""
+            property string lastEditedText: ""
+            x: 16
+            y: 16
+            width: Math.max(0, Math.min(500, testCase.Window.window.contentItem.width - 32))
+            height: focusSink.y + focusSink.height
+            LabeledTextView {
+                id: control
+                objectName: "testFormView"
+                width: frame.width
+                height: implicitHeight
+                fieldHeight: 90
+                label: "Original notes label"
+                supportingText: "Original supporting text"
+                text: "Original text"
+                showCopyButton: true
+                actionText: "Inspect"
+                onCopyRequested: {
+                    frame.copyCalls++
+                    frame.lastCopiedText = text
+                    Clipboard.setText(text)
+                }
+                onActionRequested: { frame.actionCalls++; frame.lastActionText = text }
+                onTextEdited: (text) => { frame.editCalls++; frame.lastEditedText = text }
+            }
+            NeutralButton {
+                id: focusSink
+                objectName: "testFormViewFocusSink"
+                y: control.height + 16
+                width: 200
+                height: 40
+                focusPolicy: Qt.StrongFocus
+                text: "Other control"
+            }
+        }
+    }
+
+    function cleanup() {
+        for (let i = 0; i < formHarnesses.length; ++i) {
+            const receipt = testSetup.watchDestruction(formHarnesses[i])
+            formHarnesses[i].destroy()
+            tryCompare(receipt, "pending", 0)
+            testSetup.releaseDestructionWatch(receipt)
+        }
+        formHarnesses = []
+        if (formClipboardOwned) Clipboard.currentText = formClipboardBefore
+        formClipboardOwned = false
+        Theme.motion.mode = motionMode
+    }
+
+    function clickFormControl(item, expectedEnabled) {
+        verify(item !== null && item.visible)
+        compare(item.enabled, expectedEnabled === undefined ? true : expectedEnabled)
+        const window = item.Window.window
+        verify(window !== null)
+        compare(window, testCase.Window.window)
+        window.requestActivate()
+        tryCompare(window, "active", true)
+        window.update()
+        verify(waitForRendering(item))
+        verify(item.width > 0 && item.height > 0)
+        for (let ancestor = item; ancestor; ancestor = ancestor.parent) {
+            verify(ancestor.visible)
+            if (!ancestor.clip) continue
+            const point = item.mapToItem(ancestor, item.width / 2, item.height / 2)
+            verify(point.x >= 0 && point.x < ancestor.width)
+            verify(point.y >= 0 && point.y < ancestor.height)
+        }
+        const point = item.mapToItem(window.contentItem, item.width / 2, item.height / 2)
+        verify(point.x >= 0 && point.x < window.contentItem.width)
+        verify(point.y >= 0 && point.y < window.contentItem.height)
+        mouseClick(item, item.width / 2, item.height / 2)
+    }
+
+    function createFormHarness(component) {
+        if (!formClipboardOwned) {
+            formClipboardBefore = Clipboard.currentText
+            formClipboardOwned = true
+        }
+        Clipboard.currentText = "Owned by another control"
+        const frame = createTemporaryObject(component, testCase.Window.window.contentItem)
+        verify(frame !== null)
+        formHarnesses.push(frame)
+        verify(frame.width >= 200)
+        frame.visible = true
+        clickFormControl(frame.focusSink)
+        tryCompare(frame.focusSink, "activeFocus", true)
+        return frame
+    }
+
+    function test_field_surface_tracks_focus_and_return_intent() {
+        const frame = createFormHarness(formFieldHarnessComponent)
+        const control = frame.control
+        const field = control.field
+        const surface = findChild(control, "testFormFieldSurface")
+        const border = findChild(control, "testFormFieldFieldBorder")
+        verify(surface !== null && border !== null)
+        compare(surface.visible, true)
+        compare(surface.radius, control.fieldCornerRadius)
+        compare(control.fieldFocused, false)
+        compare(control.showFieldBorder, false)
+        compare(border.visible, false)
+        const edits = frame.editCalls
+        const clipboard = Clipboard.version
+        clickFormControl(field)
+        tryCompare(field, "activeFocus", true)
+        compare(control.fieldFocused, true)
+        compare(control.showFieldBorder, true)
+        compare(border.visible, true)
+        compare(border.border.color, Qt.rgba(control.focusBorderColor.r, control.focusBorderColor.g, control.focusBorderColor.b, 0.5))
+        // A surface field shows one focus border, not a second one on the input.
+        const fieldRing = findChild(field, field.objectName + "FocusRing")
+        verify(fieldRing === null || !fieldRing.visible)
+        keyClick(Qt.Key_Return)
+        tryCompare(field, "activeFocus", false)
+        compare(frame.acceptedCalls, 1)
+        compare(control.showFieldBorder, false)
+        compare(border.visible, false)
+        compare(control.text, "Original text")
+        compare(frame.editCalls, edits)
+        compare(frame.copyCalls, 0)
+        compare(frame.actionCalls, 0)
+        compare(Clipboard.version, clipboard)
+    }
+
+    function test_field_surface_error_outlives_focus_and_clears() {
+        const frame = createFormHarness(formFieldHarnessComponent)
+        const control = frame.control
+        const field = control.field
+        const border = findChild(control, "testFormFieldFieldBorder")
+        const message = findChild(control, "testFormFieldMessage")
+        const edits = frame.editCalls
+        const clipboard = Clipboard.version
+        control.errorText = "The caller rejected this value."
+        compare(control.showFieldBorder, true)
+        compare(control.activeBorderColor, control.errorBorderColor)
+        compare(border.border.color, Qt.rgba(control.errorBorderColor.r, control.errorBorderColor.g, control.errorBorderColor.b, 0.5))
+        compare(message.text, control.errorText)
+        tryCompare(message, "color", control.errorTextColor)
+        compare(field.Accessible.description, control.errorText)
+        clickFormControl(field)
+        tryCompare(field, "activeFocus", true)
+        field.cursorPosition = field.text.length
+        keyClick("x")
+        compare(frame.editCalls, edits + 1)
+        compare(frame.lastEditedText, "Original textx")
+        compare(control.errorText, "The caller rejected this value.")
+        clickFormControl(frame.focusSink)
+        tryCompare(field, "activeFocus", false)
+        compare(control.showFieldBorder, true)
+        compare(control.activeBorderColor, control.errorBorderColor)
+        control.errorText = ""
+        compare(control.showFieldBorder, false)
+        compare(border.visible, false)
+        compare(message.text, "Original supporting text")
+        tryCompare(message, "color", Theme.color.neutral7)
+        compare(field.Accessible.description, "Original supporting text")
+        compare(frame.copyCalls, 0)
+        compare(frame.actionCalls, 0)
+        compare(Clipboard.version, clipboard)
+    }
+
+    function test_text_view_focus_border_preserves_error_accessibility() {
+        const frame = createFormHarness(formViewHarnessComponent)
+        const control = frame.control
+        const field = control.field
+        const edits = frame.editCalls
+        const clipboard = Clipboard.version
+        const ring = findChild(field, field.objectName + "FocusRing")
+        verify(ring !== null)
+        compare(ring.visible, false)
+        clickFormControl(field)
+        tryCompare(field, "activeFocus", true)
+        compare(ring.visible, true)
+        compare(ring.border.color, Qt.rgba(control.focusBorderColor.r, control.focusBorderColor.g, control.focusBorderColor.b, 0.3))
+        field.cursorPosition = field.text.length
+        keyClick("x")
+        compare(frame.editCalls, edits + 1)
+        compare(frame.lastEditedText, "Original textx")
+        control.errorText = "These notes need review."
+        compare(field.Accessible.name, "Original notes label")
+        compare(field.Accessible.description, "These notes need review.")
+        compare(ring.border.color, Qt.rgba(control.errorBorderColor.r, control.errorBorderColor.g, control.errorBorderColor.b, 0.3))
+        clickFormControl(frame.focusSink)
+        tryCompare(field, "activeFocus", false)
+        compare(ring.visible, false)
+        compare(field.Accessible.description, "These notes need review.")
+        control.errorText = ""
+        compare(field.Accessible.description, "Original supporting text")
+        compare(control.text, "Original textx")
+        compare(frame.copyCalls, 0)
+        compare(frame.actionCalls, 0)
+        compare(Clipboard.version, clipboard)
+    }
+
+    function test_disabled_field_owner_blocks_all_intents_and_reenables() {
+        const frame = createFormHarness(formFieldHarnessComponent)
+        const control = frame.control
+        const copy = findChild(control, "testFormFieldCopyButton")
+        const action = findChild(control, "testFormFieldActionButton")
+        const edits = frame.editCalls
+        const clipboard = Clipboard.version
+        control.enabled = false
+        compare(control.labelColor, Theme.color.neutral4)
+        compare(control.supportingTextColor, Theme.color.neutral4)
+        compare(control.field.color, Theme.color.neutral4)
+        compare(control.field.placeholderTextColor, Theme.color.neutral4)
+        clickFormControl(copy, false)
+        clickFormControl(action, false)
+        clickFormControl(control.field, false)
+        keyClick("x")
+        compare(control.text, "Original text")
+        compare(frame.editCalls, edits)
+        compare(frame.copyCalls, 0)
+        compare(frame.actionCalls, 0)
+        compare(Clipboard.version, clipboard)
+        control.enabled = true
+        compare(control.labelColor, Theme.color.neutral8)
+        compare(control.supportingTextColor, Theme.color.neutral7)
+        compare(control.field.color, Theme.color.neutral9)
+        compare(control.field.placeholderTextColor, Theme.color.neutral6)
+        clickFormControl(copy)
+        compare(frame.copyCalls, 1)
+        compare(frame.lastCopiedText, "Original text")
+        compare(Clipboard.currentText, "Original text")
+        compare(Clipboard.version, clipboard + 1)
+        clickFormControl(action)
+        compare(frame.actionCalls, 1)
+        compare(frame.lastActionText, "Original text")
+        compare(frame.copyCalls, 1)
+        compare(Clipboard.version, clipboard + 1)
+    }
+
+    function test_disabled_copy_retains_action_and_editor_intents() {
+        const frame = createFormHarness(formFieldHarnessComponent)
+        const control = frame.control
+        const copy = findChild(control, "testFormFieldCopyButton")
+        const action = findChild(control, "testFormFieldActionButton")
+        const edits = frame.editCalls
+        const clipboard = Clipboard.version
+        control.copyButtonEnabled = false
+        clickFormControl(copy, false)
+        compare(frame.copyCalls, 0)
+        compare(Clipboard.version, clipboard)
+        clickFormControl(action)
+        compare(frame.actionCalls, 1)
+        compare(frame.lastActionText, "Original text")
+        compare(control.text, "Original text")
+        clickFormControl(control.field)
+        tryCompare(control.field, "activeFocus", true)
+        control.field.cursorPosition = control.field.text.length
+        keyClick("x")
+        compare(frame.editCalls, edits + 1)
+        compare(frame.lastEditedText, "Original textx")
+        compare(Clipboard.version, clipboard)
+        control.copyButtonEnabled = true
+        clickFormControl(copy)
+        compare(frame.copyCalls, 1)
+        compare(frame.lastCopiedText, "Original textx")
+        compare(Clipboard.currentText, "Original textx")
+        compare(Clipboard.version, clipboard + 1)
+        compare(frame.actionCalls, 1)
+    }
+
+    function test_disabled_action_retains_copy_and_multiline_editor_intents() {
+        const frame = createFormHarness(formViewHarnessComponent)
+        const control = frame.control
+        const copy = findChild(control, "testFormViewCopyButton")
+        const action = findChild(control, "testFormViewActionButton")
+        const edits = frame.editCalls
+        const clipboard = Clipboard.version
+        control.enabled = false
+        compare(control.field.color, Theme.color.neutral4)
+        compare(control.field.placeholderTextColor, Theme.color.neutral4)
+        control.actionEnabled = false
+        control.enabled = true
+        compare(control.field.color, Theme.color.neutral9)
+        compare(control.field.placeholderTextColor, Theme.color.neutral6)
+        clickFormControl(action, false)
+        compare(frame.actionCalls, 0)
+        clickFormControl(copy)
+        compare(frame.copyCalls, 1)
+        compare(frame.lastCopiedText, "Original text")
+        compare(Clipboard.version, clipboard + 1)
+        clickFormControl(control.field)
+        tryCompare(control.field, "activeFocus", true)
+        control.field.cursorPosition = control.field.text.length
+        keyClick("x")
+        compare(frame.editCalls, edits + 1)
+        compare(frame.lastEditedText, "Original textx")
+        compare(Clipboard.currentText, "Original text")
+        control.actionEnabled = true
+        clickFormControl(action)
+        compare(frame.actionCalls, 1)
+        compare(frame.lastActionText, "Original textx")
+        compare(frame.copyCalls, 1)
+        compare(Clipboard.version, clipboard + 1)
+    }
+
+    function test_copy_only_header_hides_and_reveals_without_losing_editor() {
+        const frame = createFormHarness(formFieldHarnessComponent)
+        const control = frame.control
+        const field = control.field
+        const copy = findChild(control, "testFormFieldCopyButton")
+        const header = copy.parent
+        control.label = ""
+        control.actionText = ""
+        control.supportingText = ""
+        control.showCopyButton = false
+        verify(waitForRendering(control))
+        compare(header.visible, false)
+        const withoutHeader = control.implicitHeight
+        const clipboard = Clipboard.version
+        control.showCopyButton = true
+        tryVerify(function() { return control.implicitHeight > withoutHeader })
+        compare(header.visible, true)
+        clickFormControl(copy)
+        compare(frame.copyCalls, 1)
+        compare(Clipboard.currentText, "Original text")
+        compare(Clipboard.version, clipboard + 1)
+        control.visible = false
+        compare(header.visible, false)
+        control.visible = true
+        compare(header.visible, true)
+        compare(control.field, field)
+        compare(control.text, "Original text")
+        compare(frame.copyCalls, 1)
+        compare(frame.actionCalls, 0)
+        compare(Clipboard.version, clipboard + 1)
+        control.showCopyButton = false
+        compare(header.visible, false)
+        tryCompare(control, "implicitHeight", withoutHeader)
+    }
+
+    function test_action_only_header_keeps_intent_separate_from_text() {
+        const frame = createFormHarness(formViewHarnessComponent)
+        const control = frame.control
+        const action = findChild(control, "testFormViewActionButton")
+        const header = action.parent
+        control.label = ""
+        control.showCopyButton = false
+        control.actionText = ""
+        control.supportingText = ""
+        compare(header.visible, false)
+        const edits = frame.editCalls
+        const clipboard = Clipboard.version
+        control.actionText = "Review note"
+        compare(header.visible, true)
+        clickFormControl(action)
+        compare(frame.actionCalls, 1)
+        compare(frame.lastActionText, "Original text")
+        compare(frame.copyCalls, 0)
+        compare(Clipboard.version, clipboard)
+        control.actionText = ""
+        compare(header.visible, false)
+        clickFormControl(control.field)
+        tryCompare(control.field, "activeFocus", true)
+        control.field.cursorPosition = control.field.text.length
+        keyClick("x")
+        compare(frame.editCalls, edits + 1)
+        compare(frame.lastEditedText, "Original textx")
+        compare(header.visible, false)
+        compare(frame.actionCalls, 1)
+        compare(frame.copyCalls, 0)
+        compare(Clipboard.currentText, "Owned by another control")
+        compare(Clipboard.version, clipboard)
+    }
+
+    function test_field_custom_names_keep_editor_and_validation_owned() {
+        const frame = createFormHarness(formFieldHarnessComponent)
+        const control = frame.control
+        const field = control.field
+        const label = findChild(control, "testFormFieldLabel")
+        const message = findChild(control, "testFormFieldMessage")
+        const action = findChild(control, "testFormFieldActionButton")
+        const copy = findChild(control, "testFormFieldCopyButton")
+        control.labelObjectName = "callerFieldLabel"
+        control.messageObjectName = "callerFieldMessage"
+        control.actionObjectName = "callerFieldAction"
+        control.copyButtonObjectName = "callerFieldCopy"
+        control.fieldObjectName = "callerFieldInput"
+        compare(findChild(control, "callerFieldLabel"), label)
+        compare(findChild(control, "callerFieldMessage"), message)
+        compare(findChild(control, "callerFieldAction"), action)
+        compare(findChild(control, "callerFieldCopy"), copy)
+        compare(findChild(control, "callerFieldInput"), field)
+        compare(findChild(control, "testFormFieldField"), null)
+        control.label = "Caller-owned label"
+        control.errorText = "The caller still owns validation."
+        compare(label.text, "Caller-owned label")
+        compare(message.text, control.errorText)
+        compare(field.Accessible.name, "Caller-owned label")
+        compare(field.Accessible.description, control.errorText)
+        const edits = frame.editCalls
+        const clipboard = Clipboard.version
+        clickFormControl(field)
+        field.cursorPosition = field.text.length
+        keyClick("x")
+        compare(frame.editCalls, edits + 1)
+        compare(frame.lastEditedText, "Original textx")
+        clickFormControl(action)
+        compare(frame.actionCalls, 1)
+        compare(frame.lastActionText, "Original textx")
+        clickFormControl(copy)
+        compare(frame.copyCalls, 1)
+        compare(Clipboard.currentText, "Original textx")
+        compare(Clipboard.version, clipboard + 1)
+        control.objectName = ""
+        compare(field.objectName, "callerFieldInput")
+        compare(label.objectName, "callerFieldLabel")
+        control.fieldObjectName = ""
+        compare(field.objectName, "")
+        control.labelObjectName = ""
+        control.messageObjectName = ""
+        control.actionObjectName = ""
+        control.copyButtonObjectName = ""
+        compare(label.objectName, "")
+        compare(message.objectName, "")
+        compare(action.objectName, "")
+        compare(copy.objectName, "")
+        control.objectName = "renamedFieldOwner"
+        compare(field.objectName, "renamedFieldOwnerField")
+        compare(label.objectName, "renamedFieldOwnerLabel")
+        compare(message.objectName, "renamedFieldOwnerMessage")
+        compare(action.objectName, "renamedFieldOwnerActionButton")
+        compare(copy.objectName, "renamedFieldOwnerCopyButton")
+        compare(control.field, field)
+        compare(control.text, "Original textx")
+        compare(control.errorText, "The caller still owns validation.")
+    }
+
+    function test_text_view_custom_and_fallback_names_preserve_selection_and_edits() {
+        const frame = createFormHarness(formViewHarnessComponent)
+        const control = frame.control
+        const field = control.field
+        control.fieldObjectName = "callerNotesInput"
+        control.labelObjectName = "callerNotesLabel"
+        control.messageObjectName = "callerNotesMessage"
+        compare(findChild(control, "callerNotesInput"), field)
+        compare(findChild(control, "testFormViewField"), null)
+        control.objectName = ""
+        compare(field.objectName, "callerNotesInput")
+        control.fieldObjectName = ""
+        compare(field.objectName, "")
+        control.objectName = "renamedViewOwner"
+        compare(field.objectName, "renamedViewOwnerField")
+        compare(control.field, field)
+        compare(findChild(control, "callerNotesLabel").text, "Original notes label")
+        control.errorText = "The caller must review these notes."
+        compare(field.Accessible.description, control.errorText)
+        compare(findChild(control, "callerNotesMessage").text, control.errorText)
+        const edits = frame.editCalls
+        const clipboard = Clipboard.version
+        clickFormControl(field)
+        tryCompare(field, "activeFocus", true)
+        field.selectAll()
+        compare(field.selectedText, "Original text")
+        keyClick("n")
+        compare(control.text, "n")
+        compare(frame.editCalls, edits + 1)
+        compare(frame.lastEditedText, "n")
+        compare(field.selectedText, "")
+        compare(field.cursorPosition, 1)
+        compare(field.Accessible.description, "The caller must review these notes.")
+        control.errorText = ""
+        compare(field.Accessible.description, "Original supporting text")
+        clickFormControl(findChild(control, "renamedViewOwnerCopyButton"))
+        compare(frame.copyCalls, 1)
+        compare(frame.lastCopiedText, "n")
+        compare(frame.actionCalls, 0)
+        compare(Clipboard.currentText, "n")
+        compare(Clipboard.version, clipboard + 1)
+    }
+
+    function test_scaled_text_wrapping_and_segmented_picker_metrics() {
+        const savedScale = Theme.textScale
+        try {
+            Theme.textScale = 1.0
+            const picker = createTemporaryObject(segmentedPickerComponent, host, {
+                model: ["85%", "100%", "115%", "130%"]
+            })
+            verify(picker !== null)
+            const basePickerWidth = picker.minimumContentWidth
+            verify(basePickerWidth > 0)
+
+            Theme.textScale = 1.3
+            tryVerify(function() { return picker.minimumContentWidth > basePickerWidth })
+            verify(picker.implicitHeight >= Theme.size.control)
+
+            const unequalPicker = createTemporaryObject(segmentedPickerComponent, host, {
+                objectName: "unequalSegments",
+                model: ["A", "B", "Network traffic"]
+            })
+            verify(unequalPicker !== null)
+            const unequalSum = unequalPicker.segmentWidths[0] + unequalPicker.segmentWidths[1] + unequalPicker.segmentWidths[2]
+            const tightWidth = Math.ceil(unequalSum * 0.7)
+            unequalPicker.width = tightWidth
+            tryVerify(function() {
+                const seg0 = findChild(unequalPicker, "unequalSegmentsOption_0")
+                const seg2 = findChild(unequalPicker, "unequalSegmentsOption_2")
+                return seg0 !== null && seg2 !== null && seg2.width > seg0.width
+            })
+
+            const heading = createTemporaryObject(pageHeadingComponent, host, {
+                width: 280,
+                title: "There was an issue starting Bitcoin Core"
+            })
+            verify(heading !== null)
+            const headingTitle = findChild(heading, "exampleHeadingTitle")
+            verify(headingTitle !== null)
+            tryVerify(function() { return headingTitle.lineCount > 1 })
+            compare(headingTitle.truncated, false)
+
+            const row = createTemporaryObject(formRowComponent, host, {
+                width: 220,
+                title: "Maximum transaction fee rate setting",
+                titleWrap: true
+            })
+            verify(row !== null)
+            const rowTitle = findChild(row, "exampleRowTitle")
+            verify(rowTitle !== null)
+            tryVerify(function() { return rowTitle.lineCount > 1 })
+            compare(rowTitle.truncated, false)
+
+            const wrappingButton = createTemporaryObject(largeNeutralButtonComponent, host, {
+                objectName: "wrappingNeutralButton",
+                buttonSize: NeutralButton.Medium,
+                width: 220,
+                wrapText: true,
+                text: "Allow rebuilding and downloading blocks if this profile was pruned"
+            })
+            verify(wrappingButton !== null)
+            const buttonLabel = findChild(wrappingButton, "wrappingNeutralButtonLabel")
+            verify(buttonLabel !== null)
+            tryVerify(function() { return buttonLabel.lineCount > 1 })
+            compare(buttonLabel.truncated, false)
+            verify(wrappingButton.implicitHeight > 34)
+
+            const primaryButton = createTemporaryObject(primaryButtonComponent, host, {
+                objectName: "primaryMetricsButton",
+                enabled: true,
+                text: "تأكيد عبارة المرور"
+            })
+            verify(primaryButton !== null)
+            primaryButton.width = primaryButton.implicitWidth
+            verify(waitForRendering(primaryButton))
+            const primaryLabel = findChild(primaryButton, "primaryMetricsButtonLabel")
+            verify(primaryLabel !== null)
+            compare(primaryLabel.truncated, false)
+        } finally {
+            Theme.textScale = savedScale
+        }
+    }
+
+    Component {
+        id: labeledTextAreaComponent
+        LabeledTextArea {
+            width: 320
+            label: "Descriptor"
+            placeholderText: "أدخل الوصف"
+            textStyle: Theme.text.monoDescription
+            inputObjectName: "labeledTextAreaRegressionField"
+        }
+    }
+
+    function test_labeled_text_area_uses_proportional_font_when_empty() {
+        const area = createTemporaryObject(labeledTextAreaComponent, this)
+        verify(area !== null)
+        const field = findChild(area, "labeledTextAreaRegressionField")
+        verify(field !== null)
+        compare(field.font.family, Theme.text.description.font.family)
+        field.text = "wpkh(xpub...)"
+        compare(field.font.family, Theme.text.monoDescription.font.family)
+    }
+
+    Component {
+        id: boundTextFieldRowComponent
+        Item {
+            property string draftText: "300"
+            width: 480
+            height: 80
+            TextFieldRow {
+                id: boundRow
+                objectName: "boundTextFieldRow"
+                width: parent.width
+                title: "Mempool size limit (MB)"
+                text: parent.draftText
+                onTextEdited: function(text) { parent.draftText = text }
+            }
+        }
+    }
+
+    function test_textFieldRowPreservesCallerBindingAfterUserEdit() {
+        const container = createTemporaryObject(boundTextFieldRowComponent, host)
+        verify(container !== null)
+        const row = findChild(container, "boundTextFieldRow")
+        verify(row !== null)
+        compare(row.field.text, "300")
+        // Simulate user typing an out-of-range value, then the model resetting the draft.
+        row.field.text = "5000000000"
+        row.field.textEdited()
+        compare(container.draftText, "5000000000")
+        compare(row.text, "5000000000")
+        container.draftText = "300"
+        compare(row.text, "300")
+        compare(row.field.text, "300")
+    }
+
+    Component {
+        id: trackedTextFieldRowComponent
+        TextFieldRow {
+            width: 360
+            title: "Tracked input"
+            tracksValue: true
+            value: "initial"
+        }
+    }
+
+    function test_textFieldRowResetSnapsTrackedInputBack() {
+        const row = createTemporaryObject(trackedTextFieldRowComponent, host)
+        verify(row !== null)
+        compare(row.field.text, "initial")
+        verify(!row.modified)
+        row.field.text = "edited"
+        row.field.textEdited()
+        verify(row.modified)
+        compare(row.field.text, "edited")
+        row.reset()
+        verify(!row.modified)
+        compare(row.text, "initial")
+        compare(row.field.text, "initial")
+    }
+
 }

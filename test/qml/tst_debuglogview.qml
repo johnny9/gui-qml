@@ -22,6 +22,14 @@ TestCase {
         visible: true
     }
 
+    Item {
+        id: rtlHost
+        width: 900
+        height: 700
+        LayoutMirroring.enabled: true
+        LayoutMirroring.childrenInherit: true
+    }
+
     Component {
         id: viewComponent
 
@@ -350,6 +358,26 @@ TestCase {
                 "15:42:08")
     }
 
+    function test_log_table_stays_left_to_right_when_mirrored() {
+        testDebugLogModel.resetForTest(2, false)
+        rtlHost.parent = testWindow.contentItem
+        const view = createTemporaryObject(viewComponent, rtlHost)
+        verify(view !== null)
+        const list = findChild(view, "debugLogListView")
+        tryCompare(list, "count", testDebugLogModel.count)
+        view.scrollToTop()
+        tryVerify(function() { return list.itemAtIndex(0) !== null })
+        const row = list.itemAtIndex(0)
+        const time = findChild(row, "debugLogItemRow_0Time")
+        const message = findChild(row, "debugLogItemRow_0Message")
+        tryVerify(function() { return message.width > 0 })
+
+        verify(view.mapFromItem(time, 0, 0).x < view.mapFromItem(message, 0, 0).x)
+        verify(view.mapFromItem(time, 0, 0).x < view.width / 2)
+        compare(findChild(view, "debugLogTitlesHeader").LayoutMirroring.enabled, false)
+        compare(findChild(view, "debugLogSearchBar").LayoutMirroring.enabled, true)
+    }
+
     function test_type_indicators_and_alternating_rows_use_theme_colors() {
         testDebugLogModel.resetForTest(3, false)
         testDebugLogModel.setStructuredFieldsForTest(1, true,
@@ -473,5 +501,32 @@ TestCase {
             return shifted !== null
                 && Math.abs((shifted.y - list.contentY) - anchorOffset) < 0.5
         })
+    }
+
+    function test_time_column_widens_with_text_scale() {
+        testDebugLogModel.resetForTest(3, false)
+        const view = createView()
+        const titles = findChild(view, "debugLogTitlesHeader")
+        const list = findChild(view, "debugLogListView")
+        tryVerify(function() { return list.itemAtIndex(0) !== null })
+        const row = list.itemAtIndex(0)
+        const timeLabel = findChild(row, "debugLogItemRow_0Time")
+        verify(titles !== null)
+        verify(timeLabel !== null)
+
+        const savedScale = Theme.textScale
+        try {
+            Theme.textScale = 1.0
+            tryCompare(timeLabel, "truncated", false)
+            const baseWidth = titles.timeColumnWidth
+            compare(row.timeColumnWidth, baseWidth)
+
+            Theme.textScale = 1.3
+            tryVerify(function() { return titles.timeColumnWidth > baseWidth })
+            tryCompare(row, "timeColumnWidth", titles.timeColumnWidth)
+            tryCompare(timeLabel, "truncated", false)
+        } finally {
+            Theme.textScale = savedScale
+        }
     }
 }

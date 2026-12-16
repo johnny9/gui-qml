@@ -42,6 +42,7 @@ private Q_SLOTS:
     void pruneRecommendationUsesValidityAndMargin();
     void existingProfileDoesNotRecommendPruneOrRequireFreshChainSpace();
     void existingProfileBelowOperationalMinimumWarns();
+    void existingProfileCanChangeStorageWithoutFreshDownloadSpace();
 };
 
 void OnboardingStorageTests::pendingCheckReturnsCheckingStatus()
@@ -152,9 +153,19 @@ void OnboardingStorageTests::pruneRecommendationUsesValidityAndMargin()
     state.error_text.clear();
     state.available_bytes = GB(621);
     QVERIFY(QmlOnboardingStorage::ShouldRecommendPrune(state));
+    {
+        const auto info = QmlOnboardingStorage::Evaluate(state);
+        QVERIFY(info.enough_for_full);
+        QVERIFY(info.recommend_prune);
+    }
 
     state.available_bytes = GB(622);
     QVERIFY(!QmlOnboardingStorage::ShouldRecommendPrune(state));
+    {
+        const auto info = QmlOnboardingStorage::Evaluate(state);
+        QVERIFY(info.enough_for_full);
+        QVERIFY(!info.recommend_prune);
+    }
 }
 
 void OnboardingStorageTests::existingProfileDoesNotRecommendPruneOrRequireFreshChainSpace()
@@ -192,10 +203,25 @@ void OnboardingStorageTests::existingProfileBelowOperationalMinimumWarns()
     QVERIFY(!QmlOnboardingStorage::ShouldRecommendPrune(state));
 }
 
+void OnboardingStorageTests::existingProfileCanChangeStorageWithoutFreshDownloadSpace()
+{
+    auto state = MakeState();
+    state.existing_profile = true;
+    state.available_bytes = GB(5);
+    for (bool prune : {true, false}) {
+        state.prune = prune;
+        const auto info = QmlOnboardingStorage::Evaluate(state);
+        QVERIFY(info.enough_for_selected);
+        QVERIFY(info.enough_for_full);
+        QCOMPARE(info.selected_required_gb, 1);
+        QVERIFY(info.warning_text.isEmpty());
+    }
+}
+
 #ifdef BITCOINQML_NO_TEST_MAIN
 #include <test/qt_test_registry.h>
 BITCOINQML_REGISTER_QT_TEST(OnboardingStorageTests)
 #else
 QTEST_MAIN(OnboardingStorageTests)
 #endif
-#include "test_onboarding_storage.moc"
+#include <test_onboarding_storage.moc>

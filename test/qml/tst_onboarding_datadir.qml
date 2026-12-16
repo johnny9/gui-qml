@@ -22,6 +22,7 @@ TestCase {
     Component {
         id: fullWizard
         OnboardingWizard {
+            settingsModel: optionsModel
             width: 640
             height: 665
             assumedChainstateSize: 8
@@ -31,6 +32,7 @@ TestCase {
     Component {
         id: fullPreInitWizard
         OnboardingWizard {
+            settingsModel: optionsModel
             width: 640
             height: 665
             preInit: true
@@ -41,6 +43,7 @@ TestCase {
     Component {
         id: storageLocation
         OnboardingStorageLocation {
+            settingsModel: optionsModel
             width: 640
             height: 665
             assumedChainstateSize: 8
@@ -50,6 +53,7 @@ TestCase {
     Component {
         id: storageAmount
         OnboardingStorageAmount {
+            settingsModel: optionsModel
             width: 640
             height: 665
             assumedBlockchainSize: 610
@@ -63,6 +67,7 @@ TestCase {
             width: 640
             height: 665
             settingsModel: optionsModel
+            onboarding: true
         }
     }
 
@@ -88,6 +93,7 @@ TestCase {
     Component {
         id: connection
         OnboardingConnection {
+            settingsModel: optionsModel
             width: 640
             height: 665
         }
@@ -95,7 +101,20 @@ TestCase {
 
     function init() {
         motionMode = Theme.motion.mode
+        ApplicationModels.setPreInitForTest(true)
+        compare(ApplicationModels.optionsModel, null)
+        compare(ApplicationModels.onboardingOptionsModel, optionsModel)
         optionsModel.clearCoreSettingStatusesForTest()
+        optionsModel.coreSettings.resetPruneDraftForTest()
+        optionsModel.resetSettingsEditorsForTest()
+        optionsModel.coreSettings.entry("proxy").enabled = false
+        optionsModel.coreSettings.entry("onion").enabled = false
+        optionsModel.coreSettings.entry("proxy").address = "127.0.0.1:9050"
+        optionsModel.coreSettings.entry("onion").address = "127.0.0.1:9050"
+        optionsModel.proxyEnabled = false
+        optionsModel.proxyAddress = optionsModel.defaultProxyAddress()
+        optionsModel.torEnabled = false
+        optionsModel.torAddress = optionsModel.defaultProxyAddress()
         optionsModel.existingProfile = false
         optionsModel.prune = true
         optionsModel.pruneSizeGB = 2
@@ -104,6 +123,17 @@ TestCase {
 
     function cleanup() {
         Theme.motion.mode = motionMode
+        ApplicationModels.setPreInitForTest(false)
+        compare(ApplicationModels.optionsModel, optionsModel)
+        compare(ApplicationModels.onboardingOptionsModel, null)
+    }
+
+    function test_onboarding_uses_injected_model() {
+        const wizard = createTemporaryObject(fullPreInitWizard, this)
+        verify(wizard !== null)
+        compare(wizard.settingsModel, optionsModel)
+        compare(ApplicationModels.optionsModel, null)
+        compare(ApplicationModels.onboardingOptionsModel, wizard.settingsModel)
     }
 
     function triggerButton(rootItem, objectName) {
@@ -155,7 +185,7 @@ TestCase {
         const page = createTemporaryObject(storageAmount, this)
         verify(page !== null)
         const popup = openStorageSettings(page)
-        editStorageTarget(popup, "7")
+        editStorageTarget(popup, "6675")
         compare(optionsModel.pruneSizeGB, 7)
         compare(page.customStorage, true)
         compare(page.customStorageAmount, 7)
@@ -163,11 +193,11 @@ TestCase {
         mouseClick(findChild(page, "storageReduceOption"))
         compare(optionsModel.pruneSizeGB, 2)
         openStorageSettings(page)
-        editStorageTarget(popup, "10")
+        editStorageTarget(popup, "9536")
         compare(optionsModel.pruneSizeGB, 10)
         compare(page.customStorageAmount, 10)
         const custom = findChild(page, "storageCustomOption")
-        compare(custom.description, "Storing recent blocks up to 10 GB.")
+        compare(custom.description, "Storing recent blocks up to 9536 MiB.")
         compare(custom.checked, true)
 
         mouseClick(findChild(page, "storageReduceOption"))
@@ -176,27 +206,29 @@ TestCase {
         compare(optionsModel.pruneSizeGB, 10)
     }
 
-    function test_storage_popup_reopens_with_current_target_and_no_stale_error() {
+    function test_storage_popup_retains_invalid_input_until_explicit_restore() {
         const page = createTemporaryObject(storageAmount, this)
         verify(page !== null)
         const popup = openStorageSettings(page)
-        editStorageTarget(popup, "7")
+        editStorageTarget(popup, "6675")
         compare(optionsModel.pruneSizeGB, 7)
         mouseClick(findChild(page, "storageReduceOption"))
         compare(optionsModel.pruneSizeGB, 2)
         openStorageSettings(page)
-        compare(findChild(popup, "pruneTargetInput").text, "2")
-
-        editStorageTarget(popup, "200")
+        compare(findChild(popup, "pruneTargetInput").text, "1907")
+        editStorageTarget(popup, "549")
         compare(optionsModel.pruneSizeGB, 2)
         compare(page.customStorageAmount, 7)
         const settings = findChild(popup, "storageSettingsPage")
         verify(settings.pruneTargetError.length > 0)
+        compare(page.primaryButtonEnabled, false)
         openStorageSettings(page)
-        compare(findChild(popup, "pruneTargetInput").text, "2")
+        compare(findChild(popup, "pruneTargetInput").text, "549")
+        verify(settings.pruneTargetError.length > 0)
+        findChild(popup, "restoreValidPruneInput").clicked()
+        compare(findChild(popup, "pruneTargetInput").text, "1907")
         compare(settings.pruneTargetError, "")
-        popup.close()
-        tryCompare(popup, "visible", false)
+        popup.requestClose(); tryCompare(popup, "visible", false)
     }
 
     function test_preinit_onboarding_starts_at_cover() {
@@ -225,22 +257,10 @@ TestCase {
         compare(aboutPage.title, "About Bitcoin Core")
         compare(findChild(aboutPage, "aboutVersionRow").dividerColor, Theme.color.surfaceDivider)
 
-        findChild(aboutPage, "aboutDeveloperRow").clicked()
-        const developerPage = findChild(popup, "settingsDeveloper")
-        verify(developerPage !== null)
-        const developerSection = findChild(developerPage, "developerSettingsSection")
-        verify(developerSection !== null)
-        compare(developerSection.backgroundColor, Theme.color.surface2)
-        const dbcacheField = findChild(developerPage, "developerDbcacheField")
-        const scriptThreadsField = findChild(developerPage, "developerScriptThreadsField")
-        verify(dbcacheField !== null)
-        verify(scriptThreadsField !== null)
-        compare(dbcacheField.text, String(optionsModel.dbcacheSizeMiB))
-        compare(dbcacheField.validator.bottom, optionsModel.minDbcacheSizeMiB)
-        compare(dbcacheField.validator.top, optionsModel.maxDbcacheSizeMiB)
-        compare(scriptThreadsField.text, String(optionsModel.scriptThreads))
-        compare(scriptThreadsField.validator.bottom, optionsModel.minScriptThreads)
-        compare(scriptThreadsField.validator.top, optionsModel.maxScriptThreads)
+        const developerRow = findChild(aboutPage, "aboutDeveloperRow")
+        compare(developerRow.visible, false)
+        compare(developerRow.enabled, false)
+
     }
 
     function test_normal_onboarding_starts_at_cover() {
@@ -364,6 +384,47 @@ TestCase {
         compare(button.text, "Start")
     }
 
+    function test_dirty_proxy_exit_uses_one_disposition_data() {
+        return [{tag: "x-keep", escape: false, choice: "keep"}, {tag: "x-discard", escape: false, choice: "discard"}, {tag: "x-save", escape: false, choice: "save"}, {tag: "escape-keep", escape: true, choice: "keep"}, {tag: "escape-discard", escape: true, choice: "discard"}, {tag: "escape-save", escape: true, choice: "save"}]
+    }
+    function test_dirty_proxy_exit_uses_one_disposition(data) {
+        const page = createTemporaryObject(connection, this)
+        findChild(page, "connectionSettingsButton").clicked()
+        const popup = findChild(page, "onboardingConnectionSettingsPopup")
+        tryCompare(popup, "opened", true)
+        findChild(popup, "proxySettingsRow").clicked()
+        tryVerify(() => findChild(popup, "proxySettingsPage") !== null)
+        const proxy = findChild(popup, "proxySettingsPage")
+        const toggle = findChild(proxy, "proxyEnableSwitch")
+        toggle.checked = true; toggle.toggled()
+        const input = findChild(proxy, "proxyAddressInput")
+        input.text = "127.0.0.1:9155"; input.textEdited()
+        tryCompare(proxy, "proxyDraftDirty", true)
+        const effects = optionsModel.settingsWritesForTest()
+        if (data.escape) { popup.contentItem.forceActiveFocus(); keyClick(Qt.Key_Escape) }
+        else findChild(popup, "onboardingConnectionSettingsCloseButton").clicked()
+        compare(popup.opened, true)
+        const question = findChild(proxy, "discardProxyChangesPopup")
+        verify(question !== null); tryCompare(question, "opened", true)
+        compare(optionsModel.proxyEnabled, false)
+        const action = data.choice === "keep" ? "discardProxyChangesCancelButton" : data.choice === "save" ? "discardProxyChangesSaveButton" : "discardProxyChangesConfirmButton"
+        tryVerify(() => findChild(question.contentItem, action) !== null)
+        findChild(question.contentItem, action).clicked()
+        if (data.choice === "keep") {
+            tryCompare(question, "opened", false)
+            compare(popup.visible, true)
+            compare(proxy.draftProxyAddress, "127.0.0.1:9155")
+            compare(proxy.proxyDraftDirty, true)
+            compare(optionsModel.proxyEnabled, false)
+            compare(optionsModel.settingsWritesForTest(), effects)
+        } else {
+            tryCompare(popup, "visible", false)
+            compare(optionsModel.proxyEnabled, data.choice === "save")
+            compare(optionsModel.settingsWritesForTest(), effects + (data.choice === "save" ? 1 : 0))
+            if (data.choice === "save") compare(optionsModel.proxyAddress, "127.0.0.1:9155")
+        }
+    }
+
     function test_onboarding_settings_open_in_modals() {
         const amountPage = createTemporaryObject(storageAmount, this)
         verify(amountPage !== null)
@@ -400,8 +461,10 @@ TestCase {
         verify(dialog.selectedFolder !== undefined)
         compare(dialog.fileMode, AppFileDialog.Directory)
 
+        verify(dialog.open())
         dialog.selectAndAccept("file:///tmp/first-datadir")
         compare(optionsModel.dataDir, "file:///tmp/first-datadir")
+        verify(dialog.open())
         dialog.selectAndAccept("file:///tmp/second-datadir")
         compare(optionsModel.dataDir, "file:///tmp/second-datadir")
     }
@@ -419,7 +482,8 @@ TestCase {
 
         compare(defaultOption.checked, true)
         compare(customOption.checked, false)
-        compare(customOption.customDir, "")
+        // The last custom directory stays on the card after choosing Default.
+        compare(customOption.customDir, optionsModel.customDataDir)
 
         defaultOption.clicked()
         wait(0)
@@ -434,7 +498,7 @@ TestCase {
         wait(0)
         compare(defaultOption.checked, true)
         compare(customOption.checked, false)
-        compare(customOption.customDir, "")
+        compare(customOption.customDir, "/tmp/probe-custom")
     }
 
     function test_storage_location_shows_default_location_insufficient_storage_error() {
@@ -547,8 +611,8 @@ TestCase {
         verify(fullOption !== null)
         compare(reduceOption.enabled, true)
         compare(fullOption.enabled, false)
-        compare(reduceOption.description, "Uses about 14GB. For regular wallet use.")
-        compare(fullOption.description, "Uses about 622GB. Support the network.")
+        compare(reduceOption.description, "Downloads and verifies the full blockchain, then keeps about 14 GB of recent data. Suitable for regular wallet use.")
+        compare(fullOption.description, "Uses about 622 GB. Support the network.")
     }
 
     function test_existing_profile_storage_amount_keeps_full_storage_available() {
@@ -569,6 +633,30 @@ TestCase {
         tryCompare(fullOption, "enabled", true)
         compare(fullOption.checked, true)
         tryCompare(infoPage, "primaryButtonEnabled", true)
+    }
+
+    // An existing profile marks its current card and drops the recommendation;
+    // the full card carries the model's advisory (#1050).
+    function test_existing_profile_marks_current_storage() {
+        optionsModel.existingProfile = true
+        optionsModel.currentStorageChoice = CoreSettingsModel.ReducedStorage
+        optionsModel.fullStorageAdvisory = "May require downloading the full blockchain again."
+        optionsModel.setStorageStatusForTest(false, 5, "", "")
+        const page = createTemporaryObject(storageAmount, this)
+        verify(page !== null)
+        const reduceOption = findChild(page, "storageReduceOption")
+        const fullOption = findChild(page, "storageFullOption")
+        verify(reduceOption !== null)
+        verify(fullOption !== null)
+        compare(reduceOption.badgeText, "Your current setting")
+        compare(reduceOption.recommended, false)
+        compare(fullOption.recommended, false)
+        compare(fullOption.badgeText, "")
+        compare(fullOption.errorText, "May require downloading the full blockchain again.")
+        optionsModel.currentStorageChoice = -1
+        optionsModel.fullStorageAdvisory = ""
+        optionsModel.existingProfile = false
+        compare(fullOption.errorText, "")
     }
 
     function test_disabled_full_storage_does_not_hover() {
@@ -595,8 +683,6 @@ TestCase {
 
         const page = createTemporaryObject(storageOptions, this)
         verify(page !== null)
-        page.customStorage = true
-        page.customStorageAmount = 7
         wait(0)
 
         const reduceOption = findChild(page, "storageReduceOption")
@@ -616,21 +702,18 @@ TestCase {
         compare(info.text, text)
     }
 
-    function test_storage_settings_rejects_prune_target_above_available_space() {
-        optionsModel.prune = true
-        optionsModel.pruneSizeGB = 2
+    function test_storage_settings_stages_capacity_excess_and_blocks_completion() {
         optionsModel.setStorageStatusForTest(false, 123, "", "")
-
         const page = createTemporaryObject(storageSettings, this)
         verify(page !== null)
         const input = findChild(page, "pruneTargetInput")
         verify(input !== null)
-
-        input.text = "200"
-        input.editingFinished()
-
-        verify(page.pruneTargetError.indexOf("111 GB") !== -1)
-        compare(optionsModel.pruneSizeGB, 2)
+        input.text = "200000"; input.textEdited()
+        compare(optionsModel.pruneTargetText, "200000")
+        compare(optionsModel.pruneTargetError, "") // Valid Core policy, insufficient local space.
+        compare(optionsModel.storageEnoughForSelected, false)
+        compare(optionsModel.canFinish, false)
+        compare(optionsModel.settingsWritesForTest(), 0)
     }
 
     function test_custom_storage_option_shows_entered_target_and_reduce_can_reselect() {
@@ -640,8 +723,6 @@ TestCase {
 
         const page = createTemporaryObject(storageAmount, this)
         verify(page !== null)
-        page.customStorage = true
-        page.customStorageAmount = 7
         wait(0)
 
         const customOption = findChild(page, "storageCustomOption")
@@ -650,9 +731,9 @@ TestCase {
         verify(reduceOption !== null)
         compare(customOption.checked, true)
         compare(customOption.text, "Custom")
-        compare(customOption.description, "Storing recent blocks up to 7 GB.")
-        verify(reduceOption.description.indexOf("14GB") !== -1)
-        verify(reduceOption.description.indexOf("19GB") === -1)
+        compare(customOption.description, "Storing recent blocks up to 6675 MiB.")
+        verify(reduceOption.description.indexOf("14 GB") !== -1)
+        verify(reduceOption.description.indexOf("19 GB") === -1)
 
         reduceOption.clicked()
         wait(0)
@@ -684,5 +765,38 @@ TestCase {
         compare(optionsModel.pruneSizeGB, 2)
         compare(reduceOption.checked, true)
         compare(customOption.checked, false)
+    }
+
+    function test_onboarding_storage_unprune_button_only_shows_for_pruned_existing_profile() {
+        optionsModel.resetSettingsEditorsForTest()
+        optionsModel.existingProfile = false
+        optionsModel.currentStorageChoice = -1
+        optionsModel.prune = false
+        const page = createTemporaryObject(storageSettings, this)
+        verify(page !== null)
+        const unpruneButton = findChild(page, "onboardingConfirmUnpruning")
+        verify(unpruneButton !== null)
+        compare(unpruneButton.visible, false)
+
+        const dataDir = findChild(page, "dataDirectoryValue")
+        verify(dataDir !== null)
+        compare(dataDir.wrapMode, Text.WrapAtWordBoundaryOrAnywhere)
+
+        const pruneInput = findChild(page, "pruneTargetInput")
+        verify(pruneInput !== null)
+        verify(pruneInput.background.color !== Qt.rgba(0, 0, 0, 0))
+
+        optionsModel.existingProfile = true
+        optionsModel.currentStorageChoice = CoreSettingsModel.ReducedStorage
+        compare(unpruneButton.visible, true)
+        compare(unpruneButton.enabled, true)
+        unpruneButton.clicked()
+        compare(optionsModel.unpruningConfirmed, true)
+        compare(unpruneButton.enabled, false)
+        verify(unpruneButton.text.indexOf("allowed") !== -1)
+
+        optionsModel.existingProfile = false
+        optionsModel.currentStorageChoice = -1
+        optionsModel.resetSettingsEditorsForTest()
     }
 }

@@ -2,20 +2,24 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <node/caches.h>
 #include <QtTest/QtTest>
 
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 
 #include <QDir>
+#include <QDataStream>
 #include <QFile>
 #include <QScopeGuard>
 #include <QSemaphore>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QThread>
 #include <QTimer>
-#include <QUrl>
-#include <qml/backendexecutor.h>
+#include <qml/executor.h>
 #include <test/mocks/mocknode.h>
+#include <test/mocks/manualscheduler.h>
+#include <test/mocks/testexecutor.h>
 #include <chainparams.h>
 #include <qml/core_settings.h>
 #include <qml/datadir.h>
@@ -23,7 +27,7 @@
 #include <qml/legacy_settings_migration.h>
 #include <qml/models/core_settings_model.h>
 #include <qml/models/onboardingoptionsmodel.h>
-#include <qml/models/options_model.h>
+#include <qml/models/settingsmodel.h>
 #include <qml/models/settings_keys.h>
 #include <qml/onboarding_settings.h>
 #include <init.h>
@@ -33,12 +37,98 @@
 #include <util/translation.h>
 #include <util/string.h>
 
+#include <algorithm>
 #include <atomic>
+#include <array>
+#include <deque>
+#include <functional>
+#include <future>
 #include <stdexcept>
+
+#include <utility>
 
 #ifndef BITCOINQML_NO_TEST_MAIN
 const TranslateFn G_TRANSLATION_FUN{nullptr};
 #endif
+
+namespace {
+struct TestSettingsModel : private testutil::OwnedExecutor, public SettingsModel {
+    explicit TestSettingsModel(interfaces::Node& node, ArgsManager& args = gArgs, guithread::Post post = {},
+                               execution::Queue queue_kind = execution::Queue::Node)
+        : SettingsModel(node, executor, args, std::move(post), queue_kind) {}
+};
+struct TestOnboardingOptionsModel : private testutil::OwnedExecutor, public OnboardingOptionsModel {
+    explicit TestOnboardingOptionsModel(std::vector<std::string> argv, bool can_listen_ipc, QObject* parent = nullptr,
+                                        guithread::Post post = {})
+        : OnboardingOptionsModel(std::move(argv), can_listen_ipc, executor, parent, std::move(post)) {}
+};
+// Preview owns real Core/filesystem/process effects; this fixture waits for
+// the original Native read without moving those effects onto the GUI lane.
+template<typename... Args>
+auto PreviewOnNative(Args&&... args)
+{
+    return std::async(std::launch::async, [&] {
+        return QmlOnboardingSettings::Preview(std::forward<Args>(args)...);
+    }).get();
+}
+template<typename Model>
+bool AwaitCoreSettled(Model& owner)
+{
+    auto* model=qobject_cast<CoreSettingsModel*>(owner.coreSettings());
+    if(!model||!QTest::qWaitFor([&]{return !model->pending();})){QTest::qFail("Core settings outcome was not delivered",__FILE__,__LINE__);return false;}return true;
+}
+bool ApplyOnboardingModelRequest(const OnboardingOptionsModel& model,ArgsManager& args,QString* error)
+{
+    const auto request=model.applyRequest();
+    return QmlOnboardingSettings::ApplyToArgs(args,request.data_dir,request.touched_settings,request.values,error);
+}
+
+struct OnboardingStorageWork {
+    ManualScheduler worker;
+    std::deque<std::function<void()>> posts;
+
+    std::function<void()> takePost()
+    {
+        if (posts.empty()) return {};
+        auto next = std::move(posts.front());
+        posts.pop_front();
+        return next;
+    }
+
+    bool publish()
+    {
+        auto next = takePost();
+        if (!next) return false;
+        next();
+        return true;
+    }
+
+    bool settle()
+    {
+        for (int turn = 0; turn < 1024; ++turn) {
+            if (!step()) return worker.quiescent() && posts.empty();
+        }
+        return false;
+    }
+
+    bool driveToStorageCheck(OnboardingOptionsModel& model, const QString& path)
+    {
+        for (int turn = 0; turn < 1024; ++turn) {
+            if (model.dataDir() == path && !model.validationPending() && model.storageCheckPending() &&
+                worker.hasWork(execution::Queue::Node) && !worker.hasWork(execution::Queue::Utility) && posts.empty()) {
+                return true;
+            }
+            if (!step()) break;
+        }
+        return false;
+    }
+
+    bool step()
+    {
+        return publish() || worker.step(execution::Queue::Utility) || worker.step(execution::Queue::Node);
+    }
+};
+}
 
 class OptionsModelTests : public QObject
 {
@@ -57,6 +147,14 @@ private:
     QString m_original_organization;
     QString m_original_application;
 private Q_SLOTS:
+    void directorySelectionHasOneValidatedCommand()
+    {
+        const auto& meta = OnboardingOptionsModel::staticMetaObject;
+        QCOMPARE(meta.indexOfMethod("setCustomDataDirArgs(QString)"), -1);
+        QCOMPARE(meta.indexOfMethod("setCustomDataDirString(QString)"), -1);
+        QVERIFY(meta.indexOfMethod("selectCustomDataDir(QString)") >= 0);
+        QVERIFY(meta.indexOfMethod("useDefaultDataDir()") >= 0);
+    }
     void initTestCase()
     {
         SelectParams(ChainType::REGTEST);
@@ -70,26 +168,18 @@ private Q_SLOTS:
         QCoreApplication::setOrganizationName(m_original_organization);
         QCoreApplication::setApplicationName(m_original_application);
     }
-    void proxyDisabledRemovesKey();
-    void torDisabledRemovesKey();
+    void proxyDisabledPersistsDisabledOverride();
+    void torDisabledPersistsDisabledOverride();
     void proxyEnabledWritesAddress();
     void proxyDirtySetAtRuntime();
     void proxyDirtyResetWhenReverted();
     void mempoolSizeLoadedFromSettings();
     void mempoolSizeWritesSetting();
+    void acceptedRuntimeWriteDrainsOnSharedQueues();
+    void acceptedCoreSettingCompletesAfterQuietClose();
+    void availableLanguagesHaveAppTranslations();
     void mempoolSizeDoesNotRewriteUnchangedSetting();
     void legacyNumericSettingsWriteStrings();
-    void externalSignerPathWritesSigner();
-    void externalSignerPathClearedRemovesKey();
-    void walletSettingsDirtyTracksExternalSignerPath();
-    void signerPathLoadedFromSettings();
-    void signerPathWritesSetting();
-    void signerDirtySetAtRuntime();
-    void signerDirtyResetWhenReverted();
-    void externalSignerPathValidationRejectsMissingPath();
-    void externalSignerPathValidationAcceptsExecutablePath();
-    void externalSignerPathValidationRejectsSpaces();
-    void externalSignerPathFolderStartsNextToSigner();
     void connectionDirtyTracksRestartSettings();
     void natpmpAppliesLiveWithoutRestartDirty();
     void storageDirtyIgnoresDisabledPruneSize();
@@ -98,9 +188,6 @@ private Q_SLOTS:
     void mempoolDirtyTracksRestartSettings();
     void proxyValidationAndCommit();
     void proxyDisabledPreservesPreviousValue();
-    void customDataDirValidationRejectsFile();
-    void customDataDirSelectionCreatesDirectoryAndPersists();
-    void customDataDirSelectionPreservesExistingWalletDiscovery();
     void guiDataDirSettingSoftSetsCustomPath();
     void guiDataDirSettingAbsolutizesSavedRelativePath();
     void guiDataDirSettingPreservesExistingWalletDiscovery();
@@ -138,9 +225,15 @@ private Q_SLOTS:
     void freshExplicitDatadirPreviewReportsFreshProfile();
     void onboardingPreviewDetectsSettingsJsonProfile();
     void onboardingPreviewDetectsChainDataWithoutCreatingBlocksDir();
+#ifdef ENABLE_WALLET
     void onboardingPreviewDetectsRootWalletProfile();
+#endif
+#ifdef ENABLE_WALLET
     void onboardingPreviewDetectsExplicitWalletDirProfile();
+#endif
+#ifdef ENABLE_WALLET
     void onboardingPreviewIgnoresEmptyExplicitWalletDir();
+#endif
     void onboardingPreviewIgnoresUnrecognizedWalletsEntry();
     void freshExplicitDatadirShowsFullOnboarding();
     void onboardingApplyWithoutTouchedSettingsOnlyAddsQmlOnboardedMarker();
@@ -150,37 +243,78 @@ private Q_SLOTS:
     void onboardingPreviewAppliesParameterInteractions();
     void storageSpaceCheckAcceptsExistingDirectory();
     void storageSpaceCheckRejectsExistingFile();
+    void onboardingStorageCheckDoesNotPublishStalePath();
+    void onboardingStorageProjectionCoalescesPublicPruneChoice();
     void thirdPartyTransactionLinksParseValidUrls();
     void moneyFontChoicePersists();
+    void rejectedDisplayRefreshDoesNotReenterItsFailure();
+    void databaseCacheMatchesCoreDefaultAndRange();
+    void unavailableLanguageDoesNotPersist_data();
+    void unavailableLanguageDoesNotPersist();
+    void displayReadbackRepairsInvalidStoredUnit_data();
+    void displayReadbackRepairsInvalidStoredUnit();
+    void languageReadbackRejectsUnavailablePersistedTag();
+    void invalidCoreLanguageDoesNotEraseAnIndependentGuiPreference();
+    void manualDisplayRefreshWaitsForPendingWrite();
+    void externalDisplayWriterIsObservedWithoutUserEdit();
     void hideAmountsPersists();
     void displayUnitUsesQtCompatibleSettingsKey();
     void displayUnitUsesLegacyQtFallback();
     void displayUnitPrefersQmlSettingOverLegacyQtFallback();
-    void sharedCoreSettingHelpersDeduplicateOverrides();
+    void sharedCoreSettingHelpersPreserveExplicitOverrides();
     void parameterInteractionOverridesPersistExplicitValues();
     void coreSettingsLegacyNumericOverridesWriteStrings();
-    void coreSettingsModelEntryMutatesRuntimeModel();
     void coreSettingsSessionCommandLineSettingDoesNotWrite();
     void coreSettingsSessionDoesNotCopyUntouchedConfig();
     void coreSettingsSessionWritesTouchedConfigOverride();
-    void coreSettingsSessionRevertingToDefaultDeletesOverride();
     void coreSettingsSessionPruneDisabledPreservesPreviousValue();
     void coreSettingsSessionPruneEnabledClearsPreviousValue();
     void coreSettingsSessionProxyDisabledPreservesPreviousValue();
     void coreSettingsLoadPersistentPrunePreviousValue();
     void coreSettingsSessionPreviewRefreshPreservesTouchedValues();
     void coreSettingsSessionChangeReportsFieldDiffs();
-    void coreSettingsSessionProxyCommitAcceptsUnchangedAddressWithoutValueChange();
+    void coreSettingsSessionProxyCommitAcceptsUnchangedAddressAsExplicitIntent();
     void coreSettingStatusTracksSourcePrecedence();
     void runtimeCoreSettingStatusesRefreshAfterWrite();
     void commandLineOverriddenSettingDoesNotWrite();
     void runtimeCommandLineOverridesDisplayEffectiveValues();
     void runtimeParameterInteractionsDisplayEffectiveValues();
     void commandLineOverriddenSettingsPreservePersistentValues();
-    void revertingToConfigValueDeletesRwOverride();
-    void revertingToDefaultValueDeletesRwOverride();
+    void revertingToConfigValuePersistsExplicitOverride();
     void languageCommandLineOverrideDoesNotPersist();
     void legacyQtSettingsMigrateToCoreSettings();
+    void knownSavedProfileFinishesOnlyRemainingDirectoryAndCleanup();
+    void capturedResetRejectsChangedLegacySource();
+    void corruptStoredPreferenceFailsWithoutDefaultFallback();
+    void migrationChecksExactReplacementAndSources_data();
+    void migrationChecksExactReplacementAndSources();
+    void migrationCleanupOnlyFollowsDurableWriteAndIsIdempotent();
+    void profileRecoveryDoesNotReplayChangedReplacement();
+    void savedProfileReadFailureNeverSelectsDefault_data();
+    void newDataDirPreviewReadsAbsoluteConfig_data();
+    void newDataDirPreviewReadsAbsoluteConfig();
+    void newDataDirPreviewReadsExternalSettings();
+    void newDataDirPreviewRespectsDisabledConf();
+    void existingDataDirDoesNotRequireWritableParent();
+    void unreadableDataDirIsNotAccessible();
+    void onboardingStorageCheckUsesResolvedDataDir();
+    void chooserFlagsOpenWizardForBrokenSavedConfig_data();
+    void chooserFlagsOpenWizardForBrokenSavedConfig();
+    void chooserFlagEscapesUnavailableSavedDataDir();
+    void savedProfileReadFailureNeverSelectsDefault();
+    void legacyNativeOrganizationDomainMatchesWriter();
+    void defaultProxySaveDoesNotWriteOnionFalse();
+    void configProxyStillAllowsSavingTorProxyInSettingsModel();
+    void nosettingsMarksLanguageAndOnboardingNonBlocking();
+    void overlappingDisplayEditDoesNotDropCoreRejectionOrUnprunePrompt();
+    void commitExceptionRollsBackOptimisticState();
+    void overlappingCommitExceptionPreservesEarlierCommittedEdit();
+    void optimisticSettersEmitDirtyAndRestartSignals();
+    void numericTextSettersRejectOutOfRangeWithoutPersisting();
+    void failedProfileHandoffRetainsLegacyMigrationSource_data();
+    void failedProfileHandoffRetainsLegacyMigrationSource();
+    void coreApiHistoricalCacheMigration_data();
+    void coreApiHistoricalCacheMigration();
     void legacyQtSettingsPreviewDoesNotRemoveQSettings();
     void legacyQtSettingsCommandLineOverrideStillMigratesPersistentValue();
     void legacyQtSettingsBitcoinConfBlocksMigration();
@@ -290,11 +424,21 @@ private:
     QSettings::Format m_format;
 };
 
+QString HistoricalSettingsOrganization(QString organization)
+{
+#ifdef Q_OS_MACOS
+    if(QSettings::defaultFormat()==QSettings::NativeFormat){
+        if(organization==QStringLiteral("Bitcoin"))return QStringLiteral("bitcoin.org");
+        if(organization==QStringLiteral("BitcoinCore"))return QStringLiteral("bitcoincore.org");
+    }
+#endif
+    return organization;
+}
 class SavedNamedSettings
 {
 public:
     SavedNamedSettings(const QString& org, const QString& app)
-        : m_settings{QSettings::defaultFormat(), QSettings::UserScope, org, app}
+        : m_settings{QSettings::defaultFormat(), QSettings::UserScope, HistoricalSettingsOrganization(org), app}
     {
         for (const QString& key : m_settings.allKeys()) {
             m_values.insert(key, m_settings.value(key));
@@ -364,6 +508,7 @@ static std::vector<std::string> TestArgvWithDataDir(const QString& data_dir)
     };
 }
 
+#ifdef ENABLE_WALLET
 static void WriteSqliteWalletMarker(const QString& wallet_dir)
 {
     QVERIFY(QDir().mkpath(wallet_dir));
@@ -381,12 +526,22 @@ static void WriteSqliteWalletMarker(const QString& wallet_dir)
     wallet_file.close();
 }
 
+#endif
+
 static void PrepareArgsForDataDir(ArgsManager& args, const QString& data_dir)
 {
     std::string parse_error;
     QVERIFY2(PrepareTestArgs(args, TestArgvWithDataDir(data_dir), parse_error), parse_error.c_str());
     SelectParams(args.GetChainType());
     args.SelectConfigNetwork(args.GetChainTypeString());
+}
+
+// Staging is deliberately read-only. Successful replacement-write fixtures own
+// their physical target directory; failure fixtures prepare their own barrier.
+static bool EnsureReplacementParent(ArgsManager& args)
+{
+    fs::path path;
+    return args.GetSettingsPath(&path) && QDir{}.mkpath(QFileInfo{QString::fromStdString(path.utf8string())}.absolutePath());
 }
 
 static common::SettingsValue ReadRwSetting(ArgsManager& args, const std::string& name)
@@ -410,10 +565,13 @@ static void PrepareRuntimePersistence(MockNode& node, ArgsManager& args, const Q
             QmlCoreSettings::SetRwSetting(args, name, value);
         }
     }
+    bool has_rw{false};
+    args.LockSettings([&](common::Settings& settings) { has_rw = !settings.rw_settings.empty(); });
+    if (has_rw) args.WriteSettingsFile();
     InstallPersistentSettings(node, args);
 }
 
-void OptionsModelTests::proxyDisabledRemovesKey()
+void OptionsModelTests::proxyDisabledPersistsDisabledOverride()
 {
     MockNode node;
     // Simulate a previously-saved proxy address so that m_proxy_enabled=true on construction.
@@ -423,22 +581,23 @@ void OptionsModelTests::proxyDisabledRemovesKey()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(model.proxyEnabled());
 
-    // Disabling a proxy removes the override instead of storing an empty string.
+    // Disabling is an explicit false override; removing it is a separate editor intent.
     model.setProxyEnabled(false);
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(!model.proxyEnabled());
     QVERIFY(QFile::exists(model_settings_dir.filePath(QStringLiteral("runtime-settings.json"))));
     QVERIFY(!model.settingsPending());
     const auto proxy_write = ReadRwSetting(model_args, "proxy");
-    QVERIFY(proxy_write.isNull());
+    QVERIFY(proxy_write.isBool());
+    QVERIFY(!proxy_write.get_bool());
 }
 
-void OptionsModelTests::torDisabledRemovesKey()
+void OptionsModelTests::torDisabledPersistsDisabledOverride()
 {
     MockNode node;
     node.SetPersistentSetting("onion", MakeAddress("127.0.0.1:9150"));
@@ -447,7 +606,7 @@ void OptionsModelTests::torDisabledRemovesKey()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(model.torEnabled());
@@ -458,7 +617,13 @@ void OptionsModelTests::torDisabledRemovesKey()
     QVERIFY(QFile::exists(model_settings_dir.filePath(QStringLiteral("runtime-settings.json"))));
     QVERIFY(!model.settingsPending());
     const auto onion_write = ReadRwSetting(model_args, "onion");
-    QVERIFY(onion_write.isNull());
+    // Disabling separate Tor proxy writes "" (not false) so Core still routes
+    // .onion over the default proxy when configured.
+    QVERIFY(onion_write.isStr());
+    QCOMPARE(onion_write.get_str(), std::string{});
+    const auto onion_prev = ReadRwSetting(model_args, "onion-prev");
+    QVERIFY(onion_prev.isStr());
+    QCOMPARE(onion_prev.get_str(), std::string{"127.0.0.1:9150"});
 }
 
 void OptionsModelTests::proxyEnabledWritesAddress()
@@ -470,7 +635,7 @@ void OptionsModelTests::proxyEnabledWritesAddress()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(!model.proxyEnabled());
@@ -500,7 +665,7 @@ void OptionsModelTests::proxyDirtySetAtRuntime()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(!model.proxySettingsDirty());
@@ -519,7 +684,7 @@ void OptionsModelTests::proxyDirtyResetWhenReverted()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(!model.proxySettingsDirty());
@@ -552,7 +717,7 @@ void OptionsModelTests::mempoolSizeLoadedFromSettings()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QCOMPARE(model.maxMempoolSizeMB(), 456);
@@ -566,7 +731,7 @@ void OptionsModelTests::mempoolSizeWritesSetting()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
 
@@ -579,6 +744,110 @@ void OptionsModelTests::mempoolSizeWritesSetting()
     QCOMPARE(mempool_write.getInt<int64_t>(), int64_t{456});
 }
 
+void OptionsModelTests::acceptedRuntimeWriteDrainsOnSharedQueues()
+{
+    MockNode node;
+    ArgsManager args;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    PrepareRuntimePersistence(node, args, directory);
+    OnboardingStorageWork graph;
+    auto& shared = graph.worker;
+    {
+        SettingsModel model{node, shared.executor(), args, [&](auto turn) { graph.posts.push_back(std::move(turn)); }};
+        const auto cleanup = qScopeGuard([&] { model.beginShutdown(); graph.settle(); });
+        QVERIFY(graph.settle());
+        QVERIFY(model.settingsReady());
+        QVERIFY(!model.settingsPending());
+        QVERIFY(model.dbcacheSizeMiB() != 701);
+        const auto path = directory.filePath(QStringLiteral("runtime-settings.json"));
+        QVERIFY(!QFile::exists(path));
+
+        model.setDbcacheSizeMiB(701);
+        QCOMPARE(model.dbcacheSizeMiB(), 701);
+        QVERIFY(model.settingsPending());
+        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsPending);
+        QVERIFY(!QFile::exists(path));
+        QSignalSpy drained{&model, &SettingsModel::shutdownFinished};
+        QSignalSpy published{&model, &SettingsModel::dbcacheSizeMiBChanged};
+        model.beginShutdown();
+        QCOMPARE(drained.size(), 0);
+        QVERIFY(shared.step(execution::Queue::Node));
+        QFile settings_file{path};
+        QVERIFY(settings_file.open(QIODevice::ReadOnly));
+        UniValue persisted;
+        const auto bytes = settings_file.readAll();
+        QVERIFY(persisted.read(std::string{bytes.constData(), size_t(bytes.size())}));
+        QCOMPARE(SettingToString(persisted["dbcache"]).value_or(""), std::string{"701"});
+        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsApplied);
+        QCOMPARE(drained.size(), 0);
+
+        QVERIFY(shared.step(execution::Queue::Utility));
+        while (graph.publish()) {}
+        QCOMPARE(drained.size(), 0); // Physical queue drain still has to run.
+        QVERIFY(graph.settle());
+        QCOMPARE(drained.size(), 1);
+        QCOMPARE(published.size(), 0);
+        QCOMPARE(model.dbcacheSizeMiB(), 701);
+        model.beginShutdown();
+        QCOMPARE(drained.size(), 1);
+    }
+    QVERIFY(graph.settle());
+    QVERIFY(graph.worker.quiescent());
+}
+
+void OptionsModelTests::acceptedCoreSettingCompletesAfterQuietClose()
+{
+    MockNode node;
+    ArgsManager args;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    PrepareRuntimePersistence(node, args, directory);
+    OnboardingStorageWork graph;
+    auto& shared = graph.worker;
+    {
+        SettingsModel model{node, shared.executor(), args, [&](auto turn) { graph.posts.push_back(std::move(turn)); }};
+        const auto cleanup = qScopeGuard([&] { model.beginShutdown(); graph.settle(); });
+        QVERIFY(graph.settle());
+        QVERIFY(model.settingsReady());
+        QVERIFY(!model.settingsPending());
+        const bool original = model.natpmp();
+        QVERIFY(args.GetPersistentSetting("natpmp").isNull());
+
+        model.setNatpmp(!original);
+        QVERIFY(model.settingsPending());
+        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsPending);
+        QSignalSpy drained{&model, &SettingsModel::shutdownFinished};
+        QSignalSpy published{&model, &SettingsModel::natpmpChanged};
+        model.beginShutdown();
+        QCOMPARE(drained.size(), 0);
+
+        // The original Utility decision can still queue the persistence
+        // effect after GUI admission closes.
+        while (shared.step(execution::Queue::Utility)) {}
+        while (graph.publish()) {}
+        QVERIFY(args.GetPersistentSetting("natpmp").isNull());
+        QCOMPARE(drained.size(), 0);
+        QVERIFY(shared.step(execution::Queue::Node));
+        const auto persisted = args.GetPersistentSetting("natpmp");
+        QVERIFY(persisted.isBool());
+        QCOMPARE(persisted.isTrue(), !original);
+        QCOMPARE(node.calls.mapPort.load(), 1);
+        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsApplied);
+        while (graph.publish()) {}
+        QCOMPARE(drained.size(), 0);
+
+        QVERIFY(graph.settle());
+        QCOMPARE(drained.size(), 1);
+        QCOMPARE(published.size(), 0);
+        QCOMPARE(model.natpmp(), !original);
+        model.beginShutdown();
+        QCOMPARE(drained.size(), 1);
+    }
+    QVERIFY(graph.settle());
+    QVERIFY(graph.worker.quiescent());
+}
+
 void OptionsModelTests::mempoolSizeDoesNotRewriteUnchangedSetting()
 {
     MockNode node;
@@ -588,15 +857,15 @@ void OptionsModelTests::mempoolSizeDoesNotRewriteUnchangedSetting()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
+    const auto op_before = model.settingsOperationId();
 
     model.setMaxMempoolSizeMB(456);
-    QTRY_VERIFY(!model.settingsPending());
-    QCOMPARE(model.maxMempoolSizeMB(), 456);
     QVERIFY(!model.settingsPending());
-    QVERIFY(!QFile::exists(model_settings_dir.filePath(QStringLiteral("runtime-settings.json"))));
+    QCOMPARE(model.settingsOperationId(), op_before);
+    QCOMPARE(model.maxMempoolSizeMB(), 456);
 }
 
 void OptionsModelTests::legacyNumericSettingsWriteStrings()
@@ -607,7 +876,7 @@ void OptionsModelTests::legacyNumericSettingsWriteStrings()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
 
@@ -624,251 +893,6 @@ void OptionsModelTests::legacyNumericSettingsWriteStrings()
     QCOMPARE(par_write.get_str(), std::string{"12"});
 }
 
-void OptionsModelTests::externalSignerPathWritesSigner()
-{
-    MockNode node;
-
-    ArgsManager model_args;
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
-    QTRY_VERIFY(model.settingsReady());
-    QTRY_VERIFY(!model.settingsPending());
-
-    model.setExternalSignerPath("hwi");
-    QTRY_VERIFY(!model.settingsPending());
-    QCOMPARE(model.externalSignerPath(), QString("hwi"));
-    const auto signer_write = ReadRwSetting(model_args, "signer");
-    QVERIFY(signer_write.isStr());
-    QCOMPARE(signer_write.get_str(), std::string{"hwi"});
-    QVERIFY(QFile::exists(model_settings_dir.filePath(QStringLiteral("runtime-settings.json"))));
-}
-
-void OptionsModelTests::externalSignerPathClearedRemovesKey()
-{
-    MockNode node;
-    node.SetPersistentSetting("signer", MakeAddress("hwi"));
-
-    ArgsManager model_args;
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
-    QTRY_VERIFY(model.settingsReady());
-    QTRY_VERIFY(!model.settingsPending());
-    QCOMPARE(model.externalSignerPath(), QString("hwi"));
-
-    model.setExternalSignerPath("");
-    QTRY_VERIFY(!model.settingsPending());
-    QVERIFY(model.externalSignerPath().isEmpty());
-    const auto signer_write = ReadRwSetting(model_args, "signer");
-    QVERIFY(signer_write.isNull());
-    QVERIFY(QFile::exists(model_settings_dir.filePath(QStringLiteral("runtime-settings.json"))));
-}
-
-void OptionsModelTests::walletSettingsDirtyTracksExternalSignerPath()
-{
-    MockNode node;
-
-    ArgsManager model_args;
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
-    QTRY_VERIFY(model.settingsReady());
-    QTRY_VERIFY(!model.settingsPending());
-    QVERIFY(!model.walletSettingsDirty());
-
-    model.setExternalSignerPath("hwi");
-    QTRY_VERIFY(!model.settingsPending());
-    QVERIFY(model.walletSettingsDirty());
-
-    model.setExternalSignerPath("");
-    QTRY_VERIFY(!model.settingsPending());
-    QVERIFY(!model.walletSettingsDirty());
-}
-
-void OptionsModelTests::signerPathLoadedFromSettings()
-{
-    MockNode node;
-    node.SetPersistentSetting("signer", MakeAddress("ledger-signer"));
-
-    ArgsManager model_args;
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
-    QTRY_VERIFY(model.settingsReady());
-    QTRY_VERIFY(!model.settingsPending());
-    QCOMPARE(model.externalSignerPath(), QString("ledger-signer"));
-}
-
-void OptionsModelTests::signerPathWritesSetting()
-{
-    MockNode node;
-
-    ArgsManager model_args;
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
-    QTRY_VERIFY(model.settingsReady());
-    QTRY_VERIFY(!model.settingsPending());
-    QVERIFY(model.externalSignerPath().isEmpty());
-
-    model.setExternalSignerPath("ledger-signer");
-    QTRY_VERIFY(!model.settingsPending());
-    QCOMPARE(model.externalSignerPath(), QString("ledger-signer"));
-    const auto signer_write = ReadRwSetting(model_args, "signer");
-    QVERIFY(signer_write.isStr());
-    QCOMPARE(signer_write.get_str(), std::string{"ledger-signer"});
-    QVERIFY(QFile::exists(model_settings_dir.filePath(QStringLiteral("runtime-settings.json"))));
-}
-
-void OptionsModelTests::signerDirtySetAtRuntime()
-{
-    MockNode node;
-
-    ArgsManager model_args;
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
-    QTRY_VERIFY(model.settingsReady());
-    QTRY_VERIFY(!model.settingsPending());
-    QVERIFY(!model.walletSettingsDirty());
-
-    model.setExternalSignerPath("ledger-signer");
-    QTRY_VERIFY(!model.settingsPending());
-    QVERIFY(model.walletSettingsDirty());
-}
-
-void OptionsModelTests::signerDirtyResetWhenReverted()
-{
-    MockNode node;
-
-    ArgsManager model_args;
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
-    QTRY_VERIFY(model.settingsReady());
-    QTRY_VERIFY(!model.settingsPending());
-    QVERIFY(!model.walletSettingsDirty());
-
-    model.setExternalSignerPath("ledger-signer");
-    QTRY_VERIFY(!model.settingsPending());
-    QVERIFY(model.walletSettingsDirty());
-
-    model.setExternalSignerPath("");
-    QTRY_VERIFY(!model.settingsPending());
-    QVERIFY(!model.walletSettingsDirty());
-}
-
-void OptionsModelTests::externalSignerPathValidationRejectsMissingPath()
-{
-    MockNode node;
-
-    ArgsManager model_args;
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
-    QTRY_VERIFY(model.settingsReady());
-    QTRY_VERIFY(!model.settingsPending());
-    model.requestExternalSignerPathValidation("/definitely/not/a/real/signer");
-    QTRY_VERIFY(!model.signerPathValidationPending());
-    QCOMPARE(model.externalSignerPathValidationError("/definitely/not/a/real/signer"),
-        QString("The configured signer path does not exist."));
-}
-
-void OptionsModelTests::externalSignerPathValidationAcceptsExecutablePath()
-{
-    MockNode node;
-
-    QTemporaryDir temp_dir;
-    QVERIFY(temp_dir.isValid());
-
-    const QString script_path = temp_dir.filePath("fake-signer");
-    QFile script(script_path);
-    QVERIFY(script.open(QIODevice::WriteOnly | QIODevice::Text));
-    script.write("#!/bin/sh\nexit 0\n");
-    script.close();
-    QVERIFY(script.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-
-    ArgsManager model_args;
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
-    QTRY_VERIFY(model.settingsReady());
-    QTRY_VERIFY(!model.settingsPending());
-    model.requestExternalSignerPathValidation(script_path);
-    QTRY_VERIFY(!model.signerPathValidationPending());
-    QVERIFY(model.externalSignerPathValidationError(script_path).isEmpty());
-}
-
-void OptionsModelTests::externalSignerPathValidationRejectsSpaces()
-{
-    MockNode node;
-
-    QTemporaryDir temp_dir;
-    QVERIFY(temp_dir.isValid());
-    QVERIFY(QDir(temp_dir.path()).mkpath("signer tools"));
-
-    const QString script_path = temp_dir.filePath("signer tools/fake-signer");
-    QFile script(script_path);
-    QVERIFY(script.open(QIODevice::WriteOnly | QIODevice::Text));
-    script.write("#!/bin/sh\nexit 0\n");
-    script.close();
-    QVERIFY(script.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-
-    ArgsManager model_args;
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
-    QTRY_VERIFY(model.settingsReady());
-    QTRY_VERIFY(!model.settingsPending());
-    const auto validation_error = [&](const QString& path) {
-        model.requestExternalSignerPathValidation(path);
-        [&] { QTRY_VERIFY(!model.signerPathValidationPending()); }();
-        return model.externalSignerPathValidationError(path);
-    };
-    const QString spaces_error{"The signer path can't contain spaces. Move the signer to a folder whose path has no spaces."};
-    // As picked in a file dialog, as a plain path, and quoted.
-    QCOMPARE(validation_error(QUrl::fromLocalFile(script_path).toString()), spaces_error);
-    QCOMPARE(validation_error(script_path), spaces_error);
-    QCOMPARE(validation_error("\"" + script_path + "\""), spaces_error);
-    // Arguments after an executable without spaces are still allowed.
-    QVERIFY(validation_error("hwi --emulators").isEmpty());
-}
-
-void OptionsModelTests::externalSignerPathFolderStartsNextToSigner()
-{
-    MockNode node;
-
-    QTemporaryDir temp_dir;
-    QVERIFY(temp_dir.isValid());
-    const QString signer_path = temp_dir.filePath("hwi");
-
-    ArgsManager model_args;
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
-    QTRY_VERIFY(model.settingsReady());
-    const QUrl home{QUrl::fromLocalFile(QDir::homePath())};
-    QCOMPARE(model.externalSignerPathFolder(signer_path), QUrl::fromLocalFile(QDir(temp_dir.path()).absolutePath()));
-    QCOMPARE(model.externalSignerPathFolder(QUrl::fromLocalFile(signer_path).toString()),
-        QUrl::fromLocalFile(QDir(temp_dir.path()).absolutePath()));
-    // No path, a command found on PATH, or a folder that is gone: start at home.
-    QCOMPARE(model.externalSignerPathFolder(""), home);
-    QCOMPARE(model.externalSignerPathFolder("hwi"), home);
-    QCOMPARE(model.externalSignerPathFolder("/definitely/not/a/real/folder/hwi"), home);
-}
-
 void OptionsModelTests::connectionDirtyTracksRestartSettings()
 {
     MockNode node;
@@ -878,7 +902,7 @@ void OptionsModelTests::connectionDirtyTracksRestartSettings()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(!model.connectionSettingsDirty());
@@ -901,7 +925,7 @@ void OptionsModelTests::natpmpAppliesLiveWithoutRestartDirty()
     ArgsManager args;
     QTemporaryDir directory;
     PrepareRuntimePersistence(node, args, directory);
-    OptionsQmlModel model(node, args);
+    TestSettingsModel model(node, args);
     QTRY_VERIFY(model.settingsReady());
     const bool initial = model.natpmp();
     std::vector<bool> applied;
@@ -932,7 +956,7 @@ void OptionsModelTests::storageDirtyIgnoresDisabledPruneSize()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(!model.prune());
@@ -955,13 +979,17 @@ void OptionsModelTests::pruneDisabledPreservesPreviousValue()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(model.prune());
     QCOMPARE(model.pruneSizeGB(), 10);
 
     model.setPrune(false);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.unpruneConfirmationRequired());
+    QVERIFY(model.prune());
+    model.confirmUnprune();
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(!model.prune());
     QCOMPARE(model.pruneSizeGB(), 10);
@@ -970,7 +998,8 @@ void OptionsModelTests::pruneDisabledPreservesPreviousValue()
     QVERIFY(previous_write.isStr());
     QCOMPARE(previous_write.get_str(), util::ToString(QmlCoreSettings::PruneGBToMiB(10)));
     const auto prune_write = ReadRwSetting(model_args, "prune");
-    QVERIFY(prune_write.isNull());
+    QVERIFY(prune_write.isStr());
+    QCOMPARE(prune_write.get_str(), std::string{"0"});
 }
 
 void OptionsModelTests::developerDirtyTracksRestartSettings()
@@ -981,7 +1010,7 @@ void OptionsModelTests::developerDirtyTracksRestartSettings()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(!model.developerSettingsDirty());
@@ -1005,7 +1034,7 @@ void OptionsModelTests::mempoolDirtyTracksRestartSettings()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(!model.developerSettingsDirty());
@@ -1033,30 +1062,33 @@ void OptionsModelTests::proxyValidationAndCommit()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
-    QVERIFY(model.validateProxyLocation("127.0.0.1:9050").isEmpty());
-    QVERIFY(model.validateProxyLocation("[::1]:9050").isEmpty());
-    QVERIFY(model.validateProxyLocation("127.0.0.1").isEmpty());
-    QVERIFY(model.validateProxyLocation("[::1]").isEmpty());
-    QVERIFY(model.validateProxyLocation("proxy.example:9050").isEmpty());
-    QVERIFY(model.validateProxyLocation("proxy.example").isEmpty());
+    QVERIFY(model.validateProxyLocation(QStringLiteral("127.0.0.1:9050")).isEmpty());
+    QVERIFY(model.validateProxyLocation(QStringLiteral("[::1]:9050")).isEmpty());
+    QVERIFY(model.validateProxyLocation(QStringLiteral("127.0.0.1")).isEmpty());
+    QVERIFY(model.validateProxyLocation(QStringLiteral("[::1]")).isEmpty());
+    QVERIFY(model.validateProxyLocation(QStringLiteral("proxy.example:9050")).isEmpty());
+    QVERIFY(model.validateProxyLocation(QStringLiteral("proxy.example")).isEmpty());
 #ifdef HAVE_SOCKADDR_UN
-    QVERIFY(model.validateProxyLocation("unix:/tmp/bitcoin-core-proxy.sock").isEmpty());
+    QVERIFY(model.validateProxyLocation(QStringLiteral("unix:/tmp/bitcoin-core-proxy.sock")).isEmpty());
 #else
-    QVERIFY(!model.validateProxyLocation("unix:/tmp/bitcoin-core-proxy.sock").isEmpty());
+    QVERIFY(!model.validateProxyLocation(QStringLiteral("unix:/tmp/bitcoin-core-proxy.sock")).isEmpty());
 #endif
-    QVERIFY(!model.validateProxyLocation("abc..abc:23456").isEmpty());
-    QVERIFY(!model.validateProxyLocation("999.999.999.999:9050").isEmpty());
-    QVERIFY(!model.validateProxyLocation("127.0.0.1:0").isEmpty());
-    QVERIFY(!model.validateProxyLocation("127.0.0.1:65536").isEmpty());
-    QVERIFY(!model.validateProxyLocation("127.0.0.1:9050=ipv4").isEmpty());
-    QVERIFY(!model.validateProxyLocation("0=cjdns").isEmpty());
-    QVERIFY(!model.commitProxyLocation("999.999.999.999:9050"));
+    QVERIFY(!model.validateProxyLocation(QStringLiteral("abc..abc:23456")).isEmpty());
+    QVERIFY(!model.validateProxyLocation(QStringLiteral("999.999.999.999:9050")).isEmpty());
+    QVERIFY(!model.validateProxyLocation(QStringLiteral("127.0.0.1:0")).isEmpty());
+    QVERIFY(!model.validateProxyLocation(QStringLiteral("127.0.0.1:65536")).isEmpty());
+    QVERIFY(!model.validateProxyLocation(QStringLiteral("127.0.0.1:9050=ipv4")).isEmpty());
+    QVERIFY(!model.validateProxyLocation(QStringLiteral("0=cjdns")).isEmpty());
+    QVERIFY(!model.saveProxySettings(true, QStringLiteral("999.999.999.999:9050"), false, QString{}));
     QVERIFY(model.proxyAddress().isEmpty());
 
-    QVERIFY(model.commitProxyLocation("proxy.example"));
+    QSignalSpy finished{&model, &SettingsModel::proxySaveFinished};
+    QVERIFY(model.saveProxySettings(true, QStringLiteral("proxy.example"), false, QString{}));
+    QTRY_COMPARE(finished.size(), 1);
+    QVERIFY(finished.front().at(0).toBool());
     QTRY_VERIFY(!model.settingsPending());
     QCOMPARE(model.proxyAddress(), QString("proxy.example"));
 }
@@ -1070,7 +1102,7 @@ void OptionsModelTests::proxyDisabledPreservesPreviousValue()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     model.setProxyEnabled(false);
@@ -1081,100 +1113,8 @@ void OptionsModelTests::proxyDisabledPreservesPreviousValue()
     QVERIFY(previous_write.isStr());
     QCOMPARE(previous_write.get_str(), std::string{"127.0.0.1:9050"});
     const auto proxy_write = ReadRwSetting(model_args, "proxy");
-    QVERIFY(proxy_write.isNull());
-}
-
-void OptionsModelTests::customDataDirValidationRejectsFile()
-{
-
-    QTemporaryDir temp_dir;
-    QVERIFY(temp_dir.isValid());
-    const QString file_path = QDir(temp_dir.path()).filePath("not-a-directory");
-    QFile file(file_path);
-    QVERIFY(file.open(QIODevice::WriteOnly));
-    file.close();
-
-    MockNode node;
-
-    ArgsManager model_args;
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
-    QTRY_VERIFY(model.settingsReady());
-    QTRY_VERIFY(!model.settingsPending());
-    QVERIFY(model.selectCustomDataDir(file_path));
-    QTRY_VERIFY(!model.validationPending());
-    QVERIFY(!model.validateCustomDataDir(file_path).isEmpty());
-    QVERIFY(!model.settingsError().isEmpty());
-}
-
-void OptionsModelTests::customDataDirSelectionCreatesDirectoryAndPersists()
-{
-
-    SavedGuiDataDirSettings saved_settings;
-    QSettings settings;
-    settings.remove(SettingsKeys::DATA_DIR);
-    settings.remove("fReset");
-
-    QTemporaryDir temp_dir;
-    QVERIFY(temp_dir.isValid());
-    const QString data_dir = QDir(temp_dir.path()).filePath("selected-data-dir");
-    QVERIFY(!QFileInfo::exists(data_dir));
-
-    MockNode node;
-
-    ArgsManager model_args;
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
-    QTRY_VERIFY(model.settingsReady());
-    QTRY_VERIFY(!model.settingsPending());
-    QVERIFY(model.validateCustomDataDir(data_dir).isEmpty());
-    QVERIFY(model.selectCustomDataDir(data_dir));
-    QTRY_VERIFY(!model.validationPending());
-
-    QVERIFY(QFileInfo(data_dir).isDir());
-    QVERIFY(QFileInfo(QDir(data_dir).filePath("wallets")).isDir());
-    QCOMPARE(model.dataDir(), data_dir);
-    QCOMPARE(settings.value(SettingsKeys::DATA_DIR).toString(), data_dir);
-    QCOMPARE(settings.value("fReset").toBool(), false);
-}
-
-void OptionsModelTests::customDataDirSelectionPreservesExistingWalletDiscovery()
-{
-
-    SavedGuiDataDirSettings saved_settings;
-    QSettings settings;
-    settings.remove(SettingsKeys::DATA_DIR);
-    settings.remove("fReset");
-
-    QTemporaryDir temp_dir;
-    QVERIFY(temp_dir.isValid());
-    const QString data_dir = QDir(temp_dir.path()).filePath("existing-data-dir");
-    QVERIFY(QDir().mkpath(data_dir));
-    const QString wallets_dir = QDir(data_dir).filePath("wallets");
-    QVERIFY(!QFileInfo::exists(wallets_dir));
-
-    MockNode node;
-
-    ArgsManager model_args;
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
-    QTRY_VERIFY(model.settingsReady());
-    QTRY_VERIFY(!model.settingsPending());
-    QVERIFY(model.validateCustomDataDir(data_dir).isEmpty());
-    QVERIFY(model.selectCustomDataDir(data_dir));
-    QTRY_VERIFY(!model.validationPending());
-
-    QVERIFY(QFileInfo(data_dir).isDir());
-    QVERIFY(!QFileInfo::exists(wallets_dir));
-    QCOMPARE(model.dataDir(), data_dir);
-    QCOMPARE(settings.value(SettingsKeys::DATA_DIR).toString(), data_dir);
-    QCOMPARE(settings.value("fReset").toBool(), false);
+    QVERIFY(proxy_write.isBool());
+    QVERIFY(!proxy_write.get_bool());
 }
 
 void OptionsModelTests::guiDataDirSettingSoftSetsCustomPath()
@@ -1286,16 +1226,16 @@ void OptionsModelTests::runtimeDataDirUsesExplicitDatadirOverSavedGuiSetting()
     PrepareArgsForDataDir(args, explicit_data_dir.path());
 
     MockNode node;
+
     InstallPersistentSettings(node, args);
 
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, args, model_settings_dir);
-    OptionsQmlModel model(node, args);
+    TestSettingsModel model(node, args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QCOMPARE(model.dataDir(), explicit_data_dir.path());
-    QCOMPARE(model.getCustomDataDirString(), explicit_data_dir.path());
     QCOMPARE(settings.value(SettingsKeys::DATA_DIR).toString(), saved_data_dir.path());
 }
 
@@ -1438,7 +1378,7 @@ void OptionsModelTests::resetGuiSettingsStartsOnboardingFromDefaultDataDir()
     QString reset_error;
     QVERIFY2(QmlDataDir::ResetGuiSettings(args, &reset_error), qPrintable(reset_error));
 
-    OnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
+    TestOnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
     QTRY_VERIFY(!model.validationPending());
     QCOMPARE(model.dataDir(), QmlDataDir::DefaultDataDirString());
     QVERIFY(model.getCustomDataDirString().isEmpty());
@@ -1483,9 +1423,9 @@ void OptionsModelTests::resetGuiSettingsClearsSettingsJson()
     check_args.SelectConfigNetwork(check_args.GetChainTypeString());
     QVERIFY2(check_args.ReadSettingsFile(&settings_errors), settings_errors.empty() ? "" : settings_errors.front().c_str());
     check_args.LockSettings([](common::Settings& settings) {
-        QVERIFY(settings.rw_settings.count("prune") == 0);
-        QVERIFY(settings.rw_settings.count("proxy") == 0);
-        QVERIFY(settings.rw_settings.count("onion") == 0);
+        QVERIFY(!settings.rw_settings.contains("prune"));
+        QVERIFY(!settings.rw_settings.contains("proxy"));
+        QVERIFY(!settings.rw_settings.contains("onion"));
     });
 }
 
@@ -1519,7 +1459,7 @@ void OptionsModelTests::resetGuiSettingsPreviewIgnoresSelectedCustomDataDirSetti
     std::vector<std::string> preview_argv = TestArgv();
     preview_argv.emplace_back("-resetguisettings");
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(preview_argv, /*can_listen_ipc=*/false, data_dir.path())
+        PreviewOnNative(preview_argv, /*can_listen_ipc=*/false, data_dir.path())
     };
     QVERIFY2(preview.ok, qPrintable(preview.error));
     QVERIFY(preview.values.listen);
@@ -1559,7 +1499,7 @@ void OptionsModelTests::resetGuiSettingsApplyClearsSelectedCustomDataDirSettings
 
     std::vector<std::string> argv = TestArgv();
     argv.emplace_back("-resetguisettings");
-    OnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
+    TestOnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
     QTRY_VERIFY(!model.validationPending());
     QVERIFY(model.selectCustomDataDir(data_dir.path()));
     QTRY_VERIFY(!model.validationPending());
@@ -1572,7 +1512,7 @@ void OptionsModelTests::resetGuiSettingsApplyClearsSelectedCustomDataDirSettings
     ArgsManager apply_args;
     QVERIFY2(PrepareTestArgs(apply_args, argv, parse_error), parse_error.c_str());
     QString apply_error;
-    QVERIFY2(model.applyToArgs(apply_args, &apply_error), qPrintable(apply_error));
+    QVERIFY2(ApplyOnboardingModelRequest(model,apply_args,&apply_error), qPrintable(apply_error));
 
     fs::path backup_path;
     QVERIFY(apply_args.GetSettingsPath(&backup_path, /*temp=*/false, /*backup=*/true));
@@ -1584,10 +1524,10 @@ void OptionsModelTests::resetGuiSettingsApplyClearsSelectedCustomDataDirSettings
     check_args.SelectConfigNetwork(check_args.GetChainTypeString());
     QVERIFY2(check_args.ReadSettingsFile(&settings_errors), settings_errors.empty() ? "" : settings_errors.front().c_str());
     check_args.LockSettings([](common::Settings& settings) {
-        QVERIFY(settings.rw_settings.count("listen") == 0);
-        QVERIFY(settings.rw_settings.count("natpmp") == 0);
-        QVERIFY(settings.rw_settings.count("server") == 0);
-        QVERIFY(settings.rw_settings.count("proxy") == 0);
+        QVERIFY(!settings.rw_settings.contains("listen"));
+        QVERIFY(!settings.rw_settings.contains("natpmp"));
+        QVERIFY(!settings.rw_settings.contains("server"));
+        QVERIFY(!settings.rw_settings.contains("proxy"));
     });
 }
 
@@ -1621,8 +1561,11 @@ void OptionsModelTests::resetGuiSettingsPreservesCommandLineOverrides()
     QString reset_error;
     QVERIFY2(QmlDataDir::ResetGuiSettings(args, &reset_error), qPrintable(reset_error));
 
+    QTemporaryFile unavailable_selection;
+    QVERIFY(unavailable_selection.open());
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(argv, /*can_listen_ipc=*/false, QmlDataDir::DefaultDataDirString())
+        PreviewOnNative(argv, /*can_listen_ipc=*/false, QmlOnboardingSettings::DataDirSelection{
+            unavailable_selection.fileName(), QmlOnboardingSettings::DataDirSource::Default})
     };
     QVERIFY2(preview.ok, qPrintable(preview.error));
     QVERIFY(preview.values.proxy_enabled);
@@ -1665,7 +1608,7 @@ void OptionsModelTests::resetGuiSettingsPreservesBitcoinConfOverrides()
     std::vector<std::string> preview_argv = TestArgv();
     preview_argv.emplace_back("-resetguisettings");
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(preview_argv, /*can_listen_ipc=*/false, data_dir.path())
+        PreviewOnNative(preview_argv, /*can_listen_ipc=*/false, data_dir.path())
     };
     QVERIFY2(preview.ok, qPrintable(preview.error));
     QVERIFY(preview.values.server);
@@ -1712,8 +1655,8 @@ void OptionsModelTests::resetGuiSettingsExplicitDatadirClearsThatDatadirSettings
     check_args.SelectConfigNetwork(check_args.GetChainTypeString());
     QVERIFY2(check_args.ReadSettingsFile(&settings_errors), settings_errors.empty() ? "" : settings_errors.front().c_str());
     check_args.LockSettings([](common::Settings& settings) {
-        QVERIFY(settings.rw_settings.count("server") == 0);
-        QVERIFY(settings.rw_settings.count("proxy") == 0);
+        QVERIFY(!settings.rw_settings.contains("server"));
+        QVERIFY(!settings.rw_settings.contains("proxy"));
     });
 }
 
@@ -1868,7 +1811,7 @@ void OptionsModelTests::configuredDatadirPreviewKeepsConfigSource()
     QVERIFY(status.data_dir_source == QmlOnboardingSettings::DataDirSource::Config);
 
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(
+        PreviewOnNative(
             argv,
             /*can_listen_ipc=*/false,
             QmlOnboardingSettings::DataDirSelection{status.active_data_dir, status.data_dir_source})
@@ -1909,7 +1852,7 @@ void OptionsModelTests::configuredDatadirApplyDoesNotPersistGuiDataDir()
     QVERIFY(status.data_dir_source == QmlOnboardingSettings::DataDirSource::Config);
 
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(
+        PreviewOnNative(
             argv,
             /*can_listen_ipc=*/false,
             QmlOnboardingSettings::DataDirSelection{status.active_data_dir, status.data_dir_source})
@@ -1943,7 +1886,7 @@ void OptionsModelTests::explicitDatadirApplyDoesNotPersistGuiDataDir()
     settings.remove(SettingsKeys::DATA_DIR);
 
     const std::vector<std::string> argv{TestArgvWithDataDir(data_dir.path())};
-    OnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
+    TestOnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
     QTRY_VERIFY(!model.validationPending());
     QCOMPARE(model.dataDir(), data_dir.path());
 
@@ -1951,7 +1894,7 @@ void OptionsModelTests::explicitDatadirApplyDoesNotPersistGuiDataDir()
     std::string parse_error;
     QVERIFY2(PrepareTestArgs(args, argv, parse_error), parse_error.c_str());
     QString apply_error;
-    QVERIFY2(model.applyToArgs(args, &apply_error), qPrintable(apply_error));
+    QVERIFY2(ApplyOnboardingModelRequest(model,args,&apply_error), qPrintable(apply_error));
 
     QVERIFY(!settings.contains(SettingsKeys::DATA_DIR));
     QCOMPARE(SettingToBool(args.GetPersistentSetting("qml_onboarded")), true);
@@ -2008,17 +1951,13 @@ void OptionsModelTests::asynchronousOnboardingPreparation()
     std::atomic_int calls{0};
     std::atomic_bool off_gui{false};
     const auto gui_thread = QThread::currentThread();
-    const auto drain_before_fixture_destruction = qScopeGuard([&] {
-        release.release();
-        bool drained{false};
-        BackendExecutor::shutdownAll(this, [&] { drained = true; });
-        QVERIFY(QTest::qWaitFor([&] { return drained; }, 5000));
-    });
-    OnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
+    TestOnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
+    const auto unblock = qScopeGuard([&] { release.release(); });
     if (outcome == "settings-error") {
         QVERIFY(QDir().mkpath(data_dir.filePath("regtest/settings.json")));
     }
     QSignalSpy prepared{&model, &OnboardingOptionsModel::nodePrepared};
+    if(outcome!="settings-error")QTRY_VERIFY(model.canFinish());
     model.prepareNode(args, [&] {
         ++calls;
         off_gui = QThread::currentThread() != gui_thread;
@@ -2028,7 +1967,7 @@ void OptionsModelTests::asynchronousOnboardingPreparation()
         if (outcome == "unknown") throw 42;
         return outcome == "success";
     });
-    model.prepareNode(args, [&] { ++calls; return true; });
+    if(outcome!="settings-error")model.prepareNode(args, [&] { ++calls; return true; });
     if (outcome != "settings-error") {
         QTRY_VERIFY_WITH_TIMEOUT(entered.available() > 0, 5000);
         bool heartbeat{false};
@@ -2180,7 +2119,7 @@ void OptionsModelTests::existingCoreProfileShowsFullOnboardingWithCurrentSetting
     QCOMPARE(status.active_data_dir, data_dir.path());
 
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(argv, /*can_listen_ipc=*/false, data_dir.path())
+        PreviewOnNative(argv, /*can_listen_ipc=*/false, data_dir.path())
     };
     QVERIFY2(preview.ok, qPrintable(preview.error));
     QVERIFY(preview.values.server);
@@ -2197,7 +2136,7 @@ void OptionsModelTests::freshExplicitDatadirPreviewReportsFreshProfile()
     QVERIFY(data_dir.isValid());
 
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(TestArgvWithDataDir(data_dir.path()), /*can_listen_ipc=*/false, data_dir.path())
+        PreviewOnNative(TestArgvWithDataDir(data_dir.path()), /*can_listen_ipc=*/false, data_dir.path())
     };
     QVERIFY2(preview.ok, qPrintable(preview.error));
     QVERIFY(!preview.profile.existing_profile);
@@ -2226,7 +2165,7 @@ void OptionsModelTests::onboardingPreviewDetectsSettingsJsonProfile()
     QVERIFY2(write_args.WriteSettingsFile(&settings_errors), settings_errors.empty() ? "" : settings_errors.front().c_str());
 
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(TestArgvWithDataDir(data_dir.path()), /*can_listen_ipc=*/false, data_dir.path())
+        PreviewOnNative(TestArgvWithDataDir(data_dir.path()), /*can_listen_ipc=*/false, data_dir.path())
     };
     QVERIFY2(preview.ok, qPrintable(preview.error));
     QVERIFY(preview.profile.existing_profile);
@@ -2252,7 +2191,7 @@ void OptionsModelTests::onboardingPreviewDetectsChainDataWithoutCreatingBlocksDi
     QVERIFY(!QFileInfo::exists(blocks_dir));
 
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(TestArgvWithDataDir(data_dir.path()), /*can_listen_ipc=*/false, data_dir.path())
+        PreviewOnNative(TestArgvWithDataDir(data_dir.path()), /*can_listen_ipc=*/false, data_dir.path())
     };
     QVERIFY2(preview.ok, qPrintable(preview.error));
     QVERIFY(preview.profile.existing_profile);
@@ -2261,6 +2200,7 @@ void OptionsModelTests::onboardingPreviewDetectsChainDataWithoutCreatingBlocksDi
     QVERIFY(!QFileInfo::exists(blocks_dir));
 }
 
+#ifdef ENABLE_WALLET
 void OptionsModelTests::onboardingPreviewDetectsRootWalletProfile()
 {
     SavedGuiDataDirSettings saved_settings;
@@ -2270,7 +2210,7 @@ void OptionsModelTests::onboardingPreviewDetectsRootWalletProfile()
     WriteSqliteWalletMarker(wallet_dir);
 
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(TestArgvWithDataDir(data_dir.path()), /*can_listen_ipc=*/false, data_dir.path())
+        PreviewOnNative(TestArgvWithDataDir(data_dir.path()), /*can_listen_ipc=*/false, data_dir.path())
     };
     QVERIFY2(preview.ok, qPrintable(preview.error));
     QVERIFY(preview.profile.existing_profile);
@@ -2278,6 +2218,9 @@ void OptionsModelTests::onboardingPreviewDetectsRootWalletProfile()
     QVERIFY(preview.profile.has_wallet_data);
 }
 
+#endif
+
+#ifdef ENABLE_WALLET
 void OptionsModelTests::onboardingPreviewDetectsExplicitWalletDirProfile()
 {
     SavedGuiDataDirSettings saved_settings;
@@ -2290,7 +2233,7 @@ void OptionsModelTests::onboardingPreviewDetectsExplicitWalletDirProfile()
     std::vector<std::string> argv{TestArgvWithDataDir(data_dir.path())};
     argv.push_back("-walletdir=" + wallet_dir.path().toStdString());
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(argv, /*can_listen_ipc=*/false, data_dir.path())
+        PreviewOnNative(argv, /*can_listen_ipc=*/false, data_dir.path())
     };
     QVERIFY2(preview.ok, qPrintable(preview.error));
     QVERIFY(preview.profile.existing_profile);
@@ -2298,6 +2241,9 @@ void OptionsModelTests::onboardingPreviewDetectsExplicitWalletDirProfile()
     QVERIFY(preview.profile.has_wallet_data);
 }
 
+#endif
+
+#ifdef ENABLE_WALLET
 void OptionsModelTests::onboardingPreviewIgnoresEmptyExplicitWalletDir()
 {
     SavedGuiDataDirSettings saved_settings;
@@ -2309,13 +2255,15 @@ void OptionsModelTests::onboardingPreviewIgnoresEmptyExplicitWalletDir()
     std::vector<std::string> argv{TestArgvWithDataDir(data_dir.path())};
     argv.push_back("-walletdir=" + wallet_dir.path().toStdString());
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(argv, /*can_listen_ipc=*/false, data_dir.path())
+        PreviewOnNative(argv, /*can_listen_ipc=*/false, data_dir.path())
     };
     QVERIFY2(preview.ok, qPrintable(preview.error));
     QVERIFY(!preview.profile.existing_profile);
     QVERIFY(!preview.profile.has_chain_data);
     QVERIFY(!preview.profile.has_wallet_data);
 }
+
+#endif
 
 void OptionsModelTests::onboardingPreviewIgnoresUnrecognizedWalletsEntry()
 {
@@ -2331,7 +2279,7 @@ void OptionsModelTests::onboardingPreviewIgnoresUnrecognizedWalletsEntry()
     junk_file.close();
 
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(TestArgvWithDataDir(data_dir.path()), /*can_listen_ipc=*/false, data_dir.path())
+        PreviewOnNative(TestArgvWithDataDir(data_dir.path()), /*can_listen_ipc=*/false, data_dir.path())
     };
     QVERIFY2(preview.ok, qPrintable(preview.error));
     QVERIFY(!preview.profile.existing_profile);
@@ -2378,8 +2326,8 @@ void OptionsModelTests::onboardingApplyWithoutTouchedSettingsOnlyAddsQmlOnboarde
     bool has_listen_override{true};
     bool has_prune_override{true};
     args.LockSettings([&](common::Settings& settings) {
-        has_listen_override = settings.rw_settings.count("listen") > 0;
-        has_prune_override = settings.rw_settings.count("prune") > 0;
+        has_listen_override = settings.rw_settings.contains("listen");
+        has_prune_override = settings.rw_settings.contains("prune");
     });
     QVERIFY(!has_listen_override);
     QVERIFY(!has_prune_override);
@@ -2435,7 +2383,7 @@ void OptionsModelTests::fullOnboardingApplyWritesQmlOnboardedMarker()
     settings.remove(SettingsKeys::DATA_DIR);
 
     const std::vector<std::string> argv = TestArgv();
-    OnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
+    TestOnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
     QTRY_VERIFY(!model.validationPending());
     QVERIFY(model.selectCustomDataDir(data_dir.path()));
     QTRY_VERIFY(!model.validationPending());
@@ -2444,7 +2392,7 @@ void OptionsModelTests::fullOnboardingApplyWritesQmlOnboardedMarker()
     std::string parse_error;
     QVERIFY2(PrepareTestArgs(args, argv, parse_error), parse_error.c_str());
     QString apply_error;
-    QVERIFY2(model.applyToArgs(args, &apply_error), qPrintable(apply_error));
+    QVERIFY2(ApplyOnboardingModelRequest(model,args,&apply_error), qPrintable(apply_error));
     QCOMPARE(SettingToBool(args.GetPersistentSetting("qml_onboarded")), true);
     QCOMPARE(settings.value(SettingsKeys::DATA_DIR).toString(), data_dir.path());
 }
@@ -2461,7 +2409,7 @@ void OptionsModelTests::onboardingPreviewAppliesParameterInteractions()
     conf.close();
 
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(TestArgv(), /*can_listen_ipc=*/false, data_dir.path())
+        PreviewOnNative(TestArgv(), /*can_listen_ipc=*/false, data_dir.path())
     };
     QVERIFY2(preview.ok, qPrintable(preview.error));
     QVERIFY(preview.values.proxy_enabled);
@@ -2500,6 +2448,157 @@ void OptionsModelTests::storageSpaceCheckRejectsExistingFile()
     QVERIFY(!result.message.isEmpty());
 }
 
+void OptionsModelTests::onboardingStorageCheckDoesNotPublishStalePath()
+{
+    OnboardingStorageWork graph;
+    SavedGuiDataDirSettings saved_settings;
+    QTemporaryDir directories;
+    QVERIFY(directories.isValid());
+    const QString startup_path = QDir(directories.path()).filePath(QStringLiteral("startup"));
+    const QString latest_path = QDir(directories.path()).filePath(QStringLiteral("latest-existing"));
+    const QString stale_path = QDir(directories.path()).filePath(QStringLiteral("stale-new"));
+    QVERIFY(QDir().mkpath(startup_path));
+    QVERIFY(QDir().mkpath(latest_path));
+    QVERIFY(!QFileInfo::exists(stale_path));
+
+    {
+        OnboardingOptionsModel model{TestArgvWithDataDir(startup_path), /*can_listen_ipc=*/false, graph.worker.executor(), nullptr,
+            [&](auto turn) { graph.posts.push_back(std::move(turn)); }};
+        const auto shutdown = qScopeGuard([&] { model.beginShutdown(); graph.settle(); });
+        QVERIFY(graph.settle());
+        QVERIFY(graph.worker.quiescent());
+        QVERIFY(!model.validationPending());
+        QVERIFY(!model.storageCheckPending());
+        QCOMPARE(model.dataDir(), startup_path);
+        QCOMPARE(model.storagePathMessage(), QStringLiteral("Directory already exists."));
+
+        QSignalSpy storage_changed{&model, &OnboardingOptionsModel::storageStatusChanged};
+        QVERIFY(model.selectCustomDataDir(stale_path));
+        QVERIFY(graph.driveToStorageCheck(model, stale_path));
+        QVERIFY(!QFileInfo::exists(stale_path));
+        QVERIFY(model.storageCheckPending());
+        QCOMPARE(model.storagePathMessage(), QStringLiteral("Directory already exists."));
+
+        QVERIFY(model.selectCustomDataDir(latest_path));
+        QVERIFY(model.validationPending());
+        const int changes_before_stale_result = storage_changed.size();
+
+        // The first queued Core task is the stale-path disk result. Its outcome
+        // must not publish while the replacement path is being previewed.
+        QVERIFY(graph.worker.step(execution::Queue::Node));
+        QVERIFY(graph.posts.empty());
+        QVERIFY(graph.worker.step(execution::Queue::Utility));
+        auto disk_publication = graph.takePost();
+        QVERIFY(disk_publication);
+        disk_publication();
+        QVERIFY(model.validationPending());
+        QVERIFY(model.storageCheckPending());
+        QCOMPARE(model.storagePathMessage(), QStringLiteral("Directory already exists."));
+        QCOMPARE(storage_changed.size(), changes_before_stale_result);
+
+        QVERIFY(graph.driveToStorageCheck(model, latest_path));
+        QVERIFY(graph.worker.step(execution::Queue::Node));
+        QVERIFY(graph.posts.empty());
+        QVERIFY(graph.worker.step(execution::Queue::Utility));
+        QVERIFY(graph.publish());
+        QVERIFY(graph.settle());
+
+        QCOMPARE(model.dataDir(), latest_path);
+        QVERIFY(!model.validationPending());
+        QVERIFY(!model.storageCheckPending());
+        QCOMPARE(model.storagePathMessage(), QStringLiteral("Directory already exists."));
+        QVERIFY(model.storageErrorText().isEmpty());
+        QVERIFY(storage_changed.size() > changes_before_stale_result);
+        QVERIFY(graph.worker.quiescent());
+        model.beginShutdown();
+        QVERIFY(graph.settle());
+    }
+    QVERIFY(graph.settle());
+    QVERIFY(graph.worker.quiescent());
+}
+
+void OptionsModelTests::onboardingStorageProjectionCoalescesPublicPruneChoice()
+{
+    OnboardingStorageWork graph;
+    SavedGuiDataDirSettings saved_settings;
+    QTemporaryDir directories;
+    QVERIFY(directories.isValid());
+    const QString startup_path = QDir(directories.path()).filePath(QStringLiteral("startup"));
+    const QString selected_path = QDir(directories.path()).filePath(QStringLiteral("selected-new"));
+    QVERIFY(QDir().mkpath(startup_path));
+    QVERIFY(!QFileInfo::exists(selected_path));
+
+    {
+        OnboardingOptionsModel model{TestArgvWithDataDir(startup_path), /*can_listen_ipc=*/false, graph.worker.executor(), nullptr,
+            [&](auto turn) { graph.posts.push_back(std::move(turn)); }};
+        const auto shutdown = qScopeGuard([&] { model.beginShutdown(); graph.settle(); });
+        QVERIFY(graph.settle());
+        QVERIFY(graph.worker.quiescent());
+        QVERIFY(!model.validationPending());
+        QVERIFY(!model.storageCheckPending());
+
+        QSignalSpy storage_changed{&model, &OnboardingOptionsModel::storageStatusChanged};
+        QSignalSpy can_finish_changed{&model, &OnboardingOptionsModel::canFinishChanged};
+        QVERIFY(model.selectCustomDataDir(selected_path));
+        QVERIFY(graph.driveToStorageCheck(model, selected_path));
+        QVERIFY(graph.worker.step(execution::Queue::Node));
+        QVERIFY(graph.posts.empty());
+        QVERIFY(graph.worker.step(execution::Queue::Utility));
+        QVERIFY(graph.publish());
+        // Other lifecycle publications share this post port. Release them
+        // while holding every further Utility effect and its projection.
+        while (graph.publish()) {}
+        // The disk read is complete, but its derived presentation is pending.
+        QVERIFY(model.storageCheckPending());
+        QVERIFY(graph.posts.empty());
+
+        // Run the queued immutable projection and hold its GUI publication.
+        QVERIFY(graph.worker.step(execution::Queue::Utility));
+        QVERIFY(model.storageCheckPending());
+        auto old_projection = graph.takePost();
+        QVERIFY(old_projection);
+
+        const int statuses_before_user_choice = storage_changed.size();
+        const bool selected_prune_choice = !model.prune();
+        model.setPrune(selected_prune_choice);
+        QVERIFY(graph.settle());
+        QCOMPARE(model.prune(), selected_prune_choice);
+        QVERIFY(storage_changed.size() > statuses_before_user_choice);
+        const int statuses_before_old_publish = storage_changed.size();
+        const int finish_signals_before_old_publish = can_finish_changed.size();
+
+        old_projection();
+        QCOMPARE(model.prune(), selected_prune_choice);
+        QCOMPARE(storage_changed.size(), statuses_before_old_publish);
+        QCOMPARE(can_finish_changed.size(), finish_signals_before_old_publish);
+        QCOMPARE(graph.posts.size(), size_t{1});
+        QVERIFY(graph.publish()); // Admit the queued successor projection.
+        QVERIFY(graph.worker.step(execution::Queue::Utility));
+        auto successor_publication = graph.takePost();
+        QVERIFY(successor_publication);
+        const auto statuses_before_successor = storage_changed.size();
+        const auto finish_before_successor = can_finish_changed.size();
+        successor_publication();
+        QCOMPARE(storage_changed.size(), statuses_before_successor + 1);
+        QCOMPARE(can_finish_changed.size(), finish_before_successor + 1);
+        QVERIFY(graph.settle()); // Independent flow/pending transitions may notify readiness.
+
+        QCOMPARE(model.prune(), selected_prune_choice);
+        QVERIFY(!model.storageCheckPending());
+        QVERIFY(model.storageErrorText().isEmpty());
+        const int expected_selected_storage_gb = selected_prune_choice && model.pruneSizeGB() <= model.assumedBlockchainSize()
+            ? model.prunedStorageRequiredGB()
+            : model.fullStorageRequiredGB();
+        QCOMPARE(model.selectedStorageRequiredGB(), expected_selected_storage_gb);
+        QCOMPARE(storage_changed.size(), statuses_before_old_publish + 1);
+        QVERIFY(graph.worker.quiescent());
+        model.beginShutdown();
+        QVERIFY(graph.settle());
+    }
+    QVERIFY(graph.settle());
+    QVERIFY(graph.worker.quiescent());
+}
+
 void OptionsModelTests::thirdPartyTransactionLinksParseValidUrls()
 {
 
@@ -2509,11 +2608,12 @@ void OptionsModelTests::thirdPartyTransactionLinksParseValidUrls()
 
     MockNode node;
 
+
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     model.setThirdPartyTransactionUrls(
@@ -2526,7 +2626,7 @@ void OptionsModelTests::thirdPartyTransactionLinksParseValidUrls()
         "not-a-url|"
         "https:///tx/%s");
     QTRY_VERIFY(!model.settingsPending());
-    const QVariantList links = model.thirdPartyTransactionLinks("abc");
+    const QVariantList links = model.thirdPartyTransactionLinks(QStringLiteral("abc"));
     QCOMPARE(links.size(), 2);
     const QVariantMap https_link = links.at(0).toMap();
     QCOMPARE(https_link.value("host").toString(), QString("example.com"));
@@ -2552,11 +2652,12 @@ void OptionsModelTests::moneyFontChoicePersists()
 
     MockNode node;
 
+
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QCOMPARE(model.moneyFontChoice(), QString("embedded"));
@@ -2570,6 +2671,206 @@ void OptionsModelTests::moneyFontChoicePersists()
     } else {
         settings.remove(SettingsKeys::MONEY_FONT_CHOICE);
     }
+}
+
+
+
+void OptionsModelTests::rejectedDisplayRefreshDoesNotReenterItsFailure()
+{
+    SavedGuiDataDirSettings saved;MockNode node;ArgsManager args;QTemporaryDir directory;QVERIFY(directory.isValid());PrepareRuntimePersistence(node,args,directory);OnboardingStorageWork graph;
+    auto& shared = graph.worker;
+    {SettingsModel model{node,shared.executor(),args,[&](auto turn) { graph.posts.push_back(std::move(turn)); }};bool delivering{false},reentered{false};int notices{0};
+     const auto finish=qScopeGuard([&]{disconnect(&model,nullptr,this,nullptr);model.beginShutdown();graph.settle();});
+     QVERIFY(graph.settle());shared.reject_core = true;
+     QVERIFY(model.settingsReady());
+     QCOMPARE(model.settingsOperationState(),SettingsModel::SettingsApplied);
+     const auto original=model.settingsOperationId();
+     QSignalSpy operations{&model,&SettingsModel::settingsOperationChanged};
+     connect(&model,&SettingsModel::settingsErrorChanged,this,[&]{reentered|=delivering;delivering=true;if(++notices<=2)model.refreshDisplaySettings();delivering=false;});
+     model.refreshDisplaySettings();QVERIFY(graph.settle());QVERIFY(!reentered);QCOMPARE(notices,1);QCOMPARE(model.settingsOperationId(),original);QVERIFY(!model.settingsPending());QVERIFY(!model.settingsError().isEmpty());
+     // A refused observation reports its diagnostic without inventing a user
+     // operation or replacing the original accepted operation's receipt.
+     QCOMPARE(model.settingsOperationState(),SettingsModel::SettingsApplied);
+     QCOMPARE(operations.count(),0);
+    }
+    QVERIFY(graph.settle());QVERIFY(graph.worker.quiescent());
+}
+
+void OptionsModelTests::databaseCacheMatchesCoreDefaultAndRange()
+{
+    SavedGuiDataDirSettings saved;
+    MockNode node;
+    ArgsManager args; QTemporaryDir directory; QVERIFY(directory.isValid());
+    PrepareRuntimePersistence(node, args, directory);
+    TestSettingsModel model{node, args};
+    QTRY_VERIFY(model.settingsReady()); QTRY_VERIFY(!model.settingsPending());
+    // Core's public default is an independent oracle; the 8 MiB coins
+    // sub-cache is not the total -dbcache bound.
+    const auto expected = node::GetDefaultDBCache() / 1_MiB;
+    QCOMPARE(model.dbcacheSizeMiB(), int(expected));
+    QVERIFY(model.maxDbcacheSizeMiB() >= model.dbcacheSizeMiB());
+    QVERIFY(model.maxDbcacheSizeMiB() >= 1636);
+    QCOMPARE(SettingTo<int64_t>(QmlCoreSettings::DefaultCoreSettingValue(QStringLiteral("dbcache"))).value_or(-1), int64_t(expected));
+    model.setDbcacheSizeMiB(1636);
+    QTRY_VERIFY(!model.settingsPending());
+    QCOMPARE(SettingTo<int64_t>(args.GetPersistentSetting("dbcache")).value_or(-1), int64_t{1636});
+}
+void OptionsModelTests::unavailableLanguageDoesNotPersist_data()
+{
+    QTest::addColumn<QString>("literal");
+    QTest::newRow("not-installed") << QStringLiteral("not_an_installed_translation");
+    QTest::newRow("over-budget") << QString(65, QLatin1Char('x'));
+    QTest::newRow("embedded-null") << QString{QChar::Null};
+}
+void OptionsModelTests::unavailableLanguageDoesNotPersist()
+{
+    QFETCH(QString, literal);
+    SavedGuiDataDirSettings saved; QSettings settings;
+    settings.setValue(SettingsKeys::LANGUAGE, QString{}); settings.sync();
+    MockNode node; ArgsManager args; QTemporaryDir directory; QVERIFY(directory.isValid());
+    PrepareRuntimePersistence(node, args, directory);
+    OnboardingStorageWork graph;
+    { SettingsModel model{node, graph.worker.executor(), args, [&](auto turn) { graph.posts.push_back(std::move(turn)); }};
+      const auto finish = qScopeGuard([&] { model.beginShutdown(); graph.settle(); });
+      QVERIFY(graph.settle()); QCOMPARE(model.language(), QString{});
+      model.setLanguage(literal); QVERIFY(graph.settle());
+      QCOMPARE(model.language(), QString{});
+      QVERIFY(!model.settingsError().isEmpty());
+      QVERIFY(args.GetPersistentSetting("lang").isNull());
+      settings.sync(); QCOMPARE(settings.value(SettingsKeys::LANGUAGE).toString(), QString{});
+    }
+    QVERIFY(graph.settle()); QVERIFY(graph.worker.quiescent());
+}
+void OptionsModelTests::displayReadbackRepairsInvalidStoredUnit_data()
+{
+    QTest::addColumn<QVariant>("stored"); QTest::addColumn<int>("expected");
+    QTest::newRow("negative") << QVariant{-1} << 0;
+    QTest::newRow("above-catalog") << QVariant{99} << 0;
+    QTest::newRow("text") << QVariant{QStringLiteral("not-a-unit")} << 0;
+    QTest::newRow("integer-overflow") << QVariant{QStringLiteral("99999999999999999999")} << 0;
+    QTest::newRow("fractional") << QVariant{1.5} << 0;
+    QTest::newRow("valid-sat") << QVariant{3} << 3;
+}
+void OptionsModelTests::displayReadbackRepairsInvalidStoredUnit()
+{
+    QFETCH(QVariant, stored); QFETCH(int, expected);
+    SavedGuiDataDirSettings saved; QSettings settings;
+    settings.setValue(SettingsKeys::DISPLAY_UNIT, stored); settings.sync();
+    MockNode node;
+    ArgsManager args; QTemporaryDir directory; QVERIFY(directory.isValid());
+    PrepareRuntimePersistence(node, args, directory);
+    TestSettingsModel model{node, args};
+    QTRY_VERIFY(model.settingsReady()); QTRY_VERIFY(!model.settingsPending());
+    QCOMPARE(model.displayUnit(), expected);
+    settings.sync(); QCOMPARE(settings.value(SettingsKeys::DISPLAY_UNIT).toInt(), expected);
+    bool valid{false}; settings.value(SettingsKeys::DISPLAY_UNIT).toInt(&valid); QVERIFY(valid);
+    // A second independent model/restart sees the same canonical persisted unit.
+    TestSettingsModel restarted{node, args}; QTRY_VERIFY(restarted.settingsReady());
+    QTRY_VERIFY(!restarted.settingsPending()); QCOMPARE(restarted.displayUnit(), expected);
+}
+void OptionsModelTests::languageReadbackRejectsUnavailablePersistedTag()
+{
+    SavedGuiDataDirSettings saved; QSettings settings;
+    settings.setValue(SettingsKeys::LANGUAGE, QStringLiteral("invalid_locale_that_has_no_translation")); settings.sync();
+    MockNode node;
+    ArgsManager args; QTemporaryDir directory; QVERIFY(directory.isValid());
+    PrepareRuntimePersistence(node, args, directory);
+    TestSettingsModel model{node, args}; QTRY_VERIFY(model.settingsReady()); QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.availableLanguages().contains(model.language()));
+    QCOMPARE(model.language(), QString{});
+    settings.sync(); QCOMPARE(settings.value(SettingsKeys::LANGUAGE).toString(), QString{});
+    QVERIFY(args.GetPersistentSetting("lang").isNull());
+}
+
+void OptionsModelTests::availableLanguagesHaveAppTranslations()
+{
+    MockNode node;
+    ArgsManager args;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    PrepareRuntimePersistence(node, args, directory);
+    TestSettingsModel model{node, args};
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+
+    const QStringList languages = model.availableLanguages();
+    QVERIFY(languages.size() > 1);
+    QCOMPARE(languages.first(), QString{});
+    for (const QString& tag : languages.mid(1)) {
+        QVERIFY2(QFile::exists(QStringLiteral(":/translations/bitcoin_qml_%1.qm").arg(tag)), qPrintable(tag));
+    }
+    // Core ships German for the Widgets GUI only.
+    QVERIFY(QFile::exists(QStringLiteral(":/translations/bitcoin_de.qm")));
+    QVERIFY(!languages.contains(QStringLiteral("de")));
+
+    QVERIFY(QFile::exists(QStringLiteral(":/translations/translation_coverage.json")));
+    QVERIFY(model.languageCoverageNote(QString{}).isEmpty());
+    QCOMPARE(model.languageCoverageNote(QStringLiteral("de")), QStringLiteral("Partially translated (0%)"));
+    QVERIFY2(model.languageCoverageNote(QStringLiteral("ar")).startsWith(QStringLiteral("Partially translated (")),
+        qPrintable(model.languageCoverageNote(QStringLiteral("ar"))));
+}
+
+void OptionsModelTests::invalidCoreLanguageDoesNotEraseAnIndependentGuiPreference()
+{
+    SavedGuiDataDirSettings saved;QSettings settings;settings.setValue(SettingsKeys::LANGUAGE,QStringLiteral("de"));settings.sync();
+    MockNode node;ArgsManager args;QTemporaryDir directory;QVERIFY(directory.isValid());PrepareRuntimePersistence(node,args,directory);
+    args.LockSettings([](common::Settings& values){values.rw_settings["lang"]=std::string{"unavailable_external_core_language"};});
+    TestSettingsModel model{node,args};QTRY_VERIFY(model.settingsReady());QTRY_VERIFY(!model.settingsPending());
+    settings.sync();QCOMPARE(settings.value(SettingsKeys::LANGUAGE).toString(),QStringLiteral("de"));
+    QCOMPARE(model.language(),QStringLiteral("unavailable_external_core_language"));QVERIFY(model.languageSummary().contains(QStringLiteral("Unavailable translation")));
+    QCOMPARE(SettingToString(args.GetPersistentSetting("lang")).value_or(""),std::string{"unavailable_external_core_language"});
+    model.setLanguage({});QTRY_VERIFY(!model.settingsPending());QCOMPARE(model.language(),QString{});
+}
+
+void OptionsModelTests::manualDisplayRefreshWaitsForPendingWrite()
+{
+    QTemporaryDir settings_dir; QVERIFY(settings_dir.isValid());
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_dir.path());
+    SavedSettingsFormat settings_format{QSettings::IniFormat};
+    SavedGuiDataDirSettings saved; QSettings settings;
+    settings.setValue(SettingsKeys::DISPLAY_UNIT, 0); settings.sync();
+    MockNode node; ArgsManager args; QTemporaryDir directory; QVERIFY(directory.isValid());
+    PrepareRuntimePersistence(node, args, directory); OnboardingStorageWork graph;
+    auto& shared = graph.worker;
+    { SettingsModel model{node, shared.executor(), args, [&](auto turn) { graph.posts.push_back(std::move(turn)); }};
+      const auto finish = qScopeGuard([&] { model.beginShutdown(); graph.settle(); });
+      QVERIFY(graph.settle()); model.setDisplayUnit(3);
+      // Finish background work, retain its GUI outcome, then change the store.
+      shared.drain(); QVERIFY(model.settingsPending());
+      settings.setValue(SettingsKeys::DISPLAY_UNIT, 1); settings.sync();
+      QVERIFY(QMetaObject::invokeMethod(&model, "refreshDisplaySettings", Qt::DirectConnection));
+      QVERIFY(QMetaObject::invokeMethod(&model, "refreshDisplaySettings", Qt::DirectConnection));
+      QCOMPARE(model.displayUnit(), 3); QVERIFY(model.settingsPending());
+      QVERIFY(graph.settle()); QCOMPARE(model.displayUnit(), 1); QVERIFY(!model.settingsPending());
+      settings.sync(); QCOMPARE(settings.value(SettingsKeys::DISPLAY_UNIT).toInt(), 1);
+      model.beginShutdown(); QVERIFY(graph.settle());
+      const auto pending = shared.coreSubmissions();
+      QVERIFY(QMetaObject::invokeMethod(&model, "refreshDisplaySettings", Qt::DirectConnection));
+      QCOMPARE(shared.coreSubmissions(), pending);
+    }
+    QVERIFY(graph.settle()); QVERIFY(graph.worker.quiescent());
+}
+void OptionsModelTests::externalDisplayWriterIsObservedWithoutUserEdit()
+{
+    // The model observes external writers through a file watch. With the
+    // native macOS format the plist is written by cfprefsd some seconds
+    // after sync(), so the wait measured the daemon, not the model. An INI
+    // file is written by QSettings itself and the watch fires on sync().
+    QTemporaryDir settings_dir; QVERIFY(settings_dir.isValid());
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_dir.path());
+    SavedSettingsFormat settings_format{QSettings::IniFormat};
+    SavedGuiDataDirSettings saved; QSettings settings;
+    settings.setValue(SettingsKeys::DISPLAY_UNIT, 0); settings.sync();
+    MockNode node;
+    ArgsManager args; QTemporaryDir directory; QVERIFY(directory.isValid());
+    PrepareRuntimePersistence(node, args, directory);
+    TestSettingsModel model{node, args}; QTRY_VERIFY(model.settingsReady()); QTRY_VERIFY(!model.settingsPending());
+    QSignalSpy changes{&model, &SettingsModel::displayUnitChanged};
+    { QSettings external; external.setValue(SettingsKeys::DISPLAY_UNIT, 2); external.sync(); }
+    QTRY_COMPARE(model.displayUnit(), 2); QTRY_VERIFY(!model.settingsPending()); QVERIFY(!changes.empty());
+    { QSettings external; external.remove(SettingsKeys::DISPLAY_UNIT); external.sync(); }
+    // Legacy fallback remains supported; removing a key is observed too.
+    QTRY_COMPARE(model.displayUnit(), QmlLegacySettings::ReadLegacyGuiDisplayUnit(QString::fromStdString(args.GetChainTypeString()), 0));
 }
 
 void OptionsModelTests::hideAmountsPersists()
@@ -2589,17 +2890,17 @@ void OptionsModelTests::hideAmountsPersists()
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
     {
-        OptionsQmlModel model(node, model_args);
+        TestSettingsModel model(node, model_args);
         QTRY_VERIFY(model.settingsReady());
         QCOMPARE(model.hideAmounts(), false);
-        QSignalSpy spy(&model, &OptionsQmlModel::hideAmountsChanged);
+        QSignalSpy spy(&model, &SettingsModel::hideAmountsChanged);
         model.setHideAmounts(true);
         model.setHideAmounts(true);
         QCOMPARE(spy.count(), 1);
         QTRY_VERIFY(!model.settingsPending());
         QCOMPARE(settings.value(SettingsKeys::HIDE_AMOUNTS).toBool(), true);
     }
-    OptionsQmlModel reloaded(node, model_args);
+    TestSettingsModel reloaded(node, model_args);
     QTRY_VERIFY(reloaded.settingsReady());
     QCOMPARE(reloaded.hideAmounts(), true);
 
@@ -2620,11 +2921,12 @@ void OptionsModelTests::displayUnitUsesQtCompatibleSettingsKey()
 
     MockNode node;
 
+
     ArgsManager model_args;
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QCOMPARE(QString::fromUtf8(SettingsKeys::DISPLAY_UNIT), QStringLiteral("DisplayBitcoinUnit"));
@@ -2682,12 +2984,13 @@ DisplayBitcoinUnit=@Variant(\0\0\0\x7f\0\0\0\fBitcoinUnit\0\x3)
     args.SelectConfigNetwork(args.GetChainTypeString());
 
     MockNode node;
+
     InstallPersistentSettings(node, args);
 
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, args, model_settings_dir);
-    OptionsQmlModel model(node, args);
+    TestSettingsModel model(node, args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QCOMPARE(model.displayUnit(), 3);
@@ -2711,24 +3014,25 @@ void OptionsModelTests::displayUnitPrefersQmlSettingOverLegacyQtFallback()
     args.SelectConfigNetwork(args.GetChainTypeString());
 
     MockNode node;
+
     InstallPersistentSettings(node, args);
 
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, args, model_settings_dir);
-    OptionsQmlModel model(node, args);
+    TestSettingsModel model(node, args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QCOMPARE(model.displayUnit(), 1);
     QCOMPARE(model.displayUnitLabel(), QStringLiteral("mBTC"));
 }
 
-void OptionsModelTests::sharedCoreSettingHelpersDeduplicateOverrides()
+void OptionsModelTests::sharedCoreSettingHelpersPreserveExplicitOverrides()
 {
     ArgsManager args;
     args.SelectConfigNetwork("main");
     args.LockSettings([](common::Settings& settings) {
-        settings.ro_config[""]["listen"].push_back(common::SettingsValue{false});
+        settings.ro_config[""]["listen"].emplace_back(false);
     });
 
     QVariantMap status = QmlCoreSettings::CoreSettingStatus(args, QStringLiteral("listen"));
@@ -2738,9 +3042,10 @@ void OptionsModelTests::sharedCoreSettingHelpersDeduplicateOverrides()
     QVERIFY(QmlCoreSettings::WriteCoreSettingOverride(args, QStringLiteral("listen"), common::SettingsValue{false}));
     bool has_listen_override{true};
     args.LockSettings([&](common::Settings& settings) {
-        has_listen_override = settings.rw_settings.count("listen") > 0;
+        has_listen_override = settings.rw_settings.contains("listen");
     });
-    QVERIFY(!has_listen_override);
+    QVERIFY(has_listen_override);
+    QVERIFY(!SettingToBool(args.GetPersistentSetting("listen")).value_or(true));
 
     QVERIFY(QmlCoreSettings::WriteCoreSettingOverride(args, QStringLiteral("listen"), common::SettingsValue{true}));
     common::SettingsValue listen_override;
@@ -2753,9 +3058,10 @@ void OptionsModelTests::sharedCoreSettingHelpersDeduplicateOverrides()
     QVERIFY(QmlCoreSettings::WriteCoreSettingOverride(args, QStringLiteral("maxmempool"), common::SettingsValue{DEFAULT_MAX_MEMPOOL_SIZE_MB}));
     bool has_mempool_override{true};
     args.LockSettings([&](common::Settings& settings) {
-        has_mempool_override = settings.rw_settings.count("maxmempool") > 0;
+        has_mempool_override = settings.rw_settings.contains("maxmempool");
     });
-    QVERIFY(!has_mempool_override);
+    QVERIFY(has_mempool_override);
+    QCOMPARE(SettingTo<int64_t>(args.GetPersistentSetting("maxmempool")).value_or(-1), int64_t{DEFAULT_MAX_MEMPOOL_SIZE_MB});
 }
 
 void OptionsModelTests::parameterInteractionOverridesPersistExplicitValues()
@@ -2775,9 +3081,10 @@ void OptionsModelTests::parameterInteractionOverridesPersistExplicitValues()
     QVERIFY(QmlCoreSettings::WriteCoreSettingOverride(listen_args, QStringLiteral("listen"), common::SettingsValue{false}));
     bool has_listen_override{true};
     listen_args.LockSettings([&](common::Settings& settings) {
-        has_listen_override = settings.rw_settings.count("listen") > 0;
+        has_listen_override = settings.rw_settings.contains("listen");
     });
-    QVERIFY(!has_listen_override);
+    QVERIFY(has_listen_override);
+    QVERIFY(!SettingToBool(listen_args.GetPersistentSetting("listen")).value_or(true));
 
     ArgsManager mempool_args;
     mempool_args.SelectConfigNetwork("main");
@@ -2830,45 +3137,12 @@ void OptionsModelTests::coreSettingsLegacyNumericOverridesWriteStrings()
     QCOMPARE(maxmempool.getInt<int64_t>(), 456);
 }
 
-void OptionsModelTests::coreSettingsModelEntryMutatesRuntimeModel()
-{
-
-    ArgsManager args;
-    std::string error;
-    QVERIFY(PrepareTestArgs(args, TestArgv(), error));
-
-    MockNode node;
-    InstallPersistentSettings(node, args);
-    InstallRwSettingsWriter(node, args);
-
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, args, model_settings_dir);
-    OptionsQmlModel model(node, args);
-    QTRY_VERIFY(model.settingsReady());
-    QTRY_VERIFY(!model.settingsPending());
-    auto* core_settings = qobject_cast<CoreSettingsModel*>(model.coreSettings());
-    QVERIFY(core_settings);
-    auto* listen_entry = qobject_cast<CoreSettingEntryModel*>(core_settings->entry(QStringLiteral("listen")));
-    QVERIFY(listen_entry);
-
-    QVERIFY(model.listen());
-    QVERIFY(!model.connectionSettingsDirty());
-
-    listen_entry->setValue(false);
-    QTRY_VERIFY(!model.settingsPending());
-
-    QVERIFY(!model.listen());
-    QVERIFY(model.connectionSettingsDirty());
-    QCOMPARE(SettingToBool(args.GetPersistentSetting("listen")), false);
-}
-
 void OptionsModelTests::coreSettingsSessionCommandLineSettingDoesNotWrite()
 {
     ArgsManager args;
     args.SelectConfigNetwork("main");
     args.LockSettings([](common::Settings& settings) {
-        settings.command_line_options["listen"].push_back(common::SettingsValue{true});
+        settings.command_line_options["listen"].emplace_back(true);
     });
 
     QmlCoreSettings::Values values;
@@ -2882,7 +3156,7 @@ void OptionsModelTests::coreSettingsSessionCommandLineSettingDoesNotWrite()
 
     bool has_listen_override{false};
     args.LockSettings([&](common::Settings& settings) {
-        has_listen_override = settings.rw_settings.count("listen") > 0;
+        has_listen_override = settings.rw_settings.contains("listen");
     });
     QVERIFY(!has_listen_override);
 }
@@ -2892,7 +3166,7 @@ void OptionsModelTests::coreSettingsSessionDoesNotCopyUntouchedConfig()
     ArgsManager args;
     args.SelectConfigNetwork("main");
     args.LockSettings([](common::Settings& settings) {
-        settings.ro_config[""]["listen"].push_back(common::SettingsValue{false});
+        settings.ro_config[""]["listen"].emplace_back(false);
     });
 
     QmlCoreSettings::Session session{
@@ -2903,7 +3177,7 @@ void OptionsModelTests::coreSettingsSessionDoesNotCopyUntouchedConfig()
 
     bool has_listen_override{false};
     args.LockSettings([&](common::Settings& settings) {
-        has_listen_override = settings.rw_settings.count("listen") > 0;
+        has_listen_override = settings.rw_settings.contains("listen");
     });
     QVERIFY(!has_listen_override);
 }
@@ -2913,7 +3187,7 @@ void OptionsModelTests::coreSettingsSessionWritesTouchedConfigOverride()
     ArgsManager args;
     args.SelectConfigNetwork("main");
     args.LockSettings([](common::Settings& settings) {
-        settings.ro_config[""]["listen"].push_back(common::SettingsValue{false});
+        settings.ro_config[""]["listen"].emplace_back(false);
     });
 
     QmlCoreSettings::Session session{
@@ -2931,26 +3205,6 @@ void OptionsModelTests::coreSettingsSessionWritesTouchedConfigOverride()
     QVERIFY(listen_override.get_bool());
 }
 
-void OptionsModelTests::coreSettingsSessionRevertingToDefaultDeletesOverride()
-{
-    ArgsManager args;
-    args.SelectConfigNetwork("main");
-    args.LockSettings([](common::Settings& settings) {
-        settings.rw_settings["listen"] = common::SettingsValue{false};
-    });
-
-    QmlCoreSettings::Values values;
-    values.listen = DEFAULT_LISTEN;
-    QmlCoreSettings::Session session{values, QmlCoreSettings::BuildCoreSettingStatuses(args, QmlCoreSettings::OnboardingCoreSettingNames())};
-    session.markTouched(QStringLiteral("listen"));
-    QVERIFY(session.writeTouchedToArgs(args));
-
-    bool has_listen_override{true};
-    args.LockSettings([&](common::Settings& settings) {
-        has_listen_override = settings.rw_settings.count("listen") > 0;
-    });
-    QVERIFY(!has_listen_override);
-}
 
 void OptionsModelTests::coreSettingsSessionPruneDisabledPreservesPreviousValue()
 {
@@ -2968,11 +3222,12 @@ void OptionsModelTests::coreSettingsSessionPruneDisabledPreservesPreviousValue()
     bool has_prune_override{true};
     args.LockSettings([&](common::Settings& settings) {
         prune_prev = settings.rw_settings.at("prune-prev");
-        has_prune_override = settings.rw_settings.count("prune") > 0;
+        has_prune_override = settings.rw_settings.contains("prune");
     });
     QVERIFY(prune_prev.isStr());
     QCOMPARE(QString::fromStdString(prune_prev.get_str()), QString::number(QmlCoreSettings::PruneGBToMiB(10)));
-    QVERIFY(!has_prune_override);
+    QVERIFY(has_prune_override);
+    QCOMPARE(SettingTo<int64_t>(args.GetPersistentSetting("prune")).value_or(-1), int64_t{0});
 }
 
 void OptionsModelTests::coreSettingsSessionPruneEnabledClearsPreviousValue()
@@ -2994,7 +3249,7 @@ void OptionsModelTests::coreSettingsSessionPruneEnabledClearsPreviousValue()
     bool has_prune_prev{true};
     args.LockSettings([&](common::Settings& settings) {
         prune_setting = settings.rw_settings.at("prune");
-        has_prune_prev = settings.rw_settings.count("prune-prev") > 0;
+        has_prune_prev = settings.rw_settings.contains("prune-prev");
     });
     QVERIFY(prune_setting.isStr());
     QCOMPARE(QString::fromStdString(prune_setting.get_str()), QString::number(QmlCoreSettings::PruneGBToMiB(10)));
@@ -3017,10 +3272,11 @@ void OptionsModelTests::coreSettingsSessionProxyDisabledPreservesPreviousValue()
     bool has_proxy_override{true};
     args.LockSettings([&](common::Settings& settings) {
         proxy_prev = settings.rw_settings.at("proxy-prev");
-        has_proxy_override = settings.rw_settings.count("proxy") > 0;
+        has_proxy_override = settings.rw_settings.contains("proxy");
     });
     QCOMPARE(QString::fromStdString(proxy_prev.get_str()), QStringLiteral("10.0.0.2:9050"));
-    QVERIFY(!has_proxy_override);
+    QVERIFY(has_proxy_override);
+    QVERIFY(!SettingToBool(args.GetPersistentSetting("proxy")).value_or(true));
 }
 
 void OptionsModelTests::coreSettingsLoadPersistentPrunePreviousValue()
@@ -3068,7 +3324,7 @@ void OptionsModelTests::coreSettingsSessionChangeReportsFieldDiffs()
     QVERIFY(session.isTouched(QStringLiteral("listen")));
 }
 
-void OptionsModelTests::coreSettingsSessionProxyCommitAcceptsUnchangedAddressWithoutValueChange()
+void OptionsModelTests::coreSettingsSessionProxyCommitAcceptsUnchangedAddressAsExplicitIntent()
 {
     QmlCoreSettings::Session session;
     const QString address = session.defaultProxyAddress();
@@ -3079,7 +3335,8 @@ void OptionsModelTests::coreSettingsSessionProxyCommitAcceptsUnchangedAddressWit
     QCOMPARE(change.setting_name, QStringLiteral("proxy"));
     QVERIFY(!QmlCoreSettings::ValuesChanged(change));
     QVERIFY(!QmlCoreSettings::ProxyAddressChanged(change));
-    QVERIFY(!session.isTouched(QStringLiteral("proxy")));
+    QVERIFY(session.isTouched(QStringLiteral("proxy")));
+    QVERIFY(change.force_write);
 }
 
 void OptionsModelTests::coreSettingStatusTracksSourcePrecedence()
@@ -3089,16 +3346,17 @@ void OptionsModelTests::coreSettingStatusTracksSourcePrecedence()
         ArgsManager args;
         args.SelectConfigNetwork("main");
         args.LockSettings([](common::Settings& settings) {
-            settings.ro_config[""]["listen"].push_back(common::SettingsValue{true});
+            settings.ro_config[""]["listen"].emplace_back(true);
         });
 
         MockNode node;
+
         InstallPersistentSettings(node, args);
 
         QTemporaryDir model_settings_dir;
         QVERIFY(model_settings_dir.isValid());
         PrepareRuntimePersistence(node, args, model_settings_dir);
-        OptionsQmlModel model(node, args);
+        TestSettingsModel model(node, args);
         QTRY_VERIFY(model.settingsReady());
         QTRY_VERIFY(!model.settingsPending());
         const QVariantMap status = model.coreSettingStatus(QStringLiteral("listen"));
@@ -3112,17 +3370,18 @@ void OptionsModelTests::coreSettingStatusTracksSourcePrecedence()
         ArgsManager args;
         args.SelectConfigNetwork("main");
         args.LockSettings([](common::Settings& settings) {
-            settings.ro_config[""]["listen"].push_back(common::SettingsValue{true});
+            settings.ro_config[""]["listen"].emplace_back(true);
             settings.rw_settings["listen"] = common::SettingsValue{false};
         });
 
         MockNode node;
+
         InstallPersistentSettings(node, args);
 
         QTemporaryDir model_settings_dir;
         QVERIFY(model_settings_dir.isValid());
         PrepareRuntimePersistence(node, args, model_settings_dir);
-        OptionsQmlModel model(node, args);
+        TestSettingsModel model(node, args);
         QTRY_VERIFY(model.settingsReady());
         QTRY_VERIFY(!model.settingsPending());
         const QVariantMap status = model.coreSettingStatus(QStringLiteral("listen"));
@@ -3134,18 +3393,19 @@ void OptionsModelTests::coreSettingStatusTracksSourcePrecedence()
         ArgsManager args;
         args.SelectConfigNetwork("main");
         args.LockSettings([](common::Settings& settings) {
-            settings.ro_config[""]["listen"].push_back(common::SettingsValue{true});
+            settings.ro_config[""]["listen"].emplace_back(true);
             settings.rw_settings["listen"] = common::SettingsValue{false};
-            settings.command_line_options["listen"].push_back(common::SettingsValue{true});
+            settings.command_line_options["listen"].emplace_back(true);
         });
 
         MockNode node;
+
         InstallPersistentSettings(node, args);
 
         QTemporaryDir model_settings_dir;
         QVERIFY(model_settings_dir.isValid());
         PrepareRuntimePersistence(node, args, model_settings_dir);
-        OptionsQmlModel model(node, args);
+        TestSettingsModel model(node, args);
         QTRY_VERIFY(model.settingsReady());
         QTRY_VERIFY(!model.settingsPending());
         const QVariantMap status = model.coreSettingStatus(QStringLiteral("listen"));
@@ -3163,18 +3423,19 @@ void OptionsModelTests::runtimeCoreSettingStatusesRefreshAfterWrite()
     args.SelectConfigNetwork("main");
 
     MockNode node;
+
     InstallPersistentSettings(node, args);
     InstallRwSettingsWriter(node, args);
 
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, args, model_settings_dir);
-    OptionsQmlModel model(node, args);
+    TestSettingsModel model(node, args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QCOMPARE(model.coreSettingStatus(QStringLiteral("maxmempool")).value("source").toString(), QString("default"));
 
-    QSignalSpy status_spy(&model, &OptionsQmlModel::coreSettingStatusesChanged);
+    QSignalSpy status_spy(&model, &SettingsModel::coreSettingStatusesChanged);
     model.setMaxMempoolSizeMB(456);
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(status_spy.count() > 0);
@@ -3188,17 +3449,18 @@ void OptionsModelTests::commandLineOverriddenSettingDoesNotWrite()
     ArgsManager args;
     args.SelectConfigNetwork("main");
     args.LockSettings([](common::Settings& settings) {
-        settings.command_line_options["listen"].push_back(common::SettingsValue{false});
-        settings.ro_config[""]["listen"].push_back(common::SettingsValue{true});
+        settings.command_line_options["listen"].emplace_back(false);
+        settings.ro_config[""]["listen"].emplace_back(true);
     });
 
     MockNode node;
+
     InstallPersistentSettings(node, args);
 
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, args, model_settings_dir);
-    OptionsQmlModel model(node, args);
+    TestSettingsModel model(node, args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(!model.listen());
@@ -3219,13 +3481,13 @@ void OptionsModelTests::runtimeCommandLineOverridesDisplayEffectiveValues()
     args.SelectConfigNetwork("main");
     args.LockSettings([](common::Settings& settings) {
         settings.rw_settings["server"] = common::SettingsValue{false};
-        settings.command_line_options["server"].push_back(common::SettingsValue{true});
+        settings.command_line_options["server"].emplace_back(true);
         settings.rw_settings["prune"] = MakeInt(0);
         settings.command_line_options["prune"].push_back(MakeInt(QmlCoreSettings::PruneGBToMiB(10)));
         settings.rw_settings["proxy"] = common::SettingsValue{false};
-        settings.command_line_options["proxy"].push_back(common::SettingsValue{std::string{"10.0.0.1:9050"}});
+        settings.command_line_options["proxy"].emplace_back(std::string{"10.0.0.1:9050"});
         settings.rw_settings["onion"] = common::SettingsValue{false};
-        settings.command_line_options["onion"].push_back(common::SettingsValue{std::string{"127.0.0.1:9150"}});
+        settings.command_line_options["onion"].emplace_back(std::string{"127.0.0.1:9150"});
         settings.rw_settings["dbcache"] = MakeInt(300);
         settings.command_line_options["dbcache"].push_back(MakeInt(600));
         settings.rw_settings["par"] = MakeInt(1);
@@ -3233,16 +3495,17 @@ void OptionsModelTests::runtimeCommandLineOverridesDisplayEffectiveValues()
         settings.rw_settings["maxmempool"] = MakeInt(300);
         settings.command_line_options["maxmempool"].push_back(MakeInt(500));
         settings.rw_settings["signer"] = common::SettingsValue{std::string{"saved-signer"}};
-        settings.command_line_options["signer"].push_back(common::SettingsValue{std::string{"cli-signer"}});
+        settings.command_line_options["signer"].emplace_back(std::string{"cli-signer"});
     });
 
     MockNode node;
+
     InstallPersistentSettings(node, args);
 
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, args, model_settings_dir);
-    OptionsQmlModel model(node, args);
+    TestSettingsModel model(node, args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(model.server());
@@ -3255,36 +3518,35 @@ void OptionsModelTests::runtimeCommandLineOverridesDisplayEffectiveValues()
     QCOMPARE(model.dbcacheSizeMiB(), 600);
     QCOMPARE(model.scriptThreads(), 4);
     QCOMPARE(model.maxMempoolSizeMB(), 500);
-    QCOMPARE(model.externalSignerPath(), QString("cli-signer"));
 
     QCOMPARE(model.coreSettingStatus(QStringLiteral("server")).value("source").toString(), QString("command_line"));
     QCOMPARE(model.coreSettingStatus(QStringLiteral("prune")).value("canEdit").toBool(), false);
     QCOMPARE(model.coreSettingStatus(QStringLiteral("proxy")).value("canEdit").toBool(), false);
     QCOMPARE(model.coreSettingStatus(QStringLiteral("dbcache")).value("canEdit").toBool(), false);
-    QCOMPARE(model.coreSettingStatus(QStringLiteral("signer")).value("canEdit").toBool(), false);
 }
 
 void OptionsModelTests::runtimeParameterInteractionsDisplayEffectiveValues()
 {
-
+    std::string parse_error;
+    {
     std::vector<std::string> proxy_argv = TestArgv();
     proxy_argv.emplace_back("-proxy=127.0.0.1:9050");
 
     ArgsManager proxy_args;
-    std::string parse_error;
     QVERIFY2(PrepareTestArgs(proxy_args, proxy_argv, parse_error), parse_error.c_str());
     SelectParams(proxy_args.GetChainType());
     proxy_args.SelectConfigNetwork(proxy_args.GetChainTypeString());
     InitParameterInteraction(proxy_args);
 
     MockNode proxy_node;
+
     InstallPersistentSettings(proxy_node, proxy_args);
     InstallRwSettingsWriter(proxy_node, proxy_args);
 
     QTemporaryDir proxy_model_settings_dir;
     QVERIFY(proxy_model_settings_dir.isValid());
     PrepareRuntimePersistence(proxy_node, proxy_args, proxy_model_settings_dir);
-    OptionsQmlModel proxy_model(proxy_node, proxy_args);
+    TestSettingsModel proxy_model(proxy_node, proxy_args);
     QTRY_VERIFY(proxy_model.settingsReady());
     QTRY_VERIFY(!proxy_model.settingsPending());
     QVERIFY(!proxy_model.listen());
@@ -3296,21 +3558,13 @@ void OptionsModelTests::runtimeParameterInteractionsDisplayEffectiveValues()
     QCOMPARE(listen_status.value("canEdit").toBool(), true);
     QCOMPARE(listen_status.value("startupAdjusted").toBool(), true);
     QVERIFY(listen_status.value("infoText").toString().contains("settings.json"));
-
-    auto* core_settings = qobject_cast<CoreSettingsModel*>(proxy_model.coreSettings());
-    QVERIFY(core_settings);
-    auto* listen_entry = qobject_cast<CoreSettingEntryModel*>(core_settings->entry(QStringLiteral("listen")));
-    QVERIFY(listen_entry);
-    QCOMPARE(listen_entry->status().value("hasRwSetting").toBool(), false);
-    QSignalSpy listen_entry_status_spy(listen_entry, &CoreSettingEntryModel::statusChanged);
+    QCOMPARE(listen_status.value("hasRwSetting").toBool(), false);
 
     proxy_model.setListen(true);
     QTRY_VERIFY(!proxy_model.settingsPending());
     QVERIFY(proxy_model.listen());
     QCOMPARE(SettingToBool(proxy_args.GetPersistentSetting("listen")), true);
     QCOMPARE(proxy_model.coreSettingStatus(QStringLiteral("listen")).value("hasRwSetting").toBool(), true);
-    QCOMPARE(listen_entry->status().value("hasRwSetting").toBool(), true);
-    QVERIFY(listen_entry_status_spy.count() >= 1);
     QVERIFY(QFile::exists(proxy_model_settings_dir.filePath(QStringLiteral("runtime-settings.json"))));
     const auto enabled_write = ReadRwSetting(proxy_args, "listen");
     QVERIFY(enabled_write.isBool());
@@ -3321,14 +3575,16 @@ void OptionsModelTests::runtimeParameterInteractionsDisplayEffectiveValues()
     QVERIFY(!proxy_model.listen());
     QVERIFY(QFile::exists(proxy_model_settings_dir.filePath(QStringLiteral("runtime-settings.json"))));
     const auto disabled_write = ReadRwSetting(proxy_args, "listen");
-    QVERIFY(disabled_write.isNull());
+    QVERIFY(disabled_write.isBool());
+    QVERIFY(!disabled_write.get_bool());
 
     bool has_listen_override{true};
     proxy_args.LockSettings([&](common::Settings& settings) {
-        has_listen_override = settings.rw_settings.count("listen") > 0;
+        has_listen_override = settings.rw_settings.contains("listen");
     });
-    QVERIFY(!has_listen_override);
+    QVERIFY(has_listen_override);
 
+    } // Retire the first facade before its borrowed Node's global drain.
     std::vector<std::string> blocksonly_argv = TestArgv();
     blocksonly_argv.emplace_back("-blocksonly");
 
@@ -3339,12 +3595,13 @@ void OptionsModelTests::runtimeParameterInteractionsDisplayEffectiveValues()
     InitParameterInteraction(blocksonly_args);
 
     MockNode blocksonly_node;
+
     InstallPersistentSettings(blocksonly_node, blocksonly_args);
 
     QTemporaryDir blocksonly_model_settings_dir;
     QVERIFY(blocksonly_model_settings_dir.isValid());
     PrepareRuntimePersistence(blocksonly_node, blocksonly_args, blocksonly_model_settings_dir);
-    OptionsQmlModel blocksonly_model(blocksonly_node, blocksonly_args);
+    TestSettingsModel blocksonly_model(blocksonly_node, blocksonly_args);
     QTRY_VERIFY(blocksonly_model.settingsReady());
     QTRY_VERIFY(!blocksonly_model.settingsPending());
     QCOMPARE(blocksonly_model.maxMempoolSizeMB(), static_cast<int>(DEFAULT_BLOCKSONLY_MAX_MEMPOOL_SIZE_MB));
@@ -3362,11 +3619,11 @@ void OptionsModelTests::commandLineOverriddenSettingsPreservePersistentValues()
     args.SelectConfigNetwork("main");
     args.LockSettings([](common::Settings& settings) {
         settings.rw_settings["server"] = common::SettingsValue{false};
-        settings.command_line_options["server"].push_back(common::SettingsValue{true});
+        settings.command_line_options["server"].emplace_back(true);
         settings.rw_settings["prune"] = MakeInt(0);
         settings.command_line_options["prune"].push_back(MakeInt(QmlCoreSettings::PruneGBToMiB(10)));
         settings.rw_settings["proxy"] = common::SettingsValue{std::string{"127.0.0.1:9050"}};
-        settings.command_line_options["proxy"].push_back(common::SettingsValue{std::string{"10.0.0.1:9050"}});
+        settings.command_line_options["proxy"].emplace_back(std::string{"10.0.0.1:9050"});
         settings.rw_settings["dbcache"] = MakeInt(300);
         settings.command_line_options["dbcache"].push_back(MakeInt(600));
         settings.rw_settings["par"] = MakeInt(1);
@@ -3374,16 +3631,22 @@ void OptionsModelTests::commandLineOverriddenSettingsPreservePersistentValues()
         settings.rw_settings["maxmempool"] = MakeInt(300);
         settings.command_line_options["maxmempool"].push_back(MakeInt(500));
         settings.rw_settings["signer"] = common::SettingsValue{std::string{"saved-signer"}};
-        settings.command_line_options["signer"].push_back(common::SettingsValue{std::string{"cli-signer"}});
+        settings.command_line_options["signer"].emplace_back(std::string{"cli-signer"});
     });
 
     MockNode node;
+
     InstallPersistentSettings(node, args);
 
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, args, model_settings_dir);
-    OptionsQmlModel model(node, args);
+    const auto read_settings_file = [&] {
+        QFile file{model_settings_dir.filePath(QStringLiteral("runtime-settings.json"))};
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    const QByteArray initial_bytes = read_settings_file();
+    TestSettingsModel model(node, args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
 
@@ -3401,8 +3664,6 @@ void OptionsModelTests::commandLineOverriddenSettingsPreservePersistentValues()
     QTRY_VERIFY(!model.settingsPending());
     model.setMaxMempoolSizeMB(700);
     QTRY_VERIFY(!model.settingsPending());
-    model.setExternalSignerPath(QStringLiteral("changed-signer"));
-    QTRY_VERIFY(!model.settingsPending());
     QCOMPARE(SettingToBool(args.GetPersistentSetting("server")), false);
     QCOMPARE(SettingTo<int64_t>(args.GetPersistentSetting("prune")).value_or(-1), 0);
     QCOMPARE(QString::fromStdString(SettingToString(args.GetPersistentSetting("proxy")).value_or("")), QString("127.0.0.1:9050"));
@@ -3412,27 +3673,28 @@ void OptionsModelTests::commandLineOverriddenSettingsPreservePersistentValues()
     QCOMPARE(QString::fromStdString(SettingToString(args.GetPersistentSetting("signer")).value_or("")), QString("saved-signer"));
     QVERIFY(!model.settingsPending());
     QVERIFY(node.force_setting_arguments.empty());
-    QVERIFY(!QFile::exists(model_settings_dir.filePath(QStringLiteral("runtime-settings.json"))));
+    QCOMPARE(read_settings_file(), initial_bytes);
 }
 
-void OptionsModelTests::revertingToConfigValueDeletesRwOverride()
+void OptionsModelTests::revertingToConfigValuePersistsExplicitOverride()
 {
 
     ArgsManager args;
     args.SelectConfigNetwork("main");
     args.LockSettings([](common::Settings& settings) {
-        settings.ro_config[""]["listen"].push_back(common::SettingsValue{true});
+        settings.ro_config[""]["listen"].emplace_back(true);
         settings.rw_settings["listen"] = common::SettingsValue{false};
     });
 
     MockNode node;
+
     InstallPersistentSettings(node, args);
     InstallRwSettingsWriter(node, args);
 
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, args, model_settings_dir);
-    OptionsQmlModel model(node, args);
+    TestSettingsModel model(node, args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(!model.listen());
@@ -3441,36 +3703,10 @@ void OptionsModelTests::revertingToConfigValueDeletesRwOverride()
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(QFile::exists(model_settings_dir.filePath(QStringLiteral("runtime-settings.json"))));
     const auto listen_write = ReadRwSetting(args, "listen");
-    QVERIFY(listen_write.isNull());
+    QVERIFY(listen_write.isBool());
+    QVERIFY(listen_write.get_bool());
 }
 
-void OptionsModelTests::revertingToDefaultValueDeletesRwOverride()
-{
-
-    ArgsManager args;
-    args.SelectConfigNetwork("main");
-    args.LockSettings([](common::Settings& settings) {
-        settings.rw_settings["maxmempool"] = common::SettingsValue{456};
-    });
-
-    MockNode node;
-    InstallPersistentSettings(node, args);
-    InstallRwSettingsWriter(node, args);
-
-    QTemporaryDir model_settings_dir;
-    QVERIFY(model_settings_dir.isValid());
-    PrepareRuntimePersistence(node, args, model_settings_dir);
-    OptionsQmlModel model(node, args);
-    QTRY_VERIFY(model.settingsReady());
-    QTRY_VERIFY(!model.settingsPending());
-    QCOMPARE(model.maxMempoolSizeMB(), 456);
-
-    model.setMaxMempoolSizeMB(DEFAULT_MAX_MEMPOOL_SIZE_MB);
-    QTRY_VERIFY(!model.settingsPending());
-    QVERIFY(QFile::exists(model_settings_dir.filePath(QStringLiteral("runtime-settings.json"))));
-    const auto mempool_write = ReadRwSetting(args, "maxmempool");
-    QVERIFY(mempool_write.isNull());
-}
 
 void OptionsModelTests::languageCommandLineOverrideDoesNotPersist()
 {
@@ -3483,16 +3719,17 @@ void OptionsModelTests::languageCommandLineOverrideDoesNotPersist()
     ArgsManager args;
     args.SelectConfigNetwork("main");
     args.LockSettings([](common::Settings& settings) {
-        settings.command_line_options["lang"].push_back(common::SettingsValue{std::string{"fr"}});
+        settings.command_line_options["lang"].emplace_back(std::string{"fr"});
     });
 
     MockNode node;
+
     InstallPersistentSettings(node, args);
 
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, args, model_settings_dir);
-    OptionsQmlModel model(node, args);
+    TestSettingsModel model(node, args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QCOMPARE(model.language(), QString("fr"));
@@ -3509,6 +3746,49 @@ void OptionsModelTests::languageCommandLineOverrideDoesNotPersist()
         settings.remove(SettingsKeys::LANGUAGE);
     }
 }
+
+void OptionsModelTests::failedProfileHandoffRetainsLegacyMigrationSource_data()
+{
+    QTest::addColumn<bool>("invalid_batch");
+    QTest::newRow("replacement-write-fails") << false;
+    QTest::newRow("whole-setup-validation-rejects") << true;
+}
+
+void OptionsModelTests::failedProfileHandoffRetainsLegacyMigrationSource()
+{
+    QFETCH(bool, invalid_batch);
+    SavedNamedSettings current{QStringLiteral("BitcoinCore"), QStringLiteral("BitcoinCore-App-regtest")};
+    SavedNamedSettings legacy{QStringLiteral("Bitcoin"), QStringLiteral("Bitcoin-Qt-regtest")};
+    legacy.settings().setValue(QStringLiteral("nDatabaseCache"), 600);
+    legacy.settings().setValue(QStringLiteral("fListen"), false);
+    legacy.settings().sync();
+    QCOMPARE(legacy.settings().status(), QSettings::NoError);
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    ArgsManager args; PrepareArgsForDataDir(args, directory.path());
+    if (invalid_batch) {
+        auto values = QmlCoreSettings::LoadEffectiveValues(args);
+        values.proxy_enabled = true;
+        values.proxy_address = QStringLiteral("invalid:0");
+        QString error;
+        QVERIFY(!QmlOnboardingSettings::ApplyToArgs(args, directory.path(), {QStringLiteral("proxy")}, values, &error));
+        QVERIFY(!error.isEmpty());
+    } else {
+        QVERIFY(EnsureReplacementParent(args));
+        fs::path target; QVERIFY(args.GetSettingsPath(&target));
+        QVERIFY(QDir{}.mkdir(QString::fromStdString(target.utf8string())+QStringLiteral(".tmp")));
+        const auto migration = QmlLegacySettings::MigrateCoreSettings(args, QmlLegacySettings::MigrationMode::Persist);
+        QVERIFY(migration.settings_changed);
+        QVERIFY2(migration.error.isEmpty(), qPrintable(migration.error));
+        std::vector<std::string> errors;
+        QVERIFY(!args.WriteSettingsFile(&errors));
+        QVERIFY(!errors.empty());
+    }
+    legacy.settings().sync();
+    QCOMPARE(legacy.settings().value(QStringLiteral("nDatabaseCache")).toInt(), 600);
+    QVERIFY(legacy.settings().contains(QStringLiteral("fListen")));
+    QCOMPARE(legacy.settings().value(QStringLiteral("fListen")).toBool(), false);
+}
+
 
 void OptionsModelTests::legacyQtSettingsMigrateToCoreSettings()
 {
@@ -3538,6 +3818,11 @@ void OptionsModelTests::legacyQtSettingsMigrateToCoreSettings()
         QmlLegacySettings::MigrateCoreSettings(args, QmlLegacySettings::MigrationMode::Persist)
     };
     QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+    std::vector<std::string> replacement_errors;
+    QVERIFY(EnsureReplacementParent(args));
+    QVERIFY(args.WriteSettingsFile(&replacement_errors));
+    QString cleanup_error;
+    QVERIFY2(QmlLegacySettings::CompleteCoreSettingsMigration(args,result,&cleanup_error),qPrintable(cleanup_error));
     QVERIFY(result.settings_changed);
 
     common::SettingsValue dbcache;
@@ -3560,9 +3845,9 @@ void OptionsModelTests::legacyQtSettingsMigrateToCoreSettings()
         proxy = core_settings.rw_settings.at("proxy");
         onion_prev = core_settings.rw_settings.at("onion-prev");
         language = core_settings.rw_settings.at("lang");
-        has_natpmp = core_settings.rw_settings.count("natpmp") > 0;
-        has_onion = core_settings.rw_settings.count("onion") > 0;
-        has_prune_prev = core_settings.rw_settings.count("prune-prev") > 0;
+        has_natpmp = core_settings.rw_settings.contains("natpmp");
+        has_onion = core_settings.rw_settings.contains("onion");
+        has_prune_prev = core_settings.rw_settings.contains("prune-prev");
     });
 
     QVERIFY(dbcache.isStr());
@@ -3594,11 +3879,12 @@ void OptionsModelTests::legacyQtSettingsMigrateToCoreSettings()
     QVERIFY(!settings.contains(QStringLiteral("language")));
 
     MockNode node;
+
     InstallPersistentSettings(node, args);
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, args, model_settings_dir);
-    OptionsQmlModel model(node, args);
+    TestSettingsModel model(node, args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     QCOMPARE(model.language(), QStringLiteral("de"));
@@ -3616,7 +3902,7 @@ void OptionsModelTests::legacyQtSettingsPreviewDoesNotRemoveQSettings()
     QTemporaryDir data_dir;
     QVERIFY(data_dir.isValid());
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(TestArgvWithDataDir(data_dir.path()), /*can_listen_ipc=*/false, data_dir.path())
+        PreviewOnNative(TestArgvWithDataDir(data_dir.path()), /*can_listen_ipc=*/false, data_dir.path())
     };
 
     QVERIFY2(preview.ok, qPrintable(preview.error));
@@ -3650,6 +3936,11 @@ void OptionsModelTests::legacyQtSettingsCommandLineOverrideStillMigratesPersiste
         QmlLegacySettings::MigrateCoreSettings(args, QmlLegacySettings::MigrationMode::Persist)
     };
     QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+    std::vector<std::string> replacement_errors;
+    QVERIFY(EnsureReplacementParent(args));
+    QVERIFY(args.WriteSettingsFile(&replacement_errors));
+    QString cleanup_error;
+    QVERIFY2(QmlLegacySettings::CompleteCoreSettingsMigration(args,result,&cleanup_error),qPrintable(cleanup_error));
     QVERIFY(result.settings_changed);
 
     QCOMPARE(SettingToBool(args.GetPersistentSetting("listen")).value(), false);
@@ -3682,14 +3973,19 @@ void OptionsModelTests::legacyQtSettingsBitcoinConfBlocksMigration()
         QmlLegacySettings::MigrateCoreSettings(args, QmlLegacySettings::MigrationMode::Persist)
     };
     QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+    std::vector<std::string> replacement_errors;
+    QVERIFY(EnsureReplacementParent(args));
+    QVERIFY(args.WriteSettingsFile(&replacement_errors));
+    QString cleanup_error;
+    QVERIFY2(QmlLegacySettings::CompleteCoreSettingsMigration(args,result,&cleanup_error),qPrintable(cleanup_error));
     QVERIFY(!result.settings_changed);
 
     bool has_listen_override{true};
     args.LockSettings([&](common::Settings& core_settings) {
-        has_listen_override = core_settings.rw_settings.count("listen") > 0;
+        has_listen_override = core_settings.rw_settings.contains("listen");
     });
     QVERIFY(!has_listen_override);
-    QVERIFY(!legacy_settings.settings().contains(QStringLiteral("fListen")));
+    QVERIFY(legacy_settings.settings().contains(QStringLiteral("fListen"))); // Unimported source remains recoverable.
 }
 
 void OptionsModelTests::onboardingApplyMigratesLegacySettingsBeforeTouchedOverrides()
@@ -3704,7 +4000,7 @@ void OptionsModelTests::onboardingApplyMigratesLegacySettingsBeforeTouchedOverri
     QVERIFY(data_dir.isValid());
 
     const std::vector<std::string> argv = TestArgv();
-    OnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
+    TestOnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
     QTRY_VERIFY(!model.validationPending());
     QVERIFY(model.selectCustomDataDir(data_dir.path()));
     QTRY_VERIFY(!model.validationPending());
@@ -3712,21 +4008,25 @@ void OptionsModelTests::onboardingApplyMigratesLegacySettingsBeforeTouchedOverri
     QVERIFY(model.server());
 
     model.setListen(true);
+    QVERIFY(AwaitCoreSettled(model));
     QVERIFY(model.listen());
 
     ArgsManager args;
     std::string parse_error;
     QVERIFY2(PrepareTestArgs(args, argv, parse_error), parse_error.c_str());
     QString apply_error;
-    QVERIFY2(model.applyToArgs(args, &apply_error), qPrintable(apply_error));
+    QVERIFY2(ApplyOnboardingModelRequest(model,args,&apply_error), qPrintable(apply_error));
 
     bool has_listen_override{true};
-    common::SettingsValue server;
+    common::SettingsValue listen, server;
     args.LockSettings([&](common::Settings& core_settings) {
-        has_listen_override = core_settings.rw_settings.count("listen") > 0;
+        has_listen_override = core_settings.rw_settings.contains("listen");
+        listen = core_settings.rw_settings.at("listen");
         server = core_settings.rw_settings.at("server");
     });
-    QVERIFY(!has_listen_override);
+    // Retain an explicit GUI command even when it equals the default.
+    QVERIFY(has_listen_override);
+    QCOMPARE(SettingToBool(listen).value(), true);
     QCOMPARE(SettingToBool(server).value(), true);
     QVERIFY(!legacy_settings.settings().contains(QStringLiteral("fListen")));
     QVERIFY(!legacy_settings.settings().contains(QStringLiteral("server")));
@@ -3743,7 +4043,7 @@ void OptionsModelTests::onboardingPreviewHelperReadsSelectedDatadirConfig()
     conf.close();
 
     const QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(TestArgv(), /*can_listen_ipc=*/false, data_dir.path())
+        PreviewOnNative(TestArgv(), /*can_listen_ipc=*/false, data_dir.path())
     };
     QVERIFY2(preview.ok, qPrintable(preview.error));
     QCOMPARE(preview.core_setting_statuses.value(QStringLiteral("listen")).toMap().value(QStringLiteral("source")).toString(), QStringLiteral("bitcoin_conf"));
@@ -3761,7 +4061,7 @@ void OptionsModelTests::onboardingPreviewReadsSelectedDatadirConfig()
     QVERIFY(conf.write("listen=0\n") > 0);
     conf.close();
 
-    OnboardingOptionsModel model(TestArgv(), /*can_listen_ipc=*/false);
+    TestOnboardingOptionsModel model(TestArgv(), /*can_listen_ipc=*/false);
     QTRY_VERIFY(!model.validationPending());
     QVERIFY(model.selectCustomDataDir(data_dir.path()));
     QTRY_VERIFY(!model.validationPending());
@@ -3782,7 +4082,7 @@ void OptionsModelTests::onboardingApplyDoesNotCopyUntouchedConfig()
     conf.close();
 
     const std::vector<std::string> argv = TestArgv();
-    OnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
+    TestOnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
     QTRY_VERIFY(!model.validationPending());
     QVERIFY(model.selectCustomDataDir(data_dir.path()));
     QTRY_VERIFY(!model.validationPending());
@@ -3792,11 +4092,11 @@ void OptionsModelTests::onboardingApplyDoesNotCopyUntouchedConfig()
     std::string parse_error;
     QVERIFY2(PrepareTestArgs(args, argv, parse_error), parse_error.c_str());
     QString apply_error;
-    QVERIFY2(model.applyToArgs(args, &apply_error), qPrintable(apply_error));
+    QVERIFY2(ApplyOnboardingModelRequest(model,args,&apply_error), qPrintable(apply_error));
 
     bool has_listen_override{false};
     args.LockSettings([&](common::Settings& settings) {
-        has_listen_override = settings.rw_settings.count("listen") > 0;
+        has_listen_override = settings.rw_settings.contains("listen");
     });
     QVERIFY(!has_listen_override);
 }
@@ -3814,7 +4114,7 @@ void OptionsModelTests::onboardingApplyWritesTouchedConfigOverride()
 
     const std::vector<std::string> argv = TestArgv();
     QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(argv, /*can_listen_ipc=*/false, data_dir.path())
+        PreviewOnNative(argv, /*can_listen_ipc=*/false, data_dir.path())
     };
     QVERIFY2(preview.ok, qPrintable(preview.error));
     QVERIFY(!preview.values.listen);
@@ -3849,7 +4149,7 @@ void OptionsModelTests::onboardingApplyWritesTouchedParameterInteractionOverride
 
     const std::vector<std::string> argv = TestArgv();
     QmlOnboardingSettings::PreviewResult preview{
-        QmlOnboardingSettings::Preview(argv, /*can_listen_ipc=*/false, data_dir.path())
+        PreviewOnNative(argv, /*can_listen_ipc=*/false, data_dir.path())
     };
     QVERIFY2(preview.ok, qPrintable(preview.error));
     QVERIFY(preview.values.proxy_enabled);
@@ -3875,9 +4175,9 @@ void OptionsModelTests::onboardingApplyWritesTouchedParameterInteractionOverride
         if (const auto* value = common::FindKey(settings.rw_settings, "listen")) {
             listen_override = *value;
         }
-        has_forced_listen = settings.forced_settings.count("listen") > 0;
-        has_forced_natpmp = settings.forced_settings.count("natpmp") > 0;
-        has_forced_discover = settings.forced_settings.count("discover") > 0;
+        has_forced_listen = settings.forced_settings.contains("listen");
+        has_forced_natpmp = settings.forced_settings.contains("natpmp");
+        has_forced_discover = settings.forced_settings.contains("discover");
     });
 
     QVERIFY(listen_override.isBool());
@@ -3887,10 +4187,757 @@ void OptionsModelTests::onboardingApplyWritesTouchedParameterInteractionOverride
     QVERIFY(!has_forced_discover);
 }
 
+
+void OptionsModelTests::coreApiHistoricalCacheMigration_data()
+{
+    QTest::addColumn<int>("version"); QTest::addColumn<int>("cache"); QTest::addColumn<qlonglong>("expected"); QTest::addColumn<bool>("persisted");
+    QTest::newRow("old-default") << 120000 << 100 << static_cast<qlonglong>(node::GetDefaultDBCache() / 1_MiB) << false;
+    QTest::newRow("old-custom") << 120000 << 101 << qlonglong{101} << true;
+    QTest::newRow("new-custom") << 130000 << 100 << qlonglong{100} << true;
+}
+void OptionsModelTests::coreApiHistoricalCacheMigration()
+{
+    QFETCH(int, version); QFETCH(int, cache); QFETCH(qlonglong, expected); QFETCH(bool, persisted);
+    SavedNamedSettings current{QStringLiteral("BitcoinCore"), QStringLiteral("BitcoinCore-App-regtest")};
+    SavedNamedSettings legacy{QStringLiteral("Bitcoin"), QStringLiteral("Bitcoin-Qt-regtest")};
+    legacy.settings().setValue(QStringLiteral("nSettingsVersion"), version);
+    legacy.settings().setValue(QStringLiteral("nDatabaseCache"), cache);
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    ArgsManager args; PrepareArgsForDataDir(args, directory.path());
+    const auto result = QmlLegacySettings::MigrateCoreSettings(args, QmlLegacySettings::MigrationMode::Persist);
+    QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+    std::vector<std::string> replacement_errors;
+    QVERIFY(EnsureReplacementParent(args));
+    QVERIFY(args.WriteSettingsFile(&replacement_errors));
+    QString cleanup_error;
+    QVERIFY2(QmlLegacySettings::CompleteCoreSettingsMigration(args,result,&cleanup_error),qPrintable(cleanup_error));
+    QCOMPARE(result.settings_changed, persisted);
+    const auto stored = args.GetPersistentSetting("dbcache");
+    if (persisted) QCOMPARE(SettingTo<int64_t>(stored).value_or(-1), expected);
+    else {
+        QVERIFY(stored.isNull());
+        QCOMPARE(SettingTo<int64_t>(QmlCoreSettings::DefaultCoreSettingValue(QStringLiteral("dbcache"))).value_or(-1), expected);
+    }
+    QVERIFY(!legacy.settings().contains(QStringLiteral("nDatabaseCache")));
+}
+
+void OptionsModelTests::knownSavedProfileFinishesOnlyRemainingDirectoryAndCleanup()
+{
+    QTemporaryDir directory;QVERIFY(directory.isValid());
+    static bool reject=true;
+    static const auto format=QSettings::registerFormat(QStringLiteral("test-recoverable-write"),
+        [](QIODevice& device,QSettings::SettingsMap& values){if(device.size()==0)return true;QDataStream stream{&device};stream>>values;return stream.status()==QDataStream::Ok;},
+        [](QIODevice& device,const QSettings::SettingsMap& values){if(reject)return false;QDataStream stream{&device};stream<<values;return stream.status()==QDataStream::Ok;});
+    QVERIFY(format!=QSettings::InvalidFormat);QSettings::setPath(format,QSettings::UserScope,directory.filePath(QStringLiteral("gui")));
+    SavedSettingsFormat saved_format{format};reject=true;const auto restore=qScopeGuard([]{reject=true;});
+    const auto config_path=directory.filePath(QStringLiteral("bitcoin.conf"));QFile config{config_path};QVERIFY(config.open(QIODevice::WriteOnly));
+    QVERIFY(config.write(QStringLiteral("regtest=1\ndatadir=%1\n").arg(directory.path()).toUtf8())>0);config.close();
+    ArgsManager args;std::string error;QVERIFY2(PrepareTestArgs(args,{"bitcoinqml","-conf="+config_path.toStdString()},error),error.c_str());
+    QmlOnboardingSettings::ApplyRequest request;request.data_dir={QmlDataDir::DefaultDataDirString(),QmlOnboardingSettings::DataDirSource::UserSelection};
+    auto original=QmlOnboardingSettings::PersistProfile(args,request);
+    QVERIFY(!original.completed);QVERIFY(original.replacement_written);QVERIFY(!original.directory_saved);QVERIFY(!original.error.isEmpty());
+    fs::path path;QVERIFY(args.GetSettingsPath(&path));QFile file{QString::fromStdString(path.utf8string())};QVERIFY(file.open(QIODevice::ReadOnly));const auto replacement=file.readAll();file.close();
+    reject=false;const auto finished=QmlOnboardingSettings::CompleteProfile(args,original);
+    QVERIFY2(finished.completed,qPrintable(finished.error));QVERIFY(finished.directory_saved);QVERIFY(finished.cleanup_completed);
+    QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),replacement);
+}
+void OptionsModelTests::capturedResetRejectsChangedLegacySource()
+{
+    SavedNamedSettings current{QStringLiteral("BitcoinCore"),QStringLiteral("BitcoinCore-App-regtest")};
+    SavedNamedSettings legacy{QStringLiteral("Bitcoin"),QStringLiteral("Bitcoin-Qt-regtest")};
+    SavedNamedSettings legacy_default{QStringLiteral("Bitcoin"),QStringLiteral("Bitcoin-Qt")};
+    legacy.settings().setValue(QStringLiteral("nDatabaseCache"),600);legacy.settings().sync();
+    QTemporaryDir directory;QVERIFY(directory.isValid());ArgsManager args;PrepareArgsForDataDir(args,directory.path());
+    const auto reset=QmlLegacySettings::CaptureResetSettings(args);QVERIFY(reset.error.isEmpty());
+    QmlCoreSettings::SetRwSetting(args,QStringLiteral("qml_onboarded"),common::SettingsValue{false});
+    QmlLegacySettings::CaptureMigrationTarget(args,reset);std::vector<std::string> errors;QVERIFY(EnsureReplacementParent(args));QVERIFY(args.WriteSettingsFile(&errors));
+    legacy.settings().setValue(QStringLiteral("nDatabaseCache"),601);legacy.settings().sync();QString error;
+    QVERIFY(!QmlLegacySettings::CompleteCoreSettingsMigration(args,reset,&error));QVERIFY(!error.isEmpty());
+    QCOMPARE(legacy.settings().value(QStringLiteral("nDatabaseCache")).toInt(),601);
+}
+
+void OptionsModelTests::corruptStoredPreferenceFailsWithoutDefaultFallback()
+{
+    SavedSettingsFormat format{QSettings::IniFormat};const auto application=QCoreApplication::applicationName();
+    QCoreApplication::setApplicationName(QStringLiteral("MalformedStoredProfile"));
+    const auto restore=qScopeGuard([&]{QCoreApplication::setApplicationName(application);});
+    QSettings settings;const auto path=settings.fileName();QVERIFY(QDir{}.mkpath(QFileInfo(path).absolutePath()));
+    QFile corrupt{path};QVERIFY(corrupt.open(QIODevice::WriteOnly));QVERIFY(corrupt.write("[unterminated\nstrDataDir=/original/profile\n")>0);corrupt.close();
+    const auto remove=qScopeGuard([&]{QFile::remove(path);});
+    const auto source=QmlDataDir::ReadGuiDataDirWithSource();QVERIFY(!source.error.isEmpty());QVERIFY(source.path.isEmpty());
+    const auto startup=QmlOnboardingSettings::ResolveOnboardingStartupStatus({"bitcoin-qt","-regtest"},false);
+    QVERIFY(!startup.ok);QVERIFY(!startup.error.isEmpty());
+}
+
+void OptionsModelTests::migrationChecksExactReplacementAndSources_data()
+{
+    QTest::addColumn<QString>("change");
+    for(const auto* name:{"replacement-missing","replacement-changed","proxy-enabled-inserted","source-version-changed","source-value-changed"})
+        QTest::newRow(name)<<QString::fromLatin1(name);
+}
+void OptionsModelTests::migrationChecksExactReplacementAndSources()
+{
+    QFETCH(QString,change);
+    SavedNamedSettings current{QStringLiteral("BitcoinCore"),QStringLiteral("BitcoinCore-App-regtest")};
+    SavedNamedSettings legacy{QStringLiteral("Bitcoin"),QStringLiteral("Bitcoin-Qt-regtest")};
+    legacy.settings().setValue("nDatabaseCache",600);
+    legacy.settings().setValue("addrProxy",QStringLiteral("10.23.45.67:9150"));legacy.settings().sync();
+    QTemporaryDir directory;QVERIFY(directory.isValid());ArgsManager args;PrepareArgsForDataDir(args,directory.path());
+    const auto migration=QmlLegacySettings::MigrateCoreSettings(args,QmlLegacySettings::MigrationMode::Persist);
+    QVERIFY2(migration.error.isEmpty(),qPrintable(migration.error));QVERIFY(migration.settings_changed);
+    // Source remains intact even after staging has supplied Core's next values.
+    QCOMPARE(legacy.settings().value("nDatabaseCache").toInt(),600);
+    std::vector<std::string> errors;QVERIFY(EnsureReplacementParent(args));QVERIFY(args.WriteSettingsFile(&errors));
+    fs::path target;QVERIFY(args.GetSettingsPath(&target));
+    if(change=="replacement-missing")QVERIFY(QFile::remove(QString::fromStdString(target.utf8string())));
+    else if(change=="replacement-changed"){QmlCoreSettings::SetRwSetting(args,QStringLiteral("dbcache"),common::SettingsValue{int64_t{700}});QVERIFY(args.WriteSettingsFile(&errors));}
+    else if(change=="proxy-enabled-inserted")legacy.settings().setValue("fUseProxy",true);
+    else if(change=="source-version-changed")legacy.settings().setValue("nSettingsVersion",1);
+    else legacy.settings().setValue("nDatabaseCache",601);
+    legacy.settings().sync();QString error;
+    QVERIFY(!QmlLegacySettings::CompleteCoreSettingsMigration(args,migration,&error));QVERIFY(!error.isEmpty());
+    QVERIFY(legacy.settings().contains("nDatabaseCache"));QVERIFY(legacy.settings().contains("addrProxy"));
+}
+void OptionsModelTests::migrationCleanupOnlyFollowsDurableWriteAndIsIdempotent()
+{
+    SavedNamedSettings current{QStringLiteral("BitcoinCore"),QStringLiteral("BitcoinCore-App-regtest")};
+    SavedNamedSettings legacy{QStringLiteral("Bitcoin"),QStringLiteral("Bitcoin-Qt-regtest")};
+    legacy.settings().setValue("nDatabaseCache",600);legacy.settings().setValue("fListen",false);legacy.settings().sync();
+    QTemporaryDir directory;QVERIFY(directory.isValid());ArgsManager args;PrepareArgsForDataDir(args,directory.path());
+    const auto migration=QmlLegacySettings::MigrateCoreSettings(args,QmlLegacySettings::MigrationMode::Persist);
+    QVERIFY(migration.settings_changed);QString error;
+    QVERIFY(!QmlLegacySettings::CompleteCoreSettingsMigration(args,migration,&error));
+    QCOMPARE(legacy.settings().value("nDatabaseCache").toInt(),600);
+    std::vector<std::string> errors;QVERIFY(EnsureReplacementParent(args));QVERIFY(args.WriteSettingsFile(&errors));
+    QVERIFY2(QmlLegacySettings::CompleteCoreSettingsMigration(args,migration,&error),qPrintable(error));
+    legacy.settings().sync();QVERIFY(!legacy.settings().contains("nDatabaseCache"));
+    QVERIFY(!legacy.settings().contains("fListen"));
+    QVERIFY2(QmlLegacySettings::CompleteCoreSettingsMigration(args,migration,&error),qPrintable(error));
+    QVERIFY(args.ReadSettingsFile(&errors));
+    QCOMPARE(SettingTo<int64_t>(args.GetPersistentSetting("dbcache")).value_or(-1),int64_t{600});
+    QCOMPARE(SettingToBool(args.GetPersistentSetting("listen")).value_or(true),false);
+}
+void OptionsModelTests::profileRecoveryDoesNotReplayChangedReplacement()
+{
+    SavedGuiDataDirSettings saved_settings;
+    SavedNamedSettings current{QStringLiteral("BitcoinCore"),QStringLiteral("BitcoinCore-App-regtest")};
+    SavedNamedSettings legacy{QStringLiteral("Bitcoin"),QStringLiteral("Bitcoin-Qt-regtest")};
+    legacy.settings().setValue("nDatabaseCache",600);legacy.settings().sync();
+    QTemporaryDir directory;QVERIFY(directory.isValid());ArgsManager args;PrepareArgsForDataDir(args,directory.path());
+    QmlOnboardingSettings::ApplyRequest request;request.data_dir={directory.path(),QmlOnboardingSettings::DataDirSource::ExplicitArg};
+    request.values=QmlCoreSettings::LoadEffectiveValues(args);
+    const auto original=QmlOnboardingSettings::PersistProfile(args,request);
+    QVERIFY2(original.completed,qPrintable(original.error));QVERIFY(original.replacement_written);
+    QmlCoreSettings::SetRwSetting(args,QStringLiteral("dbcache"),common::SettingsValue{int64_t{701}});
+    std::vector<std::string> errors;QVERIFY(EnsureReplacementParent(args));QVERIFY(args.WriteSettingsFile(&errors));
+    const auto queried=QmlOnboardingSettings::QueryProfile(args,original);
+    QVERIFY(!queried.completed);QVERIFY(queried.replacement_written);QVERIFY(!queried.error.isEmpty());
+    const auto completed=QmlOnboardingSettings::CompleteProfile(args,original);
+    QVERIFY(!completed.completed);QVERIFY(completed.replacement_written);
+    QVERIFY(args.ReadSettingsFile(&errors));QCOMPARE(SettingTo<int64_t>(args.GetPersistentSetting("dbcache")).value_or(-1),int64_t{701});
+}
+// A preview of a data directory that does not exist yet still applies an
+// explicit -conf with its includes, without creating anything (#883).
+void OptionsModelTests::newDataDirPreviewReadsAbsoluteConfig_data()
+{
+    QTest::addColumn<bool>("no_include");
+    QTest::addColumn<bool>("relative_include");
+    QTest::newRow("absolute-include") << false << false;
+    QTest::newRow("relative-include") << false << true;
+    QTest::newRow("noincludeconf") << true << false;
+}
+void OptionsModelTests::newDataDirPreviewReadsAbsoluteConfig()
+{
+    QFETCH(bool, no_include);
+    QFETCH(bool, relative_include);
+    SavedGuiDataDirSettings saved_settings;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString new_data_dir{directory.filePath(QStringLiteral("new-data"))};
+    QFile included{directory.filePath(QStringLiteral("included.conf"))};
+    QVERIFY(included.open(QIODevice::WriteOnly));
+    QVERIFY(included.write(no_include ? "invalid config contents" : "[regtest]\nserver=1\n") > 0);
+    included.close();
+    QFile config{directory.filePath(QStringLiteral("bitcoin.conf"))};
+    QVERIFY(config.open(QIODevice::WriteOnly));
+    const QByteArray config_contents{("regtest=1\nincludeconf=" + (relative_include ? QStringLiteral("../included.conf") : included.fileName()) + "\n").toUtf8()};
+    QVERIFY(config.write(config_contents) > 0);
+    config.close();
+    std::vector<std::string> argv{"bitcoinqml", "-conf=" + config.fileName().toStdString()};
+    if (no_include) argv.emplace_back("-noincludeconf");
+    const auto preview{QmlOnboardingSettings::Preview(argv, false, new_data_dir)};
+    QVERIFY2(preview.ok, qPrintable(preview.error));
+    QCOMPARE(preview.values.server, !no_include);
+    QVERIFY(preview.profile.has_config_file);
+    QVERIFY(!QFileInfo::exists(new_data_dir));
+    QVERIFY(config.open(QIODevice::ReadOnly));
+    QCOMPARE(config.readAll(), config_contents);
+}
+// An absolute -settings file applies to a new data directory as well.
+void OptionsModelTests::newDataDirPreviewReadsExternalSettings()
+{
+    SavedGuiDataDirSettings saved_settings;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QFile settings{directory.filePath("external.json")};
+    QVERIFY(settings.open(QIODevice::WriteOnly));
+    QVERIFY(settings.write(R"({"prune": 9999})") > 0);
+    settings.close();
+    const std::vector<std::string> argv{"bitcoinqml", "-regtest", "-settings=" + settings.fileName().toStdString()};
+    const auto preview = QmlOnboardingSettings::Preview(argv, false, directory.filePath("new-data"));
+    QVERIFY2(preview.ok, qPrintable(preview.error));
+    QVERIFY(preview.values.prune);
+    QCOMPARE(preview.values.prune_target_mib, int64_t{9999});
+    QVERIFY(!QFileInfo::exists(directory.filePath("new-data")));
+}
+void OptionsModelTests::newDataDirPreviewRespectsDisabledConf()
+{
+    SavedGuiDataDirSettings saved_settings;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString new_data_dir{directory.filePath(QStringLiteral("new-data"))};
+    for (const char* flag : {"-noconf", "-conf="}) {
+        const std::vector<std::string> argv{"bitcoinqml", "-regtest", flag};
+        const auto preview = QmlOnboardingSettings::Preview(argv, false, new_data_dir);
+        QVERIFY2(preview.ok, qPrintable(preview.error));
+        QVERIFY(!QFileInfo::exists(new_data_dir));
+    }
+}
+// An existing writable directory needs no new entry in its parent (#883).
+void OptionsModelTests::existingDataDirDoesNotRequireWritableParent()
+{
+#ifdef Q_OS_WIN
+    QSKIP("This test relies on POSIX directory permissions.");
+#else
+    QTemporaryDir parent;
+    QVERIFY(parent.isValid());
+    const QString directory{parent.filePath(QStringLiteral("existing"))};
+    QVERIFY(QDir().mkpath(directory));
+    const auto permissions = QFile::permissions(parent.path());
+    [[maybe_unused]] const auto restore = qScopeGuard([&] { QFile::setPermissions(parent.path(), permissions); });
+    QVERIFY(QFile::setPermissions(parent.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    if (QFileInfo(parent.path()).isWritable()) QSKIP("Cannot make the parent unwritable.");
+    QVERIFY(QmlDataDir::ValidateCustomDataDir(directory).isEmpty());
+    QVERIFY(!QmlDataDir::ValidateCustomDataDir(QDir(parent.path()).filePath("new")).isEmpty());
+#endif
+}
+void OptionsModelTests::unreadableDataDirIsNotAccessible()
+{
+#ifdef Q_OS_WIN
+    QSKIP("This test relies on POSIX directory permissions.");
+#else
+    QTemporaryDir parent;
+    QVERIFY(parent.isValid());
+    const QString directory{parent.filePath(QStringLiteral("locked"))};
+    QVERIFY(QDir().mkpath(directory));
+    [[maybe_unused]] const auto restore = qScopeGuard([&] { QFile::setPermissions(directory, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); });
+    QVERIFY(QFile::setPermissions(directory, QFileDevice::WriteOwner));
+    if (QFileInfo(directory).isReadable()) QSKIP("Cannot make the directory unreadable.");
+    QCOMPARE(QmlDataDir::ValidateCustomDataDir(directory), QStringLiteral("The selected directory is not accessible."));
+#endif
+}
+// Storage is checked where bitcoin.conf sends the node, not the default
+// directory that the config redirects away from (#883).
+void OptionsModelTests::onboardingStorageCheckUsesResolvedDataDir()
+{
+#ifdef Q_OS_WIN
+    QSKIP("This test isolates the default datadir through HOME.");
+#else
+    SavedGuiDataDirSettings saved_settings;
+    QTemporaryDir home_dir, config_dir, resolved_parent;
+    QVERIFY(home_dir.isValid() && config_dir.isValid() && resolved_parent.isValid());
+    const bool had_home{qEnvironmentVariableIsSet("HOME")};
+    const QByteArray original_home{qgetenv("HOME")};
+    [[maybe_unused]] const auto restore_home{qScopeGuard([&] { if (had_home) qputenv("HOME", original_home); else qunsetenv("HOME"); })};
+    QVERIFY(qputenv("HOME", home_dir.path().toUtf8()));
+    const QString selected{QmlDataDir::DefaultDataDirString()};
+    QVERIFY(!QFileInfo::exists(selected));
+    const QString resolved{resolved_parent.filePath(QStringLiteral("resolved"))};
+    QVERIFY(QDir().mkpath(resolved));
+    QFile config{config_dir.filePath(QStringLiteral("bitcoin.conf"))};
+    QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Text));
+    QVERIFY(config.write(QStringLiteral("regtest=1\ndatadir=%1\n").arg(resolved).toUtf8()) > 0);
+    config.close();
+    QSettings().remove(SettingsKeys::DATA_DIR);
+    const std::vector<std::string> argv{"bitcoinqml", "-regtest", "-conf=" + config.fileName().toStdString()};
+    const auto preview = QmlOnboardingSettings::Preview(argv, false, QmlOnboardingSettings::DataDirSelection{selected, QmlOnboardingSettings::DataDirSource::Default});
+    QVERIFY2(preview.ok, qPrintable(preview.error));
+    QCOMPARE(preview.resolved_data_dir, QmlDataDir::NormalizeLocalPath(resolved));
+    TestOnboardingOptionsModel model{argv, /*can_listen_ipc=*/false};
+    QTRY_VERIFY(!model.validationPending());
+    model.useDefaultDataDir();
+    QTRY_VERIFY(!model.validationPending());
+    QCOMPARE(model.dataDir(), selected);
+    QCOMPARE(model.previewError(), QString{});
+    QTRY_VERIFY_WITH_TIMEOUT(!model.storageCheckPending(), 5000);
+    // The default directory does not exist; the resolved one does.
+    QVERIFY2(model.storagePathMessage().contains(QStringLiteral("already exists"), Qt::CaseInsensitive), qPrintable(model.storagePathMessage()));
+#endif
+}
+// -choosedatadir and -resetguisettings are the way out of a saved profile whose
+// config cannot be read; an ordinary launch keeps reporting the error (#883).
+void OptionsModelTests::chooserFlagsOpenWizardForBrokenSavedConfig_data()
+{
+    QTest::addColumn<QString>("flag");
+    QTest::newRow("choosedatadir") << QStringLiteral("-choosedatadir");
+    QTest::newRow("resetguisettings") << QStringLiteral("-resetguisettings");
+}
+void OptionsModelTests::chooserFlagsOpenWizardForBrokenSavedConfig()
+{
+    QFETCH(QString, flag);
+    SavedGuiDataDirSettings saved_settings;
+    QSettings settings;
+    QTemporaryDir data_dir;
+    QVERIFY(data_dir.isValid());
+    QFile config_file{QDir(data_dir.path()).filePath(QStringLiteral("bitcoin.conf"))};
+    QVERIFY(config_file.open(QIODevice::WriteOnly | QIODevice::Text));
+    QVERIFY(config_file.write("regtest=1\n-prune=550\n") > 0);
+    config_file.close();
+    settings.setValue(SettingsKeys::DATA_DIR, data_dir.path());
+    settings.sync();
+    const auto status{QmlOnboardingSettings::ResolveOnboardingStartupStatus(TestArgv(), /*can_listen_ipc=*/false)};
+    QVERIFY(!status.ok);
+    QVERIFY(!status.error.isEmpty());
+    std::vector<std::string> argv{TestArgv()};
+    argv.push_back(flag.toStdString());
+    const auto chooser_status{QmlOnboardingSettings::ResolveOnboardingStartupStatus(argv, /*can_listen_ipc=*/false)};
+    QVERIFY2(chooser_status.ok, qPrintable(chooser_status.error));
+    QVERIFY(chooser_status.should_show_onboarding);
+    QCOMPARE(settings.value(SettingsKeys::DATA_DIR).toString(), data_dir.path());
+}
+void OptionsModelTests::chooserFlagEscapesUnavailableSavedDataDir()
+{
+    SavedGuiDataDirSettings saved_settings;
+    QSettings settings;
+    for (const QVariant& stored : {QVariant{QStringLiteral("/a-disconnected-bitcoin-profile")}, QVariant{42}}) {
+        settings.setValue(SettingsKeys::DATA_DIR, stored);
+        settings.sync();
+        const auto status = QmlOnboardingSettings::ResolveOnboardingStartupStatus({"bitcoin-qt", "-regtest", "-choosedatadir"}, false);
+        QVERIFY2(status.ok, qPrintable(status.error));
+        QVERIFY(status.should_show_onboarding);
+        QCOMPARE(settings.value(SettingsKeys::DATA_DIR), stored);
+        // A command-line -datadir still wins over the chooser flag.
+        const auto explicit_status = QmlOnboardingSettings::ResolveOnboardingStartupStatus(
+            {"bitcoin-qt", "-regtest", "-choosedatadir", "-datadir=/a-missing-explicit-dir"}, false);
+        QVERIFY(!explicit_status.ok);
+    }
+}
+void OptionsModelTests::savedProfileReadFailureNeverSelectsDefault_data()
+{
+    QTest::addColumn<QVariant>("stored");
+    QTest::newRow("empty-present")<<QVariant{QStringLiteral("")};
+    QTest::newRow("wrong-type")<<QVariant{42};
+    QTest::newRow("unavailable-drive")<<QVariant{QStringLiteral("/a-disconnected-bitcoin-profile")};
+}
+void OptionsModelTests::savedProfileReadFailureNeverSelectsDefault()
+{
+    QFETCH(QVariant,stored);SavedGuiDataDirSettings saved;QSettings settings;
+    settings.setValue(SettingsKeys::DATA_DIR,stored);settings.sync();
+    const auto status=QmlOnboardingSettings::ResolveOnboardingStartupStatus({"bitcoin-qt","-regtest"},false);
+    QVERIFY(!status.ok);QVERIFY(!status.error.isEmpty());
+    QCOMPARE(settings.value(SettingsKeys::DATA_DIR),stored);
+    if(stored.typeId()==QMetaType::QString&&!stored.toString().isEmpty())QVERIFY(status.error.contains(stored.toString()));
+}
+void OptionsModelTests::legacyNativeOrganizationDomainMatchesWriter()
+{
+    // This is a real NativeFormat component control, including Darwin's
+    // organizationDomain selection. Restore the one historical key exactly.
+    SavedSettingsFormat format{QSettings::NativeFormat};
+    const auto organization=QCoreApplication::organizationName();const auto domain=QCoreApplication::organizationDomain();const auto application=QCoreApplication::applicationName();
+    QCoreApplication::setOrganizationName(QStringLiteral("Bitcoin"));QCoreApplication::setOrganizationDomain(QStringLiteral("bitcoin.org"));QCoreApplication::setApplicationName(QStringLiteral("Bitcoin-Qt"));
+    QSettings writer;const bool present=writer.contains(SettingsKeys::DATA_DIR);const auto original=writer.value(SettingsKeys::DATA_DIR);
+    const auto restore=qScopeGuard([&]{if(present)writer.setValue(SettingsKeys::DATA_DIR,original);else writer.remove(SettingsKeys::DATA_DIR);writer.sync();QCoreApplication::setOrganizationName(organization);QCoreApplication::setOrganizationDomain(domain);QCoreApplication::setApplicationName(application);});
+    QTemporaryDir directory;QVERIFY(directory.isValid());writer.setValue(SettingsKeys::DATA_DIR,directory.path());writer.sync();QCOMPARE(writer.status(),QSettings::NoError);
+    QCOMPARE(QmlLegacySettings::ReadLegacyGuiDataDir(),directory.path());
+}
+
+void OptionsModelTests::defaultProxySaveDoesNotWriteOnionFalse()
+{
+    MockNode node;
+    ArgsManager args;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    PrepareRuntimePersistence(node, args, dir);
+
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+
+    QSignalSpy finished{&model, &SettingsModel::proxySaveFinished};
+    QVERIFY(model.saveProxySettings(true, QStringLiteral("127.0.0.1:9050"), false, model.defaultProxyAddress()));
+    QTRY_COMPARE(finished.count(), 1);
+    QVERIFY(finished.at(0).at(0).toBool());
+    QCOMPARE(ReadRwSetting(args, "proxy").get_str(), std::string{"127.0.0.1:9050"});
+    QVERIFY(ReadRwSetting(args, "onion").isNull());
+    QCOMPARE(args.GetArg("-onion", ""), std::string{});
+
+    // If a pre-existing settings.json has "onion": false, saving with Tor OFF
+    // heals it to "" (not false) so Tor .onion routes through the default proxy.
+    args.LockSettings([](common::Settings& s) {
+        s.rw_settings["onion"] = common::SettingsValue{false};
+    });
+    QVERIFY(args.WriteSettingsFile());
+    TestSettingsModel heal_model(node, args);
+    QTRY_VERIFY(heal_model.settingsReady());
+    QTRY_VERIFY(!heal_model.settingsPending());
+    QVERIFY(!heal_model.torEnabled());
+    QSignalSpy heal_finished{&heal_model, &SettingsModel::proxySaveFinished};
+    QVERIFY(heal_model.saveProxySettings(true, QStringLiteral("127.0.0.1:9050"), false, heal_model.defaultProxyAddress()));
+    QTRY_COMPARE(heal_finished.count(), 1);
+    QVERIFY(heal_finished.at(0).at(0).toBool());
+    const auto healed = ReadRwSetting(args, "onion");
+    QVERIFY(healed.isStr());
+    QCOMPARE(healed.get_str(), std::string{});
+    QVERIFY(heal_model.proxySettingsDirty());
+
+    // A bitcoin.conf onion=0 entry (no rw_settings entry) must NOT be silently
+    // overwritten when saving an unrelated Default proxy change.
+    MockNode conf_node;
+    ArgsManager conf_args;
+    conf_args.SelectConfigNetwork("main");
+    conf_args.LockSettings([](common::Settings& s) {
+        s.ro_config[""]["onion"] = {false};
+    });
+    QTemporaryDir conf_dir;
+    QVERIFY(conf_dir.isValid());
+    PrepareRuntimePersistence(conf_node, conf_args, conf_dir);
+    TestSettingsModel conf_model(conf_node, conf_args);
+    QTRY_VERIFY(conf_model.settingsReady());
+    QTRY_VERIFY(!conf_model.settingsPending());
+    QSignalSpy conf_finished{&conf_model, &SettingsModel::proxySaveFinished};
+    QVERIFY(conf_model.saveProxySettings(true, QStringLiteral("127.0.0.1:9050"), false, conf_model.defaultProxyAddress()));
+    QTRY_COMPARE(conf_finished.count(), 1);
+    QVERIFY(conf_finished.at(0).at(0).toBool());
+    QCOMPARE(ReadRwSetting(conf_args, "proxy").get_str(), std::string{"127.0.0.1:9050"});
+    QVERIFY(ReadRwSetting(conf_args, "onion").isNull());
+}
+
+void OptionsModelTests::configProxyStillAllowsSavingTorProxyInSettingsModel()
+{
+    MockNode node;
+    ArgsManager args;
+    args.SelectConfigNetwork("main");
+    args.LockSettings([](common::Settings& s) {
+        s.ro_config[""]["proxy"] = {std::string{"127.0.0.1:9050"}};
+    });
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    PrepareRuntimePersistence(node, args, dir);
+
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.coreSettingStatus(QStringLiteral("proxy")).value(QStringLiteral("canEdit")).toBool());
+    QVERIFY(model.coreSettingStatus(QStringLiteral("onion")).value(QStringLiteral("canEdit")).toBool());
+
+    QSignalSpy finished{&model, &SettingsModel::proxySaveFinished};
+    QVERIFY(model.saveProxySettings(true, QStringLiteral("127.0.0.1:9050"), true, QStringLiteral("127.0.0.1:9150")));
+    QTRY_COMPARE(finished.count(), 1);
+    QVERIFY2(finished.at(0).at(0).toBool(), qPrintable(finished.at(0).at(1).toString()));
+    QCOMPARE(ReadRwSetting(args, "onion").get_str(), std::string{"127.0.0.1:9150"});
+    QVERIFY(ReadRwSetting(args, "proxy").isNull());
+}
+
+void OptionsModelTests::nosettingsMarksLanguageAndOnboardingNonBlocking()
+{
+    ArgsManager args;
+    SetupServerArgs(args, false);
+    const char* argv[]{"bitcoin-qt", "-regtest", "-nosettings"};
+    std::string error;
+    QVERIFY(args.ParseParameters(3, argv, error));
+    args.SelectConfigNetwork("regtest");
+    const auto lang_status = QmlCoreSettings::CoreSettingStatus(args, QStringLiteral("lang"));
+    QVERIFY(!lang_status.value(QStringLiteral("canEdit")).toBool());
+    QVERIFY(lang_status.value(QStringLiteral("infoText")).toString().contains(QStringLiteral("Persistent settings are disabled")));
+    const auto signer_status = QmlCoreSettings::CoreSettingStatus(args, QStringLiteral("signer"));
+    QVERIFY(!signer_status.value(QStringLiteral("canEdit")).toBool());
+    QVERIFY(signer_status.value(QStringLiteral("infoText")).toString().contains(QStringLiteral("Persistent settings are disabled")));
+
+    for (const char* flag : {"-choosedatadir", "-resetguisettings"}) {
+        const auto status = QmlOnboardingSettings::ResolveOnboardingStartupStatus(
+            {"bitcoin-qt", "-regtest", flag, "-nosettings"}, /*can_listen_ipc=*/false);
+        QVERIFY2(status.ok, qPrintable(status.error));
+        QVERIFY(!status.should_show_onboarding);
+        QVERIFY(!status.settings_enabled);
+    }
+}
+
+void OptionsModelTests::overlappingDisplayEditDoesNotDropCoreRejectionOrUnprunePrompt()
+{
+    MockNode node;
+    ArgsManager args;
+    args.SelectConfigNetwork("main");
+    args.LockSettings([](common::Settings& s) {
+        s.rw_settings["prune"] = common::SettingsValue{"1907"};
+    });
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    PrepareRuntimePersistence(node, args, dir);
+
+    QSettings settings;
+    const bool had_unit = settings.contains(SettingsKeys::DISPLAY_UNIT);
+    const QVariant prev_unit = settings.value(SettingsKeys::DISPLAY_UNIT);
+    const auto restore_unit = qScopeGuard([&] {
+        if (had_unit) settings.setValue(SettingsKeys::DISPLAY_UNIT, prev_unit);
+        else settings.remove(SettingsKeys::DISPLAY_UNIT);
+        settings.sync();
+    });
+
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.prune());
+
+    // Queue an unprune rejection immediately followed by a display preference
+    // edit so m_command_revision advances before the Core edit finishes.
+    model.setPrune(false);
+    model.setDisplayUnit(model.displayUnit() == 0 ? 1 : 0);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.unpruneConfirmationRequired());
+    QVERIFY(model.prune());
+
+    // Same for a section rejection error: overlapping display edit must not drop it.
+    ArgsManager bind_args;
+    bind_args.SelectConfigNetwork("main");
+    bind_args.LockSettings([](common::Settings& s) {
+        s.ro_config[""]["bind"] = {std::string{"127.0.0.1:18444"}};
+    });
+    QTemporaryDir bind_dir;
+    QVERIFY(bind_dir.isValid());
+    MockNode bind_node;
+    PrepareRuntimePersistence(bind_node, bind_args, bind_dir);
+    TestSettingsModel bind_model(bind_node, bind_args);
+    QTRY_VERIFY(bind_model.settingsReady());
+    QTRY_VERIFY(!bind_model.settingsPending());
+    QVERIFY(bind_model.listen());
+
+    bind_model.setListen(false);
+    bind_model.setDisplayUnit(bind_model.displayUnit() == 0 ? 1 : 0);
+    QTRY_VERIFY(!bind_model.settingsPending());
+    QVERIFY(!bind_model.connectionError().isEmpty());
+    QVERIFY(bind_model.listen());
+}
+
+void OptionsModelTests::commitExceptionRollsBackOptimisticState()
+{
+    MockNode node;
+    ArgsManager args;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    PrepareRuntimePersistence(node, args, dir);
+
+    std::atomic_bool fail_reads{false};
+    auto original_reader = node.get_persistent_setting_fn;
+    node.get_persistent_setting_fn = [&](const std::string& name) {
+        if (fail_reads.load()) throw std::runtime_error("simulated snapshot failure");
+        return original_reader(name);
+    };
+
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.listen());
+
+    fail_reads.store(true);
+    model.setListen(false);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.connectionError().isEmpty());
+    QVERIFY(model.listen());
+    fail_reads.store(false);
+}
+
+void OptionsModelTests::overlappingCommitExceptionPreservesEarlierCommittedEdit()
+{
+    MockNode node;
+    ArgsManager args;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    PrepareRuntimePersistence(node, args, dir);
+
+    std::atomic_int fail_on_dbcache{0};
+    auto original_reader = node.get_persistent_setting_fn;
+    node.get_persistent_setting_fn = [&](const std::string& name) {
+        if (name == "lang" && fail_on_dbcache.load() > 0 && args.GetPersistentSetting("dbcache").isStr()
+            && args.GetPersistentSetting("dbcache").get_str() == "600") {
+            throw std::runtime_error("simulated dbcache snapshot failure");
+        }
+        return original_reader(name);
+    };
+
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+    const int initial_dbcache = model.dbcacheSizeMiB();
+    QVERIFY(model.listen());
+
+    // Queue Edit 1 (listen=false, succeeds) immediately followed by Edit 2
+    // (dbcache=600, throws in readSnapshot). Edit 2's exception rollback must
+    // preserve Edit 1's committed state instead of reverting to pre-Edit-1.
+    QSignalSpy connection_dirty_spy(&model, &SettingsModel::connectionSettingsDirtyChanged);
+    QSignalSpy restart_spy(&model, &SettingsModel::restartRequiredChanged);
+    fail_on_dbcache.store(1);
+    model.setListen(false);
+    model.setDbcacheSizeMiB(600);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.dbcacheError().isEmpty());
+    QVERIFY(!model.listen());
+    QVERIFY(model.connectionSettingsDirty());
+    QVERIFY(model.restartRequired());
+    QCOMPARE(connection_dirty_spy.size(), 1);
+    QCOMPARE(restart_spy.size(), 1);
+    QCOMPARE(model.dbcacheSizeMiB(), initial_dbcache);
+    fail_on_dbcache.store(0);
+}
+
+void OptionsModelTests::optimisticSettersEmitDirtyAndRestartSignals()
+{
+    MockNode node;
+    ArgsManager args;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    PrepareRuntimePersistence(node, args, dir);
+
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+
+    QSignalSpy connection_spy(&model, &SettingsModel::connectionSettingsDirtyChanged);
+    QSignalSpy developer_spy(&model, &SettingsModel::developerSettingsDirtyChanged);
+    QSignalSpy mempool_spy(&model, &SettingsModel::mempoolSettingsDirtyChanged);
+    QSignalSpy restart_spy(&model, &SettingsModel::restartRequiredChanged);
+
+    // 1. setListen (optimistic): emits connectionSettingsDirtyChanged & restartRequiredChanged.
+    model.setListen(false);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.connectionSettingsDirty());
+    QVERIFY(model.restartRequired());
+    QCOMPARE(connection_spy.size(), 1);
+    QCOMPARE(restart_spy.size(), 1);
+
+    model.setListen(true);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.connectionSettingsDirty());
+    QVERIFY(!model.restartRequired());
+    QCOMPARE(connection_spy.size(), 2);
+    QCOMPARE(restart_spy.size(), 2);
+
+    // 2. setServer (optimistic).
+    model.setServer(true);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.connectionSettingsDirty());
+    QVERIFY(model.restartRequired());
+    QCOMPARE(connection_spy.size(), 3);
+    QCOMPARE(restart_spy.size(), 3);
+
+    model.setServer(false);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.connectionSettingsDirty());
+    QVERIFY(!model.restartRequired());
+    QCOMPARE(connection_spy.size(), 4);
+    QCOMPARE(restart_spy.size(), 4);
+
+    // 3. setDbcacheSizeMiB (optimistic).
+    const int initial_dbcache = model.dbcacheSizeMiB();
+    model.setDbcacheSizeMiB(initial_dbcache + 10);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.developerSettingsDirty());
+    QVERIFY(model.restartRequired());
+    QCOMPARE(developer_spy.size(), 1);
+    QCOMPARE(restart_spy.size(), 5);
+
+    model.setDbcacheSizeMiB(initial_dbcache);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.developerSettingsDirty());
+    QVERIFY(!model.restartRequired());
+    QCOMPARE(developer_spy.size(), 2);
+    QCOMPARE(restart_spy.size(), 6);
+
+    // 4. setScriptThreads (optimistic).
+    const int initial_threads = model.scriptThreads();
+    model.setScriptThreads(initial_threads + 1);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.developerSettingsDirty());
+    QVERIFY(model.restartRequired());
+    QCOMPARE(developer_spy.size(), 3);
+    QCOMPARE(restart_spy.size(), 7);
+
+    model.setScriptThreads(initial_threads);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.developerSettingsDirty());
+    QVERIFY(!model.restartRequired());
+    QCOMPARE(developer_spy.size(), 4);
+    QCOMPARE(restart_spy.size(), 8);
+
+    // 5. setMaxMempoolSizeMB (optimistic).
+    const int initial_mempool = model.maxMempoolSizeMB();
+    model.setMaxMempoolSizeMB(initial_mempool + 10);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.mempoolSettingsDirty());
+    QVERIFY(model.restartRequired());
+    QCOMPARE(mempool_spy.size(), 1);
+    QCOMPARE(restart_spy.size(), 9);
+
+    model.setMaxMempoolSizeMB(initial_mempool);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.mempoolSettingsDirty());
+    QVERIFY(!model.restartRequired());
+    QCOMPARE(mempool_spy.size(), 2);
+    QCOMPARE(restart_spy.size(), 10);
+
+    // 6. A rejected optimistic write must never emit a premature dirty flash.
+    {
+        QFile broken(dir.filePath(QStringLiteral("runtime-settings.json")));
+        QVERIFY(broken.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(broken.write("{not-json"), qint64{9});
+        broken.close();
+    }
+    model.setListen(false);
+    QVERIFY(!model.connectionSettingsDirty());
+    QVERIFY(!model.restartRequired());
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.connectionError().isEmpty());
+    QVERIFY(model.listen());
+    QVERIFY(!model.connectionSettingsDirty());
+    QVERIFY(!model.restartRequired());
+    QCOMPARE(connection_spy.size(), 4);
+    QCOMPARE(restart_spy.size(), 10);
+}
+
+void OptionsModelTests::numericTextSettersRejectOutOfRangeWithoutPersisting()
+{
+    MockNode node;
+    ArgsManager args;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    PrepareRuntimePersistence(node, args, dir);
+
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+    const int initial_mempool = model.maxMempoolSizeMB();
+    const int initial_dbcache = model.dbcacheSizeMiB();
+    const int initial_threads = model.scriptThreads();
+
+    model.setMaxMempoolSizeText(QStringLiteral("5000000000"));
+    model.setDbcacheSizeText(QStringLiteral("5000000000"));
+    model.setScriptThreadsText(QStringLiteral("999"));
+    QTRY_VERIFY(!model.settingsPending());
+
+    QVERIFY(!model.mempoolError().isEmpty());
+    QVERIFY(!model.dbcacheError().isEmpty());
+    QVERIFY(!model.scriptThreadsError().isEmpty());
+    QCOMPARE(model.maxMempoolSizeMB(), initial_mempool);
+    QCOMPARE(model.dbcacheSizeMiB(), initial_dbcache);
+    QCOMPARE(model.scriptThreads(), initial_threads);
+    QVERIFY(ReadRwSetting(args, "maxmempool").isNull());
+    QVERIFY(ReadRwSetting(args, "dbcache").isNull());
+    QVERIFY(ReadRwSetting(args, "par").isNull());
+}
+
 #ifdef BITCOINQML_NO_TEST_MAIN
 #include <test/qt_test_registry.h>
 BITCOINQML_REGISTER_QT_TEST(OptionsModelTests)
 #else
 QTEST_MAIN(OptionsModelTests)
 #endif
-#include "test_options_model.moc"
+#include <test_options_model.moc>
