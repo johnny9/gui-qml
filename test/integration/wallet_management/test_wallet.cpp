@@ -692,7 +692,65 @@ private Q_SLOTS:
         QCOMPARE(qmltest::Rpc(m_app, "getwalletinfo", {}, created->name()).find_value("walletname").get_str(), std::string{"warning-wallet"});
     }
 
+    void rpcTrailingSeparatorHasOneCanonicalCatalogIdentity()
+    {
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
+        auto* wallet_list = qmltest::Model<WalletListModel>(m_app, "walletListModel"); QVERIFY(wallet_list);
+        qmltest::Rpc(m_app, "createwallet", qmltest::Json("{\"wallet_name\":\"savings/\"}"));
+        auto* original = qmltest::WaitForOpenWallet(m_app, "savings"); QVERIFY(original);
+        const auto original_opening = original->opening()->identity();
+        QCOMPARE(original->rpcName(), QStringLiteral("savings/"));
+        QCOMPARE(qmltest::Rpc(m_app, "getwalletinfo", {}, original->rpcName()).find_value("walletname").get_str(), std::string{"savings/"});
+        const auto rows = [&] { int count{0}; for (int row = 0; row < wallet_list->rowCount(); ++row) if (wallet_list->data(wallet_list->index(row), WalletListModel::NameRole).toString().startsWith("savings")) ++count; return count; };
+        wallet_list->listWalletDir(); QTRY_VERIFY(wallet_list->walletDirLoaded() && wallet_list->fresh()); QTRY_COMPARE(rows(), 1);
+        QVERIFY(!controller->walletForName("savings/"));
+        QPointer<WalletModel> disposed{original}; controller->closeWallet("savings"); QTRY_VERIFY(disposed.isNull());
+        wallet_list->listWalletDir(); QTRY_VERIFY(wallet_list->fresh()); QCOMPARE(rows(), 1);
+        QCOMPARE(qmltest::Rpc(m_app, "listwallets").size(), 0U);
+        controller->setSelectedWallet("savings");
+        auto* reopened = qmltest::WaitForOpenWallet(m_app, "savings"); QVERIFY(reopened);
+        QVERIFY(reopened->opening()->identity() != original_opening); QTRY_COMPARE(rows(), 1);
+        // Nested relative creation is a supported control, not an absolute or
+        // trailing-separator spelling rejected by the GUI admission policy.
+        QTRY_VERIFY(!controller->walletLoadInProgress());
+        controller->creation()->create(WalletCreationModel::Software, "sub/nested", {}, {});
+        // Wallet creation writes to disk; allow the same time as the other wallet operations here.
+        QTRY_VERIFY_WITH_TIMEOUT(!controller->walletLoadInProgress() && controller->walletForName("sub/nested"), 30'000);
+        QVERIFY(qmltest::WaitForOpenWallet(m_app, "sub/nested"));
+        QVERIFY(qmltest::Rpc(m_app, "listwalletdir").write().find("sub/nested") != std::string::npos);
+    }
 
+    // #1101: started with "trail2/" as its startup name (the restart case),
+    // the picker shows one Open row, selecting it does not reopen the loaded
+    // database, and the GUI create flow rejects a name ending in a separator.
+    void trailingSeparatorStartupWalletIsOneOpenRowAndCreationRejectsIt()
+    {
+        auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
+        auto* wallet_list = qmltest::Model<WalletListModel>(m_app, "walletListModel"); QVERIFY(wallet_list);
+        auto* loaded = qmltest::WaitForOpenWallet(m_app, "trail2"); QVERIFY(loaded); QCOMPARE(loaded->rpcName(), QStringLiteral("trail2/"));
+        const auto listed = [&] { std::set<std::string> names; const auto result = qmltest::Rpc(m_app, "listwallets"); for (const auto& name : result.getValues()) names.insert(name.get_str()); return names; };
+        QVERIFY(listed() == (std::set<std::string>{"trail2/"}));
+        const auto rows = [&] { QStringList found; for (int row = 0; row < wallet_list->rowCount(); ++row) { const auto index = wallet_list->index(row); if (wallet_list->data(index, WalletListModel::NameRole).toString().startsWith("trail2")) found << wallet_list->data(index, WalletListModel::NameRole).toString() + "=" + QString::number(wallet_list->data(index, WalletListModel::LoadStateRole).toInt()); } return found; };
+        const auto one_open_row = QStringList{QStringLiteral("trail2=%1").arg(int(WalletListModel::LoadState::Open))};
+        wallet_list->listWalletDir(); QTRY_VERIFY(wallet_list->walletDirLoaded() && wallet_list->fresh()); QTRY_COMPARE(rows(), one_open_row);
+        QVERIFY(openSelector()); auto* row = qmltest::Find(m_app, "walletSelectItem_trail2"); QVERIFY(row); QVERIFY(!qmltest::Find(m_app, "walletSelectItem_trail2_"));
+        QTRY_COMPARE(row->property("loadState").toInt(), int(WalletListModel::LoadState::Open));
+        QSignalSpy offered{controller, &WalletController::walletLoadWarningsOffered}; const auto operation_before = OpenId(*controller);
+        QVERIFY(qmltest::Click(m_app, "walletSelectItem_trail2")); QTRY_COMPARE(controller->selectedWallet(), loaded);
+        QCOMPARE(OpenId(*controller), operation_before); QVERIFY(LoadError(*controller).isEmpty()); QCOMPARE(offered.count(), 0);
+        auto* error_popup = qmltest::Find(m_app, "walletLoadErrorPopup"); QVERIFY(!error_popup || !error_popup->property("visible").toBool());
+        wallet_list->listWalletDir(); QTRY_VERIFY(wallet_list->fresh()); QCOMPARE(rows(), one_open_row); QVERIFY(listed() == (std::set<std::string>{"trail2/"}));
+        QVERIFY(qmltest::Click(m_app, "walletBadge")); QVERIFY(qmltest::WaitForVisible(m_app, "walletSelectPopup")); QVERIFY(qmltest::Click(m_app, "walletSelectAddWalletButton")); QVERIFY(qmltest::Click(m_app, "walletTypeRegular"));
+        QVERIFY(qmltest::SetText(m_app, "createWalletPasswordInput", "trail password")); QVERIFY(qmltest::SetText(m_app, "createWalletPasswordRepeatInput", "trail password")); QVERIFY(qmltest::Click(m_app, "createWalletPasswordConfirmToggle"));
+        auto* create = qmltest::Find(m_app, "createWalletFormCreateButton"); QVERIFY(create); auto* name_entry = qmltest::Find(m_app, "createWalletNameEntry"); QVERIFY(name_entry);
+        QVERIFY(qmltest::SetText(m_app, "createWalletNameInput", "trail3")); QTRY_VERIFY(create->property("enabled").toBool());
+        for (const auto* name : {"trail3/", "trail2/"}) {
+            QVERIFY(qmltest::SetText(m_app, "createWalletNameInput", name)); QTRY_VERIFY(!create->property("enabled").toBool());
+            QTRY_COMPARE(name_entry->property("errorText").toString(), QStringLiteral("Use a relative wallet name without a trailing separator or parent path."));
+        }
+        QVERIFY(!controller->walletLoadInProgress());
+        QVERIFY(qmltest::Rpc(m_app, "listwalletdir").write().find("trail3") == std::string::npos); QVERIFY(listed() == (std::set<std::string>{"trail2/"}));
+    }
 
     void externallyLoadedAbsoluteWalletRemainsReopenableInTheCatalog()
     {
