@@ -1754,7 +1754,96 @@ private Q_SLOTS:
         QCOMPARE(qmltest::Rpc(m_app, "listwallets").size(), 0U);
     }
 
+    void backupRefusalPreservesSelectedAndFinalFiles_data()
+    {
+        QTest::addColumn<bool>("selected_exists");
+        QTest::newRow("dotted-new-name-existing-final-backup") << false;
+        QTest::newRow("selected-and-final-sentinels") << true;
+    }
 
+    void backupRefusalPreservesSelectedAndFinalFiles()
+    {
+        QFETCH(bool, selected_exists);
+        const bool previous = QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+        const auto restore = qScopeGuard([previous] { QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, previous); });
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        const auto selected = directory.filePath("archive.v1");
+        const QString final{selected + ".bak"};
+        auto* original = qmltest::CreateWallet(m_app, "backup_original");
+        QVERIFY(original);
+        const auto original_address = qmltest::NewAddress(m_app, original->name());
+        BackupPage direct{*original};
+        QVERIFY(direct.begin(final));
+        QTRY_VERIFY(QFileInfo{final}.size() > 0);
+        QTRY_VERIFY(!direct.operation()->busy());
+        const auto final_before = BackupBytes(final);
+        QVERIFY(!final_before.isEmpty());
+        QByteArray selected_before;
+        if (selected_exists) {
+            QFile sentinel{selected}; QVERIFY(sentinel.open(QIODevice::WriteOnly));
+            selected_before = "selected path sentinel - retain every byte";
+            QCOMPARE(sentinel.write(selected_before), qint64{selected_before.size()}); sentinel.close();
+        }
+        auto* replacement = qmltest::CreateWallet(m_app, "backup_replacement");
+        QVERIFY(replacement);
+        const auto replacement_address = qmltest::NewAddress(m_app, replacement->name());
+        RefuseNativeOverwrite refuse;
+        qApp->installEventFilter(&refuse);
+        const auto filter_cleanup = qScopeGuard([&refuse] { qApp->removeEventFilter(&refuse); });
+        QVERIFY(qmltest::Click(m_app, "desktopWalletSettingsTabButton"));
+        QVERIFY(qmltest::Click(m_app, "settingsSidebar_wallet"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "walletSettingsPage"));
+        QVERIFY(qmltest::Click(m_app, "walletBackupRow"));
+        // A wallet with private keys first chooses a full backup or a watch-only copy (#1057).
+        QVERIFY(qmltest::Click(m_app, "backupChooseLocation"));
+        QTRY_VERIFY(VisibleBackupChooser());
+        auto* chooser = VisibleBackupChooser();
+        auto* name_field = chooser->findChild<QLineEdit*>("fileNameEdit");
+        QVERIFY(name_field); // Actual Widgets fallback, not a fabricated accepted event.
+        chooser->selectNameFilter("All files (*)");
+        chooser->setDirectory(directory.path());
+        name_field->clear();
+        QTest::keyClicks(name_field, "archive.v1");
+        QSignalSpy accepted{chooser, &QFileDialog::accepted};
+        qInfo() << "Fallback typed name" << name_field->text() << "selected files before Return" << chooser->selectedFiles();
+        QTest::keyClick(name_field, Qt::Key_Return);
+        QTRY_VERIFY(accepted.count() == 1 || refuse.prompts > 0);
+        qInfo() << "Fallback after Return selected files" << chooser->selectedFiles()
+                << "bound current wallet" << replacement->name()
+                << "QML error" << qmltest::PropertyOf(m_app, "walletSettingsPage", "errorText");
+        int app_refusals{0};
+        if (refuse.prompts > 0) {
+            chooser->reject();
+        } else if (auto* operation = PageBackup(m_app)) {
+            QTRY_VERIFY(operation->property("confirmationRequired").toBool() || !operation->property("busy").toBool());
+            if (operation->property("confirmationRequired").toBool()) {
+                QCOMPARE(operation->property("finalPath").toString(), final);
+                QVERIFY(qmltest::WaitForVisible(m_app, "walletBackupOverwritePopup"));
+                QVERIFY(qmltest::Click(m_app, "walletBackupOverwriteRejectButton"));
+                ++app_refusals;
+                QTRY_VERIFY(!operation->property("busy").toBool());
+            }
+        }
+        const auto final_after = BackupBytes(final);
+        const bool selected_preserved = selected_exists ? BackupBytes(selected) == selected_before : !QFileInfo::exists(selected);
+        // Independently restore the resulting file before checking bytes, so
+        // the red run records whose real keys replaced the disposable backup.
+        UniValue params{UniValue::VARR}; params.push_back("backup_restored"); params.push_back(final.toStdString());
+        qmltest::Rpc(m_app, "restorewallet", params);
+        auto owns = [&](const QString& address) {
+            UniValue request{UniValue::VARR}; request.push_back(address.toStdString());
+            return qmltest::Rpc(m_app, "getaddressinfo", request, "backup_restored").find_value("ismine").get_bool();
+        };
+        const bool owns_original = owns(original_address), owns_replacement = owns(replacement_address);
+        qInfo() << "Backup refusal oracle native prompts" << refuse.prompts << "app refusals" << app_refusals
+                << "selected bytes preserved" << selected_preserved << "final bytes preserved" << (final_after == final_before)
+                << "restored original/replacement ownership" << owns_original << owns_replacement;
+        QVERIFY(selected_preserved);
+        QCOMPARE(final_after, final_before);
+        QVERIFY(owns_original); QVERIFY(!owns_replacement);
+        QCOMPARE(refuse.prompts + app_refusals, 1);
+    }
 
     void newBackupDestinationIsTheApprovedPath_data()
     {
