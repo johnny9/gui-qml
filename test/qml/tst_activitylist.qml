@@ -1186,6 +1186,25 @@ TestCase {
             clicked.target = null
         }
     }
+    function test_two_live_grouping_views_and_reopen_keep_the_last_explicit_choice() {
+        const first = createPage()
+        const second = createPage()
+        first.visible = false
+        chooseGrouping(second, "activityGroupDay")
+        tryCompare(findChild(first, "activityFilterProxyModel"), "groupBy", ActivityFilterProxyModel.Day)
+        first.visible = true
+        second.visible = false
+        chooseGrouping(first, "activityGroupMonth")
+        tryCompare(findChild(second, "activityFilterProxyModel"), "groupBy", ActivityFilterProxyModel.Month)
+        second.visible = true
+        first.visible = false
+        chooseGrouping(second, "activityGroupMonth")
+        first.destroy()
+        second.destroy()
+        wait(0)
+        const reopened = createPage()
+        tryCompare(findChild(reopened, "activityFilterProxyModel"), "groupBy", ActivityFilterProxyModel.Month)
+    }
 
     function test_calendar_names_follow_ui_language_script() {
         const page = createPage()
