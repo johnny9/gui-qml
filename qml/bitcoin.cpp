@@ -73,6 +73,7 @@
 #include <qml/qmlfiledialog.h>
 #include <qml/networkstyle.h>
 #include <qml/util.h>
+#include <qml/wallethistoryrecoverycontroller.h>
 #include <qml/walletqmlcontroller.h>
 #ifdef ENABLE_TEST_AUTOMATION
 #include <qml/test/testbridge.h>
@@ -373,6 +374,9 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
                                                           "WalletQmlModelTransaction cannot be instantiated from QML");
     qmlRegisterUncreatableType<WalletListModel>("org.bitcoincore.qt", 1, 0, "WalletListModel",
                                                 "WalletListModel cannot be instantiated from QML");
+    qmlRegisterUncreatableType<WalletHistoryRecoveryController>(
+        "org.bitcoincore.qt", 1, 0, "WalletHistoryRecoveryController",
+        "WalletHistoryRecoveryController cannot be instantiated from QML");
 #endif
 
     registered = true;

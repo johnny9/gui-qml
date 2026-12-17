@@ -3256,6 +3256,26 @@ private:
     int m_refresh_calls{0};
 };
 
+class MockWalletHistoryRecoveryController : public QObject
+{
+    Q_OBJECT
+public:
+    enum class State {
+        Disabled,
+        Checking,
+        WaitingForNode,
+        WaitingForFilters,
+        WaitingForWallet,
+        Scanning,
+        Downloading,
+        Rescanning,
+        Complete,
+        Error,
+        Cancelled,
+    };
+    Q_ENUM(State)
+};
+
 class MockWalletListModel : public QAbstractListModel
 {
     Q_OBJECT
@@ -4493,6 +4513,13 @@ public Q_SLOTS:
         qmlRegisterUncreatableType<MockBumpTransactionModel>("org.bitcoincore.qt", 1, 0, "BumpTransactionModel", "Test stub type");
         qmlRegisterUncreatableType<MockWalletQmlModel>("org.bitcoincore.qt", 1, 0, "WalletQmlModel", "Test stub type");
         qmlRegisterUncreatableType<MockWalletListModel>("org.bitcoincore.qt", 1, 0, "WalletListModel", "Test stub type");
+        qmlRegisterUncreatableType<MockWalletHistoryRecoveryController>(
+            "org.bitcoincore.qt",
+            1,
+            0,
+            "WalletHistoryRecoveryController",
+            "Test stub type"
+        );
         qmlRegisterUncreatableType<MockWalletQmlModelTransaction>(
             "org.bitcoincore.qt",
             1,

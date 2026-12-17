@@ -4,6 +4,7 @@
 
 import QtQuick 2.15
 import QtTest 1.2
+import org.bitcoincore.qt 1.0
 import "../../qml/components"
 
 TestCase {
@@ -15,6 +16,23 @@ TestCase {
 
     QtObject {
         id: recoveryModel
+        property int state: WalletHistoryRecoveryController.Scanning
+        readonly property string stateName: {
+            switch (state) {
+            case WalletHistoryRecoveryController.Disabled: return "disabled"
+            case WalletHistoryRecoveryController.Checking: return "checking"
+            case WalletHistoryRecoveryController.WaitingForNode: return "waiting-node"
+            case WalletHistoryRecoveryController.WaitingForFilters: return "waiting-filters"
+            case WalletHistoryRecoveryController.WaitingForWallet: return "waiting-wallet"
+            case WalletHistoryRecoveryController.Scanning: return "scanning"
+            case WalletHistoryRecoveryController.Downloading: return "downloading"
+            case WalletHistoryRecoveryController.Rescanning: return "rescanning"
+            case WalletHistoryRecoveryController.Complete: return "complete"
+            case WalletHistoryRecoveryController.Error: return "error"
+            case WalletHistoryRecoveryController.Cancelled: return "cancelled"
+            }
+            return "disabled"
+        }
         property bool enabled: true
         property bool active: true
         property bool incomplete: true
@@ -22,9 +40,14 @@ TestCase {
         property real progress: 0.25
         property bool indeterminate: false
         property bool needsUnlock: false
+        readonly property bool canUnlock: needsUnlock && incomplete && state !== WalletHistoryRecoveryController.Cancelled
+        readonly property bool canRetry: (state === WalletHistoryRecoveryController.Error
+            || state === WalletHistoryRecoveryController.Cancelled) && !canUnlock
+        readonly property bool canCancel: incomplete
+            && ((state !== WalletHistoryRecoveryController.Error
+                && state !== WalletHistoryRecoveryController.Cancelled) || canUnlock)
         property string statusText: "Scanning wallet history…"
         property string errorText: ""
-        property string state: "scanning"
         property int cancelCalls: 0
         property int retryCalls: 0
         property int unlockCalls: 0
@@ -43,6 +66,7 @@ TestCase {
     }
 
     function init() {
+        recoveryModel.state = WalletHistoryRecoveryController.Scanning
         recoveryModel.enabled = true
         recoveryModel.active = true
         recoveryModel.incomplete = true
@@ -52,7 +76,6 @@ TestCase {
         recoveryModel.needsUnlock = false
         recoveryModel.statusText = "Scanning wallet history…"
         recoveryModel.errorText = ""
-        recoveryModel.state = "scanning"
         recoveryModel.cancelCalls = 0
         recoveryModel.retryCalls = 0
         recoveryModel.unlockCalls = 0
@@ -76,6 +99,7 @@ TestCase {
         compare(progress.value, 0.25)
         compare(status.text, recoveryModel.statusText)
         compare(banner.recoveryState, "scanning")
+        compare(banner.recoveryStateEnum, WalletHistoryRecoveryController.Scanning)
         verify(banner.recoveryIncomplete)
         recoveryModel.progress = 0.75
         recoveryModel.statusText = "Restoring wallet transactions…"
@@ -86,7 +110,7 @@ TestCase {
     }
 
     function test_waiting_uses_indeterminate_progress_and_can_cancel() {
-        recoveryModel.state = "waiting-wallet"
+        recoveryModel.state = WalletHistoryRecoveryController.WaitingForWallet
         recoveryModel.active = false
         recoveryModel.indeterminate = true
         recoveryModel.statusText = "Waiting for the wallet…"
@@ -100,8 +124,8 @@ TestCase {
 
     function test_error_and_cancelled_keep_history_incomplete_data() {
         return [
-            { tag: "error", state: "error", error: "No peer can provide the required block." },
-            { tag: "cancelled", state: "cancelled", error: "" }
+            { tag: "error", state: WalletHistoryRecoveryController.Error, error: "No peer can provide the required block." },
+            { tag: "cancelled", state: WalletHistoryRecoveryController.Cancelled, error: "" }
         ]
     }
 
@@ -122,7 +146,7 @@ TestCase {
     }
 
     function test_completed_history_has_no_incomplete_message_or_actions() {
-        recoveryModel.state = "complete"
+        recoveryModel.state = WalletHistoryRecoveryController.Complete
         recoveryModel.active = false
         recoveryModel.incomplete = false
         recoveryModel.progress = 1
@@ -134,7 +158,7 @@ TestCase {
     }
 
     function test_retry_waits_until_cancelled_work_has_stopped() {
-        recoveryModel.state = "cancelled"
+        recoveryModel.state = WalletHistoryRecoveryController.Cancelled
         recoveryModel.active = true
         const banner = createBanner()
         const retry = findChild(banner, "recoveryRetryButton")
@@ -145,7 +169,7 @@ TestCase {
     }
 
     function test_unlock_submits_password_and_clears_field() {
-        recoveryModel.state = "waiting-wallet"
+        recoveryModel.state = WalletHistoryRecoveryController.WaitingForWallet
         recoveryModel.active = false
         recoveryModel.needsUnlock = true
         const banner = createBanner()
@@ -154,8 +178,8 @@ TestCase {
         verify(unlock.visible)
         mouseClick(unlock, unlock.width / 2, unlock.height / 2)
         tryCompare(popup, "opened", true)
-        const field = findChild(popup, "recoveryPassphraseInput")
-        const confirm = findChild(popup, "recoveryUnlockConfirmButton")
+        const field = findChild(popup.contentItem, "recoveryPassphraseInput")
+        const confirm = findChild(popup.contentItem, "recoveryUnlockConfirmButton")
         verify(field !== null)
         verify(confirm !== null)
         field.text = "recovery password"
@@ -167,7 +191,7 @@ TestCase {
     }
 
     function test_changing_wallet_closes_password_popup() {
-        recoveryModel.state = "waiting-wallet"
+        recoveryModel.state = WalletHistoryRecoveryController.WaitingForWallet
         recoveryModel.active = false
         recoveryModel.needsUnlock = true
         const banner = createBanner()
@@ -186,11 +210,12 @@ TestCase {
         banner.recovery = null
         verify(!banner.visible)
         compare(banner.recoveryState, "disabled")
+        compare(banner.recoveryStateEnum, WalletHistoryRecoveryController.Disabled)
         verify(!banner.recoveryIncomplete)
     }
 
     function test_long_error_wraps_at_small_width() {
-        recoveryModel.state = "error"
+        recoveryModel.state = WalletHistoryRecoveryController.Error
         recoveryModel.errorText = "No connected peer could provide the historical block. Connect to another peer and retry recovery."
         const banner = createBanner()
         banner.width = 320

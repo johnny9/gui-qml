@@ -5,6 +5,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import org.bitcoincore.qt 1.0
 import "../controls"
 
 Pane {
@@ -12,11 +13,14 @@ Pane {
     objectName: "walletHistoryRecoveryBanner"
 
     property var recovery: null
-    readonly property string recoveryState: recovery ? recovery.state : "disabled"
+    readonly property int recoveryStateEnum: recovery ? recovery.state : WalletHistoryRecoveryController.Disabled
+    readonly property string recoveryState: recovery ? recovery.stateName : "disabled"
     readonly property bool recoveryIncomplete: recovery ? recovery.incomplete : false
-    readonly property bool retryAvailable: recoveryState === "error" || recoveryState === "cancelled"
-    readonly property bool unlockAvailable: recovery !== null && recovery.needsUnlock
-        && recoveryIncomplete && recoveryState !== "cancelled"
+    readonly property bool cancelAvailable: recovery !== null && recovery.canCancel
+    readonly property bool retryAvailable: recovery !== null && recovery.canRetry
+    readonly property bool unlockAvailable: recovery !== null && recovery.canUnlock
+    readonly property bool progressVisible: recoveryStateEnum !== WalletHistoryRecoveryController.Error
+        && recoveryStateEnum !== WalletHistoryRecoveryController.Cancelled
     property bool ready: false
 
     Component.onCompleted: ready = true
@@ -30,12 +34,10 @@ Pane {
 
     background: Rectangle {
         color: Theme.color.neutral1
-        Rectangle {
+        Separator {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            height: 1
-            color: Theme.color.neutral2
         }
     }
 
@@ -51,7 +53,7 @@ Pane {
                 objectName: "recoveryStatusText"
                 Layout.fillWidth: true
                 text: root.recovery ? root.recovery.statusText : ""
-                font: Theme.text.captionStrong.font
+                textStyle: Theme.text.captionStrong
                 horizontalAlignment: Text.AlignLeft
                 Accessible.role: Accessible.StaticText
                 Accessible.name: text
@@ -59,7 +61,7 @@ Pane {
 
             NeutralButton {
                 objectName: "recoveryCancelButton"
-                visible: root.recoveryIncomplete && (!root.retryAvailable || root.unlockAvailable)
+                visible: root.cancelAvailable
                 text: qsTr("Cancel")
                 onClicked: root.recovery.cancel()
             }
@@ -74,7 +76,7 @@ Pane {
 
             NeutralButton {
                 objectName: "recoveryRetryButton"
-                visible: root.retryAvailable && !root.unlockAvailable
+                visible: root.retryAvailable
                 enabled: root.recovery !== null && !root.recovery.active
                 text: qsTr("Retry")
                 onClicked: root.recovery.retry()
@@ -85,7 +87,7 @@ Pane {
             id: progressBar
             objectName: "recoveryProgressBar"
             Layout.fillWidth: true
-            visible: !root.retryAvailable
+            visible: root.progressVisible
             from: 0
             to: 1
             value: root.recovery ? root.recovery.progress : 0
@@ -116,7 +118,7 @@ Pane {
                     height: parent.height
                     x: progressBar.indeterminate ? progressBar.indicatorPosition * parent.width : 0
                     radius: 3
-                    color: Theme.color.orange
+                    color: Theme.color.accent
                 }
             }
         }
@@ -124,10 +126,10 @@ Pane {
         CoreText {
             objectName: "recoveryIncompleteText"
             Layout.fillWidth: true
-            visible: root.recoveryIncomplete && root.retryAvailable
+            visible: root.recoveryIncomplete && !root.progressVisible
             text: qsTr("Wallet history and balance are incomplete.")
             color: Theme.color.neutral7
-            font: Theme.text.caption.font
+            textStyle: Theme.text.caption
             horizontalAlignment: Text.AlignLeft
         }
 
@@ -136,8 +138,8 @@ Pane {
             Layout.fillWidth: true
             visible: text.length > 0
             text: root.recovery ? root.recovery.errorText : ""
-            color: Theme.color.red
-            font: Theme.text.caption.font
+            color: Theme.color.dangerText
+            textStyle: Theme.text.caption
             horizontalAlignment: Text.AlignLeft
             textFormat: Text.PlainText
             wrapMode: Text.Wrap

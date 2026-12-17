@@ -3304,7 +3304,9 @@ void WalletQmlModelTests::externalSignerApprovalSignsImportedPsbtOnlyOnce()
     node.recovery_enabled = recovery_enabled;
     auto [wallet, model] = MakePasswordWalletModel(&node);
     model->historyRecovery()->start();
-    QTRY_COMPARE(model->historyRecovery()->state(), recovery_enabled ? QStringLiteral("waiting-node") : QStringLiteral("disabled"));
+    QTRY_COMPARE(model->historyRecovery()->state(),
+                 recovery_enabled ? WalletHistoryRecoveryController::State::WaitingForNode
+                                  : WalletHistoryRecoveryController::State::Disabled);
     if (cancel_recovery) model->historyRecovery()->cancel();
     QCOMPARE(model->historyRecovery()->incomplete(), recovery_enabled);
     wallet->private_keys_disabled = true;

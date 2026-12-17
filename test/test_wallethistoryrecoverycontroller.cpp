@@ -22,9 +22,11 @@
 
 namespace {
 constexpr int TIMEOUT{5'000};
+using State = WalletHistoryRecoveryController::State;
 using wallet_history::Control;
 using wallet_history::Outcome;
 using wallet_history::Phase;
+using wallet_history::Progress;
 using wallet_history::Result;
 
 struct Gate {
@@ -43,7 +45,7 @@ struct Gate {
         watchdog.join();
     }
 };
-}
+} // namespace
 
 class WalletHistoryRecoveryControllerTests : public QObject
 {
@@ -60,6 +62,7 @@ private Q_SLOTS:
     void destructionKeepsCompletionValidUntilWorkerExits();
     void failedWorkCanRetry();
     void unlockFailureKeepsPromptAndRetryClearsIt();
+    void pushesProgressWithGranularSignalsAndCounters();
 };
 
 void WalletHistoryRecoveryControllerTests::cleanup()
@@ -78,8 +81,12 @@ void WalletHistoryRecoveryControllerTests::unavailableBackendDoesNotStart()
     QVERIFY(!controller.active());
     QVERIFY(!controller.incomplete());
     QVERIFY(!controller.visible());
+    QVERIFY(!controller.canCancel());
+    QVERIFY(!controller.canRetry());
+    QVERIFY(!controller.canUnlock());
     QVERIFY(controller.isDrained());
-    QCOMPARE(controller.state(), QStringLiteral("disabled"));
+    QCOMPARE(controller.state(), State::Disabled);
+    QCOMPARE(controller.stateName(), QStringLiteral("disabled"));
     QCOMPARE(finished.count(), 0);
     controller.shutdown();
     controller.start();
@@ -89,22 +96,26 @@ void WalletHistoryRecoveryControllerTests::unavailableBackendDoesNotStart()
 void WalletHistoryRecoveryControllerTests::terminalOutcomes_data()
 {
     QTest::addColumn<int>("outcome");
-    QTest::addColumn<QString>("state");
+    QTest::addColumn<int>("expected_state");
+    QTest::addColumn<QString>("expected_state_name");
     QTest::addColumn<bool>("enabled");
     QTest::addColumn<bool>("incomplete");
     QTest::addColumn<bool>("visible");
-    QTest::newRow("complete") << int(Outcome::Complete) << QStringLiteral("complete") << true << false << true;
-    QTest::newRow("disabled") << int(Outcome::Disabled) << QStringLiteral("disabled") << false << false << false;
-    QTest::newRow("failed") << int(Outcome::Failed) << QStringLiteral("error") << true << true << true;
+    QTest::addColumn<bool>("can_retry");
+    QTest::newRow("complete") << int(Outcome::Complete) << int(State::Complete) << QStringLiteral("complete") << true << false << true << false;
+    QTest::newRow("disabled") << int(Outcome::Disabled) << int(State::Disabled) << QStringLiteral("disabled") << false << false << false << false;
+    QTest::newRow("failed") << int(Outcome::Failed) << int(State::Error) << QStringLiteral("error") << true << true << true << true;
 }
 
 void WalletHistoryRecoveryControllerTests::terminalOutcomes()
 {
     QFETCH(int, outcome);
-    QFETCH(QString, state);
+    QFETCH(int, expected_state);
+    QFETCH(QString, expected_state_name);
     QFETCH(bool, enabled);
     QFETCH(bool, incomplete);
     QFETCH(bool, visible);
+    QFETCH(bool, can_retry);
     WalletHistoryRecoveryController controller{[outcome](const std::shared_ptr<Control>&, std::optional<SecureString>) {
         return Result{Outcome(outcome), outcome == int(Outcome::Failed) ? "Block unavailable" : ""};
     }};
@@ -112,10 +123,12 @@ void WalletHistoryRecoveryControllerTests::terminalOutcomes()
     controller.start();
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, TIMEOUT);
     QVERIFY(!controller.active());
-    QCOMPARE(controller.state(), state);
+    QCOMPARE(controller.state(), State(expected_state));
+    QCOMPARE(controller.stateName(), expected_state_name);
     QCOMPARE(controller.enabled(), enabled);
     QCOMPARE(controller.incomplete(), incomplete);
     QCOMPARE(controller.visible(), visible);
+    QCOMPARE(controller.canRetry(), can_retry);
     QCOMPARE(controller.errorText(), outcome == int(Outcome::Failed) ? QStringLiteral("Block unavailable") : QString{});
     if (outcome == int(Outcome::Complete)) {
         QCOMPARE(controller.progress(), 1.0);
@@ -143,11 +156,14 @@ void WalletHistoryRecoveryControllerTests::waitingRetryKeepsGuiResponsive()
     controller.start();
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, TIMEOUT);
     QCOMPARE(calls->load(), 1);
-    QCOMPARE(controller.state(), QStringLiteral("waiting-filters"));
+    QCOMPARE(controller.state(), State::WaitingForFilters);
+    QCOMPARE(controller.stateName(), QStringLiteral("waiting-filters"));
     QVERIFY(!controller.active());
     QVERIFY(controller.enabled());
     QVERIFY(controller.incomplete());
     QVERIFY(controller.indeterminate());
+    QVERIFY(controller.canCancel());
+    QVERIFY(!controller.canRetry());
     int heartbeats{0};
     QTimer heartbeat;
     connect(&heartbeat, &QTimer::timeout, this, [&] { ++heartbeats; });
@@ -156,7 +172,7 @@ void WalletHistoryRecoveryControllerTests::waitingRetryKeepsGuiResponsive()
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, TIMEOUT);
     QCOMPARE(calls->load(), 2);
     QVERIFY(off_gui->load());
-    QCOMPARE(controller.state(), QStringLiteral("complete"));
+    QCOMPARE(controller.state(), State::Complete);
     QVERIFY(!controller.incomplete());
     controller.shutdown();
     QTRY_VERIFY_WITH_TIMEOUT(controller.isDrained(), TIMEOUT);
@@ -168,7 +184,13 @@ void WalletHistoryRecoveryControllerTests::cancellationWinsOverLateSuccessAndCan
     const auto release = qScopeGuard([gate] { gate->release.release(); });
     WalletHistoryRecoveryController controller{[gate](const std::shared_ptr<Control>& control, std::optional<SecureString>) {
         if (++gate->calls == 1) {
-            control->update({Phase::Scanning, 5, 10});
+            Progress p;
+            p.phase = Phase::Scanning;
+            p.current = 5;
+            p.total = 10;
+            p.scanned_blocks = 5;
+            p.total_blocks = 10;
+            control->update(p);
             gate->entered.release();
             gate->release.acquire();
             gate->cancellation_seen = control->cancelled.load();
@@ -183,9 +205,12 @@ void WalletHistoryRecoveryControllerTests::cancellationWinsOverLateSuccessAndCan
     cancellation.start();
     controller.cancel();
     QVERIFY(cancellation.elapsed() < TIMEOUT / 2);
-    QCOMPARE(controller.state(), QStringLiteral("cancelled"));
+    QCOMPARE(controller.state(), State::Cancelled);
+    QCOMPARE(controller.stateName(), QStringLiteral("cancelled"));
     QVERIFY(controller.active());
     QVERIFY(controller.incomplete());
+    QVERIFY(controller.canRetry());
+    QVERIFY(!controller.canCancel());
     controller.retry();
     QCOMPARE(gate->calls.load(), 1);
     bool responsive{false};
@@ -196,11 +221,11 @@ void WalletHistoryRecoveryControllerTests::cancellationWinsOverLateSuccessAndCan
     QVERIFY(gate->cancellation_seen.load());
     QVERIFY(!controller.active());
     QVERIFY(controller.incomplete());
-    QCOMPARE(controller.state(), QStringLiteral("cancelled"));
+    QCOMPARE(controller.state(), State::Cancelled);
     controller.retry();
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, TIMEOUT);
     QCOMPARE(gate->calls.load(), 2);
-    QCOMPARE(controller.state(), QStringLiteral("complete"));
+    QCOMPARE(controller.state(), State::Complete);
     QVERIFY(!controller.incomplete());
     controller.shutdown();
     QTRY_VERIFY_WITH_TIMEOUT(controller.isDrained(), TIMEOUT);
@@ -212,7 +237,11 @@ void WalletHistoryRecoveryControllerTests::shutdownDrainsWithoutPublishingLateRe
     const auto release = qScopeGuard([gate] { gate->release.release(); });
     WalletHistoryRecoveryController controller{[gate](const std::shared_ptr<Control>& control, std::optional<SecureString>) {
         ++gate->calls;
-        control->update({Phase::Downloading, 1, 3});
+        Progress p;
+        p.phase = Phase::Downloading;
+        p.current = 1;
+        p.total = 3;
+        control->update(p);
         gate->entered.release();
         gate->release.acquire();
         gate->cancellation_seen = control->cancelled.load();
@@ -222,7 +251,7 @@ void WalletHistoryRecoveryControllerTests::shutdownDrainsWithoutPublishingLateRe
     QSignalSpy drained{&controller, &WalletHistoryRecoveryController::drained};
     controller.start();
     QTRY_VERIFY_WITH_TIMEOUT(gate->entered.available() > 0, TIMEOUT);
-    QTRY_COMPARE_WITH_TIMEOUT(controller.state(), QStringLiteral("downloading"), TIMEOUT);
+    QTRY_COMPARE_WITH_TIMEOUT(controller.state(), State::Downloading, TIMEOUT);
     QElapsedTimer stopping;
     stopping.start();
     controller.shutdown();
@@ -240,7 +269,7 @@ void WalletHistoryRecoveryControllerTests::shutdownDrainsWithoutPublishingLateRe
     QVERIFY(gate->cancellation_seen.load());
     QVERIFY(!controller.active());
     QCOMPARE(finished.count(), 0);
-    QVERIFY(controller.state() != QStringLiteral("complete"));
+    QVERIFY(controller.state() != State::Complete);
     controller.start();
     controller.retry();
     controller.unlockAndRetry(QStringLiteral("unused"));
@@ -256,7 +285,7 @@ void WalletHistoryRecoveryControllerTests::shutdownFromStartNotificationDoesNotP
     }};
     QSignalSpy finished{&controller, &WalletHistoryRecoveryController::finished};
     bool stopping{false};
-    connect(&controller, &WalletHistoryRecoveryController::changed, this, [&] {
+    connect(&controller, &WalletHistoryRecoveryController::activeChanged, this, [&] {
         if (!stopping && controller.active()) {
             stopping = true;
             controller.shutdown();
@@ -318,14 +347,18 @@ void WalletHistoryRecoveryControllerTests::failedWorkCanRetry()
     QSignalSpy finished{&controller, &WalletHistoryRecoveryController::finished};
     controller.start();
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, TIMEOUT);
-    QCOMPARE(controller.state(), QStringLiteral("error"));
+    QCOMPARE(controller.state(), State::Error);
+    QCOMPARE(controller.stateName(), QStringLiteral("error"));
     QCOMPARE(controller.errorText(), QStringLiteral("Peer unavailable"));
     QVERIFY(controller.incomplete());
+    QVERIFY(controller.canRetry());
+    QVERIFY(!controller.canCancel());
     controller.retry();
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, TIMEOUT);
-    QCOMPARE(controller.state(), QStringLiteral("complete"));
+    QCOMPARE(controller.state(), State::Complete);
     QVERIFY(controller.errorText().isEmpty());
     QVERIFY(!controller.incomplete());
+    QVERIFY(!controller.canRetry());
     controller.shutdown();
     QTRY_VERIFY_WITH_TIMEOUT(controller.isDrained(), TIMEOUT);
 }
@@ -334,33 +367,118 @@ void WalletHistoryRecoveryControllerTests::unlockFailureKeepsPromptAndRetryClear
 {
     WalletHistoryRecoveryController controller{[](const std::shared_ptr<Control>& control, std::optional<SecureString> passphrase) {
         if (!passphrase) {
-            control->update({Phase::WaitingForWallet, 0, 0, {}, true});
+            Progress p;
+            p.phase = Phase::WaitingForWallet;
+            p.needs_unlock = true;
+            control->update(p);
             return Result{Outcome::Retry, {}};
         }
         if (*passphrase != SecureString{"correct"}) {
-            control->update({Phase::WaitingForWallet, 0, 0, {}, true});
+            Progress p;
+            p.phase = Phase::WaitingForWallet;
+            p.needs_unlock = true;
+            control->update(p);
             return Result{Outcome::Failed, "The wallet password is incorrect."};
         }
-        control->update({Phase::Rescanning, 1, 1});
+        Progress p;
+        p.phase = Phase::Rescanning;
+        p.current = 1;
+        p.total = 1;
+        control->update(p);
         return Result{Outcome::Complete, {}};
     }};
     QSignalSpy finished{&controller, &WalletHistoryRecoveryController::finished};
     controller.start();
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, TIMEOUT);
-    QCOMPARE(controller.state(), QStringLiteral("waiting-wallet"));
+    QCOMPARE(controller.state(), State::WaitingForWallet);
     QVERIFY(controller.needsUnlock());
+    QVERIFY(controller.canUnlock());
+    QVERIFY(controller.canCancel());
+    QVERIFY(!controller.canRetry());
     QVERIFY(controller.incomplete());
     controller.unlockAndRetry(QStringLiteral("incorrect"));
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, TIMEOUT);
-    QCOMPARE(controller.state(), QStringLiteral("error"));
+    QCOMPARE(controller.state(), State::Error);
     QVERIFY(controller.needsUnlock());
+    QVERIFY(controller.canUnlock());
+    QVERIFY(!controller.canRetry());
     QVERIFY(!controller.errorText().isEmpty());
     controller.unlockAndRetry(QStringLiteral("correct"));
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 3, TIMEOUT);
-    QCOMPARE(controller.state(), QStringLiteral("complete"));
+    QCOMPARE(controller.state(), State::Complete);
     QVERIFY(!controller.needsUnlock());
+    QVERIFY(!controller.canUnlock());
     QVERIFY(!controller.incomplete());
     QVERIFY(controller.errorText().isEmpty());
+    controller.shutdown();
+    QTRY_VERIFY_WITH_TIMEOUT(controller.isDrained(), TIMEOUT);
+}
+
+void WalletHistoryRecoveryControllerTests::pushesProgressWithGranularSignalsAndCounters()
+{
+    auto gate = std::make_shared<Gate>();
+    const auto release = qScopeGuard([gate] { gate->release.release(); });
+    auto step2_ready = std::make_shared<QSemaphore>();
+    auto step2_go = std::make_shared<QSemaphore>();
+    const auto release_step2 = qScopeGuard([step2_go] { step2_go->release(); });
+
+    WalletHistoryRecoveryController controller{[gate, step2_ready, step2_go](const std::shared_ptr<Control>& control, std::optional<SecureString>) {
+        Progress p;
+        p.phase = Phase::Scanning;
+        p.current = 250;
+        p.total = 1000;
+        p.scanned_blocks = 250;
+        p.total_blocks = 1000;
+        control->update(p);
+        gate->entered.release();
+        gate->release.acquire();
+
+        p.current = 750;
+        p.scanned_blocks = 750;
+        p.matched_blocks = 4;
+        p.downloaded_blocks = 2;
+        p.rescanned_blocks = 1;
+        control->update(p);
+        step2_ready->release();
+        step2_go->acquire();
+        return Result{Outcome::Complete, {}};
+    }};
+
+    QSignalSpy state_spy{&controller, &WalletHistoryRecoveryController::stateChanged};
+    QSignalSpy incomplete_spy{&controller, &WalletHistoryRecoveryController::incompleteChanged};
+    QSignalSpy actions_spy{&controller, &WalletHistoryRecoveryController::actionsChanged};
+    QSignalSpy progress_spy{&controller, &WalletHistoryRecoveryController::progressChanged};
+    QSignalSpy finished_spy{&controller, &WalletHistoryRecoveryController::finished};
+
+    controller.start();
+    QTRY_VERIFY_WITH_TIMEOUT(gate->entered.available() > 0, TIMEOUT);
+    QTRY_COMPARE_WITH_TIMEOUT(controller.scannedBlocks(), 250, TIMEOUT);
+    QCOMPARE(controller.state(), State::Scanning);
+    QCOMPARE(controller.totalBlocks(), 1000);
+    QCOMPARE(controller.progress(), 0.25);
+
+    const int state_before = state_spy.count();
+    const int incomplete_before = incomplete_spy.count();
+    const int actions_before = actions_spy.count();
+    const int progress_before = progress_spy.count();
+
+    gate->release.release();
+    QTRY_VERIFY_WITH_TIMEOUT(step2_ready->available() > 0, TIMEOUT);
+    QTRY_COMPARE_WITH_TIMEOUT(controller.scannedBlocks(), 750, TIMEOUT);
+
+    // Pure progress update must emit progressChanged without churning state/incomplete/actions.
+    QVERIFY(progress_spy.count() > progress_before);
+    QCOMPARE(state_spy.count(), state_before);
+    QCOMPARE(incomplete_spy.count(), incomplete_before);
+    QCOMPARE(actions_spy.count(), actions_before);
+    QCOMPARE(controller.matchedBlocks(), 4);
+    QCOMPARE(controller.downloadedBlocks(), 2);
+    QCOMPARE(controller.rescannedBlocks(), 1);
+    QCOMPARE(controller.progress(), 0.75);
+
+    step2_go->release();
+    QTRY_COMPARE_WITH_TIMEOUT(finished_spy.count(), 1, TIMEOUT);
+    QCOMPARE(controller.state(), State::Complete);
     controller.shutdown();
     QTRY_VERIFY_WITH_TIMEOUT(controller.isDrained(), TIMEOUT);
 }

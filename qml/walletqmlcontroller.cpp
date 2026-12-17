@@ -391,11 +391,9 @@ void WalletQmlController::checkShutdownFinished()
 void WalletQmlController::registerWalletModel(WalletQmlModel* wallet_model)
 {
     auto* recovery = wallet_model->historyRecovery();
-    connect(recovery, &WalletHistoryRecoveryController::changed, this,
-            [this, wallet_model, recovery, previous = recovery->incomplete()]() mutable {
+    connect(recovery, &WalletHistoryRecoveryController::incompleteChanged, this,
+            [this, wallet_model, recovery]() {
         const bool incomplete = recovery->incomplete();
-        if (previous == incomplete) return;
-        previous = incomplete;
         Q_EMIT walletHistoryRecoveryChanged(wallet_model->name(), incomplete);
         if (!incomplete) publishWalletInfo(wallet_model);
     });

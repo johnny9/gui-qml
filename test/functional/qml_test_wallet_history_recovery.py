@@ -154,11 +154,12 @@ def prepare_history(harness, hardened=False):
     rpc_call(harness.gui_rpc_port, "setnetworkactive", [False])
     wait_until(lambda: not rpc_call(harness.gui_rpc_port, "getpeerinfo"), "peer disconnection")
     print(f"  Historical receive and no-change spend pruned through height {prune_height}")
-    return descriptor, received, spent, expected_fee, late_time
+    return descriptor, received, spent, expected_fee, late_time, receive_block, spend_block, mining_address
 
 
 def case_recovery(harness, hardened=False):
-    descriptor, received, spent, expected_fee, late_time = prepare_history(harness, hardened=hardened)
+    descriptor, received, spent, expected_fee, late_time, receive_block, spend_block, mining_address = prepare_history(
+        harness, hardened=hardened)
     create_blank_wallet(harness, private_keys=hardened)
     gui = harness.driver
     gui.wait_for_property("walletHistoryRecoveryBanner", "visible", True)
@@ -206,13 +207,27 @@ def case_recovery(harness, hardened=False):
     gui.save_screenshot(os.path.join(harness.tmpdir, "recovered-activity.png"))
     print("  Recovery restores both Activity transactions, fee, zero balance and no UTXOs")
 
+    # Roll over the fastprune blockfile so the fetched historical blocks are
+    # re-pruned on disk, then disconnect and restart offline. The persisted
+    # recovery checkpoint must catch up only the new tail blocks without
+    # refetching pruned history.
+    rpc_call(harness.source_rpc_port, "generatetoaddress", [600, mining_address])
+    sync_app(harness)
+    wait_for_filter_index(harness)
+    rpc_call(harness.gui_rpc_port, "setnetworkactive", [False])
+    wait_until(lambda: not rpc_call(harness.gui_rpc_port, "getpeerinfo"), "peer disconnection before checkpoint restart")
+    tip_height = rpc_call(harness.gui_rpc_port, "getblockcount")
+    rpc_call(harness.gui_rpc_port, "pruneblockchain", [tip_height])
+    for blockhash in (receive_block, spend_block):
+        assert_rpc_error(harness.gui_rpc_port, "getblock", "pruned data", [blockhash])
+
     harness.restart_gui(extra_args=RECOVERY_ARGS + [f"-mocktime={late_time}", "-keypool=2"])
     wait_for_rpc(harness.gui_rpc_port)
     gui = harness.driver
     gui.wait_for_property("walletBadge", "text", WALLET, timeout_ms=20000)
     wait_for_state(gui, "complete", timeout_ms=60000)
     check_recovered(harness, received, spent, expected_fee)
-    print("  Restart preserves history and automatic recovery does not duplicate entries")
+    print("  Offline restart resumes from checkpoint without refetching pruned blocks")
 
 
 def case_disabled(harness, extra_args):
@@ -289,7 +304,8 @@ def case_unload_waiting(harness):
     harness.driver.wait_for_property("walletHistoryRecoveryBanner", "visible", False)
     assert rpc_call(harness.gui_rpc_port, "getblockcount") == 1
     harness.driver.request_quit()
-    assert harness.gui_process.wait(timeout=20) == 0
+    _, stderr = harness.gui_process.communicate(timeout=20)
+    assert harness.gui_process.returncode == 0, stderr.decode("utf-8", errors="replace")
     print("  Wallet unload and application shutdown finish while recovery is waiting")
 
 
