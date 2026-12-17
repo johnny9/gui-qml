@@ -356,6 +356,46 @@ private Q_SLOTS:
         operation.reset();
         executor.stopAndJoin();
     }
+    void usedSavedRequestWithEditorInputGuardReportsUsedInsteadOfInactive()
+    {
+        ReceiveEditorCallbacks ports;
+        PaymentRequestEditorModel editor{17, 2, false, ports.editors()};
+        ports.drain();
+        RequestSharingModel context{17, ports.sharing(), editor.sharingInputGuard(), nullptr, editor.sharingInputEpoch()};
+        context.setActive(true);
+        ports.drain();
+        QVERIFY(context.canCopyUri());
+        QVERIFY(context.canCopyQr());
+        QCOMPARE(context.error(), requestshare::Error::None);
+
+        // Payment arrives: editor lowers its sharing input guard while the
+        // view remains open and sharing refreshes the used-address state.
+        ports.useSaved(17);
+        editor.refresh();
+        context.refresh();
+        ports.drain();
+
+        QVERIFY(!context.canCopyUri());
+        QVERIFY(!context.canCopyQr());
+        QVERIFY(context.image().isNull());
+        QCOMPARE(context.error(), requestshare::Error::Used);
+        QVERIFY(context.addressUsed());
+        QCOMPARE(context.disabledReason(), QStringLiteral("This receiving address has already been used."));
+
+        auto copy = std::unique_ptr<ShareOperation>{context.copyUri()};
+        ports.drain();
+        QCOMPARE(copy->error(), requestshare::Error::Used);
+        QVERIFY(!copy->result().performed);
+
+        auto* export_op = context.beginQrExport();
+        ports.drain();
+        QCOMPARE(export_op->errorCode(), RequestImageExportError::Source);
+        QCOMPARE(export_op->error(), QStringLiteral("This receiving address has already been used."));
+
+        editor.dispose();
+        context.close();
+        ports.drain();
+    }
 };
 BITCOINQML_REGISTER_QT_TEST(RequestSharingModelTests)
 #include <test_requestsharingmodel.moc>

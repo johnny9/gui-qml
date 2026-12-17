@@ -77,6 +77,7 @@ class RequestSharingModel final : public QObject
     Q_PROPERTY(bool canExportQr READ canExportQr NOTIFY changed)
     Q_PROPERTY(QString disabledReason READ disabledReason NOTIFY changed)
     Q_PROPERTY(SharingError::Code error READ error NOTIFY changed)
+    Q_PROPERTY(bool addressUsed READ addressUsed NOTIFY changed)
     Q_PROPERTY(QString paymentUri READ paymentUri NOTIFY changed)
     Q_PROPERTY(QImage image READ image NOTIFY changed)
     Q_PROPERTY(ShareOperation* lastOperation READ lastOperation NOTIFY changed)
@@ -96,6 +97,7 @@ public:
     bool canExportQr() const { return canCopyQr(); }
     QString disabledReason() const;
     SharingError::Code error() const;
+    bool addressUsed() const { return error() == requestshare::Error::Used; }
     QString paymentUri() const;
     QImage image() const;
     ShareOperation* lastOperation() const { return m_last; }

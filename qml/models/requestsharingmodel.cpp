@@ -100,9 +100,15 @@ struct ShareOperation::Work : std::enable_shared_from_this<Work> {
     void begin(Scope scope)
     {
         if (stopped()) return;
+        if (view->interest.load() != requestshare::View::Interest::Active || view->view_id.load() != view_id) {
+            fail(requestshare::Error::Inactive); return;
+        }
+        if (expected && expected->error != requestshare::Error::None) {
+            fail(expected->error); return;
+        }
         if (!view->active(view_id, input_revision)) { fail(requestshare::Error::Inactive); return; }
-        if (expected && (expected->error != requestshare::Error::None || !expected->current || !expected->current())) {
-            fail(expected->error == requestshare::Error::None ? requestshare::Error::Changed : expected->error); return;
+        if (expected && (!expected->current || !expected->current())) {
+            fail(requestshare::Error::Changed); return;
         }
         if (!services.read || !services.deliver || (kind == requestshare::Kind::Qr && !services.render)) { fail(requestshare::Error::Rejected); return; }
         const auto self = shared_from_this();
@@ -187,9 +193,10 @@ bool RequestSharingModel::active() const { return phase() == Active; }
 SharingError::Code RequestSharingModel::error() const
 {
     if (phase() == Closed) return requestshare::Error::Closed;
+    if (phase() != Active) return requestshare::Error::Inactive;
+    if (m_cache && m_cache->source.error != requestshare::Error::None) return m_cache->source.error;
     if (!m_view->active(m_view->view_id.load())) return requestshare::Error::Inactive;
     if (!m_cache) return requestshare::Error::Rejected;
-    if (m_cache->source.error != requestshare::Error::None) return m_cache->source.error;
     if (!Current(m_cache->source)) return requestshare::Error::Changed;
     return m_cache->qr_error;
 }

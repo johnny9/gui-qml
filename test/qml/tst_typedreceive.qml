@@ -293,6 +293,22 @@ TestCase {
         compare(field(view, "savedRequestQrImage").visible, true)
         compare(field(view, "savedRequestUnappliedEdits").visible, false)
     }
+    function test_used_saved_request_hides_blank_qr_and_reports_used_reason() {
+        const view = makeView(true)
+        view.control.settle()
+        compare(field(view, "savedRequestQrFrame").visible, true)
+        compare(field(view, "savedRequestCopyUriButton").enabled, true)
+
+        view.control.markSavedUsed()
+        view.control.settle()
+
+        tryCompare(view.card.sharing, "addressUsed", true)
+        compare(view.card.sharing.error, SharingError.Used)
+        compare(field(view, "savedRequestQrFrame").visible, false)
+        compare(field(view, "savedRequestCopyUriButton").enabled, false)
+        compare(field(view, "savedRequestSharingError").visible, true)
+        compare(field(view, "savedRequestSharingError").text, "This receiving address has already been used.")
+    }
     function test_paid_picked_address_offers_a_new_address_or_cancel() {
         const view = makeView(false)
         verify(view.control.receive.useAddress("bcrt1q-selected"))

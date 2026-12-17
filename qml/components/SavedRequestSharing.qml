@@ -27,7 +27,7 @@ ColumnLayout {
     Rectangle {
         id: qrFrame
         objectName: "savedRequestQrFrame"
-        visible: !root.publicEditsPending
+        visible: !root.publicEditsPending && (!root.sharing || !root.sharing.addressUsed)
         Layout.alignment: Qt.AlignHCenter
         Layout.preferredWidth: 240
         Layout.preferredHeight: 240

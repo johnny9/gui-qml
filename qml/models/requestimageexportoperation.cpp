@@ -106,9 +106,15 @@ struct RequestImageExportOperation::Work : std::enable_shared_from_this<Work> {
     void begin(Scope scope)
     {
         if (stopped()) return;
+        if (view->interest.load() != requestshare::View::Interest::Active || view->view_id.load() != view_id) {
+            finish(RequestImageExportError::Source, requestshare::Error::Inactive); return;
+        }
+        if (expected && expected->error != requestshare::Error::None) {
+            finish(RequestImageExportError::Source, expected->error); return;
+        }
         if (!view->active(view_id, input_revision)) { finish(RequestImageExportError::Source, requestshare::Error::Inactive); return; }
-        if (expected && (expected->error != requestshare::Error::None || !expected->current || !expected->current())) {
-            finish(RequestImageExportError::Source, expected->error == requestshare::Error::None ? requestshare::Error::Changed : expected->error); return;
+        if (expected && (!expected->current || !expected->current())) {
+            finish(RequestImageExportError::Source, requestshare::Error::Changed); return;
         }
         const auto self = shared_from_this();
         if (!services.read || !services.files || !services.files->inspect || !services.files->write || !services.render) { finish(RequestImageExportError::Rejected); return; }

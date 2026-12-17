@@ -1951,6 +1951,10 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(!wallet->receiveRequestRefreshPending(), 30'000);
         QTRY_VERIFY_WITH_TIMEOUT(detail->historicallyUsed(), 30'000);
         QTRY_VERIFY_WITH_TIMEOUT(!sharing->canCopyQr() && !sharing->canExportQr(), 30'000);
+        auto* sharing_error = qmltest::Find(m_app, "savedRequestSharingError"); QVERIFY(sharing_error);
+        QTRY_COMPARE_WITH_TIMEOUT(sharing_error->property("text").toString(), QStringLiteral("This receiving address has already been used."), 30'000);
+        auto* qr_frame = qobject_cast<QQuickItem*>(qmltest::Find(m_app, "savedRequestQrFrame")); QVERIFY(qr_frame);
+        QTRY_VERIFY_WITH_TIMEOUT(!qr_frame->isVisible(), 30'000);
         QTRY_COMPARE_WITH_TIMEOUT(status_text(), invalidate ? QStringLiteral("Awaiting payment") : QStringLiteral("Payment received"), 30'000);
         QCOMPARE(detail->requestId(), id); QCOMPARE(detail->address(), address);
         QVERIFY(qmltest::PropertyOf(m_app, "paymentRequestModal", "visible").toBool());
