@@ -2,8 +2,13 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <interfaces/handler.h>
+#include <interfaces/wallet.h>
+#include <node/context.h>
 #include <qml/backendexecutor.h>
 #include <qml/wallethistoryrecoverycontroller.h>
+#include <test/mocks/mocknode.h>
+#include <test/mocks/mockwallet.h>
 
 #include <QElapsedTimer>
 #include <QScopeGuard>
@@ -63,6 +68,9 @@ private Q_SLOTS:
     void failedWorkCanRetry();
     void unlockFailureKeepsPromptAndRetryClearsIt();
     void pushesProgressWithGranularSignalsAndCounters();
+#ifdef BITCOIN_WALLET_HAS_PRUNED_HISTORY_RECOVERY
+    void walletInterfaceAdapterForwardsProgressAndCancelToAbortRescan();
+#endif
 };
 
 void WalletHistoryRecoveryControllerTests::cleanup()
@@ -482,6 +490,112 @@ void WalletHistoryRecoveryControllerTests::pushesProgressWithGranularSignalsAndC
     controller.shutdown();
     QTRY_VERIFY_WITH_TIMEOUT(controller.isDrained(), TIMEOUT);
 }
+
+#ifdef BITCOIN_WALLET_HAS_HISTORY_RECOVERY_CONTROLLER
+void WalletHistoryRecoveryControllerTests::walletInterfaceAdapterForwardsProgressAndCancelToAbortRescan()
+{
+    class AdapterNode final : public MockNode {
+    public:
+        node::NodeContext node_context;
+        node::NodeContext* context() override { return &node_context; }
+    } node;
+
+    struct AdapterWallet final : public StubWallet {
+        interfaces::HistoryRecoveryState state{};
+        interfaces::HistoryRecoveryChangedFn callback;
+        int start_calls{0};
+        int cancel_calls{0};
+        int retry_calls{0};
+
+        void emitState(interfaces::HistoryRecoveryState next)
+        {
+            state = std::move(next);
+            if (callback) callback(state);
+        }
+
+        interfaces::HistoryRecoveryState getHistoryRecoveryState() override { return state; }
+
+        std::unique_ptr<interfaces::Handler> handleHistoryRecoveryChanged(interfaces::HistoryRecoveryChangedFn fn) override
+        {
+            callback = std::move(fn);
+            return interfaces::MakeCleanupHandler([this] { callback = {}; });
+        }
+
+        void startHistoryRecovery() override
+        {
+            ++start_calls;
+            emitState(interfaces::HistoryRecoveryState{
+                .phase = interfaces::HistoryRecoveryPhase::Downloading,
+                .current = 1,
+                .total = 4,
+                .scanned_blocks = 500,
+                .total_blocks = 500,
+                .matched_blocks = 4,
+                .downloaded_blocks = 1,
+                .rescanned_blocks = 1,
+                .started = true,
+                .active = true,
+                .incomplete = true,
+            });
+        }
+
+        void cancelHistoryRecovery() override
+        {
+            ++cancel_calls;
+            emitState(interfaces::HistoryRecoveryState{
+                .phase = interfaces::HistoryRecoveryPhase::Cancelled,
+                .started = true,
+                .active = false,
+                .incomplete = true,
+            });
+        }
+
+        void retryHistoryRecovery() override
+        {
+            ++retry_calls;
+            emitState(interfaces::HistoryRecoveryState{
+                .phase = interfaces::HistoryRecoveryPhase::Complete,
+                .current = 1,
+                .total = 1,
+                .scanned_blocks = 500,
+                .total_blocks = 500,
+                .matched_blocks = 4,
+                .downloaded_blocks = 4,
+                .rescanned_blocks = 4,
+                .started = true,
+                .active = false,
+                .incomplete = false,
+            });
+        }
+    };
+
+    auto wallet = std::make_shared<AdapterWallet>();
+    WalletHistoryRecoveryController controller{&node, wallet, QStringLiteral("poc-wallet")};
+    QSignalSpy finished_spy{&controller, &WalletHistoryRecoveryController::finished};
+
+    controller.start();
+    QCOMPARE(wallet->start_calls, 1);
+    QTRY_COMPARE_WITH_TIMEOUT(controller.state(), State::Downloading, TIMEOUT);
+    QCOMPARE(controller.scannedBlocks(), 500);
+    QCOMPARE(controller.matchedBlocks(), 4);
+    QCOMPARE(controller.downloadedBlocks(), 1);
+    QCOMPARE(controller.rescannedBlocks(), 1);
+
+    controller.cancel();
+    QCOMPARE(wallet->cancel_calls, 1);
+    QTRY_COMPARE_WITH_TIMEOUT(finished_spy.count(), 1, TIMEOUT);
+    QCOMPARE(controller.state(), State::Cancelled);
+    QVERIFY(!controller.active());
+
+    controller.retry();
+    QCOMPARE(wallet->retry_calls, 1);
+    QTRY_COMPARE_WITH_TIMEOUT(controller.state(), State::Complete, TIMEOUT);
+    QVERIFY(!controller.incomplete());
+
+    controller.shutdown();
+    QTRY_VERIFY_WITH_TIMEOUT(controller.isDrained(), TIMEOUT);
+}
+#endif
 
 #ifdef BITCOINQML_NO_TEST_MAIN
 #include <test/qt_test_registry.h>

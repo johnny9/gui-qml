@@ -569,6 +569,53 @@ public:
         return MakeNoopHandler();
     }
     std::unique_ptr<interfaces::Handler> handleCanGetAddressesChanged(CanGetAddressesChangedFn) override { return MakeNoopHandler(); }
+#ifdef BITCOIN_WALLET_HAS_HISTORY_RECOVERY_CONTROLLER
+    interfaces::HistoryRecoveryState history_recovery_state{};
+    interfaces::HistoryRecoveryChangedFn history_recovery_cb;
+    std::function<void(FakePasswordWallet&)> start_history_recovery_fn;
+    std::function<void(FakePasswordWallet&)> retry_history_recovery_fn;
+    std::function<void(FakePasswordWallet&)> cancel_history_recovery_fn;
+
+    void emitHistoryRecoveryState(interfaces::HistoryRecoveryState next)
+    {
+        history_recovery_state = std::move(next);
+        if (history_recovery_cb) history_recovery_cb(history_recovery_state);
+    }
+
+    interfaces::HistoryRecoveryState getHistoryRecoveryState() override { return history_recovery_state; }
+    std::unique_ptr<interfaces::Handler> handleHistoryRecoveryChanged(interfaces::HistoryRecoveryChangedFn fn) override
+    {
+        history_recovery_cb = std::move(fn);
+        return MakeNoopHandler();
+    }
+    void startHistoryRecovery() override
+    {
+        if (start_history_recovery_fn) {
+            start_history_recovery_fn(*this);
+        } else {
+            emitHistoryRecoveryState({.phase = interfaces::HistoryRecoveryPhase::Disabled, .started = true, .active = false, .incomplete = false});
+        }
+    }
+    void retryHistoryRecovery() override
+    {
+        if (retry_history_recovery_fn) retry_history_recovery_fn(*this);
+    }
+    void cancelHistoryRecovery() override
+    {
+        if (cancel_history_recovery_fn) {
+            cancel_history_recovery_fn(*this);
+        } else {
+            emitHistoryRecoveryState({.phase = interfaces::HistoryRecoveryPhase::Cancelled, .started = true, .active = false, .incomplete = true});
+        }
+    }
+#elif defined(BITCOIN_WALLET_HAS_PRUNED_HISTORY_RECOVERY)
+    std::function<interfaces::HistoryRecoveryResult(interfaces::HistoryRecoveryProgressFn)> recover_pruned_history_fn;
+    interfaces::HistoryRecoveryResult recoverPrunedHistory(interfaces::HistoryRecoveryProgressFn on_progress) override
+    {
+        if (recover_pruned_history_fn) return recover_pruned_history_fn(std::move(on_progress));
+        return StubWallet::recoverPrunedHistory(std::move(on_progress));
+    }
+#endif
 };
 
 WalletModelHarness<FakePasswordWallet> MakePasswordWalletModel(interfaces::Node* node = nullptr)
@@ -3303,6 +3350,41 @@ void WalletQmlModelTests::externalSignerApprovalSignsImportedPsbtOnlyOnce()
     } node;
     node.recovery_enabled = recovery_enabled;
     auto [wallet, model] = MakePasswordWalletModel(&node);
+#ifdef BITCOIN_WALLET_HAS_HISTORY_RECOVERY_CONTROLLER
+    wallet->start_history_recovery_fn = [recovery_enabled](FakePasswordWallet& w) {
+        if (recovery_enabled) {
+            w.emitHistoryRecoveryState({
+                .phase = interfaces::HistoryRecoveryPhase::WaitingForNode,
+                .started = true,
+                .active = false,
+                .incomplete = true,
+            });
+        } else {
+            w.emitHistoryRecoveryState({
+                .phase = interfaces::HistoryRecoveryPhase::Disabled,
+                .started = true,
+                .active = false,
+                .incomplete = false,
+            });
+        }
+    };
+#elif defined(BITCOIN_WALLET_HAS_PRUNED_HISTORY_RECOVERY)
+    wallet->recover_pruned_history_fn = [recovery_enabled](interfaces::HistoryRecoveryProgressFn on_progress) {
+        if (recovery_enabled) {
+            if (on_progress) {
+                on_progress(interfaces::HistoryRecoveryProgress{
+                    .phase = interfaces::HistoryRecoveryPhase::WaitingForNode,
+                    .detail = "Waiting for the node to finish synchronizing.",
+                });
+            }
+            return interfaces::HistoryRecoveryResult{.outcome = interfaces::HistoryRecoveryOutcome::Retry};
+        }
+        if (on_progress) {
+            on_progress(interfaces::HistoryRecoveryProgress{.phase = interfaces::HistoryRecoveryPhase::Disabled});
+        }
+        return interfaces::HistoryRecoveryResult{.outcome = interfaces::HistoryRecoveryOutcome::Disabled};
+    };
+#endif
     model->historyRecovery()->start();
     QTRY_COMPARE(model->historyRecovery()->state(),
                  recovery_enabled ? WalletHistoryRecoveryController::State::WaitingForNode

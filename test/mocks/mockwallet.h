@@ -90,6 +90,21 @@ public:
     std::unique_ptr<interfaces::Handler> handleTransactionChanged(TransactionChangedFn) override { return {}; }
     std::unique_ptr<interfaces::Handler> handleCanGetAddressesChanged(CanGetAddressesChangedFn) override { return {}; }
     util::Result<std::string> exportWatchOnlyWallet(const fs::path&) override { return util::Error{Untranslated("not implemented")}; }
+#ifdef BITCOIN_WALLET_HAS_HISTORY_RECOVERY_CONTROLLER
+    interfaces::HistoryRecoveryState getHistoryRecoveryState() override { return {}; }
+    std::unique_ptr<interfaces::Handler> handleHistoryRecoveryChanged(interfaces::HistoryRecoveryChangedFn) override { return {}; }
+    void startHistoryRecovery() override {}
+    void retryHistoryRecovery() override {}
+    void cancelHistoryRecovery() override {}
+#elif defined(BITCOIN_WALLET_HAS_PRUNED_HISTORY_RECOVERY)
+    interfaces::HistoryRecoveryResult recoverPrunedHistory(interfaces::HistoryRecoveryProgressFn on_progress) override
+    {
+        if (on_progress) {
+            on_progress(interfaces::HistoryRecoveryProgress{.phase = interfaces::HistoryRecoveryPhase::Disabled});
+        }
+        return interfaces::HistoryRecoveryResult{.outcome = interfaces::HistoryRecoveryOutcome::Disabled};
+    }
+#endif
 };
 
 /**
