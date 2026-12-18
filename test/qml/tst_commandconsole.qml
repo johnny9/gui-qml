@@ -7,6 +7,7 @@ import QtQuick.Window 2.15
 import QtTest 1.2
 import org.bitcoincore.qt 1.0
 import "../../qml/pages/node" as NodePages
+import "../../qml/pages/settings" as SettingsPages
 
 // Console output entry actions (#933): Run again respects the console's
 // target, and a hover never survives rows shifting under it.
@@ -27,6 +28,11 @@ TestCase {
     Component {
         id: consoleComponent
         NodePages.CommandConsole { width: 760; height: 560; tabActive: true }
+    }
+
+    Component {
+        id: settingsConsoleComponent
+        SettingsPages.SettingsRpcConsoleView { width: 475; height: 569 }
     }
 
     readonly property var output: ApplicationModels.rpcConsoleModel.outputModel
@@ -142,5 +148,20 @@ TestCase {
         verify(!c.console.canRunAgain(trimmed))
         verify(!c.console.runAgain(trimmed))
         compare(ApplicationModels.rpcConsoleModel.commandCount, before + 1)
+    }
+
+    function test_minimum_window_keeps_warning_banner_unclipped_when_input_focuses() {
+        const page = createTemporaryObject(settingsConsoleComponent, testWindow.contentItem)
+        verify(page !== null)
+        verify(waitForRendering(page))
+        const banner = findChild(page, "rpcConsoleWarningBanner")
+        const input = findChild(page, "consoleInput")
+        verify(banner !== null)
+        verify(input !== null)
+        input.forceActiveFocus()
+        page.ensureFocusedItemVisible()
+        compare(page.scrollArea.contentY, 0)
+        const bannerTop = banner.mapToItem(page.scrollView, 0, 0).y
+        verify(bannerTop >= 0)
     }
 }

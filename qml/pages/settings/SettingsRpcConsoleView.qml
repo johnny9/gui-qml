@@ -176,7 +176,7 @@ SettingsPage {
         id: rpcConsole
         objectName: "rpcConsole"
         Layout.fillWidth: true
-        Layout.preferredHeight: Math.max(360, root.height - 342)
+        Layout.preferredHeight: Math.max(180, root.height - 356)
             + (warningBanner.visible
                ? 0
                : warningBanner.implicitHeight + root.contentSpacing)
