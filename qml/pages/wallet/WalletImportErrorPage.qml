@@ -53,9 +53,13 @@ OnboardingView {
         ListView {
             id: errorDetails
             objectName: "importWalletErrorHelpText"
+            readonly property bool duplicatesDescription: count <= 1
+                && root.operation !== null
+                && root.operation.errorDescription.length > 0
+                && root.operation.errorDescription === root.operation.error.message
             Layout.fillWidth: true
-            Layout.preferredHeight: count > 0 ? Math.min(240, Math.max(48, contentHeight)) : 0
-            visible: count > 0
+            visible: count > 0 && !duplicatesDescription
+            Layout.preferredHeight: visible ? Math.min(240, Math.max(48, contentHeight)) : 0
             clip: true
             reuseItems: true
             cacheBuffer: 0

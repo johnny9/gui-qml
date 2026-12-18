@@ -69,7 +69,7 @@ Item {
         if (root.operation.kind === WalletLifecycleOperation.Restore) {
             if (root.operation.phase === WalletLifecycleOperation.Succeeded) root.push(importSuccess, { "operation": root.operation }, StackView.Immediate)
             else if (root.operation.phase === WalletLifecycleOperation.Failed || root.operation.phase === WalletLifecycleOperation.Rejected) {
-                if (!root.currentItem || root.currentItem.objectName !== "walletImportErrorPage") root.push(importError, { "operation": root.operation }, StackView.Immediate)
+                if (!root.currentItem || root.currentItem.objectName !== "walletImportErrorPage") root.push(importError, { "operation": root.operation, "modalView": root.modalView }, StackView.Immediate)
             }
             return
         }
