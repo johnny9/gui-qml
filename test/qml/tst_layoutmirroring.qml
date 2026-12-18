@@ -409,6 +409,14 @@ TestCase {
         compare(english.dayNameFormat, Locale.ShortFormat)
     }
 
+    Component {
+        id: receiveEditorFieldsComponent
+        ReceiveEditorFields {
+            width: 480
+            editor: null
+        }
+    }
+
     function test_transactionFlowStaysLeftToRight() {
         const flow = create(flowComponent, rtlHost)
         const input = findChild(flow, "transactionFlowInput_0")
@@ -416,5 +424,13 @@ TestCase {
         verify(input !== null && output !== null)
         compare(input.LayoutMirroring.enabled, false)
         verify(flow.mapFromItem(input, 0, 0).x < flow.mapFromItem(output, 0, 0).x)
+    }
+
+    function test_receiveEditorAddressStaysLeftToRight() {
+        const fields = create(receiveEditorFieldsComponent, rtlHost)
+        const address = findChild(fields, "receiveEditorAddressText")
+        verify(address !== null)
+        compare(address.LayoutMirroring.enabled, false)
+        compare(address.effectiveHorizontalAlignment, Text.AlignLeft)
     }
 }

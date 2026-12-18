@@ -41,6 +41,7 @@ ColumnLayout {
             bodyItem: CoreText {
                 objectName: "receiveEditorAddressText"
                 Layout.fillWidth: true
+                LayoutMirroring.enabled: false
                 text: root.editor ? root.editor.address : ""
                 textStyle: Theme.text.monoCaption
                 color: Theme.color.neutral9
