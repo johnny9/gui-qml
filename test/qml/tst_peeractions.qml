@@ -73,6 +73,7 @@ TestCase {
         tryCompare(testWindow, "active", true)
         testPeerDetailsModel.type = "Outbound Full Relay"
         testPeerDetailsModel.bytesSent = "1.0 MiB"
+        testPeerDetailsModel.syncedHeaders = "200"
         nodeModel.resetPeerActionTestState()
         networkStatusModel.setNetworkOfflineForTest(false)
         peerTableModel.resetTestState()
@@ -329,8 +330,11 @@ TestCase {
         compare(addresses.visible, true)
         compare(page.informationRows[4].label, "Session ID")
         compare(page.informationRows[4].value, testPeerDetailsModel.sessionId)
-        compare(page.blockRelayRows[3].label, "High bandwidth")
-        compare(page.blockRelayRows[3].value, "Yes")
+        compare(page.blockRelayRows.length, 3)
+        compare(page.blockRelayRows[0].label, "Synced headers")
+        compare(page.blockRelayRows[1].label, "Synced blocks")
+        compare(page.blockRelayRows[2].label, "High bandwidth")
+        compare(page.blockRelayRows[2].value, "Yes")
         compare(page.addressRelayRows[0].label, "Address relay")
         compare(page.addressRelayRows[0].value, "No")
         compare(page.addressRelayRows.length, 1)
@@ -434,6 +438,7 @@ TestCase {
         verify(page !== null)
         compare(page.informationRows[5].value, "Default")
         compare(page.informationRows[10].value, "—")
+        testPeerDetailsModel.syncedHeaders = ""
         compare(page.blockRelayRows[0].value, "—")
         compare(page.trafficRows[6].value, "—")
         compare(page.trafficRows[5].value, testPeerDetailsModel.pingTime)

@@ -36,7 +36,6 @@ struct PeerSnapshot {
     bool highBandwidth {false};
     QString addressesProcessed;
     QString addressesRateLimited;
-    QString startingHeight;
     QString syncedHeaders;
     QString syncedBlocks;
     QString direction;

@@ -458,7 +458,6 @@ void PeerListModelTests::mapsRoleData()
     QCOMPARE(details.sessionId(), QString{"043604a60a54b3f5"});
     QVERIFY(details.mappedAS().isEmpty());
     QVERIFY(details.permission().isEmpty());
-    QVERIFY(details.startingHeight().isEmpty());
     QVERIFY(details.highBandwidth());
     QVERIFY(details.addressRelay());
     QCOMPARE(details.addressesProcessed(), QString{"1076"});

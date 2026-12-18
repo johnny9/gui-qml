@@ -237,7 +237,6 @@ class MockPeerDetailsModel : public PeerActionsInterface
     Q_PROPERTY(QString addressesProcessed MEMBER m_addresses_processed NOTIFY dataChanged)
     Q_PROPERTY(QString addressesRateLimited MEMBER m_addresses_rate_limited NOTIFY dataChanged)
     Q_PROPERTY(QString mappedAS MEMBER m_mapped_as NOTIFY dataChanged)
-    Q_PROPERTY(QString startingHeight MEMBER m_starting_height NOTIFY dataChanged)
     Q_PROPERTY(QString syncedHeaders MEMBER m_synced_headers NOTIFY dataChanged)
     Q_PROPERTY(QString syncedBlocks MEMBER m_synced_blocks NOTIFY dataChanged)
     Q_PROPERTY(QString direction MEMBER m_direction NOTIFY dataChanged)
@@ -280,7 +279,6 @@ public:
     QString m_addresses_processed{QStringLiteral("1076")};
     QString m_addresses_rate_limited{QStringLiteral("0")};
     QString m_mapped_as{};
-    QString m_starting_height{};
     QString m_synced_headers{QStringLiteral("200")};
     QString m_synced_blocks{QStringLiteral("150")};
     QString m_direction{QStringLiteral("Inbound")};

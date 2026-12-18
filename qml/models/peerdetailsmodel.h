@@ -38,7 +38,6 @@ class PeerDetailsModel : public PeerActionsInterface, public PeerDetailsObserver
     Q_PROPERTY(bool highBandwidth READ highBandwidth NOTIFY dataChanged)
     Q_PROPERTY(QString addressesProcessed READ addressesProcessed NOTIFY dataChanged)
     Q_PROPERTY(QString addressesRateLimited READ addressesRateLimited NOTIFY dataChanged)
-    Q_PROPERTY(QString startingHeight READ startingHeight NOTIFY dataChanged)
     Q_PROPERTY(QString syncedHeaders READ syncedHeaders NOTIFY dataChanged)
     Q_PROPERTY(QString syncedBlocks READ syncedBlocks NOTIFY dataChanged)
     Q_PROPERTY(QString direction READ direction NOTIFY dataChanged)
@@ -81,7 +80,6 @@ public:
     bool highBandwidth() const { return m_cache.highBandwidth; }
     QString addressesProcessed() const { return m_cache.addressesProcessed; }
     QString addressesRateLimited() const { return m_cache.addressesRateLimited; }
-    QString startingHeight() const { return m_cache.startingHeight; }
     QString syncedHeaders() const { return m_cache.syncedHeaders; }
     QString syncedBlocks() const { return m_cache.syncedBlocks; }
     QString direction() const { return m_cache.direction; }

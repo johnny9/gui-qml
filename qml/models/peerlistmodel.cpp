@@ -32,7 +32,6 @@ PeerSnapshot Present(const CNodeCombinedStats& stats, NodeClock::time_point now)
     result.highBandwidth = [&]() -> bool { return stats.nodeStats.m_bip152_highbandwidth_to || stats.nodeStats.m_bip152_highbandwidth_from; }();
     result.addressesProcessed = [&]() -> QString { return QString::number(stats.nodeStateStats.m_addr_processed); }();
     result.addressesRateLimited = [&]() -> QString { return QString::number(stats.nodeStateStats.m_addr_rate_limited); }();
-    result.startingHeight = [&]() -> QString { return {}; }();
     result.syncedHeaders = [&]() -> QString { return QString::number(stats.nodeStateStats.nSyncHeight); }();
     result.syncedBlocks = [&]() -> QString { return QString::number(stats.nodeStateStats.nCommonHeight); }();
     result.direction = [&]() -> QString { return QString::fromStdString(stats.nodeStats.fInbound ? "Inbound" : "Outbound"); }();
