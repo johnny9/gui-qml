@@ -100,30 +100,34 @@ TabBar {
         interactive: false
     }
 
+    // Keying the Repeater by option count keeps delegates alive when model
+    // labels re-evaluate (e.g. runtime language switches), preventing TabBar
+    // from clearing and resetting currentIndex to 0.
     Repeater {
         id: segments
-        model: root.model
+        model: root.model ? root.model.length : 0
 
         Segment {
             required property int index
-            required property var modelData
+            readonly property var optionData: root.model && index >= 0 && index < root.model.length
+                ? root.model[index] : null
 
-            objectName: typeof modelData === "object" && modelData !== null && modelData.objectName !== undefined
-                ? modelData.objectName
+            objectName: typeof optionData === "object" && optionData !== null && optionData.objectName !== undefined
+                ? optionData.objectName
                 : (root.objectName.length > 0 ? root.objectName + "Option_" + index : "")
             width: index < root.segmentWidths.length ? root.segmentWidths[index] : 0
             height: root.availableHeight
             autoExclusive: true
             checked: index === root.currentIndex
             // An option can be {text, enabled: false}, such as a format a wallet can't offer.
-            enabled: typeof modelData !== "object" || modelData === null || modelData.enabled !== false
-            text: root.optionText(modelData)
+            enabled: typeof optionData !== "object" || optionData === null || optionData.enabled !== false
+            text: root.optionText(optionData)
             Accessible.role: Accessible.PageTab
             Keys.onLeftPressed: root.moveSelection(index + (root.mirrored ? 1 : -1))
             Keys.onRightPressed: root.moveSelection(index + (root.mirrored ? -1 : 1))
 
             onClicked: {
-                root.selected(index, modelData)
+                root.selected(index, optionData)
             }
         }
     }

@@ -148,6 +148,27 @@ TestCase {
     }
 
     Component {
+        id: boundSegmentedPickerComponent
+
+        Item {
+            id: pickerHolder
+            property int boundIndex: 1
+            property var labels: ["Light", "Dark"]
+            property alias picker: pickerItem
+            width: 260
+            height: pickerItem.implicitHeight
+
+            SegmentedPicker {
+                id: pickerItem
+                objectName: "boundSegments"
+                width: parent.width
+                model: pickerHolder.labels
+                currentIndex: pickerHolder.boundIndex
+            }
+        }
+    }
+
+    Component {
         id: optionButtonComponent
 
         OptionButton {
@@ -558,6 +579,29 @@ TestCase {
         // An unselected picker must not assign undefined (and warn).
         picker.currentIndex = -1
         compare(picker.currentText, "")
+    }
+
+    function test_segmentedPickerPreservesBoundSelectionOnModelRefresh() {
+        const container = createTemporaryObject(boundSegmentedPickerComponent, host)
+        verify(container !== null)
+        const picker = container.picker
+        tryCompare(picker, "count", 2)
+        compare(picker.currentIndex, 1)
+        compare(picker.itemAt(1).checked, true)
+        compare(picker.itemAt(1).text, "Dark")
+
+        // Replacing model with translated labels must not reset currentIndex or break its binding.
+        container.labels = ["فاتح", "داكن"]
+        compare(picker.currentIndex, 1)
+        compare(picker.itemAt(0).checked, false)
+        compare(picker.itemAt(1).checked, true)
+        compare(picker.itemAt(0).text, "فاتح")
+        compare(picker.itemAt(1).text, "داكن")
+        compare(picker.currentText, "داكن")
+
+        container.boundIndex = 0
+        compare(picker.currentIndex, 0)
+        compare(picker.itemAt(0).checked, true)
     }
 
     function test_switchRowFlipsOnceFromRowOrSwitch() {
