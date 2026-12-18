@@ -13,8 +13,8 @@ TestCase {
     name: "SettingsHeader"
     when: windowShown
     visible: true
-    width: 400
-    height: 80
+    width: 600
+    height: 560
 
     // The header starts inside an invisible container, then the container is
     // revealed. This mirrors the real failure: SettingsHeader is built as a
@@ -94,5 +94,51 @@ TestCase {
         tryCompare(icon, "width", 24)
         tryCompare(icon, "height", 24)
         Theme.paletteId = originalPaletteId
+    }
+
+    Component {
+        id: onboardingPopupComponent
+        OnboardingSettingsPopup {
+            initialPage: Component {
+                SettingsPage {
+                    title: "Storage"
+                    showBackButton: false
+                }
+            }
+        }
+    }
+
+    Component {
+        id: childSettingsPageComponent
+        SettingsPage {
+            title: "Proxy settings"
+            showBackButton: true
+        }
+    }
+
+    function test_onboardingSettingsPopupAlignsCloseButtonWithHeader() {
+        const popup = createTemporaryObject(onboardingPopupComponent, testCase)
+        verify(popup !== null)
+        popup.open()
+        tryCompare(popup, "opened", true)
+        verify(waitForRendering(popup.contentItem))
+
+        const closeButton = findChild(popup.contentItem, "onboardingSettingsCloseButton")
+        verify(closeButton !== null)
+        const header = popup.currentSettingsPage.pageHeader
+        verify(header !== null)
+
+        const closeCenter = closeButton.mapToItem(popup.contentItem, 0, closeButton.height / 2).y
+        const headerCenter = header.mapToItem(popup.contentItem, 0, header.height / 2).y
+        verify(Math.abs(closeCenter - headerCenter) <= 1)
+
+        popup.pageStack.push(childSettingsPageComponent)
+        tryVerify(function() { return popup.currentSettingsPage.title === "Proxy settings" })
+        verify(waitForRendering(popup.contentItem))
+        const childHeader = popup.currentSettingsPage.pageHeader
+        const childCloseCenter = closeButton.mapToItem(popup.contentItem, 0, closeButton.height / 2).y
+        const childHeaderCenter = childHeader.mapToItem(popup.contentItem, 0, childHeader.height / 2).y
+        verify(Math.abs(childCloseCenter - childHeaderCenter) <= 1)
+        popup.close()
     }
 }
