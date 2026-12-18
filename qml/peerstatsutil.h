@@ -23,6 +23,7 @@ QString FormatServicesStr(quint64 mask);
 QString FormatPingTime(NodeClock::duration ping_time);
 QString FormatTimeOffset(int64_t time_offset);
 QString FormatBytes(uint64_t bytes);
+QString FormatHighBandwidth(bool to, bool from);
 
 } // namespace PeerStatsUtil
 

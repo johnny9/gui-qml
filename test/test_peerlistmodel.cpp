@@ -67,6 +67,8 @@ class PeerListModelTests : public QObject
 
 private Q_SLOTS:
     void mapsRoleData();
+    void highBandwidthDirectionFormatsAllStates_data();
+    void highBandwidthDirectionFormatsAllStates();
     void refreshUpdatesRows();
     void refreshHandlesGetNodesStatsFailure();
     void startStopAutoRefresh();
@@ -458,7 +460,7 @@ void PeerListModelTests::mapsRoleData()
     QCOMPARE(details.sessionId(), QString{"043604a60a54b3f5"});
     QVERIFY(details.mappedAS().isEmpty());
     QVERIFY(details.permission().isEmpty());
-    QVERIFY(details.highBandwidth());
+    QCOMPARE(details.highBandwidth(), QStringLiteral("To"));
     QVERIFY(details.addressRelay());
     QCOMPARE(details.addressesProcessed(), QString{"1076"});
     QCOMPARE(details.addressesRateLimited(), QString{"3"});
@@ -467,6 +469,41 @@ void PeerListModelTests::mapsRoleData()
     QVERIFY(model.flags(index).testFlag(Qt::ItemIsSelectable));
     QVERIFY(model.flags(index).testFlag(Qt::ItemIsEnabled));
     QCOMPARE(node.calls.getNodesStats.load(), 1);
+}
+
+void PeerListModelTests::highBandwidthDirectionFormatsAllStates_data()
+{
+    QTest::addColumn<bool>("to");
+    QTest::addColumn<bool>("from");
+    QTest::addColumn<QString>("expected");
+    QTest::newRow("none") << false << false << QStringLiteral("No");
+    QTest::newRow("to") << true << false << QStringLiteral("To");
+    QTest::newRow("from") << false << true << QStringLiteral("From");
+    QTest::newRow("to-and-from") << true << true << QStringLiteral("To/From");
+}
+
+void PeerListModelTests::highBandwidthDirectionFormatsAllStates()
+{
+    QFETCH(bool, to);
+    QFETCH(bool, from);
+    QFETCH(QString, expected);
+
+    auto stats{MakeStats({MakeNodeStats(11, "127.0.0.1:8333", false, ConnectionType::OUTBOUND_FULL_RELAY, NET_IPV4)})};
+    std::get<0>(stats[0]).m_bip152_highbandwidth_to = to;
+    std::get<0>(stats[0]).m_bip152_highbandwidth_from = from;
+    MockNode node;
+    node.get_nodes_stats_fn = [&](interfaces::Node::NodesStats& result) {
+        result = stats;
+        return true;
+    };
+
+    TestPeerListModel model{node, nullptr};
+    QTRY_COMPARE(model.rowCount(), 1);
+    const auto stats_ptr = model.data(model.index(0, 0), PeerListModel::StatsRole).value<PeerStatsHandle>();
+    QVERIFY(stats_ptr != nullptr);
+
+    PeerDetailsModel details{stats_ptr, &model};
+    QCOMPARE(details.highBandwidth(), expected);
 }
 
 void PeerListModelTests::refreshUpdatesRows()

@@ -35,7 +35,7 @@ class PeerDetailsModel : public PeerActionsInterface, public PeerDetailsObserver
     Q_PROPERTY(QString services READ services NOTIFY dataChanged)
     Q_PROPERTY(bool transactionRelay READ transactionRelay NOTIFY dataChanged)
     Q_PROPERTY(bool addressRelay READ addressRelay NOTIFY dataChanged)
-    Q_PROPERTY(bool highBandwidth READ highBandwidth NOTIFY dataChanged)
+    Q_PROPERTY(QString highBandwidth READ highBandwidth NOTIFY dataChanged)
     Q_PROPERTY(QString addressesProcessed READ addressesProcessed NOTIFY dataChanged)
     Q_PROPERTY(QString addressesRateLimited READ addressesRateLimited NOTIFY dataChanged)
     Q_PROPERTY(QString syncedHeaders READ syncedHeaders NOTIFY dataChanged)
@@ -77,7 +77,7 @@ public:
     QString services() const { return m_cache.services; }
     bool transactionRelay() const { return m_cache.transactionRelay; }
     bool addressRelay() const { return m_cache.addressRelay; }
-    bool highBandwidth() const { return m_cache.highBandwidth; }
+    QString highBandwidth() const { return m_cache.highBandwidth; }
     QString addressesProcessed() const { return m_cache.addressesProcessed; }
     QString addressesRateLimited() const { return m_cache.addressesRateLimited; }
     QString syncedHeaders() const { return m_cache.syncedHeaders; }

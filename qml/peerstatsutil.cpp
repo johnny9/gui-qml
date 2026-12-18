@@ -115,4 +115,13 @@ QString FormatBytes(uint64_t bytes)
     return QObject::tr("%1 GB").arg(bytes / 1'000'000'000);
 }
 
+QString FormatHighBandwidth(bool to, bool from)
+{
+    QString value;
+    if (to) value = QObject::tr("To");
+    if (from) value += (value.isEmpty() ? QObject::tr("From") : QLatin1Char('/') + QObject::tr("From"));
+    if (value.isEmpty()) value = QObject::tr("No");
+    return value;
+}
+
 } // namespace PeerStatsUtil

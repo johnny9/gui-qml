@@ -74,6 +74,7 @@ TestCase {
         testPeerDetailsModel.type = "Outbound Full Relay"
         testPeerDetailsModel.bytesSent = "1.0 MiB"
         testPeerDetailsModel.syncedHeaders = "200"
+        testPeerDetailsModel.highBandwidth = "To"
         nodeModel.resetPeerActionTestState()
         networkStatusModel.setNetworkOfflineForTest(false)
         peerTableModel.resetTestState()
@@ -334,7 +335,13 @@ TestCase {
         compare(page.blockRelayRows[0].label, "Synced headers")
         compare(page.blockRelayRows[1].label, "Synced blocks")
         compare(page.blockRelayRows[2].label, "High bandwidth")
-        compare(page.blockRelayRows[2].value, "Yes")
+        compare(page.blockRelayRows[2].value, "To")
+        testPeerDetailsModel.highBandwidth = "From"
+        compare(page.blockRelayRows[2].value, "From")
+        testPeerDetailsModel.highBandwidth = "To/From"
+        compare(page.blockRelayRows[2].value, "To/From")
+        testPeerDetailsModel.highBandwidth = "No"
+        compare(page.blockRelayRows[2].value, "No")
         compare(page.addressRelayRows[0].label, "Address relay")
         compare(page.addressRelayRows[0].value, "No")
         compare(page.addressRelayRows.length, 1)

@@ -33,7 +33,7 @@ struct PeerSnapshot {
     QString services;
     bool transactionRelay {false};
     bool addressRelay {false};
-    bool highBandwidth {false};
+    QString highBandwidth;
     QString addressesProcessed;
     QString addressesRateLimited;
     QString syncedHeaders;

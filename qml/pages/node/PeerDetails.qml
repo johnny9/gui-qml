@@ -46,7 +46,7 @@ Page {
     readonly property var blockRelayRows: [
         { label: qsTr("Synced headers"), value: heightValue(details ? details.syncedHeaders : ""), mono: true },
         { label: qsTr("Synced blocks"), value: heightValue(details ? details.syncedBlocks : ""), mono: true },
-        { label: qsTr("High bandwidth"), value: yesNo(details && details.highBandwidth), mono: false }
+        { label: qsTr("High bandwidth"), value: available(details ? details.highBandwidth : ""), mono: false }
     ]
     readonly property var addressRelayRows: {
         const rows = [

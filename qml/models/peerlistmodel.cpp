@@ -29,7 +29,7 @@ PeerSnapshot Present(const CNodeCombinedStats& stats, NodeClock::time_point now)
     result.services = [&]() -> QString { return PeerStatsUtil::FormatServicesStr(stats.nodeStateStats.their_services); }();
     result.transactionRelay = [&]() -> bool { return stats.nodeStateStats.m_relay_txs; }();
     result.addressRelay = [&]() -> bool { return stats.nodeStateStats.m_addr_relay_enabled; }();
-    result.highBandwidth = [&]() -> bool { return stats.nodeStats.m_bip152_highbandwidth_to || stats.nodeStats.m_bip152_highbandwidth_from; }();
+    result.highBandwidth = PeerStatsUtil::FormatHighBandwidth(stats.nodeStats.m_bip152_highbandwidth_to, stats.nodeStats.m_bip152_highbandwidth_from);
     result.addressesProcessed = [&]() -> QString { return QString::number(stats.nodeStateStats.m_addr_processed); }();
     result.addressesRateLimited = [&]() -> QString { return QString::number(stats.nodeStateStats.m_addr_rate_limited); }();
     result.syncedHeaders = [&]() -> QString { return QString::number(stats.nodeStateStats.nSyncHeight); }();
