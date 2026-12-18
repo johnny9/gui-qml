@@ -1698,7 +1698,7 @@ def go_no_wallet_add(session):
 NO_WALLET = [
     Stop("payment-request", "no-wallet", "A payment request opened from outside", lambda s: s.gui.wait_for_property(
          "desktopPaymentRequestReview", "opened", True, timeout_ms=30000), ("desktopPaymentRequestReview",)),
-    Stop("shell", "no-wallet", "No wallet yet", go_discard_request, ("desktopWalletsPage",)),
+    Stop("shell", "no-wallet", "No wallet yet", go_discard_request, ("desktopWalletsPage",), sparse=True),
     Stop("wallet-settings", "no-wallet", "Wallet settings without a wallet", go_no_wallet_settings, ("walletSettingsEmptyHeading",)),
     Stop("add-wallet", "no-wallet", "Add the first wallet", go_no_wallet_add, ("walletCreationModal",),
          leave=closes("walletCreationModal")),
@@ -1713,7 +1713,7 @@ def build_node_only(session):
 
 
 NODE_ONLY = [
-    Stop("block-clock", "node-only", "The node without wallets", lambda s: s.gui.wait_for_page("nodeRunner"), ("nodeRunner",)),
+    Stop("block-clock", "node-only", "The node without wallets", lambda s: s.gui.wait_for_page("nodeRunner"), ("nodeRunner",), sparse=True),
     Stop("peers", "node-only", "Peers", lambda s: (s.gui.click("peersTabButton"), s.gui.wait_for_page("peers")), ("peers",),
          leave=lambda s: (s.gui.click("peersBackButton"), s.gui.wait_for_page("nodeRunner"))),
     Stop("settings", "node-only", "Settings without wallets", lambda s: (s.gui.click("nodeSettingsButton"),
@@ -1747,11 +1747,11 @@ def go_node_paused(session):
 
 
 NODE_STATES = [
-    Stop("finding-peers", "node-states", "Looking for peers, days behind", lambda s: s.gui.wait_for_page("nodeRunner"), ("blockClock",)),
+    Stop("finding-peers", "node-states", "Looking for peers, days behind", lambda s: s.gui.wait_for_page("nodeRunner"), ("blockClock",), sparse=True),
     Stop("finding-peers-details", "node-states", "Node information before syncing",
          lambda s: (s.gui.click("nodeInformationButton"), s.gui.wait_for_property("nodeInformationPopup", "opened", True)),
          ("nodeInformationPopup",), leave=closes("nodeInformationPopup")),
-    Stop("paused", "node-states", "Network paused", go_node_paused, ("blockClock",)),
+    Stop("paused", "node-states", "Network paused", go_node_paused, ("blockClock",), sparse=True),
     Stop("pruned-storage", "node-states", "Storage on a pruned node", lambda s: (s.gui.click("nodeSettingsButton"),
          s.gui.wait_for_page("settingsView", timeout_ms=10000), s.gui.click("settingsSidebar_storage"),
          s.gui.wait_for_page("storageSettingsPage")), ("storageSettingsPage",)),
