@@ -3312,4 +3312,33 @@ TestCase {
         tryCompare(fees, "selectionPending", false)
         testWalletModel.resetFeePolicyForTest()
     }
+
+    function test_review_resets_scroll_and_prevents_header_bleed() {
+        const review = createTemporaryObject(reviewComponent, testCase.Window.window.contentItem, { width: 900, height: 360 })
+        verify(review !== null)
+        verify(waitForRendering(review))
+
+        const header = findChild(review, "sendTransactionReviewHeader")
+        verify(header !== null)
+        verify(header.z >= 1)
+        verify(header.background !== null)
+        compare(header.background.color, Theme.color.background)
+
+        const recipientRows = findChild(review, "sendTransactionReviewRecipientRows")
+        verify(recipientRows !== null)
+        compare(recipientRows.reuseItems, false)
+
+        const scroll = findChild(review, "sendTransactionReviewScrollView")
+        verify(scroll !== null)
+        const flickable = scroll.contentItem
+        verify(flickable !== null)
+        verify(flickable.contentHeight > flickable.height)
+
+        flickable.contentY = 120
+        compare(flickable.contentY, 120)
+
+        review.visible = false
+        review.visible = true
+        compare(flickable.contentY, 0)
+    }
 }

@@ -66,11 +66,17 @@ Page {
         transactionSent(sendController.txid, sendController.submission, sendController.record)
     }
 
+    function resetScrollPosition() {
+        const flickable = scroll.contentItem as Flickable
+        if (flickable) flickable.contentY = 0
+    }
+
     onVisibleChanged: {
         if (!visible) {
             reviewEntryPopup.close()
             sending = false
         }
+        resetScrollPosition()
     }
 
     signal back()
@@ -95,7 +101,10 @@ Page {
         }
     }
 
-    onTransactionChanged: reviewEntryPopup.close()
+    onTransactionChanged: {
+        reviewEntryPopup.close()
+        resetScrollPosition()
+    }
     onDetailsContextValidChanged: if (!detailsContextValid) reviewEntryPopup.close()
 
     function commitSend() {
@@ -155,6 +164,9 @@ Page {
 
     header: NavigationBar2 {
         id: reviewHeader
+        objectName: "sendTransactionReviewHeader"
+        z: 1
+        background: Rectangle { color: Theme.color.background }
         implicitWidth: 0
         leftPadding: (root.width - root.reviewContentWidth) / 2
         rightPadding: leftPadding
@@ -216,6 +228,7 @@ Page {
 
     ScrollView {
         id: scroll
+        objectName: "sendTransactionReviewScrollView"
         anchors.fill: parent
         clip: true
         contentWidth: availableWidth
@@ -274,7 +287,6 @@ Page {
                     Layout.preferredHeight: Math.min(360, Math.max(72, contentHeight))
                     model: root.detailsReady ? root.flowDetails.recipientRows : null
                     cacheBuffer: 0
-                    reuseItems: true
                     clip: true
                     ScrollBar.vertical: ScrollBar {}
                     delegate: ColumnLayout {
