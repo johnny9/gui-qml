@@ -56,7 +56,9 @@ ApplicationWindow {
         ? appWindow.menuWalletController.creation.restoring : null
     footer: DesktopRequestsBar {
         desktopRequests: ApplicationModels.desktopRequestModel
-        visible: !appWindow.shutdownInProgress && desktopRequests !== null
+        suppressedByReview: paymentRequestReview.item !== null
+            && (paymentRequestReview.item as PaymentRequestReviewHost).showingReview
+        visible: !appWindow.shutdownInProgress && !suppressedByReview && desktopRequests !== null
             && (desktopRequests.pendingCount > 0 || desktopRequests.hasPendingRequest || desktopRequests.error.length > 0)
         enabled: appWindow.menuNavigationEnabled
         continuationAvailable: appWindow.desktopWalletMode && appWindow.menuNavigationEnabled

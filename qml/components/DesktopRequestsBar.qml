@@ -12,8 +12,10 @@ Pane {
     objectName: "desktopRequestsBar"
     property DesktopRequestModel desktopRequests: null
     property bool continuationAvailable: false
+    property bool suppressedByReview: false
     signal continueRequested()
-    visible: desktopRequests !== null && (desktopRequests.pendingCount > 0 || desktopRequests.hasPendingRequest || desktopRequests.error.length > 0)
+    visible: !suppressedByReview && desktopRequests !== null
+        && (desktopRequests.pendingCount > 0 || desktopRequests.hasPendingRequest || desktopRequests.error.length > 0)
     padding: Theme.space.l
     background: Rectangle {
         color: Theme.color.surface1

@@ -14,10 +14,12 @@ Item {
     property bool canApply: false
     property bool blocked: false
     property DesktopRequestModel desktopRequests: ApplicationModels.desktopRequestModel
+    readonly property bool showingReview: reviewPopup.visible
 
     signal applyRequested()
 
     PaymentRequestReviewPopup {
+        id: reviewPopup
         objectName: "desktopPaymentRequestReview"
         parent: Overlay.overlay
         dismissible: false

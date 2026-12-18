@@ -37,6 +37,11 @@ TestCase {
     }
 
     Component {
+        id: desktopRequestsBarComponent
+        DesktopRequestsBar {}
+    }
+
+    Component {
         id: spyComponent
         SignalSpy {}
     }
@@ -191,5 +196,41 @@ TestCase {
         mailbox.pendingRequest = valid
         tryCompare(popup, "opened", true)
         compare(findChild(popup, "paymentRequestReviewAddress").address, "bcrt1qreviewhost")
+    }
+
+    function test_desktop_requests_bar_hides_while_payment_review_is_shown() {
+        const mailbox = createTemporaryObject(desktopRequestsComponent, testCase)
+        verify(mailbox !== null)
+        const host = createTemporaryObject(reviewHostComponent, testCase, {
+            desktopRequests: mailbox,
+            canApply: false,
+            blocked: false
+        })
+        verify(host !== null)
+        const bar = createTemporaryObject(desktopRequestsBarComponent, testCase, {
+            desktopRequests: mailbox,
+            suppressedByReview: Qt.binding(function() { return host.showingReview })
+        })
+        verify(bar !== null)
+
+        // Inspecting a PSBT keeps the bar visible because the payment-request modal stays closed.
+        const psbt = BitcoinUri.captureImport(null, null, testCase)
+        verify(psbt.requestFile("file:///tmp/sample.psbt"))
+        tryCompare(psbt, "state", PaymentImportOperation.Inspecting)
+        mailbox.pendingRequest = psbt
+        compare(host.showingReview, false)
+        compare(bar.visible, true)
+
+        // Inspecting a valid payment request shows the modal and hides the duplicate bar.
+        const valid = BitcoinUri.requestImportText("bitcoin:bcrt1qreviewhidebar", null, null, testCase)
+        tryCompare(valid, "state", PaymentImportOperation.Inspecting)
+        mailbox.pendingRequest = valid
+        tryCompare(host, "showingReview", true)
+        compare(bar.visible, false)
+
+        // If the review modal is blocked by another overlay, the bar remains available.
+        host.blocked = true
+        tryCompare(host, "showingReview", false)
+        compare(bar.visible, true)
     }
 }
