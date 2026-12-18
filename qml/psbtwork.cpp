@@ -557,8 +557,13 @@ QVariantMap CollectReviewFlow(interfaces::Wallet& wallet, CTransactionRef transa
     for (size_t i = 0; i < transaction->vin.size(); ++i) {
         const auto& input = transaction->vin[i];
         preview.txin_is_mine.push_back(wallet.txinIsMine(input));
-        if (document && proof) {
+        if (document && proof && !proof->wallet_prepared) {
             prevouts.push_back(i < proof->prevouts.size() ? proof->prevouts[i] : std::nullopt);
+        } else if (document && proof && proof->wallet_prepared) {
+            preview.debit += wallet.getDebit(input);
+            const auto parent = wallet.getTx(input.prevout.hash);
+            if (parent && input.prevout.n < parent->vout.size()) prevouts.emplace_back(parent->vout[input.prevout.n]);
+            else prevouts.emplace_back(std::nullopt);
         } else {
             preview.debit += wallet.getDebit(input);
             const auto parent = wallet.getTx(input.prevout.hash);

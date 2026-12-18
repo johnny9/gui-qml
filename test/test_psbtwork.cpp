@@ -1420,7 +1420,7 @@ private Q_SLOTS:
         const auto flow = psbtwork::CollectReviewFlow(wallet, mode == 0 ? CTransactionRef{} : MakeTransactionRef(unsigned_tx),
             source, proof, mode == 1 ? QSet<QString>{address} : QSet<QString>{}, 0,
             mode == 8 ? QMap<QString,QString>{} : QMap<QString,QString>{{address,QStringLiteral("Reviewed recipient")}});
-        QCOMPARE(wallet.transaction_reads, mode == 2 || mode == 3 || mode == 4 || mode == 5 || mode == 10 || mode == 11 || mode == 12 ? 1 : 0);
+        QCOMPARE(wallet.transaction_reads, mode == 2 || mode == 3 || mode == 4 || mode == 5 || mode == 6 || mode == 10 || mode == 11 || mode == 12 ? 1 : 0);
         QCOMPARE(wallet.debit_reads, wallet.transaction_reads);
         for (const auto& txid : requested_parents) QCOMPARE(txid,parent->GetHash());
         if (mode == 0 || mode == 9) { QVERIFY(flow.isEmpty()); return; }
@@ -1471,6 +1471,54 @@ private Q_SLOTS:
         QCOMPARE(outputs.size(), 1);
         QCOMPARE(outputs.front().toMap().value(QStringLiteral("address")).toString(), address);
         QVERIFY(!outputs.front().toMap().value(QStringLiteral("isChange")).toBool());
+    }
+
+    void preparedFlowWithSignedPsbtResolvesWalletPrevoutsOnly()
+    {
+        const CTxDestination destination = DecodeDestination("1BoatSLRHtKNngkdXEeobR76b53LETtpyT");
+        const QString address = QString::fromStdString(EncodeDestination(destination));
+        CMutableTransaction previous;
+        previous.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+        previous.vout.emplace_back(2'000, GetScriptForDestination(destination));
+        const auto parent = MakeTransactionRef(previous);
+
+        auto document = Document();
+        document.inputs[0].prev_txid = parent->GetHash();
+        document.inputs[0].non_witness_utxo = nullptr;
+        document.inputs[0].witness_utxo = CTxOut{9'999, GetScriptForDestination(destination)};
+        document.outputs[0].script = GetScriptForDestination(destination);
+        const auto unsigned_tx = *document.GetUnsignedTx();
+        const auto source = std::make_shared<const PartiallySignedTransaction>(document);
+        const auto proof = std::make_shared<const psbtfee::Analysis>(psbtfee::Prepared(CTransaction{unsigned_tx}, FEE));
+
+        // When the wallet owns the parent transaction (e.g. external-signer approved
+        // wallet-prepared send), CollectReviewFlow resolves the trusted wallet prevout
+        // rather than dropping it to Unknown amount or trusting signer witness_utxo.
+        WorkWallet wallet;
+        wallet.owned_inputs = true;
+        wallet.debit = 2'000;
+        wallet.address_found = true;
+        wallet.address_label = "Hardware input";
+        wallet.transaction_read = [&](const Txid& txid) { return txid == parent->GetHash() ? parent : CTransactionRef{}; };
+        const auto flow = psbtwork::CollectReviewFlow(wallet, MakeTransactionRef(unsigned_tx), source, proof, {address}, 0, {});
+        const auto inputs = flow.value(QStringLiteral("inputs")).toList();
+        QCOMPARE(inputs.size(), 1);
+        const auto input = inputs[0].toMap();
+        QVERIFY(input.value(QStringLiteral("amountKnown")).toBool());
+        QCOMPARE(input.value(QStringLiteral("amountSat")).toLongLong(), qint64{2'000});
+        QCOMPARE(input.value(QStringLiteral("address")).toString(), address);
+        QCOMPARE(input.value(QStringLiteral("label")).toString(), QStringLiteral("Hardware input"));
+        QVERIFY(flow.value(QStringLiteral("totalInputKnown")).toBool());
+        QVERIFY(flow.value(QStringLiteral("feeKnown")).toBool());
+        QCOMPARE(flow.value(QStringLiteral("feeSat")).toLongLong(), qint64{FEE});
+
+        // If the parent is absent from the wallet, unverified witness_utxo on the
+        // returned PSBT is still not trusted.
+        wallet.transaction_read = [](const Txid&) { return CTransactionRef{}; };
+        const auto missing_flow = psbtwork::CollectReviewFlow(wallet, MakeTransactionRef(unsigned_tx), source, proof, {address}, 0, {});
+        const auto missing_input = missing_flow.value(QStringLiteral("inputs")).toList().front().toMap();
+        QVERIFY(!missing_input.value(QStringLiteral("amountKnown")).toBool());
+        QVERIFY(!missing_input.value(QStringLiteral("amountSat")).isValid());
     }
 
     void nodeBroadcastOwnsPublicOutcome_data()
