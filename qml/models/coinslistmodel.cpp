@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/coinslistmodel.h>
+#include <qml/applocale.h>
 #include <qml/datelocale.h>
 #include <qml/localeformat.h>
 #include <qml/guithread.h>
@@ -33,6 +34,8 @@ struct CoinsListModel::Controls {
     qint64 min{-1}, max{-1};
     bool descending{true};
     quint64 revision{0};
+    QLocale names_locale{QmlUtil::GregorianLocale()};
+    QLocale regional_locale{QmlUtil::GregorianLocale()};
 };
 struct CoinsListModel::View {
     std::vector<Coin> rows;
@@ -290,8 +293,12 @@ struct CoinsListModel::Backend : std::enable_shared_from_this<Backend> {
                 if ((controls.filter == "locked" && !coin.locked) || (controls.filter == "spendable" && coin.locked)) continue;
                 if ((controls.min >= 0 && coin.amount < controls.min) || (controls.max >= 0 && coin.amount > controls.max)) continue;
                 auto row = coin; row.selected = selection->contains(coin.outpoint); row.marked = marks->contains(coin.outpoint);
-                const QLocale date_locale{QmlUtil::GregorianLocale()};
-                row.group = controls.group == "address" ? coin.address : LocaleFormat::latinDigits(date_locale.toString(coin.date, controls.group == "month" ? "MMMM yyyy" : "MMM d, yyyy"), date_locale);
+                const QLocale& names = controls.names_locale;
+                const QLocale& regional = controls.regional_locale;
+                row.group = controls.group == "address" ? coin.address
+                    : LocaleFormat::latinDigits(names.toString(
+                        coin.date.date(),
+                        QmlWordDateFormat(controls.group == "month" ? QmlWordDate::MonthYear : QmlWordDate::Long, names, regional)), names);
                 view->rows.push_back(std::move(row));
             }
             std::sort(view->rows.begin(), view->rows.end(), [&](const Coin& x, const Coin& y) {
@@ -601,7 +608,8 @@ void CoinsListModel::rebuildView()
 {
     if (m_stopping || !m_backend) return;
     ++m_recheck_turn; m_target.reset();
-    Controls controls{m_search, m_sort, m_filter, m_group, m_min_amount, m_max_amount, m_descending, ++m_view_revision};
+    Controls controls{m_search, m_sort, m_filter, m_group, m_min_amount, m_max_amount, m_descending, ++m_view_revision,
+        QmlUtil::GregorianLocale(QmlNamesLocale()), QmlUtil::GregorianLocale()};
     { std::lock_guard lock{m_backend->input->mutex}; m_backend->input->controls = std::move(controls); }
     const QPointer<CoinsListModel> guard{this};
     const auto query = m_backend->view_query;

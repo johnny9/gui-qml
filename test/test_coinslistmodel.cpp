@@ -7,6 +7,9 @@
 #include <test/mocks/manualscheduler.h>
 #include <test/mocks/walletsession.h>
 #include <test/qt_test_registry.h>
+#include <qml/applocale.h>
+#include <qml/datelocale.h>
+#include <qml/localeformat.h>
 #include <qml/models/walletmodel.h>
 #include <key_io.h>
 #include <util/string.h>
@@ -1128,6 +1131,28 @@ private Q_SLOTS:
         QVERIFY(!drained_to_zero);
         QCOMPARE(fixture.model->rowCount(), 40);
         QVERIFY(fixture.model->data(fixture.model->index(0), CoinsListModel::LockedRole).toBool());
+    }
+    void dateAndMonthSectionHeadersUseQmlWordDateFormat()
+    {
+        ManualCoins fixture{1, false};
+        fixture.finish();
+        QCOMPARE(fixture.model->rowCount(), 1);
+        const QDateTime date = QDateTime::fromSecsSinceEpoch(1700000000);
+        QVERIFY(date.isValid());
+        const QLocale names = QmlUtil::GregorianLocale(QmlNamesLocale());
+        const QLocale regional = QmlUtil::GregorianLocale();
+
+        fixture.model->setGroupBy(QStringLiteral("date"));
+        fixture.finish();
+        const QString expected_day = LocaleFormat::latinDigits(
+            names.toString(date.date(), QmlWordDateFormat(QmlWordDate::Long, names, regional)), names);
+        QCOMPARE(fixture.model->data(fixture.model->index(0), CoinsListModel::GroupRole).toString(), expected_day);
+
+        fixture.model->setGroupBy(QStringLiteral("month"));
+        fixture.finish();
+        const QString expected_month = LocaleFormat::latinDigits(
+            names.toString(date.date(), QmlWordDateFormat(QmlWordDate::MonthYear, names, regional)), names);
+        QCOMPARE(fixture.model->data(fixture.model->index(0), CoinsListModel::GroupRole).toString(), expected_month);
     }
 };
 BITCOINQML_REGISTER_QT_TEST(CoinsListModelTests)
