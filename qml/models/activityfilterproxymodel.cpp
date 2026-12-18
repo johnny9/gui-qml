@@ -460,7 +460,7 @@ void ActivityFilterProxyModel::step(const std::shared_ptr<Job>& job)
             owner.result->transactions = total.transactions; owner.result->requests = total.requests; owner.pending = total.pending;
             if (owner.input->snapshot->statistics_valid) owner.available = owner.input->snapshot->tree ? owner.input->snapshot->tree->total.maximum : 0;
             const auto unit = ExportDisplayUnit(owner.parameters.unit);
-            owner.pending_text = QmlBitcoinUnits::formatForDisplay(unit, owner.pending, true) + QLatin1Char(' ') + QmlBitcoinUnits::displayLabel(unit, owner.pending);
+            owner.pending_text = QmlBitcoinUnits::formatForDisplay(unit, owner.pending, true) + QLatin1Char(' ') + QmlBitcoinUnits::label(unit, owner.pending);
             owner.work.largestTurn = std::max(owner.work.largestTurn, used); owner.work.patches = owner.patches.size();
             // A committed frame must not retain the preceding frame's cleanup
             // hold and form an ever-growing history of owners.
