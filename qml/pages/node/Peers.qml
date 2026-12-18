@@ -149,7 +149,7 @@ Page {
                     CoreText {
                         objectName: "peersDescriptionLabel"
                         Layout.fillWidth: true
-                        text: qsTr("Peers are nodes you exchange transaction data with.")
+                        text: qsTr("Peers are nodes you exchange blocks and transactions with.")
                         textStyle: Theme.text.description
                         horizontalAlignment: Text.AlignLeft
                         color: Theme.color.neutral7

@@ -495,4 +495,21 @@ TestCase {
         tryCompare(findChild(page, "blockClockTabButton"), "checked", true)
         walletController.setWalletLoaded(true)
     }
+
+    Component {
+        id: sendCreateComponent
+        SendCreate {
+            width: testCase.width
+            height: testCase.height
+            wallet: testWalletModel
+        }
+    }
+
+    function test_known_psbt_popup_uses_wallet_history_copy() {
+        const send = createTemporaryObject(sendCreateComponent, testCase)
+        verify(send !== null)
+        const popup = findChild(send, "knownPsbtTxPopup")
+        verify(popup !== null)
+        compare(popup.message, "This transaction is already in your wallet history. View it in Activity.")
+    }
 }

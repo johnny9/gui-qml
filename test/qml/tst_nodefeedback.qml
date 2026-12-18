@@ -9,6 +9,7 @@ import QtTest 1.2
 import "../../qml/components"
 import "../../qml/controls"
 import "../../qml/pages/node"
+import "../../qml/pages/settings" as SettingsPages
 
 TestCase {
     name: "NodeFeedback"
@@ -530,5 +531,50 @@ TestCase {
         compare(popup.showCompleteDiagnostics, true)
         compare(details.visible, true)
         tryCompare(details, "count", 2)
+    }
+
+    Component {
+        id: trafficGraphComponent
+        NetworkTrafficGraph {
+            width: 400
+            height: 200
+            maxRateBps: 1000
+            maxSamples: 10
+            maxValue: 1000
+            valueList: []
+        }
+    }
+
+    Component {
+        id: trafficPageComponent
+        SettingsPages.NetworkTrafficSettingsPage {
+            width: 600
+            height: 480
+            visible: false
+        }
+    }
+
+    Component {
+        id: peersComponent
+        Peers {
+            width: 640
+            height: 480
+        }
+    }
+
+    function test_network_traffic_uses_si_kilobyte_unit_and_peers_copy() {
+        const graph = createTemporaryObject(trafficGraphComponent, testWindow.contentItem)
+        verify(graph !== null)
+        compare(graph.formatBytes(1000), "1 kB")
+
+        const page = createTemporaryObject(trafficPageComponent, testWindow.contentItem)
+        verify(page !== null)
+        compare(page.formatBytes(1000), "1 kB")
+
+        const peers = createTemporaryObject(peersComponent, testWindow.contentItem)
+        verify(peers !== null)
+        const description = findChild(peers, "peersDescriptionLabel")
+        verify(description !== null)
+        compare(description.text, "Peers are nodes you exchange blocks and transactions with.")
     }
 }

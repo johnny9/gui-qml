@@ -467,7 +467,7 @@ PageStack {
             objectName: "knownPsbtTxPopup"
             parent: Overlay.overlay
             title: qsTr("Cannot import transaction")
-            message: qsTr("This transaction is already in your wallet spent history. View it in Activity.")
+            message: qsTr("This transaction is already in your wallet history. View it in Activity.")
             messageObjectName: "knownPsbtTxPopupMessage"
 
             property string txid: ""

@@ -66,7 +66,7 @@ Item {
         anchors.fill: parent
         CoreText {
             objectName: "networkTrafficMaxRateLabel"
-            //: Network traffic rate axis label. %1 is a size such as "10 KB".
+            //: Network traffic rate axis label. %1 is a size such as "10 kB".
             text: qsTr("%1/s").arg(root.formatBytes(root.formatMagnitude(root.maxRateBps)))
             color: root.unitLabelColor
             textStyle: Theme.text.caption
@@ -91,7 +91,7 @@ Item {
     }
 
     function formatBytes(bytes) {
-        var units = [qsTr("%1 Bytes"), qsTr("%1 KB"), qsTr("%1 MB"), qsTr("%1 GB"), qsTr("%1 TB"), qsTr("%1 PB")];
+        var units = [qsTr("%1 Bytes"), qsTr("%1 kB"), qsTr("%1 MB"), qsTr("%1 GB"), qsTr("%1 TB"), qsTr("%1 PB")];
         var index = 0;
         while (bytes >= 1000 && index < units.length - 1) {
             bytes /= 1000;

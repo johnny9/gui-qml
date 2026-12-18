@@ -644,7 +644,7 @@ TestCase {
         verify(listCard !== null)
         verify(connected !== null)
         verify(banned !== null)
-        compare(description.text, "Peers are nodes you exchange transaction data with.")
+        compare(description.text, "Peers are nodes you exchange blocks and transactions with.")
         const listBottom = listCard.mapToItem(page, 0, listCard.height)
         const connectedTop = connected.mapToItem(page, 0, 0)
         const bannedTop = banned.mapToItem(page, 0, 0)
