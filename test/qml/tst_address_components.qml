@@ -1073,4 +1073,47 @@ TestCase {
         compare(fixture.editor.saveResult.error.message, failure)
     }
 
+    Component {
+        id: receiveEditorFieldsComponent
+        ReceiveEditorFields {
+            width: 520
+            editor: null
+        }
+    }
+
+    function test_receive_editor_fields_stack_when_large_text_or_narrow() {
+        const previousScale = Theme.textScale
+        try {
+            Theme.textScale = 1.0
+            const fields = createTemporaryObject(receiveEditorFieldsComponent, host, {width: 600})
+            verify(fields !== null)
+            verify(waitForItemPolished(fields))
+            const labelRow = findObject(fields, "receivePublicLabelRow")
+            const messageRow = findObject(fields, "receiveMessageRow")
+            const noteRow = findObject(fields, "receivePrivateNoteRow")
+            verify(labelRow !== null && messageRow !== null && noteRow !== null)
+            compare(labelRow.stacksTrailingItem, false)
+            compare(messageRow.stacksTrailingItem, false)
+            compare(noteRow.stacksTrailingItem, false)
+
+            // At large text scale (1.3x), rows stack so titles are never truncated.
+            fields.width = 520
+            Theme.textScale = 1.3
+            verify(waitForItemPolished(fields))
+            compare(labelRow.stacksTrailingItem, true)
+            compare(messageRow.stacksTrailingItem, true)
+            compare(noteRow.stacksTrailingItem, true)
+
+            // Narrow width also triggers stacking at default text scale.
+            Theme.textScale = 1.0
+            fields.width = 480
+            verify(waitForItemPolished(fields))
+            compare(labelRow.stacksTrailingItem, true)
+            compare(messageRow.stacksTrailingItem, true)
+            compare(noteRow.stacksTrailingItem, true)
+        } finally {
+            Theme.textScale = previousScale
+        }
+    }
+
 }

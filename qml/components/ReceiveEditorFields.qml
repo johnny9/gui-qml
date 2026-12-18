@@ -13,6 +13,7 @@ ColumnLayout {
     property bool viewActive: true
     property int surfaceLevel: 0
     readonly property int rowFieldWidth: 260
+    readonly property bool stackRowFields: root.width < 520 || Theme.textScale > 1.1
     readonly property color rowFieldBackgroundColor: Theme.color.surface(root.surfaceLevel + 2)
     property bool usedNoticeVisible: true
     spacing: Theme.space.l
@@ -77,11 +78,13 @@ ColumnLayout {
             }
         }
         TextFieldRow {
+            objectName: "receivePublicLabelRow"
             Layout.fillWidth: true
             title: qsTr("Recipient name")
             placeholderText: qsTr("Add name…")
             fieldObjectName: "receivePublicLabelInput"
             fieldWidth: root.rowFieldWidth
+            stacksTrailingItem: root.stackRowFields
             fieldBackgroundColor: root.rowFieldBackgroundColor
             dividerColor: Theme.color.surfaceDivider
             textInput: root.editor ? root.editor.publicLabel : null
@@ -89,11 +92,13 @@ ColumnLayout {
             readOnly: root.editor === null || !root.editor.publicFieldsEditable || root.editor.busy
         }
         TextFieldRow {
+            objectName: "receiveMessageRow"
             Layout.fillWidth: true
             title: qsTr("Public message")
             placeholderText: qsTr("Add message…")
             fieldObjectName: "receiveMessageInput"
             fieldWidth: root.rowFieldWidth
+            stacksTrailingItem: root.stackRowFields
             fieldBackgroundColor: root.rowFieldBackgroundColor
             showDivider: false
             textInput: root.editor ? root.editor.message : null
@@ -107,11 +112,13 @@ ColumnLayout {
         surfaceLevel: root.surfaceLevel
         title: qsTr("Private")
         TextFieldRow {
+            objectName: "receivePrivateNoteRow"
             Layout.fillWidth: true
             title: qsTr("Note to self")
             placeholderText: qsTr("Add note…")
             fieldObjectName: "receivePrivateNoteInput"
             fieldWidth: root.rowFieldWidth
+            stacksTrailingItem: root.stackRowFields
             fieldBackgroundColor: root.rowFieldBackgroundColor
             showDivider: false
             textInput: root.editor ? root.editor.privateNote : null
