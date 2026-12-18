@@ -785,7 +785,9 @@ Change Session::changePrune(bool prune)
 
 QString Session::pruneTargetText()const
 {
-    return m_prune_input.isNull()?QString::number(SettingTo<int64_t>(PruneSetting(m_values)).value_or(0)):m_prune_input;
+    if (!m_prune_input.isNull()) return m_prune_input;
+    const auto target = SettingTo<int64_t>(PruneSetting(m_values)).value_or(0);
+    return target > 0 ? QString::number(target) : QString{};
 }
 int64_t Session::customPruneTarget()const
 {

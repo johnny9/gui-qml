@@ -137,6 +137,19 @@ private Q_SLOTS:
         QCOMPARE(info.selected_required_gb, std::numeric_limits<int>::max());
         QVERIFY(info.enough_for_selected);
     }
+    void disabledPruneLeavesTargetTextEmpty()
+    {
+        QmlCoreSettings::Values unpruned;
+        unpruned.prune = false;
+        unpruned.prune_target_mib = 0;
+        QmlCoreSettings::Session session{unpruned};
+        QCOMPARE(session.pruneTargetText(), QString{});
+
+        QVERIFY(session.chooseStorage(QmlCoreSettings::StorageChoice::Reduced).accepted);
+        QVERIFY(!session.pruneTargetText().isEmpty());
+        QVERIFY(session.chooseStorage(QmlCoreSettings::StorageChoice::Full).accepted);
+        QCOMPARE(session.pruneTargetText(), QString{});
+    }
 };
 BITCOINQML_REGISTER_QT_TEST(PruneDraftTests)
 #include <test_prunedraft.moc>
