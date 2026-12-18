@@ -199,4 +199,17 @@ TestCase {
         verify(findChild(view, "coinSelectionItem_0") !== null)
         compare(testCoinsListModel.lockCalls, 0)
     }
+    function test_coin_row_keeps_gap_between_address_and_amount_at_narrow_width() {
+        const item = browser()
+        item.width = 440
+        item.selectionMode = false
+        verify(waitForRendering(item))
+        const row = findChild(item, "coinSelectionItem_0")
+        verify(row !== null)
+        const details = findChild(row, "coinDetailsColumn")
+        const trailing = findChild(row, "coinTrailingRow")
+        verify(details !== null)
+        verify(trailing !== null)
+        verify(trailing.x - (details.x + details.width) >= Theme.space.m - 1)
+    }
 }

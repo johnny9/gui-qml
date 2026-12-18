@@ -266,6 +266,7 @@ ColumnLayout {
                     }
                 }
                 ColumnLayout {
+                    objectName: "coinDetailsColumn"
                     Layout.fillWidth: true; Layout.minimumWidth: 60; Layout.alignment: Qt.AlignVCenter; spacing: Theme.space.xs
                     RowLayout {
                         visible: coinRow.label.length > 0
@@ -276,7 +277,9 @@ ColumnLayout {
                     CoreText { objectName: "coinLocalizedDateTime"; Layout.fillWidth: true; text: LocaleFormat.formatDate(coinRow.date, LocaleFormat.shortDateTimePattern); horizontalAlignment: Text.AlignLeft; textStyle: Theme.text.caption; color: Theme.color.neutral7; wrap: false }
                 }
                 RowLayout {
+                    objectName: "coinTrailingRow"
                     spacing: Theme.space.s
+                    Layout.leftMargin: Theme.space.m
                     Layout.alignment: Qt.AlignVCenter
                     Item {
                         visible: coinRow.locked
