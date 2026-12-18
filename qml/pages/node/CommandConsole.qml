@@ -417,7 +417,9 @@ Page {
                 objectName: "consoleInput"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                font: Theme.text.monoCaption.font
+                // Use proportional text for translated placeholders so scripts such as Arabic
+                // shape cleanly; switch to monospace once a command is typed.
+                font: text.length === 0 ? Theme.text.caption.font : Theme.text.monoCaption.font
                 color: Theme.color.neutral9
                 placeholderText: qsTr("Enter command…")
                 placeholderTextColor: Theme.color.placeholder

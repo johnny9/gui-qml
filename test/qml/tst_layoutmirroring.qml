@@ -8,6 +8,7 @@ import QtTest 1.2
 import org.bitcoincore.qt 1.0
 import "../../qml/controls"
 import "../../qml/components"
+import "../../qml/pages/node" as NodePages
 import "../../qml/pages/wallet"
 
 TestCase {
@@ -444,6 +445,27 @@ TestCase {
         }
     }
 
+    Component {
+        id: trafficGraphComponent
+        NetworkTrafficGraph {
+            width: 480
+            height: 200
+            maxRateBps: 1000
+            maxSamples: 10
+            maxValue: 1000
+            valueList: []
+        }
+    }
+
+    Component {
+        id: commandConsoleComponent
+        NodePages.CommandConsole {
+            width: 640
+            height: 400
+            tabActive: true
+        }
+    }
+
     function test_transactionFlowStaysLeftToRight() {
         const flow = create(flowComponent, rtlHost)
         const input = findChild(flow, "transactionFlowInput_0")
@@ -479,5 +501,21 @@ TestCase {
         const addressRight = node.mapFromItem(address, address.width, 0).x
         fuzzyCompare(titleRight, addressRight, 0.5)
         verify(node.mapFromItem(amount, amount.width, 0).x <= node.mapFromItem(title, 0, 0).x)
+    }
+
+    function test_localizedTrafficAxisAndConsolePlaceholderUseProportionalFont() {
+        const graph = create(trafficGraphComponent, rtlHost)
+        const maxLabel = findChild(graph, "networkTrafficMaxRateLabel")
+        const midLabel = findChild(graph, "networkTrafficMidRateLabel")
+        verify(maxLabel !== null && midLabel !== null)
+        compare(maxLabel.font.family, Theme.text.caption.family)
+        compare(midLabel.font.family, Theme.text.caption.family)
+
+        const consolePage = create(commandConsoleComponent, rtlHost)
+        const input = findChild(consolePage, "consoleInput")
+        verify(input !== null)
+        compare(input.font.family, Theme.text.caption.family)
+        input.text = "getblockcount"
+        compare(input.font.family, Theme.text.monoCaption.family)
     }
 }

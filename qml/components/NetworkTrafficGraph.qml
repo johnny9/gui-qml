@@ -65,18 +65,20 @@ Item {
     ColumnLayout {
         anchors.fill: parent
         CoreText {
+            objectName: "networkTrafficMaxRateLabel"
             //: Network traffic rate axis label. %1 is a size such as "10 KB".
             text: qsTr("%1/s").arg(root.formatBytes(root.formatMagnitude(root.maxRateBps)))
             color: root.unitLabelColor
-            textStyle: Theme.text.monoCaption
+            textStyle: Theme.text.caption
             Layout.alignment: Qt.AlignLeft | Qt.AlignBottom
             Layout.leftMargin: 5
             Layout.bottomMargin: Theme.space.s
         }
         CoreText {
+            objectName: "networkTrafficMidRateLabel"
             text: qsTr("%1/s").arg(root.formatBytes(root.formatMagnitude(root.maxRateBps / 10)))
             color: root.unitLabelColor
-            textStyle: Theme.text.monoCaption
+            textStyle: Theme.text.caption
             Layout.alignment: Qt.AlignLeft | Qt.AlignBottom
             Layout.leftMargin: 5
             Layout.bottomMargin: 5
