@@ -33,6 +33,9 @@ ColumnLayout {
 
         RowLayout {
             id: amountRow
+            // Keep the numeric amount before its unit in RTL layouts.
+            LayoutMirroring.enabled: false
+            LayoutMirroring.childrenInherit: true
             anchors.horizontalCenter: parent.horizontalCenter
             width: Math.min(parent.width, amountText.implicitWidth
                 + (amountUnit.visible ? spacing + amountUnit.implicitWidth : 0))

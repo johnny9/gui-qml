@@ -417,6 +417,14 @@ TestCase {
         }
     }
 
+    Component {
+        id: transactionSummaryComponent
+        TransactionSummary {
+            width: 600
+            amount: "+2.50000000 BTC"
+        }
+    }
+
     function test_transactionFlowStaysLeftToRight() {
         const flow = create(flowComponent, rtlHost)
         const input = findChild(flow, "transactionFlowInput_0")
@@ -432,5 +440,13 @@ TestCase {
         verify(address !== null)
         compare(address.LayoutMirroring.enabled, false)
         compare(address.effectiveHorizontalAlignment, Text.AlignLeft)
+    }
+
+    function test_transactionSummaryKeepsAmountBeforeUnitInRtl() {
+        const summary = create(transactionSummaryComponent, rtlHost)
+        const value = findChild(summary, "transactionSummaryAmount")
+        const unit = findChild(summary, "transactionSummaryUnit")
+        verify(value !== null && unit !== null)
+        verify(summary.mapFromItem(value, 0, 0).x < summary.mapFromItem(unit, 0, 0).x)
     }
 }
