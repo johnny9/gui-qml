@@ -144,6 +144,8 @@ Page {
         onHeightChanged: if (root) Qt.callLater(root.ensureFocusedItemVisible)
         onContentHeightChanged: if (root) Qt.callLater(root.ensureFocusedItemVisible)
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+        ScrollBar.vertical.policy: contentFrame.height > root.viewportHeight
+            ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
 
         Item {
             id: contentFrame

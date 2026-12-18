@@ -192,4 +192,20 @@ TestCase {
         compare(page.primaryButton.width, page.secondaryButton.width)
         verify(page.secondaryButton.y > page.primaryButton.y)
     }
+
+    function test_verticalScrollBarAppearsWhenContentOverflows() {
+        if (typeof failOnWarning === "function") failOnWarning(/Binding loop detected/)
+        const page = createTemporaryObject(nearlyFullPage, testCase)
+        verify(page !== null)
+        const content = findChild(page, "onboardingContent")
+        const view = page.scrollView
+        const fixedHeight = content.height
+        page.childHeight = 20
+        tryCompare(content, "height", fixedHeight + page.childHeight)
+        compare(view.ScrollBar.vertical.policy, ScrollBar.AlwaysOff)
+
+        page.childHeight = view.height
+        tryCompare(content, "height", fixedHeight + page.childHeight)
+        compare(view.ScrollBar.vertical.policy, ScrollBar.AlwaysOn)
+    }
 }

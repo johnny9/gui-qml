@@ -52,6 +52,7 @@ OnboardingView {
         ? qsTr("See balances and activity without keeping spending keys in this app. An external signer is needed to spend.")
         : qsTr("You can control it in this application.\nWallet data will be stored locally in your hard drive.")
     maximumContentWidth: 800
+    childTopMargin: 24
     showBackButton: !creating && navigationStack
         ? (navigationStack.canGoBack !== undefined
             ? navigationStack.canGoBack : navigationStack.depth > 1) : false
