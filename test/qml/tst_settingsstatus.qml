@@ -44,11 +44,15 @@ TestCase {
 
     function init() {
         AppMode.walletEnabled = true
+        optionsModel.connectionSettingsDirty = false
+        optionsModel.proxySettingsDirty = false
         optionsModel.clearCoreSettingStatusesForTest()
     }
 
     function cleanup() {
         AppMode.walletEnabled = true
+        optionsModel.connectionSettingsDirty = false
+        optionsModel.proxySettingsDirty = false
     }
 
     function createConnectionSettingsPage() {
@@ -128,5 +132,27 @@ TestCase {
         const versionRow = findChild(page, "aboutVersionRow")
         verify(versionRow !== null)
         compare(versionRow.link, "https://bitcoincore.org/en/download/")
+    }
+
+    function test_proxy_settings_dirty_shows_connection_restart_notice() {
+        const page = createConnectionSettingsPage()
+        const notice = findChild(page, "connectionRestartNotice")
+        verify(notice !== null)
+        compare(notice.shown, false)
+
+        optionsModel.proxySettingsDirty = true
+        compare(notice.shown, true)
+
+        page.onboardingModal = true
+        compare(notice.shown, false)
+
+        page.onboardingModal = false
+        compare(notice.shown, true)
+
+        optionsModel.proxySettingsDirty = false
+        compare(notice.shown, false)
+
+        optionsModel.connectionSettingsDirty = true
+        compare(notice.shown, true)
     }
 }
