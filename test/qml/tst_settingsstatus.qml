@@ -4,6 +4,7 @@
 
 import QtQuick 2.15
 import QtTest 1.2
+import org.bitcoincore.qt 1.0
 import "../../qml/pages/settings"
 
 TestCase {
@@ -23,8 +24,22 @@ TestCase {
         }
     }
 
+    Component {
+        id: displaySettingsComponent
+
+        DisplaySettingsPage {
+            width: 460
+            height: 680
+        }
+    }
+
     function init() {
+        AppMode.walletEnabled = true
         optionsModel.clearCoreSettingStatusesForTest()
+    }
+
+    function cleanup() {
+        AppMode.walletEnabled = true
     }
 
     function createConnectionSettingsPage() {
@@ -65,5 +80,35 @@ TestCase {
         verify(toggle.enabled)
         compare(info.visible, true)
         compare(info.text, text)
+    }
+
+    function test_display_settings_hides_wallet_only_rows_when_wallet_disabled() {
+        AppMode.walletEnabled = false
+        const page = createTemporaryObject(displaySettingsComponent, this)
+        verify(page !== null)
+
+        const moneyFontRow = findChild(page, "displayMoneyFontRow")
+        const hideAmountsRow = findChild(page, "displayHideAmountsRow")
+        const displayUnitRow = findChild(page, "displayUnitRow")
+        const languageRow = findChild(page, "displayLanguageRow")
+        const transactionUrlsRow = findChild(page, "displayTransactionUrlsRow")
+        verify(moneyFontRow !== null)
+        verify(hideAmountsRow !== null)
+        verify(displayUnitRow !== null)
+        verify(languageRow !== null)
+        verify(transactionUrlsRow !== null)
+
+        compare(hideAmountsRow.visible, false)
+        compare(displayUnitRow.visible, false)
+        compare(transactionUrlsRow.visible, false)
+        compare(moneyFontRow.showDivider, false)
+        compare(languageRow.showDivider, false)
+
+        AppMode.walletEnabled = true
+        compare(hideAmountsRow.visible, true)
+        compare(displayUnitRow.visible, true)
+        compare(transactionUrlsRow.visible, true)
+        compare(moneyFontRow.showDivider, true)
+        compare(languageRow.showDivider, true)
     }
 }

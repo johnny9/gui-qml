@@ -112,11 +112,12 @@ def node_smoke(harness, checkpoint):
 
     open_settings(gui, "display")
     gui.wait_for_page("displaySettingsPage")
-    gui.click("displayUnitPickerButton")
-    gui.wait_for_property("displayUnitSAT", "visible", True)
-    gui.click("displayUnitSAT")
-    gui.wait_for_property("displayUnitPicker", "currentValue", 3)
-    gui.wait_for_property("displayUnitPickerMenu", "visible", False)
+    gui.wait_for_property("displayHideAmountsRow", "visible", False)
+    gui.wait_for_property("displayUnitRow", "visible", False)
+    gui.wait_for_property("displayTransactionUrlsRow", "visible", False)
+    gui.wait_for_property("displayThemePicker", "currentIndex", 1)
+    gui.click("displayThemePickerOption_0")
+    gui.wait_for_property("displayThemePicker", "currentIndex", 0)
     # The language page belongs to the display section's own navigation stack.
     gui.settle(stack_view_names=("mainPageStack", "settingsNavigationStack_display"))
     gui.wait_for_property("displayLanguageRow", "enabled", True)
@@ -126,7 +127,7 @@ def node_smoke(harness, checkpoint):
     gui.wait_for_page("language_es")
     gui.click("language_es")
     gui.wait_for_property("displayLanguageRow", "title", "Idioma")
-    checkpoint("display unit and language selected")
+    checkpoint("display theme and language selected")
 
     descriptor = rpc_call(harness.gui_rpc_port, "getdescriptorinfo", ["raw(51)"])["descriptor"]
     rpc_call(harness.gui_rpc_port, "setmocktime", [1300000000])
@@ -144,7 +145,10 @@ def node_smoke(harness, checkpoint):
     gui = harness.driver
     wait_for_rpc(harness.gui_rpc_port)
     open_settings(gui, "display")
-    gui.wait_for_property("displayUnitPicker", "currentValue", 3)
+    gui.wait_for_property("displayHideAmountsRow", "visible", False)
+    gui.wait_for_property("displayUnitRow", "visible", False)
+    gui.wait_for_property("displayTransactionUrlsRow", "visible", False)
+    gui.wait_for_property("displayThemePicker", "currentIndex", 0)
     gui.wait_for_property("displayLanguageRow", "title", "Idioma")
     open_settings(gui, "window-behavior")
     gui.wait_for_property("showTrayIconSwitch", "checked", False)

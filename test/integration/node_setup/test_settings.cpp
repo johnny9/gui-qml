@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <test/integration/runner/test_cases.h>
+#include <test/integration/fixture/test_application.h>
 #include <test/integration/fixture/test_util.h>
 #include <qml/models/desktopwindowbehaviormodel.h>
 #include <qml/models/settingsmodel.h>
@@ -38,6 +39,7 @@ class SettingsIntegrationTests : public QObject
 {
     Q_OBJECT
     BitcoinQmlApplication& m_app;
+    WalletMode m_wallet_mode;
     QList<QUrl> m_opened_urls;
 
     QObject* openProxySettings()
@@ -90,7 +92,8 @@ class SettingsIntegrationTests : public QObject
         QTest::qWait(500); // A write admitted by the focus change would land here.
     }
 public:
-    explicit SettingsIntegrationTests(BitcoinQmlApplication& app) : m_app{app} {}
+    explicit SettingsIntegrationTests(BitcoinQmlApplication& app, WalletMode wallet_mode)
+        : m_app{app}, m_wallet_mode{wallet_mode} {}
 
 public Q_SLOTS:
     void recordOpenedUrl(const QUrl& url) { m_opened_urls.append(url); }
@@ -201,6 +204,9 @@ private Q_SLOTS:
 
     void quitDropsAFocusedTextSettingEdit()
     {
+        if (m_wallet_mode == WalletMode::Disabled) {
+            QSKIP("Third-party transaction URLs are hidden when wallet support is disabled.");
+        }
         auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
         QVERIFY(options);
         QTRY_VERIFY(options->settingsReady() && !options->settingsPending());
@@ -330,8 +336,14 @@ private Q_SLOTS:
         QTRY_VERIFY(options->settingsReady());
         QTRY_VERIFY(behavior->settingsReady());
         QVERIFY(qmltest::SelectSettings(m_app, "display"));
-        auto* picker = qmltest::WaitForVisible(m_app, "displayUnitPicker");
-        QVERIFY(picker);
+        QVERIFY(qmltest::WaitForVisible(m_app, "displaySettingsPage"));
+        QObject* picker = nullptr;
+        if (m_wallet_mode == WalletMode::Enabled) {
+            picker = qmltest::WaitForVisible(m_app, "displayUnitPicker");
+            QVERIFY(picker);
+        } else {
+            QVERIFY(!qmltest::FindVisible(m_app, "displayUnitPicker"));
+        }
         {
             QSettings external;
             external.setValue(SettingsKeys::DISPLAY_UNIT, 2);
@@ -339,7 +351,7 @@ private Q_SLOTS:
             external.sync();
             QCOMPARE(external.status(), QSettings::NoError);
         }
-        QTRY_COMPARE(picker->property("currentValue").toInt(), 2);
+        if (picker) QTRY_COMPARE(picker->property("currentValue").toInt(), 2);
         QTRY_COMPARE(options->displayUnit(), 2);
         QTRY_VERIFY(!behavior->showTrayIcon());
         QVERIFY(qmltest::SelectSettings(m_app, "window-behavior"));
@@ -360,26 +372,39 @@ private Q_SLOTS:
         QVERIFY(qmltest::SelectSettings(m_app, "display"));
         QVERIFY(qmltest::WaitForVisible(m_app, "displaySettingsPage"));
         for (const auto* row : {"displayThemeRow", "displayBlockStatusSizeRow", "displayMoneyFontRow",
-                                "displayUnitRow", "displayLanguageRow", "displayTransactionUrlsRow"}) {
+                                "displayLanguageRow"}) {
             auto* object = qmltest::FindVisible(m_app, row);
             QVERIFY2(object, row);
             QCOMPARE(object->property("description").toString(), QString{});
         }
-        QVERIFY(qmltest::Click(m_app, "displayUnitPickerButton"));
-        QVERIFY(qmltest::Click(m_app, "displayUnitSAT"));
-        auto* picker = qmltest::FindVisible(m_app, "displayUnitPicker");
-        QVERIFY(picker);
-        QTRY_COMPARE(picker->property("currentValue").toInt(), 3);
-        QCOMPARE(picker->property("currentText").toString(), QStringLiteral("sat"));
+        if (m_wallet_mode == WalletMode::Enabled) {
+            for (const auto* row : {"displayUnitRow", "displayTransactionUrlsRow"}) {
+                auto* object = qmltest::FindVisible(m_app, row);
+                QVERIFY2(object, row);
+                QCOMPARE(object->property("description").toString(), QString{});
+            }
+            QVERIFY(qmltest::Click(m_app, "displayUnitPickerButton"));
+            QVERIFY(qmltest::Click(m_app, "displayUnitSAT"));
+            auto* picker = qmltest::FindVisible(m_app, "displayUnitPicker");
+            QVERIFY(picker);
+            QTRY_COMPARE(picker->property("currentValue").toInt(), 3);
+            QCOMPARE(picker->property("currentText").toString(), QStringLiteral("sat"));
+        } else {
+            for (const auto* row : {"displayHideAmountsRow", "displayUnitRow", "displayTransactionUrlsRow"}) {
+                QVERIFY2(!qmltest::FindVisible(m_app, row), row);
+            }
+        }
         QVERIFY(qmltest::Click(m_app, "displayLanguageRow"));
         QVERIFY(qmltest::SetText(m_app, "languageSearch", QString::fromUtf8("español")));
         QVERIFY(qmltest::Click(m_app, "language_es"));
         auto* language_row = qmltest::WaitForVisible(m_app, "displayLanguageRow");
         QVERIFY(language_row);
         QTRY_COMPARE(language_row->property("title").toString(), QStringLiteral("Idioma"));
-        auto* unit_row = qmltest::FindVisible(m_app, "displayUnitRow");
-        QVERIFY(unit_row);
-        QCOMPARE(unit_row->property("title").toString(), QString::fromUtf8("Unidad de visualización"));
+        if (m_wallet_mode == WalletMode::Enabled) {
+            auto* unit_row = qmltest::FindVisible(m_app, "displayUnitRow");
+            QVERIFY(unit_row);
+            QCOMPARE(unit_row->property("title").toString(), QString::fromUtf8("Unidad de visualización"));
+        }
         QVERIFY(qmltest::Click(m_app, "displayLanguageRow"));
         QVERIFY(qmltest::SetText(m_app, "languageSearch", ""));
         QVERIFY(qmltest::Click(m_app, "language_"));
@@ -691,9 +716,9 @@ private Q_SLOTS:
     }
 };
 
-std::unique_ptr<QObject> CreateSettingsTests(BitcoinQmlApplication& app, WalletMode)
+std::unique_ptr<QObject> CreateSettingsTests(BitcoinQmlApplication& app, WalletMode wallet_mode)
 {
-    return std::make_unique<SettingsIntegrationTests>(app);
+    return std::make_unique<SettingsIntegrationTests>(app, wallet_mode);
 }
 
 QStringList SettingsTestArguments(const QString& selector)

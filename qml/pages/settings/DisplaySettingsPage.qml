@@ -87,6 +87,7 @@ SettingsPage {
             objectName: "displayMoneyFontRow"
             Layout.fillWidth: true
             title: qsTr("Money font")
+            showDivider: AppMode.walletEnabled
             trailingItem: PopupPicker {
                 objectName: "displayMoneyFontPicker"
                 surfaceLevel: 1
@@ -114,6 +115,7 @@ SettingsPage {
         SwitchRow {
             objectName: "displayHideAmountsRow"
             Layout.fillWidth: true
+            visible: AppMode.walletEnabled
             title: qsTr("Hide amounts")
             description: qsTr("Mask your balance and activity amounts. Shortcut: %1").arg(hideAmountsShortcut.nativeText)
             showDivider: false
@@ -192,6 +194,7 @@ SettingsPage {
         FormRow {
             objectName: "displayUnitRow"
             Layout.fillWidth: true
+            visible: AppMode.walletEnabled
             title: qsTranslate("SettingsDisplay", "Display unit")
             trailingItem: PopupPicker {
                 objectName: "displayUnitPicker"
@@ -236,6 +239,7 @@ SettingsPage {
             objectName: "displayLanguageRow"
             Layout.fillWidth: true
             title: qsTranslate("SettingsDisplay", "Language")
+            showDivider: AppMode.walletEnabled
             readonly property var langStatus: (ApplicationModels.optionsModel.coreSettingStatuses || ({})).lang || ({})
             enabled: langStatus.canEdit !== false
             supportingText: !enabled ? (langStatus.infoText || "") : ""
@@ -252,6 +256,7 @@ SettingsPage {
         ListRow {
             objectName: "displayTransactionUrlsRow"
             Layout.fillWidth: true
+            visible: AppMode.walletEnabled
             title: qsTr("Third-party transaction URLs")
             showDivider: false
             showsDisclosureIndicator: true
