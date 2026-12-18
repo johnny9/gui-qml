@@ -231,6 +231,8 @@ WalletShellPage {
             balanceSatoshi: ApplicationModels.walletController.selectedWallet.balanceSatoshi
             loading: !ApplicationModels.walletController.initialized
             noWalletLoaded: !ApplicationModels.walletController.isWalletLoaded
+                || !ApplicationModels.walletController.selectedWallet
+                || !ApplicationModels.walletController.selectedWallet.available
             noWalletsFound: ApplicationModels.walletController.noWalletsFound
             keySchemeKind: ApplicationModels.walletController.selectedWallet.keySchemeKind
 
