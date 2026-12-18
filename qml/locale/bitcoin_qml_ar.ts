@@ -2620,8 +2620,8 @@ Wallet data will be stored locally in your hard drive.</source>
     </message>
     <message>
         <location filename="../components/NetworkTrafficGraph.qml" line="93"/>
-        <source>%1 KB</source>
-        <translation>%1 KB</translation>
+        <source>%1 kB</source>
+        <translation>%1 kB</translation>
     </message>
     <message>
         <location filename="../components/NetworkTrafficGraph.qml" line="93"/>
@@ -2678,8 +2678,8 @@ Wallet data will be stored locally in your hard drive.</source>
     </message>
     <message>
         <location filename="../pages/settings/NetworkTrafficSettingsPage.qml" line="43"/>
-        <source>%1 KB</source>
-        <translation>%1 KB</translation>
+        <source>%1 kB</source>
+        <translation>%1 kB</translation>
     </message>
     <message>
         <location filename="../pages/settings/NetworkTrafficSettingsPage.qml" line="43"/>
@@ -3770,7 +3770,7 @@ Wallet data will be stored locally in your hard drive.</source>
     <message>
         <location filename="../pages/node/PeerDetails.qml" line="175"/>
         <source>Peer #%1</source>
-        <translation>النظير #%1</translation>
+        <translation>النظير &#x2066;#%1&#x2069;</translation>
     </message>
     <message>
         <location filename="../pages/node/PeerDetails.qml" line="175"/>
@@ -4041,9 +4041,9 @@ Wallet data will be stored locally in your hard drive.</source>
         <translation>تعذّر قطع الاتصال بالنظير. ربما انقطع اتصاله بالفعل أو تغيّرت حالة العقدة.</translation>
     </message>
     <message>
-        <location filename="../pages/node/Peers.qml" line="239"/>
-        <source>Peers are nodes you exchange transaction data with.</source>
-        <translation>النظراء هم العُقد التي تتبادل معها بيانات المعاملات.</translation>
+        <location filename="../pages/node/Peers.qml" line="152"/>
+        <source>Peers are nodes you exchange blocks and transactions with.</source>
+        <translation>النظراء هم العُقد التي تتبادل معها الكتل والمعاملات.</translation>
     </message>
     <message>
         <location filename="../pages/node/Peers.qml" line="253"/>
@@ -4761,6 +4761,104 @@ Wallet data will be stored locally in your hard drive.</source>
     </message>
 </context>
 <context>
+    <name>ReceiveEditorFields</name>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="31"/>
+        <source>Address</source>
+        <translation>العنوان</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="35"/>
+        <source>Copy address</source>
+        <translation>نسخ العنوان</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="56"/>
+        <source>This address has been used. Public payment details are read only; the private note can still be edited.</source>
+        <translation>تم استخدام هذا العنوان. تفاصيل الدفع العامة للقراءة فقط؛ لا يزال بإمكانك تعديل الملاحظة الخاصة.</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="66"/>
+        <source>Payment details</source>
+        <translation>تفاصيل الدفع</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="69"/>
+        <source>Amount</source>
+        <translation>المبلغ</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="83"/>
+        <source>Recipient name</source>
+        <translation>اسم المستلم</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="84"/>
+        <source>Add name…</source>
+        <translation>أضف اسمًا…</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="97"/>
+        <source>Public message</source>
+        <translation>رسالة عامة</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="98"/>
+        <source>Add message…</source>
+        <translation>أضف رسالة…</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="113"/>
+        <source>Private</source>
+        <translation>خاص</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="117"/>
+        <source>Note to self</source>
+        <translation>ملاحظة لنفسك</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="118"/>
+        <source>Add note…</source>
+        <translation>أضف ملاحظة…</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="138"/>
+        <source>Label</source>
+        <translation>التسمية</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="139"/>
+        <source>Message</source>
+        <translation>الرسالة</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="160"/>
+        <source>Use current</source>
+        <translation>استخدام الحالي</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="165"/>
+        <source>Keep edit</source>
+        <translation>الاحتفاظ بالتعديل</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="191"/>
+        <source>Discard edits</source>
+        <translation>تجاهل التعديلات</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="198"/>
+        <source>Create request</source>
+        <translation>إنشاء طلب</translation>
+    </message>
+    <message>
+        <location filename="../components/ReceiveEditorFields.qml" line="198"/>
+        <source>Update request</source>
+        <translation>تحديث الطلب</translation>
+    </message>
+</context>
+<context>
     <name>ReceivePage</name>
     <message>
         <location filename="../pages/wallet/ReceivePage.qml" line="38"/>
@@ -5051,9 +5149,9 @@ Results without keys can be queried with an integer in brackets.
         <translation>إغلاق</translation>
     </message>
     <message>
-        <location filename="../pages/wallet/SendCreate.qml" line="472"/>
-        <source>This transaction is already in your wallet spent history. View it in Activity.</source>
-        <translation>هذه المعاملة موجودة بالفعل في سجل الإنفاق في محفظتك. اعرضها في النشاط.</translation>
+        <location filename="../pages/wallet/SendCreate.qml" line="470"/>
+        <source>This transaction is already in your wallet history. View it in Activity.</source>
+        <translation>هذه المعاملة موجودة بالفعل في سجل محفظتك. اعرضها في النشاط.</translation>
     </message>
     <message>
         <location filename="../pages/wallet/SendCreate.qml" line="561"/>
