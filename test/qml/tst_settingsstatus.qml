@@ -33,6 +33,15 @@ TestCase {
         }
     }
 
+    Component {
+        id: aboutSettingsComponent
+
+        AboutSettingsPage {
+            width: 460
+            height: 680
+        }
+    }
+
     function init() {
         AppMode.walletEnabled = true
         optionsModel.clearCoreSettingStatusesForTest()
@@ -110,5 +119,14 @@ TestCase {
         compare(transactionUrlsRow.visible, true)
         compare(moneyFontRow.showDivider, true)
         compare(languageRow.showDivider, true)
+    }
+
+    function test_about_version_row_links_to_bitcoincore_download_page() {
+        const page = createTemporaryObject(aboutSettingsComponent, this)
+        verify(page !== null)
+
+        const versionRow = findChild(page, "aboutVersionRow")
+        verify(versionRow !== null)
+        compare(versionRow.link, "https://bitcoincore.org/en/download/")
     }
 }
