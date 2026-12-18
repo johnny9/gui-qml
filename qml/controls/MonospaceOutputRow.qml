@@ -168,7 +168,7 @@ Item {
         selectByMouse: false
         persistentSelection: true
         textFormat: rowRoot.viewContentTextFormat
-        wrapMode: Text.WrapAnywhere
+        wrapMode: TextEdit.Wrap
         font.family: rowRoot.viewFontFamily
         font.weight: rowRoot.viewFontWeight
         font.pixelSize: rowRoot.viewFontPixelSize

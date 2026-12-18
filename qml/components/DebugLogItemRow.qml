@@ -82,7 +82,7 @@ Control {
             id: messageText
             objectName: root.objectName.length > 0 ? root.objectName + "Message" : ""
             text: root.message
-            wrapMode: Text.WrapAnywhere
+            wrapMode: TextEdit.Wrap
             textStyle: Theme.text.monoCaption
             Layout.fillWidth: true
             Layout.minimumWidth: 0

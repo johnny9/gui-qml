@@ -7,6 +7,7 @@ import QtQuick.Window 2.15
 import QtTest 1.2
 
 import "../../qml/controls"
+import "../../qml/pages/node" as NodePages
 
 TestCase {
     name: "MonospaceOutputView"
@@ -279,5 +280,33 @@ TestCase {
         tryCompare(output, "count", 45)
         wait(50)
         compare(output.contentY, savedY)
+    }
+
+    Component {
+        id: peerDetailsTableComponent
+        NodePages.PeerDetailsTable {
+            width: 320
+            compact: true
+            rows: [{ label: "Direction / type", value: "Outbound Manual", mono: false }]
+        }
+    }
+
+    function test_rows_wrap_at_word_boundaries_before_breaking_words() {
+        const model = createTemporaryObject(regressionModelComponent, testWindow.contentItem)
+        verify(model !== null)
+        model.append({ content: "A fatal error occurred and Bitcoin Core can no longer continue safely." })
+        const output = createTemporaryObject(outputComponent, testWindow.contentItem, {
+            listModel: model,
+            width: 240,
+            height: 120
+        })
+        verify(output !== null)
+        tryVerify(function() { return findChild(output, "searchOutput_content_0") !== null })
+        compare(findChild(output, "searchOutput_content_0").wrapMode, TextEdit.Wrap)
+
+        const table = createTemporaryObject(peerDetailsTableComponent, testWindow.contentItem)
+        verify(table !== null)
+        tryVerify(function() { return findChild(table, "peerDetailValue_0") !== null })
+        compare(findChild(table, "peerDetailValue_0").wrapMode, TextEdit.Wrap)
     }
 }

@@ -51,7 +51,7 @@ FormSection {
                             activeFocusOnTab: true
                             text: rowDelegate.rowData.value
                             textStyle: rowDelegate.rowData.mono ? Theme.text.monoDescription : Theme.text.description
-                            wrapMode: TextEdit.WrapAnywhere
+                            wrapMode: TextEdit.Wrap
                         }
                     }
                 }
