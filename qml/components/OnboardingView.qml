@@ -74,12 +74,26 @@ Page {
 
         const flickable = scrollView.contentItem as Flickable
         const position = item.mapToItem(contentFrame, 0, 0)
+        let top = position.y
+        let bottom = position.y + item.height
+        // Clamp to clipping ancestors (e.g. a scrollable TextArea capped by
+        // maximumInputHeight) so long text inside a field that fits does not
+        // scroll the page past its heading.
+        for (let clipAncestor = item.parent; clipAncestor && clipAncestor !== contentFrame; clipAncestor = clipAncestor.parent) {
+            if (clipAncestor.clip) {
+                const clipPos = clipAncestor.mapToItem(contentFrame, 0, 0)
+                top = Math.max(top, clipPos.y)
+                bottom = Math.min(bottom, clipPos.y + clipAncestor.height)
+            }
+        }
+        if (bottom < top) return
+
         const margin = 8
         let contentY = flickable.contentY
-        if (position.y - margin < contentY) {
-            contentY = position.y - margin
-        } else if (position.y + item.height + margin > contentY + flickable.height) {
-            contentY = position.y + item.height + margin - flickable.height
+        if (top - margin < contentY) {
+            contentY = top - margin
+        } else if (bottom + margin > contentY + flickable.height) {
+            contentY = bottom + margin - flickable.height
         }
         flickable.contentY = Math.max(0, Math.min(contentY,
             flickable.contentHeight - flickable.height))

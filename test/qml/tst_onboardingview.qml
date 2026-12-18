@@ -208,4 +208,50 @@ TestCase {
         tryCompare(content, "height", fixedHeight + page.childHeight)
         compare(view.ScrollBar.vertical.policy, ScrollBar.AlwaysOn)
     }
+
+    Component {
+        id: clippedTextAreaPage
+        OnboardingView {
+            width: 720
+            height: 620
+            showNavigationBar: false
+            heading: "Watch-only wallet"
+            subheading: "An external signer is needed to spend."
+            childTopMargin: 24
+            primaryButtonText: "Create wallet"
+            childView: Column {
+                spacing: 16
+                LabeledTextArea {
+                    id: area
+                    objectName: "watchOnlyArea"
+                    width: parent.width
+                    label: "Extended public key or descriptors"
+                    inputObjectName: "watchOnlyAreaInput"
+                    maximumInputHeight: 160
+                }
+                Item {
+                    width: parent.width
+                    height: 360
+                }
+            }
+        }
+    }
+
+    function test_clippedFocusedTextAreaDoesNotOvershootHeading() {
+        const page = createTemporaryObject(clippedTextAreaPage, testCase)
+        verify(page !== null)
+        verify(waitForRendering(page))
+        const input = findChild(page, "watchOnlyAreaInput")
+        verify(input !== null)
+        input.forceActiveFocus()
+        let longText = ""
+        for (let i = 0; i < 40; ++i) longText += "descriptor-line-" + i + "\n"
+        input.text = longText
+        tryVerify(function() { return input.height > 200 })
+        page.ensureFocusedItemVisible()
+        const flickable = page.scrollView.contentItem
+        verify(flickable !== null)
+        verify(flickable.contentHeight > flickable.height)
+        compare(flickable.contentY, 0)
+    }
 }
