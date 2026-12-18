@@ -441,4 +441,27 @@ TestCase {
         compare(banner.iconSource.toString(), "image://images/check")
         compare(banner.textColor, Theme.color.successText)
     }
+
+    function test_confirm_password_shows_mismatch_error_data() {
+        return [{ tag: "set-password", updating: false }, { tag: "update-password", updating: true }]
+    }
+
+    function test_confirm_password_shows_mismatch_error(data) {
+        const page = createWalletPasswordSettingsPage(data.updating ? updatePasswordComponent : setPasswordComponent)
+        const confirmEntry = findChild(page, "walletPasswordConfirmEntry")
+        const newField = findChild(page, "walletPasswordNewField")
+        const confirmField = findChild(page, "walletPasswordConfirmField")
+        verify(confirmEntry !== null)
+        verify(newField !== null)
+        verify(confirmField !== null)
+
+        newField.text = "correct horse battery staple"
+        compare(confirmEntry.errorText, "")
+
+        confirmField.text = "wrong horse battery staple"
+        compare(confirmEntry.errorText, "Passwords don't match")
+
+        confirmField.text = "correct horse battery staple"
+        compare(confirmEntry.errorText, "")
+    }
 }
