@@ -425,6 +425,25 @@ TestCase {
         }
     }
 
+    Component {
+        id: flowNodeComponent
+        TransactionFlowNode {
+            width: 600
+            input: true
+            walletName: "Everyday"
+            entry: ({
+                id: "input:0",
+                kind: "output",
+                ownership: "wallet",
+                amountKnown: true,
+                amountSat: 4959998590,
+                address: "bcrt1qexampleaddress012345678901234567890",
+                label: "",
+                paymentRequests: []
+            })
+        }
+    }
+
     function test_transactionFlowStaysLeftToRight() {
         const flow = create(flowComponent, rtlHost)
         const input = findChild(flow, "transactionFlowInput_0")
@@ -448,5 +467,17 @@ TestCase {
         const unit = findChild(summary, "transactionSummaryUnit")
         verify(value !== null && unit !== null)
         verify(summary.mapFromItem(value, 0, 0).x < summary.mapFromItem(unit, 0, 0).x)
+    }
+
+    function test_transactionFlowNodeTitleAlignsToLeadingEdgeInRtl() {
+        const node = create(flowNodeComponent, rtlHost)
+        const title = findChild(node, "transactionFlowTitle")
+        const amount = findChild(node, "transactionFlowAmountWide")
+        const address = findChild(node, "transactionFlowAddress_input:0")
+        verify(title !== null && amount !== null && address !== null)
+        const titleRight = node.mapFromItem(title, title.width, 0).x
+        const addressRight = node.mapFromItem(address, address.width, 0).x
+        fuzzyCompare(titleRight, addressRight, 0.5)
+        verify(node.mapFromItem(amount, amount.width, 0).x <= node.mapFromItem(title, 0, 0).x)
     }
 }

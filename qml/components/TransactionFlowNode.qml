@@ -59,11 +59,12 @@ Rectangle {
         spacing: Theme.space.s
         Item {
             Layout.fillWidth: true
-            implicitHeight: Math.max(flowTitle.implicitHeight, flowAmount.visible ? flowAmount.implicitHeight : 0)
+            implicitHeight: Math.max(flowTitle.implicitHeight, !root.compact ? flowAmount.implicitHeight : 0)
             CoreText {
                 id: flowTitle
                 objectName: "transactionFlowTitle"
-                width: Math.max(0, parent.width - (flowAmount.visible ? flowAmount.width + Theme.space.ml : 0))
+                anchors.left: parent.left
+                width: Math.max(0, parent.width - (!root.compact ? flowAmount.width + Theme.space.ml : 0))
                 height: parent.height
                 text: root.title
                 textFormat: Text.PlainText
