@@ -456,4 +456,50 @@ TestCase {
         if (data.tag === "text") tryVerify(function() { return output.height > oldHeight })
         tryVerify(function() { return flow.geometry.outputs[1].y >= output.y + output.height + 12 })
     }
+
+    Component {
+        id: entriesListComponent
+        TransactionEntriesList {
+            objectName: "testEntriesList"
+            width: 720
+        }
+    }
+
+    function test_entries_list_uses_ownership_and_kind_accent_colors() {
+        const listModel = createTemporaryQmlObject(
+            "import QtQuick 2.15; ListModel {}", this, "entriesListModel")
+        const entries = [
+            entry("output:0", 75000, "external"),
+            entry("output:1", 24200, "wallet"),
+            Object.assign(entry("output:2", 0, "external"), { kind: "data", address: "", dataType: "OP_RETURN" }),
+            Object.assign(entry("output:3", 800, "fee"), { kind: "fee", address: "" }),
+            entry("output:4", 1000, "unknown")
+        ]
+        for (let i = 0; i < entries.length; ++i) {
+            listModel.append({ entry: entries[i] })
+        }
+        const list = createTemporaryObject(entriesListComponent, this, {
+            entryModel: listModel,
+            input: false
+        })
+        verify(waitForRendering(list))
+        const rows = findChild(list, "testEntriesListRows")
+        compare(rows.count, 5)
+        const expected = [
+            Theme.color.txOutgoing,
+            Theme.color.txInternal,
+            Theme.color.neutral8,
+            Theme.color.info,
+            Theme.color.neutral6
+        ]
+        for (let i = 0; i < expected.length; ++i) {
+            rows.positionViewAtIndex(i, ListView.Contain)
+            let node = null
+            tryVerify(function() {
+                node = findChild(list, "testEntriesListNode_" + i)
+                return node !== null
+            })
+            compare(node.accentColor, expected[i])
+        }
+    }
 }

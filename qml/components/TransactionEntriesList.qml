@@ -13,9 +13,22 @@ FormSection {
     property bool input: false
     property int displayUnit: ApplicationModels.optionsModel.displayUnit
     property string walletName: qsTr("Your wallet")
+    property color walletColor: Theme.color.txInternal
+    property color externalColor: Theme.color.txOutgoing
+    property color feeColor: Theme.color.info
+    property color dataColor: Theme.color.neutral8
+    property color unknownColor: Theme.color.neutral6
     signal entryRequested(int row)
     signal paymentRequestRequested(string requestId)
     sectionSpacing: 12
+
+    function entryAccentColor(entry) {
+        if (!entry) return unknownColor
+        if (!root.input && entry.kind === "data") return dataColor
+        return entry.ownership === "wallet" ? walletColor
+            : entry.ownership === "external" ? externalColor
+            : entry.ownership === "fee" ? feeColor : unknownColor
+    }
     ListView {
         id: rows
         objectName: root.objectName + "Rows"
@@ -36,11 +49,13 @@ FormSection {
             width: rows.width
             spacing: Theme.space.xs
             TransactionFlowNode {
+                objectName: root.objectName + "Node_" + row.index
                 Layout.fillWidth: true
                 input: root.input
                 entry: row.entry
                 walletName: root.walletName
                 displayUnit: root.displayUnit
+                accentColor: root.entryAccentColor(row.entry)
                 onPaymentRequestRequested: (requestId) => root.paymentRequestRequested(requestId)
             }
             LinkButton {
