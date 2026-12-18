@@ -496,6 +496,7 @@ bool PaymentRequestEditorModel::valid() const
 bool PaymentRequestEditorModel::busy() const { return !m_shared->drained.load() && (m_publishing || m_pending_save || m_pending_reset || (m_snapshot && m_snapshot->editor.busy())); }
 // A pending deletion has no field edits; its confirmation saves the erase.
 bool PaymentRequestEditorModel::canSave() const { return available() && !busy() && valid() && (m_snapshot->erase || m_snapshot->editor.canSave()); }
+bool PaymentRequestEditorModel::canSaveFromClosePrompt() const { return available() && !busy() && valid() && (m_snapshot->erase || m_snapshot->editor.canSaveFromClosePrompt()); }
 bool PaymentRequestEditorModel::canDiscard() const { return available() && !busy() && dirty() && m_snapshot && m_snapshot->editor.canDiscard(); }
 bool PaymentRequestEditorModel::publicFieldsEditable() const { return available() && m_snapshot && !m_snapshot->source.used && !m_snapshot->erase; }
 PaymentRequestEditorModel::MutationKind PaymentRequestEditorModel::mutationKind() const { return m_snapshot && m_snapshot->erase ? Delete : m_snapshot && m_snapshot->source.id > 0 ? Update : Create; }

@@ -82,6 +82,7 @@ class PaymentRequestEditorModel final : public QObject
     Q_PROPERTY(bool valid READ valid NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool canSave READ canSave NOTIFY changed)
+    Q_PROPERTY(bool canSaveFromClosePrompt READ canSaveFromClosePrompt NOTIFY changed)
     Q_PROPERTY(bool canDiscard READ canDiscard NOTIFY changed)
     Q_PROPERTY(bool publicFieldsEditable READ publicFieldsEditable NOTIFY changed)
     Q_PROPERTY(MutationKind mutationKind READ mutationKind NOTIFY changed)
@@ -126,6 +127,7 @@ public:
     bool valid() const;
     bool busy() const;
     bool canSave() const;
+    bool canSaveFromClosePrompt() const;
     bool canDiscard() const;
     bool publicFieldsEditable() const;
     MutationKind mutationKind() const;

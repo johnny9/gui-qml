@@ -41,7 +41,7 @@ AlertPopup {
         id: confirmAction
         text: root.deleting ? qsTr("Delete") : qsTr("Save")
         role: root.deleting ? AlertAction.Destructive : AlertAction.Normal
-        enabled: root.editor !== null && root.editor.canSave
+        enabled: root.editor !== null && root.editor.canSaveFromClosePrompt
         buttonObjectName: root.visible ? "receiveSaveCloseButton" : ""
         closesPopup: false
         onTriggered: root.answer(TextEditClosePrompt.Save)

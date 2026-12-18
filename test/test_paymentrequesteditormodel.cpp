@@ -315,6 +315,39 @@ private Q_SLOTS:
         QVERIFY(read_thread.load() != write_thread.load());
         QCOMPARE(editor->thread(), gui);
     }
+    void closePromptAllowsSavingValidUnsavedEdits()
+    {
+        ReceiveEditorCallbacks ports;
+        Model editor{17, 2, false, ports.editors()};
+        ports.drain();
+        QCOMPARE(editor.phase(), Model::Editing);
+        QVERIFY(!editor.canSave());
+        QVERIFY(!editor.canSaveFromClosePrompt());
+
+        editor.privateNote()->edit(QStringLiteral("Unsaved note"));
+        ports.drain();
+        QVERIFY(editor.canSave());
+        QVERIFY(!editor.canSaveFromClosePrompt());
+
+        editor.requestClose();
+        ports.drain();
+        QVERIFY(editor.closePrompt() != nullptr);
+        QVERIFY(!editor.canSave());
+        QVERIFY(editor.canSaveFromClosePrompt());
+
+        // Invalid input disables saving from the close prompt until corrected.
+        editor.amount()->editInput(QStringLiteral("1..2"));
+        QVERIFY(!editor.canSaveFromClosePrompt());
+        editor.amount()->editInput(QStringLiteral("0.015"));
+        ports.drain();
+        QVERIFY(editor.canSaveFromClosePrompt());
+
+        editor.closePrompt()->answer(TextEditClosePrompt::Save);
+        ports.drain();
+        QCOMPARE(ports.writes, 1);
+        QCOMPARE(editor.phase(), Model::Closed);
+        QCOMPARE(ports.records.at(17).values[requestedit::Note].text, QStringLiteral("Unsaved note"));
+    }
 };
 BITCOINQML_REGISTER_QT_TEST(PaymentRequestEditorModelTests)
 #include <test_paymentrequesteditormodel.moc>

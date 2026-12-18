@@ -587,5 +587,26 @@ TestCase {
         tryVerify(function() { return countNamedDescendants(overlay, "receiveDiscardCloseButton") === 0 })
         compare(host.activeCard.editor.closePrompt, null)
     }
+    function test_close_prompt_save_button_is_enabled_and_persists_unsaved_edits() {
+        const view = makeView(true)
+        edit(view, "receivePrivateNoteInput", "Saved from close prompt")
+        view.card.editor.requestClose()
+        view.control.settle()
+
+        const overlay = testCase.Window.window.Overlay.overlay
+        verify(overlay !== null)
+        let saveButton = null
+        tryVerify(function() {
+            saveButton = findChild(overlay, "receiveSaveCloseButton")
+            return saveButton !== null && saveButton.visible
+        })
+        compare(saveButton.enabled, true)
+        saveButton.clicked()
+        view.control.settle()
+
+        compare(view.control.writes, 1)
+        compare(view.control.persistedNote, "Saved from close prompt")
+        compare(view.card.editor.phase, PaymentRequestEditorModel.Closed)
+    }
 
 }

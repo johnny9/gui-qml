@@ -67,6 +67,7 @@ public:
     bool hasClosePrompt() const { return m_close_prompt; }
     uint64_t closePromptId() const { return m_close_prompt_id; }
     bool canSave() const { return m_phase == Phase::Editing && dirty() && m_conflicts.none() && !m_close_prompt && m_tag != UINT64_MAX; }
+    bool canSaveFromClosePrompt() const { return m_phase == Phase::Editing && dirty() && m_conflicts.none() && m_close_prompt && m_tag != UINT64_MAX; }
     bool canDiscard() const { return !busy() && m_phase != Phase::Loading && m_phase != Phase::Closed && m_phase != Phase::Uncertain; }
     uint64_t editVersion() const { return m_edit_revision; }
     const std::optional<SaveResult>& result() const { return m_result; }
