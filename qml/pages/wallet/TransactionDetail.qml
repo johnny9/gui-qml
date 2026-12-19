@@ -300,6 +300,7 @@ Page {
         id: entryPopup
         objectName: "transactionEntryPopup"
         documentObjectName: "transactionEntryDocument"
+        hidesAmounts: true
         loading: !!root.activityModel && root.activityModel.entryDetailsBusy
         errorText: root.activityModel ? root.activityModel.entryDetailsError : ""
         document: root.activityModel ? root.activityModel.entryDocument : null

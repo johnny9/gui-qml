@@ -718,6 +718,104 @@ TestCase {
         }
     }
 
+    function test_complete_entry_popup_masks_amounts_when_hide_amounts_enabled() {
+        optionsModel.hideAmounts = true
+        try {
+            const addr = "bcrt1qtestaddress01234567890123456789012"
+            const page = createDetail(transaction({
+                flow: {
+                    inputs: [{
+                        id: "input:0", kind: "input", ownership: "external",
+                        address: "bcrt1qsender0123456789012345678901234567",
+                        amountSat: 100000, amountKnown: true, amount: "0.00100000 BTC",
+                        paymentRequests: []
+                    }],
+                    outputs: [{
+                        id: "output:0", kind: "output", ownership: "wallet",
+                        address: addr, label: "Dinner with friends",
+                        amountSat: 75000, amountKnown: true, amount: "0.00075000 BTC",
+                        paymentRequests: [{
+                            requestId: "req-1",
+                            amountSat: 75000,
+                            amountDisplay: "0.00075000 BTC",
+                            uri: "bitcoin:" + addr + "?amount=0.00075&label=Dinner"
+                        }]
+                    }],
+                    feeKnown: true, feeSat: 1500, coinbase: false, complete: true
+                }
+            }))
+            page.detailsExpanded = true
+            verify(waitForRendering(page))
+            let openLink = null
+            tryVerify(function() {
+                openLink = findChild(page, "transactionAllOutputsEntry_0")
+                return openLink !== null
+            })
+            openLink.clicked()
+
+            const popup = findChild(page, "transactionEntryPopup")
+            verify(popup !== null)
+            tryCompare(popup, "opened", true)
+            compare(popup.hidesAmounts, true)
+            compare(popup.amountsHidden, true)
+
+            const doc = findChild(popup.contentItem, "transactionEntryDocument")
+            verify(doc !== null)
+            tryVerify(function() { return doc.count > 0 })
+
+            // Verify delegate rendering masks amount, amountSat, and nested request amount fields
+            // while preserving non-amount fields like address and label.
+            function renderedField(name) {
+                for (let i = 0; i < doc.count; ++i) {
+                    doc.positionViewAtIndex(i, ListView.Contain)
+                    wait(0)
+                    const item = findChild(doc, "transactionEntryFieldValue_" + name)
+                    if (item !== null) return item
+                }
+                return null
+            }
+
+            const addressItem = renderedField("address")
+            verify(addressItem !== null)
+            compare(addressItem.text, addr)
+
+            for (const key of ["amount", "amountSat", "paymentRequests[0].amountDisplay", "paymentRequests[0].amountSat"]) {
+                const item = renderedField(key)
+                verify(item !== null, key)
+                compare(item.text, popup.maskText, key)
+                compare(item.Accessible.name, "Hidden amount", key)
+            }
+
+            const uriItem = renderedField("paymentRequests[0].uri")
+            verify(uriItem !== null)
+            verify(uriItem.text.indexOf("amount=" + popup.maskText) >= 0)
+            verify(uriItem.text.indexOf("0.00075") === -1)
+            verify(uriItem.text.indexOf(addr) >= 0)
+            verify(uriItem.text.indexOf("label=Dinner") >= 0)
+
+            // Disabling Hide amounts live immediately unmasks the popup fields.
+            optionsModel.hideAmounts = false
+            compare(popup.amountsHidden, false)
+            compare(renderedField("amount").text, "0.00075000 BTC")
+            compare(renderedField("amountSat").text, "75000")
+            compare(renderedField("paymentRequests[0].amountDisplay").text, "0.00075000 BTC")
+            compare(renderedField("paymentRequests[0].amountSat").text, "75000")
+            verify(renderedField("paymentRequests[0].uri").text.indexOf("amount=0.00075") >= 0)
+
+            // Default hidesAmounts=false (Send Review) never masks even when Hide amounts is on.
+            popup.hidesAmounts = false
+            optionsModel.hideAmounts = true
+            compare(popup.amountsHidden, false)
+            compare(renderedField("amount").text, "0.00075000 BTC")
+            compare(renderedField("amountSat").text, "75000")
+
+            popup.close()
+            tryCompare(popup, "opened", false)
+        } finally {
+            optionsModel.hideAmounts = false
+        }
+    }
+
     function test_overview_and_details_show_transaction_metadata() {
         const page = createDetail(transaction({timestamp: new Date(2026, 8, 15, 13, 46, 59).getTime() / 1000}))
         page.detailsExpanded = true

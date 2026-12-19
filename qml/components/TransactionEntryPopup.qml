@@ -5,6 +5,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import org.bitcoincore.qt 1.0
 
 import "../controls"
 
@@ -17,6 +18,34 @@ DialogPopup {
     property string errorText: ""
     property var document: null
     property string documentObjectName: "transactionEntryDocument"
+    // Off by default so send review stays unmasked while activity details mask amounts.
+    property bool hidesAmounts: false
+    readonly property bool amountsHidden: hidesAmounts && ApplicationModels.optionsModel !== null
+        && ApplicationModels.optionsModel.hideAmounts === true
+    readonly property string maskText: "∗∗∗∗∗∗∗∗∗∗"
+
+    function isAmountField(fieldName) {
+        const name = String(fieldName || "")
+        const leaf = name.slice(name.lastIndexOf(".") + 1)
+        return leaf === "amount" || leaf === "amountSat" || leaf === "amountDisplay"
+            || leaf === "amountSats" || leaf === "fee" || leaf === "feeSat"
+            || leaf === "feeAmount" || leaf === "feeRateSatPerVb"
+            || leaf === "netAmountSat" || leaf === "walletDebitSat"
+            || leaf === "walletCreditSat" || leaf === "totalInputSat"
+            || leaf === "totalOutputSat"
+    }
+
+    function displayedContent(entry) {
+        const content = entry && entry.content !== undefined ? String(entry.content) : ""
+        if (!root.amountsHidden || content.length === 0) return content
+        const name = entry && entry.field !== undefined ? String(entry.field) : ""
+        if (root.isAmountField(name)) return root.maskText
+        const leaf = name.slice(name.lastIndexOf(".") + 1)
+        if (leaf === "uri") {
+            return content.replace(/([?&]amount=)[^&#]*/gi, "$1" + root.maskText)
+        }
+        return content
+    }
 
     title: qsTr("Complete entry")
     implicitWidth: 720
@@ -74,10 +103,13 @@ DialogPopup {
                 }
 
                 SelectableText {
+                    objectName: "transactionEntryFieldValue_" + field.entry.field
                     Layout.fillWidth: true
-                    text: field.entry.content
+                    text: root.displayedContent(field.entry)
                     textStyle: Theme.text.monoCaption
                     wrapMode: TextEdit.WrapAnywhere
+                    Accessible.name: root.amountsHidden && root.isAmountField(field.entry.field)
+                        ? qsTr("Hidden amount") : text
                 }
             }
         }
