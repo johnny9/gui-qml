@@ -312,10 +312,10 @@ scene starts its own GUI with the fixture its stops need:
 | Scene | Fixture | Shows |
 |---|---|---|
 | `onboarding` | first start, before the node runs | every onboarding page and popup, proxy settings, a data directory another process holds |
-| `wallet` | a wallet with payments both ways, an encrypted wallet, a second node as peer and counterparty, unconfirmed payments, a banned address, PSBT and backup files | node, peers and their menus, Activity with its filters, menus and CSV export, transaction details, speed up and replacement, Receive and saved requests, Send with options, coin selection, fees, review and PSBTs, password prompts, wallet settings, add-wallet outcomes, every settings section |
+| `wallet` | a wallet with payments both ways, an encrypted wallet, a second node as peer and counterparty, unconfirmed payments, a banned address, PSBT and backup files | node, peers and their menus, Activity with its filters, custom date calendar, menus and CSV export, transaction details, speed up and replacement, Receive and saved, edited and paid requests, Send with options, coin selection, fees, review and PSBTs, password prompts, wallet settings, add-wallet outcomes, every settings section including proxy save/discard and restart notices |
 | `no-wallet` | no wallet, and a `bitcoin:` URI given at launch | the payment request review, the empty shell and settings, adding the first wallet |
 | `node-only` | `-disablewallet` | the node runner, peers and settings without wallets |
-| `node-states` | a pruned node whose tip is days old, with no peers | looking for peers, node details, a paused network, pruned storage |
+| `node-states` | a pruned node whose tip is days old, with no peers | looking for peers, node details, a paused network, pruned storage, unprune confirmation |
 | `startup-error` | a missing `-blocksdir` | the startup error and its details |
 | `external-signer` | the mock signer from `interface_qml_external_signer.py` | a detected device, naming and creating its wallet |
 | `legacy-wallet` | a legacy wallet backup made with `BITCOIND_LEGACY` (v28) | the migration prompt, its password and the result; skipped without that daemon |

@@ -753,6 +753,13 @@ def activity_popup(button, popup):
     return go
 
 
+def go_activity_date_calendar(session):
+    if not visible(session, "activityDateFilterPopup"):
+        activity_popup("activityDateFilterButton", "activityDateFilterPopup")(session)
+    session.gui.click("activityDateCustomRange")
+    session.gui.wait_for_property("activityCalendar", "visible", True, timeout_ms=10000)
+
+
 def go_activity_row_menu(session):
     go_activity(session)
     session.gui.context_click("activityListView", 0, "activityRowOpenButton")
@@ -852,6 +859,8 @@ def go_request_saved(session):
     gui.click("receiveSaveRequestButton")
     gui.wait_for_property("paymentRequestModal", "opened", True)
     gui.wait_for_property("paymentRequestModal", "openedEditor.busy", False, timeout_ms=30000)
+    session.data["saved_request_address"] = gui.get_property("paymentRequestModal/receiveEditorAddressText", "text")
+    session.data["saved_request_id"] = gui.get_property("paymentRequestModal", "openedEditor.requestId")
 
 
 def go_request_menu(session):
@@ -865,9 +874,33 @@ def go_request_qr_menu(session):
     session.gui.wait_for_property("savedRequestQrContextMenu", "opened", True)
 
 
-def go_request_unsaved_close(session):
-    close_popup(session, "savedRequestQrContextMenu")
+def go_request_edited(session):
+    if visible(session, "savedRequestQrContextMenu"):
+        close_popup(session, "savedRequestQrContextMenu")
+    if visible(session, "paymentRequestMoreMenu"):
+        close_popup(session, "paymentRequestMoreMenu")
     if not visible(session, "paymentRequestModal"):
+        go_receive_filled(session)
+        go_request_saved(session)
+    type_into(session, "paymentRequestModal/receivePublicLabelInput", "Invoice 42 updated")
+    session.gui.wait_for_property("savedRequestUnappliedEdits", "visible", True, timeout_ms=10000)
+
+
+def check_request_edited(session):
+    gui = session.gui
+    assert gui.get_property("paymentRequestModal/savedRequestQrImage", "visible") is False, (
+        "Expected QR hidden while public edits are pending"
+    )
+    assert gui.get_property("paymentRequestModal/savedRequestUnappliedEdits", "visible") is True, (
+        "Expected unapplied edits banner visible"
+    )
+
+
+def go_request_unsaved_close(session):
+    if visible(session, "savedRequestQrContextMenu"):
+        close_popup(session, "savedRequestQrContextMenu")
+    if not visible(session, "paymentRequestModal"):
+        go_receive_filled(session)
         go_request_saved(session)
     session.gui.set_text("paymentRequestModal/receivePrivateNoteInput", "Unsaved tour note")
     session.gui.click("savedRequestCloseButton")
@@ -902,6 +935,69 @@ def leave_request_delete_confirm(session):
         session.gui.click("deletePaymentRequestCancelButton")
     session.gui.wait_for_property("activityDeletePaymentRequestConfirmation", "visible", False, timeout_ms=10000)
     clear_activity_search(session)
+
+
+def go_request_paid(session):
+    gui = session.gui
+    if visible(session, "paymentRequestModal"):
+        gui.click("savedRequestCloseButton")
+        wait_until(
+            session,
+            lambda: not visible(session, "paymentRequestModal") or visible(session, "receiveDiscardCloseButton"),
+            "payment request modal to close or show discard prompt",
+            timeout=10,
+        )
+        if visible(session, "receiveDiscardCloseButton"):
+            gui.click("receiveDiscardCloseButton")
+        gui.wait_for_property("paymentRequestModal", "visible", False, timeout_ms=10000)
+    if not session.data.get("saved_request_address"):
+        go_receive_filled(session)
+        go_request_saved(session)
+        gui.click("savedRequestCloseButton")
+        gui.wait_for_property("paymentRequestModal", "visible", False, timeout_ms=10000)
+    if not session.data.get("saved_request_paid"):
+        session.rpc("sendtoaddress", [session.data["saved_request_address"], 0.015], wallet="Merchant", node="source")
+        target_height = session.rpc("getblockcount") + 1
+        merchant = session.rpc("getnewaddress", wallet="Merchant", node="source")
+        session.rpc("generatetoaddress", [1, merchant], node="source")
+        wait_until(session, lambda: session.rpc("getblockcount") >= target_height, "paid request confirmation")
+        session.data["saved_request_paid"] = True
+    go_activity(session)
+    gui.click("activityTypeFilterButton")
+    gui.wait_for_property("activityTypeFilterPopup", "opened", True, timeout_ms=10000)
+    gui.click("activityTypePaymentRequest")
+    close_popup(session, "activityTypeFilterPopup")
+    gui.set_text("activitySearchField", "Invoice 42")
+    gui.wait_for_property("activityFilterProxyModel", "count", 1, timeout_ms=30000)
+    click_first_row(session, "activityListView", "activityRowOpenButton")
+    gui.wait_for_page("activityDetailsPage", timeout_ms=10000)
+    gui.wait_for_property("activityDetailsPage", "detailsLoading", False, timeout_ms=30000)
+    request_button = f"transactionFlowRequest_{session.data['saved_request_id']}"
+    gui.wait_for_property(request_button, "visible", True, timeout_ms=15000)
+    gui.click(request_button)
+    gui.wait_for_property("transactionPaymentRequestModal", "opened", True, timeout_ms=10000)
+    gui.wait_for_property("transactionPaymentRequestModal", "openedEditor.busy", False, timeout_ms=30000)
+    gui.wait_for_property("transactionPaymentRequestModal/savedRequestSharingError", "visible", True, timeout_ms=30000)
+
+
+def check_request_paid(session):
+    gui = session.gui
+    assert gui.get_property("transactionPaymentRequestModal/savedRequestQrFrame", "visible") is False, (
+        "Expected QR frame hidden for paid request"
+    )
+    assert gui.get_property("transactionPaymentRequestModal/savedRequestSharingError", "visible") is True, (
+        "Expected sharing error visible for paid request"
+    )
+
+
+def leave_request_paid(session):
+    gui = session.gui
+    close_popup(session, "transactionPaymentRequestModal")
+    leave_activity_details(session)
+    gui.click("activityTypeFilterButton")
+    gui.wait_for_property("activityTypeFilterPopup", "opened", True, timeout_ms=10000)
+    gui.click("activityTypeAll")
+    close_popup(session, "activityTypeFilterPopup")
 
 
 def go_send(session):
@@ -1571,6 +1667,74 @@ def leave_transaction_explorer_link(session):
     close_settings(session)
 
 
+def go_proxy_discard(session):
+    gui = session.gui
+    if not visible(session, "proxySettingsPage"):
+        settings_subpage("connection", "connectionSettingsPage", "proxySettingsRow", "proxySettingsPage")(session)
+    if not gui.get_property("proxyEnableSwitch", "checked"):
+        gui.wait_for_property("proxyEnableSwitch", "enabled", True, timeout_ms=10000)
+        gui.click("proxyEnableSwitch")
+        gui.wait_for_property("proxyEnableSwitch", "checked", True, timeout_ms=10000)
+    gui.set_text("proxyAddressInput", "127.0.0.1:9050")
+    gui.wait_for_property("proxySettingsSaveButton", "enabled", True, timeout_ms=10000)
+    gui.click("proxySettingsBackButton")
+    gui.wait_for_property("discardProxyChangesPopup", "opened", True, timeout_ms=10000)
+
+
+def check_proxy_discard(session):
+    enabled = session.gui.get_property("discardProxyChangesSaveButton", "enabled")
+    assert enabled is True, f"Expected discardProxyChangesSaveButton.enabled True, got {enabled!r}"
+
+
+def _read_settings_json(session):
+    path = Path(session.harness.gui_datadir) / "regtest" / "settings.json"
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf8"))
+
+
+def go_connection_restart_notice(session):
+    gui = session.gui
+    if not visible(session, "discardProxyChangesPopup"):
+        go_proxy_discard(session)
+    gui.click("discardProxyChangesSaveButton")
+    wait_until(session, lambda: not visible(session, "discardProxyChangesPopup"),
+               "discard proxy changes popup to close", timeout=10)
+    gui.wait_for_page("connectionSettingsPage", timeout_ms=10000)
+    gui.wait_for_property("connectionRestartNotice", "visible", True, timeout_ms=15000)
+
+
+def check_connection_restart_notice(session):
+    assert session.gui.get_property("connectionRestartNotice", "visible") is True, (
+        "Expected connectionRestartNotice visible after saving proxy"
+    )
+    settings = _read_settings_json(session)
+    assert settings.get("proxy") == "127.0.0.1:9050", f"Expected saved proxy 127.0.0.1:9050, got {settings!r}"
+    assert settings.get("onion") is not False, f"Expected onion not disabled when saving default proxy, got {settings!r}"
+
+
+def leave_connection_restart_notice(session):
+    gui = session.gui
+    if not visible(session, "proxySettingsPage"):
+        if not visible(session, "connectionSettingsPage"):
+            settings_section("connection", "connectionSettingsPage")(session)
+        gui.click("proxySettingsRow")
+        gui.wait_for_page("proxySettingsPage", timeout_ms=10000)
+    gui.wait_for_property("proxyEnableSwitch", "enabled", True, timeout_ms=10000)
+    if gui.get_property("proxyEnableSwitch", "checked"):
+        gui.click("proxyEnableSwitch")
+        gui.wait_for_property("proxyEnableSwitch", "checked", False, timeout_ms=10000)
+    gui.wait_for_property("proxySettingsSaveButton", "enabled", True, timeout_ms=10000)
+    gui.click("proxySettingsSaveButton")
+    wait_until(
+        session,
+        lambda: _read_settings_json(session).get("proxy") != "127.0.0.1:9050",
+        "proxy setting to revert",
+        timeout=15,
+    )
+    reset_settings_section("connection")(session)
+
+
 def go_network_traffic_range(session):
     gui = session.gui
     if not visible(session, "networkTrafficSettingsPage"):
@@ -1659,6 +1823,8 @@ WALLET = [
          ("activityTypeFilterPopup",), leave=closes("activityTypeFilterPopup")),
     Stop("activity-date-filter", "wallet", "Filter by date", activity_popup("activityDateFilterButton", "activityDateFilterPopup"),
          ("activityDateFilterPopup",), leave=closes("activityDateFilterPopup")),
+    Stop("activity-date-calendar", "wallet", "Custom date range calendar", go_activity_date_calendar,
+         ("activityCalendar",), leave=closes("activityDateFilterPopup")),
     Stop("activity-amount-filter", "wallet", "Filter by amount", activity_popup("activityAmountFilterButton", "activityAmountFilterPopup"),
          ("activityAmountFilterPopup",), leave=closes("activityAmountFilterPopup")),
     Stop("activity-row-menu", "wallet", "A transaction's actions", go_activity_row_menu, ("activityRowContextMenu",),
@@ -1690,6 +1856,8 @@ WALLET = [
     Stop("request-menu", "wallet", "Payment request options", go_request_menu, ("paymentRequestMoreMenu",)),
     Stop("request-qr-menu", "wallet", "QR code actions", go_request_qr_menu, ("savedRequestQrContextMenu",),
          leave=closes("savedRequestQrContextMenu")),
+    Stop("request-edited", "wallet", "Edited payment request", go_request_edited,
+         ("paymentRequestModal", "savedRequestUnappliedEdits"), check=check_request_edited),
     Stop("request-unsaved-close", "wallet", "Discard unsaved request edits", go_request_unsaved_close,
          ("receiveDiscardCloseButton",), leave=leave_request_unsaved_close, check=check_request_unsaved_close),
     Stop("request-in-activity", "wallet", "A saved request in Activity", go_request_in_activity, ("activityListView",)),
@@ -1739,6 +1907,11 @@ WALLET = [
          ("walletPasswordSettingsPage",)),
     Stop("change-password-error", "encrypted-wallet", "Wrong current wallet password", go_vault_change_password_error,
          ("walletPasswordResultBanner",), leave=leave_vault),
+    # Pay and confirm the saved request only after the unconfirmed Vault tx has
+    # been exercised by speed-up-password and speed-up-password-error.
+    Stop("request-paid", "wallet", "Paid payment request", go_request_paid,
+         ("transactionPaymentRequestModal", "transactionPaymentRequestModal/savedRequestSharingError"),
+         leave=leave_request_paid, check=check_request_paid),
     # Wallet settings
     Stop("overview", "wallet-settings", "Wallet settings", settings_section("wallet", "walletSettingsPage"), ("walletSettingsPage",)),
     Stop("addresses", "wallet-settings", "Addresses", wallet_settings_row("walletAddressesRow", "addressListPage"),
@@ -1825,6 +1998,11 @@ WALLET = [
          ("connectionSettingsPage",)),
     Stop("proxy", "settings", "Proxy settings", settings_subpage("connection", "connectionSettingsPage",
          "proxySettingsRow", "proxySettingsPage"), ("proxySettingsPage",), leave=reset_settings_section("connection")),
+    Stop("proxy-discard", "settings", "Discard or save proxy edits", go_proxy_discard,
+         ("discardProxyChangesPopup", "discardProxyChangesSaveButton"), check=check_proxy_discard),
+    Stop("connection-restart-notice", "settings", "Connection restart notice", go_connection_restart_notice,
+         ("connectionSettingsPage", "connectionRestartNotice"), leave=leave_connection_restart_notice,
+         check=check_connection_restart_notice),
     Stop("network-traffic", "settings", "Network traffic", settings_section("network-traffic", "networkTrafficSettingsPage"),
          ("networkTrafficSettingsPage",)),
     Stop("network-traffic-range", "settings", "Network traffic over 1 hour", go_network_traffic_range,
@@ -1917,6 +2095,10 @@ NODE_ONLY = [
 # --- A pruned node with an old tip and no peers, then paused -----------------
 
 def build_node_states(session):
+    # Write prune into settings.json instead of CLI -prune so Storage settings
+    # remain editable and the unprune confirmation flow can be exercised.
+    Path(session.harness.gui_datadir, "regtest").mkdir(parents=True, exist_ok=True)
+    session.harness.update_gui_settings({"prune": 550})
     session.launch()
     session.gui.wait_for_page("nodeRunner", timeout_ms=30000)
     # Blocks from three days ago leave the node in initial block download after a restart.
@@ -1939,15 +2121,38 @@ def go_node_paused(session):
     session.gui.wait_for_property("blockClock", "paused", True, timeout_ms=10000)
 
 
+def go_pruned_storage(session):
+    gui = session.gui
+    gui.click("nodeSettingsButton")
+    gui.wait_for_page("settingsView", timeout_ms=10000)
+    gui.click("settingsSidebar_storage")
+    gui.wait_for_page("storageSettingsPage")
+
+
+def go_unprune_confirm(session):
+    gui = session.gui
+    if not visible(session, "storageSettingsPage"):
+        go_pruned_storage(session)
+    gui.wait_for_property("pruneSwitch", "enabled", True, timeout_ms=10000)
+    gui.click("pruneSwitch")
+    gui.wait_for_property("unpruneConfirmationPopup", "opened", True, timeout_ms=10000)
+
+
+def leave_unprune_confirm(session):
+    if visible(session, "unpruneConfirmationCancel"):
+        session.gui.click("unpruneConfirmationCancel")
+    session.gui.wait_for_property("unpruneConfirmationPopup", "visible", False, timeout_ms=10000)
+
+
 NODE_STATES = [
     Stop("finding-peers", "node-states", "Looking for peers, days behind", lambda s: s.gui.wait_for_page("nodeRunner"), ("blockClock",), sparse=True),
     Stop("finding-peers-details", "node-states", "Node information before syncing",
          lambda s: (s.gui.click("nodeInformationButton"), s.gui.wait_for_property("nodeInformationPopup", "opened", True)),
          ("nodeInformationPopup",), leave=closes("nodeInformationPopup")),
     Stop("paused", "node-states", "Network paused", go_node_paused, ("blockClock",), sparse=True),
-    Stop("pruned-storage", "node-states", "Storage on a pruned node", lambda s: (s.gui.click("nodeSettingsButton"),
-         s.gui.wait_for_page("settingsView", timeout_ms=10000), s.gui.click("settingsSidebar_storage"),
-         s.gui.wait_for_page("storageSettingsPage")), ("storageSettingsPage",)),
+    Stop("pruned-storage", "node-states", "Storage on a pruned node", go_pruned_storage, ("storageSettingsPage",)),
+    Stop("unprune-confirm", "node-states", "Disable pruning confirmation", go_unprune_confirm,
+         ("unpruneConfirmationPopup", "unpruneConfirmationCancel"), leave=leave_unprune_confirm),
 ]
 
 
@@ -2172,7 +2377,7 @@ SCENES = [
     Scene("node-only", "Wallets disabled", build_node_only, build_node_only, NODE_ONLY, gui_args=("-disablewallet",),
           appearance="seeded"),
     Scene("node-states", "A pruned node days behind with no peers, then paused", build_node_states, restart_node_states, NODE_STATES,
-          gui_args=("-disablewallet", "-prune=550"), appearance="seeded"),
+          gui_args=("-disablewallet",), appearance="seeded"),
     Scene("startup-error", "A startup that fails", build_startup_error, build_startup_error, STARTUP_ERROR,
           gui_args=("-disablewallet",), appearance="seeded", window="", exits_with_error=True),
     Scene("fatal-error", "A fatal error during shutdown", build_fatal_error, build_fatal_error, FATAL_ERROR,
