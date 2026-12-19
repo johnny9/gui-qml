@@ -234,6 +234,187 @@ def click_menu_item(session, menu_item):
     session.gui.click(menu_item)
 
 
+# --- Per-stop invariant checks --------------------------------------------
+
+def assert_no_text(gui, needle, context):
+    locations = gui.text_locations(needle)
+    assert not locations, f"Unexpected {needle!r} on {context}: {locations}"
+
+
+def assert_at_top(gui, name, prop="contentItem.contentY"):
+    scroll_y = gui.get_property(name, prop)
+    assert scroll_y <= 1.0, f"Expected {name}.{prop} <= 1.0, got {scroll_y}"
+
+
+def assert_distinct_flow_colors(gui, context):
+    first = gui.get_property("sendReviewAllOutputsNode_0", "accentColor")
+    second = gui.get_property("sendReviewAllOutputsNode_1", "accentColor")
+    assert isinstance(first, str) and first.startswith("#"), f"Unexpected Node_0 accentColor on {context}: {first!r}"
+    assert isinstance(second, str) and second.startswith("#"), f"Unexpected Node_1 accentColor on {context}: {second!r}"
+    assert first != second, f"Expected distinct flow node accentColors on {context}, both were {first!r}"
+
+
+def check_onboarding_storage_settings(session):
+    gui = session.gui
+    prune_text = gui.get_property("pruneTargetInput", "text")
+    assert prune_text == "", f"Expected unpruned pruneTargetInput text to be empty, got {prune_text!r}"
+    close_rect = gui.get_scene_rect("onboardingStorageSettingsPopup/onboardingStorageSettingsCloseButton")
+    header_rect = gui.get_scene_rect("storageSettingsPage/settingsPageHeader")
+    delta = abs(close_rect["centerY"] - header_rect["centerY"])
+    assert delta <= 6.0, f"Expected onboarding close button aligned with header (<= 6px), got {delta:.1f}px"
+
+
+def check_peer_details(session):
+    if session.variant.name == "rtl":
+        locations = session.gui.text_locations("\u2066#")
+        assert locations, "Expected bidi-isolated '\u2066#' in RTL peer heading"
+
+
+def check_peer_relay(session):
+    gui = session.gui
+    assert_no_text(gui, "Starting block", "node/peer-relay")
+    high_bw = gui.get_property("peerDetails", "details.highBandwidth")
+    assert high_bw in ("To", "From", "To/From", "No"), f"Unexpected details.highBandwidth: {high_bw!r}"
+
+
+def check_activity(session):
+    assert_no_text(session.gui, "₿", "wallet/activity")
+
+
+def check_transaction_details(session):
+    if session.variant.name == "rtl":
+        amount = session.gui.get_scene_rect("transactionSummaryAmount")
+        unit = session.gui.get_scene_rect("transactionSummaryUnit")
+        assert amount["x"] < unit["x"], f"Expected amount left of unit in RTL, got {amount['x']} vs {unit['x']}"
+
+
+def check_receive(session):
+    if session.variant.name == "rtl":
+        assert_no_text(session.gui, "Recipient name", "wallet/receive")
+        assert_no_text(session.gui, "Public message", "wallet/receive")
+
+
+def check_request_unsaved_close(session):
+    enabled = session.gui.get_property("receiveSaveCloseButton", "enabled")
+    assert enabled is True, f"Expected receiveSaveCloseButton.enabled to be True, got {enabled!r}"
+
+
+def check_review_layout(session, *, check_top=False, check_colors=False, context="send review"):
+    gui = session.gui
+    if check_top:
+        assert_at_top(gui, "sendTransactionReviewScrollView")
+    scroll_rect = gui.get_scene_rect("sendTransactionReviewScrollView")
+    header_rect = gui.get_scene_rect("sendTransactionReviewHeader")
+    assert scroll_rect["y"] >= header_rect["bottom"] - 1.0, (
+        f"Expected review scroll view ({scroll_rect['y']}) below header ({header_rect['bottom']}) on {context}"
+    )
+    assert_no_text(gui, "Unknown amount", context)
+    if check_colors:
+        assert_distinct_flow_colors(gui, context)
+
+
+def check_wallet_coins(session):
+    details = session.gui.get_scene_rect("coinSelectionItem_0/coinDetailsColumn")
+    trailing = session.gui.get_scene_rect("coinSelectionItem_0/coinTrailingRow")
+    if session.variant.name == "rtl":
+        gap = details["x"] - trailing["right"]
+    else:
+        gap = trailing["x"] - details["right"]
+    assert gap >= 6.0, f"Expected >= 6px gap between coin details and trailing row, got {gap:.1f}px"
+
+
+def check_password_visible(session):
+    error_text = session.gui.get_property("walletPasswordConfirmEntry", "errorText")
+    assert bool(error_text), f"Expected non-empty walletPasswordConfirmEntry.errorText, got {error_text!r}"
+
+
+def check_add_wallet_create(session):
+    gui = session.gui
+    if session.variant.name in ("default", "light", "rtl"):
+        toggle = gui.get_scene_rect("createWalletPasswordConfirmToggle")
+        scroll = gui.get_scene_rect("onboardingScrollView")
+        assert toggle["bottom"] <= scroll["bottom"] + 2.0, (
+            f"Expected password confirm toggle ({toggle['bottom']}) within viewport ({scroll['bottom']})"
+        )
+    else:
+        content_height = gui.get_property("onboardingScrollView", "contentHeight")
+        view_height = gui.get_property("onboardingScrollView", "height")
+        assert content_height > view_height, (
+            f"Expected scrollable onboardingScrollView on {session.variant.name}: "
+            f"contentHeight={content_height}, height={view_height}"
+        )
+
+
+def check_add_wallet_watch_only(session):
+    # At the minimum 760x625 window height, OnboardingView scrolls to keep the
+    # focused descriptor field visible; larger viewports fit the top of the form.
+    if session.variant.name != "minimum":
+        assert_at_top(session.gui, "onboardingScrollView")
+
+
+def check_add_wallet_import_error(session):
+    gui = session.gui
+    close_visible = gui.get_property("onboardingCloseButton", "visible")
+    assert close_visible is True, f"Expected onboardingCloseButton visible, got {close_visible!r}"
+    help_visible = gui.get_property("importWalletErrorHelpText", "visible")
+    assert help_visible is False, f"Expected duplicate importWalletErrorHelpText hidden, got {help_visible!r}"
+
+
+def check_settings_display(session):
+    expected = 0 if session.variant.theme == "light" else 1
+    actual = session.gui.get_property("displayThemePicker", "currentIndex")
+    assert actual == expected, f"Expected displayThemePicker.currentIndex == {expected}, got {actual!r}"
+
+
+def check_settings_rpc_console(session):
+    gui = session.gui
+    assert_at_top(gui, "rpcConsoleSettingsPage", "scrollArea.contentY")
+    banner = gui.get_scene_rect("rpcConsoleWarningBanner")
+    scroll = gui.get_scene_rect("rpcConsoleSettingsPage/settingsPageScrollView")
+    assert banner["y"] >= scroll["y"] - 1.0, (
+        f"Expected RPC console warning banner ({banner['y']}) below scroll top ({scroll['y']})"
+    )
+
+
+def check_settings_about(session):
+    link = str(session.gui.get_property("aboutVersionRow", "link"))
+    assert link.startswith("https://bitcoincore.org/"), f"Unexpected aboutVersionRow.link: {link!r}"
+
+
+def check_no_wallet_payment_request(session):
+    bar_visible = session.gui.get_property("desktopRequestsBar", "visible")
+    assert bar_visible is False, f"Expected desktopRequestsBar hidden while review modal is open, got {bar_visible!r}"
+
+
+def check_node_only_settings(session):
+    gui = session.gui
+    for row in ("displayHideAmountsRow", "displayUnitRow", "displayTransactionUrlsRow"):
+        shown = gui.get_property(row, "visible")
+        assert shown is False, f"Expected {row} hidden in node-only mode, got {shown!r}"
+
+
+def check_signer_wallet_created(session):
+    gui = session.gui
+    no_wallet = gui.get_property("walletBadge", "noWalletLoaded")
+    assert no_wallet is True, f"Expected walletBadge.noWalletLoaded True before Done, got {no_wallet!r}"
+    unavailable_visible = gui.get_property("walletBadgeBalanceUnavailable", "visible")
+    assert unavailable_visible is False, (
+        f"Expected walletBadgeBalanceUnavailable hidden before Done, got {unavailable_visible!r}"
+    )
+
+
+def check_signer_send_approved(session):
+    gui = session.gui
+    ready = gui.get_property("sendTransactionReviewPage", "detailsReady")
+    assert ready is True, f"Expected sendTransactionReviewPage.detailsReady True, got {ready!r}"
+    assert_no_text(gui, "Unknown amount", "external-signer/send-approved")
+    unknown_visible = gui.get_property("sendTransactionReviewPage/transactionFlowUnknownNotice", "visible")
+    assert unknown_visible is False, (
+        f"Expected transactionFlowUnknownNotice hidden on external-signer/send-approved, got {unknown_visible!r}"
+    )
+    assert_distinct_flow_colors(gui, "external-signer/send-approved")
+
+
 # --- Onboarding (before the node starts) ---------------------------------
 
 ONBOARDING_PAGES = [
@@ -292,7 +473,7 @@ ONBOARDING_POPUPS = {
                   "onboardingAboutPopup"), ("onboardingAboutPopup",), leave=closes("onboardingAboutPopup")),
     "storage-amount": Stop("storage-settings", "onboarding", "Storage settings", onboarding_popup(5, "onboardingStorageSettingsButton",
                            "onboardingStorageSettingsPopup"), ("onboardingStorageSettingsPopup",),
-                           leave=closes("onboardingStorageSettingsPopup")),
+                           leave=closes("onboardingStorageSettingsPopup"), check=check_onboarding_storage_settings),
     "connection": Stop("connection-settings", "onboarding", "Network settings", onboarding_popup(6, "connectionSettingsButton",
                        "onboardingConnectionSettingsPopup"), ("onboardingConnectionSettingsPopup",)),
 }
@@ -1455,9 +1636,9 @@ WALLET = [
     Stop("peers-filter", "node", "Filter peers by direction", peers_menu("peerDirectionFilterButton", "peerDirectionFilterMenu"),
          ("peerDirectionFilterMenu",), leave=closes("peerDirectionFilterMenu")),
     Stop("peer-row-menu", "node", "A peer's actions", go_peer_row_menu, ("peerRowActionsMenu",), leave=closes("peerRowActionsMenu")),
-    Stop("peer-details", "node", "Peer details", go_peer_details, ("peerDetails",)),
+    Stop("peer-details", "node", "Peer details", go_peer_details, ("peerDetails",), check=check_peer_details),
     Stop("peer-relay", "node", "Peer relay data", go_peer_section(1, "peerBlocksSection"),
-         ("peerBlocksSection", "peerAddressesSection")),
+         ("peerBlocksSection", "peerAddressesSection"), check=check_peer_relay),
     Stop("peer-traffic", "node", "Peer network traffic", go_peer_section(2, "peerNetworkTrafficTable"),
          ("peerNetworkTrafficTable",), leave=leave_peer_sections),
     Stop("peer-actions", "node", "Peer actions", go_peer_actions, ("peerActionsMenu",), leave=closes("peerActionsMenu")),
@@ -1471,7 +1652,7 @@ WALLET = [
          leave=closes("walletSelectActionsMenu_Everyday", "walletSelectPopup")),
     Stop("close-wallet", "wallet", "Close a wallet", go_close_confirmation, ("walletCloseConfirmationPopup",),
          leave=closes("walletCloseConfirmationPopup", "walletSelectPopup")),
-    Stop("activity", "wallet", "Activity", go_activity, ("activityListView",)),
+    Stop("activity", "wallet", "Activity", go_activity, ("activityListView",), check=check_activity),
     Stop("activity-more", "wallet", "Activity options", activity_popup("activityMoreButton", "activityMoreMenu"), ("activityMoreMenu",),
          leave=closes("activityMoreMenu")),
     Stop("activity-type-filter", "wallet", "Filter by type", activity_popup("activityTypeFilterButton", "activityTypeFilterPopup"),
@@ -1488,7 +1669,8 @@ WALLET = [
          leave=lambda s: (s.gui.click("activityExportResultCloseButton"),
                           s.gui.wait_for_property("activityExportResultPopup", "visible", False))),
     Stop("activity-search", "wallet", "Activity search", go_activity_search, ("activityListView",), leave=clear_activity_search),
-    Stop("transaction-details", "wallet", "Transaction details", go_transaction_details, ("activityDetailsPage",)),
+    Stop("transaction-details", "wallet", "Transaction details", go_transaction_details, ("activityDetailsPage",),
+         check=check_transaction_details),
     Stop("transaction-menu", "wallet", "Transaction options", go_transaction_menu, ("transactionDetailMoreMenu",)),
     Stop("transaction-expanded", "wallet", "All inputs and outputs", go_transaction_expanded, ("transactionAllOutputs",)),
     Stop("transaction-entry", "wallet", "One input or output", go_transaction_entry, ("transactionEntryPopup",),
@@ -1498,7 +1680,7 @@ WALLET = [
     Stop("speed-up-complete", "wallet", "Payment sped up", go_speed_up_complete, ("speedUpCompletePopup",),
          leave=leave_activity_details),
     Stop("replaced", "wallet", "A replaced payment", go_replaced, ("replacedBanner",), leave=leave_activity_details),
-    Stop("receive", "wallet", "Receive", go_receive, ("receivePage",)),
+    Stop("receive", "wallet", "Receive", go_receive, ("receivePage",), check=check_receive),
     Stop("receive-more", "wallet", "Receive options", receive_menu("receiveMoreButton", "receiveMoreMenu"), ("receiveMoreMenu",),
          leave=closes("receiveMoreMenu")),
     Stop("receive-address-type", "wallet", "Address type", receive_menu("receiveAddressSettingsButton", "receiveAddressTypeMenu"),
@@ -1509,7 +1691,7 @@ WALLET = [
     Stop("request-qr-menu", "wallet", "QR code actions", go_request_qr_menu, ("savedRequestQrContextMenu",),
          leave=closes("savedRequestQrContextMenu")),
     Stop("request-unsaved-close", "wallet", "Discard unsaved request edits", go_request_unsaved_close,
-         ("receiveDiscardCloseButton",), leave=leave_request_unsaved_close),
+         ("receiveDiscardCloseButton",), leave=leave_request_unsaved_close, check=check_request_unsaved_close),
     Stop("request-in-activity", "wallet", "A saved request in Activity", go_request_in_activity, ("activityListView",)),
     Stop("request-row-menu", "wallet", "A saved request's actions", go_request_row_menu, ("activityRequestContextMenu",)),
     Stop("request-delete-confirm", "wallet", "Delete a payment request", go_request_delete_confirm,
@@ -1529,14 +1711,17 @@ WALLET = [
     Stop("send-filled", "wallet", "Send with a recipient", go_send_filled, ("sendPage",)),
     Stop("custom-fee", "wallet", "A custom fee", go_custom_fee, ("feeSelectionCustomRateRow",), leave=leave_custom_fee),
     Stop("coin-selection", "wallet", "Coin selection", go_coin_selection, ("coinSelectionPopup",), leave=leave_coin_selection),
-    Stop("send-review", "wallet", "Review a payment", go_send_review, ("sendTransactionReviewPage",)),
+    Stop("send-review", "wallet", "Review a payment", go_send_review, ("sendTransactionReviewPage",),
+         check=lambda s: check_review_layout(s, check_top=True, context="wallet/send-review")),
     Stop("send-complete", "wallet", "Payment sent", go_send_complete, ("sendCompletePage",), leave=leave_send_complete),
     Stop("psbt-review", "wallet", "Review an imported PSBT", import_psbt("psbt_path"),
-         ("sendTransactionReviewPage",)),
+         ("sendTransactionReviewPage",),
+         check=lambda s: check_review_layout(s, check_top=True, check_colors=True, context="wallet/psbt-review")),
     Stop("psbt-save-confirm", "wallet", "Replace an existing PSBT file", go_psbt_save_confirm, ("psbtExportOverwritePopup",),
          leave=leave_psbt_save_confirm),
     Stop("psbt-sign-only", "wallet", "PSBT signed and ready to broadcast", go_psbt_sign_only,
-         ("sendTransactionReviewReadyPill",), leave=closes("transactionReviewPopup")),
+         ("sendTransactionReviewReadyPill",), leave=closes("transactionReviewPopup"),
+         check=lambda s: check_review_layout(s, check_colors=True, context="wallet/psbt-sign-only")),
     Stop("psbt-broadcast", "wallet", "Imported PSBT broadcast", go_psbt_broadcast, ("sendCompletePage",),
          leave=leave_send_complete),
     Stop("psbt-unsupported", "wallet", "A file that is not a PSBT", import_psbt("bad_psbt_path", "unsupportedPsbtPopup"),
@@ -1561,7 +1746,8 @@ WALLET = [
     Stop("address-details", "wallet-settings", "One address", go_address_details, ("addressDetailsPopup",)),
     Stop("address-note-edit", "wallet-settings", "Edit an address note", go_address_note_edit,
          ("addressDetailsSaveNoteButton",), leave=leave_address_note_edit),
-    Stop("coins", "wallet-settings", "Coins", wallet_settings_row("walletCoinsRow", "walletCoinsPage"), ("walletCoinsPage",)),
+    Stop("coins", "wallet-settings", "Coins", wallet_settings_row("walletCoinsRow", "walletCoinsPage"), ("walletCoinsPage",),
+         check=check_wallet_coins),
     Stop("coins-sort", "wallet-settings", "Sort coins", coins_menu("coinBrowserSortButton", "coinBrowserSortMenu"),
          ("coinBrowserSortMenu",), leave=closes("coinBrowserSortMenu")),
     Stop("coins-group", "wallet-settings", "Group coins", coins_menu("coinBrowserGroupButton", "coinBrowserGroupMenu"),
@@ -1576,7 +1762,7 @@ WALLET = [
     Stop("password", "wallet-settings", "Set a wallet password",
          wallet_settings_row("walletPasswordRow", "walletPasswordSettingsPage"), ("walletPasswordSettingsPage",)),
     Stop("password-visible", "wallet-settings", "Password visibility and mismatch", go_password_mismatch,
-         ("walletPasswordSettingsPage",), leave=reset_wallet_settings),
+         ("walletPasswordSettingsPage",), leave=reset_wallet_settings, check=check_password_visible),
     Stop("descriptors", "wallet-settings", "Descriptors",
          wallet_settings_row("walletDescriptorsRow", "walletDescriptorsPage"), ("walletDescriptorsPage",), leave=reset_wallet_settings),
     Stop("descriptor-detail", "wallet-settings", "One descriptor", go_descriptor_detail, ("walletDescriptorDetailPage",),
@@ -1594,12 +1780,13 @@ WALLET = [
          ("walletBackupOverwritePopup",), leave=leave_backup_confirm),
     # Add wallet
     Stop("type", "add-wallet", "Choose a wallet type", go_add_wallet, ("walletCreationTypePage",), leave=leave_add_wallet),
-    Stop("create", "add-wallet", "Create a wallet", go_create_wallet_filled, ("createWalletFormPage",)),
+    Stop("create", "add-wallet", "Create a wallet", go_create_wallet_filled, ("createWalletFormPage",),
+         check=check_add_wallet_create),
     Stop("created", "add-wallet", "Wallet created", go_wallet_created, ("walletCreationReadyPage",), leave=leave_wallet_created),
     Stop("wallet-closed", "wallet", "A closed wallet in the selector", go_wallet_closed,
          ("walletSelectSection_closed", "walletSelectItem_Vault"), leave=leave_wallet_closed),
     Stop("watch-only", "add-wallet", "Import a watch-only wallet from descriptors", go_watch_only_filled,
-         ("createWalletFormPage",)),
+         ("createWalletFormPage",), check=check_add_wallet_watch_only),
     Stop("watch-only-created", "add-wallet", "Watch-only wallet created", go_watch_only_created,
          ("walletCreationReadyPage",), leave=leave_watch_only_created),
     Stop("receive", "watch-only", "Receive in a watch-only wallet", go_watch_only_receive, ("receivePage",)),
@@ -1609,13 +1796,14 @@ WALLET = [
          add_wallet_type("walletTypeExternalSigner", "externalSignerSetupPage"), ("externalSignerSetupPage",),
          leave=leave_add_wallet),
     Stop("import-error", "add-wallet", "A file that is not a wallet", import_wallet_file("bad_backup_path", "walletImportErrorPage"),
-         ("walletImportErrorPage",), leave=leave_add_wallet),
+         ("walletImportErrorPage",), leave=leave_add_wallet, check=check_add_wallet_import_error),
     Stop("import-success", "add-wallet", "Wallet restored from a backup", import_wallet_file("backup_path", "importWalletSuccessPage"),
          ("importWalletSuccessPage",), leave=leave_import_success),
     # Settings
     Stop("external-signer", "settings", "External signer", settings_section("external-signer", "externalSignerSettingsPage"),
          ("externalSignerSettingsPage",)),
-    Stop("display", "settings", "Display", settings_section("display", "displaySettingsPage"), ("displaySettingsPage",)),
+    Stop("display", "settings", "Display", settings_section("display", "displaySettingsPage"), ("displaySettingsPage",),
+         check=check_settings_display),
     Stop("display-block-status-size", "settings", "Block status size options",
          display_picker("displayBlockStatusSizePickerButton", "displayBlockStatusSizePickerMenu"),
          ("displayBlockStatusSizePickerMenu",), leave=closes("displayBlockStatusSizePickerMenu")),
@@ -1643,7 +1831,8 @@ WALLET = [
          ("networkTrafficSettingsPage",), leave=leave_network_traffic_range),
     Stop("mempool", "settings", "Mempool information", settings_section("mempool", "mempoolSummarySection"),
          ("mempoolSummarySection",)),
-    Stop("rpc-console", "settings", "RPC console", go_console_with_output, ("rpcConsoleSettingsPage",)),
+    Stop("rpc-console", "settings", "RPC console", go_console_with_output, ("rpcConsoleSettingsPage",),
+         check=check_settings_rpc_console),
     Stop("console-autocomplete", "settings", "Console suggestions", go_console_autocomplete, ("consoleAutocompletePopup",),
          leave=leave_console_autocomplete),
     Stop("console-menu", "settings", "Console output actions", go_console_menu, ("consoleOutputMenu",),
@@ -1654,7 +1843,8 @@ WALLET = [
          ("debugLogFilterMenu",), leave=closes("debugLogFilterMenu")),
     Stop("debug-log-options", "settings", "Debug log options", debug_log_menu("debugLogOptionsButton", "debugLogOptionsMenu"),
          ("debugLogOptionsMenu",), leave=closes("debugLogOptionsMenu")),
-    Stop("about", "settings", "About", settings_section("about", "aboutSettingsPage"), ("aboutSettingsPage",)),
+    Stop("about", "settings", "About", settings_section("about", "aboutSettingsPage"), ("aboutSettingsPage",),
+         check=check_settings_about),
     Stop("external-link", "settings", "Open a web page", settings_subpage("about", "aboutSettingsPage", "aboutWebsiteRow",
          "aboutExternalLinkPopup"), ("aboutExternalLinkPopup",), leave=closes("aboutExternalLinkPopup")),
     Stop("developer", "settings", "Developer options", settings_subpage("about", "aboutSettingsPage", "aboutDeveloperRow",
@@ -1699,7 +1889,8 @@ def go_no_wallet_add(session):
 
 NO_WALLET = [
     Stop("payment-request", "no-wallet", "A payment request opened from outside", lambda s: s.gui.wait_for_property(
-         "desktopPaymentRequestReview", "opened", True, timeout_ms=30000), ("desktopPaymentRequestReview",)),
+         "desktopPaymentRequestReview", "opened", True, timeout_ms=30000), ("desktopPaymentRequestReview",),
+         check=check_no_wallet_payment_request),
     Stop("shell", "no-wallet", "No wallet yet", go_discard_request, ("desktopWalletsPage",), sparse=True),
     Stop("wallet-settings", "no-wallet", "Wallet settings without a wallet", go_no_wallet_settings, ("walletSettingsEmptyHeading",)),
     Stop("add-wallet", "no-wallet", "Add the first wallet", go_no_wallet_add, ("walletCreationModal",),
@@ -1719,7 +1910,7 @@ NODE_ONLY = [
     Stop("peers", "node-only", "Peers", lambda s: (s.gui.click("peersTabButton"), s.gui.wait_for_page("peers")), ("peers",),
          leave=lambda s: (s.gui.click("peersBackButton"), s.gui.wait_for_page("nodeRunner"))),
     Stop("settings", "node-only", "Settings without wallets", lambda s: (s.gui.click("nodeSettingsButton"),
-         s.gui.wait_for_page("settingsView", timeout_ms=10000)), ("settingsView",)),
+         s.gui.wait_for_page("settingsView", timeout_ms=10000)), ("settingsView",), check=check_node_only_settings),
 ]
 
 
@@ -1909,11 +2100,12 @@ SIGNER = [
          ("externalSignerDeviceRowValue",)),
     Stop("wallet-form", "external-signer", "Name an external signer wallet", go_signer_form, ("externalSignerWalletFormPage",)),
     Stop("wallet-created", "external-signer", "External signer wallet created", go_signer_created, ("externalWalletCreatedPage",),
-         leave=leave_signer_created),
+         leave=leave_signer_created, check=check_signer_wallet_created),
     Stop("send-review", "external-signer", "Approve a payment on an external signer", go_signer_send_review,
          ("sendTransactionReviewPage", "sendTransactionReviewSignerButton")),
     Stop("send-approved", "external-signer", "Payment approved on external signer", go_signer_send_approved,
-         ("sendTransactionReviewSignerStatus",), leave=closes("transactionReviewPopup")),
+         ("sendTransactionReviewSignerStatus",), leave=closes("transactionReviewPopup"),
+         check=check_signer_send_approved),
 ]
 
 
