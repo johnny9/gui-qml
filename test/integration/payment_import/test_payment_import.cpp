@@ -6,7 +6,9 @@
 #include <test/integration/fixture/test_wallet.h>
 #include <test/mocks/preparationtest.h>
 #include <test/mocks/sendtest.h>
+#include <qml/models/bitcoinurimodel.h>
 #include <qml/models/sendimportcontroller.h>
+#include <qml/models/walletsendimport.h>
 
 #include <QClipboard>
 #include <QFile>
@@ -460,6 +462,65 @@ private Q_SLOTS:
             QTRY_COMPARE(recipient->amount()->satoshi(), 4'000'000);
             QCOMPARE(recipient->paymentRequestLabel(), QStringLiteral("dropped"));
         }
+        QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
+    }
+
+    void sendImportAdapterTracksWalletSwitchDraftVersionAndCapturedFile()
+    {
+        auto* page = qmltest::FindVisible(m_app, "walletSendPage");
+        QVERIFY(page);
+        auto* imports = Imports(page);
+        QVERIFY(imports);
+        auto* live_adapter = qobject_cast<WalletSendImport*>(imports->property("target").value<QObject*>());
+        QVERIFY(live_adapter);
+        QVERIFY(live_adapter->uri());
+
+        WalletSendImport adapter;
+        QSignalSpy draft_version_spy{&adapter, &SendImportInterface::draftVersionChanged};
+        QSignalSpy recipient_edited_spy{&adapter, &SendImportInterface::recipientEdited};
+
+        // Unbound adapter reports empty draftVersion and refuses capture/attach.
+        QVERIFY(!adapter.available());
+        QVERIFY(adapter.draftVersion().isEmpty());
+        QCOMPARE(adapter.captureFile(this), nullptr);
+        QVERIFY(!adapter.attachEntry(nullptr));
+
+        adapter.setUri(live_adapter->uri());
+        adapter.setWallet(m_wallet);
+        QVERIFY(adapter.available());
+        const QString version_before = adapter.draftVersion();
+        QVERIFY(!version_before.isEmpty());
+
+        // Recipient edit forwards through WalletSendImport signals and bumps draftVersion.
+        auto* recipient = m_wallet->sendRecipientList()->currentRecipient();
+        recipient->setAddress(m_address);
+        QVERIFY(recipient_edited_spy.count() > 0);
+        QVERIFY(draft_version_spy.count() > 0);
+        QVERIFY(adapter.draftVersion() != version_before);
+
+        // captureFile() creates a real PaymentImportOperation bound to the wallet/recipient.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QFile file{directory.filePath(QStringLiteral("captured-request.txt"))};
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const QByteArray payload = ("bitcoin:" + m_address + "?amount=0.015&label=captured").toUtf8();
+        QCOMPARE(file.write(payload), payload.size());
+        file.close();
+
+        std::unique_ptr<ImportOperation> captured{adapter.captureFile(this)};
+        QVERIFY(captured);
+        QVERIFY(adapter.attachEntry(captured.get()));
+        QVERIFY(captured->requestFile(QUrl::fromLocalFile(file.fileName())));
+        QTRY_VERIFY(!captured->pending());
+        captured->cancel();
+
+        // Switching away from m_wallet disconnects its recipient signals cleanly.
+        const int edits_before_detach = recipient_edited_spy.count();
+        adapter.setWallet(nullptr);
+        QVERIFY(!adapter.available());
+        QVERIFY(adapter.draftVersion().isEmpty());
+        recipient->amount()->setSatoshi(25'000);
+        QCOMPARE(recipient_edited_spy.count(), edits_before_detach);
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
     }
 };
