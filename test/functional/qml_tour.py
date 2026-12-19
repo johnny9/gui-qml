@@ -16,8 +16,9 @@ saves a screenshot and checks that:
   - the screenshot is not blank (one colour covering almost all of it).
 
 At the end of a scene the GUI must exit cleanly, unless the scene is about an
-error. Text that is cut off is listed for review but does not fail a stop,
-since some elision (addresses, keys) is intended.
+error. Unallowed cut-off texts, layout issues, and per-stop check() assertions
+fail stops by default; pass --allow-visual-issues to list visual audit items
+for review only.
 
 Each variant (theme, language, text size, window size) runs every scene. The
 output directory holds one folder of screenshots per variant, manifest.json
@@ -25,7 +26,7 @@ describing every stop, and index.html, a contact sheet.
 
 Usage:
   qml_tour.py [--out DIR] [--variants default,light,rtl,large-text,minimum|all]
-              [--stops GLOB] [--list]
+              [--stops GLOB] [--allow-visual-issues] [--list]
 """
 
 import argparse
@@ -230,7 +231,7 @@ def stop_warnings(session, stop, mark):
     return [line for line in lines if not any(expected in line for expected in stop.expected_warnings)]
 
 
-def run_stop(session, stop, index, result):
+def run_stop(session, stop, index, result, *, allow_visual_issues=False):
     gui = session.gui
     mark = session.stderr.mark()
     started = time.monotonic()
@@ -243,6 +244,21 @@ def run_stop(session, stop, index, result):
         problems = []
         if shot["dominantFraction"] > (SPARSE_DOMINANT_FRACTION if stop.sparse else BLANK_DOMINANT_FRACTION):
             problems.append(f"screenshot is blank: one colour covers {shot['dominantFraction']:.1%}")
+        if not allow_visual_issues:
+            if result.truncated:
+                first = result.truncated[0]
+                problems.append(
+                    f"{len(result.truncated)} unallowed cut-off text(s): {first['location']} ({first['text']!r})"
+                )
+            if result.layout_issues:
+                first = result.layout_issues[0]
+                problems.append(
+                    f"{len(result.layout_issues)} unallowed layout issue(s): {first['kind']} at {first['location']}"
+                )
+        try:
+            stop.check(session)
+        except AssertionError as check_err:
+            problems.append(f"check failed: {check_err}")
         stop.leave(session)
         if not stop.ends_process:
             gui.settle(timeout_ms=10000)
@@ -292,7 +308,7 @@ def check_exit(session, results):
         results.append(ending)
 
 
-def run_scene(scene, variant, out_dir, patterns, first_index):
+def run_scene(scene, variant, out_dir, patterns, first_index, *, allow_visual_issues=False):
     """Run one scene's selected stops on a fresh fixture."""
     stops = [(first_index + offset, stop) for offset, stop in enumerate(scene.stops) if selected(stop, patterns)]
     if not stops:
@@ -323,7 +339,7 @@ def run_scene(scene, variant, out_dir, patterns, first_index):
         for position, (index, stop) in enumerate(stops):
             result = StopResult(stop, scene.name)
             results.append(result)
-            passed = run_stop(session, stop, index, result)
+            passed = run_stop(session, stop, index, result, allow_visual_issues=allow_visual_issues)
             if stop.ends_process:
                 break
             if not passed:
@@ -345,11 +361,11 @@ def run_scene(scene, variant, out_dir, patterns, first_index):
     return results
 
 
-def run_variant(variant, out_dir, patterns):
+def run_variant(variant, out_dir, patterns, *, allow_visual_issues=False):
     results = []
     index = 1
     for scene in route.SCENES:
-        results += run_scene(scene, variant, out_dir, patterns, index)
+        results += run_scene(scene, variant, out_dir, patterns, index, allow_visual_issues=allow_visual_issues)
         index += len(scene.stops)
     return results
 
@@ -415,6 +431,8 @@ def main():
     parser.add_argument("--out", type=Path, default=default_out, help=f"output directory (default {default_out})")
     parser.add_argument("--variants", default="default", help=f"comma-separated: {', '.join(VARIANTS)}, or all")
     parser.add_argument("--stops", default="*", help="comma-separated area/id globs, for example 'wallet/*,settings/display'")
+    parser.add_argument("--allow-visual-issues", action="store_true",
+                        help="list unallowed cut-off texts and layout issues for review without failing stops")
     parser.add_argument("--list", action="store_true", help="list the scenes and stops and exit")
     options = parser.parse_args()
 
@@ -436,7 +454,8 @@ def main():
     runs = []
     for name in names:
         print(f"=== Tour variant {name}: {VARIANTS[name].description}", flush=True)
-        runs.append((VARIANTS[name], run_variant(VARIANTS[name], options.out, patterns)))
+        runs.append((VARIANTS[name], run_variant(VARIANTS[name], options.out, patterns,
+                                                 allow_visual_issues=options.allow_visual_issues)))
     manifest = write_report(options.out, runs)
     stops = [(v["name"], s) for v in manifest["variants"] for s in v["stops"]]
     failed = [(name, s) for name, s in stops if s["status"] == "failed"]

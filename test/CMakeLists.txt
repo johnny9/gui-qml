@@ -9,6 +9,11 @@ add_test(NAME qml_scenario_runner
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/test_qml_scenarios.py
 )
 
+add_test(NAME qml_tour_runner
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/test_qml_tour.py
+)
+set_tests_properties(qml_tour_runner PROPERTIES LABELS unit)
+
 add_test(NAME bitcoinqml_cleanup_tests
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/test_qml_cleanup.py
 )

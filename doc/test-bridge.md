@@ -332,13 +332,14 @@ python3 test/functional/qml_tour.py --stops 'wallet/*,settings/display'
 ```
 
 A stop fails when an expected object is not shown, when the GUI writes an
-unexpected warning while it runs, or when the screenshot is blank (stops on
-mostly empty screens say so). At the end of a scene the GUI must exit
-cleanly, unless the scene is about an error. After a failed stop the tour
-starts the GUI again on the same fixture and goes on, so one report shows
-every failure. Visible text that is cut off is listed in the report for
-review; it does not fail a stop, and addresses, keys and txids are exempt
-since they elide by design.
+unexpected warning while it runs, when the screenshot is blank (stops on
+mostly empty screens say so), when a per-stop `check` assertion fails, or when
+unallowed cut-off text or layout issues are reported (pass
+`--allow-visual-issues` to list visual audit items for review without failing
+stops). At the end of a scene the GUI must exit cleanly, unless the scene is
+about an error. After a failed stop the tour starts the GUI again on the same
+fixture and goes on, so one report shows every failure. Addresses, keys and
+txids are exempt from cut-off checks since they elide by design.
 
 Variants run every scene: `default` (dark, English, 1280x800), `light`, `rtl`
 (Arabic), `large-text` and `minimum` (the smallest window). The wallet scenes

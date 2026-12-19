@@ -34,6 +34,8 @@ class Stop:
     go: Callable
     expect: tuple = ()
     leave: Callable = nothing
+    # Post-settle invariant check executed before leave() while the screenshot state is active.
+    check: Callable = nothing
     # Locations ("objectName/Class" globs) whose cut-off text is intended.
     allowed_truncation: tuple = field(default_factory=tuple)
     # Locations ("objectName/Class" globs) whose layout issue is intended.
