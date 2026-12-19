@@ -541,6 +541,7 @@ private Q_SLOTS:
     void manualAcceptedRawCopyRetainsOriginalDocumentAfterFacadeLoss();
     void entryDocumentRetainsCompleteLongTextAndAllRequestMetadata();
     void fullActionModelRetainsRowsBeyondBoundedActivityPreview();
+    void incomingActionDetailsExposeKnownAmount();
     void historyReadsLeaveTheEventLoopFreeAndDiscardStaleSnapshots();
     void detailReadsDiscardPreviousSelectionsAndHandleMissingTransactions();
     void detailRefreshResumesAfterStoreCatchesUp();
@@ -960,11 +961,35 @@ void TransactionActivityModelTests::fullActionModelRetainsRowsBeyondBoundedActiv
     QVERIFY(row.data(Model::PreviewLimitedRole).toBool());
     model->requestTransactionDetails(Id(tx)); Wait(model);
     QCOMPARE(model->detailActions()->rowCount(), 100);
+    QVERIFY(model->detailActions()->index(0, 0).data(Qt::UserRole).toMap().value("amountKnown").toBool());
     QVERIFY(model->detailActions()->index(99, 0).data(Qt::UserRole).toMap().value("textTruncated").toBool());
     QVERIFY(model->requestEntryDetails(QStringLiteral("actions"), 99)); QTRY_VERIFY(!model->entryDetailsBusy());
     QString label; auto* document = model->entryDocument();
     for (int position = 0; position < document->rowCount(); ++position) { const auto value = document->index(position, 0).data(Qt::UserRole).toMap(); if (value.value("field") == QStringLiteral("label")) label += value.value("content").toString(); }
     QCOMPARE(label, QString(5000, QLatin1Char('z')));
+}
+
+void TransactionActivityModelTests::incomingActionDetailsExposeKnownAmount()
+{
+    Fixture fixture;
+    const auto tx = MakeTx({{10'000'000, false}}, {{10'000'000, true}});
+    fixture.state->put(tx);
+    auto* model = fixture.model();
+    const auto row = Find(*model, Id(tx));
+    const auto row_actions = row.data(Model::ActionsRole).toList();
+    QCOMPARE(row_actions.size(), 1);
+    const auto row_action = row_actions.first().toMap();
+    QVERIFY(row_action.value("amountKnown").toBool());
+    QCOMPARE(row_action.value("amountSat").toLongLong(), 10'000'000);
+    QCOMPARE(row_action.value("amount").toString(), QStringLiteral("+0.10000000 BTC"));
+
+    model->requestTransactionDetails(Id(tx));
+    Wait(model);
+    QCOMPARE(model->detailActions()->rowCount(), 1);
+    const auto detail_action = model->detailActions()->index(0, 0).data(Qt::UserRole).toMap();
+    QVERIFY(detail_action.value("amountKnown").toBool());
+    QCOMPARE(detail_action.value("amountSat").toLongLong(), 10'000'000);
+    QCOMPARE(detail_action.value("amount").toString(), QStringLiteral("+0.10000000 BTC"));
 }
 
 void TransactionActivityModelTests::formatsDisplayAmountsForLocale()
@@ -1717,7 +1742,9 @@ void TransactionActivityModelTests::exposesParentsAndActionsWithoutAllocatingFee
     const auto actions = row.data(Model::ActionsRole).toList();
     QCOMPARE(actions.size(), 2);
     QCOMPARE(actions[0].toMap().value("label").toString(), QString("Robert"));
+    QVERIFY(actions[0].toMap().value("amountKnown").toBool());
     QCOMPARE(actions[0].toMap().value("amountSat").toLongLong(), 60'000);
+    QVERIFY(actions[1].toMap().value("amountKnown").toBool());
     QCOMPARE(actions[1].toMap().value("amountSat").toLongLong(), 40'000);
     QCOMPARE(actions[1].toMap().value("outputIndex").toInt(), 1);
     QVERIFY(actions[0].toMap().value("actionId") != actions[1].toMap().value("actionId"));

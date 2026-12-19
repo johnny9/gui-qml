@@ -916,7 +916,8 @@ std::pair<QString, TransactionActivityModel::Row> TransactionActivityModel::buil
                 {"actionId", action.id}, {"direction", static_cast<int>(action.direction)},
                 {"source", static_cast<int>(action.source)}, {"outputIndex", action.output_index},
                 {"inputs", inputs}, {"address", action.address}, {"label", label},
-                {"amountSat", qint64(action.amount)}, {"amount", formatAmount(action.amount, receive, unit)},
+                {"amountKnown", true}, {"amountSat", qint64(action.amount)},
+                {"amount", formatAmount(action.amount, receive, unit)},
                 {"paymentRequests", matches}, {"hasPaymentRequest", !matches.isEmpty()},
             });
             search << action.address << label << record.labels.at(i);

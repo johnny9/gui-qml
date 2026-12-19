@@ -792,7 +792,40 @@ private Q_SLOTS:
         QVERIFY(detail_model->error().isEmpty());
         QCOMPARE(detail_model->selectedTransactionDetails().value("txid").toString(), m_reward_txid);
         QVERIFY(detail_model->detailOutputs()->rowCount() > 0);
+        QVERIFY(detail_model->detailActions()->rowCount() > 0);
+        const auto action_entry = detail_model->detailActions()->index(0, 0).data(Qt::UserRole).toMap();
+        QVERIFY(action_entry.value("amountKnown").toBool());
+        QVERIFY(action_entry.value("amountSat").toLongLong() > 0);
         QTRY_COMPARE(details->property("amount").toString(), amount);
+
+        QVERIFY(details->setProperty("detailsExpanded", true));
+        auto* action_node = qmltest::WaitForVisible(m_app, "transactionAllActionsNode_0");
+        QVERIFY(action_node);
+        QVERIFY(action_node->property("amountText").toString() != QStringLiteral("Unknown amount"));
+        auto* output_node = qmltest::WaitForVisible(m_app, "transactionAllOutputsNode_0");
+        QVERIFY(output_node);
+        QCOMPARE(action_node->property("amountText").toString(), output_node->property("amountText").toString());
+
+        auto* options = qmltest::Model<SettingsModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        const bool original_hide = options->hideAmounts();
+        const auto restore_hide = qScopeGuard([options, original_hide] { options->setHideAmounts(original_hide); });
+        options->setHideAmounts(true);
+        for (const char* node_name : {"transactionAllInputsNode_0", "transactionAllOutputsNode_0", "transactionAllActionsNode_0"}) {
+            auto* node = qmltest::WaitForVisible(m_app, node_name);
+            QVERIFY(node);
+            auto* wide = qmltest::Find(node, "transactionFlowAmountWide");
+            QVERIFY(wide);
+            QTRY_COMPARE(wide->property("shownText").toString(), wide->property("maskText").toString());
+        }
+        options->setHideAmounts(false);
+        for (const char* node_name : {"transactionAllInputsNode_0", "transactionAllOutputsNode_0", "transactionAllActionsNode_0"}) {
+            auto* node = qmltest::WaitForVisible(m_app, node_name);
+            QVERIFY(node);
+            auto* wide = qmltest::Find(node, "transactionFlowAmountWide");
+            QVERIFY(wide);
+            QTRY_COMPARE(wide->property("shownText").toString(), node->property("amountText").toString());
+        }
     }
 
     // #1120: a block that confirms pending payments moves their rows out of
