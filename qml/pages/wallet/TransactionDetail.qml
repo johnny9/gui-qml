@@ -252,6 +252,7 @@ Page {
                     Layout.fillWidth: true
                     title: qsTr("All inputs")
                     input: true
+                    hidesAmounts: true
                     entryModel: root.activityModel ? root.activityModel.detailInputs : null
                     walletName: root.wallet && root.wallet.name ? root.wallet.name : qsTr("Your wallet")
                     onEntryRequested: (row) => root.openEntry("inputs", row)
@@ -262,6 +263,7 @@ Page {
                     visible: root.detailsExpanded
                     Layout.fillWidth: true
                     title: qsTr("All outputs")
+                    hidesAmounts: true
                     entryModel: root.activityModel ? root.activityModel.detailOutputs : null
                     walletName: root.wallet && root.wallet.name ? root.wallet.name : qsTr("Your wallet")
                     onEntryRequested: (row) => root.openEntry("outputs", row)
@@ -272,6 +274,7 @@ Page {
                     visible: root.detailsExpanded
                     Layout.fillWidth: true
                     title: qsTr("All actions")
+                    hidesAmounts: true
                     entryModel: root.activityModel ? root.activityModel.detailActions : null
                     walletName: root.wallet && root.wallet.name ? root.wallet.name : qsTr("Your wallet")
                     onEntryRequested: (row) => root.openEntry("actions", row)

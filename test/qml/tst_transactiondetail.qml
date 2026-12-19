@@ -666,6 +666,58 @@ TestCase {
         }
     }
 
+    function test_hidden_amounts_mask_expanded_entry_lists() {
+        optionsModel.hideAmounts = true
+        try {
+            const page = createDetail(transaction({
+                actions: [{
+                    actionId: "action:0", direction: TransactionActivityModel.SendAction,
+                    source: TransactionActivityModel.Output, outputIndex: 0,
+                    address: "bcrt1qtestaddress01234567890123456789012",
+                    label: "Dinner with friends", amountSat: 75000, amountKnown: true,
+                    amount: "0.00075000 BTC", paymentRequests: [], hasPaymentRequest: false
+                }]
+            }))
+            page.detailsExpanded = true
+            verify(waitForRendering(page))
+            const sections = [
+                {list: "transactionAllInputs", node: "transactionAllInputsNode_0"},
+                {list: "transactionAllOutputs", node: "transactionAllOutputsNode_0"},
+                {list: "transactionAllActions", node: "transactionAllActionsNode_0"}
+            ]
+            for (const section of sections) {
+                const list = findChild(page, section.list)
+                verify(list !== null, section.list)
+                compare(list.hidesAmounts, true, section.list)
+                const rows = findChild(page, section.list + "Rows")
+                tryCompare(rows, "count", section.list === "transactionAllOutputs" ? 2 : 1)
+                let node = null
+                tryVerify(function() {
+                    node = findChild(page, section.node)
+                    return node !== null
+                })
+                compare(node.hidesAmount, true, section.node)
+                const wide = findChild(node, "transactionFlowAmountWide")
+                verify(wide !== null, section.node)
+                compare(wide.shownText, wide.maskText, section.node)
+                compare(wide.Accessible.name, "Hidden amount", section.node)
+                verify(node.Accessible.name.indexOf("Hidden amount") >= 0, section.node)
+            }
+            optionsModel.hideAmounts = false
+            for (const section of sections) {
+                const node = findChild(page, section.node)
+                verify(node !== null, section.node)
+                verify(node.amountText !== "Unknown amount", section.node)
+                const wide = findChild(node, "transactionFlowAmountWide")
+                compare(wide.shownText, node.amountText, section.node)
+                compare(wide.Accessible.name, node.amountText, section.node)
+                verify(node.Accessible.name.indexOf(node.amountText) >= 0, section.node)
+            }
+        } finally {
+            optionsModel.hideAmounts = false
+        }
+    }
+
     function test_overview_and_details_show_transaction_metadata() {
         const page = createDetail(transaction({timestamp: new Date(2026, 8, 15, 13, 46, 59).getTime() / 1000}))
         page.detailsExpanded = true

@@ -11,6 +11,7 @@ FormSection {
     id: root
     property var entryModel: null
     property bool input: false
+    property bool hidesAmounts: false
     property int displayUnit: ApplicationModels.optionsModel.displayUnit
     property string walletName: qsTr("Your wallet")
     property color walletColor: Theme.color.txInternal
@@ -55,6 +56,7 @@ FormSection {
                 entry: row.entry
                 walletName: root.walletName
                 displayUnit: root.displayUnit
+                hidesAmount: root.hidesAmounts
                 accentColor: root.entryAccentColor(row.entry)
                 onPaymentRequestRequested: (requestId) => root.paymentRequestRequested(requestId)
             }

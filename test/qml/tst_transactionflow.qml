@@ -502,4 +502,35 @@ TestCase {
             compare(node.accentColor, expected[i])
         }
     }
+
+    function test_entries_list_hides_amounts_only_when_opted_in() {
+        const listModel = createTemporaryQmlObject(
+            "import QtQuick 2.15; ListModel {}", this, "hideAmountsEntriesModel")
+        listModel.append({ entry: entry("output:0", 75000, "external") })
+        optionsModel.hideAmounts = true
+        try {
+            const list = createTemporaryObject(entriesListComponent, this, {
+                entryModel: listModel,
+                input: false
+            })
+            verify(waitForRendering(list))
+            compare(list.hidesAmounts, false)
+            let node = null
+            tryVerify(function() {
+                node = findChild(list, "testEntriesListNode_0")
+                return node !== null
+            })
+            compare(node.hidesAmount, false)
+            const wide = findChild(node, "transactionFlowAmountWide")
+            verify(wide !== null)
+            compare(wide.shownText, node.amountText)
+
+            list.hidesAmounts = true
+            compare(node.hidesAmount, true)
+            compare(wide.shownText, wide.maskText)
+            compare(wide.Accessible.name, "Hidden amount")
+        } finally {
+            optionsModel.hideAmounts = false
+        }
+    }
 }
