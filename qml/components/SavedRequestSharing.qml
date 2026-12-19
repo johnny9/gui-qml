@@ -16,6 +16,7 @@ ColumnLayout {
     // The QR code and the copied request encode the saved request, so they
     // wait while the amount, recipient name or message has unapplied edits.
     property bool publicEditsPending: false
+    readonly property bool addressUsed: root.sharing !== null && root.sharing.addressUsed
     // The sharing model owns its export and cancels it while it is inactive.
     readonly property RequestImageExportOperation exportOperation: sharing ? sharing.qrExport : null
     readonly property bool exportPending: exportOperation !== null && exportOperation.busy
@@ -27,7 +28,7 @@ ColumnLayout {
     Rectangle {
         id: qrFrame
         objectName: "savedRequestQrFrame"
-        visible: !root.publicEditsPending && (!root.sharing || !root.sharing.addressUsed)
+        visible: !root.publicEditsPending && !root.addressUsed
         Layout.alignment: Qt.AlignHCenter
         Layout.preferredWidth: 240
         Layout.preferredHeight: 240
@@ -72,7 +73,7 @@ ColumnLayout {
     // Takes the QR code's place, so the sheet keeps its size.
     InfoBanner {
         objectName: "savedRequestUnappliedEdits"
-        visible: root.publicEditsPending
+        visible: root.publicEditsPending && !root.addressUsed
         Layout.alignment: Qt.AlignHCenter
         Layout.preferredWidth: 240
         Layout.preferredHeight: 240
@@ -93,7 +94,7 @@ ColumnLayout {
         wrapMode: Text.WordWrap
         text: root.exportOperation && root.exportOperation.error.length > 0 ? root.exportOperation.error
             : root.sharing && root.sharing.lastOperation && root.sharing.lastOperation.errorText.length > 0 ? root.sharing.lastOperation.errorText : root.sharing ? root.sharing.disabledReason : ""
-        visible: text.length > 0 && !root.publicEditsPending
+        visible: text.length > 0 && (!root.publicEditsPending || root.addressUsed)
         color: Theme.color.dangerText
     }
     NeutralButton {

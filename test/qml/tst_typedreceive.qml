@@ -309,6 +309,24 @@ TestCase {
         compare(field(view, "savedRequestSharingError").visible, true)
         compare(field(view, "savedRequestSharingError").text, "This receiving address has already been used.")
     }
+    function test_used_saved_request_with_pending_public_edits_shows_used_error() {
+        const view = makeView(true)
+        view.control.settle()
+        edit(view, "receiveMessageInput", "pending message")
+        tryCompare(field(view, "savedRequestUnappliedEdits"), "visible", true)
+
+        view.control.markSavedUsed()
+        view.control.settle()
+
+        tryCompare(view.card.sharing, "active", true)
+        view.control.settle()
+        tryCompare(view.card.sharing, "addressUsed", true)
+        compare(field(view, "savedRequestQrFrame").visible, false)
+        compare(field(view, "savedRequestUnappliedEdits").visible, false)
+        compare(field(view, "savedRequestCopyUriButton").enabled, false)
+        compare(field(view, "savedRequestSharingError").visible, true)
+        compare(field(view, "savedRequestSharingError").text, "This receiving address has already been used.")
+    }
     function test_paid_picked_address_offers_a_new_address_or_cancel() {
         const view = makeView(false)
         verify(view.control.receive.useAddress("bcrt1q-selected"))

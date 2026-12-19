@@ -26,7 +26,7 @@ Pane {
     readonly property RequestSharingModel sharing: receive && editor && editor.requestId.length > 0 ? receive.sharing(editor, root) : null
     readonly property bool isSavedRequest: editor !== null && editor.requestId.length > 0
     readonly property bool paymentReceived: isSavedRequest && editor.payments.fresh && editor.payments.paymentState === RequestPaymentModel.Received
-    readonly property bool publicEditsPending: editor !== null && editor.publicDirty
+    readonly property bool publicEditsPending: editor !== null && editor.publicDirty && !editor.historicallyUsed
     // The draft's address, picked from Addresses, was paid before the request
     // was created. The user picks a new address or gives up the draft.
     readonly property bool pickedAddressPaid: receive !== null && editor !== null && editor === receive.editor && receive.pickedAddressPaid
