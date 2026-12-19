@@ -1606,11 +1606,20 @@ QByteArray TestBridge::cmdLayoutIssues()
         if (issues.size() < MAX_ISSUES) issues.append(issue);
     };
 
-    for (QObject* root : m_engine->rootObjects()) {
+    const QList<QObject*> roots = m_engine->rootObjects();
+    for (QObject* root : roots) {
         auto* window = qobject_cast<QQuickWindow*>(root);
         if (!window || !window->isVisible()) continue;
 
-        const QRectF window_rect{0.0, 0.0, qreal(window->width()), qreal(window->height())};
+        QPointer<QQuickWindow> guarded{window};
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        if (!guarded || !guarded->isVisible()) continue;
+        // Flush pending Qt Quick layout polish (e.g. GridLayout trailing items
+        // whose text grew asynchronously) before measuring scene rects.
+        [[maybe_unused]] const QImage polished = guarded->grabWindow();
+        if (!guarded || !guarded->isVisible()) continue;
+
+        const QRectF window_rect{0.0, 0.0, qreal(guarded->width()), qreal(guarded->height())};
         std::vector<TextEntry> entries;
 
         const std::function<void(const QQuickItem*, const QQuickItem*, const QQuickItem*, const QRectF&, const QRectF&, bool)> visit =
@@ -1762,7 +1771,7 @@ QByteArray TestBridge::cmdLayoutIssues()
                 }
             };
 
-        visit(window->contentItem(), window->contentItem(), nullptr, window_rect, window_rect, false);
+        visit(guarded->contentItem(), guarded->contentItem(), nullptr, window_rect, window_rect, false);
 
         // 3. Visible text boxes overlapping on the same window/popup layer.
         for (size_t i = 0; i < entries.size(); ++i) {

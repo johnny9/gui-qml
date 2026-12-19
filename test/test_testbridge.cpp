@@ -312,6 +312,7 @@ private Q_SLOTS:
             main_qml.write(R"QML(
                 import QtQuick 2.15
                 import QtQuick.Controls 2.15
+                import QtQuick.Layouts 1.15
                 ApplicationWindow {
                     id: win
                     width: 480
@@ -441,6 +442,21 @@ private Q_SLOTS:
                             x: 10; y: 5; width: 40; height: 20
                         }
                     }
+                    Control {
+                        objectName: "dynamicGridRow"
+                        x: 240; y: 310; width: 200; height: 32
+                        contentItem: GridLayout {
+                            anchors.fill: parent
+                            Item { Layout.row: 0; Layout.column: 0; Layout.fillWidth: true }
+                            Text {
+                                objectName: "dynamicGridValue"
+                                Layout.row: 0
+                                Layout.column: 1
+                                text: "-"
+                                font.pixelSize: 14
+                            }
+                        }
+                    }
                 }
             )QML");
         }
@@ -545,6 +561,20 @@ private Q_SLOTS:
 
         const auto missing_rect = call(R"({"cmd":"get_scene_rect","objectName":"doesNotExist"})");
         QVERIFY(missing_rect.contains("error"));
+
+        auto* dynamic_value = window->findChild<QObject*>(QStringLiteral("dynamicGridValue"));
+        QVERIFY(dynamic_value != nullptr);
+        QVERIFY(dynamic_value->setProperty("text", QStringLiteral("1 sat/vB")));
+        const auto after_growth = call(R"({"cmd":"layout_issues"})");
+        QVERIFY(after_growth.value("ok").toBool());
+        for (const auto entry : after_growth.value("issues").toArray()) {
+            const auto obj = entry.toObject();
+            const QString loc = obj.value("location").toString();
+            const QString kind = obj.value("kind").toString();
+            QVERIFY2(loc != QLatin1String("dynamicGridValue") ||
+                         (kind != QLatin1String("container_overflow") && kind != QLatin1String("text_clipped")),
+                     qPrintable(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
+        }
 
         client.disconnectFromServer();
         window->close();
