@@ -87,6 +87,7 @@ private Q_SLOTS:
     void changingDirectoryResetsNetworkChoices();
     void existingProfileMarksAndKeepsItsCurrentStorage();
     void blockedConfigReadKeepsGuiResponsiveAndRejectsStaleSelection();
+    void coalescedPreviewAndStorageChecksDeliverLatestSelection();
 };
 
 void OnboardingAsyncTests::manualPreparationOwnershipAndSignalOrder_data()
@@ -622,6 +623,59 @@ void OnboardingAsyncTests::blockedConfigReadKeepsGuiResponsiveAndRejectsStaleSel
     model.beginShutdown();
     QTRY_COMPARE(drained.count(), 1);
 #endif
+}
+
+void OnboardingAsyncTests::coalescedPreviewAndStorageChecksDeliverLatestSelection()
+{
+    ManualScheduler transport;
+    std::deque<std::function<void()>> gui;
+    QTemporaryDir dir_a, dir_b, dir_c;
+    QVERIFY(dir_a.isValid() && dir_b.isValid() && dir_c.isValid());
+    QVERIFY(WriteFile(dir_c.filePath(QStringLiteral("bitcoin.conf")), "server=1\n[regtest]\nprune=1000\n"));
+
+    OnboardingOptionsModel model{{"bitcoin-qt", "-regtest"}, false, transport.executor(), nullptr,
+        [&](auto turn) { gui.push_back(std::move(turn)); }};
+    auto publish = [&] {
+        if (gui.empty()) return false;
+        auto turn = std::move(gui.front());
+        gui.pop_front();
+        turn();
+        return true;
+    };
+    auto settle = [&] {
+        for (int turn = 0; turn < 200; ++turn) {
+            if (transport.step(execution::Queue::Node) || transport.step(execution::Queue::Utility)) continue;
+            if (publish()) continue;
+            return true;
+        }
+        return false;
+    };
+
+    // Initial preview for dir_a is in flight on the manual scheduler.
+    // Issue two rapid directory changes before dir_a completes so queuePreview()
+    // and queueStorageCheck() coalesce and re-run for dir_c.
+    QVERIFY(model.validationPending());
+    QVERIFY(model.selectCustomDataDir(dir_b.path()));
+    QVERIFY(model.selectCustomDataDir(dir_c.path()));
+
+    QVERIFY(settle());
+    QVERIFY(!model.validationPending());
+    QCOMPARE(model.dataDir(), dir_c.path());
+    QCOMPARE(model.server(), true);
+    QCOMPARE(model.prune(), true);
+
+    // Exercise unpruning confirmation sync and clean shutdown.
+    QVERIFY(!model.unpruningConfirmed());
+    model.setPrune(false);
+    model.confirmUnpruning();
+    QVERIFY(model.unpruningConfirmed());
+
+    QSignalSpy drained(&model, &OnboardingOptionsModel::shutdownFinished);
+    model.beginShutdown();
+    QVERIFY(settle());
+    QCOMPARE(drained.count(), 1);
+    transport.drain();
+    QVERIFY(transport.quiescent());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

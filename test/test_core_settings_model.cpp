@@ -162,6 +162,105 @@ private Q_SLOTS:
         QVERIFY(!model.changeListen(false));
         QCOMPARE(ops.size(), 0);
     }
+
+    void entryAccessorsCoverAllKeysAndTouchedHelpers()
+    {
+        QmlCoreSettings::Values initial;
+        initial.listen = true;
+        initial.natpmp = false;
+        initial.server = false;
+        initial.prune = true;
+        initial.prune_size_gb = 4;
+        initial.proxy_enabled = false;
+        initial.proxy_address = QStringLiteral("127.0.0.1:9050");
+        initial.tor_enabled = false;
+        initial.tor_address = QStringLiteral("127.0.0.1:9150");
+
+        QmlCoreSettings::StatusSnapshot statuses;
+        statuses.values.insert(QStringLiteral("listen"), QVariantMap{
+            {QStringLiteral("canEdit"), true},
+            {QStringLiteral("infoText"), QStringLiteral("Editable")},
+            {QStringLiteral("createsGuiOverride"), true},
+        });
+        CoreSettingsModel model{initial, statuses};
+
+        auto* listen = qobject_cast<CoreSettingEntryModel*>(model.entry(QStringLiteral("listen")));
+        auto* natpmp = qobject_cast<CoreSettingEntryModel*>(model.entry(QStringLiteral("natpmp")));
+        auto* server = qobject_cast<CoreSettingEntryModel*>(model.entry(QStringLiteral("server")));
+        auto* prune = qobject_cast<CoreSettingEntryModel*>(model.entry(QStringLiteral("prune")));
+        auto* proxy = qobject_cast<CoreSettingEntryModel*>(model.entry(QStringLiteral("proxy")));
+        auto* onion = qobject_cast<CoreSettingEntryModel*>(model.entry(QStringLiteral("onion")));
+        QVERIFY(listen && natpmp && server && prune && proxy && onion);
+
+        // Read all accessors across every entry key.
+        QCOMPARE(listen->value().toBool(), true);
+        QCOMPARE(listen->enabled(), true);
+        QVERIFY(listen->canEdit());
+        QCOMPARE(listen->infoText(), QStringLiteral("Editable"));
+        QVERIFY(listen->createsGuiOverride());
+        QVERIFY(listen->address().isEmpty());
+        QVERIFY(!proxy->defaultAddress().isEmpty());
+
+        QCOMPARE(natpmp->value().toBool(), false);
+        QCOMPARE(natpmp->enabled(), false);
+        QCOMPARE(server->value().toBool(), false);
+        QCOMPARE(server->enabled(), false);
+        QCOMPARE(prune->value().toInt(), 4);
+        QCOMPARE(prune->enabled(), true);
+        QCOMPARE(proxy->value().toString(), QStringLiteral("127.0.0.1:9050"));
+        QCOMPARE(proxy->enabled(), false);
+        QCOMPARE(proxy->address(), QStringLiteral("127.0.0.1:9050"));
+        QCOMPARE(onion->value().toString(), QStringLiteral("127.0.0.1:9150"));
+        QCOMPARE(onion->enabled(), false);
+        QCOMPARE(onion->address(), QStringLiteral("127.0.0.1:9150"));
+
+        // Mutate through setEnabled / setValue / setAddress for all remaining keys.
+        natpmp->setValue(true);
+        QCOMPARE(model.values().natpmp, true);
+        natpmp->setEnabled(false);
+        QCOMPARE(model.values().natpmp, false);
+
+        server->setValue(true);
+        QCOMPARE(model.values().server, true);
+        server->setEnabled(false);
+        QCOMPARE(model.values().server, false);
+
+        listen->setEnabled(false);
+        QCOMPARE(model.values().listen, false);
+
+        prune->setEnabled(false);
+        QCOMPARE(model.values().prune, false);
+
+        proxy->setEnabled(true);
+        QCOMPARE(model.values().proxy_enabled, true);
+        proxy->setValue(QStringLiteral("127.0.0.1:9051"));
+        QCOMPARE(model.values().proxy_address, QStringLiteral("127.0.0.1:9051"));
+
+        onion->setEnabled(true);
+        QCOMPARE(model.values().tor_enabled, true);
+        onion->setValue(QStringLiteral("127.0.0.1:9151"));
+        QCOMPARE(model.values().tor_address, QStringLiteral("127.0.0.1:9151"));
+        onion->setAddress(QStringLiteral("127.0.0.1:9152"));
+        QCOMPARE(model.values().tor_address, QStringLiteral("127.0.0.1:9152"));
+
+        // Touched-settings management and prune input discard.
+        QVERIFY(model.isTouched(QStringLiteral("onion")));
+        model.clearTouched(QStringLiteral("onion"));
+        QVERIFY(!model.isTouched(QStringLiteral("onion")));
+        model.markTouched(QStringLiteral("server"));
+        QVERIFY(model.isTouched(QStringLiteral("server")));
+        model.clearTouchedSettings();
+        QVERIFY(!model.isTouched(QStringLiteral("server")));
+        QVERIFY(!model.isTouched(QStringLiteral("listen")));
+        model.setTouchedSettings({QStringLiteral("listen"), QStringLiteral("proxy")});
+        QVERIFY(model.isTouched(QStringLiteral("listen")));
+        QVERIFY(model.isTouched(QStringLiteral("proxy")));
+
+        model.changePruneTargetText(QStringLiteral("not-a-number"));
+        QVERIFY(!model.pruneTargetError().isEmpty());
+        model.discardPruneInput();
+        QVERIFY(model.pruneTargetError().isEmpty());
+    }
 };
 
 #ifdef BITCOINQML_NO_TEST_MAIN

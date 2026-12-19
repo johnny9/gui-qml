@@ -314,6 +314,7 @@ private Q_SLOTS:
     void overlappingCommitExceptionPreservesEarlierCommittedEdit();
     void optimisticSettersEmitDirtyAndRestartSignals();
     void numericTextSettersRejectOutOfRangeWithoutPersisting();
+    void pruneAndMempoolTextValidationAndDiscard();
     void failedProfileHandoffRetainsLegacyMigrationSource_data();
     void failedProfileHandoffRetainsLegacyMigrationSource();
     void failedOnboardingWriteKeepsLegacyProxyForRetry();
@@ -5045,6 +5046,61 @@ void OptionsModelTests::numericTextSettersRejectOutOfRangeWithoutPersisting()
     QVERIFY(ReadRwSetting(args, "maxmempool").isNull());
     QVERIFY(ReadRwSetting(args, "dbcache").isNull());
     QVERIFY(ReadRwSetting(args, "par").isNull());
+}
+
+void OptionsModelTests::pruneAndMempoolTextValidationAndDiscard()
+{
+    MockNode node;
+    ArgsManager args;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    PrepareRuntimePersistence(node, args, dir);
+
+    TestSettingsModel model(node, args);
+    QTRY_VERIFY(model.settingsReady());
+    QTRY_VERIFY(!model.settingsPending());
+
+    // Non-integer and invalid-range prune targets report errors without persisting.
+    model.editPruneTarget(QStringLiteral("abc"));
+    QCOMPARE(model.pruneTargetError(), QStringLiteral("Enter a whole number."));
+    QVERIFY(ReadRwSetting(args, "prune").isNull());
+
+    model.editPruneTarget(QStringLiteral("200"));
+    QVERIFY(model.pruneTargetError().contains(QStringLiteral("550 MiB")));
+    QVERIFY(ReadRwSetting(args, "prune").isNull());
+
+    model.editPruneTarget(QStringLiteral("-5"));
+    QVERIFY(model.pruneTargetError().contains(QStringLiteral("550 MiB")));
+
+    // Discarding restores previous prune text and clears errors.
+    model.discardPruneInput();
+    QVERIFY(model.pruneTargetError().isEmpty());
+    QVERIFY(model.storageError().isEmpty());
+
+    // Valid MiB target persists, then 0 disables prune cleanly.
+    model.editPruneTarget(QStringLiteral("600"));
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.pruneTargetError().isEmpty());
+    QCOMPARE(model.pruneTargetText(), QStringLiteral("600"));
+
+    model.editPruneTarget(QStringLiteral("0"));
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(model.pruneTargetError().isEmpty());
+
+    // Non-integer and negative mempool text/int setters report errors without persisting.
+    const int initial_mempool = model.maxMempoolSizeMB();
+    model.setMaxMempoolSizeText(QStringLiteral("not-an-int"));
+    QCOMPARE(model.mempoolError(), QStringLiteral("Enter a whole number."));
+    QCOMPARE(model.maxMempoolSizeMB(), initial_mempool);
+
+    model.setMaxMempoolSizeText(QStringLiteral("-1"));
+    QVERIFY(model.mempoolError().contains(QStringLiteral("0 MB")));
+    QCOMPARE(model.maxMempoolSizeMB(), initial_mempool);
+
+    model.setMaxMempoolSizeMB(-5);
+    QVERIFY(model.mempoolError().contains(QStringLiteral("0 MB")));
+    QCOMPARE(model.maxMempoolSizeMB(), initial_mempool);
+    QVERIFY(ReadRwSetting(args, "maxmempool").isNull());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN
