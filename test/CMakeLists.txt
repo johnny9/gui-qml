@@ -187,6 +187,7 @@ if(ENABLE_WALLET)
     test_walletqmlcontroller.cpp
     test_walletlifecycle.cpp
     test_walletopening.cpp
+    test_walletoperations.cpp
     test_walletsecurity.cpp
     test_walletsend.cpp
     test_walletprepare.cpp

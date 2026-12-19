@@ -1119,6 +1119,101 @@ private Q_SLOTS:
         QVERIFY(model.newTxid().isEmpty());
         QVERIFY(model.errorText().isEmpty());
     }
+
+    void sessionStoppingMidTransitionPublishesFailureWithoutCommit()
+    {
+        auto wallet = MakeBumpableWallet();
+        wallet->create_bump_transaction_fn = [](const Txid&, const wallet::CCoinControl&, std::vector<bilingual_str>&,
+                                                CAmount& old_fee, CAmount& new_fee, CMutableTransaction& tx) {
+            old_fee = 500;
+            new_fee = 1000;
+            tx = ApprovedReplacement();
+            return true;
+        };
+
+        // Case 1: Core submission is rejected after preparation is admitted on Utility.
+        {
+            Fixture fixture{wallet};
+            QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 1));
+            QCOMPARE(fixture.model->state(), BumpTransactionModel::Preparing);
+            fixture.commands.reject_core = true;
+            fixture.finish();
+            fixture.commands.reject_core = false;
+            QCOMPARE(fixture.model->state(), BumpTransactionModel::Failed);
+            QVERIFY(!fixture.model->busy());
+        }
+
+        // Case 2: Core submission is rejected after commit is admitted on Utility.
+        {
+            Fixture fixture{wallet};
+            QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 1));
+            fixture.finish();
+            QCOMPARE(fixture.model->state(), BumpTransactionModel::NeedsConfirmation);
+            QVERIFY(fixture.model->requestConfirmFeeBump());
+            fixture.commands.reject_core = true;
+            fixture.finish();
+            fixture.commands.reject_core = false;
+            QCOMPARE(fixture.model->state(), BumpTransactionModel::Failed);
+            QVERIFY(!fixture.model->busy());
+            QVERIFY(!fixture.model->errorText().isEmpty());
+            QCOMPARE(wallet->calls.commitBumpTransaction.load(), 0);
+        }
+    }
+
+    void stateReadExceptionDuringConfirmReportsUncertainWithoutCommit()
+    {
+        auto wallet = MakeBumpableWallet();
+        wallet->create_bump_transaction_fn = [](const Txid&, const wallet::CCoinControl&, std::vector<bilingual_str>&,
+                                                CAmount& old_fee, CAmount& new_fee, CMutableTransaction& tx) {
+            old_fee = 500;
+            new_fee = 1000;
+            tx = ApprovedReplacement();
+            return true;
+        };
+        Fixture fixture{wallet};
+        QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 1));
+        fixture.finish();
+        QCOMPARE(fixture.model->state(), BumpTransactionModel::NeedsConfirmation);
+
+        wallet->transaction_can_be_bumped_fn = [](const Txid&) -> bool { throw std::runtime_error{"state unavailable"}; };
+        QVERIFY(!fixture.confirm());
+        QCOMPARE(fixture.model->state(), BumpTransactionModel::Uncertain);
+        QVERIFY(!fixture.model->errorText().isEmpty());
+        QCOMPARE(wallet->calls.commitBumpTransaction.load(), 0);
+    }
+
+    void commitResultFallsBackWhenAttemptExecutorIsStopped()
+    {
+        auto wallet = MakeBumpableWallet();
+        wallet->create_bump_transaction_fn = [](const Txid&, const wallet::CCoinControl&, std::vector<bilingual_str>&,
+                                                CAmount& old_fee, CAmount& new_fee, CMutableTransaction& tx) {
+            old_fee = 500;
+            new_fee = 1000;
+            tx = ApprovedReplacement();
+            return true;
+        };
+        wallet->sign_bump_transaction_fn = [](CMutableTransaction&) { return true; };
+        wallet->commit_bump_transaction_fn = [](const Txid&, CMutableTransaction&& tx, std::vector<bilingual_str>&, Txid& bumped_txid) {
+            bumped_txid = tx.GetHash();
+            return true;
+        };
+
+        Fixture fixture{wallet};
+        QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 1));
+        fixture.finish();
+        QVERIFY(fixture.model->requestConfirmFeeBump());
+        fixture.admitCommitNative();
+        // Run Core commit + its completion receipt so publishCommit is queued on GUI,
+        // then reject Utility so publishCommit's owner->advance() takes its direct fallback path.
+        QVERIFY(fixture.commands.step(execution::Queue::Core));
+        fixture.commands.drain();
+        QVERIFY(!fixture.publications.empty());
+        fixture.commands.reject_utility = true;
+        fixture.publish();
+        fixture.commands.reject_utility = false;
+        QCOMPARE(fixture.model->state(), BumpTransactionModel::Succeeded);
+        QVERIFY(!fixture.model->busy());
+    }
 };
 
 #ifdef BITCOINQML_NO_TEST_MAIN

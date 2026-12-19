@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/paymentrequestdeletecontroller.h>
+#include <qml/models/paymentrequestviewcontroller.h>
 #include <test/mocks/receiveeditortest.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
@@ -312,6 +313,70 @@ private Q_SLOTS:
         QVERIFY(reopened && reopened != first); QCOMPARE(reopened->phase(), RequestSharingModel::Inactive);
         reopened->setActive(true); first->setActive(true); f.ports.drain();
         QCOMPARE(first->phase(), RequestSharingModel::Closed); QVERIFY(reopened->canCopyUri()); QVERIFY(second->canCopyUri());
+    }
+
+    void viewControllerTracksOpenCancelFailureAndDeactivation()
+    {
+        Fixture f;
+        PaymentRequestViewController controller;
+        QSignalSpy changed_spy{&controller, &PaymentRequestViewController::changed};
+
+        // Inactive or unbound controller refuses open cleanly.
+        QVERIFY(!controller.open("17"));
+        controller.setReceive(f.receive.get());
+        controller.setActive(false);
+        QVERIFY(!controller.open("17"));
+        QVERIFY(!controller.opening());
+        QVERIFY(!controller.editor());
+
+        // Mid-flight cancel discards the pending open without publishing an editor.
+        controller.setActive(true);
+        QVERIFY(controller.open("17"));
+        QVERIFY(controller.opening());
+        controller.cancel();
+        QVERIFY(!controller.opening());
+        f.ports.drain();
+        QVERIFY(!controller.editor());
+        QVERIFY(controller.failure().isEmpty());
+
+        // Successful open publishes editor + editorReceive; release() clears them.
+        QVERIFY(controller.open("17"));
+        f.ports.drain();
+        QVERIFY(!controller.opening());
+        QVERIFY(controller.editor());
+        QCOMPARE(controller.editorReceive(), f.receive.get());
+        QCOMPARE(controller.editor()->requestId(), QStringLiteral("17"));
+        controller.release();
+        QVERIFY(!controller.editor());
+        QVERIFY(!controller.editorReceive());
+
+        // Failed open publishes failure text; dismissFailure() clears it.
+        f.ports.records.erase(17);
+        QVERIFY(controller.open("17"));
+        f.ports.drain();
+        QVERIFY(!controller.opening());
+        QVERIFY(!controller.editor());
+        QVERIFY(!controller.failure().isEmpty());
+        controller.dismissFailure();
+        QVERIFY(controller.failure().isEmpty());
+
+        // Deactivation cancels any in-flight open and clears an existing failure.
+        QVERIFY(controller.open("17"));
+        f.ports.drain();
+        QVERIFY(!controller.failure().isEmpty());
+        controller.setActive(false);
+        QVERIFY(controller.failure().isEmpty());
+        QVERIFY(!controller.opening());
+
+        // Switching receive model cancels pending open and clears failure.
+        controller.setActive(true);
+        QVERIFY(controller.open("17"));
+        QVERIFY(controller.opening());
+        controller.setReceive(nullptr);
+        QVERIFY(!controller.opening());
+        f.ports.drain();
+        QVERIFY(!controller.editor());
+        QVERIFY(changed_spy.count() > 0);
     }
 };
 BITCOINQML_REGISTER_QT_TEST(WalletReceiveModelTests)

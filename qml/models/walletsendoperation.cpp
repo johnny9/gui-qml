@@ -35,9 +35,7 @@ SendResultText DescribeSendResult(const walletsend::Result& result, bool sign_on
         : result.error == Error::Cancelled ? State::Cancelled : State::Failed;
     QString message;
     if (sign_only && result.error == Error::Uncertain) {
-        message = result.relock_failed
-            ? WalletModel::tr("The signed PSBT was not sent, but the wallet could not be relocked. Check wallet status before continuing.")
-            : WalletModel::tr("Signing may not have finished. The transaction was not sent; check the PSBT before trying again.");
+        message = WalletModel::tr("Signing may not have finished. The transaction was not sent; check the PSBT before trying again.");
     } else if (sign_only && result.error == Error::Signer) {
         message = WalletModel::tr("Signing did not finish. Signatures that were verified are kept. The transaction was not sent.");
     } else switch (result.error) {
@@ -61,7 +59,9 @@ SendResultText DescribeSendResult(const walletsend::Result& result, bool sign_on
     }
     if (result.relock_failed) {
         state = State::Uncertain;
-        message = WalletModel::tr("The wallet could not be relocked. Check wallet status before retrying.");
+        message = sign_only && result.document
+            ? WalletModel::tr("The signed PSBT was not sent, but the wallet could not be relocked. Check wallet status before continuing.")
+            : WalletModel::tr("The wallet could not be relocked. Check wallet status before retrying.");
     }
     if (result.quarantined_document && state != State::Uncertain) state = State::Unverified;
     return {state, message};
