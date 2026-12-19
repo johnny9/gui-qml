@@ -93,11 +93,22 @@ main `StackView`.
 
 #### `get_property`
 
-Reads an arbitrary property from a named QML object.
+Reads an arbitrary property from a named QML object. `QColor` values are
+serialized as `#aarrggbb` strings.
 
 ```json
 → {"cmd": "get_property", "objectName": "importButton", "prop": "visible"}
 ← {"value": true}
+```
+
+#### `get_scene_rect`
+
+Returns the scene-coordinate bounds of a named visual QML item and the window
+dimensions.
+
+```json
+→ {"cmd": "get_scene_rect", "objectName": "headerBar"}
+← {"ok": true, "x": 0, "y": 0, "width": 1280, "height": 68, "right": 1280, "bottom": 68, "centerX": 640, "centerY": 34, "visible": true, "windowWidth": 1280, "windowHeight": 800}
 ```
 
 #### `click`
@@ -345,12 +356,13 @@ Not shown: the shutdown page, which closes before a screenshot on regtest;
 the quit prompt during a wallet import, which needs an import that stays busy;
 and the native menu bar (`Qt.labs.platform`), which the operating system draws outside the window.
 
-The tour uses four bridge additions: `save_screenshot` also reports
+The tour uses five bridge additions: `save_screenshot` also reports
 `sampledColors` and `dominantFraction` (the share of the most common colour in
-a sampled grid), `truncated_texts` lists visible text items whose text is cut
-off, `layout_issues` audits un-elided clipping, container overflow and
-same-layer text overlap, and `context_click` right-clicks an object or a list
-row to open its context menu.
+a sampled grid), `get_scene_rect` returns scene bounds for layout assertions,
+`truncated_texts` lists visible text items whose text is cut off, `layout_issues`
+audits un-elided clipping, container overflow, non-scrollable window overflow
+and same-layer text overlap, and `context_click` right-clicks an object or a
+list row to open its context menu.
 
 For interactive inspection, start an application with the bridge enabled and
 connect using the Python driver:

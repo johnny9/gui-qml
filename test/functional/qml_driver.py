@@ -168,6 +168,13 @@ class QmlDriver:
             )
         return _typed_value(resp)
 
+    def get_scene_rect(self, object_name):
+        """Return the scene-coordinate bounds of a named visual QML item."""
+        resp = self._send({"cmd": "get_scene_rect", "objectName": object_name})
+        if "error" in resp:
+            raise QmlDriverError(f"get_scene_rect({object_name!r}) failed: {resp['error']}")
+        return resp
+
     def get_enum_property(self, object_name, prop):
         """Observe the actual named Q_ENUM value, without hardcoded integers."""
         resp = self._send({"cmd": "get_enum_property", "objectName": object_name, "prop": prop})

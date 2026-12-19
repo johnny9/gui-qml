@@ -27,6 +27,8 @@
 ///   {"cmd": "get_current_page"}
 ///   {"cmd": "get_context_property", "name": "<contextPropertyName>"}
 ///   {"cmd": "get_property", "objectName": "<name>", "prop": "<property>"}
+///   {"cmd": "get_scene_rect", "objectName": "<name>"}
+///     Returns scene bounds (x, y, width, height, right, bottom, centerX, centerY, visible, windowWidth, windowHeight).
 ///   {"cmd": "get_enum_property", "objectName": "<name>", "prop": "<enum-property-path>"}
 ///   {"cmd": "get_model_row", "objectName": "<name>", "prop": "<model-path>", "row": <index-or-minus-one>, "role": "<role>", "modelId": "<optional-model-id>", "expectedRows": <optional-count>, "revisionProperty": "<optional-path>", "revision": "<uint64>"}
 ///   {"cmd": "set_property", "objectName": "<name>", "prop": "<property>", "value": <json-value>}
@@ -48,8 +50,8 @@
 ///   {"cmd": "truncated_texts"}
 ///     Lists visible text items in shown windows whose text is cut off.
 ///   {"cmd": "layout_issues"}
-///     Audits visible text items for un-elided clipping, container overflow, and
-///     same-layer text overlap.
+///     Audits visible text items for un-elided clipping, container overflow,
+///     non-scrollable window overflow, and same-layer text overlap.
 ///   {"cmd": "show_runtime_dialog", "message": "<text>", "style": <uint>, "question": <bool>}
 ///   {"cmd": "answer_runtime_dialog", "button": <uint>}
 ///   {"cmd": "list_objects"}
@@ -98,6 +100,7 @@ private:
     QByteArray cmdGetCurrentPage();
     QByteArray cmdGetContextProperty(const QString& name);
     QByteArray cmdGetProperty(const QString& object_name, const QString& prop);
+    QByteArray cmdGetSceneRect(const QString& object_name);
     QByteArray cmdGetEnumProperty(const QString& object_name, const QString& prop);
     QByteArray cmdGetModelRow(const QJsonObject& command);
     QByteArray cmdSetProperty(const QString& object_name, const QString& prop, const QJsonValue& value);

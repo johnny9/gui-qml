@@ -8,6 +8,7 @@
 #include <qml/test/object_lookup.h>
 
 #include <QClipboard>
+#include <QColor>
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -453,6 +454,8 @@ QByteArray TestBridge::processCommand(const QByteArray& json_cmd)
         return cmdGetProperty(
             obj.value(QStringLiteral("objectName")).toString(),
             obj.value(QStringLiteral("prop")).toString());
+    } else if (cmd == QLatin1String("get_scene_rect")) {
+        return cmdGetSceneRect(obj.value(QStringLiteral("objectName")).toString());
     } else if (cmd == QLatin1String("get_enum_property")) {
         return cmdGetEnumProperty(obj.value(QStringLiteral("objectName")).toString(), obj.value(QStringLiteral("prop")).toString());
     } else if (cmd == QLatin1String("get_model_row")) {
@@ -668,7 +671,41 @@ QByteArray TestBridge::cmdGetProperty(const QString& object_name, const QString&
         json_value = QJsonValue::fromVariant(value.toList());
     }
     if (value.metaType() == QMetaType::fromType<quint64>()) insertTypedValue(resp, value);
+    else if (value.metaType() == QMetaType::fromType<QColor>()) resp[QStringLiteral("value")] = value.value<QColor>().name(QColor::HexArgb);
     else resp[QStringLiteral("value")] = json_value;
+    return QJsonDocument(resp).toJson(QJsonDocument::Compact);
+}
+
+QByteArray TestBridge::cmdGetSceneRect(const QString& object_name)
+{
+    if (object_name.isEmpty()) {
+        return errorResponse(QStringLiteral("objectName is required"));
+    }
+
+    QObject* obj = findObjectByName(object_name);
+    if (!obj) {
+        return lookupErrorResponse(object_name);
+    }
+
+    auto* item = qobject_cast<QQuickItem*>(obj);
+    if (!item || !item->window()) {
+        return errorResponse(QStringLiteral("Object %1 is not an attached visual item").arg(object_name));
+    }
+
+    const QRectF r = item->mapRectToScene(QRectF{0.0, 0.0, item->width(), item->height()});
+    QJsonObject resp;
+    resp[QStringLiteral("ok")] = true;
+    resp[QStringLiteral("x")] = std::round(r.x() * 10.0) / 10.0;
+    resp[QStringLiteral("y")] = std::round(r.y() * 10.0) / 10.0;
+    resp[QStringLiteral("width")] = std::round(r.width() * 10.0) / 10.0;
+    resp[QStringLiteral("height")] = std::round(r.height() * 10.0) / 10.0;
+    resp[QStringLiteral("right")] = std::round(r.right() * 10.0) / 10.0;
+    resp[QStringLiteral("bottom")] = std::round(r.bottom() * 10.0) / 10.0;
+    resp[QStringLiteral("centerX")] = std::round(r.center().x() * 10.0) / 10.0;
+    resp[QStringLiteral("centerY")] = std::round(r.center().y() * 10.0) / 10.0;
+    resp[QStringLiteral("visible")] = item->isVisible();
+    resp[QStringLiteral("windowWidth")] = item->window()->width();
+    resp[QStringLiteral("windowHeight")] = item->window()->height();
     return QJsonDocument(resp).toJson(QJsonDocument::Compact);
 }
 
@@ -1576,33 +1613,37 @@ QByteArray TestBridge::cmdLayoutIssues()
         const QRectF window_rect{0.0, 0.0, qreal(window->width()), qreal(window->height())};
         std::vector<TextEntry> entries;
 
-        const std::function<void(const QQuickItem*, const QQuickItem*, const QQuickItem*, const QRectF&, const QRectF&)> visit =
+        const std::function<void(const QQuickItem*, const QQuickItem*, const QQuickItem*, const QRectF&, const QRectF&, bool)> visit =
             [&](const QQuickItem* item, const QQuickItem* layer, const QQuickItem* enclosing_box,
-                const QRectF& clip_rect, const QRectF& flickable_clip) {
+                const QRectF& clip_rect, const QRectF& flickable_clip, bool inside_scrollable) {
                 if (!item->isVisible() || item->opacity() < 0.01) return;
 
                 const QQuickItem* next_layer = layer;
                 const QQuickItem* next_box = enclosing_box;
                 QRectF next_clip = clip_rect;
                 QRectF next_flickable_clip = flickable_clip;
+                bool next_inside_scrollable = inside_scrollable;
 
                 if (item->inherits("QQuickPopupItem") || IsTooltipOverlay(item)) {
                     next_layer = item;
                     next_box = item;
                     next_clip = window_rect;
                     next_flickable_clip = window_rect;
+                    next_inside_scrollable = false;
                 }
 
+                const bool is_scrollable = item->inherits("QQuickFlickable") || item->inherits("QQuickScrollView");
                 const QRectF item_scene_rect = item->mapRectToScene(QRectF{0.0, 0.0, item->width(), item->height()});
                 if (item->clip()) {
                     next_clip = next_clip.intersected(item_scene_rect);
                     if (next_clip.isEmpty()) return;
-                    if (item->inherits("QQuickFlickable")) {
+                    if (is_scrollable) {
                         next_flickable_clip = next_flickable_clip.intersected(item_scene_rect);
                     }
                 }
-                if (item->inherits("QQuickFlickable")) {
+                if (is_scrollable) {
                     next_box = nullptr;
+                    next_inside_scrollable = true;
                 }
 
                 const bool is_text = item->inherits("QQuickText");
@@ -1690,6 +1731,23 @@ QByteArray TestBridge::cmdLayoutIssues()
                                 }
                             }
 
+                            // 3. Non-scrollable text extending outside the window bounds.
+                            if (!inside_scrollable && !scrollable_editor) {
+                                const qreal left_over = is_text_input ? 0.0 : std::max(qreal{0.0}, window_rect.left() - painted_unclipped.left());
+                                const qreal right_over = is_text_input ? 0.0 : std::max(qreal{0.0}, painted_unclipped.right() - window_rect.right());
+                                const qreal top_over = std::max(qreal{0.0}, window_rect.top() - painted_unclipped.top());
+                                const qreal bottom_over = std::max(qreal{0.0}, painted_unclipped.bottom() - window_rect.bottom());
+                                const qreal max_over = std::max({left_over, right_over, top_over, bottom_over});
+                                if (max_over > CONTAINER_TOLERANCE) {
+                                    QJsonObject issue;
+                                    issue[QStringLiteral("kind")] = QStringLiteral("window_overflow");
+                                    issue[QStringLiteral("location")] = loc;
+                                    issue[QStringLiteral("text")] = sample;
+                                    issue[QStringLiteral("overflow")] = RoundTenths(max_over);
+                                    append_issue(issue);
+                                }
+                            }
+
                             entries.push_back({item, next_layer, loc, sample, visible_rect});
                         }
                     }
@@ -1700,11 +1758,11 @@ QByteArray TestBridge::cmdLayoutIssues()
                 }
 
                 for (const QQuickItem* child : item->childItems()) {
-                    visit(child, next_layer, next_box, next_clip, next_flickable_clip);
+                    visit(child, next_layer, next_box, next_clip, next_flickable_clip, next_inside_scrollable);
                 }
             };
 
-        visit(window->contentItem(), window->contentItem(), nullptr, window_rect, window_rect);
+        visit(window->contentItem(), window->contentItem(), nullptr, window_rect, window_rect, false);
 
         // 3. Visible text boxes overlapping on the same window/popup layer.
         for (size_t i = 0; i < entries.size(); ++i) {

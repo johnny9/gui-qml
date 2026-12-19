@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/test/testbridge.h>
+#include <QColor>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -409,6 +410,37 @@ private Q_SLOTS:
                             font.pixelSize: 14
                         }
                     }
+                    Text {
+                        objectName: "windowOverflowLabel"
+                        x: 450; y: 200; width: 120; height: 24
+                        text: "OutOfWindow"
+                        font.pixelSize: 14
+                    }
+                    ScrollView {
+                        objectName: "clippedScrollView"
+                        x: 16; y: 300; width: 200; height: 40
+                        clip: true
+                        contentWidth: 200
+                        contentHeight: 240
+                        Item {
+                            width: 200; height: 240
+                            Text {
+                                objectName: "scrollViewOffscreenLabel"
+                                x: 0; y: 180; width: 200; height: 24
+                                text: "Inside scroll view beyond window"
+                                font.pixelSize: 14
+                            }
+                        }
+                    }
+                    Item {
+                        objectName: "nestedColorHost"
+                        x: 250; y: 210; width: 80; height: 30
+                        property color accentColor: "transparent"
+                        Item {
+                            objectName: "nestedChildRect"
+                            x: 10; y: 5; width: 40; height: 20
+                        }
+                    }
                 }
             )QML");
         }
@@ -442,6 +474,7 @@ private Q_SLOTS:
         bool saw_horizontal_clip{false};
         bool saw_vertical_clip{false};
         bool saw_container_overflow{false};
+        bool saw_window_overflow{false};
         bool saw_overlap{false};
         for (const auto entry : issues) {
             const auto obj = entry.toObject();
@@ -456,6 +489,8 @@ private Q_SLOTS:
             QVERIFY2(loc != QLatin1String("paddedLabel"),
                      qPrintable(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
             QVERIFY2(loc != QLatin1String("offscreenLabel"),
+                     qPrintable(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
+            QVERIFY2(loc != QLatin1String("scrollViewOffscreenLabel"),
                      qPrintable(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
             QVERIFY2(loc != QLatin1String("popupLabel") && other != QLatin1String("popupLabel"),
                      qPrintable(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
@@ -472,6 +507,9 @@ private Q_SLOTS:
                 QCOMPARE(obj.value("container").toString(), QStringLiteral("overflowDelegate"));
                 QVERIFY(obj.value("overflow").toDouble() > 2.5);
                 saw_container_overflow = true;
+            } else if (kind == QLatin1String("window_overflow") && loc == QLatin1String("windowOverflowLabel")) {
+                QVERIFY(obj.value("overflow").toDouble() > 2.5);
+                saw_window_overflow = true;
             } else if (kind == QLatin1String("text_overlap") &&
                        ((loc == QLatin1String("overlapA") && other == QLatin1String("overlapB")) ||
                         (loc == QLatin1String("overlapB") && other == QLatin1String("overlapA")))) {
@@ -482,7 +520,32 @@ private Q_SLOTS:
         QVERIFY2(saw_horizontal_clip, dump.constData());
         QVERIFY2(saw_vertical_clip, dump.constData());
         QVERIFY2(saw_container_overflow, dump.constData());
+        QVERIFY2(saw_window_overflow, dump.constData());
         QVERIFY2(saw_overlap, dump.constData());
+
+        auto* color_host = window->findChild<QObject*>(QStringLiteral("nestedColorHost"));
+        QVERIFY(color_host != nullptr);
+        QVERIFY(color_host->setProperty("accentColor", QColor{0x12, 0x34, 0x56, 0x80}));
+        const auto color_resp = call(R"({"cmd":"get_property","objectName":"nestedColorHost","prop":"accentColor"})");
+        QCOMPARE(color_resp.value("value").toString(), QStringLiteral("#80123456"));
+
+        const auto rect_resp = call(R"({"cmd":"get_scene_rect","objectName":"nestedColorHost/nestedChildRect"})");
+        QVERIFY(rect_resp.value("ok").toBool());
+        QCOMPARE(rect_resp.value("x").toDouble(), 260.0);
+        QCOMPARE(rect_resp.value("y").toDouble(), 215.0);
+        QCOMPARE(rect_resp.value("width").toDouble(), 40.0);
+        QCOMPARE(rect_resp.value("height").toDouble(), 20.0);
+        QCOMPARE(rect_resp.value("right").toDouble(), 300.0);
+        QCOMPARE(rect_resp.value("bottom").toDouble(), 235.0);
+        QCOMPARE(rect_resp.value("centerX").toDouble(), 280.0);
+        QCOMPARE(rect_resp.value("centerY").toDouble(), 225.0);
+        QCOMPARE(rect_resp.value("visible").toBool(), true);
+        QCOMPARE(rect_resp.value("windowWidth").toInt(), 480);
+        QCOMPARE(rect_resp.value("windowHeight").toInt(), 400);
+
+        const auto missing_rect = call(R"({"cmd":"get_scene_rect","objectName":"doesNotExist"})");
+        QVERIFY(missing_rect.contains("error"));
+
         client.disconnectFromServer();
         window->close();
     }
