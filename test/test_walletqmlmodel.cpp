@@ -5261,9 +5261,8 @@ private Q_SLOTS:
             QVERIFY(!fixture.clock->publicationsIdle());
             const auto original_point = *selected.begin();
             model->unselectCoin(original_point);
-            QVERIFY(model->coinSelectionPending());
+            QVERIFY(!model->availableSendBalanceKnown());
             fixture.clock->publishAll();
-            QVERIFY(model->coinSelectionPending()); // Its Domain turn is held.
             QVERIFY(!model->availableSendBalanceKnown());
             model->selectCoin(original_point);
             QVERIFY(settle());
@@ -6774,11 +6773,11 @@ void WalletQmlModelTests::clearSelectedCoinsKeepsPendingIntent()
     QVERIFY(!model->isSelectedCoin(outpoint));
     QSignalSpy changes{model.get(), &WalletModel::coinSelectionChanged};
     model->selectCoin(outpoint);
-    QVERIFY(model->coinSelectionPending());
-    QVERIFY(!model->isSelectedCoin(outpoint)); // The original Domain turn is held.
+    QVERIFY(!model->coinSelectionPending());
+    QVERIFY(model->isSelectedCoin(outpoint));
     model->clearSelectedCoins();
-    QVERIFY(model->coinSelectionPending());
-    QCOMPARE(changes.count(), 2); // The explicit clear follows the held selection.
+    QVERIFY(!model->coinSelectionPending());
+    QCOMPARE(changes.count(), 2);
     QVERIFY(settled());
     QVERIFY(!model->isSelectedCoin(outpoint));
     QVERIFY(!model->coinsListModel()->manualInputSelection());

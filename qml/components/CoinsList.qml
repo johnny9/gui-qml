@@ -326,8 +326,8 @@ ColumnLayout {
         visible: !root.selectionMode && root.walletSelectionActive
         Layout.fillWidth: true
         CoreText { text: qsTr("%1 selected").arg(root.markedCount); Layout.fillWidth: true; horizontalAlignment: Text.AlignLeft; textStyle: Theme.text.description }
-        NeutralButton { objectName: "coinsLockButton"; text: qsTr("Lock coins"); enabled: root.markedCount > 0 && root.coins && !root.coins.marksPending && !root.coins.lockPending; onClicked: root.lockMarked(true) }
-        NeutralButton { objectName: "coinsUnlockButton"; text: qsTr("Unlock coins"); enabled: root.markedCount > 0 && root.coins && !root.coins.marksPending && !root.coins.lockPending; onClicked: root.lockMarked(false) }
+        NeutralButton { objectName: "coinsLockButton"; text: qsTr("Lock coins"); enabled: root.markedCount > 0 && root.coins && !root.coins.lockPending; onClicked: root.lockMarked(true) }
+        NeutralButton { objectName: "coinsUnlockButton"; text: qsTr("Unlock coins"); enabled: root.markedCount > 0 && root.coins && !root.coins.lockPending; onClicked: root.lockMarked(false) }
     }
     CoreText { Layout.fillWidth: true; visible: root.errorText.length > 0; text: root.errorText; color: Theme.color.dangerText; textStyle: Theme.text.caption; horizontalAlignment: Text.AlignLeft }
 

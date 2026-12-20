@@ -242,15 +242,12 @@ private Q_SLOTS:
         const auto id = coins.data(coins.index(0), CoinsListModel::CoinIdRole).toString();
         const auto initial_revision = coins.selectionVersion();
         QVERIFY(coins.setManualInputSelection(true));
-        QVERIFY(coins.selectionPending());
-        QVERIFY(!coins.manualInputSelection()); // Admission does not publish the new policy.
-        QCOMPARE(coins.selectionVersion(), initial_revision);
-        fixture.finish();
+        QVERIFY(!coins.selectionPending());
         QVERIFY(coins.manualInputSelection());
         QCOMPARE(coins.selectionVersion(), initial_revision + 1);
         QVERIFY(coins.selectionSnapshot()->empty());
 
-        QVERIFY(coins.toggleCoinSelectionById(id)); fixture.finish();
+        QVERIFY(coins.toggleCoinSelectionById(id));
         QCOMPARE(coins.selectedCoinsCount(), 1);
         fixture.wallet->clearCoins();
         coins.update(); fixture.finish();
@@ -262,7 +259,7 @@ private Q_SLOTS:
 
         // Switching to Automatic is the explicit operation that discards the
         // unavailable manual inputs and releases the reconciliation guard.
-        QVERIFY(coins.setManualInputSelection(false)); fixture.finish();
+        QVERIFY(coins.setManualInputSelection(false));
         QVERIFY(!coins.manualInputSelection());
         QCOMPARE(coins.selectedCoinsCount(), 0);
         QVERIFY(!coins.selectionNeedsRefresh());
@@ -287,7 +284,7 @@ private Q_SLOTS:
         QVERIFY(!coins.selectionNeedsRefresh());
     }
 
-    void newerInventoryReconcilesCatalogBeforeAnOlderSelectionReadCanPublish()
+    void newerInventoryReconcilesCatalogWithoutRedundantCoreRead()
     {
         ManualCoins fixture{0}; auto& coins = *fixture.model;
         QCOMPARE(coins.rowCount(), 0);
@@ -298,34 +295,22 @@ private Q_SLOTS:
 
         coins.update();
         QVERIFY(coins.setManualInputSelection(true));
-        // Capture the newer inventory at the old selection epoch. The Manual
-        // intent is ahead of its outcome on Domain, so that intent settles
-        // before the snapshot is consumed. Keep the requested Core retry held.
-        QVERIFY(fixture.commands.step(execution::Queue::Core));
+        QVERIFY(coins.manualInputSelection());
+        QVERIFY(!coins.selectionPending());
+        QCOMPARE(coins.selectionVersion(), original_revision + 1);
+
+        fixture.finish();
         QCOMPARE(fixture.wallet->read_calls.load(), reads + 1);
-        const auto domain_and_gui = [&] {
-            for (int turn{0}; turn < 128; ++turn) {
-                bool progressed = fixture.commands.step(execution::Queue::Utility);
-                while (fixture.publishOne()) progressed = true;
-                if (!progressed) return true;
-            }
-            return false;
-        };
-        QVERIFY(domain_and_gui());
         QCOMPARE(coins.rowCount(), 3);
         QVERIFY(coins.manualInputSelection());
         QVERIFY(!coins.selectionPending());
         QCOMPARE(coins.selectionVersion(), original_revision + 1);
-        QVERIFY(fixture.commands.hasWork(execution::Queue::Core));
-        QCOMPARE(fixture.commands.queuedCount(), size_t{1});
-        QCOMPARE(fixture.wallet->read_calls.load(), reads + 1);
 
         const COutPoint original{Txid{}, 0};
         const QString id = QString::fromStdString(original.hash.GetHex()) + QStringLiteral(":0");
         coins.beginSelection();
         QVERIFY(coins.toggleCoinSelectionById(id));
         coins.applySelection();
-        QVERIFY(domain_and_gui());
         QVERIFY(!coins.selectionPending());
         QVERIFY(coins.manualInputSelection());
         QCOMPARE(coins.selectionSnapshot()->size(), size_t{1});
@@ -333,8 +318,6 @@ private Q_SLOTS:
         QCOMPARE(coins.totalSelectedSatoshi(), qint64{1000});
         QVERIFY(!coins.selectionNeedsRefresh());
         QCOMPARE(fixture.wallet->read_calls.load(), reads + 1);
-        QVERIFY(fixture.commands.hasWork(execution::Queue::Core));
-        QCOMPARE(fixture.commands.queuedCount(), size_t{1});
         QVERIFY(fixture.wallet->lockCalls().empty());
     }
 
@@ -689,23 +672,21 @@ private Q_SLOTS:
         coins.setSearchText("coin"); fixture.finish();
         QCOMPARE(coins.rowCount(), 9); QVERIFY(coins.readError().isEmpty());
     }
-    void selectionCommandsUseOriginalDomainOrderAndNullExplicitlyClears() {
+    void selectionCommandsUseCallOrderAndNullExplicitlyClears() {
         ManualCoins fixture{3}; auto& coins = *fixture.model;
         const auto id = coins.data(coins.index(0), CoinsListModel::CoinIdRole).toString();
         QVERIFY(coins.setManualInputSelection(true));
         QVERIFY(coins.toggleCoinSelectionById(id)); coins.beginSelection();
         QVERIFY(coins.toggleCoinSelectionById(id)); coins.cancelSelection();
-        QVERIFY(coins.selectionPending()); QVERIFY(coins.selectionSnapshot()->empty());
-        fixture.finish();
+        QVERIFY(!coins.selectionPending());
         QCOMPARE(coins.selectedCoinsCount(), 1); QCOMPARE(coins.selectionSnapshot()->size(), size_t{1});
         const auto original = coins.selectionSnapshot();
-        QVERIFY(coins.requestReplaceSelection({})); fixture.finish();
+        QVERIFY(coins.requestReplaceSelection({}));
         QVERIFY(coins.selectionSnapshot()->empty()); QCOMPARE(coins.selectedCoinsCount(), 0);
         QCOMPARE(original->size(), size_t{1});
     }
-    void selectionAndMarksUseSessionQueueWithSchedulerClosed()
+    void selectionAndMarksAreLocalAndMarkedLockPreservesSubsequentMarks()
     {
-        using execution::Queue;
         ManualScheduler worker;
         const auto opening = MakeWalletSession(worker.executor(), [] {});
         std::deque<std::function<void()>> publications;
@@ -741,26 +722,27 @@ private Q_SLOTS:
 
         const auto submissions = worker.coreSubmissions();
         QVERIFY(model->requestSelectionDelta(second, true));
-        QVERIFY(model->selectionPending());
-        worker.drain();
+        QVERIFY(!model->selectionPending());
         QCOMPARE(worker.coreSubmissions(), submissions);
-        QVERIFY(model->selectionSnapshot()->empty());
-        publish();
         QCOMPARE(*model->selectionSnapshot(), CoinsListModel::Selection{second});
 
-        // A marked lock consumes the earlier mark, and the later mark stays.
+        // A marked lock consumes the earlier mark on admission, and the later mark stays.
         QVERIFY(model->toggleMarkById(first_id));
+        QCOMPARE(model->markedCount(), 1);
         QVERIFY(model->lockMarkedCoins(true));
+        QCOMPARE(model->markedCount(), 0);
+        QVERIFY(model->lockPending());
+        QVERIFY(model->selectionPending());
         QVERIFY(model->toggleMarkById(second_id));
-        QVERIFY(model->marksPending());
+        QCOMPARE(model->markedCount(), 1);
         QVERIFY(wallet->lockCalls().empty());
         worker.drain();
         QCOMPARE(wallet->lockCalls(), (std::vector<bool>{true}));
         QVERIFY(wallet->isLockedCoin(first));
         QVERIFY(!wallet->isLockedCoin(second));
-        QCOMPARE(model->markedCount(), 0);
         publish();
         QVERIFY(!model->lockPending());
+        QVERIFY(!model->selectionPending());
         QVERIFY(model->lockError().isEmpty());
         QCOMPARE(model->markedCount(), 1);
         QCOMPARE(*model->selectionSnapshot(), CoinsListModel::Selection{second});
@@ -768,24 +750,13 @@ private Q_SLOTS:
             const auto index = model->index(row);
             QCOMPARE(index.data(CoinsListModel::MarkedRole).toBool(), index.data(CoinsListModel::CoinIdRole).toString() == second_id);
         }
-
-        QVERIFY(model->requestSelectionDelta(second, false));
-        const auto selection = model->selectionOperation();
-        QVERIFY(selection);
-        model.reset();
-        opening->close();
-        worker.drain();
-        const auto result = selection->result();
-        QVERIFY(result && result->value);
-        QVERIFY(!result->value->failed);
-        QVERIFY(result->value->selection->empty());
     }
     void markedBatchRetainsFilteredOutIdentitiesAndClearsOnAdmission() {
         ManualCoins fixture{3}; auto& coins = *fixture.model;
         const auto first = coins.data(coins.index(0), CoinsListModel::CoinIdRole).toString();
         const auto second = coins.data(coins.index(1), CoinsListModel::CoinIdRole).toString();
         QVERIFY(coins.toggleMarkById(first)); QVERIFY(coins.toggleMarkById(second));
-        QVERIFY(coins.marksPending()); fixture.finish(); QCOMPARE(coins.markedCount(), 2);
+        QCOMPARE(coins.markedCount(), 2);
         // Address labels are shared by all coins paying that destination.
         // Filter by the original unique coin identity to hide exactly the
         // other marked coin, independently of repeated fixture destinations.
@@ -793,7 +764,9 @@ private Q_SLOTS:
         QCOMPARE(coins.data(coins.index(0), CoinsListModel::CoinIdRole).toString(), second);
         QVERIFY(coins.data(coins.index(0), CoinsListModel::MarkedRole).toBool());
         QCOMPARE(coins.markedCount(), 2);
-        QVERIFY(coins.lockMarkedCoins(true)); fixture.finish();
+        QVERIFY(coins.lockMarkedCoins(true));
+        QCOMPARE(coins.markedCount(), 0);
+        fixture.finish();
         QCOMPARE(fixture.wallet->lockCalls(), std::vector<bool>({true, true}));
         QCOMPARE(coins.markedCount(), 0); QVERIFY(!coins.lockPending());
         QVERIFY(coins.lockError().isEmpty()); QCOMPARE(coins.lockedCoinsCount(), 2);
@@ -804,7 +777,7 @@ private Q_SLOTS:
             const auto id = coins.data(coins.index(row), CoinsListModel::CoinIdRole).toString();
             QVERIFY(coins.toggleMarkById(id));
         }
-        fixture.finish(); QCOMPARE(coins.markedCount(), 3);
+        QCOMPARE(coins.markedCount(), 3);
         const COutPoint failed{Txid{}, 1};
         { std::lock_guard lock{fixture.wallet->mutex}; fixture.wallet->fail_lock.insert(failed); }
 
@@ -824,9 +797,11 @@ private Q_SLOTS:
         QCOMPARE(outcome.items[2].state, CoinsListModel::LockItemOutcome::State::Changed);
         QCOMPARE(outcome.items[1].outpoint, failed);
         QCOMPARE(coins.markedCount(), 1);
-        QVERIFY(outcome.marks->contains(failed));
-        QVERIFY(!outcome.marks->contains(COutPoint{Txid{}, 0}));
-        QVERIFY(!outcome.marks->contains(COutPoint{Txid{}, 2}));
+        const QString failed_id = QString::fromStdString(failed.hash.GetHex()) + QStringLiteral(":1");
+        for (int row = 0; row < coins.rowCount(); ++row) {
+            const auto idx = coins.index(row);
+            QCOMPARE(idx.data(CoinsListModel::MarkedRole).toBool(), idx.data(CoinsListModel::CoinIdRole).toString() == failed_id);
+        }
         QCOMPARE(fixture.wallet->locked.size(), size_t{2});
         QVERIFY(fixture.wallet->locked.contains(COutPoint{Txid{}, 0}));
         QVERIFY(fixture.wallet->locked.contains(COutPoint{Txid{}, 2}));
@@ -875,16 +850,239 @@ private Q_SLOTS:
         QCOMPARE(coins.selectionSnapshot(), selected); QCOMPARE(coins.selectedCoinsCount(), 1);
         QVERIFY(!coins.readError().isEmpty());
     }
-    void acceptedSelectionRetainsOriginalOutcomeAfterObserverLoss() {
-        ManualCoins fixture{3};
-        const COutPoint original{Txid{}, 0};
-        QVERIFY(fixture.model->requestSelectionDelta(original, true));
-        const auto owner = fixture.model->selectionOperation(); QVERIFY(owner);
-        fixture.model->close(); fixture.model.reset(); fixture.opening->close();
-        fixture.commands.drain();
-        QVERIFY(owner->result()); QVERIFY(owner->result()->value);
-        QVERIFY(owner->result()->value->selection->contains(original));
-        QCOMPARE(owner->result()->value->revision, quint64{1});
+    void loadingStaysTrueAcrossStalePreUpdateReadAndStartup() {
+        // 1. Initial startup stays loading until first native read publishes.
+        {
+            ManualCoins fixture{1, false};
+            auto& coins = *fixture.model;
+            QVERIFY(coins.loading());
+            QVERIFY(fixture.commands.step(execution::Queue::Utility));
+            QVERIFY(coins.loading());
+            while (fixture.publishOne()) {}
+            QVERIFY(coins.loading());
+            fixture.finish();
+            QVERIFY(!coins.loading());
+            QCOMPARE(coins.coinCount(), 1);
+        }
+
+        // 2. An in-flight Core read from before update() cannot clear loading()
+        //    before the newer post-update read publishes (macOS CI race).
+        {
+            ManualCoins fixture{1};
+            auto& coins = *fixture.model;
+            QVERIFY(!coins.loading());
+            coins.update();
+            QVERIFY(coins.loading());
+            // Start Read #1 on Core (captures only 1 coin), then add coin #2
+            // and call update() before Read #1 completes on Utility.
+            QVERIFY(fixture.commands.step(execution::Queue::Utility));
+            QVERIFY(fixture.commands.step(execution::Queue::Core));
+            {
+                std::lock_guard lock{fixture.wallet->mutex};
+                fixture.wallet->add(1, 2000, 1700000010, 2, "second coin");
+            }
+            const QString second_id = QString::fromStdString(Txid{}.GetHex()) + QStringLiteral(":1");
+            coins.update();
+            QVERIFY(coins.loading());
+            // Deliver Read #1 completion + requestRead(2) on Utility, holding Read #2 on Core.
+            while (fixture.commands.step(execution::Queue::Utility)) {}
+            while (fixture.publishOne()) {}
+            QVERIFY(coins.loading());
+            QCOMPARE(coins.coinCount(), 1);
+            // Complete Read #2 on Core and publish.
+            fixture.finish();
+            QVERIFY(!coins.loading());
+            QCOMPARE(coins.coinCount(), 2);
+            QVERIFY(coins.toggleCoinSelectionById(second_id));
+        }
+
+        // 3. A held GUI publication from an earlier read cannot clear loading()
+        //    after a newer update() is requested.
+        {
+            ManualCoins fixture{1};
+            auto& coins = *fixture.model;
+            coins.update();
+            fixture.commands.drain();
+            QVERIFY(!fixture.publications.empty());
+            {
+                std::lock_guard lock{fixture.wallet->mutex};
+                fixture.wallet->add(1, 2000, 1700000010, 2, "second coin");
+            }
+            const QString second_id = QString::fromStdString(Txid{}.GetHex()) + QStringLiteral(":1");
+            coins.update();
+            QVERIFY(coins.loading());
+            // Flush the held publication from Read #1.
+            while (fixture.publishOne()) {}
+            QVERIFY(coins.loading());
+            QCOMPARE(coins.coinCount(), 1);
+            fixture.finish();
+            QVERIFY(!coins.loading());
+            QCOMPARE(coins.coinCount(), 2);
+            QVERIFY(coins.toggleCoinSelectionById(second_id));
+        }
+
+        // 4. Failed initial read still clears loading() cleanly (never wedges).
+        {
+            ManualCoins fixture{0, false};
+            fixture.wallet->setReadFailure(true);
+            fixture.finish();
+            QVERIFY(!fixture.model->loading());
+            QVERIFY(!fixture.model->readError().isEmpty());
+        }
+    }
+    void lockMutationSerializesWithInFlightReadAndDiscardsPreLockSnapshot() {
+        ManualCoins fixture{2};
+        auto& coins = *fixture.model;
+        const QString id0 = QString::fromStdString(Txid{}.GetHex()) + QStringLiteral(":0");
+        const auto reads_before = fixture.wallet->read_calls.load();
+
+        // Start a read on Core, then enqueue a lock before that read returns to Utility.
+        coins.update();
+        QVERIFY(fixture.commands.step(execution::Queue::Utility));
+        QVERIFY(fixture.commands.step(execution::Queue::Core));
+        QCOMPARE(fixture.wallet->read_calls.load(), reads_before + 1);
+        QVERIFY(coins.setCoinsLocked({id0}, true));
+        QVERIFY(coins.lockPending());
+        QVERIFY(coins.selectionPending());
+
+        // Drain Utility so enqueueLock runs and Read #1 completes, then drain everything.
+        fixture.finish();
+        QVERIFY(!coins.lockPending());
+        QVERIFY(!coins.selectionPending());
+        QVERIFY(!coins.loading());
+        QVERIFY2(coins.lockError().isEmpty(), qPrintable(coins.lockError()));
+        QCOMPARE(fixture.wallet->lockCalls(), std::vector<bool>{true});
+        // A second post-lock read must have run after the pre-lock read was discarded.
+        QCOMPARE(fixture.wallet->read_calls.load(), reads_before + 2);
+        QCOMPARE(coins.lockedCoinsCount(), 1);
+        bool saw_locked_0{false};
+        for (int row = 0; row < coins.rowCount(); ++row) {
+            if (coins.index(row).data(CoinsListModel::CoinIdRole).toString() == id0) {
+                saw_locked_0 = coins.index(row).data(CoinsListModel::LockedRole).toBool();
+            }
+        }
+        QVERIFY(saw_locked_0);
+    }
+    void concurrentRealWorkersStressReadsLocksFiltersSelectionAndClose() {
+        auto wallet = std::make_unique<CoinWallet>();
+        auto* source = wallet.get();
+        for (int i = 0; i < 24; ++i) {
+            wallet->add(i, 1000 + i * 100, 1700000000 + i, 1 + (i % 3), "coin " + util::ToString(i));
+        }
+        testutil::StandaloneWalletModel model{std::move(wallet)};
+        auto* coins = model.coinsListModel();
+        QVERIFY(coins);
+        QSignalSpy resets{coins, &QAbstractItemModel::modelAboutToBeReset};
+        QTRY_VERIFY(!coins->loading() && coins->coinCount() == 24);
+
+        const QStringList sorts{QStringLiteral("date"), QStringLiteral("amount"), QStringLiteral("label")};
+        const QStringList filters{QStringLiteral("all"), QStringLiteral("spendable"), QStringLiteral("locked")};
+        const QStringList groups{QStringLiteral("date"), QStringLiteral("month"), QStringLiteral("address")};
+        QVERIFY(coins->setManualInputSelection(true));
+
+        // Drive interleaved wallet mutations, updates, filter/sort churn,
+        // selections, marks, and lock/unlock commands concurrently on real threads.
+        for (int iter = 0; iter < 40; ++iter) {
+            {
+                std::lock_guard lock{source->mutex};
+                source->add(100 + iter, 5000 + iter * 10, 1700001000 + iter, 1 + (iter % 2), "live " + util::ToString(iter));
+            }
+            coins->update();
+            coins->setSortBy(sorts[iter % sorts.size()]);
+            coins->setSortDescending((iter % 2) == 0);
+            coins->setGroupBy(groups[iter % groups.size()]);
+            coins->setFilter(filters[iter % filters.size()]);
+            if (iter % 4 == 0) coins->setSearchText(QStringLiteral("live"));
+            else if (iter % 4 == 2) coins->setSearchText(QString{});
+
+            const QString target_id = QString::fromStdString(Txid{}.GetHex()) + QLatin1Char(':') + QString::number(iter % 12);
+            coins->toggleCoinSelectionById(target_id);
+            coins->toggleMarkById(target_id);
+            if (iter % 5 == 0) {
+                coins->beginSelection();
+                coins->toggleCoinSelectionById(target_id);
+                if (iter % 10 == 0) coins->cancelSelection();
+                else coins->applySelection();
+            }
+            if (iter % 7 == 0 && !coins->lockPending()) {
+                coins->lockMarkedCoins((iter % 14) == 0);
+            }
+            if (iter % 9 == 0 && !coins->lockPending()) {
+                coins->setCoinsLocked({target_id}, (iter % 18) == 0);
+            }
+            QCoreApplication::processEvents();
+        }
+
+        // Reset filters and issue one final update; once settled, model must
+        // match the exact live wallet inventory and lock state.
+        coins->setSearchText(QString{});
+        coins->setFilter(QStringLiteral("all"));
+        coins->setSortBy(QStringLiteral("date"));
+        coins->update();
+        QTRY_VERIFY_WITH_TIMEOUT(!coins->loading() && !coins->lockPending() && !coins->selectionPending(), 10'000);
+        QCOMPARE(resets.size(), 0);
+
+        int expected_count{0}, expected_locked{0};
+        qint64 expected_total{0};
+        {
+            std::lock_guard lock{source->mutex};
+            for (const auto& [addr, entries] : source->coins) {
+                (void)addr;
+                for (const auto& [outpoint, output] : entries) {
+                    ++expected_count;
+                    expected_total += output.txout.nValue;
+                    if (source->locked.contains(outpoint)) ++expected_locked;
+                }
+            }
+        }
+        QCOMPARE(coins->coinCount(), expected_count);
+        QCOMPARE(coins->rowCount(), expected_count);
+        QCOMPARE(coins->totalSatoshi(), expected_total);
+        QCOMPARE(coins->lockedCoinsCount(), expected_locked);
+        QVERIFY(source->read_thread.load() != QThread::currentThread());
+    }
+    void closeMidStormWithAdmittedLockAndInFlightReadDrainsCleanly() {
+        for (int cycle = 0; cycle < 8; ++cycle) {
+            execution::Executor executor{execution::Executor::Config{}};
+            auto opening = MakeWalletSession(executor, [] {});
+            auto wallet = std::make_shared<CoinWallet>();
+            for (int i = 0; i < 64; ++i) {
+                wallet->add(i, 1000 + i, 1700000000 + i, 1 + (i % 2), "batch " + util::ToString(i));
+            }
+            auto registered = opening->start(wallet);
+            QVERIFY(registered.borrower);
+            auto coins = std::make_unique<CoinsListModel>();
+            coins->setOpening(opening, guithread::QueuedPost());
+            QTRY_VERIFY_WITH_TIMEOUT(!coins->loading() && coins->coinCount() == 64, 5'000);
+
+            QStringList ids;
+            for (int i = 0; i < 64; ++i) {
+                ids.push_back(QString::fromStdString(Txid{}.GetHex()) + QLatin1Char(':') + QString::number(i));
+            }
+            // Start overlapping update, filter churn, and a 64-coin (2-chunk) lock,
+            // then immediately close and destroy the GUI model while work is live.
+            coins->update();
+            coins->setSearchText(QStringLiteral("batch"));
+            coins->setSortBy(QStringLiteral("amount"));
+            QVERIFY(coins->setCoinsLocked(ids, true));
+            const auto op = coins->lockOperation();
+            QVERIFY(op);
+            coins->close();
+            coins.reset();
+            registered.borrower.reset();
+
+            auto stopped = std::make_shared<std::atomic_bool>(false);
+            opening->stop(false, [stopped] { stopped->store(true); });
+            QTRY_VERIFY_WITH_TIMEOUT(stopped->load(), 10'000);
+            executor.stopAndJoin();
+
+            const auto result = op->result();
+            QVERIFY(result && result->value);
+            QCOMPARE(result->value->changed, size_t{64});
+            QVERIFY(!result->value->failed);
+            QVERIFY(!result->value->uncertain);
+            QCOMPARE(wallet->lockCalls().size(), size_t{64});
+        }
     }
     void consumedLockCompletionCannotRetainItsOwnCleanupLease() {
         ManualCoins fixture;

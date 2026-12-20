@@ -5,14 +5,16 @@
 #define BITCOIN_QML_MODELS_COINSLISTMODEL_H
 
 #include <interfaces/wallet.h>
+#include <qml/guithread.h>
 #include <qml/models/coinselection.h>
 #include <qml/snapshotquery.h>
-#include <qml/guithread.h>
 #include <qml/walletopening.h>
 #include <QAbstractListModel>
 #include <QDateTime>
 #include <QStringList>
 #include <deque>
+#include <memory>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -45,7 +47,6 @@ class CoinsListModel : public QAbstractListModel
     //! Why the last coin selected by id could not be selected, or empty.
     Q_PROPERTY(QString selectionError READ selectionError NOTIFY selectionSnapshotChanged)
     Q_PROPERTY(int markedCount READ markedCount NOTIFY marksChanged)
-    Q_PROPERTY(bool marksPending READ marksPending NOTIFY marksChanged)
     //! Why the last mark change was refused or failed, or empty.
     Q_PROPERTY(QString markError READ markError NOTIFY marksChanged)
 public:
@@ -56,11 +57,12 @@ public:
         COutPoint outpoint;
         State state{State::NotAttempted};
     };
-    struct LockOutcome { bool failed{false}, uncertain{false}; size_t requested{0}, changed{0}; std::shared_ptr<const Selection> selection; quint64 selection_revision{0}; std::shared_ptr<const Selection> marks; quint64 marks_revision{0}; std::vector<LockItemOutcome> items; bool already_locked{false}; };
-    struct MarkOutcome { std::shared_ptr<const Selection> marks; quint64 revision{0}; bool failed{false}; };
-    struct SelectionOutcome { std::shared_ptr<const Selection> selection; quint64 revision{0}; bool failed{false}; coinselection::InputMode input_mode{coinselection::InputMode::Automatic}; bool editing{false}; };
+    struct LockOutcome {
+        bool failed{false}, uncertain{false}, already_locked{false}, locked{false}, from_marks{false};
+        size_t requested{0}, changed{0};
+        std::vector<LockItemOutcome> items;
+    };
     std::shared_ptr<const execution::AsyncCommand<LockOutcome>> lockOperation() const { return m_last_lock; }
-    std::shared_ptr<const execution::AsyncCommand<SelectionOutcome>> selectionOperation() const { return m_last_selection; }
     explicit CoinsListModel(WalletModel* parent = nullptr);
     ~CoinsListModel() override;
     void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post);
@@ -69,18 +71,17 @@ public:
     QString readError() const { return m_read_error; }
     QString lockError() const { return m_lock_error; }
     bool lockPending() const { return !m_lock_commands.empty(); }
-    bool loading() const { return m_loading || m_incomplete || bool(m_target); }
-    bool selectionPending() const { return m_selection_commands != 0 || lockPending(); }
-    quint64 selectionVersion() const { return m_selection_revision; }
-    QString selectionId() const { return QString::number(m_selection_revision); }
-    bool manualInputSelection() const { return m_input_mode == coinselection::InputMode::Manual; }
-    bool selectionNeedsRefresh() const { return m_missing_selected_coins != 0; }
-    int missingSelectedCoins() const { return m_missing_selected_coins; }
-    int markedCount() const { return m_marked_count; }
-    bool marksPending() const { return !m_mark_operations.empty(); }
+    bool loading() const { return m_read_delivered < m_read_requested || m_controls_delivered < m_controls_requested || bool(m_target); }
+    bool selectionPending() const { return lockPending(); }
+    quint64 selectionVersion() const { return m_session ? m_session->revision() : 0; }
+    QString selectionId() const { return QString::number(selectionVersion()); }
+    bool manualInputSelection() const { return m_session && m_session->inputMode() == coinselection::InputMode::Manual; }
+    bool selectionNeedsRefresh() const { return missingSelectedCoins() != 0; }
+    int missingSelectedCoins() const { return m_session ? static_cast<int>(m_session->missing().size()) : 0; }
+    int markedCount() const { return m_session && m_session->marks() ? static_cast<int>(m_session->marks()->size()) : 0; }
     QString markError() const { return m_mark_error; }
     QString selectionError() const { return m_selection_error; }
-    std::shared_ptr<const Selection> selectionSnapshot() const { return m_selection; }
+    std::shared_ptr<const Selection> selectionSnapshot() const { return m_session ? m_session->selection() : std::shared_ptr<const Selection>{}; }
     quint64 requestSelectionDelta(const COutPoint& outpoint, bool selected);
     quint64 requestReplaceSelection(std::shared_ptr<const Selection> selection);
     enum CoinsRoles { AddressRole = Qt::UserRole + 1, AmountRole, DateTimeRole, LabelRole,
@@ -89,7 +90,7 @@ public:
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
     int lockedCoinsCount() const { return m_locked_count; }
-    int selectedCoinsCount() const { return m_selected_count; }
+    int selectedCoinsCount() const { return m_session && m_session->selection() ? static_cast<int>(m_session->selection()->size()) : 0; }
     int coinCount() const { return m_coin_count; }
     qint64 totalSelectedSatoshi() const { return m_selected_total; }
     qint64 totalSatoshi() const { return m_total; }
@@ -131,52 +132,49 @@ Q_SIGNALS:
     void selectionSnapshotChanged();
     void marksChanged();
 private:
-    enum class SelectionMode { Unselect, Select, Toggle, Replace, Begin, Cancel, Apply, AutomaticInputs, ManualInputs };
     struct Coin;
     struct Controls;
+    struct Inventory;
     struct View;
+    struct ViewDelivery;
     struct Backend;
     struct Rows;
     struct Disposed;
+    struct LockCommand { std::shared_ptr<execution::AsyncCommand<LockOutcome>> operation; };
     void cleanupValues();
-    bool m_changing_rows{false};
-    using LockResult = LockOutcome;
-    using SelectionResult = SelectionOutcome;
-    struct LockCommand { std::shared_ptr<execution::AsyncCommand<LockResult>> operation; };
-    std::deque<LockCommand> m_lock_commands;
-    std::deque<std::shared_ptr<execution::AsyncCommand<MarkOutcome>>> m_mark_operations;
-    std::shared_ptr<execution::AsyncCommand<LockResult>> m_last_lock;
-    std::shared_ptr<execution::AsyncCommand<SelectionResult>> m_last_selection;
-    std::deque<std::shared_ptr<execution::AsyncCommand<SelectionResult>>> m_selection_operations;
-    std::shared_ptr<Backend> m_backend;
-    std::shared_ptr<Disposed> m_stopped;
-    std::shared_ptr<Rows> m_rows;
-    std::shared_ptr<const View> m_target, m_published_view;
-    std::shared_ptr<const Selection> m_selection{std::make_shared<const Selection>()};
-    std::shared_ptr<walletopening::Session> m_opening;
-    guithread::Post m_post;
-    WalletModel* m_wallet_model;
-    bool m_stopping{false}, m_loading{false}, m_incomplete{false}, m_descending{true};
-    bool m_selection_editing{false};
-    int m_coin_count{0}, m_locked_count{0}, m_selected_count{0}, m_selection_commands{0}, m_marked_count{0};
-    int m_missing_selected_coins{0};
-    qint64 m_total{0}, m_locked_total{0}, m_selected_total{0}, m_available_min{0}, m_available_max{0};
-    quint64 m_mark_revision{0}, m_view_revision{0}, m_selection_revision{0}, m_selection_handle{0}, m_recheck_turn{0}, m_setup_revision{0};
-    coinselection::InputMode m_input_mode{coinselection::InputMode::Automatic};
-    int m_insert_cursor{0};
-    QString m_read_error, m_lock_error, m_mark_error, m_selection_error;
-    QString m_search, m_sort{"date"}, m_filter{"all"}, m_group{"date"};
-    qint64 m_min_amount{-1}, m_max_amount{-1};
-    void publishView();
+    void setReadError(const QString& error);
+    void applyViewDelivery(ViewDelivery delivery);
     void recheck(quint64 turn);
     void publishLocks();
-    void publishSelections();
-    void publishMarks();
-    bool markCommand(std::optional<COutPoint> outpoint);
+    void rebuildView();
+    void emitRoleChangesForDiff(const Selection& before, const Selection& after, int role);
+    void refreshSelectedTotal();
+    bool applySelectionAction(coinselection::Session::Action intent, std::optional<COutPoint> outpoint = {}, std::shared_ptr<const Selection> replacement = {});
+    bool applyMark(std::optional<COutPoint> outpoint);
     //! Reports a refused mark change; returns false.
     bool refuseMark(bool clearing);
     bool lockCoins(const QStringList& ids, bool locked, bool marked);
-    void rebuildView();
-    quint64 selectionCommand(std::optional<COutPoint> outpoint, SelectionMode mode, std::shared_ptr<const Selection> replacement = {});
+    Controls currentControls(quint64 seq) const;
+
+    std::deque<LockCommand> m_lock_commands;
+    std::shared_ptr<execution::AsyncCommand<LockOutcome>> m_last_lock;
+    std::shared_ptr<Backend> m_backend;
+    std::shared_ptr<Disposed> m_stopped;
+    std::shared_ptr<Rows> m_rows;
+    std::unique_ptr<coinselection::Session> m_session;
+    std::shared_ptr<const Inventory> m_inventory;
+    std::shared_ptr<const View> m_target, m_published_view;
+    std::shared_ptr<walletopening::Session> m_opening;
+    guithread::Post m_post;
+    WalletModel* m_wallet_model;
+    bool m_stopping{false}, m_changing_rows{false}, m_descending{true};
+    quint64 m_read_requested{0}, m_read_delivered{0};
+    quint64 m_controls_requested{0}, m_controls_delivered{0};
+    quint64 m_recheck_turn{0}, m_selection_handle{0};
+    int m_coin_count{0}, m_locked_count{0}, m_insert_cursor{0};
+    qint64 m_total{0}, m_locked_total{0}, m_selected_total{0}, m_available_min{0}, m_available_max{0};
+    QString m_read_error, m_lock_error, m_mark_error, m_selection_error;
+    QString m_search, m_sort{"date"}, m_filter{"all"}, m_group{"date"};
+    qint64 m_min_amount{-1}, m_max_amount{-1};
 };
 #endif // BITCOIN_QML_MODELS_COINSLISTMODEL_H

@@ -1101,7 +1101,6 @@ class MockCoinsListModel : public QAbstractListModel
     Q_PROPERTY(QString selectionError READ selectionError NOTIFY viewChanged)
     Q_PROPERTY(bool lockPending READ lockPending CONSTANT)
     Q_PROPERTY(int markedCount READ markedCount NOTIFY marksChanged)
-    Q_PROPERTY(bool marksPending READ marksPending CONSTANT)
     Q_PROPERTY(qint64 availableMinAmount READ availableMinAmount NOTIFY viewChanged)
     Q_PROPERTY(qint64 availableMaxAmount READ availableMaxAmount NOTIFY viewChanged)
     Q_PROPERTY(qint64 minAmount MEMBER m_min_amount NOTIFY viewChanged)
@@ -1123,7 +1122,6 @@ public:
     QString markError() const { return m_mark_error; }
     QString selectionError() const { return m_selection_error; }
     bool lockPending() const { return false; }
-    bool marksPending() const { return false; }
     int markedCount() const { return std::count_if(m_rows.begin(), m_rows.end(), [](const CoinRow& row) { return row.marked; }); }
     Q_PROPERTY(qint64 totalSelectedSatoshi READ totalSelectedSatoshi NOTIFY selectedCoinsCountChanged)
     Q_PROPERTY(qint64 totalSatoshi READ totalSatoshi NOTIFY coinCountChanged)
