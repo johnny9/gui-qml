@@ -1816,6 +1816,104 @@ private Q_SLOTS:
         Fixture failed; failed.wallet->throw_commit = true; auto uncertain = failed.operation(); QVERIFY(uncertain->start(std::move(request))); failed.commands.drain();
         QCOMPARE(uncertain->result()->error, Error::Uncertain); QVERIFY(!uncertain->result()->committed); QCOMPARE(failed.wallet->labels, 0);
     }
+    void preFinalizedLegacyInputWithoutNonWitnessUtxoCompletesAcrossSigningFlows()
+    {
+        ECC_Context ecc;
+        const auto original = psbtfeefixture::Legacy(2, false);
+        const auto prev0 = original.inputs[0].non_witness_utxo;
+        QVERIFY(prev0);
+        const psbtfee::Outputs verified{
+            {original.inputs[0].GetOutPoint(), prev0->vout[original.inputs[0].GetOutPoint().n]}};
+
+        auto document = original;
+        document.inputs[0].non_witness_utxo.reset();
+        document.inputs[0].witness_utxo.SetNull();
+        document.inputs[1].final_script_sig.clear();
+
+        const auto proof = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(document, verified));
+        QCOMPARE(proof->state, psbtfee::State::Known);
+        QCOMPARE(proof->amount, std::optional<CAmount>{psbtfeefixture::ACTUAL_FEE});
+        const auto reviewed = MakeTransactionRef(*document.GetUnsignedTx());
+        bool legacy_input_clean{false};
+        const auto sign_input1 = [&original, &legacy_input_clean](PartiallySignedTransaction& psbt, bool& complete) -> std::optional<common::PSBTError> {
+            legacy_input_clean = psbt.inputs[0].witness_utxo.IsNull() && !psbt.inputs[0].non_witness_utxo;
+            psbt.inputs[1].final_script_sig = original.inputs[1].final_script_sig;
+            // Matches CWallet::FillPSBT: already-finalized input 0 has no UTXO, so fillPSBT reports complete=false.
+            complete = false;
+            return {};
+        };
+
+        // 1. Local sign-only
+        {
+            legacy_input_clean = false;
+            Fixture f;
+            f.wallet->signing_response = sign_input1;
+            walletsend::Request request;
+            request.action = walletsend::Action::SignOnly;
+            request.reviewed = reviewed;
+            request.psbt = std::make_shared<const PartiallySignedTransaction>(document);
+            request.proof = proof;
+            request.approved_fee = psbtfeefixture::ACTUAL_FEE;
+            auto operation = f.operation();
+            QVERIFY(operation->start(std::move(request)));
+            f.commands.drain();
+            const auto result = operation->result();
+            QVERIFY(result);
+            QVERIFY(legacy_input_clean);
+            QCOMPARE(result->error, Error::None);
+            QVERIFY(!result->partial);
+            QVERIFY(result->signed_transaction);
+            QVERIFY(result->document);
+            QVERIFY(result->document->inputs[0].witness_utxo.IsNull());
+            QVERIFY(!result->document->inputs[0].non_witness_utxo);
+        }
+
+        // 2. Direct send
+        {
+            legacy_input_clean = false;
+            Fixture f;
+            f.wallet->signing_response = sign_input1;
+            walletsend::Request request;
+            request.reviewed = reviewed;
+            request.psbt = std::make_shared<const PartiallySignedTransaction>(document);
+            request.proof = proof;
+            request.approved_fee = psbtfeefixture::ACTUAL_FEE;
+            auto operation = f.operation();
+            QVERIFY(operation->start(std::move(request)));
+            f.commands.drain();
+            const auto result = operation->result();
+            QVERIFY(result);
+            QVERIFY(legacy_input_clean);
+            QCOMPARE(result->error, Error::None);
+            QVERIFY(result->committed);
+            QCOMPARE(f.wallet->commits, 1);
+        }
+
+        // 3. Hardware approval
+        {
+            legacy_input_clean = false;
+            bool metadata_clean{false};
+            Fixture f;
+            f.wallet->signer = true;
+            f.wallet->metadata = [&metadata_clean](PartiallySignedTransaction& psbt, bool& complete) {
+                metadata_clean = psbt.inputs[0].witness_utxo.IsNull() && !psbt.inputs[0].non_witness_utxo;
+                complete = false;
+            };
+            f.wallet->signing_response = sign_input1;
+            const walletsigning::Request request{reviewed,
+                std::make_shared<const PartiallySignedTransaction>(document),
+                proof, psbtfeefixture::ACTUAL_FEE};
+            const auto result = walletsigning::Approve(*f.wallet, request, f.opening);
+            QVERIFY(metadata_clean);
+            QVERIFY(legacy_input_clean);
+            QCOMPARE(result.error, walletsigning::Error::None);
+            QVERIFY(!result.partial);
+            QVERIFY(result.signed_transaction);
+            QVERIFY(result.document);
+            QVERIFY(result.document->inputs[0].witness_utxo.IsNull());
+            QVERIFY(!result.document->inputs[0].non_witness_utxo);
+        }
+    }
 };
 BITCOINQML_REGISTER_QT_TEST(WalletSendTests)
 #include <test/test_walletsend.moc>

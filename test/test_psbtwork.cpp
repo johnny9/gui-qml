@@ -1744,6 +1744,49 @@ private Q_SLOTS:
         QVERIFY(result.snapshot->document->inputs[0].witness_utxo.IsNull());
         QVERIFY(!result.snapshot->document->inputs[0].non_witness_utxo);
     }
+
+    void signCompletesWhenPreFinalizedLegacyInputLacksNonWitnessUtxo()
+    {
+        const auto original = psbtfeefixture::Legacy(2, false);
+        const auto prev0 = original.inputs[0].non_witness_utxo;
+        QVERIFY(prev0);
+        const psbtfee::Outputs verified{
+            {original.inputs[0].GetOutPoint(), prev0->vout[original.inputs[0].GetOutPoint().n]}};
+
+        // Input 0 is already finalized without non_witness_utxo; input 1 is unsigned.
+        auto document = original;
+        document.inputs[0].non_witness_utxo.reset();
+        document.inputs[0].witness_utxo.SetNull();
+        document.inputs[1].final_script_sig.clear();
+
+        const auto proof = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(document, verified));
+        QCOMPARE(proof->state, psbtfee::State::Known);
+        QCOMPARE(proof->amount, std::optional<CAmount>{psbtfeefixture::ACTUAL_FEE});
+
+        WorkWallet wallet;
+        wallet.signed_inputs = 1;
+        wallet.sign_effect = [&original](PartiallySignedTransaction& candidate) {
+            QVERIFY(candidate.inputs[0].witness_utxo.IsNull());
+            QVERIFY(!candidate.inputs[0].non_witness_utxo);
+            candidate.inputs[1].final_script_sig = original.inputs[1].final_script_sig;
+        };
+
+        psbtwork::Request request;
+        request.kind = psbtwork::Kind::Sign;
+        request.document = std::make_shared<const PartiallySignedTransaction>(document);
+        request.proof = proof;
+        request.approved_fee = psbtfeefixture::ACTUAL_FEE;
+
+        const auto result = psbtwork::Execute(&wallet, std::move(request), {});
+        QCOMPARE(result.code, psbtwork::Error::None);
+        QVERIFY(result.snapshot);
+        QVERIFY(result.snapshot->complete);
+        QVERIFY2(result.snapshot->status.contains(QStringLiteral("ready for broadcast")),
+                 qPrintable(result.snapshot->status));
+        QVERIFY(result.snapshot->document);
+        QVERIFY(result.snapshot->document->inputs[0].witness_utxo.IsNull());
+        QVERIFY(!result.snapshot->document->inputs[0].non_witness_utxo);
+    }
 };
 
 #ifdef BITCOINQML_NO_TEST_MAIN

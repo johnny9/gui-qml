@@ -428,9 +428,10 @@ Result Execute(interfaces::Wallet* wallet, Request request, const Context& conte
             if (!psbtfee::MatchesReview(candidate, *request.proof, request.approved_fee)) {
                 result.code = Error::Fee; result.error = Tr("The transaction fee changed after review."); return finishAfterRelock();
             }
-            complete = FinalizePSBT(candidate);
+            FinalizePSBT(candidate);
             auto verification = candidate;
             psbtfee::FillMissing(verification, *request.proof);
+            complete = FinalizePSBT(verification);
             if (!psbtsignatures::VerifyFinalizedInputs(verification, complete)) {
                 result.code = Error::Invalid;
                 result.error = Tr("The signer returned invalid signatures for the reviewed transaction.");

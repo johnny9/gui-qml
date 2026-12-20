@@ -154,8 +154,9 @@ Result Execute(interfaces::Wallet& wallet, Request request)
             PartiallySignedTransaction psbt{request.assessed_complete ? *request.assessment : *request.psbt};
             psbtfee::FillMissingForSigning(psbt, *authenticated);
             CMutableTransaction extracted;
-            auto finalized = psbt;
-            bool extracted_complete = FinalizeAndExtractPSBT(finalized, extracted);
+            auto verification = psbt;
+            psbtfee::FillMissing(verification, *authenticated);
+            bool extracted_complete = FinalizeAndExtractPSBT(verification, extracted);
             if (request.assessed_complete && !extracted_complete) { result.error = Error::Incomplete; return result; }
             if (!extracted_complete) {
                 if (wallet.privateKeysDisabled() && !wallet.hasExternalSigner()) { result.error = Error::CannotSign; return result; }
@@ -171,16 +172,17 @@ Result Execute(interfaces::Wallet& wallet, Request request)
                 if (result.signer_error) { result.error = Error::Signer; restoreWalletLock(); return result; }
                 const auto returned = psbt.GetUnsignedTx();
                 if (!returned || !SameTransaction(*request.reviewed, *returned)) { result.error = Error::ChangedTransaction; restoreWalletLock(); return result; }
-                if (!complete || !FinalizeAndExtractPSBT(psbt, extracted)) { result.error = Error::Incomplete; restoreWalletLock(); return result; }
+                FinalizePSBT(psbt);
+                verification = psbt;
+                psbtfee::FillMissing(verification, *authenticated);
+                if (!FinalizeAndExtractPSBT(verification, extracted)) { result.error = Error::Incomplete; restoreWalletLock(); return result; }
                 restoreWalletLock();
             }
             if (!SameTransaction(*request.reviewed, extracted)) { result.error = Error::ChangedTransaction; return result; }
             if (request.assessed_complete && request.reviewed->GetWitnessHash() != MakeTransactionRef(extracted)->GetWitnessHash()) { result.error = Error::ChangedTransaction; return result; }
             if (!psbtfee::MatchesReview(psbt, *authenticated, request.approved_fee)) { result.error = Error::InvalidFee; return result; }
-            auto verification = psbt;
-            psbtfee::FillMissing(verification, *authenticated);
             if (!VerifiedSignatures(verification)) { result.error = Error::InvalidSignature; return result; }
-            if (!psbtsignatures::CommitsToAllOutputs(psbt)) { result.error = Error::UncommittedOutputs; return result; }
+            if (!psbtsignatures::CommitsToAllOutputs(psbt) || !psbtsignatures::CommitsToAllOutputs(verification)) { result.error = Error::UncommittedOutputs; return result; }
             transaction = MakeTransactionRef(std::move(extracted));
         } else if (wallet.privateKeysDisabled()) {
             if (!wallet.hasExternalSigner()) { result.error = Error::CannotSign; return result; }
@@ -283,9 +285,10 @@ Result ExecuteSignOnly(interfaces::Wallet& wallet, Request request,
         if (!psbtfee::MatchesReview(document, *authenticated, request.approved_fee)) {
             restoreWalletLock(); result.error = Error::InvalidFee; return result;
         }
-        complete = FinalizePSBT(document);
+        FinalizePSBT(document);
         auto verification = document;
         psbtfee::FillMissing(verification, *authenticated);
+        complete = FinalizePSBT(verification);
         if (!psbtsignatures::VerifyFinalizedInputs(verification, complete)) {
             restoreWalletLock(); result.error = Error::InvalidSignature; return result;
         }
@@ -304,7 +307,7 @@ Result ExecuteSignOnly(interfaces::Wallet& wallet, Request request,
             return result;
         }
         if (complete) {
-            auto analyzed = document;
+            auto analyzed = verification;
             CMutableTransaction extracted;
             if (!FinalizeAndExtractPSBT(analyzed, extracted)) { restoreWalletLock(); result.error = Error::Incomplete; return result; }
             result.signed_transaction = MakeTransactionRef(std::move(extracted));
@@ -686,8 +689,7 @@ static Result ExecuteApproval(interfaces::Wallet& wallet, const Request& request
             result.document = approved;
             result.error = Error::ChangedTransaction; return result;
         }
-        CMutableTransaction signed_tx;
-        const bool extracted = FinalizeAndExtractPSBT(document, signed_tx);
+        FinalizePSBT(document);
         if (!psbtfee::MatchesReview(document, *authenticated, request.approved_fee)) {
             result.document = approved;
             result.error = Error::InvalidFee; return result;
@@ -698,6 +700,8 @@ static Result ExecuteApproval(interfaces::Wallet& wallet, const Request& request
         }
         auto verification = document;
         psbtfee::FillMissing(verification, *authenticated);
+        CMutableTransaction signed_tx;
+        const bool extracted = FinalizeAndExtractPSBT(verification, signed_tx);
         if (extracted) {
             if (!walletsend::VerifiedSignatures(verification)) {
                 result.document = approved;
