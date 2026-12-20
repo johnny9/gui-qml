@@ -25,6 +25,10 @@ ColumnLayout {
     property string placeholderText: root.amount ? root.amountInputPlaceholder(root.amount.unit) : "0.00000000"
     property bool interceptPaste: false
     property bool showLabel: true
+    property bool hidesAmount: false
+    readonly property bool amountHidden: hidesAmount && ApplicationModels.optionsModel !== null
+        && ApplicationModels.optionsModel.hideAmounts === true
+    readonly property bool concealAmount: amountHidden && (root.readOnly || !amountInput.activeFocus)
 
     signal inputTextChanged
     signal textEdited
@@ -124,6 +128,7 @@ ColumnLayout {
                 return true
             }
             Accessible.name: root.accessibleName
+            Accessible.description: root.concealAmount ? qsTr("Hidden amount") : ""
             anchors.left: lbl.right
             anchors.right: unitToggle.left
             anchors.verticalCenter: parent.verticalCenter
@@ -136,8 +141,22 @@ ColumnLayout {
             placeholderTextColor: enabled ? Theme.color.placeholder : Theme.color.disabledContent
             verticalAlignment: TextInput.AlignVCenter
             background: Item {}
-            placeholderText: root.placeholderText
+            placeholderText: root.concealAmount ? "" : root.placeholderText
+            echoMode: root.concealAmount ? TextInput.NoEcho : TextInput.Normal
             selectByMouse: true
+
+            BitcoinAmountDisplayLabelBase {
+                objectName: root.inputObjectName.length ? root.inputObjectName + "Mask" : ""
+                anchors.fill: parent
+                anchors.leftMargin: amountInput.leftPadding
+                anchors.rightMargin: amountInput.rightPadding
+                visible: root.concealAmount
+                hidesAmount: true
+                textStyle: Theme.text.body
+                horizontalAlignment: amountInput.horizontalAlignment
+                color: root.enabled ? Theme.color.neutral9 : Theme.color.disabledContent
+                Accessible.ignored: true
+            }
 
             Keys.onPressed: (event) => {
                 if (root.interceptPaste && event.matches(StandardKey.Paste)) {

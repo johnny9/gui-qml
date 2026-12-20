@@ -128,13 +128,14 @@ Pane {
                         : root.editor.payments.errorText.length > 0 ? root.editor.payments.errorText : qsTr("Checking payments…")
                     : root.editor.payments.paymentState === RequestPaymentModel.Received ? qsTr("Payment received") : qsTr("Awaiting payment")
             }
-            CoreText {
+            BitcoinAmountDisplayLabel {
                 objectName: "savedRequestReceivedAmount"
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignLeft
                 textStyle: Theme.text.amountDescription
                 color: Theme.color.txIncoming
                 visible: root.paymentReceived
+                hidesAmount: true
                 text: qsTr("%1 received").arg(receivedAmount.displayWithUnit)
             }
             CoreText {

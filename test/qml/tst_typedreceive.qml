@@ -16,7 +16,7 @@ TestCase {
     width: 840
     height: 820
     property var views: []
-    function init() { testWalletModel.setReceive(null); optionsModel.displayUnit = BitcoinAmount.BTC; Clipboard.currentText = "unchanged external clipboard" }
+    function init() { testWalletModel.setReceive(null); optionsModel.displayUnit = BitcoinAmount.BTC; optionsModel.hideAmounts = false; Clipboard.currentText = "unchanged external clipboard" }
     function cleanup() {
         testWalletModel.setReceive(null)
         for (let index = 0; index < views.length; ++index) {
@@ -27,6 +27,7 @@ TestCase {
         }
         views = []
         optionsModel.displayUnit = BitcoinAmount.BTC
+        optionsModel.hideAmounts = false
         Clipboard.currentText = ""
     }
     Component {
@@ -625,6 +626,45 @@ TestCase {
         compare(view.control.writes, 1)
         compare(view.control.persistedNote, "Saved from close prompt")
         compare(view.card.editor.phase, PaymentRequestEditorModel.Closed)
+    }
+
+    function test_saved_request_amounts_mask_when_hide_amounts_enabled() {
+        optionsModel.hideAmounts = true
+        const saved = makeView(true)
+        saved.control.publishCredit(546, true)
+        saved.control.settle()
+
+        const receivedLabel = field(saved, "savedRequestReceivedAmount")
+        verify(receivedLabel.visible)
+        compare(receivedLabel.amountHidden, true)
+        compare(receivedLabel.shownText, "∗∗∗∗∗∗∗∗∗∗")
+
+        const savedInput = field(saved, "receiveAmountInput")
+        const savedMask = field(saved, "receiveAmountInputMask")
+        compare(savedInput.echoMode, TextInput.NoEcho)
+        compare(savedInput.placeholderText, "")
+        compare(savedInput.Accessible.description, "Hidden amount")
+        verify(savedMask.visible)
+        compare(savedMask.shownText, "∗∗∗∗∗∗∗∗∗∗")
+
+        // Read-only paid requests stay masked even when focused.
+        savedInput.forceActiveFocus(Qt.TabFocusReason)
+        compare(savedInput.echoMode, TextInput.NoEcho)
+        verify(savedMask.visible)
+
+        // Draft requests stay visible while typing a new request.
+        const draft = makeView(false)
+        const draftInput = field(draft, "receiveAmountInput")
+        const draftMask = field(draft, "receiveAmountInputMask")
+        compare(draftInput.echoMode, TextInput.Normal)
+        verify(!draftMask.visible)
+
+        // Turning Hide amounts off unmasks both fields live.
+        optionsModel.hideAmounts = false
+        compare(receivedLabel.amountHidden, false)
+        verify(receivedLabel.shownText.indexOf("0.00000546") >= 0)
+        compare(savedInput.echoMode, TextInput.Normal)
+        verify(!savedMask.visible)
     }
 
 }

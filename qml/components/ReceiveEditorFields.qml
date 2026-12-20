@@ -74,6 +74,7 @@ ColumnLayout {
                 showLabel: false
                 amount: root.editor ? root.editor.amount : null
                 readOnly: root.editor === null || !root.editor.publicFieldsEditable || root.editor.busy
+                hidesAmount: root.editor !== null && root.editor.requestId.length > 0
                 inputObjectName: "receiveAmountInput"
                 unitToggleObjectName: "receiveAmountUnitButton"
             }
