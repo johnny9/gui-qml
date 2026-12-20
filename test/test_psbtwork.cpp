@@ -316,7 +316,7 @@ private Q_SLOTS:
         QTest::newRow("captured-password") << 4 << int(psbtwork::Error::None);
         QTest::newRow("relock-failed") << 5 << int(psbtwork::Error::Relock);
         QTest::newRow("relock-threw") << 6 << int(psbtwork::Error::Relock);
-        QTest::newRow("wrong-password-relock-failed") << 7 << int(psbtwork::Error::Relock);
+        QTest::newRow("wrong-password-lock-unavailable") << 7 << int(psbtwork::Error::IncorrectPassphrase);
     }
     void passwordAndRelock()
     {
@@ -337,19 +337,20 @@ private Q_SLOTS:
         }
         const auto result = psbtwork::Execute(&wallet, std::move(request), {});
         QCOMPARE(result.code, static_cast<psbtwork::Error>(expected));
-        const bool unlocked = mode != 0 && mode != 1;
-        const bool signed_document = mode == 0 || (unlocked && wallet.unlock_ok);
-        QCOMPARE(wallet.unlock_calls, unlocked ? 1 : 0);
+        const bool unlock_attempted = mode != 0 && mode != 1;
+        const bool unlocked = unlock_attempted && wallet.unlock_ok;
+        const bool signed_document = mode == 0 || unlocked;
+        QCOMPARE(wallet.unlock_calls, unlock_attempted ? 1 : 0);
         QCOMPARE(wallet.lock_calls, unlocked ? 1 : 0);
         QCOMPARE(wallet.sign_calls, signed_document ? 1 : 0);
         QCOMPARE(wallet.inspect_calls, signed_document ? 1 : 0);
         QCOMPARE(bool(result.snapshot), signed_document);
-        QCOMPARE(result.relock_failed, mode >= 5);
-        if (unlocked) QCOMPARE(wallet.observed_password, password.toUtf8().toStdString());
+        QCOMPARE(result.relock_failed, mode == 5 || mode == 6);
+        if (unlock_attempted) QCOMPARE(wallet.observed_password, password.toUtf8().toStdString());
         if (unlocked && wallet.lock_ok && !wallet.throw_lock) QVERIFY(wallet.locked);
         if (mode == 1) QCOMPARE(result.error, QString{"Enter your wallet password to sign this transaction."});
-        if (mode == 2) QCOMPARE(result.error, QString{"The wallet password is incorrect."});
-        if (mode >= 5) QCOMPARE(result.error, QString{"The wallet lock could not be restored. Check its security state before retrying."});
+        if (mode == 2 || mode == 7) QCOMPARE(result.error, QString{"The wallet password is incorrect."});
+        if (mode == 5 || mode == 6) QCOMPARE(result.error, QString{"The wallet lock could not be restored. Check its security state before retrying."});
         environment.worker.drain();
         QVERIFY(environment.worker.quiescent());
     }
@@ -1715,6 +1716,33 @@ private Q_SLOTS:
         const auto source = std::make_shared<const PartiallySignedTransaction>(document);
         const auto result = psbtwork::PrepareReview(wallet, source, {}, 0);
         QVERIFY(result.status != psbtwork::ImportResult::Status::Review);
+    }
+
+    void signDoesNotAttachWitnessUtxoToLegacyInput()
+    {
+        const CScript legacy_p2pkh = CScript{} << OP_DUP << OP_HASH160 << std::vector<unsigned char>(20, 7)
+                                               << OP_EQUALVERIFY << OP_CHECKSIG;
+        CMutableTransaction tx;
+        tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+        tx.vout.emplace_back(1'500, CScript{} << OP_TRUE);
+        PartiallySignedTransaction document{tx, /*version=*/2};
+        const psbtfee::Outputs verified{{document.inputs[0].GetOutPoint(), CTxOut{2'000, legacy_p2pkh}}};
+        const auto proof = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(document, verified));
+        QCOMPARE(proof->amount, std::optional<CAmount>{500});
+
+        WorkWallet wallet;
+        psbtwork::Request request;
+        request.kind = psbtwork::Kind::Sign;
+        request.document = std::make_shared<const PartiallySignedTransaction>(document);
+        request.proof = proof;
+        request.approved_fee = CAmount{500};
+
+        const auto result = psbtwork::Execute(&wallet, std::move(request), {});
+        QCOMPARE(result.code, psbtwork::Error::None);
+        QVERIFY(result.snapshot);
+        QVERIFY(result.snapshot->document);
+        QVERIFY(result.snapshot->document->inputs[0].witness_utxo.IsNull());
+        QVERIFY(!result.snapshot->document->inputs[0].non_witness_utxo);
     }
 };
 

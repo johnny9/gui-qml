@@ -407,6 +407,7 @@ Result Execute(interfaces::Wallet* wallet, Request request, const Context& conte
                 const auto unlocked = wallet->unlock(*request.passphrase);
                 request.passphrase.reset();
                 if (!unlocked) {
+                    relock_required = false;
                     result.code = Error::IncorrectPassphrase;
                     result.error = Tr("The wallet password is incorrect.");
                     return finishAfterRelock();
@@ -414,7 +415,7 @@ Result Execute(interfaces::Wallet* wallet, Request request, const Context& conte
             }
             request.passphrase.reset();
             auto candidate = *request.document;
-            psbtfee::FillMissing(candidate, *request.proof);
+            psbtfee::FillMissingForSigning(candidate, *request.proof);
             bool complete{false}; size_t signed_inputs{0};
             std::optional<common::PSBTError> sign_error;
             bool signer_threw{false};
@@ -428,13 +429,15 @@ Result Execute(interfaces::Wallet* wallet, Request request, const Context& conte
                 result.code = Error::Fee; result.error = Tr("The transaction fee changed after review."); return finishAfterRelock();
             }
             complete = FinalizePSBT(candidate);
-            if (!psbtsignatures::VerifyFinalizedInputs(candidate, complete)) {
+            auto verification = candidate;
+            psbtfee::FillMissing(verification, *request.proof);
+            if (!psbtsignatures::VerifyFinalizedInputs(verification, complete)) {
                 result.code = Error::Invalid;
                 result.error = Tr("The signer returned invalid signatures for the reviewed transaction.");
                 return finishAfterRelock();
             }
             result.signature_status = complete ? psbtsignatures::Status::Valid
-                : psbtsignatures::VerifyContributions(*request.document, candidate);
+                : psbtsignatures::VerifyContributions(*request.document, verification);
             if (result.signature_status != psbtsignatures::Status::Valid) {
                 result.code = result.signature_status == psbtsignatures::Status::Invalid ? Error::Invalid
                     : signer_threw ? Error::Uncertain : Error::UnverifiedSignatures;

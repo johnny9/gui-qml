@@ -671,17 +671,20 @@ private Q_SLOTS:
     void witnessMetadataRequiresIndependentProof_data()
     {
         QTest::addColumn<int>("kind");
-        for (int i = 0; i < 5; ++i) QTest::newRow(qPrintable(QString::number(i))) << i;
+        for (int i = 0; i < 7; ++i) QTest::newRow(qPrintable(QString::number(i))) << i;
     }
     void witnessMetadataRequiresIndependentProof()
     {
         QFETCH(int, kind);
         const std::vector<CScript> scripts{
             CScript{} << OP_TRUE,
+            CScript{} << OP_DUP << OP_HASH160 << std::vector<unsigned char>(20, 1) << OP_EQUALVERIFY << OP_CHECKSIG,
+            CScript{} << OP_HASH160 << std::vector<unsigned char>(20, 1) << OP_EQUAL,
             CScript{} << OP_0 << std::vector<unsigned char>(20, 1),
             CScript{} << OP_0 << std::vector<unsigned char>(32, 1),
             CScript{} << OP_1 << std::vector<unsigned char>(32, 1),
             CScript{} << OP_2 << std::vector<unsigned char>(32, 1)};
+        const bool allows_witness_utxo = kind >= 2;
         auto psbt = Witness(scripts[kind]);
         QCOMPARE(psbtfee::Analyze(psbt).state, psbtfee::State::Missing);
         const psbtfee::Outputs trusted{{psbt.inputs[0].GetOutPoint(), CTxOut{2000, scripts[kind]}}};
@@ -691,6 +694,14 @@ private Q_SLOTS:
         QCOMPARE(psbtfee::Analyze(psbt, trusted).state, psbtfee::State::Invalid);
         QVERIFY(!psbtfee::MatchesReview(psbt, proof, CAmount{500}));
         psbt.inputs[0].witness_utxo.SetNull();
+        auto signing_psbt = psbt;
+        psbtfee::FillMissingForSigning(signing_psbt, proof);
+        if (allows_witness_utxo) {
+            QCOMPARE(signing_psbt.inputs[0].witness_utxo, trusted.begin()->second);
+        } else {
+            QVERIFY(signing_psbt.inputs[0].witness_utxo.IsNull());
+        }
+        QVERIFY(psbtfee::MatchesReview(signing_psbt, proof, CAmount{500}));
         psbtfee::FillMissing(psbt, proof);
         QCOMPARE(psbt.inputs[0].witness_utxo, trusted.begin()->second);
         QVERIFY(psbtfee::MatchesReview(psbt, proof, CAmount{500}));

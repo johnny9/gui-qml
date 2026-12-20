@@ -152,7 +152,7 @@ Result Execute(interfaces::Wallet& wallet, Request request)
                 if (!psbtfee::MatchesReview(*request.assessment, *authenticated, request.approved_fee)) { result.error = Error::InvalidFee; return result; }
             }
             PartiallySignedTransaction psbt{request.assessed_complete ? *request.assessment : *request.psbt};
-            psbtfee::FillMissing(psbt, *authenticated);
+            psbtfee::FillMissingForSigning(psbt, *authenticated);
             CMutableTransaction extracted;
             auto finalized = psbt;
             bool extracted_complete = FinalizeAndExtractPSBT(finalized, extracted);
@@ -177,7 +177,9 @@ Result Execute(interfaces::Wallet& wallet, Request request)
             if (!SameTransaction(*request.reviewed, extracted)) { result.error = Error::ChangedTransaction; return result; }
             if (request.assessed_complete && request.reviewed->GetWitnessHash() != MakeTransactionRef(extracted)->GetWitnessHash()) { result.error = Error::ChangedTransaction; return result; }
             if (!psbtfee::MatchesReview(psbt, *authenticated, request.approved_fee)) { result.error = Error::InvalidFee; return result; }
-            if (!VerifiedSignatures(psbt)) { result.error = Error::InvalidSignature; return result; }
+            auto verification = psbt;
+            psbtfee::FillMissing(verification, *authenticated);
+            if (!VerifiedSignatures(verification)) { result.error = Error::InvalidSignature; return result; }
             if (!psbtsignatures::CommitsToAllOutputs(psbt)) { result.error = Error::UncommittedOutputs; return result; }
             transaction = MakeTransactionRef(std::move(extracted));
         } else if (wallet.privateKeysDisabled()) {
@@ -253,7 +255,7 @@ Result ExecuteSignOnly(interfaces::Wallet& wallet, Request request,
         }
         const auto authenticated = AuthenticatedInputs(wallet, document, *request.proof);
         if (!authenticated) { result.error = Error::InvalidFee; return result; }
-        psbtfee::FillMissing(document, *authenticated);
+        psbtfee::FillMissingForSigning(document, *authenticated);
         const auto approved = document;
 
         if (wallet.isCrypted() && wallet.isLocked()) {
@@ -282,11 +284,13 @@ Result ExecuteSignOnly(interfaces::Wallet& wallet, Request request,
             restoreWalletLock(); result.error = Error::InvalidFee; return result;
         }
         complete = FinalizePSBT(document);
-        if (!psbtsignatures::VerifyFinalizedInputs(document, complete)) {
+        auto verification = document;
+        psbtfee::FillMissing(verification, *authenticated);
+        if (!psbtsignatures::VerifyFinalizedInputs(verification, complete)) {
             restoreWalletLock(); result.error = Error::InvalidSignature; return result;
         }
         result.signature_status = complete ? psbtsignatures::Status::Valid
-            : psbtsignatures::VerifyContributions(approved, document);
+            : psbtsignatures::VerifyContributions(approved, verification);
         if (result.signature_status != psbtsignatures::Status::Valid) {
             if (result.signature_status == psbtsignatures::Status::Unknown) {
                 *document_owner = std::move(document);
@@ -645,18 +649,20 @@ static Result ExecuteApproval(interfaces::Wallet& wallet, const Request& request
     // Authenticate input keys before the device can replace PSBT metadata.
     const auto authenticated = walletsend::AuthenticatedInputs(wallet, document, *request.proof);
     if (!authenticated) { result.error = Error::UnverifiedInputs; return result; }
-    psbtfee::FillMissing(document, *authenticated);
+    psbtfee::FillMissingForSigning(document, *authenticated);
     const auto approved = std::make_shared<const PartiallySignedTransaction>(document);
     bool complete{false};
     // An error can still carry useful partial work. Finalized fields
     // must verify against the captured inputs before retaining them.
     const auto retain_verified_partial = [&] {
         const auto returned = document.GetUnsignedTx();
+        auto verification = document;
+        psbtfee::FillMissing(verification, *authenticated);
         if (returned && MatchesUnsignedTransaction(unsigned_tx, *returned) &&
             psbtfee::MatchesReview(document, *authenticated, request.approved_fee) &&
-            psbtsignatures::VerifyFinalizedInputs(document, /*require_all=*/false) &&
+            psbtsignatures::VerifyFinalizedInputs(verification, /*require_all=*/false) &&
             psbtsignatures::CommitsToAllOutputs(document)) {
-            result.signature_status = psbtsignatures::VerifyContributions(*approved, document);
+            result.signature_status = psbtsignatures::VerifyContributions(*approved, verification);
             if (result.signature_status == psbtsignatures::Status::Valid) {
                 result.document = std::make_shared<const PartiallySignedTransaction>(document);
                 result.partial = true;
@@ -690,14 +696,16 @@ static Result ExecuteApproval(interfaces::Wallet& wallet, const Request& request
             result.document = approved;
             result.error = Error::UncommittedOutputs; return result;
         }
+        auto verification = document;
+        psbtfee::FillMissing(verification, *authenticated);
         if (extracted) {
-            if (!walletsend::VerifiedSignatures(document)) {
+            if (!walletsend::VerifiedSignatures(verification)) {
                 result.document = approved;
                 result.error = Error::InvalidSignature; return result;
             }
             result.signature_status = psbtsignatures::Status::Valid;
         } else {
-            result.signature_status = psbtsignatures::VerifyContributions(*approved, document);
+            result.signature_status = psbtsignatures::VerifyContributions(*approved, verification);
             if (result.signature_status != psbtsignatures::Status::Valid) {
                 result.document = approved;
                 result.error = result.signature_status == psbtsignatures::Status::Invalid

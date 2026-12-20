@@ -98,3 +98,17 @@ void psbtfee::FillMissing(PartiallySignedTransaction& psbt, const Analysis& proo
         if (!input.non_witness_utxo && input.witness_utxo.IsNull() && found != proof.verified.end()) input.witness_utxo = found->second;
     }
 }
+
+void psbtfee::FillMissingForSigning(PartiallySignedTransaction& psbt, const Analysis& proof)
+{
+    for (auto& input : psbt.inputs) {
+        const auto found = proof.verified.find(input.GetOutPoint());
+        if (input.non_witness_utxo || !input.witness_utxo.IsNull() || found == proof.verified.end()) continue;
+        int witness_version{0};
+        std::vector<unsigned char> witness_program;
+        const auto& script = found->second.scriptPubKey;
+        if (script.IsWitnessProgram(witness_version, witness_program) || script.IsPayToScriptHash()) {
+            input.witness_utxo = found->second;
+        }
+    }
+}

@@ -28,7 +28,10 @@ struct Analysis {
 Analysis Analyze(const PartiallySignedTransaction& psbt, const Outputs& verified = {});
 Analysis Prepared(const CTransaction& transaction, CAmount fee);
 bool MatchesReview(const PartiallySignedTransaction& psbt, const Analysis& proof, std::optional<CAmount> approved_fee);
+//! Populate missing prevouts on an ephemeral copy used only for local signature verification.
 void FillMissing(PartiallySignedTransaction& psbt, const Analysis& proof);
+//! Populate missing witness_utxo only for witness/P2SH inputs on a PSBT handed to signers or exported.
+void FillMissingForSigning(PartiallySignedTransaction& psbt, const Analysis& proof);
 } // namespace psbtfee
 
 #endif // BITCOIN_QML_MODELS_PSBTFEE_H
