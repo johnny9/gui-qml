@@ -84,7 +84,7 @@ public:
         WalletModel* empty{nullptr};
         guithread::Post post;
         std::function<void(std::function<void()>)> shutdown;
-        std::shared_ptr<execution::SerialQueue> off_gui_delete{};
+        std::shared_ptr<execution::WorkerQueue> off_gui_delete{};
     };
     struct Form {
         QPointer<QObject> owner;

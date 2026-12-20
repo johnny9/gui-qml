@@ -9,7 +9,7 @@
 
 namespace execution {
 
-OffGuiDeleter::OffGuiDeleter(std::shared_ptr<SerialQueue> queue)
+OffGuiDeleter::OffGuiDeleter(std::shared_ptr<WorkerQueue> queue)
     : m_queue(std::move(queue))
 {
     assert(m_queue);

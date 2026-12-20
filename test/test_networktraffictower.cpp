@@ -5,7 +5,7 @@
 #include <QtTest/QtTest>
 
 #include <test/mocks/mocknode.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 
 #include <qml/models/networktraffictower.h>
@@ -231,7 +231,7 @@ void NetworkTrafficTowerTests::stopsSamplingWhenDestroyedWhileActive()
 
 void NetworkTrafficTowerTests::manualSamplesAndActivationFence()
 {
-    ManualScheduler transport;std::deque<std::function<void()>> gui;
+    ManualExecutor transport;std::deque<std::function<void()>> gui;
     auto timer=std::make_shared<ManualTrafficTimer>();
     MockNode node;
     int64_t received{100},sent{200};
@@ -279,7 +279,7 @@ void NetworkTrafficTowerTests::manualSamplesAndActivationFence()
 }
 void NetworkTrafficTowerTests::manualFailureRejectionAndDrain()
 {
-    ManualScheduler transport;std::deque<std::function<void()>> gui;
+    ManualExecutor transport;std::deque<std::function<void()>> gui;
     auto timer=std::make_shared<ManualTrafficTimer>();
     MockNode node;
     bool fail{false};node.get_total_bytes_recv_fn=[&]() -> int64_t {if(fail)throw std::runtime_error("read failed");return 100;};
@@ -327,7 +327,7 @@ void NetworkTrafficTowerTests::sharedQueuesKeepLateTrafficSnapshotsOutOfTheClose
 {
     QFETCH(bool, outcome_ready);
     using execution::Queue;
-    ManualScheduler transport;
+    ManualExecutor transport;
     std::deque<std::function<void()>> gui;
     const auto step = [&](Queue queue_kind) { return transport.step(queue_kind); };
     const auto publish = [&] {

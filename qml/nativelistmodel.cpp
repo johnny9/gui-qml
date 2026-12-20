@@ -241,7 +241,7 @@ int NativeListModel::indexForKey(const QString& key) const { if (!m_view) return
 std::vector<NativeRowHandle> NativeListModel::Rows(const NativeVersionHandle& version) { std::vector<NativeRowHandle> rows; if (version) { rows.reserve(Size(version->root)); Collect(version->root, rows); } return rows; }
 void NativeListModel::setRead(Read read) { m_read_on_utility = false; Q_ASSERT(!m_query); Q_ASSERT(m_input); m_read = std::move(read); }
 void NativeListModel::setUtilityRead(Read read) { m_read_on_utility = true; Q_ASSERT(!m_query); Q_ASSERT(m_input); m_read = std::move(read); }
-execution::SnapshotQuery<NativeListModel::PlanHandle>::Post NativeListModel::postTo(const std::shared_ptr<execution::SerialQueue>& worker) const
+execution::SnapshotQuery<NativeListModel::PlanHandle>::Post NativeListModel::postTo(const std::shared_ptr<execution::WorkerQueue>& worker) const
 {
     const bool on_utility = worker == m_queues.utility;
     return [worker, utility = m_queues.utility, on_utility](std::shared_ptr<execution::Task> packet) {

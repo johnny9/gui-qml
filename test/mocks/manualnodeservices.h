@@ -7,23 +7,23 @@
 
 #include <qml/models/nodemodel.h>
 #include <qml/uiservices.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 
 #include <memory>
 
-// ManualScheduler paired with UiServices for NodeModel unit tests.
-class ManualNodeServices : public ManualScheduler
+// ManualExecutor paired with UiServices for NodeModel unit tests.
+class ManualNodeServices : public ManualExecutor
 {
-    const std::shared_ptr<execution::SerialQueue> m_cleanup =
-        std::make_shared<execution::SerialQueue>(executor().makeQueue(execution::Queue::Utility));
+    const std::shared_ptr<execution::WorkerQueue> m_cleanup =
+        std::make_shared<execution::WorkerQueue>(executor().makeQueue(execution::Queue::Utility));
     UiServices m_diagnostics{{
         post(),
-        std::make_shared<execution::SerialQueue>(executor().makeQueue(execution::Queue::Utility)),
+        std::make_shared<execution::WorkerQueue>(executor().makeQueue(execution::Queue::Utility)),
         m_cleanup,
     }};
 
 public:
-    using ManualScheduler::ManualScheduler;
+    using ManualExecutor::ManualExecutor;
 
     NodeModel::Services services()
     {

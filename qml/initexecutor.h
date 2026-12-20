@@ -26,7 +26,7 @@ public:
     using StartupOutcomePort=std::function<void(StartupOutcome)>;
     using ShutdownOutcomePort=std::function<void(int)>;
     using SubscriptionFactory=std::function<std::unique_ptr<interfaces::Handler>()>;
-    QmlInitExecutor(interfaces::Node& node, std::shared_ptr<execution::SerialQueue> priority,
+    QmlInitExecutor(interfaces::Node& node, std::shared_ptr<execution::WorkerQueue> priority,
         SubscriptionFactory subscribe={},
         std::shared_ptr<std::atomic_bool> diagnostic_loss={},StartupOutcomePort outcome={},
         ShutdownOutcomePort shutdown_outcome={},std::shared_ptr<std::atomic_bool> lifecycle_failed={});

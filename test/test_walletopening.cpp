@@ -10,7 +10,7 @@
 #include <qml/walletopening.h>
 #include <test/mocks/walletmodelservices.h>
 #include <test/mocks/walletsession.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/manualwalletdrain.h>
 #include <test/mocks/feepreviewchain.h>
 #include <test/mocks/mocknode.h>
@@ -63,7 +63,7 @@ struct Wallet final : StubWallet {
     AddressBookChangedFn address;
 };
 struct Fixture {
-    ManualScheduler commands, cleanup_queue;
+    ManualExecutor commands, cleanup_queue;
     std::shared_ptr<Wallet> wallet{std::make_shared<Wallet>()};
     int wakes{0};
     std::shared_ptr<walletopening::Session> session{std::make_shared<walletopening::Session>(
@@ -255,7 +255,7 @@ private Q_SLOTS:
 
     void closedCleanupQueueLeavesNativeOwnershipWithCaller()
     {
-        ManualScheduler worker;
+        ManualExecutor worker;
         auto opening = MakeWalletSession(worker.executor(), [] {});
         opening->cleanupQueue()->close();
         std::unique_ptr<interfaces::Wallet> wallet = std::make_unique<Wallet>();
@@ -393,11 +393,11 @@ private Q_SLOTS:
             const std::shared_ptr<std::atomic<QThread*>> destroyed;
         };
         execution::Executor executor{execution::Executor::Config{}};
-        const auto cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
         const auto make_opening = [&]() {
             const auto ready = std::make_shared<QSemaphore>();
-            const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-            const auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+            const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+            const auto outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
             auto opening = std::make_shared<walletopening::Session>(
                 std::make_shared<std::atomic_bool>(false), [ready] { ready->release(); },
                 walletopening::Session::Preferences{}, std::chrono::steady_clock::now, nullptr,
@@ -473,8 +473,8 @@ private Q_SLOTS:
         };
 
         execution::Executor executor{execution::Executor::Config{}};
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -533,8 +533,8 @@ private Q_SLOTS:
         };
 
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(true), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -592,7 +592,7 @@ private Q_SLOTS:
             const std::shared_ptr<Trace> trace;
         };
 
-        ManualScheduler commands;
+        ManualExecutor commands;
         auto unloaded = std::make_shared<std::atomic<uint64_t>>(1);
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
@@ -623,7 +623,7 @@ private Q_SLOTS:
 
     void rejectedStartPublishesFailureAndDrains()
     {
-        ManualScheduler commands;
+        ManualExecutor commands;
         auto queues = WalletSessionQueues(commands.executor(), commands.executor());
         queues.core->close();
         int wakes{0};
@@ -670,9 +670,9 @@ private Q_SLOTS:
         const auto trace = std::make_shared<Trace>();
         const auto unblock = qScopeGuard([trace] { trace->remove_release.release(); });
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility, execution::UtilityWorker::IO));
-        const auto native_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility, execution::UtilityWorker::Cleanup));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility, execution::UtilityWorker::IO));
+        const auto native_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility, execution::UtilityWorker::Cleanup));
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -720,9 +720,9 @@ private Q_SLOTS:
 
         execution::Executor executor{execution::Executor::Config{}};
         const auto make_session = [&executor]() {
-            const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-            const auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
-            const auto native_cleanup = std::make_shared<execution::SerialQueue>(
+            const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+            const auto outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
+            const auto native_cleanup = std::make_shared<execution::WorkerQueue>(
                 executor.makeQueue(Queue::Utility, execution::UtilityWorker::Cleanup));
             return std::make_shared<walletopening::Session>(
                 std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
@@ -802,9 +802,9 @@ private Q_SLOTS:
         };
 
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-        const auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
-        const auto native_cleanup = std::make_shared<execution::SerialQueue>(
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+        const auto outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
+        const auto native_cleanup = std::make_shared<execution::WorkerQueue>(
             executor.makeQueue(Queue::Utility, execution::UtilityWorker::Cleanup));
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
@@ -886,11 +886,11 @@ private Q_SLOTS:
         };
 
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-        const auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
-        const auto native_cleanup = std::make_shared<execution::SerialQueue>(
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+        const auto outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
+        const auto native_cleanup = std::make_shared<execution::WorkerQueue>(
             executor.makeQueue(Queue::Utility, execution::UtilityWorker::Cleanup));
-        const auto io = std::make_shared<execution::SerialQueue>(
+        const auto io = std::make_shared<execution::WorkerQueue>(
             executor.makeQueue(Queue::Utility, execution::UtilityWorker::IO));
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
@@ -978,8 +978,8 @@ private Q_SLOTS:
             (queue_kind == Queue::Core ? effects : outcomes).push_back(std::move(task));
             return true;
         }};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
         const auto step = [](auto& queue) {
             if (queue.empty()) return false;
             auto task = std::move(queue.front());
@@ -1140,7 +1140,7 @@ private Q_SLOTS:
             ~Value() { destroyed = true; }
         };
         bool destroyed{false}, stopped{false};
-        ManualScheduler worker;
+        ManualExecutor worker;
         auto opening = MakeWalletSession(worker.executor(), [] {});
         auto value = walletopening::DeleteOffGui<Value>(opening, [&] { return std::make_unique<Value>(destroyed); });
         QVERIFY(value);
@@ -1187,7 +1187,7 @@ private Q_SLOTS:
     }
     void callbackRacingShutdownCannotRefreshTheClosingOpening()
     {
-        ManualScheduler commands, cleanup_queue;
+        ManualExecutor commands, cleanup_queue;
         const auto gate = std::make_shared<std::atomic_bool>(false);
         const auto native = std::make_shared<Wallet>();
         const auto session = std::make_shared<walletopening::Session>(
@@ -1354,7 +1354,7 @@ private Q_SLOTS:
     }
     void shutdownGateCancelsQueuedObservationAndConsumesAnAbsentErrorObserver()
     {
-        ManualScheduler commands, cleanup_queue;
+        ManualExecutor commands, cleanup_queue;
         auto gate = std::make_shared<std::atomic_bool>(false);
         auto native = std::make_shared<Wallet>();
         auto session = std::make_shared<walletopening::Session>(
@@ -1381,7 +1381,7 @@ private Q_SLOTS:
     void unsupportedOrUnconfirmedPreferenceNeverClaimsPersistence()
     {
         QFETCH(bool, addresses); QFETCH(bool, write_ok); QFETCH(bool, taproot);
-        ManualScheduler commands, cleanup_queue;
+        ManualExecutor commands, cleanup_queue;
         auto native = std::make_shared<Wallet>(); native->addresses = addresses; native->taproot = taproot;
         int writes{0};
         auto session = std::make_shared<walletopening::Session>(
@@ -1405,7 +1405,7 @@ private Q_SLOTS:
     }
     void temporaryAddressUnavailabilityStillRequiresExactPreferenceReadback()
     {
-        ManualScheduler commands, cleanup_queue;
+        ManualExecutor commands, cleanup_queue;
         auto native = std::make_shared<Wallet>(); native->addresses = false;
         std::string saved{"bech32"}; int writes{0};
         auto session = std::make_shared<walletopening::Session>(
@@ -1502,7 +1502,7 @@ private Q_SLOTS:
             void remove() override { ++removes; if (remove_fails) throw std::runtime_error{"Remove failed"}; }
             int disconnects{0}, removes{0}; bool disconnect_fails{false}, remove_fails{false};
         };
-        ManualScheduler commands, cleanup_queue;
+        ManualExecutor commands, cleanup_queue;
         auto native = std::make_shared<Native>();
         native->disconnect_fails = disconnect_fails; native->remove_fails = remove_fails;
         auto session = std::make_shared<walletopening::Session>(
@@ -1557,7 +1557,7 @@ private Q_SLOTS:
     }
     void closedRetirementAcquiresNoWalletOrHandlers()
     {
-        ManualScheduler commands;
+        ManualExecutor commands;
         const auto native = std::make_shared<Wallet>();
         const auto session = MakeWalletSession(commands.executor(), [] {});
         bool stopped{false};
@@ -1617,7 +1617,7 @@ private Q_SLOTS:
     void invalidPersistentMetadataCannotEscapeTheBoundedSnapshot()
     {
         QFETCH(QString, preference); QFETCH(QString, expected);
-        ManualScheduler commands, cleanup_queue;
+        ManualExecutor commands, cleanup_queue;
         auto native = std::make_shared<Wallet>();
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{
@@ -1654,7 +1654,7 @@ private Q_SLOTS:
     void preferenceExceptionReportsTheOriginalRevision()
     {
         QFETCH(bool, fail_write);
-        ManualScheduler commands, cleanup_queue;
+        ManualExecutor commands, cleanup_queue;
         auto native = std::make_shared<Wallet>();
         bool fail_read{false}; int attempts{0}; std::string persisted;
         auto session = std::make_shared<walletopening::Session>(
@@ -1883,7 +1883,7 @@ private Q_SLOTS:
             bool encryptWallet(const SecureString& password) override { ++effects; encrypted = password == SecureString{"secret"}; return encrypted; }
             int effects{0}; bool encrypted{false};
         };
-        ManualScheduler commands;
+        ManualExecutor commands;
         auto native = std::make_shared<Native>();
         WalletModel model{WalletWithQueues(native, commands.executor()), nullptr,
                              FeeReadServices{}, psbtfee::Services{}, backup::Services{}};
@@ -1914,7 +1914,7 @@ private Q_SLOTS:
             bool encryptWallet(const SecureString&) override { ++effects; return true; }
             int effects{0};
         };
-        ManualScheduler commands;
+        ManualExecutor commands;
         auto native = std::make_shared<Native>();
         WalletModel model{WalletWithQueues(native, commands.executor()), nullptr,
                              FeeReadServices{}, psbtfee::Services{}, backup::Services{}};
@@ -1937,7 +1937,7 @@ private Q_SLOTS:
     }
     void retirementClosingDuringStartupDoesNotAcquireNativeOwnership()
     {
-        ManualScheduler commands;
+        ManualExecutor commands;
         const auto native = std::make_shared<Wallet>();
         const auto session = MakeWalletSession(commands.executor(), [] {});
         bool stopped{false};
@@ -1960,7 +1960,7 @@ private Q_SLOTS:
         struct BrokenWallet final : StubWallet {
             std::string getWalletName() override { throw std::runtime_error("synthetic startup capture failure"); }
         };
-        ManualScheduler commands, cleanup_queue;
+        ManualExecutor commands, cleanup_queue;
         auto native = std::make_shared<BrokenWallet>();
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
@@ -2020,7 +2020,7 @@ private Q_SLOTS:
     }
     void queuedPreferenceChangesKeepLatestOutcomePending()
     {
-        ManualScheduler commands;
+        ManualExecutor commands;
         auto native = std::make_shared<Wallet>();
         std::string saved;
         int writes{0};
@@ -2082,7 +2082,7 @@ private Q_SLOTS:
         } settings;
         settings.write_ok = write_ok;
         settings.values.pushKV("other-wallet", "bech32");
-        ManualScheduler commands, cleanup_queue;
+        ManualExecutor commands, cleanup_queue;
         auto native = std::make_shared<Wallet>();
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::ChainPreferences(settings),
@@ -2102,7 +2102,7 @@ private Q_SLOTS:
     }
     void receivePreferenceSeparatesEffectOutcomeAndCachesReadback()
     {
-        ManualScheduler commands, cleanup_queue;
+        ManualExecutor commands, cleanup_queue;
         auto native = std::make_shared<Wallet>();
         std::string saved;
         int writes{0};
@@ -2226,7 +2226,7 @@ private Q_SLOTS:
     }
     void rejectedNoticeRetainsReconciliationAndUsesControlledBackoff()
     {
-        ManualScheduler commands, cleanup_queue;
+        ManualExecutor commands, cleanup_queue;
         auto native = std::make_shared<Wallet>();
         std::chrono::steady_clock::time_point now{};
         auto session = std::make_shared<walletopening::Session>(
@@ -2344,7 +2344,7 @@ private Q_SLOTS:
             bool taprootEnabled() override { return false; }
             OutputType getDefaultAddressType() override { return OutputType::BECH32M; }
         };
-        ManualScheduler commands, cleanup_queue;
+        ManualExecutor commands, cleanup_queue;
         walletopening::Session::Preferences prefs;
         prefs.read = [](const std::string&) { return std::string{"bech32m"}; };
         auto session = std::make_shared<walletopening::Session>(

@@ -7,7 +7,7 @@
 #include <qml/startupeffects.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 
 #include <QApplication>
 #include <QEventLoop>
@@ -99,7 +99,7 @@ void BootstrapBeforeExecTests::repeatedNativeQuitAllowsOnboardingExitAndFinalDra
 
 void BootstrapBeforeExecTests::startupPhaseUsesActualDomainOutcome()
 {
-    ManualScheduler env;
+    ManualExecutor env;
     std::deque<std::function<void()>> publications;
     bool native_finished{false}, saw_unconsumed{false};
     QTimer driver;
@@ -120,7 +120,7 @@ void BootstrapBeforeExecTests::startupPhaseUsesActualDomainOutcome()
 
 void BootstrapBeforeExecTests::startupPhaseReportsAdmissionAndNativeFailures()
 {
-    ManualScheduler env;
+    ManualExecutor env;
     env.reject_core = true;
     bool called{false}, rejected{false};
     try { startup::Run(&env.core, &env.outcomes, [&] { called = true; return false; }); }

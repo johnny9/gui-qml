@@ -310,7 +310,7 @@ private Q_SLOTS:
         std::atomic_int writes{0};
         std::atomic<QThread*> writer_thread{nullptr};
         execution::Executor executor{execution::Executor::Config{}};
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
         const auto unblock = qScopeGuard([&] { release.release(); });
         auto view = std::make_shared<requestshare::View>();
         QVERIFY(view->setActive(true));

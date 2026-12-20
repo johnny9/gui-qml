@@ -6,7 +6,7 @@
 #include <qml/executor.h>
 #include <qml/psbtwork.h>
 #include <chainparams.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/psbtfeefixture.h>
 #include <test/qt_test_registry.h>
 
@@ -25,14 +25,14 @@
 
 namespace {
 struct Fixture {
-    ManualScheduler execution;
+    ManualExecutor execution;
 
     ~Fixture() { QVERIFY(DrainManualNodeTurns(execution)); }
 
     backup::Services services()
     {
         backup::Services result;
-        result.utility = std::make_shared<execution::SerialQueue>(execution.executor().makeQueue(execution::Queue::Utility));
+        result.utility = std::make_shared<execution::WorkerQueue>(execution.executor().makeQueue(execution::Queue::Utility));
         result.post = execution.post();
         result.guard = std::make_shared<backup::FileGuard>();
         return result;
@@ -124,7 +124,7 @@ private Q_SLOTS:
         std::atomic<int> outcomes{0};
         std::atomic<int> outcome_phase{-1};
         backup::Services services;
-        services.utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        services.utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         services.post = [&gui](auto callback) {
             if (!QMetaObject::invokeMethod(&gui, std::move(callback), Qt::QueuedConnection)) {
                 throw std::runtime_error("GUI publication could not be queued");
@@ -315,7 +315,7 @@ private Q_SLOTS:
     {
         Fixture fixture;
         auto services = fixture.services();
-        auto owner = std::make_shared<execution::SerialQueue>(fixture.execution.executor().makeQueue(execution::Queue::Utility));
+        auto owner = std::make_shared<execution::WorkerQueue>(fixture.execution.executor().makeQueue(execution::Queue::Utility));
         owner->close();
         auto cleanup = std::make_shared<execution::OffGuiDeleter>(owner);
         services.off_gui_delete = [cleanup](auto dispose) { return cleanup->hold(std::move(dispose)); };
@@ -341,7 +341,7 @@ private Q_SLOTS:
         auto deletion = std::make_shared<DeletionState>();
         execution::Executor executor{execution::Executor::Config{}};
         backup::Services services;
-        services.utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        services.utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         {
             FileExportOperation operation{path, TrackedDocument(deletion), std::move(services)};
             QVERIFY(!deletion->destroyed.load());
@@ -368,7 +368,7 @@ private Q_SLOTS:
         execution::Executor executor{execution::Executor::Config{}};
         QObject gui;
         backup::Services services;
-        services.utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        services.utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         services.post = [&gui](auto callback) {
             if (!QMetaObject::invokeMethod(&gui, std::move(callback), Qt::QueuedConnection)) {
                 throw std::runtime_error("GUI publication could not be queued");
@@ -848,9 +848,9 @@ private Q_SLOTS:
             QCOMPARE(file.write(original), qint64(original.size()));
         }
         Fixture gui;
-        ManualScheduler workers;
+        ManualExecutor workers;
         backup::Services services;
-        services.utility = std::make_shared<execution::SerialQueue>(workers.executor().makeQueue(execution::Queue::Utility));
+        services.utility = std::make_shared<execution::WorkerQueue>(workers.executor().makeQueue(execution::Queue::Utility));
         services.post = gui.services().post;
         std::atomic_int outcomes{0};
         std::atomic_int terminal_phase{-1};

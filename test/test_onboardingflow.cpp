@@ -12,7 +12,7 @@
 #include <qml/executor.h>
 #include <QThread>
 #include <QScopeGuard>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <QtTest/QtTest>
 
 #include <atomic>
@@ -44,7 +44,7 @@ void Ready(onboarding::Flow& flow,uint64_t revision=1)
 // Independent queues let tests advance the producer while the consumer and its
 // GUI publication are held.
 struct AsyncStartup {
-    ManualScheduler execution;
+    ManualExecutor execution;
     std::shared_ptr<startup::preparation::Service> owner;
     std::deque<startup::preparation::CompleteTransport> pending;
     startup::preparation::CompleteResult retained_completion;
@@ -109,7 +109,7 @@ struct AsyncStartup {
     }
 };
 struct AsyncConsumer {
-    ManualScheduler execution;
+    ManualExecutor execution;
     AsyncStartup startup;
     std::unique_ptr<onboarding::Service> owner;
     QList<onboarding::Snapshot> frames,gui_frames;
@@ -147,7 +147,7 @@ struct AsyncConsumer {
 struct ManualOnboarding {
     QTemporaryDir directory;
     ArgsManager args;
-    ManualScheduler execution;
+    ManualExecutor execution;
     std::deque<std::function<void()>> gui;
     std::unique_ptr<OnboardingOptionsModel> model;
     ManualOnboarding() {
@@ -243,7 +243,7 @@ private Q_SLOTS:
         QVERIFY(!flow.error().isEmpty());
     }
     void manualChecksCoalesceAndRejectStalePermission() {
-        QList<onboarding::Snapshot> frames;int validations{0};ManualScheduler transport;
+        QList<onboarding::Snapshot> frames;int validations{0};ManualExecutor transport;
         onboarding::Service owner{transport.executor(), [&](auto frame) { frames.push_back(std::move(frame)); }};
         owner.check({1,true,true,true,{}},[&]{++validations;return QString{};});
         QVERIFY(transport.step(execution::Queue::Utility));QCOMPARE(validations,0);
@@ -257,7 +257,7 @@ private Q_SLOTS:
         owner.close();transport.drain();QVERIFY(transport.quiescent());
     }
     void manualPartialCompletionNeverReplaysMutation() {
-        QList<onboarding::Snapshot> frames;int writes{0},queries{0},completions{0};bool original_path=false,known_saved=false;ManualScheduler transport;
+        QList<onboarding::Snapshot> frames;int writes{0},queries{0},completions{0};bool original_path=false,known_saved=false;ManualExecutor transport;
         onboarding::Service owner{transport.executor(), [&](auto frame) { frames.push_back(std::move(frame)); }};
         owner.check({1,true,true,true,{}},[]{return QString{};});transport.drain();
         onboarding::Callbacks ports;
@@ -270,7 +270,7 @@ private Q_SLOTS:
         owner.close();transport.drain();QVERIFY(transport.quiescent());
     }
     void manualUnknownQueryFailureRetainsOwnedOutcome() {
-        QList<onboarding::Snapshot> frames;int writes{0},queries{0};bool fail=true,original_unknown=false;ManualScheduler transport;
+        QList<onboarding::Snapshot> frames;int writes{0},queries{0};bool fail=true,original_unknown=false;ManualExecutor transport;
         onboarding::Service owner{transport.executor(), [&](auto frame) { frames.push_back(std::move(frame)); }};
         owner.check({1,true,true,true,{}},[]{return QString{};});transport.drain();
         onboarding::Callbacks ports;
@@ -355,7 +355,7 @@ private Q_SLOTS:
     {
         QList<onboarding::Snapshot> frames;
         int writes{0}, drained{0};
-        ManualScheduler shared;
+        ManualExecutor shared;
         onboarding::Service owner{shared.executor(), [&](auto frame) { frames.push_back(std::move(frame)); },
             [&] { ++drained; }};
         const auto cleanup = qScopeGuard([&] { owner.close(); shared.drain(); });
@@ -439,7 +439,7 @@ private Q_SLOTS:
     }
 
     void closedRecoveryOwnerHasNoOutstandingDrain() {
-        ManualScheduler transport;
+        ManualExecutor transport;
         transport.executor().stopAndJoin();
         int drained{0};
         QList<onboarding::Snapshot> frames;
@@ -454,7 +454,7 @@ private Q_SLOTS:
         QVERIFY(transport.quiescent());
     }
     void facadeClosedRecoveryOwnerStillFinishesShutdown() {
-        ManualScheduler transport;
+        ManualExecutor transport;
         transport.executor().stopAndJoin();
         std::deque<std::function<void()>> gui;
         QTemporaryDir directory;
@@ -596,7 +596,7 @@ private Q_SLOTS:
         };
         const auto trace=std::make_shared<Trace>();const auto* gui=QThread::currentThread();
         execution::Executor stable{execution::Executor::Config{}}, transient{execution::Executor::Config{}};
-        const auto endpoint = std::make_shared<execution::SerialQueue>(stable.makeQueue(execution::Queue::Node));
+        const auto endpoint = std::make_shared<execution::WorkerQueue>(stable.makeQueue(execution::Queue::Node));
         startup::preparation::Callbacks ports;
         ports.read_profile=[trace,gui]{if(QThread::currentThread()==gui)trace->off_gui=false;trace->read_thread=QThread::currentThread();++trace->reads;return startup::preparation::Profile{QStringLiteral("/original/profile"),QStringLiteral("regtest")};};
         ports.start_transport=[trace,gui,endpoint](auto profile,auto done){

@@ -42,9 +42,9 @@ QML page
 ## Execution and shutdown
 
 The application owns one `execution::Executor` and injects it (or its
-`SerialQueue`s) into models, controllers, and services rather than creating
+`WorkerQueue`s) into models, controllers, and services rather than creating
 fallback private executors. Each model, service, or store uses its own
-`SerialQueue` strands (identified by typed `StrandId` handles) mapped onto
+`WorkerQueue` strands (identified by typed `StrandId` handles) mapped onto
 four physical worker groups:
 
 - **Dedicated `node` thread (`Queue::Node`):** node, chain, peer, settings,
@@ -54,7 +54,7 @@ four physical worker groups:
   from `UtilityWorker::Control` so a blocked IPC poll or disk write cannot
   stall outcome delivery or fatal diagnostics.
 - **Dedicated `control` thread (`UtilityWorker::Control` and
-  `SerialQueue::whenDrained`):** outcome delivery, drain notifications, and
+  `WorkerQueue::whenDrained`):** outcome delivery, drain notifications, and
   short non-blocking coordination.
 - **Elastic `BlockingPool`** (warm floor 2, 30s idle timeout, zero detached
   threads; all workers joined on `stopAndJoin()`): per-wallet `Queue::Core`
@@ -87,7 +87,7 @@ synchronously from Core's `ShowProgress` callback on the owning strand to call
 rescans inside Core's `CWallet::AttachChain` during load/restore cannot be
 cancelled individually and stop only on Core shutdown.
 
-Two small helpers sit on top of `SerialQueue` for cross-thread handoffs:
+Two small helpers sit on top of `WorkerQueue` for cross-thread handoffs:
 `execution::OffGuiDeleter` (`execution::DeleteOffGui<T>`) reserves Utility
 deletion for native/Core/IPC handles and large unbounded snapshots or buffers,
 so dropping the last reference on the GUI thread never runs heavy or blocking

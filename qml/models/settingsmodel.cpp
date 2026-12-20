@@ -278,9 +278,9 @@ SettingsModel::SettingsModel(interfaces::Node& node, execution::Executor& execut
     : m_node{node}, m_args{args},
       m_post{guithread::ReliablePost(std::move(post))},
       m_queue{queue_kind},
-      m_core{std::make_shared<execution::SerialQueue>(executor.makeQueue(queue_kind))},
+      m_core{std::make_shared<execution::WorkerQueue>(executor.makeQueue(queue_kind))},
       m_outcomes{std::make_shared<execution::OutcomeQueue>(
-          std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)))}
+          std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)))}
 {
     runCommand([](interfaces::Node&, ArgsManager&) { return QString{}; });
 }

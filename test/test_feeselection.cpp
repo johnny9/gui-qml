@@ -4,7 +4,7 @@
 #include <qml/executor.h>
 #include <qml/models/feeestimatereader.h>
 #include <qml/models/feeselectionmodel.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
 #include <QScopeGuard>
@@ -19,7 +19,7 @@ namespace {
 using execution::Queue;
 
 struct PolicyFixture {
-    ManualScheduler worker;
+    ManualExecutor worker;
     std::deque<std::function<void()>> gui;
     FeeSelectionModel model;
     PolicyFixture()
@@ -57,8 +57,8 @@ struct ReaderQueues {
         (queue_kind == Queue::Core ? effects : outcomes).push_back(std::move(work));
         return true;
     }};
-    std::shared_ptr<execution::SerialQueue> core{std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core))};
-    std::shared_ptr<execution::SerialQueue> utility{std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility))};
+    std::shared_ptr<execution::WorkerQueue> core{std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core))};
+    std::shared_ptr<execution::WorkerQueue> utility{std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility))};
 
     static bool step(std::deque<std::function<void()>>& queue)
     {
@@ -367,8 +367,8 @@ private Q_SLOTS:
         QObject receiver; QThread* native_thread{nullptr}; std::optional<feeestimate::Snapshot> result;
         std::shared_ptr<feeestimate::Reader> reader;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
         // Drain Core with the outcome queue available, including on assertion failure.
         const auto dispose = qScopeGuard([&] {
             state->release.release();

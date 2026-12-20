@@ -15,7 +15,7 @@
 #include <optional>
 #include <string>
 
-namespace execution { class SerialQueue; }
+namespace execution { class WorkerQueue; }
 
 namespace walletbalance {
 enum class Status { Ready, Busy, Unavailable, Failed, Rejected, Closed };
@@ -43,7 +43,7 @@ public:
     using Post = std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)>;
     Reader(Post post, Read read, Notify notify,
            std::shared_ptr<std::atomic_bool> closed, Notify drained = {});
-    Reader(std::shared_ptr<execution::SerialQueue> core, std::shared_ptr<execution::SerialQueue> outcomes,
+    Reader(std::shared_ptr<execution::WorkerQueue> core, std::shared_ptr<execution::WorkerQueue> outcomes,
            Read read, Notify notify, std::shared_ptr<std::atomic_bool> closed, Notify drained = {});
     execution::Rejection refresh();
     void close();

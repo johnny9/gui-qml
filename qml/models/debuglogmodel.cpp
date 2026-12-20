@@ -134,7 +134,7 @@ struct DebugLogModel::SharedState {
         explicit Queues(execution::Executor& executor)
             : reads(executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO)),
               outcomes(executor.makeQueue(execution::Queue::Utility)) {}
-        execution::SerialQueue reads, outcomes;
+        execution::WorkerQueue reads, outcomes;
     };
     explicit SharedState(std::shared_ptr<DrainState> value, std::shared_ptr<Queues> worker_queues,
                          std::shared_ptr<execution::OutcomeQueue> delivery)
@@ -187,7 +187,7 @@ DebugLogModel::DebugLogModel(const fs::path& path, bool log_to_file, execution::
       m_drain_state(std::make_shared<DrainState>())
 {
     auto queues = std::make_shared<SharedState::Queues>(executor);
-    auto outcomes = std::shared_ptr<execution::SerialQueue>{queues, &queues->outcomes};
+    auto outcomes = std::shared_ptr<execution::WorkerQueue>{queues, &queues->outcomes};
     auto deleter = std::make_shared<execution::OffGuiDeleter>(outcomes);
     auto delivery = std::make_shared<execution::OutcomeQueue>(std::move(outcomes));
     m_shared = execution::DeleteOffGui<SharedState>(

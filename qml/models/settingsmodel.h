@@ -303,7 +303,7 @@ private:
     ArgsManager& m_args;
     guithread::Post m_post;
     const execution::Queue m_queue;
-    std::shared_ptr<execution::SerialQueue> m_core;
+    std::shared_ptr<execution::WorkerQueue> m_core;
     std::shared_ptr<execution::OutcomeQueue> m_outcomes;
     bool m_queues_closing{false};
     preferences::Watch m_preference_watch{[this] { refreshDisplaySettings(); }};

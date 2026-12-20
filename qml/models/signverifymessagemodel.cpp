@@ -27,7 +27,7 @@ SignVerifyMessageModel::SignVerifyMessageModel(QObject* parent)
 }
 
 void SignVerifyMessageModel::setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post,
-                                        std::shared_ptr<execution::SerialQueue> outcomes)
+                                        std::shared_ptr<execution::WorkerQueue> outcomes)
 {
     if (m_closed || (m_opening && m_opening != opening) || m_sign_active || m_verify_active) return;
     m_opening = std::move(opening);

@@ -6,7 +6,7 @@
 #include <qml/executor.h>
 #include <qml/models/uipreferences.h>
 #include <qml/qrimageprovider.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 
 #include <QQmlComponent>
@@ -30,9 +30,9 @@ namespace {
 QImage Pixel(Qt::GlobalColor color) { QImage image{1, 1, QImage::Format_ARGB32}; image.fill(color); return image; }
 void Publish() { QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall); }
 
-std::shared_ptr<execution::SerialQueue> QrQueue(execution::Executor& executor)
+std::shared_ptr<execution::WorkerQueue> QrQueue(execution::Executor& executor)
 {
-    return std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+    return std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
 }
 
 struct ManualQrWork {
@@ -43,7 +43,7 @@ struct ManualQrWork {
         turns.push_back(std::move(task));
         return true;
     }};
-    std::shared_ptr<execution::SerialQueue> queue{QrQueue(executor)};
+    std::shared_ptr<execution::WorkerQueue> queue{QrQueue(executor)};
 
     bool step()
     {
@@ -153,7 +153,7 @@ private Q_SLOTS:
         Q_UNUSED(preferences_type);
         QTemporaryDir directory; QVERIFY(directory.isValid());
         std::deque<std::function<void()>> preferences_gui;
-        ManualScheduler preferences_transport;
+        ManualExecutor preferences_transport;
         UiPreferencesNamespace identity; identity.file = directory.filePath(QStringLiteral("preferences.ini"));
         UiPreferencesStore preferences{&preferences_transport.executor(), execution::Queue::Core,
             [&](auto turn) { preferences_gui.push_back(std::move(turn)); }, std::move(identity)};

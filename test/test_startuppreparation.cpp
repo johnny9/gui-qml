@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/executor.h>
 #include <qml/startuppreparation.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 #include <QCoreApplication>
 #include <QScopeGuard>
@@ -34,8 +34,8 @@ struct NativeCapture {
     ~NativeCapture() { ++trace->captures_destroyed; trace->cleanup_correct &= trace->queue_kind == cleanup_lane; }
 };
 struct Fixture {
-    ManualScheduler shared;
-    ManualScheduler endpoint_worker;
+    ManualExecutor shared;
+    ManualExecutor endpoint_worker;
     const std::shared_ptr<Trace> trace{std::make_shared<Trace>()};
     std::unique_ptr<Service> guard;
     std::shared_ptr<const Result> received;
@@ -408,7 +408,7 @@ private Q_SLOTS:
             fixture.guard->close();
         } else if (phase != 1) {
             // A refused Core dispatch reports a failure with no native effect.
-            // SerialQueue does not withdraw an accepted origin without close.
+            // WorkerQueue does not withdraw an accepted origin without close.
             fixture.shared.reject_core = true;
         }
         fixture.drain();
@@ -552,7 +552,7 @@ private Q_SLOTS:
     }
     void everyRequiredPortIsCheckedBeforeEffects()
     {
-        QFETCH(int, missing); ManualScheduler execution;
+        QFETCH(int, missing); ManualExecutor execution;
         int effects{0};
         Callbacks ports{[&] { ++effects; return Profile{}; },
             [&](Profile, CompleteTransport) { ++effects; return execution::SubmitResult{}; },
@@ -584,7 +584,7 @@ private Q_SLOTS:
         // enter, but cannot finish before the original close has returned.
         for (int schedule = 0; schedule < 18; ++schedule) {
             execution::Executor shared{execution::Executor::Config{}};
-            const auto transport = std::make_shared<execution::SerialQueue>(shared.makeQueue(Queue::Node));
+            const auto transport = std::make_shared<execution::WorkerQueue>(shared.makeQueue(Queue::Node));
             struct ConcurrentTrace {
                 QSemaphore release_read;
                 std::atomic_int reads{0}, starts{0}, preparations{0}, completions{0}, retire_effects{0}, captures_destroyed{0};

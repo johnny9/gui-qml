@@ -4,7 +4,7 @@
 
 #include <qml/executor.h>
 #include <qml/models/backupfileoperation.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 
 #include <QEventLoop>
@@ -30,7 +30,7 @@ bool WaitFor(const std::function<bool()>& ready)
     return ready();
 }
 struct Fixture {
-    ManualScheduler environment;
+    ManualExecutor environment;
     int inspected{0}, written{0};
     backup::Proposal proposal{"/final.bak", "hash", true};
     backup::WriteResult result;
@@ -38,7 +38,7 @@ struct Fixture {
     backup::Services services()
     {
         backup::Services ports;
-        ports.utility = std::make_shared<execution::SerialQueue>(environment.executor().makeQueue(execution::Queue::Utility));
+        ports.utility = std::make_shared<execution::WorkerQueue>(environment.executor().makeQueue(execution::Queue::Utility));
         ports.post = environment.post();
         ports.wallet_name = [] { return "test-wallet"; };
         ports.inspect = [this](const auto& raw, const auto& name) {
@@ -231,7 +231,7 @@ private Q_SLOTS:
     void realWorkerRetainsAdmittedWriteAfterViewDestruction()
     {
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Core));
         QObject gui;
         QSemaphore entered, release; std::atomic<int> consumed{0}; std::atomic<bool> off_gui{true};
         const auto finish = qScopeGuard([&] { release.release(); executor.stopAndJoin(); });

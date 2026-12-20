@@ -15,7 +15,7 @@
 
 namespace execution {
 class Executor;
-class SerialQueue;
+class WorkerQueue;
 }
 
 namespace startup::preparation {
@@ -88,7 +88,7 @@ private:
     struct UpdateRecord;
     execution::SubmitResult postClose(bool retry);
     std::shared_ptr<UpdateRecord> m_update;
-    std::shared_ptr<execution::SerialQueue> m_utility;
+    std::shared_ptr<execution::WorkerQueue> m_utility;
     std::shared_ptr<State> m_owner;
 };
 } // namespace startup::preparation

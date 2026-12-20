@@ -18,12 +18,12 @@
 inline WalletModel::Services WalletServices(execution::Executor& executor)
 {
     WalletModel::Services services;
-    services.core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
-    services.outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
-    services.cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
-    services.native_cleanup = std::make_shared<execution::SerialQueue>(
+    services.core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Core));
+    services.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+    services.cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+    services.native_cleanup = std::make_shared<execution::WorkerQueue>(
         executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
-    services.io = std::make_shared<execution::SerialQueue>(
+    services.io = std::make_shared<execution::WorkerQueue>(
         executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
     return services;
 }
@@ -118,10 +118,10 @@ public:
 
 struct OwnedPsbtServices {
     OwnedExecutor owned;
-    std::shared_ptr<execution::SerialQueue> core{
-        std::make_shared<execution::SerialQueue>(owned.executor.makeQueue(execution::Queue::Core))};
-    std::shared_ptr<execution::SerialQueue> utility{
-        std::make_shared<execution::SerialQueue>(owned.executor.makeQueue(execution::Queue::Utility))};
+    std::shared_ptr<execution::WorkerQueue> core{
+        std::make_shared<execution::WorkerQueue>(owned.executor.makeQueue(execution::Queue::Core))};
+    std::shared_ptr<execution::WorkerQueue> utility{
+        std::make_shared<execution::WorkerQueue>(owned.executor.makeQueue(execution::Queue::Utility))};
     std::shared_ptr<execution::OffGuiDeleter> deleter{
         std::make_shared<execution::OffGuiDeleter>(owned.makeUtilityQueue())};
 

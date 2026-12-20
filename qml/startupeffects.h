@@ -24,7 +24,7 @@ namespace startup {
  * This phase runner is never used by model getters, actions or destructors.
  */
 template <typename Work>
-auto Run(execution::SerialQueue* core, execution::SerialQueue* outcomes, Work work, guithread::Post post = {})
+auto Run(execution::WorkerQueue* core, execution::WorkerQueue* outcomes, Work work, guithread::Post post = {})
 {
     using Value = std::invoke_result_t<Work>;
     if (!core || !outcomes) throw std::invalid_argument{"Startup execution services are unavailable"};

@@ -32,7 +32,7 @@ struct Service::Impl {
     struct Completion {std::function<void()> done;~Completion(){try{if(done)done();}catch(...){}}};
     Completion completion; // Last destroyed, after every request and callback.
     struct Slot { std::shared_ptr<const Request> request; bool blocking{false}; Id id{0}; std::function<void()> completion; };
-    const std::shared_ptr<execution::SerialQueue> utility;
+    const std::shared_ptr<execution::WorkerQueue> utility;
     const std::shared_ptr<UpdateRecord> update_record;
     const std::function<void()> changed;
     Queue queue;
@@ -43,7 +43,7 @@ struct Service::Impl {
     std::recursive_mutex state_mutex;
     bool disposed{false};
     Impl(std::shared_ptr<UpdateRecord> output,
-          std::function<void()> notify, std::function<void()> done, Limits limits, std::shared_ptr<execution::SerialQueue> utility)
+          std::function<void()> notify, std::function<void()> done, Limits limits, std::shared_ptr<execution::WorkerQueue> utility)
         : completion{std::move(done)}, utility(std::move(utility)), update_record(std::move(output)),
           changed(std::move(notify)), queue(limits) {}
     void publish(Status last = Status::Accepted)

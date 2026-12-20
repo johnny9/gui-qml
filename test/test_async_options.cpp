@@ -11,7 +11,7 @@
 #include <qml/models/settings_keys.h>
 #include <test/mocks/mocknode.h>
 #include <test/mocks/manualnodeservices.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/testexecutor.h>
 #include <chainparams.h>
 #include <init.h>
@@ -47,7 +47,7 @@ struct ScopedSemaphoreRelease {
     ~ScopedSemaphoreRelease() { semaphore.release(); }
 };
 
-bool SettleManualOptions(ManualScheduler& transport, std::deque<std::function<void()>>& gui)
+bool SettleManualOptions(ManualExecutor& transport, std::deque<std::function<void()>>& gui)
 {
     for (int turn = 0; turn < 1024; ++turn) {
         transport.drain();
@@ -178,7 +178,7 @@ private Q_SLOTS:
             interrupt_saw_write = SettingTo<int64_t>(
                 fixture.args.GetPersistentSetting("maxmempool")).value_or(0) == amount;
         };
-        auto priority = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Priority));
+        auto priority = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Priority));
         const auto wait_lifecycle_join = qScopeGuard([] {
             QEventLoop loop;
             bool drained{false};
@@ -235,7 +235,7 @@ private Q_SLOTS:
 
     void observationRetainsTheOriginalFailedSettingsOperation()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> gui;
         Fixture fixture;
         SettingsModel model{fixture.node, transport.executor(), fixture.args,
@@ -285,7 +285,7 @@ private Q_SLOTS:
     void observationFailureKeepsUserOutcomeAndPublishesItsOwnReadError()
     {
         QFETCH(bool, reject_transport);
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> gui;
         Fixture fixture;
         const auto reads = std::make_shared<std::atomic<int>>(0);
@@ -355,7 +355,7 @@ private Q_SLOTS:
     void successorIntentOwnsItsErrorWhileEarlierPublicationIsHeld()
     {
         QFETCH(int, earlier);
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> gui;
         Fixture fixture;
         SettingsModel model{fixture.node, transport.executor(), fixture.args,
@@ -419,7 +419,7 @@ private Q_SLOTS:
 
     void recoveryNotificationCannotApplyAnOldSnapshotToItsReentrantSuccessor()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> gui;
         Fixture fixture;
         const auto throw_read = std::make_shared<std::atomic_bool>(false);
@@ -572,7 +572,7 @@ private Q_SLOTS:
 
     void manualReadWriteOutcomeAndQuietDrain()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> gui;
         Fixture fixture;
         SettingsModel model{fixture.node, transport.executor(), fixture.args,
@@ -618,7 +618,7 @@ private Q_SLOTS:
 
     void manualAdmissionFailurePublishesError()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> gui;
         Fixture fixture;
         SettingsModel model{fixture.node, transport.executor(), fixture.args,
@@ -649,7 +649,7 @@ private Q_SLOTS:
     // the setting changes.
     void thirdPartyTransactionLinksFollowSettingAndFilterSchemes()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> gui;
         Fixture fixture;
         QSettings settings;

@@ -29,7 +29,7 @@
 #include <vector>
 
 namespace interfaces { class Chain; class Node; }
-namespace execution { class SerialQueue; class OffGuiDeleter; class OutcomeQueue; }
+namespace execution { class WorkerQueue; class OffGuiDeleter; class OutcomeQueue; }
 
 namespace walletopening {
 using Source = std::variant<std::shared_ptr<interfaces::Wallet>, std::unique_ptr<interfaces::Wallet>>;
@@ -141,14 +141,14 @@ public:
         Descriptors descriptors{};
     };
     struct Queues {
-        std::shared_ptr<execution::SerialQueue> cleanup;
+        std::shared_ptr<execution::WorkerQueue> cleanup;
         std::function<void(Notify)> stop_work;
-        std::shared_ptr<execution::SerialQueue> core;
-        std::shared_ptr<execution::SerialQueue> outcomes;
+        std::shared_ptr<execution::WorkerQueue> core;
+        std::shared_ptr<execution::WorkerQueue> outcomes;
         // Releases the native wallet, which can wait for Core. Defaults to cleanup.
-        std::shared_ptr<execution::SerialQueue> native_cleanup{};
+        std::shared_ptr<execution::WorkerQueue> native_cleanup{};
         // Blocking wallet-scoped file I/O and QR exports. Defaults to outcomes.
-        std::shared_ptr<execution::SerialQueue> io{};
+        std::shared_ptr<execution::WorkerQueue> io{};
     };
     Session(std::shared_ptr<std::atomic_bool> closed, Notify notify, Preferences preferences, Clock clock,
             std::shared_ptr<std::atomic_bool> shutdown_gate, NativeEvents native_events, Queues queues);
@@ -180,10 +180,10 @@ public:
         return std::forward<Work>(work)(*wallet);
     }
     Opening identity() const { return m_identity; }
-    std::shared_ptr<execution::SerialQueue> coreQueue() const { return m_core_queue; }
-    std::shared_ptr<execution::SerialQueue> utilityQueue() const { return m_outcomes; }
-    std::shared_ptr<execution::SerialQueue> ioQueue() const { return m_io_queue; }
-    std::shared_ptr<execution::SerialQueue> cleanupQueue() const { return m_cleanup_queue; }
+    std::shared_ptr<execution::WorkerQueue> coreQueue() const { return m_core_queue; }
+    std::shared_ptr<execution::WorkerQueue> utilityQueue() const { return m_outcomes; }
+    std::shared_ptr<execution::WorkerQueue> ioQueue() const { return m_io_queue; }
+    std::shared_ptr<execution::WorkerQueue> cleanupQueue() const { return m_cleanup_queue; }
     std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> statusPost(
         execution::Queue queue_kind = execution::Queue::Core);
     std::shared_ptr<std::atomic_bool> closedFlag() const { return m_closed; }
@@ -309,7 +309,7 @@ private:
     const Preferences m_preferences;
     const Clock m_clock;
     const NativeEvents m_native_events;
-    const std::shared_ptr<execution::SerialQueue> m_cleanup_queue, m_core_queue, m_outcomes, m_io_queue;
+    const std::shared_ptr<execution::WorkerQueue> m_cleanup_queue, m_core_queue, m_outcomes, m_io_queue;
     const std::shared_ptr<execution::OffGuiDeleter> m_snapshot_deleter, m_native_deleter;
     const std::shared_ptr<execution::OutcomeQueue> m_outcome_delivery;
     const std::shared_ptr<ChangeCounter> m_source_epoch{std::make_shared<ChangeCounter>()};

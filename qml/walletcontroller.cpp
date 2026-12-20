@@ -534,19 +534,19 @@ backup::Services WalletController::backupServices() const
 
 namespace {
 struct PreSessionStrands {
-    PreSessionStrands(std::function<std::shared_ptr<execution::SerialQueue>()> make_core,
-                      std::shared_ptr<execution::SerialQueue> shared,
-                      std::shared_ptr<execution::SerialQueue> outcomes_queue)
+    PreSessionStrands(std::function<std::shared_ptr<execution::WorkerQueue>()> make_core,
+                      std::shared_ptr<execution::WorkerQueue> shared,
+                      std::shared_ptr<execution::WorkerQueue> outcomes_queue)
         : factory(std::move(make_core)), shared_core(std::move(shared)), outcomes(std::move(outcomes_queue)) {}
 
-    std::function<std::shared_ptr<execution::SerialQueue>()> factory;
-    std::shared_ptr<execution::SerialQueue> shared_core;
-    std::shared_ptr<execution::SerialQueue> outcomes;
+    std::function<std::shared_ptr<execution::WorkerQueue>()> factory;
+    std::shared_ptr<execution::WorkerQueue> shared_core;
+    std::shared_ptr<execution::WorkerQueue> outcomes;
     std::mutex mutex;
     bool closed{false};
-    std::vector<std::weak_ptr<execution::SerialQueue>> active;
+    std::vector<std::weak_ptr<execution::WorkerQueue>> active;
 
-    std::shared_ptr<execution::SerialQueue> nextCore()
+    std::shared_ptr<execution::WorkerQueue> nextCore()
     {
         auto strand = factory ? factory() : shared_core;
         if (!strand) return {};
@@ -562,7 +562,7 @@ struct PreSessionStrands {
 
     void closeAndDrain(std::function<void()> done)
     {
-        std::vector<std::shared_ptr<execution::SerialQueue>> strands;
+        std::vector<std::shared_ptr<execution::WorkerQueue>> strands;
         {
             std::lock_guard lock{mutex};
             closed = true;
@@ -575,9 +575,9 @@ struct PreSessionStrands {
             strands.push_back(shared_core);
         }
         struct DrainState {
-            DrainState(std::shared_ptr<execution::SerialQueue> outcomes_queue, std::function<void()> finish, size_t count)
+            DrainState(std::shared_ptr<execution::WorkerQueue> outcomes_queue, std::function<void()> finish, size_t count)
                 : outcomes(std::move(outcomes_queue)), done(std::move(finish)), remaining(count) {}
-            std::shared_ptr<execution::SerialQueue> outcomes;
+            std::shared_ptr<execution::WorkerQueue> outcomes;
             std::function<void()> done;
             std::atomic<size_t> remaining;
             void oneDone()
@@ -602,13 +602,13 @@ WalletController::Services ValidateControllerServices(WalletController::Services
     if (!services.executor || !services.post || !services.make_wallet_services || services.shutdown ||
         bool(services.wallet_list_queues.core) != bool(services.wallet_list_queues.outcomes))
         throw std::invalid_argument("Incomplete wallet list queues");
-    std::function<std::shared_ptr<execution::SerialQueue>()> raw_factory = services.wallet_list_queues.make_core;
+    std::function<std::shared_ptr<execution::WorkerQueue>()> raw_factory = services.wallet_list_queues.make_core;
     if (!services.wallet_list_queues.core) {
-        services.wallet_list_queues.core = std::make_shared<execution::SerialQueue>(services.executor->makeQueue(execution::Queue::Core));
-        services.wallet_list_queues.outcomes = std::make_shared<execution::SerialQueue>(services.executor->makeQueue(execution::Queue::Utility));
+        services.wallet_list_queues.core = std::make_shared<execution::WorkerQueue>(services.executor->makeQueue(execution::Queue::Core));
+        services.wallet_list_queues.outcomes = std::make_shared<execution::WorkerQueue>(services.executor->makeQueue(execution::Queue::Utility));
         if (!raw_factory) {
             raw_factory = [executor = services.executor] {
-                return std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Core));
+                return std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::Queue::Core));
             };
         }
     }
@@ -680,11 +680,11 @@ WalletController::WalletController(interfaces::Node& node, walletopening::Sessio
     host->contextChanged = [this] { updateNotificationContext(); };
     WalletNamesController::Services names;
     auto& executor = *m_services.executor;
-    auto off_gui_delete = std::make_shared<execution::SerialQueue>(
+    auto off_gui_delete = std::make_shared<execution::WorkerQueue>(
         executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
-    names.utility = std::make_shared<execution::SerialQueue>(
+    names.utility = std::make_shared<execution::WorkerQueue>(
         executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
-    names.outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+    names.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
     auto shutdown = [outcomes = names.outcomes, stop = m_services.shutdown](auto done) {
         outcomes->whenDrained([stop, done = std::move(done)]() mutable { stop(std::move(done)); });
     };

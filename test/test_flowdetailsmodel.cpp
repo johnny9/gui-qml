@@ -6,7 +6,7 @@
 #include <qml/executor.h>
 #include <qml/offguideleter.h>
 #include <qml/walletopening.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
 #include <QScopeGuard>
@@ -26,10 +26,10 @@ QString Field(QAbstractItemModel* model, const QString& field) {
 }
 struct Fixture {
     using Queue = execution::Queue;
-    ManualScheduler commands;
-    execution::SerialQueue outcomes{commands.executor().makeQueue(Queue::Utility)};
+    ManualExecutor commands;
+    execution::WorkerQueue outcomes{commands.executor().makeQueue(Queue::Utility)};
     const std::shared_ptr<execution::OffGuiDeleter> values{std::make_shared<execution::OffGuiDeleter>(
-        std::make_shared<execution::SerialQueue>(commands.executor().makeQueue(Queue::Utility)))};
+        std::make_shared<execution::WorkerQueue>(commands.executor().makeQueue(Queue::Utility)))};
     std::deque<std::function<void()>> publications;
     std::function<void()> on_submit, on_hold;
     QObject original, successor;
@@ -246,10 +246,10 @@ private Q_SLOTS:
                 turn();
             }
         };
-        ManualScheduler worker;
-        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
+        ManualExecutor worker;
+        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility));
 #ifdef ENABLE_WALLET
-        const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Core));
+        const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Core));
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -265,7 +265,7 @@ private Q_SLOTS:
         const auto stop = [opening](auto done) { opening->stop(false, std::move(done)); };
 #else
         const auto values = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility)));
+            std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility)));
         const auto submit = [utility](auto task) {
             const bool accepted = utility->post([task] { task->execute(); task->deliver(); });
             return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
@@ -369,7 +369,7 @@ private Q_SLOTS:
         execution::Executor executor{execution::Executor::Config{}};
         auto utility = executor.makeQueue(Queue::Utility);
         const auto values = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility)));
+            std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility)));
         const auto disposed = std::make_shared<std::atomic<QThread*>>(nullptr);
         std::atomic<QThread*> background{nullptr};
         QSemaphore entered, release, work_drained, values_retired;

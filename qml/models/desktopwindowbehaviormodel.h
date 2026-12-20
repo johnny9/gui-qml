@@ -14,7 +14,7 @@
 #include <map>
 #include <utility>
 
-namespace execution { class Executor; class SerialQueue; }
+namespace execution { class Executor; class WorkerQueue; }
 
 class DesktopWindowBehaviorModel : public QObject
 {
@@ -40,7 +40,7 @@ public:
             : read(std::move(read)), write(std::move(write)), write_fields(std::move(write_fields)), watch_paths(std::move(watch_paths)) {}
     };
     DesktopWindowBehaviorModel(bool desktop_platform, guithread::Post post, Store store, QObject* parent,
-                               std::shared_ptr<execution::SerialQueue> utility);
+                               std::shared_ptr<execution::WorkerQueue> utility);
     ~DesktopWindowBehaviorModel() override;
     void close();
     Q_INVOKABLE void retryPersistence();
@@ -81,7 +81,7 @@ private:
     void apply(Values values);
     guithread::Post m_post;
     Store m_store;
-    std::shared_ptr<execution::SerialQueue> m_utility;
+    std::shared_ptr<execution::WorkerQueue> m_utility;
     struct Result { Values values; preferences::WatchPaths watch; };
     struct Pending { bool load; std::shared_ptr<execution::AsyncCommand<Result>> command; };
     std::map<quint64, Pending> m_operations;

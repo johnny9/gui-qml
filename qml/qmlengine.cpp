@@ -97,7 +97,7 @@ std::unique_ptr<QQmlApplicationEngine> CreatePreInitEngine(const NetworkStyle* n
 
 std::unique_ptr<QQmlApplicationEngine> CreateMainEngine(
     const NetworkStyle* network_style,
-    std::shared_ptr<execution::SerialQueue> qr_queue)
+    std::shared_ptr<execution::WorkerQueue> qr_queue)
 {
     auto engine = CreateQmlEngine();
     engine->addImageProvider(QStringLiteral("images"), new ImageProvider{network_style});

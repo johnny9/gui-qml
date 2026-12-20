@@ -21,7 +21,7 @@
 
 class WalletModel;
 namespace interfaces { class Node; }
-namespace execution { class OutcomeQueue; class SerialQueue; }
+namespace execution { class OutcomeQueue; class WorkerQueue; }
 
 /** The app's wallet names and files: display names for open wallets, the
  * home folder for file dialogs, and showing a wallet's file location. It
@@ -43,8 +43,8 @@ public:
         std::function<WalletModel*(WalletModel* wallet)> next_wallet;
         //! The controller's placeholder for "no wallet".
         WalletModel* empty_wallet{nullptr};
-        std::shared_ptr<execution::SerialQueue> utility;
-        std::shared_ptr<execution::SerialQueue> outcomes;
+        std::shared_ptr<execution::WorkerQueue> utility;
+        std::shared_ptr<execution::WorkerQueue> outcomes;
     };
     WalletNamesController(Services services, QObject* parent);
 

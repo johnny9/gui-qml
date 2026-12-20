@@ -10,7 +10,7 @@
 #include <QScopeGuard>
 
 #include <test/mocks/mocknode.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/nativelistqueues.h>
 #include <test/mocks/testexecutor.h>
 #include <QPersistentModelIndex>
@@ -254,7 +254,7 @@ void BanListModelTests::manualReadFailureAndRejection_data()
 void BanListModelTests::manualReadFailureAndRejection()
 {
     QFETCH(bool,reject);
-    ManualScheduler transport;
+    ManualExecutor transport;
     std::deque<std::function<void()>> gui;
     bool fail{false};
     banmap_t banned{{ParseSubnet("10.0.0.0/8"),MakeBanEntry(1'900'000'000)}};
@@ -278,7 +278,7 @@ void BanListModelTests::manualReadFailureAndRejection()
 }
 void BanListModelTests::manualUnbanKeepsOriginalSubnetAndAcceptedEffect()
 {
-    ManualScheduler transport;
+    ManualExecutor transport;
     std::deque<std::function<void()>> gui;
     const auto original=ParseSubnet("10.0.0.0/8");
     banmap_t banned{{original,MakeBanEntry(1'900'000'000)}};

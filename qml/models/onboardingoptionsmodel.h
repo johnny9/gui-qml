@@ -283,7 +283,7 @@ private:
     bool submitWork(Work work, Done done, Failed failed, execution::Queue queue_kind = execution::Queue::Node);
 
     guithread::Post m_post;
-    std::shared_ptr<execution::SerialQueue> m_core;
+    std::shared_ptr<execution::WorkerQueue> m_core;
     std::shared_ptr<execution::OutcomeQueue> m_outcomes;
     bool m_queues_closing{false};
     QString m_default_data_dir;

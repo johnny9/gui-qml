@@ -69,7 +69,7 @@ private Q_SLOTS:
         auto native = executor.makeQueue(execution::Queue::Core);
         auto utility = executor.makeQueue(execution::Queue::Utility);
         const auto cleanup = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)));
+            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)));
         std::atomic<QThread*> native_thread{nullptr}, cleanup_thread{nullptr};
         std::atomic_int cleanups{0};
         std::atomic_bool match{false}, done{false};

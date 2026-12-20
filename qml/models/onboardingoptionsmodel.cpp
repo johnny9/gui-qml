@@ -43,9 +43,9 @@ OnboardingOptionsModel::OnboardingOptionsModel(std::vector<std::string> argv, bo
                                                execution::Executor& executor, QObject* parent,
                                                guithread::Post post)
     : QObject(parent), m_post(guithread::ReliablePost(std::move(post))),
-      m_core(std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Node))),
+      m_core(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node))),
       m_outcomes(std::make_shared<execution::OutcomeQueue>(
-          std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)))),
+          std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)))),
       m_can_listen_ipc(ipc)
 {
     m_settings_namespace=UiPreferencesNamespace::Capture();

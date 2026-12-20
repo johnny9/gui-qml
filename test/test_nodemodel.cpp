@@ -614,11 +614,11 @@ void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
     ConfigureNodeModelDefaults(node);
     ManualNodeServices env;
     NodeModel model{node, false, env.services()};
-    auto work_core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Node));
+    auto work_core = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Node));
     auto work_outcomes = std::make_shared<execution::OutcomeQueue>(
-        std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility)));
+        std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Utility)));
     const auto values = std::make_shared<execution::OffGuiDeleter>(
-        std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility)));
+        std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Utility)));
     struct Value {
         int& disposed;
         explicit Value(int& count) : disposed(count) {}
@@ -819,9 +819,9 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
         return true;
     };
     const auto post = [&](auto turn) { env.post(std::move(turn)); };
-    const auto cleanup_queue = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
     UiServices diagnostics{{post,
-        std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility)),
         cleanup_queue}};
     std::function<void()> shutdown_poll;
     NodeModel::Services services;
@@ -3110,7 +3110,7 @@ void NodeModelTests::fatalExceptionExitsWithoutDraining()
     const bool backend_ready{false};
     TestNodeModel model{node, backend_ready};
     execution::Executor worker{execution::Executor::Config{}};
-    QmlInitExecutor executor{node, std::make_shared<execution::SerialQueue>(worker.makeQueue(execution::Queue::Priority))};
+    QmlInitExecutor executor{node, std::make_shared<execution::WorkerQueue>(worker.makeQueue(execution::Queue::Priority))};
     ShutdownCoordinator guard{executor};
     QmlQuitHandler quit_handler;
     connect(&quit_handler, &QmlQuitHandler::quitRequested, &model, &NodeModel::requestShutdown);

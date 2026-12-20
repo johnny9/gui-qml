@@ -5,7 +5,7 @@
 #include <qml/executor.h>
 #include <qml/guithread.h>
 #include <qml/offguideleter.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
 #include <QPointer>
@@ -24,9 +24,9 @@ struct ReleaseNotice {
     const std::function<void()> release;
 };
 struct Fixture {
-    ManualScheduler execution;
+    ManualExecutor execution;
     const std::shared_ptr<execution::OffGuiDeleter> values{std::make_shared<execution::OffGuiDeleter>(
-        std::make_shared<execution::SerialQueue>(execution.executor().makeQueue(Queue::Utility)))};
+        std::make_shared<execution::WorkerQueue>(execution.executor().makeQueue(Queue::Utility)))};
     bool accepting{true};
     std::deque<std::function<void()>> gui;
     QString persisted{"original"};
@@ -81,7 +81,7 @@ struct Fixture {
         editor = std::make_unique<Model>("original-address", std::move(ports));
     }
     template <typename Work, typename Done>
-    execution::SubmitResult submit(execution::SerialQueue& queue, Work work, Done done)
+    execution::SubmitResult submit(execution::WorkerQueue& queue, Work work, Done done)
     {
         const bool accepted = queue.post([this, work = std::move(work), done = std::move(done)]() mutable {
             auto result = work();
@@ -410,9 +410,9 @@ private Q_SLOTS:
     {
         execution::Executor executor{execution::Executor::Config{}};
         auto core = executor.makeQueue(Queue::Node);
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
         const auto values = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility)));
+            std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility)));
         const auto gui = QThread::currentThread();
         std::atomic<QThread*> read_thread{nullptr}, write_thread{nullptr}, validation_thread{nullptr};
         std::atomic<int> writes{0};

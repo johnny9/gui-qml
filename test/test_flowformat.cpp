@@ -5,7 +5,7 @@
 #include <qml/executor.h>
 #include <qml/snapshotquery.h>
 #include <qml/outcomequeue.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 #include <consensus/amount.h>
 #include <QScopeGuard>
@@ -125,8 +125,8 @@ private Q_SLOTS:
         QCOMPARE(source.value("outputs").toList()[0].toMap().value("dataText").toString().size(), qsizetype{100000});
     }
     void manualDispatchOutcomeAndGuiPublicationRemainSeparate() {
-        ManualScheduler commands;
-        auto queue = std::make_shared<execution::SerialQueue>(commands.executor().makeQueue(execution::Queue::Utility));
+        ManualExecutor commands;
+        auto queue = std::make_shared<execution::WorkerQueue>(commands.executor().makeQueue(execution::Queue::Utility));
         auto outcomes = std::make_shared<execution::OutcomeQueue>(queue);
         std::deque<std::function<void()>> turns;
         auto operation = std::make_shared<execution::AsyncCommand<QVariantMap>>([&] { turns.emplace_back([] {}); });

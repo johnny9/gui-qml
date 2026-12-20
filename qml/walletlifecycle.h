@@ -108,8 +108,8 @@ private:
     std::vector<Entry> captureEntries(std::vector<std::unique_ptr<interfaces::Wallet>> wallets);
     std::shared_ptr<UnloadEvent> subscribeUnload(interfaces::Wallet& wallet);
 
-    const std::shared_ptr<execution::SerialQueue> m_core;
-    const std::shared_ptr<execution::SerialQueue> m_utility;
+    const std::shared_ptr<execution::WorkerQueue> m_core;
+    const std::shared_ptr<execution::WorkerQueue> m_utility;
     const std::shared_ptr<execution::OutcomeQueue> m_outcomes;
     const std::shared_ptr<execution::OffGuiDeleter> m_deleter;
     const Register m_registration;

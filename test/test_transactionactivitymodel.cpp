@@ -13,7 +13,7 @@
 #include <qml/models/requestsharingmodel.h>
 #include <qml/walletrequestdata.h>
 #include <test/mocks/manualexecutionenvironment.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/manualwalletdrain.h>
 #include <QClipboard>
 #include <QGuiApplication>
@@ -472,7 +472,7 @@ struct ManualPollClock {
 
 struct ManualActivityFixture {
     ManualExecutionEnvironment& environment;
-    ManualScheduler worker;
+    ManualExecutor worker;
     std::shared_ptr<ActivityWallet> state;
     std::unique_ptr<WalletModel> wallet;
     std::unique_ptr<Model> activity;

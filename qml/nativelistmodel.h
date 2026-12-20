@@ -13,7 +13,7 @@
 #include <functional>
 #include <memory>
 #include <vector>
-namespace execution { class SerialQueue; }
+namespace execution { class WorkerQueue; }
 struct NativeListRow {
     QString key;
     QHash<int, QVariant> values;
@@ -35,7 +35,7 @@ class NativeListModel : public QAbstractProxyModel
 public:
     using Read = std::function<std::vector<NativeRowHandle>()>;
     struct Queues {
-        std::shared_ptr<execution::SerialQueue> core, utility;
+        std::shared_ptr<execution::WorkerQueue> core, utility;
         execution::OffGuiDelete off_gui_delete;
 
         template <typename T, typename Factory>
@@ -92,7 +92,7 @@ private:
     struct View;
     struct Plan;
     using PlanHandle = std::shared_ptr<const Plan>;
-    execution::SnapshotQuery<PlanHandle>::Post postTo(const std::shared_ptr<execution::SerialQueue>& worker) const;
+    execution::SnapshotQuery<PlanHandle>::Post postTo(const std::shared_ptr<execution::WorkerQueue>& worker) const;
     void publishQuery();
     void acceptPlan(PlanHandle plan);
     bool stagePlan(PlanHandle plan);

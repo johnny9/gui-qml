@@ -7,7 +7,7 @@
 #include <common/args.h>
 #include <init.h>
 #include <univalue.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
 #include <QFile>
@@ -24,7 +24,7 @@
 namespace {
 struct Fixture {
     QTemporaryDir directory;
-    ManualScheduler transport;
+    ManualExecutor transport;
     std::deque<std::function<void()>> gui;
     std::unique_ptr<OnboardingOptionsModel> model;
     Fixture(){model=std::make_unique<OnboardingOptionsModel>(std::vector<std::string>{"bitcoin-qt","-regtest","-datadir="+directory.path().toStdString()},false,transport.executor(),nullptr,[this](auto fn){gui.push_back(std::move(fn));});}

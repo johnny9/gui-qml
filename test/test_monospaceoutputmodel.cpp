@@ -4,7 +4,7 @@
 
 #include <qml/models/monospaceoutputmodel.h>
 #include <qml/executor.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 
 #include <QScopeGuard>
 #include <QSemaphore>
@@ -77,10 +77,10 @@ public:
     QHash<int, QByteArray> roleNames() const override { return {{Qt::UserRole, "content"}}; }
 };
 struct Callbacks {
-    ManualScheduler env;
-    ManualScheduler cleanup_env;
-    std::shared_ptr<execution::SerialQueue> utility{std::make_shared<execution::SerialQueue>(env.executor().makeQueue(execution::Queue::Utility))};
-    std::shared_ptr<execution::SerialQueue> cleanup{std::make_shared<execution::SerialQueue>(cleanup_env.executor().makeQueue(execution::Queue::Utility))};
+    ManualExecutor env;
+    ManualExecutor cleanup_env;
+    std::shared_ptr<execution::WorkerQueue> utility{std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::Queue::Utility))};
+    std::shared_ptr<execution::WorkerQueue> cleanup{std::make_shared<execution::WorkerQueue>(cleanup_env.executor().makeQueue(execution::Queue::Utility))};
     std::unique_ptr<UiServices> ui_services;
     UiServices* services() {
         if (!ui_services) ui_services = std::make_unique<UiServices>(ports());
@@ -107,16 +107,16 @@ private Q_SLOTS:
     {
         execution::Executor executor{execution::Executor::Config{}};
         const auto trace = std::make_shared<AffinityTrace>();
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         execution::Executor cleanup_executor{[&executor, trace](execution::Queue q, execution::UtilityWorker w, std::function<void()> task) {
-            auto proxy = std::make_shared<execution::SerialQueue>(executor.makeQueue(q, w));
+            auto proxy = std::make_shared<execution::WorkerQueue>(executor.makeQueue(q, w));
             return proxy->post([trace, proxy, task = std::move(task)] {
                 if (QThread::currentThread() == trace->gui) ++trace->cleanup_on_gui;
                 task();
                 ++trace->cleanup_effects;
             });
         }};
-        const auto cleanup_queue = std::make_shared<execution::SerialQueue>(cleanup_executor.makeQueue(execution::Queue::Utility));
+        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(cleanup_executor.makeQueue(execution::Queue::Utility));
         AffinitySource source{trace};
         UiServices services{{
             [this, trace](auto callback) {
@@ -450,9 +450,9 @@ private Q_SLOTS:
 
     void projectionAndSearchWaitForWorkerAndPresentation()
     {
-        ManualScheduler worker;
+        ManualExecutor worker;
         Callbacks ports;
-        ports.utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+        ports.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
         Source source; source.lines = {"first line<br>İstanbul SAVINGS", "last .*+?"};
         MonospaceOutputModel model;
         model.setServices(ports.services()); model.setRichText(true); model.setSourceModel(&source);
@@ -496,9 +496,9 @@ private Q_SLOTS:
 
     void retirementWaitsForAcceptedUtilityWorkAfterViewClose()
     {
-        ManualScheduler worker;
+        ManualExecutor worker;
         Callbacks ports;
-        ports.utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+        ports.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
         Source source;
         source.lines = {QStringLiteral("original output")};
         MonospaceOutputModel model;

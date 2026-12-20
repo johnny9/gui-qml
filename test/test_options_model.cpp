@@ -18,7 +18,7 @@
 #include <QTimer>
 #include <qml/executor.h>
 #include <test/mocks/mocknode.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/testexecutor.h>
 #include <chainparams.h>
 #include <qml/core_settings.h>
@@ -84,7 +84,7 @@ bool ApplyOnboardingModelRequest(const OnboardingOptionsModel& model,ArgsManager
 }
 
 struct OnboardingStorageWork {
-    ManualScheduler worker;
+    ManualExecutor worker;
     std::deque<std::function<void()>> posts;
 
     std::function<void()> takePost()

@@ -13,7 +13,7 @@
 #include <memory>
 #include <mutex>
 namespace interfaces { class Node; }
-namespace execution { class SerialQueue; }
+namespace execution { class WorkerQueue; }
 class WalletValidationModel : public QObject
 {
     Q_OBJECT
@@ -26,11 +26,11 @@ class WalletValidationModel : public QObject
     Q_PROPERTY(QString error READ error NOTIFY changed)
 public:
     struct Queues {
-        std::shared_ptr<execution::SerialQueue> core;
-        std::shared_ptr<execution::SerialQueue> outcomes;
+        std::shared_ptr<execution::WorkerQueue> core;
+        std::shared_ptr<execution::WorkerQueue> outcomes;
         // Optional per-request pre-session Core strand factory (defaults to
         // WalletController's shared executor).
-        std::function<std::shared_ptr<execution::SerialQueue>()> make_core{};
+        std::function<std::shared_ptr<execution::WorkerQueue>()> make_core{};
     };
     WalletValidationModel(interfaces::Node& node, guithread::Post post, QObject* parent,
         std::shared_ptr<std::atomic_bool> names_ready, std::shared_ptr<WalletNameList> manager,

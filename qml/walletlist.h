@@ -98,8 +98,8 @@ private:
     void complete(const std::shared_ptr<Attempt>& attempt, std::shared_ptr<const Snapshot> snapshot, bool failed);
     void notify();
     void dispose();
-    execution::SerialQueue m_core;
-    const std::shared_ptr<execution::SerialQueue> m_utility;
+    execution::WorkerQueue m_core;
+    const std::shared_ptr<execution::WorkerQueue> m_utility;
     const std::shared_ptr<execution::OutcomeQueue> m_outcomes;
     std::function<void(std::shared_ptr<Reader>)> m_post_cleanup;
     const Read m_read;

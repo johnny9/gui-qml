@@ -33,7 +33,7 @@ struct Files {
     std::function<backup::WriteResult(const backup::Proposal&, bool, const Producer&)> install;
     std::function<bool()> available;
     std::function<void(const ExportStatus&)> outcome{};
-    std::shared_ptr<execution::SerialQueue> utility{};
+    std::shared_ptr<execution::WorkerQueue> utility{};
     execution::OffGuiDelete off_gui_delete{};
 };
 //! Local CSV destinations, inspected and installed through the staged write policy.

@@ -20,11 +20,11 @@ public:
     // Pure value rendering on the injected Utility queue. Qt owns each response
     // until its finished signal, including cancelled responses.
     using Render = std::function<QImage(const QString&)>;
-    explicit QRImageProvider(std::shared_ptr<execution::SerialQueue> queue, Render render = RenderImage, QObject* engine_lifetime = nullptr);
+    explicit QRImageProvider(std::shared_ptr<execution::WorkerQueue> queue, Render render = RenderImage, QObject* engine_lifetime = nullptr);
     QQuickImageResponse* requestImageResponse(const QString& id, const QSize& requested_size) override;
     static QImage RenderImage(const QString& id);
 private:
-    const std::shared_ptr<execution::SerialQueue> m_queue;
+    const std::shared_ptr<execution::WorkerQueue> m_queue;
     const Render m_render;
     QObject* const m_engine_lifetime;
 };

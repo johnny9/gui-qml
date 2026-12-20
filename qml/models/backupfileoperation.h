@@ -16,7 +16,7 @@
 #include <functional>
 #include <memory>
 
-namespace execution { class SerialQueue; }
+namespace execution { class WorkerQueue; }
 
 namespace backup {
 struct Services {
@@ -36,7 +36,7 @@ struct Services {
     std::function<bool()> available;
     // Releases the request when abandoned before any file effect is accepted.
     std::function<void()> abandon;
-    std::shared_ptr<execution::SerialQueue> utility{};
+    std::shared_ptr<execution::WorkerQueue> utility{};
 };
 struct OperationState;
 

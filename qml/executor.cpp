@@ -265,7 +265,7 @@ struct Workers {
 };
 } // namespace
 
-struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
+struct WorkerQueue::State : std::enable_shared_from_this<WorkerQueue::State> {
     State(Executor::StrandDispatch dispatch, StrandId strand_id, Queue queue_kind, UtilityWorker utility)
         : dispatch(std::move(dispatch)), strand_id(strand_id), queue_kind(queue_kind), utility(utility) {}
 
@@ -444,15 +444,15 @@ struct SerialQueue::State : std::enable_shared_from_this<SerialQueue::State> {
     size_t reservations{0};
 };
 
-SerialQueue::SerialQueue(std::shared_ptr<State> state) : m_state(std::move(state)) {}
-StrandId SerialQueue::id() const { return m_state ? m_state->strand_id : StrandId{}; }
-bool SerialQueue::post(Callback task)
+WorkerQueue::WorkerQueue(std::shared_ptr<State> state) : m_state(std::move(state)) {}
+StrandId WorkerQueue::id() const { return m_state ? m_state->strand_id : StrandId{}; }
+bool WorkerQueue::post(Callback task)
 {
     const auto state = m_state;
     return state && state->post(std::move(task));
 }
 
-bool SerialQueue::reserveSlot()
+bool WorkerQueue::reserveSlot()
 {
     const auto state = m_state;
     if (!state) return false;
@@ -462,7 +462,7 @@ bool SerialQueue::reserveSlot()
     return true;
 }
 
-void SerialQueue::cancelReservation()
+void WorkerQueue::cancelReservation()
 {
     const auto state = m_state;
     std::vector<Callback> ready;
@@ -476,16 +476,16 @@ void SerialQueue::cancelReservation()
     state->notify(std::move(ready));
 }
 
-bool SerialQueue::postReserved(Callback task)
+bool WorkerQueue::postReserved(Callback task)
 {
     return m_state->post(std::move(task), true);
 }
 
-void SerialQueue::close()
+void WorkerQueue::close()
 {
     if (const auto state = m_state) state->close();
 }
-void SerialQueue::whenDrained(Callback done)
+void WorkerQueue::whenDrained(Callback done)
 {
     if (const auto state = m_state) state->whenDrained(std::move(done));
 }
@@ -496,7 +496,7 @@ struct Executor::State {
     std::atomic<uint64_t> next_strand{0};
     std::mutex mutex;
     bool stopped{false};
-    std::vector<std::weak_ptr<SerialQueue::State>> queues;
+    std::vector<std::weak_ptr<WorkerQueue::State>> queues;
 };
 
 Executor::Executor(Config config) : m_state(std::make_unique<State>())
@@ -540,22 +540,22 @@ Executor::Executor(StrandDispatch dispatch) : m_state(std::make_unique<State>())
 
 Executor::~Executor() { stopAndJoin(); }
 
-SerialQueue Executor::makeQueue(Queue queue_kind, UtilityWorker utility)
+WorkerQueue Executor::makeQueue(Queue queue_kind, UtilityWorker utility)
 {
     const StrandId strand_id{m_state->next_strand.fetch_add(1, std::memory_order_relaxed) + 1};
-    auto queue = std::make_shared<SerialQueue::State>(m_state->dispatch, strand_id, queue_kind, utility);
+    auto queue = std::make_shared<WorkerQueue::State>(m_state->dispatch, strand_id, queue_kind, utility);
     std::lock_guard lock{m_state->mutex};
     if (m_state->stopped) queue->close();
     else {
         std::erase_if(m_state->queues, [](const auto& entry) { return entry.expired(); });
         m_state->queues.push_back(queue);
     }
-    return SerialQueue{std::move(queue)};
+    return WorkerQueue{std::move(queue)};
 }
 
 void Executor::stopAndJoin()
 {
-    std::vector<std::weak_ptr<SerialQueue::State>> queues;
+    std::vector<std::weak_ptr<WorkerQueue::State>> queues;
     {
         std::lock_guard lock{m_state->mutex};
         if (m_state->stopped) return;

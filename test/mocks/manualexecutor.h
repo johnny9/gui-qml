@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef BITCOIN_QML_TEST_MOCKS_MANUALSCHEDULER_H
-#define BITCOIN_QML_TEST_MOCKS_MANUALSCHEDULER_H
+#ifndef BITCOIN_QML_TEST_MOCKS_MANUALEXECUTOR_H
+#define BITCOIN_QML_TEST_MOCKS_MANUALEXECUTOR_H
 
 #include <qml/execution.h>
 #include <qml/executor.h>
@@ -18,10 +18,10 @@
 #include <utility>
 
 // Deterministic manual scheduler for unit tests. Supports stepping and
-// draining by typed strand handle (SerialQueue / StrandId) or by physical
+// draining by typed strand handle (WorkerQueue / StrandId) or by physical
 // lane (Queue / UtilityWorker), rejecting the next dispatch, and holding GUI
 // publications independently of worker turns.
-class ManualScheduler
+class ManualExecutor
 {
     struct Entry {
         execution::StrandId strand;
@@ -100,16 +100,16 @@ private:
 
 public:
     // Convenience strands for unit tests that need a single primary + outcome pair.
-    execution::SerialQueue node = m_executor.makeQueue(execution::Queue::Node);
-    execution::SerialQueue core = m_executor.makeQueue(execution::Queue::Core);
-    execution::SerialQueue outcomes = m_executor.makeQueue(execution::Queue::Utility);
+    execution::WorkerQueue node = m_executor.makeQueue(execution::Queue::Node);
+    execution::WorkerQueue core = m_executor.makeQueue(execution::Queue::Core);
+    execution::WorkerQueue outcomes = m_executor.makeQueue(execution::Queue::Utility);
 
-    explicit ManualScheduler(std::function<void(execution::Queue)> before_dispatch = {})
+    explicit ManualExecutor(std::function<void(execution::Queue)> before_dispatch = {})
         : m_before_dispatch(std::move(before_dispatch))
     {
     }
 
-    ~ManualScheduler() { drain(); }
+    ~ManualExecutor() { drain(); }
 
     execution::Executor& executor() { return m_executor; }
     const guithread::Post& post() const { return m_post; }
@@ -132,7 +132,7 @@ public:
         m_reject_strand = strand;
     }
 
-    void rejectNext(const execution::SerialQueue& queue) { rejectNext(queue.id()); }
+    void rejectNext(const execution::WorkerQueue& queue) { rejectNext(queue.id()); }
 
     bool hasWork(execution::StrandId strand) const
     {
@@ -140,7 +140,7 @@ public:
         return std::any_of(m_entries.begin(), m_entries.end(),
                            [&](const Entry& entry) { return entry.strand == strand; });
     }
-    bool hasWork(const execution::SerialQueue& queue) const { return hasWork(queue.id()); }
+    bool hasWork(const execution::WorkerQueue& queue) const { return hasWork(queue.id()); }
 
     bool hasWork(execution::Queue queue_kind,
                  std::optional<execution::UtilityWorker> worker = std::nullopt) const
@@ -161,7 +161,7 @@ public:
         m_entries.erase(found);
         return turn;
     }
-    Turn take(const execution::SerialQueue& queue) { return take(queue.id()); }
+    Turn take(const execution::WorkerQueue& queue) { return take(queue.id()); }
 
     Turn take(execution::Queue queue_kind,
               std::optional<execution::UtilityWorker> worker = std::nullopt)
@@ -183,7 +183,7 @@ public:
         turn();
         return true;
     }
-    bool step(const execution::SerialQueue& queue) { return step(queue.id()); }
+    bool step(const execution::WorkerQueue& queue) { return step(queue.id()); }
 
     bool step(execution::Queue queue_kind,
               std::optional<execution::UtilityWorker> worker = std::nullopt)
@@ -198,7 +198,7 @@ public:
     {
         while (step(strand)) {}
     }
-    void drain(const execution::SerialQueue& queue) { drain(queue.id()); }
+    void drain(const execution::WorkerQueue& queue) { drain(queue.id()); }
 
     void drain()
     {
@@ -285,9 +285,9 @@ public:
     }
 };
 
-inline bool DrainManualNodeTurns(ManualScheduler& env)
+inline bool DrainManualNodeTurns(ManualExecutor& env)
 {
     return env.settle(32);
 }
 
-#endif // BITCOIN_QML_TEST_MOCKS_MANUALSCHEDULER_H
+#endif // BITCOIN_QML_TEST_MOCKS_MANUALEXECUTOR_H

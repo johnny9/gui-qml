@@ -7,7 +7,7 @@
 #include <chainparams.h>
 #include <common/args.h>
 #include <init.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/testexecutor.h>
 #include <qml/guiargs.h>
 #include <qml/models/core_settings_model.h>
@@ -96,7 +96,7 @@ void OnboardingAsyncTests::manualPreparationOwnershipAndSignalOrder_data()
 }
 void OnboardingAsyncTests::manualPreparationOwnershipAndSignalOrder()
 {
-    QFETCH(QString,outcome);ManualScheduler transport;std::deque<std::function<void()>> gui;
+    QFETCH(QString,outcome);ManualExecutor transport;std::deque<std::function<void()>> gui;
     QTemporaryDir directory;QVERIFY(directory.isValid());ArgsManager args;SetupServerArgs(args,false);SetupQmlGuiArgs(args);
     args.ForceSetArg("-regtest","1");args.ForceSetArg("-datadir",directory.path().toStdString());
     OnboardingOptionsModel model{Arguments(directory.path()),false,transport.executor(),nullptr,[&](auto turn){gui.push_back(std::move(turn));}};
@@ -119,7 +119,7 @@ void OnboardingAsyncTests::manualPreparationOwnershipAndSignalOrder()
 }
 void OnboardingAsyncTests::manualSelectionAndDefaultGettersAreOwned()
 {
-    ManualScheduler transport;std::deque<std::function<void()>> gui;
+    ManualExecutor transport;std::deque<std::function<void()>> gui;
     QTemporaryDir first,second;QVERIFY(first.isValid());QVERIFY(second.isValid());
     OnboardingOptionsModel model{Arguments(first.path()),false,transport.executor(),nullptr,[&](auto turn){gui.push_back(std::move(turn));}};
     auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
@@ -627,7 +627,7 @@ void OnboardingAsyncTests::blockedConfigReadKeepsGuiResponsiveAndRejectsStaleSel
 
 void OnboardingAsyncTests::coalescedPreviewAndStorageChecksDeliverLatestSelection()
 {
-    ManualScheduler transport;
+    ManualExecutor transport;
     std::deque<std::function<void()>> gui;
     QTemporaryDir dir_a, dir_b, dir_c;
     QVERIFY(dir_a.isValid() && dir_b.isValid() && dir_c.isValid());

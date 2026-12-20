@@ -120,7 +120,7 @@ private Q_SLOTS:
         auto gate = std::make_shared<Gate>();
         const auto finished = std::make_shared<std::atomic_bool>(false);
         auto executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        auto queue = std::make_unique<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility));
+        auto queue = std::make_unique<execution::WorkerQueue>(executor->makeQueue(execution::Queue::Utility));
         const auto release = qScopeGuard([gate] { gate->release.release(); });
         QVERIFY(queue->post([gate, finished] {
             gate->entered.release();
@@ -229,7 +229,7 @@ private Q_SLOTS:
         using namespace execution;
         auto executor = std::make_shared<Executor>(Executor::Config{});
         auto core = executor->makeQueue(Queue::Core);
-        const auto utility = std::make_shared<SerialQueue>(executor->makeQueue(Queue::Utility));
+        const auto utility = std::make_shared<WorkerQueue>(executor->makeQueue(Queue::Utility));
         auto observer = std::make_unique<QObject>();
         const QPointer<QObject> view{observer.get()};
         const auto post = guithread::QueuedPost();

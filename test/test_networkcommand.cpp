@@ -4,7 +4,7 @@
 #include <qml/networkcommand.h>
 #include <qml/models/networkmodel.h>
 #include <qml/executor.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 
 #include <QCoreApplication>
@@ -36,9 +36,9 @@ Effect Applied(uint64_t id, bool active, uint64_t before, uint64_t after)
     return result;
 }
 struct Fixture {
-    ManualScheduler worker;
-    const std::shared_ptr<execution::SerialQueue> retirement_queue =
-        std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+    ManualExecutor worker;
+    const std::shared_ptr<execution::WorkerQueue> retirement_queue =
+        std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     UiServices ui_services{{{}, retirement_queue, retirement_queue}};
     std::deque<std::function<void()>> gui;
     bool active{true}, throw_write{false}, throw_read{false}, throw_post{false}, advance_generation_on_write{true};
@@ -49,8 +49,8 @@ struct Fixture {
     {
         NetworkModel::Callbacks ports;
         ports.queues = {
-            std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Node)),
-            std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility)),
+            std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Node)),
+            std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility)),
             ui_services.offGuiDelete(),
         };
         ports.post = [this](auto turn) {
@@ -597,13 +597,13 @@ private Q_SLOTS:
         const auto trace = std::make_shared<Trace>();
         auto captured = std::make_shared<Captured>(); captured->trace = trace;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto retirement_queue = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto retirement_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         UiServices ui_services{{{}, retirement_queue, retirement_queue}};
         QSemaphore entered, release;
         NetworkModel::Callbacks ports;
         ports.queues = {
-            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Node)),
-            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)),
+            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node)),
+            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)),
             ui_services.offGuiDelete(),
         };
         const auto native = [trace] { if (QThread::currentThread() == QCoreApplication::instance()->thread()) trace->off_gui = false; };

@@ -4,7 +4,7 @@
 
 #include <qml/executor.h>
 #include <qml/models/walletbalancereader.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 
 #include <QScopeGuard>
@@ -21,9 +21,9 @@ using walletbalance::Result;
 using walletbalance::Status;
 
 struct Fixture {
-    ManualScheduler env;
-    const std::shared_ptr<execution::SerialQueue> core{std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core))};
-    const std::shared_ptr<execution::SerialQueue> utility{std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility))};
+    ManualExecutor env;
+    const std::shared_ptr<execution::WorkerQueue> core{std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Core))};
+    const std::shared_ptr<execution::WorkerQueue> utility{std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Utility))};
     std::shared_ptr<std::atomic_bool> closed{std::make_shared<std::atomic_bool>(false)};
     int reads{0}, wakeups{0};
     Result result{Status::Ready, walletbalance::Snapshot{42, "first observed block"}};
@@ -71,8 +71,8 @@ private Q_SLOTS:
             (queue_kind == Queue::Core ? effects : outcomes).push_back(std::move(task));
             return true;
         }};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
         const auto step = [](auto& pending) {
             if (pending.empty()) return false;
             auto task = std::move(pending.front());
@@ -116,9 +116,9 @@ private Q_SLOTS:
     }
     void idleRetirementMayReenterWithoutHoldingReaderMutex()
     {
-        ManualScheduler env;
-        const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility));
+        ManualExecutor env;
+        const auto core = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Utility));
         int disposed{0};
         std::shared_ptr<walletbalance::Reader> reader;
         reader = std::make_shared<walletbalance::Reader>(core, utility, [] { return Result{}; }, [] {},
@@ -140,8 +140,8 @@ private Q_SLOTS:
             if (queue_kind == Queue::Core) ++rejected;
             return false;
         }};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
         int disposed{0}, reads{0};
         auto reader = std::make_shared<walletbalance::Reader>(core, utility, [&] { ++reads; return Result{}; }, [] {},
             std::make_shared<std::atomic_bool>(false), [&] { ++disposed; });
@@ -153,9 +153,9 @@ private Q_SLOTS:
     }
     void retirementInsideReadWaitsForItsOutcomeRelease()
     {
-        ManualScheduler env;
-        const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility));
+        ManualExecutor env;
+        const auto core = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Utility));
         int disposed{0}, wakes{0};
         std::weak_ptr<walletbalance::Reader> weak;
         auto reader = std::make_shared<walletbalance::Reader>(core, utility, [&] {
@@ -175,9 +175,9 @@ private Q_SLOTS:
     }
     void admittedPacketRetainsRetirementAfterObserverLoss()
     {
-        ManualScheduler env;
-        const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility));
+        ManualExecutor env;
+        const auto core = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Utility));
         int disposed{0};
         auto reader = std::make_shared<walletbalance::Reader>(core, utility, [] { return Result{}; }, [] {},
             std::make_shared<std::atomic_bool>(false), [&] { ++disposed; });
@@ -194,14 +194,14 @@ private Q_SLOTS:
     }
     void retirementOfOneReaderLeavesOtherOpeningUsable()
     {
-        ManualScheduler env;
-        const auto core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility));
+        ManualExecutor env;
+        const auto core = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Utility));
         int retired_a{0}, retired_b{0}, reads_b{0};
         auto a = std::make_shared<walletbalance::Reader>(core, utility, [] { return Result{}; }, [] {},
             std::make_shared<std::atomic_bool>(false), [&] { ++retired_a; });
-        const auto other_core = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Core));
-        const auto other_utility = std::make_shared<execution::SerialQueue>(env.executor().makeQueue(Queue::Utility));
+        const auto other_core = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Core));
+        const auto other_utility = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Utility));
         auto b = std::make_shared<walletbalance::Reader>(other_core, other_utility, [&] {
             ++reads_b;
             return Result{Status::Ready, walletbalance::Snapshot{84, "other opening"}};
@@ -530,8 +530,8 @@ private Q_SLOTS:
         const auto state = std::make_shared<State>();
         execution::Executor executor{execution::Executor::Config{}};
         const auto release_on_exit = qScopeGuard([&] { state->release.release(); });
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
         const auto closed = std::make_shared<std::atomic_bool>(false);
         auto reader = std::make_shared<walletbalance::Reader>(core, utility, [state] {
             const int read = ++state->reads;

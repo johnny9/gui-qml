@@ -5,7 +5,7 @@
 #include <qml/transactionattempt.h>
 #include <qml/executor.h>
 #include <qml/walletprepare.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 
 #include <QSemaphore>
 #include <QThread>
@@ -145,8 +145,8 @@ private Q_SLOTS:
 
     void ownerRunsAdmissionAndOutcomeOnlyOnControlledDomainTurns()
     {
-        ManualScheduler transport;
-        auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        ManualExecutor transport;
+        auto utility = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::Queue::Utility));
         transactionattempt::Store owner{utility};
         const auto opening = NewOpening();
         transactionattempt::StartInput input;
@@ -197,8 +197,8 @@ private Q_SLOTS:
         std::vector<Phase> phases;
         bool candidate_retired{false};
         transactionattempt::AttemptId attempt_id;
-        ManualScheduler worker;
-        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
+        ManualExecutor worker;
+        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility));
         transactionattempt::Store owner{utility};
 
         transactionattempt::StartInput input;
@@ -251,8 +251,8 @@ private Q_SLOTS:
 
     void ownerRejectsHeldResultAfterIntentRevisionAdvances()
     {
-        ManualScheduler transport;
-        auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        ManualExecutor transport;
+        auto utility = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::Queue::Utility));
         transactionattempt::Store owner{utility};
         const auto opening = NewOpening();
         transactionattempt::StartInput input;
@@ -295,8 +295,8 @@ private Q_SLOTS:
     void rejectedRequestCannotReplaceTheOriginalAttemptMetadata()
     {
         QFETCH(bool, ordinary);
-        ManualScheduler transport;
-        auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        ManualExecutor transport;
+        auto utility = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::Queue::Utility));
         transactionattempt::Store owner{utility};
         const auto opening = NewOpening();
         const QString original{64, QLatin1Char{'a'}};
@@ -322,8 +322,8 @@ private Q_SLOTS:
     }
     void replacementOwnerRetainsOriginalAndApprovedCandidateAcrossTransitions()
     {
-        ManualScheduler transport;
-        auto utility = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        ManualExecutor transport;
+        auto utility = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::Queue::Utility));
         transactionattempt::Store owner{utility};
         const auto opening = NewOpening();
         const QString original_txid{QString(64, QLatin1Char{'a'})};
@@ -383,7 +383,7 @@ private Q_SLOTS:
         std::atomic<QThread*> owner_thread{nullptr};
         QSemaphore completed, drained;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         transactionattempt::Store owner{utility};
         transactionattempt::StartInput input;
         input.id = 1;

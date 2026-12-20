@@ -7,7 +7,7 @@
 #include <test/mocks/mockwallet.h>
 #include <test/mocks/walletmodelservices.h>
 #include <test/mocks/manualexecutionenvironment.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/walletsession.h>
 #include <QThread>
 #include <QScopeGuard>
@@ -128,7 +128,7 @@ interfaces::WalletTx WalletTxFor(const std::vector<CTxDestination>& destinations
 }
 
 struct ManualAddressFixture {
-    ManualScheduler worker;
+    ManualExecutor worker;
     std::deque<std::function<void()>> publications;
     const std::shared_ptr<TestAddressWallet> wallet{std::make_shared<TestAddressWallet>()};
     const std::shared_ptr<std::atomic_bool> shutdown_gate{std::make_shared<std::atomic_bool>(false)};
@@ -487,7 +487,7 @@ void AddressListModelTests::localeFormattingUsesTheWalletDisplayConvention()
 
 void AddressListModelTests::manualProjectionBudgetsAndPersistentIdentity()
 {
-    ManualScheduler worker, gui;
+    ManualExecutor worker, gui;
     auto wallet = std::make_shared<TestAddressWallet>();
     for (uint8_t seed = 1; seed <= 96; ++seed) wallet->m_addresses.emplace_back(TestDestination(seed), true, wallet::AddressPurpose::RECEIVE, "label");
     auto opening = MakeWalletSession(worker.executor(), [] {});
@@ -554,7 +554,7 @@ void AddressListModelTests::manualStaleFailureAndQuietClose_data()
 void AddressListModelTests::manualStaleFailureAndQuietClose()
 {
     QFETCH(int, scenario);
-    ManualScheduler worker, gui;
+    ManualExecutor worker, gui;
     auto wallet = std::make_shared<TestAddressWallet>();
     for (uint8_t seed = 1; seed <= 96; ++seed) wallet->m_addresses.emplace_back(TestDestination(seed), true, wallet::AddressPurpose::RECEIVE, "label");
     auto opening = MakeWalletSession(worker.executor(), [] {});

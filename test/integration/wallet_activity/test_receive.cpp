@@ -51,9 +51,9 @@ class ReceiveIntegrationTests : public QObject
 
     static std::shared_ptr<walletopening::Session> makeOpening(execution::Executor& executor)
     {
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
-        const auto cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         auto stop = [core, utility](auto done) {
             core->close();
             core->whenDrained([utility, done = std::move(done)] {

@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/executor.h>
 #include <qml/desktoprequesttransport.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 
 #include <QDir>
@@ -29,7 +29,7 @@ using namespace desktoprequest::transport;
 using namespace std::chrono_literals;
 std::shared_ptr<desktoprequest::Service> NewService(execution::Executor& executor, desktoprequest::Service::Notify notify = {})
 {
-    return desktoprequest::Service::Create({}, std::move(notify), std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)));
+    return desktoprequest::Service::Create({}, std::move(notify), std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)));
 }
 Input Request(int id, Origin origin = Origin::Arguments)
 {
@@ -102,7 +102,7 @@ private Q_SLOTS:
 #endif
     void admissionFenceDoesNotDrainAndRetainedFacadeReleasesScope()
     {
-        ManualScheduler commands;
+        ManualExecutor commands;
         auto owner = NewService(commands.executor());
         auto service = transport::Service::Create(owner); QVERIFY(service);
         QVERIFY(commands.quiescent());
@@ -247,7 +247,7 @@ private Q_SLOTS:
     }
     void lostAcknowledgmentQueriesOriginalReceiptWithoutReadmission()
     {
-        ManualScheduler original;
+        ManualExecutor original;
         execution::Executor secondary_executor{execution::Executor::Config{}};
         auto primary_owner = NewService(original.executor());
         auto secondary_owner = NewService(secondary_executor);
@@ -281,7 +281,7 @@ private Q_SLOTS:
     }
     void lateOwnerReplyDoesNotHoldPhysicalNativeRetirement()
     {
-        ManualScheduler original;
+        ManualExecutor original;
         execution::Executor secondary_executor{execution::Executor::Config{}};
         auto primary_owner = NewService(original.executor());
         auto secondary_owner = NewService(secondary_executor);
@@ -301,7 +301,7 @@ private Q_SLOTS:
     }
     void backwardClockDoesNotAuthorizeReplayOrLateAcknowledgment()
     {
-        ManualScheduler original;
+        ManualExecutor original;
         execution::Executor secondary_executor{execution::Executor::Config{}};
         size_t owner_turns{0};
         auto primary_owner = NewService(original.executor(), [&](auto) { ++owner_turns; });
@@ -325,7 +325,7 @@ private Q_SLOTS:
     }
     void invalidDeadlineConfigurationDoesNotReserveResources()
     {
-        ManualScheduler commands;
+        ManualExecutor commands;
         auto owner = NewService(commands.executor());
         Limits limits; limits.acknowledge = 31s;
         QVERIFY(!transport::Service::Create(owner, limits));
@@ -398,7 +398,7 @@ private Q_SLOTS:
     }
     void unknownProbeTransferRetainsOriginalKeysAndCannotReplay()
     {
-        ManualScheduler original;
+        ManualExecutor original;
         execution::Executor secondary_executor{execution::Executor::Config{}};
         auto primary_owner = NewService(original.executor()), secondary_owner = NewService(secondary_executor);
         auto primary = transport::Service::Create(primary_owner), secondary = transport::Service::Create(secondary_owner);
@@ -414,7 +414,7 @@ private Q_SLOTS:
     }
     void stopBeforeProbeNativeTurnRetiresWithoutLookupOrPrimary()
     {
-        ManualScheduler commands; auto owner = NewService(commands.executor()); auto service = transport::Service::Create(owner); QVERIFY(service);
+        ManualExecutor commands; auto owner = NewService(commands.executor()); auto service = transport::Service::Create(owner); QVERIFY(service);
         QSemaphore entered, release;
         auto unblock = qScopeGuard([&] { release.release(); });
         QVERIFY(service->post([&] { entered.release(); release.acquire(); }));
@@ -442,7 +442,7 @@ private Q_SLOTS:
                 cleanup->release.acquire();
             }
         };
-        ManualScheduler commands;
+        ManualExecutor commands;
         auto owner = NewService(commands.executor());
         auto service = transport::Service::Create(owner);
         QVERIFY(service);

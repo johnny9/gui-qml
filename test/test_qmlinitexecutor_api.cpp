@@ -91,9 +91,9 @@ class QmlInitExecutorApiTests : public QObject
     Q_OBJECT
     execution::Executor m_executor{execution::Executor::Config{}};
 
-    std::shared_ptr<execution::SerialQueue> makePriorityQueue()
+    std::shared_ptr<execution::WorkerQueue> makePriorityQueue()
     {
-        return std::make_shared<execution::SerialQueue>(m_executor.makeQueue(execution::Queue::Priority));
+        return std::make_shared<execution::WorkerQueue>(m_executor.makeQueue(execution::Queue::Priority));
     }
 
 private Q_SLOTS:
@@ -647,7 +647,7 @@ void QmlInitExecutorApiTests::interruptionBypassesBlockedInitialization()
     };
     node.app_shutdown_fn = [] {};
     execution::Executor workers{execution::Executor::Config{}};
-    const auto priority = std::make_shared<execution::SerialQueue>(workers.makeQueue(execution::Queue::Priority));
+    const auto priority = std::make_shared<execution::WorkerQueue>(workers.makeQueue(execution::Queue::Priority));
     QVERIFY(priority->post([&] { priority_thread = QThread::currentThread(); }));
     QTRY_VERIFY_WITH_TIMEOUT(priority_thread.load(), SIGNAL_TIMEOUT);
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });

@@ -4,7 +4,7 @@
 
 #include <qml/models/signverifymessagemodel.h>
 #include <qml/executor.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/walletsession.h>
 #include <test/mocks/mockwallet.h>
 #include <test/qt_test_registry.h>
@@ -42,7 +42,7 @@ struct MessageWallet : StubWallet {
     }
 };
 struct Fixture {
-    ManualScheduler commands;
+    ManualExecutor commands;
     std::shared_ptr<MessageWallet> wallet{std::make_shared<MessageWallet>()};
     std::shared_ptr<walletopening::Session> opening;
     std::deque<std::function<void()>> publications;
@@ -328,7 +328,7 @@ private Q_SLOTS:
                 turn();
             }
         };
-        auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        auto outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         const auto cleanup = qScopeGuard([&] {
             outcomes->close();
             drain(utility);
@@ -477,9 +477,9 @@ private Q_SLOTS:
         };
         using execution::Queue;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-        const auto outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
-        const auto cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+        const auto outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
+        const auto cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
         auto wallet = std::make_shared<Wallet>(); wallet->encrypted = true; wallet->long_secret_chars = 40'000;
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},

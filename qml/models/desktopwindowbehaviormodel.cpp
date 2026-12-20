@@ -12,7 +12,7 @@
 #include <array>
 
 DesktopWindowBehaviorModel::DesktopWindowBehaviorModel(bool desktop_platform, guithread::Post post, Store store, QObject* parent,
-                                                       std::shared_ptr<execution::SerialQueue> utility)
+                                                       std::shared_ptr<execution::WorkerQueue> utility)
     : QObject(parent), m_post(post ? std::move(post) : guithread::QueuedPost()), m_store(std::move(store)),
       m_utility(std::move(utility)), m_desktop_platform(desktop_platform)
 {

@@ -205,11 +205,11 @@ private:
 public:
     struct Services {
         std::function<void(std::function<void()>)> shutdown;
-        std::shared_ptr<execution::SerialQueue> cleanup{};
-        std::shared_ptr<execution::SerialQueue> core{};
-        std::shared_ptr<execution::SerialQueue> outcomes{};
-        std::shared_ptr<execution::SerialQueue> native_cleanup{};
-        std::shared_ptr<execution::SerialQueue> io{};
+        std::shared_ptr<execution::WorkerQueue> cleanup{};
+        std::shared_ptr<execution::WorkerQueue> core{};
+        std::shared_ptr<execution::WorkerQueue> outcomes{};
+        std::shared_ptr<execution::WorkerQueue> native_cleanup{};
+        std::shared_ptr<execution::WorkerQueue> io{};
     };
     struct SharedWallet {
         walletopening::Source wallet;
@@ -337,7 +337,7 @@ public:
     Q_INVOKABLE void discardCurrentTransaction();
     PsbtQmlModel* importedPsbt() const { return m_imported_psbt_model; }
     interfaces::Node* node() const { return m_node; }
-    std::shared_ptr<execution::SerialQueue> coreQueue() const { return m_services.core; }
+    std::shared_ptr<execution::WorkerQueue> coreQueue() const { return m_services.core; }
     void whenNativeDrained(QObject& receiver, std::function<void()> done);
     // False once the wallet is unloading or closing. Set from the unload
     // notification's own thread, before the GUI hears about it.

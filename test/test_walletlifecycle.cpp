@@ -5,7 +5,7 @@
 #include <qml/walletlifecycle.h>
 #include <qml/walletopening.h>
 #include <qml/walletloading.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mockwallet.h>
 #include <test/mocks/walletsession.h>
 #include <test/qt_test_registry.h>
@@ -203,7 +203,7 @@ struct Fixture {
     bool capture_failure{false}, registration_missing{false}, invalid_snapshot{false};
 };
 
-// The generator chooses only a posted worker dispatch. Each SerialQueue
+// The generator chooses only a posted worker dispatch. Each WorkerQueue
 // controls its own work. Replay checks the original dispatch and its lane.
 struct ScheduleRun {
     QJsonArray script;
@@ -695,7 +695,7 @@ private Q_SLOTS:
     void missingPortsAreRejected()
     {
         QFETCH(int, missing);
-        ManualScheduler env;
+        ManualExecutor env;
         auto* executor = &env.executor();
         walletlifecycle::LoadSubscription::Register registration = [](auto) { return interfaces::MakeCleanupHandler([] {}); };
         walletlifecycle::LoadSubscription::Capture capture = [] { return std::vector<std::unique_ptr<interfaces::Wallet>>{}; };
@@ -956,7 +956,7 @@ private Q_SLOTS:
 
     void stoppingQueuedScanReleasesTheNotificationWhileCoreIsBlocked()
     {
-        ManualScheduler scheduler;
+        ManualExecutor scheduler;
         const auto probe = std::make_shared<PhysicalProbe>();
         std::atomic_bool metadata_read{false};
         auto owner = std::make_shared<walletlifecycle::LoadSubscription>(&scheduler.executor(),

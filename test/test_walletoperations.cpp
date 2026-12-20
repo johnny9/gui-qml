@@ -14,7 +14,7 @@
 #include <qml/models/walletsenddraft.h>
 #include <qml/models/walletsendoperation.h>
 #include <qml/walletsend.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/manualwalletdrain.h>
 #include <test/mocks/mockwallet.h>
 #include <test/mocks/psbtfeefixture.h>
@@ -116,13 +116,13 @@ void SetupValidRecipient(WalletModel& model)
     model.setCustomFeeRate(QStringLiteral("5"));
 }
 
-void Pump(ManualScheduler& environment)
+void Pump(ManualExecutor& environment)
 {
     environment.drain();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
 }
 
-void PrepareReview(WalletModel& model, ManualScheduler& environment)
+void PrepareReview(WalletModel& model, ManualExecutor& environment)
 {
     SetupValidRecipient(model);
     QVERIFY(QTest::qWaitFor([&] {
@@ -244,7 +244,7 @@ private Q_SLOTS:
 
     void walletSendOperationHandlesMissingReviewAndUnavailableWallet()
     {
-        ManualScheduler environment;
+        ManualExecutor environment;
         auto wallet = std::make_shared<OperationTestWallet>();
         WalletModel model{WalletWithQueues(wallet, environment.executor()), nullptr,
             FeeReadServices{}, psbtfee::Services{}, backup::Services{}};
@@ -270,7 +270,7 @@ private Q_SLOTS:
 
     void walletPsbtOperationHandlesCancelStaleAndErrorStates()
     {
-        ManualScheduler environment;
+        ManualExecutor environment;
         auto wallet = std::make_shared<OperationTestWallet>();
         WalletModel model{WalletWithQueues(wallet, environment.executor()), nullptr,
             FeeReadServices{}, psbtfee::Services{}, backup::Services{}};
@@ -344,7 +344,7 @@ private Q_SLOTS:
 
     void walletSendDraftAndPreparationOperationHandleCancelResetAndErrors()
     {
-        ManualScheduler environment;
+        ManualExecutor environment;
         auto wallet = std::make_shared<OperationTestWallet>();
         WalletModel model{WalletWithQueues(wallet, environment.executor()), nullptr,
             FeeReadServices{}, psbtfee::Services{}, backup::Services{}};

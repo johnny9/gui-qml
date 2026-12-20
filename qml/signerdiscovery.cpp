@@ -34,7 +34,7 @@ Result Discover(const Callbacks& callbacks)
     catch (...) { return Failure(Error::Backend, Text("The signer check failed with an unknown error."), config); }
 }
 Reader::Drain::~Drain() { if (notify) notify(); }
-Reader::Reader(std::shared_ptr<execution::SerialQueue> worker,
+Reader::Reader(std::shared_ptr<execution::WorkerQueue> worker,
                std::shared_ptr<execution::OutcomeQueue> outcomes,
                std::function<Result()> read, std::function<void()> notify,
                std::function<void()> drained)

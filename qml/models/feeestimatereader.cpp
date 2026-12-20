@@ -27,7 +27,7 @@ Reader::Reader(Post core, Post outcomes, Read read, std::function<void()> notify
 {
 }
 
-Reader::Reader(std::shared_ptr<execution::SerialQueue> core, std::shared_ptr<execution::SerialQueue> outcomes,
+Reader::Reader(std::shared_ptr<execution::WorkerQueue> core, std::shared_ptr<execution::WorkerQueue> outcomes,
                Read read, std::function<void()> notify, std::function<void()> drained)
     : Reader([core, delivery = std::make_shared<execution::OutcomeQueue>(outcomes)](std::shared_ptr<execution::Task> task) {
           return delivery->post(*core, std::move(task));

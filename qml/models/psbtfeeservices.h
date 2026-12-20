@@ -14,7 +14,7 @@
 #include <functional>
 #include <memory>
 
-namespace execution { class SerialQueue; }
+namespace execution { class WorkerQueue; }
 namespace interfaces { class Node; }
 namespace psbtwork { struct Snapshot; }
 namespace walletopening { class Session; }
@@ -24,7 +24,7 @@ struct Services {
     Lookup lookup;
     std::function<void(std::function<void()>)> post;
     psbtpolicy::Read policy{};
-    std::shared_ptr<execution::SerialQueue> core{}, utility{};
+    std::shared_ptr<execution::WorkerQueue> core{}, utility{};
     execution::OffGuiDelete off_gui_delete{};
     psbtpolicy::Read wallet_policy{};
 };

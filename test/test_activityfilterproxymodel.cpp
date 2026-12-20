@@ -12,7 +12,7 @@
 #include <set>
 #include <qml/guithread.h>
 #include <qml/offguideleter.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mockwallet.h>
 #include <test/mocks/walletsession.h>
 #include <test/mocks/inputwork.h>
@@ -82,7 +82,7 @@ public:
             throw std::logic_error{"Activity fixture wallet could not start"};
         }
     }
-    explicit TestActivityModel(ManualScheduler& worker)
+    explicit TestActivityModel(ManualExecutor& worker)
         : m_owns_opening(true), m_opening(MakeWalletSession(worker.executor(), [] {})), m_worker(&worker)
     {
         if (!m_opening->start(std::make_shared<StubWallet>())) {
@@ -115,8 +115,8 @@ public:
         return files;
     }
     InputWork export_work;
-    const std::shared_ptr<execution::SerialQueue> export_queue =
-        std::make_shared<execution::SerialQueue>(export_work.worker.executor().makeQueue(execution::Queue::Utility));
+    const std::shared_ptr<execution::WorkerQueue> export_queue =
+        std::make_shared<execution::WorkerQueue>(export_work.worker.executor().makeQueue(execution::Queue::Utility));
     void controlFiles(activityexport::Files files) { m_files = std::move(files); }
     void controlRawTransaction(std::function<QString(const QString&)> read) { m_raw = std::move(read); }
     int activityRowForId(const QString& id) const override {
@@ -265,7 +265,7 @@ private:
     }
     bool m_owns_opening{false};
     std::shared_ptr<walletopening::Session> m_opening;
-    ManualScheduler* m_worker{nullptr};
+    ManualExecutor* m_worker{nullptr};
     std::shared_ptr<const activityview::Hold> m_snapshot;
     QList<ActivityRow> m_rows;
     quint64 m_revision{0};
@@ -436,7 +436,7 @@ void ActivityFilterProxyModelTests::incrementalSourceChangeVisitsOnlyExactChange
 }
 void ActivityFilterProxyModelTests::staleDeltaBaseFallsBackWithoutLosingOriginalRows()
 {
-    ManualScheduler env;
+    ManualExecutor env;
     TestActivityModel source{env}; source.setRows({MakeRow("Alpha", Transaction::RecvWithAddress, 10, "a"), MakeRow("Beta", Transaction::RecvWithAddress, 20, "b")});
     ActivityFilterProxyModel::Services services; services.automaticDateRefresh = false; services.post = env.post();
     ActivityFilterProxyModel proxy{services}; proxy.setSourceModel(&source); QCoreApplication::processEvents(); env.drain(); env.publishAll(); QCoreApplication::processEvents(); QVERIFY(!proxy.busy());
@@ -449,7 +449,7 @@ void ActivityFilterProxyModelTests::staleDeltaBaseFallsBackWithoutLosingOriginal
 void ActivityFilterProxyModelTests::relativeDateRefreshUsesManualClockAndRejectsYesterdayBeforePublish()
 {
     const QTimeZone zone{QByteArrayLiteral("UTC")}; QDate today{2026, 1, 1};
-    ManualScheduler env;
+    ManualExecutor env;
     TestActivityModel source{env}; source.setRows({MakeRow("Yesterday", Transaction::RecvWithAddress, QDateTime(today, QTime{12, 0}, zone).toSecsSinceEpoch(), "a"), MakeRow("Successor", Transaction::RecvWithAddress, QDateTime(today.addDays(1), QTime{12, 0}, zone).toSecsSinceEpoch(), "b")});
     int writes{0}; ActivityFilterProxyModel::Services services; services.write = [&](const auto& request) { ++writes; return ActivityFilterProxyModel::CsvResult{true, request.path, {}}; }; services.automaticDateRefresh = false; services.today = [&] { return today; }; services.timezone = [zone] { return QTimeZone{zone}; }; services.post = env.post();
     ActivityFilterProxyModel proxy{services}; proxy.setSourceModel(&source); proxy.setDateFilter(ActivityFilterProxyModel::Today); QCoreApplication::processEvents(); env.drain();
@@ -522,7 +522,7 @@ void ActivityFilterProxyModelTests::clearDateLeavesSearchTypesAndAmountsUntouche
 
 void ActivityFilterProxyModelTests::terminalExportReceiptSurvivesReentrantObserverDeletionAndSuccessorAdmission()
 {
-    ManualScheduler env; int effects{0}, outcomes{0}; TestActivityModel source{env};
+    ManualExecutor env; int effects{0}, outcomes{0}; TestActivityModel source{env};
     source.setRows({MakeRow("Original", Transaction::RecvWithAddress, 1, "original")});
     activityexport::Files files;
     files.inspect = [](const QString& path) { return backup::Proposal{path.toStdString(), {}, false, false, backup::Error::None}; };
@@ -552,7 +552,7 @@ void ActivityFilterProxyModelTests::terminalExportReceiptSurvivesReentrantObserv
 
 void ActivityFilterProxyModelTests::csvConstructorReservationCanRetireItsOriginalProxy()
 {
-    ManualScheduler env;
+    ManualExecutor env;
     TestActivityModel source{env}; source.setRows({MakeRow("Original", Transaction::RecvWithAddress, 1, "original")});
     int effects{0}; activityexport::Files files;
     files.inspect = [&](const QString& path) { ++effects; return backup::Proposal{path.toStdString(), {}, false, false, backup::Error::None}; };
@@ -572,7 +572,7 @@ void ActivityFilterProxyModelTests::csvConstructorReservationCanRetireItsOrigina
 
 void ActivityFilterProxyModelTests::csvOwnershipRefusalPublishesItsOriginalFailure()
 {
-    ManualScheduler env;
+    ManualExecutor env;
     TestActivityModel source{env}; source.setRows({MakeRow("Original", Transaction::RecvWithAddress, 1, "original")});
     int effects{0}; activityexport::Files files;
     files.inspect = [&](const QString& path) { ++effects; return backup::Proposal{path.toStdString(), {}, false, false, backup::Error::None}; };
@@ -595,10 +595,10 @@ void ActivityFilterProxyModelTests::csvOwnershipRefusalPublishesItsOriginalFailu
 void ActivityFilterProxyModelTests::chooserCaptureKeepsTheOriginalSnapshotAndUnitAcrossLiveChanges()
 {
     using execution::Queue;
-    ManualScheduler gui;
-    ManualScheduler worker;
-    const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Core));
-    const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
+    ManualExecutor gui;
+    ManualExecutor worker;
+    const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Core));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility));
     auto opening = std::make_shared<walletopening::Session>(
         std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
         std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -685,7 +685,7 @@ void ActivityFilterProxyModelTests::chooserCaptureKeepsTheOriginalSnapshotAndUni
 }
 void ActivityFilterProxyModelTests::oldChooserCompletionCannotRetargetANewSourceOrCancelItsSuccessor()
 {
-    ManualScheduler env; TestActivityModel first{env}, second{env}; first.setRows({MakeRow("A", Transaction::RecvWithAddress, 1, "a")}); second.setRows({MakeRow("B", Transaction::RecvWithAddress, 2, "b")});
+    ManualExecutor env; TestActivityModel first{env}, second{env}; first.setRows({MakeRow("A", Transaction::RecvWithAddress, 1, "a")}); second.setRows({MakeRow("B", Transaction::RecvWithAddress, 2, "b")});
     int effects{0}; QString label; ActivityFilterProxyModel::Services services; services.post = env.post(); services.automaticDateRefresh = false;
     services.write = [&](const auto& request) { ++effects; label = request.snapshot->snapshot->rows.begin()->second->value(TransactionActivityModel::LabelRole).toString(); return ActivityFilterProxyModel::CsvResult{true, request.path, {}}; };
     ActivityFilterProxyModel proxy{services}; proxy.setSourceModel(&first); QCoreApplication::processEvents(); second.export_work.worker.drain(); env.drain(); env.publishAll(); QCoreApplication::processEvents();
@@ -698,7 +698,7 @@ void ActivityFilterProxyModelTests::oldChooserCompletionCannotRetargetANewSource
 }
 void ActivityFilterProxyModelTests::chooserCaptureDoesNotKeepActionAdmissionOpenAfterRootClosure()
 {
-    ManualScheduler env; TestActivityModel source{env}; source.setRows({MakeRow("Original", Transaction::RecvWithAddress, 1, "old")}); int effects{0};
+    ManualExecutor env; TestActivityModel source{env}; source.setRows({MakeRow("Original", Transaction::RecvWithAddress, 1, "old")}); int effects{0};
     ActivityFilterProxyModel::Services services; services.post = env.post(); services.automaticDateRefresh = false;
     services.write = [&](const auto& request) { ++effects; return ActivityFilterProxyModel::CsvResult{true, request.path, {}}; };
     ActivityFilterProxyModel proxy{services}; proxy.setSourceModel(&source); QCoreApplication::processEvents(); source.export_work.worker.drain(); env.drain(); env.publishAll(); QCoreApplication::processEvents();
@@ -721,7 +721,7 @@ void ActivityFilterProxyModelTests::cancellingAnOldChooserCannotOverwriteAReentr
 
 void ActivityFilterProxyModelTests::heldPatchRetirementKeepsOwnerCleanupReservedAfterObserverLoss()
 {
-    ManualScheduler env;
+    ManualExecutor env;
     TestActivityModel source{env};
     source.setRows({MakeRow("Original", Transaction::RecvWithAddress, 1, "original")});
 
@@ -788,7 +788,7 @@ void ActivityFilterProxyModelTests::reentrantSourceSwitchPreservesModelTransacti
 
 void ActivityFilterProxyModelTests::manualPublicationAndStaleFilterDecisions()
 {
-    ManualScheduler env;
+    ManualExecutor env;
     TestActivityModel source{env}; source.setRows({MakeRow("Alpha", Transaction::RecvWithAddress, 10, "a"), MakeRow("Beta", Transaction::SendToAddress, 20, "b")});
 
     ActivityFilterProxyModel::Services services; services.post = env.post();
@@ -809,7 +809,7 @@ void ActivityFilterProxyModelTests::manualPublicationAndStaleFilterDecisions()
 }
 void ActivityFilterProxyModelTests::exportWritesItsCapturedRowsAndEndsWithItsProxy()
 {
-    ManualScheduler env;
+    ManualExecutor env;
     TestActivityModel source{env}; source.setRows({MakeRow("Original", Transaction::RecvWithAddress, 10, "original")});
 
     int writes{0}; QString exported_label;
@@ -1672,7 +1672,7 @@ void ActivityFilterProxyModelTests::availableMaximumUsesUnfilteredTransactionsAn
 
 void ActivityFilterProxyModelTests::disjointFilterSwitchInterleavesTopRowsWithoutDrainingToZero()
 {
-    ManualScheduler env;
+    ManualExecutor env;
     QList<ActivityRow> rows;
     // 40 newer received rows + 40 older sent rows: switching from Received to
     // Sent crosses multiple 16-row GUI patch turns with completely disjoint keys.

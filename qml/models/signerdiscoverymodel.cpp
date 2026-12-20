@@ -22,12 +22,12 @@ SignerDiscoveryModel::SignerDiscoveryModel(Services services, QObject* parent)
     if (!m_services.executor) throw std::invalid_argument{"Signer discovery requires an executor"};
     auto& executor = *m_services.executor;
     m_outcomes = std::make_shared<execution::OutcomeQueue>(
-        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)));
-    auto discovery_queue = std::make_shared<execution::SerialQueue>(
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)));
+    auto discovery_queue = std::make_shared<execution::WorkerQueue>(
         executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Signer));
     // Share Queue::Priority with SettingsModel so settings.json reads/writes
     // serialize on one worker thread.
-    m_configuration_queue = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Priority));
+    m_configuration_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Priority));
     if (!m_services.discovery_post) m_services.discovery_post = [bridge = m_bridge](auto work) { QMetaObject::invokeMethod(bridge.get(), std::move(work), Qt::QueuedConnection); };
     if (!m_services.configuration_post) m_services.configuration_post = m_services.discovery_post;
     m_services.discovery_post = guithread::ReliablePost(std::move(m_services.discovery_post));

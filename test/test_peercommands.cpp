@@ -5,7 +5,7 @@
 #include <qml/models/peercommandmodel.h>
 #include <qml/models/peerlistmodel.h>
 #include <qml/models/peerselectionmodel.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/nativelistqueues.h>
 #include <test/mocks/mocknode.h>
 #include <test/qt_test_registry.h>
@@ -28,7 +28,7 @@ CNodeStats Peer(NodeId id, const std::string& address)
     return value;
 }
 struct Fixture {
-    ManualScheduler execution;
+    ManualExecutor execution;
     std::deque<std::function<void()>> gui;
     interfaces::Node::NodesStats peers;
     banmap_t bans;
@@ -270,7 +270,7 @@ private Q_SLOTS:
     {
         Fixture f; QVERIFY(f.settle()); auto* detail = f.details(7); QVERIFY(detail);
         peercommands::Request request{QStringLiteral("original-owned-effect"),1,detail->commandTarget(),peercommands::Kind::Disconnect,0,true};
-        ManualScheduler worker;
+        ManualExecutor worker;
         f.execution.core.close();
         std::weak_ptr<peercommands::Store> retained;
         std::vector<peercommands::Result> results;
@@ -302,9 +302,9 @@ private Q_SLOTS:
     {
         MockNode node;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Node));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
-        const auto cleanup_queue = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         UiServices values{{{}, utility, cleanup_queue}};
         std::atomic<bool> off_gui{true};
         std::atomic<int> mutations{0};

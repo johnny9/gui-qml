@@ -29,7 +29,7 @@
 #include <qml/onboarding_storage.h>
 #include <QCryptographicHash>
 #include <test/mocks/manualexecutionenvironment.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/receiveqmlfixture.h>
 #include <qml/models/sendimportcontroller.h>
 #include <qml/models/preparationoperation.h>
@@ -631,8 +631,8 @@ private:
         [bridge = m_label_bridge](execution::Queue, execution::UtilityWorker, auto turn) {
             return QMetaObject::invokeMethod(bridge.get(), std::move(turn), Qt::QueuedConnection);
         })};
-    const std::shared_ptr<execution::SerialQueue> m_label_queue{
-        std::make_shared<execution::SerialQueue>(m_label_executor->makeQueue(execution::Queue::Utility))};
+    const std::shared_ptr<execution::WorkerQueue> m_label_queue{
+        std::make_shared<execution::WorkerQueue>(m_label_executor->makeQueue(execution::Queue::Utility))};
     const std::shared_ptr<execution::OffGuiDeleter> m_label_values{
         std::make_shared<execution::OffGuiDeleter>(m_label_queue)};
     const std::shared_ptr<QMap<QString, QString>> m_notes{std::make_shared<QMap<QString, QString>>()};
@@ -4158,7 +4158,7 @@ Q_SIGNALS:
     void provisioningChanged();
 private:
     const std::shared_ptr<SignerPresentationFacts> m_signer_facts{std::make_shared<SignerPresentationFacts>()};
-    ManualScheduler m_signer_worker;
+    ManualExecutor m_signer_worker;
     SignerDiscoveryModel* m_signers{nullptr};
     std::function<void()> m_held_signer;
 
@@ -7753,10 +7753,10 @@ public Q_SLOTS:
         m_executor = std::make_unique<execution::Executor>(execution::Executor::Config{});
         qmlRegisterUncreatableType<FeeSelectionModel>("org.bitcoincore.qt", 1, 0, "FeeSelectionModel", "Owned fee policy");
         qmlRegisterUncreatableType<FeeRateEntry>("org.bitcoincore.qt", 1, 0, "FeeRateEntry", "Owned fee input");
-        const auto cleanup_queue = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility));
+        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::Queue::Utility));
         m_ui_services = std::make_unique<UiServices>(UiServices::Callbacks{
             [this](std::function<void()> work) { QMetaObject::invokeMethod(this, std::move(work), Qt::QueuedConnection); },
-            std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility)),
+            std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::Queue::Utility)),
             cleanup_queue});
         MockUiServices() = m_ui_services.get();
         qmlRegisterType<MonospaceOutputModel>("org.bitcoincore.qt", 1, 0, "MonospaceOutputModel");
@@ -7881,7 +7881,7 @@ public Q_SLOTS:
         while(!preferences->ready()&&preferences->error().isEmpty())preferences_loop.exec();
         engine->rootContext()->setContextProperty(QStringLiteral("testSetup"), this);
         engine->addImageProvider(QStringLiteral("images"), new TestIconProvider);
-        auto queue = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility));
+        auto queue = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::Queue::Utility));
         engine->addImageProvider(QStringLiteral("qr"), new QRImageProvider{std::move(queue), QRImageProvider::RenderImage, engine});
         engine->addImportPath(QStringLiteral(BITCOINQML_QML_TEST_MOCKS_DIR));
         static MockAppMode app_mode;
@@ -8104,7 +8104,7 @@ public Q_SLOTS:
 private:
     struct ControlledPreferences {
         std::deque<std::function<void()>> gui;
-        ManualScheduler transport;
+        ManualExecutor transport;
         QTemporaryDir directory;
         QPointer<QQmlEngine> engine;
         QPointer<UiPreferencesStore> original, store;

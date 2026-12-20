@@ -32,7 +32,7 @@
 #include <test/mocks/manualexecutionenvironment.h>
 #include <test/mocks/manualwalletdrain.h>
 #include <qml/executor.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/testexecutor.h>
 #include <deque>
 #include <util/string.h>
@@ -79,15 +79,15 @@ struct DrainingControllerOwner {
         auto& executor = owned.executor;
         services.executor = &executor;
         services.post = guithread::QueuedPost();
-        const auto cleanup_queue = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         services.make_wallet_services = [&executor, cleanup_queue](bool) {
             WalletModel::Services wallet;
-            wallet.core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
-            wallet.outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+            wallet.core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Core));
+            wallet.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
             wallet.cleanup = cleanup_queue;
-            wallet.native_cleanup = std::make_shared<execution::SerialQueue>(
+            wallet.native_cleanup = std::make_shared<execution::WorkerQueue>(
                 executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
-            wallet.io = std::make_shared<execution::SerialQueue>(
+            wallet.io = std::make_shared<execution::WorkerQueue>(
                 executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
             return wallet;
         };
@@ -136,7 +136,7 @@ bool PumpRetirementTurns(std::deque<std::function<void()>>& turns, const std::fu
 }
 void DrainControlledController(std::unique_ptr<WalletController>& controller,
                                std::deque<std::function<void()>>& turns,
-                               const std::weak_ptr<execution::SerialQueue>& original)
+                               const std::weak_ptr<execution::WorkerQueue>& original)
 {
     if (controller) controller->beginShutdown();
     controller.reset();
@@ -499,15 +499,15 @@ WalletController::Services CatalogServices(execution::Executor& executor)
     WalletController::Services services;
     services.executor = &executor;
     services.post = guithread::QueuedPost();
-    const auto cleanup_queue = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
     services.make_wallet_services = [&executor, cleanup_queue](bool) {
         WalletModel::Services wallet;
-        wallet.core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
-        wallet.outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        wallet.core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Core));
+        wallet.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         wallet.cleanup = cleanup_queue;
-        wallet.native_cleanup = std::make_shared<execution::SerialQueue>(
+        wallet.native_cleanup = std::make_shared<execution::WorkerQueue>(
             executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
-        wallet.io = std::make_shared<execution::SerialQueue>(
+        wallet.io = std::make_shared<execution::WorkerQueue>(
             executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
         return wallet;
     };
@@ -515,7 +515,7 @@ WalletController::Services CatalogServices(execution::Executor& executor)
 }
 
 struct ManualControllerGraph {
-    ManualScheduler workers, wallet_list;
+    ManualExecutor workers, wallet_list;
     std::deque<std::function<void()>> posts;
     std::unique_ptr<WalletController> controller;
     std::atomic<int> queue_kind{-1};
@@ -532,10 +532,10 @@ struct ManualControllerGraph {
             if (on_wallet_services) on_wallet_services();
             return make_wallet(detached);
         };
-        services.wallet_list_queues.core = std::make_shared<execution::SerialQueue>(wallet_list.executor().makeQueue(execution::Queue::Core));
-        services.wallet_list_queues.outcomes = std::make_shared<execution::SerialQueue>(wallet_list.executor().makeQueue(execution::Queue::Utility));
+        services.wallet_list_queues.core = std::make_shared<execution::WorkerQueue>(wallet_list.executor().makeQueue(execution::Queue::Core));
+        services.wallet_list_queues.outcomes = std::make_shared<execution::WorkerQueue>(wallet_list.executor().makeQueue(execution::Queue::Utility));
         services.wallet_list_queues.make_core = [this] {
-            return std::make_shared<execution::SerialQueue>(wallet_list.executor().makeQueue(execution::Queue::Core));
+            return std::make_shared<execution::WorkerQueue>(wallet_list.executor().makeQueue(execution::Queue::Core));
         };
         services.wallet_list_queues.outcomes->whenDrained([this] { ++physical_completions; });
         services.post = [this](auto callback) { posts.push_back(std::move(callback)); };
@@ -922,7 +922,7 @@ void WalletQmlControllerTests::operationReservationSurvivesOriginalObserverLoss(
         controller->setSelectedWallet("original", "sqlite"); QVERIFY(graph.until([&] { return controller->walletForName("original") && !controller->walletLoadInProgress(); }));
         auto services = controller->creation()->operationServices(); const auto id = OpenId(*controller); const QString name = OpenName(*controller); const QString warnings = OpenWarnings(*controller); auto retained = controller->m_command_owner; QPointer<WalletModel> original{controller->walletForName("original")};
         auto cleanup = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::SerialQueue>(graph.workers.executor().makeQueue(execution::Queue::Utility)));
+            std::make_shared<execution::WorkerQueue>(graph.workers.executor().makeQueue(execution::Queue::Utility)));
         services.native.off_gui_delete = [&, cleanup](auto release) {
             auto hold = cleanup->hold(std::move(release));
             graph.controller.reset();
@@ -2818,7 +2818,7 @@ void WalletQmlControllerTests::lifecyclePublicationSurvivesReentrantRetirement()
         return wallets;
     };
     testutil::OwnedExecutor owned;
-    ManualScheduler signer_environment;
+    ManualExecutor signer_environment;
     auto controller = std::make_unique<WalletController>(node, CatalogServices(owned.executor));
     controller->creation()->setSignerExecutor(signer_environment.executor());
     const auto drain = qScopeGuard([&] {
@@ -3031,7 +3031,7 @@ void WalletQmlControllerTests::manualShutdownFencesInventoryBeforeBoundedRetirem
     auto controller = std::make_unique<WalletController>(node, CatalogServices(owned.executor));
     controller->creation()->setSignerExecutor(owned.executor);
     controller->setCleanupPostForTesting([&turns](auto callback) { turns.push_back(std::move(callback)); });
-    const std::weak_ptr<execution::SerialQueue> wallet_list = controller->creation()->operationServices().native.core;
+    const std::weak_ptr<execution::WorkerQueue> wallet_list = controller->creation()->operationServices().native.core;
     QVERIFY(!wallet_list.expired());
     const auto cleanup = qScopeGuard([&] { DrainControlledController(controller, turns, wallet_list); testutil::StopAndJoinExecutor(owned.executor); });
     controller->initialize(); QTRY_VERIFY(controller->initialized());
@@ -3090,7 +3090,7 @@ void WalletQmlControllerTests::manualShutdownSurvivesOwnerDestructionDuringFirst
     auto controller = std::make_unique<WalletController>(node, CatalogServices(owned.executor));
     controller->creation()->setSignerExecutor(owned.executor);
     controller->setCleanupPostForTesting([&turns](auto callback) { turns.push_back(std::move(callback)); });
-    const std::weak_ptr<execution::SerialQueue> wallet_list = controller->creation()->operationServices().native.core;
+    const std::weak_ptr<execution::WorkerQueue> wallet_list = controller->creation()->operationServices().native.core;
     QVERIFY(!wallet_list.expired());
     const auto cleanup = qScopeGuard([&] { DrainControlledController(controller, turns, wallet_list); testutil::StopAndJoinExecutor(owned.executor); });
     controller->initialize(); QTRY_VERIFY(controller->initialized());
@@ -3167,15 +3167,15 @@ void WalletQmlControllerTests::standaloneControllerSharesCoreAndJoinsAfterWallet
         WalletController::Services services;
         services.executor = &owned.executor;
         services.post = guithread::QueuedPost();
-        const auto cleanup_queue = std::make_shared<execution::SerialQueue>(owned.executor.makeQueue(execution::Queue::Utility));
+        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(owned.executor.makeQueue(execution::Queue::Utility));
         services.make_wallet_services = [&owned, cleanup_queue](bool) {
             WalletModel::Services wallet;
-            wallet.core = std::make_shared<execution::SerialQueue>(owned.executor.makeQueue(execution::Queue::Core));
-            wallet.outcomes = std::make_shared<execution::SerialQueue>(owned.executor.makeQueue(execution::Queue::Utility));
+            wallet.core = std::make_shared<execution::WorkerQueue>(owned.executor.makeQueue(execution::Queue::Core));
+            wallet.outcomes = std::make_shared<execution::WorkerQueue>(owned.executor.makeQueue(execution::Queue::Utility));
             wallet.cleanup = cleanup_queue;
-            wallet.native_cleanup = std::make_shared<execution::SerialQueue>(
+            wallet.native_cleanup = std::make_shared<execution::WorkerQueue>(
                 owned.executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
-            wallet.io = std::make_shared<execution::SerialQueue>(
+            wallet.io = std::make_shared<execution::WorkerQueue>(
                 owned.executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
             return wallet;
         };
@@ -3503,10 +3503,10 @@ void WalletQmlControllerTests::walletCommandCompletionDuringShutdown()
 
 void WalletQmlControllerTests::closingCatalogQueuePreservesAcceptedCoreOutcome()
 {
-    ManualScheduler workers;
+    ManualExecutor workers;
     walletcreation::Services services;
-    services.core = std::make_shared<execution::SerialQueue>(workers.executor().makeQueue(execution::Queue::Core));
-    services.outcomes = std::make_shared<execution::SerialQueue>(workers.executor().makeQueue(execution::Queue::Utility));
+    services.core = std::make_shared<execution::WorkerQueue>(workers.executor().makeQueue(execution::Queue::Core));
+    services.outcomes = std::make_shared<execution::WorkerQueue>(workers.executor().makeQueue(execution::Queue::Utility));
     int reads{0}, deliveries{0};
     QVERIFY(services.post(execution::Queue::Core, execution::MakeTask([&] { return ++reads; },
         [&](int result) { deliveries += result; }, {})));
@@ -3521,7 +3521,7 @@ void WalletQmlControllerTests::closingCatalogQueuePreservesAcceptedCoreOutcome()
 
 void WalletQmlControllerTests::catalogRetiresAfterExecutorClosesWithReadPending()
 {
-    ManualScheduler workers;
+    ManualExecutor workers;
     int reads{0}, disposed{0};
     auto reader = std::make_shared<walletlist::Reader>(workers.executor(), [&] {
         ++reads;
@@ -3572,7 +3572,7 @@ void WalletQmlControllerTests::shutdownDrainsRunningCatalogReadOnUtility()
 void WalletQmlControllerTests::injectedControllerServicesRejectPartialGraphBeforeAdmission()
 {
     MockNode node;
-    ManualScheduler native;
+    ManualExecutor native;
     WalletController::Services services;
     services.executor = &native.executor();
     const auto rejects_partial = [&](WalletController::Services partial) {
@@ -5210,8 +5210,8 @@ void WalletQmlControllerTests::provisioningChecksOwnManualPhases()
     };
     const auto cleanup = qScopeGuard([&] { drain(work); drain(publications); });
     WalletValidationModel::Queues queues{
-        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core)),
-        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))};
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Core)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility))};
     WalletValidationModel check{node, [&](auto turn) { publications.push_back(std::move(turn)); },
         nullptr, {}, {}, {}, false, queues};
     check.setXpub(VALID_XPUB);
@@ -6166,7 +6166,7 @@ void WalletQmlControllerTests::initializationLoadsSignerConfigurationWithoutRunn
 
 void WalletQmlControllerTests::signerDiscoveryKeepsNewerIntentAcrossHeldPublication()
 {
-    ManualScheduler env;
+    ManualExecutor env;
     std::deque<std::function<void()>> gui;
     MockNode node;
     ConfigureSignerRpc(node);
@@ -6207,7 +6207,7 @@ void WalletQmlControllerTests::signerDiscoveryKeepsNewerIntentAcrossHeldPublicat
 
 void WalletQmlControllerTests::signerDiscoveryRejectsPublicationAfterQuietClose()
 {
-    ManualScheduler env;
+    ManualExecutor env;
     std::deque<std::function<void()>> gui;
     MockNode node;
     ConfigureSignerRpc(node);
@@ -7265,8 +7265,8 @@ struct ManualWalletNames {
         WalletNamesController::Services services;
         services.post = [this](auto run) { gui.push_back(std::move(run)); };
         services.next_wallet = [](WalletModel*) { return nullptr; };
-        services.utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
-        services.outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        services.utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+        services.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         return services;
     }(), nullptr};
 

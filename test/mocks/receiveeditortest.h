@@ -7,7 +7,7 @@
 #include <qml/changecounter.h>
 #include <qml/offguideleter.h>
 #include <qml/outcomequeue.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 
 #include <deque>
 #include <map>
@@ -19,13 +19,13 @@ struct ReceiveEditorCallbacks {
     using Source = requestedit::Source;
     using Values = requestedit::Editor::Values;
     using Error = walletrequests::Error;
-    ManualScheduler execution;
-    execution::SerialQueue file_io{execution.executor().makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO)};
+    ManualExecutor execution;
+    execution::WorkerQueue file_io{execution.executor().makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO)};
     const std::shared_ptr<execution::OutcomeQueue> outcomes{std::make_shared<execution::OutcomeQueue>(
-        std::make_shared<execution::SerialQueue>(execution.executor().makeQueue(execution::Queue::Utility)))};
-    ManualScheduler editor_work;
+        std::make_shared<execution::WorkerQueue>(execution.executor().makeQueue(execution::Queue::Utility)))};
+    ManualExecutor editor_work;
     const std::shared_ptr<execution::OffGuiDeleter> editor_values{std::make_shared<execution::OffGuiDeleter>(
-        std::make_shared<execution::SerialQueue>(editor_work.executor().makeQueue(execution::Queue::Utility)))};
+        std::make_shared<execution::WorkerQueue>(editor_work.executor().makeQueue(execution::Queue::Utility)))};
     bool accepting_edits{true};
     std::deque<std::function<void()>> gui;
     const walletopening::Opening opening{std::make_shared<const walletopening::Identity>()};

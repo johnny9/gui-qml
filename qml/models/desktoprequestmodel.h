@@ -75,7 +75,7 @@ protected:
 private:
     void project(desktoprequest::Snapshot snapshot);
     const guithread::Post m_post;
-    const std::shared_ptr<execution::SerialQueue> m_queue;
+    const std::shared_ptr<execution::WorkerQueue> m_queue;
     bool m_wallet_enabled;
     const std::shared_ptr<std::atomic_bool> m_closed_gate{std::make_shared<std::atomic_bool>(false)};
     const std::shared_ptr<execution::AtomicSharedPtr<const std::atomic_bool>> m_parent_closed{std::make_shared<execution::AtomicSharedPtr<const std::atomic_bool>>()};

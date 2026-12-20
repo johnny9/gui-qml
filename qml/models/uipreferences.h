@@ -63,7 +63,7 @@ private:
     void failed(quint64 operation_id, const WriteStatus&, bool start_rejected = false);
     void publish(std::shared_ptr<const Result>,quint64);
     bool attach(AppPreferences*);void notifyViews();void notifyTurn();
-    execution::SerialQueue m_effects;
+    execution::WorkerQueue m_effects;
     std::shared_ptr<execution::OutcomeQueue> m_outcomes;
     guithread::Post m_post;
     std::shared_ptr<Native> m_native;

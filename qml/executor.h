@@ -34,12 +34,12 @@ private:
     uint64_t m_value{0};
 };
 
-class SerialQueue
+class WorkerQueue
 {
 public:
-    SerialQueue(SerialQueue&&) noexcept = default;
-    SerialQueue& operator=(SerialQueue&&) noexcept = default;
-    SerialQueue(const SerialQueue&) = delete;
+    WorkerQueue(WorkerQueue&&) noexcept = default;
+    WorkerQueue& operator=(WorkerQueue&&) noexcept = default;
+    WorkerQueue(const WorkerQueue&) = delete;
 
     StrandId id() const;
     bool post(std::function<void()> task);
@@ -55,7 +55,7 @@ private:
     void cancelReservation();
     bool postReserved(std::function<void()> task);
     struct State;
-    explicit SerialQueue(std::shared_ptr<State> state);
+    explicit WorkerQueue(std::shared_ptr<State> state);
     std::shared_ptr<State> m_state;
 };
 
@@ -81,7 +81,7 @@ public:
     Executor(const Executor&) = delete;
     Executor& operator=(const Executor&) = delete;
 
-    SerialQueue makeQueue(Queue queue_kind, UtilityWorker utility = UtilityWorker::Control);
+    WorkerQueue makeQueue(Queue queue_kind, UtilityWorker utility = UtilityWorker::Control);
 
     // Call from outside executor work and drain callbacks, one caller at a time.
     // The app finishes feature cleanup before closing the remaining queues.

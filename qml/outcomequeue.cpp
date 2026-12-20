@@ -10,7 +10,7 @@
 
 namespace execution {
 
-OutcomeQueue::OutcomeQueue(std::shared_ptr<SerialQueue> queue)
+OutcomeQueue::OutcomeQueue(std::shared_ptr<WorkerQueue> queue)
     : m_queue(std::move(queue))
 {
     assert(m_queue);
@@ -42,7 +42,7 @@ std::shared_ptr<void> OutcomeQueue::reserve(std::function<void()> deliver)
     return delivery;
 }
 
-SubmitResult OutcomeQueue::post(SerialQueue& worker, std::shared_ptr<Task> task)
+SubmitResult OutcomeQueue::post(WorkerQueue& worker, std::shared_ptr<Task> task)
 {
     if (!task) return {Rejection::Invalid};
     auto completed = std::make_shared<std::shared_ptr<Task>>();

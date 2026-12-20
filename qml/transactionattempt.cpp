@@ -140,7 +140,7 @@ bool Preparation::candidateCurrent(ReviewId review) const
         m_candidate_revision == m_intent_revision && m_candidate_review == review;
 }
 
-Store::Store(std::shared_ptr<execution::SerialQueue> utility)
+Store::Store(std::shared_ptr<execution::WorkerQueue> utility)
     : m_utility(std::move(utility))
 {
 }

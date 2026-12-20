@@ -11,7 +11,7 @@
 #include <qml/offguideleter.h>
 #include <test/mocks/psbtfile.h>
 #include <test/mocks/mocknode.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mockwallet.h>
 #include <test/mocks/walletmodelservices.h>
 #include <test/mocks/walletsession.h>
@@ -42,12 +42,12 @@
 #include <vector>
 
 namespace {
-psbtfee::Services ManualPsbtServices(ManualScheduler& worker,
+psbtfee::Services ManualPsbtServices(ManualExecutor& worker,
                                     std::deque<std::function<void()>>& publications)
 {
     psbtfee::Services services;
-    services.core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Core));
-    services.utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+    services.core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Core));
+    services.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     const auto values = std::make_shared<execution::OffGuiDeleter>(services.utility);
     services.off_gui_delete = [values](auto cleanup) { return values->hold(std::move(cleanup)); };
     services.post = [&publications](auto callback) { publications.push_back(std::move(callback)); };
@@ -176,7 +176,7 @@ private Q_SLOTS:
         const auto wallet = std::make_shared<PsbtTestWallet>();
         int signs{0};
         wallet->on_sign = [returned = fixture.returned, &signs](auto& document) { ++signs; document = returned; };
-        ManualScheduler transport;
+        ManualExecutor transport;
         auto opening = MakeWalletSession(transport.executor(), [] {});
         QVERIFY(opening->start(wallet)); transport.drain(); opening->take();
         QTemporaryDir directory;
@@ -224,11 +224,11 @@ private Q_SLOTS:
     {
         QFETCH(int, when);
         using execution::Queue;
-        ManualScheduler worker;
-        const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
+        ManualExecutor worker;
+        const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility));
         const auto values = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility)));
+            std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility)));
         std::deque<std::function<void()>> publications;
         PsbtQmlModel model{false, nullptr};
         const auto drain = qScopeGuard([&] { model.close(); worker.drain(); });
@@ -282,7 +282,7 @@ private Q_SLOTS:
     void manualReadRetainsOriginalDocumentAndPresentation()
     {
         QFETCH(int, change);
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         MockNode node;
         auto model = std::make_unique<PsbtQmlModel>(false, nullptr);
@@ -342,7 +342,7 @@ private Q_SLOTS:
     }
     void summaryWindowIsBoundedAndUsesCurrentSnapshot()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         PsbtQmlModel model{false, nullptr};
         model.setFeeServices(ManualPsbtServices(transport, publications));
@@ -374,7 +374,7 @@ private Q_SLOTS:
     }
     void summaryPageSupersedesNativeHeldOldWindow()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         PsbtQmlModel model{false, nullptr};
         model.setFeeServices(ManualPsbtServices(transport, publications));
@@ -401,7 +401,7 @@ private Q_SLOTS:
     }
     void summaryPageWithHeldGuiPublicationUsesLatestRequest()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         PsbtQmlModel model{false, nullptr};
         model.setFeeServices(ManualPsbtServices(transport, publications));
@@ -432,7 +432,7 @@ private Q_SLOTS:
     void busyNodeReplacementKeepsSummaryPagingLive()
     {
         QFETCH(bool, page_notice_held);
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         MockNode first_node, replacement_node;
         QTemporaryDir directory; QVERIFY(directory.isValid());
@@ -478,7 +478,7 @@ private Q_SLOTS:
     }
     void sameGenerationRefreshRejectsRetiredSummaryPage()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         PsbtQmlModel model{false, nullptr};
         model.setFeeServices(ManualPsbtServices(transport, publications));
@@ -519,7 +519,7 @@ private Q_SLOTS:
     }
     void closeWithSummaryOutcomeHeldDrainsWhileFacadeLives()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         PsbtQmlModel model{false, nullptr};
         model.setFeeServices(ManualPsbtServices(transport, publications));
@@ -541,7 +541,7 @@ private Q_SLOTS:
     }
     void acceptedSummarySurvivesUtilityQueueClosure()
     {
-        ManualScheduler worker;
+        ManualExecutor worker;
         std::deque<std::function<void()>> publications;
         auto services = ManualPsbtServices(worker, publications);
         const auto utility = services.utility;
@@ -575,7 +575,7 @@ private Q_SLOTS:
     }
     void failedSummaryPageAdmissionIsVisibleAndRetryable()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         PsbtQmlModel model{false, nullptr};
         model.setFeeServices(ManualPsbtServices(transport, publications));
@@ -607,7 +607,7 @@ private Q_SLOTS:
     void manualClipboardRequiresCurrentGuiInterest()
     {
         QFETCH(int, change);
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         MockNode node;
         QTemporaryDir directory; QVERIFY(directory.isValid());
@@ -654,7 +654,7 @@ private Q_SLOTS:
 
     void manualClipboardNativeHandoffMayDestroyObserver()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         QTemporaryDir directory; QVERIFY(directory.isValid());
         auto model = std::make_unique<PsbtQmlModel>(false,nullptr);
@@ -696,7 +696,7 @@ private Q_SLOTS:
     void manualAdmissionFailuresStartNoDocumentEffect()
     {
         QFETCH(int, mode);
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         auto wallet = std::make_shared<PsbtTestWallet>();
         std::shared_ptr<walletopening::Session> opening;
@@ -744,9 +744,9 @@ private Q_SLOTS:
     void detachedPsbtReadsOnUtilityAndInspectsTheCapturedDocumentOnCore()
     {
         using execution::Queue;
-        ManualScheduler worker;
-        const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
+        ManualExecutor worker;
+        const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility));
         std::deque<std::function<void()>> publications;
         const auto publish = [&] {
             while (!publications.empty()) {
@@ -824,7 +824,7 @@ private Q_SLOTS:
     void walletPsbtDocumentUsesSessionWithSchedulerClosed()
     {
         using execution::Queue;
-        ManualScheduler worker;
+        ManualExecutor worker;
         auto opening = MakeWalletSession(worker.executor(), [] {});
         PsbtQmlModel model{true, nullptr};
         bool drained{false};
@@ -881,7 +881,7 @@ private Q_SLOTS:
 
     void manualLoadReadsPathOnItsOriginalCoreTurn()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         QTemporaryDir directory; QVERIFY(directory.isValid());
         auto model = std::make_unique<PsbtQmlModel>(false,nullptr);
@@ -908,7 +908,7 @@ private Q_SLOTS:
 
     void manualReadRetirementReportsNotStarted()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         auto wallet = std::make_shared<PsbtTestWallet>();
         auto opening = MakeWalletSession(transport.executor(), [] {});
@@ -953,7 +953,7 @@ private Q_SLOTS:
         expected_document.inputs[0].redeem_script = original.redeem;
         CMutableTransaction expected;
         QVERIFY(FinalizeAndExtractPSBT(expected_document, expected));
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         auto wallet = std::make_shared<PsbtTestWallet>();
         wallet->private_keys_disabled = true;
@@ -1031,7 +1031,7 @@ private Q_SLOTS:
         expected_document.inputs[0].redeem_script = original.redeem;
         CMutableTransaction expected;
         QVERIFY(FinalizeAndExtractPSBT(expected_document, expected));
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         auto wallet = std::make_shared<PsbtTestWallet>();
         wallet->private_keys_disabled = true;
@@ -1130,7 +1130,7 @@ private Q_SLOTS:
     void capturedLongPasswordUsesOriginalActionAndNativeMaterialization()
     {
         QFETCH(bool, close_before_effect);
-        ManualScheduler worker;
+        ManualExecutor worker;
         std::deque<std::function<void()>> publications;
         const auto publish_all = [&] {
             while (!publications.empty()) {
@@ -1218,7 +1218,7 @@ private Q_SLOTS:
     void nodeObservationAndSubmissionHaveSeparateHeldOutcomes()
     {
         QFETCH(bool, spend_before_native);
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         bool spent{false}; int policy_reads{0};
         MockNode node;
@@ -1258,7 +1258,7 @@ private Q_SLOTS:
     }
     void acceptedRawResultIsReleasedOnNative()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         MockNode node;
         std::weak_ptr<const CTransaction> native_transaction;
@@ -1290,7 +1290,7 @@ private Q_SLOTS:
     }
     void acceptedBroadcastAndDrainDoNotRequireGuiPublication()
     {
-        ManualScheduler transport;
+        ManualExecutor transport;
         std::deque<std::function<void()>> publications;
         MockNode node;
         QString actually_submitted;
@@ -1331,7 +1331,7 @@ private Q_SLOTS:
     void feeProofCannotOutliveDocument()
     {
         QFETCH(int, scenario);
-        ManualScheduler environment;
+        ManualExecutor environment;
         std::deque<std::function<void()>> publications;
         const auto publish_all = [&] {
             while (!publications.empty()) {

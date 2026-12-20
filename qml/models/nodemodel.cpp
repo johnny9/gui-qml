@@ -183,12 +183,12 @@ struct NodeModel::StatusQueues {
     explicit StatusQueues(execution::Executor& executor)
         : core(executor.makeQueue(execution::Queue::Node)),
           priority(executor.makeQueue(execution::Queue::Priority)),
-          outcomes(std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))),
+          outcomes(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility))),
           outcome_delivery(std::make_shared<execution::OutcomeQueue>(outcomes)) {}
 
-    execution::SerialQueue core;
-    execution::SerialQueue priority;
-    const std::shared_ptr<execution::SerialQueue> outcomes;
+    execution::WorkerQueue core;
+    execution::WorkerQueue priority;
+    const std::shared_ptr<execution::WorkerQueue> outcomes;
     const std::shared_ptr<execution::OutcomeQueue> outcome_delivery;
 };
 
@@ -228,7 +228,7 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     connect(m_startup_diagnostics, &StartupDiagnosticsModel::changed, this, &NodeModel::startupDiagnosticsChanged);
     connect(m_startup_diagnostics, &StartupDiagnosticsModel::finished, this, &NodeModel::finishStartupDiagnostics);
     runtimeprompt::Service::Queues prompt_queues{
-        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)),
         m_notifications->cleanup_diagnostic,
     };
     m_prompt_service = std::make_shared<runtimeprompt::Service>(std::move(prompt_queues),
@@ -244,8 +244,8 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     NetworkModel::Callbacks network_callbacks;
     network_callbacks.post = post;
     network_callbacks.queues = {
-        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Node)),
-        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)),
         m_services.network_cleanup,
     };
     network_callbacks.observe=[node=&m_node,state=m_notifications]{

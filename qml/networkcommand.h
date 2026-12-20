@@ -85,7 +85,7 @@ class Service final
 {
 public:
     struct Queues {
-        std::shared_ptr<execution::SerialQueue> core, utility;
+        std::shared_ptr<execution::WorkerQueue> core, utility;
         execution::OffGuiDelete off_gui_delete;
     };
     Service(Queues queues, Callbacks callbacks,

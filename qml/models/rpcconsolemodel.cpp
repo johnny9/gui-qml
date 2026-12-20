@@ -341,7 +341,7 @@ struct RpcConsoleState {
             : rpc(executor.makeQueue(execution::Queue::Rpc)),
               priority(executor.makeQueue(execution::Queue::Priority)),
               outcomes(executor.makeQueue(execution::Queue::Utility)) {}
-        execution::SerialQueue rpc, priority, outcomes;
+        execution::WorkerQueue rpc, priority, outcomes;
     };
 
     explicit RpcConsoleState(std::shared_ptr<RpcConsoleDrainState> value, std::shared_ptr<Queues> worker_queues,
@@ -425,7 +425,7 @@ RpcConsoleModel::RpcConsoleModel(interfaces::Node& node, execution::Executor& ex
     : QObject(parent), m_node(node), m_drain_state(std::make_shared<RpcConsoleDrainState>())
 {
     const auto queues = std::make_shared<RpcConsoleState::Queues>(executor);
-    auto outcomes = std::shared_ptr<execution::SerialQueue>{queues, &queues->outcomes};
+    auto outcomes = std::shared_ptr<execution::WorkerQueue>{queues, &queues->outcomes};
     auto deleter = std::make_shared<execution::OffGuiDeleter>(outcomes);
     auto delivery = std::make_shared<execution::OutcomeQueue>(std::move(outcomes));
     m_shared = execution::DeleteOffGui<RpcConsoleState>(

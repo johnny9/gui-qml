@@ -6,7 +6,7 @@
 #include <qml/guithread.h>
 #include <qml/models/walletsecuritymodel.h>
 #include <qml/walletsecurity.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mockwallet.h>
 #include <test/mocks/walletsession.h>
 #include <test/qt_test_registry.h>
@@ -45,7 +45,7 @@ struct Wallet final : StubWallet {
     bool no_keys{false}, encrypted{false}, locked{false}, throw_after_effect{false};
 };
 struct Fixture {
-    ManualScheduler commands, cleanup_queue;
+    ManualExecutor commands, cleanup_queue;
     std::shared_ptr<Wallet> wallet{std::make_shared<Wallet>()};
     std::shared_ptr<walletopening::Session> session{std::make_shared<walletopening::Session>(
         std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
@@ -261,7 +261,7 @@ private Q_SLOTS:
     }
     void directSessionCapturesCredentialsAfterLegacySchedulerCloses()
     {
-        ManualScheduler worker;
+        ManualExecutor worker;
         auto wallet = std::make_shared<Wallet>();
         auto session = MakeWalletSession(worker.executor(), [] {});
         bool drained{false};

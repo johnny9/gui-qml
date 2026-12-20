@@ -7,7 +7,7 @@
 #include <qml/models/sendrecipient.h>
 #include <qml/executor.h>
 #include <qml/models/sendrecipientslistmodel.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/walletsession.h>
 #include <test/mocks/mockwallet.h>
 
@@ -23,7 +23,7 @@
 
 namespace {
 struct ListFixture {
-    ManualScheduler env;
+    ManualExecutor env;
     std::shared_ptr<walletopening::Session> opening{MakeWalletSession(env.executor(), [] {})};
     std::unique_ptr<SendRecipientsListModel> model;
     explicit ListFixture(int limit = 25)
@@ -175,8 +175,8 @@ private Q_SLOTS:
     {
         using execution::Queue;
         m_executor = std::make_unique<execution::Executor>(execution::Executor::Config{});
-        const auto core = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(Queue::Utility));
         m_opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -199,8 +199,8 @@ private Q_SLOTS:
     {
         using execution::Queue;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},

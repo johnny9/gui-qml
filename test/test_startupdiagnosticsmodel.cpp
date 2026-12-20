@@ -5,7 +5,7 @@
 #include <qml/applicationmodels.h>
 #include <qml/executor.h>
 #include <qml/startupdiagnostics.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 #include <QScopeGuard>
 #include <QSemaphore>
@@ -18,13 +18,13 @@
 
 namespace {
 struct Fixture {
-    ManualScheduler worker;
+    ManualExecutor worker;
     std::deque<std::function<void()>> publications;
     guithread::Post post = [this](auto work) { publications.push_back(std::move(work)); };
-    std::shared_ptr<execution::SerialQueue> cleanup_queue =
-        std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+    std::shared_ptr<execution::WorkerQueue> cleanup_queue =
+        std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     UiServices services{{post,
-        std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility)),
+        std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility)),
         cleanup_queue}};
     std::unique_ptr<StartupDiagnosticsModel> model;
 
@@ -506,7 +506,7 @@ private Q_SLOTS:
     }
     void realDomainThreadPreservesGuiHeartbeatAndExactTail() {
         execution::Executor worker{execution::Executor::Config{}};
-        const auto utility = std::make_shared<execution::SerialQueue>(worker.makeQueue(execution::Queue::Utility));
+        const auto utility = std::make_shared<execution::WorkerQueue>(worker.makeQueue(execution::Queue::Utility));
         UiServices services{{{}, utility, utility}};
         StartupDiagnosticsModel model{{}, services};
         QSemaphore entered, release;

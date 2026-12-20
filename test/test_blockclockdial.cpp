@@ -6,7 +6,7 @@
 
 #include <qml/components/blockclockdial.h>
 #include <qml/executor.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 
 #include <QImage>
 #include <QPainter>
@@ -35,13 +35,13 @@ const QList<QColor> CONFIRMATION_COLORS{
 };
 
 struct DialWork {
-    ManualScheduler worker;
-    ManualScheduler cleanup_queue;
+    ManualExecutor worker;
+    ManualExecutor cleanup_queue;
     std::deque<std::function<void()>> publications;
-    const std::shared_ptr<execution::SerialQueue> utility =
-        std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    const std::shared_ptr<execution::SerialQueue> cleanup =
-        std::make_shared<execution::SerialQueue>(cleanup_queue.executor().makeQueue(execution::Queue::Utility));
+    const std::shared_ptr<execution::WorkerQueue> utility =
+        std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+    const std::shared_ptr<execution::WorkerQueue> cleanup =
+        std::make_shared<execution::WorkerQueue>(cleanup_queue.executor().makeQueue(execution::Queue::Utility));
     UiServices services{{[this](auto publish) { publications.push_back(std::move(publish)); }, utility, cleanup}};
 
     void publish()
@@ -192,15 +192,15 @@ private Q_SLOTS:
     void blocksCoalescedWithPeriodStartDoNotShiftVisibleDepth();
 private:
     std::unique_ptr<execution::Executor> m_executor;
-    std::shared_ptr<execution::SerialQueue> m_utility;
+    std::shared_ptr<execution::WorkerQueue> m_utility;
     std::unique_ptr<UiServices> m_services;
 };
 
 void BlockClockDialTests::initTestCase()
 {
     m_executor = std::make_unique<execution::Executor>(execution::Executor::Config{});
-    m_utility = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility));
-    const auto cleanup_queue = std::make_shared<execution::SerialQueue>(m_executor->makeQueue(execution::Queue::Utility));
+    m_utility = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::Queue::Utility));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::Queue::Utility));
     m_services = std::make_unique<UiServices>(UiServices::Callbacks{{}, m_utility, cleanup_queue});
 }
 void BlockClockDialTests::cleanupTestCase()
@@ -244,10 +244,10 @@ void BlockClockDialTests::manualRendererCoalescesLatestViewportAndRejectsLatePub
 }
 void BlockClockDialTests::servicesCloseTheirDials()
 {
-    ManualScheduler worker;
-    const auto utility = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    ManualScheduler cleanup_transport;
-    const auto cleanup_queue = std::make_shared<execution::SerialQueue>(cleanup_transport.executor().makeQueue(execution::Queue::Utility));
+    ManualExecutor worker;
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+    ManualExecutor cleanup_transport;
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(cleanup_transport.executor().makeQueue(execution::Queue::Utility));
     std::deque<std::function<void()>> publications;
     const auto publish_all = [&] { while (!publications.empty()) { auto publish = std::move(publications.front()); publications.pop_front(); publish(); } };
     UiServices services{{[&](auto publish) { publications.push_back(std::move(publish)); }, utility, cleanup_queue}};

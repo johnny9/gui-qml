@@ -30,7 +30,7 @@
 #include <vector>
 
 namespace interfaces { class Chain; class Node; class Wallet; }
-namespace execution { class SerialQueue; }
+namespace execution { class WorkerQueue; }
 struct bilingual_str;
 struct WalletNameList;
 
@@ -258,7 +258,7 @@ struct Services {
     std::shared_ptr<StartGuard> creation_guard;
     std::shared_ptr<WalletNameList> open_names;
     std::shared_ptr<std::atomic_bool> initialized, shutdown;
-    std::shared_ptr<execution::SerialQueue> core{}, outcomes{};
+    std::shared_ptr<execution::WorkerQueue> core{}, outcomes{};
     execution::OffGuiDelete off_gui_delete{};
     //! Bounds a watch-only import's birth time; unset checks nothing.
     HistoryStart history_start{};

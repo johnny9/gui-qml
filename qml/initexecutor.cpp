@@ -88,7 +88,7 @@ QString PrepareRunawayException(std::exception_ptr error,const std::shared_ptr<s
     return message;
 }
 }
-QmlInitExecutor::QmlInitExecutor(interfaces::Node& node, std::shared_ptr<execution::SerialQueue> priority,
+QmlInitExecutor::QmlInitExecutor(interfaces::Node& node, std::shared_ptr<execution::WorkerQueue> priority,
     SubscriptionFactory subscribe, std::shared_ptr<std::atomic_bool> diagnostic_loss,
     StartupOutcomePort outcome, ShutdownOutcomePort shutdown_outcome, std::shared_ptr<std::atomic_bool> lifecycle_failed)
     :m_diagnostic_loss(std::move(diagnostic_loss)),m_lifecycle_failed(lifecycle_failed?std::move(lifecycle_failed):std::make_shared<std::atomic_bool>(false))

@@ -40,12 +40,12 @@ struct Service::State {
     struct Queues {
         explicit Queues(execution::Executor& executor)
             : core(executor.makeQueue(execution::Queue::Node)),
-              utility(std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility))),
+              utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility))),
               outcomes(std::make_shared<execution::OutcomeQueue>(utility)),
               deleter(std::make_shared<execution::OffGuiDeleter>(utility)) {}
 
-        execution::SerialQueue core;
-        const std::shared_ptr<execution::SerialQueue> utility;
+        execution::WorkerQueue core;
+        const std::shared_ptr<execution::WorkerQueue> utility;
         const std::shared_ptr<execution::OutcomeQueue> outcomes;
         const std::shared_ptr<execution::OffGuiDeleter> deleter;
     };

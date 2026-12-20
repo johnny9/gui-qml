@@ -5,7 +5,7 @@
 #include <QtTest/QtTest>
 
 #include <test/mocks/mockwallet.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/walletsession.h>
 #include <test/mocks/signertransactions.h>
 #include <qml/models/bumptransactionmodel.h>
@@ -54,7 +54,7 @@ std::shared_ptr<MockWallet> MakeBumpableWallet()
     return wallet;
 }
 struct Fixture {
-    ManualScheduler commands, cleanup_queue;
+    ManualExecutor commands, cleanup_queue;
     std::shared_ptr<walletopening::Session> opening;
     std::deque<std::function<void()>> publications;
     std::unique_ptr<BumpTransactionModel> model;
@@ -306,10 +306,10 @@ private Q_SLOTS:
         QFETCH(int, stage);
         using execution::Queue;
         auto wallet = MakeBumpableWallet();
-        ManualScheduler worker;
-        const auto core = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Core));
-        const auto outcomes = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
-        const auto cleanup = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(Queue::Utility));
+        ManualExecutor worker;
+        const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Core));
+        const auto outcomes = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility));
+        const auto cleanup = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility));
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},

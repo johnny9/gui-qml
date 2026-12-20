@@ -16,7 +16,7 @@
 #include <qml/models/sendrecipientslistmodel.h>
 #include <qml/models/transactionreviewmodel.h>
 #include <qml/offguideleter.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/walletsession.h>
 
 #include <consensus/amount.h>
@@ -26,7 +26,7 @@
 
 namespace {
 struct FrozenReview {
-    ManualScheduler worker;
+    ManualExecutor worker;
     std::deque<std::function<void()>> publications;
     std::shared_ptr<walletopening::Session> opening{MakeWalletSession(worker.executor(), [] {})};
 

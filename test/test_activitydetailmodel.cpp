@@ -6,7 +6,7 @@
 #include <qml/models/walletmodel.h>
 #include <test/mocks/walletmodelservices.h>
 #include <test/mocks/manualexecutionenvironment.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/manualwalletdrain.h>
 #include <test/mocks/mockwallet.h>
 #include <core_io.h>
@@ -97,7 +97,7 @@ struct Native final : StubWallet {
 };
 struct Fixture {
     ManualExecutionEnvironment env;
-    ManualScheduler worker;
+    ManualExecutor worker;
     std::shared_ptr<Native> native;
     std::unique_ptr<WalletModel> wallet;
     std::unique_ptr<TransactionActivityModel> source;

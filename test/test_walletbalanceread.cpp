@@ -44,8 +44,8 @@ private Q_SLOTS:
         const auto state = std::make_shared<State>();
         execution::Executor executor{execution::Executor::Config{}};
         using execution::Queue;
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
         const auto closed = std::make_shared<std::atomic_bool>(false);
         const auto metadata_ready = std::make_shared<QSemaphore>();
         const auto stopped = std::make_shared<std::atomic_bool>(false);
@@ -105,8 +105,8 @@ private Q_SLOTS:
     void directOffStrandWalletReadThrows()
     {
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         const auto closed = std::make_shared<std::atomic_bool>(false);
         const auto stopped = std::make_shared<std::atomic_bool>(false);
         const auto opening = std::make_shared<walletopening::Session>(

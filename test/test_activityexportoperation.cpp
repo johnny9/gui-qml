@@ -7,7 +7,7 @@
 #include <qml/models/transactionactivitymodel.h>
 #include <qml/models/transaction.h>
 #include <test/mocks/walletsession.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 
 #include <QFile>
@@ -44,7 +44,7 @@ void SetUtility(activityexport::Files& files, const std::shared_ptr<walletopenin
     files.available = [opening] { return opening->available(); };
 }
 struct Fixture {
-    ManualScheduler commands;
+    ManualExecutor commands;
     const std::shared_ptr<walletopening::Session> opening = MakeWalletSession(commands.executor(), [] {});
     std::deque<std::function<void()>> gui;
     std::vector<activityexport::ExportStatus> outcomes;
@@ -92,7 +92,7 @@ private Q_SLOTS:
         const auto path = directory.filePath("original.csv");
         QVERIFY(Put(path, "old"));
         Fixture f;
-        ManualScheduler worker;
+        ManualExecutor worker;
         const auto opening = MakeWalletSession(worker.executor(), [] {});
         auto files = f.files();
         SetUtility(files, opening);

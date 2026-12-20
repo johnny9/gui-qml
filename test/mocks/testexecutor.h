@@ -46,9 +46,9 @@ struct OwnedExecutor {
     OwnedExecutor(const OwnedExecutor&) = delete;
     OwnedExecutor& operator=(const OwnedExecutor&) = delete;
 
-    std::shared_ptr<execution::SerialQueue> makeUtilityQueue()
+    std::shared_ptr<execution::WorkerQueue> makeUtilityQueue()
     {
-        return std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        return std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
     }
 };
 
@@ -56,8 +56,8 @@ struct OwnedUiServices {
     execution::Executor executor{execution::Executor::Config{}};
     UiServices ui_services{UiServices::Callbacks{
         guithread::QueuedPost(),
-        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)),
-        std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)),
     }};
 
     OwnedUiServices() = default;

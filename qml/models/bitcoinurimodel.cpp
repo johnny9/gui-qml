@@ -26,7 +26,7 @@ struct BitcoinUriOperations {
     std::mutex import_mutex;
     std::map<uint64_t, std::shared_ptr<paymentimport::Service>> imports;
     std::vector<std::function<void()>> drained;
-    std::shared_ptr<execution::SerialQueue> reads, outcomes;
+    std::shared_ptr<execution::WorkerQueue> reads, outcomes;
     std::shared_ptr<backup::FileGuard> export_guard;
     std::map<uint64_t, QPointer<PaymentImportOperation>> view_states;
     std::shared_ptr<QObject> timer{guithread::MakeGuiObject()};
@@ -76,9 +76,9 @@ void BitcoinUriModel::setServices(guithread::Post post, execution::Executor* exe
     m_post = std::move(post);
 #ifdef ENABLE_WALLET
     if (executor && !m_operations->reads) {
-        m_operations->reads = std::make_shared<execution::SerialQueue>(
+        m_operations->reads = std::make_shared<execution::WorkerQueue>(
             executor->makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
-        m_operations->outcomes = std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility));
+        m_operations->outcomes = std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::Queue::Utility));
     }
 #else
     (void)executor;

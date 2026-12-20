@@ -86,7 +86,7 @@ Metadata ReadMetadata(interfaces::Wallet& wallet, const Session::Preferences& pr
     return metadata;
 }
 
-execution::SubmitResult PostUtility(execution::SerialQueue& queue, std::function<void()> work)
+execution::SubmitResult PostUtility(execution::WorkerQueue& queue, std::function<void()> work)
 {
     const bool accepted = queue.post([work = std::move(work)] {
         // These turns have no outcome callback. A failed turn must still

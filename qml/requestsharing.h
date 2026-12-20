@@ -14,7 +14,7 @@
 #include <mutex>
 #include <optional>
 
-namespace execution { class SerialQueue; }
+namespace execution { class WorkerQueue; }
 namespace requestimageexport { struct Services; }
 
 class SharingError {
@@ -89,7 +89,7 @@ struct Services {
     // caller effect, not durable clipboard ownership by another OS process.
     std::function<Delivery(Kind, const QString&, const QImage&)> deliver;
     std::shared_ptr<const requestimageexport::Services> files;
-    std::shared_ptr<execution::SerialQueue> utility;
+    std::shared_ptr<execution::WorkerQueue> utility;
     std::function<std::shared_ptr<void>()> hold;
 };
 Scope WorkScope(const Services& services, bool retain);

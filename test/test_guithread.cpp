@@ -7,7 +7,7 @@
 #include <qml/offguideleter.h>
 #include <qml/outcomequeue.h>
 #include <qml/uiservices.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 
 #include <QPointer>
@@ -107,9 +107,9 @@ private Q_SLOTS:
         };
         const auto observed = std::make_shared<Observed>();
         const auto primary = std::make_shared<std::function<void()>>();
-        ManualScheduler graph;
+        ManualExecutor graph;
         auto outcomes = std::make_shared<execution::OutcomeQueue>(
-            std::make_shared<execution::SerialQueue>(graph.executor().makeQueue(execution::Queue::Utility)));
+            std::make_shared<execution::WorkerQueue>(graph.executor().makeQueue(execution::Queue::Utility)));
         auto post = guithread::ReliablePost([primary, enqueue_first](auto callback) {
             if (enqueue_first) *primary = std::move(callback);
             throw std::runtime_error("primary presentation transport refused");
@@ -184,7 +184,7 @@ private Q_SLOTS:
             }
         };
         execution::Executor executor{execution::Executor::Config{}};
-        const auto cleanup_queue = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         UiServices services{{{}, cleanup_queue, cleanup_queue}};
         auto owners = execution::DeleteOffGui<NativeOwners>(services.offGuiDelete(), [&] {
             return std::make_unique<NativeOwners>(state);

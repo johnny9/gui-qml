@@ -5,7 +5,7 @@
 #include <QtTest/QtTest>
 
 #include <test/mocks/mocknode.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/nativelistqueues.h>
 #include <test/mocks/testexecutor.h>
 #include <qml/models/banlistmodel.h>
@@ -105,7 +105,7 @@ void PeerListModelTests::displayedPeerIdSearchPreservesOrdinaryText_data()
 void PeerListModelTests::displayedPeerIdSearchPreservesOrdinaryText()
 {
     QFETCH(QString, query); QFETCH(qint64, expected_id); QFETCH(int, count);
-    ManualScheduler transport; std::deque<std::function<void()>> gui;
+    ManualExecutor transport; std::deque<std::function<void()>> gui;
     auto stats = MakeStats({MakeNodeStats(72,"10.0.0.72:8333",false,ConnectionType::MANUAL,NET_IPV4),
         MakeNodeStats(71,"10.0.0.71:8333",true,ConnectionType::INBOUND,NET_IPV4),
         MakeNodeStats(9,"10.0.0.9:8333",false,ConnectionType::MANUAL,NET_IPV4)});
@@ -129,7 +129,7 @@ void PeerListModelTests::displayedPeerIdSearchPreservesOrdinaryText()
 
 void PeerListModelTests::networkFilterMatchesCjdnsAndLocalPeers()
 {
-    ManualScheduler transport; std::deque<std::function<void()>> gui;
+    ManualExecutor transport; std::deque<std::function<void()>> gui;
     const auto stats = MakeStats({
         MakeNodeStats(1, "10.0.0.1:8333", false, ConnectionType::OUTBOUND_FULL_RELAY, NET_IPV4),
         MakeNodeStats(2, "[fc00::1]:8333", false, ConnectionType::OUTBOUND_FULL_RELAY, NET_CJDNS),
@@ -172,7 +172,7 @@ void PeerListModelTests::copiedDetailsRejectReplacementConnection_data()
 }
 void PeerListModelTests::copiedDetailsRejectReplacementConnection()
 {
-    QFETCH(int,change); ManualScheduler transport; std::deque<std::function<void()>> gui;
+    QFETCH(int,change); ManualExecutor transport; std::deque<std::function<void()>> gui;
     auto stats = MakeStats({MakeNodeStats(72,"10.0.0.72:8333",false,ConnectionType::MANUAL,NET_IPV4)});
     std::get<0>(stats.front()).m_session_id = "original";
     MockNode node; node.get_nodes_stats_fn = [&](auto& out) { out = stats; return true; };
@@ -209,7 +209,7 @@ void PeerListModelTests::neutralPresentationObserversPreserveBoundedDeliveryAndL
         void update(const PeerSnapshot& value, bool current) override { ++updates; available = current; user_agent = value.userAgent; }
         void markDisconnected() override { ++removals; }
     };
-    ManualScheduler transport;
+    ManualExecutor transport;
     std::deque<std::function<void()>> gui;
     auto stats = MakeStats({MakeNodeStats(2, "10.0.0.2:8333", true, ConnectionType::INBOUND, NET_IPV4)});
     MockNode node;
@@ -244,7 +244,7 @@ void PeerListModelTests::neutralPresentationObserversPreserveBoundedDeliveryAndL
 
 void PeerListModelTests::manualQuerySeparatesCoreOutcomeAndPresentation()
 {
-    ManualScheduler transport;
+    ManualExecutor transport;
     std::deque<std::function<void()>> gui;
     auto stats = MakeStats({MakeNodeStats(2, "10.0.0.2:8333", true, ConnectionType::INBOUND, NET_IPV4)});
     MockNode node;
@@ -290,14 +290,14 @@ void PeerListModelTests::manualQuerySeparatesCoreOutcomeAndPresentation()
 void PeerListModelTests::sharedQueuesDeliverListsAndFinishAcceptedUnbanAfterClose()
 {
     using execution::Queue;
-    ManualScheduler transport, retirement_transport;
-    const auto list_outcomes = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(Queue::Utility));
-    const auto list_cleanup = std::make_shared<execution::SerialQueue>(retirement_transport.executor().makeQueue(Queue::Utility));
+    ManualExecutor transport, retirement_transport;
+    const auto list_outcomes = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(Queue::Utility));
+    const auto list_cleanup = std::make_shared<execution::WorkerQueue>(retirement_transport.executor().makeQueue(Queue::Utility));
     std::deque<std::function<void()>> gui;
     const guithread::Post post = [&](auto turn) { gui.push_back(std::move(turn)); };
     UiServices list_values{{post, list_outcomes, list_cleanup}};
     NativeListModel::Queues queues{
-        std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(Queue::Node)),
+        std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(Queue::Node)),
         list_outcomes, list_values.offGuiDelete(),
     };
     const auto publish = [&] {
@@ -389,7 +389,7 @@ void PeerListModelTests::acceptedCommandRetainsOutcomeAfterObserverLoss()
         using NativeListModel::NativeListModel;
         using NativeListModel::startCommand;
     };
-    ManualScheduler transport;
+    ManualExecutor transport;
     auto queues = NativeListQueues(transport.executor());
     List list{{}, nullptr, queues};
     int effects{0}, notices{0};
@@ -738,7 +738,7 @@ void PeerListModelTests::sortProxySortsByRoles()
 
 void PeerListModelTests::manualProjectionBudgetsAndPersistentIndexes()
 {
-    ManualScheduler transport;
+    ManualExecutor transport;
     std::deque<std::function<void()>> gui;
     interfaces::Node::NodesStats stats;
     for (int id=0; id<96; ++id) stats.emplace_back(MakeNodeStats(id,"127.0.0.1:8333",false,ConnectionType::MANUAL,NET_IPV4),true,CNodeStateStats{});
@@ -770,7 +770,7 @@ void PeerListModelTests::manualProjectionBudgetsAndPersistentIndexes()
 
 void PeerListModelTests::manualFilterStaleAndQuietClose()
 {
-    ManualScheduler transport;
+    ManualExecutor transport;
     std::deque<std::function<void()>> gui;
     const qint64 large_id=(qint64{1}<<40)+7;
     auto stats=MakeStats({MakeNodeStats(1,"alpha:8333",false,ConnectionType::MANUAL,NET_IPV4),
@@ -813,7 +813,7 @@ void PeerListModelTests::realThreadReadsNeverRunOnGui()
 
 void PeerListModelTests::unchangedRefreshSkipsRedundantNoticesAndDisjointFilterDoesNotDrainToZero()
 {
-    ManualScheduler transport;
+    ManualExecutor transport;
     std::deque<std::function<void()>> gui;
     interfaces::Node::NodesStats stats;
     for (int i = 0; i < 40; ++i) {

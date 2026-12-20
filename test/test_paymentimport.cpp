@@ -10,7 +10,7 @@
 #include <qml/walletopening.h>
 #include <test/mocks/walletmodelservices.h>
 #include <qml/offguideleter.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 #include <test/mocks/mockwallet.h>
 #include <test/mocks/manualwalletdrain.h>
@@ -40,7 +40,7 @@ paymentimport::Inspection Psbt()
 }
 paymentimport::Target Target(uint64_t revision = 7, bool conflict = false)
 { static const auto opening = std::make_shared<const walletopening::Identity>(); return {opening, 2, revision, 3, true, true, conflict}; }
-execution::SubmitResult PostTask(execution::SerialQueue& queue, std::shared_ptr<execution::Task> task)
+execution::SubmitResult PostTask(execution::WorkerQueue& queue, std::shared_ptr<execution::Task> task)
 {
     const bool accepted = queue.post([task = std::move(task)] {
         task->execute();
@@ -48,9 +48,9 @@ execution::SubmitResult PostTask(execution::SerialQueue& queue, std::shared_ptr<
     });
     return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
-paymentimport::ReviewServices ReviewPorts(ManualScheduler& worker)
+paymentimport::ReviewServices ReviewPorts(ManualExecutor& worker)
 {
-    auto cleanup = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+    auto cleanup = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
     auto values = std::make_shared<execution::OffGuiDeleter>(cleanup);
     paymentimport::ReviewServices services;
     services.observe = [&worker](auto task) { return PostTask(worker.outcomes, std::move(task)); };
@@ -61,8 +61,8 @@ paymentimport::ReviewServices ReviewPorts(ManualScheduler& worker)
     return services;
 }
 struct Fixture {
-    ManualScheduler source, file_work;
-    ManualScheduler target;
+    ManualExecutor source, file_work;
+    ManualExecutor target;
     paymentimport::Snapshot snapshot;
     std::chrono::steady_clock::time_point now{};
     std::vector<std::function<void()>> wakes;
@@ -93,8 +93,8 @@ struct Fixture {
         };
         port->acknowledge = [this](auto, auto) { ++acks; return execution::SubmitResult{reject_ack ? execution::Rejection::Transport : execution::Rejection::None}; };
         paymentimport::Services services;
-        services.reads = std::make_shared<execution::SerialQueue>(file_work.executor().makeQueue(execution::Queue::Utility));
-        services.outcomes = std::make_shared<execution::SerialQueue>(source.executor().makeQueue(execution::Queue::Utility));
+        services.reads = std::make_shared<execution::WorkerQueue>(file_work.executor().makeQueue(execution::Queue::Utility));
+        services.outcomes = std::make_shared<execution::WorkerQueue>(source.executor().makeQueue(execution::Queue::Utility));
         services.read = [this](const auto& input) { ++reads; if (read_fail) { paymentimport::Inspection failed; failed.error = "read unavailable"; return failed; } return paymentimport::ReadSource(input); };
         services.analyze = [this](const auto& input) { ++analyses; return paymentimport::AnalyzeSource(input); };
         services.now = [this] { return now; }; services.wake = [this](auto, auto wake) { wakes.push_back(std::move(wake)); };
@@ -172,7 +172,7 @@ private Q_SLOTS:
         auto omitted = original.payment; omitted.amount.reset(); QVERIFY(paymentimport::MatchesPaymentRequest(current, omitted));
     }
     void capturedFileSourceCannotBeReusedOrRevived() {
-        ManualScheduler commands; BitcoinUriModel importer; QObject view; importer.setServices({}, &commands.executor());
+        ManualExecutor commands; BitcoinUriModel importer; QObject view; importer.setServices({}, &commands.executor());
         QTemporaryDir dir; QVERIFY(dir.isValid()); const auto path = dir.filePath("request-without-extension");
         { QFile file{path}; QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(Uri().toUtf8()), Uri().toUtf8().size()); }
         auto* source = importer.captureImport(nullptr, nullptr, &view); QVERIFY(source); commands.drain();
@@ -396,7 +396,7 @@ private Q_SLOTS:
         QVERIFY(ledger.query({42, 1})); QVERIFY(ledger.acknowledge({42, 1}, child)); QVERIFY(!ledger.query({42, 1}));
     }
     void reviewFactoryQueriesOriginalOutcomeWithoutRecreating() {
-        ManualScheduler commands; auto base = std::make_shared<paymentimport::TargetCallbacks>();
+        ManualExecutor commands; auto base = std::make_shared<paymentimport::TargetCallbacks>();
         base->opening = Target().opening; base->draft = 2; base->recipient = 3;
         int creates{0}, presentations{0}; bool current{true};
         auto services = ReviewPorts(commands); services.view = 7; services.current = [&] { return current; };
@@ -436,9 +436,9 @@ private Q_SLOTS:
             }
             running.reset();
         };
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
-        const auto native_cleanup = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
+        const auto native_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
         auto opening = std::make_shared<walletopening::Session>(std::make_shared<std::atomic_bool>(false),
             [] {}, walletopening::Session::Preferences{}, std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
             walletopening::Session::Queues{native_cleanup, [core, utility](auto done) {
@@ -550,7 +550,7 @@ private Q_SLOTS:
         QVERIFY(!f.snapshot.target); QVERIFY(!f.snapshot.can_apply); QCOMPARE(f.writes, 0);
     }
     void reviewCloseRevokesOnlyUnusedPresentationAndRetainsLogicalOutcome() {
-        ManualScheduler commands; auto base = std::make_shared<paymentimport::TargetCallbacks>();
+        ManualExecutor commands; auto base = std::make_shared<paymentimport::TargetCallbacks>();
         base->opening = Target().opening; base->draft = 2; base->recipient = 3;
         int creates{0}, installs{0}; std::function<void()> gui;
         auto services = ReviewPorts(commands); services.view = 7; services.current = [] { return true; };
@@ -573,7 +573,7 @@ private Q_SLOTS:
         QVERIFY(commands.quiescent());
     }
     void reviewFactoryRetainsKnownFailuresForLostAcknowledgment() {
-        ManualScheduler commands; auto base = std::make_shared<paymentimport::TargetCallbacks>();
+        ManualExecutor commands; auto base = std::make_shared<paymentimport::TargetCallbacks>();
         base->opening = Target().opening; base->draft = 2; base->recipient = 3; int creates{0};
         auto services = ReviewPorts(commands); services.view = 7; services.current = [] { return true; };
         services.prepare = [&](auto, auto done, auto failed) {
@@ -591,7 +591,7 @@ private Q_SLOTS:
         QVERIFY(commands.quiescent());
     }
     void originalExportRequiresMatchingSourceToken() {
-        ManualScheduler commands; std::deque<std::function<void()>> gui;
+        ManualExecutor commands; std::deque<std::function<void()>> gui;
         BitcoinUriModel model; QObject owner;
         model.setServices([&](auto post) { gui.push_back(std::move(post)); }, &commands.executor());
         const auto bytes = psbtwork::SerializeRaw(*Document());
@@ -685,7 +685,7 @@ private Q_SLOTS:
         QCOMPARE(saved.readAll(), mode == 1 ? bytes : previous);
     }
     void closedTypedSourcesReleaseTheirActionScopes() {
-        ManualScheduler commands; BitcoinUriModel importer; QObject view;
+        ManualExecutor commands; BitcoinUriModel importer; QObject view;
         importer.setServices({}, &commands.executor());
         for (int n{0}; n < 32; ++n) {
             auto* operation = importer.requestImport({paymentimport::Input::Kind::Text, Uri()}, {}, &view); QVERIFY(operation);
@@ -700,10 +700,10 @@ private Q_SLOTS:
         QVERIFY(commands.quiescent());
     }
     void closedSchedulerAndUnusedActorCannotRetainScope() {
-        ManualScheduler refused;
+        ManualExecutor refused;
         paymentimport::Services services;
-        services.reads = std::make_shared<execution::SerialQueue>(refused.executor().makeQueue(execution::Queue::Utility));
-        services.outcomes = std::make_shared<execution::SerialQueue>(refused.executor().makeQueue(execution::Queue::Utility));
+        services.reads = std::make_shared<execution::WorkerQueue>(refused.executor().makeQueue(execution::Queue::Utility));
+        services.outcomes = std::make_shared<execution::WorkerQueue>(refused.executor().makeQueue(execution::Queue::Utility));
         services.outcomes->close();
         int publications{0};
         auto rejected = paymentimport::Service::Create(89, services, [&](auto) { ++publications; });
@@ -715,9 +715,9 @@ private Q_SLOTS:
         QCOMPARE(publications, 0);
         QVERIFY(original_rejected.expired());
         QVERIFY(refused.quiescent());
-        ManualScheduler unused;
-        services.reads = std::make_shared<execution::SerialQueue>(unused.executor().makeQueue(execution::Queue::Utility));
-        services.outcomes = std::make_shared<execution::SerialQueue>(unused.executor().makeQueue(execution::Queue::Utility));
+        ManualExecutor unused;
+        services.reads = std::make_shared<execution::WorkerQueue>(unused.executor().makeQueue(execution::Queue::Utility));
+        services.outcomes = std::make_shared<execution::WorkerQueue>(unused.executor().makeQueue(execution::Queue::Utility));
         auto owner = paymentimport::Service::Create(90, std::move(services), {});
         QVERIFY(owner);
         const std::weak_ptr<paymentimport::Service> original{owner};
@@ -743,8 +743,8 @@ private Q_SLOTS:
         paymentimport::Snapshot observed;
         QObject receiver;
         paymentimport::Services services;
-        services.reads = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
-        services.outcomes = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        services.reads = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+        services.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         services.read = [&](const auto& input) {
             native = QThread::currentThread();
             entered.release();
@@ -790,8 +790,8 @@ private Q_SLOTS:
     }
     void realTypedConsumerUsesPublicReviewFactoryAndOriginalView() {
         QFETCH(int, boundary);
-        ManualScheduler commands;
-        ManualScheduler sources;
+        ManualExecutor commands;
+        ManualExecutor sources;
         std::deque<std::function<void()>> target_gui, source_gui;
         FeeReadServices fees; fees.post = [&](auto post) { target_gui.push_back(std::move(post)); };
         auto wallet = std::make_shared<MockWallet>();
@@ -842,8 +842,8 @@ private Q_SLOTS:
         }
     }
     void actualDraftReceiptSurvivesSourceDismissalAndQuietTargetClose() {
-        ManualScheduler commands;
-        ManualScheduler sources; std::deque<std::function<void()>> target_gui, source_gui;
+        ManualExecutor commands;
+        ManualExecutor sources; std::deque<std::function<void()>> target_gui, source_gui;
         FeeReadServices fees; fees.post = [&](auto post) { target_gui.push_back(std::move(post)); };
         auto wallet = std::make_shared<MockWallet>();
         WalletModel model{WalletWithQueues(wallet, commands.executor()), nullptr, fees, {}, {}};
@@ -1044,7 +1044,7 @@ private Q_SLOTS:
         QCOMPARE(acknowledged, 1);
     }
     void typedFacadePublishesBoundedSourceWithoutTargetOrGuiParsing() {
-        ManualScheduler commands; std::deque<std::function<void()>> gui;
+        ManualExecutor commands; std::deque<std::function<void()>> gui;
         BitcoinUriModel model; QObject owner;
         model.setServices([&](auto post) { gui.push_back(std::move(post)); }, &commands.executor());
         auto* operation = model.requestImport({paymentimport::Input::Kind::Text, Uri()}, {}, &owner); QVERIFY(operation); QVERIFY(operation->pending());

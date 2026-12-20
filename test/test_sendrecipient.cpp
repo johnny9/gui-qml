@@ -5,7 +5,7 @@
 #include <qml/models/sendrecipientslistmodel.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/walletsession.h>
 #include <test/mocks/mockwallet.h>
 #include <test/qt_test_registry.h>
@@ -21,7 +21,7 @@
 namespace {
 QString Address(unsigned char seed = 4) { return QString::fromStdString(EncodeDestination(PKHash{uint160{std::vector<unsigned char>(20, seed)}})); }
 struct Fixture {
-    ManualScheduler commands;
+    ManualExecutor commands;
     std::shared_ptr<walletopening::Session> opening{MakeWalletSession(commands.executor(), [] {})};
     std::shared_ptr<bool> drained{std::make_shared<bool>(false)};
     std::deque<std::function<void()>> publications;
@@ -376,7 +376,7 @@ private Q_SLOTS:
     {
         QFETCH(int, outcome);
         std::function<void()> interrupt;
-        ManualScheduler env{[&](execution::Queue queue_kind) {
+        ManualExecutor env{[&](execution::Queue queue_kind) {
             if (queue_kind == execution::Queue::Utility && interrupt) std::exchange(interrupt, {})();
         }};
         auto opening = MakeWalletSession(env.executor(), [] {});
@@ -421,7 +421,7 @@ private Q_SLOTS:
     void cleanupAdmissionKeepsOriginalValidationOwner()
     {
         QFETCH(int, outcome);
-        ManualScheduler env;
+        ManualExecutor env;
         auto opening = MakeWalletSession(env.executor(), [] {});
         auto recipient = std::make_unique<SendRecipient>(nullptr);
         size_t original_posts{0}, replacement_posts{0};
@@ -658,8 +658,8 @@ private Q_SLOTS:
     void realValidationUsesSharedDomainThread() {
         using execution::Queue;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},

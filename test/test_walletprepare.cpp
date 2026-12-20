@@ -10,7 +10,7 @@
 #include <string_view>
 #include <qml/snapshotquery.h>
 #include <qml/offguideleter.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mockwallet.h>
 #include <test/qt_test_registry.h>
 #include <chainparams.h>
@@ -217,7 +217,7 @@ private Q_SLOTS:
     }
     void capturedPasswordOwnsOriginalPreparation()
     {
-        QFETCH(int,scenario);ManualScheduler commands;
+        QFETCH(int,scenario);ManualExecutor commands;
         auto wallet=std::make_shared<PrepareWallet>();wallet->encrypted=true;wallet->expected_password=std::string(40'000,'x');
         auto opening=MakeWalletSession(commands.executor(), [] {});
         QVERIFY(opening->start(wallet));commands.drain();opening->take();auto action=opening->startAction();QVERIFY(action);
@@ -331,7 +331,7 @@ private Q_SLOTS:
     }
     void retainedValueReleaseWaitsForCleanup()
     {
-        ManualScheduler commands;
+        ManualExecutor commands;
         auto opening = MakeWalletSession(commands.executor(), [] {});
         int destroyed{0};
         struct Value { int* destroyed; ~Value() { ++*destroyed; } };
@@ -350,7 +350,7 @@ private Q_SLOTS:
     void admittedPreparationOwnsReviewAfterFullClosure()
     {
         using namespace execution;
-        ManualScheduler commands;
+        ManualExecutor commands;
         auto opening = MakeWalletSession(commands.executor(), [] {});
         PrepareWallet wallet;
         auto output = walletopening::DeleteOffGui<walletprepare::Result>(opening, [] { return std::make_unique<walletprepare::Result>(); });
@@ -377,7 +377,7 @@ private Q_SLOTS:
     }
     void closedCommandsDoNotCaptureValues()
     {
-        ManualScheduler commands;
+        ManualExecutor commands;
         auto opening = MakeWalletSession(commands.executor(), [] {});
         opening->stop(false, {});
         int factories{0};
@@ -387,7 +387,7 @@ private Q_SLOTS:
     }
     void acceptedPreparationRetainsReviewAcrossCloseWithoutPresentation()
     {
-        ManualScheduler commands;
+        ManualExecutor commands;
         auto wallet = std::make_shared<PrepareWallet>();
         auto opening = MakeWalletSession(commands.executor(), [] {});
         QVERIFY(opening->start(wallet)); commands.drain(); opening->take();

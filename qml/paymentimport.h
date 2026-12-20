@@ -14,7 +14,7 @@
 #include <memory>
 #include <QUrl>
 
-namespace execution { class OutcomeQueue; class SerialQueue; }
+namespace execution { class OutcomeQueue; class WorkerQueue; }
 
 namespace paymentimport {
 struct Input {
@@ -34,7 +34,7 @@ struct Services {
     // Entry transport only. The callback enqueues Utility work; time and retry
     // decisions remain on the owner queue and are controlled independently in tests.
     Wake wake;
-    std::shared_ptr<execution::SerialQueue> reads{}, outcomes{};
+    std::shared_ptr<execution::WorkerQueue> reads{}, outcomes{};
 };
 Inspection ReadSource(const Input& input);
 Inspection AnalyzeSource(const Inspection& source, const psbtfee::Lookup& lookup = {});

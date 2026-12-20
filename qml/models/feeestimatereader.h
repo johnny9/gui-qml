@@ -9,7 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-namespace execution { class SerialQueue; }
+namespace execution { class WorkerQueue; }
 namespace feeestimate {
 struct Snapshot {
     quint64 revision{0};
@@ -27,7 +27,7 @@ public:
     using Read = std::function<FeeReadResult(const FeeReadInput&)>;
     using Post = std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)>;
     Reader(Post core, Post outcomes, Read read, std::function<void()> notify, std::function<void()> drained = {});
-    Reader(std::shared_ptr<execution::SerialQueue> core, std::shared_ptr<execution::SerialQueue> outcomes,
+    Reader(std::shared_ptr<execution::WorkerQueue> core, std::shared_ptr<execution::WorkerQueue> outcomes,
            Read read, std::function<void()> notify, std::function<void()> drained = {});
     execution::SubmitResult request(quint64 revision, FeeReadInput input);
     void close();

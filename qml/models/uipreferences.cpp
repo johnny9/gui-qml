@@ -99,7 +99,7 @@ UiPreferencesStore::UiPreferencesStore(execution::Executor* executor, execution:
                                                                                        : execution::UtilityWorker::Control)
                          : throw std::invalid_argument("UI preferences require the shared application executor")),
       m_outcomes(std::make_shared<execution::OutcomeQueue>(
-          std::make_shared<execution::SerialQueue>(executor->makeQueue(execution::Queue::Utility)))),
+          std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::Queue::Utility)))),
       m_post(guithread::ReliablePost(std::move(post))),
       m_native(std::make_shared<Native>(Native{std::move(id), {}, 0}))
 {

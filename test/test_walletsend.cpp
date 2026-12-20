@@ -7,7 +7,7 @@
 #include <test/mocks/walletsession.h>
 #include <qml/snapshotquery.h>
 #include <qml/psbtwork.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mockwallet.h>
 #include <qml/psbtsignatures.h>
 #include <test/mocks/psbtfeefixture.h>
@@ -130,7 +130,7 @@ walletsigning::Request VerifiedApprovalRequest(Wallet& wallet)
         psbtfeefixture::ACTUAL_FEE};
 }
 struct Fixture {
-    ManualScheduler commands, cleanup_queue;
+    ManualExecutor commands, cleanup_queue;
     std::shared_ptr<Wallet> wallet{std::make_shared<Wallet>()};
     std::shared_ptr<walletopening::Session> opening{std::make_shared<walletopening::Session>(std::make_shared<std::atomic_bool>(false), [] {},
         walletopening::Session::Preferences{}, std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},

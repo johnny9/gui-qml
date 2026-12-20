@@ -4,7 +4,7 @@
 #include <qml/models/signerdiscoverymodel.h>
 #include <qml/executor.h>
 #include <qml/walletcreation.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mocknode.h>
 #include <test/qt_test_registry.h>
 #include <common/args.h>
@@ -31,7 +31,7 @@ signerdiscovery::Result Healthy(QString config = QStringLiteral("config-a"), QSt
     return {{Executable(), config, true, QStringLiteral("Persistent")}, {{config + QLatin1Char(':') + fingerprint, name, fingerprint, true}}, Error::None, {}};
 }
 struct Fixture {
-    ManualScheduler worker;
+    ManualExecutor worker;
     std::deque<std::function<void()>> gui;
     std::function<void()> deadline;
     std::chrono::milliseconds now{0}, due{0};
@@ -365,7 +365,7 @@ private Q_SLOTS:
         request.signer.version = f.model->versionGate(); request.signer.accepted_version = f.model->startVersion();
         QVERIFY(request.signer.accepted_version);
         MockNode node;
-        ManualScheduler native;
+        ManualExecutor native;
         std::optional<walletcreation::NativeResult> result;
         walletcreation::Decision decision; decision.name = QStringLiteral("never-created");
         std::unique_ptr<interfaces::Wallet> wallet;

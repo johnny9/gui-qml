@@ -35,10 +35,10 @@ class Response final : public QQuickImageResponse
         QString error;
     };
     mutable State m_state;
-    const std::shared_ptr<execution::SerialQueue> m_queue;
+    const std::shared_ptr<execution::WorkerQueue> m_queue;
     bool m_finished{false}, m_engine_closed{false};
 public:
-    Response(std::shared_ptr<execution::SerialQueue> queue, QRImageProvider::Render render, QString id, QObject* engine_lifetime)
+    Response(std::shared_ptr<execution::WorkerQueue> queue, QRImageProvider::Render render, QString id, QObject* engine_lifetime)
         : m_queue(std::move(queue))
     {
         // Qt's per-engine image thread can stop before an outstanding response
@@ -93,7 +93,7 @@ private:
 };
 } // namespace
 
-QRImageProvider::QRImageProvider(std::shared_ptr<execution::SerialQueue> queue, Render render, QObject* engine_lifetime)
+QRImageProvider::QRImageProvider(std::shared_ptr<execution::WorkerQueue> queue, Render render, QObject* engine_lifetime)
     : m_queue(std::move(queue)), m_render(std::move(render)), m_engine_lifetime(engine_lifetime)
 {
 }

@@ -130,7 +130,7 @@ private:
     void scheduleRefresh();
     Services m_services;
     std::shared_ptr<execution::OutcomeQueue> m_outcomes;
-    std::shared_ptr<execution::SerialQueue> m_configuration_queue;
+    std::shared_ptr<execution::WorkerQueue> m_configuration_queue;
     std::shared_ptr<QObject> m_bridge;
     std::shared_ptr<signerdiscovery::Reader> m_reader;
     std::shared_ptr<signerdiscovery::Reader> m_configuration_reader;

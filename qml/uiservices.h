@@ -14,7 +14,7 @@
 #include <functional>
 #include <memory>
 
-namespace execution { class SerialQueue; }
+namespace execution { class WorkerQueue; }
 
 /** Background services for UI objects that QML creates, such as the
  * block clock dial and monospace output. The application owns one instance and
@@ -23,7 +23,7 @@ namespace execution { class SerialQueue; }
  * close() ends the users' background work at shutdown: each user closes itself
  * when closed() is emitted, or immediately if it receives a closed instance.
  * Native handles and large buffers deleted via offGuiDelete() are drained on
- * the cleanup SerialQueue before whenClosed() fires.
+ * the cleanup WorkerQueue before whenClosed() fires.
  */
 class UiServices : public QObject
 {
@@ -34,10 +34,10 @@ public:
         // Runs a turn on the GUI thread.
         std::function<void(std::function<void()>)> post;
         // Runs background UI processing; closed when UiServices::close() runs.
-        std::shared_ptr<execution::SerialQueue> utility{};
+        std::shared_ptr<execution::WorkerQueue> utility{};
         // Deletes native handles and large buffers off the GUI thread.
         // Defaults to `utility` when omitted.
-        std::shared_ptr<execution::SerialQueue> cleanup{};
+        std::shared_ptr<execution::WorkerQueue> cleanup{};
     };
 
     explicit UiServices(Callbacks callbacks, QObject* parent = nullptr);

@@ -5,7 +5,7 @@
 #include <qml/models/activitysnapshot.h>
 #include <qml/nativelistmodel.h>
 #include <qml/offguideleter.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/nativelistqueues.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
@@ -32,7 +32,7 @@ protected:
     void rowUpdated(const QString&, const NativeRowHandle&) override { if (updated) updated(); }
 };
 struct NativeFixture {
-    ManualScheduler env;
+    ManualExecutor env;
     NativeListModel::Queues queues{NativeListQueues(env.executor())};
     std::deque<std::function<void()>> gui;
     std::vector<NativeRowHandle> rows;
@@ -79,10 +79,10 @@ private Q_SLOTS:
         std::vector<NativeRowHandle> rows{std::move(row)};
         int reads{0};
         execution::Executor executor{execution::Executor::Config{}};
-        auto core = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Core));
-        auto utility = std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility));
+        auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Core));
+        auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         auto deleter = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::SerialQueue>(executor.makeQueue(execution::Queue::Utility)));
+            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)));
         const auto stop = qScopeGuard([&] { executor.stopAndJoin(); });
         auto model = std::make_unique<ManualList>(guithread::Post{},
             NativeListModel::Queues{core, utility, deleter->reserve()}, rows, reads);

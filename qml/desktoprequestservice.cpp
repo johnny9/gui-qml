@@ -36,11 +36,11 @@ struct Service::State {
     uint64_t sequence{0}, query_reply{0}, snapshot_sequence{0};
     bool wake_pending{false};
 };
-Service::Service(Services services, std::shared_ptr<State> state, Notify notify, std::shared_ptr<execution::SerialQueue> queue)
+Service::Service(Services services, std::shared_ptr<State> state, Notify notify, std::shared_ptr<execution::WorkerQueue> queue)
     : m_services(std::move(services)), m_queue(std::move(queue)),
       m_state(std::move(state)), m_notify(std::move(notify)) {}
 
-std::shared_ptr<Service> Service::Create(Services services, Notify notify, std::shared_ptr<execution::SerialQueue> queue)
+std::shared_ptr<Service> Service::Create(Services services, Notify notify, std::shared_ptr<execution::WorkerQueue> queue)
 {
     if (!queue || !services.now || services.ack_timeout <= std::chrono::milliseconds::zero() ||
         services.ack_timeout > std::chrono::seconds{30}) return {};

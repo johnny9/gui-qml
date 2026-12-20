@@ -9,7 +9,7 @@
 #include <qml/models/bitcoinurimodel.h>
 #endif
 #include <test/mocks/manualexecutionenvironment.h>
-#include <test/mocks/manualscheduler.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
 #include <QFileOpenEvent>
@@ -52,8 +52,8 @@ private Q_SLOTS:
     }
     void forwardingFenceOrdersEarlierAdmissionsAndRefusesLateCapture()
     {
-        ManualScheduler transport;
-        auto queue = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        ManualExecutor transport;
+        auto queue = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::Queue::Utility));
         auto owner = desktoprequest::Service::Create({}, {}, queue); QVERIFY(owner);
         bool early_admitted{false};
         QVERIFY(owner->acceptWork({Input(1)}, [&](auto started) { early_admitted = static_cast<bool>(started); }));
@@ -70,7 +70,7 @@ private Q_SLOTS:
     }
     void actualQtFileOpenQueuesBeforeReadinessAndFencesLateEvents()
     {
-        ManualScheduler commands;
+        ManualExecutor commands;
         std::deque<std::function<void()>> gui;
         const auto post = [&](auto turn) { gui.push_back(std::move(turn)); };
         const auto drain = [&] {
@@ -135,8 +135,8 @@ private Q_SLOTS:
     void nativeAdmissionFenceBeatsAHeldReadyProjection()
     {
         QFETCH(bool, hold_factory);
-        ManualScheduler commands;
-        ManualScheduler worker;
+        ManualExecutor commands;
+        ManualExecutor worker;
         std::deque<std::function<void()>> gui;
         const auto post = [&](auto turn) { gui.push_back(std::move(turn)); };
         const auto drain = [&] {
@@ -173,8 +173,8 @@ private Q_SLOTS:
     }
     void retainedFacadeDoesNotHoldPhysicalShutdownAfterStop()
     {
-        ManualScheduler commands;
-        ManualScheduler worker;
+        ManualExecutor commands;
+        ManualExecutor worker;
         std::deque<std::function<void()>> gui;
         const auto post = [&](auto turn) { gui.push_back(std::move(turn)); };
         const auto drain = [&] {
@@ -205,7 +205,7 @@ private Q_SLOTS:
     }
     void creationReceiptSurvivesProjectionLossAndCannotCreateTwice()
     {
-        ManualScheduler commands;
+        ManualExecutor commands;
         BitcoinUriModel factory; factory.setServices({}, &commands.executor());
         QObject context;
         const auto creation_result = std::make_shared<paymentimport::CreationResult>();
@@ -223,8 +223,8 @@ private Q_SLOTS:
     }
     void facadeDefersInspectionUntilReadyAndRetainsOriginalFactoryReceipt()
     {
-        ManualScheduler commands;
-        ManualScheduler worker;
+        ManualExecutor commands;
+        ManualExecutor worker;
         std::deque<std::function<void()>> gui;
         const auto post = [&](auto turn) { gui.push_back(std::move(turn)); };
         const auto drain = [&] {
@@ -262,8 +262,8 @@ private Q_SLOTS:
     void automaticInspectionKeepsOneOwnedPresentation()
     {
         QFETCH(bool, before_ack);
-        ManualScheduler commands;
-        ManualScheduler worker;
+        ManualExecutor commands;
+        ManualExecutor worker;
         std::deque<std::function<void()>> gui;
         const auto post = [&](auto turn) { gui.push_back(std::move(turn)); };
         const auto drain = [&] {
@@ -355,8 +355,8 @@ private Q_SLOTS:
         desktoprequest::Snapshot snapshot;
         int drained{0}, creations{0}, queries{0}, retirements{0};
         desktoprequest::Handler::Completed original_reply, query_reply;
-        ManualScheduler worker;
-        auto queue = std::make_shared<execution::SerialQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+        ManualExecutor worker;
+        auto queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
         auto owner = desktoprequest::Service::Create({}, [&](auto value) { snapshot = value; }, queue);
         auto output_handler = std::make_shared<desktoprequest::Handler>();
         output_handler->identity = 1;
@@ -412,8 +412,8 @@ private Q_SLOTS:
     }
     void lostFactoryAcknowledgmentQueriesOnlyTheOriginalSink()
     {
-        ManualScheduler transport;
-        auto queue = std::make_shared<execution::SerialQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        ManualExecutor transport;
+        auto queue = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::Queue::Utility));
         desktoprequest::Services::Time now{};
         desktoprequest::Snapshot snapshot;
         auto actor = desktoprequest::Service::Create({[&] { return now; }, {}, std::chrono::milliseconds{10}},

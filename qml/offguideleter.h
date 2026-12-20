@@ -21,12 +21,12 @@ namespace execution {
 // Small plain UI values should live and die directly on the GUI thread.
 using OffGuiDelete = std::function<std::shared_ptr<void>(std::function<void()>)>;
 
-// Keeps a Utility SerialQueue open until every reserved native handle or large
+// Keeps a Utility WorkerQueue open until every reserved native handle or large
 // buffer has been deleted on that worker thread.
 class OffGuiDeleter : public std::enable_shared_from_this<OffGuiDeleter>
 {
 public:
-    explicit OffGuiDeleter(std::shared_ptr<SerialQueue> queue);
+    explicit OffGuiDeleter(std::shared_ptr<WorkerQueue> queue);
 
     std::shared_ptr<void> hold(std::function<void()> on_delete);
     OffGuiDelete reserve();
@@ -39,7 +39,7 @@ private:
     void enqueueDeletion();
     void finishDeletion();
 
-    const std::shared_ptr<SerialQueue> m_queue;
+    const std::shared_ptr<WorkerQueue> m_queue;
     mutable std::mutex m_mutex;
     size_t m_held{0};
     size_t m_pending{0};
