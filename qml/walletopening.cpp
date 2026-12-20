@@ -297,6 +297,41 @@ std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> Session
     };
 }
 
+std::function<bool(std::function<void()>)> Session::readPost()
+{
+    return [self = shared_from_this()](std::function<void()> work) {
+        if (!work || !self->hasNativeWallet() || !self->updatesOpen()) return false;
+        return self->m_core_queue->post([self, work = std::move(work)]() mutable {
+            ActiveStrandScope active{self.get()};
+            work();
+        });
+    };
+}
+
+std::function<bool(std::function<void()>)> Session::actionPost()
+{
+    return [self = shared_from_this()](std::function<void()> work) {
+        if (!work) return false;
+        auto action = self->startAction();
+        if (!action) return false;
+        return self->m_core_queue->post([self, action = std::move(action), work = std::move(work)]() mutable {
+            ActiveStrandScope active{self.get()};
+            work();
+        });
+    };
+}
+
+std::function<bool(std::function<void()>)> Session::actionPost(std::shared_ptr<const Action> action)
+{
+    return [self = shared_from_this(), action = std::move(action)](std::function<void()> work) {
+        if (!work || !action || action->identity() != self->m_identity) return false;
+        return self->m_core_queue->post([self, action, work = std::move(work)]() mutable {
+            ActiveStrandScope active{self.get()};
+            work();
+        });
+    };
+}
+
 execution::SubmitResult Session::cleanupValues(std::function<void()> work)
 {
     return PostUtility(*m_outcomes, std::move(work));

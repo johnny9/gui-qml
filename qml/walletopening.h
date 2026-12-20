@@ -179,6 +179,14 @@ public:
         if (!wallet) return std::nullopt;
         return std::forward<Work>(work)(*wallet);
     }
+    // Execute a synchronous wallet mutation/read while already running on this
+    // Session's Core strand (for example inside actionPost()). Throws
+    // std::logic_error if invoked off-strand or when no native wallet exists.
+    template <typename Work>
+    auto withWallet(Work&& work) const -> std::invoke_result_t<Work, interfaces::Wallet&>
+    {
+        return std::forward<Work>(work)(nativeWallet());
+    }
     Opening identity() const { return m_identity; }
     std::shared_ptr<execution::WorkerQueue> coreQueue() const { return m_core_queue; }
     std::shared_ptr<execution::WorkerQueue> utilityQueue() const { return m_outcomes; }
@@ -205,6 +213,11 @@ public:
     };
     // App-side start/lifetime only, not a Core/RPC authorization hold.
     std::shared_ptr<const Action> startAction();
+    // Plain PostWorker adapters for execution::AsyncTask keeping nativeWallet()
+    // private while preserving ActiveStrandScope, startAction(), and shutdown checks.
+    std::function<bool(std::function<void()>)> readPost();
+    std::function<bool(std::function<void()>)> actionPost();
+    std::function<bool(std::function<void()>)> actionPost(std::shared_ptr<const Action> action);
     void requestClose();
     void refreshMetadata() { enqueueEvent(4); }
     void retryNotifications() { scheduleRefresh(); }

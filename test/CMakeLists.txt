@@ -68,6 +68,7 @@ add_executable(bitcoinqml_unit_tests
   test_applocale.cpp
   test_appmode.cpp
   test_asyncjoin.cpp
+  test_asynctask.cpp
   test_backupstate.cpp
   test_backupfileoperation.cpp
   test_fileexportoperation.cpp
