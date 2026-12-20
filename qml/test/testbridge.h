@@ -120,7 +120,7 @@ private:
     QByteArray cmdListObjects();
     QByteArray cmdCloseWindow();
     QByteArray cmdSetClipboardText(const QString& text);
-    QByteArray cmdTextLocations(const QString& text);
+    QByteArray cmdTextLocations(const QString& text, bool rendered_only);
     QByteArray cmdTruncatedTexts();
     QByteArray cmdLayoutIssues();
     QByteArray cmdContextClick(const QString& object_name, int row_index, const QString& child_object_name);

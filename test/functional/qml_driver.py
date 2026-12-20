@@ -386,10 +386,14 @@ class QmlDriver:
         if "error" in resp:
             raise QmlDriverError(f"request_quit failed: {resp['error']}")
 
-    def text_locations(self, text):
+    def text_locations(self, text, rendered_only=False):
         """Return "objectName.property" for every text, errorText or message
-        property in the QML tree that contains text, without returning text."""
-        resp = self._send({"cmd": "text_locations", "text": text})
+        property in the QML tree that contains text, without returning text.
+        When rendered_only is True, inspect only visibly rendered text items."""
+        cmd = {"cmd": "text_locations", "text": text}
+        if rendered_only:
+            cmd["rendered_only"] = True
+        resp = self._send(cmd)
         if "error" in resp:
             raise QmlDriverError(f"text_locations failed: {resp['error']}")
         return resp["locations"]

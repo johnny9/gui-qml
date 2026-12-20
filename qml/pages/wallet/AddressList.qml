@@ -96,12 +96,14 @@ SettingsPage {
 
     ContextMenu {
         id: pageMenu
+        objectName: "addressesPageMenu"
         parent: Overlay.overlay
         modal: true
         dim: false
         focus: true
 
         ContextMenuToggle {
+            objectName: "addressesShowUsedToggle"
             checkable: false
             text: qsTr("Show used addresses")
             checked: root.addressModel ? root.addressModel.showUsed : false

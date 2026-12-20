@@ -13,6 +13,7 @@ from qml_smoke_lib import (
     create_request,
     create_wallet,
     open_receive,
+    open_wallet_selector,
     open_wallet_settings,
     request_qr_payload,
     select_wallet,
@@ -250,8 +251,192 @@ def typed_receipt_restart(harness, checkpoint):
     checked_stop("after-restart")
 
 
+def _assert_no_rendered_sentinel(gui, needles, context):
+    """Fail if any visibly rendered text item contains any sentinel substring."""
+    leaks = []
+    for needle in needles:
+        for loc in gui.text_locations(needle, rendered_only=True):
+            leaks.append((needle, loc))
+    assert not leaks, f"Unmasked sentinel amount visible on {context}: {leaks}"
+
+
+def _toggle_hide_amounts(gui, expected_checked):
+    gui.click("desktopWalletSettingsTabButton")
+    gui.wait_for_property("desktopWalletSettingsTabButton", "checked", True)
+    gui.click("settingsSidebar_display")
+    gui.wait_for_property("displayHideAmountsRowSwitch", "visible", True, timeout_ms=15000)
+    if gui.get_property("displayHideAmountsRow", "checked") != expected_checked:
+        gui.click("displayHideAmountsRowSwitch")
+        gui.wait_for_property("displayHideAmountsRow", "checked", expected_checked, timeout_ms=10000)
+
+
+def hide_amounts_privacy_mask(harness, checkpoint):
+    """Verify Hide amounts masks balances, activity, details, Complete entry, saved requests, coins, and addresses while Send Review stays unmasked."""
+    mask_text = "\u2217" * 10
+    sentinel_btc = "0.12345678"
+    sentinel_sat = "12345678"
+    send_sentinel_btc = "0.02345678"
+    sentinels = (sentinel_btc, sentinel_sat)
+
+    harness.start_gui()
+    gui = harness.driver
+    gui.wait_for_property("walletBadge", "loading", False, timeout_ms=30000)
+
+    rpc_call(harness.gui_rpc_port, "createwallet", {"wallet_name": "payer"})
+    mining_address = rpc_call(harness.gui_rpc_port, "getnewaddress", wallet="payer")
+    rpc_call(harness.gui_rpc_port, "generatetoaddress", [101, mining_address])
+    rpc_call(harness.gui_rpc_port, "createwallet", {"wallet_name": "privacy"})
+    select_wallet(gui, "privacy")
+
+    # Create a payment request with a unique sentinel amount and pay it.
+    open_receive(gui)
+    create_request(gui, sentinel_btc, "Privacy Alice", "Sentinel invoice", note_self="Private sentinel note")
+    request_id = gui.get_property("paymentRequestModal", "openedEditor.requestId")
+    assert request_id
+    address = urlparse(request_qr_payload(gui)).path
+    txid = rpc_call(harness.gui_rpc_port, "sendtoaddress", {
+        "address": address, "amount": float(sentinel_btc), "fee_rate": 1,
+    }, wallet="payer")
+    rpc_call(harness.gui_rpc_port, "generatetoaddress", [1, mining_address])
+    gui.wait_for_property("paymentRequestModal", "openedEditor.payments.fresh", True, timeout_ms=30000)
+    gui.wait_for_property("paymentRequestModal/savedRequestPaymentStatus", "text", "Payment received", timeout_ms=30000)
+    gui.click("paymentRequestModal/savedRequestCloseButton")
+    gui.wait_for_property("paymentRequestModal", "visible", False)
+    checkpoint("sentinel payment request funded and confirmed")
+
+    # Enable Hide amounts via Display settings.
+    _toggle_hide_amounts(gui, True)
+    checkpoint("Hide amounts enabled in Display settings")
+
+    # 1. WalletBadge balance and WalletSelect popup balances.
+    gui.wait_for_property("walletBadgeBalanceText", "displayText", mask_text, timeout_ms=10000)
+    assert gui.get_property("walletBadgeBalanceText", "amountHidden") is True
+    open_wallet_selector(gui)
+    gui.wait_for_property("walletSelectStatus_privacy", "displayText", mask_text, timeout_ms=10000)
+    assert gui.get_property("walletSelectStatus_privacy", "amountHidden") is True
+    _assert_no_rendered_sentinel(gui, sentinels, "WalletSelect popup")
+    gui.invoke("walletSelectPopup", "close")
+    gui.wait_for_property("walletSelectPopup", "visible", False)
+    checkpoint("WalletBadge and WalletSelect masked")
+
+    # 2. Activity list page and Activity row.
+    gui.click("activityTabButton")
+    gui.wait_for_property(f"activityItem_{txid}", "visible", True, timeout_ms=30000)
+    gui.settle()
+    _assert_no_rendered_sentinel(gui, sentinels, "ActivityListPage")
+    checkpoint("ActivityListPage masked")
+
+    # 3. TransactionDetail: header, flow diagram, expanded All inputs / All outputs / All actions,
+    #    Overview/Details grid, Complete entry popup (including nested paymentRequests), and
+    #    reopened saved paid payment request modal.
+    gui.click_list_item("activityListView", 0, "activityRowOpenButton")
+    gui.wait_for_page("activityDetailsPage")
+    gui.wait_for_property("activityDetailsPage", "detailsLoading", False, timeout_ms=30000)
+    gui.wait_for_property("transactionSummaryAmount", "displayText", mask_text, timeout_ms=10000)
+    _assert_no_rendered_sentinel(gui, sentinels, "TransactionDetail collapsed")
+
+    gui.click("transactionDetailsToggle")
+    for node_name in ("transactionAllInputsNode_0", "transactionAllOutputsNode_0", "transactionAllActionsNode_0"):
+        gui.wait_for_property(node_name, "visible", True, timeout_ms=15000)
+    gui.settle()
+    _assert_no_rendered_sentinel(gui, sentinels, "TransactionDetail expanded lists and details")
+
+    gui.click("transactionAllOutputsEntry_0")
+    gui.wait_for_property("transactionEntryPopup", "opened", True, timeout_ms=15000)
+    gui.wait_for_property("transactionEntryPopup", "loading", False, timeout_ms=15000)
+    assert gui.get_property("transactionEntryPopup", "hidesAmounts") is True
+    assert gui.get_property("transactionEntryPopup", "amountsHidden") is True
+    gui.settle()
+    _assert_no_rendered_sentinel(gui, sentinels, "TransactionEntryPopup (Complete entry)")
+    gui.invoke("transactionEntryPopup", "close")
+    gui.wait_for_property("transactionEntryPopup", "visible", False)
+
+    gui.invoke("activityDetailsPage", "openPaymentRequestDetail", [request_id])
+    gui.wait_for_property("transactionPaymentRequestModal", "opened", True, timeout_ms=15000)
+    gui.wait_for_property("transactionPaymentRequestModal", "openedEditor.payments.fresh", True, timeout_ms=30000)
+    gui.wait_for_property("transactionPaymentRequestModal/savedRequestReceivedAmount", "displayText", mask_text, timeout_ms=10000)
+    assert gui.get_enum_property("transactionPaymentRequestModal/receiveAmountInput", "echoMode")["key"] == "NoEcho"
+    assert gui.get_property("transactionPaymentRequestModal/receiveAmountInputMask", "visible") is True
+    gui.settle()
+    _assert_no_rendered_sentinel(gui, sentinels, "ReceiveRequestModal (saved paid request)")
+    gui.click("transactionPaymentRequestModal/savedRequestCloseButton")
+    gui.wait_for_property("transactionPaymentRequestModal", "visible", False)
+    checkpoint("TransactionDetail, Complete entry, and saved payment request masked")
+
+    # 4. WalletCoins page.
+    open_wallet_settings(gui)
+    gui.click("walletCoinsRow")
+    gui.wait_for_page("walletCoinsPage")
+    gui.wait_for_property("coinSelectionListView", "count", lambda count: count > 0, timeout_ms=20000)
+    gui.settle()
+    _assert_no_rendered_sentinel(gui, sentinels, "WalletCoins")
+    gui.click("walletCoinsBackButton")
+    gui.wait_for_page("walletSettingsPage")
+    checkpoint("WalletCoins masked")
+
+    # 5. AddressBook and AddressDetails popup (enable "Show used addresses" so the funded address is listed).
+    gui.click("walletAddressesRow")
+    gui.wait_for_page("addressListPage")
+    gui.click("addressesMenuButton")
+    gui.wait_for_property("addressesShowUsedToggle", "visible", True, timeout_ms=10000)
+    gui.click("addressesShowUsedToggle")
+    gui.invoke("addressesPageMenu", "close")
+    gui.wait_for_property("addressesPageMenu", "visible", False, timeout_ms=10000)
+    gui.wait_for_property("addressListView", "count", lambda count: count > 0, timeout_ms=20000)
+    gui.settle()
+    _assert_no_rendered_sentinel(gui, sentinels, "AddressListPage")
+    gui.click_list_item("addressListView", 0, "addressRowDetailsButton")
+    gui.wait_for_property("addressDetailsPopup", "opened", True, timeout_ms=15000)
+    gui.wait_for_property("addressDetailsAmountRow", "visible", True, timeout_ms=10000)
+    gui.settle()
+    _assert_no_rendered_sentinel(gui, sentinels, "AddressDetails popup")
+    gui.invoke("addressDetailsPopup", "close")
+    gui.wait_for_property("addressDetailsPopup", "visible", False)
+    checkpoint("AddressListPage and AddressDetails masked")
+
+    # 6. Send Review MUST remain unmasked even while Hide amounts is ON.
+    send_dest = rpc_call(harness.gui_rpc_port, "getnewaddress", wallet="payer")
+    gui.click("sendTabButton")
+    gui.wait_for_property("sendAddressInput", "visible", True, timeout_ms=15000)
+    gui.set_text("sendAddressInput", send_dest)
+    gui.set_text("sendAmountInput", send_sentinel_btc)
+    gui.invoke("sendAmountInput", "editingFinished")
+    gui.wait_for_property("sendReviewButton", "enabled", True, timeout_ms=20000)
+    gui.click("sendReviewButton")
+    gui.wait_for_page("sendTransactionReviewPage")
+    gui.wait_for_property("sendTransactionReviewRecipient0Amount", "visible", True, timeout_ms=15000)
+    assert gui.get_property("sendReviewEntryPopup", "hidesAmounts") is False
+    assert gui.get_property("sendReviewEntryPopup", "amountsHidden") is False
+    rendered_send = gui.text_locations(send_sentinel_btc, rendered_only=True)
+    assert rendered_send, \
+        f"Expected SendTransactionReview to keep send amount unmasked; rendered_locations={rendered_send}"
+    checkpoint("SendTransactionReview remains unmasked while Hide amounts is enabled")
+    gui.click("sendTransactionReviewCloseButton")
+    gui.wait_for_property("sendTransactionReviewPage", "visible", False, timeout_ms=15000)
+
+    # 7. Disabling Hide amounts restores real values in WalletBadge and Activity.
+    _toggle_hide_amounts(gui, False)
+    gui.wait_for_property("walletBadgeBalanceText", "amountHidden", False, timeout_ms=10000)
+    wait_until(
+        lambda: sentinel_btc in gui.get_property("walletBadgeBalanceText", "displayText"),
+        "WalletBadge balance to unmask live",
+    )
+    gui.click("activityTabButton")
+    gui.wait_for_property("activityDetailsPage", "visible", True, timeout_ms=15000)
+    wait_until(
+        lambda: sentinel_btc in gui.get_property("transactionSummaryAmount", "displayText"),
+        "TransactionDetail summary amount to unmask live",
+    )
+    rendered_detail = gui.text_locations(sentinel_btc, rendered_only=True)
+    assert rendered_detail, \
+        f"Expected TransactionDetail amounts to unmask when Hide amounts is disabled; rendered_locations={rendered_detail}"
+    checkpoint("disabling Hide amounts unmasks values live")
+    stop_gui_checked(harness)
+
+
 if __name__ == "__main__":
     raise SystemExit(run_scenarios('Wallet Activity and native export process journey', [
         wallet_scenario("request-receipt-restart-and-dialog", 5, receive_smoke),
         wallet_scenario("typed-current-receipt-reorg-restart", 5, typed_receipt_restart),
+        wallet_scenario("hide-amounts-privacy-mask", 5, hide_amounts_privacy_mask),
     ]))

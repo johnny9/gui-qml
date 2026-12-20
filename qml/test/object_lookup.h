@@ -113,6 +113,37 @@ inline QStringList SecretTextLocations(QObject* root, const QString& secret)
     });
     return locations;
 }
+
+//! Return "ancestor/objectName.text" (or "objectName.text") for every visibly
+//! rendered text item containing needle. Ignores hidden pages/popups, non-text
+//! wrapper properties (e.g. BitcoinAmountDisplayLabelBase.text), and masked
+//! TextInput items (echoMode != Normal).
+inline QStringList VisibleRenderedTextLocations(QObject* root, const QString& needle)
+{
+    QStringList locations;
+    if (needle.isEmpty()) return locations;
+    VisitObjectTree(root, [&](QObject* object) {
+        auto* item = qobject_cast<QQuickItem*>(object);
+        if (!item || !item->isVisible()) return;
+        for (auto* p = item; p; p = p->parentItem()) {
+            if (p->opacity() <= 0.0) return;
+        }
+        const bool is_text = item->inherits("QQuickText") || item->inherits("QQuickTextEdit");
+        const bool is_input = item->inherits("QQuickTextInput");
+        if (!is_text && !is_input) return;
+        if (is_input && item->property("echoMode").toInt() != 0) return;
+        if (!item->property("text").toString().contains(needle)) return;
+        QString owner = item->objectName();
+        for (auto* parent = item->parent(); parent; parent = parent->parent()) {
+            if (!parent->objectName().isEmpty()) {
+                owner = QStringLiteral("%1/%2").arg(parent->objectName(), owner);
+                break;
+            }
+        }
+        locations.append(QStringLiteral("%1.text").arg(owner));
+    });
+    return locations;
+}
 } // namespace qmltest
 
 #endif // BITCOIN_QML_TEST_OBJECT_LOOKUP_H

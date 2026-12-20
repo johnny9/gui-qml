@@ -531,7 +531,9 @@ QByteArray TestBridge::processCommand(const QByteArray& json_cmd)
     } else if (cmd == QLatin1String("set_clipboard_text")) {
         return cmdSetClipboardText(obj.value(QStringLiteral("text")).toString());
     } else if (cmd == QLatin1String("text_locations")) {
-        return cmdTextLocations(obj.value(QStringLiteral("text")).toString());
+        return cmdTextLocations(
+            obj.value(QStringLiteral("text")).toString(),
+            obj.value(QStringLiteral("rendered_only")).toBool(false));
     } else if (cmd == QLatin1String("truncated_texts")) {
         return cmdTruncatedTexts();
     } else if (cmd == QLatin1String("layout_issues")) {
@@ -1427,14 +1429,17 @@ QByteArray TestBridge::cmdSetClipboardText(const QString& text)
     return QJsonDocument(resp).toJson(QJsonDocument::Compact);
 }
 
-QByteArray TestBridge::cmdTextLocations(const QString& text)
+QByteArray TestBridge::cmdTextLocations(const QString& text, bool rendered_only)
 {
     if (text.isEmpty()) {
         return errorResponse(QStringLiteral("text is required"));
     }
     QJsonArray locations;
     for (QObject* root : m_engine->rootObjects()) {
-        for (const auto& location : qmltest::SecretTextLocations(root, text)) locations.append(location);
+        const auto found = rendered_only
+            ? qmltest::VisibleRenderedTextLocations(root, text)
+            : qmltest::SecretTextLocations(root, text);
+        for (const auto& location : found) locations.append(location);
     }
     QJsonObject resp;
     resp[QStringLiteral("ok")] = true;
