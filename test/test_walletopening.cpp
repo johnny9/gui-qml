@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <qml/core_settings.h>
 #include <qml/executor.h>
 #include <qml/models/walletmodel.h>
 #include <qml/offguideleter.h>
@@ -1240,6 +1241,78 @@ private Q_SLOTS:
         QVERIFY(port.write("original", "legacy"));
         QVERIFY(settings.values.isObject()); QCOMPARE(settings.values.size(), size_t{1});
         QCOMPARE(port.read("original"), std::string{"legacy"});
+    }
+    void chainPreferencesSerializesWithSettingsWriterMutex()
+    {
+        struct TrackedChain final : FeePreviewChain {
+            std::atomic<int> active{0};
+            std::atomic<int> overlap{0};
+            std::atomic<int> calls{0};
+            common::SettingsValue values{UniValue::VOBJ};
+
+            void enter()
+            {
+                ++calls;
+                if (active.fetch_add(1, std::memory_order_acq_rel) != 0) ++overlap;
+            }
+            void leave() { active.fetch_sub(1, std::memory_order_acq_rel); }
+
+            common::SettingsValue getRwSetting(const std::string&) override
+            {
+                enter();
+                auto copy = values;
+                leave();
+                return copy;
+            }
+            bool updateRwSetting(const std::string&, const interfaces::SettingsUpdate& update) override
+            {
+                enter();
+                const auto action = update(values);
+                leave();
+                return action && *action == interfaces::SettingsAction::WRITE;
+            }
+        } chain;
+
+        const auto port = walletopening::ChainPreferences(chain);
+
+        // ChainPreferences::write and ::read must block while SettingsWriterMutex is held.
+        std::atomic<bool> worker_started{false};
+        bool write_ok{false};
+        std::string read_back;
+        std::unique_lock<std::recursive_mutex> writer_lock{QmlCoreSettings::SettingsWriterMutex()};
+        std::thread worker([&] {
+            worker_started.store(true, std::memory_order_release);
+            write_ok = port.write("w", "bech32m");
+            read_back = port.read("w");
+        });
+        while (!worker_started.load(std::memory_order_acquire)) std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        QCOMPARE(chain.calls.load(std::memory_order_acquire), 0);
+        writer_lock.unlock();
+        worker.join();
+        QVERIFY(write_ok);
+        QCOMPARE(read_back, std::string{"bech32m"});
+
+        // Concurrent ChainPreferences writes and SettingsWriterMutex holders never overlap.
+        constexpr int ITERATIONS{200};
+        std::atomic<bool> write_failed{false};
+        std::thread writer([&] {
+            for (int i = 0; i < ITERATIONS; ++i) {
+                if (!port.write("w", (i % 2 == 0) ? "bech32" : "bech32m")) {
+                    write_failed.store(true, std::memory_order_release);
+                }
+            }
+        });
+        for (int i = 0; i < ITERATIONS; ++i) {
+            const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
+            chain.enter();
+            const auto snapshot = chain.values["w"];
+            QVERIFY(snapshot.isStr());
+            chain.leave();
+        }
+        writer.join();
+        QVERIFY(!write_failed.load(std::memory_order_acquire));
+        QCOMPARE(chain.overlap.load(std::memory_order_acquire), 0);
     }
     void retirementBeforeStartRejectsEveryNativeAction()
     {

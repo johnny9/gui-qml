@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/walletopening.h>
+#include <qml/core_settings.h>
 #include <qml/executor.h>
 #include <qml/offguideleter.h>
 #include <qml/outcomequeue.h>
@@ -29,6 +30,7 @@
 #include <tuple>
 #include <cassert>
 #include <exception>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -808,11 +810,13 @@ Session::Preferences ChainPreferences(interfaces::Chain& chain)
 {
     return {
         [&chain](const std::string& name) {
+            const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
             const auto values = chain.getRwSetting("qml_receive_address_types");
             const auto& value = values[name];
             return value.isStr() ? value.get_str() : std::string{};
         },
         [&chain](const std::string& name, const std::string& type) {
+            const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
             return chain.updateRwSetting("qml_receive_address_types", [&](common::SettingsValue& values) {
                 if (!values.isObject()) values = common::SettingsValue{UniValue::VOBJ};
                 values.pushKV(name, type);
