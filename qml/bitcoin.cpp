@@ -343,22 +343,16 @@ bool InitErrorMessageBox(
     return false;
 }
 
-execution::AtomicSharedPtr<qtlog::Queue> g_qt_log_queue;
-execution::AtomicSharedPtr<qtlog::FatalPolicy> g_qt_fatal_policy;
-
-bool WriteQtLog(const qtlog::Record& record)
-{
-    static const qtlog::Writer writer{{
-        [](const QByteArray& text) { return std::fwrite(text.constData(), 1, static_cast<size_t>(text.size()), stderr); },
-        [] { return std::fflush(stderr) == 0; },
-        [](const QString& message) { LogDebug(BCLog::QT, "GUI: %s\n", message.toStdString()); },
-        [](const QString& message) { LogInfo("GUI: %s\n", message.toStdString()); },
-        IsBenignQtFontWarning}};
-    return writer(record);
-}
 void ForwardQtLog(QtMsgType type, const QMessageLogContext& context, const QString& message, qtlog::Stage stage)
 {
-    qtlog::Forward(type, context, message, stage, g_qt_fatal_policy.load(), g_qt_log_queue.load());
+    static const qtlog::Callbacks callbacks{
+        [](const QByteArray& text) { return std::fwrite(text.constData(), 1, static_cast<size_t>(text.size()), stderr); },
+        [] { return std::fflush(stderr) == 0; },
+        [](const QString& text) { LogDebug(BCLog::QT, "GUI: %s\n", text.toStdString()); },
+        [](const QString& text) { LogInfo("GUI: %s\n", text.toStdString()); },
+        IsBenignQtFontWarning,
+    };
+    qtlog::Dispatch(type, context, message, stage, callbacks);
 }
 void DebugMessageHandler(QtMsgType type, const QMessageLogContext& context, const QString& message)
 { ForwardQtLog(type, context, message, qtlog::Stage::Main); }
@@ -797,20 +791,11 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 
     // The process handler outlives QApplication, including destructor diagnostics.
     // Its only synchronous join occurs after GUI lifetime has ended.
-    qtlog::QtLogHandler qt_log_handler{WriteQtLog};
     const auto diagnostic_loss = std::make_shared<std::atomic_bool>(false);
-    g_qt_log_queue.store(qt_log_handler.queue());
-    g_qt_fatal_policy.store(qtlog::CaptureFatalPolicy());
     const auto previous_log_handler = qInstallMessageHandler(StartupDebugMessageHandler);
-    bool logging_finished{false};
-    const auto finish_qt_logging = [&] {
-        if (std::exchange(logging_finished, true)) return;
+    const auto restore_log_handler = qScopeGuard([previous_log_handler] {
         qInstallMessageHandler(previous_log_handler);
-        g_qt_log_queue.store({});
-        g_qt_fatal_policy.store({});
-        qt_log_handler.finishAfterGui();
-    };
-    const auto finish_logging_on_exception = qScopeGuard(finish_qt_logging);
+    });
     const auto startup_failed=std::make_shared<std::atomic_bool>(false);
     const auto setup_record_failed=std::make_shared<std::atomic_bool>(false);
     const auto core_exit_status=std::make_shared<std::atomic_int>(EXIT_SUCCESS);
@@ -1392,7 +1377,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 #endif
         node_model.addStartupWarnings(std::move(startup_warnings));
         auto block_clock_history{std::make_shared<BlockClockHistory>()};
-        QmlInitExecutor init_executor{*node, std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority)),
+        QmlInitExecutor init_executor{*node, executor,
             [history = block_clock_history, node = node.get(), chain = chain.get()] {
             return SubscribeBlockClockHistory(*node, *chain, history);
         }, diagnostic_loss,[complete_setup=pre_init_onboarding_status==PreInitOnboardingStatus::COMPLETED,startup_failed,setup_record_failed](QmlInitExecutor::StartupOutcome outcome){
@@ -1824,11 +1809,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     const int native_exit_code=core_exit_status->load();
     const int exit_code=native_exit_code!=EXIT_SUCCESS?native_exit_code
         : lifecycle_failed->load()||startup_failed->load()||setup_record_failed->load()?EXIT_FAILURE:gui_exit_code;
-    // QApplication and every GUI owner have been destroyed. Flush and join the
-    // process writer before deciding the actual externally visible exit status.
-    finish_qt_logging();
-    const auto summary = qt_log_handler.queue()->summary();
-    return startupdiagnostics::FinalExitStatus(qtlog::FinalExitStatus(exit_code, summary), diagnostic_loss->load());
+    return startupdiagnostics::FinalExitStatus(exit_code, diagnostic_loss->load());
 }
 
 interfaces::Node& BitcoinQmlApplication::node() const

@@ -89,36 +89,93 @@ struct NodeModel::Notifications : std::enable_shared_from_this<Notifications> {
     QString subscription_error;
     int64_t header_spacing{600};
     std::deque<std::shared_ptr<RuntimeDialogRequest>> dialogs;
-    std::shared_ptr<runtimeprompt::Service> prompts;
+    std::vector<std::weak_ptr<RuntimePromptAnswer>> pending_answers;
+    bool prompts_closed{false};
     bool runtime_overflow{false};
+    void closePrompts() {
+        std::vector<std::shared_ptr<RuntimePromptAnswer>> active;
+        {
+            std::lock_guard lock{mutex};
+            prompts_closed = true;
+            for (const auto& weak : pending_answers) {
+                if (auto answer = weak.lock()) active.push_back(std::move(answer));
+            }
+            pending_answers.clear();
+        }
+        for (const auto& answer : active) answer->cancel();
+    }
     bool request(QString message, unsigned int style, bool question) {
-        const bool gui=QThread::currentThread()==QCoreApplication::instance()->thread();
-        if(gui&&question)return false;
+        const bool gui = QThread::currentThread() == QCoreApplication::instance()->thread();
+        if (gui && question) return false;
         bool runtime;
-        {std::lock_guard lock{mutex};if(!receiver)return false;runtime=runtime_enabled;}
-        auto details=startupdiagnostics::RetainText(text_limit,message);
-        QString summary=message.left(16'384);
-        if(message.size()>16'384)summary+=QStringLiteral(" ")+QObject::tr("[additional message text omitted]");
-        if(!details){if(diagnostic_loss)*diagnostic_loss=true;summary+=QStringLiteral(" ")+QObject::tr("[full message not available: too many messages]");}
+        NodeModel* target{nullptr};
+        {
+            std::lock_guard lock{mutex};
+            if (!receiver || prompts_closed) return false;
+            runtime = runtime_enabled;
+            target = receiver;
+        }
+        auto details = startupdiagnostics::RetainText(text_limit, message);
+        QString summary = message.left(16'384);
+        if (message.size() > 16'384) summary += QStringLiteral(" ") + QObject::tr("[additional message text omitted]");
+        if (!details) {
+            if (diagnostic_loss) *diagnostic_loss = true;
+            summary += QStringLiteral(" ") + QObject::tr("[full message not available: too many messages]");
+        }
         // Capture the producer phase. Startup diagnostics do not become runtime
         // dialogs just because their GUI delivery is delayed past readiness.
-        if(!runtime&&!question&&((style&CClientUIInterface::ICON_WARNING)||!(style&CClientUIInterface::MODAL))){
-            auto diagnostic=std::make_shared<RuntimeDialogRequest>();
-            diagnostic->message=std::move(summary);diagnostic->full_message=std::move(details);diagnostic->style=style;
-            std::lock_guard lock{mutex};if(!receiver)return false;
-            if(dialogs.size()>=32){runtime_overflow=true;schedule();return false;}
-            dialogs.push_back(std::move(diagnostic));schedule();return false;
+        if (!runtime && !question && ((style & CClientUIInterface::ICON_WARNING) || !(style & CClientUIInterface::MODAL))) {
+            auto diagnostic = std::make_shared<RuntimeDialogRequest>();
+            diagnostic->message = std::move(summary);
+            diagnostic->full_message = std::move(details);
+            diagnostic->style = style;
+            std::lock_guard lock{mutex};
+            if (!receiver) return false;
+            if (dialogs.size() >= 32) { runtime_overflow = true; schedule(); return false; }
+            dialogs.push_back(std::move(diagnostic));
+            schedule();
+            return false;
         }
-        const bool complete=bool(details);
-        summary=summary.left(static_cast<qsizetype>(runtimeprompt::MAX_SUMMARY_CHARACTERS));
-        const auto request=std::make_shared<const runtimeprompt::Request>(runtime?runtimeprompt::Origin::Runtime:runtimeprompt::Origin::Startup,
-            style,question,std::move(summary),std::move(details),complete);
-        const bool blocking=!gui&&(question||(style&CClientUIInterface::MODAL));
-        std::shared_ptr<runtimeprompt::Continuation> continuation;
-        if(!prompts||!prompts->enqueue(request,blocking,continuation)){
-            std::lock_guard lock{mutex};if(receiver){runtime_overflow=true;schedule();}return false;
+        constexpr qsizetype MAX_SUMMARY{16'384 + 256};
+        summary = summary.left(MAX_SUMMARY);
+        const uint32_t masked = style & CClientUIInterface::BTN_MASK;
+        const uint32_t buttons = masked ? masked : uint32_t{CClientUIInterface::BTN_OK};
+        const bool blocking = !gui && (question || (style & CClientUIInterface::MODAL));
+        std::shared_ptr<RuntimePromptAnswer> answer;
+        if (blocking) {
+            answer = std::make_shared<RuntimePromptAnswer>(buttons);
+            std::lock_guard lock{mutex};
+            if (!receiver || prompts_closed) return false;
+            pending_answers.erase(
+                std::remove_if(pending_answers.begin(), pending_answers.end(),
+                               [](const auto& w) { return w.expired(); }),
+                pending_answers.end());
+            pending_answers.push_back(answer);
         }
-        return continuation?continuation->wait().affirmative():false;
+        PendingPrompt prompt{
+            0,
+            runtime ? PromptOrigin::Runtime : PromptOrigin::Startup,
+            style,
+            buttons,
+            question,
+            std::move(summary),
+            std::move(details),
+            answer,
+        };
+        const QPointer<NodeModel> observer{target};
+        try {
+            post([observer, prompt = std::move(prompt)]() mutable {
+                if (!observer || observer->m_closed || observer->m_workers_stopping || observer->m_shutdown_requested) {
+                    if (prompt.answer) prompt.answer->cancel();
+                    return;
+                }
+                observer->enqueueRuntimePrompt(std::move(prompt));
+            });
+        } catch (...) {
+            if (answer) answer->cancel();
+            return false;
+        }
+        return answer ? answer->waitAffirmative() : false;
     }
     std::optional<Block> block;
     std::optional<Header> header;
@@ -217,7 +274,7 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
         m_watchers->core,
         [this] { updateNetworkActionPending(); },
         reliable_post);
-    m_notifications->post = post;
+    m_notifications->post = reliable_post;
     m_peer_actions = new PeerCommandModel(node, m_watchers->core, post, [this] {
         return networkBackendAvailable();
     }, this);
@@ -230,19 +287,6 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     m_startup_diagnostics = new StartupDiagnosticsModel(post, *m_services.diagnostics, this);
     connect(m_startup_diagnostics, &StartupDiagnosticsModel::changed, this, &NodeModel::startupDiagnosticsChanged);
     connect(m_startup_diagnostics, &StartupDiagnosticsModel::finished, this, &NodeModel::finishStartupDiagnostics);
-    runtimeprompt::Service::Queues prompt_queues{
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority)),
-    };
-    m_prompt_service = std::make_shared<runtimeprompt::Service>(std::move(prompt_queues),
-        [observer, post] { post([observer] { if (observer) observer->publishRuntimePrompt(); }); },
-        [observer, post] {
-            post([observer] {
-                if (!observer) return;
-                observer->m_prompt_drained = true;
-                observer->finishDrain();
-            });
-        });
-    m_notifications->prompts=m_prompt_service;
     connect(this,&NodeModel::networkBackendAvailabilityChanged,this,&NodeModel::updateNetworkAvailability);
     initializeMempoolInfoPolling();
     initializeSubscriptions();
@@ -262,7 +306,7 @@ void NodeModel::close()
     if(std::exchange(m_closed,true))return;
     // A native question can hold the Node worker needed by an accepted
     // settings write. Release the waiting producer before pre-interrupt drain.
-    if (m_prompt_service) m_prompt_service->close();
+    closeRuntimePrompts();
     if (m_status_task) m_status_task->close();
     if (m_mempool_task) m_mempool_task->close();
     if (m_network_task) m_network_task->close();
@@ -316,7 +360,7 @@ void NodeModel::beginShutdown()
 
 void NodeModel::finishDrain()
 {
-    if (!m_workers_stopping || m_drained || !m_watchers_drained || !m_prompt_drained) return;
+    if (!m_workers_stopping || m_drained || !m_watchers_drained) return;
     m_drained = true;
     Q_EMIT workDrained();
 }
@@ -358,7 +402,7 @@ void NodeModel::closeWatchers()
 void NodeModel::detachNotifications()
 {
     {std::lock_guard lock{m_notifications->mutex};m_notifications->receiver=nullptr;m_notifications->dialogs.clear();}
-    if(m_prompt_service)m_prompt_service->close();
+    closeRuntimePrompts();
 }
 
 void NodeModel::publishNotifications()
@@ -1266,105 +1310,181 @@ QVariantList NodeModel::nodeInformationRows()
     return rows;
 }
 
-bool NodeModel::showRuntimeDialogOnGuiThread(const QString& message,unsigned int style,bool question,bool startup_summary)
+bool NodeModel::showRuntimeDialogOnGuiThread(const QString& message, unsigned int style, bool question, bool startup_summary)
 {
-    if(m_shutdown_requested||m_workers_stopping)return false;
-    if(!m_runtime_dialogs_enabled&&!question&&!startup_summary){
-        if(style&CClientUIInterface::ICON_WARNING){recordStartupWarningMessage(message);return false;}
-        if(!(style&CClientUIInterface::MODAL)){if(style&CClientUIInterface::ICON_ERROR)recordStartupErrorMessage(message);return false;}
+    if (m_closed || m_shutdown_requested || m_workers_stopping) return false;
+    if (!m_runtime_dialogs_enabled && !question && !startup_summary) {
+        if (style & CClientUIInterface::ICON_WARNING) { recordStartupWarningMessage(message); return false; }
+        if (!(style & CClientUIInterface::MODAL)) {
+            if (style & CClientUIInterface::ICON_ERROR) recordStartupErrorMessage(message);
+            return false;
+        }
     }
-    auto details=startupdiagnostics::RetainText(m_dialog_text_limit,message);
-    QString summary=message.left(16'384);
-    if(!details){if(m_services.diagnostic_loss)*m_services.diagnostic_loss=true;summary+=QStringLiteral(" ")+tr("[full message not available: too many messages]");}
-    const bool complete=bool(details);
-    summary=summary.left(static_cast<qsizetype>(runtimeprompt::MAX_SUMMARY_CHARACTERS));
-    const auto request=std::make_shared<const runtimeprompt::Request>(startup_summary?runtimeprompt::Origin::StartupSummary:
-        m_runtime_dialogs_enabled?runtimeprompt::Origin::Runtime:runtimeprompt::Origin::Startup,style,question,std::move(summary),std::move(details),complete);
-    std::shared_ptr<runtimeprompt::Continuation> unused;
-    if(startup_summary)m_startup_warning_answer=request->answer;
-    if(!m_prompt_service->enqueue(request,false,unused)){
-        if(startup_summary)m_startup_warning_answer.reset();
-        m_status_error=tr("A node dialog could not be shown because the dialog queue is full.");Q_EMIT statusErrorChanged();
+    auto details = startupdiagnostics::RetainText(m_dialog_text_limit, message);
+    QString summary = message.left(16'384);
+    if (!details) {
+        if (m_services.diagnostic_loss) *m_services.diagnostic_loss = true;
+        summary += QStringLiteral(" ") + tr("[full message not available: too many messages]");
+    }
+    constexpr qsizetype MAX_SUMMARY{16'384 + 256};
+    summary = summary.left(MAX_SUMMARY);
+    const uint32_t masked = style & CClientUIInterface::BTN_MASK;
+    const uint32_t buttons = masked ? masked : uint32_t{CClientUIInterface::BTN_OK};
+    PendingPrompt prompt{
+        0,
+        startup_summary ? PromptOrigin::StartupSummary
+                        : (m_runtime_dialogs_enabled ? PromptOrigin::Runtime : PromptOrigin::Startup),
+        style,
+        buttons,
+        question,
+        std::move(summary),
+        std::move(details),
+        {},
+    };
+    if (m_prompt_queue.size() >= 32) {
+        m_status_error = tr("A node dialog could not be shown because the dialog queue is full.");
+        Q_EMIT statusErrorChanged();
         return false;
     }
-    return true;
-}
-QVariantList NodeModel::runtimePrompts()const
-{
-    return m_runtime_prompt?QVariantList{QVariant::fromValue(m_runtime_prompt)}:QVariantList{};
-}
-void NodeModel::publishRuntimePrompt()
-{
-    if(m_closed||m_shutdown_requested||m_workers_stopping)return;
-    const auto snapshot=m_prompt_service->snapshot();
-    const QPointer<NodeModel> observer{this};
-    if(snapshot.rejected>m_prompt_rejections){
-        m_prompt_rejections=snapshot.rejected;
-        m_status_error=tr("A node message could not be shown because too many are waiting.");
-        Q_EMIT statusErrorChanged();if(!observer||m_shutdown_requested||m_workers_stopping)return;
+    const uint64_t id = ++m_next_prompt_id;
+    prompt.id = id;
+    if (startup_summary) {
+        m_startup_warning_id = id;
+        m_startup_warning_pending = true;
     }
-    const auto active=snapshot.state==runtimeprompt::State::Showing||snapshot.state==runtimeprompt::State::AwaitingAnswer?snapshot.active:nullptr;
-    if(m_runtime_prompt&&active&&m_runtime_prompt->id()==active->descriptor.id){
-        completeStartupWarning(active->request->answer==m_startup_warning_answer);
+    enqueueRuntimePrompt(std::move(prompt));
+    return m_startup_warning_pending;
+}
+
+void NodeModel::enqueueRuntimePrompt(PendingPrompt prompt)
+{
+    if (m_closed || m_shutdown_requested || m_workers_stopping) {
+        if (prompt.answer) prompt.answer->cancel();
         return;
     }
-    if(!m_runtime_prompt&&!active){completeStartupWarning(false);return;}
-    clearRuntimeDialogs(false);if(!observer||m_shutdown_requested||m_workers_stopping)return;
-    if(active){
-        const auto& request=*active->request;
-        if(request.origin==runtimeprompt::Origin::StartupSummary)m_runtime_diagnostics=m_startup_diagnostics;
-        else{
-            m_runtime_diagnostics=new StartupDiagnosticsModel(m_services.post, *m_services.diagnostics, this);
-            m_runtime_diagnostics->append(request.details?*request.details:request.summary,false);
-            if(!m_runtime_diagnostics->project(false,{},{},{},false)&&m_services.diagnostic_loss)*m_services.diagnostic_loss=true;
-        }
-        m_runtime_prompt=new RuntimePromptModel(active,m_prompt_service,m_runtime_diagnostics,this);
-        m_runtime_dialog_title=m_runtime_prompt->title();m_runtime_dialog_message=m_runtime_prompt->message();
-        m_runtime_dialog_buttons=m_runtime_prompt->buttons();m_runtime_dialog_question=m_runtime_prompt->question();
-        if(request.origin==runtimeprompt::Origin::Startup&&(request.question||(request.style&CClientUIInterface::ICON_ERROR)))m_startup_failure_dialog_shown=true;
-        m_runtime_dialog_visible=true;
-    }
-    const bool startup_summary=active&&active->request->answer==m_startup_warning_answer;
-    Q_EMIT runtimeDialogChanged();
-    if(!observer||m_shutdown_requested||m_workers_stopping||m_closed)return;
-    completeStartupWarning(startup_summary);
-}
-void NodeModel::completeStartupWarning(bool presented)
-{
-    if(!m_startup_warning_pending||(!presented&&(!m_startup_warning_answer||!m_startup_warning_answer->result())))return;
-    const QPointer<NodeModel> observer{this};
-    m_startup_warning_pending=false;
-    m_startup_warning_answer.reset();
-    if(!presented){
-        m_status_error=tr("The startup warning could not be presented. Its diagnostics remain available.");
+    if (m_prompt_queue.size() >= 32) {
+        if (prompt.answer) prompt.answer->cancel();
+        m_status_error = tr("A node message could not be shown because too many are waiting.");
         Q_EMIT statusErrorChanged();
-        if(!observer||m_shutdown_requested||m_workers_stopping||m_closed)return;
+        return;
     }
-    finishReadyInitialization();
+    if (prompt.id == 0) prompt.id = ++m_next_prompt_id;
+    m_prompt_queue.push_back(std::move(prompt));
+    if (!m_runtime_prompt) showNextRuntimePrompt();
 }
+
+void NodeModel::showNextRuntimePrompt()
+{
+    if (m_closed || m_shutdown_requested || m_workers_stopping) return;
+    const QPointer<NodeModel> observer{this};
+    clearRuntimeDialogs(false);
+    if (!observer || m_closed || m_shutdown_requested || m_workers_stopping) return;
+    if (m_prompt_queue.empty()) {
+        Q_EMIT runtimeDialogChanged();
+        return;
+    }
+    const auto& current = m_prompt_queue.front();
+    if (current.origin == PromptOrigin::StartupSummary) {
+        m_runtime_diagnostics = m_startup_diagnostics;
+    } else {
+        m_runtime_diagnostics = new StartupDiagnosticsModel(m_services.post, *m_services.diagnostics, this);
+        m_runtime_diagnostics->append(current.details ? *current.details : current.summary, false);
+        if (!m_runtime_diagnostics->project(false, {}, {}, {}, false) && m_services.diagnostic_loss) {
+            *m_services.diagnostic_loss = true;
+        }
+    }
+    RuntimePromptModel::Callbacks callbacks{
+        [observer](uint64_t id) {
+            return observer && observer->m_runtime_prompt && observer->m_runtime_prompt->id() == id;
+        },
+        [observer](uint64_t id, uint32_t button) {
+            return observer && observer->completeRuntimePrompt(id, button);
+        },
+        [observer](uint64_t id) {
+            return observer && observer->completeRuntimePrompt(id, std::nullopt);
+        },
+    };
+    m_runtime_prompt = new RuntimePromptModel(
+        current.id, current.style, current.buttons, current.question,
+        current.summary, m_runtime_diagnostics, std::move(callbacks), this);
+    m_runtime_dialog_title = m_runtime_prompt->title();
+    m_runtime_dialog_message = m_runtime_prompt->message();
+    m_runtime_dialog_buttons = m_runtime_prompt->buttons();
+    m_runtime_dialog_question = m_runtime_prompt->question();
+    if (current.origin == PromptOrigin::Startup && (current.question || (current.style & CClientUIInterface::ICON_ERROR))) {
+        m_startup_failure_dialog_shown = true;
+    }
+    m_runtime_dialog_visible = true;
+    const bool presented_startup_warning = m_startup_warning_pending && current.id == m_startup_warning_id;
+    if (presented_startup_warning) {
+        m_startup_warning_pending = false;
+        m_startup_warning_id = 0;
+    }
+    Q_EMIT runtimeDialogChanged();
+    if (!observer || m_closed || m_shutdown_requested || m_workers_stopping) return;
+    if (presented_startup_warning) finishReadyInitialization();
+}
+
+bool NodeModel::completeRuntimePrompt(uint64_t id, std::optional<uint32_t> button)
+{
+    if (m_closed || m_shutdown_requested || m_workers_stopping) return false;
+    if (m_prompt_queue.empty() || m_prompt_queue.front().id != id) return false;
+    auto entry = std::move(m_prompt_queue.front());
+    m_prompt_queue.pop_front();
+    if (entry.answer) {
+        if (button) entry.answer->answer(*button);
+        else entry.answer->cancel();
+    }
+    showNextRuntimePrompt();
+    return true;
+}
+
+void NodeModel::closeRuntimePrompts()
+{
+    m_notifications->closePrompts();
+    auto queued = std::exchange(m_prompt_queue, {});
+    for (auto& entry : queued) {
+        if (entry.answer) entry.answer->cancel();
+    }
+    m_startup_warning_pending = false;
+    m_startup_warning_id = 0;
+}
+
+QVariantList NodeModel::runtimePrompts() const
+{
+    return m_runtime_prompt ? QVariantList{QVariant::fromValue(m_runtime_prompt)} : QVariantList{};
+}
+
 void NodeModel::clearRuntimeDialogs(bool notify)
 {
     const QPointer<NodeModel> observer{this};
-    auto* prompt=std::exchange(m_runtime_prompt,nullptr);
-    const QPointer<StartupDiagnosticsModel> details{std::exchange(m_runtime_diagnostics,nullptr)};
-    const bool dispose=details&&details!=m_startup_diagnostics;
-    const bool visible=std::exchange(m_runtime_dialog_visible,false);
-    if(prompt)prompt->deleteLater();
-    if(dispose){details->close();if(details)details->deleteLater();}
-    if(observer&&notify&&visible)Q_EMIT runtimeDialogChanged();
+    auto* prompt = std::exchange(m_runtime_prompt, nullptr);
+    const QPointer<StartupDiagnosticsModel> details{std::exchange(m_runtime_diagnostics, nullptr)};
+    const bool dispose = details && details != m_startup_diagnostics;
+    const bool visible = std::exchange(m_runtime_dialog_visible, false);
+    if (prompt) prompt->deleteLater();
+    if (dispose) {
+        details->close();
+        if (details) details->deleteLater();
+    }
+    if (observer && notify && visible) Q_EMIT runtimeDialogChanged();
 }
+
 void NodeModel::answerRuntimeDialog(unsigned int button)
 {
-    // Compatibility/native automation boundary. Real QML carries the immutable
-    // per-prompt QObject and cannot retarget a delayed click to its successor.
-    if(m_runtime_prompt){m_runtime_prompt->presented();m_runtime_prompt->answer(button);}
+    if (m_runtime_prompt) {
+        m_runtime_prompt->presented();
+        m_runtime_prompt->answer(button);
+    }
 }
 
 #ifdef ENABLE_TEST_AUTOMATION
-void NodeModel::showRuntimeDialogForTest(const QString& message,unsigned int style,bool question)
+void NodeModel::showRuntimeDialogForTest(const QString& message, unsigned int style, bool question)
 {
-    auto details=startupdiagnostics::RetainText(m_dialog_text_limit,message);
-    const auto request=std::make_shared<const runtimeprompt::Request>(runtimeprompt::Origin::Runtime,style,question,message.left(16384),std::move(details));
-    std::shared_ptr<runtimeprompt::Continuation> unused;m_prompt_service->enqueue(request,false,unused);
+    auto details = startupdiagnostics::RetainText(m_dialog_text_limit, message);
+    const uint32_t masked = style & CClientUIInterface::BTN_MASK;
+    const uint32_t buttons = masked ? masked : uint32_t{CClientUIInterface::BTN_OK};
+    enqueueRuntimePrompt(PendingPrompt{
+        0, PromptOrigin::Runtime, style, buttons, question, message.left(16384), std::move(details), {}});
 }
 #endif

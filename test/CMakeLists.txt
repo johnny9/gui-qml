@@ -113,10 +113,6 @@ add_executable(bitcoinqml_unit_tests
   test_qrimageprovider.cpp
   test_qmlengine.cpp
   test_nodemodel.cpp
-  test_nodelifecycle.cpp
-  test_nodelifecycleservice.cpp
-  test_runtimeprompt.cpp
-  test_runtimepromptservice.cpp
   test_networkcommand.cpp
   test_startupdiagnosticsmodel.cpp
   test_secretinput.cpp

@@ -291,11 +291,24 @@ private:
         std::shared_ptr<const QString> full_message;
         unsigned int style{0};
     };
-    std::shared_ptr<runtimeprompt::Service> m_prompt_service;
-    bool m_prompt_drained{false};
+    enum class PromptOrigin { Startup, Runtime, StartupSummary };
+    struct PendingPrompt {
+        uint64_t id{0};
+        PromptOrigin origin{PromptOrigin::Runtime};
+        uint32_t style{0};
+        uint32_t buttons{0};
+        bool question{false};
+        QString summary;
+        std::shared_ptr<const QString> details;
+        std::shared_ptr<RuntimePromptAnswer> answer;
+    };
+    std::deque<PendingPrompt> m_prompt_queue;
+    uint64_t m_next_prompt_id{0};
     RuntimePromptModel* m_runtime_prompt{nullptr};
-    uint64_t m_prompt_rejections{0};
-    void publishRuntimePrompt();
+    void enqueueRuntimePrompt(PendingPrompt prompt);
+    void showNextRuntimePrompt();
+    bool completeRuntimePrompt(uint64_t id, std::optional<uint32_t> button);
+    void closeRuntimePrompts();
 
     // Properties that are exposed to QML.
     int m_block_tip_height{0};
@@ -324,7 +337,7 @@ private:
     std::optional<InitializationResult> m_initialization_result;
     std::optional<InitializationResult> m_ready_initialization;
     bool m_startup_warning_pending{false};
-    std::shared_ptr<runtimeprompt::AnswerCell> m_startup_warning_answer;
+    uint64_t m_startup_warning_id{0};
     bool m_startup_diagnostics_sealed{false}, m_startup_warnings_shown{false};
     QString m_warnings;
     QStringList m_warning_list;
@@ -367,7 +380,6 @@ private:
     void diagnosticLost(const QString& error);
     bool showStartupWarnings();
     void finishReadyInitialization();
-    void completeStartupWarning(bool presented);
     void setNodeReady(bool ready);
     void setBlockSyncActive(bool active);
     void setHeaderSyncState(int height, int64_t block_time, bool presync);

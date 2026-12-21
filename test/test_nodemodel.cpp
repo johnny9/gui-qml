@@ -223,31 +223,44 @@ private Q_SLOTS:
         MockNode node;
         ConfigureNodeModelDefaults(node);
         MempoolState mempool;
-        ConfigureMempoolGetters(node,mempool);
+        ConfigureMempoolGetters(node, mempool);
+        interfaces::Node::MessageBoxFn message_box;
+        node.handle_message_box_fn = [&](interfaces::Node::MessageBoxFn fn) {
+            message_box = std::move(fn);
+            return interfaces::MakeCleanupHandler([] {});
+        };
         ManualNodeServices env;
         auto services = env.services();
-        auto model=std::make_unique<NodeModel>(node,false,std::move(services));
-        bool rejection{false},armed{false};
+        auto model = std::make_unique<NodeModel>(node, false, std::move(services));
+        bool rejection{false};
         int chain_ready{0};
-        const auto cleanup=qScopeGuard([&]{
-            if(model){QObject::disconnect(model.get(),nullptr,this,nullptr);model->beginShutdown();model.reset();}
-            for(int turn=0;turn<8;++turn){env.drain();env.publishAll();}
+        const auto cleanup = qScopeGuard([&] {
+            if (model) {
+                QObject::disconnect(model.get(), nullptr, this, nullptr);
+                model->beginShutdown();
+                model.reset();
+            }
+            for (int turn = 0; turn < 8; ++turn) { env.drain(); env.publishAll(); }
         });
-        env.drain();env.publishAll();
+        env.drain();
+        env.publishAll();
         QVERIFY(model->notificationsReady());
-        connect(model.get(),&NodeModel::chainStateReady,this,[&]{++chain_ready;});
-        // Availability ingress is already admitted by the earlier connection;
-        // reject the next fresh prompt intake, before any handoff is owned.
-        connect(model.get(),&NodeModel::networkBackendAvailabilityChanged,this,[&]{if(!armed){armed=true;env.rejectNext(execution::WorkerKind::Priority);}});
-        connect(model.get(),&NodeModel::statusErrorChanged,this,[&]{rejection=true;model.reset();});
+        QVERIFY(message_box);
+        // Fill the 32-entry prompt queue so the startup warning summary hits capacity.
+        for (int i = 0; i < 32; ++i) {
+            message_box(Untranslated("Queued startup error " + std::to_string(i)),
+                        CClientUIInterface::ICON_ERROR | CClientUIInterface::MODAL);
+        }
+        env.publishAll();
+        connect(model.get(), &NodeModel::chainStateReady, this, [&] { ++chain_ready; });
+        connect(model.get(), &NodeModel::statusErrorChanged, this, [&] { rejection = true; model.reset(); });
         model->addStartupWarnings({QStringLiteral("Original startup warning")});
-        model->initializeResult(true,{},false,false);
-        for(int turn=0;turn<8&&model;++turn){env.drain();env.publishAll();}
-        QVERIFY(armed);
+        model->initializeResult(true, {}, false, false);
+        for (int turn = 0; turn < 8 && model; ++turn) { env.drain(); env.publishAll(); }
         QVERIFY(rejection);
         QVERIFY(!model);
-        QCOMPARE(chain_ready,0);
-        for(int turn=0;turn<8;++turn){env.drain();env.publishAll();}
+        QCOMPARE(chain_ready, 0);
+        for (int turn = 0; turn < 8; ++turn) { env.drain(); env.publishAll(); }
         QVERIFY(DrainManualNodeTurns(env));
     }
 
@@ -3146,7 +3159,7 @@ void NodeModelTests::fatalExceptionExitsWithoutDraining()
     const bool backend_ready{false};
     TestNodeModel model{node, backend_ready};
     execution::Executor worker{execution::Executor::Config{}};
-    QmlInitExecutor executor{node, std::make_shared<execution::WorkerQueue>(worker.makeQueue(execution::WorkerKind::Priority))};
+    QmlInitExecutor executor{node, worker};
     ShutdownCoordinator guard{executor};
     QmlQuitHandler quit_handler;
     connect(&quit_handler, &QmlQuitHandler::quitRequested, &model, &NodeModel::requestShutdown);

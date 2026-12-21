@@ -178,14 +178,7 @@ private Q_SLOTS:
             interrupt_saw_write = SettingTo<int64_t>(
                 fixture.args.GetPersistentSetting("maxmempool")).value_or(0) == amount;
         };
-        auto priority = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority));
-        const auto wait_lifecycle_join = qScopeGuard([] {
-            QEventLoop loop;
-            bool drained{false};
-            WaitForThreadJoins(&loop, [&] { drained = true; loop.quit(); });
-            while (!drained) loop.exec();
-        });
-        QmlInitExecutor lifecycle{fixture.node, priority};
+        QmlInitExecutor lifecycle{fixture.node, executor};
         ShutdownCoordinator guard{lifecycle};
         guard.addStopHook([&] { node.close(); });
         guard.addStopHook([&] { settings.close(); });

@@ -5,7 +5,6 @@
 #include <interfaces/handler.h>
 #include <net_processing.h>
 #include <node/interface_ui.h>
-#include <qml/asyncjoin.h>
 #include <qml/execution.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
@@ -66,14 +65,6 @@ bool SameThreadAddress(const QThread* first, const QThread* second)
     return static_cast<const void*>(first) == static_cast<const void*>(second);
 }
 
-void DrainRetiredExecutors()
-{
-    QEventLoop loop;
-    bool drained{false};
-    WaitForThreadJoins(&loop, [&] { drained = true; loop.quit(); });
-    while (!drained) loop.exec();
-}
-
 }
 
 class ShutdownParticipant : public QObject
@@ -91,9 +82,15 @@ class QmlInitExecutorApiTests : public QObject
     Q_OBJECT
     execution::Executor m_executor{execution::Executor::Config{}};
 
-    std::shared_ptr<execution::WorkerQueue> makePriorityQueue()
+    void DrainRetiredExecutors()
     {
-        return std::make_shared<execution::WorkerQueue>(m_executor.makeQueue(execution::WorkerKind::Priority));
+        QSemaphore done;
+        auto node_q = m_executor.makeQueue(execution::WorkerKind::Node);
+        auto prio_q = m_executor.makeQueue(execution::WorkerKind::Priority);
+        node_q.post([&] { done.release(); });
+        prio_q.post([&] { done.release(); });
+        done.acquire(2);
+        QCoreApplication::processEvents();
     }
 
 private Q_SLOTS:
@@ -104,8 +101,8 @@ private Q_SLOTS:
         QFETCH(bool,at_ready_signal);PassiveStartupNode node;QSemaphore native_receipt;
         node.app_init_main_fn=[](interfaces::BlockAndHeaderTipInfo*){return true;};
         node.is_initial_block_download_fn=[]{return false;};node.shutdown_requested_fn=[]{return false;};node.start_shutdown_fn=[]{};
-        const auto drain=qScopeGuard([]{DrainRetiredExecutors();});
-        QmlInitExecutor executor{node, makePriorityQueue(),{},{},[&](auto){native_receipt.release();}};
+        const auto drain=qScopeGuard([this]{DrainRetiredExecutors();});
+        QmlInitExecutor executor{node, m_executor,{},{},[&](auto){native_receipt.release();}};
         bool requested{false};int late_ready{0};
         const auto disconnect=qScopeGuard([&]{QObject::disconnect(&executor,nullptr,this,nullptr);});
         QSignalSpy submitted{&executor,&QmlInitExecutor::acceptingRequestsChanged};
@@ -141,8 +138,8 @@ private Q_SLOTS:
             interrupt.release();
         };
         node.app_shutdown_fn = [] {};
-        const auto drain = qScopeGuard([] { DrainRetiredExecutors(); });
-        QmlInitExecutor executor{node, makePriorityQueue()};
+        const auto drain = qScopeGuard([this] { DrainRetiredExecutors(); });
+        QmlInitExecutor executor{node, m_executor};
         auto core = m_executor.makeQueue(execution::WorkerKind::Pool);
         const auto unblock = qScopeGuard([&] { write_release.release(); interrupt.release(); });
         ShutdownCoordinator guard{executor};
@@ -172,8 +169,8 @@ private Q_SLOTS:
     }
     void admissionNotificationMayRetireTheObserver(){
         QFETCH(bool,shutdown);PassiveStartupNode node;
-        const auto drain=qScopeGuard([]{DrainRetiredExecutors();});
-        auto executor=std::make_unique<QmlInitExecutor>(node, makePriorityQueue());int notices{0};bool closed{false};
+        const auto drain=qScopeGuard([this]{DrainRetiredExecutors();});
+        auto executor=std::make_unique<QmlInitExecutor>(node, m_executor);int notices{0};bool closed{false};
         connect(executor.get(),&QmlInitExecutor::acceptingRequestsChanged,this,[&]{
             ++notices;closed=!executor->acceptingRequests();executor.reset();
         });
@@ -190,7 +187,7 @@ private Q_SLOTS:
         node.app_init_main_fn=[](interfaces::BlockAndHeaderTipInfo*){return true;};
         node.is_initial_block_download_fn=[]{return false;};node.shutdown_requested_fn=[]{return false;};
         node.start_shutdown_fn=[]{};node.app_shutdown_fn=[]{};
-        const auto drain=qScopeGuard([]{DrainRetiredExecutors();});QmlInitExecutor executor{node, makePriorityQueue()};
+        const auto drain=qScopeGuard([this]{DrainRetiredExecutors();});QmlInitExecutor executor{node, m_executor};
         QSignalSpy initialized{&executor,&QmlInitExecutor::initializeResult},finished{&executor,&QmlInitExecutor::shutdownResult},fatal{&executor,&QmlInitExecutor::runawayException};
         int terminal_observations{0};
         const auto disconnect=qScopeGuard([&]{QObject::disconnect(&executor,nullptr,this,nullptr);});
@@ -223,8 +220,8 @@ private Q_SLOTS:
         node.start_shutdown_fn=[]{};node.app_shutdown_fn=[&]{shutdown_done=true;};
         node.exit_status=[&]{++reads;read_after_shutdown=shutdown_done.load();if(QThread::currentThread()==gui)native_only=false;return status;};
         node.ExpectExactly(node.calls.appShutdown,1);[[maybe_unused]] const auto verify=node.VerifyOnExit();
-        const auto drain_retired=qScopeGuard([]{DrainRetiredExecutors();});
-        auto executor=std::make_unique<QmlInitExecutor>(node, makePriorityQueue(),QmlInitExecutor::SubscriptionFactory{},std::shared_ptr<std::atomic_bool>{},QmlInitExecutor::StartupOutcomePort{},[&](int value){
+        const auto drain_retired=qScopeGuard([this]{DrainRetiredExecutors();});
+        auto executor=std::make_unique<QmlInitExecutor>(node, m_executor,QmlInitExecutor::SubscriptionFactory{},std::shared_ptr<std::atomic_bool>{},QmlInitExecutor::StartupOutcomePort{},[&](int value){
             if(QThread::currentThread()==gui)native_only=false;
             recorded=value;captured.release();
         });
@@ -242,8 +239,8 @@ private Q_SLOTS:
         node.app_init_main_fn=[](interfaces::BlockAndHeaderTipInfo*){return true;};
         node.is_initial_block_download_fn=[]{return false;};node.shutdown_requested_fn=[]{return false;};node.start_shutdown_fn=[]{};node.app_shutdown_fn=[]{};
         const auto loss=std::make_shared<std::atomic_bool>(false);
-        const auto drain_retired=qScopeGuard([]{DrainRetiredExecutors();});
-        QmlInitExecutor executor{node, makePriorityQueue(),{},loss,{},[](int){throw std::runtime_error("receipt observer failed");}};
+        const auto drain_retired=qScopeGuard([this]{DrainRetiredExecutors();});
+        QmlInitExecutor executor{node, m_executor,{},loss,{},[](int){throw std::runtime_error("receipt observer failed");}};
         QSignalSpy initialized{&executor,&QmlInitExecutor::initializeResult},shutdown{&executor,&QmlInitExecutor::shutdownResult};
         executor.initialize();QTRY_COMPARE(initialized.count(),1);executor.shutdown();QTRY_COMPARE(shutdown.count(),1);
         QVERIFY(loss->load());QCOMPARE(node.calls.appShutdown.load(),1);
@@ -254,8 +251,8 @@ private Q_SLOTS:
         node.handle_message_box_fn=[&](auto callback){message=std::move(callback);return interfaces::MakeCleanupHandler([&]{message={};});};
         node.app_init_main_fn=[&](interfaces::BlockAndHeaderTipInfo*){if(scenario==3)message(Untranslated("Original startup failure"),CClientUIInterface::ICON_ERROR);if(scenario==4)throw std::runtime_error("Original native startup exception");return scenario==0;};
         node.is_initial_block_download_fn=[] {return false;};node.shutdown_requested_fn=[scenario]{return scenario==2||scenario==3;};
-        const auto drain_retired=qScopeGuard([]{DrainRetiredExecutors();});
-        QmlInitExecutor executor{node, makePriorityQueue(),{}, {},[&](QmlInitExecutor::StartupOutcome value){gui_record=QThread::currentThread()==QCoreApplication::instance()->thread();recorded=int(value);}};
+        const auto drain_retired=qScopeGuard([this]{DrainRetiredExecutors();});
+        QmlInitExecutor executor{node, m_executor,{}, {},[&](QmlInitExecutor::StartupOutcome value){gui_record=QThread::currentThread()==QCoreApplication::instance()->thread();recorded=int(value);}};
         QSignalSpy initialized{&executor,&QmlInitExecutor::initializeResult},fatal{&executor,&QmlInitExecutor::runawayException};
         executor.initialize();QTRY_VERIFY(recorded.load()!=-1);
         const auto expected=scenario==0?QmlInitExecutor::StartupOutcome::Ready:scenario==2?QmlInitExecutor::StartupOutcome::Cancelled:scenario==4?QmlInitExecutor::StartupOutcome::Uncertain:QmlInitExecutor::StartupOutcome::Failed;
@@ -292,8 +289,8 @@ private Q_SLOTS:
         };
         node.start_shutdown_fn = [trace, phase] { if (phase == 1) throw Tracked{trace}; };
         node.app_shutdown_fn = [trace, phase] { if (phase == 2) throw Tracked{trace}; };
-        const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-        QmlInitExecutor executor{node, makePriorityQueue()}; QSignalSpy fatal{&executor, &QmlInitExecutor::runawayException};
+        const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+        QmlInitExecutor executor{node, m_executor}; QSignalSpy fatal{&executor, &QmlInitExecutor::runawayException};
         QSignalSpy initialized{&executor, &QmlInitExecutor::initializeResult};
         if (phase == 1) executor.interrupt();
         else {
@@ -355,9 +352,9 @@ void QmlInitExecutorApiTests::initializeEmitsResultAndRunsOffMainThread()
         return true;
     };
 
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
 
-    QmlInitExecutor executor{node, makePriorityQueue()};
+    QmlInitExecutor executor{node, m_executor};
     QSignalSpy initialize_spy(&executor, &QmlInitExecutor::initializeResult);
     QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
 
@@ -392,8 +389,8 @@ void QmlInitExecutorApiTests::initializeEmitsUnsuccessfulResult()
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     node.app_init_main_fn = [](interfaces::BlockAndHeaderTipInfo*) { return false; };
     node.ExpectNoCalls(node.calls.isInitialBlockDownload);
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    QmlInitExecutor executor{node, makePriorityQueue()};
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, m_executor};
     QSignalSpy initialize_spy(&executor, &QmlInitExecutor::initializeResult);
     QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
     executor.initialize();
@@ -421,8 +418,8 @@ void QmlInitExecutorApiTests::fatalInitializationRejectsPendingAndLaterShutdown(
         interrupted = true;
     };
     node.ExpectNoCalls(node.calls.appShutdown);
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    QmlInitExecutor executor{node, makePriorityQueue()};
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, m_executor};
     const auto release_workers = qScopeGuard([&] { release_init.release(); release_interrupt.release(); });
     ShutdownCoordinator guard{executor};
     QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
@@ -477,8 +474,8 @@ void QmlInitExecutorApiTests::queuedShutdownAfterInitialization()
     node.start_shutdown_fn = [] {};
     node.app_shutdown_fn = [] {};
     node.ExpectExactly(node.calls.appShutdown, fatal ? 0 : 1);
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    QmlInitExecutor executor{node, makePriorityQueue()};
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, m_executor};
     const auto unblock = qScopeGuard([&] { release.release(); });
     ShutdownCoordinator guard{executor};
     QSignalSpy initialized{&executor, &QmlInitExecutor::initializeResult};
@@ -521,8 +518,8 @@ void QmlInitExecutorApiTests::initializeReportsShutdownRequest()
         return true;
     };
     node.shutdown_requested_fn = [&] { return shutdown_requested.load(); };
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    QmlInitExecutor executor{node, makePriorityQueue()};
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, m_executor};
     QSignalSpy initialize_spy(&executor, &QmlInitExecutor::initializeResult);
     executor.initialize();
 
@@ -547,8 +544,8 @@ void QmlInitExecutorApiTests::initializeEmitsRunawayExceptionOnFailure()
     };
 
     node.ExpectNoCalls(node.calls.shutdownRequested);
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    QmlInitExecutor executor{node, makePriorityQueue()};
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, m_executor};
     QSignalSpy initialize_spy(&executor, &QmlInitExecutor::initializeResult);
     QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
 
@@ -577,8 +574,8 @@ void QmlInitExecutorApiTests::shutdownEmitsResultAndRunsOffMainThread()
     };
     node.app_shutdown_fn = [&] { shutdown_thread = QThread::currentThread(); };
 
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    QmlInitExecutor executor{node, makePriorityQueue()};
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, m_executor};
     QSignalSpy initialize_spy(&executor, &QmlInitExecutor::initializeResult);
     QSignalSpy shutdown_spy(&executor, &QmlInitExecutor::shutdownResult);
     QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
@@ -608,8 +605,8 @@ void QmlInitExecutorApiTests::shutdownEmitsRunawayExceptionOnFailure()
     node.app_init_main_fn = [](interfaces::BlockAndHeaderTipInfo*) { return true; };
     node.app_shutdown_fn = [] { throw std::runtime_error{"shutdown failed"}; };
 
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    QmlInitExecutor executor{node, makePriorityQueue()};
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, m_executor};
     QSignalSpy initialize_spy(&executor, &QmlInitExecutor::initializeResult);
     QSignalSpy shutdown_spy(&executor, &QmlInitExecutor::shutdownResult);
     QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
@@ -650,8 +647,9 @@ void QmlInitExecutorApiTests::interruptionBypassesBlockedInitialization()
     const auto priority = std::make_shared<execution::WorkerQueue>(workers.makeQueue(execution::WorkerKind::Priority));
     QVERIFY(priority->post([&] { priority_thread = QThread::currentThread(); }));
     QTRY_VERIFY_WITH_TIMEOUT(priority_thread.load(), SIGNAL_TIMEOUT);
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    QmlInitExecutor executor{node, priority};
+    const auto node_q = std::make_shared<execution::WorkerQueue>(workers.makeQueue(execution::WorkerKind::Node));
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, node_q, priority};
     const auto unblock = qScopeGuard([&] { release.release(); });
     QSignalSpy initialized{&executor, &QmlInitExecutor::initializeResult};
     QSignalSpy interrupted{&executor, &QmlInitExecutor::interruptResult};
@@ -676,8 +674,8 @@ void QmlInitExecutorApiTests::asynchronousRetirementPrecedesInterrupt()
     node.shutdown_requested_fn = [] { return false; };
     node.start_shutdown_fn = [] {};
     node.app_shutdown_fn = [] {};
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    QmlInitExecutor executor{node, makePriorityQueue()};
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, m_executor};
     ShutdownCoordinator guard{executor};
     bool fenced{false}, began{false};
     std::function<void()> acknowledge;
@@ -710,8 +708,8 @@ void QmlInitExecutorApiTests::taskCompletionRacingCoordinatorDestructionIsSafe()
     node.shutdown_requested_fn = [] { return false; };
     node.start_shutdown_fn = [] {};
     node.app_shutdown_fn = [] {};
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    QmlInitExecutor executor{node, makePriorityQueue()};
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, m_executor};
 
     // Exercise both concurrent and post-destruction task completion from a worker
     // thread. ShutdownCoordinator must never inspect QPointer or invokeMethod on
@@ -753,8 +751,8 @@ void QmlInitExecutorApiTests::shutdownWaitsForInterruptionAndEveryParticipant()
         release_hook.acquire();
     };
     node.app_shutdown_fn = [] {};
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    QmlInitExecutor executor{node, makePriorityQueue()};
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, m_executor};
     const auto unblock = qScopeGuard([&] { release_hook.release(); });
     auto deferred_worker = m_executor.makeQueue(execution::WorkerKind::Pool);
     const auto deferred_drained = std::make_shared<std::atomic_bool>(false);
@@ -808,8 +806,8 @@ void QmlInitExecutorApiTests::portMappingDrainsBeforeSingleInterruption()
     node.shutdown_requested_fn = [] { return false; };
     node.start_shutdown_fn = [] {};
     node.app_shutdown_fn = [] {};
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    QmlInitExecutor executor{node, makePriorityQueue()};
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, m_executor};
     ShutdownCoordinator guard{executor};
     ShutdownParticipant settings;
     int fences{0};
@@ -852,8 +850,8 @@ void QmlInitExecutorApiTests::destructorCleansUpOnWorker()
     std::atomic<QThread*> cleanup_thread{nullptr};
     std::atomic_int cleanup_count{0};
     {
-        const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-        QmlInitExecutor executor{node, makePriorityQueue(), [&] {
+        const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+        QmlInitExecutor executor{node, m_executor, [&] {
             registration_thread = QThread::currentThread();
             return interfaces::MakeCleanupHandler([&] {
                 cleanup_thread = QThread::currentThread();
@@ -891,8 +889,8 @@ void QmlInitExecutorApiTests::initializeRegistersBeforeResultOnWorker()
     node.shutdown_requested_fn = [] { return false; };
 
     {
-        const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-        QmlInitExecutor executor{node, makePriorityQueue(), [&] {
+        const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+        QmlInitExecutor executor{node, m_executor, [&] {
             registered_after_initialization = initialized.load();
             registration_thread = QThread::currentThread();
             ++registration_count;
@@ -926,8 +924,8 @@ void QmlInitExecutorApiTests::unsuccessfulInitializationDoesNotRegister()
     node.app_init_main_fn = [](interfaces::BlockAndHeaderTipInfo*) { return false; };
     node.ExpectNoCalls(node.calls.isInitialBlockDownload);
     std::atomic_int registration_count{0};
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    QmlInitExecutor executor{node, makePriorityQueue(), [&] {
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, m_executor, [&] {
         ++registration_count;
         return std::unique_ptr<interfaces::Handler>{};
     }};
@@ -955,8 +953,8 @@ void QmlInitExecutorApiTests::cancelledInitializationDoesNotRegister()
     };
     node.shutdown_requested_fn = [&] { return shutdown_requested.load(); };
     std::atomic_int registration_count{0};
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    QmlInitExecutor executor{node, makePriorityQueue(), [&] {
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, m_executor, [&] {
         ++registration_count;
         return std::unique_ptr<interfaces::Handler>{};
     }};
@@ -982,8 +980,8 @@ void QmlInitExecutorApiTests::registrationFailureCleansUpOnWorker()
     std::atomic_bool cleanup_preceded_exception{false};
 
     {
-        const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-        QmlInitExecutor executor{node, makePriorityQueue(), [&]() -> std::unique_ptr<interfaces::Handler> {
+        const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+        QmlInitExecutor executor{node, m_executor, [&]() -> std::unique_ptr<interfaces::Handler> {
             registration_thread = QThread::currentThread();
             auto registration = interfaces::MakeCleanupHandler([&] {
                 cleanup_thread = QThread::currentThread();
@@ -1025,8 +1023,8 @@ void QmlInitExecutorApiTests::subscriptionRetirementDoesNotBlockGuiOrInterruptio
     std::atomic_bool shutdown_after_retirement{false};
     const auto gui_thread = QThread::currentThread();
     node.app_shutdown_fn = [&] { shutdown_after_retirement = disposed.load(); };
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    QmlInitExecutor executor{node, makePriorityQueue(), [&] {
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, m_executor, [&] {
         return interfaces::MakeCleanupHandler([&] {
             retired_off_gui = QThread::currentThread() != gui_thread;
             entered.release();
@@ -1079,8 +1077,8 @@ void QmlInitExecutorApiTests::subscriptionCleanupPrecedesShutdown()
     };
 
     {
-        const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-        QmlInitExecutor executor{node, makePriorityQueue(), [&] {
+        const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+        QmlInitExecutor executor{node, m_executor, [&] {
             registration_thread = QThread::currentThread();
             return interfaces::MakeCleanupHandler([&] {
                 cleanup_thread = QThread::currentThread();
@@ -1128,8 +1126,8 @@ void QmlInitExecutorApiTests::subscriptionCleanupPrecedesShutdownFailure()
     };
 
     {
-        const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-        QmlInitExecutor executor{node, makePriorityQueue(), [&] {
+        const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+        QmlInitExecutor executor{node, m_executor, [&] {
             return interfaces::MakeCleanupHandler([&] {
                 cleanup_ran_off_main_thread = QThread::currentThread() != QCoreApplication::instance()->thread();
                 ++cleanup_count;
