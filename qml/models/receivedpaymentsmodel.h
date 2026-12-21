@@ -11,9 +11,8 @@
 #include <QTimer>
 
 /** Bounded UI model for the single opening's result Reader.
- * It never reads Core or owns a second payment tracker. Immutable snapshots
- * carry their own OffGuiDeleter handle, so replacing or clearing them deletes
- * them off the GUI thread automatically. */
+ * It never reads Core or owns a second payment tracker. Large snapshots are
+ * handed off via best-effort DropOffGui when replaced or cleared. */
 class ReceivedPaymentsModel final : public QObject
 {
     Q_OBJECT

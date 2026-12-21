@@ -289,12 +289,6 @@ struct MonospaceOutputModelForeign {
     QML_NAMED_ELEMENT(MonospaceOutputModel)
 };
 
-struct NativeListModelForeign {
-    Q_GADGET
-    QML_FOREIGN(NativeListModel)
-    QML_ANONYMOUS
-};
-
 struct WalletCreationModelForeign { Q_GADGET QML_FOREIGN(WalletCreationModel) QML_NAMED_ELEMENT(WalletCreationModel) QML_UNCREATABLE("Owned by a wallet creation form") };
 struct SignerDiscoveryModelForeign { Q_GADGET QML_FOREIGN(SignerDiscoveryModel) QML_NAMED_ELEMENT(SignerDiscoveryModel) QML_UNCREATABLE("Owned by the wallet controller") };
 struct SignerDiscoveryErrorForeign { Q_GADGET QML_FOREIGN(SignerDiscoveryError) QML_NAMED_ELEMENT(SignerDiscoveryError) QML_UNCREATABLE("Value type") };

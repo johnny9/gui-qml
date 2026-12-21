@@ -41,29 +41,26 @@ QML page
 
 ## Execution and shutdown
 
-The application uses a two-tier concurrency model built on three core primitives:
+The application uses a three-tier public concurrency model built on three core primitives:
 
 | Primitive | Responsibility |
 |---|---|
-| **`execution::Executor`** | App-wide thread owner (`priority`, `node`, `control`, and elastic `BlockingPool`). Creates `WorkerQueue`s and calls `stopAndJoin()` on exit. Replaced by `ManualExecutor` in unit tests. |
-| **`execution::WorkerQueue`** | Concrete FIFO serialized strand (identified by `StrandId`). One queue per shared resource, injected into models as `std::shared_ptr<WorkerQueue>`. Supports `post()`, `close()`, `whenDrained()`, and cross-queue slot reservation (`reserveSlot()` / `postReserved()`). |
+| **`execution::Executor`** | App-wide thread owner (`priority`, `node`, private internal drain thread, and elastic `BlockingPool`). Creates `WorkerQueue`s and calls `stopAndJoin()` on exit. Replaced by `ManualExecutor` in unit tests. |
+| **`execution::WorkerQueue`** | Concrete FIFO serialized strand (identified by `StrandId`). One queue per shared resource, injected into models as `std::shared_ptr<WorkerQueue>`. Supports `post()`, `close()`, `closed()`, and `whenDrained()`. |
 | **`execution::AsyncTask`** | Concrete GUI-thread handle owned by value in models and stores (`tryRun`, `replace`, `refresh`, `discard`, `close`, `busy`). Coordinates single-flight / latest-wins scheduling on the GUI thread with no model-side mutexes or revision counters, delivering results directly back via `guithread::Post`. |
 
 The application owns one `execution::Executor` and maps its `WorkerQueue`s onto
-four physical worker groups (`execution::WorkerKind`):
+three public worker groups (`execution::WorkerKind`), plus a private internal
+drain thread used strictly by `WorkerQueue::whenDrained()` so blocked strands
+never delay queue drain notifications:
 
 - **`WorkerKind::Priority` (dedicated `priority` thread):** urgent node
-  interruption (`startShutdown`), shutdown polling, and explicit console `stop`.
-  Never runs settings or preferences disk I/O.
+  interruption (`startShutdown`), shutdown polling, explicit console `stop`,
+  and runtime prompts. Never runs settings or preferences disk I/O.
 - **`WorkerKind::Node` (dedicated `node` thread):** one shared FIFO `node`
   queue for `NodeModel`, `NetworkModel`, `PeerCommandModel`, `PeerListModel`,
   `BanListModel`, `NetworkTrafficTower`, and pre-init startup/onboarding node
   reads, so node status never waits behind wallet work.
-- **`WorkerKind::Control` (dedicated `control` thread):** `WorkerQueue::whenDrained()`
-  notifications and short non-blocking state-machine actor coordination
-  (`walletopening::Session`, `walletrequests::Store`, `walletpayments::Reader`,
-  `walletsigning::ApprovalService`, `walletlifecycle::LoadSubscription`,
-  `walletlist::Reader`, `startup::preparation::Service`, `onboarding::Service`).
 - **`WorkerKind::Pool` (elastic `BlockingPool`, warm floor 2, 30 s idle timeout,
   zero detached threads; all workers joined on `stopAndJoin()`):**
   - Shared `settings` queue (`SettingsModel` `settings.json` I/O and
@@ -72,39 +69,47 @@ four physical worker groups (`execution::WorkerKind`):
     and `SettingsModel` display preferences).
   - Per-wallet `core` strands (including `ChainPreferences` so `setReceivePreference`
     and `preferredReceiveType` stay ordered on the wallet strand), per-wallet
-    `native_cleanup` strands, and per-wallet `io` strands (backups, PSBT, CSV, QR PNG).
+    `outcomes` strands, per-wallet `native_cleanup` strands, and per-wallet `io`
+    strands (backups, PSBT, CSV, QR PNG).
   - Per-view compute queues (`CoinsListModel` filtering/sorting, `ActivityFilterProxyModel`)
     so heavy in-memory projections never block wallet `core` sends or balance reads.
   - Independent strands for pre-session wallet loads/creations/restores,
     `RpcConsoleModel` RPC execution, `SignerDiscoveryModel` external-signer probes,
-    `DebugLogModel` file reads, and QR generation.
+    `DebugLogModel` file reads, `DesktopRequestModel`, onboarding/startup
+    coordination, and QR generation.
 
 Pure bounded in-memory UI logic (`FeeSelectionModel`, `SendRecipient`,
 `SendRecipientsListModel`, `SignVerifyMessageModel` address format check,
-`PeerListProxyModel`, and `CoinsListModel` row marks) runs synchronously on the
-GUI thread. Models update Qt item models in a single GUI turn — using in-place
-diffing on live refreshes (preserving `#1119` macOS Accessibility stability),
-batched contiguous range signals for bulk list updates, and $O(1)$ immutable
-snapshot handoff (`MonospaceOutputSource`) for `MonospaceOutputModel` — without
-multi-turn `QTimer(0)` GUI chunking loops.
+`PeerListProxyModel`, `CoinsListModel` selection/marks, `TransactionReviewModel`
+display unit formatting, `FlowDetailsModel`, `OnboardingOptionsModel` storage
+math, `TextEditorModel`, `PaymentRequestEditorModel`, `WalletController::resolveOpenIntent`,
+and `Session::requestClose`/`answerClose`) runs synchronously on the GUI thread.
+Models update Qt item models in a single GUI turn — using in-place diffing on
+live refreshes (preserving `#1119` macOS Accessibility stability via shared
+`sortedlistdiff.h` and `QAbstractItemModel` range moves/updates) and $O(1)$
+immutable snapshot handoff (`MonospaceOutputSource`, implemented by
+`RpcConsoleModel` and `StartupDiagnosticsModel`) for `MonospaceOutputModel` —
+without multi-turn `QTimer(0)` GUI chunking loops or hand-rolled AVL trees.
 
 Each open `interfaces::Wallet` has one owning `walletopening::Session` whose
 `WorkerKind::Pool` `core` strand serializes all post-session app-model reads and
 mutations (`Session::read()`, `Session::perform()`, `Session::readOnStrand()`,
 `Session::withWallet()`, and `Session::readPost()` / `Session::actionPost()` for
-`AsyncTask`). An active-strand scope enforces this at runtime and
+`AsyncTask`). Descriptor metadata (`listdescriptors`) is cached on `Session` and
+refreshed only on open or explicit metadata refresh. An active-strand scope
+enforces single-writer access at runtime and
 `ci/lint/check_wallet_single_writer.py` enforces it statically across `qml/`.
 Debug console RPCs (`interfaces::Node::executeRpc`) and Bitcoin Core's internal
 threads remain outside the app-model `Session` strand and rely on Core's own
 wallet locking.
 
 Observer-gone effect outcomes use two-level ownership without extra concurrency
-primitives: (1) when a page closes while its wallet stays open, long-lived owners
-(`WalletModel`, `WalletController`, `PeerCommandStore`) retain the `AsyncTask`
-and outcome state; (2) when a wallet closes or the app shuts down mid-effect,
-accepted `tryRun()` work still completes on its worker (with `Session::actionPost()`
-holding its `Action` lease) and performs non-GUI post-commit bookkeeping inside
-`work()` before returning.
+primitives or slot-reservation `std::terminate()` paths: (1) when a page closes
+while its wallet stays open, long-lived owners (`WalletModel`, `WalletController`,
+`PeerCommandStore`) retain the `AsyncTask` and outcome state; (2) when a wallet
+closes or the app shuts down mid-effect, accepted `tryRun()` work still completes
+on its worker (with `Session::actionPost()` holding its `Action` lease) and
+performs non-GUI post-commit bookkeeping inside `work()` before returning.
 
 Pre-session wallet loads, creations, restorations, migrations, and watch-only
 imports each run on a tracked per-request `WorkerKind::Pool` strand drained on
@@ -113,26 +118,33 @@ node queries or opening another wallet. Rescans that already hold an
 `interfaces::Wallet` handle (such as watch-only descriptor imports) cancel
 cooperatively through a shared `std::shared_ptr<std::atomic_bool>` flag polled
 synchronously from Core's `ShowProgress` callback on the owning strand to call
-`wallet.abortRescan()` directly (never routed through `control`). Catch-up
-rescans inside Core's `CWallet::AttachChain` during load/restore cannot be
-cancelled individually and stop only on Core shutdown.
+`wallet.abortRescan()` directly. Catch-up rescans inside Core's
+`CWallet::AttachChain` during load/restore cannot be cancelled individually and
+stop only on Core shutdown.
 
 Two small lifecycle helpers sit alongside `WorkerQueue`:
-`execution::OffGuiDeleter` (`execution::DeleteOffGui<T>`) reserves off-GUI
-deletion strictly for native Core/IPC handles, wiped secrets, and unbounded
-snapshots or buffers; small plain UI values stay ordinary values on the GUI
-thread. `AtomicSharedPtr` (`qml/atomicsharedptr.h`) provides lock-safe atomic
+- `execution::OffGuiDeleter` (`execution::DeleteOffGui<T>`) is restricted strictly
+  to native Core/IPC handle boundaries (`Session::m_native_deleter` and
+  `WalletManager::Cleanup::deleter`) whose destructors must run off-GUI and
+  drain before Core shutdown.
+- `execution::DropOffGui` (`qml/offguideleter.h`) provides best-effort fire-and-forget
+  off-GUI deallocation on a `Pool` cleanup queue for large unbounded snapshots
+  and text/log/transaction buffers (falling back to inline drop if the queue is
+  already closed during exit). Small plain UI values live and die directly on
+  the GUI thread.
+
+`AtomicSharedPtr` (`qml/atomicsharedptr.h`) provides lock-safe atomic
 shared-pointer swaps for cross-thread log and transport hooks on older libc++
 versions. `ShutdownCoordinator` delivers worker task completions back to the GUI
 thread through `guithread::Post` before inspecting its `QPointer`.
 
 `QmlInitExecutor` owns one thread for `appInitMain()`, its subscription
-cleanup, and `appShutdown()`. This leaves the `node` and `control` threads
-available for settings writes during initialization. The payment-link transport
-owns one Qt thread for its local server, sockets, and timers. Its request
-service uses `WorkerKind::Control`. `QtLogHandler` owns one process-wide logging
-thread outside the shared executor so Qt diagnostics emitted during
-`QApplication` teardown are still flushed before exit.
+cleanup, and `appShutdown()`. This leaves the `node`, `priority`, and `pool`
+workers available for settings writes and shutdown interrupts during initialization.
+The payment-link transport owns one Qt thread for its local server, sockets, and
+timers, while its request service uses a `WorkerKind::Pool` strand. `QtLogHandler`
+owns one process-wide logging thread outside the shared executor so Qt diagnostics
+emitted during `QApplication` teardown are still flushed before exit.
 
 On quit, the application stops accepting new work and cancels waiting prompts.
 It drains the aligned `settings` and `preferences` queues and startup work and
