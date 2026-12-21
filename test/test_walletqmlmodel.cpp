@@ -591,7 +591,7 @@ public:
     int backup_calls{0};
     std::string last_backup_path;
     std::vector<std::pair<std::string, std::string>> changed_passphrases;
-    int unlock_calls{0};
+    std::atomic<int> unlock_calls{0};
     int lock_calls{0};
     int commit_calls{0};
     std::function<void()> commit_fn;
@@ -607,7 +607,7 @@ public:
     int create_bump_calls{0};
     int sign_bump_calls{0};
     int commit_bump_calls{0};
-    int get_new_destination_calls{0};
+    std::atomic<int> get_new_destination_calls{0};
     int set_address_receive_request_calls{0};
     std::vector<std::string> unlock_passphrases;
     std::vector<OutputType> new_destination_types;
@@ -5816,7 +5816,7 @@ void WalletQmlModelTests::receivingAddressIsStableUntilRotatedOrPaid()
     wallet->get_new_destination_fn = [wallet](OutputType type, const std::string& label) -> util::Result<CTxDestination> {
         ++wallet->get_new_destination_calls;
         wallet->new_destination_types.push_back(type); wallet->new_destination_labels.push_back(label);
-        uint160 key; key.begin()[0] = static_cast<unsigned char>(wallet->get_new_destination_calls);
+        uint160 key; key.begin()[0] = static_cast<unsigned char>(wallet->get_new_destination_calls.load());
         if (type == OutputType::BECH32M) {
             uint256 taproot; taproot.begin()[0] = key.begin()[0]; return CTxDestination{WitnessV1Taproot{XOnlyPubKey{std::span{taproot}}}};
         }
@@ -5835,10 +5835,10 @@ void WalletQmlModelTests::receivingAddressIsStableUntilRotatedOrPaid()
     QVERIFY(!receive->ensureAddress() || reservation->address() == address);
     QTRY_VERIFY(reservation->available());
     QCOMPARE(reservation->address(), address);
-    QCOMPARE(wallet->get_new_destination_calls, 1);
+    QCOMPARE(wallet->get_new_destination_calls.load(), 1);
     QVERIFY(receive->nextAddress());
     QTRY_VERIFY(reservation->available() && reservation->address() != address);
-    QCOMPARE(wallet->get_new_destination_calls, 2);
+    QCOMPARE(wallet->get_new_destination_calls.load(), 2);
     QVERIFY(receive->chooseAddressType(QStringLiteral("bech32")));
     QTRY_VERIFY(reservation->available() && reservation->addressType() == QStringLiteral("bech32"));
     QCOMPARE(wallet->new_destination_types.back(), OutputType::BECH32);
@@ -5859,7 +5859,7 @@ void WalletQmlModelTests::receivingAddressIsStableUntilRotatedOrPaid()
     QCOMPARE(model->receiveRequests()->count(), 0);
     QVERIFY(receive->nextAddress());
     QTRY_VERIFY(reservation->available());
-    QCOMPARE(wallet->get_new_destination_calls, 4);
+    QCOMPARE(wallet->get_new_destination_calls.load(), 4);
     QCOMPARE(receive->editor()->publicLabel()->text(), QStringLiteral("Too late"));
     QCOMPARE(wallet->set_address_receive_request_calls, 0);
     settings.remove("receiveAddressTypes/fake-wallet");
@@ -5912,52 +5912,52 @@ void WalletQmlModelTests::receivingAddressResumeOwnsOriginalIntent()
     QPointer<ReceiveAuthorizationPrompt> initial{reservation->prompt()};
     QVERIFY(initial->active());
     QCOMPARE(reservation->phase(), AddressReservationModel::Authorizing);
-    QCOMPARE(wallet->get_new_destination_calls, 1);
-    QCOMPARE(wallet->unlock_calls, 0);
+    QCOMPARE(wallet->get_new_destination_calls.load(), 1);
+    QCOMPARE(wallet->unlock_calls.load(), 0);
 
     if (scenario == 0) {
         reservation->retry();
-        QTRY_COMPARE(wallet->get_new_destination_calls, 2);
+        QTRY_COMPARE(wallet->get_new_destination_calls.load(), 2);
         QTRY_VERIFY(reservation->prompt() && reservation->prompt()->active());
         reservation->prompt()->answer(QStringLiteral("secret"));
         QTRY_VERIFY(reservation->available());
         QVERIFY(!reservation->prompt());
-        QCOMPARE(wallet->get_new_destination_calls, 3);
-        QCOMPARE(wallet->unlock_calls, 1);
+        QCOMPARE(wallet->get_new_destination_calls.load(), 3);
+        QCOMPARE(wallet->unlock_calls.load(), 1);
         QCOMPARE(wallet->lock_calls, 1);
         QCOMPARE(model->opening()->identity(), original_opening);
     } else if (scenario == 1) {
         initial->answer(QStringLiteral("wrong"));
-        QTRY_COMPARE(wallet->unlock_calls, 1);
+        QTRY_COMPARE(wallet->unlock_calls.load(), 1);
         QTRY_VERIFY(!reservation->error().message.isEmpty());
         QVERIFY(reservation->prompt() && reservation->prompt()->active());
-        QCOMPARE(wallet->get_new_destination_calls, 1);
+        QCOMPARE(wallet->get_new_destination_calls.load(), 1);
         QCOMPARE(wallet->lock_calls, 0);
         reservation->prompt()->answer(QStringLiteral("secret"));
         QTRY_VERIFY(reservation->available());
         QVERIFY(!reservation->prompt());
         QVERIFY(reservation->error().message.isEmpty());
-        QCOMPARE(wallet->get_new_destination_calls, 2);
-        QCOMPARE(wallet->unlock_calls, 2);
+        QCOMPARE(wallet->get_new_destination_calls.load(), 2);
+        QCOMPARE(wallet->unlock_calls.load(), 2);
         QCOMPARE(wallet->lock_calls, 1);
     } else if (scenario == 2) {
         initial->answer(QStringLiteral("secret"));
         if (initial) initial->answer(QStringLiteral("secret"));
         QTRY_VERIFY(reservation->available());
         QVERIFY(!reservation->address().isEmpty());
-        QCOMPARE(wallet->get_new_destination_calls, 2);
-        QCOMPARE(wallet->unlock_calls, 1);
+        QCOMPARE(wallet->get_new_destination_calls.load(), 2);
+        QCOMPARE(wallet->unlock_calls.load(), 1);
         QCOMPARE(wallet->lock_calls, 1);
     } else if (scenario == 3) {
         // A newer address attempt replaces the question; the old one cannot
         // unlock the wallet.
         QVERIFY(receive->chooseAddressType(QStringLiteral("legacy")));
-        QTRY_COMPARE(wallet->get_new_destination_calls, 2);
+        QTRY_COMPARE(wallet->get_new_destination_calls.load(), 2);
         QTRY_VERIFY(reservation->prompt() && reservation->prompt() != initial.data());
         QVERIFY(!initial || !initial->active());
         if (initial) initial->answer(QStringLiteral("secret"));
         QTest::qWait(50);
-        QCOMPARE(wallet->unlock_calls, 0);
+        QCOMPARE(wallet->unlock_calls.load(), 0);
         QVERIFY(!reservation->available());
     } else if (scenario == 4) {
         // Editing the draft does not retire the address question.
@@ -5967,7 +5967,7 @@ void WalletQmlModelTests::receivingAddressResumeOwnsOriginalIntent()
         initial->answer(QStringLiteral("secret"));
         QTRY_VERIFY(reservation->available());
         QCOMPARE(receive->editor()->message()->text(), QStringLiteral("edited after password prompt"));
-        QCOMPARE(wallet->unlock_calls, 1);
+        QCOMPARE(wallet->unlock_calls.load(), 1);
     } else if (scenario == 5) {
         // Another wallet's question unlocks only that wallet.
         auto [other_wallet, other_model] = MakeConfiguredPasswordWalletModel(lock);
@@ -5976,9 +5976,9 @@ void WalletQmlModelTests::receivingAddressResumeOwnsOriginalIntent()
         QTRY_VERIFY(other->prompt());
         other->prompt()->answer(QStringLiteral("secret"));
         QTRY_VERIFY(other->available());
-        QCOMPARE(other_wallet->unlock_calls, 1);
-        QCOMPARE(wallet->unlock_calls, 0);
-        QCOMPARE(wallet->get_new_destination_calls, 1);
+        QCOMPARE(other_wallet->unlock_calls.load(), 1);
+        QCOMPARE(wallet->unlock_calls.load(), 0);
+        QCOMPARE(wallet->get_new_destination_calls.load(), 1);
         QVERIFY(initial && initial->active());
         QVERIFY(!reservation->available());
     } else if (scenario == 6) {
@@ -5989,15 +5989,15 @@ void WalletQmlModelTests::receivingAddressResumeOwnsOriginalIntent()
         receive->editor()->save();
         QTest::qWait(50);
         QCOMPARE(model->receiveRequests()->count(), 0);
-        QCOMPARE(wallet->get_new_destination_calls, 1);
-        QCOMPARE(wallet->unlock_calls, 0);
+        QCOMPARE(wallet->get_new_destination_calls.load(), 1);
+        QCOMPARE(wallet->unlock_calls.load(), 0);
         QVERIFY(initial && initial->active());
     } else if (scenario == 7) {
         model->close();
         if (initial) initial->answer(QStringLiteral("secret"));
         QTest::qWait(50);
-        QCOMPARE(wallet->get_new_destination_calls, 1);
-        QCOMPARE(wallet->unlock_calls, 0);
+        QCOMPARE(wallet->get_new_destination_calls.load(), 1);
+        QCOMPARE(wallet->unlock_calls.load(), 0);
     }
 }
 
@@ -6027,7 +6027,7 @@ void WalletQmlModelTests::receivingAddressCreationAndRequestPersistenceAreSepara
     QVERIFY(restored_model->receive()->ensureAddress());
     QTRY_VERIFY(restored_model->receive()->reservation()->available());
     QCOMPARE(restored_model->receive()->reservation()->address(), address);
-    QCOMPARE(restored_wallet->get_new_destination_calls, 0);
+    QCOMPARE(restored_wallet->get_new_destination_calls.load(), 0);
 
     // A failed save keeps the reserved address for the next attempt.
     auto* editor = receive->editor();
@@ -6043,7 +6043,7 @@ void WalletQmlModelTests::receivingAddressCreationAndRequestPersistenceAreSepara
     editor->save();
     QTRY_VERIFY(editor->saveResult().requestSaved);
     QCOMPARE(editor->address(), address);
-    QCOMPARE(wallet->get_new_destination_calls, 1);
+    QCOMPARE(wallet->get_new_destination_calls.load(), 1);
     QCOMPARE(model->receiveRequests()->count(), 1);
     const auto entry = model->receiveRequests()->entryById(editor->saveResult().requestId);
     QVERIFY(entry);
@@ -6060,7 +6060,7 @@ void WalletQmlModelTests::receivingAddressCreationAndRequestPersistenceAreSepara
     QTRY_VERIFY(receive->editor() != editor);
     QVERIFY(receive->ensureAddress() || receive->reservation()->busy() || receive->reservation()->available());
     QTRY_VERIFY(receive->reservation()->available());
-    QCOMPARE(wallet->get_new_destination_calls, 2);
+    QCOMPARE(wallet->get_new_destination_calls.load(), 2);
 }
 
 // Distinct synthetic fee weights keep the balance-edge fixtures independent of preset names.
@@ -7202,7 +7202,7 @@ void WalletQmlModelTests::updateChangesUnpaidPaymentRequestAmount()
     QVERIFY(request);
     const QString request_id{request->requestId()};
     QVERIFY(!request_id.isEmpty());
-    const int generated = wallet->get_new_destination_calls;
+    const int generated = wallet->get_new_destination_calls.load();
 
     // Unpaid public fields can change without generating another address.
     request->amount()->setSatoshi(999999);
@@ -7223,7 +7223,7 @@ void WalletQmlModelTests::updateChangesUnpaidPaymentRequestAmount()
     request->privateNote()->edit(QStringLiteral("Private reminder"));
     QVERIFY(SaveTypedEdit(*request));
     QCOMPARE(model->receiveRequests()->entryById(request_id)->recipient.noteSelf, std::string("Private reminder"));
-    QCOMPARE(wallet->get_new_destination_calls, generated);
+    QCOMPARE(wallet->get_new_destination_calls.load(), generated);
 }
 
 void WalletQmlModelTests::emptyPaymentRequestCanRemoveSavedPrivateNote_data()
@@ -7244,7 +7244,7 @@ void WalletQmlModelTests::emptyPaymentRequestCanRemoveSavedPrivateNote()
     const QString id = request->requestId();
     const QString address = request->address();
     const auto created = model->receiveRequests()->entryById(id)->date;
-    const int generated = wallet->get_new_destination_calls;
+    const int generated = wallet->get_new_destination_calls.load();
 
     if (paid) {
         CMutableTransaction incoming;
@@ -7286,7 +7286,7 @@ void WalletQmlModelTests::emptyPaymentRequestCanRemoveSavedPrivateNote()
     } else {
         QTRY_COMPARE(sharing->paymentUri(), "bitcoin:" + address);
     }
-    QCOMPARE(wallet->get_new_destination_calls, generated);
+    QCOMPARE(wallet->get_new_destination_calls.load(), generated);
 }
 
 void WalletQmlModelTests::paymentArrivalLocksRequestAndPreservesNote()
@@ -8010,8 +8010,8 @@ void WalletQmlModelTests::commitPaymentRequestOnLockedWalletSignalsNeedsUnlock()
     QVERIFY(reservation->prompt()->active());
     QVERIFY(reservation->prompt()->errorText().contains(QStringLiteral("locked")));
     QVERIFY(!reservation->available());
-    QCOMPARE(wallet->get_new_destination_calls, 1);
-    QCOMPARE(wallet->unlock_calls, 0);
+    QCOMPARE(wallet->get_new_destination_calls.load(), 1);
+    QCOMPARE(wallet->unlock_calls.load(), 0);
     QVERIFY(wallet->locked);
 }
 
@@ -8040,12 +8040,12 @@ void WalletQmlModelTests::commitPaymentRequestWithPassphraseUnlocksRetriesAndRel
     wallet->unlock_fn=[unlock_thread,original_unlock](const SecureString& password){*unlock_thread=QThread::currentThread();return original_unlock(password);};
     reservation->prompt()->answer(original_password);original_password.fill(QLatin1Char('z'));
     QTRY_VERIFY(reservation->available());QVERIFY(unlock_thread->load());QVERIFY(unlock_thread->load()!=QThread::currentThread());
-    QCOMPARE(wallet->unlock_calls, 1);
+    QCOMPARE(wallet->unlock_calls.load(), 1);
     QCOMPARE(wallet->unlock_passphrases.size(), size_t{1});
     QCOMPARE(wallet->unlock_passphrases.back(), expected_password);
     QCOMPARE(wallet->lock_calls, 1);
     QVERIFY(wallet->locked);
-    QCOMPARE(wallet->get_new_destination_calls, 2);
+    QCOMPARE(wallet->get_new_destination_calls.load(), 2);
     QVERIFY(!reservation->prompt());
     QCOMPARE(reservation->error().code, TextEditError::None);
     QVERIFY(!reservation->address().isEmpty());
@@ -8072,11 +8072,11 @@ void WalletQmlModelTests::commitPaymentRequestWithPassphraseWrongPasswordSurface
     QVERIFY(model->receive()->ensureAddress());
     QTRY_VERIFY(reservation->prompt());
     reservation->prompt()->answer(QStringLiteral("wrong"));
-    QTRY_COMPARE(wallet->unlock_calls, 1);
+    QTRY_COMPARE(wallet->unlock_calls.load(), 1);
     QTRY_COMPARE(reservation->error().message, QStringLiteral("The wallet password you entered was incorrect."));
     QVERIFY(reservation->prompt());
     QCOMPARE(wallet->lock_calls, 0);
-    QCOMPARE(wallet->get_new_destination_calls, 1);
+    QCOMPARE(wallet->get_new_destination_calls.load(), 1);
     QVERIFY(reservation->address().isEmpty());
 }
 
@@ -8366,7 +8366,7 @@ void WalletQmlModelTests::prepareTransactionOnLockedWalletRequiresPassword()
     QVERIFY(model->transactionNeedsUnlock());
     QCOMPARE(model->transactionError(), QString("Enter your wallet password to prepare this transaction."));
     QVERIFY(wallet->create_transaction_sign_args.empty());
-    QCOMPARE(wallet->unlock_calls, 0);
+    QCOMPARE(wallet->unlock_calls.load(), 0);
     QCOMPARE(wallet->lock_calls, 0);
 }
 
@@ -8391,7 +8391,7 @@ void WalletQmlModelTests::prepareTransactionOperationReportsIncorrectPassphrase(
     QTRY_COMPARE(controller.preparationState(), PreparationOperation::State::Failed);
     QVERIFY(controller.passwordRequested());
     QCOMPARE(controller.preparationError(), QStringLiteral("The wallet password is incorrect."));
-    QCOMPARE(wallet->unlock_calls, 1);
+    QCOMPARE(wallet->unlock_calls.load(), 1);
     QCOMPARE(wallet->lock_calls, 0);
 }
 
@@ -8407,7 +8407,7 @@ void WalletQmlModelTests::prepareTransactionWithPrivateKeysDisabledDoesNotRequir
     QVERIFY(wallet->create_transaction_sign_args == std::vector<bool>{false});
     QVERIFY(!model->currentTransactionCanSend());
     QVERIFY(!model->currentTransactionCanBroadcast());
-    QCOMPARE(wallet->unlock_calls, 0);
+    QCOMPARE(wallet->unlock_calls.load(), 0);
     QCOMPARE(wallet->lock_calls, 0);
 }
 
@@ -8463,7 +8463,7 @@ void WalletQmlModelTests::prepareTransactionRejectsDuplicateRecipientsBeforeUnlo
 
     QVERIFY(!AwaitPreparation(*model, "secret"));
     QCOMPARE(model->transactionError(), QString("Recipient addresses must be unique."));
-    QCOMPARE(wallet->unlock_calls, 0);
+    QCOMPARE(wallet->unlock_calls.load(), 0);
     QCOMPARE(wallet->lock_calls, 0);
     QVERIFY(wallet->create_transaction_sign_args.empty());
 }
@@ -8484,7 +8484,7 @@ void WalletQmlModelTests::prepareTransactionWithPassphraseForwardsUtf8Bytes()
     const auto request_id=model->requestPrepareTransactionWithPassphrase(original_password);QVERIFY(request_id);original_password.fill(QLatin1Char('z'));
     QTRY_VERIFY(!model->preparationBusy());QCOMPARE(model->preparationId(),request_id);QCOMPARE(model->preparationState(),WalletModel::PreparationState::PreparationReady);
     QVERIFY(unlock_thread->load());QVERIFY(unlock_thread->load()!=QThread::currentThread());
-    QCOMPARE(wallet->unlock_calls, 1);
+    QCOMPARE(wallet->unlock_calls.load(), 1);
     QCOMPARE(wallet->unlock_passphrases.size(), size_t{1});
     QCOMPARE(wallet->unlock_passphrases.front(), expected_passphrase);
     QCOMPARE(wallet->lock_calls, 1);
@@ -8506,7 +8506,7 @@ void WalletQmlModelTests::prepareTransactionWithPassphraseRelocksWhenRecipientsI
     QVERIFY(wallet->locked);
     QCOMPARE(model->transactionError(), QStringLiteral("Enter at least one valid recipient to continue."));
     QCOMPARE(model->preparationState(), WalletModel::PreparationState::PreparationFailed);
-    QCOMPARE(wallet->unlock_calls, 0);
+    QCOMPARE(wallet->unlock_calls.load(), 0);
     QCOMPARE(wallet->lock_calls, 0);
     QVERIFY(wallet->create_transaction_sign_args.empty());
 }
@@ -8528,7 +8528,7 @@ void WalletQmlModelTests::prepareTransactionWithPassphraseRequiresCompleteMultiR
     QVERIFY(!AwaitPreparation(*model, "secret"));
     QVERIFY(wallet->locked);
     QCOMPARE(model->transactionError(), QString("Complete recipient 2 before continuing."));
-    QCOMPARE(wallet->unlock_calls, 0);
+    QCOMPARE(wallet->unlock_calls.load(), 0);
     QCOMPARE(wallet->lock_calls, 0);
     QVERIFY(wallet->create_transaction_sign_args.empty());
 }
@@ -8544,7 +8544,7 @@ void WalletQmlModelTests::prepareTransactionWithPassphraseRelocksWhenCustomFeeIn
     QVERIFY(!AwaitPreparation(*model, "secret"));
     QVERIFY(wallet->locked);
     // The invalid intent is rejected before any unlock or preparation effect.
-    QCOMPARE(wallet->unlock_calls, 0);
+    QCOMPARE(wallet->unlock_calls.load(), 0);
     QCOMPARE(wallet->lock_calls, 0);
     QCOMPARE(model->preparationState(), WalletModel::PreparationState::PreparationFailed);
     QCOMPARE(model->transactionError(), QStringLiteral("Enter a valid custom fee rate."));
@@ -8570,7 +8570,7 @@ void WalletQmlModelTests::prepareTransactionWithPassphraseReportsCreateErrorAndR
     QVERIFY(!model->transactionNeedsUnlock());
     QCOMPARE(model->transactionError(), QString("Transaction needs a change address, but we can't generate it. Error: Keypool ran out, please call keypoolrefill first"));
     QVERIFY(wallet->create_transaction_sign_args == std::vector<bool>{true});
-    QCOMPARE(wallet->unlock_calls, 1);
+    QCOMPARE(wallet->unlock_calls.load(), 1);
     QCOMPARE(wallet->lock_calls, 1);
 }
 
@@ -8581,11 +8581,11 @@ void WalletQmlModelTests::sendTransactionCommitsPreparedTransactionWithoutUnlock
 
     QVERIFY(AwaitPreparation(*model, "secret"));
     QVERIFY(wallet->locked);
-    QCOMPARE(wallet->unlock_calls, 1);
+    QCOMPARE(wallet->unlock_calls.load(), 1);
     QCOMPARE(wallet->lock_calls, 1);
 
     QVERIFY(AwaitCommittedSend(*model));
-    QCOMPARE(wallet->unlock_calls, 1);
+    QCOMPARE(wallet->unlock_calls.load(), 1);
     QCOMPARE(wallet->lock_calls, 1);
     QCOMPARE(wallet->commit_calls, 1);
     QVERIFY(wallet->locked);
@@ -8986,12 +8986,12 @@ void WalletQmlModelTests::sendImportedPsbtWithPassphraseSignsOnceAndRelocks()
     QTRY_COMPARE(send->state(), SendOperation::State::NeedsUnlock);
     QVERIFY(send->passwordRequested());
     QVERIFY(model->transactionNeedsUnlock());
-    QCOMPARE(wallet->unlock_calls, 0);
+    QCOMPARE(wallet->unlock_calls.load(), 0);
     QCOMPARE(std::count(wallet->fill_psbt_sign_args.begin(), wallet->fill_psbt_sign_args.end(), true), 0);
 
     send->unlock(QStringLiteral("secret"));
     QTRY_COMPARE(send->state(), SendOperation::State::Committed);
-    QCOMPARE(wallet->unlock_calls, 1);
+    QCOMPARE(wallet->unlock_calls.load(), 1);
     QCOMPARE(wallet->lock_calls, 1);
     QVERIFY(wallet->locked);
     QCOMPARE(wallet->commit_calls, 1);
@@ -9742,7 +9742,7 @@ void WalletQmlModelTests::bumpTransactionOnLockedWalletRequiresPassword()
     QCOMPARE(bump_model->state(), BumpTransactionModel::NeedsConfirmation);
     QVERIFY(bump_model->needsUnlock());
     QCOMPARE(bump_model->errorText(), QString("Enter your wallet password to update this transaction."));
-    QCOMPARE(wallet->unlock_calls, 0);
+    QCOMPARE(wallet->unlock_calls.load(), 0);
     QCOMPARE(wallet->sign_bump_calls, 0);
     QCOMPARE(wallet->commit_bump_calls, 0);
 }
@@ -9760,7 +9760,7 @@ void WalletQmlModelTests::bumpTransactionWithPassphraseUnlocksCommitsAndRelocks(
     QCOMPARE(bump_model->state(), BumpTransactionModel::Succeeded);
     QVERIFY(!bump_model->newTxid().isEmpty());
     QVERIFY(!bump_model->needsUnlock());
-    QCOMPARE(wallet->unlock_calls, 1);
+    QCOMPARE(wallet->unlock_calls.load(), 1);
     QCOMPARE(wallet->unlock_passphrases.size(), size_t{1});
     QCOMPARE(wallet->unlock_passphrases.front(), std::string{"secret"});
     QCOMPARE(wallet->lock_calls, 1);
@@ -9792,7 +9792,7 @@ void WalletQmlModelTests::bumpTransactionWithWrongPassphraseDoesNotSign()
     QCOMPARE(bump_model->state(), BumpTransactionModel::NeedsConfirmation);
     QVERIFY(bump_model->needsUnlock());
     QCOMPARE(bump_model->errorText(), QString("The wallet password you entered was incorrect."));
-    QCOMPARE(wallet->unlock_calls, 1);
+    QCOMPARE(wallet->unlock_calls.load(), 1);
     QCOMPARE(wallet->lock_calls, 0);
     QCOMPARE(wallet->sign_bump_calls, 0);
     QCOMPARE(wallet->commit_bump_calls, 0);
@@ -9825,7 +9825,7 @@ void WalletQmlModelTests::signVerifyMessageSignsWithLegacyP2PKHAddress()
     QVERIFY(AwaitMessageSigning(*sign_verify, VALID_MAINNET_ADDRESS, "hello"));
     QCOMPARE(sign_verify->signingState(), SignVerifyMessageModel::SigningSucceeded);
     QCOMPARE(wallet->sign_message_calls, 1);
-    QCOMPARE(wallet->unlock_calls, 0);
+    QCOMPARE(wallet->unlock_calls.load(), 0);
     QCOMPARE(wallet->lock_calls, 0);
     QCOMPARE(wallet->last_signed_message, std::string("hello"));
     QCOMPARE(sign_verify->signature(), QString("fake-signature"));
@@ -9840,10 +9840,10 @@ void WalletQmlModelTests::signVerifyMessageWithPassphraseUnlocksSignsAndRelocks(
 
     QVERIFY(!AwaitMessageSigning(*sign_verify, VALID_MAINNET_ADDRESS, "hello"));
     QVERIFY(sign_verify->signingNeedsUnlock());
-    QCOMPARE(wallet->unlock_calls, 0);
+    QCOMPARE(wallet->unlock_calls.load(), 0);
 
     QVERIFY(AwaitMessageSigning(*sign_verify, VALID_MAINNET_ADDRESS, "hello", "secret"));
-    QCOMPARE(wallet->unlock_calls, 1);
+    QCOMPARE(wallet->unlock_calls.load(), 1);
     QCOMPARE(wallet->lock_calls, 1);
     QVERIFY(wallet->locked);
     QCOMPARE(sign_verify->signature(), QString("fake-signature"));
@@ -9888,7 +9888,7 @@ void WalletQmlModelTests::signVerifyMessageVerifiesValidSignature()
     QVERIFY(!AwaitMessageVerification(*sign_verify, QString::fromLatin1(NON_P2PKH_ADDRESS), message, QString::fromStdString(signature)));
     QCOMPARE(sign_verify->verificationState(), SignVerifyMessageModel::VerificationInvalid);
     QCOMPARE(wallet->sign_message_calls, 0);
-    QCOMPARE(wallet->unlock_calls, 0);
+    QCOMPARE(wallet->unlock_calls.load(), 0);
     QCOMPARE(wallet->lock_calls, 0);
 }
 
@@ -9918,7 +9918,7 @@ void WalletQmlModelTests::signVerifyMessageWrongPassphraseSurfacesErrorAndDoesNo
     auto* sign_verify = model->signVerifyMessageModel();
 
     QVERIFY(!AwaitMessageSigning(*sign_verify, VALID_MAINNET_ADDRESS, "hello", "wrong"));
-    QCOMPARE(wallet->unlock_calls, 1);
+    QCOMPARE(wallet->unlock_calls.load(), 1);
     QCOMPARE(wallet->lock_calls, 0);
     QCOMPARE(wallet->sign_message_calls, 0);
     QCOMPARE(sign_verify->signingError(), QString("The wallet password you entered was incorrect."));
