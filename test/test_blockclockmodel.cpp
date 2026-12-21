@@ -107,17 +107,16 @@ private:
 void BlockClockModelTests::initTestCase()
 {
     m_executor = std::make_unique<execution::Executor>(execution::Executor::Config{});
-    m_utility = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::WorkerKind::Control));
-    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::WorkerKind::Control));
+    m_utility = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::WorkerKind::Pool));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::WorkerKind::Pool));
     m_services = std::make_unique<UiServices>(UiServices::Callbacks{{}, m_utility, cleanup_queue});
 }
 void BlockClockModelTests::cleanupTestCase()
 {
-    const auto drained = std::make_shared<std::atomic_bool>(false);
+    bool drained{false};
     m_services->close();
-    m_utility->whenDrained([drained] { *drained = true; });
-    QTRY_VERIFY(drained->load());
-    QTRY_COMPARE(m_services->pendingDeletions(), size_t{0});
+    m_services->whenClosed(this, [&] { drained = true; });
+    QTRY_VERIFY(drained);
     m_services.reset();
     m_utility.reset();
     m_executor->stopAndJoin();
@@ -129,8 +128,8 @@ void BlockClockModelTests::manualHistoryFencesHeldOldPeriodAndCoalescesNativeBur
 {
     ManualExecutionEnvironment env;
     ManualExecutor worker;
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
-    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
     UiServices services{{[&](auto publish) { env.post(std::move(publish)); }, utility, cleanup_queue}};
     auto history = std::make_shared<BlockClockHistory>(); history->initialize({});
     QDateTime now = UtcTime(15);
@@ -166,17 +165,16 @@ void BlockClockModelTests::manualHistoryFencesHeldOldPeriodAndCoalescesNativeBur
     QCOMPARE(changes.count(), 1);
     services.close();
     settle();
-    QCOMPARE(worker.coreSubmissions(), size_t{0});
+    QCOMPARE(worker.submissions(execution::WorkerKind::Node), size_t{0});
     QVERIFY(worker.quiescent());
-    QCOMPARE(services.pendingDeletions(), size_t{0});
     QVERIFY(env.quiescent());
 }
 void BlockClockModelTests::manualHistoryQuietCloseReleasesAcceptedProjection()
 {
     ManualExecutionEnvironment env;
     ManualExecutor worker;
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
-    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
     UiServices services{{[&](auto publish) { env.post(std::move(publish)); }, utility, cleanup_queue}};
     auto history = std::make_shared<BlockClockHistory>();
     history->initialize({{uint256{1}, UtcTime(13).toSecsSinceEpoch()}});
@@ -186,7 +184,6 @@ void BlockClockModelTests::manualHistoryQuietCloseReleasesAcceptedProjection()
     model->close(); model.reset();
     worker.drain(); env.publishAll(); worker.drain();
     QCOMPARE(changes.count(), 0);
-    QCOMPARE(services.pendingDeletions(), size_t{0});
     QVERIFY(worker.quiescent());
     std::thread dispose{[history = std::move(history)]() mutable { history.reset(); }}; dispose.join();
 }
@@ -194,8 +191,8 @@ void BlockClockModelTests::retentionRequestsDoNotWaitForNativeHistoryMutex()
 {
     ManualExecutionEnvironment env;
     ManualExecutor worker;
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
-    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
     UiServices services{{[&](auto callback) { env.post(std::move(callback)); }, utility, cleanup_queue}};
     auto history = std::make_shared<BlockClockHistory>();
     BlockClockModel model{history, services, false, [] { return UtcTime(15); }};
@@ -213,10 +210,8 @@ void BlockClockModelTests::retentionRequestsDoNotWaitForNativeHistoryMutex()
     model.updateCurrentTime(UtcTime(3).addDays(1));
     model.close(); // Neither atomic retention nor quiet destruction takes the held Native mutex.
     QVERIFY(!timed_out.load());
-    QVERIFY(services.pendingDeletions() > 0);
     release.release(); native.join(); finish.dismiss();
     worker.drain(); env.publishAll(); worker.drain();
-    QCOMPARE(services.pendingDeletions(), size_t{0});
     QVERIFY(env.quiescent());
 }
 
@@ -233,8 +228,8 @@ void BlockClockModelTests::replacementObserverSurvivesOriginalNativeRetirement()
             publish_all();
         }
     };
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
-    const auto cleanup = std::make_shared<execution::WorkerQueue>(cleanup_queue.executor().makeQueue(execution::WorkerKind::Control));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
+    const auto cleanup = std::make_shared<execution::WorkerQueue>(cleanup_queue.executor().makeQueue(execution::WorkerKind::Pool));
     UiServices services{{[&](auto publish) { publications.push_back(std::move(publish)); }, utility, cleanup}};
     auto history = std::make_shared<BlockClockHistory>(); history->initialize({{uint256{1}, UtcTime(13).toSecsSinceEpoch()}});
     BlockClockModel original{history, services, false, [] { return UtcTime(15); }};
@@ -249,7 +244,6 @@ void BlockClockModelTests::replacementObserverSurvivesOriginalNativeRetirement()
     settle(); QCOMPARE(replacement.blockTimeFractions(), (QList<qreal>{1.0 / 12.0, 2.0 / 12.0}));
     replacement.close(); settle();
     QVERIFY(worker.quiescent()); QVERIFY(cleanup_queue.quiescent());
-    QCOMPARE(services.pendingDeletions(), size_t{0});
 }
 
 void BlockClockModelTests::throwingPresentationPortCannotEscapeCoreOrStickWakeup()
@@ -257,8 +251,8 @@ void BlockClockModelTests::throwingPresentationPortCannotEscapeCoreOrStickWakeup
     ManualExecutor worker;
     auto history = std::make_shared<BlockClockHistory>(); history->initialize({});
     std::atomic_int rejected{0};
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
-    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
     UiServices services{{[&](auto) { ++rejected; throw std::runtime_error("injected post rejection"); }, utility, cleanup_queue}};
     BlockClockModel model{history, services, false, [] { return UtcTime(15); }};
     const auto settle = [&] {
@@ -277,7 +271,7 @@ void BlockClockModelTests::throwingPresentationPortCannotEscapeCoreOrStickWakeup
     }
     QVERIFY(rejected.load() >= 3);
     model.close(); settle();
-    QVERIFY(worker.quiescent()); QCOMPARE(services.pendingDeletions(), size_t{0});
+    QVERIFY(worker.quiescent());
 }
 
 void BlockClockModelTests::currentTimeUsesNamedTwelveHourFraction()

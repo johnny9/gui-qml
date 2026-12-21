@@ -5,6 +5,7 @@
 #include <qml/models/monospaceoutputmodel.h>
 #include <qml/guithread.h>
 #include <qml/executor.h>
+#include <qml/offguideleter.h>
 
 #include <QTextCursor>
 #include <QTextDocument>
@@ -223,24 +224,33 @@ void MonospaceOutputModel::setServices(UiServices* services)
     connect(services, &UiServices::closed, this, &MonospaceOutputModel::close);
     Q_EMIT servicesChanged();
     if (services->isClosed()) close();
-    else useCallbacks(services->callbacks(), services->offGuiDelete());
+    else useCallbacks(services->callbacks());
 }
 
-void MonospaceOutputModel::useCallbacks(Services services, execution::OffGuiDelete off_gui_delete)
+std::shared_ptr<execution::WorkerQueue> MonospaceOutputModel::cleanupQueue() const
+{
+    return m_services.cleanup ? m_services.cleanup : m_services.utility;
+}
+
+void MonospaceOutputModel::useCallbacks(Services services)
 {
     if (m_shared) {
-        if (m_snapshot) { m_snapshot->cancelled = true; m_snapshot.reset(); }
-        if (m_search) { m_search->cancelled = true; m_search.reset(); }
-        m_rows.reset(); m_matches.reset();
+        const auto cleanup = cleanupQueue();
+        if (m_snapshot) { m_snapshot->cancelled = true; execution::DropOffGui(cleanup, std::exchange(m_snapshot, {})); }
+        if (m_search) { m_search->cancelled = true; execution::DropOffGui(cleanup, std::exchange(m_search, {})); }
+        execution::DropOffGui(cleanup, std::exchange(m_rows, {}));
+        execution::DropOffGui(cleanup, std::exchange(m_matches, {}));
         m_visible_start = 0; m_visible_count = 0; ++m_rows_version;
         std::optional<SharedState::UpdateRecord> update_record;
         std::optional<SharedState::SearchUpdate> result;
         std::optional<SharedState::CopyUpdate> copy;
         { std::lock_guard lock{m_shared->mutex}; m_shared->closed = true;
           update_record = std::exchange(m_shared->update_record, {}); result = std::exchange(m_shared->search, {}); copy = std::exchange(m_shared->copy, {}); }
+        if (update_record) execution::DropOffGui(cleanup, std::move(update_record->rows));
+        if (result) execution::DropOffGui(cleanup, std::move(result->matches));
+        if (copy) execution::DropOffGui(cleanup, std::move(copy->text));
     }
     m_services = std::move(services);
-    m_off_gui_delete = std::move(off_gui_delete);
     if (!m_services.post) m_services.post = guithread::QueuedPost();
     m_shared = std::make_shared<SharedState>();
     const QPointer<MonospaceOutputModel> observer{this};
@@ -255,14 +265,19 @@ void MonospaceOutputModel::close()
 {
     if (std::exchange(m_closed, true)) return;
     m_refresh_timer.stop();
-    if (m_snapshot) { m_snapshot->cancelled = true; m_snapshot.reset(); }
-    if (m_search) { m_search->cancelled = true; m_search.reset(); }
-    m_rows.reset(); m_matches.reset();
+    const auto cleanup = cleanupQueue();
+    if (m_snapshot) { m_snapshot->cancelled = true; execution::DropOffGui(cleanup, std::exchange(m_snapshot, {})); }
+    if (m_search) { m_search->cancelled = true; execution::DropOffGui(cleanup, std::exchange(m_search, {})); }
+    execution::DropOffGui(cleanup, std::exchange(m_rows, {}));
+    execution::DropOffGui(cleanup, std::exchange(m_matches, {}));
     m_visible_start = 0; m_visible_count = 0; ++m_rows_version;
     std::optional<SharedState::UpdateRecord> update_record;
     std::optional<SharedState::SearchUpdate> search_result;
     std::optional<SharedState::CopyUpdate> copy;
     { std::lock_guard lock{m_shared->mutex}; m_shared->closed = true; update_record = std::exchange(m_shared->update_record, {}); search_result = std::exchange(m_shared->search, {}); copy = std::exchange(m_shared->copy, {}); }
+    if (update_record) execution::DropOffGui(cleanup, std::move(update_record->rows));
+    if (search_result) execution::DropOffGui(cleanup, std::move(search_result->matches));
+    if (copy) execution::DropOffGui(cleanup, std::move(copy->text));
     // Quiet boundary: no scene/model signals while the application stops accepting new requests.
 }
 
@@ -320,10 +335,15 @@ void MonospaceOutputModel::setActive(bool active)
     if (active) refresh();
     else {
         m_refresh_timer.stop();
-        if (m_snapshot) { m_snapshot->cancelled = true; m_snapshot.reset(); }
-        if (m_search) { m_search->cancelled = true; m_search.reset(); }
-        beginResetModel(); m_rows.reset(); m_visible_start = 0; m_visible_count = 0; ++m_rows_version; endResetModel();
-        m_matches.reset(); m_match_index = -1;
+        const auto cleanup = cleanupQueue();
+        if (m_snapshot) { m_snapshot->cancelled = true; execution::DropOffGui(cleanup, std::exchange(m_snapshot, {})); }
+        if (m_search) { m_search->cancelled = true; execution::DropOffGui(cleanup, std::exchange(m_search, {})); }
+        beginResetModel();
+        execution::DropOffGui(cleanup, std::exchange(m_rows, {}));
+        m_visible_start = 0; m_visible_count = 0; ++m_rows_version;
+        endResetModel();
+        execution::DropOffGui(cleanup, std::exchange(m_matches, {}));
+        m_match_index = -1;
         m_busy = m_search_busy = false;
         Q_EMIT countChanged(); Q_EMIT searchChanged(); Q_EMIT currentMatchChanged(); Q_EMIT changed();
     }
@@ -339,10 +359,10 @@ void MonospaceOutputModel::refresh()
 void MonospaceOutputModel::startCapture()
 {
     if (!m_active || m_closed) return;
-    if (!m_services.utility || !m_off_gui_delete) { m_error = tr("Output is temporarily unavailable."); m_busy = false; Q_EMIT changed(); return; }
-    if (m_snapshot) { m_snapshot->cancelled = true; m_snapshot.reset(); }
-    auto snapshot = execution::DeleteOffGui<Snapshot>(m_off_gui_delete, [] { return std::make_unique<Snapshot>(); });
-    if (!snapshot) { m_error = tr("Output is temporarily unavailable."); m_busy = false; Q_EMIT changed(); return; }
+    if (!m_services.utility) { m_error = tr("Output is temporarily unavailable."); m_busy = false; Q_EMIT changed(); return; }
+    const auto cleanup = cleanupQueue();
+    if (m_snapshot) { m_snapshot->cancelled = true; execution::DropOffGui(cleanup, std::exchange(m_snapshot, {})); }
+    auto snapshot = std::make_shared<Snapshot>();
     snapshot->generation = ++m_generation; snapshot->source_revision = m_source_revision; snapshot->rich = m_rich;
     snapshot->base_version = m_rows_version;
     snapshot->previous = m_rows;
@@ -456,12 +476,9 @@ void MonospaceOutputModel::startCapture()
             snapshot->previous.reset();
             return true;
         },
-        [shared_state, snapshot, off_gui_delete = m_off_gui_delete](bool done) {
+        [shared_state, snapshot](bool done) {
             if (!done || snapshot->cancelled) { snapshot->previous.reset(); return; }
-            auto rows = execution::DeleteOffGui<Rows>(off_gui_delete, [&] {
-                return std::make_unique<Rows>(std::move(snapshot->rows));
-            });
-            if (!rows) { shared_state->publish({snapshot->generation, 0, {}, {}, false, tr("Output could not be prepared.")}); return; }
+            auto rows = std::make_shared<const Rows>(std::move(snapshot->rows));
             shared_state->publish({snapshot->generation, snapshot->base_version, snapshot->diff, std::move(rows), snapshot->truncated, {}});
         },
         [shared_state, snapshot](std::exception_ptr) {
@@ -485,16 +502,24 @@ void MonospaceOutputModel::publish()
         else if (shared_state->search) result = std::exchange(shared_state->search, {});
         else copy = std::exchange(shared_state->copy, {});
     }
-    if (m_closed || !m_active) return;
+    const auto cleanup = cleanupQueue();
+    if (m_closed || !m_active) {
+        if (update_record) execution::DropOffGui(cleanup, std::move(update_record->rows));
+        if (result) execution::DropOffGui(cleanup, std::move(result->matches));
+        if (copy) execution::DropOffGui(cleanup, std::move(copy->text));
+        return;
+    }
     const QPointer<MonospaceOutputModel> observer{this};
     if (update_record) {
         if (update_record->generation == m_generation) {
             m_busy = false; m_error = update_record->error; m_truncated = update_record->truncated;
-            if (m_snapshot && m_snapshot->generation == update_record->generation) m_snapshot.reset();
+            if (m_snapshot && m_snapshot->generation == update_record->generation) {
+                execution::DropOffGui(cleanup, std::exchange(m_snapshot, {}));
+            }
             if (update_record->rows) {
+                auto previous = m_rows;
                 bool keep_selection{true}, shifted{false};
                 {
-                    const auto previous = m_rows;
                     const auto same_row = [&](int row) {
                         return row >= 0 && previous && row < previous->size() && row < update_record->rows->size()
                             && previous->at(row).plain == update_record->rows->at(row).plain && previous->at(row).source_row == update_record->rows->at(row).source_row;
@@ -511,6 +536,7 @@ void MonospaceOutputModel::publish()
                 case Diff::Kind::Unchanged:
                     rows_changed = false;
                     count_changed = false;
+                    execution::DropOffGui(cleanup, std::move(update_record->rows));
                     break;
                 case Diff::Kind::Append:
                     beginInsertRows({}, diff.start, diff.start + diff.count - 1);
@@ -595,6 +621,7 @@ void MonospaceOutputModel::publish()
                     if (!observer || m_closed) return;
                     break;
                 }
+                if (previous != m_rows) execution::DropOffGui(cleanup, std::move(previous));
                 if (diff.kind != Diff::Kind::Reset && diff.kind != Diff::Kind::Unchanged && diff.moved_first >= 0 &&
                     diff.moved_last < static_cast<int>(m_rows->size())) {
                     Q_EMIT dataChanged(index(diff.moved_first), index(diff.moved_last), {EntryFirstRole, EntryLastRole, SourceRowRole});
@@ -610,20 +637,25 @@ void MonospaceOutputModel::publish()
                 }
             }
             Q_EMIT changed(); if (!observer || m_closed) return;
+        } else {
+            execution::DropOffGui(cleanup, std::move(update_record->rows));
         }
     }
     if (result) {
         if (result->revision == m_search_revision) {
-            m_matches = std::move(result->matches);
+            execution::DropOffGui(cleanup, std::exchange(m_matches, std::move(result->matches)));
             m_search_busy = false; m_search_limited = result->limited;
             m_match_index = searchResultCount() == 0 ? -1 : result->reset || m_match_index < 0 ? 0 : std::min(m_match_index, searchResultCount() - 1);
             Q_EMIT searchChanged(); if (!observer || m_closed) return;
             Q_EMIT currentMatchChanged(); if (!observer || m_closed) return;
+        } else {
+            execution::DropOffGui(cleanup, std::move(result->matches));
         }
     }
     if (copy) {
         const bool copied = copy->generation == m_generation && bool(copy->text) && QGuiApplication::clipboard();
         if (copied) QGuiApplication::clipboard()->setText(*copy->text);
+        execution::DropOffGui(cleanup, std::move(copy->text));
         copy.reset();
         if (!observer || m_closed) return;
         if (!copied) { m_error = tr("Output could not be copied."); Q_EMIT changed(); if (!observer || m_closed) return; }
@@ -643,15 +675,16 @@ void MonospaceOutputModel::setSearchText(const QString& text)
 
 void MonospaceOutputModel::search(bool reset)
 {
-    if (m_search) { m_search->cancelled = true; m_search.reset(); }
+    const auto cleanup = cleanupQueue();
+    if (m_search) { m_search->cancelled = true; execution::DropOffGui(cleanup, std::exchange(m_search, {})); }
     ++m_search_revision;
     if (m_closed || !m_active || m_search_text.isEmpty() || !m_rows) {
-        m_matches.reset(); m_match_index = -1; m_search_busy = m_search_limited = false;
+        execution::DropOffGui(cleanup, std::exchange(m_matches, {}));
+        m_match_index = -1; m_search_busy = m_search_limited = false;
         Q_EMIT searchChanged(); Q_EMIT currentMatchChanged(); return;
     }
-    auto work = execution::DeleteOffGui<Search>(m_off_gui_delete, [] { return std::make_unique<Search>(); });
-    auto matches = execution::DeleteOffGui<Matches>(m_off_gui_delete, [] { return std::make_unique<Matches>(); });
-    if (!work || !matches) { m_search_busy = false; m_search_limited = true; Q_EMIT searchChanged(); return; }
+    auto work = std::make_shared<Search>();
+    auto matches = std::make_shared<Matches>();
     work->revision = m_search_revision; work->text = m_search_text; work->rows = m_rows; work->matches = std::move(matches); work->reset = reset;
     m_search = work; m_search_busy = true;
     const auto shared_state = m_shared;
@@ -679,16 +712,14 @@ void MonospaceOutputModel::copyAll()
     if (m_closed || !m_active || !m_rows) { Q_EMIT copyFinished(false); return; }
     const auto shared_state = m_shared;
     const auto generation = m_generation;
-    const auto submitted = SubmitOutput(m_services, [rows = m_rows, off_gui_delete = m_off_gui_delete] {
+    const auto submitted = SubmitOutput(m_services, [rows = m_rows] {
         QString text;
         for (int row = 0; row < rows->size(); ++row) {
             const auto& value = rows->at(row);
             if (row && !value.continuation) text += QLatin1Char('\n');
             text += value.plain;
         }
-        return execution::DeleteOffGui<QString>(off_gui_delete, [&] {
-            return std::make_unique<QString>(std::move(text));
-        });
+        return std::make_shared<const QString>(std::move(text));
     }, [shared_state, generation](std::shared_ptr<const QString> text) { shared_state->publishCopy({generation, std::move(text)}); },
     [shared_state, generation](std::exception_ptr) { shared_state->publishCopy({generation, {}}); });
     if (!submitted) Q_EMIT copyFinished(false);
@@ -752,7 +783,7 @@ void MonospaceOutputModel::copySelection()
     const auto shared_state = m_shared;
     const auto generation = m_generation;
     const int first = selectionStartRow(), last = selectionEndRow(), start = selectionStartPosition(), end = selectionEndPosition();
-    const auto submitted = SubmitOutput(m_services, [rows = m_rows, first, last, start, end, off_gui_delete = m_off_gui_delete] {
+    const auto submitted = SubmitOutput(m_services, [rows = m_rows, first, last, start, end] {
         QString text;
         for (int row = first; row <= last && row < rows->size(); ++row) {
             const auto& value = rows->at(row);
@@ -761,9 +792,7 @@ void MonospaceOutputModel::copySelection()
             const int to = row == last ? end : value.plain.size();
             text += value.plain.mid(from, std::max(0, to - from));
         }
-        return execution::DeleteOffGui<QString>(off_gui_delete, [&] {
-            return std::make_unique<QString>(std::move(text));
-        });
+        return std::make_shared<const QString>(std::move(text));
     }, [shared_state, generation](std::shared_ptr<const QString> text) { shared_state->publishCopy({generation, std::move(text)}); },
     [shared_state, generation](std::exception_ptr) { shared_state->publishCopy({generation, {}}); });
     if (!submitted) Q_EMIT copyFinished(false);

@@ -31,7 +31,6 @@ public:
         ports.post = post();
         ports.status_executor = &executor();
         ports.diagnostics = &m_diagnostics;
-        ports.network_cleanup = m_diagnostics.offGuiDelete();
         ports.schedule = [](auto, auto, auto) {};
         ports.cancel = [](auto) {};
         return ports;

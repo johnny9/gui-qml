@@ -326,7 +326,6 @@ void RpcConsoleModelTests::parentDestructionRetiresMailboxBeforeFirstCommand()
     QVERIFY(env.quiescent());
     parent.reset();
     QVERIFY(!model);
-    QVERIFY(env.step(execution::WorkerKind::Control));
     env.drain();
     env.publishAll();
     QCOMPARE(node.effects, 0);
@@ -340,11 +339,13 @@ void RpcConsoleModelTests::unavailableCleanupRejectsConsoleCommands()
     ManualConsoleExecution env;
     env.executor.stopAndJoin();
     RpcConsoleModel model{node, env.executor, [&](auto turn) { env.post(std::move(turn)); }};
-    QVERIFY(!model.completionError().isEmpty());
     QVERIFY(!model.submitNodeCommand("getblockcount"));
+    QVERIFY(!model.completionError().isEmpty());
     QVERIFY(env.quiescent());
     QSignalSpy drained{&model, &RpcConsoleModel::drained};
     model.beginShutdown();
+    env.drain();
+    env.publishAll();
     QCOMPARE(drained.size(), 1);
 }
 
@@ -880,7 +881,7 @@ void RpcConsoleModelTests::rejectedAndDuplicateInputsHaveNoEffect()
     QVERIFY(model.submitNodeCommand("getblockcount"));
     const auto id = model.commandId();
     QVERIFY(!model.submitNodeCommand("getblockcount")); QCOMPARE(model.commandId(), id);
-    env.drain(); env.publishAll(); QCOMPARE(node.effects, 1); QVERIFY(!model.executing());
+    env.drain(); env.publishAll(); env.drain(); QCOMPARE(node.effects, 1); QVERIFY(!model.executing());
     env.reject_rpc = true;
     QVERIFY(!model.submitNodeCommand("getblockcount"));
     QVERIFY(!model.executing()); QVERIFY(!model.completionError().isEmpty()); QCOMPARE(node.effects, 1);

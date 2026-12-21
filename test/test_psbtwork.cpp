@@ -314,7 +314,7 @@ private Q_SLOTS:
         InputWork environment;
         const QString password = QString::fromUtf8("signing-\xc3\xa9-password");
         if (mode == 4) {
-            auto captured = secretinput::Capture(environment.hold(), password);
+            auto captured = secretinput::Capture(password);
             QVERIFY(captured); request.captured_passphrase = std::move(captured.input);
         } else if (mode >= 2) {
             const auto utf8 = password.toUtf8();
@@ -343,7 +343,7 @@ private Q_SLOTS:
     void passwordMaterializationFailureStartsNoWalletEffect()
     {
         InputWork environment;
-        auto captured = secretinput::Capture(environment.hold(), QStringLiteral("original password"));
+        auto captured = secretinput::Capture(QStringLiteral("original password"));
         QVERIFY(captured);
         WorkWallet wallet;
         wallet.encrypted = wallet.locked = true;

@@ -311,28 +311,6 @@ private Q_SLOTS:
         QVERIFY(fixture.execution.turnsIdle());
     }
 
-    void closedOwnerRejectsExportEvenWhenFileQueueIsOpen()
-    {
-        Fixture fixture;
-        auto services = fixture.services();
-        auto owner = std::make_shared<execution::WorkerQueue>(fixture.execution.executor().makeQueue(execution::WorkerKind::Control));
-        owner->close();
-        auto cleanup = std::make_shared<execution::OffGuiDeleter>(owner);
-        services.off_gui_delete = [cleanup](auto dispose) { return cleanup->hold(std::move(dispose)); };
-        QTemporaryDir directory;
-        QVERIFY(directory.isValid());
-        const auto path = directory.filePath("closed.psbt");
-        auto deletion = std::make_shared<DeletionState>();
-        auto document = TrackedDocument(deletion);
-        FileExportOperation operation{path, document, std::move(services)};
-        QVERIFY(!operation.start());
-        QVERIFY(!operation.error().isEmpty());
-        document.reset();
-        QVERIFY(deletion->destroyed.load());
-        QVERIFY(fixture.execution.turnsIdle());
-        QVERIFY(!QFile::exists(path));
-    }
-
     void abandoningPreparedExportDestroysPsbtOffGui()
     {
         QTemporaryDir directory;

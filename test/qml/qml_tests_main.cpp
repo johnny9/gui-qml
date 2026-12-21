@@ -425,7 +425,8 @@ public:
     MockAddressListModel() { populateRows(); }
     ~MockAddressListModel() override
     {
-        m_label_values->close([executor = m_label_executor] { executor->stopAndJoin(); });
+        m_label_queue->close();
+        m_label_executor->stopAndJoin();
     }
     Q_INVOKABLE TextEditorModel* labelEditor(const QString& address) const { return m_editors.value(address); }
     Q_INVOKABLE TextEditorModel* editLabel(const QString& address) {
@@ -433,7 +434,6 @@ public:
         if (!m_notes->contains(address)) return nullptr;
         TextEditorModel::Callbacks ports;
         ports.postWork = [queue = m_label_queue](auto work) { return queue->post(std::move(work)); };
-        ports.off_gui_delete = m_label_values->reserve();
         ports.validate = [](const QString& value) { return value.size() <= 16384; };
         ports.read = [notes = m_notes, queue = m_label_queue, address](auto done) {
             const bool accepted = queue->post([notes, address, done = std::move(done)] {
@@ -632,9 +632,7 @@ private:
             return QMetaObject::invokeMethod(bridge.get(), std::move(turn), Qt::QueuedConnection);
         })};
     const std::shared_ptr<execution::WorkerQueue> m_label_queue{
-        std::make_shared<execution::WorkerQueue>(m_label_executor->makeQueue(execution::WorkerKind::Control))};
-    const std::shared_ptr<execution::OffGuiDeleter> m_label_values{
-        std::make_shared<execution::OffGuiDeleter>(m_label_queue)};
+        std::make_shared<execution::WorkerQueue>(m_label_executor->makeQueue(execution::WorkerKind::Pool))};
     const std::shared_ptr<QMap<QString, QString>> m_notes{std::make_shared<QMap<QString, QString>>()};
     QHash<QString, QPointer<TextEditorModel>> m_editors;
     int m_refresh_calls{0};

@@ -6,11 +6,9 @@
 #define BITCOIN_QML_UISERVICES_H
 
 #include <qml/execution.h>
-#include <qml/offguideleter.h>
 
 #include <QObject>
 
-#include <cstddef>
 #include <functional>
 #include <memory>
 
@@ -22,8 +20,8 @@ namespace execution { class WorkerQueue; }
  *
  * close() ends the users' background work at shutdown: each user closes itself
  * when closed() is emitted, or immediately if it receives a closed instance.
- * Native handles and large buffers deleted via offGuiDelete() are drained on
- * the cleanup WorkerQueue before whenClosed() fires.
+ * Large buffers dropped onto the cleanup WorkerQueue drain before whenClosed()
+ * fires.
  */
 class UiServices : public QObject
 {
@@ -35,7 +33,7 @@ public:
         std::function<void(std::function<void()>)> post;
         // Runs background UI processing; closed when UiServices::close() runs.
         std::shared_ptr<execution::WorkerQueue> utility{};
-        // Deletes native handles and large buffers off the GUI thread.
+        // Best-effort Pool queue for dropping large UI buffers off the GUI thread.
         // Defaults to `utility` when omitted.
         std::shared_ptr<execution::WorkerQueue> cleanup{};
     };
@@ -43,14 +41,11 @@ public:
     explicit UiServices(Callbacks callbacks, QObject* parent = nullptr);
 
     const Callbacks& callbacks() const { return m_callbacks; }
-    execution::OffGuiDelete offGuiDelete() const;
     bool isClosed() const { return m_closed; }
     /** End all users' background work. Emits closed() once. */
     void close();
 
-    /** Count of dropped objects whose off-GUI deletion has not finished yet. */
-    size_t pendingDeletions() const;
-    /** Call done on receiver's thread once background work and off-GUI deletions finish. */
+    /** Call done on receiver's thread once background work and off-GUI drops finish. */
     void whenClosed(QObject* receiver, std::function<void()> done);
 
 Q_SIGNALS:
@@ -58,7 +53,6 @@ Q_SIGNALS:
 
 private:
     Callbacks m_callbacks;
-    std::shared_ptr<execution::OffGuiDeleter> m_deleter;
     bool m_closed{false};
 };
 

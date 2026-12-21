@@ -51,7 +51,6 @@ struct Fixture {
         ports.queues = {
             std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Node)),
             std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control)),
-            ui_services.offGuiDelete(),
         };
         ports.post = [this](auto turn) {
             if (std::exchange(throw_post, false)) throw std::runtime_error{"GUI transport rejected"};
@@ -604,7 +603,6 @@ private Q_SLOTS:
         ports.queues = {
             std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node)),
             std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)),
-            ui_services.offGuiDelete(),
         };
         const auto native = [trace] { if (QThread::currentThread() == QCoreApplication::instance()->thread()) trace->off_gui = false; };
         ports.observe = [captured, native] { native(); return Status{captured->trace->active.load(), captured->trace->generation.load()}; };

@@ -16,14 +16,14 @@ namespace {
 struct ExportSource {
     mutable std::mutex mutex;
     std::shared_ptr<activityexport::Request> retained;
+    std::shared_ptr<execution::WorkerQueue> cleanup;
     std::shared_ptr<activityexport::Request> hold() const {
         std::lock_guard lock{mutex}; return retained;
     }
     void clear() {
         std::shared_ptr<activityexport::Request> disposed;
         { std::lock_guard lock{mutex}; disposed = std::move(retained); }
-        // Drop the reserved alias, never the large request itself on GUI.
-        disposed.reset();
+        execution::DropOffGui(cleanup, std::move(disposed));
     }
 };
 } // namespace
@@ -33,14 +33,14 @@ ActivityExportOperation::ActivityExportOperation(activityexport::Request request
     : FileSaveOperation(parent), m_id(QUuid::createUuid().toString(QUuid::WithoutBraces)),
       m_revision(request.snapshot && request.snapshot->snapshot ? QString::number(request.snapshot->snapshot->revision) : QString{}), m_unit(request.unit)
 {
-    if (!request.snapshot || !files.utility || !files.off_gui_delete || !post || !files.inspect || !files.install || !writer) {
+    if (!request.snapshot || !files.utility || !post || !files.inspect || !files.install || !writer) {
         m_error = tr("This Activity export is no longer available."); return;
     }
-    const auto make_request = [&request] { return std::make_unique<activityexport::Request>(std::move(request)); };
-    auto retained = execution::DeleteOffGui<activityexport::Request>(files.off_gui_delete, make_request);
-    if (!retained) { m_error = tr("Activity export cleanup is unavailable."); return; }
+    auto retained = std::make_shared<activityexport::Request>(std::move(request));
     const auto path = retained->path;
-    auto source = std::make_shared<ExportSource>(); source->retained = std::move(retained);
+    auto source = std::make_shared<ExportSource>();
+    source->retained = std::move(retained);
+    source->cleanup = files.utility;
     backup::Services services;
     services.post = std::move(post);
     services.utility = files.utility;

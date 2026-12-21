@@ -149,10 +149,10 @@ struct OpenWalletListModel::State {
         return -1;
     }
 };
-OpenWalletListModel::OpenWalletListModel(const WalletManager& manager, QObject* parent, guithread::Post post)
-    : QAbstractListModel(parent), m_post(guithread::ReliablePost(post ? std::move(post) : guithread::QueuedPost()))
+OpenWalletListModel::OpenWalletListModel(const WalletManager&, QObject* parent, guithread::Post post)
+    : QAbstractListModel(parent), m_state(std::make_shared<State>()),
+      m_post(guithread::ReliablePost(post ? std::move(post) : guithread::QueuedPost()))
 {
-    m_state = manager.deleteOffGui<State>([] { return std::make_unique<State>(); });
 }
 std::shared_ptr<WalletNameList> OpenWalletListModel::walletNames() const
 {
@@ -424,8 +424,8 @@ bool WalletManager::registerModel(WalletModel* wallet_model, std::shared_ptr<Ope
     const auto manager_lifetime = shared_from_this();
     const QPointer<QObject> observer{m_host->owner};
     const QPointer<WalletModel> model_ref{wallet_model};
-    if (!open_state) open_state = deleteOffGui<OpenState>([] { return std::make_unique<OpenState>(); });
-    if (!open_state || !observer || m_host->stopping() || !model_ref) return false;
+    if (!open_state) open_state = std::make_shared<OpenState>();
+    if (!observer || m_host->stopping() || !model_ref) return false;
     open_state->model = wallet_model;
     open_state->identity = wallet_model->opening()->identity();
     m_cleanup->values->open_states.emplace(wallet_model, std::move(open_state));
@@ -571,20 +571,15 @@ WalletModel* WalletManager::attachWallet(walletloading::TakeWallet take, const s
     }
     if (mismatched_opening) { m_host->openUnavailable(true); return nullptr; }
     if (!open_state && model) open_state = m_cleanup->values->open_states.at(model);
-    if (!open_state) open_state = deleteOffGui<OpenState>([native_events] {
-        auto value = std::make_unique<OpenState>();
-        if (native_events.unloaded) value->unloaded = native_events.unloaded;
-        return value;
-    });
-    if (!current()) return nullptr;
-    if (!open_state) { origin->unavailable = true; m_host->openUnavailable(false); return nullptr; }
+    if (!open_state) {
+        open_state = std::make_shared<OpenState>();
+        if (native_events.unloaded) open_state->unloaded = native_events.unloaded;
+    }
     if (!origin->bindings.contains(name)) {
-        auto binding = deleteOffGui<OpenOrigin::Binding>([name, open_state] {
-            auto value = std::make_unique<OpenOrigin::Binding>(); value->name = name; value->opening = open_state; return value;
-        });
-        if (!current()) return nullptr;
-        if (!binding) { origin->unavailable = true; m_host->openUnavailable(false); return nullptr; }
-        origin->bindings.emplace(binding->name, binding);
+        auto binding = std::make_shared<OpenOrigin::Binding>();
+        binding->name = name;
+        binding->opening = open_state;
+        origin->bindings.emplace(binding->name, std::move(binding));
     }
     if (native_events.unloaded && native_events.unloaded->load()) {
         const auto unloaded = native_events.unloaded->load();
@@ -691,11 +686,9 @@ void WalletManager::observeOpening(const std::shared_ptr<OpenOrigin>& source, co
         const auto actual = values->open_states.find(wallet_view);
         if (actual == values->open_states.end() || actual->second == opening) return;
         opening = actual->second;
-        binding = deleteOffGui<OpenOrigin::Binding>([name, opening] {
-            auto value = std::make_unique<OpenOrigin::Binding>(); value->name = name; value->opening = opening; return value;
-        });
-        if (!current()) return;
-        if (!binding) { intent->unavailable = true; return; }
+        binding = std::make_shared<OpenOrigin::Binding>();
+        binding->name = name;
+        binding->opening = opening;
     }
     if (opening->closed || opening->unloaded->load() || opening->model != wallet_view
         || !wallet_view->available() || wallet_view->opening()->identity() != opening->identity) return;
@@ -725,25 +718,19 @@ std::shared_ptr<WalletManager::OpenOrigin> WalletManager::newOrigin()
         values->starting_origin = previous_start;
         if (state->values == values) state->prunePendingOpens();
     });
-    auto registration = deleteOffGui<uint64_t>([sequence] { return std::make_unique<uint64_t>(sequence); });
-    if (!registration || !observer || m_host->stopping() || state->values != values) return {};
     const std::weak_ptr<Cleanup> weak = state;
-    auto origin = deleteOffGui<OpenOrigin>([sequence, start_event, weak, registration, post] {
-        auto value = std::make_unique<OpenOrigin>();
-        value->sequence = sequence;
-        value->start_event = start_event;
-        value->disposed = [weak, registration, post] {
-            post([weak, registration] {
-                if (const auto owner = weak.lock(); owner && owner->values) {
-                    owner->values->origins.erase(*registration);
-                    owner->prunePendingOpens();
-                }
-            });
-        };
-        return value;
-    });
-    if (!observer || m_host->stopping() || state->values != values) return {};
-    if (origin) values->origins.insert(sequence);
+    auto origin = std::make_shared<OpenOrigin>();
+    origin->sequence = sequence;
+    origin->start_event = start_event;
+    origin->disposed = [weak, sequence, post] {
+        post([weak, sequence] {
+            if (const auto owner = weak.lock(); owner && owner->values) {
+                owner->values->origins.erase(sequence);
+                owner->prunePendingOpens();
+            }
+        });
+    };
+    values->origins.insert(sequence);
     return origin;
 }
 
@@ -766,17 +753,11 @@ void WalletManager::closeOpening(WalletModel* wallet)
     m_host->prepareForget(wallet);
     wallet->close();
     if (!observer || m_host->stopping() || state->values != values) return;
-    std::shared_ptr<Cleanup::CloseBoundary> cutoff_guard;
     if (m_close_cutoff_sequence != std::numeric_limits<uint64_t>::max()) {
-        cutoff_guard = deleteOffGui<Cleanup::CloseBoundary>([name, origin_cutoff, cutoff, opening] {
-            return std::make_unique<Cleanup::CloseBoundary>(Cleanup::CloseBoundary{name, origin_cutoff, cutoff, opening});
-        });
-    }
-    if (!observer || m_host->stopping() || state->values != values) return;
-    if (cutoff_guard && m_close_cutoff_sequence != std::numeric_limits<uint64_t>::max()) {
+        auto cutoff_guard = std::make_shared<Cleanup::CloseBoundary>(Cleanup::CloseBoundary{name, origin_cutoff, cutoff, opening});
         const auto latest = values->closed.find(name);
         if (latest == values->closed.end() || latest->second->event_cutoff <= cutoff) values->closed.insert_or_assign(name, cutoff_guard);
-        values->close_order.emplace(std::pair{origin_cutoff, ++m_close_cutoff_sequence}, cutoff_guard);
+        values->close_order.emplace(std::pair{origin_cutoff, ++m_close_cutoff_sequence}, std::move(cutoff_guard));
     } else {
         m_open_unavailable_event_cutoff = std::max(m_open_unavailable_event_cutoff, cutoff);
     }
@@ -796,16 +777,10 @@ WalletManager::WalletManager(std::shared_ptr<Callbacks> host, Services services)
     m_cleanup->bridge = m_services.bridge;
     m_cleanup->observer = m_host->owner; m_cleanup->host = m_host; m_cleanup->empty = m_services.empty;
     m_cleanup->post = m_services.post;
-    auto release_on_failure = qScopeGuard([this] { m_cleanup->values.reset(); });
-    m_cleanup->values = deleteOffGui<Cleanup::Values>([] { return std::make_unique<Cleanup::Values>(); });
-    if (!m_cleanup->values) {
-        // No wallet list or form inventory may be accepted without off-GUI deletion.
-        m_cleanup->retained = false; m_cleanup->values = std::make_shared<Cleanup::Values>();
-    }
+    m_cleanup->values = std::make_shared<Cleanup::Values>();
     m_cleanup->watch(m_services.empty);
     m_open_wallet_model = new OpenWalletListModel(*this, m_host->owner, m_services.post);
     m_name_list = m_open_wallet_model->walletNames();
-    release_on_failure.dismiss();
 }
 
 WalletManager::~WalletManager()

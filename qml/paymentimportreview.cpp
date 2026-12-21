@@ -2,7 +2,6 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/paymentimportreview.h>
-#include <qml/offguideleter.h>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -35,9 +34,8 @@ execution::SubmitResult PostReply(const ReviewServices& services, std::shared_pt
 }
 std::shared_ptr<const TargetCallbacks> WithReviewFactory(std::shared_ptr<const TargetCallbacks> payment, ReviewServices services)
 {
-    if (!payment || !services.current || !services.prepare || !services.observe || !services.dispose || !services.hold) return {};
-    const auto routes = execution::DeleteOffGui<Reviews>(services.hold, [] { return std::make_unique<Reviews>(); });
-    if (!routes) return {};
+    if (!payment || !services.current || !services.prepare || !services.observe || !services.dispose) return {};
+    const auto routes = std::make_shared<Reviews>();
     auto port = std::make_shared<TargetCallbacks>(*payment);
     port->observe = [payment, services](auto source, auto done, auto failed) {
         if (!source || source->kind != Kind::Psbt) return payment->observe(std::move(source), std::move(done), std::move(failed));
@@ -90,11 +88,8 @@ std::shared_ptr<const TargetCallbacks> WithReviewFactory(std::shared_ptr<const T
         bool duplicate;
         { std::lock_guard lock{routes->mutex}; duplicate = routes->calls.contains(key); }
         if (duplicate) return query(key, child, std::move(done), std::move(failed));
-        const auto make_call = [] { return std::make_unique<ReviewCall>(); };
-        const auto make_output = [] { return std::make_unique<psbtwork::ImportResult>(); };
-        auto call = execution::DeleteOffGui<ReviewCall>(services.hold, make_call);
-        auto output = execution::DeleteOffGui<psbtwork::ImportResult>(services.hold, make_output);
-        if (!call || !output) return execution::SubmitResult{execution::Rejection::Closed};
+        auto call = std::make_shared<ReviewCall>();
+        auto output = std::make_shared<psbtwork::ImportResult>();
         if (source->ui_allowed) call->ui_allowed = source->ui_allowed;
         call->child = child;
         const auto discard = [&] { ForgetReview(*routes, key, call); };

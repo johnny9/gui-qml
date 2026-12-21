@@ -25,7 +25,6 @@
 #include <utility>
 #include <vector>
 
-namespace execution { class OffGuiDeleter; }
 class WalletLifecycleTests;
 namespace walletloading { class LoadWatcher; class ObservedLoad; }
 
@@ -65,8 +64,9 @@ public:
         private:
         friend class LoadSubscription;
         PendingLoad() = default;
-        std::shared_ptr<void> m_dispose;
-        std::shared_ptr<std::vector<Entry>> m_cleanup;
+        std::shared_ptr<ActiveWork> m_active;
+        std::shared_ptr<execution::WorkerQueue> m_utility;
+        bool m_initial{false};
     };
 
     LoadSubscription(execution::Executor* executor, Register registration, Capture capture, Notify notify,
@@ -109,7 +109,6 @@ private:
 
     const std::shared_ptr<execution::WorkerQueue> m_core;
     const std::shared_ptr<execution::WorkerQueue> m_utility;
-    const std::shared_ptr<execution::OffGuiDeleter> m_deleter;
     const Register m_registration;
     const Capture m_capture;
     const Notify m_notify;
@@ -121,9 +120,8 @@ private:
     mutable std::mutex m_mutex;
     uint64_t m_notification_sequence{0};
     std::set<uint64_t> m_unpublished;
-    bool m_started{false}, m_initial_ready{false}, m_transfer_disposal_pending{false}, m_change_update_pending{false};
+    bool m_started{false}, m_initial_ready{false}, m_transfer_disposal_pending{false}, m_change_update_pending{false}, m_cleanup_scheduled{false};
     size_t m_active_work{0};
-    std::function<void(std::shared_ptr<LoadSubscription>)> m_cleanup_on_utility;
     struct NotificationContext {
         QString deferred_name;bool select_wallet{true};uint64_t selection_revision{0};
         std::shared_ptr<void> open_origin;

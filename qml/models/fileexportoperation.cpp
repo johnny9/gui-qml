@@ -22,34 +22,34 @@ constexpr qsizetype MAX_PSBT_EXPORT_BYTES{100 * 1024 * 1024};
 struct FileExportRequest::State {
     struct Source {
         mutable std::mutex mutex;
-        std::shared_ptr<std::shared_ptr<const PartiallySignedTransaction>> document;
+        std::shared_ptr<const PartiallySignedTransaction> document;
+        std::shared_ptr<execution::WorkerQueue> cleanup;
 
         bool set(std::shared_ptr<const PartiallySignedTransaction> value)
         {
             std::lock_guard lock{mutex};
-            if (!document || !value || *document) return false;
-            *document = std::move(value);
+            if (!value || document) return false;
+            document = std::move(value);
             return true;
         }
         bool hasDocument() const
         {
             std::lock_guard lock{mutex};
-            return document && bool(*document);
+            return bool(document);
         }
         std::shared_ptr<const PartiallySignedTransaction> take()
         {
             std::lock_guard lock{mutex};
-            return document ? std::exchange(*document, {}) : std::shared_ptr<const PartiallySignedTransaction>{};
+            return std::exchange(document, {});
         }
         void clear()
         {
-            // Releasing this alias only activates its reserved Cleanup turn.
-            std::shared_ptr<std::shared_ptr<const PartiallySignedTransaction>> disposed;
+            std::shared_ptr<const PartiallySignedTransaction> disposed;
             {
                 std::lock_guard lock{mutex};
                 disposed = std::move(document);
             }
-            disposed.reset();
+            execution::DropOffGui(cleanup, std::move(disposed));
         }
     };
 
@@ -139,15 +139,7 @@ FileExportOperation::FileExportOperation(QString rawPath, backup::Services servi
     : FileSaveOperation(parent)
 {
     auto state = std::make_shared<FileExportRequest::State>();
-    auto hold = std::move(services.off_gui_delete);
-    using Document = std::shared_ptr<const PartiallySignedTransaction>;
-    const auto make_document = [] { return std::make_unique<Document>(); };
-    if (!hold && services.utility) {
-        auto deleter = std::make_shared<execution::OffGuiDeleter>(services.utility);
-        hold = deleter->reserve();
-    }
-    if (hold) state->source->document = execution::DeleteOffGui<Document>(hold, make_document);
-    if (!state->source->document) m_start_error = tr("PSBT export cleanup is unavailable.");
+    state->source->cleanup = services.utility;
     const auto previous_available = std::move(services.available);
     const auto continuation = state->continuation;
     services.available = [continuation, previous_available] {

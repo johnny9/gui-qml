@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/paymentrequesteditormodel.h>
 #include <qml/guithread.h>
-#include <qml/offguideleter.h>
 #include <QPointer>
 #include <QScopeGuard>
 #include <QUuid>
@@ -313,20 +312,16 @@ PaymentRequestEditorModel::PaymentRequestEditorModel(int64_t id, uint64_t view, 
       m_target_id(id > 0 ? QStringLiteral("request/%1").arg(id) : QStringLiteral("draft/%1").arg(m_editor_id)), m_post(guithread::ReliablePost(std::move(callbacks.post)))
 {
     m_shared = std::make_shared<SharedState>(); const QPointer<PaymentRequestEditorModel> observer{this};
-    const auto off_gui_delete = callbacks.off_gui_delete;
-    const bool can_post = bool(callbacks.postWork);
-    auto make_state =
-        [editor = m_editor_id, entity = m_target_id, id, view, erase, callbacks = std::move(callbacks), initial = std::move(initial),
-         shared_state = m_shared, observer, post = m_post]() mutable {
-            return std::make_unique<std::shared_ptr<State>>(std::make_shared<State>(editor, entity, id, view, erase, std::move(callbacks), std::move(initial), shared_state,
-                [shared_state, observer, post] {
-                    if (shared_state->notice_pending.exchange(true)) return;
-                    try { post([shared_state, observer] { shared_state->notice_pending.store(false); if (observer) observer->publish(); }); }
-                    catch (...) { shared_state->notice_pending.store(false); throw; }
-                }));
-        };
-    if (off_gui_delete && can_post) m_owner = execution::DeleteOffGui<std::shared_ptr<State>>(off_gui_delete, std::move(make_state));
-    if (m_owner) m_state = std::shared_ptr<State>{m_owner, m_owner->get()}; else m_stopped = true;
+    if (callbacks.postWork) {
+        m_state = std::make_shared<State>(m_editor_id, m_target_id, id, view, erase, std::move(callbacks), std::move(initial), m_shared,
+            [shared_state = m_shared, observer, post = m_post] {
+                if (shared_state->notice_pending.exchange(true)) return;
+                try { post([shared_state, observer] { shared_state->notice_pending.store(false); if (observer) observer->publish(); }); }
+                catch (...) { shared_state->notice_pending.store(false); throw; }
+            });
+    } else {
+        m_stopped = true;
+    }
     connect(&m_label, &TextEditInput::edited, this, [this](const QString& value) { edit(requestedit::Label, {value}); });
     connect(&m_message, &TextEditInput::edited, this, [this](const QString& value) { edit(requestedit::Message, {value}); });
     connect(&m_note, &TextEditInput::edited, this, [this](const QString& value) { edit(requestedit::Note, {value}); });
@@ -363,9 +358,9 @@ PaymentRequestEditorModel::~PaymentRequestEditorModel()
     m_sharing_input->store(false);
     if (!std::exchange(m_stopped, true)) {
         m_shared->disposed.store(true);
-        if (const auto state = m_state.lock()) state->post([](State& owner) { owner.dispose(); });
+        if (auto state = std::exchange(m_state, {})) state->post([](State& owner) { owner.dispose(); });
     }
-    m_owner.reset();
+    m_state.reset();
 }
 bool PaymentRequestEditorModel::reject(const QString& command, TextEditError failure)
 {
@@ -376,7 +371,7 @@ bool PaymentRequestEditorModel::reject(const QString& command, TextEditError fai
 bool PaymentRequestEditorModel::submit(std::function<void(State&)> command, const QString& name)
 {
     bool accepted{false};
-    { const auto state = m_state.lock(); accepted = available() && state && state->post(std::move(command)); }
+    { const auto state = m_state; accepted = available() && state && state->post(std::move(command)); }
     if (accepted) { m_immediate_error = {}; return true; }
     return reject(name, {m_stopped ? TextEditError::Closed : TextEditError::Refused, tr("The change could not be applied. Try again.")});
 }
@@ -452,10 +447,10 @@ void PaymentRequestEditorModel::publish()
         m_seen_rejection = m_snapshot->rejection; const auto failure = m_snapshot->rejected_error;
         Q_EMIT commandRejected(m_editor_id + "/command-" + QString::number(m_seen_rejection), failure); if (!guard) return;
     }
-    if (phase() == Closed && m_owner) {
+    if (phase() == Closed && m_state) {
         m_shared->disposed.store(true);
-        { const auto state = m_state.lock(); if (state) state->post([](State& owner) { owner.dispose(); }); }
-        m_owner.reset(); if (!guard) return;
+        if (auto state = std::exchange(m_state, {})) state->post([](State& owner) { owner.dispose(); });
+        if (!guard) return;
     }
     if (!m_closed_notified && phase() == Closed) { m_closed_notified = true; Q_EMIT closed(m_editor_id); }
     if (!guard) return;
@@ -544,7 +539,7 @@ void PaymentRequestEditorModel::saveCommand(std::optional<uint64_t> close_id)
     const auto captured = m_snapshot->source; const auto inputs = m_inputs;
     const auto request = m_next_save + 1;
     {
-        const auto state = m_state.lock();
+        const auto state = m_state;
         try { if (state && state->callbacks.beginWrite) writer = state->callbacks.beginWrite(); } catch (...) {}
         if (!guard) return;
         if (state && writer && !state->validation_started.exchange(true)) {
@@ -641,8 +636,7 @@ void PaymentRequestEditorModel::dispose()
     m_sharing_epoch->store(std::numeric_limits<uint64_t>::max());
     m_sharing_input->store(false);
     m_shared->disposed.store(true);
-    { const auto state = m_state.lock(); if (state) state->post([](State& owner) { owner.dispose(); }); }
-    m_owner.reset();
+    if (auto state = std::exchange(m_state, {})) state->post([](State& owner) { owner.dispose(); });
     const QPointer<PaymentRequestEditorModel> guard{this};
     m_payments.setSource(requestId(), address(), historicallyUsed(), false); if (!guard) return;
     m_label.setAvailable(false); if (!guard) return;

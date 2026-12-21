@@ -108,7 +108,6 @@ public:
         execution::Executor* status_executor{nullptr};
         std::shared_ptr<execution::WorkerQueue> node_queue;
         UiServices* diagnostics{nullptr};
-        execution::OffGuiDelete network_cleanup{};
     };
     NodeModel(interfaces::Node& node, bool backend_ready, Services services);
     ~NodeModel() override;

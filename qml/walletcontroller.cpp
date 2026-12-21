@@ -350,7 +350,7 @@ bool WalletController::submitWalletCommand(std::function<CommandResult(std::uniq
         completion_backend->reset();
         post([observer, id] { if (observer) observer->publishWalletCommand(id); });
     };
-    auto owner = services.deleteOffGui<std::shared_ptr<Command>>([&] { return std::make_unique<std::shared_ptr<Command>>(command); });
+    auto owner = std::make_shared<std::shared_ptr<Command>>(command);
     const auto backend = services.deleteOffGui<CommandBackend>([&] {
         auto value = std::make_unique<CommandBackend>(); value->lifetime = result_lifetime; return value;
     });
@@ -707,7 +707,6 @@ WalletController::WalletController(interfaces::Node& node, walletopening::Sessio
     m_backup_installs->wallet_files = [node = &m_node, names = std::weak_ptr<WalletNameList>{m_manager->walletNames()}] {
         return WalletDatabaseFiles(*node, names.lock());
     };
-    if (const auto reserve = m_manager->offGuiDelete()) m_empty_wallet->setPsbtOffGuiDelete(reserve);
     m_selection = new WalletSelectionModel(m_empty_wallet, [this](WalletModel* wallet) { return m_manager->containsExact(wallet); }, this);
     connect(m_selection, &WalletSelectionModel::selectedWalletChanged, this, [this] {
         const QPointer<WalletController> observer{this};
@@ -1292,15 +1291,7 @@ void WalletController::finishInitialization()
     if (!pending->entries.empty()) {
         for (auto& entry : pending->entries) {
             if (entry.unload_event->unloaded->load()) continue;
-            auto open_state = m_manager->deleteOffGui<OpenState>([] { return std::make_unique<OpenState>(); });
-            if (!guard || m_shutting_down) return;
-            if (!open_state) {
-                m_initialization_failed = true;
-                m_initializing = false;
-                setWalletListError(tr("Wallets could not be shown. Try again after pending operations finish."));
-                if (guard) m_load_subscription->dispose();
-                return;
-            }
+            auto open_state = std::make_shared<OpenState>();
             open_state->unloaded = entry.unload_event->unloaded;
             auto* wallet_model = new WalletModel(WalletModel::SharedWallet{
                 std::move(entry.initial_wallet), QString::fromStdString(entry.name),

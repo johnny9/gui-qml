@@ -44,6 +44,7 @@ public:
     StrandId id() const;
     bool post(std::function<void()> task);
     void close();
+    bool closed() const;
     // If Control dispatch is unavailable, the callback runs inline.
     void whenDrained(std::function<void()> done);
     // Reserve a delivery slot before crossing to another queue so an accepted

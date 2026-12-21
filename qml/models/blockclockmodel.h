@@ -93,7 +93,7 @@ private:
     void publishHistoryFailed();
     qreal fractionForTimestamp(qint64 timestamp) const;
     guithread::Post m_post;
-    execution::OffGuiDelete m_off_gui_delete;
+    std::shared_ptr<execution::WorkerQueue> m_cleanup;
     std::shared_ptr<Native> m_native;
     std::unique_ptr<execution::AsyncTask> m_query_task;
     blockclock::Snapshot m_snapshot;

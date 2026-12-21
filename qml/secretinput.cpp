@@ -2,19 +2,24 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/secretinput.h>
-#include <bitcoin-build-config.h> // IWYU pragma: keep
-#include <qml/offguideleter.h>
-#ifdef ENABLE_WALLET
-#include <qml/walletopening.h>
-#endif
 #include <support/cleanse.h>
 #include <QByteArray>
 #include <limits>
 
 namespace secretinput {
-namespace {
-template <typename Retain>
-CaptureResult CaptureInput(const QString& text, Retain retain)
+Input::Input(QString text, size_t bytes) : m_text(std::move(text)), m_bytes(bytes)
+{
+    m_text.detach();
+}
+
+Input::~Input()
+{
+    if (!m_text.isEmpty() && m_text.isDetached()) {
+        memory_cleanse(m_text.data(), static_cast<size_t>(m_text.size()) * sizeof(QChar));
+    }
+}
+
+CaptureResult Capture(const QString& text)
 {
     // Peak conservative accounting: retained UTF16 plus temporary UTF8 and
     // secure UTF8 allocation. No scan of the original literal is necessary.
@@ -24,27 +29,12 @@ CaptureResult CaptureInput(const QString& text, Retain retain)
     if (units > (std::numeric_limits<size_t>::max() - OVERHEAD) / BYTES_PER_CODE_UNIT)
         return {{}, Error::SizeLimit};
     const size_t bytes = OVERHEAD + units * BYTES_PER_CODE_UNIT;
-    std::shared_ptr<Input> retained;
     try {
-        retained = retain([&text, bytes] { return std::make_unique<Input>(text, bytes); });
-    } catch (...) { return {{}, Error::Unavailable, bytes}; }
-    const auto error = retained ? Error::None : Error::Unavailable;
-    return {std::move(retained), error, bytes};
+        return {std::make_shared<const Input>(text, bytes), Error::None, bytes};
+    } catch (...) {
+        return {{}, Error::Unavailable, bytes};
+    }
 }
-} // namespace
-
-Input::Input(QString text, size_t bytes) : m_text(std::move(text)), m_bytes(bytes) {}
-CaptureResult Capture(const execution::OffGuiDelete& hold, const QString& text)
-{
-    return CaptureInput(text, [&hold](auto make) { return execution::DeleteOffGui<Input>(hold, make); });
-}
-
-#ifdef ENABLE_WALLET
-CaptureResult Capture(const std::shared_ptr<walletopening::Session>& opening, const QString& text)
-{
-    return CaptureInput(text, [&opening](auto make) { return walletopening::DeleteOffGui<Input>(opening, make); });
-}
-#endif
 
 size_t Bytes(const Captured& input) { return input ? input->bytes() : 0; }
 SecureString Materialize(const Captured& input)

@@ -130,12 +130,7 @@ quint64 BumpTransactionModel::requestPrepareFeeBump(const QString& txid, unsigne
     const auto action = m_opening->startAction();
     if (!action) return 0;
     const QPointer<BumpTransactionModel> observer{this};
-    // Reserve the review before close can stop new value cleanup start checks.
-    // An accepted preparation can still build and close it after close.
-    auto review = walletopening::DeleteOffGui<walletbump::Prepared>(m_opening, [] {
-        return std::make_unique<walletbump::Prepared>();
-    });
-    if (!observer || m_closed) return 0;
+    auto review = std::make_shared<walletbump::Prepared>();
     const auto attempt = m_attempt_id + 1, revision = m_view_revision + 1;
     if (m_attempt_owner) m_attempt_owner->close({});
     auto owner = std::make_shared<transactionattempt::Store>(m_opening->utilityQueue());
@@ -269,7 +264,7 @@ void BumpTransactionModel::applyAttempt(transactionattempt::Snapshot snapshot, q
 quint64 BumpTransactionModel::requestConfirmFeeBump() { return confirm({}); }
 quint64 BumpTransactionModel::requestConfirmFeeBumpWithPassphrase(const QString& passphrase) {
     if (m_closed || busy() || m_state != NeedsConfirmation) return 0;
-    const auto captured = secretinput::Capture(m_opening, passphrase);
+    const auto captured = secretinput::Capture(passphrase);
     if (!captured) { m_error = tr("The password could not be used. Try again."); publish(); return 0; }
     return confirm({}, captured.input);
 }

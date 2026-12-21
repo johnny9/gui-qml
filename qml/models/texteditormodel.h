@@ -5,7 +5,6 @@
 #define BITCOIN_QML_MODELS_TEXTEDITORMODEL_H
 #include <qml/persistenteditor.h>
 #include <qml/execution.h>
-#include <qml/offguideleter.h>
 #include <qml/guithread.h>
 #include <QObject>
 #include <QString>
@@ -138,7 +137,6 @@ public:
         // Query only: never call the write callback again for an uncertain attempt.
         std::function<execution::SubmitResult(const Editor::Attempt&, std::function<void(Write)>)> query;
         std::function<bool(const QString&)> validate;
-        execution::OffGuiDelete off_gui_delete;
     };
     TextEditorModel(QString entity, Callbacks callbacks, QObject* parent = nullptr);
     ~TextEditorModel() override;
@@ -184,9 +182,8 @@ private:
     TextEditError m_immediate_error;
     TextEditClosePrompt* m_prompt{nullptr};
     TextEditInput m_text{this};
-    std::weak_ptr<State> m_state;
+    std::shared_ptr<State> m_state;
     std::shared_ptr<SharedState> m_shared;
-    std::shared_ptr<std::shared_ptr<State>> m_state_owner;
     std::shared_ptr<const Snapshot> m_snapshot;
     uint64_t m_input_sequence{0}, m_next_save_sequence{0}, m_pending_save_sequence{0}, m_seen_rejection{0};
     bool m_stopped{false}, m_input_invalid{false}, m_closed_notified{false};

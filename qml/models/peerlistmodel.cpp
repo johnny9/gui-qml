@@ -78,12 +78,10 @@ bool SamePeerRow(const PeerRow& a, const PeerRow& b)
 
 PeerListModel::PeerListModel(interfaces::Node& node, QObject* parent, bool backend_ready,
                              guithread::Post post, std::function<NodeClock::time_point()> clock,
-                             std::shared_ptr<execution::WorkerQueue> node_queue,
-                             execution::OffGuiDelete off_gui_delete)
+                             std::shared_ptr<execution::WorkerQueue> node_queue)
     : QAbstractListModel(parent),
       m_node(node),
       m_clock(clock ? std::move(clock) : [] { return NodeClock::now(); }),
-      m_off_gui_delete(std::move(off_gui_delete)),
       m_bridge(guithread::MakeGuiObject()),
       m_backend_ready(backend_ready)
 {
@@ -155,46 +153,38 @@ void PeerListModel::refresh()
     if (!m_backend_ready || m_stopping || !m_read_task) return;
     auto node_ptr = &m_node;
     auto clock = m_clock;
-    auto off_gui_delete = m_off_gui_delete;
     const bool accepted = m_read_task->refresh(
-        [node_ptr, clock = std::move(clock), off_gui_delete = std::move(off_gui_delete)]() {
+        [node_ptr, clock = std::move(clock)]() {
             interfaces::Node::NodesStats stats;
             if (!node_ptr->getNodesStats(stats)) throw std::runtime_error("Peer statistics unavailable");
             const auto now = clock();
-            auto build = [&] {
-                auto result = std::make_unique<std::vector<PeerRow>>();
-                result->reserve(stats.size());
-                for (auto& entry : stats) {
-                    PeerRow row;
-                    row.record.raw = {std::move(std::get<0>(entry)), std::move(std::get<2>(entry)), std::get<1>(entry)};
-                    row.record.snapshot = Present(row.record.raw, now);
-                    const auto& raw = row.record.raw.nodeStats;
-                    const auto& view = row.record.snapshot;
-                    row.node_id = qint64(raw.nodeid);
-                    row.node_id_text = QString::number(row.node_id);
-                    row.record.connection = {
-                        QStringLiteral("%1/%2/%3").arg(row.node_id).arg(qint64(raw.m_connected.time_since_epoch().count()))
-                            .arg(QString::fromStdString(raw.addr.ToStringAddrPort())),
-                        raw.nodeid, raw.m_connected, raw.addr, view.sessionId, view.rawAddress, view.address, CSubNet{raw.addr}.IsValid()};
-                    const auto age = now - raw.m_connected;
-                    using namespace std::chrono_literals;
-                    row.age_text = age >= 24h ? tr("%1 d").arg(age / 24h)
-                        : age >= 1h ? tr("%1 h").arg(age / 1h)
-                        : age >= 1min ? tr("%1 m").arg(age / 1min)
-                        : tr("%1 s").arg(age / 1s);
-                    row.direction_text = raw.fInbound ? tr("Inbound") : tr("Outbound");
-                    row.connection_type_text = PeerStatsUtil::ConnectionTypeToQString(raw.m_conn_type, false);
-                    result->push_back(std::move(row));
-                }
-                std::sort(result->begin(), result->end(), [](const PeerRow& a, const PeerRow& b) {
-                    return a.node_id < b.node_id;
-                });
-                return result;
-            };
-            std::shared_ptr<std::vector<PeerRow>> group = off_gui_delete
-                ? execution::DeleteOffGui<std::vector<PeerRow>>(off_gui_delete, build)
-                : std::shared_ptr<std::vector<PeerRow>>{build()};
-            if (!group) throw std::runtime_error("Peer inventory capacity unavailable");
+            auto group = std::make_shared<std::vector<PeerRow>>();
+            group->reserve(stats.size());
+            for (auto& entry : stats) {
+                PeerRow row;
+                row.record.raw = {std::move(std::get<0>(entry)), std::move(std::get<2>(entry)), std::get<1>(entry)};
+                row.record.snapshot = Present(row.record.raw, now);
+                const auto& raw = row.record.raw.nodeStats;
+                const auto& view = row.record.snapshot;
+                row.node_id = qint64(raw.nodeid);
+                row.node_id_text = QString::number(row.node_id);
+                row.record.connection = {
+                    QStringLiteral("%1/%2/%3").arg(row.node_id).arg(qint64(raw.m_connected.time_since_epoch().count()))
+                        .arg(QString::fromStdString(raw.addr.ToStringAddrPort())),
+                    raw.nodeid, raw.m_connected, raw.addr, view.sessionId, view.rawAddress, view.address, CSubNet{raw.addr}.IsValid()};
+                const auto age = now - raw.m_connected;
+                using namespace std::chrono_literals;
+                row.age_text = age >= 24h ? tr("%1 d").arg(age / 24h)
+                    : age >= 1h ? tr("%1 h").arg(age / 1h)
+                    : age >= 1min ? tr("%1 m").arg(age / 1min)
+                    : tr("%1 s").arg(age / 1s);
+                row.direction_text = raw.fInbound ? tr("Inbound") : tr("Outbound");
+                row.connection_type_text = PeerStatsUtil::ConnectionTypeToQString(raw.m_conn_type, false);
+                group->push_back(std::move(row));
+            }
+            std::sort(group->begin(), group->end(), [](const PeerRow& a, const PeerRow& b) {
+                return a.node_id < b.node_id;
+            });
             std::vector<std::shared_ptr<const PeerRow>> rows;
             rows.reserve(group->size());
             for (const auto& row : *group) rows.emplace_back(group, &row);

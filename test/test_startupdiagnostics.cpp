@@ -181,7 +181,7 @@ private Q_SLOTS:
     }
     void warningIntakePreservesFullNativeOrBoundedGuiText() {
         QFETCH(int, mode); PolicyFixture fixture;
-        auto collection = startupdiagnostics::Create(fixture.services.offGuiDelete()); QVERIFY(collection);
+        auto collection = startupdiagnostics::Create(); QVERIFY(collection);
         auto loss = mode == 7 ? startup::DiagnosticLoss{} : std::make_shared<std::atomic_bool>(false);
         if (mode == 5 || mode == 7) collection.reset();
         if (mode == 6) collection->seal();
@@ -207,7 +207,7 @@ private Q_SLOTS:
     }
     void errorIntakeRetainsOriginalAndOwnsLoss() {
         QFETCH(int, mode); PolicyFixture fixture;
-        auto collection = startupdiagnostics::Create(fixture.services.offGuiDelete()); QVERIFY(collection);
+        auto collection = startupdiagnostics::Create(); QVERIFY(collection);
         if (mode == 5) collection->seal();
         auto loss = mode == 7 ? startup::DiagnosticLoss{} : std::make_shared<std::atomic_bool>(false);
         const bool large = mode == 2 || mode == 3 || mode == 6;
@@ -254,7 +254,7 @@ private Q_SLOTS:
         QFETCH(int, mode); PolicyFixture fixture;
         StartupDiagnosticsModel existing{fixture.post, fixture.services};
         QVERIFY(existing.append("existing details", false)); QVERIFY(existing.project(false)); fixture.settle();
-        auto collection = startupdiagnostics::Create(fixture.services.offGuiDelete()); QVERIFY(collection);
+        auto collection = startupdiagnostics::Create(); QVERIFY(collection);
         QVERIFY(collection->append("complete imported detail", false)); collection->seal();
         auto loss = std::make_shared<std::atomic_bool>(false);
         if (mode == 3) fixture.commands.reject_utility = true;

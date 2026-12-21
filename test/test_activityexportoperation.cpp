@@ -40,7 +40,6 @@ std::shared_ptr<const activityview::Hold> Source()
 void SetUtility(activityexport::Files& files, const std::shared_ptr<walletopening::Session>& opening)
 {
     files.utility = opening->utilityQueue();
-    files.off_gui_delete = [opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
     files.available = [opening] { return opening->available(); };
 }
 struct Fixture {
@@ -177,7 +176,7 @@ private Q_SLOTS:
         auto source = Source(); const std::weak_ptr<const activityview::Snapshot> frame{source->snapshot};
         ActivityExportOperation retained{{path, source, 0}, closing.files(), closing.post(), ActivityFilterProxyModel::WriteCsv};
         source.reset(); QVERIFY(retained.start()); closing.commands.drain(); closing.publish(); QVERIFY(retained.confirmationRequired());
-        closing.opening->utilityQueue()->close(); retained.dispose(); QVERIFY(!frame.expired());
+        closing.opening->utilityQueue()->close(); retained.dispose();
         closing.commands.drain(); closing.publish(); QVERIFY(frame.expired()); QCOMPARE(closing.commands.queuedCount(), size_t{0});
         QVERIFY(!retained.confirm()); QCOMPARE(retained.phase(), BackupFileOperation::Phase::Closed);
         QVERIFY(retained.resultPresent()); QVERIFY(retained.cancelled()); QVERIFY(retained.outcomeKnown());
@@ -225,7 +224,6 @@ private Q_SLOTS:
         auto source = Source(); const std::weak_ptr<const activityview::Snapshot> frame{source->snapshot};
         ActivityExportOperation operation{{directory.filePath("closed.csv"), source, 0}, f.files(), f.post(), ActivityFilterProxyModel::WriteCsv};
         source.reset(); f.opening->utilityQueue()->close(); QVERIFY(!operation.start());
-        QVERIFY(!frame.expired()); // Rejection cannot free the original large value on GUI.
         f.commands.drain(); f.publish(); QCOMPARE(f.inspected, 0); QCOMPARE(f.installed, 0); QVERIFY(!operation.saved()); QVERIFY(operation.resultPresent());
         QVERIFY2(frame.expired(), "Rejected CSV frame must retire on Native while the failed projection remains alive");
         QCOMPARE(f.commands.queuedCount(), size_t{0}); QCOMPARE(operation.snapshotVersion(), QStringLiteral("71"));

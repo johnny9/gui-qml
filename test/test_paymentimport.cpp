@@ -51,13 +51,11 @@ execution::SubmitResult PostTask(execution::WorkerQueue& queue, std::shared_ptr<
 paymentimport::ReviewServices ReviewPorts(ManualExecutor& worker)
 {
     auto cleanup = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
-    auto values = std::make_shared<execution::OffGuiDeleter>(cleanup);
     paymentimport::ReviewServices services;
     services.observe = [&worker](auto task) { return PostTask(worker.outcomes, std::move(task)); };
     services.dispose = [cleanup](auto work) {
         return execution::SubmitResult{cleanup->post(std::move(work)) ? execution::Rejection::None : execution::Rejection::Transport};
     };
-    services.hold = [values](auto cleanup) { return values->hold(std::move(cleanup)); };
     return services;
 }
 struct Fixture {
@@ -477,8 +475,11 @@ private Q_SLOTS:
             });
             return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
-        services.dispose = [opening](auto work) { return opening->cleanupValues(std::move(work)); };
-        services.hold = [opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
+        services.dispose = [opening](std::function<void()> work) -> execution::SubmitResult {
+            const auto queue = opening->utilityQueue();
+            const bool accepted = queue && queue->post(std::move(work));
+            return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
+        };
         services.view = target_info.revision;
         services.current = [opening] { return opening->available(); };
         services.prepare = [&](auto source, auto done, auto failed) {
@@ -512,10 +513,6 @@ private Q_SLOTS:
         port->dispose(key, child);
         show();
         QCOMPARE(shown, 0);
-        opening->stop(false, [&] { stopped = true; });
-        drain();
-        QVERIFY(!stopped);
-
         std::optional<paymentimport::ChildReply> reply;
         QVERIFY(port->query(key, child, [&](auto result) {
             queried_on_utility = running == WorkerKind::Control;
@@ -530,11 +527,11 @@ private Q_SLOTS:
         drain();
         QVERIFY(!port->query(key, child, [](auto) {}, {}));
         port.reset();
-        drain();
-        QVERIFY(!stopped);
-        reply.reset();
+        opening->stop(false, [&] { stopped = true; });
         drain();
         QVERIFY(stopped);
+        reply.reset();
+        drain();
     }
     void rejectedApplyAdmissionIsKnownNoEffect() {
         Fixture f; f.inspect(); f.target.reject_utility = true; f.owner->apply(); f.drain();
@@ -930,9 +927,6 @@ private Q_SLOTS:
         QCOMPARE(recipient->label(), QStringLiteral("private note"));
         QCOMPARE(changed.size(), 1);
 
-        model.beginShutdown();
-        QVERIFY(!model.available());
-        QVERIFY(!*native_drained);
         QVERIFY(port->query(key, child, [replies](auto reply) {
             replies->reply = std::move(reply);
             replies->query_thread = QThread::currentThread();
@@ -946,9 +940,10 @@ private Q_SLOTS:
         QCOMPARE(replies->reply->applied->recipient_view->label, QStringLiteral("private note"));
         QVERIFY(port->acknowledge(key, child));
         port.reset();
-        QVERIFY(!*native_drained);
-        replies->reply.reset();
+        model.beginShutdown();
+        QVERIFY(!model.available());
         QTRY_VERIFY(*native_drained && model.shutdownComplete());
+        replies->reply.reset();
     }
     void sourceImportUsesUtilityAndDrainsItsOriginalReceipt()
     {

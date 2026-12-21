@@ -554,10 +554,7 @@ private Q_SLOTS:
         QFETCH(int, mode);
         Fixture f; f.wallet->signer = true;
         const auto send = PsbtRequest(); const auto original = psbtwork::SerializeRaw(*send.psbt);
-        auto request = walletopening::DeleteOffGui<walletsigning::Request>(f.opening, [&] {
-            return std::make_unique<walletsigning::Request>(send.reviewed, send.psbt, send.proof, send.approved_fee);
-        });
-        QVERIFY(request);
+        auto request = std::make_shared<walletsigning::Request>(send.reviewed, send.psbt, send.proof, send.approved_fee);
         if (mode == 0) request->proof.reset();
         if (mode == 1) request->approved_fee.reset();
         if (mode == 2) {
@@ -962,10 +959,7 @@ private Q_SLOTS:
     {
         Fixture f;
         const auto original = Transaction();
-        auto retained = walletopening::DeleteOffGui<CTransactionRef>(f.opening, [&] {
-            return std::make_unique<CTransactionRef>(original);
-        });
-        QVERIFY(retained);
+        auto retained = std::make_shared<CTransactionRef>(original);
         const std::weak_ptr<CTransactionRef> original_owner{retained};
         walletsend::Request request;
         request.reviewed = CTransactionRef{retained, retained->get()};
@@ -1024,7 +1018,7 @@ private Q_SLOTS:
     void capturedPasswordOwnsOriginalSend()
     {
         QFETCH(int,scenario);Fixture f;f.wallet->encrypted=true;f.wallet->expected_password=std::string(40'000,'x');
-        QString source=QString::fromStdString(f.wallet->expected_password);auto captured=secretinput::Capture(f.opening,source);QVERIFY(captured);
+        QString source=QString::fromStdString(f.wallet->expected_password);auto captured=secretinput::Capture(source);QVERIFY(captured);
         auto request=PsbtRequest();request.captured_passphrase=captured.input;auto operation=f.operation();
         if(scenario==2)f.commands.reject_core = true;
         const auto started=operation->start(std::move(request));source.fill(QChar{'y'});QCOMPARE(f.wallet->unlocks,0);QCOMPARE(f.wallet->commits,0);
@@ -1083,8 +1077,7 @@ private Q_SLOTS:
         Fixture f;
         f.wallet->signer = true;
         const auto request = VerifiedApprovalRequest(*f.wallet);
-        auto output = walletopening::DeleteOffGui<walletsigning::Result>(f.opening, [] { return std::make_unique<walletsigning::Result>(); });
-        QVERIFY(output);
+        auto output = std::make_shared<walletsigning::Result>();
         auto action = f.opening->startAction(); QVERIFY(action);
         std::optional<walletsigning::Result> outcome;
         QVERIFY(f.opening->perform(action, [request, output](interfaces::Wallet& wallet) {
@@ -1141,10 +1134,7 @@ private Q_SLOTS:
         QVERIFY(f.commands.step(WorkerKind::Control));
         QCOMPARE(snapshots.back().current_review, review);
         QCOMPARE(snapshots.back().current_view, view);
-        auto retained = walletopening::DeleteOffGui<walletsigning::Request>(f.opening, [&] {
-            return std::make_unique<walletsigning::Request>(request);
-        });
-        QVERIFY(retained);
+        auto retained = std::make_shared<walletsigning::Request>(request);
         QVERIFY(owner->request(attempt, review, view, retained));
         retained.reset();
         for (int turn = 0; snapshots.back().phase != walletsigning::ApprovalPhase::WaitingDevice && turn < 8; ++turn)
@@ -1274,10 +1264,7 @@ private Q_SLOTS:
         });
         QVERIFY(owner->reviewChanged(51, 3));
         QVERIFY(state->initial_review.tryAcquire(1, 5000));
-        auto retained = walletopening::DeleteOffGui<walletsigning::Request>(opening, [&] {
-            return std::make_unique<walletsigning::Request>(request);
-        });
-        QVERIFY(retained);
+        auto retained = std::make_shared<walletsigning::Request>(request);
         QVERIFY(owner->request(101, 51, 3, retained));
         retained.reset();
         registered.borrower.reset();
@@ -1420,7 +1407,7 @@ private Q_SLOTS:
             QVERIFY(drained);
         });
         auto wallet = std::make_shared<RealWallet>(state);wallet->encrypted=true;wallet->expected_password=std::string(40'000,'r');auto client = opening->start(wallet).borrower; QVERIFY(client);
-        auto captured=secretinput::Capture(opening,QString::fromStdString(wallet->expected_password));QVERIFY(captured);
+        auto captured=secretinput::Capture(QString::fromStdString(wallet->expected_password));QVERIFY(captured);
         auto request=PsbtRequest();request.captured_passphrase=captured.input;
         auto operation = std::make_shared<walletsend::SendTask>(opening, nullptr, [state](auto) { state->outcome = QThread::currentThread(); state->consumed.release(); });
         QVERIFY(operation->start(std::move(request)));captured.input.reset();
@@ -1434,9 +1421,8 @@ private Q_SLOTS:
         QVERIFY(state->consumed.tryAcquire(1, 5000)); QVERIFY(state->outcome.load() != QThread::currentThread());
         QVERIFY(state->observed_thread.load()); QVERIFY(state->observed_thread.load() != QThread::currentThread());
         QVERIFY(operation->result()->committed); QCOMPARE(operation->result()->error, Error::None);
-        QVERIFY(!stopped->load());
-        operation.reset();
         QTRY_VERIFY(stopped->load());
+        operation.reset();
     }
     void acceptedCommitAndConsumedOutcomeSurviveCloseWithoutGui()
     {
@@ -1490,9 +1476,9 @@ private Q_SLOTS:
         f.commands.drain();
         QCOMPARE(operation->stage(), walletsend::Stage::AwaitingCredentials);
         QCOMPARE(f.wallet->commits, 0); QVERIFY(!operation->result());
-        auto captured = secretinput::Capture(f.opening, QStringLiteral("secret")); QVERIFY(captured);
+        auto captured = secretinput::Capture(QStringLiteral("secret")); QVERIFY(captured);
         QVERIFY(operation->providePassphrase(41, 17, std::move(captured.input)));
-        const auto duplicate = secretinput::Capture(f.opening, QStringLiteral("secret")); QVERIFY(duplicate);
+        const auto duplicate = secretinput::Capture(QStringLiteral("secret")); QVERIFY(duplicate);
         QCOMPARE(operation->providePassphrase(41, 17, duplicate.input).rejection, execution::Rejection::Invalid);
         f.commands.drain();
         const auto result = operation->result(); QVERIFY(result);
@@ -1664,7 +1650,7 @@ private Q_SLOTS:
         QCOMPARE(operation->promptError(), Error::NeedsUnlock);
         QCOMPARE(f.wallet->signs, 0);
         QCOMPARE(f.wallet->commits, 0);
-        auto captured = secretinput::Capture(f.opening, QStringLiteral("secret"));
+        auto captured = secretinput::Capture(QStringLiteral("secret"));
         QVERIFY(captured);
         QVERIFY(operation->providePassphrase(89, 35, std::move(captured.input)));
         f.commands.drain();
@@ -1788,7 +1774,7 @@ private Q_SLOTS:
             QCOMPARE(operation->stage(), walletsend::Stage::AwaitingCredentials);
             QCOMPARE(operation->promptError(), scenario == 1 ? Error::NeedsUnlock : Error::IncorrectPassphrase);
             QVERIFY(!operation->result()); QCOMPARE(f.wallet->commits, 0);
-            auto captured = secretinput::Capture(f.opening, QStringLiteral("secret")); QVERIFY(captured);
+            auto captured = secretinput::Capture(QStringLiteral("secret")); QVERIFY(captured);
             QVERIFY(operation->providePassphrase(73, 29, std::move(captured.input)));
             f.commands.drain();
         }

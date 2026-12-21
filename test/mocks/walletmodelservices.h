@@ -46,29 +46,33 @@ namespace testutil {
 
 struct DetachedWalletOwner {
     OwnedExecutor owned;
-    std::shared_ptr<execution::OffGuiDeleter> detached_deleter;
 
     WalletModel::Services detachedServices()
     {
         auto services = WalletServices(owned.executor);
-        detached_deleter = std::make_shared<execution::OffGuiDeleter>(services.cleanup);
-        services.shutdown = [core = services.core, outcomes = services.outcomes, io = services.io, deleter = detached_deleter](auto done) {
-            deleter->close([core, outcomes, io, done = std::move(done)]() mutable {
-                auto close_outcomes = [outcomes, done = std::move(done)]() mutable {
-                    outcomes->close();
-                    outcomes->whenDrained(std::move(done));
-                };
-                if (io && io != outcomes) {
-                    io->close();
-                    io->whenDrained([core, close_outcomes = std::move(close_outcomes)]() mutable {
-                        core->close();
-                        core->whenDrained(std::move(close_outcomes));
-                    });
+        services.shutdown = [core = services.core, outcomes = services.outcomes, io = services.io, cleanup = services.cleanup](auto done) {
+            auto finish = [cleanup, done = std::move(done)]() mutable {
+                if (cleanup) {
+                    cleanup->close();
+                    cleanup->whenDrained(std::move(done));
                 } else {
+                    done();
+                }
+            };
+            auto close_outcomes = [outcomes, finish = std::move(finish)]() mutable {
+                outcomes->close();
+                outcomes->whenDrained(std::move(finish));
+            };
+            if (io && io != outcomes) {
+                io->close();
+                io->whenDrained([core, close_outcomes = std::move(close_outcomes)]() mutable {
                     core->close();
                     core->whenDrained(std::move(close_outcomes));
-                }
-            });
+                });
+            } else {
+                core->close();
+                core->whenDrained(std::move(close_outcomes));
+            }
         };
         return services;
     }
@@ -86,12 +90,10 @@ public:
     explicit StandaloneWalletModel(QObject* parent = nullptr)
         : WalletModel(nullptr, detachedServices(), parent)
     {
-        setPsbtOffGuiDelete(detached_deleter->reserve());
     }
     explicit StandaloneWalletModel(interfaces::Node* node, QObject* parent = nullptr)
         : WalletModel(node, detachedServices(), parent)
     {
-        setPsbtOffGuiDelete(detached_deleter->reserve());
     }
     explicit StandaloneWalletModel(std::unique_ptr<interfaces::Wallet> wallet, interfaces::Node* node = nullptr,
                                    FeeReadServices fee_services = {}, psbtfee::Services psbt_services = {},
@@ -122,20 +124,16 @@ struct OwnedPsbtServices {
         std::make_shared<execution::WorkerQueue>(owned.executor.makeQueue(execution::WorkerKind::Pool))};
     std::shared_ptr<execution::WorkerQueue> utility{
         std::make_shared<execution::WorkerQueue>(owned.executor.makeQueue(execution::WorkerKind::Control))};
-    std::shared_ptr<execution::OffGuiDeleter> deleter{
-        std::make_shared<execution::OffGuiDeleter>(owned.makeUtilityQueue())};
 
     ~OwnedPsbtServices()
     {
-        deleter->close([core = core, utility = utility] {
-            core->close();
-            core->whenDrained([utility] { utility->close(); });
-        });
+        core->close();
+        core->whenDrained([utility = utility] { utility->close(); });
     }
 
     psbtfee::Services services() const
     {
-        return psbtfee::Services{{}, guithread::QueuedPost(), {}, core, utility, deleter->reserve()};
+        return psbtfee::Services{{}, guithread::QueuedPost(), {}, core, utility};
     }
 };
 

@@ -144,9 +144,7 @@ class CoinsListModelTests : public QObject {
 private Q_SLOTS:
     void coinSelectionSessionOwnsExplicitModeDraftAndCatalogReconciliation()
     {
-        coinselection::Session session{[](coinselection::Session::Selection values) {
-            return std::make_shared<const coinselection::Session::Selection>(std::move(values));
-        }};
+        coinselection::Session session;
         QVERIFY(session.ready());
         QCOMPARE(session.inputMode(), coinselection::InputMode::Automatic);
         QVERIFY(session.selection()->empty());
@@ -199,9 +197,7 @@ private Q_SLOTS:
 
     void successfulLockResultsCanBeNoOpForTheSelectionSession()
     {
-        coinselection::Session session{[](coinselection::Session::Selection values) {
-            return std::make_shared<const coinselection::Session::Selection>(std::move(values));
-        }};
+        coinselection::Session session;
         const COutPoint marked{Txid::FromUint256(uint256::ONE), 1};
         QVERIFY(!session.toggleMark(marked).failed);
         const auto selection_revision = session.revision();
@@ -212,23 +208,6 @@ private Q_SLOTS:
         QVERIFY(session.applyLockResults({}, {}));
         QCOMPARE(session.revision(), selection_revision);
         QCOMPARE(session.marksRevision(), marks_revision);
-    }
-
-    void failedLockResultRetentionIsNotReportedAsSuccessful()
-    {
-        bool reject_next_retention{false};
-        coinselection::Session session{[&reject_next_retention](coinselection::Session::Selection values) {
-            if (std::exchange(reject_next_retention, false)) return coinselection::Session::Snapshot{};
-            return std::make_shared<const coinselection::Session::Selection>(std::move(values));
-        }};
-        const COutPoint selected{Txid::FromUint256(uint256::ONE), 0};
-        QVERIFY(session.apply(coinselection::Session::Action::Select, selected).changed);
-        const auto revision = session.revision();
-
-        reject_next_retention = true;
-        QVERIFY(!session.applyLockResults({selected}, {}));
-        QVERIFY(session.selection()->contains(selected));
-        QCOMPARE(session.revision(), revision);
     }
 
     void coinControlAppliesExplicitInputModeAndReusePolicy()
@@ -536,9 +515,7 @@ private Q_SLOTS:
 
     void lockedInputCannotReturnWhenAnEditingPickerIsCancelled()
     {
-        coinselection::Session session{[](coinselection::Session::Selection value) {
-            return std::make_shared<const coinselection::Session::Selection>(std::move(value));
-        }};
+        coinselection::Session session;
         const COutPoint locked{Txid{}, 0}, untouched{Txid{}, 1}, temporary{Txid{}, 2};
         session.apply(coinselection::Session::Action::ChooseManual);
         session.apply(coinselection::Session::Action::Select, locked);

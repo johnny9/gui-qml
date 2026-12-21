@@ -6,7 +6,6 @@
 #include <qml/flowformat.h>
 #include <qml/bitcoinunits.h>
 #include <qml/guithread.h>
-#include <qml/offguideleter.h>
 #include <QSignalBlocker>
 #include <stdexcept>
 #include <utility>
@@ -67,12 +66,10 @@ void FlowDetailRowsModel::setSnapshot(std::shared_ptr<const FlowDetailSnapshot> 
 }
 FlowDetailsModel::FlowDetailsModel(QObject* parent) : QObject(parent) {}
 FlowDetailsModel::~FlowDetailsModel() { close(); }
-void FlowDetailsModel::setServices(guithread::Post publish, execution::AsyncTask::PostWorker submit,
-                                   execution::OffGuiDelete hold)
+void FlowDetailsModel::setServices(guithread::Post publish, execution::AsyncTask::PostWorker submit)
 {
-    if (*m_closed || m_snapshot_task || !submit || !hold) return;
+    if (*m_closed || m_snapshot_task || !submit) return;
     m_publish = guithread::ReliablePost(std::move(publish));
-    m_hold = std::move(hold);
     m_snapshot_task = std::make_unique<execution::AsyncTask>(submit, std::function<void()>{}, m_publish);
     m_document_task = std::make_unique<execution::AsyncTask>(std::move(submit), std::function<void()>{}, m_publish);
 }
@@ -90,7 +87,6 @@ void FlowDetailsModel::publishSource(const QVariantMap& flow, const QVariantList
     const QPointer<QObject> context_ref{context};
     const auto flow_copy = QVariantMap{flow};
     const auto recipients_copy = QVariantList(recipients);
-    const auto hold = m_hold;
     const auto owns = [observer, context_ref, generation, revision] {
         return observer && !*observer->m_closed && observer->m_generation == generation &&
             observer->m_context == context_ref && observer->m_revision == revision;
@@ -104,26 +100,23 @@ void FlowDetailsModel::publishSource(const QVariantMap& flow, const QVariantList
     m_document_error.clear();
     clearRows(false);
     if (!owns()) return;
-    auto source = m_snapshot_task && context_ref ? execution::DeleteOffGui<FlowDetailInput>(hold,
-        [flow_copy, recipients_copy, anchor = std::move(anchor), generation, display_unit] {
-        return std::make_unique<FlowDetailInput>(FlowDetailInput{flow_copy, recipients_copy, anchor, generation, display_unit});
-    }) : std::shared_ptr<const FlowDetailInput>{};
+    auto source = m_snapshot_task && context_ref
+        ? std::make_shared<const FlowDetailInput>(FlowDetailInput{flow_copy, recipients_copy, std::move(anchor), generation, display_unit})
+        : std::shared_ptr<const FlowDetailInput>{};
     if (!owns()) return;
     m_error.clear();
     if (!source || !m_snapshot_task) {
         m_error = tr("Review details are not available.");
     } else {
         const bool accepted = m_snapshot_task->replace(
-            [source, hold] {
-                return execution::DeleteOffGui<FlowDetailSnapshot>(hold, [&] {
-                    auto result = std::make_unique<FlowDetailSnapshot>();
-                    result->source = source;
-                    result->generation = source->generation;
-                    for (const auto& value : source->flow.value("inputs").toList()) result->inputs.append(BoundedFlowEntry(value.toMap()));
-                    for (const auto& value : source->flow.value("outputs").toList()) result->outputs.append(BoundedFlowEntry(value.toMap()));
-                    for (const auto& value : source->recipients) result->recipients.append(BoundedFlowEntry(FormatRecipient(value.toMap(), source->display_unit)));
-                    return result;
-                });
+            [source] {
+                auto result = std::make_shared<FlowDetailSnapshot>();
+                result->source = source;
+                result->generation = source->generation;
+                for (const auto& value : source->flow.value("inputs").toList()) result->inputs.append(BoundedFlowEntry(value.toMap()));
+                for (const auto& value : source->flow.value("outputs").toList()) result->outputs.append(BoundedFlowEntry(value.toMap()));
+                for (const auto& value : source->recipients) result->recipients.append(BoundedFlowEntry(FormatRecipient(value.toMap(), source->display_unit)));
+                return std::shared_ptr<const FlowDetailSnapshot>{std::move(result)};
             },
             [this, generation](std::shared_ptr<const FlowDetailSnapshot> snapshot) {
                 publishSnapshot(generation, std::move(snapshot));
@@ -165,16 +158,14 @@ bool FlowDetailsModel::requestEntryDetails(const QString& side, int row, QObject
     m_document.setSnapshot({});
     if (!guard || *m_closed || generation != m_generation || doc_generation != m_document_generation) return false;
     const bool started = m_document_task->replace(
-        [source, side, row, hold = m_hold] {
-            return execution::DeleteOffGui<FlowDetailSnapshot>(hold, [&] {
-                auto result = std::make_unique<FlowDetailSnapshot>();
-                result->source = source;
-                result->generation = source->generation;
-                const auto full = side == "recipients" ? source->recipients : source->flow.value(side).toList();
-                result->document = FlowEntryDocument(side == "recipients"
-                    ? QVariant{FormatRecipient(full.at(row).toMap(), source->display_unit)} : full.at(row));
-                return result;
-            });
+        [source, side, row] {
+            auto result = std::make_shared<FlowDetailSnapshot>();
+            result->source = source;
+            result->generation = source->generation;
+            const auto full = side == "recipients" ? source->recipients : source->flow.value(side).toList();
+            result->document = FlowEntryDocument(side == "recipients"
+                ? QVariant{FormatRecipient(full.at(row).toMap(), source->display_unit)} : full.at(row));
+            return std::shared_ptr<const FlowDetailSnapshot>{std::move(result)};
         },
         [this, generation, doc_generation](std::shared_ptr<const FlowDetailSnapshot> snapshot) {
             publishDocument(generation, doc_generation, std::move(snapshot));

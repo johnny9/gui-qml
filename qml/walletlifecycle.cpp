@@ -4,7 +4,6 @@
 
 #include <qml/walletlifecycle.h>
 #include <qml/walletloading.h>
-#include <qml/offguideleter.h>
 
 #include <QScopeGuard>
 
@@ -20,29 +19,11 @@ LoadSubscription::LoadSubscription(execution::Executor* executor, Register regis
     : m_core(executor ? std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::WorkerKind::Pool)) : nullptr),
       m_utility(executor ? std::make_shared<execution::WorkerQueue>(
           executor->makeQueue(execution::WorkerKind::Pool)) : nullptr),
-      m_deleter(m_utility ? std::make_shared<execution::OffGuiDeleter>(m_utility) : nullptr),
       m_registration(std::move(registration)), m_capture(std::move(capture)), m_notify(std::move(notify)),
       m_incoming_stamp(std::move(incoming_stamp)),
       m_read_name(read_name ? std::move(read_name) : [](interfaces::Wallet& wallet) { return wallet.getWalletName(); })
 {
-    if (!m_core || !m_registration || !m_capture || !m_notify) throw std::invalid_argument("Missing wallet lifecycle port");
-    auto owner = std::make_shared<std::shared_ptr<LoadSubscription>>();
-    auto failed = std::make_shared<bool>(false);
-    auto finish = m_deleter->hold([owner, failed] {
-        if (*owner) (*owner)->cleanupFinished(*failed);
-    });
-    if (!finish) throw std::invalid_argument("Wallet lifecycle queue is closed");
-    auto cleanup = m_deleter->hold([owner, failed, finish = std::move(finish)]() mutable {
-        if (*owner) *failed = (*owner)->cleanup();
-        // Releasing the notification context queues its cleanup before completion.
-        finish.reset();
-        if (*owner) (*owner)->m_utility->close();
-    });
-    if (!cleanup) throw std::invalid_argument("Wallet lifecycle queue is closed");
-    m_cleanup_on_utility = [owner, cleanup = std::move(cleanup)](auto self) mutable {
-        *owner = std::move(self);
-        cleanup.reset();
-    };
+    if (!m_core || !m_utility || !m_registration || !m_capture || !m_notify) throw std::invalid_argument("Missing wallet lifecycle port");
 }
 
 std::shared_ptr<LoadSubscription::UnloadEvent> LoadSubscription::subscribeUnload(interfaces::Wallet& wallet)
@@ -155,13 +136,18 @@ bool LoadSubscription::postCore(void (LoadSubscription::*work)(), void (LoadSubs
 
 void LoadSubscription::scheduleCleanup()
 {
-    decltype(m_cleanup_on_utility) dispose;
     {
         std::lock_guard lock{m_mutex};
-        if (!m_stopping || m_active_work) return;
-        dispose = std::move(m_cleanup_on_utility);
+        if (!m_stopping || m_active_work || m_cleanup_scheduled) return;
+        m_cleanup_scheduled = true;
     }
-    if (dispose) dispose(shared_from_this());
+    auto self = shared_from_this();
+    auto run = [self] {
+        const bool failed = self->cleanup();
+        self->cleanupFinished(failed);
+        self->m_utility->close();
+    };
+    if (!m_utility->post(run)) run();
 }
 
 void LoadSubscription::cleanupFinished(bool cleanup_failed)
@@ -367,26 +353,16 @@ const std::string& LoadSubscription::NotificationContext::nativeName()const
 bool LoadSubscription::setNotificationContext(QString deferred_name,bool action_pending,uint64_t selection_revision,std::shared_ptr<void> open_origin,std::shared_ptr<walletloading::LoadWatcher> creation_watch)
 {
     if(m_stopping||m_failed)return false;
-    std::shared_ptr<ActiveWork> active;
-    std::shared_ptr<NotificationContext> context;
-    const auto make = [&] {
-        auto value = std::make_unique<NotificationContext>();
-        value->deferred_name = std::move(deferred_name);
-        value->select_wallet = !action_pending;
-        value->selection_revision = selection_revision;
-        value->open_origin = std::move(open_origin);
-        value->creation_watch = std::move(creation_watch);
-        return value;
-    };
-    try {
-        active = beginWork();
-        if (!active) return false;
-        context = execution::DeleteOffGui<NotificationContext>(m_deleter->reserve(), make);
-    } catch (...) { requestFailure(FailureReason::QueueFull); return false; }
-    if(!context){requestFailure(FailureReason::QueueFull);return false;}
-    std::shared_ptr<const NotificationContext> published=std::move(context);
+    auto active = beginWork();
+    if (!active) return false;
+    auto context = std::make_shared<NotificationContext>();
+    context->deferred_name = std::move(deferred_name);
+    context->select_wallet = !action_pending;
+    context->selection_revision = selection_revision;
+    context->open_origin = std::move(open_origin);
+    context->creation_watch = std::move(creation_watch);
+    std::shared_ptr<const NotificationContext> published = std::move(context);
     {std::lock_guard lock{m_mutex};if(m_stopping||m_failed)return false;m_notification_context.swap(published);}
-    // The replaced context closes on a worker even without a pending incoming.
     return true;
 }
 
@@ -461,12 +437,9 @@ std::unique_ptr<LoadSubscription::PendingLoad> LoadSubscription::take(bool initi
     if (m_stopping || m_failed || !m_initial_ready || m_transfer_disposal_pending) return {};
     if (initial ? m_initial.empty() : m_ready.empty()) return result;
     result->entries.reserve(initial ? m_initial.size() : m_ready.size());
-    result->m_cleanup = std::make_shared<std::vector<Entry>>();
-    result->m_dispose = m_deleter->hold([active, entries = result->m_cleanup, initial] {
-        entries->clear();
-        active->owner->transferDisposed(initial);
-    });
-    if (!result->m_dispose) return {};
+    result->m_active = std::move(active);
+    result->m_utility = m_utility;
+    result->m_initial = initial;
     m_transfer_disposal_pending = true;
 
     if (initial) {
@@ -498,7 +471,15 @@ std::unique_ptr<LoadSubscription::PendingLoad> LoadSubscription::takeInitial() {
 std::unique_ptr<LoadSubscription::PendingLoad> LoadSubscription::takeNotifications() { return take(false); }
 LoadSubscription::PendingLoad::~PendingLoad()
 {
-    if (m_dispose) *m_cleanup = std::move(entries);
+    if (!m_active) return;
+    auto disposed = std::make_shared<std::vector<Entry>>(std::move(entries));
+    auto active = std::move(m_active);
+    const bool initial = m_initial;
+    auto release = [disposed, active, initial] {
+        disposed->clear();
+        active->owner->transferDisposed(initial);
+    };
+    if (!m_utility || !m_utility->post(release)) release();
 }
 
 void LoadSubscription::transferDisposed(bool initial)

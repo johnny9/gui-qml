@@ -406,16 +406,14 @@ bool Reader::restartRechecks()
     if (!m_tracker.unconfirmed().empty()) {
         const auto slot = std::make_shared<RecheckSlot>(m_recheck_inventory);
         if (!slot->accepted) return false;
-        next = walletopening::DeleteOffGui<RecheckSnapshot>(m_opening, [this, slot] {
-            return std::make_unique<RecheckSnapshot>(RecheckSnapshot{slot, m_tracker.unconfirmed()});
-        });
-        if (!next) return false;
+        next = std::make_shared<RecheckSnapshot>(RecheckSnapshot{slot, m_tracker.unconfirmed()});
     }
     {
         std::lock_guard lock{m_mutex};
         if (m_closed) return false;
         next = std::exchange(m_recheck, std::move(next));
     }
+    execution::DropOffGui(m_opening->cleanupQueue(), std::move(next));
     m_recheck_after.reset();
     m_recheck_skip.clear();
     return true;
@@ -426,10 +424,9 @@ bool Reader::clearPayments()
     if (m_tracker.emptyPayments()) return true;
     const auto slot = std::make_shared<RecheckSlot>(m_recheck_inventory);
     if (!slot->accepted) return false;
-    const auto disposed = walletopening::DeleteOffGui<ClosedPayments>(m_opening, [this, slot] {
-        return std::make_unique<ClosedPayments>(ClosedPayments{slot, m_tracker.takePayments()});
-    });
-    return bool(disposed);
+    auto disposed = std::make_shared<ClosedPayments>(ClosedPayments{slot, m_tracker.takePayments()});
+    execution::DropOffGui(m_opening->cleanupQueue(), std::move(disposed));
+    return true;
 }
 
 std::optional<Txid> Reader::nextRecheck()
@@ -623,9 +620,7 @@ void Reader::complete(std::vector<Payment> payments, std::map<Txid, ChangeType> 
     // the intermediate tracker may contain both. Keep the last rechecked
     // UI instead of exposing that temporary double count.
     const auto make_snapshot = [&] {
-        return walletopening::DeleteOffGui<Snapshot>(m_opening, [&] {
-            return std::make_unique<Snapshot>(Snapshot{m_opening->identity(), m_tracker.totals(), m_tracker.observed(), native_revision, addresses});
-        });
+        return std::make_shared<const Snapshot>(Snapshot{m_opening->identity(), m_tracker.totals(), m_tracker.observed(), native_revision, addresses});
     };
     std::shared_ptr<const Snapshot> snapshot;
     if (!rechecking && !values_unchanged) snapshot = make_snapshot();

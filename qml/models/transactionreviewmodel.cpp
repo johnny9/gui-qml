@@ -7,26 +7,14 @@
 
 #include <qml/bitcoinunits.h>
 #include <qml/executor.h>
-#include <qml/offguideleter.h>
 #include <qml/guithread.h>
+#include <qml/offguideleter.h>
 
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <QPointer>
 #include <QVariantMap>
-
-namespace {
-std::shared_ptr<const walletreview::Snapshot> RetainReview(const walletreview::Snapshot& snapshot,
-    const std::shared_ptr<walletopening::Session>& opening)
-{
-    auto captured = snapshot;
-    auto owner = walletopening::DeleteOffGui<walletreview::Snapshot>(opening, [captured = std::move(captured)]() mutable {
-        return std::make_unique<walletreview::Snapshot>(std::move(captured));
-    });
-    if (!owner) throw std::runtime_error{"Transaction review cleanup is unavailable"};
-    return owner;
-}
-} // namespace
 
 TransactionReviewModel::TransactionReviewModel(const walletreview::Snapshot& snapshot,
     std::shared_ptr<walletopening::Session> opening, std::function<void(std::function<void()>)> post, QObject* parent)
@@ -37,7 +25,7 @@ TransactionReviewModel::ConstructionInput TransactionReviewModel::prepareConstru
     std::function<void(std::function<void()>)> post, QObject* parent)
 {
     ConstructionInput input{{}, std::move(opening), std::move(post), QPointer<QObject>{parent}};
-    input.snapshot = RetainReview(snapshot, input.opening);
+    input.snapshot = std::make_shared<const walletreview::Snapshot>(snapshot);
     if (parent && !input.parent) throw std::runtime_error{"The review owner is no longer available"};
     return input;
 }
@@ -77,7 +65,6 @@ TransactionReviewModel::TransactionReviewModel(std::shared_ptr<const walletrevie
 TransactionReviewModel::TransactionReviewModel(const TransactionReviewModel& reviewed, CAmount authenticated_fee, QObject* parent)
     : QObject(parent),
       m_review_lifetime(reviewed.m_review_lifetime),
-      m_display_lifetime(reviewed.m_display_lifetime),
       m_address(reviewed.m_address),
       m_txid(reviewed.m_txid),
       m_label(reviewed.m_label),
@@ -187,6 +174,11 @@ QString TransactionReviewModel::txid() const
     return m_txid;
 }
 
+TransactionReviewModel::~TransactionReviewModel()
+{
+    close();
+}
+
 void TransactionReviewModel::close()
 {
     if (std::exchange(m_closed, true)) return;
@@ -194,13 +186,19 @@ void TransactionReviewModel::close()
     // The shutdown view retains bounded scalar UI only.
     ++m_display_version;
     m_update_pending = false;
-    m_wtx.reset();
+    auto wtx = std::exchange(m_wtx, {});
+    auto psbt = std::exchange(m_psbt, {});
+    auto assessed = std::exchange(m_assessed_psbt, {});
+    auto proof = std::exchange(m_fee_proof, {});
+    auto lifetime = std::exchange(m_review_lifetime, {});
     m_reviewed_recipients.clear();
     m_reviewed_formatted.clear();
     m_reviewed_addresses.clear();
     m_recipient_labels.clear();
-    m_display_lifetime.reset();
-    m_review_lifetime.reset();
+    const auto cleanup = m_opening ? m_opening->cleanupQueue() : nullptr;
+    if (wtx || psbt || assessed || proof || lifetime) {
+        execution::DropOffGui(cleanup, std::tuple{std::move(wtx), std::move(psbt), std::move(assessed), std::move(proof), std::move(lifetime)});
+    }
 }
 
 QVariantList TransactionReviewModel::reviewedRecipients() const
@@ -246,9 +244,9 @@ void TransactionReviewModel::refreshRecipientDisplay()
         return observer && !observer->m_closed && observer->m_opening == opening && opening->updatesOpen() &&
             observer->m_display_version == revision && observer->m_requested_display_unit == unit;
     };
-    auto rows = walletopening::DeleteOffGui<QVariantList>(opening, [] { return std::make_unique<QVariantList>(); });
+    auto rows = std::make_shared<QVariantList>();
     if (!owns()) return;
-    if (!rows || !lifetime || !opening->available()) {
+    if (!lifetime || !opening->available()) {
         m_update_pending = false;
         m_update_error = tr("Transaction review is still updating. Try again shortly.");
         Q_EMIT stateChanged();
@@ -261,7 +259,6 @@ void TransactionReviewModel::refreshRecipientDisplay()
                 if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
                 observer->m_display_unit = unit;
                 observer->m_reviewed_formatted = *result;
-                observer->m_display_lifetime = result;
                 observer->m_update_pending = false;
                 observer->m_update_error.clear();
                 const auto native_unit = static_cast<BitcoinAmount::Unit>(static_cast<int>(QmlBitcoinUnits::fromDisplayUnit(unit)));

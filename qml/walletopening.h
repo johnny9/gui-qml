@@ -218,11 +218,6 @@ public:
     void requestClose();
     void refreshMetadata() { enqueueEvent(4); }
     void retryNotifications() { scheduleRefresh(); }
-    // Value teardown runs on Utility and needs no GUI delivery.
-    execution::SubmitResult cleanupValues(std::function<void()> work);
-    // Reserve off-GUI deletion for a native handle or large snapshot. The
-    // returned hold keeps the cleanup queue open until deletion finishes.
-    std::shared_ptr<void> holdDeletion(std::function<void()> on_delete);
     uint64_t transactionRevision() const;
     // Captured atomic details only: no Session/Wallet lifetime or GUI Core read.
     std::function<bool()> statusGuard() const;
@@ -311,7 +306,7 @@ private:
     const Clock m_clock;
     const NativeEvents m_native_events;
     const std::shared_ptr<execution::WorkerQueue> m_cleanup_queue, m_core_queue, m_outcomes, m_io_queue;
-    const std::shared_ptr<execution::OffGuiDeleter> m_snapshot_deleter, m_native_deleter;
+    const std::shared_ptr<execution::OffGuiDeleter> m_native_deleter;
     const std::shared_ptr<std::atomic<uint64_t>> m_source_epoch{std::make_shared<std::atomic<uint64_t>>(0)};
     std::shared_ptr<Resources> m_resources;
     State m_state{m_identity}; // Shared command Domain only

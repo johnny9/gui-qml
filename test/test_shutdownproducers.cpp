@@ -253,7 +253,6 @@ private Q_SLOTS:
         int64_t milliseconds{0};
         std::vector<std::function<void()>> deadlines;
         auto services = environment.services();
-        const auto network_cleanup = services.network_cleanup;
         const auto post = services.post;
         const auto make_node_queue = [&] {
             return std::make_shared<execution::WorkerQueue>(environment.executor().makeQueue(execution::WorkerKind::Node));
@@ -268,8 +267,8 @@ private Q_SLOTS:
         NodeModel model(node, backend_ready, std::move(services));
         QVERIFY(model.nodeInformationRows().isEmpty());
         PeerListModel peers(node, nullptr, backend_ready, post,
-                            [] { return NodeClock::time_point{}; }, make_node_queue(), network_cleanup);
-        BanListModel bans(node, nullptr, backend_ready, post, make_node_queue(), network_cleanup);
+                            [] { return NodeClock::time_point{}; }, make_node_queue());
+        BanListModel bans(node, nullptr, backend_ready, post, make_node_queue());
         const auto settle = [&] { QVERIFY(DrainManualNodeTurns(environment)); };
         const auto cleanup = qScopeGuard([&] {
             model.beginShutdown(); peers.beginShutdown(); bans.beginShutdown(); settle();
@@ -367,7 +366,7 @@ private Q_SLOTS:
         worker.drain();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
         worker.drain();
-        QCOMPARE(services.pendingDeletions(), size_t{0});
+        QVERIFY(worker.quiescent());
     }
 
     void nodeHandlersRetireOffGuiBeforeDrain()

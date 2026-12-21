@@ -239,7 +239,7 @@ private Q_SLOTS:
         auto operation = std::make_shared<walletsecurity::Operation>(session, Kind::Encrypt, [state] {
             state->outcome_thread = QThread::currentThread(); ++state->outcomes;
         });
-        auto captured = secretinput::Capture(session, QString(40'000, QChar{'p'})); QVERIFY(captured);
+        auto captured = secretinput::Capture(QString(40'000, QChar{'p'})); QVERIFY(captured);
         QVERIFY(operation->start({Kind::Encrypt, {}, {}, {}, captured.input})); captured.input.reset();
         QTRY_VERIFY(state->entered.available() > 0);
         QVERIFY(state->entered.tryAcquire());

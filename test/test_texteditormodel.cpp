@@ -25,8 +25,6 @@ struct ReleaseNotice {
 };
 struct Fixture {
     ManualExecutor execution;
-    const std::shared_ptr<execution::OffGuiDeleter> values{std::make_shared<execution::OffGuiDeleter>(
-        std::make_shared<execution::WorkerQueue>(execution.executor().makeQueue(WorkerKind::Control)))};
     bool accepting{true};
     std::deque<std::function<void()>> gui;
     QString persisted{"original"};
@@ -39,7 +37,6 @@ struct Fixture {
         Model::Callbacks ports;
         ports.post = [this](auto turn) { gui.push_back(std::move(turn)); };
         ports.postWork = [this](auto work) { return execution.outcomes.post(std::move(work)); };
-        ports.off_gui_delete = [this](auto cleanup) { return values->hold(std::move(cleanup)); };
         ports.validate = [this, owner = release ? std::make_shared<ReleaseNotice>(std::move(release)) : nullptr](const QString& value) {
             (void)owner; ++validations; return value.size() <= 20;
         };
@@ -100,9 +97,7 @@ struct Fixture {
     ~Fixture()
     {
         editor.reset(); drain();
-        bool disposed{false}; values->close([&] { disposed = true; });
-        drain();
-        QVERIFY(disposed); QVERIFY(execution.quiescent());
+        QVERIFY(execution.quiescent());
     }
 };
 }
@@ -411,13 +406,11 @@ private Q_SLOTS:
         execution::Executor executor{execution::Executor::Config{}};
         auto core = executor.makeQueue(WorkerKind::Node);
         const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
-        const auto values = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control)));
         const auto gui = QThread::currentThread();
         std::atomic<QThread*> read_thread{nullptr}, write_thread{nullptr}, validation_thread{nullptr};
         std::atomic<int> writes{0};
         QString persisted{"base"};
-        QSemaphore core_drained, utility_drained, values_retired;
+        QSemaphore core_drained, utility_drained;
         const auto cleanup = qScopeGuard([&] {
             core.close();
             core.whenDrained([&] { core_drained.release(); });
@@ -425,14 +418,11 @@ private Q_SLOTS:
             utility->close();
             utility->whenDrained([&] { utility_drained.release(); });
             const bool drained_utility = utility_drained.tryAcquire(1, 5'000);
-            values->close([&] { values_retired.release(); });
-            const bool disposed = values_retired.tryAcquire(1, 5'000);
             executor.stopAndJoin();
-            QVERIFY(drained_core && drained_utility && disposed);
+            QVERIFY(drained_core && drained_utility);
         });
         Model::Callbacks ports;
         ports.postWork = [utility](auto work) { return utility->post(std::move(work)); };
-        ports.off_gui_delete = [values](auto release) { return values->hold(std::move(release)); };
         ports.validate = [&](const QString&) { validation_thread = QThread::currentThread(); return true; };
         ports.read = [&](auto done) {
             const bool accepted = core.post([&, done = std::move(done)] {

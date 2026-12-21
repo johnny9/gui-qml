@@ -250,15 +250,13 @@ private Q_SLOTS:
         auto core = executor.makeQueue(WorkerKind::Pool);
         auto reads = executor.makeQueue(WorkerKind::Control);
         const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
-        const auto values = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control)));
         const auto gui = QThread::currentThread();
         std::atomic<QThread*> read_thread{nullptr}, write_thread{nullptr};
         std::atomic_int writes{0};
         std::mutex mutex;
         ReceiveEditorCallbacks::Source storage;
         { ReceiveEditorCallbacks seed; storage = seed.records.at(17); }
-        QSemaphore reads_drained, core_drained, utility_drained, values_retired;
+        QSemaphore reads_drained, core_drained, utility_drained;
         const auto cleanup = qScopeGuard([&] {
             reads.close();
             reads.whenDrained([&] { reads_drained.release(); });
@@ -269,14 +267,11 @@ private Q_SLOTS:
             utility->close();
             utility->whenDrained([&] { utility_drained.release(); });
             const bool drained_utility = utility_drained.tryAcquire(1, 5'000);
-            values->close([&] { values_retired.release(); });
-            const bool disposed = values_retired.tryAcquire(1, 5'000);
             executor.stopAndJoin();
-            QVERIFY(drained_reads && drained_core && drained_utility && disposed);
+            QVERIFY(drained_reads && drained_core && drained_utility);
         });
         Model::Callbacks ports;
         ports.postWork = [utility](auto work) { return utility->post(std::move(work)); };
-        ports.off_gui_delete = [values](auto release) { return values->hold(std::move(release)); };
         ports.read = [&](int64_t, uint64_t, auto done) {
             const bool accepted = reads.post([&, done = std::move(done)] {
                 read_thread = QThread::currentThread();

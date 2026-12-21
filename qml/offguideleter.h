@@ -55,6 +55,10 @@ void DropOffGui(const std::shared_ptr<WorkerQueue>& pool, T value)
 {
     if constexpr (std::is_pointer_v<T> || requires(const T& v) { static_cast<bool>(v); }) {
         if (!value) return;
+    } else if constexpr (requires(const T& v) { v.empty(); }) {
+        if (value.empty()) return;
+    } else if constexpr (requires(const T& v) { v.isEmpty(); }) {
+        if (value.isEmpty()) return;
     }
     if (!pool) return;
     auto box = std::make_shared<T>(std::move(value));
@@ -84,15 +88,5 @@ std::shared_ptr<T> DeleteOffGui(const OffGuiDelete& reserve, Factory&& factory)
 }
 
 } // namespace execution
-
-namespace walletopening {
-template <typename T, typename Opening, typename Factory>
-std::shared_ptr<T> DeleteOffGui(const std::shared_ptr<Opening>& opening, Factory&& factory)
-{
-    if (!opening) return {};
-    return execution::DeleteOffGui<T>([&opening](auto on_delete) { return opening->holdDeletion(std::move(on_delete)); },
-                                      std::forward<Factory>(factory));
-}
-} // namespace walletopening
 
 #endif // BITCOIN_QML_OFFGUIDELETER_H

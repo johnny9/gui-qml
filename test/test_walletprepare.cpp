@@ -220,9 +220,9 @@ private Q_SLOTS:
         auto wallet=std::make_shared<PrepareWallet>();wallet->encrypted=true;wallet->expected_password=std::string(40'000,'x');
         auto opening=MakeWalletSession(commands.executor(), [] {});
         QVERIFY(opening->start(wallet));commands.drain();opening->take();auto action=opening->startAction();QVERIFY(action);
-        QString source=QString::fromStdString(wallet->expected_password);auto captured=secretinput::Capture(opening,source);QVERIFY(captured);
+        QString source=QString::fromStdString(wallet->expected_password);auto captured=secretinput::Capture(source);QVERIFY(captured);
         auto request=Request();request.captured_passphrase=captured.input;
-        auto output=walletopening::DeleteOffGui<walletprepare::Result>(opening,[]{return std::make_unique<walletprepare::Result>();});QVERIFY(output);
+        auto output=std::make_shared<walletprepare::Result>();
         std::optional<walletprepare::Result> result;
         if(scenario==2)commands.reject_core = true;
         const auto accepted=opening->perform(action,[request=std::move(request),output](interfaces::Wallet& original)mutable{return walletprepare::ExecuteInto(original,std::move(request),output);},[&](walletprepare::Result value){result=std::move(value);});
@@ -246,9 +246,9 @@ private Q_SLOTS:
         });
         auto wallet=std::make_shared<PrepareWallet>();wallet->encrypted=true;wallet->expected_password=std::string(40'000,'p');
         auto client=opening->start(wallet).borrower;QVERIFY(client);
-        auto captured=secretinput::Capture(opening,QString::fromStdString(wallet->expected_password));QVERIFY(captured);
+        auto captured=secretinput::Capture(QString::fromStdString(wallet->expected_password));QVERIFY(captured);
         auto request=Request();request.captured_passphrase=captured.input;
-        auto output=walletopening::DeleteOffGui<walletprepare::Result>(opening,[]{return std::make_unique<walletprepare::Result>();});QVERIFY(output);
+        auto output=std::make_shared<walletprepare::Result>();
         auto action=opening->startAction();QVERIFY(action);
         std::mutex result_mutex;
         std::optional<walletprepare::Result> result;
@@ -329,32 +329,13 @@ private Q_SLOTS:
             QCOMPARE(result.review->proof->state, psbtfee::State::Known);
         }
     }
-    void retainedValueReleaseWaitsForCleanup()
-    {
-        ManualExecutor commands;
-        auto opening = MakeWalletSession(commands.executor(), [] {});
-        int destroyed{0};
-        struct Value { int* destroyed; ~Value() { ++*destroyed; } };
-        auto value = walletopening::DeleteOffGui<Value>(opening, [&] { return std::unique_ptr<Value>{new Value{&destroyed}}; });
-        QVERIFY(value);
-        auto alias = value;
-        value.reset();
-        commands.drain();
-        QCOMPARE(destroyed, 0);
-        alias.reset();
-        QCOMPARE(destroyed, 0);
-        QVERIFY(commands.step(execution::WorkerKind::Control));
-        QCOMPARE(destroyed, 1);
-        commands.drain();
-    }
     void admittedPreparationOwnsReviewAfterFullClosure()
     {
         using namespace execution;
         ManualExecutor commands;
         auto opening = MakeWalletSession(commands.executor(), [] {});
         PrepareWallet wallet;
-        auto output = walletopening::DeleteOffGui<walletprepare::Result>(opening, [] { return std::make_unique<walletprepare::Result>(); });
-        QVERIFY(output);
+        auto output = std::make_shared<walletprepare::Result>();
         std::optional<walletprepare::Result> observed;
         const auto accepted = commands.core.post([output, &wallet, &observed, &commands] {
             auto value = walletprepare::ExecuteInto(wallet, Request(), output);
@@ -374,16 +355,6 @@ private Q_SLOTS:
         QVERIFY(original_review->transaction); QCOMPARE(original_review->amount, CAmount{1000});
         original_review.reset(); commands.drain();
         QVERIFY(commands.quiescent());
-    }
-    void closedCommandsDoNotCaptureValues()
-    {
-        ManualExecutor commands;
-        auto opening = MakeWalletSession(commands.executor(), [] {});
-        opening->stop(false, {});
-        int factories{0};
-        const auto value = walletopening::DeleteOffGui<int>(opening, [&] { ++factories; return std::make_unique<int>(1); });
-        QVERIFY(!value);
-        QCOMPARE(factories, 0);
     }
     void acceptedPreparationRetainsReviewAcrossCloseWithoutPresentation()
     {

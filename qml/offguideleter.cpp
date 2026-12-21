@@ -5,7 +5,6 @@
 #include <qml/offguideleter.h>
 
 #include <cassert>
-#include <exception>
 
 namespace execution {
 
@@ -23,11 +22,15 @@ struct OffGuiDeleter::Hold {
     {
         if (!owner) return;
         owner->enqueueDeletion();
-        if (!owner->m_queue->postReserved([owner = owner, on_delete = std::move(on_delete)]() mutable {
-            try { on_delete(); } catch (...) {}
-            on_delete = {};
+        auto cleanup = std::move(on_delete);
+        auto run = [owner = owner, cleanup = std::move(cleanup)]() mutable {
+            try { cleanup(); } catch (...) {}
+            cleanup = {};
             owner->finishDeletion();
-        })) std::terminate();
+        };
+        if (!owner->m_queue->post(run)) {
+            run();
+        }
     }
 };
 
@@ -36,7 +39,7 @@ std::shared_ptr<void> OffGuiDeleter::hold(std::function<void()> on_delete)
     auto guard = std::make_shared<Hold>();
     guard->on_delete = std::move(on_delete);
     std::lock_guard lock{m_mutex};
-    if (m_closed || !m_queue->reserveSlot()) return {};
+    if (m_closed || m_queue->closed()) return {};
     guard->owner = shared_from_this();
     ++m_held;
     return guard;

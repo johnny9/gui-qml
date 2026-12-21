@@ -73,31 +73,6 @@ class WalletQmlModelTransactionTests : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
-    void rejectedConstructorRetentionLeavesSnapshotWithOriginalParent()
-    {
-        FrozenReview f;
-        struct Parent : QObject { walletreview::Snapshot snapshot; };
-        auto parent = std::make_unique<Parent>();
-        CMutableTransaction tx;
-        tx.vout.emplace_back(1000, CScript{});
-        parent->snapshot.transaction = MakeTransactionRef(std::move(tx));
-        const std::weak_ptr<const CTransaction> original = parent->snapshot.transaction;
-        f.opening->cleanupQueue()->close();
-        bool rejected{false};
-        try {
-            auto review = std::make_unique<TransactionReviewModel>(parent->snapshot, f.opening,
-                [&](auto callback) { f.publications.push_back(std::move(callback)); }, parent.get());
-        } catch (const std::runtime_error& error) {
-            rejected = true;
-            QCOMPARE(QString::fromUtf8(error.what()), QStringLiteral("Transaction review cleanup is unavailable"));
-        }
-        QVERIFY(rejected);
-        QVERIFY(parent->children().empty());
-        QVERIFY(!original.expired());
-        parent.reset();
-        QVERIFY(original.expired());
-        QVERIFY(f.publications.empty());
-    }
     void parentDestructionRetiresReviewSnapshotOnUtility_data()
     {
         QTest::addColumn<bool>("pending");
@@ -162,10 +137,8 @@ private Q_SLOTS:
     void throwingPosterKeepsOriginalPresentation()
     {
         QFETCH(bool, enqueue); FrozenReview f;
-        auto retained = walletopening::DeleteOffGui<walletreview::Snapshot>(f.opening, [] {
-            auto snapshot = std::make_unique<walletreview::Snapshot>(); snapshot->amount = 1000; return snapshot;
-        });
-        QVERIFY(retained);
+        auto retained = std::make_shared<walletreview::Snapshot>();
+        retained->amount = 1000;
         std::deque<std::function<void()>> duplicates;
         auto review = std::make_unique<TransactionReviewModel>(std::move(retained), f.opening,
             [&](auto callback) { if (enqueue) duplicates.push_back(std::move(callback)); throw std::runtime_error{"post failed"}; });
@@ -437,9 +410,7 @@ void WalletQmlModelTransactionTests::txidTracksAssignedTransaction()
 
     CMutableTransaction mutable_transaction;
     mutable_transaction.vout.emplace_back(1'000, CScript{});
-    const auto original = MakeTransactionRef(std::move(mutable_transaction));
-    const auto retained = walletopening::DeleteOffGui<CTransactionRef>(fixture.opening, [&] { return std::make_unique<CTransactionRef>(original); });
-    const CTransactionRef wallet_transaction{retained, original.get()};
+    const auto wallet_transaction = MakeTransactionRef(std::move(mutable_transaction));
     QSignalSpy txid_changed_spy{&transaction, &TransactionReviewModel::txidChanged};
 
     transaction.setWtx(wallet_transaction);

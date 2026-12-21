@@ -155,7 +155,7 @@ private:
     qreal m_current_time_fraction{0.0};
     QPointer<UiServices> m_display;
     guithread::Post m_post;
-    execution::OffGuiDelete m_off_gui_delete;
+    std::shared_ptr<execution::WorkerQueue> m_cleanup;
     std::shared_ptr<Native> m_native;
     std::unique_ptr<execution::AsyncTask> m_render_task;
     std::shared_ptr<const Input> m_input;

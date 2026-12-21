@@ -510,12 +510,11 @@ private Q_SLOTS:
         QVERIFY(fixture.received->cancelled);
         QCOMPARE(fixture.preparations, 0);
         QCOMPARE(fixture.completions, 1);
-        QCOMPARE(drained, 0);
+        QCOMPARE(drained, 1);
         QCOMPARE(fixture.trace->captures_destroyed, 1);
         QVERIFY(fixture.trace->cleanup_correct);
 
         fixture.received.reset();
-        QCOMPARE(drained, 0);
         fixture.drain();
         QCOMPARE(drained, 1);
         QVERIFY(fixture.shared.quiescent());
@@ -680,7 +679,7 @@ private Q_SLOTS:
             QCOMPARE(trace->starts.load(), 0); QCOMPARE(trace->preparations.load(), 0);
             QCOMPARE(trace->retire_effects.load(), 1); QVERIFY(trace->reads.load() <= 1);
             QCOMPARE(trace->captures_destroyed.load(), 1);
-            QVERIFY(trace->off_gui.load()); QVERIFY(trace->cleanup_off_gui.load());
+            QVERIFY(trace->off_gui.load());
         }
     }
     void admittedReadNotStartedKeepsItsOwnedFailure()

@@ -39,13 +39,8 @@ WalletLifecycleOperation* WalletLifecycleOperation::OpenNotice(Services services
     model->m_snapshot.outcome_known = true; model->m_snapshot.result.result_id = QString::number(id) + QStringLiteral(":opened");
     model->m_snapshot.result.wallet_id = model->m_snapshot.target_id; model->m_snapshot.result.effect = WalletLifecycleOperationResult::WalletOpened;
     model->m_snapshot.result.warnings = {warnings.left(1024)}; model->m_snapshot.result.warnings_truncated = warnings.size() > 1024;
-    model->m_owner = model->m_services.native.deleteOffGui<OpenNoticeService>(
-        [frame = model->m_snapshot, warnings = std::move(warnings), lifetime = std::move(lifetime)]() mutable { return std::make_unique<OpenNoticeService>(std::move(frame), std::move(warnings), std::move(lifetime)); });
-    if (model->m_owner) model->m_warnings.bind(model->m_owner);
-    else {
-        model->m_snapshot.error = {QStringLiteral("WarningDetailsUnavailable"), tr("Full warning details could not be shown. Read debug.log before closing the wallet."), {}, {}};
-        model->m_snapshot.error_title = tr("Wallet opened with warnings"); model->m_snapshot.error_description = model->m_snapshot.error.message;
-    }
+    model->m_owner = std::make_shared<OpenNoticeService>(model->m_snapshot, std::move(warnings), std::move(lifetime));
+    model->m_warnings.bind(model->m_owner);
     model->m_result_wallet = exact; model->m_finished = true;
     if (exact) { model->m_available = connect(exact, &WalletModel::availableChanged, model, &WalletLifecycleOperation::changed); model->m_destroyed = connect(exact, &QObject::destroyed, model, &WalletLifecycleOperation::changed); }
     if (parent) model->setParent(parent);

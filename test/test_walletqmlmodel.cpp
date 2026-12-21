@@ -4045,11 +4045,10 @@ private Q_SLOTS:
             notified = true;
             if (destroy) {
                 if (work_started) {
-                    // Stop after the original wallet lookup, before delivering its Utility outcome.
+                    // Stop after the original wallet lookup, before delivering its GUI outcome.
                     for (int turn = 0; turn < 256 && reads == before; ++turn) {
                         QVERIFY(environment.step(execution::WorkerKind::Pool) || environment.step(execution::WorkerKind::Control));
                     }
-                    QVERIFY(environment.hasWork(execution::WorkerKind::Control));
                     QCOMPARE(reads, before + 2);
                     model.reset();
                 } else {

@@ -5,7 +5,6 @@
 #include <qml/execution.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <qml/offguideleter.h>
 #include <interfaces/node.h>
 #include <QPointer>
 #include <QTimer>
@@ -39,9 +38,7 @@ struct NetworkTrafficTower::Queues {
     Queues(execution::Executor& executor, std::shared_ptr<execution::WorkerQueue> shared_node)
         : owns_core(!shared_node),
           core(shared_node ? std::move(shared_node)
-                           : std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node))),
-          utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))),
-          deleter(std::make_shared<execution::OffGuiDeleter>(utility)) {}
+                           : std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node))) {}
 
     bool store(std::shared_ptr<const TrafficSnapshot> value)
     {
@@ -70,8 +67,6 @@ struct NetworkTrafficTower::Queues {
 
     const bool owns_core{true};
     std::shared_ptr<execution::WorkerQueue> core;
-    const std::shared_ptr<execution::WorkerQueue> utility;
-    const std::shared_ptr<execution::OffGuiDeleter> deleter;
     std::mutex mutex;
     // An engaged null value reports a failed read.
     std::optional<std::shared_ptr<const TrafficSnapshot>> outcome;
@@ -303,9 +298,8 @@ void NetworkTrafficTower::close()
     queues->closeSharedState();
     m_snapshot.reset();
     if (queues->owns_core) queues->core->close();
-    queues->core->whenDrained([queues, engine = std::exchange(m_engine, {})]() mutable {
+    queues->core->whenDrained([engine = std::exchange(m_engine, {})]() mutable {
         engine.reset();
-        queues->deleter->close({});
     });
 }
 void NetworkTrafficTower::beginShutdown()
@@ -314,10 +308,8 @@ void NetworkTrafficTower::beginShutdown()
     close();
     const QPointer<NetworkTrafficTower> observer{this};
     const auto queues = m_queues;
-    queues->core->whenDrained([queues, observer, post = m_post] {
-        queues->utility->whenDrained([observer, post] {
-            post([observer] { if (observer) Q_EMIT observer->drained(); });
-        });
+    queues->core->whenDrained([observer, post = m_post] {
+        post([observer] { if (observer) Q_EMIT observer->drained(); });
     });
 }
 void NetworkTrafficTower::startSampling(){
@@ -351,16 +343,14 @@ void NetworkTrafficTower::requestSnapshot(bool sample){
         });
     };
     const bool accepted = queues->core->post(
-        [engine = m_engine, node = &m_node, deleter = queues->deleter,
+        [engine = m_engine, node = &m_node,
          take_sample, active, generation, window, done]() {
             std::shared_ptr<const TrafficSnapshot> snapshot;
             try {
                 engine->setFilterWindowSize(window);
                 engine->setActive(active, generation);
                 if (take_sample) engine->sample(*node);
-                snapshot = execution::DeleteOffGui<const TrafficSnapshot>(deleter->reserve(), [&] {
-                    return std::make_unique<const TrafficSnapshot>(engine->snapshot);
-                });
+                snapshot = std::make_shared<const TrafficSnapshot>(engine->snapshot);
             } catch (...) {
             }
             done(std::move(snapshot));

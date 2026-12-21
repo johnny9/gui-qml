@@ -68,16 +68,7 @@ void SendRecipientsListModel::setOpening(std::shared_ptr<walletopening::Session>
     if (!opening) return;
     m_opening = std::move(opening);
     m_post = post ? std::move(post) : guithread::QueuedPost();
-    const auto session = m_opening;
-    auto bridge = walletopening::DeleteOffGui<ImportBridge>(session, [limits = m_limits] {
-        return std::make_unique<ImportBridge>(limits);
-    });
-    if (!bridge) {
-        m_error = tr("Recipient services are unavailable.");
-        Q_EMIT validationChanged();
-        return;
-    }
-    m_import_bridge = std::move(bridge);
+    m_import_bridge = std::make_shared<ImportBridge>(m_limits);
     syncImportBridge();
     const QPointer<SendRecipientsListModel> guard{this};
     for (auto* recipient : m_recipients) {
@@ -164,8 +155,10 @@ std::shared_ptr<const paymentimport::TargetCallbacks> SendRecipientsListModel::i
         }
         return current;
     };
-    const auto dispose = [opening](std::function<void()> work) {
-        return opening->cleanupValues(std::move(work));
+    const auto dispose = [opening](std::function<void()> work) -> execution::SubmitResult {
+        const auto queue = opening->utilityQueue();
+        const bool accepted = queue && queue->post(std::move(work));
+        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
     };
     const auto submit = [dispose](std::shared_ptr<execution::Task> task) {
         return dispose([task = std::move(task)] {
@@ -281,17 +274,13 @@ std::shared_ptr<const paymentimport::TargetCallbacks> SendRecipientsListModel::i
         const auto submitted = submit(execution::MakeTask(
             [bridge, opening, observe_locked, edit_gate, closed, source, child, key, notify, settled, outcome, post, observer] {
                 const auto completed = qScopeGuard([settled] { settled->store(true); });
-                auto recipient_view = walletopening::DeleteOffGui<senddraft::AppliedImport>(opening, [] {
-                    return std::make_unique<senddraft::AppliedImport>();
-                });
-                auto retained = walletopening::DeleteOffGui<paymentimport::ApplyResult>(opening, [] {
-                    return std::make_unique<paymentimport::ApplyResult>();
-                });
+                auto recipient_view = std::make_shared<senddraft::AppliedImport>();
+                auto retained = std::make_shared<paymentimport::ApplyResult>();
                 paymentimport::Target current;
                 std::optional<paymentimport::ApplyResult> import_result;
-                if (recipient_view && retained) {
-                    recipient_view->formatted_address = BitcoinAddress::formattedAddress(source->payment.address);
-                    paymentimport::PaymentBatch batch{child.target.recipient, 0, 0, source->payment, source->field, child.replace_existing};
+                recipient_view->formatted_address = BitcoinAddress::formattedAddress(source->payment.address);
+                paymentimport::PaymentBatch batch{child.target.recipient, 0, 0, source->payment, source->field, child.replace_existing};
+                {
                     std::lock_guard lock{bridge->mutex};
                     current = observe_locked(*bridge, source.get());
                     current.compatible = current.available && !closed->load() &&
@@ -300,13 +289,10 @@ std::shared_ptr<const paymentimport::TargetCallbacks> SendRecipientsListModel::i
                     if (import_result && import_result->result.outcome == paymentimport::Outcome::Applied && import_result->recipient_view) {
                         bridge->intent_revision = import_result->result.revision;
                     }
-                } else {
-                    std::lock_guard lock{bridge->mutex};
-                    current = observe_locked(*bridge, source.get());
                 }
                 paymentimport::ChildReply reply{paymentimport::Result{child, paymentimport::Outcome::Rejected, 0, current.revision}, current, {}, {}};
                 const auto retain_outcome = qScopeGuard([&] { *outcome = reply; });
-                if (!recipient_view || !retained || !import_result) {
+                if (!import_result) {
                     edit_gate->store(false);
                     notify();
                     return reply;

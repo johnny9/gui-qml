@@ -33,23 +33,19 @@ inline void ApplyInputPolicy(wallet::CCoinControl& control, const InputMode mode
     control.m_avoid_address_reuse = true;
 }
 
-// Deterministic selection state machine for the temporary coin-selection editor. It
-// owns no wallet or GUI objects; the caller supplies the value-retention
-// boundary used by an opening session.
+// Deterministic selection state machine for the temporary coin-selection editor.
 class Session
 {
 public:
     using Selection = std::set<COutPoint>;
     using Snapshot = std::shared_ptr<const Selection>;
-    using Retain = std::function<Snapshot(Selection)>;
     enum class Action { Select, Unselect, Toggle, Replace, Begin, Apply, Cancel, ChooseAutomatic, ChooseManual };
     struct Transition { Snapshot selection; std::uint64_t revision{0}; InputMode mode{InputMode::Automatic}; bool failed{false}; bool changed{false}; };
     struct MarkChange { Snapshot marks; std::uint64_t revision{0}; bool failed{false}; };
 
-    explicit Session(Retain retain) : m_retain{std::move(retain)}
+    Session()
+        : m_empty{std::make_shared<const Selection>()}, m_selection{m_empty}, m_marks{m_empty}
     {
-        m_empty = m_retain({});
-        m_selection = m_marks = m_empty;
     }
 
     bool ready() const { return bool(m_empty); }
@@ -64,7 +60,6 @@ public:
 
     Transition apply(Action intent, std::optional<COutPoint> outpoint = {}, Snapshot replacement = {})
     {
-        if (!ready()) return result(true, false);
         if (intent == Action::Begin) {
             if (!m_baseline) m_baseline = m_selection;
             return result(false, false);
@@ -90,9 +85,7 @@ public:
             const auto mode = intent == Action::ChooseManual ? InputMode::Manual : InputMode::Automatic;
             if (m_mode == mode && (mode == InputMode::Manual || m_selection->empty())) return result(false, false);
             if (mode == InputMode::Automatic && !m_selection->empty()) {
-                auto empty = m_retain({});
-                if (!empty) return result(true, false);
-                m_selection = std::move(empty);
+                m_selection = m_empty;
                 updateMissing();
             }
             m_mode = mode;
@@ -112,26 +105,20 @@ public:
             }
         }
         if (next == *m_selection) return result(false, false);
-        if (auto retained = m_retain(std::move(next))) {
-            m_selection = std::move(retained);
-            ++m_revision;
-            return result(false, true);
-        }
-        return result(true, false);
+        m_selection = std::make_shared<const Selection>(std::move(next));
+        ++m_revision;
+        return result(false, true);
     }
 
     MarkChange toggleMark(std::optional<COutPoint> outpoint = {})
     {
-        if (!ready()) return {m_marks, m_marks_revision, true};
         Selection next = outpoint ? *m_marks : Selection{};
         if (outpoint) {
             if (next.contains(*outpoint)) next.erase(*outpoint);
             else next.insert(*outpoint);
         }
         if (next == *m_marks) return {m_marks, m_marks_revision, false};
-        auto retained = m_retain(std::move(next));
-        if (!retained) return {m_marks, m_marks_revision, true};
-        m_marks = std::move(retained);
+        m_marks = std::make_shared<const Selection>(std::move(next));
         ++m_marks_revision;
         return {m_marks, m_marks_revision, false};
     }
@@ -153,9 +140,7 @@ public:
         Selection next;
         std::set_intersection(m_marks->begin(), m_marks->end(), wallet_list.begin(), wallet_list.end(), std::inserter(next, next.end()));
         if (next == *m_marks) return true;
-        auto retained = m_retain(std::move(next));
-        if (!retained) return false;
-        m_marks = std::move(retained);
+        m_marks = std::make_shared<const Selection>(std::move(next));
         ++m_marks_revision;
         return true;
     }
@@ -166,30 +151,21 @@ public:
             if (!source || successfully_locked.empty()) return source;
             Selection next = *source;
             for (const auto& output : successfully_locked) next.erase(output);
-            return next == *source ? source : m_retain(std::move(next));
+            return next == *source ? source : std::make_shared<const Selection>(std::move(next));
         };
         auto selected = remove_locked(m_selection);
         auto baseline = m_baseline == m_selection ? selected : remove_locked(m_baseline);
-        if (!selected || (m_baseline && !baseline)) return false;
         auto marks = m_marks;
         if (!restore_marks.empty()) {
             Selection next = *m_marks;
             next.insert(restore_marks.begin(), restore_marks.end());
-            if (next != *m_marks) {
-                marks = m_retain(std::move(next));
-                if (!marks) return false;
-            }
+            if (next != *m_marks) marks = std::make_shared<const Selection>(std::move(next));
         }
-        // Reserve every changed value before altering the editor. A later
-        // Cancel restores the committed choice minus known successful locks;
-        // it cannot resurrect an input that this operation already locked.
         if (selected != m_selection) {
             m_selection = std::move(selected); updateMissing(); ++m_revision;
         }
         m_baseline = std::move(baseline);
         if (marks != m_marks) { m_marks = std::move(marks); ++m_marks_revision; }
-        // Success means that the actual results were rechecked, including a
-        // no-op for an input that was never selected or marked here.
         return true;
     }
 
@@ -198,9 +174,7 @@ private:
     Transition replaceSelection(Selection next)
     {
         if (next == *m_selection) return result(false, false);
-        auto retained = m_retain(std::move(next));
-        if (!retained) return result(true, false);
-        m_selection = std::move(retained);
+        m_selection = std::make_shared<const Selection>(std::move(next));
         updateMissing();
         ++m_revision;
         return result(false, true);
@@ -214,7 +188,6 @@ private:
         return changed;
     }
 
-    Retain m_retain;
     Snapshot m_empty, m_selection, m_baseline, m_marks;
     Selection m_wallet_list, m_missing;
     std::uint64_t m_revision{0}, m_marks_revision{0}, m_wallet_list_version{0};

@@ -155,7 +155,6 @@ private:
     struct View;
     struct PendingLock;
     struct LockRunner;
-    struct Disposed;
     void cleanupValues();
     void setReadError(const QString& error);
     void requestInventoryRead();
@@ -182,7 +181,6 @@ private:
     bool m_read_after_locks{false};
     quint64 m_next_lock_id{0};
     std::shared_ptr<LockResult> m_last_lock;
-    std::shared_ptr<Disposed> m_stopped;
     std::vector<std::shared_ptr<const Coin>> m_rows;
     std::unique_ptr<coinselection::Session> m_session;
     std::shared_ptr<const Inventory> m_inventory;

@@ -295,9 +295,6 @@ private Q_SLOTS:
         MockNode node;
         execution::Executor executor{execution::Executor::Config{}};
         const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node));
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
-        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
-        UiServices values{{{}, utility, cleanup_queue}};
         std::atomic<bool> off_gui{true};
         std::atomic<int> mutations{0};
         QSemaphore entered,release; bool heartbeat{false};
@@ -312,11 +309,8 @@ private Q_SLOTS:
             commands.reset();
             const auto drained = std::make_shared<std::atomic_bool>(false);
             core->close();
-            core->whenDrained([utility, drained] {
-                utility->close();
-                utility->whenDrained([drained] { *drained = true; });
-            });
-            const bool disposed = QTest::qWaitFor([&] { return drained->load() && values.pendingDeletions() == 0; }, 5000);
+            core->whenDrained([drained] { *drained = true; });
+            const bool disposed = QTest::qWaitFor([&] { return drained->load(); }, 5000);
             executor.stopAndJoin();
             QVERIFY2(disposed, "Original native work must drain before fixture destruction");
         });
@@ -335,7 +329,7 @@ private Q_SLOTS:
                 return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
             });
         source = std::make_unique<PeerListModel>(node, nullptr, true, guithread::Post{},
-            [] { return NodeClock::now(); }, core, values.offGuiDelete());
+            [] { return NodeClock::now(); }, core);
         source->setCommands(commands.get());
         QTRY_COMPARE(source->rowCount(),1);
         detail = std::make_unique<PeerDetailsModel>(source->data(source->index(0),PeerListModel::StatsRole).value<PeerStatsHandle>(),source.get());

@@ -5,7 +5,6 @@
 #define BITCOIN_QML_MODELS_FLOWDETAILSMODEL_H
 #include <qml/asynctask.h>
 #include <qml/guithread.h>
-#include <qml/offguideleter.h>
 #include <QAbstractListModel>
 #include <QPointer>
 #include <QVariantMap>
@@ -47,8 +46,7 @@ class FlowDetailsModel final : public QObject
 public:
     explicit FlowDetailsModel(QObject* parent = nullptr);
     ~FlowDetailsModel() override;
-    void setServices(guithread::Post publish, execution::AsyncTask::PostWorker submit,
-                     execution::OffGuiDelete hold);
+    void setServices(guithread::Post publish, execution::AsyncTask::PostWorker submit);
     void publishSource(const QVariantMap& flow, const QVariantList& recipients, QObject* context,
                        quint64 revision, std::shared_ptr<const void> anchor = {}, int display_unit = 0);
     void clearSource();
@@ -74,7 +72,6 @@ private:
     void clearRows(bool quiet);
     const std::shared_ptr<std::atomic_bool> m_closed{std::make_shared<std::atomic_bool>(false)};
     guithread::Post m_publish;
-    execution::OffGuiDelete m_hold;
     std::unique_ptr<execution::AsyncTask> m_snapshot_task;
     std::unique_ptr<execution::AsyncTask> m_document_task;
     std::shared_ptr<const FlowDetailSnapshot> m_snapshot;

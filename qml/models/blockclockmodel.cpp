@@ -29,7 +29,7 @@ BlockClockModel::BlockClockModel(std::shared_ptr<BlockClockHistory> history, UiS
                                  bool start_timer, CurrentTimeProvider current_time_provider, QObject* parent)
     : QObject{parent},
       m_post{guithread::ReliablePost(services.callbacks().post)},
-      m_off_gui_delete{services.offGuiDelete()},
+      m_cleanup{services.callbacks().cleanup ? services.callbacks().cleanup : services.callbacks().utility},
       m_current_time_provider{std::move(current_time_provider)}, m_clock_timer{this}
 {
     connect(&services, &UiServices::closed, this, &BlockClockModel::close);
@@ -42,10 +42,12 @@ BlockClockModel::BlockClockModel(std::shared_ptr<BlockClockHistory> history, UiS
     if (auto utility = services.callbacks().utility) {
         m_query_task = std::make_unique<execution::AsyncTask>(std::move(utility), std::function<void()>{}, m_post);
     }
-    m_native = m_query_task ? execution::DeleteOffGui<Native>(m_off_gui_delete, [&] {
-        auto value = std::make_unique<Native>(); value->history = history; return value;
-    }) : nullptr;
-    if (!m_native) m_error = tr("Block history background services are unavailable.");
+    if (m_query_task) {
+        m_native = std::make_shared<Native>();
+        m_native->history = history;
+    } else {
+        m_error = tr("Block history background services are unavailable.");
+    }
     m_clock_timer.setSingleShot(true); m_clock_timer.setTimerType(Qt::PreciseTimer);
     connect(&m_clock_timer, &QTimer::timeout, this, [this] {
         const QPointer<BlockClockModel> observer{this};
@@ -67,7 +69,8 @@ void BlockClockModel::stop()
 void BlockClockModel::close()
 {
     stop();
-    m_snapshot.reset(); m_native.reset();
+    m_snapshot.reset();
+    execution::DropOffGui(m_cleanup, std::move(m_native));
 }
 qint64 BlockClockModel::PeriodStartFor(const QDateTime& current_time)
 {
@@ -110,9 +113,8 @@ void BlockClockModel::refreshHistory()
     const auto state = m_native;
     const auto wake = state->wake;
     const auto post = m_post;
-    const auto off_gui_delete = m_off_gui_delete;
     const bool accepted = m_query_task->replace(
-        [state, wake, observer, post, off_gui_delete, revision, period, interest] {
+        [state, wake, observer, post, revision, period, interest] {
             if (wake->closed.load()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
             try {
                 if (!state->registered) {
@@ -135,26 +137,22 @@ void BlockClockModel::refreshHistory()
                     state->have_snapshot = true;
                 }
                 const auto previous = state->published.load();
-                auto frame = execution::DeleteOffGui<blockclock::State>(off_gui_delete, [&] {
-                    auto value = std::make_unique<blockclock::State>();
-                    const auto count = std::count_if(state->timestamps.cbegin(), state->timestamps.cend(),
-                        [period](auto timestamp) { return timestamp >= period && timestamp < period + PERIOD_SECONDS; });
-                    const auto bytes = size_t(count) * sizeof(qreal);
-                    if (bytes > 8 * 1024 * 1024) throw std::length_error("Block history display is too large");
-                    value->fractions.reserve(count);
-                    value->period = period; value->revision = revision; value->interest = interest;
-                    value->history_generation = state->captured_generation;
-                    value->serial = ++state->next_serial; value->previous_serial = previous ? previous->serial : 0;
-                    for (auto timestamp : state->timestamps) {
-                        if (timestamp >= period && timestamp < period + PERIOD_SECONDS) {
-                            value->fractions.append(qreal(timestamp - period) / PERIOD_SECONDS);
-                        }
+                auto frame = std::make_shared<blockclock::State>();
+                const auto count = std::count_if(state->timestamps.cbegin(), state->timestamps.cend(),
+                    [period](auto timestamp) { return timestamp >= period && timestamp < period + PERIOD_SECONDS; });
+                const auto bytes = size_t(count) * sizeof(qreal);
+                if (bytes > 8 * 1024 * 1024) throw std::length_error("Block history display is too large");
+                frame->fractions.reserve(count);
+                frame->period = period; frame->revision = revision; frame->interest = interest;
+                frame->history_generation = state->captured_generation;
+                frame->serial = ++state->next_serial; frame->previous_serial = previous ? previous->serial : 0;
+                for (auto timestamp : state->timestamps) {
+                    if (timestamp >= period && timestamp < period + PERIOD_SECONDS) {
+                        frame->fractions.append(qreal(timestamp - period) / PERIOD_SECONDS);
                     }
-                    std::sort(value->fractions.begin(), value->fractions.end());
-                    value->changed = previous ? previous->fractions != value->fractions : !value->fractions.empty();
-                    return value;
-                });
-                if (!frame) throw std::runtime_error("Block history snapshot retention unavailable");
+                }
+                std::sort(frame->fractions.begin(), frame->fractions.end());
+                frame->changed = previous ? previous->fractions != frame->fractions : !frame->fractions.empty();
                 return blockclock::Snapshot{std::move(frame)};
             } catch (...) {
                 auto failed = std::make_shared<blockclock::State>();

@@ -327,9 +327,6 @@ private Q_SLOTS:
         auto client = opening->start(native).borrower;
         QTRY_VERIFY(state->metadata.load() > 0);
         auto reader = std::make_shared<Reader>(opening, [state] { ++state->notices; });
-        auto disposal = walletopening::DeleteOffGui<std::shared_ptr<Reader>>(opening, [&] {
-            return std::make_unique<std::shared_ptr<Reader>>(reader);
-        }); QVERIFY(disposal);
         QVERIFY(reader->onSnapshot([state](auto) { state->outcome = QThread::currentThread(); }));
         const std::weak_ptr<Reader> weak = reader;
         ReceivedPaymentsModel::Callbacks ports;
@@ -351,7 +348,7 @@ private Q_SLOTS:
         bool heartbeat{false}; QMetaObject::invokeMethod(qApp, [&] { heartbeat = true; }, Qt::QueuedConnection);
         QTRY_VERIFY(heartbeat); QVERIFY(!request.fresh()); QCOMPARE(request.receivedAmountSatoshi(), qint64{1000});
         model.close(); reader->close(); opening->stop(false, [stopped] { *stopped = true; }); client.reset(); native.reset();
-        reader.reset(); disposal.reset();
+        reader.reset();
         QVERIFY(!stopped->load());
         state->release.release();
         QTRY_VERIFY(stopped->load());
@@ -362,15 +359,11 @@ private Q_SLOTS:
     {
         Fixture f;
         auto ports = f.projectionPorts();
-        auto source = walletopening::DeleteOffGui<Snapshot>(f.opening, [&] {
-            auto value = std::make_unique<Snapshot>();
-            value->opening = f.opening->identity();
-            value->addresses = ADDRESSES;
-            for (int index{0}; index < 10'000; ++index) value->totals.emplace(QString::number(index), index);
-            value->totals.emplace(ADDRESS, 546);
-            return value;
-        });
-        QVERIFY(source);
+        auto source = std::make_shared<Snapshot>();
+        source->opening = f.opening->identity();
+        source->addresses = ADDRESSES;
+        for (int index{0}; index < 10'000; ++index) source->totals.emplace(QString::number(index), index);
+        source->totals.emplace(ADDRESS, 546);
         std::optional<Update> pending{Update{source, {}, Status::Ready, false, false, 0}};
         const std::weak_ptr<const Snapshot> original = source; source.reset();
         ports.take = [&] { return std::exchange(pending, {}); };
@@ -384,9 +377,7 @@ private Q_SLOTS:
         QCOMPARE(f.wallet->reads, 0); QCOMPARE(f.wallet->scans, 0);
         QVERIFY(!original.expired()); QVERIFY(f.commands.turnsIdle());
         model.close();
-        QVERIFY(original.expired()); QVERIFY(!f.commands.turnsIdle());
-        QVERIFY(f.commands.step(WorkerKind::Control));
-        while (f.commands.step(WorkerKind::Control)) {}
+        QVERIFY(original.expired());
         QVERIFY(f.commands.turnsIdle());
         QCOMPARE(f.wallet->reads, 0); QCOMPARE(f.wallet->scans, 0);
     }
@@ -425,11 +416,8 @@ private Q_SLOTS:
             explicit TrackedSnapshot(bool* flag) : deleted(flag) {}
             ~TrackedSnapshot() { *deleted = true; }
         };
-        auto tracked = walletopening::DeleteOffGui<TrackedSnapshot>(f.opening, [&] {
-            return std::make_unique<TrackedSnapshot>(&deleted);
-        });
-        QVERIFY(tracked);
-        tracked.reset();
+        auto tracked = std::make_shared<TrackedSnapshot>(&deleted);
+        execution::DropOffGui(f.opening->cleanupQueue(), std::move(tracked));
         QVERIFY(!deleted);
         while (f.commands.step(WorkerKind::Control)) {}
         QVERIFY(deleted);
@@ -955,7 +943,6 @@ private Q_SLOTS:
         QCOMPARE(result->snapshot->totals.at(ADDRESS), CAmount{COUNT - 1});
         QVERIFY(result->snapshot->observed.contains(ADDRESS));
         QCOMPARE(f.wallet->read_ids.size(), size_t{COUNT});
-        QVERIFY(f.cleanup_queue.hasWork(WorkerKind::Control));
         f.cleanup_queue.drain();
         QVERIFY(f.cleanup_queue.turnsIdle());
         f.reader->poll();
@@ -983,67 +970,6 @@ private Q_SLOTS:
         QVERIFY(!f.reader->settled());
         const auto pending = f.reader->take();
         QVERIFY(!pending || pending->status != Status::Ready);
-    }
-    void heldCleanupBoundsReceiptInventoriesAndRetryRecovers()
-    {
-        Fixture f{true};
-        constexpr int COUNT{1025};
-        for (int i{0}; i < COUNT; ++i) f.add(i, 1);
-        f.reader->reload(ADDRESSES);
-        const auto initial = f.settle();
-        QVERIFY(initial && initial->status == Status::Ready);
-        const auto original_opening = initial->snapshot->opening;
-        const auto run_without_cleanup = [&] {
-            while (true) {
-                while (f.commands.step(WorkerKind::Control)) {}
-                const auto before = f.wallet->read_ids.size();
-                if (!f.commands.step(WorkerKind::Pool)) break;
-                if (f.wallet->read_ids.size() - before > size_t{128}) return false;
-            }
-            return true;
-        };
-        for (int poll{0}; poll < 2; ++poll) {
-            f.wallet->read_ids.clear();
-            f.reader->poll();
-            QVERIFY(run_without_cleanup());
-            QVERIFY(f.reader->settled());
-            QVERIFY(!f.reader->take().has_value());
-            QCOMPARE(f.wallet->read_ids.size(), size_t{COUNT});
-            const std::set<Txid> ids{f.wallet->read_ids.begin(), f.wallet->read_ids.end()};
-            QCOMPARE(ids.size(), size_t{COUNT});
-        }
-        QVERIFY(f.cleanup_queue.hasWork(WorkerKind::Control));
-        f.wallet->read_ids.clear();
-        f.reader->poll();
-        QVERIFY(run_without_cleanup());
-        const auto rejected = f.reader->take();
-        QVERIFY(rejected && rejected->status == Status::Rejected);
-        QVERIFY(!f.reader->settled());
-        QVERIFY(f.wallet->read_ids.empty());
-        QCOMPARE(f.wallet->scans, 1);
-        // Only actual queued Native payload retirement returns inventory.
-        f.cleanup_queue.drain();
-        f.reader->retry();
-        f.commands.drain();
-        QVERIFY(f.wallet->read_ids.empty());
-        f.now += std::chrono::seconds{1};
-        f.reader->retry();
-        QVERIFY(run_without_cleanup());
-        const auto recovered = f.reader->take();
-        QVERIFY(recovered && recovered->status == Status::Ready);
-        QCOMPARE(recovered->snapshot->opening, original_opening);
-        QCOMPARE(recovered->snapshot->totals.at(ADDRESS), CAmount{COUNT});
-        QCOMPARE(recovered->snapshot->observed, initial->snapshot->observed);
-        QCOMPARE(f.wallet->scans, 2);
-        QCOMPARE(f.wallet->read_ids.size(), size_t{COUNT});
-        const std::set<Txid> ids{f.wallet->read_ids.begin(), f.wallet->read_ids.end()};
-        QCOMPARE(ids.size(), size_t{COUNT});
-        f.reader->close();
-        f.opening->stop(false, {});
-        f.client.reset();
-        f.drain();
-        QVERIFY(f.commands.turnsIdle());
-        QVERIFY(f.cleanup_queue.turnsIdle());
     }
     void rejectedLargePollRetriesOriginalOpeningWithoutLosingPayments()
     {

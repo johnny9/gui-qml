@@ -82,7 +82,6 @@ struct NodeModel::Notifications : std::enable_shared_from_this<Notifications> {
     NodeModel* receiver{nullptr};
     std::shared_ptr<std::atomic_bool> diagnostic_loss;
     std::shared_ptr<startupdiagnostics::TextLimit> text_limit;
-    execution::OffGuiDelete cleanup_diagnostic;
     std::function<void(std::function<void()>)> post;
     bool delivery_pending{false};
     bool ready{false}, runtime_enabled{false};
@@ -97,7 +96,7 @@ struct NodeModel::Notifications : std::enable_shared_from_this<Notifications> {
         if(gui&&question)return false;
         bool runtime;
         {std::lock_guard lock{mutex};if(!receiver)return false;runtime=runtime_enabled;}
-        auto details=startupdiagnostics::RetainText(text_limit,message,cleanup_diagnostic);
+        auto details=startupdiagnostics::RetainText(text_limit,message);
         QString summary=message.left(16'384);
         if(message.size()>16'384)summary+=QStringLiteral(" ")+QObject::tr("[additional message text omitted]");
         if(!details){if(diagnostic_loss)*diagnostic_loss=true;summary+=QStringLiteral(" ")+QObject::tr("[full message not available: too many messages]");}
@@ -208,8 +207,6 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     const QPointer<NodeModel> observer{this};
     if (!m_services.post) m_services.post = guithread::QueuedPost();
     const auto post = m_services.post;
-    m_notifications->cleanup_diagnostic = m_services.diagnostics->offGuiDelete();
-    if (!m_services.network_cleanup) m_services.network_cleanup = m_services.diagnostics->offGuiDelete();
     auto& executor = *m_services.status_executor;
     m_watchers = std::make_shared<StatusQueues>(executor, m_services.node_queue);
     const auto reliable_post = guithread::ReliablePost(post);
@@ -234,7 +231,6 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     connect(m_startup_diagnostics, &StartupDiagnosticsModel::finished, this, &NodeModel::finishStartupDiagnostics);
     runtimeprompt::Service::Queues prompt_queues{
         std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)),
-        m_notifications->cleanup_diagnostic,
     };
     m_prompt_service = std::make_shared<runtimeprompt::Service>(std::move(prompt_queues),
         [observer, post] { post([observer] { if (observer) observer->publishRuntimePrompt(); }); },
@@ -251,7 +247,6 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     network_callbacks.queues = {
         std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node)),
         std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)),
-        m_services.network_cleanup,
     };
     network_callbacks.observe=[node=&m_node,state=m_notifications]{
         uint64_t generation;
@@ -1241,7 +1236,7 @@ bool NodeModel::showRuntimeDialogOnGuiThread(const QString& message,unsigned int
         if(style&CClientUIInterface::ICON_WARNING){recordStartupWarningMessage(message);return false;}
         if(!(style&CClientUIInterface::MODAL)){if(style&CClientUIInterface::ICON_ERROR)recordStartupErrorMessage(message);return false;}
     }
-    auto details=startupdiagnostics::RetainText(m_dialog_text_limit,message,m_notifications->cleanup_diagnostic);
+    auto details=startupdiagnostics::RetainText(m_dialog_text_limit,message);
     QString summary=message.left(16'384);
     if(!details){if(m_services.diagnostic_loss)*m_services.diagnostic_loss=true;summary+=QStringLiteral(" ")+tr("[full message not available: too many messages]");}
     const bool complete=bool(details);
@@ -1331,7 +1326,7 @@ void NodeModel::answerRuntimeDialog(unsigned int button)
 #ifdef ENABLE_TEST_AUTOMATION
 void NodeModel::showRuntimeDialogForTest(const QString& message,unsigned int style,bool question)
 {
-    auto details=startupdiagnostics::RetainText(m_dialog_text_limit,message,m_notifications->cleanup_diagnostic);
+    auto details=startupdiagnostics::RetainText(m_dialog_text_limit,message);
     const auto request=std::make_shared<const runtimeprompt::Request>(runtimeprompt::Origin::Runtime,style,question,message.left(16384),std::move(details));
     std::shared_ptr<runtimeprompt::Continuation> unused;m_prompt_service->enqueue(request,false,unused);
 }

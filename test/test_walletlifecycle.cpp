@@ -514,14 +514,8 @@ private Q_SLOTS:
         QFETCH(bool, failure);
         Fixture f; QVERIFY(f.owner->start()); f.drain();
         QVERIFY(f.owner->setNotificationContext("previous-command", true, 8));
-        // Replacing the previous context queues its destruction on Utility.
-        // Retire at that handoff and verify a later capture cannot reopen it.
-        f.before_utility = [&] {
-            if (failure) f.owner->rejectNotificationContext();
-            else f.owner->dispose();
-        };
-        QVERIFY(f.owner->setNotificationContext("original-command", true, 9));
-        QVERIFY(f.step(WorkerKind::Control));
+        if (failure) f.owner->rejectNotificationContext();
+        else f.owner->dispose();
         QVERIFY(!f.owner->setNotificationContext("late-command", true, 10));
         f.drain();
         QCOMPARE(f.count(UpdateKind::Closed), 1); QCOMPARE(f.count(UpdateKind::Changed), 0);
@@ -1338,10 +1332,8 @@ private Q_SLOTS:
         f.executor.stopAndJoin();
         f.owner->dispose();
         pending.reset();
-        QVERIFY(f.probe->destroyed.empty());
         f.drain();
         QCOMPARE(f.probe->destroyed.size(), size_t{1});
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{WorkerKind::Control});
         QCOMPARE(f.probe->destroyed_before_disconnect, std::vector<size_t>{1});
         QCOMPARE(f.count(UpdateKind::Closed), 1);
     }

@@ -129,76 +129,31 @@ struct DebugLogModel::DrainState {
     std::function<void()> notify;
 };
 struct DebugLogModel::SharedState {
-    struct Queues {
-        explicit Queues(execution::Executor& executor)
-            : reads(executor.makeQueue(execution::WorkerKind::Pool)),
-              outcomes(executor.makeQueue(execution::WorkerKind::Control)) {}
-        execution::WorkerQueue reads, outcomes;
-    };
-    explicit SharedState(std::shared_ptr<DrainState> value, std::shared_ptr<Queues> worker_queues)
-        : drain(std::move(value)), queues(std::move(worker_queues)) {}
-    ~SharedState() {
-        // Final cleanup owns the remaining payloads, including values
-        // whose eager cleanup was refused.
-        releaseClosed(); update.reset();
-        drain->disposed = true;
-        try { drain->notify(); } catch (...) {}
-        queues->reads.close();
-        queues->outcomes.close();
-    }
+    explicit SharedState(std::shared_ptr<DrainState> value, std::shared_ptr<execution::WorkerQueue> reads_queue)
+        : drain(std::move(value)), reads(std::move(reads_queue)) {}
     std::shared_ptr<DrainState> drain;
-    const std::shared_ptr<Queues> queues;
+    const std::shared_ptr<execution::WorkerQueue> reads;
     std::mutex mutex;
     std::shared_ptr<Update> update;
-    std::vector<std::shared_ptr<const void>> disposed;
-    bool cleanup_posted{false}, cleanup_failed_flag{false};
-    void releaseClosed() {
-        std::vector<std::shared_ptr<const void>> values;
-        { std::lock_guard lock{mutex}; values.swap(disposed); }
-        values.clear();
-        { std::lock_guard lock{mutex}; cleanup_failed_flag = false; }
-    }
     bool closed{false};
     std::atomic_bool cancelled{false};
-    std::atomic_size_t pending{0};
     std::function<void()> notify;
-    struct Pending {
-        std::shared_ptr<SharedState> owner;
-        explicit Pending(std::shared_ptr<SharedState> value) : owner(std::move(value)) { ++owner->pending; }
-        ~Pending() { --owner->pending; try { owner->notify(); } catch (...) {} }
-    };
-    struct CleanupState {
-        std::shared_ptr<SharedState> owner;
-        explicit CleanupState(std::shared_ptr<SharedState> value) : owner(std::move(value)) {}
-        ~CleanupState() {
-            { std::lock_guard lock{owner->mutex}; owner->cleanup_posted = false; }
-            try { owner->notify(); } catch (...) {}
-        }
-    };
 };
 
 DebugLogModel::DebugLogModel(const fs::path& path, bool log_to_file, execution::Executor& executor,
                              guithread::Post post, QObject* parent)
     : QAbstractListModel(parent), m_log_path(path), m_log_to_file(log_to_file),
+      m_state(std::make_shared<State>()),
       m_open_local_file_fn([](const QString& value) { return QDesktopServices::openUrl(QUrl::fromLocalFile(value)); }),
       m_drain_state(std::make_shared<DrainState>())
 {
-    auto queues = std::make_shared<SharedState::Queues>(executor);
-    auto outcomes = std::shared_ptr<execution::WorkerQueue>{queues, &queues->outcomes};
-    auto deleter = std::make_shared<execution::OffGuiDeleter>(std::move(outcomes));
-    m_shared = execution::DeleteOffGui<SharedState>(
-        deleter->reserve(),
-        [&] { return std::make_unique<SharedState>(m_drain_state, queues); });
-    if (m_shared) m_state = std::make_shared<State>();
+    auto reads = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
+    m_shared = std::make_shared<SharedState>(m_drain_state, std::move(reads));
     const QPointer<DebugLogModel> observer{this};
     m_drain_state->notify = [observer, post = guithread::ReliablePost(std::move(post))] {
         post([observer] { if (observer) observer->receiveUpdate(); });
     };
-    if (m_shared) m_shared->notify = m_drain_state->notify;
-    else {
-        m_stopping = true; m_drain_state->disposed = true;
-        m_open_error = tr("Debug log cleanup is unavailable.");
-    }
+    m_shared->notify = m_drain_state->notify;
     m_debounce.setSingleShot(true); m_debounce.setInterval(500);
     connect(&m_debounce, &QTimer::timeout, this, [this] { refresh(); });
     connectFileWatcher();
@@ -210,7 +165,6 @@ DebugLogModel::DebugLogModel(const fs::path& path, bool log_to_file, execution::
 
 DebugLogModel::~DebugLogModel()
 {
-    // Owned packets and the pre-reserved cleanup anchor survive observer loss.
     m_destroying = true;
     stop();
     m_changing_rows = false;
@@ -354,17 +308,12 @@ void DebugLogModel::setWarningsAndErrorsOnly(bool warnings_and_errors_only)
 void DebugLogModel::refresh(bool full_load)
 {
     if (!m_active || m_stopping || !m_log_to_file) return;
-    const QPointer<DebugLogModel> observer{this};
-    const auto shared_state = m_shared;
-    const auto generation = m_work_generation;
-    cleanupValue(shared_state, {}, true); // Explicit interest retries a retained rejected cleanup.
-    if (!observer || m_stopping || m_shared != shared_state || m_work_generation != generation) return;
     requestUpdate(true, full_load, false);
 }
 
 void DebugLogModel::requestUpdate(bool read_file, bool full_load, bool force_reset)
 {
-    if (m_stopping) return;
+    if (m_stopping || !m_shared) return;
     if (m_read_in_flight) {
         m_refresh_pending |= read_file;
         m_pending_full_load |= full_load;
@@ -373,29 +322,8 @@ void DebugLogModel::requestUpdate(bool read_file, bool full_load, bool force_res
         return;
     }
     force_reset |= std::exchange(m_force_reset_pending, false);
-    bool backpressure{false}, cleanup_failed{false}, cleanup_pending{false};
-    {
-        std::lock_guard lock{m_shared->mutex};
-        backpressure = m_shared->disposed.size() >= 8;
-        cleanup_failed = m_shared->cleanup_failed_flag;
-        cleanup_pending = m_shared->cleanup_posted;
-    }
-    if (backpressure) {
-        m_waiting_cleanup = !cleanup_failed || cleanup_pending;
-        m_refresh_pending |= read_file; m_pending_full_load |= full_load;
-        m_update_pending = true; m_force_reset_pending |= force_reset;
-        const QPointer<DebugLogModel> observer{this};
-        const auto generation = m_work_generation;
-        const bool changed = cleanup_failed && m_cleanup_error.isEmpty();
-        if (changed) m_cleanup_error = tr("The previous log output could not be cleared. Refresh to try again.");
-        Q_EMIT busyChanged();
-        if (!observer || m_stopping || m_work_generation != generation) return;
-        if (changed) Q_EMIT openErrorChanged();
-        return;
-    }
     const auto shared_state = m_shared;
-    auto state = m_state;
-    const auto close_state = qScopeGuard([&] { cleanupValue(shared_state, std::move(state)); });
+    const auto state = m_state;
     const auto path = m_log_path;
     const auto limit = m_load_limit;
     const auto filter = m_filter.left(256);
@@ -409,8 +337,7 @@ void DebugLogModel::requestUpdate(bool read_file, bool full_load, bool force_res
     m_read_in_flight = true;
     Q_EMIT busyChanged();
     if (!owns()) return;
-    const auto pending = std::make_shared<SharedState::Pending>(shared_state);
-    const auto read_log = [state, shared_state, pending, path, limit, filter, warnings, generation, activation, read_file, full_load, force_reset] {
+    const auto read_log = [state, shared_state, path, limit, filter, warnings, generation, activation, read_file, full_load, force_reset] {
         ReadResult read;
         if (read_file) read = ReadAndFilter(path, limit, full_load, state->file_size,
             state->partial, state->oversized, state->anchor, state->file_identity, shared_state->cancelled);
@@ -421,11 +348,11 @@ void DebugLogModel::requestUpdate(bool read_file, bool full_load, bool force_res
         update->activation_generation = activation;
         return update;
     };
-    const auto completed = [shared_state, pending](std::shared_ptr<Update> update) {
+    const auto completed = [shared_state](std::shared_ptr<Update> update) {
         { std::lock_guard lock{shared_state->mutex}; if (!shared_state->closed) shared_state->update = std::move(update); }
         shared_state->notify();
     };
-    const auto on_failure = [shared_state, state, pending, generation, activation, read_file](std::exception_ptr) {
+    const auto on_failure = [shared_state, state, generation, activation, read_file](std::exception_ptr) {
         auto failed = std::make_shared<Update>();
         failed->display = std::make_shared<const QList<LogLine>>(state->display);
         failed->generation = generation; failed->activation_generation = activation;
@@ -433,8 +360,7 @@ void DebugLogModel::requestUpdate(bool read_file, bool full_load, bool force_res
         { std::lock_guard lock{shared_state->mutex}; if (!shared_state->closed) shared_state->update = std::move(failed); }
         shared_state->notify();
     };
-    const auto queues = shared_state->queues;
-    const bool submitted = queues->reads.post([read_log, completed, on_failure]() mutable {
+    const bool submitted = shared_state->reads->post([read_log, completed, on_failure]() mutable {
         try {
             auto update = read_log();
             completed(std::move(update));
@@ -505,36 +431,11 @@ void DebugLogModel::clearOpenError()
     Q_EMIT openErrorChanged();
 }
 
-void DebugLogModel::cleanupValue(const std::shared_ptr<SharedState>& anchor,
-                                std::shared_ptr<const void> value, bool retry)
-{
-    {
-        std::lock_guard lock{anchor->mutex};
-        const auto found = std::find_if(anchor->disposed.begin(), anchor->disposed.end(),
-            [&](const auto& held) {
-                return held.get() == value.get() && !held.owner_before(value) && !value.owner_before(held);
-            });
-        if (value) {
-            if (found == anchor->disposed.end()) anchor->disposed.push_back(std::move(value));
-            else *found = std::move(value); // Empty the GUI owner while the identical Native owner is protected.
-        }
-        if (anchor->disposed.empty() || anchor->cleanup_posted || (anchor->cleanup_failed_flag && !retry)) return;
-        anchor->cleanup_posted = true;
-    }
-    const auto cleanup = std::make_shared<SharedState::CleanupState>(anchor);
-    try {
-        if (anchor->queues->outcomes.post([anchor, cleanup] { anchor->releaseClosed(); })) return;
-    } catch (...) {}
-    std::lock_guard lock{anchor->mutex};
-    anchor->cleanup_failed_flag = !anchor->disposed.empty();
-}
-
 void DebugLogModel::stop()
 {
     if (std::exchange(m_shutdown_started, true)) return;
     m_stopping = true; ++m_work_generation; ++m_interest_revision;
     m_debounce.stop();
-    m_snapshot.reset();
     if (m_shared) {
         m_shared->cancelled = true;
         std::lock_guard lock{m_shared->mutex};
@@ -548,17 +449,28 @@ void DebugLogModel::stop()
 void DebugLogModel::finishStop()
 {
     if (!m_shutdown_started || m_changing_rows) return;
-    const auto shared_state = m_shared;
-    if (shared_state) {
-        auto display = std::make_shared<const std::deque<LogLine>>(std::exchange(m_display_lines, {}));
+    if (auto shared_state = std::exchange(m_shared, {})) {
+        std::shared_ptr<Update> shared_update;
         {
             std::lock_guard lock{shared_state->mutex};
-            if (shared_state->update) shared_state->disposed.push_back(std::exchange(shared_state->update, {}));
-            if (m_update) shared_state->disposed.push_back(std::exchange(m_update, {}));
-            shared_state->disposed.push_back(std::move(display));
-            if (m_state) shared_state->disposed.push_back(std::exchange(m_state, {}));
+            shared_update = std::exchange(shared_state->update, {});
         }
-        m_shared.reset();
+        auto reads = shared_state->reads;
+        reads->close();
+        reads->whenDrained([drain = m_drain_state,
+                            old_display = std::exchange(m_display_lines, {}),
+                            old_update = std::exchange(m_update, {}),
+                            old_state = std::exchange(m_state, {}),
+                            old_snapshot = std::exchange(m_snapshot, {}),
+                            shared_update = std::move(shared_update)]() mutable {
+            old_display.clear();
+            old_update.reset();
+            old_state.reset();
+            old_snapshot.reset();
+            shared_update.reset();
+            drain->disposed = true;
+            try { drain->notify(); } catch (...) {}
+        });
     }
     finishDrain();
 }
@@ -986,49 +898,19 @@ void DebugLogModel::receiveUpdate()
 {
     if (m_stopping) { m_read_in_flight = false; finishDrain(); return; }
     const auto shared_state = m_shared;
+    if (!shared_state) return;
     const QPointer<DebugLogModel> observer{this};
     const auto generation = m_work_generation;
     const auto owns = [observer, shared_state, generation] {
         return observer && !observer->m_stopping && observer->m_shared == shared_state && observer->m_work_generation == generation;
     };
     std::shared_ptr<Update> update;
-    bool released{false}, failed{false}, cleanup_pending{false}, retry_cleanup{false};
     {
         std::lock_guard lock{shared_state->mutex};
         update = std::exchange(shared_state->update, {});
-        released = shared_state->disposed.size() < 8;
-        failed = shared_state->cleanup_failed_flag;
-        cleanup_pending = shared_state->cleanup_posted;
-        retry_cleanup = !shared_state->disposed.empty() && !cleanup_pending && !failed;
     }
-    const auto cleanup_snapshot = qScopeGuard([&] { if (update) cleanupValue(shared_state, std::move(update)); });
-    if (failed) {
-        const bool changed = m_cleanup_error.isEmpty();
-        if (changed) m_cleanup_error = tr("The previous log output could not be cleared. Refresh to try again.");
-        if (m_waiting_cleanup && !cleanup_pending) {
-            m_waiting_cleanup = false;
-            Q_EMIT busyChanged();
-            if (!owns()) return;
-        }
-        if (changed) { Q_EMIT openErrorChanged(); if (!owns()) return; }
-    } else if (released && !m_cleanup_error.isEmpty()) {
-        m_cleanup_error.clear(); Q_EMIT openErrorChanged();
-        if (!owns()) return;
-    }
-    if (retry_cleanup) {
-        cleanupValue(shared_state, {});
-        if (!owns()) return;
-    }
-    if (!update) {
-        if (m_waiting_cleanup && released && !failed) {
-            m_waiting_cleanup = false;
-            const bool read = std::exchange(m_refresh_pending, false);
-            const bool full = std::exchange(m_pending_full_load, false);
-            m_update_pending = false;
-            requestUpdate(read && m_active, full, std::exchange(m_force_reset_pending, false));
-        }
-        return;
-    }
+    if (!update) return;
+    const auto drop_update = qScopeGuard([&] { execution::DropOffGui(shared_state->reads, std::move(update)); });
     if (update->did_read && update->activation_generation != m_activation_generation) {
         // Accepted reads still finish and close. A different activation owns
         // its own visible read; unrelated commands are never cancelled.
@@ -1066,8 +948,10 @@ void DebugLogModel::receiveUpdate()
         m_changing_rows = true;
         beginResetModel();
         if (!observer) return;
-        m_snapshot.reset();
-        cleanupValue(shared_state, std::make_shared<const std::deque<LogLine>>(std::exchange(m_display_lines, {})));
+        auto old_snapshot = std::exchange(m_snapshot, {});
+        auto old_display = std::exchange(m_display_lines, {});
+        execution::DropOffGui(shared_state->reads, std::move(old_snapshot));
+        execution::DropOffGui(shared_state->reads, std::move(old_display));
         if (!observer) return;
         endResetModel();
         if (!observer) return;
@@ -1084,7 +968,7 @@ void DebugLogModel::applyUpdate()
     if (m_stopping || m_changing_rows || !m_update) return;
     const auto shared_state = m_shared;
     auto frame = m_update;
-    const auto cleanup_snapshot = qScopeGuard([&] { cleanupValue(shared_state, std::move(frame)); });
+    const auto drop_frame = qScopeGuard([&] { execution::DropOffGui(shared_state->reads, std::move(frame)); });
     const QPointer<DebugLogModel> observer{this};
     const auto generation = m_work_generation;
     const auto owns = [&] {
@@ -1143,9 +1027,11 @@ void DebugLogModel::applyUpdate()
         if (m_stopping) { finishStop(); return; }
         if (!owns()) return;
     }
-    m_snapshot = update.display;
+    auto old_snapshot = std::exchange(m_snapshot, update.display);
     const int newly_completed = update.newly_completed;
-    cleanupValue(shared_state, std::exchange(m_update, {}));
+    auto old_update = std::exchange(m_update, {});
+    execution::DropOffGui(shared_state->reads, std::move(old_snapshot));
+    execution::DropOffGui(shared_state->reads, std::move(old_update));
     if (!observer || m_stopping || m_work_generation != generation) return;
     m_read_in_flight = false;
     Q_EMIT busyChanged();

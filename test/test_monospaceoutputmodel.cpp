@@ -79,8 +79,8 @@ public:
 struct Callbacks {
     ManualExecutor env;
     ManualExecutor cleanup_env;
-    std::shared_ptr<execution::WorkerQueue> utility{std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::WorkerKind::Control))};
-    std::shared_ptr<execution::WorkerQueue> cleanup{std::make_shared<execution::WorkerQueue>(cleanup_env.executor().makeQueue(execution::WorkerKind::Control))};
+    std::shared_ptr<execution::WorkerQueue> utility{std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::WorkerKind::Pool))};
+    std::shared_ptr<execution::WorkerQueue> cleanup{std::make_shared<execution::WorkerQueue>(cleanup_env.executor().makeQueue(execution::WorkerKind::Pool))};
     std::unique_ptr<UiServices> ui_services;
     UiServices* services() {
         if (!ui_services) ui_services = std::make_unique<UiServices>(ports());
@@ -107,7 +107,7 @@ private Q_SLOTS:
     {
         execution::Executor executor{execution::Executor::Config{}};
         const auto trace = std::make_shared<AffinityTrace>();
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
         execution::Executor cleanup_executor{[&executor, trace](execution::WorkerKind q, std::function<void()> task) {
             auto proxy = std::make_shared<execution::WorkerQueue>(executor.makeQueue(q));
             return proxy->post([trace, proxy, task = std::move(task)] {
@@ -116,7 +116,7 @@ private Q_SLOTS:
                 ++trace->cleanup_effects;
             });
         }};
-        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(cleanup_executor.makeQueue(execution::WorkerKind::Control));
+        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(cleanup_executor.makeQueue(execution::WorkerKind::Pool));
         AffinitySource source{trace};
         UiServices services{{
             [this, trace](auto callback) {
@@ -133,12 +133,13 @@ private Q_SLOTS:
             release.release();
             model.close();
             services.close();
-            const auto drained = std::make_shared<std::atomic_bool>(false);
-            utility->whenDrained([drained] { *drained = true; });
-            const bool disposed = QTest::qWaitFor([&] { return drained->load() && services.pendingDeletions() == 0; }, 10'000);
+            bool disposed{false};
+            QObject guard;
+            services.whenClosed(&guard, [&] { disposed = true; });
+            const bool done = QTest::qWaitFor([&] { return disposed; }, 10'000);
             cleanup_executor.stopAndJoin();
             executor.stopAndJoin();
-            QVERIFY(disposed);
+            QVERIFY(done);
         });
         QVERIFY(utility->post([&] {
             worker_thread = QThread::currentThread();
@@ -164,8 +165,7 @@ private Q_SLOTS:
         QCOMPARE(presentation_off_gui.load(), 0);
         QCOMPARE(model.data(model.index(129, 0), MonospaceOutputModel::PlainContentRole).toString(), QStringLiteral("worker needle 129"));
         model.close();
-        QTRY_COMPARE_WITH_TIMEOUT(services.pendingDeletions(), size_t{0}, 10000);
-        QVERIFY(trace->cleanup_effects.load() > 0);
+        QTRY_VERIFY_WITH_TIMEOUT(trace->cleanup_effects.load() > 0, 10000);
         QCOMPARE(trace->cleanup_on_gui.load(), 0);
     }
 
@@ -334,7 +334,7 @@ private Q_SLOTS:
         QCoreApplication::processEvents();
         QVERIFY(model.busy()); QCOMPARE(model.rowCount(), 0);
         std::function<void()> held_publication;
-        if (stage >= 1) { QVERIFY(ports.env.step(execution::WorkerKind::Control)); QCOMPARE(model.rowCount(), 0); }
+        if (stage >= 1) { QVERIFY(ports.env.step(execution::WorkerKind::Pool)); QCOMPARE(model.rowCount(), 0); }
         if (stage == 1) { held_publication = ports.env.takePublicationBack(); QVERIFY(held_publication); }
         if (stage == 2) QVERIFY(!ports.env.publicationsIdle());
         if (stage >= 3) { ports.env.publishAll(); QCOMPARE(model.rowCount(), 1); }
@@ -424,7 +424,7 @@ private Q_SLOTS:
         ports.settle();
         QCOMPARE(model.rowCount(), 0); QCOMPARE(model.searchResultCount(), 0); QCOMPARE(copied.size(), 0);
         QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("before inactive result"));
-        QCOMPARE(ports.services()->pendingDeletions(), size_t{0});
+        QVERIFY(ports.cleanup_env.quiescent());
         QVERIFY(ports.env.turnsIdle() && ports.env.publicationsIdle());
     }
 
@@ -438,9 +438,9 @@ private Q_SLOTS:
         QCoreApplication::processEvents(); ports.settle(); QCOMPARE(model.rowCount(), 1);
         model.setActive(false); model.setActive(true);
         QCOMPARE(model.rowCount(), 0);
-        QVERIFY(ports.services()->pendingDeletions() > 0);
+        QVERIFY(!ports.cleanup_env.quiescent());
         ports.releaseAll();
-        QCOMPARE(ports.services()->pendingDeletions(), size_t{0});
+        QVERIFY(ports.cleanup_env.quiescent());
         QCoreApplication::processEvents(); ports.settle();
         QCOMPARE(model.rowCount(), 1); QVERIFY(!model.busy()); QVERIFY(ports.env.turnsIdle() && ports.env.publicationsIdle());
     }
@@ -449,7 +449,7 @@ private Q_SLOTS:
     {
         ManualExecutor worker;
         Callbacks ports;
-        ports.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+        ports.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
         Source source; source.lines = {"first line<br>İstanbul SAVINGS", "last .*+?"};
         MonospaceOutputModel model;
         model.setServices(ports.services()); model.setRichText(true); model.setSourceModel(&source);
@@ -464,7 +464,7 @@ private Q_SLOTS:
         QCOMPARE(model.rowCount(), 0);
         QVERIFY(!worker.quiescent());
         QVERIFY(ports.env.turnsIdle());
-        const auto core_submissions = worker.coreSubmissions();
+        const auto node_submissions = worker.submissions(execution::WorkerKind::Node);
         worker.drain();
         QCOMPARE(model.rowCount(), 0);
         ports.env.publishAll();
@@ -487,7 +487,7 @@ private Q_SLOTS:
         ports.env.publishAll();
         QCOMPARE(copied.size(), 1); QVERIFY(copied.front().front().toBool());
         QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("first line\nİstanbul SAVINGS\nlast .*+?"));
-        QCOMPARE(worker.coreSubmissions(), core_submissions);
+        QCOMPARE(worker.submissions(execution::WorkerKind::Node), node_submissions);
         QVERIFY(ports.env.turnsIdle());
     }
 
@@ -495,7 +495,7 @@ private Q_SLOTS:
     {
         ManualExecutor worker;
         Callbacks ports;
-        ports.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+        ports.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
         Source source;
         source.lines = {QStringLiteral("original output")};
         MonospaceOutputModel model;
@@ -514,7 +514,7 @@ private Q_SLOTS:
         QVERIFY(!ports.utility->post([] {}));
         ports.releaseAll();
         ports.env.publishAll();
-        QCOMPARE(ports.services()->pendingDeletions(), size_t{0});
+        QVERIFY(ports.cleanup_env.quiescent());
 
         bool disposed{false};
         QObject observer;
@@ -539,18 +539,18 @@ private Q_SLOTS:
         QCoreApplication::processEvents(); ports.settle();
         QCOMPARE(model->rowCount(), 5);
         ports.services()->close(); // Closes the model through closed().
-        QVERIFY(ports.services()->pendingDeletions() > 0);
+        QVERIFY(!ports.cleanup_env.quiescent());
         bool done{false};
         ports.services()->whenClosed(this, [&] { done = true; });
         QCoreApplication::processEvents();
         QVERIFY(!done);
-        model.reset(); // OffGuiDeleter owns the queued deletions after view destruction.
+        model.reset(); // Cleanup queue owns the queued off-GUI drops after view destruction.
         ports.env.drain();
         QCoreApplication::processEvents();
         QVERIFY(!done);
         ports.releaseAll();
         ports.env.publishAll();
-        QTRY_VERIFY(done); QCOMPARE(ports.services()->pendingDeletions(), size_t{0});
+        QTRY_VERIFY(done); QVERIFY(ports.cleanup_env.quiescent());
     }
 
     void incrementalAppendShiftAndEditPreservePersistentIndexesWithoutReset()

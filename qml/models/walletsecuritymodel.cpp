@@ -45,9 +45,9 @@ bool WalletSecurityOperation::submitCredentials(const QString& prompt, const QSt
                                               const QString& replacement, const QString& confirmation)
 {
     if (prompt != m_id || !canSubmit() || !m_start_guard || !m_start_guard()) return false;
-    auto captured_current = secretinput::Capture(m_opening, current);
-    auto captured_replacement = secretinput::Capture(m_opening, replacement);
-    auto captured_confirmation = secretinput::Capture(m_opening, confirmation);
+    auto captured_current = secretinput::Capture(current);
+    auto captured_replacement = secretinput::Capture(replacement);
+    auto captured_confirmation = secretinput::Capture(confirmation);
     if (!captured_current || !captured_replacement || !captured_confirmation) {
         publish(Phase::Failed, tr("The password could not be used. The wallet password was not changed."));
         return false;

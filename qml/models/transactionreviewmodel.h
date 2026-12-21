@@ -49,6 +49,7 @@ public:
         QObject* parent = nullptr);
 
     TransactionReviewModel(const TransactionReviewModel& reviewed, CAmount authenticated_fee, QObject* parent);
+    ~TransactionReviewModel() override;
 
     BitcoinAmount* amountAmount() const;
     BitcoinAmount* feeAmount() const;
@@ -159,7 +160,6 @@ private:
     QString m_review_message;
     QString m_node_policy_status;
     bool m_node_policy_blocked{false};
-    std::shared_ptr<const void> m_display_lifetime;
     bool m_update_pending{false};
     bool m_closed{false};
     QString m_update_error;

@@ -125,13 +125,10 @@ private Q_SLOTS:
         ManualExecutor worker;
         const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
         const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
-        const auto cleanup = std::make_shared<execution::OffGuiDeleter>(utility);
         bool published{false}, failed{false};
         psbtfee::Services services{psbtfee::NodeLookup(&node),
             [&publish](auto callback) { publish = std::move(callback); },
-            {}, core, utility, [cleanup](auto release) {
-                return cleanup->hold(std::move(release));
-            }};
+            {}, core, utility};
         std::shared_ptr<psbtfee::FeeRequest> request;
         request = std::make_shared<psbtfee::FeeRequest>([&] {
             services.post([&] {
@@ -153,10 +150,7 @@ private Q_SLOTS:
         QVERIFY(published);
         QVERIFY(failed);
         request.reset();
-        bool drained{false};
-        cleanup->close([&] { drained = true; });
         worker.drain();
-        QVERIFY(drained);
         QVERIFY(worker.quiescent());
     }
 
@@ -238,13 +232,12 @@ private Q_SLOTS:
         request.reset();
         opening->stop(false, [&] { stopped = true; });
         worker.drain();
+        QVERIFY(stopped);
         if (proof) {
-            QVERIFY(!stopped);
             QCOMPARE(proof->amount, std::optional<CAmount>{500});
             proof.reset();
             worker.drain();
         }
-        QVERIFY(stopped);
         QVERIFY(callback.expired());
         QCOMPARE(published, 0);
         QVERIFY(publish);
@@ -563,7 +556,7 @@ private Q_SLOTS:
     void missingServicePortsRejectAdmission_data()
     {
         QTest::addColumn<QString>("missing");
-        for (const auto* port : {"lookup", "post", "core", "cleanup"})
+        for (const auto* port : {"lookup", "post", "core"})
             QTest::newRow(port) << QString::fromLatin1(port);
     }
 
@@ -579,13 +572,10 @@ private Q_SLOTS:
         services.post = [](auto callback) { callback(); };
         services.core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
         services.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
-        const auto cleanup = std::make_shared<execution::OffGuiDeleter>(services.utility);
-        services.off_gui_delete = [cleanup](auto release) { return cleanup->hold(std::move(release)); };
         if (missing == "lookup") services.lookup = {};
         if (missing == "post") services.post = {};
         if (missing == "core") services.core.reset();
         if (missing == "utility") services.utility.reset();
-        if (missing == "cleanup") services.off_gui_delete = {};
 
         const auto request = std::make_shared<psbtfee::FeeRequest>([&] { published = true; });
         QVERIFY(!psbtfee::Request(services, document, seed, request));

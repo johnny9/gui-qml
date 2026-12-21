@@ -362,7 +362,7 @@ private Q_SLOTS:
         Fixture f{/*with_model=*/false};
         f.worker.core.close();
         const QString original = QStringLiteral("  leading\n") + QString(300'000, QChar{'x'}) + QStringLiteral("\nfinal diagnostic tail  ");
-        auto early = startupdiagnostics::Create(f.services.offGuiDelete());
+        auto early = startupdiagnostics::Create();
         QVERIFY(early);
         QVERIFY(early->append(original, false));
         early->seal();
@@ -390,15 +390,13 @@ private Q_SLOTS:
         QObject receiver;
         bool drained{false};
         f.services.whenClosed(&receiver, [&] { drained = true; });
-        QVERIFY(f.services.pendingDeletions() > 0);
         f.worker.drain();
         QTRY_VERIFY(drained);
-        QCOMPARE(f.services.pendingDeletions(), size_t{0});
         QCOMPARE(f.worker.coreSubmissions(), size_t{0});
         QVERIFY(f.worker.quiescent());
     }
     void earlyCollectionsKeepOrderAndFailureOwnership() {
-        Fixture f; auto early = startupdiagnostics::Create(f.services.offGuiDelete()); QVERIFY(early);
+        Fixture f; auto early = startupdiagnostics::Create(); QVERIFY(early);
         QVERIFY(early->append(" early warning ", true)); QVERIFY(early->append("early warning", true));
         early->seal();
         QVERIFY(f.model->attachEntry(early)); QVERIFY(f.model->append(" later warning ", true));
@@ -462,16 +460,14 @@ private Q_SLOTS:
         QVERIFY(!f.model->append(too_many, false)); QVERIFY(f.model->append("accepted later", false));
         QVERIFY(f.model->project(false)); f.finish(); QVERIFY(Complete(*f.model).endsWith("accepted later")); QVERIFY(!f.model->error().isEmpty());
     }
-    void rawTextBudgetIsReleasedOnlyByNativeCleanup() {
+    void rawTextBudgetIsReleasedWhenTextIsDropped() {
         Fixture f{/*with_model=*/false}; auto size_limit = std::make_shared<startupdiagnostics::TextLimit>();
         f.worker.core.close();
-        const auto dispose = f.services.offGuiDelete();
         auto text = startupdiagnostics::RetainText(size_limit,
-            QString(startupdiagnostics::TextLimit::MAX_CHARS, QChar{'r'}), dispose);
+            QString(startupdiagnostics::TextLimit::MAX_CHARS, QChar{'r'}));
         QVERIFY(text); QCOMPARE(size_limit->used.load(), startupdiagnostics::TextLimit::MAX_CHARS);
-        QVERIFY(!startupdiagnostics::RetainText(size_limit, "refused", dispose));
-        text.reset(); QCOMPARE(size_limit->used.load(), startupdiagnostics::TextLimit::MAX_CHARS);
-        QVERIFY(f.worker.step(execution::WorkerKind::Control));
+        QVERIFY(!startupdiagnostics::RetainText(size_limit, "refused"));
+        text.reset();
         QCOMPARE(size_limit->used.load(), uint64_t{0});
         QCOMPARE(f.worker.coreSubmissions(), size_t{0});
         QVERIFY(f.worker.quiescent());
@@ -530,7 +526,10 @@ private Q_SLOTS:
         release.release();
         QTRY_VERIFY_WITH_TIMEOUT(!model.busy(), 5000); QCOMPARE(Complete(model), text);
         model.close();
-        QTRY_COMPARE(services.pendingDeletions(), size_t{0});
+        services.close();
+        bool closed{false};
+        services.whenClosed(this, [&] { closed = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(closed, 5000);
     }
 };
 BITCOINQML_REGISTER_QT_TEST(StartupDiagnosticsModelTests)

@@ -44,12 +44,6 @@ struct Fixture {
                 if (const auto hook = std::exchange(on_submit, {})) hook();
             }
             return accepted;
-        }, [this](auto cleanup) {
-            auto held = values->hold(std::move(cleanup));
-            if (held) {
-                if (const auto hook = std::exchange(on_hold, {})) hook();
-            }
-            return held;
         });
     }
 
@@ -111,12 +105,10 @@ private Q_SLOTS:
     {
         QTest::addColumn<bool>("domain");
         QTest::addColumn<int>("action");
-        for (const bool domain : {false, true}) {
-            for (int action{0}; action < 3; ++action) {
-                const char* outcome = action == 0 ? "close" : action == 1 ? "delete" : "successor";
-                const auto tag = QStringLiteral("%1-%2").arg(domain ? "Domain" : "Cleanup").arg(outcome).toUtf8();
-                QTest::newRow(tag.constData()) << domain << action;
-            }
+        for (int action{0}; action < 3; ++action) {
+            const char* outcome = action == 0 ? "close" : action == 1 ? "delete" : "successor";
+            const auto tag = QStringLiteral("Domain-%1").arg(outcome).toUtf8();
+            QTest::newRow(tag.constData()) << true << action;
         }
     }
     void sourceAdmissionKeepsOriginalContext()
@@ -259,16 +251,12 @@ private Q_SLOTS:
         const auto submit = [queue = opening->utilityQueue()](std::function<void()> work) {
             return queue && queue->post(std::move(work));
         };
-        const execution::OffGuiDelete hold = [opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
         const auto stop = [opening](auto done) { opening->stop(false, std::move(done)); };
 #else
-        const auto values = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Control)));
         const auto submit = [utility](std::function<void()> work) {
             return utility->post(std::move(work));
         };
-        const execution::OffGuiDelete hold = [values](auto cleanup) { return values->hold(std::move(cleanup)); };
-        const auto stop = [values](auto done) { values->close(std::move(done)); };
+        const auto stop = [utility](auto done) { utility->close(); utility->whenDrained(std::move(done)); };
 #endif
         QObject context;
         FlowDetailsModel model;
@@ -286,7 +274,7 @@ private Q_SLOTS:
             ~Anchor() { ++*releases; }
             std::shared_ptr<int> releases;
         };
-        model.setServices([&](auto publish) { publications.push_back(std::move(publish)); }, submit, hold);
+        model.setServices([&](auto publish) { publications.push_back(std::move(publish)); }, submit);
         const QString text(4096, 'x');
         model.publishSource(Flow(2, text), {}, &context, 7, std::make_shared<Anchor>(releases));
         QVERIFY(model.pending());
@@ -366,16 +354,9 @@ private Q_SLOTS:
     void realDomainProjectionAndOriginalAnchorRetirementAvoidGui() {
         using execution::WorkerKind;
         execution::Executor executor{execution::Executor::Config{}};
-        auto utility = executor.makeQueue(WorkerKind::Control);
-        const auto values = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control)));
-        const auto disposed = std::make_shared<std::atomic<QThread*>>(nullptr);
+        auto utility = executor.makeQueue(WorkerKind::Pool);
         std::atomic<QThread*> background{nullptr};
-        QSemaphore entered, release, work_drained, values_retired;
-        struct Anchor {
-            std::shared_ptr<std::atomic<QThread*>> disposed;
-            ~Anchor() { *disposed = QThread::currentThread(); }
-        };
+        QSemaphore entered, release, work_drained;
         QObject context;
         FlowDetailsModel model;
         const auto cleanup = qScopeGuard([&] {
@@ -384,10 +365,8 @@ private Q_SLOTS:
             utility.close();
             utility.whenDrained([&] { work_drained.release(); });
             const bool drained = work_drained.tryAcquire(1, 5'000);
-            values->close([&] { values_retired.release(); });
-            const bool released = values_retired.tryAcquire(1, 5'000);
             executor.stopAndJoin();
-            QVERIFY(drained && released);
+            QVERIFY(drained);
         });
         QVERIFY(utility.post([&] { entered.release(); release.acquire(); }));
         QVERIFY(entered.tryAcquire(1, 5'000));
@@ -396,10 +375,8 @@ private Q_SLOTS:
                 background = QThread::currentThread();
                 work();
             });
-        }, [values](auto cleanup) { return values->hold(std::move(cleanup)); });
-        auto anchor = std::make_shared<Anchor>();
-        anchor->disposed = disposed;
-        model.publishSource(Flow(1001), {}, &context, 11, std::move(anchor));
+        });
+        model.publishSource(Flow(1001), {}, &context, 11);
         QVERIFY(model.pending());
         QCOMPARE(model.outputRows()->rowCount(), 0);
         release.release();
@@ -407,8 +384,6 @@ private Q_SLOTS:
         QCOMPARE(model.outputRows()->rowCount(), 1001);
         QVERIFY(background.load() && background.load() != QThread::currentThread());
         model.close();
-        QTRY_VERIFY(disposed->load() != nullptr);
-        QVERIFY(disposed->load() != QThread::currentThread());
     }
     void identicalRepublishDoesNotResetRows()
     {

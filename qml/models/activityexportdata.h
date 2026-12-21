@@ -5,11 +5,12 @@
 #define BITCOIN_QML_MODELS_ACTIVITYEXPORTDATA_H
 
 #include <qml/models/backupstate.h>
-#include <qml/offguideleter.h>
 #include <QString>
 
 #include <functional>
 #include <memory>
+
+namespace execution { class WorkerQueue; }
 
 class QSaveFile;
 namespace backup { struct FileGuard; }
@@ -34,7 +35,6 @@ struct Files {
     std::function<bool()> available;
     std::function<void(const ExportStatus&)> outcome{};
     std::shared_ptr<execution::WorkerQueue> utility{};
-    execution::OffGuiDelete off_gui_delete{};
 };
 //! Local CSV destinations, inspected and installed through the staged write policy.
 Files LocalFiles(std::shared_ptr<backup::FileGuard> guard);

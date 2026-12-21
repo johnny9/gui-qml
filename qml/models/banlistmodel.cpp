@@ -24,11 +24,9 @@ bool SameBanRow(const BanRow& a, const BanRow& b)
 
 BanListModel::BanListModel(interfaces::Node& node, QObject* parent, bool backend_ready,
                            guithread::Post post,
-                           std::shared_ptr<execution::WorkerQueue> node_queue,
-                           execution::OffGuiDelete off_gui_delete)
+                           std::shared_ptr<execution::WorkerQueue> node_queue)
     : QAbstractListModel(parent),
       m_node(node),
-      m_off_gui_delete(std::move(off_gui_delete)),
       m_bridge(guithread::MakeGuiObject()),
       m_backend_ready(backend_ready)
 {
@@ -86,32 +84,24 @@ void BanListModel::refresh()
 {
     if (!m_backend_ready || m_stopping || !m_read_task) return;
     auto* node_ptr = &m_node;
-    auto off_gui_delete = m_off_gui_delete;
     const bool accepted = m_read_task->refresh(
-        [node_ptr, off_gui_delete = std::move(off_gui_delete)]() {
+        [node_ptr]() {
             banmap_t banned;
             if (!node_ptr->getBanned(banned)) throw std::runtime_error("Ban list unavailable");
             const QLocale locale{QmlUtil::GregorianLocale()};
-            auto build = [&] {
-                auto result = std::make_unique<std::vector<BanRow>>();
-                result->reserve(banned.size());
-                for (const auto& [subnet, entry] : banned) {
-                    BanRow row;
-                    row.subnet = subnet;
-                    row.address = QString::fromStdString(subnet.ToString());
-                    row.ban_until = LocaleFormat::latinDigits(
-                        locale.toString(QDateTime::fromSecsSinceEpoch(entry.nBanUntil), QLocale::ShortFormat), locale);
-                    result->push_back(std::move(row));
-                }
-                std::sort(result->begin(), result->end(), [](const BanRow& a, const BanRow& b) {
-                    return a.address < b.address;
-                });
-                return result;
-            };
-            std::shared_ptr<std::vector<BanRow>> group = off_gui_delete
-                ? execution::DeleteOffGui<std::vector<BanRow>>(off_gui_delete, build)
-                : std::shared_ptr<std::vector<BanRow>>{build()};
-            if (!group) throw std::runtime_error("Ban inventory capacity unavailable");
+            auto group = std::make_shared<std::vector<BanRow>>();
+            group->reserve(banned.size());
+            for (const auto& [subnet, entry] : banned) {
+                BanRow row;
+                row.subnet = subnet;
+                row.address = QString::fromStdString(subnet.ToString());
+                row.ban_until = LocaleFormat::latinDigits(
+                    locale.toString(QDateTime::fromSecsSinceEpoch(entry.nBanUntil), QLocale::ShortFormat), locale);
+                group->push_back(std::move(row));
+            }
+            std::sort(group->begin(), group->end(), [](const BanRow& a, const BanRow& b) {
+                return a.address < b.address;
+            });
             std::vector<std::shared_ptr<const BanRow>> rows;
             rows.reserve(group->size());
             for (const auto& row : *group) rows.emplace_back(group, &row);

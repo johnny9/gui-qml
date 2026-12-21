@@ -39,7 +39,6 @@ class Service final {
 public:
     struct Queues {
         std::shared_ptr<execution::WorkerQueue> utility;
-        execution::OffGuiDelete off_gui_delete;
     };
     Service(Queues queues, std::function<void()> changed,
             std::function<void()> drained = {}, Limits limits = {});

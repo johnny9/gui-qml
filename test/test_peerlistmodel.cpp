@@ -316,8 +316,8 @@ void PeerListModelTests::sharedQueuesDeliverListsAndFinishAcceptedUnbanAfterClos
     };
     std::optional<CSubNet> unbanned;
     node.unban_fn = [&](const auto& value) { unbanned = value; return true; };
-    PeerListModel peers{node, nullptr, true, post, [] { return NodeClock::now(); }, node_queue, list_values.offGuiDelete()};
-    BanListModel bans{node, nullptr, true, post, node_queue, list_values.offGuiDelete()};
+    PeerListModel peers{node, nullptr, true, post, [] { return NodeClock::now(); }, node_queue};
+    BanListModel bans{node, nullptr, true, post, node_queue};
     PeerListProxyModel sorted{nullptr};
     sorted.setSourceModel(&peers);
     QObject receiver;
@@ -366,11 +366,8 @@ void PeerListModelTests::sharedQueuesDeliverListsAndFinishAcceptedUnbanAfterClos
     QVERIFY(!drained);
     transport.drain();
     QCoreApplication::processEvents();
-    QVERIFY(!drained);
-    QVERIFY(list_values.pendingDeletions() > 0);
     retirement_transport.drain();
     QTRY_VERIFY(drained);
-    QCOMPARE(list_values.pendingDeletions(), size_t{0});
     QCOMPARE(retirement_transport.coreSubmissions(), size_t{0});
     publish();
     QCOMPARE(unban_finished.count(), 0);

@@ -48,8 +48,6 @@ psbtfee::Services ManualPsbtServices(ManualExecutor& worker,
     psbtfee::Services services;
     services.core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
     services.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
-    const auto values = std::make_shared<execution::OffGuiDeleter>(services.utility);
-    services.off_gui_delete = [values](auto cleanup) { return values->hold(std::move(cleanup)); };
     services.post = [&publications](auto callback) { publications.push_back(std::move(callback)); };
     return services;
 }
@@ -227,13 +225,11 @@ private Q_SLOTS:
         ManualExecutor worker;
         const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Pool));
         const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Control));
-        const auto values = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Control)));
         std::deque<std::function<void()>> publications;
         PsbtQmlModel model{false, nullptr};
         const auto drain = qScopeGuard([&] { model.close(); worker.drain(); });
         model.setFeeServices({{}, [&](auto callback) { publications.push_back(std::move(callback)); },
-            {}, core, utility, [values](auto cleanup) { return values->hold(std::move(cleanup)); }});
+            {}, core, utility});
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto path = directory.filePath("retained-document.psbt");
@@ -254,13 +250,7 @@ private Q_SLOTS:
             }
         }
         model.close();
-        const auto disposed = std::make_shared<bool>(false);
-        values->close([disposed] { *disposed = true; });
-        QVERIFY(!values->hold([] {}));
         worker.drain();
-        QVERIFY(*disposed);
-        // The facade and its queued GUI callback are still alive. Neither may
-        // retain the document owner's cleanup reservation or its Native value.
         QVERIFY(worker.quiescent());
         QVERIFY(!model.loaded());
         QVERIFY(!model.canSign());
@@ -499,8 +489,7 @@ private Q_SLOTS:
         };
         PsbtQmlModel model{false, nullptr};
         const auto cleanup = qScopeGuard([&] { model.close(); worker.drain(); publish(); });
-        auto values = std::make_shared<execution::OffGuiDeleter>(utility);
-        model.setFeeServices({{}, [&](auto turn) { publications.push_back(std::move(turn)); }, {}, core, utility, [values](auto cleanup) { return values->hold(std::move(cleanup)); }});
+        model.setFeeServices({{}, [&](auto turn) { publications.push_back(std::move(turn)); }, {}, core, utility});
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto path = directory.filePath("detached.psbt");
@@ -512,8 +501,6 @@ private Q_SLOTS:
         QVERIFY(worker.step(WorkerKind::Control));
         QVERIFY(QFile::remove(path));
         QVERIFY(worker.step(WorkerKind::Pool));
-        QVERIFY(!model.loaded());
-        QVERIFY(worker.step(WorkerKind::Control));
         QVERIFY(!model.loaded());
         while (worker.step(WorkerKind::Control)) QVERIFY(!model.loaded());
         publish();
@@ -545,11 +532,9 @@ private Q_SLOTS:
         auto document = standalone->document();
         QVERIFY(document);
         detached.beginShutdown();
-        QCoreApplication::processEvents();
-        QVERIFY(!detached.shutdownComplete());
+        QTRY_VERIFY(detached.shutdownComplete());
         QCOMPARE(PsbtQmlModel::SerializePsbtRaw(*document), serialized);
         document.reset();
-        QTRY_VERIFY(detached.shutdownComplete());
     }
 
     void walletPsbtDocumentUsesSessionWithSchedulerClosed()
@@ -586,11 +571,10 @@ private Q_SLOTS:
         model.close();
         opening->stop(false, [&] { drained = true; });
         worker.drain();
-        QVERIFY(!drained);
+        QVERIFY(drained);
         QCOMPARE(PsbtQmlModel::SerializePsbtRaw(*document), PsbtQmlModel::SerializePsbtRaw(original));
         document.reset();
         worker.drain();
-        QVERIFY(drained);
     }
 
     void manualLoadReadsPathOnItsOriginalCoreTurn()
@@ -1335,13 +1319,8 @@ void PsbtQmlModelTests::loadPreservesPsbtMetadata()
     QCOMPARE(loaded->outputs[0].unknown, psbt.outputs[0].unknown);
 
     model.reset();
-    const auto drained = std::make_shared<std::atomic_bool>(false);
-    psbt_services.deleter->close([drained] { drained->store(true); });
-    QCoreApplication::processEvents();
-    QVERIFY(!drained->load());
     QCOMPARE(loaded->unknown, psbt.unknown);
     loaded.reset();
-    QTRY_VERIFY(drained->load());
 }
 
 void PsbtQmlModelTests::broadcastsCompletePsbt()

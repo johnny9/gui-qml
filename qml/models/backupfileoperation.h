@@ -6,7 +6,6 @@
 #define BITCOIN_QML_MODELS_BACKUPFILEOPERATION_H
 
 #include <qml/execution.h>
-#include <qml/offguideleter.h>
 #include <qml/models/backupstate.h>
 #include <qml/models/backupio.h>
 #include <qml/models/filesaveoperation.h>
@@ -22,7 +21,6 @@ namespace backup {
 struct Services {
     using WriteFile = std::function<WriteResult(const Proposal&, bool)>;
     using Work = std::function<void(const WriteFile&)>;
-    execution::OffGuiDelete off_gui_delete;
     std::function<void(std::function<void()>)> post;
     std::function<std::string()> wallet_name;
     std::function<Proposal(const std::string&, const std::string&)> inspect;

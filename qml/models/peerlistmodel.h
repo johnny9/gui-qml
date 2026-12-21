@@ -8,7 +8,6 @@
 #include <qml/asynctask.h>
 #include <qml/guithread.h>
 #include <qml/models/peerrecord.h>
-#include <qml/offguideleter.h>
 #include <util/time.h>
 
 #include <QAbstractListModel>
@@ -54,8 +53,7 @@ public:
     explicit PeerListModel(interfaces::Node& node, QObject* parent, bool backend_ready = true,
                            guithread::Post post = {},
                            std::function<NodeClock::time_point()> clock = [] { return NodeClock::now(); },
-                           std::shared_ptr<execution::WorkerQueue> node_queue = {},
-                           execution::OffGuiDelete off_gui_delete = {});
+                           std::shared_ptr<execution::WorkerQueue> node_queue = {});
     void backendInitialized();
     ~PeerListModel() override;
 
@@ -113,7 +111,6 @@ private:
 
     interfaces::Node& m_node;
     std::function<NodeClock::time_point()> m_clock;
-    execution::OffGuiDelete m_off_gui_delete;
     std::shared_ptr<QObject> m_bridge;
     std::unique_ptr<execution::AsyncTask> m_read_task;
     std::vector<std::shared_ptr<const PeerRow>> m_rows;

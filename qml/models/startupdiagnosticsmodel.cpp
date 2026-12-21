@@ -4,7 +4,6 @@
 #include <qml/models/startupdiagnosticsmodel.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <qml/offguideleter.h>
 #include <QPointer>
 #include <QScopeGuard>
 #include <QSet>
@@ -46,8 +45,7 @@ int startupdiagnostics::FinalExitStatus(int original, bool diagnostic_loss) {
     return original == EXIT_SUCCESS && diagnostic_loss ? EXIT_FAILURE : original;
 }
 void startupdiagnostics::Collection::seal() const { std::lock_guard lock{mutex}; sealed = true; }
-std::shared_ptr<const QString> startupdiagnostics::RetainText(const std::shared_ptr<TextLimit>& size_limit, QString message,
-    const execution::OffGuiDelete& off_gui_delete) {
+std::shared_ptr<const QString> startupdiagnostics::RetainText(const std::shared_ptr<TextLimit>& size_limit, QString message) {
     if (!size_limit || static_cast<uint64_t>(message.size()) > TextLimit::MAX_CHARS) return {};
     const auto chars = static_cast<uint64_t>(message.size());
     const auto before = size_limit->used.fetch_add(chars);
@@ -58,40 +56,21 @@ std::shared_ptr<const QString> startupdiagnostics::RetainText(const std::shared_
         uint64_t chars;
         ~Text() { size_limit->used.fetch_sub(chars); }
     };
-    bool transferred{false};
-    const auto refund = qScopeGuard([&] { if (!transferred) size_limit->used.fetch_sub(chars); });
-    std::shared_ptr<Text> retained;
-    try {
-        const auto make = [&] {
-            auto text = std::unique_ptr<Text>{new Text{std::move(message), size_limit, chars}};
-            transferred = true;
-            return text;
-        };
-        retained = execution::DeleteOffGui<Text>(off_gui_delete, make);
-    } catch (...) { return {}; }
-    if (!retained) return {};
+    std::shared_ptr<Text> retained{new Text{std::move(message), size_limit, chars}};
     return std::shared_ptr<const QString>{retained, &retained->value};
 }
-namespace {
-template <typename T>
-std::shared_ptr<T> DeleteDiagnosticOffGui(const execution::OffGuiDelete& off_gui_delete)
-{
-    return execution::DeleteOffGui<T>(off_gui_delete, [] { return std::make_unique<T>(); });
-}
-} // namespace
 
-std::shared_ptr<startupdiagnostics::Collection> startupdiagnostics::Create(const execution::OffGuiDelete& off_gui_delete)
+std::shared_ptr<startupdiagnostics::Collection> startupdiagnostics::Create()
 {
-    return DeleteDiagnosticOffGui<Collection>(off_gui_delete);
+    return std::make_shared<Collection>();
 }
 
 StartupDiagnosticsModel::StartupDiagnosticsModel(guithread::Post post, UiServices& diagnostics, QObject* parent)
     : QAbstractListModel(parent),
       m_post(guithread::ReliablePost(std::move(post))),
-      m_utility(diagnostics.callbacks().utility),
-      m_off_gui_delete(diagnostics.offGuiDelete())
+      m_utility(diagnostics.callbacks().utility)
 {
-    m_input = m_utility ? startupdiagnostics::Create(m_off_gui_delete) : nullptr;
+    m_input = m_utility ? startupdiagnostics::Create() : nullptr;
     if (!m_input) m_error = tr("Startup diagnostic is unavailable.");
 }
 StartupDiagnosticsModel::~StartupDiagnosticsModel() { dispose(false); }
@@ -123,8 +102,7 @@ bool StartupDiagnosticsModel::attachEntry(std::shared_ptr<const startupdiagnosti
 }
 bool StartupDiagnosticsModel::project(bool success, QString failure, QString warning_heading, QString error_prefix, bool normalize) {
     if (m_closed || m_busy || !m_input) return false;
-    auto prepared = DeleteDiagnosticOffGui<Prepared>(m_off_gui_delete);
-    if (!prepared) { m_error = tr("Startup diagnostic is unavailable."); m_deferred_changed = true; flushChanges(); return false; }
+    auto prepared = std::make_shared<Prepared>();
     const QPointer<StartupDiagnosticsModel> observer{this};
     auto operation = std::make_shared<Operation>();
     auto input = m_input;
@@ -224,7 +202,7 @@ void StartupDiagnosticsModel::publish() {
 }
 bool StartupDiagnosticsModel::resetInput() {
     const QPointer<StartupDiagnosticsModel> observer{this};
-    auto input = m_utility ? startupdiagnostics::Create(m_off_gui_delete) : nullptr;
+    auto input = m_utility ? startupdiagnostics::Create() : nullptr;
     ++m_generation;
     m_operation.reset(); m_busy = false; m_closed = false; m_error.clear(); m_intake_error.clear(); m_input = input; m_authoritative_input.reset();
     m_update_pending = false; m_rows_reset_pending = true; m_deferred_changed = true;

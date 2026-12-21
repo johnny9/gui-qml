@@ -22,8 +22,6 @@ struct ReceiveEditorCallbacks {
     ManualExecutor execution;
     execution::WorkerQueue file_io{execution.executor().makeQueue(execution::WorkerKind::Pool)};
     ManualExecutor editor_work;
-    const std::shared_ptr<execution::OffGuiDeleter> editor_values{std::make_shared<execution::OffGuiDeleter>(
-        std::make_shared<execution::WorkerQueue>(editor_work.executor().makeQueue(execution::WorkerKind::Control)))};
     bool accepting_edits{true};
     std::deque<std::function<void()>> gui;
     const walletopening::Opening opening{std::make_shared<const walletopening::Identity>()};
@@ -107,7 +105,6 @@ struct ReceiveEditorCallbacks {
         PaymentRequestEditorModel::Callbacks ports;
         ports.post = [this](auto turn) { gui.push_back(std::move(turn)); };
         ports.postWork = [this](auto work) { return editor_work.outcomes.post(std::move(work)); };
-        ports.off_gui_delete = editor_values->reserve();
         ports.read = [this](int64_t id, uint64_t view, auto done) {
             const bool accepted = editor_work.outcomes.post([this, id, view, done = std::move(done)] {
                 done(snapshot(id, view));

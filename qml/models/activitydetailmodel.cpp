@@ -147,9 +147,11 @@ void ActivityDetailModel::setActive(bool value)
 void ActivityDetailModel::clearRows(bool quiet)
 {
     const bool was_publishing = std::exchange(m_publishing, true);
-    m_hold.reset();
+    auto old_hold = std::exchange(m_hold, {});
     const QPointer<ActivityDetailModel> observer{this};
     const auto restore = qScopeGuard([observer, was_publishing] { if (observer) observer->m_publishing = was_publishing; });
+    execution::DropOffGui(m_opening ? m_opening->cleanupQueue() : nullptr, std::move(old_hold));
+    if (!observer) return;
     m_inputs->setSnapshot({}, quiet);
     if (!observer) return;
     m_outputs->setSnapshot({}, quiet);
@@ -238,30 +240,19 @@ void ActivityDetailModel::reload()
 }
 std::shared_ptr<ActivityDetailModel::Input> ActivityDetailModel::captureInput()
 {
-    if (!m_source || !m_source->m_published || !m_source->m_published->snapshot->detail_source) return {};
-    const QPointer<ActivityDetailModel> observer{this};
-    const auto opening = m_opening;
-    const auto generation = m_generation;
-    auto input = walletopening::DeleteOffGui<Input>(opening, [observer, generation] {
-        if (!observer || observer->m_closed || observer->m_generation != generation || !observer->m_source ||
-            observer->m_source->m_stopped || !observer->m_source->m_published ||
-            !observer->m_source->m_published->snapshot->detail_source) {
-            return std::unique_ptr<Input>{};
-        }
-        auto result = std::make_unique<Input>();
-        result->previous = observer->m_source->m_published;
-        result->source_snapshot = result->previous->snapshot;
-        const auto frame = std::static_pointer_cast<const TransactionActivityModel::DetailSource>(result->previous->snapshot->detail_source);
-        if (!frame) return std::unique_ptr<Input>{};
-        result->core = frame->core;
-        result->core_hold = result->previous->hold_guard;
-        result->requests = frame->requests;
-        result->txid = observer->m_txid;
-        result->unit = result->previous->snapshot->display_unit;
-        result->generation = generation;
-        return result;
-    });
-    return input;
+    if (!m_source || m_source->m_stopped || !m_source->m_published || !m_source->m_published->snapshot->detail_source) return {};
+    const auto frame = std::static_pointer_cast<const TransactionActivityModel::DetailSource>(m_source->m_published->snapshot->detail_source);
+    if (!frame) return {};
+    auto result = std::make_shared<Input>();
+    result->previous = m_source->m_published;
+    result->source_snapshot = result->previous->snapshot;
+    result->core = frame->core;
+    result->core_hold = result->previous->hold_guard;
+    result->requests = frame->requests;
+    result->txid = m_txid;
+    result->unit = result->previous->snapshot->display_unit;
+    result->generation = m_generation;
+    return result;
 }
 ActivityDetailModel::Snapshot ActivityDetailModel::prepare(const std::shared_ptr<Input>& input)
 {
@@ -461,20 +452,10 @@ quint64 ActivityDetailModel::requestEntryDetails(const QString& side, int row)
         : side == QLatin1String("outputs") ? m_hold->snapshot->full_outputs : m_hold->snapshot->full_actions;
     if (!entries || row >= entries->size()) return 0;
     const QPointer<ActivityDetailModel> observer{this};
-    const auto opening = m_opening;
     const auto generation = ++m_entry_generation;
-    auto input = walletopening::DeleteOffGui<Input>(opening, [observer, generation] {
-        if (!observer || !observer->active() || !observer->m_error.isEmpty() ||
-            observer->m_entry_generation != generation || !observer->hasCurrentSnapshot()) {
-            return std::unique_ptr<Input>{};
-        }
-        auto value = std::make_unique<Input>();
-        value->previous = observer->m_hold;
-        value->generation = generation;
-        return value;
-    });
-    if (!observer || !active() || !m_error.isEmpty() || m_entry_generation != generation) return 0;
-    if (!input) return 0;
+    auto input = std::make_shared<Input>();
+    input->previous = m_hold;
+    input->generation = generation;
     m_entry_error.clear();
     const auto copy_id = ++m_copy_id;
     auto project = [input, side, row] {
@@ -547,22 +528,16 @@ quint64 ActivityDetailModel::startCopy()
     };
     const QPointer<ActivityDetailModel> observer{this};
     const auto opening = m_opening;
-    const auto generation = m_generation;
-    auto copy = walletopening::DeleteOffGui<Copy>(opening, [observer, generation] {
-        if (!observer || !observer->active() || observer->m_generation != generation || !observer->hasCurrentSnapshot()) {
-            return std::unique_ptr<Copy>{};
-        }
-        return std::make_unique<Copy>(Copy{observer->m_hold, {}});
-    });
-    if (!observer || !active() || m_generation != generation) return 0;
-    if (!copy) return 0;
+    const auto cleanup = opening->cleanupQueue();
+    auto copy = std::make_shared<Copy>(Copy{m_hold, {}});
     const auto action = opening->startAction();
     if (!action) return 0;
     const auto copy_id = ++m_copy_id;
-    const auto complete = [copy, action, observer, copy_id](bool prepared) {
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [copy, action, observer, copy_id, prepared] {
+    const auto complete = [copy, cleanup, action, observer, copy_id](bool prepared) {
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [copy, cleanup, action, observer, copy_id, prepared]() mutable {
             const bool copied = prepared && !copy->text.isEmpty() && QGuiApplication::clipboard();
             if (copied) QGuiApplication::clipboard()->setText(copy->text);
+            execution::DropOffGui(cleanup, std::move(copy));
             if (observer && observer->active() && observer->m_opening->updatesOpen()) observer->finishCopy(copy_id, copied);
         }, Qt::QueuedConnection);
     };

@@ -151,10 +151,10 @@ private:
     void publish();
     void search(bool reset);
     void setMatchIndex(int index);
-    void useCallbacks(Services callbacks, execution::OffGuiDelete off_gui_delete = {});
+    void useCallbacks(Services callbacks);
+    std::shared_ptr<execution::WorkerQueue> cleanupQueue() const;
     QPointer<UiServices> m_display;
     Services m_services;
-    execution::OffGuiDelete m_off_gui_delete;
     std::shared_ptr<SharedState> m_shared;
     QPointer<QAbstractItemModel> m_source;
     QString m_content_role{QStringLiteral("content")}, m_left_role, m_right_role, m_category_role, m_group_role;

@@ -343,14 +343,10 @@ execution::SubmitResult SendTask::start(Request request, std::shared_ptr<const w
     if (action && action->identity() != m_opening->identity()) return {execution::Rejection::Invalid};
     if (!action) action = m_opening->startAction();
     if (!action) { complete(FailureResult(Error::Rejected)); return {execution::Rejection::Closed}; }
-    auto native_result = walletopening::DeleteOffGui<CTransactionRef>(m_opening, [] { return std::make_unique<CTransactionRef>(); });
-    if (!native_result) { complete(FailureResult(Error::Rejected)); return {execution::Rejection::Closed}; }
+    auto native_result = std::make_shared<CTransactionRef>();
     std::shared_ptr<PartiallySignedTransaction> native_document_result;
     if (request.action == Action::SignOnly) {
-        native_document_result = walletopening::DeleteOffGui<PartiallySignedTransaction>(m_opening, [] {
-            return std::make_unique<PartiallySignedTransaction>(CMutableTransaction{}, 2);
-        });
-        if (!native_document_result) { complete(FailureResult(Error::Rejected)); return {execution::Rejection::Closed}; }
+        native_document_result = std::make_shared<PartiallySignedTransaction>(CMutableTransaction{}, 2);
     }
     {
         std::lock_guard lock{m_mutex};
@@ -733,12 +729,9 @@ static Result ExecuteApproval(interfaces::Wallet& wallet, const Request& request
 }
 Result Approve(interfaces::Wallet& wallet, const Request& request, std::shared_ptr<walletopening::Session> opening)
 {
-    // Standalone backend tests may inspect native values entirely on their
-    // controlled worker. Production reserves ownership before device execution.
     if (!opening) return ExecuteApproval(wallet, request);
-    auto owner = walletopening::DeleteOffGui<Result>(opening, [] { return std::make_unique<Result>(); });
-    if (!owner) return Result{.error = Error::Failed};
-    return ApproveInto(wallet, request, std::move(owner));
+    if (!opening->available()) return Result{.error = Error::Failed};
+    return ApproveInto(wallet, request, std::make_shared<Result>());
 }
 Result ApproveInto(interfaces::Wallet& wallet, const Request& request, std::shared_ptr<Result> owner)
 {
@@ -918,11 +911,7 @@ execution::SubmitResult ApprovalService::request(uint64_t attempt_id, uint64_t r
             reject(Error::Failed, opening->available() ? ApprovalPhase::Failed : ApprovalPhase::Closed);
             return;
         }
-        state->output = walletopening::DeleteOffGui<Result>(opening, [] { return std::make_unique<Result>(); });
-        if (!state->output) {
-            reject(Error::Failed);
-            return;
-        }
+        state->output = std::make_shared<Result>();
 
         state->phase = ApprovalPhase::WaitingDevice;
         ++state->sequence;

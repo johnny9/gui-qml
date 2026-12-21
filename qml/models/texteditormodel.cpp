@@ -230,28 +230,22 @@ struct TextEditorModel::State : std::enable_shared_from_this<State> {
 TextEditorModel::TextEditorModel(QString entity, Callbacks callbacks, QObject* parent)
     : QObject(parent), m_editor_id(QUuid::createUuid().toString(QUuid::WithoutBraces)), m_target_id(std::move(entity))
 {
-    Q_ASSERT(callbacks.postWork && callbacks.off_gui_delete);
+    Q_ASSERT(callbacks.postWork);
     auto post = guithread::ReliablePost(std::move(callbacks.post));
     const QPointer<TextEditorModel> observer{this};
     m_shared = std::make_shared<SharedState>();
-    const auto off_gui_delete = callbacks.off_gui_delete;
-    const bool can_post = bool(callbacks.postWork);
-    auto make_state =
-        [editor_id = m_editor_id, target_id = m_target_id, callbacks = std::move(callbacks), shared_state = m_shared, observer, post = std::move(post)]() mutable {
-            return std::make_unique<std::shared_ptr<State>>(std::make_shared<State>(editor_id, target_id, std::move(callbacks), shared_state, [shared_state, observer, post] {
-                if (shared_state->notice_pending.exchange(true)) return;
-                try { post([shared_state, observer] {
-                    shared_state->notice_pending.store(false);
-                    if (observer) observer->publish();
-                }); } catch (...) { shared_state->notice_pending.store(false); throw; }
-            }));
-        };
-    if (off_gui_delete && can_post) m_state_owner = execution::DeleteOffGui<std::shared_ptr<State>>(off_gui_delete, std::move(make_state));
-    if (m_state_owner) {
-        m_state = std::shared_ptr<State>{m_state_owner, m_state_owner->get()};
-        m_shared = (*m_state_owner)->shared_state;
+    if (callbacks.postWork) {
+        m_state = std::make_shared<State>(m_editor_id, m_target_id, std::move(callbacks), m_shared, [shared_state = m_shared, observer, post = std::move(post)] {
+            if (shared_state->notice_pending.exchange(true)) return;
+            try { post([shared_state, observer] {
+                shared_state->notice_pending.store(false);
+                if (observer) observer->publish();
+            }); } catch (...) { shared_state->notice_pending.store(false); throw; }
+        });
+    } else {
+        m_stopped = true;
+        m_immediate_error = {TextEditError::Refused, tr("The editor could not be opened. Try again.")};
     }
-    else { m_stopped = true; m_immediate_error = {TextEditError::Refused, tr("The editor could not be opened. Try again.")}; }
     connect(&m_text, &TextEditInput::edited, this, [this](const QString& value) {
         if (m_stopped || m_input_sequence == UINT64_MAX) return;
         m_input_invalid = false;
@@ -278,9 +272,9 @@ TextEditorModel::~TextEditorModel()
 {
     if (!std::exchange(m_stopped, true)) {
         if (m_shared) m_shared->disposed.store(true);
-        if (const auto state = m_state.lock()) state->post([](State& owner) { owner.dispose(); });
+        if (auto state = std::exchange(m_state, {})) state->post([](State& owner) { owner.dispose(); });
     }
-    m_state_owner.reset();
+    m_state.reset();
 }
 
 bool TextEditorModel::submit(std::function<void(State&)> command, const QString& name)
@@ -288,7 +282,7 @@ bool TextEditorModel::submit(std::function<void(State&)> command, const QString&
     const QPointer<TextEditorModel> guard{this};
     bool started{false};
     {
-        const auto state = m_state.lock();
+        const auto state = m_state;
         started = available() && state && state->post(std::move(command));
     }
     if (!guard) return false;
@@ -370,7 +364,7 @@ void TextEditorModel::saveCommand(std::optional<uint64_t> close_id)
     const QPointer<TextEditorModel> observer{this};
     bool started{false};
     {
-        const auto state = m_state.lock();
+        const auto state = m_state;
         Writer writer;
         try {
             if (can_submit && state) writer = state->callbacks.beginWrite ? state->callbacks.beginWrite() : state->callbacks.write;
@@ -431,8 +425,7 @@ void TextEditorModel::dispose()
 {
     if (std::exchange(m_stopped, true)) return;
     if (m_shared) m_shared->disposed.store(true);
-    if (const auto state = m_state.lock()) state->post([](State& owner) { owner.dispose(); });
-    m_state_owner.reset();
+    if (auto state = std::exchange(m_state, {})) state->post([](State& owner) { owner.dispose(); });
     const QPointer<TextEditorModel> guard{this};
     m_text.setAvailable(false);
     if (guard) Q_EMIT changed();

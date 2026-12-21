@@ -16,14 +16,6 @@
 #include <algorithm>
 
 namespace {
-template <typename T, typename Factory>
-std::shared_ptr<T> RetainValue(const psbtfee::Services& services, const std::shared_ptr<walletopening::Session>& opening, Factory make)
-{
-    if (opening) return walletopening::DeleteOffGui<T>(opening, std::move(make));
-    if (!services.off_gui_delete) return {};
-    return execution::DeleteOffGui<T>(services.off_gui_delete, std::move(make));
-}
-
 psbtwork::Result ReadForInspection(psbtwork::Request& request)
 {
     psbtwork::Result result;
@@ -75,10 +67,7 @@ void PsbtQmlModel::setFeeServices(psbtfee::Services services)
 void PsbtQmlModel::ensureServices()
 {
     if (!m_services.post) m_services.post = guithread::QueuedPost();
-    if (!m_document_owner) {
-        m_document_owner = RetainValue<psbtdocument::Store>(m_services, m_opening,
-            [generation = m_generation] { return std::make_unique<psbtdocument::Store>(generation); });
-    }
+    if (!m_document_owner) m_document_owner = std::make_shared<psbtdocument::Store>(m_generation);
 }
 void PsbtQmlModel::setNode(interfaces::Node* node)
 {
@@ -98,8 +87,9 @@ void PsbtQmlModel::close()
     // retains its own operation and bounded scalar result through its outcome.
     releaseSnapshot();
     releaseQuarantine();
-    m_active.reset();
+    auto active = std::exchange(m_active, {});
     m_active_hold.reset();
+    execution::DropOffGui(m_opening ? m_opening->cleanupQueue() : m_services.utility, std::move(active));
 }
 void PsbtQmlModel::detachWallet()
 {
@@ -109,14 +99,18 @@ void PsbtQmlModel::detachWallet()
 }
 void PsbtQmlModel::releaseSnapshot()
 {
-    m_snapshot.reset();
+    auto snapshot = std::exchange(m_snapshot, {});
     m_snapshot_hold.reset();
+    const auto cleanup = m_opening ? m_opening->cleanupQueue() : m_services.utility;
+    execution::DropOffGui(cleanup, std::move(snapshot));
 }
 void PsbtQmlModel::releaseQuarantine()
 {
-    m_quarantined_document.reset();
+    auto document = std::exchange(m_quarantined_document, {});
     m_quarantine_hold.reset();
     m_quarantined_operation = m_quarantined_generation = 0;
+    const auto cleanup = m_opening ? m_opening->cleanupQueue() : m_services.utility;
+    execution::DropOffGui(cleanup, std::move(document));
 }
 void PsbtQmlModel::closeDocumentOwner()
 {
@@ -180,9 +174,7 @@ quint64 PsbtQmlModel::requestSignWithPassphrase(const QString& passphrase)
     if (!m_document_owner) {
         m_phase = Phase::Failed; m_error = tr("PSBT result is unavailable."); Q_EMIT changed(); return 0;
     }
-    const auto captured = m_opening
-        ? secretinput::Capture(m_opening, passphrase)
-        : secretinput::Capture(m_services.off_gui_delete, passphrase);
+    const auto captured = secretinput::Capture(passphrase);
     if(!captured){m_phase=Phase::Failed;m_error=tr("The password could not be used for signing. Try again.");Q_EMIT changed();return 0;}
     psbtwork::Request request;request.kind=psbtwork::Kind::Sign;request.captured_passphrase=captured.input;
     return start(std::move(request));
@@ -213,13 +205,7 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
         m_phase = Phase::Failed; m_error = tr("PSBT result is unavailable."); Q_EMIT changed(); return operation_id;
     }
     const auto generation = m_generation;
-    // Reserve Native destruction before capturing document/assessment aliases.
-    // Even a rejected start or a reentrant close must release them off GUI.
-    const auto opening = m_opening;
-    auto input = RetainValue<psbtwork::Request>(m_services, opening, [] { return std::make_unique<psbtwork::Request>(); });
-    if (!observer || m_closed || generation != m_generation) return operation_id;
-    if (!input) { m_phase = Phase::Failed; m_error = tr("PSBT input is unavailable."); Q_EMIT changed(); return operation_id; }
-    *input = std::move(request);
+    auto input = std::make_shared<psbtwork::Request>(std::move(request));
     if (m_snapshot) {
         if (!input->document) input->document = m_snapshot->document;
         input->assessment = m_snapshot->assessment;
@@ -243,14 +229,6 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
     *operation_ref = operation;
     m_action_status = action_status;
     if (input->kind == psbtwork::Kind::Broadcast) m_submission_status = action_status;
-    {
-        // Every action result retains Native destruction, including an accepted
-        // raw transaction or a large clipboard value. Reserve before dispatch.
-        auto held = RetainValue<std::shared_ptr<Operation>>(m_services, opening,
-            [&operation] { return std::make_unique<std::shared_ptr<Operation>>(operation); });
-        if (!held) { m_phase = Phase::Failed; m_error = tr("PSBT result is unavailable."); Q_EMIT changed(); return operation_id; }
-        m_active_hold = std::move(held);
-    }
     m_active = operation; m_active_generation = generation; m_active_kind = input->kind;
     psbtwork::Context context{m_services.lookup ? m_services.lookup : psbtfee::NodeLookup(m_node), psbtwork::NodeBroadcast(m_node)};
     context.policy = m_services.policy;
@@ -439,8 +417,11 @@ void PsbtQmlModel::publish(quint64 operation_id, quint64 generation)
                 : result.quarantined_document ? Phase::Unverified : Phase::Failed;
         } else m_phase = m_closed ? Phase::Closed : Phase::Stale;
     }
-    // Release GUI aliases before activating native structural teardown.
-    outcome.reset(); m_active.reset(); m_active_hold.reset();
+    const auto cleanup = m_opening ? m_opening->cleanupQueue() : m_services.utility;
+    auto active = std::exchange(m_active, {});
+    m_active_hold.reset();
+    execution::DropOffGui(cleanup, std::move(outcome));
+    execution::DropOffGui(cleanup, std::move(active));
     const QPointer<PsbtQmlModel> observer{this};
     if (!clipboard.isEmpty()) QGuiApplication::clipboard()->setText(clipboard);
     if (!observer) return;

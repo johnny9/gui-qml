@@ -93,17 +93,16 @@ constexpr std::array<unsigned int, 7> CUSTOM_FEE_TARGETS{2, 3, 4, 6, 10, 25, 50}
 
 struct PsbtExportActionSlot {
     mutable std::mutex mutex;
-    std::shared_ptr<std::shared_ptr<const walletopening::Session::Action>> retained;
+    std::shared_ptr<const walletopening::Session::Action> retained;
 
     std::shared_ptr<const walletopening::Session::Action> get() const
     {
         std::lock_guard lock{mutex};
-        if (!retained || !*retained) return {};
-        return {retained, retained->get()};
+        return retained;
     }
     void clear()
     {
-        std::shared_ptr<std::shared_ptr<const walletopening::Session::Action>> released;
+        std::shared_ptr<const walletopening::Session::Action> released;
         {
             std::lock_guard lock{mutex};
             released = std::move(retained);
@@ -311,17 +310,13 @@ WalletModel::WalletModel(SharedWallet wallet, interfaces::Node* node,
     initializeBackend();
     initializeOpening(std::move(wallet));
     const QPointer<WalletModel> status_observer{this};
-    using PaymentOwners = std::pair<std::shared_ptr<walletpayments::Reader>, std::shared_ptr<walletrequests::Store>>;
-    auto owners = walletopening::DeleteOffGui<PaymentOwners>(m_opening, [] { return std::make_unique<PaymentOwners>(); });
-    if (owners) {
-        m_payment_cleanup = owners;
+    if (m_opening) {
         m_payments = std::make_shared<walletpayments::Reader>(m_opening,
             [bridge = m_notification_bridge, status_observer] {
                 QMetaObject::invokeMethod(bridge.get(), [status_observer] {
                     if (status_observer && status_observer->updatesAllowed()) status_observer->publishPayments();
                 }, Qt::QueuedConnection);
             });
-        owners->first = m_payments;
         const auto weak_reader = std::weak_ptr<walletpayments::Reader>{m_payments};
         // These bounded GUI callbacks never transfer native ownership. This
         // model retains Reader/Session until the snapshot is closed below.
@@ -356,7 +351,6 @@ WalletModel::WalletModel(SharedWallet wallet, interfaces::Node* node,
                 const auto reader = weak_reader.lock(); return reader && reader->settled();
             }, walletrequests::SettingsReservationStorage(m_canonical_identity ? std::optional<QString>{m_name} : std::nullopt).clear,
             walletrequests::SettingsReservationStorage(m_canonical_identity ? std::optional<QString>{m_name} : std::nullopt));
-        owners->second = m_request_store;
         m_payments->onSnapshot([weak = std::weak_ptr<walletrequests::Store>{m_request_store}](auto snapshot) {
             if (const auto store = weak.lock()) store->observed(snapshot);
         });
@@ -775,7 +769,9 @@ void WalletModel::close()
     setCurrentTransaction(nullptr); // Review aliases close through the independent bounded tracker.
     if (m_review_cleanup) m_review_cleanup->close();
     m_send_operation.reset();
-    m_psbt_action.reset(); m_psbt_action_hold.reset(); m_psbt_document_hold.reset();
+    auto psbt_action = std::exchange(m_psbt_action, {});
+    const auto psbt_cleanup = m_opening ? m_opening->cleanupQueue() : m_psbt_fee_services.utility;
+    execution::DropOffGui(psbt_cleanup, std::move(psbt_action));
     if (m_preparation_task) { m_preparation_task->close(); m_preparation_task.reset(); }
     if (m_fees) m_fees->close();
     if (m_fee_estimate_task) m_fee_estimate_task->close();
@@ -827,9 +823,11 @@ void WalletModel::beginShutdown(bool remove_wallet)
     if (m_fee_bumps) m_fee_bumps->close();
     if (m_imported_psbt_model) m_imported_psbt_model->detachWallet();
     m_sign_verify_message_model->setSecurityStateChangedFn({});
-    m_request_store.reset();
-    m_payments.reset();
-    m_payment_cleanup.reset();
+    auto request_store = std::exchange(m_request_store, {});
+    auto payments = std::exchange(m_payments, {});
+    const auto cleanup = m_opening ? m_opening->cleanupQueue() : nullptr;
+    execution::DropOffGui(cleanup, std::move(request_store));
+    execution::DropOffGui(cleanup, std::move(payments));
     auto finish_native = [drain = m_native_drain, observer] {
         drain->finished = true;
         if (observer && observer->m_fees) observer->m_fees->finishStop();
@@ -896,14 +894,12 @@ void WalletModel::initializeFeeEstimator()
         };
     }
     execution::AsyncTask::PostWorker submit_flow;
-    execution::OffGuiDelete hold_flow;
     if (m_opening && m_opening->utilityQueue()) {
         submit_flow = [queue = m_opening->utilityQueue()](std::function<void()> work) {
             return queue->post(std::move(work));
         };
-        hold_flow = [opening = m_opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
     }
-    m_flow_details->setServices(m_fee_read_services.post, std::move(submit_flow), std::move(hold_flow));
+    m_flow_details->setServices(m_fee_read_services.post, std::move(submit_flow));
     if (!m_fee_read_services.read) {
         m_fee_read_services.read = [opening = m_opening](const FeeReadInput& input) {
             if (!opening) return FeeReadResult{};
@@ -1024,12 +1020,6 @@ void WalletModel::initializePsbtFeeReader()
     if (!m_psbt_fee_services.utility) m_psbt_fee_services.utility = m_services.outcomes;
     if (!m_psbt_fee_services.post) m_psbt_fee_services.post = m_fee_read_services.post;
     if (!m_custom_psbt_lookup) m_psbt_fee_services.lookup = psbtfee::NodeLookup(m_node);
-    m_imported_psbt_model->setFeeServices(m_psbt_fee_services);
-}
-
-void WalletModel::setPsbtOffGuiDelete(execution::OffGuiDelete reserve)
-{
-    m_psbt_fee_services.off_gui_delete = std::move(reserve);
     m_imported_psbt_model->setFeeServices(m_psbt_fee_services);
 }
 
@@ -1745,10 +1735,6 @@ TextEditorModel* WalletModel::editAddressLabel(const QString& address, QObject* 
     TextEditorModel::Callbacks callbacks;
     callbacks.post = m_fee_read_services.post;
     callbacks.postWork = [utility = m_opening->utilityQueue()](auto work) { return utility->post(std::move(work)); };
-    callbacks.off_gui_delete = [weak = std::weak_ptr<walletopening::Session>{m_opening}](auto cleanup) -> std::shared_ptr<void> {
-        const auto opening = weak.lock();
-        return opening ? opening->holdDeletion(std::move(cleanup)) : nullptr;
-    };
     callbacks.validate = [](const QString& value) { return value.size() <= 16384; };
     callbacks.read = [weak = std::weak_ptr<walletopening::Session>{m_opening}, address](auto done) {
         const auto opening = weak.lock();
@@ -2303,7 +2289,7 @@ void WalletModel::startPreparation(transactionattempt::Result submit_result,
         return;
     }
     if (passphrase) {
-        auto captured = secretinput::Capture(opening, *passphrase);
+        auto captured = secretinput::Capture(*passphrase);
         if (!unchanged()) return;
         if (!captured) {
             reject(transactionattempt::Phase::Failed, tr("The password could not be used. No transaction was prepared."));
@@ -2317,12 +2303,7 @@ void WalletModel::startPreparation(transactionattempt::Result submit_result,
         reject(transactionattempt::Phase::Failed, tr("The transaction could not be prepared. Try again."));
         return;
     }
-    auto output = walletopening::DeleteOffGui<walletprepare::Result>(opening, [] { return std::make_unique<walletprepare::Result>(); });
-    if (!unchanged()) return;
-    if (!output) {
-        reject(transactionattempt::Phase::Failed, tr("Transaction review is unavailable."));
-        return;
-    }
+    auto output = std::make_shared<walletprepare::Result>();
     auto task = std::make_unique<execution::AsyncTask>(
         opening->actionPost(action), std::function<void()>{}, guithread::ReliablePost(m_fee_read_services.post));
     const execution::AsyncTask* task_ptr = task.get();
@@ -2453,7 +2434,7 @@ void WalletModel::applyPreparationResolution(transactionattempt::Result resoluti
     m_current_transaction->setFeeProof(effect.review->proof
         ? std::shared_ptr<const psbtfee::Analysis>{effect.review, effect.review->proof.get()}
         : std::shared_ptr<const psbtfee::Analysis>{});
-    m_current_transaction->setPsbt({}); m_psbt_document_hold.reset(); m_current_transaction->setRequiresRecheck(false);
+    m_current_transaction->setPsbt({}); m_current_transaction->setRequiresRecheck(false);
     m_current_transaction->setSource(CurrentTransactionSource::SendDraft);
     m_current_transaction->setSweepsWallet(effect.review->sweeps);
     m_current_transaction->setCanSend(effect.review->can_send);
@@ -2509,27 +2490,7 @@ quint64 WalletModel::approveExternalSignerTransaction()
     observer->m_approval_local_pending = true;
     observer->m_approval_started = false;
 
-    const auto retained_request = walletopening::DeleteOffGui<walletsigning::Request>(opening,
-        [&request] { return std::make_unique<walletsigning::Request>(request); });
-    if (!owns()) return request_id;
-    if (!owns_view()) {
-        observer->m_approval_local_pending = false;
-        observer->m_approval_state = ApprovalState::ApprovalInitial;
-        observer->m_approval_error.clear(); observer->m_approval_signer_not_found = false;
-        Q_EMIT observer->signerApprovalChanged();
-        return request_id;
-    }
-    if (!retained_request) {
-        observer->m_approval_local_pending = false;
-        observer->m_approval_started = false;
-        observer->m_approval_state = ApprovalState::ApprovalFailed;
-        observer->m_approval_error = tr("External signer result is unavailable.");
-        Q_EMIT observer->signerApprovalChanged();
-        if (!observer || !observer->available()) return request_id;
-        Q_EMIT observer->externalSignerApprovalFailed(observer->m_approval_error, false);
-        return request_id;
-    }
-
+    const auto retained_request = std::make_shared<walletsigning::Request>(request);
     const auto started = owner->request(request_id, review_id, view, retained_request);
     if (started) {
         release.dismiss();
@@ -2645,13 +2606,7 @@ WalletModel::SentLabelCapture WalletModel::captureSentRecipientLabels(const std:
     SentLabelCapture capture;
     capture.store = m_request_store; capture.action = action; capture.bridge = m_notification_bridge;
     capture.observer = this; capture.token = std::make_shared<const int>(0);
-    capture.labels = std::make_shared<QMap<QString, QString>>();
-    if (!m_current_transaction->recipientLabels().isEmpty()) {
-        auto held = m_opening->holdDeletion([labels = capture.labels] { labels->clear(); });
-        if (!held) return capture;
-        capture.label_lifetime = std::move(held);
-        *capture.labels = m_current_transaction->recipientLabels();
-    }
+    capture.labels = std::make_shared<QMap<QString, QString>>(m_current_transaction->recipientLabels());
     capture.valid = true;
     return capture;
 }
@@ -2720,8 +2675,11 @@ std::shared_ptr<const paymentimport::TargetCallbacks> WalletModel::importTarget(
         });
         return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
     };
-    services.dispose = [opening](auto work) { return opening->cleanupValues(std::move(work)); };
-    services.hold = [opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
+    services.dispose = [opening](std::function<void()> work) -> execution::SubmitResult {
+        const auto queue = opening->utilityQueue();
+        const bool accepted = queue && queue->post(std::move(work));
+        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    };
     services.view = view;
     services.current = [opening, current] { return current->load() && opening->available(); };
     services.prepare = [opening, context, unit](auto source, auto done, auto failed) {
@@ -2754,7 +2712,7 @@ std::shared_ptr<const paymentimport::TargetCallbacks> WalletModel::importTarget(
             if (!observer || observer->m_current_transaction != transaction) { if (observer) transaction->deleteLater(); return; }
             if (previous) previous->deleteLater();
             observer->m_current_transaction->setPsbt(std::shared_ptr<const PartiallySignedTransaction>{imported, imported->document.get()});
-            observer->m_psbt_document_hold.reset(); observer->m_current_transaction->setRequiresRecheck(false);
+            observer->m_current_transaction->setRequiresRecheck(false);
             observer->m_current_transaction->setFeeProof(review->proof ? std::shared_ptr<const psbtfee::Analysis>{review, review->proof.get()} : nullptr);
             observer->m_psbt_fee_request.reset(); observer->m_psbt_fee_pending = false;
             observer->m_current_transaction->setKeyCanSign(imported->key_can_sign);
@@ -2819,7 +2777,6 @@ std::shared_ptr<FileExportRequest> WalletModel::preparePsbtFileExport(
     };
     const auto action_slot = std::make_shared<PsbtExportActionSlot>();
     if (opening) {
-        services.off_gui_delete = [opening](auto dispose) { return opening->holdDeletion(std::move(dispose)); };
         services.submit = [weak = std::weak_ptr<walletopening::Session>{opening}, action_slot](backup::Services::Work work) {
             const auto session = weak.lock();
             const auto action = action_slot->get();
@@ -2852,11 +2809,9 @@ std::shared_ptr<FileExportRequest> WalletModel::preparePsbtFileExport(
     auto* export_operation = new FileExportOperation(path, std::move(services));
     if (!observer) { delete export_operation; return {}; }
     if (opening) {
-        action_slot->retained = walletopening::DeleteOffGui<std::shared_ptr<const walletopening::Session::Action>>(
-            opening, [] { return std::make_unique<std::shared_ptr<const walletopening::Session::Action>>(); });
-        if (!action_slot->retained || !observer || !opening->available()) { delete export_operation; return {}; }
-        *action_slot->retained = opening->startAction();
-        if (!*action_slot->retained) { action_slot->clear(); delete export_operation; return {}; }
+        if (!opening->available()) { delete export_operation; return {}; }
+        action_slot->retained = opening->startAction();
+        if (!action_slot->retained) { action_slot->clear(); delete export_operation; return {}; }
     }
     if (m_file_export_operation) {
         m_file_export_operation->dispose();
@@ -2971,11 +2926,6 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
     const auto opening = m_opening;
     const auto core = m_psbt_fee_services.core;
     const auto utility = m_psbt_fee_services.utility;
-    const auto detached_cleanup = !opening && core && utility ? m_psbt_fee_services.off_gui_delete : nullptr;
-    const execution::OffGuiDelete reserve_value = [opening, detached_cleanup](auto cleanup) {
-        if (opening) return opening->holdDeletion(std::move(cleanup));
-        return detached_cleanup ? detached_cleanup(std::move(cleanup)) : std::shared_ptr<void>{};
-    };
     const auto post = guithread::ReliablePost(m_fee_read_services.post);
     const auto path = QString{requested_path};
     const auto review_document = review ? review->psbt() : nullptr;
@@ -2991,11 +2941,8 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
     context.policy = m_psbt_fee_services.policy;
     const bool missing_review = kind != PsbtActionKind::Import && !reviewed;
     const bool unavailable_broadcast = kind == PsbtActionKind::Broadcast && (!m_node || !document || !review || !review->canBroadcast());
-    // Keep previous owned packets alive locally until after all new transfers;
-    // releasing an old reservation can itself call an injected resource callback.
     auto previous_action = std::move(m_psbt_action);
-    auto previous_hold = std::move(m_psbt_action_hold);
-    (void)previous_action; (void)previous_hold;
+    execution::DropOffGui(opening ? opening->cleanupQueue() : utility, std::move(previous_action));
     const auto id = ++m_psbt_action_id;
     m_psbt_action_kind = kind; m_psbt_action_state = PsbtActionState::PsbtPending;
     m_psbt_file_export_action_id = 0;
@@ -3073,22 +3020,7 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
     });
     if (!owns_pending()) { rejected({}); return id; }
     *weak = operation;
-    auto owner = std::make_shared<std::shared_ptr<PsbtAction>>(operation);
-    auto hold = reserve_value([owner] { owner->reset(); });
-    if (!owns_pending()) { rejected({}); return id; }
-    if (!hold) { rejected(tr("PSBT result is unavailable.")); return id; }
-    std::shared_ptr<CTransactionRef> transaction_owner;
-    if (kind == PsbtActionKind::Broadcast) {
-        const auto factory = [] { return std::make_unique<CTransactionRef>(); };
-        transaction_owner = execution::DeleteOffGui<CTransactionRef>(reserve_value, factory);
-        if (!owns_pending()) { rejected({}); return id; }
-        if (!transaction_owner) { rejected(tr("The PSBT transaction result is not available.")); return id; }
-    }
-    const auto output_factory = [] { return std::make_unique<PsbtActionValue>(); };
-    auto output = execution::DeleteOffGui<PsbtActionValue>(reserve_value, output_factory);
-    if (!owns_pending()) { rejected({}); return id; }
-    if (!output) { rejected(tr("The PSBT result is not available.")); return id; }
-    m_psbt_action = operation; m_psbt_action_hold = std::move(hold);
+    m_psbt_action = operation;
     using Import = std::pair<std::shared_ptr<const PartiallySignedTransaction>, QString>;
     const auto load = [path]() -> Import {
         PartiallySignedTransaction imported{CMutableTransaction{}, 2};
@@ -3096,8 +3028,8 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
         if (!error.isEmpty()) return {nullptr, std::move(error)};
         return {std::make_shared<const PartiallySignedTransaction>(std::move(imported)), {}};
     };
-    auto effect = [kind, load, document, assessment, proof, reviewed, fee, fill, unit, context, transaction_owner](
-                      interfaces::Wallet* wallet, std::optional<Import> loaded) {
+    auto work = [kind, load, document, assessment, proof, reviewed, fee, fill, unit, context](
+                    interfaces::Wallet* wallet, std::optional<Import> loaded = {}) {
         PsbtActionValue value;
         if (kind == PsbtActionKind::Recheck) {
             if (wallet) value.imported = psbtwork::PrepareReview(*wallet, document, context, unit);
@@ -3118,20 +3050,7 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
             psbtwork::Request request; request.kind = psbtwork::Kind::Broadcast;
             request.document = document; request.assessment = assessment; request.proof = proof; request.approved_fee = fee;
             value.effect = psbtwork::Execute(wallet, std::move(request), context);
-            if (value.effect.transaction) {
-                *transaction_owner = value.effect.transaction;
-                value.effect.transaction = CTransactionRef{transaction_owner, transaction_owner->get()};
-            }
         }
-        return value;
-    };
-    auto work = [effect, output](interfaces::Wallet* wallet, std::optional<Import> loaded = {}) {
-        *output = effect(wallet, std::move(loaded));
-        auto value = *output;
-        value.lifetime = output;
-        if (value.imported.review) value.imported.review = std::shared_ptr<const walletreview::Snapshot>{output, value.imported.review.get()};
-        if (value.imported.document) value.imported.document = std::shared_ptr<const PartiallySignedTransaction>{output, value.imported.document.get()};
-        if (value.export_document) value.export_document = std::shared_ptr<const PartiallySignedTransaction>{output, value.export_document.get()};
         return value;
     };
     bool submit_result{false};
@@ -3187,7 +3106,7 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
                 }
             });
         }
-    } else if (detached_cleanup) {
+    } else if (core && utility) {
         const auto queue = kind == PsbtActionKind::Import ? (m_services.io ? m_services.io : utility) : core;
         submit_result = queue->post([operation, work]() mutable {
             try {
@@ -3278,7 +3197,7 @@ void WalletModel::publishPsbtAction()
             if (same) {
                 m_current_transaction->setCanSend(false); m_current_transaction->setCanSign(false); m_current_transaction->setKeyCanSign(false); m_current_transaction->setCanBroadcast(false);
                 if (value.effect.transaction) { m_current_transaction->setWtx(value.effect.transaction); if (!owns_view()) return; }
-                m_current_transaction->setPsbt({}); m_psbt_document_hold.reset(); m_current_transaction->setRequiresRecheck(false);
+                m_current_transaction->setPsbt({}); m_current_transaction->setRequiresRecheck(false);
                 document_view = false; formatted_review = m_current_transaction;
                 had_formatted_review = bool(formatted_review);
                 m_current_transaction->setSource(CurrentTransactionSource::None);
@@ -3315,9 +3234,8 @@ void WalletModel::publishPsbtAction()
                 preparation_state_changed = setCurrentTransaction(transaction);
                 formatted_review = transaction; had_formatted_review = true;
                 if (previous) previous->deleteLater();
-                m_current_transaction->setPsbt({}); m_psbt_document_hold.reset(); m_current_transaction->setRequiresRecheck(false);
+                m_current_transaction->setPsbt({}); m_current_transaction->setRequiresRecheck(false);
                 m_current_transaction->setPsbt(imported.document);
-                m_psbt_document_hold = std::move(m_psbt_action_hold);
                 m_current_transaction->setFeeProof(imported.review->proof
                     ? std::shared_ptr<const psbtfee::Analysis>{imported.review, imported.review->proof.get()}
                     : std::shared_ptr<const psbtfee::Analysis>{});
@@ -3471,7 +3389,6 @@ void WalletModel::discardCurrentTransaction()
 
     auto* previous = m_current_transaction;
     const bool attempt_changed = setCurrentTransaction(nullptr);
-    m_psbt_document_hold.reset();
     // Publish a coherent empty review before destruction can invoke a direct
     // QObject handler. A reentrant successor owns its own form and status.
     const auto current = [&] {

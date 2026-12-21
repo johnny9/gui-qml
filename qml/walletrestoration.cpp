@@ -164,11 +164,10 @@ Service::~Service() { if (!m_backend_retained && m_release) m_release->release()
 std::shared_ptr<Service> Service::Make(walletcreation::Services services, Request request, Notify notify,
     std::shared_ptr<walletloading::Release> release, std::shared_ptr<walletloading::LoadWatcher> load_watcher)
 {
+    if (!services.off_gui_delete) return {};
     auto secret = std::move(request.passphrase);
-    return services.deleteOffGui<Service>([&] {
-        return std::unique_ptr<Service>{new Service(std::move(services), std::move(request), std::move(notify),
-            std::move(release), std::move(load_watcher), std::move(secret))};
-    });
+    return std::shared_ptr<Service>{new Service(std::move(services), std::move(request), std::move(notify),
+        std::move(release), std::move(load_watcher), std::move(secret))};
 }
 walletcreation::Snapshot Service::snapshot() const { std::lock_guard lock{m_mutex}; return m_snapshot; }
 QString Service::errorText() const { std::lock_guard lock{m_mutex}; return m_actual.error.isEmpty() ? m_snapshot.error.message : m_actual.error; }

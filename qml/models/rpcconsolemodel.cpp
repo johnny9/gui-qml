@@ -373,9 +373,8 @@ struct RpcConsoleState {
     struct Queues {
         explicit Queues(execution::Executor& executor)
             : rpc(executor.makeQueue(execution::WorkerKind::Pool)),
-              priority(executor.makeQueue(execution::WorkerKind::Priority)),
-              outcomes(executor.makeQueue(execution::WorkerKind::Control)) {}
-        execution::WorkerQueue rpc, priority, outcomes;
+              priority(executor.makeQueue(execution::WorkerKind::Priority)) {}
+        execution::WorkerQueue rpc, priority;
     };
 
     explicit RpcConsoleState(std::shared_ptr<RpcConsoleDrainState> value, std::shared_ptr<Queues> worker_queues)
@@ -391,34 +390,11 @@ struct RpcConsoleState {
     };
     std::mutex mutex;
     std::deque<Event> events;
-    std::vector<std::shared_ptr<const void>> disposed;
     std::shared_ptr<RpcConsoleDrainState> drain;
     const std::shared_ptr<Queues> queues;
-    ~RpcConsoleState() {
-        // Destroy retained payloads before acknowledging feature cleanup.
-        releaseClosed(); events.clear(); commands.reset();
-        const auto workers = {&queues->rpc, &queues->priority, &queues->outcomes};
-        const auto remaining = std::make_shared<std::atomic_size_t>(workers.size());
-        for (auto* worker : workers) {
-            worker->close();
-            worker->whenDrained([remaining, drain = drain] {
-                if (remaining->fetch_sub(1) == 1) drain->finish();
-            });
-        }
-    }
-    void releaseClosed() {
-        std::vector<std::shared_ptr<const void>> values;
-        { std::lock_guard lock{mutex}; values.swap(disposed); }
-    }
-    std::atomic_size_t pending{0};
     std::shared_ptr<const QStringList> commands;
     bool closed{false};
     std::function<void()> notify;
-    struct Pending {
-        std::shared_ptr<RpcConsoleState> owner;
-        explicit Pending(std::shared_ptr<RpcConsoleState> value) : owner(std::move(value)) { ++owner->pending; }
-        ~Pending() { --owner->pending; try { owner->notify(); } catch (...) {} }
-    };
     void publish(Event event) {
         {
             std::lock_guard lock{mutex};
@@ -442,8 +418,7 @@ execution::SubmitResult SubmitConsole(const std::shared_ptr<RpcConsoleState>& sh
 {
     using execution::WorkerKind;
     const auto queues = shared_state->queues;
-    auto& worker = queue_kind == WorkerKind::Control ? queues->outcomes
-        : queue_kind == WorkerKind::Priority ? queues->priority : queues->rpc;
+    auto& worker = queue_kind == WorkerKind::Priority ? queues->priority : queues->rpc;
     auto work_fn = std::make_shared<Work>(std::move(work));
     auto done_fn = std::make_shared<Done>(std::move(done));
     const bool accepted = worker.post([work_fn = std::move(work_fn), done_fn = std::move(done_fn), failed = std::move(failed)]() mutable {
@@ -463,38 +438,25 @@ execution::SubmitResult SubmitConsole(const std::shared_ptr<RpcConsoleState>& sh
 RpcConsoleModel::RpcConsoleModel(interfaces::Node& node, execution::Executor& executor, guithread::Post post, QObject* parent)
     : QObject(parent), m_node(node), m_drain_state(std::make_shared<RpcConsoleDrainState>())
 {
-    const auto queues = std::make_shared<RpcConsoleState::Queues>(executor);
-    auto outcomes = std::shared_ptr<execution::WorkerQueue>{queues, &queues->outcomes};
-    auto deleter = std::make_shared<execution::OffGuiDeleter>(std::move(outcomes));
-    m_shared = execution::DeleteOffGui<RpcConsoleState>(
-        deleter->reserve(),
-        [&] { return std::make_unique<RpcConsoleState>(m_drain_state, queues); });
+    auto queues = std::make_shared<RpcConsoleState::Queues>(executor);
+    m_shared = std::make_shared<RpcConsoleState>(m_drain_state, std::move(queues));
     const QPointer<RpcConsoleModel> observer{this};
     m_drain_state->notify = [observer, post = guithread::ReliablePost(std::move(post))] {
         post([observer] { if (observer) observer->onResultReady(); });
     };
-    if (m_shared) m_shared->notify = m_drain_state->notify;
-    else {
-        m_stopping = true; m_drain_state->disposed = true;
-        m_completion_error = tr("Console cleanup is unavailable.");
-    }
+    m_shared->notify = m_drain_state->notify;
 }
 
 RpcConsoleModel::~RpcConsoleModel()
 {
-    // Executor packets and their cleanup anchor outlive this GUI observer.
-    // The Node owner retains its public interface through producer drain.
     beginShutdown();
 }
 
 void RpcConsoleModel::cleanupOutput(std::shared_ptr<const void> value)
 {
-    if (!value) return;
-    const auto anchor = m_shared;
-    { std::lock_guard lock{anchor->mutex}; anchor->disposed.push_back(std::move(value)); }
-    // Final cleanup owns the anchor if this optional eager release cannot
-    // be accepted. Never put large captures in a rejected task.
-    if (!m_stopping) anchor->queues->outcomes.post([anchor] { anchor->releaseClosed(); });
+    if (!value || !m_shared) return;
+    auto rpc = std::shared_ptr<execution::WorkerQueue>{m_shared->queues, &m_shared->queues->rpc};
+    execution::DropOffGui(rpc, std::move(value));
 }
 
 bool RpcConsoleModel::submitNodeCommand(const QString& command)
@@ -542,11 +504,9 @@ bool RpcConsoleModel::submitCommandForContext(const QString& command, const RpcC
     }
     // Only bounded recognition of the independent stop intent occurs on GUI.
     const bool stop = command.size() <= 64 && command.trimmed() == QLatin1String("stop");
-    bool backpressure{false};
-    { std::lock_guard lock{m_shared->mutex}; backpressure = !stop && m_shared->disposed.size() >= 8; }
-    if (backpressure) { m_completion_error = tr("The console is still clearing. Try again."); Q_EMIT completionChanged(); return false; }
     if ((stop && m_stop_pending) || (!stop && m_executing)) return false;
     const auto shared_state = m_shared;
+    if (!shared_state) return false;
     const auto key_color = m_key_color.name();
     const auto node = &m_node;
     const bool context_changed = !m_last_command_context || *m_last_command_context != context;
@@ -554,7 +514,6 @@ bool RpcConsoleModel::submitCommandForContext(const QString& command, const RpcC
     const auto generation = m_output_generation;
     const auto handle = std::make_shared<RpcCommandHandle>([weak = std::weak_ptr<RpcConsoleState>{shared_state}] { if (const auto owner = weak.lock()) owner->notify(); });
     const QPointer<RpcConsoleModel> observer{this};
-    const auto pending = std::make_shared<RpcConsoleState::Pending>(shared_state);
     const auto previous_command = m_command;
     const auto previous_id = m_command_id, previous_generation = m_command_generation;
     const auto previous_context = m_command_context;
@@ -564,7 +523,7 @@ bool RpcConsoleModel::submitCommandForContext(const QString& command, const RpcC
     if (stop) { m_stop_pending = true; m_stop_command = handle; }
     else { m_command = handle; m_command_id = command_id; m_command_generation = generation; m_command_context = context; m_executing = true; m_command_finished = false; }
     const auto submitted = SubmitConsole(shared_state,
-        [shared_state, pending, node, command, context, key_color, stop, context_changed, command_id, generation] {
+        [shared_state, node, command, context, key_color, stop, context_changed, command_id, generation] {
             RpcCommandResult result_fact{command_id, generation, context};
             const auto time = QDateTime::currentDateTime().toString("hh:mm:ss");
             const auto publish = [&](int category, const QString& text, QString history = {}, const QString& rerun = {}, bool redacted = false) {
@@ -636,8 +595,8 @@ bool RpcConsoleModel::submitCommandForContext(const QString& command, const RpcC
                 if (result_fact.attempted) publish(CMD_ERROR, tr("The command may not have finished. Check its effects before running it again."));
             }
             return result_fact;
-        }, [pending, handle](RpcCommandResult result) mutable { handle->succeed(std::move(result)); },
-        [pending, handle](std::exception_ptr error) { handle->fail(std::move(error)); },
+        }, [handle](RpcCommandResult result) mutable { handle->succeed(std::move(result)); },
+        [handle](std::exception_ptr error) { handle->fail(std::move(error)); },
         stop ? execution::WorkerKind::Priority : execution::WorkerKind::Pool);
     if (!observer || m_stopping) return bool(submitted);
     if (!submitted) {
@@ -706,7 +665,10 @@ void RpcConsoleModel::clear()
     const auto shared_state = m_shared;
     auto rows = m_output_model.releaseRows();
     if (!observer || m_stopping) {
-        if (rows) { std::lock_guard lock{shared_state->mutex}; shared_state->disposed.push_back(std::move(rows)); }
+        if (rows && shared_state) {
+            auto rpc = std::shared_ptr<execution::WorkerQueue>{shared_state->queues, &shared_state->queues->rpc};
+            execution::DropOffGui(rpc, std::move(rows));
+        }
         return;
     }
     cleanupOutput(std::move(rows));
@@ -724,10 +686,10 @@ void RpcConsoleModel::setCompletionPrefix(const QString& prefix)
     // argument expression and cannot match a command-name completion.
     if (prefix.isEmpty() || prefix.size() > 256) { m_completion_busy = false; Q_EMIT completionChanged(); return; }
     const auto shared_state = m_shared;
-    const auto pending = std::make_shared<RpcConsoleState::Pending>(shared_state);
+    if (!shared_state) return;
     m_completion_busy = true;
     const QPointer<RpcConsoleModel> observer{this};
-    const auto submitted = SubmitConsole(shared_state, [shared_state, pending, prefix = bounded] {
+    const auto submitted = SubmitConsole(shared_state, [shared_state, prefix = bounded] {
         std::shared_ptr<const QStringList> commands;
         { std::lock_guard lock{shared_state->mutex}; commands = shared_state->commands; }
         auto suggestions = std::make_shared<QStringList>();
@@ -736,13 +698,13 @@ void RpcConsoleModel::setCompletionPrefix(const QString& prefix)
             if (suggestions->size() == 10) break;
         }
         return std::shared_ptr<const QStringList>{std::move(suggestions)};
-    }, [shared_state, pending, generation](std::shared_ptr<const QStringList> suggestions) {
+    }, [shared_state, generation](std::shared_ptr<const QStringList> suggestions) {
         RpcConsoleState::Event event; event.suggestions = std::move(suggestions); event.completion_generation = generation;
         shared_state->publish(std::move(event));
-    }, [shared_state, pending, generation](std::exception_ptr) {
+    }, [shared_state, generation](std::exception_ptr) {
         RpcConsoleState::Event event; event.completion_generation = generation;
         shared_state->publish(std::move(event));
-    }, execution::WorkerKind::Control);
+    }, execution::WorkerKind::Pool);
     if (!observer || m_stopping) return;
     if (!submitted) { m_completion_busy = false; m_completion_error = tr("Command suggestions are temporarily unavailable."); }
     Q_EMIT completionChanged();
@@ -750,13 +712,11 @@ void RpcConsoleModel::setCompletionPrefix(const QString& prefix)
 
 void RpcConsoleModel::onNodeInitialized()
 {
-    if (m_stopping || m_metadata_pending) return;
-    { std::lock_guard lock{m_shared->mutex}; if (m_shared->disposed.size() >= 8) return; }
+    if (m_stopping || m_metadata_pending || !m_shared) return;
     m_metadata_pending = true;
     const QPointer<RpcConsoleModel> observer{this};
     const auto shared_state = m_shared;
-    const auto pending = std::make_shared<RpcConsoleState::Pending>(shared_state);
-    const auto submitted = SubmitConsole(shared_state, [node = &m_node, pending] {
+    const auto submitted = SubmitConsole(shared_state, [node = &m_node] {
         auto list = std::make_shared<QStringList>();
         for (const auto& command : node->listRpcCommands()) {
             if (list->size() >= 10000 || command.size() > 256) throw std::runtime_error("RPC command metadata exceeds the console limit");
@@ -766,10 +726,10 @@ void RpcConsoleModel::onNodeInitialized()
         list->append(QStringLiteral("help-console"));
         list->sort(Qt::CaseInsensitive); list->removeDuplicates();
         return std::shared_ptr<const QStringList>{std::move(list)};
-    }, [shared_state, pending](std::shared_ptr<const QStringList> commands) {
+    }, [shared_state](std::shared_ptr<const QStringList> commands) {
         { std::lock_guard lock{shared_state->mutex}; if (!shared_state->closed) shared_state->commands = commands; }
         shared_state->publish({{}, {}, std::move(commands), {}, 0});
-    }, [shared_state, pending](std::exception_ptr error) {
+    }, [shared_state](std::exception_ptr error) {
         auto message = QObject::tr("RPC command discovery failed.");
         try { std::rethrow_exception(error); } catch (const std::exception& cause) { message += QLatin1Char(' ') + BoundedText(cause.what()); } catch (...) {}
         shared_state->publish({SplitRows({}, CMD_ERROR, EscapeAndConvertWhitespace(message)), {}, std::make_shared<const QStringList>(), {}, 0});
@@ -799,10 +759,9 @@ void RpcConsoleModel::onResultReady()
         if (event.commands) {
             m_metadata_pending = false;
             if (!event.commands->isEmpty()) {
-                cleanupOutput(std::make_shared<const QStringList>(std::exchange(m_available_commands, *event.commands)));
+                m_available_commands = *event.commands;
                 commands_changed = true;
             }
-            cleanupOutput(std::move(event.commands));
         }
         if (event.completion_generation == m_completion_generation && event.completion_generation) {
             m_completion_busy = false;
@@ -868,29 +827,49 @@ void RpcConsoleModel::setExecuting(bool executing)
 void RpcConsoleModel::close()
 {
     if (std::exchange(m_stopping, true)) return;
-    { std::lock_guard lock{m_shared->mutex}; m_shared->closed = true;
-      if (m_shared->commands) m_shared->disposed.push_back(std::exchange(m_shared->commands, {})); }
+    std::deque<RpcConsoleState::Event> events;
+    if (m_shared) {
+        std::lock_guard lock{m_shared->mutex};
+        m_shared->closed = true;
+        events.swap(m_shared->events);
+    }
     for (auto& pending : m_pending_rows) cleanupOutput(std::move(pending));
     m_pending_rows.clear();
     cleanupOutput(m_output_model.releaseRows(false));
-    cleanupOutput(std::make_shared<const QStringList>(std::exchange(m_available_commands, {})));
-    cleanupOutput(std::make_shared<const QStringList>(std::exchange(m_history, {})));
-    cleanupOutput(std::make_shared<const QList<RpcCommandContext>>(std::exchange(m_history_contexts, {})));
+    for (auto& event : events) cleanupOutput(std::move(event.rows));
+    m_available_commands.clear();
+    m_history.clear();
+    m_history_contexts.clear();
     m_recalled.reset();
-    cleanupOutput(std::make_shared<const QString>(std::exchange(m_pending_text, {})));
-    cleanupOutput(std::make_shared<const QString>(std::exchange(m_completion_prefix, {})));
-    cleanupOutput(std::make_shared<const std::optional<RpcCommandContext>>(std::exchange(m_last_command_context, {})));
-    // No large payload enters a queued GUI closure after this point.
-    std::deque<RpcConsoleState::Event> events;
-    { std::lock_guard lock{m_shared->mutex}; events.swap(m_shared->events); }
-    for (auto& event : events) { cleanupOutput(std::move(event.rows)); cleanupOutput(std::move(event.commands)); }
+    m_pending_text.clear();
+    m_completion_prefix.clear();
+    m_last_command_context.reset();
 }
 
 void RpcConsoleModel::beginShutdown()
 {
     if (std::exchange(m_shutdown_started, true)) return;
     close();
-    m_shared.reset();
+    if (auto shared = std::exchange(m_shared, {})) {
+        std::shared_ptr<const QStringList> commands;
+        {
+            std::lock_guard lock{shared->mutex};
+            commands = std::exchange(shared->commands, {});
+        }
+        auto rpc = std::shared_ptr<execution::WorkerQueue>{shared->queues, &shared->queues->rpc};
+        auto priority = std::shared_ptr<execution::WorkerQueue>{shared->queues, &shared->queues->priority};
+        rpc->close();
+        priority->close();
+        const auto remaining = std::make_shared<std::atomic_size_t>(2);
+        const auto done = [remaining, drain = m_drain_state] {
+            if (remaining->fetch_sub(1) == 1) drain->finish();
+        };
+        rpc->whenDrained([done, commands = std::move(commands)]() mutable {
+            commands.reset();
+            done();
+        });
+        priority->whenDrained(done);
+    }
     finishDrain();
 }
 

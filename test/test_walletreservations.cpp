@@ -289,7 +289,7 @@ private Q_SLOTS:
     {
         QFETCH(int,scenario);Fixture f;f.wallet->encrypted=true;f.wallet->locked=true;f.wallet->expected_password=std::string(40'000,'x');
         QString source=QString::fromStdString(f.wallet->expected_password);
-        auto captured=secretinput::Capture(f.opening,source);
+        auto captured=secretinput::Capture(source);
         auto command=Reserve();command.captured_secret=captured.input;command.secret_capture_error=captured.error;
         QVERIFY(captured);
         if(scenario==2)f.commands.reject_core = true;
@@ -682,7 +682,7 @@ private Q_SLOTS:
         Command load; load.kind = Kind::Reload; const auto loaded = store->submit(load); QVERIFY(loaded);
         QTRY_VERIFY(loaded.operation->result().has_value());
         auto command = Reserve();
-        if(captured_long_secret){wallet->expected_password=std::string(40'000,'r');auto captured=secretinput::Capture(opening,QString::fromStdString(wallet->expected_password));QVERIFY(captured);command.captured_secret=std::move(captured.input);}
+        if(captured_long_secret){wallet->expected_password=std::string(40'000,'r');auto captured=secretinput::Capture(QString::fromStdString(wallet->expected_password));QVERIFY(captured);command.captured_secret=std::move(captured.input);}
         else command.secret=std::make_shared<SecureString>("correct");
         const auto secret=command.secret;
         const auto accepted = store->submit(std::move(command), [state] { state->outcome = QThread::currentThread(); }); QVERIFY(accepted);

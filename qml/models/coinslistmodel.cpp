@@ -172,14 +172,6 @@ struct CoinsListModel::LockRunner : std::enable_shared_from_this<LockRunner> {
     }
 };
 
-struct CoinsListModel::Disposed {
-    std::vector<std::shared_ptr<const Coin>> rows;
-    std::unique_ptr<coinselection::Session> session;
-    std::shared_ptr<const Inventory> inventory;
-    std::shared_ptr<const View> published;
-    std::shared_ptr<LockResult> last_lock;
-};
-
 CoinsListModel::CoinsListModel(WalletModel* parent) : QAbstractListModel(parent), m_wallet_model(parent)
 {
     m_filter_timer.setSingleShot(true);
@@ -220,22 +212,14 @@ void CoinsListModel::setOpening(std::shared_ptr<walletopening::Session> opening,
     const QPointer<CoinsListModel> observer{this};
     const auto session = m_opening;
     try {
-        auto disposed = walletopening::DeleteOffGui<Disposed>(session, [] { return std::make_unique<Disposed>(); });
-        if (!disposed) throw std::runtime_error{"Coin cleanup could not be reserved"};
-        auto selection_session = std::make_unique<coinselection::Session>([session](Selection values) {
-            return walletopening::DeleteOffGui<Selection>(session, [values = std::move(values)]() mutable {
-                return std::make_unique<Selection>(std::move(values));
-            });
-        });
-        if (!selection_session->ready()) throw std::runtime_error{"Coin selection cleanup could not be reserved"};
+        if (!session->available()) throw std::runtime_error{"Wallet session is closed"};
         auto view_queue = session->ioQueue();
         if (!view_queue) view_queue = session->utilityQueue();
         if (!view_queue) throw std::runtime_error{"Coin view queue unavailable"};
         const auto on_busy = [observer] {
             if (observer && !observer->m_stopping) Q_EMIT observer->viewChanged();
         };
-        m_stopped = std::move(disposed);
-        m_session = std::move(selection_session);
+        m_session = std::make_unique<coinselection::Session>();
         m_inventory_task = std::make_unique<execution::AsyncTask>(session->readPost(), on_busy, m_post);
         m_view_task = std::make_unique<execution::AsyncTask>(std::move(view_queue), on_busy, m_post);
         requestInventoryRead();
@@ -247,7 +231,6 @@ void CoinsListModel::setOpening(std::shared_ptr<walletopening::Session> opening,
         m_inventory_task.reset();
         m_view_task.reset();
         m_session.reset();
-        m_stopped.reset();
         setReadError(tr("Wallet coin services could not be initialized."));
     }
 }
@@ -267,19 +250,16 @@ void CoinsListModel::close()
 
 void CoinsListModel::cleanupValues()
 {
-    if (auto disposed = std::move(m_stopped)) {
-        disposed->rows = std::move(m_rows);
-        disposed->session = std::move(m_session);
-        disposed->inventory = std::move(m_inventory);
-        disposed->published = std::move(m_published_view);
-        disposed->last_lock = std::move(m_last_lock);
-    } else {
-        m_rows.clear();
-        m_session.reset();
-        m_inventory.reset();
-        m_published_view.reset();
-        m_last_lock.reset();
-    }
+    auto rows = std::move(m_rows);
+    auto session = std::move(m_session);
+    auto inventory = std::move(m_inventory);
+    auto published = std::move(m_published_view);
+    m_last_lock.reset();
+    const auto cleanup = m_opening ? m_opening->cleanupQueue() : nullptr;
+    execution::DropOffGui(cleanup, std::move(rows));
+    execution::DropOffGui(cleanup, std::move(inventory));
+    execution::DropOffGui(cleanup, std::move(published));
+    execution::DropOffGui(cleanup, std::move(session));
 }
 
 void CoinsListModel::setReadError(const QString& error)
@@ -343,65 +323,69 @@ void CoinsListModel::requestInventoryRead()
                     throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
                 }
                 auto value = session->readOnStrand([&](interfaces::Wallet& wallet) {
-                    auto snapshot = walletopening::DeleteOffGui<Inventory>(session, [&] {
-                        auto result = std::make_unique<Inventory>();
-                        bool first{true};
-                        for (const auto& [ancestor, outputs] : wallet.listCoins()) {
-                            for (const auto& [outpoint, output] : outputs) {
-                                if (output.is_spent) continue;
-                                CTxDestination destination;
-                                if (!ExtractDestination(output.txout.scriptPubKey, destination)) destination = ancestor;
-                                std::string label;
-                                wallet.getAddress(destination, &label, nullptr);
-                                Coin coin;
-                                coin.outpoint = outpoint;
-                                coin.id = QString::fromStdString(outpoint.hash.GetHex()) + ":" + QString::number(outpoint.n);
-                                coin.address = QString::fromStdString(EncodeDestination(destination));
-                                coin.note = QString::fromStdString(label);
-                                coin.amount = output.txout.nValue;
-                                coin.amount_text = BitcoinAmount::satsToBtcString(coin.amount);
-                                coin.date = QDateTime::fromSecsSinceEpoch(output.time);
-                                coin.locked = wallet.isLockedCoin(outpoint);
-                                result->total += coin.amount;
-                                if (coin.locked) {
-                                    ++result->locked_count;
-                                    result->locked_total += coin.amount;
-                                } else {
-                                    result->spendable.insert(outpoint);
-                                }
-                                if (first) {
-                                    result->min = result->max = coin.amount;
-                                    first = false;
-                                } else {
-                                    result->min = std::min(result->min, qint64{coin.amount});
-                                    result->max = std::max(result->max, qint64{coin.amount});
-                                }
-                                result->by_id.emplace(coin.id, result->coins.size());
-                                result->amounts.emplace(outpoint, coin.amount);
-                                result->outpoints.insert(outpoint);
-                                result->coins.push_back(std::move(coin));
+                    auto result = std::make_shared<Inventory>();
+                    bool first{true};
+                    for (const auto& [ancestor, outputs] : wallet.listCoins()) {
+                        for (const auto& [outpoint, output] : outputs) {
+                            if (output.is_spent) continue;
+                            CTxDestination destination;
+                            if (!ExtractDestination(output.txout.scriptPubKey, destination)) destination = ancestor;
+                            std::string label;
+                            wallet.getAddress(destination, &label, nullptr);
+                            Coin coin;
+                            coin.outpoint = outpoint;
+                            coin.id = QString::fromStdString(outpoint.hash.GetHex()) + ":" + QString::number(outpoint.n);
+                            coin.address = QString::fromStdString(EncodeDestination(destination));
+                            coin.note = QString::fromStdString(label);
+                            coin.amount = output.txout.nValue;
+                            coin.amount_text = BitcoinAmount::satsToBtcString(coin.amount);
+                            coin.date = QDateTime::fromSecsSinceEpoch(output.time);
+                            coin.locked = wallet.isLockedCoin(outpoint);
+                            result->total += coin.amount;
+                            if (coin.locked) {
+                                ++result->locked_count;
+                                result->locked_total += coin.amount;
+                            } else {
+                                result->spendable.insert(outpoint);
                             }
+                            if (first) {
+                                result->min = result->max = coin.amount;
+                                first = false;
+                            } else {
+                                result->min = std::min(result->min, qint64{coin.amount});
+                                result->max = std::max(result->max, qint64{coin.amount});
+                            }
+                            result->by_id.emplace(coin.id, result->coins.size());
+                            result->amounts.emplace(outpoint, coin.amount);
+                            result->outpoints.insert(outpoint);
+                            result->coins.push_back(std::move(coin));
                         }
-                        return result;
-                    });
-                    if (!snapshot) throw std::runtime_error{"Coin snapshot cleanup could not be reserved"};
-                    return std::shared_ptr<const Inventory>{std::move(snapshot)};
+                    }
+                    return std::shared_ptr<const Inventory>{std::move(result)};
                 });
                 if (!value) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
                 return std::move(*value);
             },
             [this](std::shared_ptr<const Inventory> snapshot) {
-                if (m_stopping) return;
+                if (m_stopping) {
+                    execution::DropOffGui(m_opening ? m_opening->cleanupQueue() : nullptr, std::move(snapshot));
+                    return;
+                }
                 if (m_lock_active || !m_lock_queue.empty()) {
                     // Discard pre-lock inventory; a fresh read runs after pending locks finish.
                     m_read_after_locks = true;
+                    execution::DropOffGui(m_opening ? m_opening->cleanupQueue() : nullptr, std::move(snapshot));
                     return;
                 }
                 const QPointer<CoinsListModel> guard{this};
                 setReadError({});
-                if (!guard || m_stopping) return;
-                m_inventory = std::move(snapshot);
-                launchViewProjection();
+                if (!guard || m_stopping) {
+                    execution::DropOffGui(m_opening ? m_opening->cleanupQueue() : nullptr, std::move(snapshot));
+                    return;
+                }
+                auto previous = std::exchange(m_inventory, std::move(snapshot));
+                execution::DropOffGui(m_opening ? m_opening->cleanupQueue() : nullptr, std::move(previous));
+                if (guard && !m_stopping) launchViewProjection();
             },
             [this](std::exception_ptr) {
                 if (m_stopping) return;
@@ -436,67 +420,66 @@ void CoinsListModel::launchViewProjection()
         Q_EMIT viewChanged();
         return;
     }
-    const auto session = m_opening;
     const auto inventory = m_inventory;
     auto controls = currentControls();
     if (!m_view_task->replace(
-            [session, inventory, controls = std::move(controls)](const std::atomic_bool& cancelled) -> std::shared_ptr<const View> {
+            [inventory, controls = std::move(controls)](const std::atomic_bool& cancelled) -> std::shared_ptr<const View> {
                 if (inventory->coins.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
                     throw std::runtime_error{"Coin inventory exceeds Qt model index range"};
                 }
-                auto result = walletopening::DeleteOffGui<View>(session, [&] {
-                    auto view = std::make_unique<View>();
-                    view->inventory = inventory;
-                    view->rows.reserve(inventory->coins.size());
-                    for (const auto& coin : inventory->coins) {
-                        if (cancelled.load(std::memory_order_relaxed)) {
-                            throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-                        }
-                        if (!controls.search.isEmpty() &&
-                            !coin.note.contains(controls.search, Qt::CaseInsensitive) &&
-                            !coin.address.contains(controls.search, Qt::CaseInsensitive) &&
-                            !coin.id.contains(controls.search, Qt::CaseInsensitive)) continue;
-                        if ((controls.filter == "locked" && !coin.locked) ||
-                            (controls.filter == "spendable" && coin.locked)) continue;
-                        if ((controls.min >= 0 && coin.amount < controls.min) ||
-                            (controls.max >= 0 && coin.amount > controls.max)) continue;
-                        auto row = coin;
-                        const QLocale& names = controls.names_locale;
-                        const QLocale& regional = controls.regional_locale;
-                        row.group = controls.group == "address" ? coin.address
-                            : LocaleFormat::latinDigits(names.toString(
-                                coin.date.date(),
-                                QmlWordDateFormat(controls.group == "month" ? QmlWordDate::MonthYear : QmlWordDate::Long, names, regional)), names);
-                        view->rows.push_back(std::move(row));
-                    }
+                auto view = std::make_shared<View>();
+                view->inventory = inventory;
+                view->rows.reserve(inventory->coins.size());
+                for (const auto& coin : inventory->coins) {
                     if (cancelled.load(std::memory_order_relaxed)) {
                         throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
                     }
-                    std::sort(view->rows.begin(), view->rows.end(), [&](const Coin& x, const Coin& y) {
-                        if (controls.group == "address" && x.address != y.address) return x.address < y.address;
-                        if (controls.group == "month" || controls.group == "date") {
-                            const auto format = controls.group == "month" ? "yyyyMM" : "yyyyMMdd";
-                            const auto xm = x.date.toString(format), ym = y.date.toString(format);
-                            if (xm != ym) return controls.descending ? xm > ym : xm < ym;
-                        }
-                        int cmp{0};
-                        if (controls.sort == "amount") cmp = x.amount < y.amount ? -1 : x.amount > y.amount ? 1 : 0;
-                        else if (controls.sort == "label") cmp = QString::localeAwareCompare(x.note.toCaseFolded(), y.note.toCaseFolded());
-                        else cmp = x.date < y.date ? -1 : x.date > y.date ? 1 : 0;
-                        return cmp == 0 ? x.outpoint < y.outpoint : controls.descending ? cmp > 0 : cmp < 0;
-                    });
-                    for (size_t row{0}; row < view->rows.size(); ++row) {
-                        auto& value = view->rows[row];
-                        value.first = row == 0 || view->rows[row - 1].group != value.group;
-                        value.last = row + 1 == view->rows.size() || view->rows[row + 1].group != value.group;
+                    if (!controls.search.isEmpty() &&
+                        !coin.note.contains(controls.search, Qt::CaseInsensitive) &&
+                        !coin.address.contains(controls.search, Qt::CaseInsensitive) &&
+                        !coin.id.contains(controls.search, Qt::CaseInsensitive)) continue;
+                    if ((controls.filter == "locked" && !coin.locked) ||
+                        (controls.filter == "spendable" && coin.locked)) continue;
+                    if ((controls.min >= 0 && coin.amount < controls.min) ||
+                        (controls.max >= 0 && coin.amount > controls.max)) continue;
+                    auto row = coin;
+                    const QLocale& names = controls.names_locale;
+                    const QLocale& regional = controls.regional_locale;
+                    row.group = controls.group == "address" ? coin.address
+                        : LocaleFormat::latinDigits(names.toString(
+                            coin.date.date(),
+                            QmlWordDateFormat(controls.group == "month" ? QmlWordDate::MonthYear : QmlWordDate::Long, names, regional)), names);
+                    view->rows.push_back(std::move(row));
+                }
+                if (cancelled.load(std::memory_order_relaxed)) {
+                    throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
+                }
+                std::sort(view->rows.begin(), view->rows.end(), [&](const Coin& x, const Coin& y) {
+                    if (controls.group == "address" && x.address != y.address) return x.address < y.address;
+                    if (controls.group == "month" || controls.group == "date") {
+                        const auto format = controls.group == "month" ? "yyyyMM" : "yyyyMMdd";
+                        const auto xm = x.date.toString(format), ym = y.date.toString(format);
+                        if (xm != ym) return controls.descending ? xm > ym : xm < ym;
                     }
-                    return view;
+                    int cmp{0};
+                    if (controls.sort == "amount") cmp = x.amount < y.amount ? -1 : x.amount > y.amount ? 1 : 0;
+                    else if (controls.sort == "label") cmp = QString::localeAwareCompare(x.note.toCaseFolded(), y.note.toCaseFolded());
+                    else cmp = x.date < y.date ? -1 : x.date > y.date ? 1 : 0;
+                    return cmp == 0 ? x.outpoint < y.outpoint : controls.descending ? cmp > 0 : cmp < 0;
                 });
-                if (!result) throw std::runtime_error{"Coin view cleanup could not be reserved"};
-                return std::shared_ptr<const View>{std::move(result)};
+                for (size_t row{0}; row < view->rows.size(); ++row) {
+                    auto& value = view->rows[row];
+                    value.first = row == 0 || view->rows[row - 1].group != value.group;
+                    value.last = row + 1 == view->rows.size() || view->rows[row + 1].group != value.group;
+                }
+                return std::shared_ptr<const View>{std::move(view)};
             },
             [this](std::shared_ptr<const View> view) {
-                if (!m_stopping) applyView(std::move(view));
+                if (m_stopping) {
+                    execution::DropOffGui(m_opening ? m_opening->cleanupQueue() : nullptr, std::move(view));
+                    return;
+                }
+                applyView(std::move(view));
             },
             [this](std::exception_ptr) {
                 if (m_stopping) return;
@@ -628,7 +611,7 @@ void CoinsListModel::applyView(std::shared_ptr<const View> target)
 
     const auto prev_missing = missingSelectedCoins();
     const auto prev_marked = markedCount();
-    m_inventory = target->inventory;
+    auto prev_inventory = std::exchange(m_inventory, target->inventory);
     if (m_session && m_inventory) {
         m_session->recheckWalletList(m_inventory->spendable);
         m_session->retainMarks(m_inventory->outpoints);
@@ -642,7 +625,11 @@ void CoinsListModel::applyView(std::shared_ptr<const View> target)
     m_available_min = m_inventory ? m_inventory->min : 0;
     m_available_max = m_inventory ? m_inventory->max : 0;
     refreshSelectedTotal();
-    m_published_view = std::move(target);
+    auto prev_view = std::exchange(m_published_view, std::move(target));
+    const auto cleanup = m_opening ? m_opening->cleanupQueue() : nullptr;
+    execution::DropOffGui(cleanup, std::move(prev_inventory));
+    execution::DropOffGui(cleanup, std::move(prev_view));
+    if (!guard || m_stopping) return;
     if (marks_changed) { Q_EMIT marksChanged(); if (!guard || m_stopping) return; }
     Q_EMIT coinCountChanged(); if (!guard || m_stopping) return;
     Q_EMIT selectedCoinsCountChanged(); if (!guard || m_stopping) return;

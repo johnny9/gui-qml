@@ -354,10 +354,9 @@ Service::~Service()
 }
 std::shared_ptr<Service> Service::Make(Services services, Request request, Notify notify, std::shared_ptr<walletloading::Release> release, std::shared_ptr<walletloading::LoadWatcher> load_watcher)
 {
-    return services.deleteOffGui<Service>([&] {
-        return std::unique_ptr<Service>{new Service(std::move(services), std::move(request), std::move(notify),
-            std::move(release), std::move(load_watcher))};
-    });
+    if (!services.off_gui_delete) return {};
+    return std::shared_ptr<Service>{new Service(std::move(services), std::move(request), std::move(notify),
+        std::move(release), std::move(load_watcher))};
 }
 Snapshot Service::snapshot() const { std::lock_guard lock{m_mutex}; return m_snapshot; }
 QString Service::errorText() const { std::lock_guard lock{m_mutex}; return m_actual.error.isEmpty() ? m_snapshot.error.message : m_actual.error; }

@@ -148,7 +148,6 @@ struct TransactionActivityModel::State {
 };
 struct TransactionActivityModel::Job {
     std::shared_ptr<State> owner;
-    std::shared_ptr<void> hold_guard;
     std::shared_ptr<walletopening::Session> opening;
     std::shared_ptr<SharedState> shared_state;
     std::shared_ptr<std::atomic_bool> cancelled;
@@ -156,7 +155,6 @@ struct TransactionActivityModel::Job {
     int unit{0};
     quint64 generation{0}, snapshot_generation{0}, revision{0}, native_revision{0};
     bool poll_only{false};
-    ~Job() { owner.reset(); hold_guard.reset(); }
 };
 struct TransactionActivityModel::SharedState {
     std::mutex mutex;
@@ -225,8 +223,16 @@ void TransactionActivityModel::close()
 void TransactionActivityModel::finishClose()
 {
     if (m_in_model_update) return;
-    // Every large reference is dropped before its pre-reserved native hold.
-    m_root.reset(); m_core_state.reset(); m_core_hold.reset(); m_published.reset(); m_active.reset();
+    auto root = std::exchange(m_root, {});
+    auto core_state = std::exchange(m_core_state, {});
+    m_core_hold.reset();
+    auto published = std::exchange(m_published, {});
+    auto active = std::exchange(m_active, {});
+    const auto cleanup = m_opening ? m_opening->cleanupQueue() : nullptr;
+    execution::DropOffGui(cleanup, std::move(root));
+    execution::DropOffGui(cleanup, std::move(core_state));
+    execution::DropOffGui(cleanup, std::move(published));
+    execution::DropOffGui(cleanup, std::move(active));
 }
 void TransactionActivityModel::stop()
 {
@@ -311,12 +317,6 @@ activityexport::Files TransactionActivityModel::activityFiles() const
     const std::weak_ptr<walletopening::Session> opening = m_opening;
     files.available = [opening] { const auto session = opening.lock(); return session && session->available(); };
     if (m_opening) files.utility = m_opening->ioQueue();
-    if (files.utility) {
-        files.off_gui_delete = [opening](auto cleanup) -> std::shared_ptr<void> {
-            const auto session = opening.lock();
-            return session ? session->holdDeletion(std::move(cleanup)) : nullptr;
-        };
-    }
     return files;
 }
 void TransactionActivityModel::startWork()
@@ -324,10 +324,8 @@ void TransactionActivityModel::startWork()
     m_scheduled = false;
     if (m_stopped || m_work_pending || m_pending.empty()) return;
     auto owner = std::make_shared<State>();
-    auto held = m_opening->holdDeletion([owner] { owner->clear(); });
-    if (!held) { m_loading = false; m_poll_only = false; m_load_error = tr("Activity is unavailable."); Q_EMIT loadingChanged(); return; }
     auto job = std::make_shared<Job>();
-    job->owner = owner; job->hold_guard = std::move(held);
+    job->owner = owner;
     job->opening = m_opening; job->shared_state = m_shared; job->cancelled = m_cancelled;
     job->work = std::exchange(m_pending, {}); job->work.revisions = m_reader_revisions;
     job->poll_only = bool(m_published) && IsPollOnly(job->work);
@@ -375,15 +373,7 @@ void TransactionActivityModel::project(const std::shared_ptr<Job>& job)
     }
     auto building = std::make_shared<activityview::Snapshot>();
     building->display_unit = job->unit;
-    auto detail_source = walletopening::DeleteOffGui<DetailSource>(job->opening, [&owner] {
-        return std::make_unique<DetailSource>(DetailSource{owner.result, owner.requests});
-    });
-    if (!detail_source) {
-        owner.error = tr("Activity could not be loaded right now. Try again after pending operations finish.");
-        job->shared_state->publish(job);
-        return;
-    }
-    building->detail_source = std::move(detail_source);
+    building->detail_source = std::make_shared<DetailSource>(DetailSource{owner.result, owner.requests});
     building->revision = job->revision; building->opening = job->opening->identity();
     if (owner.previous && owner.previous->snapshot) {
         building->delta_base = owner.previous->snapshot;
@@ -548,7 +538,8 @@ void TransactionActivityModel::receive()
     // Keep completed native details as the next read's basis even if a newer UI
     // intent requires a fresh snapshot. An active notification stream never
     // forces a new full wallet read merely to reach a quiet interval.
-    m_core_state = ready->owner->result; m_core_hold = ready->hold_guard;
+    auto prev_core = std::exchange(m_core_state, ready->owner->result);
+    execution::DropOffGui(m_opening ? m_opening->cleanupQueue() : nullptr, std::move(prev_core));
     if (ready->snapshot_generation != m_snapshot_generation) {
         m_pending.refresh_rows = true; m_active.reset(); m_work_pending = false; schedule(); return;
     }
@@ -598,12 +589,13 @@ void TransactionActivityModel::applyPatches()
     const bool was_loading = m_loading;
     const bool was_activity_loading = activityLoading();
     const bool was_initial_loading = initialLoading();
-    auto hold = std::make_shared<activityview::Hold>(); hold->snapshot = job->owner->view; hold->hold_guard = job->hold_guard;
-    m_published = std::move(hold);
+    auto hold = std::make_shared<activityview::Hold>(); hold->snapshot = job->owner->view;
+    auto prev_published = std::exchange(m_published, std::move(hold));
     m_active.reset();
-    // Intermediate persistent roots are no longer observed after the final
-    // GUI patch. Optional native eager cleanup avoids keeping every version.
-    m_opening->cleanupValues([owner = job->owner] { owner->patches.clear(); });
+    const auto cleanup = m_opening ? m_opening->cleanupQueue() : nullptr;
+    execution::DropOffGui(cleanup, std::move(prev_published));
+    execution::DropOffGui(cleanup, std::move(job->owner->patches));
+    if (!observer || m_stopped) return;
     m_work_pending = false; m_load_error.clear();
     m_loading = !m_pending.empty();
     m_poll_only = m_loading && bool(m_published) && IsPollOnly(m_pending);

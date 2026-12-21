@@ -474,6 +474,13 @@ void WorkerQueue::close()
 {
     if (const auto state = m_state) state->close();
 }
+bool WorkerQueue::closed() const
+{
+    const auto state = m_state;
+    if (!state) return true;
+    std::lock_guard lock{state->mutex};
+    return state->closed;
+}
 void WorkerQueue::whenDrained(Callback done)
 {
     if (const auto state = m_state) state->whenDrained(std::move(done));

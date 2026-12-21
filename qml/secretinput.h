@@ -7,11 +7,8 @@
 #include <QString>
 #include <cstddef>
 #include <exception>
-#include <functional>
 #include <memory>
 #include <utility>
-
-namespace walletopening { class Session; }
 
 namespace secretinput {
 enum class Error { None, Unavailable, SizeLimit, Materialization };
@@ -26,10 +23,11 @@ private:
 class Input final {
 public:
     Input(QString text, size_t bytes);
+    ~Input();
     size_t bytes() const { return m_bytes; }
     SecureString materialize() const;
 private:
-    const QString m_text;
+    QString m_text;
     const size_t m_bytes;
 };
 using Captured = std::shared_ptr<const Input>;
@@ -39,9 +37,9 @@ struct CaptureResult {
     size_t bytes{0};
     explicit operator bool() const { return bool(input) && error == Error::None; }
 };
-// O(1) metadata start. result.bytes is the retained secret's accounted size.
-CaptureResult Capture(const std::function<std::shared_ptr<void>(std::function<void()>)>& hold, const QString& text);
-CaptureResult Capture(const std::shared_ptr<walletopening::Session>& opening, const QString& text);
+// Captures a passphrase snapshot for off-GUI materialization and cleanses its
+// private buffer on destruction.
+CaptureResult Capture(const QString& text);
 size_t Bytes(const Captured& input);
 SecureString Materialize(const Captured& input);
 }

@@ -403,7 +403,6 @@ public:
     QString currentTransactionReviewMessage() const { return m_current_transaction ? m_current_transaction->reviewMessage() : QString{}; }
     QString settingsError() const { return m_settings_error; }
     void setNode(interfaces::Node* node);
-    void setPsbtOffGuiDelete(execution::OffGuiDelete reserve);
 
 Q_SIGNALS:
     void balanceStatusChanged();
@@ -586,7 +585,6 @@ private:
     void publishPsbtAction();
     std::shared_ptr<PsbtAction> m_psbt_action;
     std::shared_ptr<PsbtStatus> m_psbt_status;
-    std::shared_ptr<void> m_psbt_action_hold, m_psbt_document_hold;
     PsbtActionState m_psbt_action_state{PsbtActionState::PsbtIdle};
     PsbtActionKind m_psbt_action_kind{PsbtActionKind::Import};
     PsbtImportResult m_psbt_import_result{PsbtImportResult::PsbtUnsupported};
@@ -652,7 +650,6 @@ private:
     SendRecipientsListModel* m_send_recipients{nullptr};
     SignVerifyMessageModel* m_sign_verify_message_model{nullptr};
     ReceiveRequestHistoryModel* m_receive_requests{nullptr};
-    std::shared_ptr<void> m_payment_cleanup;
     std::shared_ptr<walletpayments::Reader> m_payments;
     std::shared_ptr<walletrequests::Store> m_request_store;
     WalletReceiveModel* m_receive{nullptr};

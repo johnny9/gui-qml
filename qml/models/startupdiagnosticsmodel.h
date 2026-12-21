@@ -16,8 +16,7 @@
 namespace startupdiagnostics {
 int FinalExitStatus(int original, bool diagnostic_loss);
 struct TextLimit { static constexpr uint64_t MAX_CHARS{4 * 1024 * 1024}; std::atomic<uint64_t> used{0}; };
-std::shared_ptr<const QString> RetainText(const std::shared_ptr<TextLimit>& size_limit, QString message,
-    const execution::OffGuiDelete& off_gui_delete);
+std::shared_ptr<const QString> RetainText(const std::shared_ptr<TextLimit>& size_limit, QString message);
 // App-owned immutable batches. Intake appends a single linked node; normalization,
 // deduplication, concatenation and destruction belong to the background service.
 struct Collection {
@@ -36,7 +35,7 @@ struct Collection {
     std::atomic<size_t> owned_chars{0}, owned_messages{0}, owned_batches{0};
     mutable std::atomic_bool sealed{false};
 };
-std::shared_ptr<Collection> Create(const execution::OffGuiDelete& off_gui_delete);
+std::shared_ptr<Collection> Create();
 }
 
 class StartupDiagnosticsModel : public QAbstractListModel {
@@ -83,7 +82,6 @@ private:
     void publish();
     guithread::Post m_post;
     std::shared_ptr<execution::WorkerQueue> m_utility;
-    execution::OffGuiDelete m_off_gui_delete;
     std::shared_ptr<startupdiagnostics::Collection> m_input, m_authoritative_input;
     std::shared_ptr<const Prepared> m_prepared;
     std::shared_ptr<Operation> m_operation;

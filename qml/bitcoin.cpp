@@ -862,7 +862,6 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         UiServices startup_diagnostics{{startup_post,
             std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)),
             diagnostic_cleanup}};
-        const auto cleanup_diagnostic_value = startup_diagnostics.offGuiDelete();
         // FileOpen can arrive in the very first startup::Run event loop.
         // Capture owned values now; factory/readiness follow actual Core init.
         DesktopRequestModel desktop_request_model{executor, startup_post, false};
@@ -931,8 +930,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             while(!drained)loop.exec();
         });
         run_startup([]{noui_connect();SetupEnvironment();return true;});
-        auto startup_warnings = startupdiagnostics::Create(cleanup_diagnostic_value);
-        if (!startup_warnings) { qCritical("Startup diagnostic retention is unavailable"); return EXIT_FAILURE; }
+        auto startup_warnings = startupdiagnostics::Create();
         const auto startup_error_reported=std::make_shared<std::atomic_bool>(false);
         const auto wallet_display=std::make_shared<std::atomic_bool>(AppMode::walletCompiled());
         bool startup_canceled{false};
@@ -949,7 +947,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                 }
                 startup_error_reported->store(true);
                 const auto error = startup::PrepareError(message, origin, {
-                    [&] { return startupdiagnostics::Create(cleanup_diagnostic_value); },
+                    [] { return startupdiagnostics::Create(); },
                     [](const QString& text) { qCritical().noquote() << text; }}, diagnostic_loss);
                 bool result{false};
                 const auto handle_message = [&] {
@@ -1391,7 +1389,6 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         node_services.status_executor = &executor;
         node_services.node_queue = node_queue;
         node_services.diagnostics = &node_values;
-        node_services.network_cleanup = node_values.offGuiDelete();
         NodeModel node_model{*node, backend_ready, std::move(node_services)};
         // Background services for UI objects that QML creates.
         UiServices ui_services{{ui_post,
@@ -1563,22 +1560,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             node_model.requestShutdown();
         });
 
-        const auto list_outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
-        const auto list_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
-        UiServices list_values{{ui_post, list_outcomes, list_cleanup}};
-        shutdown_coordinator.addAfterInterruptTask([node_queue, &list_values, &shutdown_coordinator, ui_post](std::function<void()> done) {
-            const QPointer values{&list_values};
-            const QPointer receiver{&shutdown_coordinator};
-            node_queue->whenDrained([values, receiver, post = ui_post, done = std::move(done)]() mutable {
-                post([values, receiver, done = std::move(done)]() mutable {
-                    if (!values || !receiver) return;
-                    values->close();
-                    values->whenClosed(receiver, std::move(done));
-                });
-            });
-        });
         PeerListModel peer_model{*node, nullptr, backend_ready, ui_post,
-                                [] { return NodeClock::now(); }, node_queue, list_values.offGuiDelete()};
+                                [] { return NodeClock::now(); }, node_queue};
         peer_model.setCommands(node_model.peerCommands());
         shutdown_coordinator.addStopHook([&] { node_model.peerCommands()->close(); });
         shutdown_coordinator.addStopHook([&] { peer_model.close(); });
@@ -1588,7 +1571,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         shutdown_coordinator.addStopHook([&] { peer_model_sort_proxy.close(); });
         peer_model_sort_proxy.setSourceModel(&peer_model);
 
-        BanListModel ban_list_model{*node, nullptr, backend_ready, ui_post, node_queue, list_values.offGuiDelete()};
+        BanListModel ban_list_model{*node, nullptr, backend_ready, ui_post, node_queue};
         shutdown_coordinator.addStopHook([&] { ban_list_model.close(); });
         QObject::connect(&node_model, &NodeModel::bannedListChanged,
                          &ban_list_model, &BanListModel::refresh);

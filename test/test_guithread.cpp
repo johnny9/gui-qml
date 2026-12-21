@@ -186,15 +186,16 @@ private Q_SLOTS:
             }
         };
         execution::Executor executor{execution::Executor::Config{}};
-        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
-        UiServices services{{{}, cleanup_queue, cleanup_queue}};
-        auto owners = execution::DeleteOffGui<NativeOwners>(services.offGuiDelete(), [&] {
+        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
+        const auto deleter = std::make_shared<execution::OffGuiDeleter>(cleanup_queue);
+        auto owners = execution::DeleteOffGui<NativeOwners>(deleter->reserve(), [&] {
             return std::make_unique<NativeOwners>(state);
         });
         const auto cleanup = qScopeGuard([&] {
             pulse.stop();
             state->release.release();
             owners.reset();
+            deleter->close({});
             executor.stopAndJoin();
             guithread::FlushCleanups();
         });
@@ -214,7 +215,8 @@ private Q_SLOTS:
         });
         pulse.start(0);
         owners.reset();
-        QVERIFY(QTest::qWaitFor([&] { return services.pendingDeletions() == 0; }, 5000));
+        QVERIFY(QTest::qWaitFor([&] { return deleter->pending() == 0; }, 5000));
+        deleter->close({});
         executor.stopAndJoin();
         pulse.stop();
         QVERIFY(heartbeat > 0); QVERIFY(released); QVERIFY(state->finished.load());

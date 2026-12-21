@@ -121,11 +121,9 @@ struct Service::State {
     struct Queues {
         explicit Queues(execution::Executor& executor)
             : core(executor.makeQueue(execution::WorkerKind::Node)),
-              utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))),
-              deleter(std::make_shared<execution::OffGuiDeleter>(utility)) {}
+              utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))) {}
         execution::WorkerQueue core;
         const std::shared_ptr<execution::WorkerQueue> utility;
-        const std::shared_ptr<execution::OffGuiDeleter> deleter;
     };
 
     struct PreparationReply {
@@ -162,7 +160,6 @@ struct Service::State {
     {
         queues->core.close();
         queues->core.whenDrained([queues = queues, drained = std::move(drained)] {
-            queues->deleter->close({});
             queues->utility->close();
             if (drained) queues->utility->whenDrained(std::move(drained));
         });
@@ -429,35 +426,26 @@ struct Service::State {
 Service::Service(execution::Executor& executor, Publish publish, std::function<void()> drained)
 {
     auto queues = std::make_shared<State::Queues>(executor);
-    m_owner = execution::DeleteOffGui<State>(queues->deleter->reserve(), [&] {
-        return std::make_unique<State>(publish, drained, queues);
-    });
-    if (m_owner) {
-        m_state = m_owner;
-        m_owner->owner = m_owner;
-        if (queues->utility->reserveSlot()) {
-            struct CloseDelivery {
-                std::shared_ptr<execution::WorkerQueue> utility;
-                std::shared_ptr<State> state;
-                CloseDelivery(std::shared_ptr<execution::WorkerQueue> q, std::shared_ptr<State> s)
-                    : utility(std::move(q)), state(std::move(s)) {}
-                CloseDelivery(const CloseDelivery&) = delete;
-                CloseDelivery& operator=(const CloseDelivery&) = delete;
-                ~CloseDelivery()
-                {
-                    if (!utility->postReserved([state = std::move(state)] {
-                            try { state->dispose(); } catch (...) {}
-                        })) {
-                        std::terminate();
-                    }
-                }
-            };
-            m_close_delivery = std::make_shared<CloseDelivery>(queues->utility, m_owner);
+    m_owner = std::make_shared<State>(publish, drained, queues);
+    m_state = m_owner;
+    m_owner->owner = m_owner;
+    struct CloseDelivery {
+        std::shared_ptr<execution::WorkerQueue> utility;
+        std::shared_ptr<State> state;
+        CloseDelivery(std::shared_ptr<execution::WorkerQueue> q, std::shared_ptr<State> s)
+            : utility(std::move(q)), state(std::move(s)) {}
+        CloseDelivery(const CloseDelivery&) = delete;
+        CloseDelivery& operator=(const CloseDelivery&) = delete;
+        ~CloseDelivery()
+        {
+            if (!utility->post([state = state] {
+                    try { state->dispose(); } catch (...) {}
+                })) {
+                try { state->dispose(); } catch (...) {}
+            }
         }
-    } else {
-        m_closed_publish = std::move(publish);
-        m_closed_drained = std::move(drained);
-    }
+    };
+    m_close_delivery = std::make_shared<CloseDelivery>(queues->utility, m_owner);
 }
 Service::~Service() { close(); }
 bool Service::check(Checks checks, std::function<QString()> validate)

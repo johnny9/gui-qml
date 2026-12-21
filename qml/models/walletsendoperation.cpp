@@ -201,7 +201,7 @@ bool WalletSendOperation::start(std::optional<QString> passphrase)
     request.assessed_complete = review->canBroadcast();
     request.proof = review->feeProof(); request.approved_fee = review->reviewedFee();
     if (passphrase) {
-        auto captured = secretinput::Capture(wallet->m_opening, *passphrase);
+        auto captured = secretinput::Capture(*passphrase);
         if (!captured) {
             fail(State::Failed, WalletModel::tr("The password could not be used. The transaction was not sent."));
             return true;
@@ -310,7 +310,7 @@ void WalletSendOperation::unlock(const QString& passphrase)
         return;
     }
     const QString unusable = WalletModel::tr("The password could not be used. The transaction was not sent.");
-    auto captured = secretinput::Capture(wallet->m_opening, passphrase);
+    auto captured = secretinput::Capture(passphrase);
     if (!captured || !m_work->providePassphrase(m_attempt_id, m_review_id, std::move(captured.input))) {
         publish(State::NeedsUnlock, unusable);
         wallet->setTransactionStatus(unusable, true);
@@ -547,7 +547,7 @@ void WalletModel::finishSendWork(const std::shared_ptr<walletsend::SendTask>& wo
         review->setCanSend(false); review->setCanSign(false); review->setKeyCanSign(false); review->setCanBroadcast(false);
         review->setWtx(result->committed);
         if (!self || !review || review != m_current_transaction) return;
-        review->setPsbt({}); m_psbt_document_hold.reset(); review->setRequiresRecheck(false);
+        review->setPsbt({}); review->setRequiresRecheck(false);
         review->setSource(CurrentTransactionSource::None);
         review->setReviewMessage({}); clearTransactionStatus();
         if (!self || !review || review != m_current_transaction) return;

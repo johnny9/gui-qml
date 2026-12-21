@@ -40,7 +40,6 @@ WalletReceiveModel::Callbacks MakeReceiveCallbacks(const std::shared_ptr<walleto
     callbacks.editor.post = post;
     const auto utility = opening->utilityQueue();
     callbacks.editor.postWork = [utility](auto work) { return utility->post(std::move(work)); };
-    callbacks.editor.off_gui_delete = [opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
     callbacks.editor.read = [weak_store](int64_t id, uint64_t view, auto done) {
         const auto writer = weak_store.lock();
         if (!writer) return execution::SubmitResult{execution::Rejection::Closed};
@@ -75,17 +74,13 @@ WalletReceiveModel::Callbacks MakeReceiveCallbacks(const std::shared_ptr<walleto
         const auto writer = weak_store.lock();
         const auto owner = weak_opening.lock();
         if (!writer || !owner) return AddressReservationModel::StartResult{{}, {}, execution::Rejection::Closed};
-        auto retained = walletopening::DeleteOffGui<std::shared_ptr<walletrequests::Operation>>(owner,
-            [] { return std::make_unique<std::shared_ptr<walletrequests::Operation>>(); });
-        if (!retained) return AddressReservationModel::StartResult{{}, {}, execution::Rejection::Closed};
         const auto submitted = writer->submitResult(std::move(command), std::move(done));
-        *retained = submitted.operation;
         return AddressReservationModel::StartResult{submitted.operation ? submitted.operation->address_request : nullptr,
-            std::move(retained), submitted.rejection};
+            submitted.operation, submitted.rejection};
     };
     callbacks.reservation.submit = submit;
-    callbacks.reservation.authorize = [submit, weak_opening](walletrequests::Command command, const QString& text, auto done) {
-        auto captured = secretinput::Capture(weak_opening.lock(), text);
+    callbacks.reservation.authorize = [submit](walletrequests::Command command, const QString& text, auto done) {
+        auto captured = secretinput::Capture(text);
         command.captured_secret = std::move(captured.input); command.secret_capture_error = captured.error;
         return submit(std::move(command), std::move(done));
     };
@@ -93,7 +88,7 @@ WalletReceiveModel::Callbacks MakeReceiveCallbacks(const std::shared_ptr<walleto
     callbacks.sharing.utility = opening->ioQueue();
     callbacks.sharing.hold = [weak_opening]() -> std::shared_ptr<void> {
         const auto owner = weak_opening.lock();
-        return owner && owner->available() ? owner->holdDeletion([] {}) : nullptr;
+        return owner ? std::const_pointer_cast<walletopening::Session::Action>(owner->startAction()) : nullptr;
     };
     callbacks.sharing.read = [weak_store, identity = opening->identity()](int64_t id, auto done) {
         const auto writer = weak_store.lock();

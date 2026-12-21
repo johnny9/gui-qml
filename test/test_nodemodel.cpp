@@ -840,7 +840,6 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
     NodeModel::Services services;
     services.post = post;
     services.diagnostics = &diagnostics;
-    services.network_cleanup = diagnostics.offGuiDelete();
     services.schedule = [&](auto poll, auto, auto turn) {
         if (poll == NodeModel::Poll::Shutdown) shutdown_poll = std::move(turn);
     };

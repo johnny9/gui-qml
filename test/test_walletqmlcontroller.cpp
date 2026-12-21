@@ -892,7 +892,6 @@ void WalletQmlControllerTests::operationReservationSurvivesOriginalObserverLoss_
     QTest::newRow("confirmation-before-native-work") << 0;
     QTest::newRow("captured-secret-before-native-work") << 1;
     QTest::newRow("copied-wallet-before-reconcile-work") << 2;
-    QTest::newRow("original-warning-owner-reserve") << 3;
 }
 void WalletQmlControllerTests::operationReservationSurvivesOriginalObserverLoss()
 {
@@ -5462,9 +5461,8 @@ void WalletQmlControllerTests::walletRegistryRetiresSameNameOpeningsOnUtility()
     QTRY_VERIFY(!replacement);
     QTRY_VERIFY(!manager_cleanup->values);
     QTRY_VERIFY(!hold_value([] {}));
-    QCOMPARE(drained.size(), 0);
-    inventory.reset();
     QTRY_COMPARE(drained.size(), 1);
+    inventory.reset();
     QCOMPARE(original_state.remove_calls.load(), 1);
 }
 
@@ -5510,10 +5508,9 @@ void WalletQmlControllerTests::detachedPsbtAliasKeepsRegistryCleanupPending()
     QVERIFY(!model->loaded());
     QTRY_VERIFY(!manager_cleanup->values);
     QTRY_VERIFY(!hold_value([] {}));
-    QCOMPARE(drained.size(), 0);
+    QTRY_COMPARE(drained.size(), 1);
     QCOMPARE(PsbtQmlModel::SerializePsbtRaw(*document), original_bytes);
     document.reset();
-    QTRY_COMPARE(drained.size(), 1);
 }
 
 void WalletQmlControllerTests::walletCreationRetiresCredentialsAndAClosedResultOnUtility()

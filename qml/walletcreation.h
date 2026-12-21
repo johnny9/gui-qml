@@ -265,7 +265,7 @@ struct Services {
 
     secretinput::CaptureResult capture(const QString& text) const
     {
-        return secretinput::Capture(off_gui_delete, text);
+        return secretinput::Capture(text);
     }
     template <typename T, typename Factory>
     std::shared_ptr<T> deleteOffGui(Factory factory) const

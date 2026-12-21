@@ -5,6 +5,7 @@
 #include <test/mocks/walletsession.h>
 #include <qml/models/receiverequesthistorymodel.h>
 #include <qml/walletrequests.h>
+#include <qml/offguideleter.h>
 #include <qml/walletpayments.h>
 #include <qml/walletreceivecallbacks.h>
 #include <test/mocks/manualexecutor.h>
@@ -572,15 +573,6 @@ private Q_SLOTS:
         QCOMPARE(f.wallet->writes, 97);
         for (int id{1}; id <= 97; ++id) { const auto entry = Decode({f.wallet->stored.at(util::ToString(id))}).entries.front(); QVERIFY(entry.payment_received); QCOMPARE(entry.recipient.noteSelf, std::string{"private"}); }
     }
-    void reservedValueLifetimeTeardownRunsAfterReleaseWithoutGui()
-    {
-        Fixture f; bool released{false};
-        auto held = f.opening->holdDeletion([&] { released = true; }); QVERIFY(held);
-        QVERIFY(!f.cleanup_queue.step(WorkerKind::Control)); QVERIFY(!released);
-        f.opening->close(); held.reset();
-        QVERIFY(f.cleanup_queue.step(WorkerKind::Control)); QVERIFY(released); f.commands.drain();
-        QVERIFY(f.commands.quiescent());
-    }
     void paymentObservationYieldsBeforePreparingTheWholeAddressHistory()
     {
         int prepared{0}, largest_turn{0};
@@ -641,27 +633,6 @@ private Q_SLOTS:
         QVERIFY(f.commands.step(WorkerKind::Control));
         QVERIFY(f.cleanup_queue.quiescent());
         f.commands.drain(); QVERIFY(f.store->displayCurrent()); QCOMPARE(f.wallet->writes, 3);
-    }
-    void cleanupBackpressureRejectsUnconsumedReceiptInputAndFullRetryRecovers()
-    {
-        Fixture f; f.load(3); std::set<QString> addresses{Address()};
-        QVERIFY(f.opening->utilityQueue()->post([&] {
-            // Hold Cleanup and all reduction turns while the producer supplies
-            // newer complete views. Superseded payloads must not grow forever.
-            for (int n{0}; n < 20; ++n) {
-                addresses.insert(QStringLiteral("unused-%1").arg(n));
-                auto current = f.paymentSnapshot(addresses); f.store->observed(current);
-                if (n > 5) QCOMPARE(current.use_count(), 1);
-            }
-        }));
-        QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(!f.store->displayCurrent());
-        f.commands.drain(); QCOMPARE(f.wallet->writes, 0);
-        const auto failed = f.store->take(); QVERIFY(failed); QCOMPARE(failed->error, Error::Rejected);
-        QVERIFY(!f.store->displayCurrent());
-        f.cleanup_queue.drain();
-        f.observe(addresses); QVERIFY(f.store->displayCurrent()); QCOMPARE(f.wallet->writes, 3);
-        const auto current = f.store->take(); QVERIFY(current); QCOMPARE(current->error, Error::None);
-        for (int id{1}; id <= 3; ++id) QVERIFY(current->snapshot->find(id)->entry.payment_received);
     }
     void pendingFullSnapshotsCoalesceWithoutRestartingAdmittedPaymentWork()
     {
@@ -1165,15 +1136,12 @@ private Q_SLOTS:
             explicit TrackedSnapshot(bool* flag) : deleted(flag) {}
             ~TrackedSnapshot() { *deleted = true; }
         };
-        auto tracked = walletopening::DeleteOffGui<TrackedSnapshot>(f.opening, [&] {
-            return std::make_unique<TrackedSnapshot>(&deleted);
-        });
-        QVERIFY(tracked);
+        auto tracked = std::make_shared<TrackedSnapshot>(&deleted);
         // Keep Native unavailable while the independent Utility deletion runs.
         int native{0};
         QVERIFY(f.commands.core.post([&] { ++native; }));
         const auto held = f.commands.take(WorkerKind::Pool); QVERIFY(held);
-        tracked.reset();
+        execution::DropOffGui(f.opening->cleanupQueue(), std::move(tracked));
         QVERIFY(!deleted);
         while (f.cleanup_queue.step(WorkerKind::Control)) {}
         QCOMPARE(native, 0);
@@ -1195,10 +1163,7 @@ private Q_SLOTS:
             ~TrackedSnapshot() { ++(*released); }
         };
         for (int n{0}; n < 40; ++n) {
-            auto snapshot = walletopening::DeleteOffGui<TrackedSnapshot>(opening, [&] {
-                return std::make_unique<TrackedSnapshot>(&released);
-            });
-            QVERIFY(snapshot);
+            execution::DropOffGui(opening->cleanupQueue(), std::make_shared<TrackedSnapshot>(&released));
         }
         QCOMPARE(released, 0);
         int at_marker{-1};
@@ -1208,31 +1173,6 @@ private Q_SLOTS:
         worker.drain(); QCOMPARE(released, 40);
         QCOMPARE(wallet->loads, 0); QCOMPARE(wallet->writes, 0);
         opening->stop(false, {}); client.reset(); worker.drain();
-    }
-    void reservedRetirementStillCompletesAfterOpeningClose()
-    {
-        Fixture f;
-        bool deleted{false};
-        struct TrackedSnapshot {
-            bool* deleted;
-            explicit TrackedSnapshot(bool* flag) : deleted(flag) {}
-            ~TrackedSnapshot() { *deleted = true; }
-        };
-        auto snapshot = walletopening::DeleteOffGui<TrackedSnapshot>(f.opening, [&] {
-            return std::make_unique<TrackedSnapshot>(&deleted);
-        });
-        QVERIFY(snapshot);
-        bool stopped{false};
-        f.store->close();
-        f.client.reset();
-        f.opening->stop(false, [&] { stopped = true; });
-        f.drain();
-        QVERIFY(!stopped);
-        snapshot.reset();
-        QVERIFY(!deleted);
-        f.drain();
-        QVERIFY(deleted);
-        QVERIFY(stopped);
     }
     void realWorkersConsumeStorageOutcomeAndRetireWithoutGuiDelivery()
     {
@@ -1283,11 +1223,8 @@ private Q_SLOTS:
             explicit TrackedSnapshot(std::shared_ptr<State> s) : state(std::move(s)) {}
             ~TrackedSnapshot() { state->snapshot_destroyed = QThread::currentThread(); }
         };
-        auto old_snapshot = walletopening::DeleteOffGui<TrackedSnapshot>(opening, [state] {
-            return std::make_unique<TrackedSnapshot>(state);
-        });
-        QVERIFY(old_snapshot);
-        old_snapshot.reset();
+        auto old_snapshot = std::make_shared<TrackedSnapshot>(state);
+        execution::DropOffGui(opening->cleanupQueue(), std::move(old_snapshot));
         // Utility retirement progresses while Core is still held.
         QTRY_VERIFY(state->snapshot_destroyed.load());
         QVERIFY(state->snapshot_destroyed.load() != qApp->thread());

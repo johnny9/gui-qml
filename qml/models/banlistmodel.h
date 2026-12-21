@@ -8,7 +8,6 @@
 #include <netaddress.h>
 #include <qml/asynctask.h>
 #include <qml/guithread.h>
-#include <qml/offguideleter.h>
 
 #include <QAbstractListModel>
 #include <QString>
@@ -40,8 +39,7 @@ public:
 
     explicit BanListModel(interfaces::Node& node, QObject* parent = nullptr, bool backend_ready = true,
                           guithread::Post post = {},
-                          std::shared_ptr<execution::WorkerQueue> node_queue = {},
-                          execution::OffGuiDelete off_gui_delete = {});
+                          std::shared_ptr<execution::WorkerQueue> node_queue = {});
     ~BanListModel() override;
     void backendInitialized();
 
@@ -72,7 +70,6 @@ private:
     void setError(const QString& error);
 
     interfaces::Node& m_node;
-    execution::OffGuiDelete m_off_gui_delete;
     std::shared_ptr<QObject> m_bridge;
     std::unique_ptr<execution::AsyncTask> m_read_task;
     std::unique_ptr<execution::AsyncTask> m_unban_task;

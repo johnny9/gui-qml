@@ -89,12 +89,10 @@ struct ActivityFilterProxyModel::SharedState {
 };
 struct ActivityFilterProxyModel::Job {
     std::shared_ptr<State> owner;
-    std::shared_ptr<void> hold_guard;
     std::shared_ptr<walletopening::Session> opening;
     std::shared_ptr<SharedState> shared_state;
     std::shared_ptr<std::atomic_bool> cancelled{std::make_shared<std::atomic_bool>(false)};
     quint64 generation{0}, settings{0};
-    ~Job() { owner.reset(); hold_guard.reset(); }
 
     execution::SubmitResult post(std::function<void()> work, std::function<void(std::exception_ptr)> failed)
     {
@@ -142,10 +140,27 @@ void ActivityFilterProxyModel::close()
 }
 void ActivityFilterProxyModel::finishClose()
 {
-    m_root.reset(); m_current.reset(); m_input.reset(); m_applied_input.reset(); m_context.reset(); m_context_txid.clear(); m_job.reset();
+    auto* provider = qobject_cast<activityview::Source*>(sourceModel());
+    const auto opening = provider ? provider->opening() : nullptr;
+    const auto cleanup = opening ? opening->cleanupQueue() : nullptr;
+    auto root = std::exchange(m_root, {});
+    auto current = std::exchange(m_current, {});
+    auto input = std::exchange(m_input, {});
+    auto applied_input = std::exchange(m_applied_input, {});
+    auto context = std::exchange(m_context, {});
+    m_context_txid.clear();
+    auto job = std::exchange(m_job, {});
     // Accepted file export operations retain their own actual outcomes.
-    m_chooser_snapshot.reset(); m_chooser_source.clear(); m_chooser_id.clear();
+    auto chooser_snapshot = std::exchange(m_chooser_snapshot, {});
+    m_chooser_source.clear(); m_chooser_id.clear();
     if (m_export_operation) m_export_operation->dispose();
+    execution::DropOffGui(cleanup, std::move(root));
+    execution::DropOffGui(cleanup, std::move(current));
+    execution::DropOffGui(cleanup, std::move(input));
+    execution::DropOffGui(cleanup, std::move(applied_input));
+    execution::DropOffGui(cleanup, std::move(context));
+    execution::DropOffGui(cleanup, std::move(job));
+    execution::DropOffGui(cleanup, std::move(chooser_snapshot));
 }
 int ActivityFilterProxyModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : activityview::Size(m_root); }
 QModelIndex ActivityFilterProxyModel::index(int row, int column, const QModelIndex& parent) const {
@@ -275,10 +290,7 @@ void ActivityFilterProxyModel::start()
     const auto opening = provider ? provider->opening() : nullptr;
     if (!m_input || !opening) { Q_EMIT stateChanged(); return; }
     auto owner = std::make_shared<State>();
-    const auto cleanup = [owner] { owner->clear(); };
-    auto held = opening->holdDeletion(cleanup);
-    if (!held) { m_error = tr("Activity could not be filtered. Try again."); Q_EMIT stateChanged(); return; }
-    auto job = std::make_shared<Job>(); job->owner = owner; job->hold_guard = std::move(held);
+    auto job = std::make_shared<Job>(); job->owner = owner;
     job->opening = opening;
     job->shared_state = m_shared; job->generation = m_generation; job->settings = m_settings_generation;
     owner->input = m_input; owner->previous = m_current; owner->previous_input = m_applied_input;
@@ -493,18 +505,19 @@ void ActivityFilterProxyModel::apply()
         }
     }
     const auto& owner = *job->owner;
-    m_applied_input = owner.input; m_last_work = owner.work;
-    auto hold = std::make_shared<activityview::Hold>(); hold->snapshot = owner.result; hold->hold_guard = job->hold_guard; m_current = std::move(hold);
+    auto prev_applied = std::exchange(m_applied_input, owner.input);
+    m_last_work = owner.work;
+    auto hold = std::make_shared<activityview::Hold>(); hold->snapshot = owner.result;
+    auto prev_current = std::exchange(m_current, std::move(hold));
     const bool maximum_changed = m_available_max_amount != owner.available;
     const bool pending_changed = m_pending_total != owner.pending || m_pending_text != owner.pending_text;
     m_available_max_amount = owner.available; m_pending_total = owner.pending; m_pending_text = owner.pending_text;
     m_applied_settings = job->settings; m_error.clear(); m_job.reset();
-    // Drop transient persistent roots on Native after the last GUI patch. If
-    // ordinary work is closed, the already-reserved owner cleanup remains
-    // the fallback; no last large vector is cleared on GUI. Retain the job's
-    // cleanup hold until this task finishes: a source switch may drop the
-    // committed GUI hold while transient disposal is still queued or running.
-    job->opening->cleanupValues([job] { job->owner->patches.clear(); });
+    const auto cleanup = job->opening ? job->opening->cleanupQueue() : nullptr;
+    execution::DropOffGui(cleanup, std::move(prev_applied));
+    execution::DropOffGui(cleanup, std::move(prev_current));
+    execution::DropOffGui(cleanup, std::move(job->owner->patches));
+    if (!observer || m_closed) return;
     Q_EMIT countChanged(); if (!observer || m_closed) return;
     if (maximum_changed) Q_EMIT availableMaxAmountChanged();
     if (!observer || m_closed) return;
@@ -809,7 +822,7 @@ quint64 ActivityFilterProxyModel::startExport(const QString& path, std::shared_p
     auto* provider = qobject_cast<activityview::Source*>(sourceModel());
     if (provider && provider->opening() && !provider->opening()->available()) { m_export_rejected = true; m_export_error = tr("The wallet is closing."); Q_EMIT exportChanged(); return 0; }
     auto files = provider ? provider->activityFiles() : activityexport::Files{};
-    if (!files.utility || !files.off_gui_delete || !files.inspect || !files.install) { m_export_rejected = true; m_export_error = tr("Activity is not ready to export yet."); Q_EMIT exportChanged(); return 0; }
+    if (!files.utility || !files.inspect || !files.install) { m_export_rejected = true; m_export_error = tr("Activity is not ready to export yet."); Q_EMIT exportChanged(); return 0; }
     const auto export_id = ++m_export_req_id; m_export_rejected = false;
     const QPointer<ActivityFilterProxyModel> observer{this};
     if (m_export_operation) m_export_operation->deleteLater();
@@ -856,25 +869,22 @@ bool ActivityFilterProxyModel::copyRowMenuRawTransaction()
     auto* provider = qobject_cast<activityview::Source*>(sourceModel());
     const auto opening = provider ? provider->opening() : nullptr;
     if (!opening || !opening->available()) return false;
-    struct Copy { std::shared_ptr<const activityview::Hold> snapshot; std::shared_ptr<const QString> text; void clear() { snapshot.reset(); text.reset(); } };
-    struct Lifetime { std::shared_ptr<Copy> value; std::shared_ptr<void> hold_guard; ~Lifetime() { value.reset(); hold_guard.reset(); } };
+    struct Copy { std::shared_ptr<const activityview::Hold> snapshot; std::shared_ptr<const QString> text; };
     auto value = std::make_shared<Copy>();
-    const auto cleanup = [value] { value->clear(); };
-    auto held = opening->holdDeletion(cleanup);
-    if (!held) return false;
-    auto lifetime = std::make_shared<Lifetime>(); lifetime->value = value; lifetime->hold_guard = std::move(held);
     value->snapshot = m_context;
     const auto txid = m_context_txid;
+    const auto cleanup = opening->cleanupQueue();
     const QPointer<ActivityFilterProxyModel> observer{this};
-    const auto complete = [lifetime, observer](std::shared_ptr<const QString> text) {
-        lifetime->value->text = std::move(text);
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [lifetime, observer] {
-            const bool copied = lifetime->value->text && !lifetime->value->text->isEmpty() && QGuiApplication::clipboard();
-            if (copied) QGuiApplication::clipboard()->setText(*lifetime->value->text);
+    const auto complete = [value, cleanup, observer](std::shared_ptr<const QString> text) {
+        value->text = std::move(text);
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [value, cleanup, observer]() mutable {
+            const bool copied = value->text && !value->text->isEmpty() && QGuiApplication::clipboard();
+            if (copied) QGuiApplication::clipboard()->setText(*value->text);
+            execution::DropOffGui(cleanup, std::move(value));
             if (observer && !observer->m_closed) Q_EMIT observer->copyFinished(copied, copied ? QString{} : tr("The raw transaction could not be copied."));
         }, Qt::QueuedConnection);
     };
-    const auto work = [lifetime, txid] { return std::make_shared<const QString>(lifetime->value->snapshot->snapshot->raw(txid)); };
+    const auto work = [value, txid] { return std::make_shared<const QString>(value->snapshot->snapshot->raw(txid)); };
     const auto queue = opening->ioQueue() ? opening->ioQueue() : opening->utilityQueue();
     if (!opening->updatesOpen() || !queue) return false;
     return queue->post([work, complete] {

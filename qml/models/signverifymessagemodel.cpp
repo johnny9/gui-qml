@@ -287,7 +287,7 @@ quint64 SignVerifyMessageModel::requestSignMessageWithPassphrase(const QString& 
     setSigningMessage(message); if (!guard || m_closed) return 0;
     if (!m_opening) return sign({});
     if (!m_opening->available()) return 0;
-    const auto captured = secretinput::Capture(m_opening, passphrase);
+    const auto captured = secretinput::Capture(passphrase);
     if (!captured) {
         m_signing_state = SigningFailed; m_signing_error = tr("The password could not be used. Try again.");
         m_signing_needs_unlock = false; m_signature.clear(); notifySigning(); return 0;

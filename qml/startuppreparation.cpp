@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/startuppreparation.h>
 #include <qml/executor.h>
-#include <qml/offguideleter.h>
 
 #include <atomic>
 #include <cassert>
@@ -39,12 +38,10 @@ struct Service::State {
     struct Queues {
         explicit Queues(execution::Executor& executor)
             : core(executor.makeQueue(execution::WorkerKind::Node)),
-              utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))),
-              deleter(std::make_shared<execution::OffGuiDeleter>(utility)) {}
+              utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))) {}
 
         execution::WorkerQueue core;
         const std::shared_ptr<execution::WorkerQueue> utility;
-        const std::shared_ptr<execution::OffGuiDeleter> deleter;
     };
     struct TransportReply {
         std::mutex mutex;
@@ -142,7 +139,6 @@ struct Service::State {
     {
         queues->core.close();
         queues->core.whenDrained([queues = queues] {
-            queues->deleter->close({});
             queues->utility->close();
         });
     }
@@ -412,14 +408,11 @@ Service::Service(execution::Executor& executor, Callbacks callbacks)
     CheckCallbacks(callbacks);
     const auto queues = std::make_shared<State::Queues>(executor);
     m_utility = queues->utility;
-    auto first = execution::DeleteOffGui<Result>(queues->deleter->reserve(), [] { return std::make_unique<Result>(); });
-    auto stopped = execution::DeleteOffGui<Result>(queues->deleter->reserve(), [] { return std::make_unique<Result>(); });
-    if (!first || !stopped) return;
-    m_owner = execution::DeleteOffGui<State>(queues->deleter->reserve(), [&] {
-        return std::make_unique<State>(std::move(callbacks), m_update,
-                                       std::move(first), std::move(stopped), queues);
-    });
-    if (m_owner) m_owner->owner = m_owner;
+    auto first = std::make_shared<Result>();
+    auto stopped = std::make_shared<Result>();
+    m_owner = std::make_shared<State>(std::move(callbacks), m_update,
+                                      std::move(first), std::move(stopped), queues);
+    m_owner->owner = m_owner;
 }
 
 Service::~Service() = default; // Observer loss does not cancel accepted work or a transferred endpoint.

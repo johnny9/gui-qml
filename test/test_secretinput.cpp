@@ -18,7 +18,7 @@ private Q_SLOTS:
         InputWork commands;
         QString original = QString(40'000, QChar{'p'}) + QString::fromUtf8("\xF0\x9F\x94\x91");
         const auto expected = original.toUtf8(); // Public fixture oracle, not a production secret conversion.
-        auto captured = secretinput::Capture(commands.hold(), original); QVERIFY(captured);
+        auto captured = secretinput::Capture(original); QVERIFY(captured);
         QCOMPARE(captured.error, secretinput::Error::None); QVERIFY(captured.bytes > 32'768);
         original = "changed editor";
         bool native{false}, outcome{false}, match{false};
@@ -36,7 +36,7 @@ private Q_SLOTS:
     }
     void emptyLiteralIsDistinctFromMissingAndNullIsTypedFailure() {
         InputWork commands;
-        auto captured = secretinput::Capture(commands.hold(), QString{}); QVERIFY(captured);
+        auto captured = secretinput::Capture(QString{}); QVERIFY(captured);
         bool empty{false};
         QVERIFY(commands.worker.core.post([input = captured.input, &empty] {
             empty = secretinput::Materialize(input).empty();
@@ -49,7 +49,7 @@ private Q_SLOTS:
     void unicodeAndEmbeddedNullPreserveLegacyUtf8Bytes() {
         InputWork commands;
         QString literal = QStringLiteral("p\u00e4ss"); literal.append(QChar{0}); literal.append(QString::fromUtf8("\xF0\x9F\x94\x91"));
-        auto captured = secretinput::Capture(commands.hold(), literal); QVERIFY(captured);
+        auto captured = secretinput::Capture(literal); QVERIFY(captured);
         bool exact{false};
         QVERIFY(commands.worker.core.post([input = captured.input, &exact] {
             const auto secret = secretinput::Materialize(input);
@@ -57,35 +57,15 @@ private Q_SLOTS:
         }));
         commands.worker.drain(); QVERIFY(exact); captured.input.reset(); commands.worker.drain(); QVERIFY(commands.worker.quiescent());
     }
-    void closedAdmissionRefusesWithoutMaterialization() {
-        InputWork commands;
-        commands.cleanup->close([] {});
-        const auto closed = secretinput::Capture(commands.hold(), "password");
-        QVERIFY(!closed); QCOMPARE(closed.error, secretinput::Error::Unavailable);
-        commands.worker.drain(); QVERIFY(commands.worker.quiescent());
-    }
-    void realMaterializationAndRetirementUseSharedNativeWorkers() {
+    void realMaterializationRunsOnNativeWorker() {
         execution::Executor executor{execution::Executor::Config{}};
         auto native = executor.makeQueue(execution::WorkerKind::Pool);
-        auto utility = executor.makeQueue(execution::WorkerKind::Control);
-        const auto cleanup = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)));
-        std::atomic<QThread*> native_thread{nullptr}, cleanup_thread{nullptr};
-        std::atomic_int cleanups{0};
+        auto utility = executor.makeQueue(execution::WorkerKind::Pool);
+        std::atomic<QThread*> native_thread{nullptr};
         std::atomic_bool match{false}, done{false};
-        const execution::OffGuiDelete hold = [&](auto work) {
-            return cleanup->hold([&, work = std::move(work)] {
-                work();
-                cleanup_thread = QThread::currentThread();
-                ++cleanups;
-            });
-        };
-        auto captured = secretinput::Capture(hold, QString(40'000, QChar{'p'}));
+        auto captured = secretinput::Capture(QString(40'000, QChar{'p'}));
         const auto join = qScopeGuard([&] {
             captured.input.reset();
-            QSemaphore disposed;
-            cleanup->close([&] { disposed.release(); });
-            disposed.acquire();
             executor.stopAndJoin();
         });
         QVERIFY(captured);
@@ -96,10 +76,8 @@ private Q_SLOTS:
             utility.post([&] { done = true; });
         }));
         QTRY_VERIFY_WITH_TIMEOUT(done.load(), 5000); QVERIFY(match);
-        QVERIFY(native_thread.load() != QThread::currentThread()); QCOMPARE(cleanups.load(), 0);
+        QVERIFY(native_thread.load() != QThread::currentThread());
         captured.input.reset();
-        QTRY_COMPARE_WITH_TIMEOUT(cleanups.load(), 1, 5000);
-        QVERIFY(cleanup_thread.load() != QThread::currentThread());
     }
 };
 BITCOINQML_REGISTER_QT_TEST(SecretInputTests)

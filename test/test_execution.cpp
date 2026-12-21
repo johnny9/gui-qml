@@ -102,15 +102,8 @@ class ExecutionTests : public QObject
     }
 
 private Q_SLOTS:
-    void cleanupReservedAfterWorkWaitsForItsOutcome_data()
-    {
-        QTest::addColumn<bool>("stop_executor");
-        QTest::newRow("owner-close") << false;
-        QTest::newRow("executor-stop") << true;
-    }
     void cleanupReservedAfterWorkWaitsForItsOutcome()
     {
-        QFETCH(bool, stop_executor);
         using namespace execution;
         ManualExecutor env;
         auto delivery = outcomeQueue(env.executor());
@@ -125,7 +118,6 @@ private Q_SLOTS:
         QVERIFY(*held);
         held.reset();
         cleanup->close([&] { order.push_back(4); });
-        if (stop_executor) env.executor().stopAndJoin();
         QVERIFY(!env.hasWork(WorkerKind::Control));
         QVERIFY(env.step(WorkerKind::Pool));
         QCOMPARE(order, std::vector<int>({1}));
@@ -271,7 +263,8 @@ private Q_SLOTS:
             QVERIFY(held);
             QVERIFY(submit());
         }
-        env.executor().stopAndJoin();
+        cleanup->close({});
+        env.core.close();
         QVERIFY(!submit());
         QVERIFY(!cleanup->hold([&] { ++disposed; }));
         QCOMPARE(effects, 0);
@@ -320,7 +313,6 @@ private Q_SLOTS:
         const auto finish = qScopeGuard([&] { one.reset(); two.reset(); env.drain(); });
         first->close([&] { drained.push_back(1); });
         second->close([&] { drained.push_back(2); });
-        env.executor().stopAndJoin();
         QVERIFY(env.quiescent());
         one.reset();
         env.drain();
@@ -341,7 +333,7 @@ private Q_SLOTS:
         auto borrowed = original;
         borrowed.reset();
         QVERIFY(!env.step(WorkerKind::Control));
-        env.executor().stopAndJoin();
+        values->close({});
         QVERIFY(!env.step(WorkerKind::Control));
         QCOMPARE(disposed, 0);
         original.reset();
@@ -360,7 +352,6 @@ private Q_SLOTS:
         const auto finish = qScopeGuard([&] { held.reset(); env.drain(); });
         values->close([&] { ++drained; });
         values.reset();
-        env.executor().stopAndJoin();
         QVERIFY(!env.step(WorkerKind::Control));
         held.reset();
         QVERIFY(env.step(WorkerKind::Control));
@@ -732,7 +723,6 @@ private Q_SLOTS:
         QVERIFY(held);
         auto borrowed = held;
         values->close({});
-        env.executor().stopAndJoin();
         held.reset();
         values.reset();
         QVERIFY(!env.step(WorkerKind::Control));
@@ -936,14 +926,12 @@ private Q_SLOTS:
         int disposed{0};
         auto borrowed = values->hold([&] { ++disposed; });
         QVERIFY(borrowed);
-        env.executor().stopAndJoin();
+        values->close({});
         QVERIFY(!values->hold([] {}));
         QVERIFY(!env.step(WorkerKind::Control));
         borrowed.reset();
         env.drain();
         QCOMPARE(disposed, 1);
-        auto successor = cleanupQueue(env.executor());
-        QVERIFY(!successor->hold([&] { ++disposed; }));
         QVERIFY(env.quiescent());
     }
     void subscriptionDecisionsDoNotResurrectAfterRetirement()

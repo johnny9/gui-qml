@@ -26,7 +26,7 @@ struct Fixture {
     std::shared_ptr<Service> service;
     Fixture()
     {
-        service = std::make_shared<Service>(Service::Queues{utility, values.offGuiDelete()}, [this] {
+        service = std::make_shared<Service>(Service::Queues{utility}, [this] {
             if (reject_projection) throw std::runtime_error{"presentation rejected"};
             gui.emplace_back([this] { ++publications; });
         }, [this] { ++drained; });
