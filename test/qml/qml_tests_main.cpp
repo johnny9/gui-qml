@@ -7731,13 +7731,6 @@ public Q_SLOTS:
         auto* state = fixture.get();
         fixture->store = new UiPreferencesStore{&fixture->transport.executor(), execution::WorkerKind::Pool,
             [state](auto turn) { state->gui.push_back(std::move(turn)); }, identity, engine};
-        QObject::connect(fixture->store, &UiPreferencesStore::stateChanged, fixture->store, [state] {
-            const auto watched_object = state->store->lastWriteStatus();
-            if (watched_object && watched_object != state->last_write) {
-                state->last_write = watched_object;
-                ++state->write_count;
-            }
-        });
         engine->rootContext()->setContextProperty(QStringLiteral("uiPreferencesStore"), fixture->store.data());
         if (refuse_read) fixture->transport.reject_core = true;
         m_controlled_preferences = std::move(fixture); m_controlled_preferences->store->start();
@@ -7749,10 +7742,10 @@ public Q_SLOTS:
         return m_controlled_preferences->transport.quiescent();
     }
     Q_INVOKABLE quint64 controlledPreferenceOperationId() const {
-        return m_controlled_preferences && m_controlled_preferences->store ? m_controlled_preferences->store->operationId() : 0;
+        return m_controlled_preferences ? m_controlled_preferences->transport.coreSubmissions() : 0;
     }
     Q_INVOKABLE quint64 controlledPreferenceWriteCount() const {
-        return m_controlled_preferences ? m_controlled_preferences->write_count : 0;
+        return m_controlled_preferences && m_controlled_preferences->store ? m_controlled_preferences->store->writeCount() : 0;
     }
     Q_INVOKABLE bool settleControlledPreferences() {
         if (!m_controlled_preferences) return false;
@@ -8048,8 +8041,6 @@ private:
         QTemporaryDir directory;
         QPointer<QQmlEngine> engine;
         QPointer<UiPreferencesStore> original, store;
-        std::shared_ptr<const std::atomic<UiPreferencesStore::Outcome>> last_write;
-        quint64 write_count{0};
     };
     std::unique_ptr<ControlledPreferences> m_controlled_preferences;
     std::vector<QPointer<UiPreferencesStore>> m_preferences_stores;

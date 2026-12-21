@@ -377,11 +377,20 @@ void DesktopWindowBehaviorModelTests::manualLostPublicationRecoversActualLoadAnd
     const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
     Model model{true, [](auto) { throw std::runtime_error("post failed"); },
         Model::Store{[&] { ++reads; return persisted; }, [&](auto value) { ++writes; persisted = value; }}, nullptr, utility};
-    worker.drain(); QVERIFY(!model.settingsReady()); QVERIFY(model.persistencePending()); QCOMPARE(reads, 1);
-    model.retryPersistence(); QVERIFY(model.settingsReady()); QVERIFY(!model.persistencePending()); QCOMPARE(reads, 1); QCOMPARE(writes, 0);
-    model.setMinimizeOnClose(true); worker.drain(); QCOMPARE(writes, 1); QVERIFY(model.persistencePending());
-    model.retryPersistence(); QVERIFY(!model.persistencePending()); QCOMPARE(writes, 1); QVERIFY(model.minimizeOnClose());
-    model.close(); worker.drain();
+    worker.drain();
+    // ReliablePost falls back to queued GUI delivery when the primary post throws.
+    QTRY_VERIFY(model.settingsReady());
+    QVERIFY(!model.persistencePending());
+    QCOMPARE(reads, 1);
+    QCOMPARE(writes, 0);
+    model.setMinimizeOnClose(true);
+    worker.drain();
+    QCOMPARE(writes, 1);
+    QTRY_VERIFY(!model.persistencePending());
+    QCOMPARE(writes, 1);
+    QVERIFY(model.minimizeOnClose());
+    model.close();
+    worker.drain();
 }
 
 void DesktopWindowBehaviorModelTests::manualPreferencesReportWriteFailure()

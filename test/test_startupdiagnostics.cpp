@@ -481,15 +481,15 @@ private Q_SLOTS:
         auto* store = startup::InstallPreferences(engine, fixture.executor(), execution::WorkerKind::Pool,
             guithread::QueuedPost(), identity, startup::PreferencesPhase::ErrorDialog);
         fixture.drain(); QTRY_VERIFY(store->ready()); AppPreferences view; view.configure(store);
-        QVERIFY(view.requestGeometry(25, 35, 1200, 800)); auto write_status = store->lastWriteStatus(); QVERIFY(write_status);
-        QCOMPARE(write_status->load(), UiPreferencesStore::Pending);
+        QVERIFY(view.requestGeometry(25, 35, 1200, 800));
+        QVERIFY(store->pending());
         QTimer driver; int turns{0};
         connect(&driver, &QTimer::timeout, this, [&] {
             ++turns; if (window) QVERIFY(!native_window.contentItem()->isEnabled());
             fixture.drain();
         });
         driver.start(0); startup::FinishPreferences(store, window ? &native_window : nullptr); driver.stop();
-        QVERIFY(turns > 0); QCOMPARE(write_status->load(), UiPreferencesStore::Applied); QVERIFY(!store->pending());
+        QVERIFY(turns > 0); QVERIFY(!store->pending());
         QVERIFY(!view.requestGeometry(1, 2, 3, 4));
         QSettings persisted{path, QSettings::IniFormat}; QCOMPARE(persisted.value("windowX").toInt(), 25); QCOMPARE(persisted.value("windowHeight").toInt(), 800);
         startup::FinishPreferences(nullptr, &native_window);

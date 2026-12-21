@@ -9,15 +9,13 @@
 #include <qml/preferenceswatch.h>
 
 #include <QObject>
+#include <QString>
 
 #include <functional>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
-#include <utility>
 
-namespace execution { class Executor; class WorkerQueue; }
+namespace execution { class WorkerQueue; }
 
 class DesktopWindowBehaviorModel : public QObject
 {
@@ -42,25 +40,25 @@ public:
               std::function<preferences::WatchPaths()> watch_paths = {})
             : read(std::move(read)), write(std::move(write)), write_fields(std::move(write_fields)), watch_paths(std::move(watch_paths)) {}
     };
+
     DesktopWindowBehaviorModel(bool desktop_platform, guithread::Post post, Store store, QObject* parent,
-                               std::shared_ptr<execution::WorkerQueue> utility, bool owns_queue = true);
+                               std::shared_ptr<execution::WorkerQueue> utility, bool owns_queue = true,
+                               bool watch_files = true);
     ~DesktopWindowBehaviorModel() override;
+
     void close();
     Q_INVOKABLE void retryPersistence();
     Q_INVOKABLE void refreshSettings();
     bool settingsReady() const { return m_ready; }
-    bool persistencePending() const { return !m_operations.empty(); }
+    bool persistencePending() const { return m_pending > 0; }
     QString persistenceError() const { return m_error; }
 
-    bool desktopPlatform() const;
-
-    bool showTrayIcon() const;
+    bool desktopPlatform() const { return m_desktop_platform; }
+    bool showTrayIcon() const { return m_show_tray_icon; }
     void setShowTrayIcon(bool show);
-
-    bool minimizeToTray() const;
+    bool minimizeToTray() const { return m_minimize_to_tray; }
     void setMinimizeToTray(bool minimize);
-
-    bool minimizeOnClose() const;
+    bool minimizeOnClose() const { return m_minimize_on_close; }
     void setMinimizeOnClose(bool minimize);
 
     Q_INVOKABLE bool shouldHideToTrayOnMinimize() const;
@@ -78,24 +76,20 @@ private:
     static constexpr const char* KEY_MINIMIZE_TO_TRAY{"fMinimizeToTray"};
     static constexpr const char* KEY_MINIMIZE_ON_CLOSE{"fMinimizeOnClose"};
 
+    struct Result { Values values; preferences::WatchPaths watch; };
+
     bool submit(Values values, bool load, unsigned fields = 7);
     void finishRefresh();
-    void publish(quint64 id, bool load);
+    void publish(quint64 id, bool load, std::optional<Result> result);
     void apply(Values values);
+
     guithread::Post m_post;
     Store m_store;
     std::shared_ptr<execution::WorkerQueue> m_utility;
     const bool m_owns_utility{true};
-    struct Result { Values values; preferences::WatchPaths watch; };
-    struct OutcomeCell {
-        std::mutex mutex;
-        std::optional<Result> value;
-        bool failed{false};
-        bool ready{false};
-    };
-    struct Pending { bool load{false}; std::shared_ptr<OutcomeCell> cell; };
-    std::map<quint64, Pending> m_operations;
-    quint64 m_next_id{0}, m_state_id{0};
+    const bool m_watch_files{true};
+    size_t m_pending{0};
+    quint64 m_latest_id{0};
     QString m_error;
     bool m_ready{false}, m_stopping{false}, m_refresh_requested{false};
     preferences::Watch m_watch{[this] { refreshSettings(); }};

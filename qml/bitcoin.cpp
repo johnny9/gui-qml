@@ -1541,7 +1541,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 #else
             true,
 #endif
-            ui_post, {}, nullptr, preferences_queue, /*owns_queue=*/false};
+            ui_post, {}, nullptr, preferences_queue, /*owns_queue=*/false, /*watch_files=*/false};
         shutdown_coordinator.addStopHook([&] { desktop_window_behavior_model.close(); });
         DesktopTrayIconController desktop_tray_icon_controller;
 
@@ -1600,6 +1600,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         // wallet load can hold Core until that interrupt, so they avoid it.
         auto* ui_preferences = startup::InstallPreferences(*engine, executor, execution::WorkerKind::Pool,
             ui_post, UiPreferencesNamespace::Capture(), startup::PreferencesPhase::BeforeWindow, preferences_queue);
+        QObject::connect(ui_preferences, &UiPreferencesStore::externalPreferencesChanged,
+                         &desktop_window_behavior_model, &DesktopWindowBehaviorModel::refreshSettings);
         shutdown_coordinator.addStopHook([ui_preferences] { ui_preferences->close(); });
         shutdown_coordinator.addBeforeInterruptTask([ui_preferences](std::function<void()> done) {
             ui_preferences->whenDrained(std::move(done));
@@ -1680,7 +1682,9 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 #endif
 
         SettingsModel options_model(*node, executor, gArgs, ui_post,
-                                    execution::WorkerKind::Pool, settings_queue);
+                                    execution::WorkerKind::Pool, settings_queue, /*watch_preferences=*/false);
+        QObject::connect(ui_preferences, &UiPreferencesStore::externalPreferencesChanged,
+                         &options_model, &SettingsModel::refreshDisplaySettings);
         shutdown_coordinator.addStopHook([&] { options_model.close(); });
         shutdown_coordinator.addBeforeInterruptParticipant(&options_model, &SettingsModel::shutdownFinished,
                                             [&] { options_model.beginShutdown(); });

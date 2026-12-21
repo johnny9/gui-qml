@@ -112,7 +112,8 @@ class SettingsModel : public QObject
 public:
     explicit SettingsModel(interfaces::Node& node, execution::Executor& executor, ArgsManager& args = gArgs,
                            guithread::Post post = {}, execution::WorkerKind queue_kind = execution::WorkerKind::Node,
-                           std::shared_ptr<execution::WorkerQueue> settings_queue = {});
+                           std::shared_ptr<execution::WorkerQueue> settings_queue = {},
+                           bool watch_preferences = true);
     ~SettingsModel() override;
 
     bool uiOpen() const { return !m_stopping; }
@@ -301,6 +302,7 @@ private:
     const bool m_owns_core_queue{true};
     std::shared_ptr<execution::WorkerQueue> m_core;
     bool m_queues_closing{false};
+    const bool m_watch_preferences{true};
     preferences::Watch m_preference_watch{[this] { refreshDisplaySettings(); }};
 
     bool m_ready{false};

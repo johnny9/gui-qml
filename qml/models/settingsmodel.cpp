@@ -276,11 +276,13 @@ SettingsModel::Snapshot SettingsModel::readSnapshot(interfaces::Node& node, Args
 
 SettingsModel::SettingsModel(interfaces::Node& node, execution::Executor& executor, ArgsManager& args,
                              guithread::Post post, execution::WorkerKind queue_kind,
-                             std::shared_ptr<execution::WorkerQueue> settings_queue)
+                             std::shared_ptr<execution::WorkerQueue> settings_queue,
+                             bool watch_preferences)
     : m_node{node}, m_args{args},
       m_post{guithread::ReliablePost(std::move(post))},
       m_owns_core_queue{!settings_queue},
-      m_core{settings_queue ? std::move(settings_queue) : std::make_shared<execution::WorkerQueue>(executor.makeQueue(queue_kind))}
+      m_core{settings_queue ? std::move(settings_queue) : std::make_shared<execution::WorkerQueue>(executor.makeQueue(queue_kind))},
+      m_watch_preferences{watch_preferences}
 {
     runCommand([](interfaces::Node&, ArgsManager&) { return QString{}; });
 }
@@ -513,7 +515,7 @@ void SettingsModel::applySnapshot(Snapshot snapshot, bool update_status_error)
     m_third_party_transaction_urls = std::move(snapshot.transaction_urls);
     m_money_font_choice = std::move(snapshot.money_font);
     m_hide_amounts = snapshot.hide_amounts;
-    m_preference_watch.update(std::move(snapshot.watch));
+    if (m_watch_preferences) m_preference_watch.update(std::move(snapshot.watch));
     m_ready = true;
 
     if (update_status_error && !snapshot.core_error.isEmpty()) {
