@@ -112,7 +112,7 @@ public:
     QString exportResultText() const;
     QString exportedPath() const { return m_exported_path; }
     void close();
-    struct WorkReport { size_t examined{0}, prepared{0}, patches{0}, turns{0}, largestTurn{0}; bool delta{false}; };
+    struct WorkReport { size_t examined{0}, prepared{0}, patches{0}; bool delta{false}; };
     WorkReport lastWork() const { return m_last_work; }
     // Bounded clock transfer; manual clocks call this explicitly.
     void refreshDate();
@@ -232,7 +232,8 @@ private:
     std::unique_ptr<execution::AsyncTask> m_copy_task;
     std::shared_ptr<const activityview::Hold> m_current, m_input, m_applied_input;
     std::vector<activityview::Entry> m_items;
-    std::unordered_map<QString, int> m_row_index;
+    mutable std::unordered_map<QString, int> m_row_index;
+    mutable bool m_row_index_dirty{false};
     QHash<int, QByteArray> m_roles;
     QTimer m_start_timer, m_date_timer;
     QDate m_date_observed;

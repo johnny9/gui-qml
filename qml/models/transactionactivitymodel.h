@@ -12,6 +12,7 @@
 #include <qml/walletopening.h>
 #include <qml/models/transactionactivity.h>
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <QAbstractListModel>
@@ -142,8 +143,10 @@ public:
     bool activityLoading() const override { return m_loading && (!m_published || !m_poll_only); }
     QString activityError() const override { return m_load_error; }
     int activityRowForId(const QString& id) const override {
-        const auto found = m_row_index.find(id);
-        return found == m_row_index.end() ? -1 : found->second;
+        const auto it = std::lower_bound(
+            m_items.begin(), m_items.end(), id,
+            [](const activityview::Entry& entry, const QString& key) { return entry.id < key; });
+        return (it != m_items.end() && it->id == id) ? static_cast<int>(it - m_items.begin()) : -1;
     }
     QList<QMetaObject::Connection> observeActivity(QObject* receiver, std::function<void()> changed) override {
         return {connect(this, &TransactionActivityModel::snapshotChanged, receiver, changed),
@@ -226,12 +229,10 @@ private:
     quint64 m_snapshot_generation{0}, m_work_revision{0};
     std::shared_ptr<const activityview::Hold> m_published;
     std::vector<activityview::Entry> m_items;
-    std::unordered_map<QString, int> m_row_index;
     QTimer m_timer;
     int m_transaction_count{0}, m_request_count{0};
     Work m_pending;
     bool m_work_pending{false};
-    quint64 m_generation{0};
     bool m_scheduled{false}, m_stopped{false}, m_loading{false}, m_poll_only{false}, m_in_model_update{false};
     QString m_load_error;
 };

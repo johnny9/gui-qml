@@ -447,8 +447,8 @@ private Q_SLOTS:
             connect(model, about ? &QAbstractItemModel::rowsAboutToBeRemoved : &QAbstractItemModel::rowsRemoved, this, close);
             connect(model, &QAbstractItemModel::rowsRemoved, this, [&] { at_end = model->rowCount(); }); model->setSearchText("no matching coin");
         } else {
-            connect(model, about ? &QAbstractItemModel::rowsAboutToBeMoved : &QAbstractItemModel::rowsMoved, this, close);
-            connect(model, &QAbstractItemModel::rowsMoved, this, [&] { at_end = model->rowCount(); }); model->setSortDescending(false);
+            connect(model, about ? &QAbstractItemModel::layoutAboutToBeChanged : &QAbstractItemModel::layoutChanged, this, close);
+            connect(model, &QAbstractItemModel::layoutChanged, this, [&] { at_end = model->rowCount(); }); model->setSortDescending(false);
         }
         f.finish(); QVERIFY(closed); QCOMPARE(at_end, mutation == 0 ? 3 : mutation == 1 ? 0 : 3); QCOMPARE(model->rowCount(), 0);
         f.stopAndDrain();
@@ -1310,6 +1310,29 @@ private Q_SLOTS:
         const QString expected_month = LocaleFormat::latinDigits(
             names.toString(date.date(), QmlWordDateFormat(QmlWordDate::MonthYear, names, regional)), names);
         QCOMPARE(fixture.model->data(fixture.model->index(0), CoinsListModel::GroupRole).toString(), expected_month);
+    }
+    void sortOrderChangeReordersWithoutResetAndPreservesPersistentIndexes()
+    {
+        ManualCoins fixture{6, false};
+        fixture.finish();
+        QCOMPARE(fixture.model->rowCount(), 6);
+        std::vector<QPersistentModelIndex> tracked;
+        std::vector<QString> tracked_outpoints;
+        for (int row = 0; row < 6; ++row) {
+            tracked.emplace_back(fixture.model->index(row));
+            tracked_outpoints.push_back(fixture.model->data(tracked.back(), CoinsListModel::CoinIdRole).toString());
+        }
+        QSignalSpy resets{fixture.model.get(), &QAbstractItemModel::modelReset};
+        QSignalSpy layouts{fixture.model.get(), &QAbstractItemModel::layoutChanged};
+        fixture.model->setSortDescending(false);
+        fixture.finish();
+        QCOMPARE(resets.count(), 0);
+        QCOMPARE(layouts.count(), 1);
+        for (size_t i = 0; i < tracked.size(); ++i) {
+            QVERIFY(tracked[i].isValid());
+            QCOMPARE(fixture.model->data(tracked[i], CoinsListModel::CoinIdRole).toString(), tracked_outpoints[i]);
+            QCOMPARE(tracked[i].row(), static_cast<int>(tracked.size() - 1 - i));
+        }
     }
 };
 BITCOINQML_REGISTER_QT_TEST(CoinsListModelTests)

@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/addresslistmodel.h>
+#include <qml/models/sortedlistdiff.h>
 
 #include <addresstype.h>
 #include <interfaces/wallet.h>
@@ -508,100 +509,47 @@ void AddressListModel::applyEntries(quint64 generation, std::vector<AddressEntry
     const QPointer<AddressListModel> observer{this};
     const int before_count = count();
 
-    if (m_entries.empty() && !next_entries.empty()) {
-        m_notifying = true;
-        beginInsertRows({}, 0, static_cast<int>(next_entries.size()) - 1);
-        if (!observer) return;
-        m_entries = std::move(next_entries);
-        endInsertRows();
-        if (!observer) return;
-        m_notifying = false;
-        if (m_stopping) { m_entries.clear(); m_hidden.clear(); return; }
-        if (before_count != count()) {
-            Q_EMIT countChanged();
-            if (!observer || m_stopping) return;
-        }
-        return;
-    }
-
-    if (!m_entries.empty() && next_entries.empty()) {
-        m_notifying = true;
-        beginRemoveRows({}, 0, static_cast<int>(m_entries.size()) - 1);
-        if (!observer) return;
-        m_entries.clear();
-        endRemoveRows();
-        if (!observer) return;
-        m_notifying = false;
-        if (m_stopping) { m_entries.clear(); m_hidden.clear(); return; }
-        if (before_count != count()) {
-            Q_EMIT countChanged();
-            if (!observer || m_stopping) return;
-        }
-        return;
-    }
-
     // Single-turn in-place diff over sorted entries (no beginResetModel(), #1119).
-    size_t i{0}, j{0};
-    while (i < m_entries.size() || j < next_entries.size()) {
-        if (i < m_entries.size() && (j == next_entries.size() || m_entries[i].address < next_entries[j].address)) {
-            size_t end = i + 1;
-            while (end < m_entries.size() && (j == next_entries.size() || m_entries[end].address < next_entries[j].address)) {
-                ++end;
-            }
-            m_notifying = true;
-            beginRemoveRows({}, static_cast<int>(i), static_cast<int>(end - 1));
-            if (!observer) return;
-            m_entries.erase(m_entries.begin() + static_cast<ptrdiff_t>(i), m_entries.begin() + static_cast<ptrdiff_t>(end));
-            endRemoveRows();
-            if (!observer) return;
-            m_notifying = false;
-            if (m_stopping) { m_entries.clear(); m_hidden.clear(); return; }
-            if (generation != m_generation) {
-                if (before_count != count()) { Q_EMIT countChanged(); if (!observer || m_stopping) return; }
-                rebuild();
-                return;
-            }
-        } else if (j < next_entries.size() && (i == m_entries.size() || next_entries[j].address < m_entries[i].address)) {
-            size_t end = j + 1;
-            while (end < next_entries.size() && (i == m_entries.size() || next_entries[end].address < m_entries[i].address)) {
-                ++end;
-            }
-            const size_t added = end - j;
-            m_notifying = true;
-            beginInsertRows({}, static_cast<int>(i), static_cast<int>(i + added - 1));
-            if (!observer) return;
-            m_entries.insert(m_entries.begin() + static_cast<ptrdiff_t>(i),
-                             std::make_move_iterator(next_entries.begin() + static_cast<ptrdiff_t>(j)),
-                             std::make_move_iterator(next_entries.begin() + static_cast<ptrdiff_t>(end)));
-            endInsertRows();
-            if (!observer) return;
-            m_notifying = false;
-            if (m_stopping) { m_entries.clear(); m_hidden.clear(); return; }
-            i += added;
-            j = end;
-            if (generation != m_generation) {
-                if (before_count != count()) { Q_EMIT countChanged(); if (!observer || m_stopping) return; }
-                rebuild();
-                return;
-            }
-        } else {
-            if (m_entries[i] != next_entries[j]) {
-                const auto roles = changedRoles(m_entries[i], next_entries[j]);
-                m_entries[i] = std::move(next_entries[j]);
-                m_notifying = true;
-                Q_EMIT dataChanged(index(static_cast<int>(i)), index(static_cast<int>(i)), roles);
-                if (!observer) return;
-                m_notifying = false;
-                if (m_stopping) { m_entries.clear(); m_hidden.clear(); return; }
-                if (generation != m_generation) {
-                    if (before_count != count()) { Q_EMIT countChanged(); if (!observer || m_stopping) return; }
-                    rebuild();
-                    return;
-                }
-            }
-            ++i;
-            ++j;
+    struct Hooks {
+        AddressListModel* self;
+        QPointer<AddressListModel> observer;
+        quint64 generation;
+        bool exists() const { return bool(observer); }
+        bool alive() const {
+            if (!observer) return false;
+            self->m_notifying = false;
+            return !self->m_stopping && generation == self->m_generation;
         }
+        void beginInsert(int first, int last) { self->m_notifying = true; self->beginInsertRows({}, first, last); }
+        void endInsert() { self->endInsertRows(); }
+        void beginRemove(int first, int last) { self->m_notifying = true; self->beginRemoveRows({}, first, last); }
+        void endRemove() { self->endRemoveRows(); }
+        bool updateRow(int row, AddressEntry& current, AddressEntry&& incoming) {
+            if (current != incoming) {
+                const auto roles = self->changedRoles(current, incoming);
+                current = std::move(incoming);
+                self->m_notifying = true;
+                Q_EMIT self->dataChanged(self->index(row), self->index(row), roles);
+                return alive();
+            }
+            return true;
+        }
+    } hooks{this, observer, generation};
+
+    if (!listdiff::ApplySorted(
+            m_entries, std::move(next_entries),
+            [](const AddressEntry& e) -> const QString& { return e.address; },
+            [](const AddressEntry&, const AddressEntry&) { return true; },
+            hooks)) {
+        if (!observer) return;
+        m_notifying = false;
+        if (m_stopping) { m_entries.clear(); m_hidden.clear(); return; }
+        if (generation != m_generation) {
+            if (before_count != count()) { Q_EMIT countChanged(); if (!observer || m_stopping) return; }
+            rebuild();
+            return;
+        }
+        return;
     }
 
     if (before_count != count()) Q_EMIT countChanged();

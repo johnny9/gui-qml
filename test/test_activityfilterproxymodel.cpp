@@ -387,6 +387,7 @@ private Q_SLOTS:
     void exportsCsvUsingDisplayUnit();
     void exportsCsvEscapesSignedRowsAndHandlesFailures();
     void exportsCsvNeutralizesFormulaInjection();
+    void applyKeyedReorderPreservesPersistentIndexesWithoutModelReset();
 };
 
 void ActivityFilterProxyModelTests::incrementalSourceChangeVisitsOnlyExactChangedRows()
@@ -396,7 +397,7 @@ void ActivityFilterProxyModelTests::incrementalSourceChangeVisitsOnlyExactChange
     source.setRows(rows); ActivityFilterProxyModel proxy; proxy.setSourceModel(&source); QVERIFY(WaitForProxy(proxy));
     const auto retained = QPersistentModelIndex(proxy.index(2047)); const auto id = retained.data(TransactionActivityModel::IdRole).toString();
     source.setAmount(1000, 99'999); QVERIFY(WaitForProxy(proxy));
-    const auto work = proxy.lastWork(); QVERIFY(work.delta); QCOMPARE(work.examined, size_t{1}); QCOMPARE(work.prepared, size_t{1}); QCOMPARE(work.patches, size_t{1}); QVERIFY(work.largestTurn <= size_t{128});
+    const auto work = proxy.lastWork(); QVERIFY(work.delta); QCOMPARE(work.examined, size_t{1}); QCOMPARE(work.prepared, size_t{1}); QCOMPARE(work.patches, size_t{1});
     QCOMPARE(proxy.availableMaxAmount(), CAmount{99'999}); QCOMPARE(proxy.rowCount(), 2048); QVERIFY(retained.isValid()); QCOMPARE(retained.data(TransactionActivityModel::IdRole).toString(), id);
     rows.removeAt(0); source.setRows(rows); QVERIFY(WaitForProxy(proxy));
     QCOMPARE(proxy.rowCount(), 2047); QVERIFY(proxy.lastWork().delta); QCOMPARE(proxy.lastWork().examined, size_t{2}); // removed original + reverted edited row
@@ -660,8 +661,18 @@ void ActivityFilterProxyModelTests::heldPatchRetirementKeepsOwnerCleanupReserved
     QCOMPARE(proxy->rowCount(), 1);
     QCOMPARE(proxy->index(0).data(TransactionActivityModel::LabelRole).toString(), QStringLiteral("Original"));
 
-    // Applying the final patch schedules disposal of its transient roots.
-    // Hold that task while the GUI drops its last committed snapshot lease.
+    // Replacing the first committed snapshot schedules off-GUI disposal of the
+    // previous input and hold. Hold that disposal task while the GUI drops the
+    // proxy and its newer committed snapshot lease.
+    source.setRows({MakeRow("Updated", Transaction::RecvWithAddress, 2, "updated")});
+    QCoreApplication::processEvents();
+    env.drain();
+    env.publishAll();
+    QCoreApplication::processEvents();
+    QVERIFY(!proxy->busy());
+    QCOMPARE(proxy->rowCount(), 1);
+    QCOMPARE(proxy->index(0).data(TransactionActivityModel::LabelRole).toString(), QStringLiteral("Updated"));
+
     auto cleanup_queue = env.take(execution::WorkerKind::Priority);
     QVERIFY(cleanup_queue);
     proxy.reset();
@@ -1643,6 +1654,41 @@ void ActivityFilterProxyModelTests::disjointFilterSwitchInterleavesTopRowsWithou
     proxy.close();
     env.drain();
     env.publishAll();
+}
+
+void ActivityFilterProxyModelTests::applyKeyedReorderPreservesPersistentIndexesWithoutModelReset()
+{
+    TestActivityModel source;
+    QList<ActivityRow> rows;
+    for (int i = 0; i < 8; ++i) {
+        rows.append(MakeRow(QStringLiteral("tx-%1").arg(i), Transaction::RecvWithAddress, 1000 + i, QStringLiteral("item-%1").arg(i)));
+    }
+    source.setRows(rows);
+    ActivityFilterProxyModel proxy;
+    proxy.setSourceModel(&source);
+    QVERIFY(WaitForProxy(proxy));
+    QCOMPARE(proxy.rowCount(), 8);
+
+    std::vector<QPersistentModelIndex> tracked;
+    std::vector<QString> tracked_ids;
+    for (int row = 0; row < 8; ++row) {
+        tracked.emplace_back(proxy.index(row, 0));
+        tracked_ids.push_back(tracked.back().data(TransactionActivityModel::IdRole).toString());
+    }
+    QSignalSpy resets{&proxy, &QAbstractItemModel::modelReset};
+    QSignalSpy layouts{&proxy, &QAbstractItemModel::layoutChanged};
+    // Reverse timestamps so the exact same 8 keys reorder cleanly via ApplyKeyed.
+    for (int i = 0; i < 8; ++i) rows[i].timestamp = 2000 - i;
+    source.setRows(rows);
+    QVERIFY(WaitForProxy(proxy));
+    QCOMPARE(resets.count(), 0);
+    QCOMPARE(layouts.count(), 1);
+    for (size_t i = 0; i < tracked.size(); ++i) {
+        QVERIFY(tracked[i].isValid());
+        QCOMPARE(tracked[i].data(TransactionActivityModel::IdRole).toString(), tracked_ids[i]);
+        QCOMPARE(tracked[i].row(), static_cast<int>(tracked.size() - 1 - i));
+    }
+    proxy.close();
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

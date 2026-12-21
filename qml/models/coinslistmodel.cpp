@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/coinslistmodel.h>
+#include <qml/models/sortedlistdiff.h>
 #include <qml/applocale.h>
 #include <qml/bitcoinamount.h>
 #include <qml/datelocale.h>
@@ -387,115 +388,56 @@ void CoinsListModel::applyView(std::shared_ptr<const View> target)
     setReadError({});
     if (!guard || m_stopping) return;
 
-    const int target_count = static_cast<int>(target->rows.size());
-    if (m_rows.empty() && target_count > 0) {
-        // Initial / empty-to-populated load: single batched contiguous insert.
-        m_changing_rows = true;
-        beginInsertRows({}, 0, target_count - 1);
-        if (!guard) return;
-        m_rows.reserve(target->rows.size());
-        for (size_t i = 0; i < target->rows.size(); ++i) {
-            m_rows.emplace_back(target, &target->rows[i]);
+    std::vector<std::shared_ptr<const Coin>> next_rows;
+    next_rows.reserve(target->rows.size());
+    for (size_t i = 0; i < target->rows.size(); ++i) {
+        next_rows.emplace_back(target, &target->rows[i]);
+    }
+    struct Hooks {
+        CoinsListModel* self;
+        QPointer<CoinsListModel> guard;
+        bool exists() const { return bool(guard); }
+        bool alive() const {
+            if (!guard) return false;
+            self->m_changing_rows = false;
+            if (self->m_stopping) { self->cleanupValues(); return false; }
+            return true;
         }
-        endInsertRows();
-        if (!guard) return;
-        m_changing_rows = false;
-        if (m_stopping) { cleanupValues(); return; }
-    } else if (target_count == 0 && !m_rows.empty()) {
-        // Populated-to-empty filter: single batched contiguous remove.
-        m_changing_rows = true;
-        beginRemoveRows({}, 0, static_cast<int>(m_rows.size()) - 1);
-        if (!guard) return;
-        m_rows.clear();
-        endRemoveRows();
-        if (!guard) return;
-        m_changing_rows = false;
-        if (m_stopping) { cleanupValues(); return; }
-    } else if (target_count > 0) {
-        // Single-turn in-place diff (#1119): never emits beginResetModel(),
-        // preserves QPersistentModelIndex across live refreshes and reorders,
-        // and batches contiguous inserts/trailing removals.
-        std::unordered_map<QString, int> positions;
-        positions.reserve(m_rows.size());
-        for (int i = 0; i < static_cast<int>(m_rows.size()); ++i) {
-            positions.emplace(m_rows[static_cast<size_t>(i)]->id, i);
-        }
-        int row = 0;
-        while (row < target_count) {
-            if (!positions.contains(target->rows[static_cast<size_t>(row)].id)) {
-                int end = row + 1;
-                while (end < target_count && !positions.contains(target->rows[static_cast<size_t>(end)].id)) {
-                    ++end;
+        void beginInsert(int first, int last) { self->m_changing_rows = true; self->beginInsertRows({}, first, last); }
+        void endInsert() { self->endInsertRows(); }
+        void beginRemove(int first, int last) { self->m_changing_rows = true; self->beginRemoveRows({}, first, last); }
+        void endRemove() { self->endRemoveRows(); }
+        bool reorder(const std::function<void()>& apply_reorder, const std::vector<int>& old_to_new) {
+            self->m_changing_rows = true;
+            Q_EMIT self->layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
+            if (!guard) return false;
+            const auto persistent = self->persistentIndexList();
+            apply_reorder();
+            QModelIndexList from_list, to_list;
+            from_list.reserve(persistent.size());
+            to_list.reserve(persistent.size());
+            for (const QModelIndex& idx : persistent) {
+                if (idx.isValid() && idx.row() >= 0 && idx.row() < static_cast<int>(old_to_new.size())) {
+                    from_list.push_back(idx);
+                    to_list.push_back(self->index(old_to_new[static_cast<size_t>(idx.row())], idx.column()));
                 }
-                const int count_added = end - row;
-                m_changing_rows = true;
-                beginInsertRows({}, row, end - 1);
-                if (!guard) return;
-                std::vector<std::shared_ptr<const Coin>> inserted;
-                inserted.reserve(static_cast<size_t>(count_added));
-                for (int i = row; i < end; ++i) {
-                    inserted.emplace_back(target, &target->rows[static_cast<size_t>(i)]);
-                }
-                m_rows.insert(m_rows.begin() + row,
-                              std::make_move_iterator(inserted.begin()),
-                              std::make_move_iterator(inserted.end()));
-                for (auto& [k, pos] : positions) {
-                    if (pos >= row) pos += count_added;
-                }
-                for (int i = row; i < end; ++i) {
-                    positions.emplace(m_rows[static_cast<size_t>(i)]->id, i);
-                }
-                endInsertRows();
-                if (!guard) return;
-                m_changing_rows = false;
-                if (m_stopping) { cleanupValues(); return; }
-                row = end;
-                continue;
             }
-            const auto value = std::shared_ptr<const Coin>{target, &target->rows[static_cast<size_t>(row)]};
-            const int from = positions.at(value->id);
-            if (from != row) {
-                m_changing_rows = true;
-                beginMoveRows({}, from, from, {}, from < row ? row + 1 : row);
-                if (!guard) return;
-                auto moved = std::move(m_rows[static_cast<size_t>(from)]);
-                if (from < row) {
-                    for (int i = from; i < row; ++i) {
-                        m_rows[static_cast<size_t>(i)] = std::move(m_rows[static_cast<size_t>(i + 1)]);
-                        positions[m_rows[static_cast<size_t>(i)]->id] = i;
-                    }
-                } else {
-                    for (int i = from; i > row; --i) {
-                        m_rows[static_cast<size_t>(i)] = std::move(m_rows[static_cast<size_t>(i - 1)]);
-                        positions[m_rows[static_cast<size_t>(i)]->id] = i;
-                    }
-                }
-                m_rows[static_cast<size_t>(row)] = std::move(moved);
-                positions[value->id] = row;
-                endMoveRows();
-                if (!guard) return;
-                m_changing_rows = false;
-                if (m_stopping) { cleanupValues(); return; }
-            }
-            auto& slot = m_rows[static_cast<size_t>(row)];
-            const bool changed = *slot != *value;
-            slot = value;
-            if (changed) {
-                Q_EMIT dataChanged(index(row), index(row));
-                if (!guard || m_stopping) return;
-            }
-            ++row;
+            self->changePersistentIndexList(from_list, to_list);
+            Q_EMIT self->layoutChanged({}, QAbstractItemModel::VerticalSortHint);
+            return alive();
         }
-        if (static_cast<int>(m_rows.size()) > target_count) {
-            m_changing_rows = true;
-            beginRemoveRows({}, target_count, static_cast<int>(m_rows.size()) - 1);
-            if (!guard) return;
-            m_rows.resize(static_cast<size_t>(target_count));
-            endRemoveRows();
-            if (!guard) return;
-            m_changing_rows = false;
-            if (m_stopping) { cleanupValues(); return; }
+        void emitChanged(int first, int last) {
+            self->m_changing_rows = true;
+            Q_EMIT self->dataChanged(self->index(first), self->index(last));
         }
+    } hooks{this, guard};
+
+    if (!listdiff::ApplyKeyed(
+            m_rows, std::move(next_rows),
+            [](const std::shared_ptr<const Coin>& c) -> const QString& { return c->id; },
+            [](const std::shared_ptr<const Coin>& a, const std::shared_ptr<const Coin>& b) { return *a == *b; },
+            hooks)) {
+        return;
     }
 
     const auto prev_missing = missingSelectedCoins();
