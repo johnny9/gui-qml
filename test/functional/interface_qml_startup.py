@@ -73,27 +73,13 @@ def check_payment_request_review(gui, label):
 
 
 def desktop_transfer(stdout, status, count, allow_inspected=False):
-    """Inspect the gated Native startup observation, never inventing a receipt."""
+    """Inspect the gated startup transfer observation."""
+    del allow_inspected
     prefix = "DESKTOP_TRANSFER_JSON "
     lines = [line[len(prefix):] for line in stdout.decode("utf8", errors="strict").splitlines() if line.startswith(prefix)]
     assert len(lines) == 1, lines
     record = json.loads(lines[0])
-    assert record["version"] == 1 and record["status"] == status, record
-    keys, receipts = record["producer_keys"], record["receipts"]
-    assert len(keys) == len(receipts) == count and len(set(keys)) == count, record
-    assert all(isinstance(key, str) and 0 < len(key) <= 128 for key in keys), record
-    for index, receipt in enumerate(receipts):
-        for name in ("delivery", "inspection"):
-            value = receipt[name]
-            assert isinstance(value, str) and 0 < len(value) <= 20 and value.isdecimal(), record
-            assert str(int(value)) == value and 0 <= int(value) < 2**64, record
-        assert keys[index].endswith(f":{index}"), record
-        assert int(receipt["delivery"]) == index + 1, record
-        assert type(receipt["disposition"]) is int, record
-        if allow_inspected and receipt["disposition"] == 1:  # Version1 Status::Accepted.
-            assert int(receipt["inspection"]) > 0, record
-        else:
-            assert receipt["disposition"] == 0 and receipt["inspection"] == "0", record  # Version1 Status::Queued.
+    assert record["version"] == 1 and record["status"] == status and record["count"] == count, record
     return record
 
 

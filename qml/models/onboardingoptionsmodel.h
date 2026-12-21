@@ -11,7 +11,6 @@
 #include <qml/guithread.h>
 #include <qml/models/core_settings_model.h>
 #include <qml/onboarding_settings.h>
-#include <qml/onboardingflow.h>
 #include <qml/onboarding_storage.h>
 
 #include <QObject>
@@ -97,42 +96,47 @@ public:
                                     guithread::Post post = {});
     ~OnboardingOptionsModel() override;
 
-    enum PreparationState {PreparationIdle,PreparationPending,PreparationSucceeded,PreparationFailed,PreparationUncertain,PreparationForwarded};
+    enum PreparationState { PreparationIdle, PreparationPending, PreparationSucceeded, PreparationFailed, PreparationUncertain };
     Q_ENUM(PreparationState)
     Q_PROPERTY(PreparationState preparationState READ preparationState NOTIFY preparationStateChanged)
-    PreparationState preparationState() const {return PreparationState(m_preparation_state->load());}
+    PreparationState preparationState() const { return PreparationState(m_preparation_state->load()); }
 
-    enum SetupCommit {SetupIdle,SetupPending,SetupCommitted,SetupFailed,SetupUncertain};Q_ENUM(SetupCommit)
-    using CommitCallback=std::function<std::pair<bool,QString>(const QmlOnboardingSettings::ApplyRequest&)>;
+    enum SetupCommit { SetupIdle, SetupPending, SetupCommitted, SetupFailed, SetupUncertain };
+    Q_ENUM(SetupCommit)
+
+    struct ProfileCallbacks {
+        std::function<QmlOnboardingSettings::ProfileResult(const QmlOnboardingSettings::ApplyRequest&)> write;
+        std::function<QmlOnboardingSettings::ProfileResult(const QmlOnboardingSettings::ProfileResult&)> query;
+        std::function<QmlOnboardingSettings::ProfileResult(const QmlOnboardingSettings::ProfileResult&)> complete;
+    };
+
+    using CommitCallback = std::function<std::pair<bool, QString>(const QmlOnboardingSettings::ApplyRequest&)>;
     void configureSettingsCommit(ArgsManager& args);
     void setSettingsCommitCallback(CommitCallback port);
-    void setProfileCallbacks(onboarding::Callbacks callbacks) { m_profile_callbacks = std::move(callbacks); }
+    void setProfileCallbacks(ProfileCallbacks callbacks) { m_profile_callbacks = std::move(callbacks); }
     Q_INVOKABLE void querySetupOutcome();
-    Q_INVOKABLE void retrySetupChecks() { notifyCanFinish(); }
+    Q_INVOKABLE void retrySetupChecks();
     Q_INVOKABLE void completeSavedSetup();
     Q_PROPERTY(bool setupPartial READ setupPartial NOTIFY setupCommitChanged)
     Q_PROPERTY(bool setupUncertain READ setupUncertain NOTIFY setupCommitChanged)
-    bool setupPartial() const { return m_flow_state.profile_written && !m_flow_state.profile_complete; }
-    bool setupUncertain() const { return m_flow_state.phase == onboarding::Phase::Rechecking || m_flow_state.profile_unknown; }
-    QString setupAttemptId() const { return QString::number(m_flow_state.attempt); }
+    bool setupPartial() const { return m_profile_result.replacement_written && !m_profile_result.completed; }
+    bool setupUncertain() const { return m_profile_result.uncertain; }
     Q_INVOKABLE void commitSettings();
-    QString unpruneConsentKey()const;
+    QString unpruneConsentKey() const;
     bool unpruningConfirmed() const { return !m_unprune_consent.isEmpty() && m_unprune_consent == unpruneConsentKey(); }
     //! Accepts unpruning for the current settings and data directory.
     Q_INVOKABLE void confirmUnpruning();
-    bool setupCommitPending()const{return m_flow_command_pending||m_setup_commit->load()==SetupPending;}
-    bool setupCommitted()const{return m_flow_state.profile_complete;}
-    QString setupCommitError()const{return m_setup_error;}
-    std::shared_ptr<const std::atomic<int>> setupCommitStatus()const{return m_setup_commit;}
+    bool setupCommitPending() const { return m_commit_pending || m_setup_commit->load() == SetupPending; }
+    bool setupCommitted() const { return m_profile_result.completed; }
+    QString setupCommitError() const { return m_setup_error; }
+    std::shared_ptr<const std::atomic<int>> setupCommitStatus() const { return m_setup_commit; }
     // Keep args and the preparation callback's dependencies alive until nodePrepared.
     void prepareNode(ArgsManager& args, std::function<bool()> prepare_node);
-    // Bounded commands into a stable asynchronous preparation owner. Native
-    // transport must not belong to this transient onboarding executor.
-    void prepareNodeAsync(ArgsManager& args, onboarding::AsyncPreparation preparation);
 
     void beginShutdown();
     void close();
-    bool uiOpen() const {return !m_stopping;}
+    bool shutdownComplete() const { return m_shutdown_published; }
+    bool uiOpen() const { return !m_stopping; }
     bool validationPending() const { return m_preview_pending; }
     QString dataDir() const { return m_data_dir; }
     QString getDefaultDataDirString() const;
@@ -143,10 +147,10 @@ public:
     Q_INVOKABLE bool selectCustomDataDir(const QString& path);
     Q_INVOKABLE void useDefaultDataDir();
 
-    QString pruneTargetText()const{return m_core_settings.pruneTargetText();}
-    QString pruneTargetError()const{return m_core_settings.pruneTargetError();}
-    Q_INVOKABLE void editPruneTarget(const QString& text){m_core_settings.changePruneTargetText(text);}
-    Q_INVOKABLE void discardPruneInput(){m_core_settings.discardPruneInput();}
+    QString pruneTargetText() const { return m_core_settings.pruneTargetText(); }
+    QString pruneTargetError() const { return m_core_settings.pruneTargetError(); }
+    Q_INVOKABLE void editPruneTarget(const QString& text) { m_core_settings.changePruneTargetText(text); }
+    Q_INVOKABLE void discardPruneInput() { m_core_settings.discardPruneInput(); }
     Q_INVOKABLE void confirmUnprune() {}
     Q_INVOKABLE void cancelUnprune() {}
     bool prune() const { return m_core_settings.values().prune; }
@@ -172,7 +176,7 @@ public:
     QObject* coreSettings() { return &m_core_settings; }
     QVariantMap coreSettingStatuses() const { return m_core_settings.statuses(); }
     QString previewError() const { return m_preview_error; }
-    bool canFinish() const { return m_flow_ready && !m_flow_command_pending && checksAvailable(); }
+    bool canFinish() const { return m_check_passed && checksAvailable(); }
     bool dirtyState() const { return false; }
     int assumedBlockchainSize() const { return m_assumed_blockchain_size; }
     int assumedChainstateSize() const { return m_assumed_chainstate_size; }
@@ -188,12 +192,12 @@ public:
     int storageMinimumRequiredGB() const;
     int fullStorageRequiredGB() const;
     int prunedStorageRequiredGB() const;
-    int reducedStorageRequiredGB()const{return m_storage_info.reduced_required_gb;}
+    int reducedStorageRequiredGB() const { return m_storage_info.reduced_required_gb; }
     int selectedStorageRequiredGB() const;
     bool storageEnoughForSelected() const;
     bool storageEnoughForFull() const;
-    bool storageEnoughForReduced()const{return m_storage_info.enough_for_reduced;}
-    bool storageEnoughForCustom()const{return m_storage_info.enough_for_custom;}
+    bool storageEnoughForReduced() const { return m_storage_info.enough_for_reduced; }
+    bool storageEnoughForCustom() const { return m_storage_info.enough_for_custom; }
     bool storageRecommendPrune() const { return m_storage_info.recommend_prune; }
 
     Q_INVOKABLE QString defaultProxyAddress() const;
@@ -240,9 +244,10 @@ private:
     bool checksAvailable() const;
     void syncUnpruningConfirmed();
     void notifyCanFinish();
-    void drainReaders();
+    void closeReaders();
+    void drainAll();
     void finishDrain();
-    void publishFlow(onboarding::Snapshot value);
+    void finishCommit(QmlOnboardingSettings::ProfileResult result);
     void finishNodePreparation(bool success, const QString& error);
     void setDataDir(const QString& path);
     void refreshPreview();
@@ -258,29 +263,35 @@ private:
     void publishShutdown();
     void setPreviewError(const QString& error);
 
-    std::unique_ptr<onboarding::Service> m_flow;
-    onboarding::Callbacks m_profile_callbacks;
-    onboarding::Snapshot m_flow_state;
-    quint64 m_flow_revision{0};
-    bool m_flow_ready{false}, m_flow_command_pending{false}, m_flow_drained{false}, m_readers_drained{false};
-    bool m_readers_draining{false};
-    bool m_preparation_success{false}, m_terminal_scheduled{false};
+    ProfileCallbacks m_profile_callbacks;
+    QmlOnboardingSettings::ProfileResult m_profile_result;
+    bool m_check_passed{false};
+    bool m_commit_pending{false};
+    bool m_readers_closing{false};
+    bool m_readers_drained{false};
+    bool m_commit_drained{false};
+    bool m_draining{false};
+    bool m_preparation_success{false};
+    bool m_terminal_scheduled{false};
     QString m_preparation_error;
     UiPreferencesNamespace m_settings_namespace;
     std::shared_ptr<std::atomic<int>> m_setup_commit{std::make_shared<std::atomic<int>>(SetupIdle)};
     QString m_setup_error;
     QString m_unprune_consent;
     bool m_last_unpruning_confirmed{false};
-    void closeQueues(std::function<void()> drained = {});
 
     guithread::Post m_post;
     std::shared_ptr<execution::WorkerQueue> m_core;
+    std::shared_ptr<execution::WorkerQueue> m_commit_queue;
     std::unique_ptr<execution::AsyncTask> m_preview_task;
     std::unique_ptr<execution::AsyncTask> m_storage_task;
-    bool m_queues_closing{false};
+    std::unique_ptr<execution::AsyncTask> m_check_task;
     QString m_default_data_dir;
     QUrl m_default_data_directory;
-    bool m_preparation_started{false}, m_preparation_terminal_pending{false}, m_preparation_published{false}, m_shutdown_published{false};
+    bool m_preparation_started{false};
+    bool m_preparation_terminal_pending{false};
+    bool m_preparation_published{false};
+    bool m_shutdown_published{false};
     quint64 m_path_revision{0};
     QString m_path_source;
     QmlOnboardingStorage::Info m_storage_info;

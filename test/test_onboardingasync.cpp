@@ -108,12 +108,10 @@ void OnboardingAsyncTests::manualPreparationOwnershipAndSignalOrder()
     connect(&model,&OnboardingOptionsModel::shutdownFinished,this,[&]{signals<<"shutdown";});
     int calls{0};model.prepareNode(args,[&]{++calls;if(outcome=="exception")throw std::runtime_error("owned preparation failure");return outcome=="success";});
     QCOMPARE(model.preparationState(),OnboardingOptionsModel::PreparationPending);QCOMPARE(calls,0);
-    QVERIFY(transport.step(execution::WorkerKind::Pool));
     model.beginShutdown();QVERIFY(signals.empty());
     QVERIFY(transport.step(execution::WorkerKind::Node));QCOMPARE(calls,1);QVERIFY(signals.empty());
     QCOMPARE(model.preparationState(),outcome=="success"?OnboardingOptionsModel::PreparationSucceeded:
         outcome=="failure"?OnboardingOptionsModel::PreparationFailed:OnboardingOptionsModel::PreparationUncertain);
-    QVERIFY(transport.step(execution::WorkerKind::Pool));QVERIFY(signals.empty());
     QVERIFY(settle());QCOMPARE(signals,QStringList({"prepared","shutdown"}));QCOMPARE(calls,1);
     transport.drain();QVERIFY(transport.quiescent());
 }
@@ -132,7 +130,7 @@ void OnboardingAsyncTests::manualSelectionAndDefaultGettersAreOwned()
     for(int turn=0;turn<16&&model.getDefaultDataDirString().isEmpty();++turn)QVERIFY(publish());
     QVERIFY(!model.getDefaultDataDirString().isEmpty());
     QVERIFY(settle());QVERIFY(model.selectCustomDataDir(first.path()));
-    QVERIFY(transport.step(execution::WorkerKind::Node));QVERIFY(transport.step(execution::WorkerKind::Pool));
+    QVERIFY(transport.step(execution::WorkerKind::Node));
     QVERIFY(model.selectCustomDataDir(second.path()));QVERIFY(publish());
     QVERIFY(settle());QCOMPARE(model.dataDir(),second.path());QVERIFY(!model.validationPending());
     QVERIFY(!model.storageCheckPending());

@@ -365,11 +365,8 @@ private Q_SLOTS:
                 QEvent quit{QEvent::Quit}; QCoreApplication::sendEvent(QCoreApplication::instance(), &quit);
                 QVERIFY(quit_handler.isQuitRequested()); environment.core.close();
                 QVERIFY(environment.step(execution::WorkerKind::Pool)); QVERIFY(!preparation.trace.empty());
-                QVERIFY(gui.empty()); QVERIFY(!returned);
-            } else if (stage == 1) {
-                ++stage; QVERIFY(environment.step(execution::WorkerKind::Priority));
                 QCOMPARE(gui.size(), size_t{1}); QVERIFY(!returned);
-            } else if (stage == 2) {
+            } else if (stage == 1) {
                 ++stage; driver.stop();
                 auto publish = std::move(gui.front());
                 gui.pop_front();
@@ -379,12 +376,12 @@ private Q_SLOTS:
         driver.start(0); QString error;
         auto outcome = startup::PreparationOutcome::Ready;
         try {
-            outcome = startup::Run(&environment.core, &environment.outcomes,
+            outcome = startup::Run(&environment.core,
                 [&] { return startup::PrepareNode(preparation.ports()); },
                 [&](auto publish) { gui.push_back(std::move(publish)); });
         }
         catch (const std::runtime_error& exception) { error = QString::fromUtf8(exception.what()); }
-        returned = true; driver.stop(); QCOMPARE(stage, 3);
+        returned = true; driver.stop(); QCOMPARE(stage, 2);
         QCOMPARE(error, mode == 2 ? QString{"base"} : QString{});
         if (mode != 2) QCOMPARE(outcome, mode == 0 ? startup::PreparationOutcome::Ready : startup::PreparationOutcome::ConfigurationFailed);
         QCOMPARE(preparation.trace.count("configure"), 1); QCOMPARE(preparation.trace.count("base"), mode == 1 ? 0 : 1);

@@ -67,7 +67,6 @@ add_executable(bitcoinqml_unit_tests
   test_amountparse.cpp
   test_applocale.cpp
   test_appmode.cpp
-  test_asyncjoin.cpp
   test_asynctask.cpp
   test_backupstate.cpp
   test_backupfileoperation.cpp
@@ -87,7 +86,6 @@ add_executable(bitcoinqml_unit_tests
   test_fonts.cpp
   test_startupeffects.cpp
   test_startupdiagnostics.cpp
-  test_startuppreparation.cpp
   test_startuproleprofile.cpp
   test_qtloghandler.cpp
   test_bitcoinaddress.cpp
@@ -128,7 +126,6 @@ add_executable(bitcoinqml_unit_tests
   test_async_options.cpp
   test_onboarding_storage.cpp
   test_onboardingasync.cpp
-  test_onboardingflow.cpp
   test_banlistmodel.cpp
   test_display_settings.cpp
   test_qtinfolog.cpp

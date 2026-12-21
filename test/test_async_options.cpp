@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <node/interface_ui.h>
-#include <qml/asyncjoin.h>
 #include <qml/initexecutor.h>
 #include <qml/shutdowncoordinator.h>
 #include <qml/models/settingsmodel.h>

@@ -78,13 +78,6 @@ Pane {
                 enabled: root.desktopRequests !== null && root.desktopRequests.canDismiss
                 onClicked: root.desktopRequests.dismiss()
             }
-            NeutralButton {
-                objectName: "desktopRequestRecheck"
-                buttonSize: root.desktopRequests !== null && root.desktopRequests.hasPendingRequest ? NeutralButton.Large : NeutralButton.Medium
-                text: qsTr("Check status")
-                visible: root.desktopRequests !== null && root.desktopRequests.canRecheck
-                onClicked: root.desktopRequests.recheck()
-            }
         }
     }
 }

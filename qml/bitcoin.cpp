@@ -4,7 +4,6 @@
 
 #include <qml/models/texteditormodel.h>
 #include <qml/models/exacttextdocument.h>
-#include <qml/atomicsharedptr.h>
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 
 #include <qml/models/filesaveoperation.h>
@@ -35,7 +34,6 @@
 #include <qml/startupdialog.h>
 #include <qml/startupeffects.h>
 #include <qml/startupdiagnostics.h>
-#include <qml/startuppreparation.h>
 #include <qml/qtloghandler.h>
 #include <qml/bitcoinamount.h>
 #include <qml/buildinfo.h>
@@ -625,34 +623,46 @@ struct PreInitOnboardingContext {
         engine.reset();
         preferences.clear();
         network_style.reset();
-        onboarding_options_model.reset();
+        if (onboarding_options_model) {
+            if (!onboarding_options_model->shutdownComplete()) {
+                QEventLoop drain;
+                bool drained{false};
+                QObject::connect(onboarding_options_model.get(), &OnboardingOptionsModel::shutdownFinished, &drain, [&] {
+                    drained = true;
+                    drain.quit();
+                });
+                onboarding_options_model->beginShutdown();
+                while (!drained && !onboarding_options_model->shutdownComplete()) drain.exec();
+            }
+            onboarding_options_model.reset();
+        }
     }
 };
 
 PreInitOnboardingStatus RunPreInitOnboarding(PreInitOnboardingContext& context, const std::vector<std::string>& argv, bool can_listen_ipc, QmlQuitHandler& quit_handler,
     const guithread::Post& post, execution::Executor& executor,
-    execution::WorkerQueue& core, execution::WorkerQueue& outcomes,
+    execution::WorkerQueue& core,
     const std::function<void(QQmlApplicationEngine&)>& engine_created,
-    const std::function<void(QQmlApplicationEngine&)>& window_created,const AutomationConfig& automation)
+    const std::function<void(QQmlApplicationEngine&)>& window_created, const AutomationConfig& automation)
 {
-    const auto status = startup::Run(&core, &outcomes, [argv, can_listen_ipc] { return QmlOnboardingSettings::ResolveOnboardingStartupStatus(argv, can_listen_ipc); });
+    const auto status = startup::Run(&core, [argv, can_listen_ipc] { return QmlOnboardingSettings::ResolveOnboardingStartupStatus(argv, can_listen_ipc); });
     if (quit_handler.isQuitRequested()) return PreInitOnboardingStatus::CANCELED;
     if (!status.ok) {
         const auto error = status.error.toStdString();
-        startup::Run(&core, &outcomes, [error] { return InitError(Untranslated(error)); });
+        startup::Run(&core, [error] { return InitError(Untranslated(error)); });
         return PreInitOnboardingStatus::FAILED;
     }
     if (!status.should_show_onboarding) {
-        startup::Run(&core, &outcomes, [] { QmlDataDir::ApplyGuiDataDirSetting(gArgs); return true; });
+        startup::Run(&core, [] { QmlDataDir::ApplyGuiDataDirSetting(gArgs); return true; });
         return quit_handler.isQuitRequested() ? PreInitOnboardingStatus::CANCELED : PreInitOnboardingStatus::NOT_SHOWN;
     }
 
     ChainType onboarding_chain{ChainType::MAIN};
     try {
-        onboarding_chain=startup::Run(&core, &outcomes, [] { SelectParams(gArgs.GetChainType()); return Params().GetChainType(); });
+        onboarding_chain = startup::Run(&core, [] { SelectParams(gArgs.GetChainType()); return Params().GetChainType(); });
     } catch (const std::exception& e) {
         const std::string error{e.what()};
-        startup::Run(&core, &outcomes, [error] { return InitError(Untranslated(error)); });
+        startup::Run(&core, [error] { return InitError(Untranslated(error)); });
         return PreInitOnboardingStatus::FAILED;
     }
 
@@ -742,45 +752,25 @@ struct StartupArguments {
     desktoprequest::Arguments parsed;
     std::vector<std::string> options;
 };
-// Plain bounded transport details can cross to GUI. Saved-profile recovery and
-// the preparation owner's full Native Result never enter this DTO.
-struct StartupPreparationSummary {
-    startup::preparation::Status status{startup::preparation::Status::Failed};
-    bool closing{false},cancelled{false},request_dropped{false},error_reported{false};
-    QString error;
-    std::optional<desktoprequest::transport::StartResult> transport;
-};
-struct StartupProbeSummary {
-    desktoprequest::transport::ProbeStatus status{desktoprequest::transport::ProbeStatus::Rejected};
-    desktoprequest::transport::StartResult transfer;
-    bool request_dropped{false};
-};
-bool DroppedTransfer(const desktoprequest::transport::StartResult& result)
-{
-    return std::any_of(result.receipts.begin(),result.receipts.end(),
-        [](const auto& commit_status){return commit_status.status==desktoprequest::Status::DroppedOnStop;});
-}
 #ifdef ENABLE_TEST_AUTOMATION
-bool PrintStartupTransfer(const desktoprequest::transport::StartResult& result)
+bool PrintStartupTransfer(const desktoprequest::TransferResult& result)
 {
-    using Status=desktoprequest::transport::StartStatus;
     QString status;
-    switch(result.status){
-    case Status::Primary:status=QStringLiteral("primary");break;
-    case Status::Forwarded:status=QStringLiteral("forwarded");break;
-    case Status::Rejected:status=QStringLiteral("rejected");break;
-    case Status::Unknown:status=QStringLiteral("unknown");break;
+    switch (result.status) {
+    case desktoprequest::TransferStatus::Primary: status = QStringLiteral("primary"); break;
+    case desktoprequest::TransferStatus::Forwarded: status = QStringLiteral("forwarded"); break;
+    case desktoprequest::TransferStatus::Rejected: status = QStringLiteral("rejected"); break;
+    case desktoprequest::TransferStatus::Unknown: status = QStringLiteral("unknown"); break;
+    case desktoprequest::TransferStatus::Missing: status = QStringLiteral("missing"); break;
     }
-    QJsonArray keys,receipts;
-    for(const auto& key:result.producer_keys)keys.append(key);
-    for(const auto& commit_status:result.receipts)receipts.append(QJsonObject{
-        {QStringLiteral("delivery"),QString::number(commit_status.delivery)},
-        {QStringLiteral("inspection"),QString::number(commit_status.inspection)},
-        {QStringLiteral("disposition"),static_cast<int>(commit_status.status)}});
-    const QJsonObject object{{QStringLiteral("version"),1},{QStringLiteral("status"),status},
-        {QStringLiteral("producer_keys"),keys},{QStringLiteral("receipts"),receipts}};
-    const QByteArray line=QByteArray{"DESKTOP_TRANSFER_JSON "}+QJsonDocument{object}.toJson(QJsonDocument::Compact)+'\n';
-    return std::fwrite(line.constData(),1,static_cast<size_t>(line.size()),stdout)==static_cast<size_t>(line.size())&&std::fflush(stdout)==0;
+    const QJsonObject object{
+        {QStringLiteral("version"), 1},
+        {QStringLiteral("status"), status},
+        {QStringLiteral("count"), static_cast<qint64>(result.count)},
+    };
+    const QByteArray line = QByteArray{"DESKTOP_TRANSFER_JSON "} + QJsonDocument{object}.toJson(QJsonDocument::Compact) + '\n';
+    return std::fwrite(line.constData(), 1, static_cast<size_t>(line.size()), stdout) == static_cast<size_t>(line.size())
+        && std::fflush(stdout) == 0;
 }
 #endif
 }
@@ -829,9 +819,9 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         QQuickStyle::setStyle(QStringLiteral("Basic"));
 
         auto startup_core = executor.makeQueue(execution::WorkerKind::Node);
-        auto startup_outcomes = executor.makeQueue(execution::WorkerKind::Pool);
+        auto startup_pool = executor.makeQueue(execution::WorkerKind::Pool);
         const auto run_startup = [&](auto work) {
-            return startup::Run(&startup_core, &startup_outcomes, std::move(work));
+            return startup::Run(&startup_core, std::move(work));
         };
         const auto startup_post = guithread::QueuedPost();
         // A startup error can hold Core until the dialog closes.
@@ -841,65 +831,14 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             diagnostic_cleanup}};
         // FileOpen can arrive in the very first startup::Run event loop.
         // Capture owned values now; factory/readiness follow actual Core init.
-        DesktopRequestModel desktop_request_model{executor, startup_post, false};
+        DesktopRequestModel desktop_request_model{false};
         desktop_request_model.installFileOpenHandler();
-        std::shared_ptr<desktoprequest::transport::Service> desktop_service;
-        std::shared_ptr<startup::preparation::Service> startup_preparation;
-        struct PreparationCell {
-            mutable std::mutex mutex;
-            std::optional<StartupPreparationSummary> value;
-            std::function<void()> wake;
-            bool started{false};
-            void complete(StartupPreparationSummary summary)
-            {
-                std::function<void()> notify;
-                {
-                    std::lock_guard lock{mutex};
-                    if (value) return;
-                    value.emplace(std::move(summary));
-                    notify = wake;
-                }
-                if (notify) notify();
-            }
-            std::optional<StartupPreparationSummary> result() const
-            {
-                std::lock_guard lock{mutex};
-                return value;
-            }
-        };
-        std::shared_ptr<PreparationCell> preparation_summary;
-        const auto cleanup_startup_runtime=[&](std::function<void()> done){
+        desktoprequest::Server desktop_server;
+        const auto cleanup_startup_runtime = [&](std::function<void()> done) {
             startup_diagnostics.close();
+            desktop_server.close();
             desktop_request_model.close();
-            auto service = std::exchange(desktop_service, {});
-            if (service) service->close();
-            if(startup_preparation)startup_preparation->close();
-            if (service) service->stop();
-            preparation_summary.reset();
-            auto finish = [&app, &startup_diagnostics, service = std::move(service), done = std::move(done)]() mutable {
-                QMetaObject::invokeMethod(&app, [&app, &startup_diagnostics, service = std::move(service), done = std::move(done)]() mutable {
-                    startup_diagnostics.whenClosed(&app, [&app, service = std::move(service), done = std::move(done)]() mutable {
-                        if (!service || service->disposed()) {
-                            done();
-                            return;
-                        }
-                        const auto acknowledge = [app = &app, done] {
-                            QMetaObject::invokeMethod(app, done, Qt::QueuedConnection);
-                        };
-                        if (service->stop(acknowledge)) return;
-                        done();
-                    });
-                }, Qt::QueuedConnection);
-            };
-            auto drain = [&desktop_request_model, finish = std::move(finish)]() mutable {
-                desktop_request_model.whenDrained(std::move(finish));
-            };
-            if (startup_preparation) {
-                startup_preparation->whenDrained(std::move(drain));
-                startup_preparation.reset();
-            } else {
-                drain();
-            }
+            startup_diagnostics.whenClosed(&app, std::move(done));
         };
         const auto cleanup_startup_before_exit=qScopeGuard([&]{
             QEventLoop loop;bool drained{false};
@@ -952,10 +891,9 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         app.setOrganizationDomain(QAPP_ORG_DOMAIN);
         app.setApplicationName(QAPP_APP_NAME_DEFAULT);
 
-        auto command_line=run_startup([native_interfaces, argc, argv] {
+        auto command_line = run_startup([native_interfaces, argc, argv] {
             StartupArguments captured;
-            captured.parsed=desktoprequest::ParseArguments(argc,argv,
-                QStringLiteral("arguments:")+QUuid::createUuid().toString(QUuid::WithoutBraces),QDir::currentPath());
+            captured.parsed = desktoprequest::ParseArguments(argc, argv, QDir::currentPath());
             if(!captured.parsed.error.isEmpty())return captured;
             auto& options=native_interfaces->arguments;
             options.reserve(static_cast<size_t>(captured.parsed.options_argc));
@@ -1058,68 +996,45 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             run_startup([error=role_profile.error]{return InitError(Untranslated(error.toStdString()));});
             return EXIT_FAILURE;
         }
-        if(quit_handler.isQuitRequested())return EXIT_SUCCESS;
-        desktop_service=desktoprequest::transport::Service::Create(desktop_request_model.service());
-        if(!desktop_service){
-            run_startup([]{return InitError(Untranslated("The request could not start. Try again."));});
-            return EXIT_FAILURE;
-        }
-        if(role_profile.probe_eligible){
-            QEventLoop probe_loop;const QPointer<QEventLoop> probe_observer{&probe_loop};
-            struct ProbeCell {
-                mutable std::mutex mutex;
-                std::optional<StartupProbeSummary> value;
-            };
-            auto probe = std::make_shared<ProbeCell>();
-            auto wake = [post=guithread::ReliablePost(startup_post),probe_observer]{
-                post([probe_observer]{if(probe_observer)probe_observer->quit();});
-            };
-            auto complete_probe = [probe, wake = std::move(wake)](StartupProbeSummary summary) {
-                {
-                    std::lock_guard lock{probe->mutex};
-                    if (probe->value) return;
-                    probe->value.emplace(std::move(summary));
-                }
-                wake();
-            };
-            try{
-                const auto accepted=desktop_service->probeExisting(role_profile.network_data_dir,role_profile.network,
-                    command_line.parsed.requests,[complete_probe](desktoprequest::transport::ProbeResult actual){
-                        const bool dropped=DroppedTransfer(actual.transfer);
-                        complete_probe(StartupProbeSummary{actual.status,std::move(actual.transfer),dropped});
-                    });
-                if(!accepted)complete_probe(StartupProbeSummary{desktoprequest::transport::ProbeStatus::Rejected,
-                    {desktoprequest::transport::StartStatus::Rejected,QStringLiteral("Could not check for an app that is already running."),{}},false});
-            }catch(...){
-                complete_probe(StartupProbeSummary{desktoprequest::transport::ProbeStatus::Unknown,
-                    {desktoprequest::transport::StartStatus::Unknown,QStringLiteral("The request may not have reached the running app. Check it before trying again."),{}},false});
+        if (quit_handler.isQuitRequested()) return EXIT_SUCCESS;
+        const auto collect_forward_inputs = [&] {
+            auto inputs = desktop_request_model.pendingInputs();
+            inputs.insert(inputs.end(), command_line.parsed.requests.begin(), command_line.parsed.requests.end());
+            return inputs;
+        };
+        if (role_profile.probe_eligible) {
+            desktoprequest::TransferResult probe;
+            try {
+                probe = startup::Run(&startup_pool, [dir = role_profile.network_data_dir, net = role_profile.network,
+                                                     inputs = collect_forward_inputs()] {
+                    return desktoprequest::ProbeExisting(dir, net, inputs);
+                });
+            } catch (...) {
+                probe = {desktoprequest::TransferStatus::Unknown,
+                    QStringLiteral("The request may not have reached the running app. Check it before trying again."), 0};
             }
-            auto read_probe = [&] { std::lock_guard lock{probe->mutex}; return probe->value; };
-            auto actual=read_probe();
-            while(!actual){probe_loop.exec();actual=read_probe();}
-            const auto outcome=std::move(*actual);
-            if(outcome.status!=desktoprequest::transport::ProbeStatus::Missing){
-                desktop_service->close();desktop_request_model.close();
+            if (probe.status != desktoprequest::TransferStatus::Missing) {
+                desktop_request_model.close();
 #ifdef ENABLE_TEST_AUTOMATION
-                if(!run_startup([transfer=outcome.transfer]{
-                    return !gArgs.IsArgSet("-test-automation")||PrintStartupTransfer(transfer);
-                }))*lifecycle_failed=true;
+                if (!run_startup([probe] {
+                    return !gArgs.IsArgSet("-test-automation") || PrintStartupTransfer(probe);
+                })) *lifecycle_failed = true;
 #endif
-                if(outcome.status==desktoprequest::transport::ProbeStatus::Forwarded&&!outcome.request_dropped)return EXIT_SUCCESS;
-                const QString error=outcome.request_dropped
-                    ?QStringLiteral("The running application stopped before processing a desktop request. Check that application before trying again.")
-                    :outcome.transfer.error.isEmpty()?QStringLiteral("The request may not have reached the running app. Check it before trying again."):outcome.transfer.error;
-                if(!quit_handler.isQuitRequested())run_startup([error]{return InitError(Untranslated(error.toStdString()));});
+                if (probe.status == desktoprequest::TransferStatus::Forwarded) return EXIT_SUCCESS;
+                const QString error = probe.error.isEmpty()
+                    ? QStringLiteral("The request may not have reached the running app. Check it before trying again.")
+                    : probe.error;
+                if (!quit_handler.isQuitRequested()) run_startup([error] { return InitError(Untranslated(error.toStdString())); });
                 return EXIT_FAILURE;
             }
-            if(quit_handler.isQuitRequested())return EXIT_SUCCESS;
+            if (quit_handler.isQuitRequested()) return EXIT_SUCCESS;
         }
 
         PreInitOnboardingContext pre_init_onboarding_context;
         const PreInitOnboardingStatus pre_init_onboarding_status{
-            RunPreInitOnboarding(pre_init_onboarding_context, command_line_args, can_listen_ipc, quit_handler, startup_post, executor, startup_core, startup_outcomes,
+            RunPreInitOnboarding(pre_init_onboarding_context, command_line_args, can_listen_ipc, quit_handler, startup_post, executor, startup_core,
                                 [this](QQmlApplicationEngine& engine) { qmlEngineCreated(engine); },
-                                [this](QQmlApplicationEngine& engine) { onboardingCreated(engine); },bootstrap.automation)
+                                [this](QQmlApplicationEngine& engine) { onboardingCreated(engine); }, bootstrap.automation)
         };
         switch (pre_init_onboarding_status) {
         case PreInitOnboardingStatus::COMPLETED:
@@ -1135,7 +1050,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         auto& node = native_interfaces->node;
         auto& chain = native_interfaces->chain;
         const auto qt_info = QmlUtil::CaptureQtInfo();
-        const auto prepare_node = [&, qt_info](const startup::preparation::Profile& expected_profile) {
+        const auto prepare_node = [&, qt_info](const startup::ProfileIdentity& expected_profile) {
             const startup::PreparationCallbacks callbacks{
                 [] {
                     const auto configured = common::InitConfig(gArgs, [](const bilingual_str& message, const std::vector<std::string>& details) {
@@ -1201,114 +1116,116 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             return startup::PrepareNode(callbacks);
         };
 
-        if(startup_canceled||quit_handler.isQuitRequested()){
-            if(pre_init_onboarding_context.onboarding_options_model){
-                const auto saved=pre_init_onboarding_context.onboarding_options_model->setupCommitStatus()->load();
-                if(saved==OnboardingOptionsModel::SetupFailed||saved==OnboardingOptionsModel::SetupUncertain)return EXIT_FAILURE;
-            }
-            return EXIT_SUCCESS; // No preparation request was submitted.
-        }
-        startup::preparation::Callbacks preparation_callbacks;
-        preparation_callbacks.read_profile=[]{
-            auto profile=startup::ReadProfileIdentity(gArgs);
-            return startup::preparation::Profile{std::move(profile.directory),std::move(profile.network)};
-        };
-        preparation_callbacks.start_transport = [service = desktop_service,
-                                             inputs = std::move(command_line.parsed.requests)](auto profile, auto done) mutable {
-            return service->start(std::move(profile.directory), std::move(profile.network), std::move(inputs), std::move(done));
-        };
-        preparation_callbacks.prepare_native=prepare_node;
-        preparation_callbacks.close_transport = [service = desktop_service](auto done) {
-            return service->stop(std::move(done));
-        };
-        preparation_callbacks.transport_closed=[service=desktop_service]{return service->disposed();};
-        startup_preparation=std::make_shared<startup::preparation::Service>(executor,std::move(preparation_callbacks));
-        QEventLoop preparation_loop;
-        const QPointer<QEventLoop> preparation_observer{&preparation_loop};
-        preparation_summary=std::make_shared<PreparationCell>();
-        preparation_summary->wake=[post=guithread::ReliablePost(startup_post),preparation_observer]{
-            post([preparation_observer]{if(preparation_observer)preparation_observer->quit();});
-        };
-        const auto start_preparation=[weak_owner=std::weak_ptr{startup_preparation},weak_summary=std::weak_ptr{preparation_summary},startup_error_reported](startup::preparation::Context context,startup::preparation::CompleteResult complete){
-            const auto owner=weak_owner.lock();const auto summary=weak_summary.lock();
-            if(!owner||!summary)return execution::SubmitResult{execution::Rejection::Closed};
-            {
-                std::lock_guard lock{summary->mutex};
-                if (std::exchange(summary->started, true)) return execution::SubmitResult{execution::Rejection::Invalid};
-            }
-            try{
-                const auto accepted=owner->start(std::move(context),[summary,startup_error_reported,complete=std::move(complete)](auto actual){
-                    const bool dropped=actual->transport&&DroppedTransfer(*actual->transport);
-                    summary->complete(StartupPreparationSummary{actual->status,actual->closing,actual->cancelled,dropped,startup_error_reported->load(),actual->error,actual->transport});
-                    if(complete)complete(std::move(actual));
-                });
-                if(!accepted)summary->complete(StartupPreparationSummary{startup::preparation::Status::Failed,false,false,false,startup_error_reported->load(),
-                    QStringLiteral("Startup preparation could not start. Nothing was repeated."),{}});
-                return accepted;
-            }catch(...){
-                summary->complete(StartupPreparationSummary{startup::preparation::Status::Uncertain,false,false,false,startup_error_reported->load(),
-                    QStringLiteral("The request may not have reached the running app. Check it before trying again."),{}});
-                return execution::SubmitResult{};
-            }
-        };
-        const auto startup_quit_connection=QObject::connect(&quit_handler,&QmlQuitHandler::quitRequested,&preparation_loop,
-            [weak=std::weak_ptr{startup_preparation}]{if(const auto owner=weak.lock())owner->close();});
-        if(startup_canceled||quit_handler.isQuitRequested())startup_preparation->close();
-        std::optional<StartupPreparationSummary> unstarted_preparation;
-        if (pre_init_onboarding_status == PreInitOnboardingStatus::COMPLETED) {
-            // The onboarding window stays visible until MainWindow is ready.
-            // Its model owns the settings write, node preparation and worker cleanup.
-            auto& context = pre_init_onboarding_context;
-            bool preparation_finished{false};
-            const auto visibility_connection=QObject::connect(context.window, &QWindow::visibleChanged, &preparation_loop,
-                             [&](bool visible) { if (!visible) {startup_canceled=true;startup_preparation->close();} });
-            const auto preparation_connection=QObject::connect(context.onboarding_options_model.get(), &OnboardingOptionsModel::nodePreparationFinished,
-                             &preparation_loop, [&](OnboardingOptionsModel::PreparationState outcome, const QString& error) {
-                // Rejection before the Flow reserves its external receiver
-                // legitimately never calls the stable preparation owner.
-                const auto saved=context.onboarding_options_model->setupCommitStatus()->load();
-                unstarted_preparation=StartupPreparationSummary{
-                    outcome==OnboardingOptionsModel::PreparationUncertain||saved==OnboardingOptionsModel::SetupUncertain?startup::preparation::Status::Uncertain
-                        :startup::preparation::Status::Failed,
-                    startup_canceled||quit_handler.isQuitRequested(),
-                    false,false,startup_error_reported->load(),error,{}};
-                preparation_finished = true;
-                preparation_loop.quit();
-            });
-            startup_error_window = context.window;
-            context.onboarding_options_model->prepareNodeAsync(gArgs,{start_preparation,[owner=startup_preparation]{owner->close();}});
-            while (!preparation_finished) preparation_loop.exec();
-            startup_error_window.clear();
-            QObject::disconnect(visibility_connection);
-            QObject::disconnect(preparation_connection);
-        } else {
-            start_preparation({},{});
-        }
-        auto prepared=preparation_summary->result();
-        while(!prepared&&!unstarted_preparation){preparation_loop.exec();prepared=preparation_summary->result();}
-        QObject::disconnect(startup_quit_connection);
-        const auto preparation=prepared?std::move(*prepared):std::move(*unstarted_preparation);
-#ifdef ENABLE_TEST_AUTOMATION
-        if(preparation.transport){
-            if(!run_startup([transfer=*preparation.transport]{
-                return !gArgs.IsArgSet("-test-automation")||PrintStartupTransfer(transfer);
-            })) *lifecycle_failed=true;
-        }
-#endif
-        if(preparation.status==startup::preparation::Status::Forwarded){
-            if(preparation.request_dropped){
-                run_startup([]{return InitError(Untranslated("The running application stopped before processing a desktop request. Check that application before trying again."));});
-                return EXIT_FAILURE;
+        if (startup_canceled || quit_handler.isQuitRequested()) {
+            if (pre_init_onboarding_context.onboarding_options_model) {
+                const auto saved = pre_init_onboarding_context.onboarding_options_model->setupCommitStatus()->load();
+                if (saved == OnboardingOptionsModel::SetupFailed || saved == OnboardingOptionsModel::SetupUncertain) return EXIT_FAILURE;
             }
             return EXIT_SUCCESS;
         }
-        if(preparation.status!=startup::preparation::Status::Ready){
-            // Closing the onboarding window, including over a startup error, cancels startup.
-            if(startup_canceled||(preparation.cancelled&&(preparation.closing||quit_handler.isQuitRequested())))return EXIT_SUCCESS;
-            if(!preparation.closing&&!preparation.error_reported&&!preparation.error.isEmpty())run_startup([error=preparation.error]{return InitError(Untranslated(error.toStdString()));});
+
+        QMetaObject::Connection onboarding_visibility;
+        if (pre_init_onboarding_status == PreInitOnboardingStatus::COMPLETED) {
+            if (pre_init_onboarding_context.onboarding_options_model) {
+                pre_init_onboarding_context.onboarding_options_model->close();
+            }
+            startup_error_window = pre_init_onboarding_context.window;
+            if (pre_init_onboarding_context.window) {
+                onboarding_visibility = QObject::connect(pre_init_onboarding_context.window, &QWindow::visibleChanged, &app,
+                    [&](bool visible) { if (!visible) startup_canceled = true; });
+            }
+        }
+        const auto clear_onboarding_guards = qScopeGuard([&] {
+            startup_error_window.clear();
+            if (onboarding_visibility) QObject::disconnect(onboarding_visibility);
+        });
+
+        startup::ProfileIdentity profile;
+        try {
+            profile = run_startup([] { return startup::ReadProfileIdentity(gArgs); });
+        } catch (const std::exception& e) {
+            if (startup_canceled || quit_handler.isQuitRequested()) return EXIT_SUCCESS;
+            run_startup([error = std::string{e.what()}] { return InitError(Untranslated(error)); });
             return EXIT_FAILURE;
         }
-        if(preparation.closing||startup_canceled||quit_handler.isQuitRequested())return EXIT_SUCCESS;
+        if (startup_canceled || quit_handler.isQuitRequested()) return EXIT_SUCCESS;
+
+        const auto listen = desktop_server.listen(profile.directory, profile.network,
+            [&desktop_request_model](std::vector<desktoprequest::Input> inputs) {
+                return desktop_request_model.enqueue(std::move(inputs));
+            });
+        if (listen.status == desktoprequest::Server::ListenStatus::AlreadyRunning) {
+            desktoprequest::TransferResult forwarded;
+            try {
+                forwarded = startup::Run(&startup_pool, [dir = profile.directory, net = profile.network,
+                                                         inputs = collect_forward_inputs()] {
+                    return desktoprequest::ProbeExisting(dir, net, inputs);
+                });
+            } catch (...) {
+                forwarded = {desktoprequest::TransferStatus::Unknown,
+                    QStringLiteral("The request may not have reached the running app. Check it before trying again."), 0};
+            }
+            desktop_request_model.close();
+#ifdef ENABLE_TEST_AUTOMATION
+            if (!run_startup([forwarded] {
+                return !gArgs.IsArgSet("-test-automation") || PrintStartupTransfer(forwarded);
+            })) *lifecycle_failed = true;
+#endif
+            if (forwarded.status == desktoprequest::TransferStatus::Forwarded) return EXIT_SUCCESS;
+            if (!startup_canceled && !quit_handler.isQuitRequested()) {
+                const QString error = forwarded.error.isEmpty()
+                    ? QStringLiteral("Another GUI is already using this data directory.")
+                    : forwarded.error;
+                run_startup([error] { return InitError(Untranslated(error.toStdString())); });
+            }
+            return EXIT_FAILURE;
+        }
+        if (listen.status == desktoprequest::Server::ListenStatus::Error) {
+            if (startup_canceled || quit_handler.isQuitRequested()) return EXIT_SUCCESS;
+            run_startup([error = listen.error] { return InitError(Untranslated(error.toStdString())); });
+            return EXIT_FAILURE;
+        }
+        if (!command_line.parsed.requests.empty()
+            && !desktop_request_model.enqueue(std::move(command_line.parsed.requests))) {
+            desktop_server.close();
+            if (startup_canceled || quit_handler.isQuitRequested()) return EXIT_SUCCESS;
+            const QString error = desktop_request_model.error().isEmpty()
+                ? QStringLiteral("The desktop requests could not be queued.")
+                : desktop_request_model.error();
+            run_startup([error] { return InitError(Untranslated(error.toStdString())); });
+            return EXIT_FAILURE;
+        }
+        const size_t primary_request_count = static_cast<size_t>(desktop_request_model.pendingCount());
+
+        bool node_prepared{false};
+        QString prepare_error;
+        try {
+            node_prepared = run_startup([&] {
+                return prepare_node(profile) == startup::PreparationOutcome::Ready;
+            });
+        } catch (const std::exception& e) {
+            prepare_error = QString::fromUtf8(e.what());
+        } catch (...) {
+            prepare_error = QStringLiteral("Unknown exception preparing the node.");
+        }
+        if (!node_prepared) {
+            desktop_server.close();
+            if (startup_canceled || quit_handler.isQuitRequested()) return EXIT_SUCCESS;
+            if (!startup_error_reported->load() && !prepare_error.isEmpty()) {
+                run_startup([error = prepare_error] { return InitError(Untranslated(error.toStdString())); });
+            }
+            return EXIT_FAILURE;
+        }
+        if (startup_canceled || quit_handler.isQuitRequested()) {
+            desktop_server.close();
+            return EXIT_SUCCESS;
+        }
+#ifdef ENABLE_TEST_AUTOMATION
+        if (!run_startup([primary_request_count] {
+            return !gArgs.IsArgSet("-test-automation")
+                || PrintStartupTransfer({desktoprequest::TransferStatus::Primary, {}, primary_request_count});
+        })) *lifecycle_failed = true;
+#endif
         const auto runtime=run_startup([]{
             RuntimeUi captured;
             captured.wallet_enabled=WalletEnabledFromArgs();
@@ -1329,7 +1246,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         gui_startup_message_handler.disconnect();
         run_startup([startup_warnings] { startup_warnings->seal(); return true; });
         startup_core.close();
-        startup_outcomes.close();
+        startup_pool.close();
 
         const bool wallet_enabled = runtime.wallet_enabled;
         app_mode.setWalletEnabled(wallet_enabled);
@@ -1398,10 +1315,9 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         QPointer<QQuickWindow> main_window;
         bool shutdown_requested{false};
         bool shutdown_finished{false};
-        desktop_request_model.setClosedFlag(init_executor.closedFlag());
-        const auto update_desktop_readiness=[&]{
-            desktop_request_model.setReady(main_window&&!shutdown_requested&&init_executor.acceptingRequests()
-                &&init_executor.phase()==nodelifecycle::Phase::Ready);
+        const auto update_desktop_readiness = [&] {
+            desktop_request_model.setReady(main_window && !shutdown_requested && init_executor.acceptingRequests()
+                && init_executor.phase() == nodelifecycle::Phase::Ready);
         };
         QObject::connect(&init_executor,&QmlInitExecutor::phaseChanged,&desktop_request_model,update_desktop_readiness);
         QObject::connect(&init_executor,&QmlInitExecutor::acceptingRequestsChanged,&desktop_request_model,update_desktop_readiness);
@@ -1459,7 +1375,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         QObject::connect(&node_model, &NodeModel::requestedShutdown,
                          &shutdown_coordinator, &ShutdownCoordinator::requestShutdown);
         shutdown_coordinator.addStopHook([&] {
-            if(desktop_service)desktop_service->close();
+            desktop_server.close();
             desktop_request_model.close();
         });
         shutdown_coordinator.addStopHook([&] { init_executor.close(); });

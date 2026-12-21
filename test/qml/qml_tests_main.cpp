@@ -96,7 +96,6 @@
 #include <utility>
 #include <vector>
 
-#include <qml/asyncjoin.h>
 #include <qml/executor.h>
 #include <qml/models/feeselectionmodel.h>
 #include <qml/bitcoinamount.h>
@@ -7786,9 +7785,6 @@ public Q_SLOTS:
         m_ui_services->close();
         m_ui_services->whenClosed(&loop, [&] { disposed = true; loop.quit(); });
         while (!disposed) loop.exec();
-        bool drained{false};
-        WaitForThreadJoins(&loop, [&] { drained = true; loop.quit(); });
-        while (!drained) loop.exec();
         m_executor->stopAndJoin();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);

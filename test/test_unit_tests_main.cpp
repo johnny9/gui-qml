@@ -9,7 +9,6 @@
 #include <QStyleFactory>
 
 #include <chainparams.h>
-#include <qml/asyncjoin.h>
 #include <qml/guithread.h>
 #include <test/qt_test_registry.h>
 #include <util/translation.h>
@@ -108,10 +107,6 @@ int main(int argc, char* argv[])
         ran = true;
         status |= test.run(argc, argv);
     }
-    QEventLoop loop;
-    bool drained{false};
-    WaitForThreadJoins(&loop, [&] { drained = true; loop.quit(); });
-    while (!drained) loop.exec();
     guithread::FlushCleanups();
     return ran ? status : 1;
 }

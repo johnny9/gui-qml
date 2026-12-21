@@ -104,12 +104,11 @@ void BootstrapBeforeExecTests::startupPhaseUsesActualDomainOutcome()
     bool native_finished{false}, saw_unconsumed{false};
     QTimer driver;
     connect(&driver, &QTimer::timeout, this, [&] {
-        if (env.step(execution::WorkerKind::Pool)) { saw_unconsumed = native_finished && publications.empty(); return; }
-        if (env.step(execution::WorkerKind::Priority)) return;
+        if (env.step(execution::WorkerKind::Pool)) { saw_unconsumed = native_finished && !publications.empty(); return; }
         if (!publications.empty()) { auto work = std::move(publications.front()); publications.pop_front(); work(); }
     });
     driver.start(0);
-    const auto value = startup::Run(&env.core, &env.outcomes, [&] {
+    const auto value = startup::Run(&env.core, [&] {
         native_finished = true; return 42;
     }, [&](auto work) { publications.push_back(std::move(work)); });
     driver.stop();
@@ -123,14 +122,14 @@ void BootstrapBeforeExecTests::startupPhaseReportsAdmissionAndNativeFailures()
     ManualExecutor env;
     env.reject_core = true;
     bool called{false}, rejected{false};
-    try { startup::Run(&env.core, &env.outcomes, [&] { called = true; return false; }); }
+    try { startup::Run(&env.core, [&] { called = true; return false; }); }
     catch (const std::runtime_error&) { rejected = true; }
     QVERIFY(rejected); QVERIFY(!called); QVERIFY(env.quiescent());
     QTimer driver;
     connect(&driver, &QTimer::timeout, this, [&] { env.drain(); });
     driver.start(0);
     QString failure;
-    try { startup::Run(&env.core, &env.outcomes, []() -> bool { throw std::runtime_error{"native startup failed"}; }); }
+    try { startup::Run(&env.core, []() -> bool { throw std::runtime_error{"native startup failed"}; }); }
     catch (const std::runtime_error& error) { failure = QString::fromUtf8(error.what()); }
     driver.stop();
     QCOMPARE(failure, QStringLiteral("native startup failed")); QVERIFY(env.quiescent());
@@ -140,7 +139,6 @@ void BootstrapBeforeExecTests::startupPhaseKeepsGuiResponsiveOnRealWorker()
 {
     execution::Executor executor{execution::Executor::Config{}};
     auto core = executor.makeQueue(execution::WorkerKind::Pool);
-    auto outcomes = executor.makeQueue(execution::WorkerKind::Priority);
     QSemaphore release;
     std::atomic_bool entered{false}, off_gui{false};
     auto* gui_thread = QThread::currentThread();
@@ -148,7 +146,7 @@ void BootstrapBeforeExecTests::startupPhaseKeepsGuiResponsiveOnRealWorker()
     QTimer heartbeat;
     connect(&heartbeat, &QTimer::timeout, this, [&] { if (entered) { ++heartbeats; release.release(); } });
     heartbeat.start(1);
-    const auto value = startup::Run(&core, &outcomes, [&] {
+    const auto value = startup::Run(&core, [&] {
         off_gui = QThread::currentThread() != gui_thread;
         entered = true; release.acquire(); return 7;
     });
@@ -183,9 +181,8 @@ void BootstrapBeforeExecTests::nativeInterfacesRetireAfterActorsAndKeepGuiRespon
     std::atomic_bool view_cleanup_finished{false};
     execution::Executor executor{execution::Executor::Config{}};
     auto queue = executor.makeQueue(execution::WorkerKind::Pool);
-    auto outcomes = executor.makeQueue(execution::WorkerKind::Priority);
     auto actor = executor.makeQueue(execution::WorkerKind::Priority);
-    startup::Run(&queue, &outcomes, [&] {
+    startup::Run(&queue, [&] {
         holder->init = std::make_unique<Token>("init", &order, &threads, nullptr, nullptr);
         holder->node = std::make_unique<Token>("node", &order, &threads, nullptr, nullptr);
         holder->chain = std::make_unique<Token>("chain", &order, &threads, &cleanup_release, &cleanup_entered);

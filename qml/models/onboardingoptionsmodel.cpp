@@ -4,25 +4,21 @@
 
 #include <qml/models/onboardingoptionsmodel.h>
 
-#include <qml/guithread.h>
 #include <qml/core_settings.h>
 #include <qml/datadir.h>
 #include <qml/guiconstants.h>
+#include <qml/guithread.h>
 #include <qml/onboarding_settings.h>
 #include <qml/onboarding_storage.h>
 #include <univalue.h>
 
-#include <QCoreApplication>
-#include <QMetaObject>
 #include <QPointer>
-#include <QThread>
 #include <QUrl>
 #include <QVariantMap>
 
 #include <exception>
 #include <stdexcept>
 #include <utility>
-#include <tuple>
 
 namespace {
 struct InitialOnboarding {
@@ -40,33 +36,13 @@ OnboardingOptionsModel::OnboardingOptionsModel(std::vector<std::string> argv, bo
     : QObject(parent),
       m_post(guithread::ReliablePost(std::move(post))),
       m_core(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node))),
+      m_commit_queue(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node))),
       m_preview_task(std::make_unique<execution::AsyncTask>(m_core, nullptr, m_post)),
       m_storage_task(std::make_unique<execution::AsyncTask>(m_core, nullptr, m_post)),
+      m_check_task(std::make_unique<execution::AsyncTask>(m_core, nullptr, m_post)),
       m_can_listen_ipc(ipc)
 {
     m_settings_namespace = UiPreferencesNamespace::Capture();
-    const QPointer<OnboardingOptionsModel> flow_observer{this};
-    const auto flow_post = m_post;
-    m_flow = std::make_unique<onboarding::Service>(
-        executor,
-        [flow_observer, flow_post, preparation_state = m_preparation_state](onboarding::Snapshot value) {
-            if (value.preparation_status) {
-                using Status = startup::preparation::Status;
-                const auto outcome = *value.preparation_status;
-                preparation_state->store(outcome == Status::Ready ? PreparationSucceeded
-                    : outcome == Status::Forwarded ? PreparationForwarded
-                    : outcome == Status::Uncertain ? PreparationUncertain : PreparationFailed);
-            }
-            flow_post([flow_observer, value = std::move(value)]() mutable {
-                if (flow_observer) flow_observer->publishFlow(std::move(value));
-            });
-        }, [flow_observer, flow_post] {
-            flow_post([flow_observer] {
-                if (!flow_observer) return;
-                flow_observer->m_flow_drained = true;
-                flow_observer->finishDrain();
-            });
-        });
     m_core_settings.setReadyToStart(false);
     connect(&m_core_settings, &CoreSettingsModel::operationChanged, this, [this] {
         if (m_stopping) return;
@@ -89,7 +65,11 @@ OnboardingOptionsModel::OnboardingOptionsModel(std::vector<std::string> argv, bo
             emitStorageStatusChanged();
         }
     });
-    if (!m_argv) { m_preview_error = tr("Startup settings are unavailable."); m_preview_pending = false; return; }
+    if (!m_argv) {
+        m_preview_error = tr("Startup settings are unavailable.");
+        m_preview_pending = false;
+        return;
+    }
     const QPointer<OnboardingOptionsModel> observer{this};
     if (!m_preview_task->replace(
             [argv = m_argv, ipc, identity = m_settings_namespace] {
@@ -135,15 +115,19 @@ OnboardingOptionsModel::OnboardingOptionsModel(std::vector<std::string> argv, bo
     }
 }
 
-void OnboardingOptionsModel::closeQueues(std::function<void()> drained)
+OnboardingOptionsModel::~OnboardingOptionsModel()
 {
-    if (!std::exchange(m_queues_closing, true)) {
+    close();
+    if (m_commit_queue) m_commit_queue->close();
+}
+
+void OnboardingOptionsModel::closeReaders()
+{
+    if (!std::exchange(m_readers_closing, true)) {
         if (m_preview_task) m_preview_task->close();
         if (m_storage_task) m_storage_task->close();
-        m_core->close();
-    }
-    if (drained) {
-        m_core->whenDrained([post = m_post, drained = std::move(drained)] { post(drained); });
+        if (m_check_task) m_check_task->close();
+        if (m_core) m_core->close();
     }
 }
 
@@ -151,83 +135,96 @@ void OnboardingOptionsModel::close()
 {
     if (std::exchange(m_stopping, true)) return;
     ++m_path_revision;
-    closeQueues();
+    closeReaders();
     m_argv.reset();
-    if (m_flow && !m_preparing) { m_flow->close(); m_flow.reset(); }
+    if (m_commit_queue && !m_preparing) m_commit_queue->close();
     m_core_settings.close();
 }
 
 void OnboardingOptionsModel::publishShutdown()
 {
-    if(m_shutdown_published)return;
-    m_shutdown_published=true;Q_EMIT shutdownFinished();
+    if (m_shutdown_published) return;
+    m_shutdown_published = true;
+    Q_EMIT shutdownFinished();
 }
-void OnboardingOptionsModel::drainReaders()
+
+void OnboardingOptionsModel::drainAll()
 {
-    if (std::exchange(m_readers_draining, true)) return;
+    if (std::exchange(m_draining, true)) return;
+    closeReaders();
+    if (m_commit_queue) m_commit_queue->close();
     const QPointer<OnboardingOptionsModel> observer{this};
-    closeQueues([observer] {
-        if (!observer) return;
-        observer->m_readers_drained = true;
-        observer->finishDrain();
+    const auto post = m_post;
+    m_core->whenDrained([observer, post] {
+        post([observer] {
+            if (!observer) return;
+            observer->m_readers_drained = true;
+            observer->finishDrain();
+        });
+    });
+    m_commit_queue->whenDrained([observer, post] {
+        post([observer] {
+            if (!observer) return;
+            observer->m_commit_drained = true;
+            observer->finishDrain();
+        });
     });
 }
 
 void OnboardingOptionsModel::finishDrain()
 {
-    if (!m_readers_drained || !m_flow_drained || m_terminal_scheduled) return;
-    if (!(m_preparation_terminal_pending && !m_preparation_published)
-        && !(m_shutdown_requested&&!m_preparing&&!m_preparation_terminal_pending&&!m_shutdown_published)) return;
-    m_terminal_scheduled=true;
+    if (!m_readers_drained || !m_commit_drained || m_terminal_scheduled) return;
+    const bool emit_prep = m_preparation_terminal_pending && !m_preparation_published;
+    const bool emit_shutdown = m_shutdown_requested && !m_preparing && !m_preparation_terminal_pending && !m_shutdown_published;
+    if (!emit_prep && !emit_shutdown) return;
+    m_terminal_scheduled = true;
     const QPointer<OnboardingOptionsModel> observer{this};
     m_post([observer] {
-        if(!observer)return;
-        if(observer->m_preparation_terminal_pending&&!observer->m_preparation_published){
-            observer->m_preparation_published=true;observer->m_preparation_terminal_pending=false;
-            const auto outcome=observer->preparationState();
-            const bool success=observer->m_preparation_success;
-            const QString error=observer->m_preparation_error;
-            Q_EMIT observer->preparationStateChanged();if(!observer)return;
-            Q_EMIT observer->nodePreparationFinished(outcome,error);if(!observer)return;
-            Q_EMIT observer->nodePrepared(success,error);if(!observer)return;
+        if (!observer) return;
+        if (observer->m_preparation_terminal_pending && !observer->m_preparation_published) {
+            observer->m_preparation_published = true;
+            observer->m_preparation_terminal_pending = false;
+            const auto outcome = observer->preparationState();
+            const bool success = observer->m_preparation_success;
+            const QString error = observer->m_preparation_error;
+            Q_EMIT observer->preparationStateChanged();
+            if (!observer) return;
+            Q_EMIT observer->nodePreparationFinished(outcome, error);
+            if (!observer) return;
+            Q_EMIT observer->nodePrepared(success, error);
+            if (!observer) return;
         }
-        observer->m_terminal_scheduled=false;
-        if(observer->m_shutdown_requested&&!observer->m_preparing&&!observer->m_preparation_terminal_pending)observer->publishShutdown();
+        observer->m_terminal_scheduled = false;
+        if (observer->m_shutdown_requested && !observer->m_preparing && !observer->m_preparation_terminal_pending) {
+            observer->publishShutdown();
+        }
     });
 }
 
 void OnboardingOptionsModel::beginShutdown()
 {
-    if(std::exchange(m_shutdown_requested,true))return;
+    if (std::exchange(m_shutdown_requested, true)) return;
     close();
-    if (m_flow) {m_flow->close();m_flow.reset();}
-    drainReaders();
-    if(m_preparing||m_preparation_terminal_pending)return;
+    drainAll();
+    if (m_preparing || m_preparation_terminal_pending) return;
     finishDrain();
 }
 
 void OnboardingOptionsModel::setPreviewPending(bool pending)
 {
     const QPointer<OnboardingOptionsModel> observer{this};
-    if(m_stopping)return;
-    if (m_preview_pending == pending) return;
+    if (m_stopping || m_preview_pending == pending) return;
     m_preview_pending = pending;
     Q_EMIT validationPendingChanged();
-    if(!observer||m_stopping)return;
+    if (!observer || m_stopping) return;
     notifyCanFinish();
-    if(!observer||m_stopping)return;
 }
 
-OnboardingOptionsModel::~OnboardingOptionsModel()
+QString OnboardingOptionsModel::unpruneConsentKey() const
 {
-    close();
-    m_flow.reset();
+    return QString::number(m_core_settings.userRevision()) + QLatin1Char(':') + QString::number(m_path_revision);
 }
 
-QString OnboardingOptionsModel::unpruneConsentKey()const
-{
-    return QString::number(m_core_settings.userRevision())+QLatin1Char(':')+QString::number(m_path_revision);
-}
 void OnboardingOptionsModel::syncUnpruningConfirmed()
 {
     const bool confirmed = unpruningConfirmed();
@@ -235,6 +232,7 @@ void OnboardingOptionsModel::syncUnpruningConfirmed()
     m_last_unpruning_confirmed = confirmed;
     Q_EMIT unpruningConfirmedChanged();
 }
+
 void OnboardingOptionsModel::confirmUnpruning()
 {
     if (!m_stopping && !setupCommitPending() && !setupCommitted() && !setupPartial() && !setupUncertain()) {
@@ -245,209 +243,340 @@ void OnboardingOptionsModel::confirmUnpruning()
         notifyCanFinish();
     }
 }
+
 bool OnboardingOptionsModel::checksAvailable() const
 {
-    return !m_preparing && !setupCommitPending() && !setupCommitted() && m_setup_commit->load() != SetupUncertain
+    return !m_preparing && !setupCommitPending() && !setupCommitted() && !setupPartial() && !setupUncertain()
         && !m_stopping && !m_path_pending && m_core_settings.pruneTargetError().isEmpty()
         && !m_preview_pending && m_preview_error.isEmpty() && !m_storage_check_pending
         && m_storage_result_valid && m_storage_error_text.isEmpty() && m_storage_info.enough_for_selected;
 }
+
 void OnboardingOptionsModel::notifyCanFinish()
 {
     const QPointer<OnboardingOptionsModel> observer{this};
     syncUnpruningConfirmed();
     if (!observer || m_stopping) return;
-    m_flow_ready = false;
-    if (m_flow && !m_stopping && !m_flow_command_pending && !setupCommitted() && !setupPartial() && !setupUncertain()) {
-        const auto revision = ++m_flow_revision;
+    m_check_passed = false;
+    if (m_check_task && checksAvailable()) {
         const auto request = applyRequest();
         const auto argv = m_argv;
         const bool ipc = m_can_listen_ipc;
-        onboarding::Checks checks{revision, !m_path_pending && !m_preview_pending && m_preview_error.isEmpty(),
-            !m_storage_check_pending && m_storage_result_valid && m_storage_info.enough_for_selected,
-            m_core_settings.pruneTargetError().isEmpty(), {}};
-        const bool started=m_flow->check(checks, [argv,ipc,request] {
-            if (!argv) return QStringLiteral("The startup profile is unavailable.");
-            return QmlOnboardingSettings::Preview(*argv, ipc, request.data_dir, &request).error;
-        });
-        if(!started){
-            m_setup_error=tr("Setup checks could not start. Try again; nothing was saved.");
-            const QPointer<OnboardingOptionsModel> observer{this};Q_EMIT setupCommitChanged();if(!observer)return;
+        const bool started = m_check_task->replace(
+            [argv, ipc, request] {
+                if (!argv) return QStringLiteral("The startup profile is unavailable.");
+                return QmlOnboardingSettings::Preview(*argv, ipc, request.data_dir, &request).error;
+            },
+            [this](const QString& error) {
+                if (m_stopping) return;
+                const QPointer<OnboardingOptionsModel> guard{this};
+                m_check_passed = error.isEmpty() && checksAvailable();
+                if (m_setup_error != error) {
+                    m_setup_error = error;
+                    Q_EMIT setupCommitChanged();
+                    if (!guard || m_stopping) return;
+                }
+                Q_EMIT canFinishChanged();
+            },
+            [this](std::exception_ptr) {
+                if (m_stopping) return;
+                const QPointer<OnboardingOptionsModel> guard{this};
+                m_check_passed = false;
+                m_setup_error = tr("Setup checks could not complete. Try again.");
+                Q_EMIT setupCommitChanged();
+                if (guard && !m_stopping) Q_EMIT canFinishChanged();
+            });
+        if (!started) {
+            m_setup_error = tr("Setup checks could not start. Try again; nothing was saved.");
+            Q_EMIT setupCommitChanged();
+            if (!observer || m_stopping) return;
         }
+    } else if (m_check_task) {
+        m_check_task->discard();
     }
     Q_EMIT canFinishChanged();
 }
-void OnboardingOptionsModel::publishFlow(onboarding::Snapshot value)
+
+void OnboardingOptionsModel::retrySetupChecks()
 {
+    if (m_stopping || setupCommitPending() || setupCommitted() || setupPartial() || setupUncertain()) return;
     const QPointer<OnboardingOptionsModel> observer{this};
-    const auto old_attempt = m_flow_state.attempt;
-    const bool old_complete = m_flow_state.profile_complete;
-    m_flow_state = std::move(value);
-    m_flow_ready = m_flow_state.phase == onboarding::Phase::Ready && m_flow_state.revision == m_flow_revision;
-    m_flow_command_pending = m_flow_state.pending;
-    if (m_flow_state.attempt) {
-        const auto phase = m_flow_state.phase;
-        m_setup_commit->store(m_flow_state.profile_complete ? SetupCommitted
-            : phase == onboarding::Phase::Persisting ? SetupPending
-            : m_flow_state.profile_unknown ? SetupUncertain : SetupFailed);
-        m_setup_error = m_flow_state.error;
-    } else if (m_setup_commit->load() == SetupPending) m_setup_commit->store(SetupFailed);
-    if (!m_flow_state.error.isEmpty()) m_setup_error = m_flow_state.error;
-    if (!m_stopping && !m_flow_state.pending && m_flow_state.phase == onboarding::Phase::Failed
-        && !m_flow_state.profile_written) m_core_settings.setReadyToStart(true);
-    if(!observer)return;
-    Q_EMIT setupCommitChanged(); if (!observer) return;
-    Q_EMIT canFinishChanged(); if (!observer) return;
-    if (m_preparing && !m_flow_state.pending && m_flow_state.preparation_finished) {
-        if (!m_flow_state.preparation_status)
-            m_preparation_state->store(m_flow_state.preparation_complete ? PreparationSucceeded
-                : m_flow_state.preparation_unknown || m_flow_state.profile_unknown ? PreparationUncertain : PreparationFailed);
-        if (m_flow) { m_flow->close(); m_flow.reset(); }
-        finishNodePreparation(m_flow_state.preparation_complete, m_flow_state.error);
-        return;
-    }
-    if (!m_stopping && m_flow_state.profile_complete && (!old_complete || old_attempt != m_flow_state.attempt))
-        Q_EMIT settingsCommitted();
+    m_setup_error.clear();
+    if (m_setup_commit->load() == SetupFailed) m_setup_commit->store(SetupIdle);
+    Q_EMIT setupCommitChanged();
+    if (!observer || m_stopping) return;
+    notifyCanFinish();
 }
+
 void OnboardingOptionsModel::configureSettingsCommit(ArgsManager& args)
 {
     m_profile_callbacks = {
         [&args](const auto& request) { return QmlOnboardingSettings::PersistProfile(args, request); },
         [&args](const auto& result) { return QmlOnboardingSettings::QueryProfile(args, result); },
-        [&args](const auto& result) { return QmlOnboardingSettings::CompleteProfile(args, result); }};
+        [&args](const auto& result) { return QmlOnboardingSettings::CompleteProfile(args, result); },
+    };
 }
+
 void OnboardingOptionsModel::setSettingsCommitCallback(CommitCallback port)
 {
-    m_profile_callbacks.write = [port=std::move(port)](const auto& request) {
-        const auto [success,error] = port(request);
+    m_profile_callbacks.write = [port = std::move(port)](const auto& request) {
+        const auto [success, error] = port(request);
         QmlOnboardingSettings::ProfileResult result;
-        result.completed=success;result.replacement_written=success;result.directory_saved=success;result.cleanup_completed=success;result.error=error;
+        result.completed = success;
+        result.replacement_written = success;
+        result.directory_saved = success;
+        result.cleanup_completed = success;
+        result.error = error;
         return result;
     };
 }
+
+void OnboardingOptionsModel::finishCommit(QmlOnboardingSettings::ProfileResult result)
+{
+    const QPointer<OnboardingOptionsModel> observer{this};
+    m_commit_pending = false;
+    m_profile_result = std::move(result);
+    m_setup_error = m_profile_result.error;
+    if (!m_stopping && !m_profile_result.completed && !m_profile_result.replacement_written && !m_profile_result.uncertain) {
+        m_check_passed = false;
+        m_core_settings.setReadyToStart(true);
+    }
+    if (!observer) return;
+    Q_EMIT setupCommitChanged();
+    if (!observer) return;
+    Q_EMIT canFinishChanged();
+    if (!observer) return;
+    if (!m_stopping && m_profile_result.completed) {
+        Q_EMIT settingsCommitted();
+    }
+}
+
 void OnboardingOptionsModel::commitSettings()
 {
-    if (!canFinish() || !m_flow || !m_profile_callbacks.write) return;
-    m_flow_command_pending = true;
+    if (!canFinish() || !m_commit_queue || !m_profile_callbacks.write) return;
+    m_check_passed = false;
+    m_commit_pending = true;
     m_setup_commit->store(SetupPending);
     m_setup_error.clear();
     const QPointer<OnboardingOptionsModel> observer{this};
-    m_core_settings.setReadyToStart(false);if(!observer)return;
-    const auto preparation_state = m_setup_commit;
-    auto callbacks = m_profile_callbacks;
-    const auto original_write = callbacks.write;
-    callbacks.write = [preparation_state,original_write](const auto& request) {
-        try {
-            auto result=original_write(request);
-            preparation_state->store(result.completed?SetupCommitted:result.uncertain?SetupUncertain:SetupFailed);
-            return result;
-        } catch (...) {preparation_state->store(SetupUncertain);throw;}
-    };
-    if (!m_flow->finish(m_flow_revision, applyRequest(), std::move(callbacks))) {
-        m_flow_command_pending=false;m_setup_commit->store(SetupFailed);
-        m_setup_error=tr("Setup could not start. Your answers are kept.");
+    m_core_settings.setReadyToStart(false);
+    if (!observer) return;
+
+    const bool posted = m_commit_queue->post(
+        [observer, post = m_post, status = m_setup_commit, request = applyRequest(),
+         write = m_profile_callbacks.write]() mutable {
+            QmlOnboardingSettings::ProfileResult result;
+            try {
+                result = write(request);
+                status->store(result.completed ? SetupCommitted
+                    : result.uncertain ? SetupUncertain : SetupFailed);
+            } catch (const std::exception& e) {
+                result.uncertain = true;
+                result.error = QString::fromUtf8(e.what());
+                status->store(SetupUncertain);
+            } catch (...) {
+                result.uncertain = true;
+                result.error = QStringLiteral("The setup outcome could not be confirmed. Check setup before continuing.");
+                status->store(SetupUncertain);
+            }
+            post([observer, result = std::move(result)]() mutable {
+                if (observer) observer->finishCommit(std::move(result));
+            });
+        });
+    if (!posted) {
+        m_commit_pending = false;
+        m_setup_commit->store(SetupFailed);
+        m_setup_error = tr("Setup could not start. Your answers are kept.");
         m_core_settings.setReadyToStart(true);
     }
-    if(!observer)return;
-    Q_EMIT setupCommitChanged();if(observer)Q_EMIT canFinishChanged();
+    if (!observer) return;
+    Q_EMIT setupCommitChanged();
+    if (observer) Q_EMIT canFinishChanged();
 }
+
 void OnboardingOptionsModel::querySetupOutcome()
 {
-    if (!m_flow || !setupUncertain() || m_flow_command_pending) return;
-    m_flow_command_pending=m_flow->recover(false);
-    Q_EMIT setupCommitChanged();
+    if (m_stopping || !setupUncertain() || setupCommitPending() || !m_commit_queue || !m_profile_callbacks.query) return;
+    m_commit_pending = true;
+    m_setup_commit->store(SetupPending);
+    const QPointer<OnboardingOptionsModel> observer{this};
+    const bool posted = m_commit_queue->post(
+        [observer, post = m_post, status = m_setup_commit, prior = m_profile_result,
+         query = m_profile_callbacks.query]() mutable {
+            QmlOnboardingSettings::ProfileResult result = prior;
+            try {
+                result = query(prior);
+                status->store(result.completed ? SetupCommitted
+                    : result.uncertain ? SetupUncertain : SetupFailed);
+            } catch (const std::exception& e) {
+                result.uncertain = true;
+                result.error = QString::fromUtf8(e.what());
+                status->store(SetupUncertain);
+            } catch (...) {
+                result.uncertain = true;
+                result.error = QStringLiteral("The setup outcome could not be confirmed. Check setup before continuing.");
+                status->store(SetupUncertain);
+            }
+            post([observer, result = std::move(result)]() mutable {
+                if (observer) observer->finishCommit(std::move(result));
+            });
+        });
+    if (!posted) {
+        m_commit_pending = false;
+        m_setup_commit->store(SetupUncertain);
+    }
+    if (observer) Q_EMIT setupCommitChanged();
 }
+
 void OnboardingOptionsModel::completeSavedSetup()
 {
-    if (!m_flow || !setupPartial() || setupUncertain() || m_flow_command_pending) return;
-    m_flow_command_pending=m_flow->recover(true);
-    Q_EMIT setupCommitChanged();
-}
-void OnboardingOptionsModel::prepareNode(ArgsManager& args,std::function<bool()> prepare_node)
-{
-    if(m_preparation_started)return;
+    if (m_stopping || !setupPartial() || setupUncertain() || setupCommitPending() || !m_commit_queue || !m_profile_callbacks.complete) return;
+    m_commit_pending = true;
+    m_setup_commit->store(SetupPending);
     const QPointer<OnboardingOptionsModel> observer{this};
-    const auto reject=[observer,post=m_post](const QString& error){
-        post([observer,error]{if(observer)Q_EMIT observer->nodePrepared(false,error);});
-    };
-    if(m_stopping){reject(tr("The application is shutting down."));return;}
-    if(setupCommitPending()||setupPartial()||setupUncertain()){
-        reject(tr("Finish the earlier setup step before preparing the node. It will not be repeated."));return;
+    const bool posted = m_commit_queue->post(
+        [observer, post = m_post, status = m_setup_commit, prior = m_profile_result,
+         complete = m_profile_callbacks.complete]() mutable {
+            QmlOnboardingSettings::ProfileResult result = prior;
+            try {
+                result = complete(prior);
+                status->store(result.completed ? SetupCommitted
+                    : result.uncertain ? SetupUncertain : SetupFailed);
+            } catch (const std::exception& e) {
+                result.uncertain = true;
+                result.error = QString::fromUtf8(e.what());
+                status->store(SetupUncertain);
+            } catch (...) {
+                result.uncertain = true;
+                result.error = QStringLiteral("The setup outcome could not be confirmed. Check setup before continuing.");
+                status->store(SetupUncertain);
+            }
+            post([observer, result = std::move(result)]() mutable {
+                if (observer) observer->finishCommit(std::move(result));
+            });
+        });
+    if (!posted) {
+        m_commit_pending = false;
+        m_setup_commit->store(SetupFailed);
     }
-    if(!m_flow||(!m_flow_state.profile_complete&&!canFinish())){
-        reject(tr("Finish or correct the staged storage input before preparing the node."));return;
-    }
-    m_preparation_started=true;m_preparing=true;m_preparation_state->store(PreparationPending);
-    const auto preparation_state=m_preparation_state;
-    const auto effect=[prepare_node=std::move(prepare_node),preparation_state](const auto&,bool){
-        try{const bool success=prepare_node();preparation_state->store(success?PreparationSucceeded:PreparationFailed);return std::pair{success,QString{}};}
-        catch(...){preparation_state->store(PreparationUncertain);throw;}
-    };
-    bool started{false};
-    if (m_flow_state.profile_complete)started=m_flow->prepare(effect);
-    else{
-        configureSettingsCommit(args);
-        started=m_flow->finishAndPrepare(m_flow_revision,applyRequest(),m_profile_callbacks,effect);
-    }
-    m_stopping = true; ++m_path_revision;
-    closeQueues(); m_argv.reset(); m_core_settings.close(); if (!observer) return;
-    if(!started){
-        m_preparation_state->store(PreparationFailed);
-        if(m_flow){m_flow->close();m_flow.reset();}
-        finishNodePreparation(false,tr("The node could not start preparing. Your saved settings are kept; restart to continue."));
-    }
-    if(observer)Q_EMIT preparationStateChanged();
+    if (observer) Q_EMIT setupCommitChanged();
 }
-void OnboardingOptionsModel::finishNodePreparation(bool success,const QString& error)
+
+void OnboardingOptionsModel::prepareNode(ArgsManager& args, std::function<bool()> prepare_node)
 {
-    if(m_preparation_terminal_pending||m_preparation_published)return;
-    m_preparing=false;m_preparation_terminal_pending=true;m_preparation_success=success;m_preparation_error=error;
-    if(m_flow){m_flow->close();m_flow.reset();}
-    drainReaders();
+    if (m_preparation_started) return;
+    const QPointer<OnboardingOptionsModel> observer{this};
+    const auto reject = [observer, post = m_post](const QString& error) {
+        post([observer, error] {
+            if (observer) Q_EMIT observer->nodePrepared(false, error);
+        });
+    };
+    if (m_stopping) {
+        reject(tr("The application is shutting down."));
+        return;
+    }
+    if (setupCommitPending() || setupPartial() || setupUncertain()) {
+        reject(tr("Finish the earlier setup step before preparing the node. It will not be repeated."));
+        return;
+    }
+    if (!m_commit_queue || (!setupCommitted() && !canFinish())) {
+        reject(tr("Finish or correct the staged storage input before preparing the node."));
+        return;
+    }
+
+    const bool already_committed = setupCommitted();
+    if (!already_committed) configureSettingsCommit(args);
+    const auto request = applyRequest();
+    const auto write = already_committed ? decltype(m_profile_callbacks.write){} : m_profile_callbacks.write;
+
+    m_preparation_started = true;
+    m_preparing = true;
+    m_preparation_state->store(PreparationPending);
+    m_stopping = true;
+    ++m_path_revision;
+    closeReaders();
+    m_argv.reset();
+    m_core_settings.close();
+    if (!observer) return;
+
+    const bool started = m_commit_queue->post(
+        [observer, post = m_post, prep_state = m_preparation_state, setup_state = m_setup_commit,
+         already_committed, request, write, prepare_node = std::move(prepare_node)]() mutable {
+            bool success{false};
+            QString error;
+            if (!already_committed) {
+                try {
+                    const auto result = write(request);
+                    setup_state->store(result.completed ? SetupCommitted
+                        : result.uncertain ? SetupUncertain : SetupFailed);
+                    if (!result.completed) {
+                        prep_state->store(result.uncertain ? PreparationUncertain : PreparationFailed);
+                        error = result.error;
+                        post([observer, error] {
+                            if (observer) observer->finishNodePreparation(false, error);
+                        });
+                        return;
+                    }
+                } catch (const std::exception& e) {
+                    setup_state->store(SetupUncertain);
+                    prep_state->store(PreparationUncertain);
+                    error = QString::fromUtf8(e.what());
+                    post([observer, error] {
+                        if (observer) observer->finishNodePreparation(false, error);
+                    });
+                    return;
+                } catch (...) {
+                    setup_state->store(SetupUncertain);
+                    prep_state->store(PreparationUncertain);
+                    error = QStringLiteral("Unknown exception saving startup settings.");
+                    post([observer, error] {
+                        if (observer) observer->finishNodePreparation(false, error);
+                    });
+                    return;
+                }
+            }
+            try {
+                success = prepare_node();
+                prep_state->store(success ? PreparationSucceeded : PreparationFailed);
+            } catch (const std::exception& e) {
+                prep_state->store(PreparationUncertain);
+                error = QString::fromUtf8(e.what());
+            } catch (...) {
+                prep_state->store(PreparationUncertain);
+                error = QStringLiteral("Unknown exception preparing the node.");
+            }
+            post([observer, success, error] {
+                if (observer) observer->finishNodePreparation(success, error);
+            });
+        });
+
+    if (!started) {
+        m_preparation_state->store(PreparationFailed);
+        finishNodePreparation(false, tr("The node could not start preparing. Your saved settings are kept; restart to continue."));
+    }
+    if (observer) Q_EMIT preparationStateChanged();
+}
+
+void OnboardingOptionsModel::finishNodePreparation(bool success, const QString& error)
+{
+    if (m_preparation_terminal_pending || m_preparation_published) return;
+    m_preparing = false;
+    m_preparation_terminal_pending = true;
+    m_preparation_success = success;
+    m_preparation_error = error;
+    drainAll();
     finishDrain();
 }
-void OnboardingOptionsModel::prepareNodeAsync(ArgsManager& args,onboarding::AsyncPreparation preparation)
-{
-    if(m_preparation_started)return;
-    const QPointer<OnboardingOptionsModel> observer{this};
-    const auto reject=[observer,post=m_post](const QString& error){
-        post([observer,error]{if(observer){
-            Q_EMIT observer->nodePreparationFinished(PreparationFailed,error);if(!observer)return;
-            Q_EMIT observer->nodePrepared(false,error);
-        }});
-    };
-    if(m_stopping){reject(tr("The application is shutting down."));return;}
-    if(setupCommitPending()||setupPartial()||setupUncertain()){
-        reject(tr("Finish the earlier setup step before preparing the node. It will not be repeated."));return;
-    }
-    if(!m_flow||(!m_flow_state.profile_complete&&!canFinish())){
-        reject(tr("Finish or correct the staged storage input before preparing the node."));return;
-    }
-    m_preparation_started=true;m_preparing=true;m_preparation_state->store(PreparationPending);
-    bool started{false};
-    if (m_flow_state.profile_complete)started=m_flow->prepareAsync(std::move(preparation));
-    else{
-        configureSettingsCommit(args);
-        started=m_flow->finishAndPrepareAsync(m_flow_revision,applyRequest(),m_profile_callbacks,std::move(preparation));
-    }
-    m_stopping = true; ++m_path_revision;
-    closeQueues(); m_argv.reset(); m_core_settings.close(); if (!observer) return;
-    if(!started){
-        m_preparation_state->store(PreparationFailed);
-        if(m_flow){m_flow->close();m_flow.reset();}
-        finishNodePreparation(false,tr("The node could not start preparing. Your saved settings are kept; restart to continue."));
-    }
-    if(observer)Q_EMIT preparationStateChanged();
-}
-QString OnboardingOptionsModel::getDefaultDataDirString() const{return m_default_data_dir;}
-QUrl OnboardingOptionsModel::getDefaultDataDirectory() const{return m_default_data_directory;}
 
-QString OnboardingOptionsModel::getCustomDataDirString() const{return m_custom_datadir_display;}
+QString OnboardingOptionsModel::getDefaultDataDirString() const { return m_default_data_dir; }
+QUrl OnboardingOptionsModel::getDefaultDataDirectory() const { return m_default_data_directory; }
+QString OnboardingOptionsModel::getCustomDataDirString() const { return m_custom_datadir_display; }
 
 QString OnboardingOptionsModel::validateCustomDataDir(const QString& path) const
 {
-    return path==m_path_source||path==m_data_dir?m_preview_error:tr("The directory has not been checked.");
+    return path == m_path_source || path == m_data_dir ? m_preview_error : tr("The directory has not been checked.");
 }
+
 bool OnboardingOptionsModel::selectCustomDataDir(const QString& path)
 {
     if (m_stopping || setupCommitPending() || setupCommitted() || setupPartial() || setupUncertain()) return false;
@@ -456,6 +585,7 @@ bool OnboardingOptionsModel::selectCustomDataDir(const QString& path)
     m_preview_pending = true;
     const auto revision = ++m_path_revision;
     if (m_storage_task) m_storage_task->discard();
+    if (m_check_task) m_check_task->discard();
     m_path_source = path;
     const QPointer<OnboardingOptionsModel> observer{this};
     m_core_settings.setReadyToStart(false);
@@ -503,6 +633,7 @@ bool OnboardingOptionsModel::selectCustomDataDir(const QString& path)
     }
     return started;
 }
+
 void OnboardingOptionsModel::useDefaultDataDir()
 {
     if (m_stopping || setupCommitPending() || setupCommitted() || setupPartial() || setupUncertain()) return;
@@ -511,6 +642,7 @@ void OnboardingOptionsModel::useDefaultDataDir()
     m_preview_pending = true;
     const auto revision = ++m_path_revision;
     if (m_storage_task) m_storage_task->discard();
+    if (m_check_task) m_check_task->discard();
     const QPointer<OnboardingOptionsModel> observer{this};
     m_core_settings.setReadyToStart(false);
     if (!observer || m_stopping || revision != m_path_revision) return;
@@ -542,64 +674,30 @@ void OnboardingOptionsModel::useDefaultDataDir()
         if (observer && !m_stopping) notifyCanFinish();
     }
 }
+
 void OnboardingOptionsModel::setDataDir(const QString& canonical)
 {
-    if(m_stopping)return;
+    if (m_stopping) return;
     const QPointer<OnboardingOptionsModel> observer{this};
-    const auto revision=m_path_revision;
-    if(canonical!=m_data_dir){m_data_dir=canonical;m_resolved_data_dir.clear();Q_EMIT dataDirChanged(m_data_dir);}
-    if(observer&&!m_stopping&&revision==m_path_revision)refreshPreview();
+    const auto revision = m_path_revision;
+    if (canonical != m_data_dir) {
+        m_data_dir = canonical;
+        m_resolved_data_dir.clear();
+        Q_EMIT dataDirChanged(m_data_dir);
+    }
+    if (observer && !m_stopping && revision == m_path_revision) refreshPreview();
 }
 
-void OnboardingOptionsModel::setPrune(bool prune)
-{
-    m_core_settings.changePrune(prune);
-}
-
-void OnboardingOptionsModel::setPruneSizeGB(int prune_size_gb)
-{
-    m_core_settings.changePruneSizeGB(prune_size_gb);
-}
-
-void OnboardingOptionsModel::setListen(bool listen)
-{
-    m_core_settings.changeListen(listen);
-}
-
-void OnboardingOptionsModel::setNatpmp(bool natpmp)
-{
-    m_core_settings.changeNatpmp(natpmp);
-}
-
-void OnboardingOptionsModel::setServer(bool server)
-{
-    m_core_settings.changeServer(server);
-}
-
-void OnboardingOptionsModel::setProxyEnabled(bool enabled)
-{
-    m_core_settings.changeProxyEnabled(enabled);
-}
-
-void OnboardingOptionsModel::setProxyAddress(const QString& address)
-{
-    m_core_settings.changeProxyLocation(address);
-}
-
-void OnboardingOptionsModel::setTorEnabled(bool enabled)
-{
-    m_core_settings.changeTorEnabled(enabled);
-}
-
-void OnboardingOptionsModel::setTorAddress(const QString& address)
-{
-    m_core_settings.changeTorLocation(address);
-}
-
-QString OnboardingOptionsModel::defaultProxyAddress() const
-{
-    return m_core_settings.defaultProxyAddress();
-}
+void OnboardingOptionsModel::setPrune(bool prune) { m_core_settings.changePrune(prune); }
+void OnboardingOptionsModel::setPruneSizeGB(int prune_size_gb) { m_core_settings.changePruneSizeGB(prune_size_gb); }
+void OnboardingOptionsModel::setListen(bool listen) { m_core_settings.changeListen(listen); }
+void OnboardingOptionsModel::setNatpmp(bool natpmp) { m_core_settings.changeNatpmp(natpmp); }
+void OnboardingOptionsModel::setServer(bool server) { m_core_settings.changeServer(server); }
+void OnboardingOptionsModel::setProxyEnabled(bool enabled) { m_core_settings.changeProxyEnabled(enabled); }
+void OnboardingOptionsModel::setProxyAddress(const QString& address) { m_core_settings.changeProxyLocation(address); }
+void OnboardingOptionsModel::setTorEnabled(bool enabled) { m_core_settings.changeTorEnabled(enabled); }
+void OnboardingOptionsModel::setTorAddress(const QString& address) { m_core_settings.changeTorLocation(address); }
+QString OnboardingOptionsModel::defaultProxyAddress() const { return m_core_settings.defaultProxyAddress(); }
 
 bool OnboardingOptionsModel::saveProxySettings(bool proxy_enabled, const QString& proxy_address, bool tor_enabled, const QString& tor_address)
 {
@@ -633,50 +731,15 @@ bool OnboardingOptionsModel::saveProxySettings(bool proxy_enabled, const QString
     return accepted;
 }
 
-int OnboardingOptionsModel::storageAvailableGB() const
-{
-    return storageInfo().available_gb;
-}
-
-QString OnboardingOptionsModel::storageAvailableText() const
-{
-    return storageInfo().available_text;
-}
-
-QString OnboardingOptionsModel::storageWarningText() const
-{
-    return storageInfo().warning_text;
-}
-
-int OnboardingOptionsModel::storageMinimumRequiredGB() const
-{
-    return storageInfo().minimum_required_gb;
-}
-
-int OnboardingOptionsModel::fullStorageRequiredGB() const
-{
-    return storageInfo().full_required_gb;
-}
-
-int OnboardingOptionsModel::prunedStorageRequiredGB() const
-{
-    return storageInfo().pruned_required_gb;
-}
-
-int OnboardingOptionsModel::selectedStorageRequiredGB() const
-{
-    return storageInfo().selected_required_gb;
-}
-
-bool OnboardingOptionsModel::storageEnoughForSelected() const
-{
-    return storageInfo().enough_for_selected;
-}
-
-bool OnboardingOptionsModel::storageEnoughForFull() const
-{
-    return storageInfo().enough_for_full;
-}
+int OnboardingOptionsModel::storageAvailableGB() const { return storageInfo().available_gb; }
+QString OnboardingOptionsModel::storageAvailableText() const { return storageInfo().available_text; }
+QString OnboardingOptionsModel::storageWarningText() const { return storageInfo().warning_text; }
+int OnboardingOptionsModel::storageMinimumRequiredGB() const { return storageInfo().minimum_required_gb; }
+int OnboardingOptionsModel::fullStorageRequiredGB() const { return storageInfo().full_required_gb; }
+int OnboardingOptionsModel::prunedStorageRequiredGB() const { return storageInfo().pruned_required_gb; }
+int OnboardingOptionsModel::selectedStorageRequiredGB() const { return storageInfo().selected_required_gb; }
+bool OnboardingOptionsModel::storageEnoughForSelected() const { return storageInfo().enough_for_selected; }
+bool OnboardingOptionsModel::storageEnoughForFull() const { return storageInfo().enough_for_full; }
 
 int OnboardingOptionsModel::currentStorageChoice() const
 {
@@ -771,9 +834,9 @@ QmlOnboardingStorage::State OnboardingOptionsModel::storageState() const
     state.prune = m_core_settings.values().prune;
     state.prune_size_gb = m_core_settings.values().prune_size_gb;
     state.existing_profile = m_profile.existing_profile;
-    state.manual_pruning=state.prune&&m_core_settings.values().prune_target_mib==1;
-    state.custom_manual_pruning=m_core_settings.customStorageTarget()==1;
-    state.custom_prune_size_gb=m_core_settings.customStorageSizeGB();
+    state.manual_pruning = state.prune && m_core_settings.values().prune_target_mib == 1;
+    state.custom_manual_pruning = m_core_settings.customStorageTarget() == 1;
+    state.custom_prune_size_gb = m_core_settings.customStorageSizeGB();
     return state;
 }
 
@@ -785,13 +848,11 @@ QmlCoreSettings::Values OnboardingOptionsModel::coreValues() const
 void OnboardingOptionsModel::setPreviewError(const QString& error)
 {
     const QPointer<OnboardingOptionsModel> observer{this};
-    if(m_stopping)return;
-    if (error == m_preview_error) return;
+    if (m_stopping || error == m_preview_error) return;
     m_preview_error = error;
     Q_EMIT previewErrorChanged();
-    if(!observer||m_stopping)return;
+    if (!observer || m_stopping) return;
     notifyCanFinish();
-    if(!observer||m_stopping)return;
 }
 
 void OnboardingOptionsModel::refreshPreview()
@@ -799,6 +860,7 @@ void OnboardingOptionsModel::refreshPreview()
     const QPointer<OnboardingOptionsModel> observer{this};
     if (m_stopping) return;
     if (m_storage_task) m_storage_task->discard();
+    if (m_check_task) m_check_task->discard();
     setPreviewPending(true);
     if (!observer || m_stopping) return;
     if (!m_path_pending) startPreview();
@@ -851,8 +913,6 @@ void OnboardingOptionsModel::applyPreview(const QmlOnboardingSettings::PreviewRe
     m_profile = preview.profile;
     m_resolved_data_dir = preview.resolved_data_dir;
     m_current_prune_target_mib = preview.prune_target_mib;
-    // Choices belong to the profile they were made for; never carry edits
-    // made for one directory into another directory's settings.
     const bool directory_changed = !m_choices_data_dir.isEmpty() && m_choices_data_dir != m_data_dir;
     m_choices_data_dir = m_data_dir;
     if (directory_changed) m_prune_auto_recommended = false;
@@ -892,5 +952,5 @@ void OnboardingOptionsModel::applyPreview(const QmlOnboardingSettings::PreviewRe
 
 QmlOnboardingSettings::ApplyRequest OnboardingOptionsModel::applyRequest() const
 {
-    return {{m_data_dir, m_data_dir_source}, m_core_settings.touchedSettings(), coreValues(),m_unprune_consent==unpruneConsentKey(),m_settings_namespace};
+    return {{m_data_dir, m_data_dir_source}, m_core_settings.touchedSettings(), coreValues(), m_unprune_consent == unpruneConsentKey(), m_settings_namespace};
 }

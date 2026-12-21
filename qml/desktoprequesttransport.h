@@ -4,61 +4,77 @@
 #ifndef BITCOIN_QML_DESKTOPREQUESTTRANSPORT_H
 #define BITCOIN_QML_DESKTOPREQUESTTRANSPORT_H
 
-#include <qml/atomicsharedptr.h>
-#include <qml/desktoprequestservice.h>
+#include <qml/desktoprequestargs.h>
+
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QLockFile>
+#include <QObject>
+#include <QString>
 
 #include <chrono>
 #include <functional>
 #include <memory>
 #include <vector>
 
-class DesktopRequestTransportTests;
+namespace desktoprequest {
 
-namespace desktoprequest::transport {
-enum class StartStatus { Primary, Forwarded, Rejected, Unknown };
-struct StartResult {
-    StartStatus status{StartStatus::Rejected};
+enum class TransferStatus { Primary, Forwarded, Missing, Rejected, Unknown };
+
+struct TransferResult {
+    TransferStatus status{TransferStatus::Rejected};
     QString error;
-    std::vector<DeliveryResult> receipts;
-    std::vector<QString> producer_keys{};
-};
-enum class ProbeStatus { Missing, Forwarded, Rejected, Unknown };
-struct ProbeResult {
-    ProbeStatus status{ProbeStatus::Rejected};
-    // Exact existing transfer DTO for the startup result/trace. A probe never
-    // returns Primary. Missing carries no start or transfer results.
-    StartResult transfer{};
-};
-struct Limits {
-    using Time = std::chrono::steady_clock::time_point;
-    std::function<Time()> now{std::chrono::steady_clock::now};
-    std::chrono::milliseconds startup{5000}, connect{1000}, acknowledge{2500}, query{1500}, client{3000}, slice{10};
+    size_t count{0};
 };
 
-class Service final {
-public:
-    static std::shared_ptr<Service> Create(std::shared_ptr<desktoprequest::Service> owner, Limits limits = {});
-    ~Service();
-    execution::SubmitResult probeExisting(QString profile_directory, QString network, const std::vector<Input>& inputs,
-                                       std::function<void(ProbeResult)> completed);
-    execution::SubmitResult start(QString profile_directory, QString network, std::vector<Input> inputs,
-                               std::function<void(StartResult)> completed);
-    // Synchronous start boundary only; no signals, I/O or drain work.
-    void close();
-    // Acceptance means stop was requested. closed is delivered only after
-    // Native sockets/server/lock are physically gone. Destruction also stops.
-    execution::SubmitResult stop(std::function<void()> disposed = {});
-    bool disposed() const;
-private:
-    friend class ::DesktopRequestTransportTests;
-    struct State;
-    struct Flags;
-    explicit Service(std::shared_ptr<State> state);
-    bool post(std::function<void()> work) const;
-    execution::SubmitResult begin(QString directory, QString network, std::vector<Input> inputs, bool existing_only,
-                               std::function<void(StartResult)> completed, std::function<void()> missing);
-    execution::AtomicSharedPtr<State> m_state;
-    const std::shared_ptr<Flags> m_flags;
+struct TransportLimits {
+    std::chrono::milliseconds connect{1000};
+    std::chrono::milliseconds acknowledge{2500};
+    std::chrono::milliseconds client{3000};
 };
-} // namespace desktoprequest::transport
+
+/** Synchronous client probe/forward — call from a worker queue (never GUI).
+ * Returns Missing when no existing instance is listening for (directory, network). */
+TransferResult ProbeExisting(const QString& profile_directory, const QString& network,
+                             const std::vector<Input>& inputs,
+                             TransportLimits limits = {});
+
+/** Event-driven single-instance local socket listener living on the GUI thread.
+ * Acquires a profile lock and accepts forwarded desktop requests without spawning
+ * any background thread. */
+class Server final : public QObject
+{
+    Q_OBJECT
+
+public:
+    using AcceptCallback = std::function<bool(std::vector<Input>)>;
+
+    explicit Server(QObject* parent = nullptr, TransportLimits limits = {});
+    ~Server() override;
+
+    enum class ListenStatus { Listening, AlreadyRunning, Error };
+    struct ListenResult {
+        ListenStatus status{ListenStatus::Error};
+        QString error;
+    };
+
+    ListenResult listen(const QString& profile_directory, const QString& network,
+                        AcceptCallback on_requests);
+    void close();
+    bool isListening() const { return m_server.isListening(); }
+
+private:
+    void handleConnection();
+    void processClient(QLocalSocket* socket);
+
+    TransportLimits m_limits;
+    AcceptCallback m_on_requests;
+    QLocalServer m_server;
+    std::unique_ptr<QLockFile> m_lock;
+    std::vector<QLocalSocket*> m_clients;
+    bool m_closed{false};
+};
+
+} // namespace desktoprequest
+
 #endif // BITCOIN_QML_DESKTOPREQUESTTRANSPORT_H
