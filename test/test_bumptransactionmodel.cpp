@@ -1168,6 +1168,36 @@ private Q_SLOTS:
         QCOMPARE(fixture.model->state(), BumpTransactionModel::Succeeded);
         QVERIFY(!fixture.model->busy());
     }
+
+    void resetDuringCommittingDoesNotDropPublishCommit()
+    {
+        auto wallet = MakeBumpableWallet();
+        wallet->create_bump_transaction_fn = [](const Txid&, const wallet::CCoinControl&, std::vector<bilingual_str>&, CAmount& old_fee, CAmount& new_fee, CMutableTransaction& tx) {
+            old_fee = 500;
+            new_fee = 1000;
+            tx = ApprovedReplacement();
+            return true;
+        };
+        wallet->sign_bump_transaction_fn = [](CMutableTransaction&) { return true; };
+        wallet->commit_bump_transaction_fn = [](const Txid&, CMutableTransaction&& tx, std::vector<bilingual_str>&, Txid& bumped_txid) {
+            bumped_txid = tx.GetHash();
+            return true;
+        };
+
+        Fixture fixture{wallet};
+        QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 1));
+        fixture.finish();
+        QVERIFY(fixture.model->requestConfirmFeeBump());
+        fixture.admitCommitNative();
+        QCOMPARE(fixture.model->state(), BumpTransactionModel::Committing);
+        // Resetting while a commit is in flight must not advance the view revision
+        // and orphan the pending commit completion.
+        fixture.model->reset();
+        QCOMPARE(fixture.model->state(), BumpTransactionModel::Committing);
+        fixture.finish();
+        QCOMPARE(fixture.model->state(), BumpTransactionModel::Succeeded);
+        QVERIFY(!fixture.model->busy());
+    }
 };
 
 #ifdef BITCOINQML_NO_TEST_MAIN

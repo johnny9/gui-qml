@@ -105,21 +105,6 @@ private Q_SLOTS:
         QVERIFY(transaction.expired());
         QVERIFY(f.publications.empty());
     }
-    void feeClonePreservesDisplayUnit()
-    {
-        FrozenReview f;
-        auto original = f.create(AmountSnapshot(1000));
-        original->setDisplayUnit(3);
-        QCOMPARE(original->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
-        auto parent = std::make_unique<QObject>();
-        QPointer<TransactionReviewModel> clone = new TransactionReviewModel(*original, 25, parent.get());
-        QVERIFY(clone);
-        QCOMPARE(clone->getTransactionFee(), CAmount{25});
-        QCOMPARE(clone->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
-        parent.reset();
-        QVERIFY(!clone);
-        f.settle();
-    }
     void unknownFeeIsDistinctFromKnownZero()
     {
         FrozenReview fixture; auto review = fixture.create(AmountSnapshot(1250));

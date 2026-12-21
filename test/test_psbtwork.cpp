@@ -219,9 +219,7 @@ private Q_SLOTS:
     {
         QTest::addColumn<int>("kind");
         QTest::newRow("inspect") << int(psbtwork::Kind::Inspect);
-        QTest::newRow("sign") << int(psbtwork::Kind::Sign);
         QTest::newRow("broadcast") << int(psbtwork::Kind::Broadcast);
-        QTest::newRow("clipboard") << int(psbtwork::Kind::Clipboard);
     }
     void missingDocument()
     {
@@ -233,25 +231,22 @@ private Q_SLOTS:
         QCOMPARE(result.code, psbtwork::Error::Invalid);
         QCOMPARE(result.error, QString{"No PSBT is loaded."});
         QVERIFY(!result.snapshot); QVERIFY(!result.submitted);
-        QVERIFY(result.clipboard.isEmpty()); QCOMPARE(wallet.sign_calls, 0); QCOMPARE(wallet.inspect_calls, 0);
+        QCOMPARE(wallet.sign_calls, 0); QCOMPARE(wallet.inspect_calls, 0);
     }
 
     void feeAuthorization_data()
     {
-        QTest::addColumn<bool>("broadcast"); QTest::addColumn<int>("fault");
-        for (bool broadcast : {false, true}) {
-            const auto prefix = broadcast ? QByteArray{"broadcast-"} : QByteArray{"sign-"};
-            QTest::newRow(QByteArray(prefix + "no-proof").constData()) << broadcast << 0;
-            QTest::newRow(QByteArray(prefix + "no-approved-fee").constData()) << broadcast << 1;
-            QTest::newRow(QByteArray(prefix + "different-approved-fee").constData()) << broadcast << 2;
-            QTest::newRow(QByteArray(prefix + "reviewed-output-changed").constData()) << broadcast << 3;
-        }
+        QTest::addColumn<int>("fault");
+        QTest::newRow("broadcast-no-proof") << 0;
+        QTest::newRow("broadcast-no-approved-fee") << 1;
+        QTest::newRow("broadcast-different-approved-fee") << 2;
+        QTest::newRow("broadcast-reviewed-output-changed") << 3;
     }
     void feeAuthorization()
     {
-        QFETCH(bool, broadcast); QFETCH(int, fault);
+        QFETCH(int, fault);
         WorkWallet wallet;
-        auto request = Request(broadcast ? psbtwork::Kind::Broadcast : psbtwork::Kind::Sign);
+        auto request = Request(psbtwork::Kind::Broadcast);
         if (fault == 0) request.proof.reset();
         if (fault == 1) request.approved_fee.reset();
         if (fault == 2) request.approved_fee = FEE + 1;
@@ -268,248 +263,6 @@ private Q_SLOTS:
         QCOMPARE(result.error, QString{"The transaction fee is missing or invalid."});
         QCOMPARE(wallet.sign_calls, 0); QCOMPARE(wallet.inspect_calls, 0);
         QCOMPARE(wallet.unlock_calls, 0); QCOMPARE(broadcasts, 0); QVERIFY(!result.snapshot);
-    }
-
-    void signingAvailability_data()
-    {
-        QTest::addColumn<int>("mode");
-        QTest::newRow("no-wallet") << 0;
-        QTest::newRow("watch-only") << 1;
-        QTest::newRow("external-signer") << 2;
-    }
-    void signingAvailability()
-    {
-        QFETCH(int, mode);
-        WorkWallet wallet;
-        wallet.keys_disabled = true; wallet.external_signer = mode == 2;
-        const auto result = psbtwork::Execute(mode == 0 ? nullptr : &wallet, Request(psbtwork::Kind::Sign), {});
-        QCOMPARE(result.code, mode == 2 ? psbtwork::Error::None : psbtwork::Error::Unavailable);
-        QCOMPARE(wallet.sign_calls, mode == 2 ? 1 : 0);
-        QCOMPARE(wallet.inspect_calls, mode == 2 ? 1 : 0);
-        QCOMPARE(wallet.unlock_calls, 0); QCOMPARE(wallet.lock_calls, 0);
-        if (mode != 2) QCOMPARE(result.error, QString{"This wallet cannot sign transactions because private keys are disabled."});
-        else { QVERIFY(result.snapshot); QCOMPARE(*result.snapshot->proof->amount, FEE); }
-    }
-
-    void passwordAndRelock_data()
-    {
-        QTest::addColumn<int>("mode"); QTest::addColumn<int>("expected");
-        QTest::newRow("already-unlocked") << 0 << int(psbtwork::Error::None);
-        QTest::newRow("password-needed") << 1 << int(psbtwork::Error::NeedsUnlock);
-        QTest::newRow("wrong-password") << 2 << int(psbtwork::Error::IncorrectPassphrase);
-        QTest::newRow("native-password") << 3 << int(psbtwork::Error::None);
-        QTest::newRow("captured-password") << 4 << int(psbtwork::Error::None);
-        QTest::newRow("relock-failed") << 5 << int(psbtwork::Error::Relock);
-        QTest::newRow("relock-threw") << 6 << int(psbtwork::Error::Relock);
-        QTest::newRow("wrong-password-lock-unavailable") << 7 << int(psbtwork::Error::IncorrectPassphrase);
-    }
-    void passwordAndRelock()
-    {
-        QFETCH(int, mode); QFETCH(int, expected);
-        WorkWallet wallet;
-        wallet.encrypted = true; wallet.locked = mode != 0;
-        wallet.unlock_ok = mode != 2 && mode != 7;
-        wallet.lock_ok = mode != 5 && mode != 7; wallet.throw_lock = mode == 6;
-        auto request = Request(psbtwork::Kind::Sign);
-        InputWork environment;
-        const QString password = QString::fromUtf8("signing-\xc3\xa9-password");
-        if (mode == 4) {
-            auto captured = secretinput::Capture(password);
-            QVERIFY(captured); request.captured_passphrase = std::move(captured.input);
-        } else if (mode >= 2) {
-            const auto utf8 = password.toUtf8();
-            request.passphrase = SecureString{utf8.constData(), utf8.constData() + utf8.size()};
-        }
-        const auto result = psbtwork::Execute(&wallet, std::move(request), {});
-        QCOMPARE(result.code, static_cast<psbtwork::Error>(expected));
-        const bool unlock_attempted = mode != 0 && mode != 1;
-        const bool unlocked = unlock_attempted && wallet.unlock_ok;
-        const bool signed_document = mode == 0 || unlocked;
-        QCOMPARE(wallet.unlock_calls, unlock_attempted ? 1 : 0);
-        QCOMPARE(wallet.lock_calls, unlocked ? 1 : 0);
-        QCOMPARE(wallet.sign_calls, signed_document ? 1 : 0);
-        QCOMPARE(wallet.inspect_calls, signed_document ? 1 : 0);
-        QCOMPARE(bool(result.snapshot), signed_document);
-        QCOMPARE(result.relock_failed, mode == 5 || mode == 6);
-        if (unlock_attempted) QCOMPARE(wallet.observed_password, password.toUtf8().toStdString());
-        if (unlocked && wallet.lock_ok && !wallet.throw_lock) QVERIFY(wallet.locked);
-        if (mode == 1) QCOMPARE(result.error, QString{"Enter your wallet password to sign this transaction."});
-        if (mode == 2 || mode == 7) QCOMPARE(result.error, QString{"The wallet password is incorrect."});
-        if (mode == 5 || mode == 6) QCOMPARE(result.error, QString{"The wallet lock could not be restored. Check its security state before retrying."});
-        environment.worker.drain();
-        QVERIFY(environment.worker.quiescent());
-    }
-
-    void passwordMaterializationFailureStartsNoWalletEffect()
-    {
-        InputWork environment;
-        auto captured = secretinput::Capture(QStringLiteral("original password"));
-        QVERIFY(captured);
-        WorkWallet wallet;
-        wallet.encrypted = wallet.locked = true;
-        auto request = Request(psbtwork::Kind::Sign);
-        request.captured_passphrase = std::move(captured.input);
-        psbtwork::Context context;
-        int materializations{0};
-        bool input_present{false};
-        context.materialize = [&](const secretinput::Captured& input) -> SecureString {
-            ++materializations;
-            input_present = bool(input);
-            throw secretinput::Failure{secretinput::Error::Materialization};
-        };
-        const auto result = psbtwork::Execute(&wallet, std::move(request), context);
-        QCOMPARE(materializations, 1); QVERIFY(input_present);
-        QCOMPARE(result.code, psbtwork::Error::Core);
-        QCOMPARE(result.error, QString{"The signing password could not be prepared. Signing did not begin."});
-        QCOMPARE(wallet.unlock_calls, 0); QCOMPARE(wallet.lock_calls, 0);
-        QCOMPARE(wallet.sign_calls, 0); QCOMPARE(wallet.inspect_calls, 0);
-        QVERIFY(wallet.locked); QVERIFY(!result.snapshot); QVERIFY(!result.relock_failed);
-        environment.worker.drain();
-        QVERIFY(environment.worker.quiescent());
-    }
-
-    void signerCannotChangeReview_data()
-    {
-        QTest::addColumn<int>("mutation"); QTest::addColumn<int>("expected");
-        QTest::newRow("output") << 0 << int(psbtwork::Error::Changed);
-        QTest::newRow("unsigned-transaction-unavailable") << 1 << int(psbtwork::Error::Changed);
-        QTest::newRow("conflicting-input-amount") << 2 << int(psbtwork::Error::Fee);
-    }
-    void signerCannotChangeReview()
-    {
-        QFETCH(int, mutation); QFETCH(int, expected);
-        WorkWallet wallet;
-        wallet.sign_effect = [mutation](auto& document) {
-            if (mutation == 0) document.outputs[0].amount = 1'499;
-            if (mutation == 1) IncompatibleTimeLocks(document);
-            if (mutation == 2) document.inputs[0].witness_utxo = CTxOut{1'999, CScript{} << OP_DROP << OP_TRUE};
-        };
-        auto request = Request(psbtwork::Kind::Sign);
-        const auto source = request.document; const auto original = Bytes(*source);
-        const auto result = psbtwork::Execute(&wallet, std::move(request), {});
-        QCOMPARE(result.code, static_cast<psbtwork::Error>(expected));
-        QCOMPARE(result.error, mutation == 2 ? QString{"The transaction fee changed after review."}
-            : QString{"The reviewed transaction changed after review."});
-        QCOMPARE(wallet.sign_calls, 1); QCOMPARE(wallet.inspect_calls, 0);
-        QVERIFY(!result.snapshot); QCOMPARE(Bytes(*source), original);
-    }
-
-    void signaturesSurviveLaterFailures_data()
-    {
-        QTest::addColumn<bool>("sign_error"); QTest::addColumn<bool>("sign_throw");
-        QTest::addColumn<bool>("inspect_throw"); QTest::addColumn<int>("expected");
-        QTest::newRow("partial-success") << false << false << false << int(psbtwork::Error::None);
-        QTest::newRow("signer-reports-error") << true << false << false << int(psbtwork::Error::Core);
-        QTest::newRow("signer-throws-after-signature") << false << true << false << int(psbtwork::Error::Uncertain);
-        QTest::newRow("inspection-throws-after-signature") << false << false << true << int(psbtwork::Error::Uncertain);
-        QTest::newRow("inspection-throws-after-signer-error") << true << false << true << int(psbtwork::Error::Uncertain);
-        QTest::newRow("inspection-throws-after-signer-exception") << false << true << true << int(psbtwork::Error::Uncertain);
-    }
-    void signaturesSurviveLaterFailures()
-    {
-        QFETCH(bool, sign_error); QFETCH(bool, sign_throw); QFETCH(bool, inspect_throw); QFETCH(int, expected);
-        auto fixture = psbtfeefixture::SignedWithoutScripts(false);
-        const auto signature = *fixture.document.inputs[0].partial_sigs.begin();
-        fixture.document.inputs[0].partial_sigs.clear();
-        fixture.document.inputs[0].witness_script = fixture.witness;
-        auto request = Request(psbtwork::Kind::Sign, fixture.document);
-        const auto source = request.document; const auto original = Bytes(*source);
-        auto expected_document = fixture.document;
-        expected_document.inputs[0].partial_sigs.insert(signature);
-        QVERIFY(!FinalizePSBT(expected_document));
-        WorkWallet wallet;
-        wallet.signed_inputs = 1;
-        if (sign_error) wallet.sign_error = common::PSBTError::EXTERNAL_SIGNER_FAILED;
-        wallet.throw_inspect = inspect_throw;
-        wallet.sign_effect = [signature, sign_throw](auto& document) {
-            document.inputs[0].partial_sigs.insert(signature);
-            if (sign_throw) throw std::runtime_error{"signer lost after adding a signature"};
-        };
-        const auto result = psbtwork::Execute(&wallet, std::move(request), {});
-        QCOMPARE(result.code, static_cast<psbtwork::Error>(expected));
-        QVERIFY(result.snapshot); QVERIFY(result.snapshot->document);
-        QCOMPARE(Bytes(*result.snapshot->document), Bytes(expected_document));
-        QVERIFY(Bytes(*result.snapshot->document) != original);
-        QCOMPARE(result.snapshot->document->inputs[0].partial_sigs.size(), size_t{1});
-        QVERIFY(!result.snapshot->complete); QCOMPARE(*result.snapshot->proof->amount, FEE);
-        QCOMPARE(wallet.sign_calls, 1); QCOMPARE(wallet.inspect_calls, 1);
-        QVERIFY(!result.submitted); QVERIFY(!result.transaction);
-        QCOMPARE(Bytes(*source), original);
-        if (inspect_throw) QCOMPARE(result.error, QString{"The PSBT action may not have finished. Check its status before trying again."});
-        else if (sign_throw) QCOMPARE(result.error, QString{"It is not known what the signer did. Check the PSBT before trying again."});
-        else if (sign_error) QCOMPARE(result.error, QString{"Could not sign PSBT: %1"}.arg(
-            QString::fromStdString(common::PSBTErrorString(common::PSBTError::EXTERNAL_SIGNER_FAILED).translated)));
-        else QVERIFY(result.error.isEmpty());
-    }
-
-    void standaloneSignDoesNotInstallUnverifiedContributions_data()
-    {
-        QTest::addColumn<int>("kind");
-        QTest::addColumn<int>("outcome");
-        for (int kind = 0; kind < 3; ++kind) for (int outcome = 0; outcome < 3; ++outcome)
-            QTest::newRow(qPrintable(QStringLiteral("kind-%1-outcome-%2").arg(kind).arg(outcome))) << kind << outcome;
-    }
-    void standaloneSignDoesNotInstallUnverifiedContributions()
-    {
-        QFETCH(int, kind);
-        QFETCH(int, outcome);
-        const auto fixture = psbtfeefixture::Contribution(kind != 2, kind == 1);
-        WorkWallet wallet;
-        wallet.sign_effect = [returned = fixture.returned, outcome](auto& document) {
-            document = returned;
-            if (outcome == 2) throw std::runtime_error("signing outcome unavailable after contribution");
-        };
-        if (outcome == 1) wallet.sign_error = common::PSBTError::EXTERNAL_SIGNER_FAILED;
-        const auto result = psbtwork::Execute(&wallet, Request(psbtwork::Kind::Sign, fixture.original), {});
-        QCOMPARE(wallet.sign_calls, 1);
-        QVERIFY(!result.submitted);
-        QVERIFY(!result.transaction);
-        if (kind == 0) {
-            QVERIFY(result.snapshot);
-            QCOMPARE(result.snapshot->document->inputs[0].partial_sigs, fixture.returned.inputs[0].partial_sigs);
-        } else {
-            QVERIFY(!result.snapshot || result.snapshot->document->inputs[0].partial_sigs.empty());
-        }
-    }
-    void successfulSigningRetainsFinalizedDocument()
-    {
-        auto fixture = psbtfeefixture::SignedWithoutScripts(false);
-        fixture.document.inputs[0].witness_script = fixture.witness;
-        const auto signatures = fixture.document.inputs[0].partial_sigs;
-        auto expected = fixture.document;
-        QVERIFY(FinalizePSBT(expected));
-        fixture.document.inputs[0].partial_sigs.clear();
-        WorkWallet wallet; wallet.signed_inputs = 1;
-        wallet.sign_effect = [signatures](auto& document) { document.inputs[0].partial_sigs = signatures; };
-        const auto result = psbtwork::Execute(&wallet, Request(psbtwork::Kind::Sign, fixture.document), {});
-        QCOMPARE(result.code, psbtwork::Error::None); QVERIFY(result.error.isEmpty());
-        QVERIFY(result.snapshot); QVERIFY(result.snapshot->complete); QVERIFY(result.snapshot->can_broadcast);
-        QCOMPARE(Bytes(*result.snapshot->document), Bytes(expected));
-        QCOMPARE(result.snapshot->status, QString{"PSBT signed. Transaction is ready for broadcast."});
-        QCOMPARE(wallet.sign_calls, 1); QCOMPARE(wallet.inspect_calls, 1);
-        QCOMPARE(wallet.options.size(), size_t{2});
-        QVERIFY(wallet.options[0].first); QVERIFY(wallet.options[0].second);
-        QVERIFY(!wallet.options[1].first); QVERIFY(!wallet.options[1].second);
-    }
-
-    void clipboardPreservesExactDocument_data()
-    {
-        QTest::addColumn<bool>("known_fee");
-        QTest::newRow("known-fee") << true; QTest::newRow("unverified-fee") << false;
-    }
-    void clipboardPreservesExactDocument()
-    {
-        QFETCH(bool, known_fee);
-        auto document = Document();
-        document.unknown[{0x80, 0x01}] = {0x00, 0xff, 0x20};
-        if (!known_fee) document.inputs[0].non_witness_utxo = nullptr;
-        const auto raw = Bytes(document);
-        WorkWallet wallet;
-        const auto result = psbtwork::Execute(&wallet, Request(psbtwork::Kind::Clipboard, document), {});
-        QCOMPARE(result.code, psbtwork::Error::None); QVERIFY(result.error.isEmpty());
-        QCOMPARE(result.clipboard, QString::fromLatin1(raw.toBase64()));
-        QCOMPARE(QByteArray::fromBase64(result.clipboard.toLatin1()), raw);
-        QCOMPARE(wallet.sign_calls, 0); QCOMPARE(wallet.inspect_calls, 0); QVERIFY(!result.snapshot);
     }
 
     void filesystemActions_data()
@@ -535,24 +288,22 @@ private Q_SLOTS:
             QCOMPARE(file.write(payload), qint64{payload.size()});
             if (mode == 9) QVERIFY(file.resize(MAX_FILE_SIZE_PSBT + 1));
         }
-        auto request = Request(psbtwork::Kind::Load, document);
-        request.path = mode == 6 ? QUrl::fromLocalFile(path).toString() : path;
-        const auto requested_path = request.path;
-        WorkWallet wallet;
-        // Read-only load does not need a wallet and never signs.
-        const auto result = psbtwork::Execute(nullptr, std::move(request), {});
-        QCOMPARE(result.path, requested_path); QCOMPARE(wallet.sign_calls, 0); QCOMPARE(wallet.inspect_calls, 0);
+        const QString requested_path = mode == 6 ? QUrl::fromLocalFile(path).toString() : path;
+        CMutableTransaction empty;
+        PartiallySignedTransaction loaded{empty, 2};
+        const QString error = psbtwork::LoadFile(requested_path, loaded);
         const bool success = mode == 5 || mode == 6;
-        QCOMPARE(result.code, success ? psbtwork::Error::None : psbtwork::Error::Invalid);
         if (success) {
-            QVERIFY(result.snapshot); QCOMPARE(Bytes(*result.snapshot->document), raw);
-            QCOMPARE(*result.snapshot->proof->amount, FEE);
+            QVERIFY(error.isEmpty());
+            QCOMPARE(Bytes(loaded), raw);
+            const auto proof = psbtfee::Analyze(loaded);
+            QCOMPARE(proof.amount, std::optional<CAmount>{FEE});
         } else {
-            QVERIFY(!result.error.isEmpty()); QVERIFY(!result.snapshot);
-            if (mode == 9) QCOMPARE(result.error, QString{"PSBT file must be smaller than 100 MiB"});
-            if (mode == 7) QVERIFY(result.error.startsWith("Could not open PSBT file: "));
-            if (mode == 8 || mode == 10) QVERIFY(result.error.startsWith("Could not decode PSBT: "));
-            if (mode == 10) QVERIFY(!result.error.contains("Invalid PSBT magic bytes"));
+            QVERIFY(!error.isEmpty());
+            if (mode == 9) QCOMPARE(error, QString{"PSBT file must be smaller than 100 MiB"});
+            if (mode == 7) QVERIFY(error.startsWith("Could not open PSBT file: "));
+            if (mode == 8 || mode == 10) QVERIFY(error.startsWith("Could not decode PSBT: "));
+            if (mode == 10) QVERIFY(!error.contains("Invalid PSBT magic bytes"));
         }
     }
 
@@ -655,10 +406,10 @@ private Q_SLOTS:
         QCOMPARE(*result.snapshot->proof->amount, FEE);
         if (mode == 0) {
             QVERIFY(result.snapshot->error.isEmpty()); QVERIFY(!result.snapshot->metadata_failed);
-            QVERIFY(result.snapshot->can_sign); QCOMPARE(result.snapshot->could_sign, 1);
+            QCOMPARE(result.snapshot->could_sign, 1);
         } else {
             QCOMPARE(result.snapshot->error, QString{"The transaction fee changed after review."});
-            QVERIFY(result.snapshot->metadata_failed); QVERIFY(!result.snapshot->can_sign);
+            QVERIFY(result.snapshot->metadata_failed);
             QCOMPARE(result.snapshot->could_sign, 0);
         }
     }
@@ -692,24 +443,20 @@ private Q_SLOTS:
         QCOMPARE(*result.snapshot->proof->amount, FEE);
         QVERIFY(result.snapshot->document == source); QCOMPARE(Bytes(*source), original);
         QCOMPARE(wallet.inspect_calls, 1); QCOMPARE(wallet.sign_calls, 0);
-        const bool ready_status = result.snapshot->status ==
-            QStringLiteral("Transaction is fully signed and ready for broadcast.");
-        QVERIFY2(!result.snapshot->can_broadcast && !ready_status,
-            qPrintable(QStringLiteral("typed metadata failure was presented as authorized: can_broadcast=%1, status=%2")
-                .arg(result.snapshot->can_broadcast).arg(result.snapshot->status)));
+        QVERIFY2(!result.snapshot->can_broadcast,
+            "typed metadata failure was presented as authorized");
     }
 
-    void metadataFailureOwnsStatusOverCallerSuccess_data()
+    void metadataFailureOwnsError_data()
     {
         QTest::addColumn<bool>("complete");
         QTest::newRow("incomplete") << false;
         QTest::newRow("complete") << true;
     }
-    void metadataFailureOwnsStatusOverCallerSuccess()
+    void metadataFailureOwnsError()
     {
         QFETCH(bool, complete);
         auto request = Request(psbtwork::Kind::Inspect, Document(complete));
-        request.status = QStringLiteral("Previously reported success");
         const auto source = request.document;
         const auto original = Bytes(*source);
         WorkWallet wallet;
@@ -719,8 +466,7 @@ private Q_SLOTS:
         QVERIFY(result.snapshot); QVERIFY(result.snapshot->metadata_failed);
         QCOMPARE(result.snapshot->complete, complete);
         QCOMPARE(result.snapshot->error, QStringLiteral("The wallet changed the reviewed transaction."));
-        QCOMPARE(result.snapshot->status, result.snapshot->error);
-        QVERIFY(!result.snapshot->can_sign); QVERIFY(!result.snapshot->can_broadcast);
+        QVERIFY(!result.snapshot->can_broadcast);
         QCOMPARE(result.snapshot->could_sign, 0);
         QVERIFY(result.snapshot->document == source); QCOMPARE(Bytes(*source), original);
         QVERIFY(result.snapshot->proof); QVERIFY(result.snapshot->proof->amount);
@@ -728,7 +474,7 @@ private Q_SLOTS:
         QCOMPARE(wallet.inspect_calls, 1); QCOMPARE(wallet.sign_calls, 0);
     }
 
-    void translatedMissingFeeCannotExposeCallerSuccess()
+    void translatedMissingFeeCannotGrantAuthority()
     {
         EmptyPsbtErrorTranslator translator{"The transaction fee is missing or invalid."};
         QVERIFY(QCoreApplication::installTranslator(&translator));
@@ -738,7 +484,6 @@ private Q_SLOTS:
         auto document = Document();
         document.inputs[0].non_witness_utxo = nullptr;
         auto request = Request(psbtwork::Kind::Inspect, document);
-        request.status = QStringLiteral("Previously reported success");
         const auto source = request.document;
         const auto original = Bytes(*source);
         WorkWallet wallet;
@@ -746,9 +491,9 @@ private Q_SLOTS:
         QCOMPARE(result.code, psbtwork::Error::None);
         QVERIFY(result.snapshot); QVERIFY(!result.snapshot->metadata_failed);
         QVERIFY(!result.snapshot->complete); QCOMPARE(result.snapshot->could_sign, 1);
-        QVERIFY(result.snapshot->error.isEmpty()); QVERIFY(result.snapshot->status.isEmpty());
+        QVERIFY(result.snapshot->error.isEmpty());
         QVERIFY(result.snapshot->proof); QVERIFY(!result.snapshot->proof->amount);
-        QVERIFY(!result.snapshot->can_sign); QVERIFY(!result.snapshot->can_broadcast);
+        QVERIFY(!result.snapshot->can_broadcast);
         QVERIFY(result.snapshot->document == source); QCOMPARE(Bytes(*source), original);
         QCOMPARE(wallet.inspect_calls, 1); QCOMPARE(wallet.sign_calls, 0);
     }
@@ -777,9 +522,8 @@ private Q_SLOTS:
         QCOMPARE(result.code, psbtwork::Error::None);
         QVERIFY(result.snapshot); QVERIFY(result.snapshot->metadata_failed);
         QVERIFY(result.snapshot->complete); QVERIFY(!result.snapshot->can_broadcast);
-        QVERIFY(!result.snapshot->can_sign); QCOMPARE(result.snapshot->could_sign, 0);
+        QCOMPARE(result.snapshot->could_sign, 0);
         QCOMPARE(result.snapshot->error, QStringLiteral("The transaction fee is missing or invalid."));
-        QCOMPARE(result.snapshot->status, result.snapshot->error);
         QVERIFY(result.snapshot->document == source); QCOMPARE(Bytes(*source), original);
         QVERIFY(result.snapshot->proof); QVERIFY(result.snapshot->proof->amount);
         QCOMPARE(*result.snapshot->proof->amount, FEE);
@@ -1078,7 +822,7 @@ private Q_SLOTS:
     {
         QTest::addColumn<int>("kind");
         QTest::addColumn<bool>("compatible");
-        for (const auto kind : {psbtwork::Kind::Inspect, psbtwork::Kind::Sign, psbtwork::Kind::Broadcast}) {
+        for (const auto kind : {psbtwork::Kind::Inspect, psbtwork::Kind::Broadcast}) {
             for (const bool compatible : {false, true}) {
                 const QByteArray name = QByteArray::number(int(kind)) + (compatible ? "-compatible-keys" : "-incompatible-keys");
                 QTest::newRow(name.constData()) << int(kind) << compatible;
@@ -1097,9 +841,7 @@ private Q_SLOTS:
         }
         const auto data = PrecomputePSBTData(candidate); QVERIFY(data);
         QCOMPARE(PSBTInputSignedAndVerified(candidate, 0, &*data), compatible);
-        if (psbtwork::Kind(kind) == psbtwork::Kind::Sign) {
-            for (auto& input : original.inputs) input.final_script_sig.clear();
-        } else original = std::move(candidate);
+        original = std::move(candidate);
         const auto source = std::make_shared<const PartiallySignedTransaction>(std::move(original));
         const auto bytes = Bytes(*source);
         psbtwork::Request request;
@@ -1109,15 +851,12 @@ private Q_SLOTS:
         WorkWallet wallet;
         wallet.keys_disabled = true; wallet.external_signer = true;
         wallet.signed_inputs = wallet.inspect_signable = 2;
-        wallet.sign_effect = [signer_result](auto& document) {
-            for (size_t i = 0; i < document.inputs.size(); ++i) document.inputs[i].final_script_sig = signer_result.inputs[i].final_script_sig;
-        };
         int submissions{0};
         psbtwork::Context context;
         context.broadcast = [&](CTransactionRef) { ++submissions; return psbtwork::BroadcastResult{true, {}}; };
         const auto result = psbtwork::Execute(&wallet, request, context);
         QCOMPARE(Bytes(*source), bytes);
-        QCOMPARE(wallet.sign_calls, psbtwork::Kind(kind) == psbtwork::Kind::Sign ? 1 : 0);
+        QCOMPARE(wallet.sign_calls, 0);
         QCOMPARE(submissions, psbtwork::Kind(kind) == psbtwork::Kind::Broadcast && compatible ? 1 : 0);
         if (psbtwork::Kind(kind) == psbtwork::Kind::Inspect) {
             QVERIFY(result.snapshot);
@@ -1647,76 +1386,6 @@ private Q_SLOTS:
         const auto source = std::make_shared<const PartiallySignedTransaction>(document);
         const auto result = psbtwork::PrepareReview(wallet, source, {}, 0);
         QVERIFY(result.status != psbtwork::ImportResult::Status::Review);
-    }
-
-    void signDoesNotAttachWitnessUtxoToLegacyInput()
-    {
-        const CScript legacy_p2pkh = CScript{} << OP_DUP << OP_HASH160 << std::vector<unsigned char>(20, 7)
-                                               << OP_EQUALVERIFY << OP_CHECKSIG;
-        CMutableTransaction tx;
-        tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
-        tx.vout.emplace_back(1'500, CScript{} << OP_TRUE);
-        PartiallySignedTransaction document{tx, /*version=*/2};
-        const psbtfee::Outputs verified{{document.inputs[0].GetOutPoint(), CTxOut{2'000, legacy_p2pkh}}};
-        const auto proof = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(document, verified));
-        QCOMPARE(proof->amount, std::optional<CAmount>{500});
-
-        WorkWallet wallet;
-        psbtwork::Request request;
-        request.kind = psbtwork::Kind::Sign;
-        request.document = std::make_shared<const PartiallySignedTransaction>(document);
-        request.proof = proof;
-        request.approved_fee = CAmount{500};
-
-        const auto result = psbtwork::Execute(&wallet, std::move(request), {});
-        QCOMPARE(result.code, psbtwork::Error::None);
-        QVERIFY(result.snapshot);
-        QVERIFY(result.snapshot->document);
-        QVERIFY(result.snapshot->document->inputs[0].witness_utxo.IsNull());
-        QVERIFY(!result.snapshot->document->inputs[0].non_witness_utxo);
-    }
-
-    void signCompletesWhenPreFinalizedLegacyInputLacksNonWitnessUtxo()
-    {
-        const auto original = psbtfeefixture::Legacy(2, false);
-        const auto prev0 = original.inputs[0].non_witness_utxo;
-        QVERIFY(prev0);
-        const psbtfee::Outputs verified{
-            {original.inputs[0].GetOutPoint(), prev0->vout[original.inputs[0].GetOutPoint().n]}};
-
-        // Input 0 is already finalized without non_witness_utxo; input 1 is unsigned.
-        auto document = original;
-        document.inputs[0].non_witness_utxo.reset();
-        document.inputs[0].witness_utxo.SetNull();
-        document.inputs[1].final_script_sig.clear();
-
-        const auto proof = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(document, verified));
-        QCOMPARE(proof->state, psbtfee::State::Known);
-        QCOMPARE(proof->amount, std::optional<CAmount>{psbtfeefixture::ACTUAL_FEE});
-
-        WorkWallet wallet;
-        wallet.signed_inputs = 1;
-        wallet.sign_effect = [&original](PartiallySignedTransaction& candidate) {
-            QVERIFY(candidate.inputs[0].witness_utxo.IsNull());
-            QVERIFY(!candidate.inputs[0].non_witness_utxo);
-            candidate.inputs[1].final_script_sig = original.inputs[1].final_script_sig;
-        };
-
-        psbtwork::Request request;
-        request.kind = psbtwork::Kind::Sign;
-        request.document = std::make_shared<const PartiallySignedTransaction>(document);
-        request.proof = proof;
-        request.approved_fee = psbtfeefixture::ACTUAL_FEE;
-
-        const auto result = psbtwork::Execute(&wallet, std::move(request), {});
-        QCOMPARE(result.code, psbtwork::Error::None);
-        QVERIFY(result.snapshot);
-        QVERIFY(result.snapshot->complete);
-        QVERIFY2(result.snapshot->status.contains(QStringLiteral("ready for broadcast")),
-                 qPrintable(result.snapshot->status));
-        QVERIFY(result.snapshot->document);
-        QVERIFY(result.snapshot->document->inputs[0].witness_utxo.IsNull());
-        QVERIFY(!result.snapshot->document->inputs[0].non_witness_utxo);
     }
 };
 

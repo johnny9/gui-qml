@@ -59,11 +59,14 @@ class WalletReceiveModel final : public QObject
     Q_PROPERTY(bool pickedAddressPaid READ pickedAddressPaid NOTIFY changed)
     Q_PROPERTY(TextEditError error READ error NOTIFY changed)
 public:
+    using Erase = std::function<execution::SubmitResult(int64_t id, uint64_t revision, uint64_t view,
+        std::function<void(walletrequests::Result)>)>;
     struct Callbacks {
         PaymentRequestEditorModel::Callbacks editor;
         AddressReservationModel::Callbacks reservation;
         requestshare::Services sharing;
         QPointer<ReceivedPaymentsModel> payments{};
+        Erase erase;
     };
     WalletReceiveModel(uint64_t view, Callbacks callbacks, QObject* parent = nullptr);
     ~WalletReceiveModel() override;

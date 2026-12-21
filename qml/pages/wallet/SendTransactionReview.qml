@@ -21,12 +21,11 @@ Page {
     readonly property var flowDetails: wallet ? wallet.currentTransactionFlowDetails : null
     readonly property bool detailsContextValid: wallet !== null && wallet.available && transaction !== null
         && flowDetails !== null && flowDetails.context === transaction
-    readonly property bool detailsReady: detailsContextValid && !flowDetails.pending && flowDetails.error.length === 0
+    readonly property bool detailsReady: detailsContextValid && flowDetails.error.length === 0
     readonly property TransactionReviewInterface reviewInterface: sendController.reviewInterface
     readonly property bool importedPsbt: reviewInterface && reviewInterface.currentTransactionIsImportedPsbt === true
     readonly property bool canSend: reviewInterface && reviewInterface.currentTransactionCanSend
         && !reviewInterface.currentTransactionNeedsRevalidation
-    readonly property bool feePending: reviewInterface && reviewInterface.transactionFeePending
     readonly property bool canBroadcast: reviewInterface && reviewInterface.currentTransactionCanBroadcast
     readonly property bool showBroadcast: importedPsbt && canBroadcast
     readonly property bool showSend: !showBroadcast && canSend
@@ -331,13 +330,6 @@ Page {
                         }
                     }
                 }
-                SpinningIndicator {
-                    objectName: "sendTransactionReviewDetailsBusy"
-                    Layout.alignment: Qt.AlignHCenter
-                    size: 28
-                    visible: root.detailsContextValid && root.flowDetails.pending
-                    running: visible
-                }
                 CoreText {
                     Layout.fillWidth: true
                     visible: root.detailsContextValid && root.flowDetails.error.length > 0
@@ -552,7 +544,6 @@ Page {
         id: reviewEntryPopup
         objectName: "sendReviewEntryPopup"
         documentObjectName: "sendReviewEntryDocument"
-        loading: !!root.flowDetails && root.flowDetails.entryDetailsBusy
         errorText: root.flowDetails ? root.flowDetails.entryDetailsError : ""
         document: root.detailsContextValid ? root.flowDetails.entryDocument : null
     }

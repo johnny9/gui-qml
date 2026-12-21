@@ -32,13 +32,11 @@ class FlowDetailsModel final : public QObject
     Q_OBJECT
     Q_PROPERTY(QObject* context READ context NOTIFY snapshotChanged)
     Q_PROPERTY(quint64 revision READ revision NOTIFY snapshotChanged)
-    Q_PROPERTY(bool pending READ pending NOTIFY snapshotChanged)
     Q_PROPERTY(QString error READ error NOTIFY snapshotChanged)
     Q_PROPERTY(QAbstractItemModel* inputRows READ inputRows CONSTANT)
     Q_PROPERTY(QAbstractItemModel* outputRows READ outputRows CONSTANT)
     Q_PROPERTY(QAbstractItemModel* recipientRows READ recipientRows CONSTANT)
     Q_PROPERTY(QAbstractItemModel* entryDocument READ entryDocument CONSTANT)
-    Q_PROPERTY(bool entryDetailsBusy READ entryDetailsBusy NOTIFY entryDetailsChanged)
     Q_PROPERTY(QString entryDetailsError READ entryDetailsError NOTIFY entryDetailsChanged)
 public:
     explicit FlowDetailsModel(QObject* parent = nullptr);
@@ -49,9 +47,7 @@ public:
     void close();
     QObject* context() const { return m_context; }
     quint64 revision() const { return m_revision; }
-    bool pending() const { return false; }
     QString error() const { return m_error; }
-    bool entryDetailsBusy() const { return false; }
     QString entryDetailsError() const { return m_document_error; }
     QAbstractItemModel* inputRows() { return &m_inputs; }
     QAbstractItemModel* outputRows() { return &m_outputs; }

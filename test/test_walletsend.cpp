@@ -509,7 +509,7 @@ private Q_SLOTS:
     void signingApprovalRejectsIncompleteAuthorityBeforeDeviceWork_data()
     {
         QTest::addColumn<int>("mode");
-        const std::array names{"missing-review", "missing-proof", "missing-fee", "fee-changed", "unsigned-terms-changed", "signer-missing", "missing-output-owner", "unknown-proof-fee"};
+        const std::array names{"missing-review", "missing-proof", "missing-fee", "fee-changed", "unsigned-terms-changed", "signer-missing", "closed-session", "unknown-proof-fee"};
         for (size_t i{0}; i < names.size(); ++i) QTest::newRow(names[i]) << int(i);
     }
     void signingApprovalRejectsIncompleteAuthorityBeforeDeviceWork()
@@ -527,13 +527,13 @@ private Q_SLOTS:
             changed.outputs[0].amount = 999;
             request.document = std::make_shared<const PartiallySignedTransaction>(std::move(changed));
         }
+        if (mode == 6) f.opening->stop(false, {});
         if (mode == 7) {
             auto proof = std::make_shared<psbtfee::Analysis>(*request.proof);
             proof->amount.reset(); proof->state = psbtfee::State::Missing;
             request.proof = std::move(proof);
         }
-        const auto result = mode == 6 ? walletsigning::ApproveInto(*f.wallet, request, {})
-            : walletsigning::Approve(*f.wallet, request, f.opening);
+        const auto result = walletsigning::Approve(*f.wallet, request, f.opening);
         const auto expected = mode == 1 || mode == 2 || mode == 7 ? walletsigning::Error::FeeUnavailable
             : mode == 5 ? walletsigning::Error::SignerNotFound : mode == 6 ? walletsigning::Error::Failed : walletsigning::Error::InvalidFee;
         QCOMPARE(result.error, expected);
@@ -575,7 +575,7 @@ private Q_SLOTS:
         f.opening->stop(false, {});
         const auto result = walletsigning::Approve(*f.wallet, request, f.opening);
         QCOMPARE(result.error, walletsigning::Error::Failed);
-        QVERIFY(!result.document && !result.signed_transaction && !result.lifetime);
+        QVERIFY(!result.document && !result.signed_transaction);
         QVERIFY(f.wallet->fill_options.empty()); QCOMPARE(f.wallet->commits, 0);
     }
     void approvalRetainsOnlyAuthenticatedMetadataAfterFailure_data()
@@ -832,7 +832,6 @@ private Q_SLOTS:
             QCOMPARE(result.document->inputs[0].final_script_sig, CScript{} << OP_TRUE);
             QCOMPARE(result.document->GetUnsignedTx()->GetHash(), send.reviewed->GetHash());
             QVERIFY(psbtfee::MatchesReview(*result.document, *send.proof, send.approved_fee));
-            QVERIFY(result.lifetime);
         }
     }
     void committedTransactionRemainsTruthfulWhenTheNotesStoreIsAbsent()
@@ -1063,11 +1062,10 @@ private Q_SLOTS:
         Fixture f;
         f.wallet->signer = true;
         const auto request = VerifiedApprovalRequest(*f.wallet);
-        auto output = std::make_shared<walletsigning::Result>();
         auto action = f.opening->startAction(); QVERIFY(action);
         std::optional<walletsigning::Result> outcome;
-        QVERIFY(f.opening->perform(action, [request, output](interfaces::Wallet& wallet) {
-            return walletsigning::ApproveInto(wallet, request, output);
+        QVERIFY(f.opening->perform(action, [request](interfaces::Wallet& wallet) {
+            return walletsigning::Approve(wallet, request);
         }, [&](walletsigning::Result value) { outcome = std::move(value); }));
         f.opening->close();
         f.opening->coreQueue()->close();
@@ -1078,7 +1076,7 @@ private Q_SLOTS:
         QVERIFY(outcome);
         QCOMPARE(outcome->error, walletsigning::Error::None);
         QVERIFY(outcome->signed_transaction);
-        outcome.reset(); output.reset(); action.reset();
+        outcome.reset(); action.reset();
         f.commands.drain();
     }
     void approvalVerifiesAndQuarantinesUnverifiedSignatures_data()
@@ -1116,7 +1114,7 @@ private Q_SLOTS:
             f.wallet->completed_document = std::make_shared<const PartiallySignedTransaction>(std::move(invalid));
         }
 
-        const auto outcome = walletsigning::ApproveInto(*f.wallet, request, std::make_shared<walletsigning::Result>());
+        const auto outcome = walletsigning::Approve(*f.wallet, request);
         QCOMPARE(f.wallet->signs, 1);
         QCOMPARE(f.wallet->commits, 0);
         if (unverified) {
@@ -1158,7 +1156,6 @@ private Q_SLOTS:
         QCOMPARE(result.error, throws ? walletsigning::Error::Uncertain : walletsigning::Error::SignerFailed);
         QVERIFY(result.partial);
         QVERIFY(result.document);
-        QVERIFY(result.lifetime);
         QCOMPARE(result.document->inputs[0].final_script_sig, CScript{} << OP_TRUE);
         QVERIFY(psbtfee::MatchesReview(*result.document, *request.proof, request.approved_fee));
         QCOMPARE(f.wallet->commits, 0);

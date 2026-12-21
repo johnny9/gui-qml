@@ -425,7 +425,7 @@ void PaymentRequestEditorModel::saveCommand(std::optional<uint64_t> close_id)
         reject(QStringLiteral("save"), {TextEditError::Invalid, tr("Correct the request fields before saving.")});
         return;
     }
-    const requestedit::EditRequest intent{*m_editor.active(), m_source, /*erase=*/false};
+    const requestedit::EditRequest intent{*m_editor.active(), m_source};
     ++m_read_id;
     m_reading = false;
     m_immediate_error = {};
@@ -608,7 +608,7 @@ void PaymentRequestEditorModel::reservationChanged()
 void PaymentRequestEditorModel::recheck()
 {
     if (m_stopped || m_editor.phase() != persistentedit::Phase::Uncertain || !m_editor.active()) return;
-    const requestedit::EditRequest intent{*m_editor.active(), m_source, /*erase=*/false};
+    const requestedit::EditRequest intent{*m_editor.active(), m_source};
     const QPointer<PaymentRequestEditorModel> guard{this};
     const auto post = m_post;
     bool accepted{false};

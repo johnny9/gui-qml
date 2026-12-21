@@ -286,7 +286,6 @@ def legacy_fee_matrix(harness, checkpoint, version, confirmed=True):
             gui.wait_for_property("transactionReviewPopup", "opened", True, timeout_ms=30000)
             gui.wait_for_page("sendTransactionReviewPage")
             gui.wait_for_property("sendTransactionReviewPage", "importedPsbt", True, timeout_ms=30000)
-            gui.wait_for_property("sendTransactionReviewPage", "feePending", False, timeout_ms=30000)
             full_outputs = original_review_outputs(gui, len(outputs))
             graph_outputs = gui.get_property("sendTransactionReviewFlow", "outputEntries")
             fee_indices = [index for index, entry in enumerate(graph_outputs) if entry.get("kind") == "fee"]

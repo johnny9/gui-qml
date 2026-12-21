@@ -29,9 +29,7 @@ class ActivityDetailModel final : public QObject
     Q_PROPERTY(QAbstractItemModel* detailActions READ detailActions CONSTANT)
     Q_PROPERTY(QAbstractItemModel* rawTransactionLines READ rawTransactionLines CONSTANT)
     Q_PROPERTY(QAbstractItemModel* entryDocument READ entryDocument CONSTANT)
-    Q_PROPERTY(bool entryDetailsBusy READ entryDetailsBusy NOTIFY entryDetailsChanged)
     Q_PROPERTY(QString entryDetailsError READ entryDetailsError NOTIFY entryDetailsChanged)
-    Q_PROPERTY(bool copyPending READ copyPending NOTIFY copyChanged)
     Q_PROPERTY(QString copyError READ copyError NOTIFY copyChanged)
 public:
     enum State { Inactive, Idle, Loading, Ready, Failed, Closed };
@@ -57,11 +55,9 @@ public:
     QAbstractItemModel* detailActions();
     QAbstractItemModel* rawTransactionLines();
     QAbstractItemModel* entryDocument();
-    bool entryDetailsBusy() const { return false; }
     QString entryDetailsError() const { return m_entry_error; }
     Q_INVOKABLE void reload();
     Q_INVOKABLE quint64 requestEntryDetails(const QString& side, int row);
-    bool copyPending() const { return false; }
     QString copyError() const { return m_copy_error; }
     //! Copies this view's raw transaction to the clipboard. Another
     //! transaction or a hidden view clears the copy state.

@@ -6,7 +6,6 @@
 
 #include <qml/asynctask.h>
 #include <qml/guithread.h>
-#include <qml/models/fileexportoperation.h>
 #include <qml/models/sendimportinterface.h>
 #include <qml/paymentimport.h>
 
@@ -37,10 +36,9 @@ class PaymentImportOperation final : public ImportOperation
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(bool hasAmount READ hasAmount NOTIFY changed)
     Q_PROPERTY(qint64 amount READ amount NOTIFY changed)
-    Q_PROPERTY(FileSaveOperation* fileExportOperation READ fileExportOperation NOTIFY exportChanged)
 public:
-    enum class State { Empty, Reading, Analyzing, Inspecting, AwaitingReplacement, Applying, CreatingReview,
-        Applied, ReviewOpened, Failed, Closing, Closed };
+    enum class State { Empty, Reading, Inspecting, AwaitingReplacement, CreatingReview,
+        Applied, ReviewOpened, Failed, Closed };
     Q_ENUM(State)
     enum class SourceKind { UnknownSource, PaymentSource, PsbtSource };
     Q_ENUM(SourceKind)
@@ -60,7 +58,6 @@ public:
     bool offersPayment() const override { return m_state == State::Inspecting && sourceKind() == SourceKind::PaymentSource && canApply() && !matchesExistingRequest(); }
     bool canApply() const;
     bool canReview() const;
-    bool canExport() const;
     quint64 promptId() const override { return m_prompt_id; }
     quint64 resultId() const { return m_result_id; }
     QString resultKey() const override { return m_result_id ? QString::number(m_identity) + QLatin1Char(':') + QString::number(m_result_id) : QString{}; }
@@ -71,9 +68,6 @@ public:
     bool hasAmount() const { return m_inspection && m_inspection->payment.amount.has_value(); }
     qint64 amount() const { return hasAmount() ? *m_inspection->payment.amount : 0; }
     bool matchesExistingRequest() const;
-    QString exportId() const;
-    FileExportOperation* fileExportOperation() const { return m_export; }
-    bool requestSaveOriginal(const QString& export_id, const QString& path);
     void chooseTarget(WalletModel* wallet, SendRecipient* recipient);
 
     Q_INVOKABLE void retry();
@@ -85,13 +79,10 @@ public:
     Q_INVOKABLE bool requestFile(const QUrl& file) override;
     Q_INVOKABLE void cancel() override;
 
-Q_SIGNALS:
-    void exportChanged();
-
 private:
     friend class BitcoinUriModel;
     PaymentImportOperation(quint64 identity, std::shared_ptr<execution::WorkerQueue> reads,
-                           guithread::Post post, backup::Services export_services, QObject* parent);
+                           guithread::Post post, QObject* parent);
     bool startRead(paymentimport::Input input);
     void finishRead(quint64 source_id, std::shared_ptr<paymentimport::Inspection> result, bool failed);
     void useReady();
@@ -101,8 +92,6 @@ private:
     std::shared_ptr<execution::WorkerQueue> m_reads;
     std::unique_ptr<execution::AsyncTask> m_read_task;
     guithread::Post m_post;
-    backup::Services m_export_services;
-    FileExportOperation* m_export{nullptr};
     QPointer<WalletModel> m_wallet;
     QPointer<SendRecipient> m_recipient;
     std::optional<paymentimport::Input> m_input;

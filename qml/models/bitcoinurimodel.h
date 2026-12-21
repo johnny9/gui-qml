@@ -12,7 +12,6 @@
 #endif
 #include <QObject>
 #include <QPointer>
-#include <atomic>
 #include <map>
 #include <memory>
 
@@ -42,7 +41,6 @@ public:
     //! from \p clipboard, or an empty string.
     Q_INVOKABLE QString pastedPaymentUri(const QString& previous, const QString& current, const QString& clipboard) const;
 #ifdef ENABLE_WALLET
-    void setExportGuard(std::shared_ptr<backup::FileGuard> guard);
     Q_INVOKABLE PaymentImportOperation* requestImportText(const QString& text, WalletModel* wallet, SendRecipient* recipient, QObject* owner);
     PaymentImportOperation* requestImportFile(const QString& path, WalletModel* wallet, SendRecipient* recipient, QObject* owner);
     PaymentImportOperation* captureImport(WalletModel* wallet, SendRecipient* recipient, QObject* owner);
@@ -54,11 +52,9 @@ private:
 #ifdef ENABLE_WALLET
     PaymentImportOperation* createImport(std::optional<paymentimport::Input> input, WalletModel* wallet, SendRecipient* recipient, QObject* owner);
     std::shared_ptr<execution::WorkerQueue> m_reads;
-    std::shared_ptr<backup::FileGuard> m_export_guard;
     std::map<quint64, QPointer<PaymentImportOperation>> m_operations;
 #endif
     guithread::Post m_post;
-    const std::shared_ptr<std::atomic_bool> m_start_guard{std::make_shared<std::atomic_bool>(false)};
     quint64 m_sequence{0};
     bool m_closed{false};
 };

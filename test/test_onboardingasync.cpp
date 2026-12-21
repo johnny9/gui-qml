@@ -69,15 +69,9 @@ private Q_SLOTS:
         QVERIFY(meta.indexOfMethod("selectCustomDataDir(QString)") >= 0);
         QVERIFY(meta.indexOfMethod("useDefaultDataDir()") >= 0);
     }
-    void manualPreparationOwnershipAndSignalOrder_data();
-    void manualPreparationOwnershipAndSignalOrder();
     void manualSelectionAndDefaultGettersAreOwned();
-    void prepareAfterShutdownReportsFailure_data();
-    void prepareAfterShutdownReportsFailure();
-    void shutdownDuringPreparationPreservesCompletion_data();
-    void shutdownDuringPreparationPreservesCompletion();
-    void shutdownObserverCanDestroyPreparedModel();
-    void destroyedStandaloneOnboardingDrainsPreparationWithGuiHeld();
+    void shutdownIdempotentlyFinishesAfterPreview_data();
+    void shutdownIdempotentlyFinishesAfterPreview();
     void previewReadsOwnNetworkWithoutChangingGlobalParams();
     void startupStatusReadsOwnNetworkWithoutChangingGlobalParams();
     void reselectCustomDataDirAfterRepair_data();
@@ -90,31 +84,6 @@ private Q_SLOTS:
     void coalescedPreviewAndStorageChecksDeliverLatestSelection();
 };
 
-void OnboardingAsyncTests::manualPreparationOwnershipAndSignalOrder_data()
-{
-    QTest::addColumn<QString>("outcome");for(const char* name:{"success","failure","exception"})QTest::newRow(name)<<QString::fromLatin1(name);
-}
-void OnboardingAsyncTests::manualPreparationOwnershipAndSignalOrder()
-{
-    QFETCH(QString,outcome);ManualExecutor transport;std::deque<std::function<void()>> gui;
-    QTemporaryDir directory;QVERIFY(directory.isValid());ArgsManager args;SetupServerArgs(args,false);SetupQmlGuiArgs(args);
-    args.ForceSetArg("-regtest","1");args.ForceSetArg("-datadir",directory.path().toStdString());
-    OnboardingOptionsModel model{Arguments(directory.path()),false,transport.executor(),nullptr,[&](auto turn){gui.push_back(std::move(turn));}};
-    auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
-    auto settle=[&]{for(int turn=0;turn<100;++turn){if(transport.step(execution::WorkerKind::Node) || transport.step(execution::WorkerKind::Pool) || transport.step(execution::WorkerKind::Priority))continue;if(publish())continue;return true;}return false;};
-    QVERIFY(settle());QVERIFY(!model.validationPending());
-    model.configureSettingsCommit(args);QVERIFY(model.canFinish());model.commitSettings();QVERIFY(settle());QVERIFY(model.setupCommitted());
-    QStringList signals;connect(&model,&OnboardingOptionsModel::nodePrepared,this,[&]{signals<<"prepared";});
-    connect(&model,&OnboardingOptionsModel::shutdownFinished,this,[&]{signals<<"shutdown";});
-    int calls{0};model.prepareNode(args,[&]{++calls;if(outcome=="exception")throw std::runtime_error("owned preparation failure");return outcome=="success";});
-    QCOMPARE(model.preparationState(),OnboardingOptionsModel::PreparationPending);QCOMPARE(calls,0);
-    model.beginShutdown();QVERIFY(signals.empty());
-    QVERIFY(transport.step(execution::WorkerKind::Node));QCOMPARE(calls,1);QVERIFY(signals.empty());
-    QCOMPARE(model.preparationState(),outcome=="success"?OnboardingOptionsModel::PreparationSucceeded:
-        outcome=="failure"?OnboardingOptionsModel::PreparationFailed:OnboardingOptionsModel::PreparationUncertain);
-    QVERIFY(settle());QCOMPARE(signals,QStringList({"prepared","shutdown"}));QCOMPARE(calls,1);
-    transport.drain();QVERIFY(transport.quiescent());
-}
 void OnboardingAsyncTests::manualSelectionAndDefaultGettersAreOwned()
 {
     ManualExecutor transport;std::deque<std::function<void()>> gui;
@@ -139,207 +108,27 @@ void OnboardingAsyncTests::manualSelectionAndDefaultGettersAreOwned()
     model.beginShutdown();QVERIFY(settle());transport.drain();QVERIFY(transport.quiescent());
 }
 
-void OnboardingAsyncTests::prepareAfterShutdownReportsFailure_data()
+void OnboardingAsyncTests::shutdownIdempotentlyFinishesAfterPreview_data()
 {
     QTest::addColumn<bool>("wait_for_preview");
     QTest::newRow("preview-pending") << false;
     QTest::newRow("preview-finished") << true;
 }
 
-void OnboardingAsyncTests::prepareAfterShutdownReportsFailure()
+void OnboardingAsyncTests::shutdownIdempotentlyFinishesAfterPreview()
 {
     QFETCH(bool, wait_for_preview);
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    ArgsManager args;
     TestOnboardingOptionsModel model(Arguments(directory.path()), false);
     if (wait_for_preview) QTRY_VERIFY(!model.validationPending());
-    QSignalSpy prepared(&model, &OnboardingOptionsModel::nodePrepared);
     QSignalSpy shutdown(&model, &OnboardingOptionsModel::shutdownFinished);
     model.beginShutdown();
     model.beginShutdown();
-    bool called{false};
-    model.prepareNode(args, [&] { called = true; return true; });
-    QVERIFY(prepared.empty());
-    QTRY_COMPARE(prepared.size(), 1);
-    QVERIFY(!prepared.first().at(0).toBool());
-    QCOMPARE(prepared.first().at(1).toString(), QStringLiteral("The application is shutting down."));
     QTRY_COMPARE(shutdown.size(), 1);
-    QVERIFY(!called);
     model.beginShutdown();
     QCoreApplication::processEvents();
-    QCOMPARE(prepared.size(), 1);
     QCOMPARE(shutdown.size(), 1);
-}
-
-void OnboardingAsyncTests::shutdownDuringPreparationPreservesCompletion_data()
-{
-    QTest::addColumn<QString>("outcome");
-    for (const auto* outcome : {"success", "failure", "exception", "unknown"}) {
-        QTest::newRow(outcome) << QString::fromLatin1(outcome);
-    }
-}
-
-void OnboardingAsyncTests::shutdownDuringPreparationPreservesCompletion()
-{
-    QFETCH(QString, outcome);
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const auto argv = Arguments(directory.path());
-    ArgsManager args;
-    SetupServerArgs(args, false);
-    SetupQmlGuiArgs(args);
-    std::vector<const char*> raw;
-    raw.reserve(argv.size());
-    for (const auto& arg : argv) raw.push_back(arg.c_str());
-    std::string error;
-    QVERIFY2(args.ParseParameters(static_cast<int>(raw.size()), raw.data(), error), error.c_str());
-    QSemaphore entered, release;
-    std::atomic_int calls{0};
-    TestOnboardingOptionsModel model(argv, false);
-    const auto unblock = qScopeGuard([&] { release.release(); });
-    QSignalSpy prepared(&model, &OnboardingOptionsModel::nodePrepared);
-    QSignalSpy shutdown(&model, &OnboardingOptionsModel::shutdownFinished);
-    QStringList signals;
-    connect(&model, &OnboardingOptionsModel::nodePrepared, this, [&] { signals.append(QStringLiteral("prepared")); });
-    connect(&model, &OnboardingOptionsModel::shutdownFinished, this, [&] { signals.append(QStringLiteral("shutdown")); });
-    QTRY_VERIFY(model.canFinish());
-    model.prepareNode(args, [&] {
-        ++calls;
-        entered.release();
-        release.acquire();
-        if (outcome == QStringLiteral("exception")) throw std::runtime_error{"preparation failed"};
-        if (outcome == QStringLiteral("unknown")) throw 42;
-        return outcome == QStringLiteral("success");
-    });
-    QTRY_VERIFY(entered.available() > 0);
-    entered.acquire();
-    model.beginShutdown();
-    model.beginShutdown();
-    model.prepareNode(args, [&] { ++calls; return true; });
-    bool heartbeat{false};
-    QTimer::singleShot(0, &model, [&] { heartbeat = true; });
-    QTRY_VERIFY(heartbeat);
-    QVERIFY(prepared.empty());
-    QVERIFY(shutdown.empty());
-    release.release();
-    QTRY_COMPARE_WITH_TIMEOUT(prepared.size(), 1, 5000);
-    QTRY_COMPARE_WITH_TIMEOUT(shutdown.size(), 1, 5000);
-    QCOMPARE(calls.load(), 1);
-    QCOMPARE(prepared.first().at(0).toBool(), outcome == QStringLiteral("success"));
-    const QString failure = prepared.first().at(1).toString();
-    if (outcome == QStringLiteral("exception")) QCOMPARE(failure, QStringLiteral("preparation failed"));
-    else if (outcome == QStringLiteral("unknown")) QCOMPARE(failure, QStringLiteral("Unknown exception preparing the node."));
-    else QVERIFY(failure.isEmpty());
-    QCOMPARE(signals, QStringList({QStringLiteral("prepared"), QStringLiteral("shutdown")}));
-    model.beginShutdown();
-    QCoreApplication::processEvents();
-    QCOMPARE(prepared.size(), 1);
-    QCOMPARE(shutdown.size(), 1);
-}
-
-void OnboardingAsyncTests::shutdownObserverCanDestroyPreparedModel()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    ArgsManager args;
-    SetupServerArgs(args, false);
-    SetupQmlGuiArgs(args);
-    args.ForceSetArg("-regtest", "1");
-    args.ForceSetArg("-datadir", directory.path().toStdString());
-    QSemaphore entered, release;
-    QPointer<OnboardingOptionsModel> model = new TestOnboardingOptionsModel(Arguments(directory.path()), false);
-    const auto cleanup = qScopeGuard([&] {
-        release.release();
-        delete model.data();
-    });
-    int prepared{0};
-    int shutdown{0};
-    int prepared_at_shutdown{-1};
-    connect(model, &OnboardingOptionsModel::nodePrepared, this, [&] { ++prepared; });
-    connect(model, &OnboardingOptionsModel::shutdownFinished, this, [&] {
-        ++shutdown;
-        prepared_at_shutdown = prepared;
-        delete model.data();
-    });
-    QTRY_VERIFY(model->canFinish());
-    model->prepareNode(args, [&] { entered.release(); release.acquire(); return true; });
-    QTRY_VERIFY(entered.available() > 0);
-    entered.acquire();
-    model->beginShutdown();
-    release.release();
-    QTRY_VERIFY(model.isNull());
-    QCOMPARE(prepared, 1);
-    QCOMPARE(shutdown, 1);
-    QCOMPARE(prepared_at_shutdown, 1);
-}
-
-void OnboardingAsyncTests::destroyedStandaloneOnboardingDrainsPreparationWithGuiHeld()
-{
-    struct Preparation {
-        QSemaphore entered, release;
-        std::atomic_bool hold_publication{false}, completed{false};
-        std::atomic_int calls{0};
-        std::mutex mutex;
-        std::deque<std::function<void()>> publications;
-    };
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    ArgsManager args;
-    SetupServerArgs(args, false);
-    SetupQmlGuiArgs(args);
-    args.ForceSetArg("-regtest", "1");
-    args.ForceSetArg("-datadir", directory.path().toStdString());
-    execution::Executor executor{execution::Executor::Config{}};
-    const auto preparation = std::make_shared<Preparation>();
-    auto model = std::make_unique<OnboardingOptionsModel>(Arguments(directory.path()), false, executor, nullptr,
-        [preparation, post = guithread::QueuedPost()](auto turn) {
-            if (!preparation->hold_publication) {
-                post(std::move(turn));
-                return;
-            }
-            std::lock_guard lock{preparation->mutex};
-            preparation->publications.push_back(std::move(turn));
-        });
-    std::atomic_bool joining{false}, joined{false};
-    std::thread joiner;
-    auto unblock = qScopeGuard([preparation, &joiner] {
-        preparation->release.release();
-        if (joiner.joinable()) joiner.join();
-    });
-    QTRY_VERIFY(model->canFinish());
-    model->prepareNode(args, [preparation] {
-        ++preparation->calls;
-        preparation->entered.release();
-        preparation->release.acquire();
-        preparation->completed = true;
-        return true;
-    });
-    QTRY_VERIFY(preparation->entered.available() > 0);
-    preparation->hold_publication = true;
-    model.reset();
-    joiner = std::thread([&] {
-        joining = true;
-        executor.stopAndJoin();
-        joined = true;
-    });
-    QTRY_VERIFY(joining);
-    QVERIFY(!joined);
-    QVERIFY(!preparation->completed);
-
-    preparation->release.release();
-    QTRY_VERIFY(joined);
-    joiner.join();
-    unblock.dismiss();
-    QVERIFY(preparation->completed);
-    QCOMPARE(preparation->calls.load(), 1);
-    std::deque<std::function<void()>> held;
-    {
-        std::lock_guard lock{preparation->mutex};
-        held.swap(preparation->publications);
-    }
-    QVERIFY(!held.empty());
-    for (const auto& callback : held) callback();
 }
 
 void OnboardingAsyncTests::previewReadsOwnNetworkWithoutChangingGlobalParams()

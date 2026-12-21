@@ -96,11 +96,6 @@ public:
                                     guithread::Post post = {});
     ~OnboardingOptionsModel() override;
 
-    enum PreparationState { PreparationIdle, PreparationPending, PreparationSucceeded, PreparationFailed, PreparationUncertain };
-    Q_ENUM(PreparationState)
-    Q_PROPERTY(PreparationState preparationState READ preparationState NOTIFY preparationStateChanged)
-    PreparationState preparationState() const { return PreparationState(m_preparation_state->load()); }
-
     enum SetupCommit { SetupIdle, SetupPending, SetupCommitted, SetupFailed, SetupUncertain };
     Q_ENUM(SetupCommit)
 
@@ -130,8 +125,6 @@ public:
     bool setupCommitted() const { return m_profile_result.completed; }
     QString setupCommitError() const { return m_setup_error; }
     std::shared_ptr<const std::atomic<int>> setupCommitStatus() const { return m_setup_commit; }
-    // Keep args and the preparation callback's dependencies alive until nodePrepared.
-    void prepareNode(ArgsManager& args, std::function<bool()> prepare_node);
 
     void beginShutdown();
     void close();
@@ -210,11 +203,8 @@ public:
     QmlOnboardingSettings::ApplyRequest applyRequest() const;
 
 Q_SIGNALS:
-    void nodePrepared(bool success, const QString& error);
-    void nodePreparationFinished(PreparationState outcome, const QString& error);
     void setupCommitChanged();
     void settingsCommitted();
-    void preparationStateChanged();
     void dataDirDefaultsChanged();
     void customDataDirStringChanged(QString path);
     void dataDirChanged(QString path);
@@ -248,7 +238,6 @@ private:
     void drainAll();
     void finishDrain();
     void finishCommit(QmlOnboardingSettings::ProfileResult result);
-    void finishNodePreparation(bool success, const QString& error);
     void setDataDir(const QString& path);
     void refreshPreview();
     void startPreview();
@@ -271,9 +260,7 @@ private:
     bool m_readers_drained{false};
     bool m_commit_drained{false};
     bool m_draining{false};
-    bool m_preparation_success{false};
     bool m_terminal_scheduled{false};
-    QString m_preparation_error;
     UiPreferencesNamespace m_settings_namespace;
     std::shared_ptr<std::atomic<int>> m_setup_commit{std::make_shared<std::atomic<int>>(SetupIdle)};
     QString m_setup_error;
@@ -288,15 +275,10 @@ private:
     std::unique_ptr<execution::AsyncTask> m_check_task;
     QString m_default_data_dir;
     QUrl m_default_data_directory;
-    bool m_preparation_started{false};
-    bool m_preparation_terminal_pending{false};
-    bool m_preparation_published{false};
     bool m_shutdown_published{false};
     quint64 m_path_revision{0};
     QString m_path_source;
     QmlOnboardingStorage::Info m_storage_info;
-    std::shared_ptr<std::atomic<int>> m_preparation_state{std::make_shared<std::atomic<int>>(PreparationIdle)};
-    bool m_preparing{false};
     bool m_stopping{false};
     bool m_shutdown_requested{false};
     bool m_preview_pending{true};

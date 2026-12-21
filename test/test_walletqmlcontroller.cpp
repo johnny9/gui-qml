@@ -938,7 +938,7 @@ void WalletQmlControllerTests::operationReservationSurvivesOriginalObserverLoss(
     } else {
         loader.load_wallet_fn = [](const auto& name, auto& warnings) -> util::Result<std::unique_ptr<interfaces::Wallet>> { warnings.push_back(Untranslated("Original Native warning")); return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, nullptr)}; };
         controller->setSelectedWallet("original", "sqlite"); QVERIFY(graph.until([&] { return controller->walletForName("original") && !controller->walletLoadInProgress(); }));
-        auto services = controller->creation()->operationServices(); const auto id = OpenId(*controller); const QString name = OpenName(*controller); const QString warnings = OpenWarnings(*controller); auto retained = controller->m_command_owner; QPointer<WalletModel> original{controller->walletForName("original")};
+        auto services = controller->creation()->operationServices(); const auto id = OpenId(*controller); const QString name = OpenName(*controller); const QString warnings = OpenWarnings(*controller); auto retained = controller->m_command; QPointer<WalletModel> original{controller->walletForName("original")};
         auto cleanup = std::make_shared<execution::OffGuiDeleter>(
             std::make_shared<execution::WorkerQueue>(graph.workers.executor().makeQueue(execution::WorkerKind::Priority)));
         services.native.off_gui_delete = [&, cleanup](auto release) {
@@ -4837,7 +4837,7 @@ void WalletQmlControllerTests::manualRetainedResultBackendCleanupFencesReopen()
     controller.setSelectedWallet("target", "sqlite");
     const auto reservation = OpenId(controller);
     auto held_backend = controller.m_command_backend; QVERIFY(held_backend);
-    const auto metadata = controller.m_command_owner; QVERIFY(metadata && *metadata);
+    const auto metadata = controller.m_command; QVERIFY(metadata);
     const auto action_result = controller.m_command_status;
     QVERIFY(graph.stepShared(execution::WorkerKind::Pool));
     while (graph.posts.empty()) QVERIFY(graph.stepShared(execution::WorkerKind::Priority));
@@ -4853,9 +4853,9 @@ void WalletQmlControllerTests::manualRetainedResultBackendCleanupFencesReopen()
     QCOMPARE(loaded.size(), 1); QCOMPARE(controller.selectedWallet(), standby);
     QCOMPARE(OpenResult(controller), original.data());
     QCOMPARE(OpenWarnings(controller), warning);
-    QVERIFY((*metadata)->result()->value->has_wallet);
+    QVERIFY(metadata->result()->value->has_wallet);
     QCOMPARE(bool(held_backend->wallet), notification_first);
-    QCOMPARE((*metadata)->result()->value->warnings, warning);
+    QCOMPARE(metadata->result()->value->warnings, warning);
     QCOMPARE(probe->destroyed.load(), 0);
     const auto identity = original->opening()->identity();
     QCOMPARE(controller.m_manager->cleanup()->values->open_states.at(original)->pending_results.size(), size_t{1});
@@ -4886,9 +4886,9 @@ void WalletQmlControllerTests::manualRetainedResultBackendCleanupFencesReopen()
     QVERIFY(probe->on_utility);
     QVERIFY(probe->on_worker);
     QCOMPARE(OpenWarnings(controller), warning);
-    QCOMPARE((*metadata)->result()->value->warnings, warning);
-    QVERIFY((*metadata)->result()->value->has_wallet);
-    QVERIFY((*metadata)->result()->value->backend.expired());
+    QCOMPARE(metadata->result()->value->warnings, warning);
+    QVERIFY(metadata->result()->value->has_wallet);
+    QVERIFY(metadata->result()->value->backend.expired());
     { std::lock_guard lock{action_result->mutex}; QCOMPARE(action_result->state, WalletController::WalletOperationState::WalletOperationSucceeded); QCOMPARE(action_result->name, QStringLiteral("target")); }
     controller.setSelectedWallet("target", "sqlite");
     QVERIFY(OpenId(controller) > reservation);
@@ -4899,7 +4899,7 @@ void WalletQmlControllerTests::manualRetainedResultBackendCleanupFencesReopen()
     QVERIFY(reopened->opening()->identity() != identity);
     QCOMPARE(controller.selectedWallet(), standby);
     QCOMPARE(OpenResult(controller), reopened);
-    QCOMPARE((*metadata)->result()->value->warnings, warning);
+    QCOMPARE(metadata->result()->value->warnings, warning);
     QVERIFY(OpenWarnings(controller).isEmpty());
     QCOMPARE(reopened_state.remove_calls.load(), 0);
 }
@@ -4939,13 +4939,13 @@ void WalletQmlControllerTests::manualPublicationOwnsResultBeforeReopeningCoreAdm
     controller.setSelectedWallet("target-a", "sqlite");
     const auto original_id = OpenId(controller);
     const auto actual_receipt = controller.m_command_status;
-    const auto actual_metadata = controller.m_command_owner;
-    QVERIFY(actual_metadata && *actual_metadata);
+    const auto actual_metadata = controller.m_command;
+    QVERIFY(actual_metadata);
     QVERIFY(controller.walletLoadInProgress()); QVERIFY(!controller.walletForName("target-a"));
     QVERIFY(graph.stepShared(execution::WorkerKind::Pool));
     QCOMPARE(first_effects, 1); QCOMPARE(second_effects, 0);
-    while (!(*actual_metadata)->result()) QVERIFY(graph.stepShared(execution::WorkerKind::Priority));
-    QVERIFY((*actual_metadata)->result() && (*actual_metadata)->result()->value->has_wallet);
+    while (!actual_metadata->result()) QVERIFY(graph.stepShared(execution::WorkerKind::Priority));
+    QVERIFY(actual_metadata->result() && actual_metadata->result()->value->has_wallet);
     { std::lock_guard lock{actual_receipt->mutex}; QVERIFY(actual_receipt->ready); QCOMPARE(actual_receipt->state, WalletController::WalletOperationState::WalletOperationSucceeded); }
 
     bool saw_end{false}, premature_idle{false}, selected_b{false}, premature_core_admission{false}, premature_terminal{false};
@@ -4974,7 +4974,7 @@ void WalletQmlControllerTests::manualPublicationOwnsResultBeforeReopeningCoreAdm
     QCOMPARE(first_effects, 1);
     // The settled A receipt is independent of a reentrant facade observation.
     { std::lock_guard lock{actual_receipt->mutex}; QCOMPARE(actual_receipt->state, WalletController::WalletOperationState::WalletOperationSucceeded); QCOMPARE(actual_receipt->name, QStringLiteral("target-a")); }
-    QVERIFY((*actual_metadata)->result()->value->has_wallet);
+    QVERIFY(actual_metadata->result()->value->has_wallet);
     const auto evidence = QStringLiteral("idle-before-result=%1; premature-Core-submitted=%2; A-effects=%3; B-effects=%4; A-terminal-count=%5; actual-ticket=%6; original-ticket=%7")
         .arg(premature_idle).arg(premature_core_admission).arg(first_effects).arg(second_effects)
         .arg(original_terminal_count).arg(OpenId(controller)).arg(original_id);
@@ -5024,7 +5024,7 @@ void WalletQmlControllerTests::manualTerminalPublicationRejectsReentrantCoreUnti
     controller.setSelectedWallet("target-a", "sqlite");
     const auto original_id = OpenId(controller);
     const auto action_result = controller.m_command_status;
-    const auto metadata = controller.m_command_owner;
+    const auto metadata = controller.m_command;
     QPointer<WalletModel> original_result;
     int original_terminal_count{0}, successor_terminal_count{0}, idle_count{0}, adoption_count{0};
     bool admission_blocked{false}, idle_admitted{false}, selected_b{false};
@@ -5085,7 +5085,7 @@ void WalletQmlControllerTests::manualTerminalPublicationRejectsReentrantCoreUnti
     auto* successor = try_create ? controller.creation()->operation()->resultWallet() : OpenResult(controller);
     QCOMPARE(successor, controller.walletForName(try_create ? QStringLiteral("created-b") : QStringLiteral("second-load")));
     QVERIFY(successor != original_result);
-    QVERIFY(metadata && *metadata && (*metadata)->result() && (*metadata)->result()->value->has_wallet);
+    QVERIFY(metadata && metadata->result() && metadata->result()->value->has_wallet);
     { std::lock_guard lock{action_result->mutex}; QVERIFY(action_result->ready); QCOMPARE(action_result->state, WalletController::WalletOperationState::WalletOperationSucceeded); QCOMPARE(action_result->name, QStringLiteral("target-a")); }
 }
 

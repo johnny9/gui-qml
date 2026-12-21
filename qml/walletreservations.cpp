@@ -140,8 +140,6 @@ struct Store::AddressWork {
     bool preference_attempted{false}, preference_saved{false};
     std::string label;
     std::set<interfaces::WalletTx> history;
-    std::set<interfaces::WalletTx>::const_iterator transaction;
-    size_t output{0};
 };
 
 bool Store::currentAddressRequest(const std::shared_ptr<const AddressRequest>& intent)
@@ -252,7 +250,7 @@ void Store::reserve(Queued queued)
         work->stored = std::move(capture.stored); work->candidate = std::move(capture.candidate);
         work->owned = capture.owned; work->type = capture.type;
         work->label = std::move(capture.label);
-        work->history = std::move(capture.history); work->transaction = work->history.cbegin();
+        work->history = std::move(capture.history);
         work->paid = self->m_observed.contains(work->stored.address);
         work->used = self->m_consumed_addresses.contains(work->stored.address);
         const auto current = self->m_reservations.find(work->intent->view);

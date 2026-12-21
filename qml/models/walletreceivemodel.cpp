@@ -299,7 +299,7 @@ bool WalletReceiveModel::canDeleteRequest(const QString& id, QString* error_out)
         if (error_out) *error_out = tr("Choose an existing saved request.");
         return false;
     }
-    if (!m_callbacks.editor.read || !m_callbacks.editor.beginWrite) {
+    if (!m_callbacks.editor.read || !m_callbacks.erase) {
         if (error_out) *error_out = tr("This payment request could not be deleted. Try again.");
         return false;
     }
@@ -309,7 +309,7 @@ bool WalletReceiveModel::canDeleteRequest(const QString& id, QString* error_out)
 bool WalletReceiveModel::eraseRequest(const QString& id, std::function<void(const RequestSaveResult&)> done)
 {
     const auto parsed = RequestId(id);
-    if (!parsed || m_closed || !m_callbacks.editor.read || !m_callbacks.editor.beginWrite) {
+    if (!parsed || m_closed || !m_callbacks.editor.read || !m_callbacks.erase) {
         return refuse(QStringLiteral("delete"), {TextEditError::Refused, tr("This payment request could not be deleted. Try again.")});
     }
     const auto erase_id = ++m_tag;
@@ -373,10 +373,7 @@ void WalletReceiveModel::readEraseRequest(uint64_t erase_id)
                 observer->completeErase(erase_id, result);
                 return;
             }
-            PaymentRequestEditorModel::Writer writer;
-            try { writer = observer->m_callbacks.editor.beginWrite(); } catch (...) {}
-            if (!observer || !observer->m_erases.contains(erase_id)) return;
-            if (!writer) {
+            if (!observer->m_callbacks.erase) {
                 RequestSaveResult result;
                 result.present = true;
                 result.requestId = QString::number(id);
@@ -386,17 +383,9 @@ void WalletReceiveModel::readEraseRequest(uint64_t erase_id)
                 return;
             }
             observer->m_erases.at(erase_id).writing = true;
-            requestedit::Editor::Attempt attempt;
-            attempt.identity = {"delete", "request/" + std::to_string(id)};
-            attempt.attempt_id = erase_id;
-            attempt.base_revision = source.revision;
-            attempt.base = source.values;
-            attempt.values = source.values;
-            const requestedit::EditRequest intent{std::move(attempt), std::move(source), /*erase=*/true};
-            const auto write_done = [observer, post, erase_id, id](requestedit::Write outcome) mutable {
-                post([observer, erase_id, id, outcome = std::move(outcome)]() mutable {
+            const auto write_done = [observer, post, erase_id, id](walletrequests::Result actual) mutable {
+                post([observer, erase_id, id, actual = std::move(actual)]() mutable {
                     if (!observer) return;
-                    const auto& actual = outcome.actual;
                     RequestSaveResult result;
                     result.present = true;
                     result.outcomeKnown = actual.error != walletrequests::Error::Uncertain;
@@ -410,14 +399,16 @@ void WalletReceiveModel::readEraseRequest(uint64_t erase_id)
                 });
             };
             bool submitted{false};
-            try { submitted = bool(writer(intent, std::move(write_done))); } catch (...) {
-                RequestSaveResult result;
-                result.present = true;
-                result.outcomeKnown = false;
-                result.requestId = QString::number(id);
-                result.error = walletrequests::Error::Uncertain;
-                result.errorText = walletrequests::ErrorText(result.error, false);
-                observer->completeErase(erase_id, result);
+            try { submitted = bool(observer->m_callbacks.erase(id, source.revision, observer->m_view, std::move(write_done))); } catch (...) {
+                if (observer) {
+                    RequestSaveResult result;
+                    result.present = true;
+                    result.outcomeKnown = false;
+                    result.requestId = QString::number(id);
+                    result.error = walletrequests::Error::Uncertain;
+                    result.errorText = walletrequests::ErrorText(result.error, false);
+                    observer->completeErase(erase_id, result);
+                }
                 return;
             }
             if (!submitted && observer && observer->m_erases.contains(erase_id)) {
@@ -528,9 +519,20 @@ void WalletReceiveModel::observeReservation()
 void WalletReceiveModel::close()
 {
     if (std::exchange(m_closed, true)) return;
+    const QPointer<WalletReceiveModel> guard{this};
     m_pending.reset(); clearRepeat();
-    auto pending_erases = std::exchange(m_erases, {});
-    for (auto& [erase_id, erase] : pending_erases) {
+    // Keep already-submitted native writes in m_erases so their completion
+    // still delivers requestPersisted() and the caller's callback.
+    std::vector<PendingErase> cancelled_erases;
+    for (auto it = m_erases.begin(); it != m_erases.end();) {
+        if (it->second.writing) {
+            ++it;
+        } else {
+            cancelled_erases.push_back(std::move(it->second));
+            it = m_erases.erase(it);
+        }
+    }
+    for (auto& erase : cancelled_erases) {
         if (!erase.done) continue;
         RequestSaveResult result;
         result.present = true;
@@ -538,10 +540,13 @@ void WalletReceiveModel::close()
         result.error = walletrequests::Error::Closed;
         result.errorText = walletrequests::ErrorText(result.error, false);
         erase.done(result);
+        if (!guard) return;
     }
-    if (const QPointer<PaymentRequestOpenOperation> open{m_open}) { endOpen(); if (open) open->finish(PaymentRequestOpenOperation::State::Cancelled); } m_reservation.dispose();
+    if (const QPointer<PaymentRequestOpenOperation> open{m_open}) { endOpen(); if (open) open->finish(PaymentRequestOpenOperation::State::Cancelled); }
+    if (!guard) return;
+    m_reservation.dispose();
     const auto editors = m_editors; const auto contexts = m_sharing;
     for (const auto& editor : editors) if (editor) editor->dispose();
     for (const auto& context : contexts) if (context) context->close();
-    Q_EMIT changed();
+    if (guard) Q_EMIT changed();
 }

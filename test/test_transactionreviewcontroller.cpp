@@ -41,7 +41,6 @@ public:
     bool currentTransactionCanSend() const override { return {}; }
     bool currentTransactionCanSignOnly() const override { return {}; }
     bool currentTransactionNeedsRevalidation() const override { return {}; }
-    bool transactionFeePending() const override { return {}; }
     bool currentTransactionCanBroadcast() const override { return {}; }
     QString currentTransactionReviewMessage() const override { return {}; }
     bool available() const override { return is_available; }

@@ -32,14 +32,12 @@ struct Request {
     secretinput::Captured captured_passphrase;
 };
 struct Result {
-    std::shared_ptr<const void> lifetime{};
     Error error{Error::None};
     QString message{};
     std::shared_ptr<const walletreview::Snapshot> review{};
     bool relock_failed{false};
 };
 Result Execute(interfaces::Wallet& wallet, Request request);
-Result ExecuteInto(interfaces::Wallet& wallet, Request request, std::shared_ptr<Result> owner);
 } // namespace walletprepare
 
 #endif // BITCOIN_QML_WALLETPREPARE_H

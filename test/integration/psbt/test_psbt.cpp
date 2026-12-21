@@ -1241,7 +1241,6 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "sendImportPsbtFromFileButton"));
         QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
         QVERIFY(reviewer->currentTransaction());
-        QTRY_VERIFY(!reviewer->transactionFeePending());
         const auto fee_text = qmltest::PropertyOf(m_app, "sendTransactionReviewFee", "value").toString();
         if (forged) {
             QVERIFY(!reviewer->currentTransactionCanSend()); QVERIFY(!reviewer->currentTransactionCanBroadcast());

@@ -216,8 +216,6 @@ private Q_SLOTS:
     void configuredDatadirApplyDoesNotPersistGuiDataDir();
     void explicitDatadirApplyDoesNotPersistGuiDataDir();
     void onboardingApplyReportsDefaultDataDirSaveFailure();
-    void asynchronousOnboardingPreparation_data();
-    void asynchronousOnboardingPreparation();
     void qmlOnboardedResetGuiSettingsShowsPreInitOnboarding();
     void qmlOnboardedChooseDataDirShowsPreInitOnboarding();
     void qmlOnboardedCurrentResetFlagShowsPreInitOnboarding();
@@ -1927,75 +1925,6 @@ void OptionsModelTests::onboardingApplyReportsDefaultDataDirSaveFailure()
         {}, QmlCoreSettings::Values{}, &error));
     QCOMPARE(error, QStringLiteral("Unable to save the selected data directory."));
     QVERIFY(QFileInfo(directory.filePath(QStringLiteral("regtest/settings.json"))).isFile());
-}
-
-void OptionsModelTests::asynchronousOnboardingPreparation_data()
-{
-    QTest::addColumn<QString>("outcome");
-    for (const auto* outcome : {"success", "failure", "exception", "unknown", "settings-error"}) {
-        QTest::newRow(outcome) << QString::fromLatin1(outcome);
-    }
-}
-
-void OptionsModelTests::asynchronousOnboardingPreparation()
-{
-    QFETCH(QString, outcome);
-    SavedGuiDataDirSettings saved_settings;
-    QTemporaryDir data_dir;
-    QVERIFY(data_dir.isValid());
-    const auto argv = TestArgvWithDataDir(data_dir.path());
-    ArgsManager args;
-    std::string parse_error;
-    QVERIFY2(PrepareTestArgs(args, argv, parse_error), parse_error.c_str());
-    QSemaphore entered, release;
-    std::atomic_int calls{0};
-    std::atomic_bool off_gui{false};
-    const auto gui_thread = QThread::currentThread();
-    TestOnboardingOptionsModel model(argv, /*can_listen_ipc=*/false);
-    const auto unblock = qScopeGuard([&] { release.release(); });
-    if (outcome == "settings-error") {
-        QVERIFY(QDir().mkpath(data_dir.filePath("regtest/settings.json")));
-    }
-    QSignalSpy prepared{&model, &OnboardingOptionsModel::nodePrepared};
-    if(outcome!="settings-error")QTRY_VERIFY(model.canFinish());
-    model.prepareNode(args, [&] {
-        ++calls;
-        off_gui = QThread::currentThread() != gui_thread;
-        entered.release();
-        release.acquire();
-        if (outcome == "exception") throw std::runtime_error{"preparation failed"};
-        if (outcome == "unknown") throw 42;
-        return outcome == "success";
-    });
-    if(outcome!="settings-error")model.prepareNode(args, [&] { ++calls; return true; });
-    if (outcome != "settings-error") {
-        QTRY_VERIFY_WITH_TIMEOUT(entered.available() > 0, 5000);
-        bool heartbeat{false};
-        QTimer::singleShot(0, &model, [&] { heartbeat = true; });
-        QTRY_VERIFY(heartbeat);
-        QVERIFY(prepared.empty());
-        QVERIFY(!model.canFinish());
-        release.release();
-    }
-    QTRY_COMPARE_WITH_TIMEOUT(prepared.size(), 1, 5000);
-    QCOMPARE(calls.load(), outcome == "settings-error" ? 0 : 1);
-    QCOMPARE(off_gui.load(), outcome != "settings-error");
-    QCOMPARE(prepared.first().at(0).toBool(), outcome == "success");
-    const auto error = prepared.first().at(1).toString();
-    if (outcome == "exception") QCOMPARE(error, QStringLiteral("preparation failed"));
-    else if (outcome == "unknown") QVERIFY(error.contains("Unknown exception"));
-    else if (outcome == "settings-error") QVERIFY(!error.isEmpty());
-    else QVERIFY(error.isEmpty());
-
-    // Preparation has already drained the executor. Shutdown must still finish once.
-    QSignalSpy shutdown_finished{&model, &OnboardingOptionsModel::shutdownFinished};
-    model.beginShutdown();
-    model.beginShutdown();
-    QVERIFY(shutdown_finished.empty());
-    QTRY_COMPARE(shutdown_finished.size(), 1);
-    model.beginShutdown();
-    QCoreApplication::processEvents();
-    QCOMPARE(shutdown_finished.size(), 1);
 }
 
 void OptionsModelTests::qmlOnboardedResetGuiSettingsShowsPreInitOnboarding()

@@ -878,7 +878,6 @@ private Q_SLOTS:
             }, [probe](walletlifecycle::Update update) {
                 if (QThread::currentThread() == probe->gui) probe->notification_off_gui = false;
                 if (update.kind == UpdateKind::Ready) probe->ready.release();
-                if (update.kind == UpdateKind::InitialLoad) probe->initial_disposed.release();
                 if (update.kind == UpdateKind::Changed) probe->changed.release();
             });
         QSemaphore drained;
@@ -1354,7 +1353,6 @@ private Q_SLOTS:
         f.drain();
         QCOMPARE(f.probe->destroyed_before_disconnect, std::vector<size_t>{2});
         QCOMPARE(f.probe->disconnects.size(), size_t{1});
-        QCOMPARE(f.count(UpdateKind::InitialLoad), 0);
         QCOMPARE(f.count(UpdateKind::Closed), 1);
         QVERIFY(f.quiescent());
     }

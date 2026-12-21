@@ -240,7 +240,6 @@ private:
     std::shared_ptr<CommandBackend> m_command_backend;
     bool m_command_attached{false};
     bool m_command_is_open{false};
-    std::shared_ptr<std::shared_ptr<Command>> m_command_owner;
     std::shared_ptr<CommandStatus> m_command_status;
     std::function<void(const CommandResult&)> m_command_done;
     std::function<void(std::exception_ptr)> m_command_failed;

@@ -14,12 +14,8 @@
 // Immutable request/result data shared by the backend service and Callbacks.
 // The Native effect API stays in psbtwork.h and does not enter the owner.
 namespace psbtwork {
-enum class Kind { Inspect, Load, Sign, Broadcast, Clipboard };
-enum class Error { None, Invalid, Unavailable, NeedsUnlock, IncorrectPassphrase, Changed, Fee, Core, Uncertain, Relock, UnverifiedSignatures };
-struct InspectionInfo {
-    bool wallet_available{false}, signer_available{false};
-    QString requested_status;
-};
+enum class Kind { Inspect, Broadcast };
+enum class Error { None, Invalid, Unavailable, Changed, Fee, Core, Uncertain };
 enum class SignatureState { Unverified, Incomplete, Invalid, Verified };
 struct Snapshot {
     std::shared_ptr<const PartiallySignedTransaction> document;
@@ -27,25 +23,22 @@ struct Snapshot {
     // and export retain document; analysis never replaces the imported bytes.
     std::shared_ptr<const PartiallySignedTransaction> assessment;
     std::shared_ptr<const psbtfee::Analysis> proof;
-    QString status, error;
+    QString error;
     // complete preserves finalized-field compatibility, excluding known-invalid
     // signatures. Only signature_state establishes verified completion.
-    bool can_sign{false}, can_broadcast{false}, complete{false};
+    bool can_broadcast{false}, complete{false};
     bool metadata_failed{false};
     int unsigned_inputs{0}, could_sign{0};
-    InspectionInfo info;
     SignatureState signature_state{SignatureState::Unverified};
     psbtpolicy::TxInfo node_info;
     psbtpolicy::State node_state{psbtpolicy::State::Unknown};
 };
 struct Result {
     Error code{Error::None};
-    QString error, path, txid, clipboard;
+    QString error, txid;
     CTransactionRef transaction;
     std::shared_ptr<const Snapshot> snapshot;
-    std::shared_ptr<const PartiallySignedTransaction> quarantined_document;
-    psbtsignatures::Status signature_status{psbtsignatures::Status::Unknown};
-    bool submitted{false}, relock_failed{false};
+    bool submitted{false};
 };
 } // namespace psbtwork
 

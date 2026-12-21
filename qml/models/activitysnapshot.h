@@ -71,8 +71,6 @@ struct Snapshot {
 };
 struct Hold {
     std::shared_ptr<const Snapshot> snapshot;
-    std::shared_ptr<void> hold_guard;
-    ~Hold() { snapshot.reset(); hold_guard.reset(); }
 };
 class Source {
 public:

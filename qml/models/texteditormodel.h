@@ -194,7 +194,7 @@ private:
     TextEditInput m_text{this};
     std::optional<QString> m_pending_input;
     std::optional<PendingSave> m_pending_save;
-    uint64_t m_observation_revision{0}, m_read_id{0}, m_input_sequence{0}, m_rejection_sequence{0};
+    uint64_t m_observation_revision{0}, m_read_id{0}, m_input_sequence{0};
     bool m_stopped{false}, m_input_invalid{false}, m_closed_notified{false};
     bool m_reading{false}, m_error_from_save{false}, m_validation_valid{false};
     bool m_close_after_load{false}, m_read_failed{false};

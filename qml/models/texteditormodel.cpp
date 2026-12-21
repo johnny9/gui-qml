@@ -114,7 +114,6 @@ void TextEditorModel::syncPromptAndFields(bool project_text)
 
 void TextEditorModel::emitRejected(const QString& command, TextEditError failure)
 {
-    ++m_rejection_sequence;
     const QPointer<TextEditorModel> guard{this};
     Q_EMIT changed();
     if (guard) Q_EMIT commandRejected(command, failure);

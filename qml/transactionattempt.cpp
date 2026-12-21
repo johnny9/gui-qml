@@ -24,13 +24,6 @@ StartError ValidateStart(const StartInput& input)
     return StartError::None;
 }
 
-StartError ValidateReplacement(const CurrentState& current_state, const QString& original_txid)
-{
-    if (!current_state.session_open) return StartError::Closed;
-    if (original_txid.size() != 64) return StartError::InvalidDraft;
-    return StartError::None;
-}
-
 Phase ResolutionPhase(walletprepare::Error outcome)
 {
     if (outcome == walletprepare::Error::NeedsUnlock) return Phase::NeedsUnlock;
@@ -83,11 +76,6 @@ Transition Preparation::assessPending(const AttemptId& attempt_id, CurrentState 
     return Transition::Accepted;
 }
 
-Transition Preparation::assess(const AttemptId& attempt_id, CurrentState current_state)
-{
-    return assessPending(attempt_id, current_state);
-}
-
 Transition Preparation::install(const AttemptId& attempt_id, CurrentState current_state,
                                 std::shared_ptr<const walletreview::Snapshot> candidate,
                                 ReviewId installed_review)
@@ -130,25 +118,6 @@ Transition Preparation::discard(const AttemptId& attempt_id, Phase outcome)
     m_candidate_revision = 0;
     m_candidate_review = 0;
     m_phase = outcome;
-    return Transition::Accepted;
-}
-
-Transition Preparation::advance(const AttemptId& attempt_id, CurrentState current_state, Phase expected, Phase outcome)
-{
-    if (attempt_id.id == 0 || attempt_id != m_attempt_id || m_phase != expected
-        || current_state.session != attempt_id.session || (expected != Phase::Submitting && !current_state.session_open)
-        || current_state.review != m_candidate_review) return Transition::Ignored;
-    const bool allowed =
-        (expected == Phase::Reviewing && (outcome == Phase::Submitting || outcome == Phase::NeedsRevalidation || outcome == Phase::Failed || outcome == Phase::Uncertain))
-        || (expected == Phase::NeedsUnlock && (outcome == Phase::Submitting || outcome == Phase::NeedsRevalidation || outcome == Phase::Failed))
-        || (expected == Phase::Submitting && (outcome == Phase::Settled || outcome == Phase::NeedsUnlock || outcome == Phase::NeedsRevalidation || outcome == Phase::Failed || outcome == Phase::Uncertain));
-    if (!allowed) return Transition::Ignored;
-    m_phase = outcome;
-    if (outcome == Phase::NeedsRevalidation || outcome == Phase::Failed) {
-        m_candidate.reset();
-        m_candidate_revision = 0;
-        m_candidate_review = 0;
-    }
     return Transition::Accepted;
 }
 

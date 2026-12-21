@@ -48,12 +48,12 @@ WalletReceiveModel::Callbacks MakeReceiveCallbacks(const std::shared_ptr<walleto
         if (!writer || !action) return {};
         return [writer, action](const requestedit::EditRequest& intent, auto done) {
             walletrequests::Command command;
-            command.kind = intent.erase ? walletrequests::Kind::Erase : intent.source.id > 0 ? walletrequests::Kind::Edit : walletrequests::Kind::Create;
+            command.kind = intent.source.id > 0 ? walletrequests::Kind::Edit : walletrequests::Kind::Create;
             command.id = intent.source.id; command.revision = intent.source.revision; command.view = intent.source.view;
             command.reservation = intent.source.reservation;
             command.require_unused = command.consume_address = intent.source.id == 0;
             command.preserve_current_note = intent.edit.values[requestedit::Note] == intent.edit.base[requestedit::Note];
-            if (!intent.erase && !command.preserve_current_note) {
+            if (!command.preserve_current_note) {
                 if (!intent.source.current_label) return execution::SubmitResult{execution::Rejection::Invalid};
                 command.expected_label = intent.source.current_label;
             }
@@ -65,6 +65,18 @@ WalletReceiveModel::Callbacks MakeReceiveCallbacks(const std::shared_ptr<walleto
             }, action);
             return execution::SubmitResult{submitted.rejection};
         };
+    };
+    callbacks.erase = [weak_store, weak_opening](int64_t id, uint64_t revision, uint64_t view, auto done) {
+        const auto writer = weak_store.lock(); const auto owner = weak_opening.lock();
+        const auto action = owner ? owner->startAction() : nullptr;
+        if (!writer || !action) return execution::SubmitResult{execution::Rejection::Closed};
+        walletrequests::Command command;
+        command.kind = walletrequests::Kind::Erase;
+        command.id = id;
+        command.revision = revision;
+        command.view = view;
+        const auto submitted = writer->submitResult(std::move(command), std::move(done), action);
+        return execution::SubmitResult{submitted.rejection};
     };
     callbacks.reservation.post = post;
     const auto submit = [weak_store, weak_opening](walletrequests::Command command, auto done) {

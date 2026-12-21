@@ -34,13 +34,6 @@
 namespace {
 QString Tr(const char* text, const char* comment = nullptr, int n = -1) { return QCoreApplication::translate("PsbtQmlModel", text, comment, n); }
 
-QString SerializePsbtBase64(const PartiallySignedTransaction& psbt)
-{
-    DataStream stream{};
-    stream << psbt;
-    return QString::fromStdString(EncodeBase64(stream.str()));
-}
-
 QString TransactionErrorText(node::TransactionError error)
 {
     return QString::fromStdString(common::TransactionErrorString(error).translated);
@@ -164,7 +157,7 @@ std::optional<std::pair<int, int>> psbtwork::Multisig(const PartiallySignedTrans
 namespace psbtwork {
 namespace {
 std::shared_ptr<const Snapshot> Inspect(interfaces::Wallet* wallet, std::shared_ptr<const PartiallySignedTransaction> source,
-                                      std::shared_ptr<const psbtfee::Analysis> seed, const Context& context, const QString& status = {},
+                                      std::shared_ptr<const psbtfee::Analysis> seed, const Context& context,
                                       std::shared_ptr<const PartiallySignedTransaction>* assessment = nullptr)
 {
     auto snapshot = std::make_shared<Snapshot>();
@@ -214,7 +207,6 @@ std::shared_ptr<const Snapshot> Inspect(interfaces::Wallet* wallet, std::shared_
     snapshot->complete = complete;
     snapshot->could_sign = could_sign;
     snapshot->unsigned_inputs = CountPSBTUnsignedInputs(candidate);
-    snapshot->info = {wallet != nullptr, wallet && (!wallet->privateKeysDisabled() || wallet->hasExternalSigner()), status};
     if (snapshot->error.isEmpty()) snapshot->error = fill_error ? ErrorText(*fill_error)
         : !snapshot->proof->amount ? Tr("The transaction fee is missing or invalid.") : QString{};
     snapshot->assessment = std::make_shared<const PartiallySignedTransaction>(std::move(candidate));
@@ -246,145 +238,41 @@ Broadcast NodeBroadcast(interfaces::Node* node)
 
 Result Execute(interfaces::Wallet* wallet, Request request, const Context& context)
 {
-    Result result; result.path = request.path;
-    bool relock_required{false};
-    const auto finishAfterRelock = [&] {
-        if (std::exchange(relock_required, false)) {
-            try {
-                result.relock_failed = !wallet->lock();
-            } catch (...) {
-                result.relock_failed = true;
-            }
-            if (result.relock_failed) {
-                result.code = Error::Relock;
-                result.error = Tr("The wallet lock could not be restored. Check its security state before retrying.");
-            }
-        }
-        request.passphrase.reset();
-        request.captured_passphrase.reset();
-        return result;
-    };
+    Result result;
     try {
-        if (request.kind == Kind::Load) {
-            CMutableTransaction empty;
-            PartiallySignedTransaction document{empty, 2};
-            result.error = LoadFile(request.path, document);
-            if (!result.error.isEmpty()) { result.code = Error::Invalid; return finishAfterRelock(); }
-            request.document = std::make_shared<const PartiallySignedTransaction>(std::move(document));
-            request.proof.reset();
-        }
-        if (!request.document) { result.code = Error::Invalid; result.error = Tr("No PSBT is loaded."); return finishAfterRelock(); }
-        if (request.kind == Kind::Sign || request.kind == Kind::Broadcast) {
-            if (!request.proof || !psbtfee::MatchesReview(*request.document, *request.proof, request.approved_fee)) {
-                result.code = Error::Fee; result.error = Tr("The transaction fee is missing or invalid."); return finishAfterRelock();
-            }
-        }
-        if (request.kind == Kind::Clipboard) {
-            result.clipboard = SerializePsbtBase64(*request.document);
-            return finishAfterRelock();
-        }
-        if (request.kind == Kind::Sign) {
-            // Capture is an immutable Native-cleaned QString owner. Conversion,
-            // secure allocation and cleansing never run in the GUI wrapper.
-            if(request.captured_passphrase){
-                request.passphrase=context.materialize(request.captured_passphrase);
-                request.captured_passphrase.reset();
-            }
-            if (!wallet || (wallet->privateKeysDisabled() && !wallet->hasExternalSigner())) {
-                result.code = Error::Unavailable; result.error = Tr("This wallet cannot sign transactions because private keys are disabled."); return finishAfterRelock();
-            }
-            if (wallet->isCrypted() && wallet->isLocked()) {
-                if (!request.passphrase) { result.code = Error::NeedsUnlock; result.error = Tr("Enter your wallet password to sign this transaction."); return finishAfterRelock(); }
-                relock_required = true;
-                const auto unlocked = wallet->unlock(*request.passphrase);
-                request.passphrase.reset();
-                if (!unlocked) {
-                    relock_required = false;
-                    result.code = Error::IncorrectPassphrase;
-                    result.error = Tr("The wallet password is incorrect.");
-                    return finishAfterRelock();
-                }
-            }
-            request.passphrase.reset();
-            auto candidate = *request.document;
-            psbtfee::FillMissingForSigning(candidate, *request.proof);
-            bool complete{false}; size_t signed_inputs{0};
-            std::optional<common::PSBTError> sign_error;
-            bool signer_threw{false};
-            try { sign_error = wallet->fillPSBT({.sign = true, .bip32_derivs = true}, &signed_inputs, candidate, complete); }
-            catch (...) { signer_threw = true; }
-            const auto original = request.document->GetUnsignedTx(), returned = candidate.GetUnsignedTx();
-            if (!original || !returned || !MatchesUnsignedTransaction(*original, *returned)) {
-                result.code = Error::Changed; result.error = Tr("The reviewed transaction changed after review."); return finishAfterRelock();
-            }
-            if (!psbtfee::MatchesReview(candidate, *request.proof, request.approved_fee)) {
-                result.code = Error::Fee; result.error = Tr("The transaction fee changed after review."); return finishAfterRelock();
-            }
-            FinalizePSBT(candidate);
-            auto verification = candidate;
-            psbtfee::FillMissing(verification, *request.proof);
-            complete = FinalizePSBT(verification);
-            if (!psbtsignatures::VerifyFinalizedInputs(verification, complete)) {
-                result.code = Error::Invalid;
-                result.error = Tr("The signer returned invalid signatures for the reviewed transaction.");
-                return finishAfterRelock();
-            }
-            result.signature_status = complete ? psbtsignatures::Status::Valid
-                : psbtsignatures::VerifyContributions(*request.document, verification);
-            if (result.signature_status != psbtsignatures::Status::Valid) {
-                result.code = result.signature_status == psbtsignatures::Status::Invalid ? Error::Invalid
-                    : signer_threw ? Error::Uncertain : Error::UnverifiedSignatures;
-                result.error = result.signature_status == psbtsignatures::Status::Invalid
-                    ? Tr("The signer returned invalid signatures for the reviewed transaction.")
-                    : Tr("The signer returned a PSBT that cannot be verified yet. The original PSBT is unchanged; export the result to check it elsewhere.");
-                if (result.signature_status == psbtsignatures::Status::Unknown)
-                    result.quarantined_document = std::make_shared<const PartiallySignedTransaction>(std::move(candidate));
-                return finishAfterRelock();
-            }
-            request.document = std::make_shared<const PartiallySignedTransaction>(std::move(candidate));
-            // Retain legitimate partial signatures even when the signer reports
-            // an error or a later UI read fails. Never attach changed
-            // unsigned terms or changed authenticated fee metadata.
-            auto retained = std::make_shared<Snapshot>();
-            retained->document = request.document;
-            retained->proof = request.proof;
-            retained->complete = complete;
-            result.snapshot = std::move(retained);
-            if (sign_error) { result.code = Error::Core; result.error = Tr("Could not sign PSBT: %1").arg(ErrorText(*sign_error)); }
-            if (signer_threw) { result.code = Error::Uncertain; result.error = Tr("It is not known what the signer did. Check the PSBT before trying again."); }
-            request.status = complete ? Tr("PSBT signed. Transaction is ready for broadcast.")
-                : signed_inputs ? Tr("Signed %n input(s). More signatures are still required.", nullptr, signed_inputs)
-                : Tr("This wallet could not add any signatures to the PSBT.");
-        }
+        if (!request.document) { result.code = Error::Invalid; result.error = Tr("No PSBT is loaded."); return result; }
         if (request.kind == Kind::Broadcast) {
-            if (!context.broadcast) { result.code = Error::Unavailable; result.error = Tr("The node interface is unavailable."); return finishAfterRelock(); }
+            if (!request.proof || !psbtfee::MatchesReview(*request.document, *request.proof, request.approved_fee)) {
+                result.code = Error::Fee; result.error = Tr("The transaction fee is missing or invalid."); return result;
+            }
+            if (!context.broadcast) { result.code = Error::Unavailable; result.error = Tr("The node interface is unavailable."); return result; }
             if (!request.assessment) {
-                result.code = Error::Changed; result.error = Tr("The analyzed transaction is unavailable. Review the PSBT again."); return finishAfterRelock();
+                result.code = Error::Changed; result.error = Tr("The analyzed transaction is unavailable. Review the PSBT again."); return result;
             }
             auto candidate = *request.assessment;
             const auto source_terms = request.document->GetUnsignedTx(), analyzed_terms = candidate.GetUnsignedTx();
             if (!source_terms || !analyzed_terms || !MatchesUnsignedTransaction(*source_terms, *analyzed_terms)) {
-                result.code = Error::Changed; result.error = Tr("The analyzed transaction differs from the reviewed transaction."); return finishAfterRelock();
+                result.code = Error::Changed; result.error = Tr("The analyzed transaction differs from the reviewed transaction."); return result;
             }
             if (!psbtfee::MatchesReview(candidate, *request.proof, request.approved_fee)) {
-                result.code = Error::Fee; result.error = Tr("The analyzed transaction fee differs from the approved fee."); return finishAfterRelock();
+                result.code = Error::Fee; result.error = Tr("The analyzed transaction fee differs from the approved fee."); return result;
             }
             CMutableTransaction tx;
             if (!FinalizeAndExtractPSBT(candidate, tx)) {
-                result.code = Error::Invalid; result.error = Tr("The analyzed PSBT is not complete and cannot be broadcast."); return finishAfterRelock();
+                result.code = Error::Invalid; result.error = Tr("The analyzed PSBT is not complete and cannot be broadcast."); return result;
             }
             const auto reviewed = request.document->GetUnsignedTx();
             if (!reviewed || !MatchesUnsignedTransaction(*reviewed, tx) || !psbtfee::MatchesReview(candidate, *request.proof, request.approved_fee)) {
-                result.code = Error::Changed; result.error = Tr("The transaction fee or reviewed transaction changed after review."); return finishAfterRelock();
+                result.code = Error::Changed; result.error = Tr("The transaction fee or reviewed transaction changed after review."); return result;
             }
             const auto transaction = MakeTransactionRef(std::move(tx));
             if (!psbtsignatures::VerifyFinalizedInputs(candidate, true)) {
-                result.code = Error::Invalid; result.error = Tr("The PSBT contains invalid signatures."); return finishAfterRelock();
+                result.code = Error::Invalid; result.error = Tr("The PSBT contains invalid signatures."); return result;
             }
             if (context.policy) {
                 const auto decision = psbtpolicy::Evaluate(context.policy(transaction, *request.approved_fee));
                 if (decision.state == psbtpolicy::State::Blocked) {
-                    result.code = Error::Changed; result.error = decision.explanation; return finishAfterRelock();
+                    result.code = Error::Changed; result.error = decision.explanation; return result;
                 }
             }
             result.txid = QString::fromStdString(transaction->GetHash().ToString());
@@ -393,17 +281,14 @@ Result Execute(interfaces::Wallet* wallet, Request request, const Context& conte
             if (result.submitted) result.transaction = transaction;
             result.txid = QString::fromStdString(transaction->GetHash().ToString());
             if (!submitted.accepted) { result.code = Error::Core; result.error = Tr("Transaction broadcast failed: %1").arg(submitted.error); }
-            return finishAfterRelock();
+            return result;
         }
-        result.snapshot = Inspect(wallet, request.document, request.proof, context, request.status);
-    } catch (const secretinput::Failure&) {
-        result.code=Error::Core;
-        result.error=Tr("The signing password could not be prepared. Signing did not begin.");
+        result.snapshot = Inspect(wallet, request.document, request.proof, context);
     } catch (...) {
-        result.code = request.kind == Kind::Broadcast || request.kind == Kind::Sign ? Error::Uncertain : Error::Core;
+        result.code = request.kind == Kind::Broadcast ? Error::Uncertain : Error::Core;
         result.error = result.code == Error::Uncertain ? Tr("The PSBT action may not have finished. Check its status before trying again.") : Tr("The PSBT could not be processed.");
     }
-    return finishAfterRelock();
+    return result;
 }
 
 DocumentResult ExportReview(interfaces::Wallet& wallet, std::shared_ptr<const PartiallySignedTransaction> source,
@@ -527,7 +412,7 @@ ImportResult PrepareReview(interfaces::Wallet& wallet, std::shared_ptr<const Par
         result.txid = QString::fromStdString(identity.ToString());
         if (wallet.getTx(identity)) { result.status = ImportResult::Status::Known; return result; }
         std::shared_ptr<const PartiallySignedTransaction> assessment;
-        const auto snapshot = Inspect(&wallet, document, {}, context, {}, &assessment);
+        const auto snapshot = Inspect(&wallet, document, {}, context, &assessment);
         if (!snapshot->document || !assessment || !snapshot->proof || !snapshot->proof->outputs_valid) {
             result.message = Tr("The transaction fee is missing or invalid."); return result;
         }

@@ -425,11 +425,10 @@ void Store::loaded(std::vector<std::string> blobs, std::vector<interfaces::Walle
         for (const auto& address : addresses) {
             m_labels[QString::fromStdString(EncodeDestination(address.dest))] = QString::fromStdString(address.name);
         }
-        const bool reusable = payments_reusable && !m_status_pending.load() && m_ready() && m_checked_revision.load() == m_opening->transactionRevision();
+        const bool reusable = payments_reusable && m_ready() && m_checked_revision.load() == m_opening->transactionRevision();
         ++m_revision; m_reload_needs_payments = !reusable; m_payments_ready.store(reusable);
         m_loaded = true; m_uncertain = false; m_persistence_error = Error::None; m_watch_started = false;
         if (!m_paid_dirty.empty()) m_paid_action = m_active_action;
-        execution::DropOffGui(m_opening->cleanupQueue(), std::tuple{std::move(old_records), std::move(old_index), std::move(old_labels), std::move(old_dirty)});
         finish(operation, {});
     } catch (const std::exception&) {
         m_loaded = false; m_payments_ready.store(false);
@@ -773,12 +772,10 @@ void Store::observed(const std::shared_ptr<const walletpayments::Snapshot>& snap
         }
         m_rechecked_size = std::max(m_rechecked_size, snapshot->observed.size());
         m_checked_revision.store(m_status_native_version);
-        m_status_pending.store(false);
         m_payments_ready.store(m_native_paid_repairs.empty());
         flushPaid();
     } catch (const std::exception&) {
         m_accepted_observed_size = m_rechecked_size;
-        m_status_pending.store(false);
         m_payments_ready.store(false);
         m_status_error = Error::Rejected;
         flushPaid();
@@ -840,8 +837,7 @@ void Store::publish(Error error)
     if (!m_closed.load() && m_loaded && (!m_current || m_current->revision != m_revision.load()) &&
         m_preparation_failed_revision != m_revision.load()) {
         try {
-            auto prev = std::exchange(m_current, PrepareShared(m_opening->identity(), m_revision.load(), m_records, m_labels, m_malformed));
-            if (prev) execution::DropOffGui(m_opening->cleanupQueue(), std::move(prev));
+            m_current = PrepareShared(m_opening->identity(), m_revision.load(), m_records, m_labels, m_malformed);
             if (std::exchange(m_reload_needs_payments, false)) m_payments_ready.store(false);
             m_published_revision.store(m_current->revision);
             m_snapshot_ready.store(true);
@@ -893,8 +889,7 @@ void Store::close()
     if (latest) execution::DropOffGui(m_opening->cleanupQueue(), std::move(latest));
     const auto self = shared_from_this();
     m_opening->utilityQueue()->post([self] {
-        auto current = std::exchange(self->m_current, {});
-        if (current) execution::DropOffGui(self->m_opening->cleanupQueue(), std::move(current));
+        self->m_current.reset();
         std::optional<Update> trailing;
         {
             std::lock_guard lock{self->m_mutex};

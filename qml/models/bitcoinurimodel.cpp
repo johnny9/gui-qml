@@ -43,7 +43,6 @@ void BitcoinUriModel::setServices(guithread::Post post, execution::Executor* exe
 void BitcoinUriModel::close()
 {
     if (std::exchange(m_closed, true)) return;
-    *m_start_guard = true;
 #ifdef ENABLE_WALLET
     const auto operations = std::exchange(m_operations, {});
     for (const auto& [id, operation] : operations) {
@@ -75,11 +74,6 @@ QString BitcoinUriModel::pastedPaymentUri(const QString& previous, const QString
 }
 
 #ifdef ENABLE_WALLET
-void BitcoinUriModel::setExportGuard(std::shared_ptr<backup::FileGuard> guard)
-{
-    m_export_guard = std::move(guard);
-}
-
 PaymentImportOperation* BitcoinUriModel::requestImportText(const QString& text, WalletModel* wallet, SendRecipient* recipient, QObject* owner)
 {
     return requestImport({paymentimport::Input::Kind::Text, text}, wallet, recipient, owner);
@@ -125,14 +119,9 @@ PaymentImportOperation* BitcoinUriModel::createImport(std::optional<paymentimpor
     if (m_closed || !owner || !m_reads || (input && input->value.size() > 1024 * 1024) ||
         m_sequence == std::numeric_limits<quint64>::max()) return nullptr;
     const auto post = guithread::ReliablePost(m_post);
-    backup::Services export_services;
-    export_services.post = post;
-    export_services.utility = m_reads;
-    export_services.guard = m_export_guard;
-    export_services.available = [closed = m_start_guard] { return !closed->load(); };
 
     const quint64 identity = ++m_sequence;
-    auto* operation = new PaymentImportOperation(identity, m_reads, post, std::move(export_services), owner);
+    auto* operation = new PaymentImportOperation(identity, m_reads, post, owner);
     operation->chooseTarget(wallet, recipient);
     m_operations.emplace(identity, operation);
     connect(operation, &QObject::destroyed, this, [this, identity] { m_operations.erase(identity); });

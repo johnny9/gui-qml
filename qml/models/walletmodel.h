@@ -188,7 +188,6 @@ private:
     Q_PROPERTY(bool currentTransactionCanSend READ currentTransactionCanSend NOTIFY currentTransactionChanged)
     Q_PROPERTY(bool currentTransactionCanSignOnly READ currentTransactionCanSignOnly NOTIFY currentTransactionChanged)
     Q_PROPERTY(bool currentTransactionNeedsRevalidation READ currentTransactionNeedsRevalidation NOTIFY preparationChanged)
-    Q_PROPERTY(bool transactionFeePending READ transactionFeePending NOTIFY currentTransactionChanged)
     Q_PROPERTY(bool currentTransactionCanBroadcast READ currentTransactionCanBroadcast NOTIFY currentTransactionChanged)
     Q_PROPERTY(QString currentTransactionReviewMessage READ currentTransactionReviewMessage NOTIFY currentTransactionChanged)
     //! This wallet's backups; a page starts one through its WalletBackupController.
@@ -401,7 +400,6 @@ public:
             && m_metadata_known && !m_private_keys_disabled && !currentTransactionNeedsRevalidation();
     }
     bool currentTransactionNeedsRevalidation() const;
-    bool transactionFeePending() const { return m_psbt_fee_pending; }
     bool currentTransactionCanBroadcast() const { return available() && m_current_transaction && m_current_transaction->canBroadcast(); }
     QString currentTransactionReviewMessage() const { return m_current_transaction ? m_current_transaction->reviewMessage() : QString{}; }
     QString settingsError() const { return m_settings_error; }
@@ -516,7 +514,6 @@ private:
     enum class PsbtActionKind { Import, Recheck, Save, Broadcast };
     struct PsbtStatus { std::mutex mutex; QString path, txid; bool saved{false}, submitted{false}; };
     struct PsbtActionValue {
-        std::shared_ptr<const void> lifetime;
         psbtwork::ImportResult imported;
         psbtwork::Result effect;
         std::shared_ptr<const PartiallySignedTransaction> export_document;
@@ -621,8 +618,6 @@ private:
     void publishAutomaticMaximum(CAmount amount);
     void noteReentrantMaximumEdit();
     void initializePsbtFeeReader();
-    bool requestPsbtFeeProof();
-    void applyPsbtFeeProof(quint64 request_id, psbtfee::Resolution result, bool publish = true);
     backup::Services m_backup_services;
     WalletBackupModel* m_backups{nullptr};
     BackupFileOperation* startBackup(const QString& path, QString& why, WalletBackupInterface::Kind kind, std::function<void(backup::Snapshot)> outcome);
@@ -630,8 +625,6 @@ private:
     QPointer<FileExportOperation> m_file_export_operation;
     psbtfee::Services m_psbt_fee_services;
     bool m_custom_psbt_lookup{false};
-    quint64 m_psbt_fee_request_id{0};
-    bool m_psbt_fee_pending{false};
     quint64 m_approval_id{0};
     ApprovalState m_approval_state{ApprovalState::ApprovalInitial};
     QString m_approval_error;

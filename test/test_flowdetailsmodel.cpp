@@ -37,7 +37,6 @@ private Q_SLOTS:
         FlowDetailsModel model;
         QSignalSpy changed{&model, &FlowDetailsModel::snapshotChanged};
         model.publishSource(Flow(5, "original"), QVariantList{QVariantMap{{"label", "Alice"}, {"amountSat", 1000}}}, &original, 7);
-        QVERIFY(!model.pending());
         QVERIFY(model.error().isEmpty());
         QCOMPARE(model.context(), &original);
         QCOMPARE(model.revision(), quint64{7});
@@ -79,7 +78,6 @@ private Q_SLOTS:
         QCOMPARE(preview.value("paymentRequests").toList().size(), qsizetype{4});
 
         QVERIFY(model.requestEntryDetails("outputs", 0, &context));
-        QVERIFY(!model.entryDetailsBusy());
         QCOMPARE(Field(model.entryDocument(), "dataText"), text);
         QCOMPARE(Field(model.entryDocument(), "paymentRequests[19].requestId"), QStringLiteral("19"));
         for (int i = 0; i < model.entryDocument()->rowCount(); ++i) {
@@ -129,7 +127,6 @@ private Q_SLOTS:
         });
         model.publishSource(Flow(5, "obsolete"), {}, &original, 2);
         QVERIFY(replaced);
-        QVERIFY(!model.pending());
         QVERIFY(model.error().isEmpty());
         QCOMPARE(model.context(), &successor);
         QCOMPARE(model.revision(), quint64{3});

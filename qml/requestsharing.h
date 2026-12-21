@@ -30,7 +30,6 @@ public:
 
 namespace requestshare {
 enum class Kind { Uri, Qr };
-enum class Phase { Checking, Preparing, Authorizing, Delivering, Cancelling, Completed, Failed, OutcomeUnknown, Cancelled };
 using Error = SharingError::Code;
 enum class Delivery { Accepted, Failed, Unknown };
 

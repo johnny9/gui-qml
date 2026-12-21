@@ -31,7 +31,7 @@ class OpenWalletListModel final : public QAbstractListModel
 {
     Q_OBJECT
 public:
-    OpenWalletListModel(const WalletManager& manager, QObject* parent, guithread::Post post);
+    OpenWalletListModel(const WalletManager& manager, QObject* parent);
     ~OpenWalletListModel() override;
     int rowCount(const QModelIndex& parent = {}) const override;
     QModelIndex index(int row, int column = 0, const QModelIndex& parent = {}) const override;
@@ -46,7 +46,6 @@ public:
 private:
     struct State;
     std::shared_ptr<State> m_state;
-    guithread::Post m_post;
     bool removeWalletRow(WalletModel* wallet);
     void recheck();
 };

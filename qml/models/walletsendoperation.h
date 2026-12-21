@@ -72,7 +72,6 @@ public:
     bool currentTransactionCanSend() const override;
     bool currentTransactionCanSignOnly() const override;
     bool currentTransactionNeedsRevalidation() const override;
-    bool transactionFeePending() const override;
     bool currentTransactionCanBroadcast() const override;
     QString currentTransactionReviewMessage() const override;
     bool available() const override;

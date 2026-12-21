@@ -133,7 +133,7 @@ public:
     execution::SubmitResult inspect(int64_t id, uint64_t view, std::function<void(Inspection)> done);
     uint64_t revision() const { return m_revision.load(); }
     bool displayCurrent() const {
-        return !m_closed.load() && !m_mutating.load() && !m_uncertain.load() && m_payments_ready.load() && m_ready() && !m_status_pending.load() && m_snapshot_ready.load() &&
+        return !m_closed.load() && !m_mutating.load() && !m_uncertain.load() && m_payments_ready.load() && m_ready() && m_snapshot_ready.load() &&
             m_published_revision.load() == m_revision.load() && m_checked_revision.load() == m_opening->transactionRevision();
     }
 private:
@@ -194,7 +194,7 @@ private:
     // Domain-only source of truth below.
     bool m_active{false}, m_loaded{false};
     std::atomic<uint64_t> m_revision{0}, m_published_revision{0};
-    std::atomic_bool m_snapshot_ready{false}, m_mutating{false}, m_payments_ready{false}, m_status_pending{false}, m_uncertain{false};
+    std::atomic_bool m_snapshot_ready{false}, m_mutating{false}, m_payments_ready{false}, m_uncertain{false};
     std::shared_ptr<const walletopening::Session::Action> m_active_action;
     std::optional<uint64_t> m_preparation_failed_revision;
     int64_t m_highest_id{0};

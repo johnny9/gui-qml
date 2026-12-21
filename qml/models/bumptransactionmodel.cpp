@@ -130,11 +130,12 @@ quint64 BumpTransactionModel::requestPrepareFeeBump(const QString& txid, unsigne
         return attempt;
     }
 
-    auto review = std::make_shared<walletbump::Prepared>();
+    const QPointer<BumpTransactionModel> observer{this};
+    m_state = Preparing;
     const bool submitted = m_task->tryRun(
-        [opening = m_opening, txid, target_blocks, review = std::move(review)]() mutable -> walletbump::Preparation {
+        [opening = m_opening, txid, target_blocks]() -> walletbump::Preparation {
             return opening->withWallet([&](interfaces::Wallet& wallet) {
-                return walletbump::Prepare(wallet, txid, target_blocks, std::move(review));
+                return walletbump::Prepare(wallet, txid, target_blocks);
             });
         },
         [this, attempt, revision](walletbump::Preparation value) {
@@ -143,14 +144,17 @@ quint64 BumpTransactionModel::requestPrepareFeeBump(const QString& txid, unsigne
         [this, attempt, revision](std::exception_ptr error) {
             publishPreparation(attempt, revision, std::nullopt, std::move(error));
         });
+    if (!observer) return 0;
     if (!submitted) {
         m_error = tr("The fee increase could not be prepared. Try again.");
         m_state = Failed;
         publish();
         return attempt;
     }
-    m_state = Preparing;
-    return publish() ? attempt : 0;
+    if (m_attempt_id == attempt && m_state == Preparing) {
+        return publish() ? attempt : 0;
+    }
+    return attempt;
 }
 
 void BumpTransactionModel::publishPreparation(quint64 attempt, quint64 revision,
@@ -200,12 +204,19 @@ quint64 BumpTransactionModel::confirm(std::optional<SecureString> passphrase, se
         return 0;
     }
 
+    const auto previous_commit = m_commit_id;
     const auto attempt = m_attempt_id;
     const auto commit = m_commit_id + 1;
     const auto revision = m_view_revision;
     auto secret = std::make_shared<std::optional<SecureString>>(std::move(passphrase));
     const auto review = m_review;
     const auto bump_services = m_bump_services;
+    const QPointer<BumpTransactionModel> observer{this};
+    m_commit_id = commit;
+    m_needs_unlock = false;
+    m_error.clear();
+    m_unlock_error.clear();
+    m_state = Committing;
 
     const bool started = m_task->tryRun(
         [opening = m_opening, review_copy = review, secret = std::move(secret),
@@ -220,19 +231,18 @@ quint64 BumpTransactionModel::confirm(std::optional<SecureString> passphrase, se
         [this, attempt, commit, revision](std::exception_ptr error) {
             publishCommit(attempt, commit, revision, std::nullopt, std::move(error));
         });
+    if (!observer) return 0;
     if (!started) {
+        m_commit_id = previous_commit;
         m_error = tr("The fee increase could not be sent. Try again.");
         m_state = Failed;
         m_review.reset();
         publish();
         return 0;
     }
-    m_commit_id = commit;
-    m_needs_unlock = false;
-    m_error.clear();
-    m_unlock_error.clear();
-    m_state = Committing;
-    publish();
+    if (m_attempt_id == attempt && m_commit_id == commit && m_state == Committing) {
+        publish();
+    }
     return commit;
 }
 
@@ -350,9 +360,8 @@ BumpTransactionModel::WalletSubmissionState BumpTransactionModel::walletSubmissi
 
 void BumpTransactionModel::reset()
 {
-    if (m_closed) return;
+    if (m_closed || m_state == Committing || m_rechecking || m_state == Uncertain) return;
     ++m_view_revision;
-    if (m_state == Committing || m_rechecking || m_state == Uncertain) return;
     m_review.reset();
     clearDisplay();
     m_state = busy() ? Discarding : Idle;

@@ -38,7 +38,7 @@ class DesktopRequestModel final : public QObject
 #endif
 
 public:
-    enum class State { WaitingReady, Ready, Stopping, Stopped };
+    enum class State { WaitingReady, Ready, Stopped };
     Q_ENUM(State)
 
     explicit DesktopRequestModel(bool wallet_enabled, QObject* parent = nullptr);

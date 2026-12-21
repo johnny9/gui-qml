@@ -44,7 +44,6 @@ Source PrepareSource(const walletrequests::SharedRecord& record, uint64_t view);
 struct EditRequest {
     Editor::Attempt edit;
     Source source;
-    bool erase{false};
 };
 struct Write {
     walletrequests::Result actual;

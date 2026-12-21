@@ -20,9 +20,8 @@ struct OpenWalletListModel::State {
     std::set<WalletModel*> removals;
     std::map<WalletModel*, QPointer<WalletModel>> observers;
 };
-OpenWalletListModel::OpenWalletListModel(const WalletManager&, QObject* parent, guithread::Post post)
-    : QAbstractListModel(parent), m_state(std::make_shared<State>()),
-      m_post(guithread::ReliablePost(post ? std::move(post) : guithread::QueuedPost()))
+OpenWalletListModel::OpenWalletListModel(const WalletManager&, QObject* parent)
+    : QAbstractListModel(parent), m_state(std::make_shared<State>())
 {
 }
 std::shared_ptr<WalletNameList> OpenWalletListModel::walletNames() const
@@ -617,7 +616,7 @@ WalletManager::WalletManager(std::shared_ptr<Callbacks> host, Services services)
     m_cleanup->post = m_services.post;
     m_cleanup->values = std::make_shared<Cleanup::Values>();
     m_cleanup->watch(m_services.empty);
-    m_open_wallet_model = new OpenWalletListModel(*this, m_host->owner, m_services.post);
+    m_open_wallet_model = new OpenWalletListModel(*this, m_host->owner);
     m_name_list = m_open_wallet_model->walletNames();
 }
 

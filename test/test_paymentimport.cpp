@@ -256,11 +256,9 @@ private Q_SLOTS:
         const auto parsed = paymentimport::ReadSource({paymentimport::Input::Kind::Text,
             QString::fromLatin1(psbtwork::SerializeRaw(*Document()).toBase64())});
         QCOMPARE(parsed.kind, paymentimport::Kind::Psbt);
+        QVERIFY(parsed.psbt);
         QVERIFY(parsed.psbt->document);
-        const auto analyzed = paymentimport::AnalyzeSource(parsed);
-        QCOMPARE(analyzed.kind, paymentimport::Kind::Psbt);
-        QVERIFY(analyzed.psbt);
-        QCOMPARE(psbtwork::SerializeRaw(*analyzed.psbt->document), psbtwork::SerializeRaw(*Document()));
+        QCOMPARE(psbtwork::SerializeRaw(*parsed.psbt->document), psbtwork::SerializeRaw(*Document()));
     }
 
     void retryReadsFreshSourceWithoutCarryingOldApplyIntent()
@@ -379,8 +377,6 @@ private Q_SLOTS:
         f.drain();
         QCOMPARE(op->sourceKind(), PaymentImportOperation::SourceKind::PsbtSource);
         QVERIFY(op->canReview());
-        QVERIFY(op->canExport());
-        QVERIFY(!op->exportId().isEmpty());
 
         op->openReview();
         QCOMPARE(op->state(), PaymentImportOperation::State::CreatingReview);

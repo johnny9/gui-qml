@@ -32,18 +32,11 @@ void psbtdocument::Qualify(psbtwork::Snapshot& snapshot)
     } else snapshot.signature_state = !amounts_verified ? psbtwork::SignatureState::Unverified
         : snapshot.complete ? psbtwork::SignatureState::Verified : psbtwork::SignatureState::Incomplete;
     const bool authorized = amounts_verified && !snapshot.metadata_failed;
-    snapshot.can_sign = authorized && !snapshot.complete && snapshot.info.signer_available && snapshot.could_sign > 0;
     const auto node = psbtpolicy::Evaluate(snapshot.node_info);
     snapshot.node_state = node.state;
     snapshot.can_broadcast = authorized && snapshot.signature_state == psbtwork::SignatureState::Verified
         && node.state != psbtpolicy::State::Blocked;
-    if (!authorized) {
-        if (!amounts_verified && snapshot.error.isEmpty()) snapshot.error = Tr("The transaction fee is missing or invalid.");
-        snapshot.status = snapshot.error;
-    } else if (!snapshot.info.requested_status.isEmpty()) snapshot.status = snapshot.info.requested_status;
-    else if (snapshot.complete) snapshot.status = node.explanation;
-    else if (!snapshot.info.wallet_available) snapshot.status = Tr("No wallet is loaded. You can inspect, copy, or save this PSBT.");
-    else if (!snapshot.info.signer_available) snapshot.status = Tr("This wallet cannot sign transactions because private keys are disabled.");
-    else if (snapshot.could_sign) snapshot.status = Tr("This wallet can sign %n input(s).", nullptr, snapshot.could_sign);
-    else snapshot.status = Tr("This wallet does not have the right keys to sign this PSBT.");
+    if (!authorized && !amounts_verified && snapshot.error.isEmpty()) {
+        snapshot.error = Tr("The transaction fee is missing or invalid.");
+    }
 }

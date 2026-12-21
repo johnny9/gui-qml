@@ -20,7 +20,6 @@
 
 struct ActivityDetailModel::Input {
     std::shared_ptr<const activityreader::Snapshot> core, result;
-    std::shared_ptr<void> core_hold;
     std::shared_ptr<const activityview::Hold> previous;
     std::weak_ptr<const activityview::Snapshot> source_snapshot;
     std::shared_ptr<const walletrequests::Snapshot> requests;
@@ -242,7 +241,6 @@ std::shared_ptr<ActivityDetailModel::Input> ActivityDetailModel::captureInput()
     result->previous = m_source->m_published;
     result->source_snapshot = result->previous->snapshot;
     result->core = frame->core;
-    result->core_hold = result->previous->hold_guard;
     result->requests = frame->requests;
     result->txid = m_txid;
     result->unit = result->previous->snapshot->display_unit;
@@ -273,7 +271,6 @@ ActivityDetailModel::Snapshot ActivityDetailModel::prepare(const std::shared_ptr
     // The completed observer retains its selected record/document,
     // not an obsolete version of the complete shared history.
     input->core.reset();
-    input->core_hold.reset();
     input->previous.reset();
     input->requests.reset();
     return Snapshot{input->generation, input->result->transaction_revision,

@@ -49,8 +49,7 @@ struct Services {
     // the authoritative wallet commit check.
     psbtpolicy::Read policy_read;
 };
-Preparation Prepare(interfaces::Wallet& wallet, const QString& txid, unsigned int target,
-                    std::shared_ptr<Prepared> review);
+Preparation Prepare(interfaces::Wallet& wallet, const QString& txid, unsigned int target);
 Commit Execute(interfaces::Wallet& wallet, const Prepared& review, std::optional<SecureString> passphrase,
                secretinput::Captured captured = {}, const Services& services = {});
 Commit ObserveOutcome(interfaces::Wallet& wallet, const Commit& original);

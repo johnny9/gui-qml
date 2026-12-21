@@ -2897,6 +2897,29 @@ private Q_SLOTS:
         QVERIFY(!model->currentTransaction());
         QCOMPARE(wallet->calls.createTransaction.load(), constructions);
     }
+    void preparationReleasesSessionActionAfterCompletion()
+    {
+        FeeReadServices services;
+        services.read = [](const FeeReadInput&) { return FeeReadResult{}; };
+        auto [wallet, model] = MakeConfiguredWalletModel([](MockWallet& value) {
+            value.create_transaction_fn = [](const std::vector<wallet::CRecipient>&,
+                                             const wallet::CCoinControl&, bool,
+                                             int& change_pos, CAmount& fee) -> util::Result<CTransactionRef> {
+                change_pos = -1;
+                fee = 200;
+                return MakeTransactionRef(CMutableTransaction{});
+            };
+        }, nullptr, nullptr, std::move(services));
+        SetValidRecipient(*model);
+        QVERIFY(AwaitPreparation(*model));
+        QVERIFY(model->currentTransaction());
+        // After preparation publishes, m_preparation_task must not retain its
+        // Session::Action; stopping the session must complete without waiting
+        // for closeState() or another preparation.
+        std::atomic_bool stopped{false};
+        model->opening()->stop(false, [&] { stopped.store(true); });
+        QTRY_VERIFY(stopped.load());
+    }
     void unavailableManualSelectionBlocksPreparationUntilReconciled()
     {
         const COutPoint selected{Txid::FromUint256(uint256::ONE), 7};
@@ -3087,61 +3110,6 @@ private Q_SLOTS:
         }
         QVERIFY(model->opening()->identity() == opening);
         QCOMPARE(wallet->commit_calls, 0);
-        fixture.close(); QVERIFY(env.turnsIdle() && env.publicationsIdle());
-    }
-
-    void importViewSurvivesPriorReviewFeeRefinement()
-    {
-        ManualExecutor env;
-        auto prior = psbtfeefixture::Legacy(2, false);
-        auto replacement = psbtfeefixture::Legacy(2, false);
-        psbtfee::Outputs actual;
-        for (auto& input : prior.inputs) {
-            actual.emplace(input.GetOutPoint(), input.non_witness_utxo->vout[input.prev_out]);
-            input.witness_utxo = input.non_witness_utxo->vout[input.prev_out];
-            input.non_witness_utxo = nullptr;
-        }
-        for (const auto& input : replacement.inputs)
-            actual.emplace(input.GetOutPoint(), input.non_witness_utxo->vout[input.prev_out]);
-        bool lookup_enabled{false};
-        auto wallet = std::make_shared<FakePasswordWallet>();
-        wallet->fill_psbt_fn = [](const common::PSBTFillOptions&, size_t* count, PartiallySignedTransaction&, bool& complete) {
-            if (count) *count = 0;
-            complete = true;
-            return std::optional<common::PSBTError>{};
-        };
-        QTemporaryDir directory;
-        ManualPsbtModel fixture{env, wallet, [&](const COutPoint& point) -> std::optional<CTxOut> {
-            return lookup_enabled ? std::optional<CTxOut>{actual.at(point)} : std::nullopt;
-        }};
-        auto& model = fixture.model;
-        QVERIFY(directory.isValid());
-        QVERIFY(prior.GetUnsignedTx()->GetHash() != replacement.GetUnsignedTx()->GetHash());
-        QVERIFY(model->requestImportPsbtFromFile(WritePsbt(prior, directory, "prior-unproven.psbt")));
-        fixture.settle();
-        QVERIFY(model->currentTransaction()); QVERIFY(!model->currentTransaction()->feeKnown());
-        const QPointer<TransactionReviewModel> old_review{model->currentTransaction()};
-        lookup_enabled = true;
-        model->setNode(nullptr); // Refine the previous immutable review before the new import publishes.
-        env.drain();
-        const auto request_id = model->requestImportPsbtFromFile(WritePsbt(replacement, directory, "new-interest.psbt"));
-        QVERIFY(request_id);
-        env.drain();
-        auto import_receipt = env.takePublicationBack(); QVERIFY(import_receipt);
-        QVERIFY(model->psbtActionBusy()); QCOMPARE(model->currentTransaction(), old_review.data());
-        env.publishAll();
-        QVERIFY(model->currentTransaction()); QVERIFY(model->currentTransaction() != old_review.data());
-        QVERIFY(model->currentTransaction()->feeKnown()); QVERIFY(model->psbtActionBusy());
-        QVERIFY(model->currentTransaction()->psbt());
-        QCOMPARE(model->currentTransaction()->psbt()->GetUnsignedTx()->GetHash(), prior.GetUnsignedTx()->GetHash());
-        import_receipt();
-        QCOMPARE(model->psbtActionId(), request_id);
-        QCOMPARE(model->psbtActionState(), WalletModel::PsbtActionState::PsbtImported);
-        QVERIFY(model->currentTransaction());
-        auto expected_successor = replacement;
-        CMutableTransaction finalized_successor;
-        QVERIFY(FinalizeAndExtractPSBT(expected_successor, finalized_successor));
-        QCOMPARE(model->currentTransaction()->getWtx()->GetWitnessHash(), MakeTransactionRef(finalized_successor)->GetWitnessHash());
         fixture.close(); QVERIFY(env.turnsIdle() && env.publicationsIdle());
     }
 
@@ -3673,79 +3641,6 @@ private Q_SLOTS:
         fixture.close(); QVERIFY(env.turnsIdle() && env.publicationsIdle());
     }
 
-    void saveReceiptSurvivesOriginalFeeRefinement()
-    {
-        struct FilePublications {
-            std::mutex mutex;
-            std::deque<std::function<void()>> queued;
-            std::atomic_bool hold{false};
-            bool publish() {
-                std::function<void()> turn;
-                { std::lock_guard lock{mutex}; if (queued.empty()) return false; turn=std::move(queued.front());queued.pop_front(); }
-                turn();return true;
-            }
-            size_t count() { std::lock_guard lock{mutex};return queued.size(); }
-        };
-        const auto files=std::make_shared<FilePublications>();
-        ManualExecutor env;
-        auto document = psbtfeefixture::Legacy(2, false);
-        const auto actual = std::make_shared<psbtfee::Outputs>();
-        for (auto& input : document.inputs) {
-            actual->emplace(input.GetOutPoint(), input.non_witness_utxo->vout[input.prev_out]);
-            input.witness_utxo = input.non_witness_utxo->vout[input.prev_out]; input.non_witness_utxo = nullptr;
-        }
-        const auto lookup = std::make_shared<std::atomic_bool>(false);
-        auto wallet = std::make_shared<FakePasswordWallet>();
-        wallet->fill_psbt_fn = [](const common::PSBTFillOptions&, size_t* count, PartiallySignedTransaction&, bool& complete) {
-            if (count) *count = 0;
-            complete = true; return std::optional<common::PSBTError>{};
-        };
-        QTemporaryDir directory;
-        ManualPsbtModel fixture{env, wallet, [actual, lookup](const COutPoint& point) -> std::optional<CTxOut> {
-            return lookup->load() ? std::optional{actual->at(point)} : std::nullopt;
-        }, nullptr, [&env, files](auto callback) {
-            if(files->hold.load()){std::lock_guard lock{files->mutex};files->queued.push_back(std::move(callback));}
-            else env.post()(std::move(callback));
-        }};
-        auto& model = fixture.model;
-        const auto cleanup = qScopeGuard([&] {
-            files->hold=false;while(files->publish()){}
-            fixture.close();
-        });
-        QVERIFY(directory.isValid());
-        const auto raw = psbtwork::SerializeRaw(document);
-        QVERIFY(model->requestImportPsbtFromFile(WritePsbt(document, directory, "refine-source.psbt"))); fixture.settle();
-        QVERIFY(model->currentTransaction()); QVERIFY(!model->currentTransaction()->feeKnown());
-        const QPointer<TransactionReviewModel> original_review{model->currentTransaction()};
-        const auto path = directory.filePath("refine-export.psbt");
-        files->hold=true;
-        const auto request_id = model->requestSaveCurrentTransactionAsPsbt(path); QVERIFY(request_id);
-        env.drain();
-        QVERIFY(QFileInfo::exists(path));
-        files->hold=false;
-        QCOMPARE(model->psbtSavedPath(), path); QVERIFY(model->psbtActionBusy());
-        // The shared export owner publishes Checking, Ready, Writing and
-        // Succeeded from its Native transition, rather than a fee-read outcome.
-        QCOMPARE(files->count(),size_t{4});
-        lookup->store(true); model->setNode(nullptr);
-        fixture.settle();
-        QVERIFY(model->currentTransaction()); QVERIFY(model->currentTransaction() != original_review.data());
-        QVERIFY(model->currentTransaction()->feeKnown()); QVERIFY(model->psbtActionBusy());
-        const QPointer<TransactionReviewModel> refined_review{model->currentTransaction()};
-        QSignalSpy current{model.get(), &WalletModel::currentTransactionChanged};
-        QSignalSpy action{model.get(), &WalletModel::psbtActionChanged};
-        for(int phase=0;phase<3;++phase){QVERIFY(files->publish());QVERIFY(model->psbtActionBusy());}
-        QCOMPARE(action.count(),3);action.clear();
-        QVERIFY(files->publish());QCOMPARE(files->count(),size_t{0});
-        QCOMPARE(model->psbtActionId(), request_id); QCOMPARE(model->psbtActionState(), WalletModel::PsbtActionState::PsbtSaved);
-        QCOMPARE(model->psbtSavedPath(), path); QCOMPARE(current.count(), 0); QCOMPARE(action.count(), 1);
-        QCOMPARE(model->currentTransaction(),refined_review.data());
-        QVERIFY(model->currentTransaction()->feeKnown());
-        QFile saved{path}; QVERIFY(saved.open(QIODevice::ReadOnly)); QCOMPARE(saved.readAll(), raw);
-        QCOMPARE(wallet->commit_calls, 0);
-        fixture.close(); QVERIFY(env.turnsIdle() && env.publicationsIdle());
-    }
-
     void authenticatedImportedFeeKeepsOwnedOutputsVisible()
     {
         ManualExecutor environment;
@@ -3843,75 +3738,6 @@ private Q_SLOTS:
         fixture.close(); QVERIFY(environment.turnsIdle() && environment.publicationsIdle());
     }
 
-    void authenticatedFeePublishesOneFrozenProjection_data()
-    {
-        QTest::addColumn<int>("action");
-        QTest::newRow("frozen-value") << 0; QTest::newRow("close") << 1;
-        QTest::newRow("replace") << 2; QTest::newRow("destroy") << 3;
-    }
-    void authenticatedFeePublishesOneFrozenProjection()
-    {
-        QFETCH(int, action);
-        ManualExecutor environment;
-        auto document = psbtfeefixture::Legacy(2, false);
-        psbtfee::Outputs actual;
-        for (auto& input : document.inputs) {
-            actual.emplace(input.GetOutPoint(), input.non_witness_utxo->vout[input.prev_out]);
-            input.witness_utxo = input.non_witness_utxo->vout[input.prev_out]; input.non_witness_utxo = nullptr;
-        }
-        auto wallet = std::make_shared<FakePasswordWallet>();
-        wallet->fill_psbt_fn = [](const common::PSBTFillOptions&, size_t* count, PartiallySignedTransaction&, bool& complete) {
-            if (count) *count = 0;
-            complete = true; return std::optional<common::PSBTError>{};
-        };
-        bool enabled{false};
-        ManualPsbtModel fixture{environment, wallet, [&](const COutPoint& outpoint) -> std::optional<CTxOut> { return enabled ? std::optional<CTxOut>{actual.at(outpoint)} : std::nullopt; }};
-        auto& model = fixture.model;
-        QTemporaryDir directory; QVERIFY(directory.isValid());
-        QVERIFY(model->requestImportPsbtFromFile(WritePsbt(document, directory, "pending.psbt"))); fixture.settle();
-        QCOMPARE(model->psbtImportResult(), WalletModel::PsbtImportResult::WalletCannotSign);
-        auto* previous = model->currentTransaction(); QVERIFY(previous); QVERIFY(!previous->feeKnown());
-        previous->setReviewFeeDetails(12, "5");
-        const auto frozen = previous->reviewedRecipients(); const auto labels = previous->recipientLabels();
-        QSignalSpy old_fee_notifications{previous, &TransactionReviewModel::feeChanged};
-        model->sendRecipientList()->currentRecipient()->setLabel("edited draft");
-        model->sendRecipientList()->currentRecipient()->amount()->setSatoshi(1'200'000);
-        const auto replacement = psbtfeefixture::Legacy(0, false);
-        const auto other = WritePsbt(replacement, directory, "replacement.psbt");
-        enabled = true; model->setNode(nullptr); QVERIFY(model->transactionFeePending());
-        bool notified{false}; quint64 replacement_ticket{0};
-        connect(model.get(), &WalletModel::currentTransactionChanged, this, [&] {
-            if (notified || (model && model->transactionFeePending())) return;
-            notified = true;
-            if (action == 1) model->discardCurrentTransaction();
-            if (action == 2) replacement_ticket = model->requestImportPsbtFromFile(other);
-            if (action == 3) model.reset();
-        });
-        environment.drain(); QVERIFY(model->transactionFeePending());
-        fixture.settle();
-        QVERIFY(notified); QCOMPARE(old_fee_notifications.count(), 0);
-        if (action == 3) QVERIFY(!model);
-        else if (action == 1) { QVERIFY(!model->currentTransaction()); QVERIFY(!model->currentTransactionCanBroadcast()); }
-        else if (action == 2) {
-            QVERIFY(replacement_ticket); auto expected = replacement; CMutableTransaction finalized;
-            QVERIFY(FinalizeAndExtractPSBT(expected, finalized));
-            QCOMPARE(model->currentTransaction()->getWtx()->GetWitnessHash(), MakeTransactionRef(finalized)->GetWitnessHash());
-        }
-        else {
-            auto* current = model->currentTransaction(); QVERIFY(current != previous);
-            QCOMPARE(current->reviewedRecipients(), frozen); QCOMPARE(current->recipientLabels(), labels);
-            auto expected = document; CMutableTransaction finalized;
-            QVERIFY(FinalizeAndExtractPSBT(expected, finalized));
-            QCOMPARE(current->getWtx()->GetWitnessHash(), MakeTransactionRef(finalized)->GetWitnessHash());
-            QCOMPARE(current->getTransactionFee(), psbtfeefixture::ACTUAL_FEE);
-            QCOMPARE(current->amountAmount()->satoshi(), qint64{1'500'000});
-            QCOMPARE(current->totalAmount()->satoshi(), qint64{2'000'000});
-            QCOMPARE(current->reviewTargetBlocks(), 12); QCOMPARE(current->reviewFeeRate(), QString("5"));
-            QVERIFY(current->feeKnown()); QVERIFY(!model->transactionFeePending());
-        }
-        fixture.close(); QVERIFY(environment.turnsIdle() && environment.publicationsIdle());
-    }
-
     void unavailableNodeCannotAuthorizeWitnessMetadata()
     {
         auto [wallet, model] = MakePasswordWalletModel();
@@ -3922,7 +3748,6 @@ private Q_SLOTS:
         };
         QTemporaryDir directory; QVERIFY(directory.isValid());
         QCOMPARE(AwaitPsbtImport(*model, WritePsbt(psbtfeefixture::Legacy(2, true), directory, "offline.psbt")), WalletModel::PsbtImportResult::WalletCannotSign);
-        QVERIFY(!model->transactionFeePending());
         QVERIFY(!model->currentTransaction()->feeKnown());
         QVERIFY(!model->currentTransactionCanSend()); QVERIFY(!model->currentTransactionCanBroadcast());
         QVERIFY(!AwaitCommittedSend(*model));

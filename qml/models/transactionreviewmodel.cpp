@@ -44,51 +44,6 @@ TransactionReviewModel::TransactionReviewModel(std::shared_ptr<const walletrevie
     m_total_amount->setSatoshi(m_amount + m_fee);
 }
 
-TransactionReviewModel::TransactionReviewModel(const TransactionReviewModel& reviewed, CAmount authenticated_fee, QObject* parent)
-    : QObject(parent),
-      m_review_lifetime(reviewed.m_review_lifetime),
-      m_txid(reviewed.m_txid),
-      m_recipient_labels(reviewed.m_recipient_labels),
-      m_reviewed_recipients(reviewed.m_reviewed_recipients),
-      m_reviewed_formatted(reviewed.m_reviewed_formatted),
-      m_reviewed_addresses(reviewed.m_reviewed_addresses),
-      m_opening(reviewed.m_opening),
-      m_review_target_blocks(reviewed.m_review_target_blocks),
-      m_review_fee_rate(reviewed.m_review_fee_rate),
-      m_review_fee_source(reviewed.m_review_fee_source),
-      m_amount(reviewed.m_amount),
-      m_fee(authenticated_fee),
-      m_fee_known(true),
-      m_amount_amount(new BitcoinAmount(this)),
-      m_fee_amount(new BitcoinAmount(this)),
-      m_total_amount(new BitcoinAmount(this)),
-      m_wtx(reviewed.m_wtx),
-      m_display_unit(reviewed.m_display_unit)
-{
-    m_assessed_psbt = reviewed.m_assessed_psbt;
-    m_source = reviewed.m_source;
-    m_psbt = reviewed.m_psbt;
-    m_fee_proof = reviewed.m_fee_proof;
-    m_sweeps_wallet = reviewed.m_sweeps_wallet;
-    m_can_send = reviewed.m_can_send;
-    m_can_sign = reviewed.m_can_sign;
-    m_can_broadcast = reviewed.m_can_broadcast;
-    m_requires_recheck = reviewed.m_requires_recheck;
-    m_key_can_sign = reviewed.m_key_can_sign;
-    m_key_can_send = reviewed.m_key_can_send;
-    m_can_commit_complete = reviewed.m_can_commit_complete;
-    m_review_message = reviewed.m_review_message;
-    m_node_policy_status = reviewed.m_node_policy_status;
-    m_node_policy_blocked = reviewed.m_node_policy_blocked;
-    const auto unit = reviewed.m_amount_amount->unit();
-    m_amount_amount->setUnit(unit);
-    m_amount_amount->setSatoshi(m_amount);
-    m_fee_amount->setUnit(unit);
-    m_fee_amount->setSatoshi(m_fee);
-    m_total_amount->setUnit(unit);
-    m_total_amount->setSatoshi(m_amount + m_fee);
-}
-
 void TransactionReviewModel::setNodePolicyStatus(QString status, bool blocked)
 {
     if (m_node_policy_status == status && m_node_policy_blocked == blocked) return;

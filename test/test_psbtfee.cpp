@@ -107,118 +107,21 @@ class PsbtFeeTests : public QObject
 {
     Q_OBJECT
 private Q_SLOTS:
-    void malformedRpcReplySettlesAsFailure_data()
+    void malformedRpcReplyThrowsInNodeLookup()
     {
-        QTest::addColumn<bool>("close_outcomes");
-        QTest::newRow("open") << false;
-        QTest::newRow("closed-after-admission") << true;
-    }
-    void malformedRpcReplySettlesAsFailure()
-    {
-        QFETCH(bool, close_outcomes);
         MockNode node;
         node.get_unspent_output_fn = [](const COutPoint&) { return std::optional<Coin>{}; };
         node.execute_rpc_fn = [](const std::string&, const UniValue&, const std::string&) { return UniValue{true}; };
-        const auto document = std::make_shared<const PartiallySignedTransaction>(Witness(CScript{} << OP_TRUE));
-        const auto seed = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(*document));
-        std::function<void()> publish;
-        ManualExecutor worker;
-        const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
-        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
-        bool published{false}, failed{false};
-        psbtfee::Services services{psbtfee::NodeLookup(&node),
-            [&publish](auto callback) { publish = std::move(callback); },
-            {}, core, utility};
-        QVERIFY(psbtfee::Request(services, document, seed, [&](std::optional<psbtfee::Resolution> value, std::exception_ptr error) {
-            published = true;
-            failed = bool(error);
-            QVERIFY(!value);
-        }));
-        if (close_outcomes) utility->close();
-        QVERIFY(worker.step(execution::WorkerKind::Pool));
-        QVERIFY(!published);
-        QVERIFY(publish);
-        std::exchange(publish, {})();
-        QVERIFY(published);
-        QVERIFY(failed);
-        worker.drain();
-        QVERIFY(worker.quiescent());
-    }
-
-    void walletFeeProofDrainsWithGuiPublicationHeld_data()
-    {
-        QTest::addColumn<bool>("close_before_read");
-        QTest::newRow("fee-computed") << false;
-        QTest::newRow("closed-before-core") << true;
-    }
-
-    void walletFeeProofDrainsWithGuiPublicationHeld()
-    {
-        QFETCH(bool, close_before_read);
-        using execution::WorkerKind;
-        std::function<void()> publish;
-        ManualExecutor worker;
-        const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Pool));
-        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Priority));
-        auto opening = std::make_shared<walletopening::Session>(
-            std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
-            std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
-            walletopening::Session::Queues{utility, [core, utility](auto done) {
-                core->close();
-                core->whenDrained([utility, done = std::move(done)] {
-                    utility->close();
-                    utility->whenDrained(done);
-                });
-            }, core, utility});
-        bool stopped{false};
-        const auto cleanup = qScopeGuard([&] {
-            opening->stop(false, [&] { stopped = true; });
-            worker.drain();
-            QVERIFY(stopped);
-        });
-
-        const auto document = std::make_shared<const PartiallySignedTransaction>(Witness(CScript{} << OP_TRUE));
-        const auto seed = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(*document));
-        QVERIFY(!seed->amount);
-        const auto outpoint = document->inputs.front().GetOutPoint();
-        std::vector<COutPoint> looked_up;
-        psbtfee::Services services{[&](const COutPoint& requested) -> std::optional<CTxOut> {
-            looked_up.push_back(requested);
-            return CTxOut{2000, CScript{} << OP_TRUE};
-        }, [&](auto callback) { publish = std::move(callback); }};
-        int delivered{0};
-        std::optional<psbtfee::Resolution> delivered_value;
-        std::exception_ptr delivered_error;
-        QVERIFY(psbtfee::Request(services, document, seed,
-            [&](std::optional<psbtfee::Resolution> value, std::exception_ptr error) {
-                ++delivered;
-                delivered_value = std::move(value);
-                delivered_error = std::move(error);
-            }, opening));
-        if (close_before_read) opening->close();
-        QVERIFY(looked_up.empty());
-        QVERIFY(!worker.step(WorkerKind::Priority));
-        QVERIFY(worker.step(WorkerKind::Pool));
-        QCOMPARE(looked_up, close_before_read ? std::vector<COutPoint>{} : std::vector<COutPoint>{outpoint});
-        // Session drains cleanly even while the GUI delivery callback is still queued.
-        opening->stop(false, [&] { stopped = true; });
-        worker.drain();
-        QVERIFY(stopped);
-        QCOMPARE(delivered, 0);
-        QVERIFY(publish);
-        std::exchange(publish, {})();
-        QCOMPARE(delivered, 1);
-        if (close_before_read) {
-            const auto failure = execution::NotStartedCause(delivered_error);
-            QVERIFY(failure);
-            QVERIFY(*failure == execution::NotStarted::Cause::Cancelled);
-        } else {
-            QVERIFY(delivered_value && delivered_value->proof);
-            QCOMPARE(delivered_value->proof->amount, std::optional<CAmount>{500});
+        const auto document = Witness(CScript{} << OP_TRUE);
+        const auto seed = psbtfee::Analyze(document);
+        const auto lookup = psbtfee::NodeLookup(&node);
+        bool threw{false};
+        try {
+            (void)psbtfee::Resolve(document, seed, lookup);
+        } catch (...) {
+            threw = true;
         }
-        delivered_value.reset();
-        worker.drain();
-        QVERIFY(worker.quiescent());
+        QVERIFY(threw);
     }
 
     void mempoolLookupUsesPublicNodeInterface_data()
@@ -528,34 +431,6 @@ private Q_SLOTS:
         unknown_admission.mempool_status = psbtpolicy::MempoolStatus::Unknown;
         QCOMPARE(psbtpolicy::Evaluate(unknown_admission).state, psbtpolicy::State::Blocked);
     }
-    void missingServicePortsRejectAdmission_data()
-    {
-        QTest::addColumn<QString>("missing");
-        for (const auto* port : {"lookup", "post", "core"})
-            QTest::newRow(port) << QString::fromLatin1(port);
-    }
-
-    void missingServicePortsRejectAdmission()
-    {
-        QFETCH(QString, missing);
-        ManualExecutor worker;
-        const auto document = std::make_shared<const PartiallySignedTransaction>(Amounts({2000}, {1500}));
-        const auto seed = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(*document));
-        bool published{false};
-        psbtfee::Services services;
-        services.lookup = [](const COutPoint&) { return std::optional<CTxOut>{}; };
-        services.post = [](auto callback) { callback(); };
-        services.core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
-        services.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
-        if (missing == "lookup") services.lookup = {};
-        if (missing == "post") services.post = {};
-        if (missing == "core") services.core.reset();
-
-        QVERIFY(!psbtfee::Request(services, document, seed, [&](auto, auto) { published = true; }));
-        QVERIFY(!published);
-        QVERIFY(worker.quiescent());
-    }
-
     void reviewedFeeMustBePresentAndExact()
     {
         auto psbt = Amounts({2000}, {1500});

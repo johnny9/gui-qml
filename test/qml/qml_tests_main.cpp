@@ -1509,17 +1509,14 @@ public:
     Q_INVOKABLE bool requestEntryDetails(const QString& side, int row, QObject* context) {
         if (context != m_context || row < 0) return false;
         const auto values = side == "recipients" ? m_full_recipients : m_flow.value(side).toList(); if (row >= values.size()) return false;
-        const auto& input = values[row]; const auto request_id = ++m_request_id, revision = m_revision; m_document_pending = true; Q_EMIT entryDetailsChanged();
-        QTimer::singleShot(0, this, [this, input, request_id, revision] {
-            if (request_id != m_request_id || revision != m_revision) return;
-            m_document.set(FlowEntryDocument(input)); m_document_pending = false; Q_EMIT entryDetailsChanged();
-        }); return true;
+        m_document.set(FlowEntryDocument(values[row])); m_document_pending = false; Q_EMIT entryDetailsChanged();
+        return true;
     }
 Q_SIGNALS:
     void snapshotChanged(); void entryDetailsChanged();
 private:
     QPointer<QObject> m_context;
-    quint64 m_revision{0}, m_request_id{0}; bool m_document_pending{false};
+    quint64 m_revision{0}; bool m_document_pending{false};
     QVariantMap m_flow; QVariantList m_full_recipients;
     MockFlowRows m_inputs{this}, m_outputs{this}, m_recipients{this}, m_document{this};
 };
@@ -2710,7 +2707,6 @@ public:
     bool currentTransactionCanSend() const override { return m_wallet && m_wallet->m_current_transaction_can_send; }
     bool currentTransactionCanSignOnly() const override { return m_wallet && m_wallet->m_current_transaction_can_sign_only; }
     bool currentTransactionNeedsRevalidation() const override { return m_wallet && m_wallet->m_current_transaction_needs_revalidation; }
-    bool transactionFeePending() const override { return m_wallet && m_wallet->m_transaction_fee_pending; }
     bool currentTransactionCanBroadcast() const override { return m_wallet && m_wallet->m_current_transaction_can_broadcast; }
     QString currentTransactionReviewMessage() const override { return m_wallet ? m_wallet->m_current_transaction_review_message : QString{}; }
     QString unverifiedSignerResult() const override { return m_wallet ? m_wallet->m_unverified_signer_token : QString{}; }
@@ -3043,7 +3039,6 @@ private:
     void applyNow()
     {
         m_can_apply = false;
-        m_state = State::Applying;
         auto fields = m_candidate;
         fields.insert(QStringLiteral("privateNote"), QString{});
         const QPointer<MockWalletQmlModel> wallet{m_wallet};

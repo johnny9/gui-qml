@@ -105,8 +105,6 @@ private:
     uint64_t m_attempt_id{0}, m_review_id{0};
     Request m_request;
     std::shared_ptr<const walletopening::Session::Action> m_action;
-    std::shared_ptr<CTransactionRef> m_native_result;
-    std::shared_ptr<PartiallySignedTransaction> m_native_document_result;
     std::optional<Result> m_result;
 };
 } // namespace walletsend
@@ -120,7 +118,6 @@ struct Request {
     std::optional<CAmount> approved_fee;
 };
 struct Result {
-    std::shared_ptr<const void> lifetime{};
     Error error{Error::None};
     std::optional<common::PSBTError> fill_error{};
     std::shared_ptr<const PartiallySignedTransaction> document{};
@@ -132,9 +129,6 @@ struct Result {
     bool partial{false};
 };
 Result Approve(interfaces::Wallet& wallet, const Request& request, std::shared_ptr<walletopening::Session> opening = {});
-// Production reserves this output before starting the device action, so
-// accepted work does not need new allocation start after shutdown closes.
-Result ApproveInto(interfaces::Wallet& wallet, const Request& request, std::shared_ptr<Result> output);
 } // namespace walletsigning
 
 #endif // BITCOIN_QML_WALLETSEND_H

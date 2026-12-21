@@ -24,9 +24,9 @@ bool CanParseSynchronously(const paymentimport::Input& input)
 } // namespace
 
 PaymentImportOperation::PaymentImportOperation(quint64 identity, std::shared_ptr<execution::WorkerQueue> reads,
-                                               guithread::Post post, backup::Services export_services, QObject* parent)
+                                               guithread::Post post, QObject* parent)
     : ImportOperation(parent), m_identity(identity), m_reads(std::move(reads)),
-      m_post(std::move(post)), m_export_services(std::move(export_services))
+      m_post(std::move(post))
 {
     if (m_reads) {
         m_read_task = std::make_unique<execution::AsyncTask>(m_reads, std::function<void()>{}, m_post);
@@ -57,12 +57,6 @@ bool PaymentImportOperation::canReview() const
 {
     if (m_closed || m_pending || m_state != State::Inspecting || sourceKind() != SourceKind::PsbtSource) return false;
     return m_wallet && m_wallet->available();
-}
-
-bool PaymentImportOperation::canExport() const
-{
-    return !m_closed && sourceKind() == SourceKind::PsbtSource &&
-        (m_state == State::Inspecting || m_state == State::ReviewOpened || m_state == State::Failed);
 }
 
 bool PaymentImportOperation::matchesExistingRequest() const
@@ -109,11 +103,7 @@ bool PaymentImportOperation::startRead(paymentimport::Input input)
     const auto captured = *m_input;
     const bool submitted = m_read_task && m_read_task->tryRun(
         [captured]() -> std::shared_ptr<paymentimport::Inspection> {
-            auto output = std::make_shared<paymentimport::Inspection>(paymentimport::ReadSource(captured));
-            if (output->kind == paymentimport::Kind::Psbt && output->error.isEmpty()) {
-                *output = paymentimport::AnalyzeSource(*output);
-            }
-            return output;
+            return std::make_shared<paymentimport::Inspection>(paymentimport::ReadSource(captured));
         },
         [this, source_id](std::shared_ptr<paymentimport::Inspection> result) {
             finishRead(source_id, std::move(result), /*failed=*/false);
@@ -133,7 +123,7 @@ bool PaymentImportOperation::startRead(paymentimport::Input input)
 void PaymentImportOperation::finishRead(quint64 source_id, std::shared_ptr<paymentimport::Inspection> result, bool failed)
 {
     if (m_closed || source_id != m_source_id) {
-        execution::DropOffGui(m_reads, std::move(result));
+        if (result && result->psbt) execution::DropOffGui(m_reads, std::move(result));
         return;
     }
     m_pending = false;
@@ -141,7 +131,7 @@ void PaymentImportOperation::finishRead(quint64 source_id, std::shared_ptr<payme
         m_error = (failed || !result || result->error.isEmpty())
             ? tr("The import source could not be inspected.") : result->error;
         m_state = State::Failed;
-        execution::DropOffGui(m_reads, std::move(result));
+        if (result && result->psbt) execution::DropOffGui(m_reads, std::move(result));
         Q_EMIT changed();
         return;
     }
@@ -330,8 +320,9 @@ void PaymentImportOperation::close()
     m_use_requested = false;
     m_prompt_id = 0;
     m_state = State::Closed;
-    if (m_export_services.utility && m_export) m_export->dispose();
-    execution::DropOffGui(m_reads, std::exchange(m_inspection, {}));
+    if (auto inspection = std::exchange(m_inspection, {}); inspection && inspection->psbt) {
+        execution::DropOffGui(m_reads, std::move(inspection));
+    }
 }
 
 void PaymentImportOperation::cancel()
@@ -339,25 +330,4 @@ void PaymentImportOperation::cancel()
     if (m_closed) return;
     close();
     Q_EMIT changed();
-}
-
-QString PaymentImportOperation::exportId() const
-{
-    return canExport() && m_inspection && m_inspection->psbt && m_inspection->psbt->document
-        ? QString::number(m_identity) + QLatin1Char(':') + QString::number(m_source_id) : QString{};
-}
-
-bool PaymentImportOperation::requestSaveOriginal(const QString& export_id, const QString& path)
-{
-    if (export_id.isEmpty() || export_id != exportId() || (m_export && m_export->busy())) return false;
-    const auto document = std::shared_ptr<const PartiallySignedTransaction>{m_inspection, m_inspection->psbt->document.get()};
-    const QPointer<PaymentImportOperation> self{this};
-    auto* next = new FileExportOperation(path, document, m_export_services);
-    if (!self || self->m_closed || export_id != self->exportId()) { next->deleteLater(); return false; }
-    next->setParent(this);
-    if (m_export) m_export->deleteLater();
-    m_export = next;
-    const auto accepted = next->start();
-    if (self && self->m_export == next) Q_EMIT self->exportChanged();
-    return accepted;
 }

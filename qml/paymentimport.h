@@ -34,7 +34,6 @@ struct Inspection {
 };
 
 Inspection ReadSource(const Input& input);
-Inspection AnalyzeSource(const Inspection& source, const psbtfee::Lookup& lookup = {});
 } // namespace paymentimport
 
 #endif // BITCOIN_QML_PAYMENTIMPORT_H

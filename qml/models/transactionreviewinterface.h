@@ -24,7 +24,6 @@ class TransactionReviewInterface : public WalletAvailabilityInterface
     Q_PROPERTY(bool currentTransactionCanSend READ currentTransactionCanSend NOTIFY currentReviewChanged)
     Q_PROPERTY(bool currentTransactionCanSignOnly READ currentTransactionCanSignOnly NOTIFY currentReviewChanged)
     Q_PROPERTY(bool currentTransactionNeedsRevalidation READ currentTransactionNeedsRevalidation NOTIFY reviewDetailsChanged)
-    Q_PROPERTY(bool transactionFeePending READ transactionFeePending NOTIFY currentReviewChanged)
     Q_PROPERTY(bool currentTransactionCanBroadcast READ currentTransactionCanBroadcast NOTIFY currentReviewChanged)
     Q_PROPERTY(QString currentTransactionReviewMessage READ currentTransactionReviewMessage NOTIFY currentReviewChanged)
 public:
@@ -36,7 +35,6 @@ public:
     virtual bool currentTransactionCanSend() const = 0;
     virtual bool currentTransactionCanSignOnly() const = 0;
     virtual bool currentTransactionNeedsRevalidation() const = 0;
-    virtual bool transactionFeePending() const = 0;
     virtual bool currentTransactionCanBroadcast() const = 0;
     virtual QString currentTransactionReviewMessage() const = 0;
     //! Starts sending, or only signing, the current review. Returns null when

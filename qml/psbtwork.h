@@ -10,8 +10,6 @@
 #include <qml/psbtworktypes.h>
 #include <qml/models/psbtfeeservices.h>
 #include <qml/walletreview.h>
-#include <qml/secretinput.h>
-#include <support/allocators/secure.h>
 #include <QByteArray>
 #include <QStringList>
 #include <QVariantMap>
@@ -30,13 +28,9 @@ struct BroadcastResult {
 // invoked only on Core; it never looks up a GUI model or selected wallet.
 using Broadcast = std::function<BroadcastResult(CTransactionRef)>;
 Broadcast NodeBroadcast(interfaces::Node* node);
-// Credential materialization is a Native effect. Keep its failure independent
-// of wallet unlock/signing and injectable without exhausting process memory.
-using Materialize = std::function<SecureString(const secretinput::Captured&)>;
 struct Context {
     psbtfee::Lookup lookup;
     Broadcast broadcast;
-    Materialize materialize{secretinput::Materialize};
     psbtpolicy::Read policy{};
 };
 struct Request {
@@ -47,9 +41,6 @@ struct Request {
     std::shared_ptr<const PartiallySignedTransaction> assessment;
     std::shared_ptr<const psbtfee::Analysis> proof;
     std::optional<CAmount> approved_fee;
-    QString path, status;
-    std::optional<SecureString> passphrase; // Native/test callers only.
-    secretinput::Captured captured_passphrase;
 };
 Result Execute(interfaces::Wallet* wallet, Request request, const Context& context);
 QString LocalFilePath(const QString& path);

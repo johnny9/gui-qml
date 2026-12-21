@@ -1147,7 +1147,19 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         }
         if (startup_canceled || quit_handler.isQuitRequested()) return EXIT_SUCCESS;
 
-        const auto listen = desktop_server.listen(profile.directory, profile.network,
+        desktoprequest::Server::PreparedEndpoint prepared_endpoint;
+        try {
+            prepared_endpoint = startup::Run(&startup_pool, [dir = profile.directory, net = profile.network] {
+                return desktoprequest::Server::PrepareEndpoint(dir, net);
+            });
+        } catch (const std::exception& e) {
+            prepared_endpoint = {desktoprequest::Server::ListenStatus::Error, QString::fromUtf8(e.what()), {}, {}};
+        } catch (...) {
+            prepared_endpoint = {desktoprequest::Server::ListenStatus::Error,
+                QStringLiteral("The payment-delivery endpoint could not be prepared."), {}, {}};
+        }
+        if (startup_canceled || quit_handler.isQuitRequested()) return EXIT_SUCCESS;
+        const auto listen = desktop_server.listen(std::move(prepared_endpoint),
             [&desktop_request_model](std::vector<desktoprequest::Input> inputs) {
                 return desktop_request_model.enqueue(std::move(inputs));
             });
@@ -1351,7 +1363,6 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             wallet_controller = std::make_unique<WalletController>(*node, std::move(wallet_preferences),
                 walletopening::FeePolicy{[chain = chain.get()] { return chain->relayMinFee().GetFeePerK(); }},
                 std::move(wallet_services));
-            bitcoin_uri_model.setExportGuard(wallet_controller->backupFileGuard());
             wallet_controller->setPsbtPolicyRead(
                 psbtpolicy::ReadNode(node.get(), chain.get(), /*enforce_raw_fee_cap=*/true),
                 psbtpolicy::ReadNode(node.get(), chain.get(), /*enforce_raw_fee_cap=*/false));

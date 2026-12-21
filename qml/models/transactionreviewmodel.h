@@ -43,8 +43,6 @@ public:
         std::shared_ptr<walletopening::Session> opening, QObject* parent = nullptr);
     TransactionReviewModel(const walletreview::Snapshot& snapshot,
         std::shared_ptr<walletopening::Session> opening, QObject* parent = nullptr);
-
-    TransactionReviewModel(const TransactionReviewModel& reviewed, CAmount authenticated_fee, QObject* parent);
     ~TransactionReviewModel() override;
 
     BitcoinAmount* amountAmount() const;

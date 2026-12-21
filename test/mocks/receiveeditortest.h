@@ -105,11 +105,9 @@ struct ReceiveEditorCallbacks {
                     write_result.actual.error = std::exchange(next_write, Error::None);
                     if (write_result.actual.error == Error::None || write_result.actual.error == Error::LabelPersistence || write_result.actual.error == Error::Uncertain ||
                         (write_result.actual.error == Error::Changed && label_conflict_after_write)) {
-                        write_result.actual.request_saved = save_request && !intent.erase;
-                        write_result.actual.erased = save_request && intent.erase;
-                        write_result.actual.label_saved = save_label && !intent.erase;
-                        if (write_result.actual.erased) records.erase(intent.source.id);
-                        else if (write_result.actual.request_saved) {
+                        write_result.actual.request_saved = save_request;
+                        write_result.actual.label_saved = save_label;
+                        if (write_result.actual.request_saved) {
                             auto saved = intent.source; saved.id = write_result.actual.id; ++saved.revision;
                             saved.exists = saved.current = saved.loaded = true;
                             saved.values = intent.edit.values; saved.values[requestedit::Mutation].intent = false;
@@ -217,7 +215,29 @@ struct ReceiveEditorCallbacks {
         };
         ports.files = std::move(files); return ports;
     }
-    WalletReceiveModel::Callbacks all() { return {editors(), reservations(), sharing()}; }
+    WalletReceiveModel::Erase eraseCallback()
+    {
+        return [this](int64_t id, uint64_t /*revision*/, uint64_t /*view*/, std::function<void(walletrequests::Result)> done) {
+            if (!accepting_edits || closed) return execution::SubmitResult{execution::Rejection::Closed};
+            const bool accepted = editor_work.core.post([this, id, done = std::move(done)] {
+                ++writes;
+                walletrequests::Result actual;
+                actual.id = id;
+                actual.error = std::exchange(next_write, Error::None);
+                if (actual.error == Error::None || actual.error == Error::Uncertain) {
+                    actual.erased = save_request;
+                    if (actual.erased) records.erase(id);
+                    advanceEpoch();
+                }
+                const bool started = editor_work.outcomes.post([done, actual = std::move(actual)] {
+                    done(actual);
+                });
+                Q_ASSERT(started);
+            });
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
+        };
+    }
+    WalletReceiveModel::Callbacks all() { return {editors(), reservations(), sharing(), {}, eraseCallback()}; }
     void publish() { for (size_t turns{0}; !gui.empty() && turns < 1000; ++turns) { auto turn = std::move(gui.front()); gui.pop_front(); turn(); } }
     void drainWorkers()
     {

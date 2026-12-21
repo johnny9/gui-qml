@@ -70,7 +70,6 @@ struct StartInput {
 };
 
 StartError ValidateStart(const StartInput& input);
-StartError ValidateReplacement(const CurrentState& current_state, const QString& original_txid);
 Phase ResolutionPhase(walletprepare::Error outcome);
 
 // Deterministic Prepare -> Review -> NeedsRevalidation state owned directly on
@@ -82,14 +81,12 @@ public:
     void draftChanged();
     void draftChanged(std::uint64_t revision);
     void reviewReplaced(ReviewId current_review);
-    Transition assess(const AttemptId& attempt_id, CurrentState current_state);
     Transition install(const AttemptId& attempt_id, CurrentState current_state,
                        std::shared_ptr<const walletreview::Snapshot> candidate,
                        ReviewId installed_review);
     Transition fail(const AttemptId& attempt_id, CurrentState current_state, Phase outcome);
     Transition reject(const AttemptId& attempt_id, Phase outcome);
     Transition discard(const AttemptId& attempt_id, Phase outcome);
-    Transition advance(const AttemptId& attempt_id, CurrentState current_state, Phase expected, Phase outcome);
     void close();
 
     Phase phase() const { return m_phase; }

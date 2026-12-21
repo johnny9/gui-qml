@@ -349,15 +349,14 @@ bool WalletController::submitWalletCommand(std::function<CommandResult(std::uniq
         completion_backend->reset();
         post([observer, id] { if (observer) observer->publishWalletCommand(id); });
     };
-    auto owner = std::make_shared<std::shared_ptr<Command>>(command);
     const auto backend = services.deleteOffGui<CommandBackend>([&] {
         auto value = std::make_unique<CommandBackend>(); value->lifetime = result_lifetime; return value;
     });
     *completion_backend = backend;
     if (!backend) result_lifetime->release(); // No Native handle/effect was acquired.
     if (!observer || observer->m_shutting_down || id != observer->m_command_id) return false;
-    m_command.reset(); m_command_owner.reset(); m_command_backend.reset();
-    if (!owner || !backend || !m_manager->commandOrigin()) {
+    m_command.reset(); m_command_backend.reset();
+    if (!backend || !m_manager->commandOrigin()) {
         m_open_state = WalletOpenState::OpenUnavailable;
         m_open_error = tr("The wallet operation could not be started. Try again after pending operations finish.");
         m_command_state = WalletOperationState::WalletOperationFailed;
@@ -365,7 +364,7 @@ bool WalletController::submitWalletCommand(std::function<CommandResult(std::uniq
         if (observer) Q_EMIT walletOperationChanged();
         return false;
     }
-    m_command = command; m_command_owner = std::move(owner); m_command_backend = backend;
+    m_command = command; m_command_backend = backend;
     m_command_done = std::move(done); m_command_failed = std::move(failed);
     m_command_state = WalletOperationState::WalletOperationPending;
     auto work = [effect = std::move(effect), backend, subscription = m_load_subscription] {
@@ -396,7 +395,7 @@ void WalletController::publishWalletCommand(quint64 id)
         m_deferred_command_update = id;
         return;
     }
-    const auto lifetime = m_command_owner;
+    const auto lifetime = m_command;
     const auto result = m_command->result(); if (!result) return;
     const bool failed_open = !result->error && result->value && result->value->recheck_open;
     if (failed_open && m_load_subscription && m_load_subscription->settlementThrough(result->value->notification_sequence) == walletlifecycle::LoadSubscription::Settlement::Pending) {
@@ -889,7 +888,7 @@ void WalletController::close()
     m_wallet_load_in_progress = false;
     m_command_state = WalletOperationState::WalletOperationClosed;
     m_manager->close();
-    m_command.reset(); m_command_owner.reset(); m_command_backend.reset();
+    m_command.reset(); m_command_backend.reset();
     m_deferred_command_update = 0;
     m_deferred_notification_update = false;
     m_names->close();
@@ -1221,7 +1220,6 @@ void WalletController::handleLifecycleUpdate(walletlifecycle::Update update)
     if (m_shutting_down) return;
     switch (update.kind) {
     case walletlifecycle::UpdateKind::Ready:
-    case walletlifecycle::UpdateKind::InitialLoad:
         finishInitialization();
         break;
     case walletlifecycle::UpdateKind::Changed:
@@ -1416,9 +1414,9 @@ void WalletController::setWalletLoadError(const QString& error)
 
 void WalletController::offerWalletLoadWarnings(const QString& wallet, const QString& warnings)
 {
-    if (warnings.isEmpty() || !m_command_owner || m_shutting_down) return;
+    if (warnings.isEmpty() || !m_command || m_shutting_down) return;
     const QPointer<WalletController> guard{this};
-    auto* notice = WalletLifecycleOperation::OpenNotice(m_creations->operationServices(), m_command_id, wallet, warnings, m_command_owner, m_result_wallet);
+    auto* notice = WalletLifecycleOperation::OpenNotice(m_creations->operationServices(), m_command_id, wallet, warnings, m_command, m_result_wallet);
     if (!guard) { notice->deleteLater(); return; }
     const QPointer<WalletLifecycleOperation> notice_ref{notice};
     m_manager->registerForm(notice, [notice_ref] { if (notice_ref) notice_ref->close(); });

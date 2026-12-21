@@ -85,8 +85,7 @@ void Observe(interfaces::Wallet& wallet, Commit& result, bool exact_witness = fa
 }
 } // namespace
 
-Preparation Prepare(interfaces::Wallet& wallet, const QString& txid, unsigned int target,
-                    std::shared_ptr<Prepared> review)
+Preparation Prepare(interfaces::Wallet& wallet, const QString& txid, unsigned int target)
 {
     Preparation result;
     try {
@@ -95,7 +94,7 @@ Preparation Prepare(interfaces::Wallet& wallet, const QString& txid, unsigned in
         if (target < 1 || target > 1008) { result.error = Error::Invalid; return result; }
         const auto original = Txid::FromUint256(*parsed);
         if (!wallet.transactionCanBeBumped(original)) { result.error = Error::Ineligible; return result; }
-        if (!review) { result.error = Error::Uncertain; return result; }
+        auto review = std::make_shared<Prepared>();
         review->original = original;
         review->target_blocks = target;
         const auto original_transaction = wallet.getTx(original);

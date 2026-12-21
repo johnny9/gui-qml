@@ -4,7 +4,6 @@
 
 #include <qml/walletsend.h>
 #include <qml/executor.h>
-#include <qml/offguideleter.h>
 #include <qml/models/signertransaction.h>
 #include <qml/psbtsignatures.h>
 
@@ -213,8 +212,7 @@ Result Execute(interfaces::Wallet& wallet, Request request)
     catch (...) { restoreWalletLock(); result.error = Error::Uncertain; }
     return result;
 }
-Result ExecuteSignOnly(interfaces::Wallet& wallet, Request request,
-                       const std::shared_ptr<PartiallySignedTransaction>& document_owner)
+Result ExecuteSignOnly(interfaces::Wallet& wallet, Request request)
 {
     Result result;
     result.candidate = request.reviewed;
@@ -229,7 +227,7 @@ Result ExecuteSignOnly(interfaces::Wallet& wallet, Request request,
     };
     const auto restore_lock_on_exit = qScopeGuard([&] { restoreWalletLock(); });
     try {
-        if (!request.reviewed || !document_owner || HasDuplicateInputs(*request.reviewed)) {
+        if (!request.reviewed || HasDuplicateInputs(*request.reviewed)) {
             result.error = request.reviewed ? Error::InvalidStructure : Error::Rejected;
             return result;
         }
@@ -297,8 +295,7 @@ Result ExecuteSignOnly(interfaces::Wallet& wallet, Request request,
             : psbtsignatures::VerifyContributions(approved, verification);
         if (result.signature_status != psbtsignatures::Status::Valid) {
             if (result.signature_status == psbtsignatures::Status::Unknown) {
-                *document_owner = std::move(document);
-                result.quarantined_document = std::shared_ptr<const PartiallySignedTransaction>{document_owner, document_owner.get()};
+                result.quarantined_document = std::make_shared<const PartiallySignedTransaction>(std::move(document));
             }
             restoreWalletLock();
             result.error = result.relock_failed || signer_threw ? Error::Uncertain
@@ -313,8 +310,7 @@ Result ExecuteSignOnly(interfaces::Wallet& wallet, Request request,
             if (!FinalizeAndExtractPSBT(analyzed, extracted)) { restoreWalletLock(); result.error = Error::Incomplete; return result; }
             result.signed_transaction = MakeTransactionRef(std::move(extracted));
         }
-        *document_owner = std::move(document);
-        result.document = std::shared_ptr<const PartiallySignedTransaction>{document_owner, document_owner.get()};
+        result.document = std::make_shared<const PartiallySignedTransaction>(std::move(document));
         result.partial = !complete;
         result.signed_inputs = signed_inputs;
         restoreWalletLock();
@@ -343,19 +339,12 @@ execution::SubmitResult SendTask::start(Request request, std::shared_ptr<const w
     if (action && action->identity() != m_opening->identity()) return {execution::Rejection::Invalid};
     if (!action) action = m_opening->startAction();
     if (!action) { complete(FailureResult(Error::Rejected)); return {execution::Rejection::Closed}; }
-    auto native_result = std::make_shared<CTransactionRef>();
-    std::shared_ptr<PartiallySignedTransaction> native_document_result;
-    if (request.action == Action::SignOnly) {
-        native_document_result = std::make_shared<PartiallySignedTransaction>(CMutableTransaction{}, 2);
-    }
     {
         std::lock_guard lock{m_mutex};
         m_request = std::move(request);
         m_attempt_id = m_request.attempt_id;
         m_review_id = m_request.review_id;
         m_action = std::move(action);
-        m_native_result = std::move(native_result);
-        m_native_document_result = std::move(native_document_result);
     }
     const auto self = shared_from_this();
     return plan([self] { self->beginOnDomain(); });
@@ -400,8 +389,6 @@ void SendTask::dispatchNative(secretinput::Captured passphrase)
 {
     Request request;
     std::shared_ptr<const walletopening::Session::Action> action;
-    std::shared_ptr<CTransactionRef> native_result;
-    std::shared_ptr<PartiallySignedTransaction> native_document_result;
     {
         std::lock_guard lock{m_mutex};
         if ((m_stage != Stage::Submitting && m_stage != Stage::SigningOnly) || m_result) return;
@@ -424,23 +411,13 @@ void SendTask::dispatchNative(secretinput::Captured passphrase)
         request.full_wallet_consent = m_request.full_wallet_consent;
         request.notes = m_request.notes;
         action = m_action;
-        native_result = m_native_result;
-        native_document_result = m_native_document_result;
     }
     const auto self = shared_from_this();
     const auto started = m_opening->perform(action,
-        [request = std::move(request), native_result, native_document_result](interfaces::Wallet& wallet) mutable {
-            auto result = request.action == Action::SignOnly
-                ? ExecuteSignOnly(wallet, std::move(request), native_document_result)
+        [request = std::move(request)](interfaces::Wallet& wallet) mutable {
+            return request.action == Action::SignOnly
+                ? ExecuteSignOnly(wallet, std::move(request))
                 : Execute(wallet, std::move(request));
-            if (result.committed) {
-                *native_result = result.committed;
-                result.committed = CTransactionRef{native_result, native_result->get()};
-            } else if (result.signed_transaction) {
-                *native_result = result.signed_transaction;
-                result.signed_transaction = CTransactionRef{native_result, native_result->get()};
-            }
-            return result;
         }, [self](Result result) { self->nativeCompleted(std::move(result)); },
         [self](std::exception_ptr error) {
             try { std::rethrow_exception(error); }
@@ -599,7 +576,6 @@ void SendTask::complete(Result result)
 {
     Request discarded;
     std::shared_ptr<const walletopening::Session::Action> closed_action;
-    std::shared_ptr<CTransactionRef> closed_native_result;
     {
         std::lock_guard lock{m_mutex};
         if (m_result) return;
@@ -616,7 +592,6 @@ void SendTask::complete(Result result)
         m_result = std::move(result);
         discarded = std::move(m_request);
         closed_action = std::move(m_action);
-        closed_native_result = std::move(m_native_result);
     }
     try { m_notify(Notice::Finished); }
     catch (...) { updateFailed(); }
@@ -729,19 +704,7 @@ static Result ExecuteApproval(interfaces::Wallet& wallet, const Request& request
 }
 Result Approve(interfaces::Wallet& wallet, const Request& request, std::shared_ptr<walletopening::Session> opening)
 {
-    if (!opening) return ExecuteApproval(wallet, request);
-    if (!opening->available()) return Result{.error = Error::Failed};
-    return ApproveInto(wallet, request, std::make_shared<Result>());
-}
-Result ApproveInto(interfaces::Wallet& wallet, const Request& request, std::shared_ptr<Result> owner)
-{
-    if (!owner) return Result{.error = Error::Failed};
-    *owner = ExecuteApproval(wallet, request);
-    Result result = *owner;
-    result.lifetime = owner;
-    if (result.document) result.document = std::shared_ptr<const PartiallySignedTransaction>{owner, result.document.get()};
-    if (result.quarantined_document) result.quarantined_document = std::shared_ptr<const PartiallySignedTransaction>{owner, result.quarantined_document.get()};
-    if (result.signed_transaction) result.signed_transaction = CTransactionRef{owner, result.signed_transaction.get()};
-    return result;
+    if (opening && !opening->available()) return Result{.error = Error::Failed};
+    return ExecuteApproval(wallet, request);
 }
 } // namespace walletsigning

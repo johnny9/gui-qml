@@ -88,12 +88,13 @@ private Q_SLOTS:
         transactionattempt::Preparation attempt;
         const auto opening = NewOpening();
         const auto other = NewOpening();
+        auto review = std::make_shared<const walletreview::Snapshot>();
         const auto attempt_id = attempt.begin(opening, 21);
-        QVERIFY(attempt.assess(attempt_id, {other, 21, true}) == transactionattempt::Transition::Stale);
+        QVERIFY(attempt.install(attempt_id, {other, 21, true}, review, 22) == transactionattempt::Transition::Stale);
         QVERIFY(attempt.phase() == transactionattempt::Phase::NeedsRevalidation);
 
         const auto successor = attempt.begin(opening, 21);
-        QVERIFY(attempt.assess(successor, {opening, 22, true}) == transactionattempt::Transition::Stale);
+        QVERIFY(attempt.install(successor, {opening, 22, true}, review, 23) == transactionattempt::Transition::Stale);
         QVERIFY(attempt.phase() == transactionattempt::Phase::NeedsRevalidation);
     }
 
@@ -107,7 +108,6 @@ private Q_SLOTS:
 
         // Display-unit updates are presentation-only and deliberately do not
         // send an intent-change event or change the reviewed candidate identity.
-        QVERIFY(attempt.assess(attempt_id, {opening, 8, true}) == transactionattempt::Transition::Ignored);
         QVERIFY(attempt.candidateCurrent(9));
         QVERIFY(attempt.phase() == transactionattempt::Phase::Reviewing);
     }
@@ -173,16 +173,9 @@ private Q_SLOTS:
         bad_fee.custom_fee_enabled = true;
         bad_fee.custom_fee_rate_valid = false;
         QCOMPARE(transactionattempt::ValidateStart(bad_fee), transactionattempt::StartError::CustomFeeInvalid);
-
-        QCOMPARE(transactionattempt::ValidateReplacement({opening, 0, true}, QString(64, QLatin1Char{'a'})),
-                 transactionattempt::StartError::None);
-        QCOMPARE(transactionattempt::ValidateReplacement({opening, 0, true}, QStringLiteral("short")),
-                 transactionattempt::StartError::InvalidDraft);
-        QCOMPARE(transactionattempt::ValidateReplacement({opening, 0, false}, QString(64, QLatin1Char{'a'})),
-                 transactionattempt::StartError::Closed);
     }
 
-    void replacementCandidateTransitionsTrackSubmissionAndInvalidation()
+    void duplicateBeginIdIsRejectedAndDiscardClearsCandidate()
     {
         transactionattempt::Preparation attempt;
         const auto opening = NewOpening();
@@ -200,16 +193,8 @@ private Q_SLOTS:
         QCOMPARE(attempt.candidate(), candidate);
         QCOMPARE(attempt.candidateReview(), transactionattempt::ReviewId{9});
 
-        QCOMPARE(attempt.advance(attempt_id, {opening, 9, true}, transactionattempt::Phase::Reviewing,
-                                 transactionattempt::Phase::Submitting),
-                 transactionattempt::Transition::Accepted);
-        QCOMPARE(attempt.phase(), transactionattempt::Phase::Submitting);
-        QCOMPARE(attempt.candidate(), candidate);
-
-        QCOMPARE(attempt.advance(attempt_id, {opening, 9, false}, transactionattempt::Phase::Submitting,
-                                 transactionattempt::Phase::NeedsRevalidation),
-                 transactionattempt::Transition::Accepted);
-        QCOMPARE(attempt.phase(), transactionattempt::Phase::NeedsRevalidation);
+        QCOMPARE(attempt.discard(attempt_id, transactionattempt::Phase::Failed), transactionattempt::Transition::Accepted);
+        QCOMPARE(attempt.phase(), transactionattempt::Phase::Failed);
         QVERIFY(!attempt.candidate());
         QVERIFY(!attempt.candidateCurrent(9));
 

@@ -3,10 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/psbtfeeservices.h>
-#include <qml/executor.h>
-#include <qml/offguideleter.h>
 #include <qml/psbtdocument.h>
-#include <qml/walletopening.h>
 
 #include <coins.h>
 #include <interfaces/node.h>
@@ -75,38 +72,4 @@ psbtfee::Resolution psbtfee::Resolve(const PartiallySignedTransaction& document,
     }
     result.analysis = std::move(snapshot);
     return result;
-}
-
-execution::SubmitResult psbtfee::Request(const Services& services, std::shared_ptr<const PartiallySignedTransaction> document,
-                                         std::shared_ptr<const Analysis> seed, Completion done,
-                                         const std::shared_ptr<walletopening::Session>& opening)
-{
-    if (!done) return {execution::Rejection::Invalid};
-    if (!services.lookup || !services.post) return {execution::Rejection::Transport};
-    if (!opening && !services.core) return {execution::Rejection::Transport};
-    if (opening && !opening->available()) return {execution::Rejection::Closed};
-    const auto cleanup = opening ? opening->cleanupQueue() : services.utility;
-    auto run = [opening, document = std::move(document), seed = std::move(seed),
-                lookup = services.lookup, policy = services.policy, post = services.post,
-                cleanup, done = std::move(done)]() mutable {
-        std::optional<Resolution> value;
-        std::exception_ptr error;
-        try {
-            if (opening && !opening->available()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-            value = Resolve(*document, *seed, lookup, policy);
-        } catch (...) {
-            error = std::current_exception();
-        }
-        document.reset();
-        seed.reset();
-        auto payload = std::make_shared<std::optional<Resolution>>(std::move(value));
-        post([done = std::move(done), payload = std::move(payload), error = std::move(error), cleanup]() mutable {
-            done(std::move(*payload), std::move(error));
-            execution::DropOffGui(cleanup, std::move(payload));
-        });
-    };
-    const bool accepted = opening
-        ? (opening->updatesOpen() && opening->coreQueue()->post(std::move(run)))
-        : services.core->post(std::move(run));
-    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }

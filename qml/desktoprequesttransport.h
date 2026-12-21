@@ -57,7 +57,17 @@ public:
         ListenStatus status{ListenStatus::Error};
         QString error;
     };
+    struct PreparedEndpoint {
+        ListenStatus status{ListenStatus::Error};
+        QString error;
+        QString endpoint;
+        std::unique_ptr<QLockFile> lock;
+    };
 
+    /** Prepare lock and reclaim any stale socket off-GUI (may probe socket for up to 200 ms). */
+    static PreparedEndpoint PrepareEndpoint(const QString& profile_directory, const QString& network);
+
+    ListenResult listen(PreparedEndpoint prepared, AcceptCallback on_requests);
     ListenResult listen(const QString& profile_directory, const QString& network,
                         AcceptCallback on_requests);
     void close();

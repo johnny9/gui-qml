@@ -28,7 +28,6 @@ std::shared_ptr<psbtwork::Snapshot> Analysis(bool known = true, CAmount output =
     auto snapshot = std::make_shared<psbtwork::Snapshot>();
     snapshot->document = std::make_shared<const PartiallySignedTransaction>(std::move(document));
     snapshot->proof = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(*snapshot->document));
-    snapshot->info = {true, true, {}};
     snapshot->unsigned_inputs = snapshot->could_sign = 1;
     return snapshot;
 }
@@ -58,9 +57,8 @@ private Q_SLOTS:
         QFETCH(bool, authorized);
         auto info = Analysis(known, output);
         const auto original = psbtwork::SerializeRaw(*info->document);
-        info->can_sign = info->can_broadcast = true;
+        info->can_broadcast = true;
         psbtdocument::Qualify(*info);
-        QCOMPARE(info->can_sign, authorized);
         QVERIFY(!info->can_broadcast);
         QCOMPARE(info->proof->amount.has_value(), authorized);
         QCOMPARE(info->signature_state, authorized ? psbtwork::SignatureState::Incomplete : psbtwork::SignatureState::Unverified);
@@ -109,9 +107,9 @@ private Q_SLOTS:
         QCOMPARE(snapshot->signature_state, psbtwork::SignatureState::Verified);
         QCOMPARE(snapshot->can_broadcast, expected_broadcast);
         QCOMPARE(static_cast<int>(snapshot->node_state), expected_state);
-        if (scenario == 8) QVERIFY(snapshot->status.contains(QStringLiteral("txn-mempool-conflict")));
-        if (scenario == 9) QVERIFY(snapshot->status.contains(QStringLiteral("spent")));
-        QVERIFY(!snapshot->status.isEmpty());
+        const auto policy_text = psbtpolicy::Evaluate(snapshot->node_info).explanation;
+        if (scenario == 8) QVERIFY(policy_text.contains(QStringLiteral("txn-mempool-conflict")));
+        if (scenario == 9) QVERIFY(policy_text.contains(QStringLiteral("spent")));
         QCOMPARE(psbtwork::SerializeRaw(*snapshot->document), raw);
     }
 };

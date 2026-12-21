@@ -14,16 +14,6 @@
 #include <QCoreApplication>
 
 namespace walletprepare {
-Result ExecuteInto(interfaces::Wallet& wallet, Request request, std::shared_ptr<Result> owner)
-{
-    if (!owner) return Result{.error = Error::Failed};
-    *owner = Execute(wallet, std::move(request));
-    Result result = *owner;
-    result.lifetime = owner;
-    if (result.review) result.review = std::shared_ptr<const walletreview::Snapshot>{owner, result.review.get()};
-    return result;
-}
-
 Result Execute(interfaces::Wallet& wallet, Request request)
 {
     Result result;

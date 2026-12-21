@@ -12,7 +12,6 @@ ColumnLayout {
     id: root
     property var details: ({})
     property ActivityDetailModel activityModel: null
-    readonly property bool copyPending: activityModel !== null && activityModel.copyPending
     readonly property string copyError: activityModel ? activityModel.copyError : ""
     Connections {
         target: root.activityModel
@@ -116,7 +115,7 @@ ColumnLayout {
                 id: rawCopy
                 objectName: "transactionRawCopyButton"
                 autoAcknowledge: false
-                enabled: root.enabled && !!root.details.rawAvailable && !!root.activityModel && !root.copyPending
+                enabled: root.enabled && !!root.details.rawAvailable && !!root.activityModel
                 onCopyRequested: root.activityModel.copyRawTransaction()
             }
             bodyItem: ColumnLayout {

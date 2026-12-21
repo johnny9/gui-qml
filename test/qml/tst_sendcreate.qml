@@ -513,7 +513,6 @@ TestCase {
         review.openReviewEntry("recipients", 1000)
         const popup = findChild(review, "sendReviewEntryPopup")
         tryCompare(popup, "opened", true)
-        tryVerify(function() { return !testWalletModel.currentTransactionFlowDetails.entryDetailsBusy })
         compare(testSetup.entryFieldText(testWalletModel.currentTransactionFlowDetails.entryDocument, "label"), literal)
         review.visible = false
         tryCompare(popup, "visible", false)
@@ -534,11 +533,11 @@ TestCase {
         compare(review.header.leftPadding, 16)
     }
 
-    function test_pending_psbt_fee_uses_bound_capabilities_data() {
+    function test_imported_psbt_review_uses_bound_capabilities_data() {
         return [{tag: "trusted", known: true}, {tag: "unavailable", known: false}]
     }
 
-    function test_pending_psbt_fee_uses_bound_capabilities(data) {
+    function test_imported_psbt_review_uses_bound_capabilities(data) {
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem)
         verify(page !== null)
         page.width = testCase.width
@@ -546,20 +545,13 @@ TestCase {
         page.visible = true
         testWalletModel.currentTransactionIsImportedPsbt = true
         testWalletModel.currentTransactionCanSend = false
-        testWalletModel.currentTransactionCanBroadcast = false
-        testWalletModel.transactionFeePending = true
-        testWalletModel.currentTransactionReviewMessage = "Checking transaction fee."
+        testWalletModel.currentTransactionCanBroadcast = data.known
+        testWalletModel.currentTransactionReviewMessage = data.known ? "" : "The transaction fee is missing or invalid."
         findChild(page, "walletSendPage").handlePsbtImportResult(WalletModel.ReviewPending)
         const popup = findChild(page, "transactionReviewPopup")
         tryCompare(popup, "opened", true)
         const review = findChild(popup, "sendTransactionReviewPage")
-        compare(review.feePending, true)
-        compare(findChild(popup, "sendTransactionReviewSendButton").visible, false)
         compare(findChild(popup, "sendTransactionReviewSaveButton").visible, true)
-        testWalletModel.transactionFeePending = false
-        testWalletModel.currentTransactionCanBroadcast = data.known
-        testWalletModel.currentTransactionReviewMessage = data.known ? "" : "The transaction fee is missing or invalid."
-        tryCompare(review, "feePending", false)
         tryCompare(findChild(popup, "sendTransactionReviewSendButton"), "visible", data.known)
         compare(review.canSend, false)
         popup.close()

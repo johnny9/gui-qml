@@ -137,7 +137,7 @@ void OnboardingOptionsModel::close()
     ++m_path_revision;
     closeReaders();
     m_argv.reset();
-    if (m_commit_queue && !m_preparing) m_commit_queue->close();
+    if (m_commit_queue) m_commit_queue->close();
     m_core_settings.close();
 }
 
@@ -174,30 +174,13 @@ void OnboardingOptionsModel::drainAll()
 void OnboardingOptionsModel::finishDrain()
 {
     if (!m_readers_drained || !m_commit_drained || m_terminal_scheduled) return;
-    const bool emit_prep = m_preparation_terminal_pending && !m_preparation_published;
-    const bool emit_shutdown = m_shutdown_requested && !m_preparing && !m_preparation_terminal_pending && !m_shutdown_published;
-    if (!emit_prep && !emit_shutdown) return;
+    if (!m_shutdown_requested || m_shutdown_published) return;
     m_terminal_scheduled = true;
     const QPointer<OnboardingOptionsModel> observer{this};
     m_post([observer] {
         if (!observer) return;
-        if (observer->m_preparation_terminal_pending && !observer->m_preparation_published) {
-            observer->m_preparation_published = true;
-            observer->m_preparation_terminal_pending = false;
-            const auto outcome = observer->preparationState();
-            const bool success = observer->m_preparation_success;
-            const QString error = observer->m_preparation_error;
-            Q_EMIT observer->preparationStateChanged();
-            if (!observer) return;
-            Q_EMIT observer->nodePreparationFinished(outcome, error);
-            if (!observer) return;
-            Q_EMIT observer->nodePrepared(success, error);
-            if (!observer) return;
-        }
         observer->m_terminal_scheduled = false;
-        if (observer->m_shutdown_requested && !observer->m_preparing && !observer->m_preparation_terminal_pending) {
-            observer->publishShutdown();
-        }
+        if (observer->m_shutdown_requested) observer->publishShutdown();
     });
 }
 
@@ -206,7 +189,6 @@ void OnboardingOptionsModel::beginShutdown()
     if (std::exchange(m_shutdown_requested, true)) return;
     close();
     drainAll();
-    if (m_preparing || m_preparation_terminal_pending) return;
     finishDrain();
 }
 
@@ -246,7 +228,7 @@ void OnboardingOptionsModel::confirmUnpruning()
 
 bool OnboardingOptionsModel::checksAvailable() const
 {
-    return !m_preparing && !setupCommitPending() && !setupCommitted() && !setupPartial() && !setupUncertain()
+    return !setupCommitPending() && !setupCommitted() && !setupPartial() && !setupUncertain()
         && !m_stopping && !m_path_pending && m_core_settings.pruneTargetError().isEmpty()
         && !m_preview_pending && m_preview_error.isEmpty() && !m_storage_check_pending
         && m_storage_result_valid && m_storage_error_text.isEmpty() && m_storage_info.enough_for_selected;
@@ -460,112 +442,6 @@ void OnboardingOptionsModel::completeSavedSetup()
         m_setup_commit->store(SetupFailed);
     }
     if (observer) Q_EMIT setupCommitChanged();
-}
-
-void OnboardingOptionsModel::prepareNode(ArgsManager& args, std::function<bool()> prepare_node)
-{
-    if (m_preparation_started) return;
-    const QPointer<OnboardingOptionsModel> observer{this};
-    const auto reject = [observer, post = m_post](const QString& error) {
-        post([observer, error] {
-            if (observer) Q_EMIT observer->nodePrepared(false, error);
-        });
-    };
-    if (m_stopping) {
-        reject(tr("The application is shutting down."));
-        return;
-    }
-    if (setupCommitPending() || setupPartial() || setupUncertain()) {
-        reject(tr("Finish the earlier setup step before preparing the node. It will not be repeated."));
-        return;
-    }
-    if (!m_commit_queue || (!setupCommitted() && !canFinish())) {
-        reject(tr("Finish or correct the staged storage input before preparing the node."));
-        return;
-    }
-
-    const bool already_committed = setupCommitted();
-    if (!already_committed) configureSettingsCommit(args);
-    const auto request = applyRequest();
-    const auto write = already_committed ? decltype(m_profile_callbacks.write){} : m_profile_callbacks.write;
-
-    m_preparation_started = true;
-    m_preparing = true;
-    m_preparation_state->store(PreparationPending);
-    m_stopping = true;
-    ++m_path_revision;
-    closeReaders();
-    m_argv.reset();
-    m_core_settings.close();
-    if (!observer) return;
-
-    const bool started = m_commit_queue->post(
-        [observer, post = m_post, prep_state = m_preparation_state, setup_state = m_setup_commit,
-         already_committed, request, write, prepare_node = std::move(prepare_node)]() mutable {
-            bool success{false};
-            QString error;
-            if (!already_committed) {
-                try {
-                    const auto result = write(request);
-                    setup_state->store(result.completed ? SetupCommitted
-                        : result.uncertain ? SetupUncertain : SetupFailed);
-                    if (!result.completed) {
-                        prep_state->store(result.uncertain ? PreparationUncertain : PreparationFailed);
-                        error = result.error;
-                        post([observer, error] {
-                            if (observer) observer->finishNodePreparation(false, error);
-                        });
-                        return;
-                    }
-                } catch (const std::exception& e) {
-                    setup_state->store(SetupUncertain);
-                    prep_state->store(PreparationUncertain);
-                    error = QString::fromUtf8(e.what());
-                    post([observer, error] {
-                        if (observer) observer->finishNodePreparation(false, error);
-                    });
-                    return;
-                } catch (...) {
-                    setup_state->store(SetupUncertain);
-                    prep_state->store(PreparationUncertain);
-                    error = QStringLiteral("Unknown exception saving startup settings.");
-                    post([observer, error] {
-                        if (observer) observer->finishNodePreparation(false, error);
-                    });
-                    return;
-                }
-            }
-            try {
-                success = prepare_node();
-                prep_state->store(success ? PreparationSucceeded : PreparationFailed);
-            } catch (const std::exception& e) {
-                prep_state->store(PreparationUncertain);
-                error = QString::fromUtf8(e.what());
-            } catch (...) {
-                prep_state->store(PreparationUncertain);
-                error = QStringLiteral("Unknown exception preparing the node.");
-            }
-            post([observer, success, error] {
-                if (observer) observer->finishNodePreparation(success, error);
-            });
-        });
-
-    if (!started) {
-        m_preparation_state->store(PreparationFailed);
-        finishNodePreparation(false, tr("The node could not start preparing. Your saved settings are kept; restart to continue."));
-    }
-    if (observer) Q_EMIT preparationStateChanged();
-}
-
-void OnboardingOptionsModel::finishNodePreparation(bool success, const QString& error)
-{
-    if (m_preparation_terminal_pending || m_preparation_published) return;
-    m_preparing = false;
-    m_preparation_terminal_pending = true;
-    m_preparation_success = success;
-    m_preparation_error = error;
-    drainAll();
-    finishDrain();
 }
 
 QString OnboardingOptionsModel::getDefaultDataDirString() const { return m_default_data_dir; }

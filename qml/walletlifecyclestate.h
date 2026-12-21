@@ -10,7 +10,7 @@
 namespace walletlifecycle {
 enum class Phase { Registering, Active, Failed, Closing, Closed };
 enum class Event { Registered, RegistrationFailed, Notification, Close, CleanupFinished };
-enum class UpdateKind { Ready, Changed, Failed, Closed, InitialLoad };
+enum class UpdateKind { Ready, Changed, Failed, Closed };
 enum class FailureReason { None, Backend, QueueFull };
 struct Update { UpdateKind kind; bool cleanup_failed{false}; FailureReason reason{FailureReason::None}; };
 

@@ -221,31 +221,26 @@ Server::Server(QObject* parent, TransportLimits limits)
 
 Server::~Server() { close(); }
 
-Server::ListenResult Server::listen(const QString& profile_directory, const QString& network,
-                                    AcceptCallback on_requests)
+Server::PreparedEndpoint Server::PrepareEndpoint(const QString& profile_directory, const QString& network)
 {
-    close();
-    m_closed = false;
-    m_on_requests = std::move(on_requests);
-
     const auto paths = ResolveEndpoint(profile_directory, network, /*create_dir=*/true);
-    if (!paths.ok) return {ListenStatus::Error, paths.error};
+    if (!paths.ok) return {ListenStatus::Error, paths.error, {}, {}};
 
     auto lock = std::make_unique<QLockFile>(paths.lock_path);
     lock->setStaleLockTime(0);
     if (!lock->tryLock(0)) {
-        return {ListenStatus::AlreadyRunning, {}};
+        return {ListenStatus::AlreadyRunning, {}, {}, {}};
     }
 
     // Reclaim a stale socket left behind by a crashed process.
     QLocalSocket probe;
     probe.connectToServer(paths.endpoint);
     if (probe.waitForConnected(200)) {
-        return {ListenStatus::AlreadyRunning, {}};
+        return {ListenStatus::AlreadyRunning, {}, {}, {}};
     }
     if (probe.error() != QLocalSocket::ServerNotFoundError
         && probe.error() != QLocalSocket::ConnectionRefusedError) {
-        return {ListenStatus::Error, QStringLiteral("The payment-delivery endpoint could not be inspected.")};
+        return {ListenStatus::Error, QStringLiteral("The payment-delivery endpoint could not be inspected."), {}, {}};
     }
 #ifndef Q_OS_WIN
     const auto encoded = QFile::encodeName(paths.endpoint);
@@ -253,15 +248,33 @@ Server::ListenResult Server::listen(const QString& profile_directory, const QStr
     if (lstat(encoded.constData(), &socket_info) == 0) {
         if (!S_ISSOCK(socket_info.st_mode) || socket_info.st_uid != getuid()
             || !QLocalServer::removeServer(paths.endpoint)) {
-            return {ListenStatus::Error, QStringLiteral("The payment-delivery endpoint could not be reclaimed.")};
+            return {ListenStatus::Error, QStringLiteral("The payment-delivery endpoint could not be reclaimed."), {}, {}};
         }
     }
 #endif
-    if (!m_server.listen(paths.endpoint)) {
+    return {ListenStatus::Listening, {}, paths.endpoint, std::move(lock)};
+}
+
+Server::ListenResult Server::listen(PreparedEndpoint prepared, AcceptCallback on_requests)
+{
+    close();
+    m_closed = false;
+    m_on_requests = std::move(on_requests);
+
+    if (prepared.status != ListenStatus::Listening) {
+        return {prepared.status, std::move(prepared.error)};
+    }
+    if (!m_server.listen(prepared.endpoint)) {
         return {ListenStatus::Error, QStringLiteral("The payment-delivery listener could not start.")};
     }
-    m_lock = std::move(lock);
+    m_lock = std::move(prepared.lock);
     return {ListenStatus::Listening, {}};
+}
+
+Server::ListenResult Server::listen(const QString& profile_directory, const QString& network,
+                                    AcceptCallback on_requests)
+{
+    return listen(PrepareEndpoint(profile_directory, network), std::move(on_requests));
 }
 
 void Server::close()

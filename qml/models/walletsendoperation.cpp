@@ -388,11 +388,6 @@ bool WalletTransactionReview::currentTransactionNeedsRevalidation() const
     return m_wallet && m_wallet->currentTransactionNeedsRevalidation();
 }
 
-bool WalletTransactionReview::transactionFeePending() const
-{
-    return m_wallet && m_wallet->transactionFeePending();
-}
-
 bool WalletTransactionReview::currentTransactionCanBroadcast() const
 {
     return m_wallet && m_wallet->currentTransactionCanBroadcast();

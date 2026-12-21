@@ -482,18 +482,15 @@ LoadSubscription::PendingLoad::~PendingLoad()
     if (!m_utility || !m_utility->post(release)) release();
 }
 
-void LoadSubscription::transferDisposed(bool initial)
+void LoadSubscription::transferDisposed(bool /*initial*/)
 {
-    bool more_initial{false};
     bool more_ready{false};
     {
         std::lock_guard lock{m_mutex};
         m_transfer_disposal_pending = false;
-        more_initial = !m_initial.empty();
         more_ready = !m_ready.empty();
     }
     if (m_stopping) return;
-    if (initial && more_initial) m_notify({UpdateKind::InitialLoad, false});
-    else if (more_ready) publishChanged();
+    if (more_ready) publishChanged();
 }
 } // namespace walletlifecycle

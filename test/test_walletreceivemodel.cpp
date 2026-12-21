@@ -379,6 +379,33 @@ private Q_SLOTS:
         QVERIFY(!controller.editor());
         QVERIFY(changed_spy.count() > 0);
     }
+    void closePreservesInFlightNativeEraseCompletion()
+    {
+        Fixture f;
+        QSignalSpy persisted{f.receive.get(), &WalletReceiveModel::requestPersisted};
+        std::optional<RequestSaveResult> in_flight_outcome;
+        QVERIFY(f.receive->eraseRequest(QStringLiteral("17"), [&](const RequestSaveResult& result) {
+            in_flight_outcome = result;
+        }));
+        // Let the read complete and submit the native erase onto Core, without running Core yet.
+        while (f.ports.editor_work.step(execution::WorkerKind::Priority)) {}
+        f.ports.publish();
+        QVERIFY(!in_flight_outcome.has_value());
+        QCOMPARE(f.ports.writes, 0);
+
+        // Closing while the native erase is already writing must not prematurely fail or drop it.
+        f.receive->close();
+        QVERIFY(!in_flight_outcome.has_value());
+        QCOMPARE(persisted.count(), 0);
+
+        f.ports.drain();
+        QCOMPARE(f.ports.writes, 1);
+        QVERIFY(in_flight_outcome.has_value());
+        QVERIFY(in_flight_outcome->erased);
+        QCOMPARE(in_flight_outcome->error, walletrequests::Error::None);
+        QCOMPARE(persisted.count(), 1);
+        QVERIFY(!f.ports.records.contains(17));
+    }
 };
 BITCOINQML_REGISTER_QT_TEST(WalletReceiveModelTests)
 #include <test_walletreceivemodel.moc>
