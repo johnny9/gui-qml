@@ -3,11 +3,13 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #ifndef BITCOIN_QML_MODELS_SIGNERDISCOVERYMODEL_H
 #define BITCOIN_QML_MODELS_SIGNERDISCOVERYMODEL_H
+#include <qml/asynctask.h>
 #include <qml/signerdiscovery.h>
-#include <qml/snapshotquery.h>
 #include <QAbstractListModel>
 #include <QPointer>
+#include <atomic>
 #include <chrono>
+#include <memory>
 namespace execution { class Executor; class WorkerQueue; }
 struct SignerDiscoveryError {
     Q_GADGET
@@ -65,7 +67,7 @@ public:
         std::function<void(std::function<void()>)> discovery_post;
         std::function<void(std::function<void()>)> configuration_post;
         signerdiscovery::Callbacks callbacks;
-        // Deadline transport only; the callback enqueues a Domain decision.
+        // Deadline transport only; the callback runs on the GUI thread.
         std::function<void(std::chrono::milliseconds, std::function<void()>)> arm;
         std::function<void()> stop;
         // Physical cleanup is independent of held/lost view update.
@@ -122,29 +124,32 @@ Q_SIGNALS:
     void commandRejected(const QString& command_id, const SignerDiscoveryError& error);
     void shutdownFinished();
 private:
-    void publish();
-    void publishConfiguration();
-    void saved();
+    void onConfigurationLoaded(signerdiscovery::Result result);
+    void onSaved(signerdiscovery::Result result);
+    void onSaveFailed();
+    void onDiscoveryTimeout(quint64 run_id);
+    void onDiscovered(quint64 run_id, std::optional<signerdiscovery::Result> result);
+    void onDiscoveryFailed(quint64 run_id, std::exception_ptr error);
     void reject(QString command, SignerDiscoveryError error);
     void applyConfiguration(const signerdiscovery::Configuration& config);
     void finishDrain();
     void scheduleRefresh();
     Services m_services;
-    std::shared_ptr<execution::OutcomeQueue> m_outcomes;
     std::shared_ptr<execution::WorkerQueue> m_configuration_queue;
+    std::shared_ptr<execution::WorkerQueue> m_discovery_queue;
     std::shared_ptr<QObject> m_bridge;
-    std::shared_ptr<signerdiscovery::Reader> m_reader;
-    std::shared_ptr<signerdiscovery::Reader> m_configuration_reader;
-    std::shared_ptr<execution::AsyncCommand<signerdiscovery::Result>> m_save;
-    struct ConfigurationDrain { std::function<void()> notify; ~ConfigurationDrain(); };
-    std::shared_ptr<ConfigurationDrain> m_configuration_drain;
+    struct Drain { std::function<void()> notify; ~Drain(); };
+    std::shared_ptr<Drain> m_drain;
+    std::unique_ptr<execution::AsyncTask> m_config_task;
+    std::unique_ptr<execution::AsyncTask> m_save_task;
+    std::unique_ptr<execution::AsyncTask> m_discover_task;
+    std::shared_ptr<std::atomic_bool> m_active_timeout;
     std::vector<signerdiscovery::Device> m_devices;
     ReaderPhase m_phase{Idle};
-    quint64 m_revision{0}, m_edit_revision{0}, m_save_edit_revision{0}, m_gate_revision{0}, m_unknown_revision{0}, m_configuration_revision{0};
+    quint64 m_discover_run{0}, m_edit_revision{0}, m_save_edit_revision{0}, m_gate_revision{0}, m_unknown_run{0};
     QString m_edited, m_effective, m_config_id, m_source, m_suggested{QStringLiteral("external_signer")};
     SignerDiscoveryError m_error, m_edit_error;
-    bool m_fresh{false}, m_pending{false}, m_invocation{false}, m_editable{true}, m_saving{false}, m_closed{false}, m_drained{false}, m_edited_by_user{false};
-    bool m_discovery_drained{false}, m_configuration_drained{false};
+    bool m_fresh{false}, m_pending{false}, m_invocation{false}, m_timed_out{false}, m_editable{true}, m_saving{false}, m_closed{false}, m_drained{false}, m_edited_by_user{false};
     bool m_save_unknown{false};
     bool m_read_fresh{false};
     bool m_last_save_persisted{false};

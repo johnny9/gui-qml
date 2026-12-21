@@ -2,9 +2,6 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/signerdiscovery.h>
-#include <qml/executor.h>
-#include <qml/outcomequeue.h>
-#include <QCoreApplication>
 #include <QRegularExpression>
 #include <QSet>
 #include <exception>
@@ -33,152 +30,29 @@ Result Discover(const Callbacks& callbacks)
     }
     catch (...) { return Failure(Error::Backend, Text("The signer check failed with an unknown error."), config); }
 }
-Reader::Drain::~Drain() { if (notify) notify(); }
-Reader::Reader(std::shared_ptr<execution::WorkerQueue> worker,
-               std::shared_ptr<execution::OutcomeQueue> outcomes,
-               std::function<Result()> read, std::function<void()> notify,
-               std::function<void()> drained)
-    : m_worker(std::move(worker)), m_outcomes(std::move(outcomes)),
-      m_read(std::move(read)), m_notify(std::move(notify)),
-      m_drain(std::make_shared<Drain>(std::move(drained))) {}
-execution::SubmitResult Reader::request(quint64 revision)
+
+void ValidateResult(Result& result)
 {
-    {
-        std::lock_guard lock{m_mutex};
-        if (m_closed) return {execution::Rejection::Closed};
-        if (revision <= m_desired) return {execution::Rejection::Invalid};
-        m_desired = revision;
-    }
-    return wake();
-}
-execution::SubmitResult Reader::wake()
-{
-    std::shared_ptr<Drain> drain;
-    {
-        std::lock_guard lock{m_mutex};
-        if (m_closed) return {execution::Rejection::Closed};
-        if (std::exchange(m_wake, true)) return {};
-        drain = m_drain;
-    }
-    const auto self = shared_from_this();
-    const auto result = m_outcomes->postUtility(execution::MakeTask([self, drain] { self->consume(); }, [drain] {},
-        [self, drain](std::exception_ptr) { self->rejected(); }));
-    if (!result) rejected();
-    return result;
-}
-void Reader::rejected()
-{
-    quint64 desired;
-    {
-        std::lock_guard lock{m_mutex};
-        m_wake = false;
-        if (m_closed) return;
-        desired = m_desired;
-    }
-    publish({desired, 0, Phase::Failed, Failure(Error::Rejected, Text("The signer check could not start. Try again.")), false, m_active_flag.load()});
-}
-void Reader::consume()
-{
-    quint64 desired, expired;
-    {
-        std::lock_guard lock{m_mutex};
-        m_wake = false;
-        if (m_closed) return;
-        desired = m_desired;
-        expired = m_expired;
-    }
-    if (m_active) {
-        auto previous = m_previous;
-        if (expired == desired) { previous.error = Error::Timeout; previous.message = Text("The signer check timed out. The signer program is still running."); }
-        publish({desired, m_source, expired == desired ? Phase::Failed : desired > *m_active ? Phase::ReadingWithPendingWork : Phase::Reading, std::move(previous), false, true}); return;
-    }
-    if (desired <= m_completed) return;
-    if (expired == desired) { m_completed = desired; publish({desired, m_source, Phase::Failed, Failure(Error::Timeout, Text("The signer check timed out before it started.")), false, false}); return; }
-    m_active = desired;
-    m_active_flag = true;
-    publish({desired, m_source, Phase::Reading, m_previous, false, true});
-    const auto self = shared_from_this();
-    std::shared_ptr<Drain> drain;
-    {
-        std::lock_guard lock{m_mutex};
-        if (m_closed) {
-            m_active.reset();
-            m_active_flag = false;
-            return;
-        }
-        drain = m_drain;
-    }
-    const auto submitted = m_outcomes->post(*m_worker, execution::MakeTask([self, drain] { return self->m_read(); },
-        [self, drain, desired](Result result) { self->complete(desired, std::move(result)); },
-        [self, drain, desired](std::exception_ptr) { self->complete(desired, Failure(Error::Backend, Text("The signer check failed."))); }));
-    if (!submitted) { m_active.reset(); m_active_flag = false; m_completed = desired; publish({desired, m_source, Phase::Failed, Failure(Error::Rejected, Text("The signer program could not start. Try again.")), false, false}); }
-}
-void Reader::complete(quint64 revision, Result result)
-{
-    if (!m_active || *m_active != revision) return;
-    m_active.reset();
-    m_active_flag = false;
-    m_completed = revision;
-    quint64 desired, expired;
-    {
-        std::lock_guard lock{m_mutex};
-        if (m_closed) return;
-        desired = m_desired;
-        expired = m_expired;
-    }
-    if (result.devices.size() > 16 || result.configuration.command.size() > 32769 || result.configuration.id.size() > 128 || result.configuration.source.size() > 64) {
-        result.configuration.command = result.configuration.command.left(32769); result.configuration.id = result.configuration.id.left(128); result.configuration.source = result.configuration.source.left(64);
+    if (result.devices.size() > 16 || result.configuration.command.size() > 32769 ||
+        result.configuration.id.size() > 128 || result.configuration.source.size() > 64) {
+        result.configuration.command = result.configuration.command.left(32769);
+        result.configuration.id = result.configuration.id.left(128);
+        result.configuration.source = result.configuration.source.left(64);
         result = Failure(Error::InvalidResponse, Text("The signer result exceeds its size limit."), result.configuration);
     }
     QSet<QString> seen;
+    const QRegularExpression hex_fingerprint{QStringLiteral("^[0-9a-fA-F]{8}$")};
     for (const auto& device : result.devices) {
-        if (device.id.isEmpty() || device.id.size() > 128 || device.name.size() > 4096 || device.fingerprint.size() != 8 || device.id != result.configuration.id + QLatin1Char(':') + device.fingerprint.toLower() || !QRegularExpression{QStringLiteral("^[0-9a-fA-F]{8}$")}.match(device.fingerprint).hasMatch() || seen.contains(device.id)) { result = Failure(Error::InvalidResponse, Text("The signer returned an invalid or duplicate fingerprint."), result.configuration); break; }
+        if (device.id.isEmpty() || device.id.size() > 128 || device.name.size() > 4096 ||
+            device.fingerprint.size() != 8 ||
+            device.id != result.configuration.id + QLatin1Char(':') + device.fingerprint.toLower() ||
+            !hex_fingerprint.match(device.fingerprint).hasMatch() ||
+            seen.contains(device.id)) {
+            result = Failure(Error::InvalidResponse, Text("The signer returned an invalid or duplicate fingerprint."), result.configuration);
+            break;
+        }
         seen.insert(device.id);
     }
     result.message = result.message.left(4096);
-    if (revision != desired) { wake(); return; }
-    if (expired == revision) { result.error = Error::Timeout; result.message = Text("The signer check exceeded its deadline. Check again to obtain a current result."); result.devices.clear(); }
-    const bool success = result.error == Error::None;
-    if (success) { m_previous = result; m_source = revision; }
-    else if (!m_previous.devices.empty()) result.devices = m_previous.devices;
-    publish({revision, m_source, success ? Phase::Current : Phase::Failed, std::move(result), success, false, true});
-}
-void Reader::expire(quint64 revision)
-{
-    {
-        std::lock_guard lock{m_mutex};
-        if (m_closed || revision != m_desired) return;
-        m_expired = revision;
-    }
-    wake();
-}
-void Reader::publish(Snapshot value)
-{
-    bool notify;
-    {
-        std::lock_guard lock{m_mutex};
-        if (m_closed || value.revision != m_desired) return;
-        m_latest = std::move(value);
-        notify = !std::exchange(m_notified, true);
-    }
-    if (notify) try { m_notify(); } catch (...) { std::lock_guard lock{m_mutex}; m_notified = false; }
-}
-std::optional<Snapshot> Reader::take()
-{
-    std::lock_guard lock{m_mutex};
-    m_notified = false;
-    if (m_closed) return {};
-    return std::exchange(m_latest, {});
-}
-void Reader::close()
-{
-    std::shared_ptr<Drain> drain;
-    {
-        std::lock_guard lock{m_mutex};
-        m_closed = true;
-        m_latest.reset();
-        drain = std::move(m_drain);
-    }
-    drain.reset();
 }
 } // namespace signerdiscovery

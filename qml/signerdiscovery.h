@@ -3,16 +3,10 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #ifndef BITCOIN_QML_SIGNERDISCOVERY_H
 #define BITCOIN_QML_SIGNERDISCOVERY_H
-#include <qml/execution.h>
 #include <QString>
 #include <functional>
-#include <atomic>
-#include <memory>
-#include <mutex>
-#include <optional>
 #include <vector>
 class ArgsManager;
-namespace execution { class OutcomeQueue; class WorkerQueue; }
 namespace interfaces { class Node; }
 namespace signerdiscovery {
 enum class Phase { Idle, Scheduled, Reading, ReadingWithPendingWork, Applying, Current, Failed, Stopping, Stopped };
@@ -61,47 +55,6 @@ QString PathError(const QString& command);
  * when the command itself failed. Core names the command in such errors. */
 QString DeviceError(const QString& error, const QString& command);
 Result Discover(const Callbacks& callbacks);
-struct Snapshot {
-    quint64 revision{0}, source_revision{0};
-    Phase phase{Phase::Idle};
-    Result result;
-    bool fresh{false}, invocation_active{false};
-    bool configuration_observed{false};
-};
-/** One owned process call and one replaceable refresh intent. A logical
- * deadline never cancels the public synchronous call or releases its captures.
- * Every decision/shape check runs on Domain; GUI only takes updates. */
-class Reader final : public std::enable_shared_from_this<Reader> {
-public:
-    Reader(std::shared_ptr<execution::WorkerQueue> worker,
-           std::shared_ptr<execution::OutcomeQueue> outcomes,
-           std::function<Result()> read, std::function<void()> notify,
-           std::function<void()> drained = {});
-    execution::SubmitResult request(quint64 revision);
-    void expire(quint64 revision);
-    void close();
-    std::optional<Snapshot> take();
-private:
-    execution::SubmitResult wake();
-    void consume();
-    void complete(quint64 revision, Result result);
-    void publish(Snapshot value);
-    void rejected();
-    const std::shared_ptr<execution::WorkerQueue> m_worker;
-    const std::shared_ptr<execution::OutcomeQueue> m_outcomes;
-    const std::function<Result()> m_read;
-    const std::function<void()> m_notify;
-    struct Drain { std::function<void()> notify; ~Drain(); };
-    std::shared_ptr<Drain> m_drain;
-    std::atomic_bool m_active_flag{false};
-    std::mutex m_mutex;
-    quint64 m_desired{0}, m_expired{0};
-    bool m_wake{false}, m_closed{false}, m_notified{false};
-    std::optional<Snapshot> m_latest;
-    // Serial Domain state only.
-    std::optional<quint64> m_active;
-    quint64 m_completed{0}, m_source{0};
-    Result m_previous;
-};
+void ValidateResult(Result& result);
 } // namespace signerdiscovery
 #endif // BITCOIN_QML_SIGNERDISCOVERY_H
