@@ -4976,16 +4976,9 @@ class MockBlockClockModel : public QObject
     Q_OBJECT
     Q_PROPERTY(qreal currentTimeFraction MEMBER m_current_time_fraction NOTIFY currentTimeFractionChanged)
     Q_PROPERTY(QList<qreal> blockTimeFractions MEMBER m_block_time_fractions NOTIFY blockTimeFractionsChanged)
-    Q_PROPERTY(QVariant blockSnapshot READ blockSnapshot NOTIFY blockTimeFractionsChanged)
-    Q_PROPERTY(QString historyError READ historyError CONSTANT)
-    Q_PROPERTY(bool historyPending READ historyPending CONSTANT)
 
 public:
-    QVariant blockSnapshot() const { auto value = std::make_shared<blockclock::State>(); value->fractions = m_block_time_fractions; m_snapshot = std::move(value); return QVariant::fromValue(blockclock::WeakSnapshot{m_snapshot}); }
-    QString historyError() const { return {}; }
-    bool historyPending() const { return false; }
     Q_INVOKABLE void refreshHistory() {}
-    mutable blockclock::Snapshot m_snapshot;
     qreal m_current_time_fraction{0.25};
     QList<qreal> m_block_time_fractions{0.1, 0.2};
 
@@ -7807,13 +7800,6 @@ public Q_SLOTS:
         return closed && disposed && drained;
     }
 
-    Q_INVOKABLE QVariant blockClockSnapshot(const QList<qreal>& fractions) const
-    {
-        auto frame = std::make_shared<blockclock::State>(); frame->fractions = fractions;
-        m_block_clock_fixture = std::move(frame);
-        return QVariant::fromValue(blockclock::WeakSnapshot{m_block_clock_fixture});
-    }
-
     int incubatingObjectCount(QObject* object) const
     {
         const auto* engine = qmlEngine(object);
@@ -8096,7 +8082,6 @@ private:
     };
     std::unique_ptr<ControlledPreferences> m_controlled_preferences;
     std::vector<QPointer<UiPreferencesStore>> m_preferences_stores;
-    mutable blockclock::Snapshot m_block_clock_fixture;
     std::unique_ptr<execution::Executor> m_executor;
     std::unique_ptr<UiServices> m_ui_services;
     QTemporaryDir m_settings;

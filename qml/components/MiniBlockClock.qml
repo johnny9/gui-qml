@@ -56,7 +56,6 @@ Item {
     BlockClockDial {
         id: dial
         objectName: "miniBlockClockDial"
-        services: ApplicationModels.uiServices
         visible: root.showConnectingState || root.showIbdState || root.showClockState
         anchors.fill: parent
         penWidth: root.strokeWidth

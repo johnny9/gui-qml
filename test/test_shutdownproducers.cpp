@@ -337,18 +337,13 @@ private Q_SLOTS:
         auto list_node_queue = std::make_shared<execution::WorkerQueue>(list_executor.executor.makeQueue(execution::WorkerKind::Node));
         PeerListModel peers(node, nullptr, true, {}, [] { return NodeClock::now(); }, list_node_queue);
         BanListModel bans(node, nullptr, true, {}, list_node_queue);
-        ManualExecutor worker;
-        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
-        const auto cleanup = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
-        UiServices services{{{}, utility, cleanup}};
         auto history = std::make_shared<BlockClockHistory>();
-        BlockClockModel clock(history, services);
+        BlockClockModel clock(history);
         history->initialize({});
         clock.refreshHistory();
         peers.beginShutdown();
         bans.beginShutdown();
         clock.stop();
-        worker.drain();
         const int peer_queries = node.calls.getNodesStats.load();
         const int ban_queries = node.calls.getBanned.load();
         peers.startAutoRefresh();
@@ -364,12 +359,8 @@ private Q_SLOTS:
         QCOMPARE(node.calls.getNodesStats.load(), peer_queries);
         QCOMPARE(node.calls.getBanned.load(), ban_queries);
         QVERIFY(history->retentionStart().has_value());
-        QVERIFY(worker.quiescent());
         clock.close();
-        worker.drain();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        worker.drain();
-        QVERIFY(worker.quiescent());
     }
 
     void nodeHandlersRetireOffGuiBeforeDrain()

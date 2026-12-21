@@ -1537,7 +1537,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 #endif
 
         ChainModel chain_model{runtime.chain};
-        BlockClockModel block_clock_model{block_clock_history, ui_services};
+        BlockClockModel block_clock_model{block_clock_history};
         setupChainQSettings(&app, chain_model.networkName());
 
 

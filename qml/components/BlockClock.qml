@@ -31,7 +31,6 @@ Item {
 
     width: dial.width
     height: dial.height + (networkIndicator.visible ? networkIndicator.height + networkIndicator.anchors.topMargin : 0)
-        + (renderStatus.visible ? renderStatus.implicitHeight + Theme.space.m : 0)
 
     property alias header: mainText.text
     property alias headerSize: mainText.font.pixelSize
@@ -56,7 +55,6 @@ Item {
     BlockClockDial {
         id: dial
         objectName: "blockClockDial"
-        services: ApplicationModels.uiServices
         anchors.horizontalCenter: root.horizontalCenter
         scale: Theme.blockclocksize
         width: Math.max(0, Math.max(Math.min(200, Math.min(root.parentWidth - 30, root.parentHeight - 30)),
@@ -64,7 +62,7 @@ Item {
         height: dial.width
         penWidth: dial.width / 50
         currentTimeFraction: root.blockClockModelRef !== null ? root.blockClockModelRef.currentTimeFraction : 0
-        blockSnapshot: root.blockClockModelRef !== null ? root.blockClockModelRef.blockSnapshot : undefined
+        blockTimeFractions: root.blockClockModelRef !== null ? root.blockClockModelRef.blockTimeFractions : []
         syncProgress: root.syncProgressFraction
         paused: root.paused || root.faulted || root.offline
         connected: root.connected && !root.offline
@@ -177,37 +175,6 @@ Item {
         anchors.top: dial.bottom
         anchors.topMargin: networkIndicator.visible ? 30 : 0
         anchors.horizontalCenter: root.horizontalCenter
-    }
-
-    Column {
-        id: renderStatus
-        objectName: "blockClockRenderStatus"
-        anchors.top: networkIndicator.visible ? networkIndicator.bottom : dial.bottom
-        anchors.topMargin: Theme.space.m
-        anchors.horizontalCenter: root.horizontalCenter
-        width: dial.width
-        readonly property string error: dial.renderError.length > 0 ? dial.renderError
-            : root.blockClockModelRef !== null ? root.blockClockModelRef.historyError : ""
-        readonly property bool pending: root.synced && ((root.blockClockModelRef !== null && root.blockClockModelRef.historyPending)
-            || (dial.renderPending && !dial.renderAvailable))
-        visible: error.length > 0 || pending
-        CoreText {
-            width: parent.width
-            text: renderStatus.error.length > 0 ? renderStatus.error : qsTr("Preparing block clock…")
-            textStyle: Theme.text.caption
-            color: renderStatus.error.length > 0 ? Theme.color.dangerText : Theme.color.neutral7
-            wrapMode: Text.WordWrap
-        }
-        LinkButton {
-            objectName: "blockClockRetryRendering"
-            visible: renderStatus.error.length > 0
-            text: qsTr("Retry block clock")
-            enabled: !dial.renderPending
-            onClicked: {
-                if (root.blockClockModelRef !== null) root.blockClockModelRef.refreshHistory()
-                dial.retryRendering()
-            }
-        }
     }
 
     states: [

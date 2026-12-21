@@ -1,16 +1,8 @@
-// Copyright (c) 2023 The Bitcoin Core developers
+// Copyright (c) 2023-2026 The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <qml/atomicsharedptr.h>
 #include <qml/components/blockclockdial.h>
-#include <qml/guithread.h>
-#include <qml/offguideleter.h>
-#include <array>
-#include <map>
-#include <deque>
-#include <QPointer>
-#include <stdexcept>
 
 #include <algorithm>
 #include <cmath>
@@ -18,55 +10,39 @@
 
 #include <QBrush>
 #include <QColor>
-#include <QPainterPath>
 #include <QConicalGradient>
+#include <QPainterPath>
 #include <QPen>
 #include <QQuickWindow>
-#include <QtMath>
 #include <QtGlobal>
+#include <QtMath>
 
-struct BlockClockDial::Input {
-    blockclock::Snapshot source;
-    QSizeF size;
-    QRectF bounds;
-    std::array<QColor, 6> colors;
-    qreal pen{0}, current{0}, angle{0};
-    quint64 revision{0}, epoch{0};
-    bool normalized{true}, colors_ready{false};
-};
-// Only the latest input is rendered: the query coalesces requests, so at most
-// the displayed frame and the one being drawn exist.
-struct BlockClockDial::Frame {
-    enum class Failure { None, InvalidInput, Render };
-    QImage image;
-    blockclock::Snapshot normalized;
-    quint64 revision{0}, epoch{0};
-    Failure failure{Failure::None};
-};
-struct BlockClockDial::Native {
-    std::atomic_bool closed{false};
-    blockclock::Snapshot original, normalized;
-};
 namespace {
-struct BlockSegment { qreal start_fraction, end_fraction; qsizetype start_confirmations, end_confirmations; };
-qreal Degrees(qreal pixels, const QRectF& bounds) {
+struct BlockSegment {
+    qreal start_fraction;
+    qreal end_fraction;
+    qsizetype start_confirmations;
+    qsizetype end_confirmations;
+};
+
+qreal DegreesForPixels(qreal pixels, const QRectF& bounds)
+{
     const qreal radius = qMin(bounds.width(), bounds.height()) / 2.0;
     return radius <= 0 ? 360.0 : qRadiansToDegrees(pixels / radius);
 }
-template <typename Input>
-QList<BlockSegment> Coalesce(const Input& input, const QList<qreal>& fractions, const QRectF& bounds)
+
+QList<BlockSegment> CoalesceSegments(qreal current, qreal pen_width, const QList<qreal>& fractions, const QRectF& bounds)
 {
-    const qreal current_fraction{qBound<qreal>(0.0, input.current, 1.0)};
+    const qreal current_fraction{qBound<qreal>(0.0, current, 1.0)};
     if (current_fraction <= 0.0) return {};
 
     // A rounded segment needs room for both half-caps, the visual gap, and at
     // least one pixel of center line. Each visual boundary retains the number
     // of blocks in its cluster so painting can preserve confirmation depth.
     const qreal minimum_interval_fraction{
-        Degrees(input.pen + qMax<qreal>(1.0, input.pen / 2.0) + 1.0, bounds) / 360.0};
+        DegreesForPixels(pen_width + qMax<qreal>(1.0, pen_width / 2.0) + 1.0, bounds) / 360.0};
 
-    struct Boundary
-    {
+    struct Boundary {
         qreal fraction;
         qsizetype block_count;
     };
@@ -89,7 +65,6 @@ QList<BlockSegment> Coalesce(const Input& input, const QList<qreal>& fractions, 
             ++descending_boundaries.last().block_count;
             continue;
         }
-
         descending_boundaries.push_back({boundary, 1});
         next_boundary = boundary;
     }
@@ -117,247 +92,13 @@ QList<BlockSegment> Coalesce(const Input& input, const QList<qreal>& fractions, 
     }
     return segments;
 }
-
-
-template <typename Input>
-void ValidateRenderInput(const Input& input)
-{
-    if (!std::isfinite(input.size.width()) || !std::isfinite(input.size.height()) || !std::isfinite(input.pen) ||
-        !std::isfinite(input.current) || !std::isfinite(input.angle) || input.pen < 0)
-        throw std::invalid_argument("Invalid dial geometry");
-}
-template <typename Input>
-QImage RenderOverlay(const Input& input, const QList<qreal>& fractions)
-{
-    constexpr int MAX_EDGE{1024}, MAX_PIXELS{512 * 1024};
-    const auto width = input.size.width(), height = input.size.height();
-    ValidateRenderInput(input);
-    if (width <= 0 || height <= 0 || !input.colors_ready) return {};
-    qreal scale = std::min(qreal{1}, qreal(MAX_EDGE) / std::max(width, height));
-    int raster_width = std::max(1, int(std::floor(width * scale)));
-    int raster_height = std::max(1, int(std::floor(height * scale)));
-    if (raster_width * raster_height > MAX_PIXELS) {
-        scale *= std::sqrt(qreal(MAX_PIXELS) / (raster_width * raster_height));
-        raster_width = std::max(1, int(std::floor(width * scale)));
-        raster_height = std::max(1, int(std::floor(height * scale)));
-    }
-    QImage image(raster_width, raster_height, QImage::Format_ARGB32_Premultiplied);
-    if (image.isNull()) throw std::bad_alloc{};
-    image.fill(Qt::transparent);
-    QPainter native_painter(&image);
-    native_painter.setRenderHint(QPainter::Antialiasing);
-    native_painter.scale(qreal(raster_width) / width, qreal(raster_height) / height);
-    auto* painter = &native_painter;
-    const auto& bounds = input.bounds;
-    const auto segments = Coalesce(input, fractions, bounds);
-    QPen pen(input.colors.back()); pen.setWidthF(input.pen); pen.setCapStyle(Qt::RoundCap);
-    const qreal boundary_gap_degrees{
-        Degrees(input.pen + qMax<qreal>(1.0, input.pen / 2.0), bounds)};
-    const qreal half_boundary_gap{boundary_gap_degrees / 2.0};
-    const qreal animated_fraction{qBound<qreal>(0.0, input.angle / 360.0, 1.0)};
-    for (const BlockSegment& segment : segments) {
-        const qreal painted_end{qMin(segment.end_fraction, animated_fraction)};
-        const qreal available_degrees{(painted_end - segment.start_fraction) * 360.0};
-        if (available_degrees <= boundary_gap_degrees) {
-            if (segment.end_fraction > animated_fraction) break;
-            continue;
-        }
-
-        const qsizetype confirmation_steps{segment.start_confirmations - segment.end_confirmations};
-        const qsizetype start_color_index{qMin<qsizetype>(5, segment.start_confirmations)};
-        const qsizetype end_color_index{qMin<qsizetype>(5, segment.end_confirmations)};
-        if (confirmation_steps > 1 && start_color_index != end_color_index) {
-            // Conical gradients run counter-clockwise, so anchor the first stop
-            // at the newer end and interpolate back toward the segment start.
-            const qreal gradient_angle{
-                std::fmod(450.0 - 360.0 * segment.end_fraction, 360.0)};
-            const qreal gradient_span{segment.end_fraction - segment.start_fraction};
-            QConicalGradient gradient{bounds.center(), gradient_angle};
-            gradient.setColorAt(0.0, input.colors.at(end_color_index));
-            for (qsizetype confirmations{segment.end_confirmations + 1};
-                 confirmations <= start_color_index;
-                 ++confirmations) {
-                const qreal stop{
-                    gradient_span * (confirmations - segment.end_confirmations) /
-                    confirmation_steps};
-                gradient.setColorAt(stop, input.colors.at(confirmations));
-            }
-            gradient.setColorAt(gradient_span, input.colors.at(start_color_index));
-            pen.setBrush(QBrush{gradient});
-        } else {
-            pen.setColor(input.colors.at(start_color_index));
-        }
-        painter->setPen(pen);
-
-        const qreal start_angle{90 - 360 * segment.start_fraction - half_boundary_gap};
-        const qreal end_angle{90 - 360 * painted_end + half_boundary_gap};
-
-        QPainterPath path;
-        path.arcMoveTo(bounds, start_angle);
-        path.arcTo(bounds, start_angle, end_angle - start_angle);
-        painter->drawPath(path);
-
-        if (segment.end_fraction > animated_fraction) break;
-    }
-    painter->end();
-    return image;
-}
 } // namespace
 
-void BlockClockDial::initializeNative()
-{
-    m_native = m_render_task ? std::make_shared<Native>() : nullptr;
-    if (!m_native) m_render_error = tr("Block clock background rendering is unavailable.");
-}
-void BlockClockDial::close()
-{
-    if (std::exchange(m_closed, true)) return;
-    m_animation_timer.stop(); m_delay_timer.stop();
-    if (m_native) m_native->closed.store(true);
-    if (m_render_task) m_render_task->close();
-    m_input.reset();
-    execution::DropOffGui(m_cleanup, std::exchange(m_frame, {}));
-    m_source.reset();
-    execution::DropOffGui(m_cleanup, std::exchange(m_native, {}));
-    m_render_pending = false;
-}
-void BlockClockDial::setServices(UiServices* services)
-{
-    if (!services || m_display || m_closed) return;
-    m_display = services;
-    connect(services, &UiServices::closed, this, &BlockClockDial::close);
-    Q_EMIT servicesChanged();
-    if (services->isClosed()) { close(); return; }
-    m_post = guithread::ReliablePost(services->callbacks().post);
-    m_cleanup = services->callbacks().cleanup ? services->callbacks().cleanup : services->callbacks().utility;
-    if (auto utility = services->callbacks().utility) {
-        m_render_task = std::make_unique<execution::AsyncTask>(std::move(utility), std::function<void()>{}, m_post);
-    }
-    initializeNative();
-    if (m_component_complete) { notifyRenderState(); requestRepaint(); }
-}
-QList<qreal> BlockClockDial::blockTimeFractions() const
-{
-    if (m_frame && m_frame->epoch == m_content_epoch && m_frame->normalized) return m_frame->normalized->fractions;
-    return m_source ? m_source->fractions : QList<qreal>{};
-}
-QSize BlockClockDial::renderedPixelSize() const { return m_frame ? m_frame->image.size() : QSize{}; }
-bool BlockClockDial::renderAvailable() const { return m_frame && m_frame->epoch == m_content_epoch && !m_frame->image.isNull(); }
-void BlockClockDial::retryRendering() { if (!m_capture_rejected) requestRepaint(); }
-void BlockClockDial::notifyRenderState()
-{
-    if (m_closed || std::exchange(m_pending_notice, true)) return;
-    const QPointer<BlockClockDial> observer{this};
-    try { m_post([observer] {
-        if (!observer) return;
-        observer->m_pending_notice = false;
-        if (!observer->m_closed) Q_EMIT observer->renderStateChanged();
-    }); } catch (...) { m_pending_notice = false; }
-}
-void BlockClockDial::requestFrame()
-{
-    if (m_closed || !m_native) return;
-    Input input;
-    input.source = m_source; input.normalized = m_source_normalized;
-    input.size = QSizeF(width(), height()); input.pen = m_pen_width;
-    // Preserve invalid geometry for the Native result without passing it to Qt.
-    if (std::isfinite(input.pen) && input.pen >= 0) {
-        QPen pen;
-        pen.setWidthF(input.pen);
-        input.bounds = getBoundsForPen(pen);
-    }
-    input.current = m_current_time_fraction; input.angle = m_animating_max_angle;
-    input.colors_ready = m_confirmation_colors.size() >= 6;
-    if (input.colors_ready) for (int i = 0; i < 6; ++i) input.colors[i] = m_confirmation_colors[i];
-    if (!m_input || m_input->source != input.source || m_input->normalized != input.normalized || m_input->size != input.size ||
-        m_input->bounds != input.bounds || m_input->pen != input.pen || m_input->current != input.current ||
-        m_input->colors_ready != input.colors_ready || m_input->colors != input.colors) ++m_content_epoch;
-    input.epoch = m_content_epoch; input.revision = ++m_render_revision;
-    m_input = std::make_shared<const Input>(std::move(input));
-    m_render_pending = true; if (!m_capture_rejected) m_render_error.clear();
-    // Hidden UI keeps only the latest immutable input. Standalone
-    // render tests have no completed QML component and still prepare offscreen.
-    if (!m_component_complete || displayActive()) {
-        const auto accepted = m_render_task && m_render_task->replace(
-            [state = m_native, input = m_input] {
-                if (state->closed.load() || !input) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-                try {
-                    ValidateRenderInput(*input);
-                    auto source = input->source;
-                    if (source && !input->normalized) {
-                        if (state->original != source || !state->normalized) {
-                            auto normalized = std::make_shared<blockclock::State>();
-                            normalized->fractions = source->fractions;
-                            for (auto& fraction : normalized->fractions) {
-                                if (!std::isfinite(fraction)) throw std::invalid_argument("Invalid block clock fraction");
-                                fraction = qBound<qreal>(0, fraction, 1);
-                            }
-                            std::sort(normalized->fractions.begin(), normalized->fractions.end());
-                            state->original = source; state->normalized = std::move(normalized);
-                        }
-                        source = state->normalized;
-                    }
-                    auto frame = std::make_shared<Frame>();
-                    frame->revision = input->revision; frame->epoch = input->epoch; frame->normalized = source;
-                    frame->image = RenderOverlay(*input, source ? source->fractions : QList<qreal>{});
-                    return std::shared_ptr<const Frame>{std::move(frame)};
-                } catch (const std::invalid_argument&) {
-                    auto failed = std::make_shared<Frame>(); failed->failure = Frame::Failure::InvalidInput;
-                    failed->revision = input->revision; failed->epoch = input->epoch; return std::shared_ptr<const Frame>{std::move(failed)};
-                } catch (...) {
-                    auto failed = std::make_shared<Frame>(); failed->failure = Frame::Failure::Render;
-                    failed->revision = input->revision; failed->epoch = input->epoch;
-                    return std::shared_ptr<const Frame>{std::move(failed)};
-                }
-            },
-            [this](std::shared_ptr<const Frame> frame) { publishFrame(std::move(frame)); },
-            [this](std::exception_ptr) { publishFrameFailed(); });
-        if (!accepted) {
-            m_render_pending = false;
-            m_render_error = tr("Block clock rendering could not complete. Retry after background work finishes.");
-        }
-    }
-    notifyRenderState();
-}
-void BlockClockDial::publishFrameFailed()
-{
-    if (m_closed) return;
-    m_render_pending = false;
-    m_render_error = tr("Block clock rendering could not complete. Retry after background work finishes.");
-    Q_EMIT renderStateChanged();
-}
-void BlockClockDial::publishFrame(std::shared_ptr<const Frame> frame)
-{
-    if (m_closed) { execution::DropOffGui(m_cleanup, std::move(frame)); return; }
-    if (!frame) { publishFrameFailed(); return; }
-    if (frame->epoch != m_content_epoch || frame->revision < m_displayed_revision) {
-        execution::DropOffGui(m_cleanup, std::move(frame));
-        return;
-    }
-    if (frame->failure != Frame::Failure::None && frame->revision != m_render_revision) return;
-    if (frame->failure != Frame::Failure::None) {
-        m_render_pending = false;
-        m_render_error = frame->failure == Frame::Failure::InvalidInput
-            ? tr("The block clock render input is invalid. Check its geometry and retry.")
-            : tr("The block clock image could not be rendered. Retry after background work finishes.");
-        Q_EMIT renderStateChanged(); return;
-    }
-    execution::DropOffGui(m_cleanup, std::exchange(m_frame, std::move(frame)));
-    m_displayed_revision = m_frame->revision;
-    m_render_pending = m_frame->revision != m_render_revision; if (!m_capture_rejected) m_render_error.clear();
-    if (displayActive()) update();
-    Q_EMIT renderStateChanged();
-}
-
 BlockClockDial::BlockClockDial(QQuickItem* parent)
-    : BlockClockDial(nullptr, parent) {}
-
-BlockClockDial::BlockClockDial(UiServices* services, QQuickItem *parent)
     : QQuickPaintedItem(parent),
       m_animation_timer{this},
       m_delay_timer{this}
 {
-    m_post = guithread::ReliablePost({}); // Until services are assigned.
     connect(this, &QQuickItem::widthChanged, this, &BlockClockDial::requestRepaint);
     connect(this, &QQuickItem::heightChanged, this, &BlockClockDial::requestRepaint);
     m_animation_timer.setTimerType(Qt::PreciseTimer);
@@ -377,14 +118,14 @@ BlockClockDial::BlockClockDial(UiServices* services, QQuickItem *parent)
         connectWindowVisibility();
         syncAnimationState();
     });
-    setServices(services);
 }
 
 BlockClockDial::~BlockClockDial()
 {
     // QQuickItem detaches from its window after derived members are destroyed.
     // Its visibility/window signals must no longer call back into this object.
-    close();
+    m_animation_timer.stop();
+    m_delay_timer.stop();
     disconnect(this, nullptr, this, nullptr);
     disconnect(m_window_visibility_connection);
 }
@@ -393,14 +134,12 @@ void BlockClockDial::componentComplete()
 {
     QQuickPaintedItem::componentComplete();
     m_component_complete = true;
-    if (!m_display) initializeNative(); // Reports background rendering as unavailable.
     connectWindowVisibility();
     syncAnimationState();
 }
 
-void BlockClockDial::setupConnectingGradient(const QPen & pen)
+void BlockClockDial::setupConnectingGradient(const QPen& pen)
 {
-    if (m_closed) return;
     m_connecting_gradient.setCenter(getBoundsForPen(pen).center());
     m_connecting_gradient.setAngle(m_connecting_start_angle);
     m_connecting_gradient.setColorAt(0, m_confirmation_colors[5]);
@@ -412,7 +151,6 @@ void BlockClockDial::setupConnectingGradient(const QPen & pen)
 
 void BlockClockDial::setupSyncedGradient(const QRectF& bounds)
 {
-    if (m_closed) return;
     if (!m_synced_gradient_needs_update && m_synced_gradient_bounds == bounds) {
         return;
     }
@@ -445,11 +183,8 @@ void BlockClockDial::invalidateSyncedGradient()
 
 qreal BlockClockDial::decrementGradientAngle(qreal angle) const
 {
-    if (angle == -360) {
-        return 0;
-    } else {
-        return angle -= 4;
-    }
+    if (angle == -360) return 0;
+    return angle - 4;
 }
 
 qreal BlockClockDial::getTargetAnimationAngle() const
@@ -476,14 +211,11 @@ bool BlockClockDial::displayActive() const
 
 void BlockClockDial::requestRepaint()
 {
-    requestFrame();
-    if (m_closed) return;
     if (displayActive()) update();
 }
 
 void BlockClockDial::advanceAnimation()
 {
-    if (m_closed) { m_animation_timer.stop(); return; }
     if (!displayActive() || !m_animate_dial || m_is_paused) {
         m_animation_timer.stop();
         return;
@@ -508,7 +240,6 @@ void BlockClockDial::advanceAnimation()
 
 void BlockClockDial::syncAnimationState()
 {
-    if (m_closed) { m_animation_timer.stop(); m_delay_timer.stop(); return; }
     const bool active{displayActive()};
     const bool becoming_active{active && !m_display_was_active};
     m_display_was_active = active;
@@ -517,8 +248,6 @@ void BlockClockDial::syncAnimationState()
         m_animation_timer.stop();
         m_delay_timer.stop();
         if (!m_animate_dial) m_animating_max_angle = getTargetAnimationAngle();
-        // Static and paused dials also need their cached image refreshed after
-        // backing data changed while UI was inactive.
         if (becoming_active) requestRepaint();
         return;
     }
@@ -562,7 +291,7 @@ void BlockClockDial::connectWindowVisibility()
 
 void BlockClockDial::setCurrentTimeFraction(qreal fraction)
 {
-    if (m_closed) return;
+    if (!std::isfinite(fraction)) return;
     fraction = qBound<qreal>(0.0, fraction, 1.0);
     if (qFuzzyCompare(m_current_time_fraction + 1.0, fraction + 1.0)) return;
     m_current_time_fraction = fraction;
@@ -573,30 +302,22 @@ void BlockClockDial::setCurrentTimeFraction(qreal fraction)
 
 void BlockClockDial::setBlockTimeFractions(QList<qreal> fractions)
 {
-    if (m_closed || !m_native) return;
-    if (fractions.size() > 1024 * 1024) { m_capture_rejected = true; m_render_error = tr("Block clock input is too large."); Q_EMIT renderStateChanged(); return; }
-    auto source = std::make_shared<blockclock::State>();
-    source->fractions = std::move(fractions);
-    m_capture_rejected = false; m_source = std::move(source); m_source_normalized = false;
-    requestRepaint();
-}
-void BlockClockDial::setBlockSnapshot(const QVariant& value)
-{
-    if (m_closed) return;
-    const auto weak = value.value<blockclock::WeakSnapshot>();
-    const auto snapshot = weak.lock();
-    const blockclock::WeakSnapshot empty;
-    if (!snapshot && (weak.owner_before(empty) || empty.owner_before(weak))) {
-        m_capture_rejected = true; m_render_error = tr("Block history is no longer available. Refresh and try again.");
-        Q_EMIT renderStateChanged(); return;
+    QList<qreal> normalized;
+    normalized.reserve(fractions.size());
+    for (qreal fraction : fractions) {
+        if (!std::isfinite(fraction)) continue;
+        normalized.push_back(qBound<qreal>(0.0, fraction, 1.0));
     }
-    if (snapshot == m_source && m_source_normalized) return;
-    m_capture_rejected = false; m_source = snapshot; m_source_normalized = true; requestRepaint();
+    std::sort(normalized.begin(), normalized.end());
+    if (m_block_time_fractions == normalized) return;
+    m_block_time_fractions = std::move(normalized);
+    Q_EMIT blockTimeFractionsChanged();
+    requestRepaint();
 }
 
 void BlockClockDial::setSyncProgress(double progress)
 {
-    if (m_closed) return;
+    if (!std::isfinite(progress)) return;
     progress = qBound(0.0, progress, 1.0);
     if (qFuzzyCompare(m_sync_progress + 1.0, progress + 1.0)) return;
     m_sync_progress = progress;
@@ -606,7 +327,6 @@ void BlockClockDial::setSyncProgress(double progress)
 
 void BlockClockDial::setConnected(bool connected)
 {
-    if (m_closed) return;
     if (m_is_connected != connected) {
         m_is_connected = connected;
         m_animating_max_angle = 0;
@@ -618,7 +338,6 @@ void BlockClockDial::setConnected(bool connected)
 
 void BlockClockDial::setSynced(bool is_synced)
 {
-    if (m_closed) return;
     if (m_is_synced != is_synced) {
         m_is_synced = is_synced;
         m_animating_max_angle = 0;
@@ -629,7 +348,6 @@ void BlockClockDial::setSynced(bool is_synced)
 
 void BlockClockDial::setPaused(bool paused)
 {
-    if (m_closed) return;
     if (m_is_paused != paused) {
         m_is_paused = paused;
         syncAnimationState();
@@ -639,7 +357,6 @@ void BlockClockDial::setPaused(bool paused)
 
 void BlockClockDial::setAnimateDial(bool animate_dial)
 {
-    if (m_closed) return;
     if (m_animate_dial != animate_dial) {
         m_animate_dial = animate_dial;
         if (m_animate_dial) m_animating_max_angle = 0;
@@ -650,7 +367,6 @@ void BlockClockDial::setAnimateDial(bool animate_dial)
 
 void BlockClockDial::setRenderingActive(bool active)
 {
-    if (m_closed) return;
     if (m_rendering_active == active) return;
     m_rendering_active = active;
     Q_EMIT renderingActiveChanged();
@@ -659,7 +375,6 @@ void BlockClockDial::setRenderingActive(bool active)
 
 void BlockClockDial::setConnectingAnimationDelayMs(int connecting_animation_delay_ms)
 {
-    if (m_closed) return;
     connecting_animation_delay_ms = qMax(connecting_animation_delay_ms, 0);
     if (m_connecting_animation_delay_ms != connecting_animation_delay_ms) {
         m_connecting_animation_delay_ms = connecting_animation_delay_ms;
@@ -674,7 +389,6 @@ void BlockClockDial::setConnectingAnimationDelayMs(int connecting_animation_dela
 
 void BlockClockDial::setShowTimeTicks(bool show_time_ticks)
 {
-    if (m_closed) return;
     if (m_show_time_ticks != show_time_ticks) {
         m_show_time_ticks = show_time_ticks;
         requestRepaint();
@@ -683,7 +397,6 @@ void BlockClockDial::setShowTimeTicks(bool show_time_ticks)
 
 void BlockClockDial::setShowBlockSegments(bool show_block_segments)
 {
-    if (m_closed) return;
     if (m_show_block_segments != show_block_segments) {
         m_show_block_segments = show_block_segments;
         requestRepaint();
@@ -692,7 +405,6 @@ void BlockClockDial::setShowBlockSegments(bool show_block_segments)
 
 void BlockClockDial::setUseGradientArcWhenSynced(bool use_gradient_arc_when_synced)
 {
-    if (m_closed) return;
     if (m_use_gradient_arc_when_synced != use_gradient_arc_when_synced) {
         m_use_gradient_arc_when_synced = use_gradient_arc_when_synced;
         requestRepaint();
@@ -701,7 +413,6 @@ void BlockClockDial::setUseGradientArcWhenSynced(bool use_gradient_arc_when_sync
 
 void BlockClockDial::setPenWidth(qreal width)
 {
-    if (m_closed) return;
     if (m_pen_width != width) {
         m_pen_width = width;
         invalidateSyncedGradient();
@@ -711,19 +422,16 @@ void BlockClockDial::setPenWidth(qreal width)
 
 void BlockClockDial::setScale(qreal scale)
 {
-    if (m_closed) return;
     if (m_scale != scale) {
         m_scale = scale;
         invalidateSyncedGradient();
         requestRepaint();
-
         Q_EMIT scaleChanged();
     }
 }
 
 void BlockClockDial::setBackgroundColor(QColor color)
 {
-    if (m_closed) return;
     if (m_background_color == color) return;
     m_background_color = color;
     requestRepaint();
@@ -731,7 +439,6 @@ void BlockClockDial::setBackgroundColor(QColor color)
 
 void BlockClockDial::setConfirmationColors(QList<QColor> colorList)
 {
-    if (m_closed) return;
     if (m_confirmation_colors != colorList) {
         m_confirmation_colors = colorList;
         invalidateSyncedGradient();
@@ -741,13 +448,12 @@ void BlockClockDial::setConfirmationColors(QList<QColor> colorList)
 
 void BlockClockDial::setTimeTickColor(QColor color)
 {
-    if (m_closed) return;
     if (m_time_tick_color == color) return;
     m_time_tick_color = color;
     requestRepaint();
 }
 
-QRectF BlockClockDial::getBoundsForPen(const QPen & pen)
+QRectF BlockClockDial::getBoundsForPen(const QPen& pen) const
 {
     const QRectF bounds = boundingRect();
     const qreal smallest = qMin(bounds.width(), bounds.height());
@@ -755,30 +461,78 @@ QRectF BlockClockDial::getBoundsForPen(const QPen & pen)
         pen.widthF() / 2.0 + 1,
         pen.widthF() / 2.0 + 1,
         smallest - pen.widthF() - 2,
-        smallest - pen.widthF() - 2
-    );
+        smallest - pen.widthF() - 2);
     rect.moveCenter(bounds.center());
 
     // Make sure the arc is aligned to whole pixels.
-    if (rect.x() != std::floor(rect.x()))
-        rect.setX(std::ceil(rect.x()));
-    if (rect.y() != std::floor(rect.y()))
-        rect.setY(std::ceil(rect.y()));
-    if (rect.width() != std::floor(rect.width()))
-        rect.setWidth(std::floor(rect.width()));
-    if (rect.height() != std::floor(rect.height()))
-        rect.setHeight(std::floor(rect.height()));
+    if (rect.x() != std::floor(rect.x())) rect.setX(std::ceil(rect.x()));
+    if (rect.y() != std::floor(rect.y())) rect.setY(std::ceil(rect.y()));
+    if (rect.width() != std::floor(rect.width())) rect.setWidth(std::floor(rect.width()));
+    if (rect.height() != std::floor(rect.height())) rect.setHeight(std::floor(rect.height()));
 
     return rect;
 }
 
 void BlockClockDial::paintBlocks(QPainter* painter)
 {
-    if (!m_frame || m_frame->epoch != m_content_epoch || m_frame->image.isNull()) return;
-    painter->drawImage(boundingRect(), m_frame->image);
+    if (m_confirmation_colors.size() < 6) return;
+    QPen pen(m_confirmation_colors[5]);
+    pen.setWidthF(m_pen_width);
+    pen.setCapStyle(Qt::RoundCap);
+    const QRectF bounds = getBoundsForPen(pen);
+    const auto segments = CoalesceSegments(m_current_time_fraction, m_pen_width, m_block_time_fractions, bounds);
+    const qreal boundary_gap_degrees{
+        DegreesForPixels(m_pen_width + qMax<qreal>(1.0, m_pen_width / 2.0), bounds)};
+    const qreal half_boundary_gap{boundary_gap_degrees / 2.0};
+    const qreal animated_fraction{qBound<qreal>(0.0, m_animating_max_angle / 360.0, 1.0)};
+
+    for (const BlockSegment& segment : segments) {
+        const qreal painted_end{qMin(segment.end_fraction, animated_fraction)};
+        const qreal available_degrees{(painted_end - segment.start_fraction) * 360.0};
+        if (available_degrees <= boundary_gap_degrees) {
+            if (segment.end_fraction > animated_fraction) break;
+            continue;
+        }
+
+        const qsizetype confirmation_steps{segment.start_confirmations - segment.end_confirmations};
+        const qsizetype start_color_index{qMin<qsizetype>(5, segment.start_confirmations)};
+        const qsizetype end_color_index{qMin<qsizetype>(5, segment.end_confirmations)};
+        if (confirmation_steps > 1 && start_color_index != end_color_index) {
+            // Conical gradients run counter-clockwise, so anchor the first stop
+            // at the newer end and interpolate back toward the segment start.
+            const qreal gradient_angle{
+                std::fmod(450.0 - 360.0 * segment.end_fraction, 360.0)};
+            const qreal gradient_span{segment.end_fraction - segment.start_fraction};
+            QConicalGradient gradient{bounds.center(), gradient_angle};
+            gradient.setColorAt(0.0, m_confirmation_colors.at(end_color_index));
+            for (qsizetype confirmations{segment.end_confirmations + 1};
+                 confirmations <= start_color_index;
+                 ++confirmations) {
+                const qreal stop{
+                    gradient_span * (confirmations - segment.end_confirmations) /
+                    confirmation_steps};
+                gradient.setColorAt(stop, m_confirmation_colors.at(confirmations));
+            }
+            gradient.setColorAt(gradient_span, m_confirmation_colors.at(start_color_index));
+            pen.setBrush(QBrush{gradient});
+        } else {
+            pen.setColor(m_confirmation_colors.at(start_color_index));
+        }
+        painter->setPen(pen);
+
+        const qreal start_angle{90 - 360 * segment.start_fraction - half_boundary_gap};
+        const qreal end_angle{90 - 360 * painted_end + half_boundary_gap};
+
+        QPainterPath path;
+        path.arcMoveTo(bounds, start_angle);
+        path.arcTo(bounds, start_angle, end_angle - start_angle);
+        painter->drawPath(path);
+
+        if (segment.end_fraction > animated_fraction) break;
+    }
 }
 
-void BlockClockDial::paintProgress(QPainter * painter)
+void BlockClockDial::paintProgress(QPainter* painter)
 {
     if (m_confirmation_colors.size() < 6) return;
     QPen pen(m_confirmation_colors[5]);
@@ -791,12 +545,9 @@ void BlockClockDial::paintProgress(QPainter * painter)
     // so we must reverse the angles with * -1. Also, our angle origin is at 12 o'clock, whereas
     // QPainter's is 3 o'clock, hence - 90.
     const qreal startAngle = 90;
-    qreal spanAngle;
-    if (syncProgress() * 360 > m_animating_max_angle) {
-        spanAngle = m_animating_max_angle * -1;
-    } else {
-        spanAngle = syncProgress() * -360;
-    }
+    const qreal spanAngle = (syncProgress() * 360 > m_animating_max_angle)
+        ? m_animating_max_angle * -1
+        : syncProgress() * -360;
 
     // QPainter::drawArc parameters are 1/16 of a degree
     painter->drawArc(bounds, startAngle * 16, spanAngle * 16);
@@ -839,7 +590,7 @@ void BlockClockDial::paintSyncedGradientArc(QPainter* painter)
     painter->drawArc(bounds, start_angle * 16, span_angle * 16);
 }
 
-void BlockClockDial::paintConnectingAnimation(QPainter * painter)
+void BlockClockDial::paintConnectingAnimation(QPainter* painter)
 {
     if (m_confirmation_colors.size() < 6) return;
 
@@ -857,27 +608,25 @@ void BlockClockDial::paintConnectingAnimation(QPainter * painter)
     }
 }
 
-void BlockClockDial::paintBackground(QPainter * painter)
+void BlockClockDial::paintBackground(QPainter* painter)
 {
     QPen pen(m_background_color);
     pen.setWidthF(m_pen_width);
     const QRectF bounds = getBoundsForPen(pen);
     painter->setPen(pen);
-
     painter->drawEllipse(bounds);
 }
 
-double BlockClockDial::degreesPerPixel()
+double BlockClockDial::degreesPerPixel() const
 {
-    double circumference = width() * 3.1415926;
+    const double circumference = width() * 3.1415926;
     return 360 / circumference;
 }
 
-void BlockClockDial::paintTimeTicks(QPainter * painter)
+void BlockClockDial::paintTimeTicks(QPainter* painter)
 {
     QPen pen(m_time_tick_color);
     pen.setWidthF(m_pen_width);
-    // Calculate bound based on width of default pen
     const QRectF bounds = getBoundsForPen(pen);
 
     QPen time_tick_pen = QPen(m_time_tick_color);
@@ -892,7 +641,7 @@ void BlockClockDial::paintTimeTicks(QPainter * painter)
     }
 }
 
-void BlockClockDial::paint(QPainter * painter)
+void BlockClockDial::paint(QPainter* painter)
 {
     if (!std::isfinite(width()) || !std::isfinite(height()) || !std::isfinite(m_pen_width) ||
         m_pen_width < 0 || width() <= 0 || height() <= 0) {

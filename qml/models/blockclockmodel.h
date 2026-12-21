@@ -5,10 +5,8 @@
 #ifndef BITCOIN_QML_MODELS_BLOCKCLOCKMODEL_H
 #define BITCOIN_QML_MODELS_BLOCKCLOCKMODEL_H
 
-#include <qml/asynctask.h>
-#include <qml/blockclocksnapshot.h>
 #include <qml/guithread.h>
-#include <qml/uiservices.h>
+
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -17,7 +15,6 @@
 #include <QList>
 #include <QObject>
 #include <QTimer>
-#include <QVariant>
 
 class BlockClockHistory;
 
@@ -33,11 +30,8 @@ class BlockClockHistory;
  * period, not that synchronization is incomplete. Initial-sync state belongs
  * to NodeModel.
  *
- * History comes from a local notification cache. A callback only schedules
- * one pending GUI refresh. Native owns complete history snapshot and cleanup;
- * the GUI minute timer updates bounded scalar UI only. This model
- * never calls the node or chain interfaces.
- * Block updates wake the GUI even while the clock is hidden, without polling.
+ * History comes from a local notification cache. A callback only coalesces
+ * one pending GUI refresh. This model never calls the node or chain interfaces.
  */
 class BlockClockModel : public QObject
 {
@@ -45,26 +39,21 @@ class BlockClockModel : public QObject
     Q_PROPERTY(qint64 periodStart READ periodStart NOTIFY periodChanged)
     Q_PROPERTY(qreal currentTimeFraction READ currentTimeFraction NOTIFY currentTimeFractionChanged)
     Q_PROPERTY(QList<qreal> blockTimeFractions READ blockTimeFractions NOTIFY blockTimeFractionsChanged)
-    Q_PROPERTY(QVariant blockSnapshot READ blockSnapshot NOTIFY blockSnapshotChanged)
-    Q_PROPERTY(bool historyPending READ historyPending NOTIFY historyStateChanged)
-    Q_PROPERTY(QString historyError READ historyError NOTIFY historyStateChanged)
 
 public:
     static constexpr qint64 PERIOD_SECONDS{12 * 60 * 60};
     static constexpr int CLOCK_UPDATE_INTERVAL_MS{60 * 1000};
     using CurrentTimeProvider = std::function<QDateTime()>;
 
-    BlockClockModel(std::shared_ptr<BlockClockHistory> history, UiServices& services, bool start_timer = true,
-                    CurrentTimeProvider current_time_provider = {}, QObject* parent = nullptr);
+    explicit BlockClockModel(std::shared_ptr<BlockClockHistory> history, bool start_timer = true,
+                             CurrentTimeProvider current_time_provider = {}, guithread::Post post = {},
+                             QObject* parent = nullptr);
     ~BlockClockModel() override;
     void close();
 
     qint64 periodStart() const { return m_period_start; }
     qreal currentTimeFraction() const { return m_current_time_fraction; }
-    QList<qreal> blockTimeFractions() const { return m_snapshot ? m_snapshot->fractions : QList<qreal>{}; }
-    QVariant blockSnapshot() const { return QVariant::fromValue(blockclock::WeakSnapshot{m_snapshot && m_snapshot->period == m_period_start ? m_snapshot : blockclock::Snapshot{}}); }
-    bool historyPending() const { return m_pending; }
-    QString historyError() const { return m_error; }
+    QList<qreal> blockTimeFractions() const { return m_fractions; }
     bool timerActive() const { return m_clock_timer.isActive(); }
 
     /** Return the midnight/noon boundary containing @p current_time. */
@@ -83,28 +72,27 @@ Q_SIGNALS:
     void periodChanged();
     void currentTimeFractionChanged();
     void blockTimeFractionsChanged();
-    void blockSnapshotChanged();
-    void historyStateChanged();
 
 private:
-    struct Native;
+    struct Wake {
+        std::atomic_bool closed{false};
+        std::atomic_bool pending{false};
+    };
+
     void scheduleNextClockUpdate(const QDateTime& current_time);
-    void publishHistory(blockclock::Snapshot frame);
-    void publishHistoryFailed();
     qreal fractionForTimestamp(qint64 timestamp) const;
+
+    std::shared_ptr<BlockClockHistory> m_history;
+    std::shared_ptr<Wake> m_wake{std::make_shared<Wake>()};
     guithread::Post m_post;
-    std::shared_ptr<execution::WorkerQueue> m_cleanup;
-    std::shared_ptr<Native> m_native;
-    std::unique_ptr<execution::AsyncTask> m_query_task;
-    blockclock::Snapshot m_snapshot;
     CurrentTimeProvider m_current_time_provider;
     QTimer m_clock_timer;
+    QList<qint64> m_timestamps;
+    QList<qreal> m_fractions;
+    quint64 m_callback_id{0};
     qint64 m_period_start{0};
-    quint64 m_revision{0}, m_interest{0};
     qreal m_current_time_fraction{0.0};
-    bool m_stopped{false}, m_pending{false};
-    QString m_error;
-
+    bool m_stopped{false};
 };
 
 #endif // BITCOIN_QML_MODELS_BLOCKCLOCKMODEL_H

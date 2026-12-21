@@ -1,21 +1,16 @@
-// Copyright (c) 2022 The Bitcoin Core developers
+// Copyright (c) 2022-2026 The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #ifndef BITCOIN_QML_COMPONENTS_BLOCKCLOCKDIAL_H
 #define BITCOIN_QML_COMPONENTS_BLOCKCLOCKDIAL_H
 
-#include <qml/asynctask.h>
-#include <qml/blockclocksnapshot.h>
-#include <qml/guithread.h>
-#include <qml/uiservices.h>
-#include <QPointer>
-#include <QQuickPaintedItem>
-#include <QVariant>
-#include <QImage>
+#include <QColor>
 #include <QConicalGradient>
+#include <QList>
 #include <QMetaObject>
 #include <QPainter>
+#include <QQuickPaintedItem>
 #include <QTimer>
 #include <QtGlobal>
 
@@ -35,11 +30,7 @@ class BlockClockDial : public QQuickPaintedItem
     /** Current position through the local twelve-hour period, in [0, 1]. */
     Q_PROPERTY(qreal currentTimeFraction READ currentTimeFraction WRITE setCurrentTimeFraction)
     /** Sorted block positions through the same period, each in [0, 1]. */
-    Q_PROPERTY(QList<qreal> blockTimeFractions READ blockTimeFractions WRITE setBlockTimeFractions)
-    Q_PROPERTY(QVariant blockSnapshot READ blockSnapshot WRITE setBlockSnapshot)
-    Q_PROPERTY(bool renderPending READ renderPending NOTIFY renderStateChanged)
-    Q_PROPERTY(QString renderError READ renderError NOTIFY renderStateChanged)
-    Q_PROPERTY(bool renderAvailable READ renderAvailable NOTIFY renderStateChanged)
+    Q_PROPERTY(QList<qreal> blockTimeFractions READ blockTimeFractions WRITE setBlockTimeFractions NOTIFY blockTimeFractionsChanged)
     /** Progress of the synchronization phase currently presented by the dial. */
     Q_PROPERTY(double syncProgress READ syncProgress WRITE setSyncProgress)
     Q_PROPERTY(bool connected READ connected WRITE setConnected)
@@ -54,49 +45,35 @@ class BlockClockDial : public QQuickPaintedItem
     Q_PROPERTY(qreal penWidth READ penWidth WRITE setPenWidth)
     Q_PROPERTY(qreal scale READ scale WRITE setScale NOTIFY scaleChanged)
     Q_PROPERTY(QColor backgroundColor READ backgroundColor WRITE setBackgroundColor)
-    Q_PROPERTY(QList<QColor> confirmationColors READ confirmationColors WRITE setConfirmationColors )
+    Q_PROPERTY(QList<QColor> confirmationColors READ confirmationColors WRITE setConfirmationColors)
     Q_PROPERTY(QColor timeTickColor READ timeTickColor WRITE setTimeTickColor)
-    Q_PROPERTY(UiServices* services READ services WRITE setServices NOTIFY servicesChanged)
 
 public:
-    explicit BlockClockDial(QQuickItem * parent = nullptr);
-    BlockClockDial(UiServices* services, QQuickItem* parent = nullptr);
+    explicit BlockClockDial(QQuickItem* parent = nullptr);
     ~BlockClockDial() override;
-    UiServices* services() const { return m_display; }
-    /** Background rendering uses the first services assigned; the dial closes
-     * when they close. Without services it reports rendering as unavailable. */
-    void setServices(UiServices* services);
-    void close();
-    Q_INVOKABLE void retryRendering();
-    void paint(QPainter * painter) override;
+    void paint(QPainter* painter) override;
 
     qreal currentTimeFraction() const { return m_current_time_fraction; }
-    QList<qreal> blockTimeFractions() const;
-    QVariant blockSnapshot() const { return QVariant::fromValue(blockclock::WeakSnapshot{m_source}); }
-    bool renderPending() const { return m_render_pending; }
-    QString renderError() const { return m_render_error; }
-    QSize renderedPixelSize() const;
-    bool renderAvailable() const;
-    double syncProgress() const { return m_sync_progress; };
-    bool connected() const { return m_is_connected; };
-    bool synced() const { return m_is_synced; };
-    bool paused() const { return m_is_paused; };
-    bool animateDial() const { return m_animate_dial; };
+    QList<qreal> blockTimeFractions() const { return m_block_time_fractions; }
+    double syncProgress() const { return m_sync_progress; }
+    bool connected() const { return m_is_connected; }
+    bool synced() const { return m_is_synced; }
+    bool paused() const { return m_is_paused; }
+    bool animateDial() const { return m_animate_dial; }
     bool renderingActive() const { return m_rendering_active; }
-    int connectingAnimationDelayMs() const { return m_connecting_animation_delay_ms; };
-    bool showTimeTicks() const { return m_show_time_ticks; };
-    bool showBlockSegments() const { return m_show_block_segments; };
-    bool useGradientArcWhenSynced() const { return m_use_gradient_arc_when_synced; };
-    qreal penWidth() const { return m_pen_width; };
-    qreal scale() const { return m_scale; };
-    QColor backgroundColor() const { return m_background_color; };
-    QList<QColor> confirmationColors() const { return m_confirmation_colors; };
-    QColor timeTickColor() const { return m_time_tick_color; };
+    int connectingAnimationDelayMs() const { return m_connecting_animation_delay_ms; }
+    bool showTimeTicks() const { return m_show_time_ticks; }
+    bool showBlockSegments() const { return m_show_block_segments; }
+    bool useGradientArcWhenSynced() const { return m_use_gradient_arc_when_synced; }
+    qreal penWidth() const { return m_pen_width; }
+    qreal scale() const { return m_scale; }
+    QColor backgroundColor() const { return m_background_color; }
+    QList<QColor> confirmationColors() const { return m_confirmation_colors; }
+    QColor timeTickColor() const { return m_time_tick_color; }
 
 public Q_SLOTS:
     void setCurrentTimeFraction(qreal fraction);
     void setBlockTimeFractions(QList<qreal> fractions);
-    void setBlockSnapshot(const QVariant& snapshot);
     void setSyncProgress(double progress);
     void setConnected(bool connected);
     void setSynced(bool synced);
@@ -114,34 +91,25 @@ public Q_SLOTS:
     void setTimeTickColor(QColor color);
 
 Q_SIGNALS:
+    void blockTimeFractionsChanged();
     void scaleChanged();
     void renderingActiveChanged();
-    void renderStateChanged();
-    void servicesChanged();
 
 protected:
     void componentComplete() override;
 
 private:
-    struct Native;
-    struct Input;
-    struct Frame;
-    void initializeNative();
-    void requestFrame();
-    void publishFrame(std::shared_ptr<const Frame> frame);
-    void publishFrameFailed();
-    void notifyRenderState();
-    void paintConnectingAnimation(QPainter * painter);
-    void paintProgress(QPainter * painter);
+    void paintConnectingAnimation(QPainter* painter);
+    void paintProgress(QPainter* painter);
     void paintCurrentTimeArc(QPainter* painter);
     void paintSyncedGradientArc(QPainter* painter);
-    void paintBlocks(QPainter * painter);
-    void paintBackground(QPainter * painter);
-    void paintTimeTicks(QPainter * painter);
-    QRectF getBoundsForPen(const QPen & pen);
-    double degreesPerPixel();
+    void paintBlocks(QPainter* painter);
+    void paintBackground(QPainter* painter);
+    void paintTimeTicks(QPainter* painter);
+    QRectF getBoundsForPen(const QPen& pen) const;
+    double degreesPerPixel() const;
 
-    void setupConnectingGradient(const QPen & pen);
+    void setupConnectingGradient(const QPen& pen);
     void setupSyncedGradient(const QRectF& bounds);
     void invalidateSyncedGradient();
     qreal decrementGradientAngle(qreal angle) const;
@@ -153,17 +121,7 @@ private:
     void connectWindowVisibility();
 
     qreal m_current_time_fraction{0.0};
-    QPointer<UiServices> m_display;
-    guithread::Post m_post;
-    std::shared_ptr<execution::WorkerQueue> m_cleanup;
-    std::shared_ptr<Native> m_native;
-    std::unique_ptr<execution::AsyncTask> m_render_task;
-    std::shared_ptr<const Input> m_input;
-    std::shared_ptr<const Frame> m_frame;
-    blockclock::Snapshot m_source;
-    quint64 m_render_revision{0}, m_content_epoch{0}, m_displayed_revision{0};
-    bool m_source_normalized{true}, m_closed{false}, m_render_pending{false}, m_pending_notice{false}, m_capture_rejected{false};
-    QString m_render_error;
+    QList<qreal> m_block_time_fractions;
     double m_sync_progress{0.0};
     bool m_is_connected{false};
     bool m_is_synced{false};
@@ -177,20 +135,20 @@ private:
     bool m_show_block_segments{true};
     bool m_use_gradient_arc_when_synced{false};
     qreal m_pen_width{4};
-    qreal m_scale{5/12};
+    qreal m_scale{5.0 / 12.0};
     QColor m_background_color{"#2D2D2D"};
     QConicalGradient m_connecting_gradient;
     QConicalGradient m_synced_gradient;
     QRectF m_synced_gradient_bounds;
     bool m_synced_gradient_needs_update{true};
-    qreal m_connecting_start_angle = 90;
-    const qreal m_connecting_end_angle = -180;
+    qreal m_connecting_start_angle{90};
+    const qreal m_connecting_end_angle{-180};
     QList<QColor> m_confirmation_colors{};
     QColor m_time_tick_color{"#000000"};
     QTimer m_animation_timer;
     QTimer m_delay_timer;
     QMetaObject::Connection m_window_visibility_connection;
-    qreal m_animating_max_angle = 0;
+    qreal m_animating_max_angle{0};
 };
 
 #endif // BITCOIN_QML_COMPONENTS_BLOCKCLOCKDIAL_H
