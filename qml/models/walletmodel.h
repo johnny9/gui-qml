@@ -244,7 +244,15 @@ public:
     WalletClosePrompt* closePrompt() const { return m_close_prompt; }
     Q_INVOKABLE void requestClose();
     std::shared_ptr<walletopening::Session> opening() const { return m_opening; }
-    std::shared_ptr<const paymentimport::TargetCallbacks> importTarget(SendRecipient* recipient);
+    struct ImportedPsbtReviewOutcome {
+        enum class Status { Opened, Known, Rejected, Stale };
+        Status status{Status::Rejected};
+        QString message;
+    };
+    bool prepareImportedPsbtReview(quint64 request_id, quint64 result_id,
+                                   std::shared_ptr<const PartiallySignedTransaction> document,
+                                   std::function<bool()> still_active,
+                                   std::function<void(ImportedPsbtReviewOutcome)> done);
     quint64 importedReviewRequestId() const { return m_imported_review_request_id; }
     quint64 importedReviewResultId() const { return m_imported_review_result_id; }
     QString importedReviewKey() const { return m_imported_review_request_id && m_imported_review_result_id
@@ -465,8 +473,6 @@ private:
     void finishShutdown();
     void applyBalance(walletbalance::Result result);
     void initializeFeeEstimator();
-    void initializePreparationOwner();
-    void publishPreparationState(transactionattempt::Snapshot snapshot);
     void setMaximumRecipient(SendRecipient* recipient);
     void projectMaximumRecipient();
     void requestFeeEstimatesNow();
@@ -476,13 +482,6 @@ private:
     void clearFeeEstimates();
     void refreshSecurityState();
     quint64 requestPrepareTransactionInternal(std::optional<QString> passphrase = {});
-    void startPreparation(transactionattempt::Result queued, std::shared_ptr<walletprepare::Request> request,
-                          std::optional<QString> passphrase, std::shared_ptr<walletopening::Session> opening,
-                          QString draft_error);
-    void applyPreparationResolution(transactionattempt::Result resolution, walletprepare::Result effect,
-                                    transactionattempt::AttemptId attempt_id, transactionattempt::CurrentState current_info,
-                                    std::shared_ptr<walletopening::Session> opening,
-                                    const execution::AsyncTask* task);
     void publishPreparation(const execution::AsyncTask* task, walletprepare::Result value);
     void invalidatePreparation();
     bool setCurrentTransaction(TransactionReviewModel* transaction, bool from_preparation = false);
@@ -540,40 +539,9 @@ private:
         std::shared_ptr<const PartiallySignedTransaction> export_document;
         QString error;
     };
-    class PsbtAction final {
-    public:
-        struct Result {
-            std::optional<PsbtActionValue> value;
-            std::exception_ptr error;
-        };
-        explicit PsbtAction(std::function<void()> notify = {}) : m_notify(std::move(notify)) {}
-        std::optional<Result> result() const
-        {
-            std::lock_guard lock{m_mutex};
-            return m_result;
-        }
-        void succeed(PsbtActionValue value)
-        {
-            {
-                std::lock_guard lock{m_mutex};
-                if (m_result) return;
-                m_result = Result{std::move(value), {}};
-            }
-            if (m_notify) m_notify();
-        }
-        void fail(std::exception_ptr error)
-        {
-            {
-                std::lock_guard lock{m_mutex};
-                if (m_result) return;
-                m_result = Result{std::nullopt, std::move(error)};
-            }
-            if (m_notify) m_notify();
-        }
-    private:
-        mutable std::mutex m_mutex;
-        std::optional<Result> m_result;
-        std::function<void()> m_notify;
+    struct PsbtActionOutcome {
+        std::optional<PsbtActionValue> value;
+        std::exception_ptr error;
     };
     quint64 startPsbtAction(PsbtActionKind kind, const QString& path = {},
                             std::shared_ptr<const PartiallySignedTransaction> export_document = {});
@@ -582,8 +550,7 @@ private:
     void startPsbtFileExport(quint64 action_id, const QString& path,
                              std::shared_ptr<const PartiallySignedTransaction> document,
                              const std::shared_ptr<PsbtStatus>& psbt_status);
-    void publishPsbtAction();
-    std::shared_ptr<PsbtAction> m_psbt_action;
+    void publishPsbtAction(quint64 action_id, std::shared_ptr<PsbtActionOutcome> outcome);
     std::shared_ptr<PsbtStatus> m_psbt_status;
     PsbtActionState m_psbt_action_state{PsbtActionState::PsbtIdle};
     PsbtActionKind m_psbt_action_kind{PsbtActionKind::Import};
@@ -670,8 +637,7 @@ private:
     void noteReentrantMaximumEdit();
     void initializePsbtFeeReader();
     bool requestPsbtFeeProof();
-    void publishPsbtFeeProof();
-    void applyPsbtFeeProof(const std::shared_ptr<const psbtfee::FeeRequest>& fee_request, psbtfee::Resolution result, bool publish = true);
+    void applyPsbtFeeProof(quint64 request_id, psbtfee::Resolution result, bool publish = true);
     backup::Services m_backup_services;
     WalletBackupModel* m_backups{nullptr};
     BackupFileOperation* startBackup(const QString& path, QString& why, WalletBackupInterface::Kind kind, std::function<void(backup::Snapshot)> outcome);
@@ -679,7 +645,7 @@ private:
     QPointer<FileExportOperation> m_file_export_operation;
     psbtfee::Services m_psbt_fee_services;
     bool m_custom_psbt_lookup{false};
-    std::shared_ptr<psbtfee::FeeRequest> m_psbt_fee_request;
+    quint64 m_psbt_fee_request_id{0};
     bool m_psbt_fee_pending{false};
     quint64 m_approval_id{0};
     ApprovalState m_approval_state{ApprovalState::ApprovalInitial};
@@ -691,11 +657,8 @@ private:
     std::shared_ptr<const walletsigning::ApprovalSnapshot> m_approval_snapshot;
     quint64 m_approval_attempt_review{0}, m_approval_attempt_view{0};
     std::unique_ptr<execution::AsyncTask> m_preparation_task;
-    std::shared_ptr<transactionattempt::Store> m_transaction_attempt;
-    transactionattempt::Snapshot m_preparation_state;
-    quint64 m_preparation_seq{0};
+    transactionattempt::Preparation m_preparation;
     quint64 m_next_preparation_id{0};
-    quint64 m_gui_preparation_intent_revision{0};
     quint64 m_current_review_identity{0};
     void publishApproval(walletsigning::ApprovalSnapshot snapshot);
     struct SendLimits {

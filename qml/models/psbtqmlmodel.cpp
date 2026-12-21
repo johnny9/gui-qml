@@ -4,16 +4,15 @@
 
 #include <qml/models/psbtqmlmodel.h>
 #include <qml/executor.h>
-#include <qml/util.h>
 #include <qml/guithread.h>
-#include <qml/psbtdocument.h>
 #include <qml/offguideleter.h>
-#include <limits>
+#include <qml/psbtdocument.h>
+#include <qml/util.h>
+
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QPointer>
-#include <QThread>
-#include <algorithm>
+#include <utility>
 
 namespace {
 psbtwork::Result ReadForInspection(psbtwork::Request& request)
@@ -54,83 +53,88 @@ PsbtQmlModel::~PsbtQmlModel()
 
 void PsbtQmlModel::configureSession(std::shared_ptr<walletopening::Session> opening, psbtfee::Services services)
 {
-    Q_ASSERT(!m_active && !m_snapshot);
+    Q_ASSERT(!m_busy && !m_snapshot);
     m_opening = std::move(opening);
     setFeeServices(std::move(services));
 }
+
 void PsbtQmlModel::setFeeServices(psbtfee::Services services)
 {
-    closeDocumentOwner();
+    withdrawGeneration();
     m_services = std::move(services);
     m_services.post = guithread::ReliablePost(std::move(m_services.post));
 }
+
 void PsbtQmlModel::ensureServices()
 {
     if (!m_services.post) m_services.post = guithread::QueuedPost();
-    if (!m_document_owner) m_document_owner = std::make_shared<psbtdocument::Store>(m_generation);
+    if (!m_generation_withdrawn) m_generation_withdrawn = std::make_shared<std::atomic_bool>(false);
 }
+
 void PsbtQmlModel::setNode(interfaces::Node* node)
 {
     if (m_node == node) return;
     m_node = node;
     m_services.policy = {}; // A replacement Node needs a newly composed read callback.
-    closeDocumentOwner();
+    withdrawGeneration();
     ++m_generation; // Late results from the old public Node context cannot publish.
     if (!busy() && m_snapshot && !m_closed) refreshState();
 }
+
 void PsbtQmlModel::close()
 {
     m_closed = true;
+    m_busy = false;
     m_phase = Phase::Closed;
-    closeDocumentOwner();
-    // Closing GUI delivery cannot hold the service drain hostage. Native work
-    // retains its own operation and bounded scalar result through its outcome.
+    withdrawGeneration();
     releaseSnapshot();
     releaseQuarantine();
-    auto active = std::exchange(m_active, {});
-    m_active_hold.reset();
-    execution::DropOffGui(m_opening ? m_opening->cleanupQueue() : m_services.utility, std::move(active));
 }
+
 void PsbtQmlModel::detachWallet()
 {
     close();
     ++m_generation;
     Q_EMIT changed();
 }
+
 void PsbtQmlModel::releaseSnapshot()
 {
     auto snapshot = std::exchange(m_snapshot, {});
-    m_snapshot_hold.reset();
     const auto cleanup = m_opening ? m_opening->cleanupQueue() : m_services.utility;
     execution::DropOffGui(cleanup, std::move(snapshot));
 }
+
 void PsbtQmlModel::releaseQuarantine()
 {
     auto document = std::exchange(m_quarantined_document, {});
-    m_quarantine_hold.reset();
     m_quarantined_operation = m_quarantined_generation = 0;
     const auto cleanup = m_opening ? m_opening->cleanupQueue() : m_services.utility;
     execution::DropOffGui(cleanup, std::move(document));
 }
-void PsbtQmlModel::closeDocumentOwner()
+
+void PsbtQmlModel::withdrawGeneration()
 {
-    if (m_document_owner) m_document_owner->withdraw();
-    m_document_owner.reset();
+    if (m_generation_withdrawn) m_generation_withdrawn->store(true);
+    m_generation_withdrawn.reset();
 }
+
 void PsbtQmlModel::clear()
 {
-    closeDocumentOwner();
+    withdrawGeneration();
     releaseQuarantine();
     ++m_generation;
     releaseSnapshot();
     m_matched_txid.clear();
-    m_error.clear(); m_status.clear();
+    m_error.clear();
+    m_status.clear();
     if (!busy()) m_phase = m_closed ? Phase::Closed : Phase::Idle;
     Q_EMIT changed();
 }
+
 void PsbtQmlModel::setError(const QString& error)
 {
-    closeDocumentOwner();
+    withdrawGeneration();
     releaseQuarantine();
     ++m_generation;
     releaseSnapshot();
@@ -140,51 +144,82 @@ void PsbtQmlModel::setError(const QString& error)
     m_phase = m_closed ? Phase::Closed : Phase::Failed;
     Q_EMIT changed();
 }
+
 void PsbtQmlModel::setMatchedTxid(const QString& txid) { m_matched_txid = txid; Q_EMIT changed(); }
-QString PsbtQmlModel::error() const {
-    if (m_closed && m_action_status) { std::lock_guard lock{m_action_status->mutex}; if (m_action_status->ready) return m_action_status->error; }
+
+QString PsbtQmlModel::error() const
+{
+    if (m_closed && m_action_status) {
+        std::lock_guard lock{m_action_status->mutex};
+        if (m_action_status->ready) return m_action_status->error;
+    }
     return m_error;
 }
-bool PsbtQmlModel::submitted() const { if (!m_submission_status) return m_submitted; std::lock_guard lock{m_submission_status->mutex}; return m_submission_status->ready && m_submission_status->submitted; }
-QString PsbtQmlModel::submittedTxid() const { if (!m_submission_status) return m_submitted_txid; std::lock_guard lock{m_submission_status->mutex}; return m_submission_status->ready ? m_submission_status->txid : m_submitted_txid; }
+
+bool PsbtQmlModel::submitted() const
+{
+    if (!m_submission_status) return m_submitted;
+    std::lock_guard lock{m_submission_status->mutex};
+    return m_submission_status->ready && m_submission_status->submitted;
+}
+
+QString PsbtQmlModel::submittedTxid() const
+{
+    if (!m_submission_status) return m_submitted_txid;
+    std::lock_guard lock{m_submission_status->mutex};
+    return m_submission_status->ready ? m_submission_status->txid : m_submitted_txid;
+}
+
 quint64 PsbtQmlModel::requestLoadFromFile(const QString& path)
 {
     if (busy()) {
         if (m_active_kind != psbtwork::Kind::Load && m_active_kind != psbtwork::Kind::Inspect) return 0;
-        m_active.reset(); m_active_hold.reset();
+        m_busy = false;
     }
-    closeDocumentOwner();
+    withdrawGeneration();
     releaseQuarantine();
     ++m_generation;
     releaseSnapshot();
-    psbtwork::Request request; request.kind = psbtwork::Kind::Load; request.path = path;
+    psbtwork::Request request;
+    request.kind = psbtwork::Kind::Load;
+    request.path = path;
     return start(std::move(request));
 }
+
 quint64 PsbtQmlModel::requestSign() { psbtwork::Request request; request.kind = psbtwork::Kind::Sign; return start(std::move(request)); }
+
 QString PsbtQmlModel::unverifiedResultId() const
 {
     if (m_closed || !m_quarantined_document || m_quarantined_generation != m_generation ||
         (m_opening && !m_opening->available())) return {};
     return QString::number(m_quarantined_operation) + QLatin1Char(':') + QString::number(m_quarantined_generation);
 }
+
 quint64 PsbtQmlModel::requestSignWithPassphrase(const QString& passphrase)
 {
-    if(busy()||m_closed||!canSign())return 0;
+    if (busy() || m_closed || !canSign()) return 0;
     ensureServices();
-    if (!m_document_owner) {
-        m_phase = Phase::Failed; m_error = tr("PSBT result is unavailable."); Q_EMIT changed(); return 0;
-    }
     const auto captured = secretinput::Capture(passphrase);
-    if(!captured){m_phase=Phase::Failed;m_error=tr("The password could not be used for signing. Try again.");Q_EMIT changed();return 0;}
-    psbtwork::Request request;request.kind=psbtwork::Kind::Sign;request.captured_passphrase=captured.input;
+    if (!captured) {
+        m_phase = Phase::Failed;
+        m_error = tr("The password could not be used for signing. Try again.");
+        Q_EMIT changed();
+        return 0;
+    }
+    psbtwork::Request request;
+    request.kind = psbtwork::Kind::Sign;
+    request.captured_passphrase = captured.input;
     return start(std::move(request));
 }
+
 quint64 PsbtQmlModel::requestBroadcast() { psbtwork::Request request; request.kind = psbtwork::Kind::Broadcast; return start(std::move(request)); }
 quint64 PsbtQmlModel::requestCopyToClipboard() { psbtwork::Request request; request.kind = psbtwork::Kind::Clipboard; return start(std::move(request)); }
+
 void PsbtQmlModel::refreshState(const QString& status)
 {
     if (!m_snapshot || busy() || m_closed) return;
-    psbtwork::Request request; request.status = status;
+    psbtwork::Request request;
+    request.status = status;
     start(std::move(request));
 }
 
@@ -196,15 +231,16 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
     if (request.kind != psbtwork::Kind::Load && !loaded()) return 0;
     const auto operation_id = ++m_operation_id;
     if (m_wallet_expected && !m_opening) {
-        m_phase = Phase::Failed; m_error = tr("The wallet session is unavailable."); Q_EMIT changed(); return operation_id;
+        m_phase = Phase::Failed;
+        m_error = tr("The wallet session is unavailable.");
+        Q_EMIT changed();
+        return operation_id;
     }
     const QPointer<PsbtQmlModel> observer{this};
     ensureServices();
     if (!observer || m_closed) return operation_id;
-    if (!m_document_owner) {
-        m_phase = Phase::Failed; m_error = tr("PSBT result is unavailable."); Q_EMIT changed(); return operation_id;
-    }
     const auto generation = m_generation;
+    const auto withdrawn = m_generation_withdrawn;
     auto input = std::make_shared<psbtwork::Request>(std::move(request));
     if (m_snapshot) {
         if (!input->document) input->document = m_snapshot->document;
@@ -213,36 +249,50 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
         input->approved_fee = m_snapshot->proof ? m_snapshot->proof->amount : std::nullopt;
     }
     auto action_status = std::make_shared<ActionStatus>();
-    auto operation_ref = std::make_shared<std::weak_ptr<Operation>>();
-    auto operation = std::make_shared<Operation>([post = m_services.post, observer, operation_id, generation, action_status, operation_ref] {
-        if (const auto operation = operation_ref->lock()) if (const auto result = operation->result()) {
-            if (result->value) action_status->record(*result->value);
-            else {
-                psbtwork::Result failed;
-                failed.code = psbtwork::Error::Uncertain;
-                failed.error = tr("The PSBT action may not have finished. Check its status before trying again.");
-                action_status->record(failed);
-            }
-        }
-        post([observer, operation_id, generation] { if (observer) observer->publish(operation_id, generation); });
-    });
-    *operation_ref = operation;
     m_action_status = action_status;
     if (input->kind == psbtwork::Kind::Broadcast) m_submission_status = action_status;
-    m_active = operation; m_active_generation = generation; m_active_kind = input->kind;
+    m_busy = true;
+    m_active_kind = input->kind;
+
+    const auto cleanup = m_opening ? m_opening->cleanupQueue() : m_services.utility;
+    const auto post = m_services.post;
     psbtwork::Context context{m_services.lookup ? m_services.lookup : psbtfee::NodeLookup(m_node), psbtwork::NodeBroadcast(m_node)};
     context.policy = m_services.policy;
-    auto finish = [operation, owner = m_document_owner, operation_id, kind = input->kind](psbtwork::Result result) mutable {
-        try { operation->succeed(owner->consume(operation_id, kind, std::move(result))); }
-        catch (...) { operation->fail(std::current_exception()); }
+
+    auto deliver = [post, observer, operation_id, generation, action_status, withdrawn, cleanup](
+                       std::optional<psbtwork::Result> result, std::exception_ptr error) mutable {
+        if (result) {
+            if (withdrawn->load()) {
+                result->snapshot.reset();
+                result->quarantined_document.reset();
+            } else if (result->snapshot) {
+                auto qualified = std::make_shared<psbtwork::Snapshot>(*result->snapshot);
+                psbtdocument::Qualify(*qualified);
+                result->snapshot = std::move(qualified);
+            }
+            action_status->record(*result);
+        } else {
+            psbtwork::Result failed;
+            failed.code = psbtwork::Error::Uncertain;
+            failed.error = tr("The PSBT action may not have finished. Check its status before trying again.");
+            action_status->record(failed);
+        }
+        auto outcome = std::make_shared<Outcome>(Outcome{std::move(result), std::move(error)});
+        post([observer, operation_id, generation, outcome = std::move(outcome), cleanup]() mutable {
+            if (observer) observer->publish(operation_id, generation, std::move(outcome));
+            else execution::DropOffGui(cleanup, std::move(outcome));
+        });
     };
-    auto fail = [operation](std::exception_ptr error) { operation->fail(std::move(error)); };
+
+    auto finish = [deliver](psbtwork::Result result) mutable { deliver(std::move(result), {}); };
+    auto fail = [deliver](std::exception_ptr error) mutable { deliver(std::nullopt, std::move(error)); };
+
     bool started{false};
     if (m_opening) {
         const bool read_only = input->kind == psbtwork::Kind::Load || input->kind == psbtwork::Kind::Inspect;
         const auto action = read_only ? nullptr : m_opening->startAction();
         if (const auto io = m_opening->ioQueue(); input->kind == psbtwork::Kind::Load && io) {
-            started = io->post([opening = m_opening, input = std::move(input), context, finish = std::move(finish), fail = std::move(fail)]() mutable {
+            started = io->post([opening = m_opening, input = std::move(input), context, finish, fail]() mutable {
                 if (!opening->updatesOpen()) {
                     input.reset();
                     fail(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled}));
@@ -255,7 +305,7 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
                     return;
                 }
                 try {
-                    const bool accepted = opening->readPost()([opening, input = std::move(input), context, finish = std::move(finish), fail]() mutable {
+                    const bool accepted = opening->readPost()([opening, input = std::move(input), context, finish, fail]() mutable {
                         try {
                             auto res = opening->readOnStrand([&](interfaces::Wallet& wallet) {
                                 return psbtwork::Execute(&wallet, std::move(*input), context);
@@ -278,7 +328,7 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
                 }
             });
         } else if (read_only) {
-            started = m_opening->readPost()([opening = m_opening, input = std::move(input), context, finish = std::move(finish), fail = std::move(fail)]() mutable {
+            started = m_opening->readPost()([opening = m_opening, input = std::move(input), context, finish, fail]() mutable {
                 try {
                     auto res = opening->readOnStrand([&](interfaces::Wallet& wallet) {
                         return psbtwork::Execute(&wallet, std::move(*input), context);
@@ -292,7 +342,7 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
                 }
             });
         } else if (action) {
-            started = m_opening->actionPost(action)([opening = m_opening, input = std::move(input), context, finish = std::move(finish), fail = std::move(fail)]() mutable {
+            started = m_opening->actionPost(action)([opening = m_opening, input = std::move(input), context, finish, fail]() mutable {
                 try {
                     auto res = opening->withWallet([&](interfaces::Wallet& wallet) {
                         return psbtwork::Execute(&wallet, std::move(*input), context);
@@ -307,7 +357,7 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
         }
     } else if (m_services.core && m_services.utility) {
         if (input->kind == psbtwork::Kind::Clipboard) {
-            started = m_services.utility->post([input = std::move(input), context, finish = std::move(finish), fail = std::move(fail)]() mutable {
+            started = m_services.utility->post([input = std::move(input), context, finish, fail]() mutable {
                 try {
                     auto res = psbtwork::Execute(nullptr, std::move(*input), context);
                     input.reset();
@@ -318,7 +368,7 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
                 }
             });
         } else if (input->kind != psbtwork::Kind::Load) {
-            started = m_services.core->post([input = std::move(input), context, finish = std::move(finish), fail = std::move(fail)]() mutable {
+            started = m_services.core->post([input = std::move(input), context, finish, fail]() mutable {
                 try {
                     auto res = psbtwork::Execute(nullptr, std::move(*input), context);
                     input.reset();
@@ -329,7 +379,7 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
                 }
             });
         } else {
-            started = m_services.utility->post([core = m_services.core, input = std::move(input), context, finish = std::move(finish), fail = std::move(fail)]() mutable {
+            started = m_services.utility->post([core = m_services.core, input = std::move(input), context, finish, fail]() mutable {
                 auto result = ReadForInspection(*input);
                 if (!result.error.isEmpty()) {
                     input.reset();
@@ -337,7 +387,7 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
                     return;
                 }
                 try {
-                    const bool accepted = core->post([input = std::move(input), context, finish = std::move(finish), fail]() mutable {
+                    const bool accepted = core->post([input = std::move(input), context, finish, fail]() mutable {
                         try {
                             auto res = psbtwork::Execute(nullptr, std::move(*input), context);
                             input.reset();
@@ -355,23 +405,26 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
         }
     }
     if (!started) {
-        m_active.reset(); m_active_hold.reset();
-        m_phase = Phase::Failed; m_error = tr("The PSBT action could not start. Try again."); Q_EMIT changed(); return operation_id;
+        m_busy = false;
+        m_phase = Phase::Failed;
+        m_error = tr("The PSBT action could not start. Try again.");
+        Q_EMIT changed();
+        return operation_id;
     }
-    m_error.clear(); m_phase = Phase::Pending;
+    m_error.clear();
+    m_phase = Phase::Pending;
     Q_EMIT changed();
     return operation_id;
 }
 
-void PsbtQmlModel::retryUpdate()
+void PsbtQmlModel::publish(quint64 operation_id, quint64 generation, std::shared_ptr<Outcome> outcome)
 {
-    if (m_active) publish(m_operation_id, m_active_generation);
-}
-void PsbtQmlModel::publish(quint64 operation_id, quint64 generation)
-{
-    if (!m_active || operation_id != m_operation_id) return;
-    auto outcome = m_active->result();
-    if (!outcome) return;
+    const auto cleanup = m_opening ? m_opening->cleanupQueue() : m_services.utility;
+    if (!m_busy || operation_id != m_operation_id || !outcome) {
+        execution::DropOffGui(cleanup, std::move(outcome));
+        return;
+    }
+    m_busy = false;
     QString clipboard;
     if (outcome->error || !outcome->value) {
         const bool not_started{execution::NotStartedCause(outcome->error)};
@@ -394,16 +447,18 @@ void PsbtQmlModel::publish(quint64 operation_id, quint64 generation)
                 m_quarantined_document = result.quarantined_document;
                 m_quarantined_operation = operation_id;
                 m_quarantined_generation = generation;
-                if (m_active_hold) m_quarantine_hold = std::move(m_active_hold);
                 m_signing_blocked = true;
                 m_broadcast_blocked = true;
             }
             if (result.snapshot) {
                 releaseSnapshot();
                 m_snapshot = result.snapshot;
-                if (m_active_hold) m_snapshot_hold = std::move(m_active_hold);
-                m_status = result.snapshot->status; m_error = result.snapshot->error;
-                if (m_active_kind == psbtwork::Kind::Load) { m_broadcast_blocked = false; m_signing_blocked = false; }
+                m_status = result.snapshot->status;
+                m_error = result.snapshot->error;
+                if (m_active_kind == psbtwork::Kind::Load) {
+                    m_broadcast_blocked = false;
+                    m_signing_blocked = false;
+                }
             }
             if (!result.error.isEmpty()) { m_error = result.error; m_status = result.error; }
             if (result.submitted) m_status = tr("Transaction accepted by the local node. Transaction ID: %1").arg(result.txid);
@@ -415,13 +470,11 @@ void PsbtQmlModel::publish(quint64 operation_id, quint64 generation)
                 : result.code == psbtwork::Error::NeedsUnlock || result.code == psbtwork::Error::IncorrectPassphrase ? Phase::NeedsUnlock
                 : result.code == psbtwork::Error::Uncertain || result.code == psbtwork::Error::Relock ? Phase::Uncertain
                 : result.quarantined_document ? Phase::Unverified : Phase::Failed;
-        } else m_phase = m_closed ? Phase::Closed : Phase::Stale;
+        } else {
+            m_phase = m_closed ? Phase::Closed : Phase::Stale;
+        }
     }
-    const auto cleanup = m_opening ? m_opening->cleanupQueue() : m_services.utility;
-    auto active = std::exchange(m_active, {});
-    m_active_hold.reset();
     execution::DropOffGui(cleanup, std::move(outcome));
-    execution::DropOffGui(cleanup, std::move(active));
     const QPointer<PsbtQmlModel> observer{this};
     if (!clipboard.isEmpty()) QGuiApplication::clipboard()->setText(clipboard);
     if (!observer) return;

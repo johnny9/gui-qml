@@ -33,7 +33,6 @@ public:
     void release(FeeBumpOperation* attempt) override;
 
     void setDisplayUnit(int unit);
-    void retryUpdates();
     void close();
     void refresh() { Q_EMIT availableChanged(); }
     //! The attempt kept for `txid`, if any (tests).

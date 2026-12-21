@@ -7,7 +7,6 @@
 #include <qml/guithread.h>
 #ifdef ENABLE_WALLET
 #include <qml/models/bitcoinurimodel.h>
-#include <qml/paymentimportcreation.h>
 #endif
 #include <QTimer>
 #include <QCoreApplication>
@@ -179,8 +178,30 @@ void DesktopRequestModel::recheck() { if (canRecheck() && m_service) m_service->
 
 #ifdef ENABLE_WALLET
 namespace {
+class CreationResult final {
+public:
+    enum class State { Reserved, Creating, Accepted, NotAccepted };
+    bool begin() {
+        auto expected = State::Reserved;
+        return m_state.compare_exchange_strong(expected, State::Creating);
+    }
+    void withdraw() {
+        m_withdrawn.store(true);
+        auto expected = State::Reserved;
+        m_state.compare_exchange_strong(expected, State::NotAccepted);
+    }
+    bool withdrawn() const { return m_withdrawn.load(); }
+    State state() const { return m_state.load(); }
+    uint64_t source() const { return state() == State::Accepted ? m_source.load() : 0; }
+    void accepted(uint64_t source) { m_source.store(source); m_state.store(State::Accepted); }
+    void notAccepted() { auto expected = State::Creating; m_state.compare_exchange_strong(expected, State::NotAccepted); }
+private:
+    std::atomic<State> m_state{State::Reserved};
+    std::atomic<uint64_t> m_source{0};
+    std::atomic_bool m_withdrawn{false};
+};
 struct Creation {
-    std::shared_ptr<paymentimport::CreationResult> result{std::make_shared<paymentimport::CreationResult>()};
+    std::shared_ptr<CreationResult> result{std::make_shared<CreationResult>()};
     QPointer<PaymentImportOperation> operation; // Access only on GUI.
 };
 struct Creations {
@@ -189,7 +210,7 @@ struct Creations {
 };
 desktoprequest::InspectionResult ReadCreation(const Creation& creation)
 {
-    using State = paymentimport::CreationResult::State;
+    using State = CreationResult::State;
     switch (creation.result->state()) {
     case State::Accepted: return {desktoprequest::Knowledge::Accepted, creation.result->source()};
     case State::NotAccepted: return {desktoprequest::Knowledge::NotAccepted, 0};
@@ -234,12 +255,18 @@ void DesktopRequestModel::setFactory(BitcoinUriModel* factory)
             // Native start may close after Domain posts this transfer while
             // the terminal QML model is still queued.
             if (!available() || !self || !factory_ref) creation->result->withdraw();
-            if (creation->result->state() == paymentimport::CreationResult::State::Reserved) {
-                try {
-                    const paymentimport::Input input{delivery.input.kind == desktoprequest::Kind::File
-                        ? paymentimport::Input::Kind::File : paymentimport::Input::Kind::Text, delivery.input.value};
-                    creation->operation = factory_ref->requestImport(input, {}, self, creation->result);
-                } catch (...) { creation->result->notAccepted(); }
+            if (creation->result->begin()) {
+                if (creation->result->withdrawn()) {
+                    creation->result->notAccepted();
+                } else {
+                    try {
+                        const paymentimport::Input input{delivery.input.kind == desktoprequest::Kind::File
+                            ? paymentimport::Input::Kind::File : paymentimport::Input::Kind::Text, delivery.input.value};
+                        creation->operation = factory_ref->requestImport(input, nullptr, nullptr, self);
+                        if (creation->operation) creation->result->accepted(creation->operation->requestId());
+                        else creation->result->notAccepted();
+                    } catch (...) { creation->result->notAccepted(); }
+                }
                 if (self && creation->operation && available()) {
                     self->m_inspection = creation->operation;
                     self->m_inspection_handle = delivery.key;

@@ -55,9 +55,6 @@ public:
     ~SendRecipient() override;
     void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post = {});
     void close();
-    /** The owning list sets this flag while it imports a payment request, from
-     * its background import work. User input is ignored while it is set. */
-    void setImportLock(std::shared_ptr<const std::atomic_bool> importing) { m_importing = std::move(importing); }
     void projectImportedPayment(const senddraft::Recipient& value, const QString& formatted_address,
                                 bool amount_changed, bool private_note_changed);
     quint64 identity() const { return m_identity; }
@@ -120,7 +117,6 @@ private:
     CFeeRate m_last_dust{DUST_RELAY_TX_FEE};
     AmountMode m_amount_mode{AmountMode::Fixed};
     QString m_limit_error;
-    std::shared_ptr<const std::atomic_bool> m_importing;
     std::shared_ptr<walletopening::Session> m_opening;
     std::shared_ptr<const Snapshot> m_validated;
     BitcoinAddress* m_address;

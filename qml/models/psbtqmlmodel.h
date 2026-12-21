@@ -5,18 +5,16 @@
 #ifndef BITCOIN_QML_MODELS_PSBTQMLMODEL_H
 #define BITCOIN_QML_MODELS_PSBTQMLMODEL_H
 
-#include <qml/asynctask.h>
 #include <qml/psbtwork.h>
 #include <qml/walletopening.h>
 #include <QByteArray>
 #include <QObject>
 #include <QString>
-#include <QStringList>
+#include <atomic>
 #include <exception>
 #include <mutex>
 #include <optional>
 
-namespace psbtdocument { class Store; }
 namespace interfaces { class Node; }
 
 class PsbtQmlModel : public QObject
@@ -59,7 +57,7 @@ public:
     int couldSignInputCount() const { return m_snapshot ? m_snapshot->could_sign : 0; }
     QString matchedTxid() const { return m_matched_txid; }
     Phase phase() const { return m_phase; }
-    bool busy() const { return bool(m_active); }
+    bool busy() const { return m_busy; }
     quint64 operationId() const { return m_operation_id; }
     quint64 documentGeneration() const { return m_generation; }
     QString submittedTxid() const;
@@ -74,13 +72,10 @@ public:
     void sign() { requestSign(); }
     void broadcast() { requestBroadcast(); }
     void refreshState(const QString& status_override = {});
-    void retryUpdate();
     const PartiallySignedTransaction* psbt() const { return m_snapshot ? m_snapshot->document.get() : nullptr; }
     std::shared_ptr<const PartiallySignedTransaction> document() const
     {
-        if (!m_snapshot || !m_snapshot->document) return {};
-        if (m_snapshot_hold) return {m_snapshot_hold, m_snapshot->document.get()};
-        return m_snapshot->document;
+        return m_snapshot ? m_snapshot->document : std::shared_ptr<const PartiallySignedTransaction>{};
     }
     void setError(const QString& error);
     void setMatchedTxid(const QString& txid);
@@ -94,46 +89,9 @@ Q_SIGNALS:
     void changed();
     void finished(quint64 operation_id, quint64 document_generation);
 private:
-    quint64 start(psbtwork::Request request);
-    void publish(quint64 operation, quint64 generation);
-    void releaseSnapshot();
-    void releaseQuarantine();
-    void closeDocumentOwner();
-    void ensureServices();
-    class Operation final {
-    public:
-        struct Result {
-            std::optional<psbtwork::Result> value;
-            std::exception_ptr error;
-        };
-        explicit Operation(std::function<void()> notify = {}) : m_notify(std::move(notify)) {}
-        std::optional<Result> result() const
-        {
-            std::lock_guard lock{m_mutex};
-            return m_result;
-        }
-        void succeed(psbtwork::Result value)
-        {
-            {
-                std::lock_guard lock{m_mutex};
-                if (m_result) return;
-                m_result = Result{std::move(value), {}};
-            }
-            if (m_notify) m_notify();
-        }
-        void fail(std::exception_ptr error)
-        {
-            {
-                std::lock_guard lock{m_mutex};
-                if (m_result) return;
-                m_result = Result{std::nullopt, std::move(error)};
-            }
-            if (m_notify) m_notify();
-        }
-    private:
-        mutable std::mutex m_mutex;
-        std::optional<Result> m_result;
-        std::function<void()> m_notify;
+    struct Outcome {
+        std::optional<psbtwork::Result> value;
+        std::exception_ptr error;
     };
     struct ActionStatus {
         std::mutex mutex;
@@ -145,18 +103,23 @@ private:
             path = result.path; txid = result.txid; error = result.error;
         }
     };
+    quint64 start(psbtwork::Request request);
+    void publish(quint64 operation_id, quint64 generation, std::shared_ptr<Outcome> outcome);
+    void releaseSnapshot();
+    void releaseQuarantine();
+    void withdrawGeneration();
+    void ensureServices();
+
     std::shared_ptr<ActionStatus> m_action_status, m_submission_status;
     std::shared_ptr<walletopening::Session> m_opening;
     psbtfee::Services m_services;
     interfaces::Node* m_node{nullptr};
-    bool m_wallet_expected{false}, m_closed{false};
-    std::shared_ptr<Operation> m_active;
-    std::shared_ptr<void> m_active_hold, m_snapshot_hold, m_quarantine_hold;
+    bool m_wallet_expected{false}, m_closed{false}, m_busy{false};
+    std::shared_ptr<std::atomic_bool> m_generation_withdrawn;
     std::shared_ptr<const PartiallySignedTransaction> m_quarantined_document;
     quint64 m_quarantined_operation{0}, m_quarantined_generation{0};
     std::shared_ptr<const psbtwork::Snapshot> m_snapshot;
-    std::shared_ptr<psbtdocument::Store> m_document_owner;
-    quint64 m_operation_id{0}, m_generation{0}, m_active_generation{0};
+    quint64 m_operation_id{0}, m_generation{0};
     psbtwork::Kind m_active_kind{psbtwork::Kind::Inspect};
     Phase m_phase{Phase::Idle};
     QString m_status, m_error, m_matched_txid, m_submitted_txid;

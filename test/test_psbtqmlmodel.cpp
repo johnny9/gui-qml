@@ -258,6 +258,7 @@ private Q_SLOTS:
         while (!publications.empty()) {
             auto publish = std::move(publications.front()); publications.pop_front(); publish();
         }
+        worker.drain();
         QCOMPARE(model.phase(), PsbtQmlModel::Phase::Closed);
         QCOMPARE(model.requestLoadFromFile(path), quint64{0});
         QVERIFY(worker.quiescent());
@@ -288,7 +289,6 @@ private Q_SLOTS:
         const auto first = model->requestLoadFromFile(original_path);
         QVERIFY(first);
         const auto initial_generation = model->documentGeneration();
-        model->retryUpdate(); // An outcome cannot publish before Core has run.
         QVERIFY(!model->loaded());
         QVERIFY(model->busy());
         QVERIFY(transport.step(execution::WorkerKind::Control));

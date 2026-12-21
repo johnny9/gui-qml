@@ -135,12 +135,12 @@ bool WalletSendOperation::start(std::optional<QString> passphrase)
     auto rejected = qScopeGuard([gate] { gate->store(false); });
     const QPointer<WalletModel> self{wallet};
     const QPointer<TransactionReviewModel> approved{wallet->m_current_transaction};
-    const auto approved_revision = wallet->m_preparation_state.intent_revision;
+    const auto approved_revision = wallet->m_preparation.editVersion();
     m_review = approved;
     wallet->clearTransactionStatus();
     // The status change reached another handler that replaced the review.
     if (!self || !wallet->updatesAllowed() || approved != wallet->m_current_transaction ||
-        approved_revision != wallet->m_preparation_state.intent_revision || m_attempt_id != wallet->m_send_request_id) {
+        approved_revision != wallet->m_preparation.editVersion() || m_attempt_id != wallet->m_send_request_id) {
         publish(State::Cancelled);
         return true;
     }

@@ -3,15 +3,14 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #ifndef BITCOIN_QML_MODELS_SENDRECIPIENTSLISTMODEL_H
 #define BITCOIN_QML_MODELS_SENDRECIPIENTSLISTMODEL_H
-#include <atomic>
+
 #include <memory>
 #include <vector>
 
 #include <qml/models/sendrecipient.h>
+#include <qml/paymentimportbatch.h>
 #include <QAbstractListModel>
 #include <QPointer>
-
-namespace paymentimport { struct TargetCallbacks; }
 
 class WalletModel;
 class SendRecipientsListModel : public QAbstractListModel
@@ -49,8 +48,13 @@ public:
     void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post = {});
     void close();
     std::shared_ptr<const DraftSnapshot> draftSnapshot() const;
-    std::shared_ptr<const paymentimport::TargetCallbacks> importTarget(SendRecipient* recipient);
-    bool importPending() const { return m_import_pending->load(); }
+    bool hasRecipient(const SendRecipient* recipient) const { return !m_closed && recipientRow(recipient) >= 0; }
+    paymentimport::BatchStatus inspectImport(const SendRecipient* recipient, const senddraft::PaymentRequest& payment,
+                                             paymentimport::SourceField field, bool* matches_request = nullptr) const;
+    paymentimport::BatchStatus applyImport(SendRecipient* recipient, const senddraft::PaymentRequest& payment,
+                                           paymentimport::SourceField field, bool replace_existing,
+                                           quint64* applied_revision = nullptr);
+    bool importPending() const { return m_applying_import; }
     quint64 recipientId(const SendRecipient* recipient) const { return recipient ? recipient->identity() : 0; }
     int rowCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
@@ -85,15 +89,12 @@ Q_SIGNALS:
     void validationChanged();
     void recipientDraftChanged(quint64 recipient_id, quint64 validation_revision);
 private:
-    struct ImportBridge;
     void cleanupValues();
     void connectRecipientSignals(SendRecipient* recipient);
     int recipientRow(const SendRecipient* recipient) const;
     void submitRecipient(SendRecipient* recipient, bool notify = true);
     void recordEdit();
     void rebuildSnapshot(bool notify = true);
-    void syncImportBridge();
-    bool projectImport(const senddraft::AppliedImport& value);
     void synchronizeUnits(BitcoinAmount::Unit unit);
     SendRecipient* createRecipient();
     void rejectCommand(const QString& error);
@@ -104,20 +105,16 @@ private:
     const quint64 m_identity;
     QPointer<SendRecipient> m_maximum_recipient;
     QString m_command_error;
-    std::shared_ptr<std::atomic_bool> m_owner_closed{std::make_shared<std::atomic_bool>(false)};
-    std::shared_ptr<std::atomic_bool> m_import_pending{std::make_shared<std::atomic_bool>(false)};
-    quint64 m_import_owner{0}, m_import_child{0};
-    bool m_projecting_import{false};
+    bool m_applying_import{false};
     bool m_changing_rows{false}, m_syncing_units{false}, m_closed{false};
     std::vector<SendRecipient*> m_recipients;
     senddraft::Draft m_draft;
     std::shared_ptr<const DraftSnapshot> m_snapshot;
     std::shared_ptr<walletopening::Session> m_opening;
     guithread::Post m_post;
-    std::shared_ptr<ImportBridge> m_import_bridge;
     int m_current{0};
     qint64 m_totalAmount{0};
-    quint64 m_revision{0}, m_intent_revision{0}, m_epoch{0};
+    quint64 m_revision{0}, m_intent_revision{0};
     QString m_error;
 };
 #endif // BITCOIN_QML_MODELS_SENDRECIPIENTSLISTMODEL_H

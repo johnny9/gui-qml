@@ -166,7 +166,7 @@ private Q_SLOTS:
         model.inspectNext(); drain(); // An explicit retry still cannot bypass Native admission.
         QVERIFY(!model.hasPendingRequest());
         QObject control_view;
-        auto* control = factory.requestImport({paymentimport::Input::Kind::Text, QStringLiteral("bitcoin:control")}, {}, &control_view);
+        auto* control = factory.requestImport({paymentimport::Input::Kind::Text, QStringLiteral("bitcoin:control")}, nullptr, nullptr, &control_view);
         QVERIFY(control); QCOMPARE(control->requestId(), quint64{1}); // Neither rejected handoff called the Source factory.
         delete control; model.close(); factory.close(); drain();
         QVERIFY(commands.quiescent());
@@ -202,24 +202,6 @@ private Q_SLOTS:
         QVERIFY(inspection); // The cached presentation deliberately remains alive.
         QCOMPARE(drained, 1);
         QVERIFY(commands.quiescent());
-    }
-    void creationReceiptSurvivesProjectionLossAndCannotCreateTwice()
-    {
-        ManualExecutor commands;
-        BitcoinUriModel factory; factory.setServices({}, &commands.executor());
-        QObject context;
-        const auto creation_result = std::make_shared<paymentimport::CreationResult>();
-        auto* operation = factory.requestImport({paymentimport::Input::Kind::Text, QStringLiteral("bitcoin:invalid")}, {}, &context, creation_result);
-        QVERIFY(operation); const auto original = operation->requestId();
-        QVERIFY(creation_result->state() == paymentimport::CreationResult::State::Accepted); QCOMPARE(creation_result->source(), original);
-        QVERIFY(!factory.requestImport({paymentimport::Input::Kind::Text, QStringLiteral("bitcoin:another")}, {}, &context, creation_result));
-        delete operation;
-        commands.drain();
-        QVERIFY(creation_result->state() == paymentimport::CreationResult::State::Accepted); QCOMPARE(creation_result->source(), original);
-        const auto unused = std::make_shared<paymentimport::CreationResult>(); unused->withdraw();
-        QVERIFY(!factory.requestImport({paymentimport::Input::Kind::Text, QStringLiteral("bitcoin:unused")}, {}, &context, unused));
-        QVERIFY(unused->state() == paymentimport::CreationResult::State::NotAccepted);
-        factory.close(); commands.drain();
     }
     void facadeDefersInspectionUntilReadyAndRetainsOriginalFactoryReceipt()
     {

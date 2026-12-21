@@ -3,13 +3,22 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #ifndef BITCOIN_QML_MODELS_PAYMENTIMPORTOPERATION_H
 #define BITCOIN_QML_MODELS_PAYMENTIMPORTOPERATION_H
-#include <qml/paymentimport.h>
-#include <QObject>
+
+#include <qml/guithread.h>
 #include <qml/models/fileexportoperation.h>
 #include <qml/models/sendimportinterface.h>
+#include <qml/paymentimport.h>
+
+#include <QObject>
+#include <QPointer>
+#include <memory>
+#include <optional>
+
+namespace execution { class WorkerQueue; }
 class BitcoinUriModel;
 class WalletModel;
 class SendRecipient;
+
 class PaymentImportOperation final : public ImportOperation
 {
     Q_OBJECT
@@ -37,57 +46,73 @@ public:
     Q_ENUM(SourceKind)
     enum class Outcome { NoOutcome, AppliedOutcome, ReviewOpenedOutcome, RejectedOutcome, StaleOutcome, UnknownOutcome };
     Q_ENUM(Outcome)
+
     ~PaymentImportOperation() override;
-    // Synchronous start/lifetime boundary. Update is a separate turn.
     void close();
+
     quint64 requestId() const { return m_identity; }
-    State state() const { return static_cast<State>(m_snapshot.phase); }
-    SourceKind sourceKind() const { return static_cast<SourceKind>(m_snapshot.kind); }
-    Outcome outcome() const;
-    bool pending() const override { return m_snapshot.pending; }
-    bool applied() const override { return state() == State::Applied; }
-    bool reviewOpened() const override { return state() == State::ReviewOpened; }
-    bool offersPayment() const override { return state() == State::Inspecting && sourceKind() == SourceKind::PaymentSource && canApply() && !matchesExistingRequest(); }
-    bool canApply() const { return !m_closed && m_snapshot.can_apply; }
-    bool canReview() const { return !m_closed && m_snapshot.can_review; }
-    bool canExport() const { return !m_closed && m_snapshot.can_export; }
-    bool canRecheck() const { return m_snapshot.can_recheck; }
-    quint64 promptId() const override { return m_snapshot.prompt ? m_snapshot.prompt->id : 0; }
-    quint64 resultId() const { return m_snapshot.result ? m_snapshot.result->result : 0; }
-    QString resultKey() const override { return resultId() ? QString::number(m_identity) + QLatin1Char(':') + QString::number(resultId()) : QString{}; }
-    QString error() const override { return m_transport_error.isEmpty() ? m_snapshot.error : m_transport_error; }
-    QString address() const { return m_snapshot.inspection ? m_snapshot.inspection->payment.address : QString{}; }
-    QString publicLabel() const { return m_snapshot.inspection ? m_snapshot.inspection->payment.label : QString{}; }
-    QString message() const override { return m_snapshot.inspection ? m_snapshot.inspection->payment.message : QString{}; }
-    bool hasAmount() const { return m_snapshot.inspection && m_snapshot.inspection->payment.amount.has_value(); }
-    qint64 amount() const { return hasAmount() ? *m_snapshot.inspection->payment.amount : 0; }
-    bool matchesExistingRequest() const { return m_snapshot.target && m_snapshot.target->matches_request; }
+    State state() const { return m_state; }
+    SourceKind sourceKind() const;
+    Outcome outcome() const { return m_outcome; }
+    bool pending() const override { return m_pending; }
+    bool applied() const override { return m_state == State::Applied; }
+    bool reviewOpened() const override { return m_state == State::ReviewOpened; }
+    bool offersPayment() const override { return m_state == State::Inspecting && sourceKind() == SourceKind::PaymentSource && canApply() && !matchesExistingRequest(); }
+    bool canApply() const;
+    bool canReview() const;
+    bool canExport() const;
+    bool canRecheck() const { return false; }
+    quint64 promptId() const override { return m_prompt_id; }
+    quint64 resultId() const { return m_result_id; }
+    QString resultKey() const override { return m_result_id ? QString::number(m_identity) + QLatin1Char(':') + QString::number(m_result_id) : QString{}; }
+    QString error() const override { return m_error; }
+    QString address() const { return m_inspection ? m_inspection->payment.address : QString{}; }
+    QString publicLabel() const { return m_inspection ? m_inspection->payment.label : QString{}; }
+    QString message() const override { return m_inspection ? m_inspection->payment.message : QString{}; }
+    bool hasAmount() const { return m_inspection && m_inspection->payment.amount.has_value(); }
+    qint64 amount() const { return hasAmount() ? *m_inspection->payment.amount : 0; }
+    bool matchesExistingRequest() const;
     QString exportId() const;
     FileExportOperation* fileExportOperation() const { return m_export; }
     bool requestSaveOriginal(const QString& export_id, const QString& path);
     void chooseTarget(WalletModel* wallet, SendRecipient* recipient);
+
     Q_INVOKABLE void retry();
     Q_INVOKABLE void use() override;
     Q_INVOKABLE void apply();
     void openReview();
     Q_INVOKABLE void replace(quint64 prompt) override;
     void keepDraft(quint64 prompt);
-    Q_INVOKABLE void recheck();
+    Q_INVOKABLE void recheck() {}
     Q_INVOKABLE bool requestFile(const QUrl& file) override;
     Q_INVOKABLE void cancel() override;
+
 Q_SIGNALS:
     void exportChanged();
+
 private:
     friend class BitcoinUriModel;
-    PaymentImportOperation(quint64 identity, QObject* parent) : ImportOperation(parent), m_identity(identity) {}
-    void project(paymentimport::Snapshot snapshot);
+    PaymentImportOperation(quint64 identity, std::shared_ptr<execution::WorkerQueue> reads,
+                           guithread::Post post, backup::Services export_services, QObject* parent);
+    bool startRead(paymentimport::Input input);
+    void finishRead(quint64 source_id, std::shared_ptr<paymentimport::Inspection> result, bool failed);
+    void useReady();
+    void applyPayment(bool replace_existing);
+
     const quint64 m_identity;
-    bool m_closed{false}, m_input_started{false};
-    QString m_transport_error;
-    void command(const std::function<execution::SubmitResult(paymentimport::Service&)>& submit);
+    std::shared_ptr<execution::WorkerQueue> m_reads;
+    guithread::Post m_post;
     backup::Services m_export_services;
     FileExportOperation* m_export{nullptr};
-    paymentimport::Snapshot m_snapshot;
-    std::shared_ptr<paymentimport::Service> m_owner;
+    QPointer<WalletModel> m_wallet;
+    QPointer<SendRecipient> m_recipient;
+    std::optional<paymentimport::Input> m_input;
+    std::shared_ptr<const paymentimport::Inspection> m_inspection;
+    State m_state{State::Empty};
+    Outcome m_outcome{Outcome::NoOutcome};
+    QString m_error;
+    quint64 m_sequence{0}, m_source_id{0}, m_prompt_id{0}, m_prompt_revision{0}, m_result_id{0}, m_active_review{0};
+    bool m_closed{false}, m_input_started{false}, m_pending{false}, m_use_requested{false};
 };
+
 #endif // BITCOIN_QML_MODELS_PAYMENTIMPORTOPERATION_H

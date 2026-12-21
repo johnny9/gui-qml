@@ -13,7 +13,6 @@
 #include <qml/offguideleter.h>
 #include <qml/guithread.h>
 #include <qml/psbtwork.h>
-#include <qml/paymentimportreview.h>
 #include <qml/models/signertransaction.h>
 #include <qml/models/psbtfee.h>
 #include <qml/psbtpolicy.h>
@@ -495,7 +494,7 @@ void WalletModel::setNode(interfaces::Node* node)
     const QPointer<WalletModel> observer{this};
     const bool recheck_fee = m_psbt_fee_pending || (m_current_transaction && m_current_transaction->psbt() &&
         (!m_current_transaction->feeProof() || !m_current_transaction->feeProof()->amount.has_value()));
-    m_psbt_fee_request.reset();
+    ++m_psbt_fee_request_id;
     m_psbt_fee_pending = false;
     if (m_node != node) m_psbt_fee_services.policy = {};
     m_node = node;
@@ -747,12 +746,9 @@ void WalletModel::close()
 {
     const bool start_changed = !std::exchange(m_closed, true);
     if (m_receive) m_receive->close();
-    if (m_transaction_attempt) m_transaction_attempt->close({});
-    m_preparation_state.phase = transactionattempt::Phase::Closed;
-    m_preparation_state.candidate.reset();
-    m_preparation_state.candidate_current = false;
+    m_preparation.close();
     m_psbt_action_state = PsbtActionState::PsbtClosed;
-    m_psbt_fee_request.reset();
+    ++m_psbt_fee_request_id;
     m_psbt_fee_pending = false;
     if (m_file_export_operation) m_file_export_operation->dispose();
     if (m_flow_details) m_flow_details->close();
@@ -769,9 +765,6 @@ void WalletModel::close()
     setCurrentTransaction(nullptr); // Review aliases close through the independent bounded tracker.
     if (m_review_cleanup) m_review_cleanup->close();
     m_send_operation.reset();
-    auto psbt_action = std::exchange(m_psbt_action, {});
-    const auto psbt_cleanup = m_opening ? m_opening->cleanupQueue() : m_psbt_fee_services.utility;
-    execution::DropOffGui(psbt_cleanup, std::move(psbt_action));
     if (m_preparation_task) { m_preparation_task->close(); m_preparation_task.reset(); }
     if (m_fees) m_fees->close();
     if (m_fee_estimate_task) m_fee_estimate_task->close();
@@ -879,7 +872,6 @@ private:
 
 void WalletModel::initializeFeeEstimator()
 {
-    initializePreparationOwner();
     if (!m_fee_read_services.timer) m_fee_read_services.timer = std::make_shared<QtFeeReadTimer>(this);
     if (!m_fee_read_services.post) {
         m_fee_read_services.post = [bridge = m_notification_bridge](std::function<void()> work) {
@@ -1001,12 +993,6 @@ void WalletModel::initializeFeeEstimator()
     requestSendLimits();
 }
 
-void WalletModel::initializePreparationOwner()
-{
-    if (m_transaction_attempt) return;
-    m_transaction_attempt = std::make_shared<transactionattempt::Store>(m_services.outcomes);
-}
-
 void WalletModel::initializePsbtFeeReader()
 {
     if (!m_psbt_fee_services.core) m_psbt_fee_services.core = m_services.core;
@@ -1019,33 +1005,24 @@ void WalletModel::initializePsbtFeeReader()
 bool WalletModel::requestPsbtFeeProof()
 {
     const QPointer<WalletModel> observer{this};
-    const auto request = std::make_shared<psbtfee::FeeRequest>(
-        [post = m_psbt_fee_services.post, observer] {
-            post([observer] { if (observer) observer->publishPsbtFeeProof(); });
-        });
-    m_psbt_fee_request = request;
+    const quint64 request_id = ++m_psbt_fee_request_id;
     m_psbt_fee_pending = true;
     m_current_transaction->setReviewMessage(tr("Checking transaction fee."));
     const auto submit_result = psbtfee::Request(m_psbt_fee_services, m_current_transaction->psbt(),
-        m_current_transaction->feeProof(), request, m_opening);
-    if (!submit_result) applyPsbtFeeProof(request, {{}, false, true}, false);
+        m_current_transaction->feeProof(),
+        [observer, request_id](std::optional<psbtfee::Resolution> value, std::exception_ptr error) mutable {
+            if (!observer || !observer->updatesAllowed()) return;
+            observer->applyPsbtFeeProof(request_id,
+                (!error && value) ? std::move(*value) : psbtfee::Resolution{{}, false, true});
+        }, m_opening);
+    if (!submit_result) applyPsbtFeeProof(request_id, {{}, false, true}, false);
     Q_EMIT currentTransactionChanged();
-    return submit_result && observer && observer->m_psbt_fee_request == request;
+    return submit_result && observer && observer->m_psbt_fee_request_id == request_id;
 }
 
-void WalletModel::publishPsbtFeeProof()
+void WalletModel::applyPsbtFeeProof(quint64 request_id, psbtfee::Resolution result, bool publish)
 {
-    const auto request = m_psbt_fee_request;
-    if (!request || !updatesAllowed()) return;
-    const auto outcome = request->result();
-    if (!outcome) return;
-    applyPsbtFeeProof(request, outcome->value.value_or(psbtfee::Resolution{{}, false, true}));
-}
-
-void WalletModel::applyPsbtFeeProof(const std::shared_ptr<const psbtfee::FeeRequest>& fee_request, psbtfee::Resolution result, bool publish)
-{
-    if (m_stopping || !m_current_transaction || m_psbt_fee_request != fee_request) return;
-    m_psbt_fee_request.reset();
+    if (m_stopping || !m_current_transaction || m_psbt_fee_request_id != request_id || !m_psbt_fee_pending) return;
     m_psbt_fee_pending = false;
     if (!result.failed && result.proof) m_current_transaction->setFeeProof(std::move(result.proof));
     const bool known = !result.failed && m_current_transaction->feeProof() && m_current_transaction->feeProof()->amount.has_value();
@@ -1124,10 +1101,6 @@ void WalletModel::refreshBalance()
             if (!observer || m_stopping) return;
         }
     }
-    if (!observer || m_stopping) return;
-    m_fee_bumps->retryUpdates();
-    if (!observer || m_stopping) return;
-    m_imported_psbt_model->retryUpdate();
 }
 
 void WalletModel::applyBalance(walletbalance::Result result)
@@ -1991,7 +1964,7 @@ void WalletModel::clearFeeEstimates()
 
 WalletModel::PreparationState WalletModel::preparationState() const
 {
-    switch (m_preparation_state.phase) {
+    switch (m_preparation.phase()) {
     case transactionattempt::Phase::Idle: return PreparationState::PreparationIdle;
     case transactionattempt::Phase::Preparing: return PreparationState::PreparationPending;
     case transactionattempt::Phase::NeedsUnlock: return PreparationState::PreparationNeedsUnlock;
@@ -2009,33 +1982,17 @@ WalletModel::PreparationState WalletModel::preparationState() const
 bool WalletModel::currentTransactionNeedsRevalidation() const
 {
     return m_current_transaction && m_current_transaction->source() == CurrentTransactionSource::SendDraft &&
-        ((m_send_recipients && m_send_recipients->importPending()) || !m_preparation_state.candidate_current);
+        ((m_send_recipients && m_send_recipients->importPending()) || !m_preparation.candidateCurrent(m_current_review_identity));
 }
 
 quint64 WalletModel::preparationId() const
 {
-    return m_preparation_state.id;
+    return m_preparation.id();
 }
 
 bool WalletModel::preparationBusy() const
 {
-    return m_preparation_state.phase == transactionattempt::Phase::Preparing;
-}
-
-void WalletModel::publishPreparationState(transactionattempt::Snapshot snapshot)
-{
-    if (m_closed || snapshot.sequence < m_preparation_seq || snapshot.id < m_preparation_state.id ||
-        snapshot.intent_revision < m_gui_preparation_intent_revision) return;
-    const auto& current = m_preparation_state;
-    const bool changed = snapshot.id != current.id || snapshot.intent_revision != current.intent_revision ||
-        snapshot.attempt_id != current.attempt_id || snapshot.phase != current.phase || snapshot.candidate != current.candidate ||
-        snapshot.candidate_review != current.candidate_review || snapshot.current_review != current.current_review ||
-        snapshot.candidate_current != current.candidate_current;
-    m_preparation_seq = snapshot.sequence;
-    m_preparation_state = std::move(snapshot);
-    if (m_gui_preparation_intent_revision < m_preparation_state.intent_revision)
-        m_gui_preparation_intent_revision = static_cast<quint64>(m_preparation_state.intent_revision);
-    if (changed) Q_EMIT preparationChanged();
+    return m_preparation.phase() == transactionattempt::Phase::Preparing;
 }
 
 transactionattempt::CurrentState WalletModel::preparationInfo() const
@@ -2058,34 +2015,20 @@ bool WalletModel::setCurrentTransaction(TransactionReviewModel* transaction, boo
          m_send_operation->stage() == walletsend::Stage::AwaitingCredentials)) {
         declineSendPrompt(m_send_operation);
     }
-    const auto previous_phase = m_preparation_state.phase;
-    const bool previous_candidate_current = m_preparation_state.candidate_current;
-    const bool preparation_state_exists = bool(m_preparation_state.candidate) || previous_phase != transactionattempt::Phase::Idle;
+    const auto previous_phase = m_preparation.phase();
+    const bool previous_candidate_current = m_preparation.candidateCurrent(m_current_review_identity);
+    const bool preparation_state_exists = bool(m_preparation.candidate()) || previous_phase != transactionattempt::Phase::Idle;
     m_current_transaction = transaction;
     if (m_current_review_identity == std::numeric_limits<quint64>::max()) {
-        m_preparation_state.phase = transactionattempt::Phase::Closed;
-        if (m_transaction_attempt) m_transaction_attempt->close({});
+        m_preparation.close();
         return preparation_state_exists || previous_candidate_current;
     }
     ++m_current_review_identity;
     if (!from_preparation) {
-        if (m_preparation_state.candidate_review != m_current_review_identity && previous_candidate_current) {
-            m_preparation_state.candidate_current = false;
-            if (m_preparation_state.phase == transactionattempt::Phase::Reviewing)
-                m_preparation_state.phase = transactionattempt::Phase::NeedsRevalidation;
-        }
-        if (m_transaction_attempt) {
-            const QPointer<WalletModel> observer{this};
-            const auto post = m_fee_read_services.post;
-            m_transaction_attempt->reviewReplaced(m_current_review_identity, [observer, post](auto result) {
-                post([observer, snapshot = std::move(result.snapshot)]() mutable {
-                    if (observer) observer->publishPreparationState(std::move(snapshot));
-                });
-            });
-        }
+        m_preparation.reviewReplaced(m_current_review_identity);
     }
-    return preparation_state_exists || m_preparation_state.phase != previous_phase ||
-        previous_candidate_current != m_preparation_state.candidate_current;
+    return preparation_state_exists || m_preparation.phase() != previous_phase ||
+        previous_candidate_current != m_preparation.candidateCurrent(m_current_review_identity);
 }
 
 quint64 WalletModel::requestPrepareTransaction()
@@ -2101,43 +2044,23 @@ quint64 WalletModel::requestPrepareTransactionWithPassphrase(const QString& pass
 void WalletModel::invalidatePreparation()
 {
     if (m_updating_maximum) return;
-    const auto phase = m_preparation_state.phase;
-    const bool candidate_was_current = m_preparation_state.candidate_current;
-    if (m_gui_preparation_intent_revision != std::numeric_limits<quint64>::max()) ++m_gui_preparation_intent_revision;
-    if (m_preparation_state.phase == transactionattempt::Phase::Reviewing && m_preparation_state.candidate) {
-        m_preparation_state.phase = transactionattempt::Phase::NeedsRevalidation;
-        m_preparation_state.candidate_current = false;
-    }
-    m_preparation_state.intent_revision = m_gui_preparation_intent_revision;
-    if (m_transaction_attempt) {
-        const QPointer<WalletModel> observer{this};
-        const auto post = m_fee_read_services.post;
-        m_transaction_attempt->draftChanged(m_gui_preparation_intent_revision, [observer, post](auto result) {
-            post([observer, snapshot = std::move(result.snapshot)]() mutable {
-                if (observer) observer->publishPreparationState(std::move(snapshot));
-            });
-        });
-    }
-    if (phase != m_preparation_state.phase || candidate_was_current != m_preparation_state.candidate_current)
+    const auto phase = m_preparation.phase();
+    const bool candidate_was_current = m_preparation.candidateCurrent(m_current_review_identity);
+    m_preparation.draftChanged();
+    if (phase != m_preparation.phase() || candidate_was_current != m_preparation.candidateCurrent(m_current_review_identity))
         Q_EMIT preparationChanged();
 }
 
 quint64 WalletModel::requestPrepareTransactionInternal(std::optional<QString> passphrase)
 {
     if (!updatesAllowed() || coinSelectionPending() || psbtActionBusy() || preparationBusy() || signerApprovalBusy() || (sendBusy() && m_send_review && m_send_review == m_current_transaction) || securityBusy() || m_sending_commit->load()) return 0;
-    if (!m_transaction_attempt || m_next_preparation_id == std::numeric_limits<quint64>::max()) return 0;
-    // Terminal outcomes have independent Native value ownership. Close their
-    // operation slots before reserving a successor so a capacity failure can
-    // recover without requiring the wallet model to be destroyed.
+    if (m_preparation.phase() == transactionattempt::Phase::Closed || m_next_preparation_id == std::numeric_limits<quint64>::max()) return 0;
     if (m_preparation_task) { m_preparation_task->close(); m_preparation_task.reset(); }
     const auto opening = m_opening;
     const quint64 id = ++m_next_preparation_id;
     const auto current_state = preparationInfo();
-    const auto intent_revision = m_gui_preparation_intent_revision;
     const auto draft_error = m_send_recipients ? m_send_recipients->validationError() : QString{};
     transactionattempt::StartInput input;
-    input.id = id;
-    input.intent_revision = intent_revision;
     input.current_state = current_state;
     input.draft = m_send_recipients ? m_send_recipients->draftSnapshot() : nullptr;
     input.draft_current = available() && m_opening && bool(input.draft);
@@ -2148,98 +2071,25 @@ quint64 WalletModel::requestPrepareTransactionInternal(std::optional<QString> pa
     const auto custom_rate = input.custom_fee_enabled && m_fees ? m_fees->ratePerKvB() : std::optional<CAmount>{};
     input.custom_fee_rate_valid = !input.custom_fee_enabled || custom_rate.has_value();
 
-    auto request = std::make_shared<walletprepare::Request>();
-    if (input.draft_current) {
-        request->control = m_coin_control;
-        if (!request->control.m_change_type) request->control.m_change_type = m_change_type_fallback;
-        request->control.m_confirm_target = feeTargetBlocks();
-        request->selected = selectedCoins();
-        request->input_mode = input.manual_selection ? coinselection::InputMode::Manual : coinselection::InputMode::Automatic;
-        if (m_send_limits_known) request->available_balance = m_selected_send_balance;
-        ApplySelectedInputsPolicy(request->control, request->input_mode);
-        request->draft = input.draft;
-        request->maximum_id = m_send_recipients->recipientId(m_maximum_recipient);
-        request->target_blocks = feeTargetBlocks();
-        request->fee_rate = estimatedFeeRate();
-        request->display_unit = m_display_unit;
-        if (input.custom_fee_enabled && custom_rate) {
-            request->control.m_confirm_target.reset();
-            request->control.m_feerate = CFeeRate{*custom_rate};
-            request->control.fOverrideFeeRate = true;
-        } else {
-            request->control.m_feerate.reset();
-            if (!request->control.m_confirm_target) request->control.m_confirm_target = DEFAULT_STANDARD_FEE_TARGET;
-            request->automatic_fee = true;
-        }
-    }
-
-    m_preparation_state = {};
-    m_preparation_state.id = id;
-    m_preparation_state.intent_revision = intent_revision;
-    m_preparation_state.attempt_id = {id, intent_revision, current_state.session, current_state.review};
-    m_preparation_state.phase = transactionattempt::Phase::Preparing;
-    m_preparation_seq = 0;
-
-    const QPointer<WalletModel> observer{this};
-    const auto post = guithread::ReliablePost(m_fee_read_services.post);
-    const auto submit_result = m_transaction_attempt->begin(std::move(input),
-        [observer, post, request = std::move(request), passphrase = std::move(passphrase), opening, draft_error](auto result) mutable {
-            post([observer, result = std::move(result), request = std::move(request),
-                  passphrase = std::move(passphrase), opening, draft_error]() mutable {
-                if (observer) observer->startPreparation(std::move(result), std::move(request),
-                    std::move(passphrase), opening, draft_error);
-            });
-        });
-    if (!submit_result) {
-        m_preparation_state.phase = transactionattempt::Phase::Failed;
+    const auto attempt_id = m_preparation.begin(current_state.session, current_state.review, id);
+    if (attempt_id.id == 0) {
         setTransactionStatus(tr("The transaction could not be prepared. Try again."));
         Q_EMIT preparationChanged();
-    } else {
-        Q_EMIT preparationChanged();
+        return id;
     }
-    return id;
-}
 
-void WalletModel::startPreparation(transactionattempt::Result submit_result,
-    std::shared_ptr<walletprepare::Request> request, std::optional<QString> passphrase,
-    std::shared_ptr<walletopening::Session> opening, QString draft_error)
-{
-    if (!updatesAllowed()) return;
     const QPointer<WalletModel> observer{this};
-    const auto attempt_id = submit_result.snapshot.attempt_id;
-    if (submit_result.snapshot.id != m_preparation_state.id || attempt_id.id != m_preparation_state.id) {
-        m_preparation_state.phase = submit_result.start_error == transactionattempt::StartError::Closed
-            ? transactionattempt::Phase::Closed : transactionattempt::Phase::NeedsRevalidation;
-        m_preparation_state.candidate_current = false;
-        if (submit_result.start_error == transactionattempt::StartError::StaleIntent)
-            setTransactionStatus(tr("The transaction changed while it was being prepared. Prepare it again."));
-        if (observer && observer->updatesAllowed()) Q_EMIT preparationChanged();
-        return;
-    }
-    const auto post = guithread::ReliablePost(m_fee_read_services.post);
-    const auto reject = [this, observer, post, attempt_id](transactionattempt::Phase phase, const QString& error) {
+    const auto reject = [this, observer, attempt_id](transactionattempt::Phase phase, const QString& error) {
         if (!observer || !observer->updatesAllowed()) return;
-        if (m_preparation_state.id == attempt_id.id) {
-            m_preparation_state.phase = phase;
-            if (phase != transactionattempt::Phase::Reviewing) {
-                m_preparation_state.candidate.reset();
-                m_preparation_state.candidate_current = false;
-            }
-        }
+        m_preparation.reject(attempt_id, phase);
         if (!error.isEmpty()) setTransactionStatus(error);
-        if (!observer || !observer->updatesAllowed()) return;
-        m_transaction_attempt->reject(attempt_id, phase, [observer, post](auto result) {
-            post([observer, snapshot = std::move(result.snapshot)]() mutable {
-                if (observer) observer->publishPreparationState(std::move(snapshot));
-            });
-        });
         if (observer && observer->updatesAllowed()) Q_EMIT preparationChanged();
     };
-    publishPreparationState(submit_result.snapshot);
-    if (!observer || !observer->updatesAllowed()) return;
-    if (submit_result.start_error != transactionattempt::StartError::None) {
+
+    const auto start_error = transactionattempt::ValidateStart(input);
+    if (start_error != transactionattempt::StartError::None) {
         QString error;
-        switch (submit_result.start_error) {
+        switch (start_error) {
         case transactionattempt::StartError::None: break;
         case transactionattempt::StartError::Closed: error = tr("This wallet is closing."); break;
         case transactionattempt::StartError::InvalidDraft:
@@ -2254,47 +2104,55 @@ void WalletModel::startPreparation(transactionattempt::Result submit_result,
         case transactionattempt::StartError::CustomFeeInvalid:
             error = tr("Enter a valid custom fee rate.");
             break;
-        case transactionattempt::StartError::StaleIntent:
-            error = tr("The transaction changed while it was being prepared. Prepare it again.");
-            break;
         }
-        if (submit_result.start_error == transactionattempt::StartError::StaleIntent) {
-            reject(transactionattempt::Phase::NeedsRevalidation, error);
-        } else {
-            const auto phase = submit_result.start_error == transactionattempt::StartError::Closed
-                ? transactionattempt::Phase::Closed : transactionattempt::Phase::Failed;
-            reject(phase, error);
-        }
-        return;
+        const auto phase = start_error == transactionattempt::StartError::Closed
+            ? transactionattempt::Phase::Closed : transactionattempt::Phase::Failed;
+        reject(phase, error);
+        return id;
     }
-    if (submit_result.transition != transactionattempt::Transition::Accepted) return;
+
+    auto request = std::make_shared<walletprepare::Request>();
+    request->control = m_coin_control;
+    if (!request->control.m_change_type) request->control.m_change_type = m_change_type_fallback;
+    request->control.m_confirm_target = feeTargetBlocks();
+    request->selected = selectedCoins();
+    request->input_mode = input.manual_selection ? coinselection::InputMode::Manual : coinselection::InputMode::Automatic;
+    if (m_send_limits_known) request->available_balance = m_selected_send_balance;
+    ApplySelectedInputsPolicy(request->control, request->input_mode);
+    request->draft = input.draft;
+    request->maximum_id = m_send_recipients->recipientId(m_maximum_recipient);
+    request->target_blocks = feeTargetBlocks();
+    request->fee_rate = estimatedFeeRate();
+    request->display_unit = m_display_unit;
+    if (input.custom_fee_enabled && custom_rate) {
+        request->control.m_confirm_target.reset();
+        request->control.m_feerate = CFeeRate{*custom_rate};
+        request->control.fOverrideFeeRate = true;
+    } else {
+        request->control.m_feerate.reset();
+        if (!request->control.m_confirm_target) request->control.m_confirm_target = DEFAULT_STANDARD_FEE_TARGET;
+        request->automatic_fee = true;
+    }
+
     const auto unchanged = [this, observer, opening, attempt_id] {
         return observer && updatesAllowed() && m_opening == opening && opening && opening->available() &&
-            m_preparation_state.id == attempt_id.id && m_preparation_state.intent_revision == attempt_id.intent_revision &&
-            m_gui_preparation_intent_revision == attempt_id.intent_revision && m_current_review_identity == attempt_id.prior_review;
+            m_preparation.id() == attempt_id.id && m_preparation.editVersion() == attempt_id.intent_revision &&
+            m_current_review_identity == attempt_id.prior_review;
     };
-    if (!unchanged()) {
-        m_transaction_attempt->assess(attempt_id, preparationInfo(), [observer, post](auto result) {
-            post([observer, snapshot = std::move(result.snapshot)]() mutable {
-                if (observer) observer->publishPreparationState(std::move(snapshot));
-            });
-        });
-        return;
-    }
     if (passphrase) {
         auto captured = secretinput::Capture(*passphrase);
-        if (!unchanged()) return;
+        if (!unchanged()) return id;
         if (!captured) {
             reject(transactionattempt::Phase::Failed, tr("The password could not be used. No transaction was prepared."));
-            return;
+            return id;
         }
         request->captured_passphrase = std::move(captured.input);
     }
     const auto action = opening->startAction();
-    if (!unchanged()) return;
+    if (!unchanged()) return id;
     if (!action) {
         reject(transactionattempt::Phase::Failed, tr("The transaction could not be prepared. Try again."));
-        return;
+        return id;
     }
     auto output = std::make_shared<walletprepare::Result>();
     auto task = std::make_unique<execution::AsyncTask>(
@@ -2317,129 +2175,97 @@ void WalletModel::startPreparation(transactionattempt::Result submit_result,
         });
     if (!started) {
         reject(transactionattempt::Phase::Failed, tr("The transaction could not be prepared. Try again."));
-        return;
+        return id;
     }
-    if (!unchanged()) return;
+    if (!unchanged()) return id;
     clearTransactionStatus();
     if (unchanged()) Q_EMIT preparationChanged();
+    return id;
 }
 
-void WalletModel::publishPreparation(const execution::AsyncTask* task, walletprepare::Result value)
+void WalletModel::publishPreparation(const execution::AsyncTask* task, walletprepare::Result effect)
 {
     if (!updatesAllowed()) return;
     if (!m_preparation_task || m_preparation_task.get() != task || !preparationBusy() || !available()) return;
-    const auto attempt_id = m_preparation_state.attempt_id;
+    const auto attempt_id = m_preparation.attemptId();
     const auto current_info = preparationInfo();
     auto installed_review = m_current_review_identity;
-    if (value.error == walletprepare::Error::None && value.review && installed_review != std::numeric_limits<quint64>::max()) {
+    if (effect.error == walletprepare::Error::None && effect.review && installed_review != std::numeric_limits<quint64>::max()) {
         ++installed_review;
-    } else if (value.error == walletprepare::Error::None) {
-        value.error = walletprepare::Error::Failed;
+    } else if (effect.error == walletprepare::Error::None) {
+        effect.error = walletprepare::Error::Failed;
     }
-    const QPointer<WalletModel> observer{this};
-    const auto post = guithread::ReliablePost(m_fee_read_services.post);
     const auto opening = m_opening;
-    const auto outcome = value.error;
-    const auto candidate = value.review;
-    m_transaction_attempt->resolve(attempt_id, current_info, outcome, candidate, installed_review,
-        [observer, post, value = std::move(value), attempt_id, current_info, opening, task](auto resolution) mutable {
-            post([observer, resolution = std::move(resolution), value = std::move(value),
-                  attempt_id, current_info, opening, task]() mutable {
-                if (observer) observer->applyPreparationResolution(std::move(resolution), std::move(value),
-                    attempt_id, current_info, opening, task);
-            });
-        });
-}
-
-void WalletModel::applyPreparationResolution(transactionattempt::Result resolution,
-    walletprepare::Result effect, transactionattempt::AttemptId attempt_id,
-    transactionattempt::CurrentState current_info, std::shared_ptr<walletopening::Session> opening,
-    const execution::AsyncTask* task)
-{
-    if (!updatesAllowed() || !opening || !opening->available() || m_opening != opening ||
-        m_preparation_task.get() != task || m_preparation_state.id != attempt_id.id || !available()) return;
-    if (resolution.transition != transactionattempt::Transition::Accepted) {
-        publishPreparationState(std::move(resolution.snapshot));
-        return;
-    }
-    if (m_preparation_state.intent_revision != attempt_id.intent_revision ||
-        m_gui_preparation_intent_revision != attempt_id.intent_revision ||
-        m_current_review_identity != current_info.review) {
-        // The attempt owner may have accepted its result just before a newer
-        // GUI intent reached its Domain turn. Publish only if this snapshot
-        // already contains that newer revision; otherwise the queued intent
-        // outcome will carry the authoritative stale phase.
-        publishPreparationState(std::move(resolution.snapshot));
-        return;
-    }
-    if (resolution.snapshot.phase != transactionattempt::Phase::Reviewing || !resolution.snapshot.candidate) {
-        QString message = effect.message;
-        if (message.isEmpty()) {
-            switch (effect.error) {
-            case walletprepare::Error::InsufficientBalance: message = tr("The wallet does not have enough balance for this transaction."); break;
-            case walletprepare::Error::InsufficientSelectedBalance: message = tr("Selected inputs do not cover the amount plus fee"); break;
-            case walletprepare::Error::NeedsUnlock: message = tr("Enter your wallet password to prepare this transaction."); break;
-            case walletprepare::Error::IncorrectPassphrase: message = tr("The wallet password is incorrect."); break;
-            case walletprepare::Error::RelockFailed: message = tr("The wallet lock could not be restored. Check its security state before retrying."); break;
-            case walletprepare::Error::SweepUnknown: message = tr("The available wallet funds could not be verified. Refresh the wallet and try again."); break;
-            default: message = tr("The transaction could not be prepared."); break;
-            }
+    if (effect.error == walletprepare::Error::None && effect.review) {
+        const auto transition = m_preparation.install(attempt_id, current_info, effect.review, installed_review);
+        if (transition != transactionattempt::Transition::Accepted) {
+            Q_EMIT preparationChanged();
+            return;
         }
-        // Set the error text before publishing the final phase so listeners on
-        // preparationChanged() (such as WalletPreparationOperation) read the
-        // failure message alongside the terminal state.
-        setTransactionStatus(message, effect.error == walletprepare::Error::NeedsUnlock || effect.error == walletprepare::Error::IncorrectPassphrase);
+        TransactionReviewModel* prepared{nullptr};
+        try { prepared = new TransactionReviewModel(m_preparation.candidate(), opening, m_fee_read_services.post, this); }
+        catch (const std::exception&) {
+            m_preparation.discard(attempt_id, transactionattempt::Phase::Failed);
+            setTransactionStatus(tr("Transaction review is unavailable."));
+            if (updatesAllowed()) Q_EMIT preparationChanged();
+            return;
+        }
+        if (!updatesAllowed() || m_preparation.editVersion() != attempt_id.intent_revision ||
+            m_current_review_identity != current_info.review || m_preparation.id() != attempt_id.id) {
+            prepared->deleteLater();
+            return;
+        }
+        auto* previous = m_current_transaction;
+        setCurrentTransaction(prepared, true);
+        if (m_current_review_identity != m_preparation.candidateReview()) {
+            prepared->deleteLater();
+            return;
+        }
+        if (previous) previous->deleteLater();
+        ++m_psbt_fee_request_id;
+        m_psbt_fee_pending = false;
+        m_current_transaction->setFeeProof(effect.review->proof
+            ? std::shared_ptr<const psbtfee::Analysis>{effect.review, effect.review->proof.get()}
+            : std::shared_ptr<const psbtfee::Analysis>{});
+        m_current_transaction->setPsbt({});
+        m_current_transaction->setRequiresRecheck(false);
+        m_current_transaction->setSource(CurrentTransactionSource::SendDraft);
+        m_current_transaction->setSweepsWallet(effect.review->sweeps);
+        m_current_transaction->setCanSend(effect.review->can_send);
+        m_current_transaction->setCanBroadcast(false);
+        m_current_transaction->setReviewMessage({});
+        prepared->setDisplayUnit(m_display_unit);
         if (!updatesAllowed()) return;
-        publishPreparationState(std::move(resolution.snapshot));
+        useCurrentFlow(effect.review->flow);
         if (!updatesAllowed()) return;
         opening->refreshMetadata();
+        if (!updatesAllowed()) return;
+        Q_EMIT currentTransactionChanged();
         if (!updatesAllowed()) return;
         Q_EMIT preparationChanged();
         return;
     }
 
-    TransactionReviewModel* prepared{nullptr};
-    try { prepared = new TransactionReviewModel(resolution.snapshot.candidate, opening, m_fee_read_services.post, this); }
-    catch (const std::exception&) {
-        m_transaction_attempt->discard(attempt_id, transactionattempt::Phase::Failed, {});
-        m_preparation_state.phase = transactionattempt::Phase::Failed;
-        m_preparation_state.candidate.reset();
-        m_preparation_state.candidate_current = false;
-        setTransactionStatus(tr("Transaction review is unavailable."));
-        if (updatesAllowed()) Q_EMIT preparationChanged();
+    const auto transition = m_preparation.fail(attempt_id, current_info, transactionattempt::ResolutionPhase(effect.error));
+    if (transition != transactionattempt::Transition::Accepted) {
+        Q_EMIT preparationChanged();
         return;
     }
-    if (!updatesAllowed() || m_gui_preparation_intent_revision != attempt_id.intent_revision ||
-        m_current_review_identity != current_info.review || m_preparation_state.id != attempt_id.id) {
-        prepared->deleteLater();
-        return;
+    QString message = effect.message;
+    if (message.isEmpty()) {
+        switch (effect.error) {
+        case walletprepare::Error::InsufficientBalance: message = tr("The wallet does not have enough balance for this transaction."); break;
+        case walletprepare::Error::InsufficientSelectedBalance: message = tr("Selected inputs do not cover the amount plus fee"); break;
+        case walletprepare::Error::NeedsUnlock: message = tr("Enter your wallet password to prepare this transaction."); break;
+        case walletprepare::Error::IncorrectPassphrase: message = tr("The wallet password is incorrect."); break;
+        case walletprepare::Error::RelockFailed: message = tr("The wallet lock could not be restored. Check its security state before retrying."); break;
+        case walletprepare::Error::SweepUnknown: message = tr("The available wallet funds could not be verified. Refresh the wallet and try again."); break;
+        default: message = tr("The transaction could not be prepared."); break;
+        }
     }
-    auto* previous = m_current_transaction;
-    setCurrentTransaction(prepared, true);
-    if (m_current_review_identity != resolution.snapshot.candidate_review) {
-        prepared->deleteLater();
-        return;
-    }
-    publishPreparationState(std::move(resolution.snapshot));
-    if (previous) previous->deleteLater();
-    m_psbt_fee_request.reset();
-    m_psbt_fee_pending = false;
-    m_current_transaction->setFeeProof(effect.review->proof
-        ? std::shared_ptr<const psbtfee::Analysis>{effect.review, effect.review->proof.get()}
-        : std::shared_ptr<const psbtfee::Analysis>{});
-    m_current_transaction->setPsbt({}); m_current_transaction->setRequiresRecheck(false);
-    m_current_transaction->setSource(CurrentTransactionSource::SendDraft);
-    m_current_transaction->setSweepsWallet(effect.review->sweeps);
-    m_current_transaction->setCanSend(effect.review->can_send);
-    m_current_transaction->setCanBroadcast(false);
-    m_current_transaction->setReviewMessage({});
-    prepared->setDisplayUnit(m_display_unit);
-    if (!updatesAllowed()) return;
-    useCurrentFlow(effect.review->flow);
+    setTransactionStatus(message, effect.error == walletprepare::Error::NeedsUnlock || effect.error == walletprepare::Error::IncorrectPassphrase);
     if (!updatesAllowed()) return;
     opening->refreshMetadata();
-    if (!updatesAllowed()) return;
-    Q_EMIT currentTransactionChanged();
     if (!updatesAllowed()) return;
     Q_EMIT preparationChanged();
 }
@@ -2644,50 +2470,65 @@ void WalletModel::invalidateImportReview()
     m_import_review_current = std::make_shared<std::atomic_bool>(true);
 }
 
-std::shared_ptr<const paymentimport::TargetCallbacks> WalletModel::importTarget(SendRecipient* recipient)
+bool WalletModel::prepareImportedPsbtReview(quint64 request_id, quint64 result_id,
+                                            std::shared_ptr<const PartiallySignedTransaction> document,
+                                            std::function<bool()> still_active,
+                                            std::function<void(ImportedPsbtReviewOutcome)> done)
 {
-    if (!updatesAllowed() || !m_opening || !m_send_recipients) return {};
-    const auto payment = m_send_recipients->importTarget(recipient);
-    if (!payment) return {};
+    if (!updatesAllowed() || !m_opening || !m_opening->available() || !document || !done) return false;
     const QPointer<WalletModel> observer{this};
     const QPointer<TransactionReviewModel> review_ref{m_current_transaction};
     const auto opening = m_opening;
     const auto current = m_import_review_current;
-    const auto view = m_psbt_view_epoch, review_identity = m_current_review_identity;
+    const auto view = m_psbt_view_epoch;
+    const auto review_identity = m_current_review_identity;
     const auto post = guithread::ReliablePost(m_fee_read_services.post);
+    const auto cleanup = opening->cleanupQueue();
     const int unit = m_display_unit;
     psbtwork::Context context{m_psbt_fee_services.lookup, psbtwork::NodeBroadcast(m_node)};
     context.policy = m_psbt_fee_services.policy;
-    paymentimport::ReviewServices services;
-    services.observe = [opening](std::shared_ptr<execution::Task> task) -> execution::SubmitResult {
-        if (!task) return {execution::Rejection::Invalid};
-        if (!opening->updatesOpen()) return {execution::Rejection::Closed};
-        const bool accepted = opening->utilityQueue()->post([task = std::move(task)] {
-            task->execute();
-            task->deliver();
-        });
-        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
-    };
-    services.dispose = [opening](std::function<void()> work) -> execution::SubmitResult {
-        const auto queue = opening->utilityQueue();
-        const bool accepted = queue && queue->post(std::move(work));
-        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
-    };
-    services.view = view;
-    services.current = [opening, current] { return current->load() && opening->available(); };
-    services.prepare = [opening, context, unit](auto source, auto done, auto failed) {
-        // Complete the retained result on Native before the Domain acknowledgment
-        // can be lost. Only the existing public Wallet review API is used.
-        return opening->read([source, context, unit, done](interfaces::Wallet& wallet) {
-            done(psbtwork::PrepareReview(wallet, source->psbt->document, context, unit));
-            return true;
-        }, [](bool) {}, std::move(failed), execution::WorkClass::Read);
-    };
-    services.present = [post, observer, opening, current, view, review_identity, review_ref](auto key, auto child, auto imported, auto ui_allowed) {
-        post([observer, opening, current, view, review_identity, review_ref, key, child, imported, ui_allowed] {
+
+    const bool accepted = opening->readPost()([opening, document = std::move(document), context, unit, post, cleanup,
+                                               observer, current, view, review_identity, review_ref,
+                                               request_id, result_id, still_active = std::move(still_active),
+                                               done = std::move(done)]() mutable {
+        auto imported = std::make_shared<psbtwork::ImportResult>();
+        bool failed{false};
+        try {
+            auto res = opening->readOnStrand([&](interfaces::Wallet& wallet) {
+                return psbtwork::PrepareReview(wallet, document, context, unit);
+            });
+            if (res) *imported = std::move(*res);
+            else failed = true;
+        } catch (...) {
+            failed = true;
+        }
+        document.reset();
+        post([observer, opening, current, view, review_identity, review_ref, request_id, result_id,
+              imported = std::move(imported), failed, cleanup,
+              still_active = std::move(still_active), done = std::move(done)]() mutable {
+            const auto drop = qScopeGuard([&] { execution::DropOffGui(cleanup, std::move(imported)); });
+            if (still_active && !still_active()) return;
+            if (failed) {
+                done({ImportedPsbtReviewOutcome::Status::Rejected, tr("The wallet review could not be prepared.")});
+                return;
+            }
             if (!observer || !observer->updatesAllowed() || observer->m_opening != opening || !current->load() ||
                 observer->m_psbt_view_epoch != view || observer->m_current_review_identity != review_identity ||
-                observer->m_current_transaction != review_ref || !ui_allowed->load() || !imported->review) return;
+                observer->m_current_transaction != review_ref) {
+                done({ImportedPsbtReviewOutcome::Status::Stale, {}});
+                return;
+            }
+            if (imported->status == psbtwork::ImportResult::Status::Known) {
+                const auto message = imported->message.isEmpty()
+                    ? tr("This transaction is already in the wallet.") : imported->message;
+                done({ImportedPsbtReviewOutcome::Status::Known, message});
+                return;
+            }
+            if (!imported->review) {
+                done({ImportedPsbtReviewOutcome::Status::Rejected, imported->message});
+                return;
+            }
             const auto review = std::shared_ptr<const walletreview::Snapshot>{imported, imported->review.get()};
             TransactionReviewModel* transaction{nullptr};
             try { transaction = new TransactionReviewModel(review, opening, observer->m_fee_read_services.post, observer); }
@@ -2697,17 +2538,24 @@ std::shared_ptr<const paymentimport::TargetCallbacks> WalletModel::importTarget(
                     observer->m_psbt_action_error = tr("Transaction review is unavailable.");
                     Q_EMIT observer->psbtActionChanged();
                 }
+                done({ImportedPsbtReviewOutcome::Status::Rejected, tr("Transaction review is unavailable.")});
                 return;
             }
-            if (!observer || !current->load() || !ui_allowed->load() || !observer->updatesAllowed()) { transaction->deleteLater(); return; }
+            if (!observer || !current->load() || !observer->updatesAllowed() || (still_active && !still_active())) {
+                transaction->deleteLater();
+                return;
+            }
             auto* previous = observer->m_current_transaction;
             observer->setCurrentTransaction(transaction);
-            if (!observer || observer->m_current_transaction != transaction) { if (observer) transaction->deleteLater(); return; }
+            if (!observer || observer->m_current_transaction != transaction) {
+                if (observer) transaction->deleteLater();
+                return;
+            }
             if (previous) previous->deleteLater();
             observer->m_current_transaction->setPsbt(std::shared_ptr<const PartiallySignedTransaction>{imported, imported->document.get()});
             observer->m_current_transaction->setRequiresRecheck(false);
             observer->m_current_transaction->setFeeProof(review->proof ? std::shared_ptr<const psbtfee::Analysis>{review, review->proof.get()} : nullptr);
-            observer->m_psbt_fee_request.reset(); observer->m_psbt_fee_pending = false;
+            ++observer->m_psbt_fee_request_id; observer->m_psbt_fee_pending = false;
             observer->m_current_transaction->setKeyCanSign(imported->key_can_sign);
             observer->m_current_transaction->setKeyCanSend(imported->key_can_send);
             observer->m_current_transaction->setCanCommitComplete(imported->can_commit_complete);
@@ -2721,14 +2569,17 @@ std::shared_ptr<const paymentimport::TargetCallbacks> WalletModel::importTarget(
             observer->m_psbt_import_result = review->node_policy_blocked ? PsbtImportResult::ReviewPending
                 : (review->can_send || can_sign) ? PsbtImportResult::WalletCanSign : PsbtImportResult::WalletCannotSign;
             observer->m_psbt_action_state = PsbtActionState::PsbtImported;
-            observer->m_imported_review_request_id = key.owner; observer->m_imported_review_result_id = child.id;
+            observer->m_imported_review_request_id = request_id;
+            observer->m_imported_review_result_id = result_id;
             observer->useCurrentFlow(review->flow);
+            if (!observer || observer->m_current_transaction != transaction) return;
+            done({ImportedPsbtReviewOutcome::Status::Opened, {}});
             if (!observer || observer->m_current_transaction != transaction) return;
             Q_EMIT observer->currentTransactionChanged();
             if (observer && observer->m_current_transaction == transaction) Q_EMIT observer->psbtActionChanged();
         });
-    };
-    return paymentimport::WithReviewFactory(payment, std::move(services));
+    });
+    return accepted;
 }
 
 quint64 WalletModel::requestImportPsbtFromFile(const QString& path) { return startPsbtAction(PsbtActionKind::Import, path); }
@@ -2934,8 +2785,6 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
     context.policy = m_psbt_fee_services.policy;
     const bool missing_review = kind != PsbtActionKind::Import && !reviewed;
     const bool unavailable_broadcast = kind == PsbtActionKind::Broadcast && (!m_node || !document || !review || !review->canBroadcast());
-    auto previous_action = std::move(m_psbt_action);
-    execution::DropOffGui(opening ? opening->cleanupQueue() : utility, std::move(previous_action));
     const auto id = ++m_psbt_action_id;
     m_psbt_action_kind = kind; m_psbt_action_state = PsbtActionState::PsbtPending;
     m_psbt_file_export_action_id = 0;
@@ -2992,28 +2841,30 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
         startPsbtFileExport(id, path, document, m_psbt_status);
         return id;
     }
-    auto weak = std::make_shared<std::weak_ptr<PsbtAction>>();
-    auto operation = std::make_shared<PsbtAction>([weak, psbt_status, post, observer, id, kind, file_export_request] {
-        if (const auto owner = weak->lock()) {
-            if (const auto result = owner->result(); result && result->value) {
-                if (kind == PsbtActionKind::Save && file_export_request) {
-                    if (!result->value->error.isEmpty() || !result->value->export_document) file_export_request->abandon();
-                    else file_export_request->start(result->value->export_document);
-                }
-                std::lock_guard lock{psbt_status->mutex};
-                psbt_status->path = result->value->effect.path; psbt_status->txid = result->value->effect.txid;
-                psbt_status->submitted = result->value->effect.submitted;
-            } else if (kind == PsbtActionKind::Save && file_export_request) {
-                file_export_request->abandon();
+    if (!owns_pending()) { rejected({}); return id; }
+    const auto cleanup = opening ? opening->cleanupQueue() : utility;
+    auto deliver = [psbt_status, post, observer, id, kind, file_export_request, cleanup](
+                       std::optional<PsbtActionValue> value, std::exception_ptr error) mutable {
+        if (value) {
+            if (kind == PsbtActionKind::Save && file_export_request) {
+                if (!value->error.isEmpty() || !value->export_document) file_export_request->abandon();
+                else file_export_request->start(value->export_document);
             }
+            std::lock_guard lock{psbt_status->mutex};
+            psbt_status->path = value->effect.path;
+            psbt_status->txid = value->effect.txid;
+            psbt_status->submitted = value->effect.submitted;
         } else if (kind == PsbtActionKind::Save && file_export_request) {
             file_export_request->abandon();
         }
-        post([observer, id] { if (observer && observer->m_psbt_action_id == id) observer->publishPsbtAction(); });
-    });
-    if (!owns_pending()) { rejected({}); return id; }
-    *weak = operation;
-    m_psbt_action = operation;
+        auto outcome = std::make_shared<PsbtActionOutcome>(PsbtActionOutcome{std::move(value), std::move(error)});
+        post([observer, id, outcome = std::move(outcome), cleanup]() mutable {
+            if (observer && observer->m_psbt_action_id == id) observer->publishPsbtAction(id, std::move(outcome));
+            else execution::DropOffGui(cleanup, std::move(outcome));
+        });
+    };
+    auto succeed = [deliver](PsbtActionValue value) mutable { deliver(std::move(value), {}); };
+    auto fail = [deliver](std::exception_ptr error) mutable { deliver(std::nullopt, std::move(error)); };
     using Import = std::pair<std::shared_ptr<const PartiallySignedTransaction>, QString>;
     const auto load = [path]() -> Import {
         PartiallySignedTransaction imported{CMutableTransaction{}, 2};
@@ -3052,65 +2903,65 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
         const auto action = read_only ? nullptr : opening->startAction();
         if (!owns_pending()) { rejected({}); return id; }
         if (const auto import_queue = opening->ioQueue(); kind == PsbtActionKind::Import && import_queue) {
-            submit_result = import_queue->post([opening, operation, load, work]() mutable {
+            submit_result = import_queue->post([opening, succeed, fail, load, work]() mutable {
                 try {
                     if (!opening->updatesOpen()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
                     auto loaded = load();
                     if (!loaded.first) {
-                        operation->succeed(work(nullptr, std::move(loaded)));
+                        succeed(work(nullptr, std::move(loaded)));
                         return;
                     }
-                    const bool accepted = opening->readPost()([opening, operation, work, loaded = std::move(loaded)]() mutable {
+                    const bool accepted = opening->readPost()([opening, succeed, fail, work, loaded = std::move(loaded)]() mutable {
                         try {
                             auto res = opening->readOnStrand([&](interfaces::Wallet& wallet) {
                                 return work(&wallet, std::move(loaded));
                             });
-                            if (!res) operation->fail(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled}));
-                            else operation->succeed(std::move(*res));
+                            if (!res) fail(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled}));
+                            else succeed(std::move(*res));
                         } catch (...) {
-                            operation->fail(std::current_exception());
+                            fail(std::current_exception());
                         }
                     });
                     if (!accepted) {
                         const auto cause = !opening->updatesOpen()
                             ? execution::NotStarted::Cause::Cancelled : execution::NotStarted::Cause::Transport;
-                        operation->fail(std::make_exception_ptr(execution::NotStarted{cause}));
+                        fail(std::make_exception_ptr(execution::NotStarted{cause}));
                     }
                 } catch (...) {
-                    operation->fail(std::current_exception());
+                    fail(std::current_exception());
                 }
             });
         } else if (read_only) {
-            submit_result = opening->readPost()([opening, operation, work]() mutable {
+            submit_result = opening->readPost()([opening, succeed, fail, work]() mutable {
                 try {
                     auto res = opening->readOnStrand([&](interfaces::Wallet& wallet) { return work(&wallet); });
-                    if (!res) operation->fail(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled}));
-                    else operation->succeed(std::move(*res));
+                    if (!res) fail(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled}));
+                    else succeed(std::move(*res));
                 } catch (...) {
-                    operation->fail(std::current_exception());
+                    fail(std::current_exception());
                 }
             });
         } else if (action) {
-            submit_result = opening->actionPost(action)([opening, operation, work]() mutable {
+            submit_result = opening->actionPost(action)([opening, succeed, fail, work]() mutable {
                 try {
-                    operation->succeed(opening->withWallet([&](interfaces::Wallet& wallet) { return work(&wallet); }));
+                    succeed(opening->withWallet([&](interfaces::Wallet& wallet) { return work(&wallet); }));
                 } catch (...) {
-                    operation->fail(std::current_exception());
+                    fail(std::current_exception());
                 }
             });
         }
     } else if (core && utility) {
         const auto queue = kind == PsbtActionKind::Import ? (m_services.io ? m_services.io : utility) : core;
-        submit_result = queue->post([operation, work]() mutable {
+        submit_result = queue->post([succeed, fail, work]() mutable {
             try {
-                operation->succeed(work(nullptr));
+                succeed(work(nullptr));
             } catch (...) {
-                operation->fail(std::current_exception());
+                fail(std::current_exception());
             }
         });
     }
     if (submit_result) abandon_unaccepted_export.dismiss();
-    if (!owns_action() || observer->m_psbt_action != operation || observer->m_psbt_action_state != PsbtActionState::PsbtPending) return id;
+    if (!owns_action() || observer->m_psbt_action_state != PsbtActionState::PsbtPending) return id;
     if (!submit_result) rejected(tr("The PSBT action could not start. Try again."));
     else if (owns_pending()) {
         if (file_export_request) Q_EMIT observer->fileExportOperationChanged();
@@ -3119,23 +2970,20 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
     return id;
 }
 
-void WalletModel::publishPsbtAction()
+void WalletModel::publishPsbtAction(quint64 action_id, std::shared_ptr<PsbtActionOutcome> result)
 {
-    if (!updatesAllowed()) return;
-    if (!m_psbt_action || !psbtActionBusy()) return;
-    const auto result = m_psbt_action->result(); if (!result) return;
-    if (m_closed) return;
+    const auto psbt_cleanup = m_opening ? m_opening->cleanupQueue() : m_psbt_fee_services.utility;
+    const auto drop_outcome = qScopeGuard([&] { execution::DropOffGui(psbt_cleanup, std::move(result)); });
+    if (!updatesAllowed() || !psbtActionBusy() || action_id != m_psbt_action_id || !result || m_closed) return;
     const QPointer<WalletModel> observer{this};
-    const auto action = m_psbt_action;
-    const auto action_id = m_psbt_action_id;
     const auto action_kind = m_psbt_action_kind;
     const auto action_view = m_psbt_action_view_epoch;
-    const auto action_preparation = m_preparation_state.id;
+    const auto action_preparation = m_preparation.id();
     const auto action_send = m_send_request_id;
-    const auto initial_preparation_phase = m_preparation_state.phase;
+    const auto initial_preparation_phase = m_preparation.phase();
     bool preparation_state_changed{false};
     const auto owns_action = [&] {
-        return observer && updatesAllowed() && m_psbt_action == action && m_psbt_action_id == action_id;
+        return observer && updatesAllowed() && m_psbt_action_id == action_id;
     };
     QPointer<TransactionReviewModel> formatted_review{m_current_transaction};
     bool had_formatted_review{bool(formatted_review)};
@@ -3232,7 +3080,7 @@ void WalletModel::publishPsbtAction()
                 m_current_transaction->setFeeProof(imported.review->proof
                     ? std::shared_ptr<const psbtfee::Analysis>{imported.review, imported.review->proof.get()}
                     : std::shared_ptr<const psbtfee::Analysis>{});
-                m_psbt_fee_request.reset(); m_psbt_fee_pending = false;
+                ++m_psbt_fee_request_id; m_psbt_fee_pending = false;
                 m_current_transaction->setRequiresRecheck(false);
                 m_current_transaction->setKeyCanSign(imported.key_can_sign);
                 m_current_transaction->setKeyCanSend(imported.key_can_send); m_current_transaction->setCanCommitComplete(imported.can_commit_complete);
@@ -3248,14 +3096,14 @@ void WalletModel::publishPsbtAction()
                 m_psbt_action_state = PsbtActionState::PsbtImported;
                 const QPointer<TransactionReviewModel> imported_review{transaction};
                 const auto owns_import = [&] {
-                    return observer && updatesAllowed() && m_psbt_action == action &&
+                    return observer && updatesAllowed() &&
                         m_psbt_action_id == action_id && m_psbt_view_epoch == action_view &&
                         m_psbt_action_view_epoch == action_view &&
                         imported_review && m_current_transaction == imported_review;
                 };
                 useCurrentFlow(imported.review->flow);
                 if (!owns_import()) return;
-                if (m_preparation_state.id == action_preparation && m_send_request_id == action_send) {
+                if (m_preparation.id() == action_preparation && m_send_request_id == action_send) {
                     clearTransactionStatus();
                     if (!owns_import()) return;
                 }
@@ -3264,7 +3112,7 @@ void WalletModel::publishPsbtAction()
     }
     if (!owns_action()) return;
     const auto owns_status = [&] {
-        return owns_action() && m_psbt_view_epoch == action_view && m_preparation_state.id == action_preparation && m_send_request_id == action_send;
+        return owns_action() && m_psbt_view_epoch == action_view && m_preparation.id() == action_preparation && m_send_request_id == action_send;
     };
     if (!m_psbt_action_error.isEmpty() && same && owns_status()) {
         setTransactionStatus(m_psbt_action_error); if (!owns_view()) return;
@@ -3276,7 +3124,7 @@ void WalletModel::publishPsbtAction()
     Q_EMIT currentTransactionChanged();
     if (!owns_action() || m_psbt_view_epoch != action_view ||
         (had_notified_review ? !notified_review || m_current_transaction != notified_review : bool(m_current_transaction))) return;
-    if (preparation_state_changed || m_preparation_state.phase != initial_preparation_phase) Q_EMIT preparationChanged();
+    if (preparation_state_changed || m_preparation.phase() != initial_preparation_phase) Q_EMIT preparationChanged();
     Q_EMIT psbtActionChanged();
 }
 
@@ -3373,10 +3221,10 @@ void WalletModel::discardCurrentTransaction()
     const auto view_epoch = ++m_psbt_view_epoch;
     if (m_current_transaction && m_send_review == m_current_transaction && m_send_consent) m_send_consent->withdraw();
     invalidatePreparation();
-    const auto revision = m_preparation_state.intent_revision;
-    const auto preparation_id = m_preparation_state.id;
+    const auto revision = m_preparation.editVersion();
+    const auto preparation_id = m_preparation.id();
     const auto send_id = m_send_request_id;
-    m_psbt_fee_request.reset();
+    ++m_psbt_fee_request_id;
     m_psbt_fee_pending = false;
     const bool had_transaction_state{m_current_transaction != nullptr};
 
@@ -3385,8 +3233,8 @@ void WalletModel::discardCurrentTransaction()
     // Publish a coherent empty review before destruction can invoke a direct
     // QObject handler. A reentrant successor owns its own form and status.
     const auto current = [&] {
-        return observer && updatesAllowed() && !m_current_transaction && revision == m_preparation_state.intent_revision
-            && preparation_id == m_preparation_state.id && send_id == m_send_request_id && view_epoch == m_psbt_view_epoch;
+        return observer && updatesAllowed() && !m_current_transaction && revision == m_preparation.editVersion()
+            && preparation_id == m_preparation.id() && send_id == m_send_request_id && view_epoch == m_psbt_view_epoch;
     };
     delete previous;
     if (!observer || !updatesAllowed()) return;

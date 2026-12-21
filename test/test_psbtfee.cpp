@@ -129,27 +129,18 @@ private Q_SLOTS:
         psbtfee::Services services{psbtfee::NodeLookup(&node),
             [&publish](auto callback) { publish = std::move(callback); },
             {}, core, utility};
-        std::shared_ptr<psbtfee::FeeRequest> request;
-        request = std::make_shared<psbtfee::FeeRequest>([&] {
-            services.post([&] {
-                published = true;
-                const auto result = request->result();
-                QVERIFY(result);
-                failed = bool(result->error);
-                QVERIFY(!result->value);
-            });
-        });
-        QVERIFY(psbtfee::Request(services, document, seed, request));
-        QVERIFY(!request->result());
+        QVERIFY(psbtfee::Request(services, document, seed, [&](std::optional<psbtfee::Resolution> value, std::exception_ptr error) {
+            published = true;
+            failed = bool(error);
+            QVERIFY(!value);
+        }));
         if (close_outcomes) utility->close();
         QVERIFY(worker.step(execution::WorkerKind::Pool));
-        QVERIFY(request->result());
         QVERIFY(!published);
         QVERIFY(publish);
         std::exchange(publish, {})();
         QVERIFY(published);
         QVERIFY(failed);
-        request.reset();
         worker.drain();
         QVERIFY(worker.quiescent());
     }
@@ -180,9 +171,7 @@ private Q_SLOTS:
                 });
             }, core, utility});
         bool stopped{false};
-        std::shared_ptr<psbtfee::FeeRequest> request;
         const auto cleanup = qScopeGuard([&] {
-            request.reset();
             opening->stop(false, [&] { stopped = true; });
             worker.drain();
             QVERIFY(stopped);
@@ -197,52 +186,38 @@ private Q_SLOTS:
             looked_up.push_back(requested);
             return CTxOut{2000, CScript{} << OP_TRUE};
         }, [&](auto callback) { publish = std::move(callback); }};
-        std::weak_ptr<psbtfee::FeeRequest> callback;
-        int notices{0}, published{0};
-        request = std::make_shared<psbtfee::FeeRequest>([&] {
-            ++notices;
-            services.post([&] {
-                if (const auto pending = callback.lock(); pending && opening->updatesOpen()) ++published;
-            });
-        });
-        callback = request;
-        QVERIFY(psbtfee::Request(services, document, seed, request, opening));
+        int delivered{0};
+        std::optional<psbtfee::Resolution> delivered_value;
+        std::exception_ptr delivered_error;
+        QVERIFY(psbtfee::Request(services, document, seed,
+            [&](std::optional<psbtfee::Resolution> value, std::exception_ptr error) {
+                ++delivered;
+                delivered_value = std::move(value);
+                delivered_error = std::move(error);
+            }, opening));
         if (close_before_read) opening->close();
         QVERIFY(looked_up.empty());
-        QVERIFY(!request->result());
         QVERIFY(!worker.step(WorkerKind::Control));
         QVERIFY(worker.step(WorkerKind::Pool));
         QCOMPARE(looked_up, close_before_read ? std::vector<COutPoint>{} : std::vector<COutPoint>{outpoint});
-        QVERIFY(request->result());
-        QCOMPARE(notices, 1);
-        std::shared_ptr<const psbtfee::Analysis> proof;
-        {
-            const auto result = request->result();
-            QVERIFY(result);
-            if (close_before_read) {
-                const auto failure = execution::NotStartedCause(result->error);
-                QVERIFY(failure);
-                QVERIFY(*failure == execution::NotStarted::Cause::Cancelled);
-            } else {
-                QVERIFY(result->value && result->value->proof);
-                proof = result->value->proof;
-                QCOMPARE(proof->amount, std::optional<CAmount>{500});
-            }
-        }
-        request.reset();
+        // Session drains cleanly even while the GUI delivery callback is still queued.
         opening->stop(false, [&] { stopped = true; });
         worker.drain();
         QVERIFY(stopped);
-        if (proof) {
-            QCOMPARE(proof->amount, std::optional<CAmount>{500});
-            proof.reset();
-            worker.drain();
-        }
-        QVERIFY(callback.expired());
-        QCOMPARE(published, 0);
+        QCOMPARE(delivered, 0);
         QVERIFY(publish);
         std::exchange(publish, {})();
-        QCOMPARE(published, 0);
+        QCOMPARE(delivered, 1);
+        if (close_before_read) {
+            const auto failure = execution::NotStartedCause(delivered_error);
+            QVERIFY(failure);
+            QVERIFY(*failure == execution::NotStarted::Cause::Cancelled);
+        } else {
+            QVERIFY(delivered_value && delivered_value->proof);
+            QCOMPARE(delivered_value->proof->amount, std::optional<CAmount>{500});
+        }
+        delivered_value.reset();
+        worker.drain();
         QVERIFY(worker.quiescent());
     }
 
@@ -575,11 +550,8 @@ private Q_SLOTS:
         if (missing == "lookup") services.lookup = {};
         if (missing == "post") services.post = {};
         if (missing == "core") services.core.reset();
-        if (missing == "utility") services.utility.reset();
 
-        const auto request = std::make_shared<psbtfee::FeeRequest>([&] { published = true; });
-        QVERIFY(!psbtfee::Request(services, document, seed, request));
-        QVERIFY(!request->result());
+        QVERIFY(!psbtfee::Request(services, document, seed, [&](auto, auto) { published = true; }));
         QVERIFY(!published);
         QVERIFY(worker.quiescent());
     }

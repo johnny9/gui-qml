@@ -8,7 +8,6 @@
 #include <test/mocks/sendtest.h>
 #include <test/mocks/preparationtest.h>
 #include <qml/guithread.h>
-#include <qml/paymentimportcallbacks.h>
 #include <util/string.h>
 #include <addresstype.h>
 #include <chainparams.h>
@@ -1206,7 +1205,7 @@ private Q_SLOTS:
         settings.remove(walletsettings::EntryKey(walletsettings::Area::Reservations, walletidentity::Canonical(QStringLiteral("fake-wallet"))));
         settings.sync(); QCOMPARE(settings.status(), QSettings::NoError);
     }
-    void reviewReformatsLatestUnitOnUtility()
+    void reviewReformatsDisplayUnitSynchronously()
     {
         auto [wallet, model] = MakeWalletModel();
         Q_UNUSED(wallet);
@@ -1224,22 +1223,17 @@ private Q_SLOTS:
         struct Hold { QSemaphore entered, release; };
         const auto hold = std::make_shared<Hold>();
         const auto unblock = qScopeGuard([hold] { hold->release.release(); });
-        QVERIFY(opening->utilityQueue());
         QVERIFY(opening->utilityQueue()->post([hold] {
             hold->entered.release();
             hold->release.acquire();
         }));
         QVERIFY(hold->entered.tryAcquire(1, 5000));
+        // Unit reformatting runs synchronously on GUI without waiting on background workers.
         review.setDisplayUnit(1);
         review.setDisplayUnit(2);
-        QVERIFY(review.updatePending());
-        QCOMPARE(review.reviewedRecipients(), snapshot.formatted);
-        QCOMPARE(rows_changed.size(), 0);
-        hold->release.release();
-
-        QTRY_VERIFY(!review.updatePending());
+        QVERIFY(!review.updatePending());
         QVERIFY(review.updateError().isEmpty());
-        QCOMPARE(rows_changed.size(), 1);
+        QCOMPARE(rows_changed.size(), 2);
         const auto rows = review.reviewedRecipients();
         QCOMPARE(rows.size(), qsizetype{1});
         const auto row = rows.front().toMap();
@@ -1250,6 +1244,7 @@ private Q_SLOTS:
         QCOMPARE(review.amountAmount()->satoshi(), CAmount{498});
         QCOMPARE(review.feeAmount()->satoshi(), CAmount{2});
         QCOMPARE(review.totalAmount()->satoshi(), CAmount{500});
+        hold->release.release();
     }
 
     void reviewRetirementSurvivesThrowingPost_data()
@@ -1500,45 +1495,7 @@ private Q_SLOTS:
         QVERIFY(!model.currentTransactionNeedsRevalidation());
         QCOMPARE(create_calls.load(), initial_create_calls + 1);
     }
-    void recipientIgnoresUserEditsWhileItsListImportsAPaymentRequest()
-    {
-        ManualExecutor transport;
-        auto wallet = std::make_shared<FakePasswordWallet>();
-        WalletModel model{WalletWithQueues(wallet, transport.executor()), nullptr,
-                             FeeReadServices{}, psbtfee::Services{}, backup::Services{}};
-        ManualWalletDrain drain{transport, &model};
-        const auto pump = [&] { transport.drain(); QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall); };
-        QVERIFY(QTest::qWaitFor([&] { pump(); return model.capabilitiesKnown() && model.balanceKnown() &&
-            model.receiveRequestsLoaded() && !model.receiveRequestRefreshPending(); }, 5000));
-        SetPasswordRecipient(model, 1'000, pump);
-        auto* recipient = model.sendRecipientList()->currentRecipient();
-        const auto address = recipient->address()->address();
-        const auto target = model.sendRecipientList()->importTarget(recipient); QVERIFY(target);
-        auto source = std::make_shared<paymentimport::Inspection>(); source->kind = paymentimport::Kind::Payment;
-        source->payment.address = VALID_MAINNET_ADDRESS; source->payment.amount = 2'000;
-        source->payment.message = QStringLiteral("Imported");
-        std::optional<paymentimport::Target> target_info;
-        QVERIFY(target->observe(source, [&](auto value) { target_info = value; }, {})); transport.drain(); QVERIFY(target_info);
-        const paymentimport::Child child{1, 1, paymentimport::ChildKind::Apply, *target_info, true};
-        std::optional<paymentimport::ChildReply> result;
-        QVERIFY(target->dispatch({77, 1}, child, source, [&](auto value) { result = std::move(value); }, {}));
-        QVERIFY(model.sendRecipientList()->importPending());
-        // While the list imports, the recipient's own setters ignore user input.
-        QSignalSpy intents{recipient, &SendRecipient::inputEdited};
-        recipient->setLabel(QStringLiteral("typed during import"));
-        recipient->setMessage(QStringLiteral("typed during import"));
-        recipient->setAddress(QStringLiteral("typedaddress"));
-        QCOMPARE(recipient->label(), QString{}); QCOMPARE(recipient->message(), QString{});
-        QCOMPARE(recipient->address()->address(), address); QVERIFY(intents.empty());
-        transport.drain(); QVERIFY(result); QCOMPARE(result->result.outcome, paymentimport::Outcome::Applied);
-        QVERIFY(QTest::qWaitFor([&] { pump(); return !model.sendRecipientList()->importPending() && model.sendRecipientList()->allValid(); }, 5000));
-        QCOMPARE(recipient->message(), QStringLiteral("Imported"));
-        // Afterwards input is accepted again.
-        recipient->setLabel(QStringLiteral("after import"));
-        QCOMPARE(recipient->label(), QStringLiteral("after import")); QVERIFY(!intents.empty());
-        QVERIFY(target->acknowledge({77, 1}, child)); pump();
-    }
-    void heldAtomicImportCannotReuseTheEarlierReviewedSend()
+    void appliedImportInvalidatesTheEarlierReviewedSend()
     {
         ManualExecutor transport;
         auto wallet = std::make_shared<FakePasswordWallet>();
@@ -1553,30 +1510,29 @@ private Q_SLOTS:
         const QPointer<TransactionReviewModel> approved{model.currentTransaction()}; QVERIFY(approved);
         QVERIFY(model.currentTransactionCanSend()); QVERIFY(!model.currentTransactionNeedsRevalidation());
         auto* recipient = model.sendRecipientList()->currentRecipient();
-        const auto target = model.sendRecipientList()->importTarget(recipient); QVERIFY(target);
-        auto source = std::make_shared<paymentimport::Inspection>(); source->kind = paymentimport::Kind::Payment;
-        source->payment.address = VALID_MAINNET_ADDRESS; source->payment.amount = 2'000;
-        source->payment.label = QStringLiteral("Public invoice"); source->payment.message = QStringLiteral("Whole batch");
-        std::optional<paymentimport::Target> target_info;
-        QVERIFY(target->observe(source, [&](auto value) { target_info = value; }, {})); transport.drain(); QVERIFY(target_info);
-        const paymentimport::Child child{1, 1, paymentimport::ChildKind::Apply, *target_info, true};
-        std::optional<paymentimport::ChildReply> result;
-        QVERIFY(target->dispatch({77, 1}, child, source, [&](auto value) { result = std::move(value); }, {}));
-        QVERIFY(model.sendRecipientList()->importPending()); QVERIFY(model.currentTransactionNeedsRevalidation());
-        QCOMPARE(recipient->amount()->satoshi(), CAmount{1'000}); QVERIFY(model.currentTransaction() == approved);
+        senddraft::PaymentRequest payment;
+        payment.address = VALID_MAINNET_ADDRESS;
+        payment.amount = 2'000;
+        payment.label = QStringLiteral("Public invoice");
+        payment.message = QStringLiteral("Whole batch");
+        QCOMPARE(model.sendRecipientList()->applyImport(recipient, payment, paymentimport::SourceField::WholeRequest, /*replace_existing=*/true),
+                 paymentimport::BatchStatus::Prepared);
+        QCOMPARE(recipient->amount()->satoshi(), CAmount{2'000});
+        QCOMPARE(recipient->paymentRequestLabel(), QStringLiteral("Public invoice"));
+        QCOMPARE(recipient->message(), QStringLiteral("Whole batch"));
+        QVERIFY(!model.currentTransaction() || model.currentTransactionNeedsRevalidation());
         const auto queued = transport.queuedCount();
         const auto rejected_send = StartSend(model, false, QStringLiteral("secret"));
         QVERIFY(rejected_send);
         QCOMPARE(rejected_send->state(), SendOperation::State::Failed);
-        QVERIFY(model.transactionError().contains(QStringLiteral("no longer matches")));
+        QVERIFY(model.transactionError().contains(QStringLiteral("no longer matches")) ||
+                model.transactionError().contains(QStringLiteral("Prepare")));
         QCOMPARE(transport.queuedCount(), queued); QCOMPARE(wallet->commit_calls, 0);
-        transport.drain(); QVERIFY(result); QCOMPARE(result->result.outcome, paymentimport::Outcome::Applied);
-        QVERIFY(QTest::qWaitFor([&] { pump(); return !model.sendRecipientList()->importPending() && model.sendRecipientList()->allValid(); }, 5000));
-        QCOMPARE(recipient->amount()->satoshi(), CAmount{2'000}); QCOMPARE(recipient->message(), QStringLiteral("Whole batch"));
-        QVERIFY(!model.currentTransaction() || model.currentTransactionNeedsRevalidation());
-        QVERIFY(target->acknowledge({77, 1}, child)); pump();
+        // Edits after import are accepted normally and fresh preparation reflects the imported amount.
         QVERIFY(AwaitPreparation(model, QStringLiteral("secret"), pump));
         QCOMPARE(model.currentTransaction()->amountAmount()->satoshi(), CAmount{2'000}); QCOMPARE(wallet->commit_calls, 0);
+        recipient->setLabel(QStringLiteral("after import"));
+        QCOMPARE(recipient->label(), QStringLiteral("after import"));
     }
     void heldPrepareCompletionCannotInstallEditedDraft_data()
     {
@@ -1696,16 +1652,12 @@ private Q_SLOTS:
     }
     void preparationAdmissionKeepsOriginalEffect_data()
     {
-        QTest::addColumn<bool>("action");
         QTest::addColumn<bool>("destroy");
-        QTest::newRow("before-Core-close") << false << false;
-        QTest::newRow("before-Core-delete") << false << true;
-        QTest::newRow("accepted-action-close") << true << false;
-        QTest::newRow("accepted-action-delete") << true << true;
+        QTest::newRow("accepted-action-close") << false;
+        QTest::newRow("accepted-action-delete") << true;
     }
     void preparationAdmissionKeepsOriginalEffect()
     {
-        QFETCH(bool, action);
         QFETCH(bool, destroy);
         int effects{0};
         ManualFeeModel fixture{{}, [&](MockWallet& wallet) {
@@ -1719,12 +1671,7 @@ private Q_SLOTS:
         const QPointer<WalletModel> original{model.get()};
         QSignalSpy changed{original.data(), &WalletModel::preparationChanged};
         QVERIFY(original->requestPrepareTransaction());
-        while (fixture.clock->publicationsIdle()) QVERIFY(fixture.transport.step(execution::WorkerKind::Control));
-        QVERIFY(!fixture.transport.hasWork(execution::WorkerKind::Pool));
-        if (action) {
-            fixture.clock->publishAll();
-            QVERIFY(fixture.transport.hasWork(execution::WorkerKind::Pool));
-        }
+        QVERIFY(fixture.transport.hasWork(execution::WorkerKind::Pool));
         changed.clear();
         if (destroy) delete model.release();
         else original->close();
@@ -1733,7 +1680,7 @@ private Q_SLOTS:
         else QVERIFY(!original->updatesAllowed());
         QCOMPARE(changed.count(), destroy ? 0 : 1);
         fixture.settle();
-        QCOMPARE(effects, action ? 1 : 0);
+        QCOMPARE(effects, 1);
         if (!destroy) {
             QVERIFY(!original->currentTransaction());
             QCOMPARE(original->preparationState(), WalletModel::PreparationState::PreparationClosed);
@@ -5030,18 +4977,15 @@ private Q_SLOTS:
         fixture.setRecipient();
         const auto original = model->sendRecipientList()->draftSnapshot(); QVERIFY(original);
         auto* recipient = model->sendRecipientList()->currentRecipient(); recipient->amount()->editInput("1.");
-        QVERIFY(!model->sendRecipientList()->allValid()); QVERIFY(model->requestPrepareTransaction() != 0);
+        QVERIFY(!model->sendRecipientList()->allValid());
+        // Synchronous validation rejects the invalid draft immediately with zero Core work.
+        QVERIFY(model->requestPrepareTransaction() != 0);
+        QCOMPARE(model->preparationState(), WalletModel::PreparationState::PreparationFailed);
+        QVERIFY(!model->preparationBusy());
         QCOMPARE(effects, 0); QVERIFY(!model->currentTransaction());
         recipient->amount()->setSatoshi(2000);
-        QCOMPARE(model->requestPrepareTransaction(), quint64{0}); // The first domain decision has not been delivered yet.
-        QCOMPARE(effects, 0);
-        QVERIFY(QTest::qWaitFor([&] {
-            fixture.settle();
-            return !model->preparationBusy() && model->sendRecipientList()->allValid();
-        }, 3000));
         const auto latest = model->sendRecipientList()->draftSnapshot(); QVERIFY(latest);
         QCOMPARE(latest->recipients.front().amount, CAmount{2000}); QCOMPARE(original->recipients.front().amount, CAmount{50000});
-        QCOMPARE(effects, 0); QVERIFY(!model->currentTransaction());
         const auto current = model->requestPrepareTransaction(); QVERIFY(current);
         QVERIFY(QTest::qWaitFor([&] {
             fixture.settle();
@@ -9723,10 +9667,10 @@ void WalletQmlModelTests::replacementOutcomeQueryDoesNotBlockGuiOrRepeatTheMutat
     auto* bump = qobject_cast<BumpTransactionModel*>(model->feeBumps()->attemptFor({}));
     const auto id = QString::fromStdString(original->GetHex());
     QVERIFY(AwaitBumpPreparation(*bump, id, 1));
-    const auto prepared = bump->preparationOperation()->result(); QVERIFY(prepared && prepared->value && prepared->value->review);
-    const auto expected = prepared->value->review->transaction.GetHash();
     QVERIFY(!AwaitBumpCommit(*bump, QStringLiteral("secret")));
     QCOMPARE(bump->state(), BumpTransactionModel::Uncertain);
+    QVERIFY(bump->commitResult() && bump->commitResult()->candidate_txid != Txid{});
+    const auto expected = bump->commitResult()->candidate_txid;
     const auto entered = std::make_shared<std::atomic_bool>(false);
     const auto thread = std::make_shared<std::atomic<QThread*>>(nullptr);
     const auto gate = std::make_shared<QSemaphore>();

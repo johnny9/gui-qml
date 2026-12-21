@@ -76,12 +76,6 @@ void FeeBumpModel::setDisplayUnit(int unit)
     for (const auto& attempt : m_attempts) if (attempt) attempt->setDisplayUnit(unit);
 }
 
-void FeeBumpModel::retryUpdates()
-{
-    const auto attempts = m_attempts;
-    for (const auto& attempt : attempts) if (attempt) attempt->retryUpdates();
-}
-
 void FeeBumpModel::close()
 {
     if (std::exchange(m_closed, true)) return;

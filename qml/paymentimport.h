@@ -5,18 +5,17 @@
 #ifndef BITCOIN_QML_PAYMENTIMPORT_H
 #define BITCOIN_QML_PAYMENTIMPORT_H
 
-#include <qml/paymentimportcallbacks.h>
 #include <qml/models/psbtfeeservices.h>
+#include <qml/paymentimportbatch.h>
+#include <qml/psbtworktypes.h>
 
-#include <atomic>
-#include <chrono>
-#include <functional>
-#include <memory>
+#include <QString>
 #include <QUrl>
-
-namespace execution { class WorkerQueue; }
+#include <memory>
 
 namespace paymentimport {
+enum class Kind { Unknown, Payment, Psbt };
+
 struct Input {
     enum class Kind { Text, File, Drop };
     Kind kind{Kind::Text};
@@ -25,83 +24,19 @@ struct Input {
     int url_count{0};
     QUrl url{};
 };
-struct Services {
-    using Clock = std::function<std::chrono::steady_clock::time_point()>;
-    using Wake = std::function<void(std::chrono::milliseconds, std::function<void()>)>;
-    std::function<Inspection(const Input&)> read;
-    std::function<Inspection(const Inspection&)> analyze;
-    Clock now{std::chrono::steady_clock::now};
-    // Entry transport only. The callback enqueues Utility work; time and retry
-    // decisions remain on the owner queue and are controlled independently in tests.
-    Wake wake;
-    std::shared_ptr<execution::WorkerQueue> reads{}, outcomes{};
+
+struct Inspection {
+    Kind kind{Kind::Unknown};
+    senddraft::PaymentRequest payment;
+    SourceField field{SourceField::WholeRequest};
+    std::shared_ptr<const psbtwork::Snapshot> psbt;
+    QString error;
+    QString source_identity;
+    QString payment_identity;
 };
+
 Inspection ReadSource(const Input& input);
 Inspection AnalyzeSource(const Inspection& source, const psbtfee::Lookup& lookup = {});
-
-struct Snapshot {
-    uint64_t sequence{0}, owner{0}, source{0};
-    Phase phase{Phase::Empty};
-    Kind kind{Kind::Unknown};
-    QString error;
-    std::optional<Target> target;
-    std::optional<Prompt> prompt;
-    std::optional<Result> result;
-    std::shared_ptr<const Inspection> inspection;
-    std::shared_ptr<const ChildReply> child_result;
-    bool pending{false}, can_apply{false}, can_review{false}, can_export{false}, can_recheck{false};
-};
-
-class Service final : public std::enable_shared_from_this<Service>
-{
-public:
-    using Notify = std::function<void(Snapshot)>;
-    using Disposed = std::function<void(uint64_t)>;
-    static std::shared_ptr<Service> Create(uint64_t identity, Services services, Notify notify, Disposed disposed = {});
-    execution::SubmitResult inspect(Input input);
-    execution::SubmitResult retry();
-    execution::SubmitResult chooseTarget(std::shared_ptr<const TargetCallbacks> target);
-    execution::SubmitResult apply();
-    execution::SubmitResult use();
-    execution::SubmitResult replace(uint64_t prompt);
-    execution::SubmitResult keepDraft(uint64_t prompt);
-    execution::SubmitResult openReview();
-    execution::SubmitResult recheck();
-    execution::SubmitResult close();
-    execution::SubmitResult tick();
-
-private:
-    struct State;
-    struct Delivery;
-    enum class ReplyKind { Observe, Dispatch, Query };
-    struct Reply;
-    Service(uint64_t identity, Services services,
-          Notify notify, Disposed disposed, std::shared_ptr<State> state);
-    execution::SubmitResult submit(std::function<void()> decision);
-    void publish();
-    template <bool Analysis> void read(uint64_t source);
-    template <bool Analysis> void consumed(uint64_t source, std::shared_ptr<const Inspection> output, std::exception_ptr error = {});
-    void observe();
-    void useReady();
-    void dispatch(Child child);
-    void query();
-    void account();
-    void finish(Reply reply, ReplyKind kind, uint64_t source, uint64_t target, std::optional<Child> child, uint64_t delivery);
-    std::shared_ptr<Delivery> reserve(ReplyKind kind, std::optional<Child> child = {});
-    void cancelObsolete();
-    void wake();
-    void poll();
-    void closeOnQueue();
-    const uint64_t m_identity;
-    const Services m_services;
-    const Notify m_notify;
-    const Disposed m_stopped;
-    const std::shared_ptr<State> m_state;
-    std::atomic_bool m_close_requested{false};
-    std::function<void(std::shared_ptr<Service>)> m_post_close;
-    // close() revokes this before queuing the Domain lifecycle decision. A
-    // queued target GUI callback must not outlive its Source view.
-    const std::shared_ptr<std::atomic_bool> m_ui_allowed{std::make_shared<std::atomic_bool>(true)};
-};
 } // namespace paymentimport
+
 #endif // BITCOIN_QML_PAYMENTIMPORT_H

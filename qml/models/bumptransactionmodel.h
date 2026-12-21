@@ -5,15 +5,16 @@
 #ifndef BITCOIN_QML_MODELS_BUMPTRANSACTIONMODEL_H
 #define BITCOIN_QML_MODELS_BUMPTRANSACTIONMODEL_H
 
+#include <qml/guithread.h>
 #include <qml/models/feebumpoperation.h>
+#include <qml/transactionattempt.h>
 #include <qml/walletbump.h>
 #include <qml/walletopening.h>
-#include <qml/guithread.h>
-#include <qml/transactionattempt.h>
+
 #include <QObject>
 #include <QString>
 #include <exception>
-#include <mutex>
+#include <functional>
 #include <optional>
 
 /** A fee bump attempt (FeeBumpOperation) on one wallet opening. The wallet's
@@ -30,7 +31,6 @@ public:
                     walletbump::Services bump_services = {});
     void close() override;
     void setDisplayUnit(int unit) override;
-    void retryUpdates() override;
     State state() const override { return m_state; }
     bool busy() const override { return m_preparing || m_committing || m_rechecking; }
     bool canRecheckOutcome() const override;
@@ -48,57 +48,8 @@ public:
     QString errorText() const override { return m_error; }
     QString unlockErrorText() const override { return m_unlock_error; }
     bool needsUnlock() const override { return m_needs_unlock; }
-    template <typename T>
-    class Operation final {
-    public:
-        struct Result {
-            std::optional<T> value;
-            std::exception_ptr error;
-            bool update_failed{false};
-        };
-        explicit Operation(std::function<void()> notify = {}) : m_notify(std::move(notify)) {}
-        std::optional<Result> result() const
-        {
-            std::lock_guard lock{m_mutex};
-            return m_result;
-        }
-        void succeed(T value)
-        {
-            {
-                std::lock_guard lock{m_mutex};
-                if (m_result) return;
-                m_result = Result{std::move(value), {}, false};
-            }
-            notify();
-        }
-        void fail(std::exception_ptr error)
-        {
-            {
-                std::lock_guard lock{m_mutex};
-                if (m_result) return;
-                m_result = Result{std::nullopt, std::move(error), false};
-            }
-            notify();
-        }
-    private:
-        void notify()
-        {
-            if (!m_notify) return;
-            try {
-                m_notify();
-            } catch (...) {
-                std::lock_guard lock{m_mutex};
-                if (m_result) m_result->update_failed = true;
-            }
-        }
-        mutable std::mutex m_mutex;
-        std::optional<Result> m_result;
-        std::function<void()> m_notify;
-    };
+    std::shared_ptr<const walletbump::Prepared> preparedReview() const { return m_review; }
     std::optional<walletbump::Commit> commitResult() const;
-    std::shared_ptr<const Operation<walletbump::Preparation>> preparationOperation() const { return m_prepare_operation; }
-    std::shared_ptr<const Operation<walletbump::Commit>> commitOperation() const { return m_commit_operation; }
-    std::shared_ptr<const Operation<walletbump::Commit>> outcomeStatus() const { return m_status_op; }
     quint64 requestReviewFeeBump(const QString& txid, unsigned int target_blocks);
     quint64 requestRecheckFeeBumpOutcome();
     quint64 requestPrepareFeeBump(const QString& txid, unsigned int target_blocks);
@@ -115,29 +66,23 @@ public:
     void reset();
     void setSecurityStateChangedFn(std::function<void()> fn);
 
-Q_SIGNALS:
-
 private:
     quint64 confirm(std::optional<SecureString> passphrase, secretinput::Captured captured = {});
-    void publishPreparation(quint64 attempt, quint64 revision);
-    void publishCommit(quint64 attempt, quint64 commit);
-    void publishStatus(quint64 attempt, quint64 commit, quint64 check_id);
-    void applyAttempt(transactionattempt::Snapshot snapshot, quint64 attempt, quint64 revision, bool preparation);
+    void publishPreparation(quint64 attempt, quint64 revision, std::optional<walletbump::Preparation> value, std::exception_ptr error);
+    void publishCommit(quint64 attempt, quint64 commit, quint64 revision, std::optional<walletbump::Commit> value, std::exception_ptr error);
+    void publishStatus(quint64 attempt, quint64 commit, quint64 check_id, std::optional<walletbump::Commit> value, std::exception_ptr error);
     transactionattempt::CurrentState attemptInfo() const;
     static State ProjectState(transactionattempt::Phase phase);
     bool publish();
     void clearDisplay();
     void refreshFeeDisplay();
+
     std::shared_ptr<walletopening::Session> m_opening;
     guithread::Post m_post;
     walletbump::Services m_bump_services;
-    std::shared_ptr<transactionattempt::Store> m_attempt_owner;
-    transactionattempt::Snapshot m_attempt_snapshot;
-    transactionattempt::AttemptId m_attempt_handle{};
+    transactionattempt::Preparation m_preparation;
     std::shared_ptr<const walletbump::Prepared> m_review;
-    std::shared_ptr<Operation<walletbump::Preparation>> m_prepare_operation;
-    std::shared_ptr<Operation<walletbump::Commit>> m_commit_operation;
-    std::shared_ptr<Operation<walletbump::Commit>> m_status_op;
+    std::optional<walletbump::Commit> m_commit_result;
     std::optional<walletbump::Commit> m_observed_outcome;
     std::function<void()> m_security_state_changed;
     State m_state{Idle};
@@ -146,7 +91,7 @@ private:
     bool m_needs_unlock{false}, m_closed{false}, m_preparing{false}, m_committing{false};
     bool m_rechecking{false};
     quint64 m_check_id{0};
-    quint64 m_attempt_id{0}, m_commit_id{0}, m_view_revision{0}, m_preparation_revision{0};
+    quint64 m_attempt_id{0}, m_commit_id{0}, m_view_revision{0};
 };
 
 #endif // BITCOIN_QML_MODELS_BUMPTRANSACTIONMODEL_H

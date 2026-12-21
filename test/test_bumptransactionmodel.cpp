@@ -157,11 +157,10 @@ private Q_SLOTS:
         QVERIFY(fixture.model->canRecheckOutcome());
         QVERIFY(fixture.model->requestRecheckFeeBumpOutcome());
         QVERIFY(!fixture.model->requestRecheckFeeBumpOutcome());
-        auto outcome = fixture.model->outcomeStatus(); QVERIFY(outcome);
         QCOMPARE(wallet->reads, 0);
         QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
         QCOMPARE(wallet->reads, 1);
-        QVERIFY(outcome->result()); QVERIFY(fixture.model->busy());
+        QVERIFY(fixture.model->busy());
         fixture.finish();
         QCOMPARE(fixture.model->state(), BumpTransactionModel::Uncertain);
         const bool found = mode == 0 || mode == 2;
@@ -174,18 +173,24 @@ private Q_SLOTS:
         QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1);
     }
     void admittedOutcomeObservationSurvivesQuietClose() {
-        auto wallet = MakeBumpableWallet();
+        struct RecheckWallet : MockWallet {
+            int reads{0};
+            interfaces::WalletTx getWalletTxDetails(const Txid&, interfaces::WalletTxStatus&,
+                std::vector<std::string>&, std::vector<std::string>&, bool&, int&) override {
+                ++reads; return {};
+            }
+        };
+        auto wallet = std::make_shared<RecheckWallet>();
+        ConfigureBumpableWallet(*wallet);
         wallet->sign_bump_transaction_fn = [](CMutableTransaction&) { return true; };
         wallet->commit_bump_transaction_fn = [](const Txid&, CMutableTransaction&&, std::vector<bilingual_str>&, Txid&) { return false; };
         Fixture fixture{wallet};
         QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 1)); fixture.finish();
         QVERIFY(fixture.model->requestConfirmFeeBump()); fixture.finish();
         QVERIFY(fixture.model->requestRecheckFeeBumpOutcome());
-        auto outcome = fixture.model->outcomeStatus(); QVERIFY(outcome);
         fixture.model->close(); fixture.model.reset(); fixture.opening->dispose();
         fixture.commands.drain(); fixture.cleanup_queue.drain(); fixture.commands.drain(); fixture.publish();
-        QVERIFY(outcome->result()); QVERIFY(outcome->result()->value);
-        QVERIFY(!outcome->result()->value->committed);
+        QCOMPARE(wallet->reads, 1);
         QCOMPARE(wallet->calls.createBumpTransaction.load(), 1);
         QCOMPARE(wallet->calls.signBumpTransaction.load(), 1);
         QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1);
@@ -399,14 +404,13 @@ private Q_SLOTS:
         QCOMPARE(fixture.model->state(), BumpTransactionModel::NeedsConfirmation);
         QString password(40'000, QChar{'p'});
         const auto confirm_id = fixture.model->requestConfirmFeeBumpWithPassphrase(password); QVERIFY(confirm_id);
-        const auto owner = fixture.model->commitOperation(); password = "changed editor";
+        password = "changed editor";
         QCOMPARE(wallet->unlocks, 0); QCOMPARE(wallet->calls.commitBumpTransaction.load(), 0);
         if (close_first) fixture.model->close();
         fixture.admitCommitNative();
         QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
         QCOMPARE(wallet->unlocks, 1); QCOMPARE(wallet->locks, 1); QVERIFY(committed_locked);
         QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1);
-        QVERIFY(owner->result()); QVERIFY(owner->result()->value->committed);
         fixture.commands.drain();
         fixture.finish();
         QCOMPARE(fixture.model->state(), close_first ? BumpTransactionModel::Closed : BumpTransactionModel::Succeeded);
@@ -422,20 +426,10 @@ private Q_SLOTS:
         QVERIFY(model.requestPrepareFeeBump(TEST_TXID, 1));
         QCOMPARE(model.state(), BumpTransactionModel::Preparing);
         QCOMPARE(wallet->calls.createBumpTransaction.load(), 0);
-        QVERIFY(fixture.commands.step(execution::WorkerKind::Control)); // Begin replacement owner action.
-        QCOMPARE(wallet->calls.createBumpTransaction.load(), 0);
-        QCOMPARE(model.state(), BumpTransactionModel::Preparing);
         QVERIFY(fixture.commands.hasWork(execution::WorkerKind::Pool));
-        QCOMPARE(wallet->calls.createBumpTransaction.load(), 0);
         QVERIFY(fixture.publications.empty());
         QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
         QCOMPARE(wallet->calls.createBumpTransaction.load(), 1);
-        QCOMPARE(model.state(), BumpTransactionModel::Preparing);
-        QCOMPARE(fixture.publications.size(), size_t{1});
-        fixture.publish();
-        QCOMPARE(model.state(), BumpTransactionModel::Preparing);
-        QVERIFY(model.busy());
-        QVERIFY(fixture.commands.step(execution::WorkerKind::Control)); // Install approved candidate in Domain.
         QCOMPARE(model.state(), BumpTransactionModel::Preparing);
         QCOMPARE(fixture.publications.size(), size_t{1});
         fixture.publish();
@@ -450,14 +444,14 @@ private Q_SLOTS:
             old_fee = 500; new_fee = 1000; tx = *signerfixture::Review().GetUnsignedTx(); return true;
         };
         wallet->sign_bump_transaction_fn = [](CMutableTransaction&) { return true; };
-        wallet->commit_bump_transaction_fn = [](const Txid&, CMutableTransaction&&, std::vector<bilingual_str>&, Txid& id) {
-            id = Txid::FromUint256(uint256::ONE); return true;
+        Txid committed_txid;
+        wallet->commit_bump_transaction_fn = [&](const Txid&, CMutableTransaction&&, std::vector<bilingual_str>&, Txid& id) {
+            id = Txid::FromUint256(uint256::ONE); committed_txid = id; return true;
         };
         Fixture fixture{wallet};
         QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 1)); fixture.finish();
         const auto commit = fixture.model->requestConfirmFeeBump(); QVERIFY(commit);
         QVERIFY(!fixture.model->requestConfirmFeeBump());
-        const auto owner = fixture.model->commitOperation(); QVERIFY(owner);
         fixture.model->reset();
         QCOMPARE(fixture.model->state(), BumpTransactionModel::Committing);
         QVERIFY(!fixture.model->requestPrepareFeeBump(TEST_TXID, 1));
@@ -467,40 +461,8 @@ private Q_SLOTS:
         fixture.admitCommitNative();
         QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
         QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1);
-        QVERIFY(owner->result()); QVERIFY(owner->result()->value);
-        const auto result = *owner->result()->value;
-        QVERIFY(result.committed);
-        QCOMPARE(result.txid, Txid::FromUint256(uint256::ONE));
-        QCOMPARE(result.original.GetHex(), TEST_TXID.toStdString());
+        QCOMPARE(committed_txid, Txid::FromUint256(uint256::ONE));
         fixture.publish();
-        QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1);
-    }
-    void failedGuiTransportDoesNotRepeatCommittedMutation()
-    {
-        auto wallet = MakeBumpableWallet();
-        wallet->create_bump_transaction_fn = [](const Txid&, const wallet::CCoinControl&, std::vector<bilingual_str>&,
-            CAmount& old_fee, CAmount& new_fee, CMutableTransaction& tx) {
-            old_fee = 500; new_fee = 1000; tx = *signerfixture::Review().GetUnsignedTx(); return true;
-        };
-        wallet->sign_bump_transaction_fn = [](CMutableTransaction&) { return true; };
-        wallet->commit_bump_transaction_fn = [](const Txid&, CMutableTransaction&&, std::vector<bilingual_str>&, Txid& id) {
-            id = Txid::FromUint256(uint256::ONE); return true;
-        };
-        Fixture fixture{wallet}; bool fail{false};
-        fixture.model->setOpening(fixture.opening, [&fixture, &fail](std::function<void()> turn) {
-            if (std::exchange(fail, false)) throw std::runtime_error{"GUI transport unavailable"};
-            fixture.publications.push_back(std::move(turn));
-        });
-        QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 1)); fixture.finish();
-        fail = true; QVERIFY(fixture.model->requestConfirmFeeBump()); fixture.commands.drain();
-        QVERIFY(fixture.model->busy());
-        const auto owner = fixture.model->commitOperation();
-        QVERIFY(owner->result()); QVERIFY(owner->result()->update_failed); QVERIFY(owner->result()->value->committed);
-        QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1);
-        fixture.model->retryUpdates();
-        fixture.finish();
-        QCOMPARE(fixture.model->state(), BumpTransactionModel::Succeeded);
-        fixture.model->retryUpdates(); fixture.publish();
         QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1);
     }
     void signerSubstitutionCannotCommitReplacement_data()
@@ -1125,26 +1087,25 @@ private Q_SLOTS:
             return true;
         };
 
-        // Case 1: Core submission is rejected after preparation is admitted on Utility.
+        // Case 1: Core submission is rejected during preparation.
         {
             Fixture fixture{wallet};
-            QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 1));
-            QCOMPARE(fixture.model->state(), BumpTransactionModel::Preparing);
             fixture.commands.reject_core = true;
+            QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 1));
             fixture.finish();
             fixture.commands.reject_core = false;
             QCOMPARE(fixture.model->state(), BumpTransactionModel::Failed);
             QVERIFY(!fixture.model->busy());
         }
 
-        // Case 2: Core submission is rejected after commit is admitted on Utility.
+        // Case 2: Core submission is rejected during commit.
         {
             Fixture fixture{wallet};
             QVERIFY(fixture.model->requestPrepareFeeBump(TEST_TXID, 1));
             fixture.finish();
             QCOMPARE(fixture.model->state(), BumpTransactionModel::NeedsConfirmation);
-            QVERIFY(fixture.model->requestConfirmFeeBump());
             fixture.commands.reject_core = true;
+            QCOMPARE(fixture.model->requestConfirmFeeBump(), quint64{0});
             fixture.finish();
             fixture.commands.reject_core = false;
             QCOMPARE(fixture.model->state(), BumpTransactionModel::Failed);

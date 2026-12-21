@@ -4,37 +4,19 @@
 #include <qml/models/sendrecipientslistmodel.h>
 #include <qml/guithread.h>
 #include <qml/models/walletmodel.h>
-#include <qml/offguideleter.h>
-#include <qml/paymentimportcallbacks.h>
+
 #include <QPointer>
 #include <QScopeGuard>
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <limits>
-#include <map>
-#include <mutex>
 #include <set>
 #include <utility>
 
 namespace {
 std::atomic<quint64> NEXT_DRAFT{0};
 } // namespace
-
-struct SendRecipientsListModel::ImportBridge {
-    explicit ImportBridge(senddraft::Limits limits) : draft(limits) {}
-    struct Call {
-        std::shared_ptr<const int> tag;
-        std::shared_ptr<std::atomic_bool> settled;
-        paymentimport::Child child;
-        std::shared_ptr<std::optional<paymentimport::ChildReply>> outcome;
-        bool acknowledging{false};
-    };
-    std::mutex mutex;
-    senddraft::Draft draft;
-    quint64 epoch{0}, intent_revision{0};
-    paymentimport::DraftTarget imports;
-    std::map<paymentimport::CommandKey, Call> calls;
-};
 
 SendRecipientsListModel::SendRecipientsListModel(QObject* parent, senddraft::Limits limits)
     : QAbstractListModel(parent), m_wallet(qobject_cast<WalletModel*>(parent)),
@@ -56,7 +38,6 @@ SendRecipientsListModel::~SendRecipientsListModel()
 SendRecipient* SendRecipientsListModel::createRecipient()
 {
     auto* recipient = new SendRecipient(m_wallet, this);
-    recipient->setImportLock(m_import_pending);
     connectRecipientSignals(recipient);
     if (m_opening) recipient->setOpening(m_opening, m_post);
     return recipient;
@@ -64,12 +45,10 @@ SendRecipient* SendRecipientsListModel::createRecipient()
 
 void SendRecipientsListModel::setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post)
 {
-    if (m_closed || m_import_bridge || (m_opening && m_opening != opening)) return;
-    if (!opening) return;
+    if (m_closed || !opening || (m_opening && m_opening != opening)) return;
+    if (m_opening == opening) return;
     m_opening = std::move(opening);
     m_post = post ? std::move(post) : guithread::QueuedPost();
-    m_import_bridge = std::make_shared<ImportBridge>(m_limits);
-    syncImportBridge();
     const QPointer<SendRecipientsListModel> guard{this};
     for (auto* recipient : m_recipients) {
         recipient->setOpening(m_opening, m_post);
@@ -79,19 +58,9 @@ void SendRecipientsListModel::setOpening(std::shared_ptr<walletopening::Session>
     rebuildSnapshot();
 }
 
-void SendRecipientsListModel::syncImportBridge()
-{
-    if (!m_import_bridge) return;
-    std::lock_guard lock{m_import_bridge->mutex};
-    m_import_bridge->draft = m_draft;
-    m_import_bridge->epoch = m_epoch;
-    m_import_bridge->intent_revision = m_intent_revision;
-}
-
 void SendRecipientsListModel::close()
 {
     if (m_closed) return;
-    m_owner_closed->store(true);
     for (auto* recipient : m_recipients) recipient->close();
     m_closed = true;
     m_maximum_recipient.clear();
@@ -108,7 +77,6 @@ void SendRecipientsListModel::cleanupValues()
         recipient->deleteLater();
     }
     m_snapshot.reset();
-    m_import_bridge.reset();
 }
 
 std::shared_ptr<const SendRecipientsListModel::DraftSnapshot> SendRecipientsListModel::draftSnapshot() const
@@ -116,241 +84,85 @@ std::shared_ptr<const SendRecipientsListModel::DraftSnapshot> SendRecipientsList
     return !m_closed && !importPending() ? m_snapshot : nullptr;
 }
 
-std::shared_ptr<const paymentimport::TargetCallbacks> SendRecipientsListModel::importTarget(SendRecipient* recipient)
+paymentimport::BatchStatus SendRecipientsListModel::inspectImport(const SendRecipient* recipient,
+                                                                  const senddraft::PaymentRequest& payment,
+                                                                  paymentimport::SourceField field,
+                                                                  bool* matches_request) const
 {
-    if (m_closed || !m_import_bridge || !m_opening || recipientRow(recipient) < 0) return {};
-    const QPointer<SendRecipientsListModel> observer{this};
-    const auto bridge = m_import_bridge;
-    const auto opening = m_opening;
-    const auto closed = m_owner_closed;
-    const auto edit_gate = m_import_pending;
-    const auto epoch = m_epoch;
-    const auto draft_id = m_identity;
+    if (matches_request) *matches_request = false;
+    if (m_closed || m_applying_import || !recipient || recipientRow(recipient) < 0) return paymentimport::BatchStatus::Missing;
+    const auto found = m_draft.recipients().find(recipient->identity());
+    if (found == m_draft.recipients().end()) return paymentimport::BatchStatus::Missing;
+    if (matches_request) *matches_request = paymentimport::MatchesPaymentRequest(found->second, payment);
+    paymentimport::PaymentBatch batch{recipient->identity(), found->second.revision, found->second.amount_intent_revision,
+                                      payment, field, /*replace_existing=*/false};
+    return paymentimport::PreparePaymentBatch(found->second, batch).status;
+}
+
+paymentimport::BatchStatus SendRecipientsListModel::applyImport(SendRecipient* recipient,
+                                                                const senddraft::PaymentRequest& payment,
+                                                                paymentimport::SourceField field,
+                                                                bool replace_existing,
+                                                                quint64* applied_revision)
+{
+    if (m_closed || m_applying_import || !recipient || recipientRow(recipient) < 0) return paymentimport::BatchStatus::Missing;
     const auto recipient_id = recipient->identity();
-    const auto post = guithread::ReliablePost(m_post);
-    const auto post_status = [opening](std::shared_ptr<execution::Task> task) -> execution::SubmitResult {
-        if (!task) return {execution::Rejection::Invalid};
-        if (!opening->updatesOpen()) return {execution::Rejection::Closed};
-        const bool accepted = opening->utilityQueue()->post([task = std::move(task)] {
-            task->execute();
-            task->deliver();
-        });
-        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
-    };
-    const auto notify = [post, observer] {
-        try { post([observer] { if (observer && !observer->m_closed) Q_EMIT observer->validationChanged(); }); }
-        catch (...) {}
-    };
-    const auto observe_locked = [opening, closed, edit_gate, epoch, draft_id, recipient_id]
-        (const ImportBridge& state, const paymentimport::Inspection* source) {
-        paymentimport::Target current{opening->identity(), draft_id, state.intent_revision, recipient_id,
-            !closed->load() && opening->available() && state.epoch == epoch, false, false};
-        const auto found = state.draft.recipients().find(recipient_id);
-        current.compatible = current.available && !edit_gate->load() && found != state.draft.recipients().end();
-        if (source && source->kind == paymentimport::Kind::Payment && found != state.draft.recipients().end()) {
-            paymentimport::PaymentBatch batch{recipient_id, found->second.revision, found->second.amount_intent_revision,
-                source->payment, source->field, false};
-            current.conflicts = paymentimport::PreparePaymentBatch(found->second, batch).status == paymentimport::BatchStatus::ReplacementRequired;
-            current.matches_request = paymentimport::MatchesPaymentRequest(found->second, source->payment);
-        }
-        return current;
-    };
-    const auto dispose = [opening](std::function<void()> work) -> execution::SubmitResult {
-        const auto queue = opening->utilityQueue();
-        const bool accepted = queue && queue->post(std::move(work));
-        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
-    };
-    const auto submit = [dispose](std::shared_ptr<execution::Task> task) {
-        return dispose([task = std::move(task)] {
-            task->execute();
-            task->deliver();
-        });
-    };
-    const auto erase = [bridge](paymentimport::CommandKey key, const std::shared_ptr<const int>& tag) {
-        ImportBridge::Call disposed;
-        {
-            std::lock_guard lock{bridge->mutex};
-            const auto found = bridge->calls.find(key);
-            if (found == bridge->calls.end() || found->second.tag != tag) return false;
-            disposed = std::move(found->second);
-            bridge->calls.erase(found);
-        }
-        return true;
-    };
-    const auto query_ack = [bridge, dispose](paymentimport::CommandKey key, paymentimport::Child child,
-                                             paymentimport::TargetCallbacks::Completed done,
-                                             paymentimport::TargetCallbacks::Failed failed) {
-        std::shared_ptr<std::optional<paymentimport::ChildReply>> outcome;
-        {
-            std::lock_guard lock{bridge->mutex};
-            const auto found = bridge->calls.find(key);
-            if (found != bridge->calls.end() && found->second.child == child) outcome = found->second.outcome;
-        }
-        if (!outcome) return execution::SubmitResult{execution::Rejection::Invalid};
-        auto task = execution::MakeTask([bridge, child, key, outcome] {
-            paymentimport::ChildReply reply{paymentimport::Result{child, paymentimport::Outcome::Unknown, 0, 0}, {}, {}, {}};
-            std::optional<paymentimport::ApplyResult> import_result;
-            {
-                std::lock_guard lock{bridge->mutex};
-                import_result = bridge->imports.query(key);
-            }
-            if (import_result) {
-                reply.result = import_result->result;
-                reply.applied = *outcome && (*outcome)->applied ? (*outcome)->applied
-                    : std::make_shared<const paymentimport::ApplyResult>(*import_result);
-            } else if (outcome && *outcome) {
-                return **outcome;
-            }
-            return reply;
-        }, std::move(done), std::move(failed));
-        return dispose([task = std::move(task)] {
-            task->execute();
-            task->deliver();
-        });
-    };
-    auto port = std::make_shared<paymentimport::TargetCallbacks>();
-    port->opening = opening->identity();
-    port->draft = draft_id;
-    port->recipient = recipient_id;
-    port->observe = [bridge, observe_locked, post_status](auto source, auto done, auto failed) {
-        auto task = execution::MakeTask([bridge, observe_locked, source = std::move(source)] {
-            std::lock_guard lock{bridge->mutex};
-            return observe_locked(*bridge, source.get());
-        }, std::move(done), std::move(failed));
-        return post_status(std::move(task));
-    };
-    port->query = query_ack;
-    port->acknowledge = [bridge, dispose, erase](paymentimport::CommandKey key, const paymentimport::Child& child) {
-        ImportBridge::Call call;
-        {
-            std::lock_guard lock{bridge->mutex};
-            const auto found = bridge->calls.find(key);
-            if (found == bridge->calls.end() || found->second.child != child || !found->second.settled->load()) {
-                return execution::SubmitResult{execution::Rejection::Invalid};
-            }
-            if (std::exchange(found->second.acknowledging, true)) return execution::SubmitResult{execution::Rejection::Closed};
-            call = found->second;
-        }
-        const auto submitted = dispose([bridge, erase, key, child, tag = call.tag] {
-            if (erase(key, tag)) {
-                std::lock_guard lock{bridge->mutex};
-                bridge->imports.acknowledge(key, child);
-            }
-        });
-        if (!submitted) {
-            std::lock_guard lock{bridge->mutex};
-            const auto found = bridge->calls.find(key);
-            if (found != bridge->calls.end() && found->second.tag == call.tag) found->second.acknowledging = false;
-        }
-        return submitted;
-    };
-    port->dispatch = [bridge, opening, observe_locked, edit_gate, closed, notify, query_ack, submit, erase, post, observer]
-        (paymentimport::CommandKey key, paymentimport::Child child, std::shared_ptr<const paymentimport::Inspection> source,
-         paymentimport::TargetCallbacks::Completed done, paymentimport::TargetCallbacks::Failed failed) {
-        if (!source || source->kind != paymentimport::Kind::Payment || child.kind != paymentimport::ChildKind::Apply ||
-            !key.owner || key.child != child.id || closed->load() || !opening->available()) {
-            return execution::SubmitResult{execution::Rejection::Invalid};
-        }
-        bool duplicate{false};
-        {
-            std::lock_guard lock{bridge->mutex};
-            duplicate = bridge->calls.contains(key);
-        }
-        if (duplicate) return query_ack(key, child, std::move(done), std::move(failed));
-        const auto tag = std::make_shared<const int>(0);
-        const auto settled = std::make_shared<std::atomic_bool>(false);
-        const auto outcome = std::make_shared<std::optional<paymentimport::ChildReply>>();
-        const auto discard = [&] { erase(key, tag); };
-        bool inserted{false};
-        try {
-            std::lock_guard lock{bridge->mutex};
-            inserted = bridge->calls.emplace(key, ImportBridge::Call{tag, settled, child, outcome}).second;
-        } catch (...) { discard(); throw; }
-        if (!inserted || closed->load() || edit_gate->exchange(true)) {
-            discard();
-            return execution::SubmitResult{execution::Rejection::Capacity};
-        }
-        notify();
-        const auto submitted = submit(execution::MakeTask(
-            [bridge, opening, observe_locked, edit_gate, closed, source, child, key, notify, settled, outcome, post, observer] {
-                const auto completed = qScopeGuard([settled] { settled->store(true); });
-                auto recipient_view = std::make_shared<senddraft::AppliedImport>();
-                auto retained = std::make_shared<paymentimport::ApplyResult>();
-                paymentimport::Target current;
-                std::optional<paymentimport::ApplyResult> import_result;
-                recipient_view->formatted_address = BitcoinAddress::formattedAddress(source->payment.address);
-                paymentimport::PaymentBatch batch{child.target.recipient, 0, 0, source->payment, source->field, child.replace_existing};
-                {
-                    std::lock_guard lock{bridge->mutex};
-                    current = observe_locked(*bridge, source.get());
-                    current.compatible = current.available && !closed->load() &&
-                        bridge->draft.recipients().contains(child.target.recipient);
-                    import_result = bridge->imports.apply(key, child, std::move(batch), current, bridge->draft);
-                    if (import_result && import_result->result.outcome == paymentimport::Outcome::Applied && import_result->recipient_view) {
-                        bridge->intent_revision = import_result->result.revision;
-                    }
-                }
-                paymentimport::ChildReply reply{paymentimport::Result{child, paymentimport::Outcome::Rejected, 0, current.revision}, current, {}, {}};
-                const auto retain_outcome = qScopeGuard([&] { *outcome = reply; });
-                if (!import_result) {
-                    edit_gate->store(false);
-                    notify();
-                    return reply;
-                }
-                *retained = *import_result;
-                reply.result = import_result->result;
-                reply.applied = retained;
-                if (import_result->result.outcome == paymentimport::Outcome::Applied && import_result->recipient_view) {
-                    recipient_view->owner = key.owner;
-                    recipient_view->child = child.id;
-                    recipient_view->source = child.source;
-                    recipient_view->expected_intent = child.target.revision;
-                    recipient_view->applied_intent = import_result->result.revision;
-                    recipient_view->recipient = *import_result->recipient_view;
-                    recipient_view->amount_changed = import_result->amount_changed;
-                    recipient_view->private_note_changed = import_result->private_note_changed;
-                    try {
-                        post([observer, applied = std::move(recipient_view), edit_gate] {
-                            if (!observer || !observer->projectImport(*applied)) {
-                                edit_gate->store(false);
-                            }
-                        });
-                    } catch (...) {
-                        edit_gate->store(false);
-                    }
-                } else {
-                    edit_gate->store(false);
-                    notify();
-                }
-                return reply;
-            }, std::move(done), [bridge, outcome, child, key, settled, edit_gate, notify, failed](std::exception_ptr error) {
-                bool has_committed{false};
-                {
-                    std::lock_guard lock{bridge->mutex};
-                    has_committed = bridge->imports.query(key).has_value();
-                }
-                if (!has_committed) {
-                    *outcome = paymentimport::ChildReply{
-                        paymentimport::Result{child, paymentimport::Outcome::Rejected, 0, child.target.revision}, {}, {}, {}};
-                }
-                settled->store(true);
-                edit_gate->store(false);
-                notify();
-                if (failed) failed(error);
-            }));
-        if (!submitted) {
-            edit_gate->store(false);
-            discard();
-            notify();
-        }
-        return submitted;
-    };
-    return port;
+    const auto found = m_draft.recipients().find(recipient_id);
+    if (found == m_draft.recipients().end() || m_intent_revision == std::numeric_limits<quint64>::max()) {
+        return paymentimport::BatchStatus::Missing;
+    }
+    paymentimport::PaymentBatch batch{recipient_id, found->second.revision, found->second.amount_intent_revision,
+                                      payment, field, replace_existing};
+    auto prepared = paymentimport::PreparePaymentBatch(found->second, batch);
+    if (prepared.status != paymentimport::BatchStatus::Prepared || !prepared.recipient) return prepared.status;
+    if (prepared.amount_changed && prepared.recipient->amount_intent_revision == std::numeric_limits<quint64>::max()) {
+        return paymentimport::BatchStatus::Invalid;
+    }
+
+    auto replacement = m_draft;
+    auto value = std::move(*prepared.recipient);
+    if (prepared.amount_changed) ++value.amount_intent_revision;
+    if (!replacement.update(value)) return paymentimport::BatchStatus::Invalid;
+    if (prepared.amount_changed && !replacement.choose(value.recipient_id, senddraft::AmountMode::Fixed,
+                                                       value.amount_intent_revision, {})) {
+        return paymentimport::BatchStatus::Invalid;
+    }
+    const auto committed = replacement.recipients().at(value.recipient_id);
+    const auto formatted_address = BitcoinAddress::formattedAddress(payment.address);
+
+    const QPointer<SendRecipientsListModel> guard{this};
+    m_draft = std::move(replacement);
+    ++m_intent_revision;
+    if (applied_revision) *applied_revision = m_intent_revision;
+    m_applying_import = true;
+    auto clear_applying = qScopeGuard([this, guard] { if (guard) m_applying_import = false; });
+
+    SendRecipient* maximum = committed.mode == senddraft::AmountMode::Maximum ? recipient
+        : m_maximum_recipient == recipient ? nullptr : m_maximum_recipient.data();
+    if (m_maximum_recipient != maximum) {
+        m_maximum_recipient = maximum;
+        Q_EMIT maximumRecipientChanged();
+        if (!guard || m_closed) return paymentimport::BatchStatus::Prepared;
+    }
+
+    recipient->projectImportedPayment(committed, formatted_address, prepared.amount_changed, prepared.private_note_changed);
+    if (!guard || m_closed) return paymentimport::BatchStatus::Prepared;
+
+    // Keep m_applying_import true across versionChanged() so SendImportController
+    // treats this version bump as part of the active import rather than a user edit.
+    Q_EMIT draftEdited();
+    if (!guard || m_closed) return paymentimport::BatchStatus::Prepared;
+    Q_EMIT versionChanged();
+    if (!guard || m_closed) return paymentimport::BatchStatus::Prepared;
+    m_applying_import = false;
+    clear_applying.dismiss();
+    rebuildSnapshot();
+    return paymentimport::BatchStatus::Prepared;
 }
 
 void SendRecipientsListModel::submitRecipient(SendRecipient* recipient, bool notify)
 {
-    if (m_closed || (importPending() && !m_projecting_import) || recipientRow(recipient) < 0) return;
+    if (m_closed || recipientRow(recipient) < 0) return;
     auto value = recipient->draft();
     const auto recipient_id = value.recipient_id;
     const auto recipient_revision = value.revision;
@@ -421,7 +233,6 @@ void SendRecipientsListModel::rebuildSnapshot(bool notify)
     m_snapshot = value;
     m_error = value->error;
     m_totalAmount = value->total;
-    syncImportBridge();
 
     const QPointer<SendRecipientsListModel> guard{this};
     SendRecipient* maximum{nullptr};
@@ -460,9 +271,8 @@ SendRecipientsListModel::DraftState SendRecipientsListModel::state() const
 
 void SendRecipientsListModel::recordEdit()
 {
-    if (m_closed || importPending() || m_projecting_import) return;
+    if (m_closed || m_applying_import) return;
     ++m_intent_revision;
-    syncImportBridge();
     const QPointer<SendRecipientsListModel> guard{this};
     Q_EMIT draftEdited();
     if (guard && !m_closed) Q_EMIT versionChanged();
@@ -539,53 +349,6 @@ void SendRecipientsListModel::removeRecipient(const QString& recipient_id)
         }
     }
     rejectCommand(tr("This recipient no longer belongs to the draft."));
-}
-
-bool SendRecipientsListModel::projectImport(const senddraft::AppliedImport& value)
-{
-    if (m_closed || !importPending() || value.expected_intent != m_intent_revision ||
-        value.applied_intent != value.expected_intent + 1) {
-        return false;
-    }
-    if (value.owner == m_import_owner && value.child == m_import_child) return false;
-    QPointer<SendRecipient> target;
-    for (auto* entry : m_recipients) {
-        if (entry->identity() == value.recipient.recipient_id) {
-            target = entry;
-            break;
-        }
-    }
-    if (!target) return false;
-    const QPointer<SendRecipientsListModel> guard{this};
-    m_import_owner = value.owner;
-    m_import_child = value.child;
-    m_intent_revision = value.applied_intent;
-    m_projecting_import = true;
-    SendRecipient* maximum = value.recipient.mode == senddraft::AmountMode::Maximum ? target.data()
-        : m_maximum_recipient == target ? nullptr : m_maximum_recipient.data();
-    if (m_maximum_recipient != maximum) {
-        m_maximum_recipient = maximum;
-        Q_EMIT maximumRecipientChanged();
-        if (!guard || m_closed) return false;
-    }
-    m_draft.update(value.recipient);
-    if (value.amount_changed) {
-        m_draft.choose(value.recipient.recipient_id, senddraft::AmountMode::Fixed, value.recipient.amount_intent_revision, {});
-    }
-    target->projectImportedPayment(value.recipient, value.formatted_address,
-                                   value.amount_changed, value.private_note_changed);
-    if (!guard || m_closed) return false;
-    m_projecting_import = false;
-    // Canonical data and the child result were committed already.
-    // This notification invalidates old preparation aliases without creating
-    // another draft edit or performing the imported effect again.
-    // Keep m_import_pending true across versionChanged() so SendImportController
-    // treats this version bump as part of the active import rather than a user edit.
-    Q_EMIT draftEdited(); if (!guard || m_closed) return false;
-    Q_EMIT versionChanged(); if (!guard || m_closed) return false;
-    m_import_pending->store(false);
-    rebuildSnapshot();
-    return true;
 }
 
 int SendRecipientsListModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : count(); }
@@ -762,7 +525,6 @@ void SendRecipientsListModel::clear()
         if (!attached && prepared) { prepared->close(); prepared->deleteLater(); }
     });
     if (!guard || m_closed || m_changing_rows || !prepared) return;
-    ++m_epoch;
     std::vector<SendRecipient*> old;
     m_changing_rows = true;
     beginResetModel();

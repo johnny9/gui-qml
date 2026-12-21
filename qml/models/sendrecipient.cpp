@@ -63,7 +63,7 @@ SendRecipient::SendRecipient(WalletModel* wallet, QObject* parent)
 
 SendRecipient::~SendRecipient() { close(); }
 
-bool SendRecipient::inputLocked() const { return m_closed || (m_importing && m_importing->load()); }
+bool SendRecipient::inputLocked() const { return m_closed; }
 
 void SendRecipient::setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post)
 {

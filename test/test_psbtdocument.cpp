@@ -32,12 +32,6 @@ std::shared_ptr<psbtwork::Snapshot> Analysis(bool known = true, CAmount output =
     snapshot->unsigned_inputs = snapshot->could_sign = 1;
     return snapshot;
 }
-psbtwork::Result Result(std::shared_ptr<const psbtwork::Snapshot> snapshot)
-{
-    psbtwork::Result result;
-    result.snapshot = std::move(snapshot);
-    return result;
-}
 } // namespace
 
 class PsbtDocumentTests : public QObject
@@ -119,89 +113,6 @@ private Q_SLOTS:
         if (scenario == 9) QVERIFY(snapshot->status.contains(QStringLiteral("spent")));
         QVERIFY(!snapshot->status.isEmpty());
         QCOMPARE(psbtwork::SerializeRaw(*snapshot->document), raw);
-    }
-
-    void loadFailureClearsOneCoherentTuple()
-    {
-        psbtdocument::Store owner{9};
-        auto info = Analysis();
-        const auto first = owner.consume(1, psbtwork::Kind::Load, Result(info));
-        QVERIFY(first.snapshot);
-        QVERIFY(owner.snapshot().analysis->can_sign);
-        info->could_sign = 0;
-        QCOMPARE(owner.snapshot().analysis->could_sign, 1);
-        psbtwork::Result failure;
-        failure.code = psbtwork::Error::Invalid;
-        failure.error = QStringLiteral("invalid document");
-        const auto failed = owner.consume(2, psbtwork::Kind::Load, std::move(failure));
-        QVERIFY(!failed.snapshot);
-        QVERIFY(!owner.snapshot().analysis);
-        QCOMPARE(owner.snapshot().generation, std::uint64_t{9});
-        QCOMPARE(owner.snapshot().operation, std::uint64_t{2});
-        QCOMPARE(owner.snapshot().sequence, std::uint64_t{2});
-        QCOMPARE(owner.snapshot().phase, psbtdocument::Phase::Failed);
-    }
-
-    void olderOutcomeCannotMixWithTheCurrentAnalysis()
-    {
-        psbtdocument::Store owner{11};
-        const auto current = owner.consume(2, psbtwork::Kind::Load, Result(Analysis()));
-        const auto accepted = owner.snapshot().analysis;
-        QVERIFY(current.snapshot);
-        auto old = Result(Analysis(false));
-        old.submitted = true;
-        old.path = QStringLiteral("original.psbt");
-        const auto disposed = owner.consume(1, psbtwork::Kind::Inspect, std::move(old));
-        QVERIFY(!disposed.snapshot);
-        QVERIFY(disposed.submitted);
-        QCOMPARE(disposed.path, QStringLiteral("original.psbt"));
-        QCOMPARE(owner.snapshot().analysis, accepted);
-        QCOMPARE(owner.snapshot().sequence, std::uint64_t{1});
-    }
-
-    void withdrawnOwnerKeepsEffectReceiptWithoutRetargeting()
-    {
-        psbtdocument::Store owner{12};
-        owner.withdraw();
-        auto completed = Result(Analysis());
-        completed.submitted = true;
-        completed.txid = QStringLiteral("original transaction identity");
-        const auto result = owner.consume(1, psbtwork::Kind::Broadcast, std::move(completed));
-        QVERIFY(!result.snapshot);
-        QVERIFY(result.submitted);
-        QCOMPARE(result.txid, QStringLiteral("original transaction identity"));
-        QVERIFY(!owner.snapshot().analysis);
-        QCOMPARE(owner.snapshot().sequence, std::uint64_t{0});
-    }
-
-    void nativeFactsAreConsumedOnTheRealDomainWorker()
-    {
-        execution::Executor executor{execution::Executor::Config{}};
-        auto core = executor.makeQueue(execution::WorkerKind::Pool);
-        auto utility = executor.makeQueue(execution::WorkerKind::Control);
-        auto owner = std::make_shared<psbtdocument::Store>(3);
-        const auto gui = QThread::currentThread();
-        std::atomic<QThread*> native_thread{nullptr}, domain_thread{nullptr};
-        std::atomic_bool qualified{false};
-        QSemaphore completed;
-        const auto cleanup = qScopeGuard([&] {
-            utility.post([owner = std::move(owner)] { owner->withdraw(); });
-            executor.stopAndJoin();
-        });
-        QVERIFY(core.post([&, owner] {
-            native_thread = QThread::currentThread();
-            auto result = Result(Analysis());
-            utility.post([&, owner, result = std::move(result)]() mutable {
-                domain_thread = QThread::currentThread();
-                const auto accepted = owner->consume(1, psbtwork::Kind::Load, std::move(result));
-                qualified = accepted.snapshot && accepted.snapshot->can_sign;
-                completed.release();
-            });
-        }));
-        QVERIFY(completed.tryAcquire(1, 5'000));
-        QVERIFY(qualified.load());
-        QVERIFY(native_thread.load() && native_thread.load() != gui);
-        QVERIFY(domain_thread.load() && domain_thread.load() != gui);
     }
 };
 

@@ -230,7 +230,8 @@ void SendImportController::checkClipboard()
         disconnect(check, nullptr, this, nullptr);
         check->cancel();
     }
-    if (m_active && m_target && m_target->available() && !m_target->importPending() && !m_clipboard_text.trimmed().isEmpty()) {
+    if (m_active && m_target && m_target->available() && !m_target->importPending() &&
+        m_clipboard_text.trimmed().startsWith(QLatin1String{"bitcoin:"}, Qt::CaseInsensitive)) {
         m_offered_text = m_clipboard_text;
         m_clipboard_check = m_target->importText(m_offered_text, this);
         if (m_clipboard_check) connect(m_clipboard_check, &ImportOperation::changed, this, &SendImportController::changed);

@@ -64,7 +64,6 @@ public:
     virtual void discard() = 0;
     //! Configuration the wallet forwards to every attempt.
     virtual void setDisplayUnit(int) {}
-    virtual void retryUpdates() {}
     virtual void close() {}
 
 Q_SIGNALS:

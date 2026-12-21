@@ -63,7 +63,6 @@ public:
     bool recheck() override { ++rechecks; return true; }
     void discard() override { ++discards; if (!m_committed) set(Idle); }
     void setDisplayUnit(int value) override { unit = value; }
-    void retryUpdates() override { ++retries; }
     void close() override { ++closes; }
 };
 
@@ -158,15 +157,14 @@ private Q_SLOTS:
         QVERIFY(page->open("tx")); QVERIFY(page->readyToConfirm()); QCOMPARE(wallet.created.size(), 2);
     }
 
-    void theWalletForwardsRetriesAndUnitAndClosesItsAttempts()
+    void theWalletForwardsUnitAndClosesItsAttempts()
     {
         Wallet wallet; auto first = Page(wallet); auto second = Page(wallet);
         QVERIFY(first->open("a")); QVERIFY(first->proceed());
         QVERIFY(second->open("b"));
         first.reset(); // "a" is kept, "b" is live.
         wallet.bumps->setDisplayUnit(3);
-        wallet.bumps->retryUpdates();
-        for (const auto& attempt : wallet.created) { QVERIFY(attempt); QCOMPARE(attempt->unit, 3); QCOMPARE(attempt->retries, 1); }
+        for (const auto& attempt : wallet.created) { QVERIFY(attempt); QCOMPARE(attempt->unit, 3); }
         wallet.bumps->close();
         for (const auto& attempt : wallet.created) QCOMPARE(attempt->closes, 1);
         QVERIFY(!second->available()); QVERIFY(!second->operation());

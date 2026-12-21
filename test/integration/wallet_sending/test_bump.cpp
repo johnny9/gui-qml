@@ -133,8 +133,7 @@ private Q_SLOTS:
         QCOMPARE(remaining.size(), size_t{1});
         auto* bump = qobject_cast<BumpTransactionModel*>(wallet->feeBumps()->attemptFor({})); QVERIFY(bump);
         QVERIFY2(AwaitBumpPreparation(*bump, original, 1), qPrintable(bump->errorText()));
-        const auto preparation = bump->preparationOperation()->result(); QVERIFY(preparation && preparation->value);
-        const auto review = preparation->value->review; QVERIFY(review);
+        const auto review = bump->preparedReview(); QVERIFY(review);
         QCOMPARE(review->added_inputs.size(), size_t{1});
         QCOMPARE(review->added_inputs.front().hash.GetHex(), remaining[0].find_value("txid").get_str());
         QCOMPARE(review->added_inputs.front().n, remaining[0].find_value("vout").getInt<uint32_t>());
@@ -162,8 +161,7 @@ private Q_SLOTS:
         QVERIFY(!Mempool(m_app).contains(original.toStdString()));
         auto* bump = qobject_cast<BumpTransactionModel*>(wallet->feeBumps()->attemptFor({})); QVERIFY(bump);
         QVERIFY2(AwaitBumpPreparation(*bump, original, 1), qPrintable(bump->errorText()));
-        const auto preparation = bump->preparationOperation()->result(); QVERIFY(preparation && preparation->value);
-        const auto review = preparation->value->review; QVERIFY(review);
+        const auto review = bump->preparedReview(); QVERIFY(review);
         QCOMPARE(review->transaction.nLockTime, uint32_t(height + 100));
         qmltest::Rpc(m_app, "abandontransaction", qmltest::Json("[\"" + original.toStdString() + "\"]"), wallet->name());
         QVERIFY(!AwaitBumpCommit(*bump));
@@ -279,8 +277,8 @@ private Q_SLOTS:
         auto* bump = qobject_cast<BumpTransactionModel*>(overlay->property("operation").value<QObject*>()); QVERIFY(bump);
         QTRY_COMPARE_WITH_TIMEOUT(bump->state(), BumpTransactionModel::NeedsConfirmation, 10'000);
         QTRY_VERIFY(qmltest::PropertyOf(m_app, "speedUpOverlay", "opened").toBool());
-        const auto preparation = bump->preparationOperation()->result(); QVERIFY(preparation && preparation->value && preparation->value->review);
-        const auto& review = *preparation->value->review; QCOMPARE(review.old_fee, old_fee); QVERIFY(review.new_fee > old_fee);
+        const auto review_ptr = bump->preparedReview(); QVERIFY(review_ptr);
+        const auto& review = *review_ptr; QCOMPARE(review.old_fee, old_fee); QVERIFY(review.new_fee > old_fee);
         const auto sats = [](CAmount amount) -> QString { return QLocale().toString(qlonglong{amount}) + " sats"; };
         const auto btc = [](CAmount amount) -> QString { return QStringLiteral("0") + QLocale().decimalPoint() + QString::number(amount).rightJustified(8, '0') + " BTC"; };
         auto* original_row = qmltest::Find(m_app, "speedUpOriginalFeeRow"); auto* new_row = qmltest::Find(m_app, "speedUpNewFeeRow");

@@ -47,27 +47,3 @@ void psbtdocument::Qualify(psbtwork::Snapshot& snapshot)
     else if (snapshot.could_sign) snapshot.status = Tr("This wallet can sign %n input(s).", nullptr, snapshot.could_sign);
     else snapshot.status = Tr("This wallet does not have the right keys to sign this PSBT.");
 }
-
-psbtwork::Result psbtdocument::Store::consume(std::uint64_t operation, psbtwork::Kind kind, psbtwork::Result result)
-{
-    if (m_withdrawn.load() || operation <= m_snapshot.operation) {
-        // A completed effect keeps its scalar result. Structural data from a
-        // closed generation is released here, without entering GUI delivery.
-        result.snapshot.reset();
-        result.quarantined_document.reset();
-        return result;
-    }
-    m_snapshot.operation = operation;
-    ++m_snapshot.sequence;
-    if (result.snapshot) {
-        auto analysis = std::make_shared<psbtwork::Snapshot>(*result.snapshot);
-        Qualify(*analysis);
-        m_snapshot.analysis = analysis;
-        result.snapshot = std::move(analysis);
-    } else if (kind == psbtwork::Kind::Load) {
-        m_snapshot.analysis.reset();
-    }
-    m_snapshot.phase = result.code != psbtwork::Error::None ? Phase::Failed
-        : m_snapshot.analysis ? Phase::Ready : Phase::Empty;
-    return result;
-}

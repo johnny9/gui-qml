@@ -9,21 +9,20 @@
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 #ifdef ENABLE_WALLET
 #include <qml/models/paymentimportoperation.h>
-#include <qml/paymentimportcreation.h>
 #endif
 #include <QObject>
+#include <QPointer>
 #include <atomic>
+#include <map>
 #include <memory>
 
-namespace execution { class Executor; }
+namespace execution { class Executor; class WorkerQueue; }
 
-struct BitcoinUriOperations;
-class BitcoinUriModel;
 class WalletModel;
 class SendRecipient;
 
 /** Recognizes pasted payment URIs and starts payment request and PSBT
- * imports into a send draft. Reading and analysis run in the background.
+ * imports into a send draft. Reading and analysis run on a Pool queue.
  * Each import is observed through its PaymentImportOperation. */
 class BitcoinUriModel : public QObject
 {
@@ -49,16 +48,16 @@ public:
     PaymentImportOperation* captureImport(WalletModel* wallet, SendRecipient* recipient, QObject* owner);
     PaymentImportOperation* requestImportDrop(int urlCount, const QUrl& firstUrl, const QString& text, WalletModel* wallet, SendRecipient* recipient, QObject* owner);
     PaymentImportOperation* requestImportPaste(const QString& text, InputField field, WalletModel* wallet, SendRecipient* recipient, QObject* owner);
-    PaymentImportOperation* requestImport(paymentimport::Input input, std::shared_ptr<const paymentimport::TargetCallbacks> target, QObject* owner,
-                                          std::shared_ptr<paymentimport::CreationResult> creation = {});
+    PaymentImportOperation* requestImport(paymentimport::Input input, WalletModel* wallet, SendRecipient* recipient, QObject* owner);
 #endif
 private:
 #ifdef ENABLE_WALLET
-    PaymentImportOperation* createImport(std::optional<paymentimport::Input> input, std::shared_ptr<const paymentimport::TargetCallbacks> target, QObject* owner,
-                                         std::shared_ptr<paymentimport::CreationResult> creation = {});
+    PaymentImportOperation* createImport(std::optional<paymentimport::Input> input, WalletModel* wallet, SendRecipient* recipient, QObject* owner);
+    std::shared_ptr<execution::WorkerQueue> m_reads;
+    std::shared_ptr<backup::FileGuard> m_export_guard;
+    std::map<quint64, QPointer<PaymentImportOperation>> m_operations;
 #endif
     guithread::Post m_post;
-    const std::shared_ptr<BitcoinUriOperations> m_operations;
     const std::shared_ptr<std::atomic_bool> m_start_guard{std::make_shared<std::atomic_bool>(false)};
     quint64 m_sequence{0};
     bool m_closed{false};
