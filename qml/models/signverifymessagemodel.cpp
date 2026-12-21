@@ -7,60 +7,44 @@
 #include <qml/guithread.h>
 #include <qml/secretinput.h>
 #include <QPointer>
-#include <mutex>
+#include <QUuid>
 
-struct SignVerifyMessageModel::AddressInput {
-    std::mutex mutex;
-    QString sign, verify;
-    quint64 revision{0};
-};
-struct SignVerifyMessageModel::AddressChecks {
-    quint64 revision{0};
-    bool sign{false}, verify{false};
-};
-
-SignVerifyMessageModel::SignVerifyMessageModel(QObject* parent)
-    : QObject(parent), m_address_input(std::make_shared<AddressInput>())
+SignVerifyMessageModel::SignVerifyMessageModel(QObject* parent) : QObject(parent)
 {
     connect(&m_address_input_text, &TextEditInput::edited, this, &SignVerifyMessageModel::setSigningAddress);
     connect(&m_message_input_text, &TextEditInput::edited, this, &SignVerifyMessageModel::setSigningMessage);
 }
 
+SignVerifyMessageModel::~SignVerifyMessageModel()
+{
+    close();
+}
+
 void SignVerifyMessageModel::setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post,
                                         std::shared_ptr<execution::WorkerQueue> outcomes)
 {
-    if (m_closed || (m_opening && m_opening != opening) || m_sign_active || m_verify_active) return;
+    if (m_closed || (m_opening && m_opening != opening) || signingBusy() || verificationBusy()) return;
     m_opening = std::move(opening);
-    m_post = std::move(post);
-    const QPointer<SignVerifyMessageModel> observer{this};
-    if (!m_post) m_post = guithread::QueuedPost();
-    m_post_status = {};
+    m_post = guithread::ReliablePost(post ? std::move(post) : guithread::QueuedPost());
+    m_sign_task.reset();
+    m_verify_task.reset();
     if (m_opening) {
-        m_post_status = m_opening->statusPost(execution::Queue::Utility);
+        m_sign_task = std::make_unique<execution::AsyncTask>(m_opening->actionPost(), std::function<void()>{}, m_post);
+        if (auto utility = m_opening->utilityQueue()) {
+            m_verify_task = std::make_unique<execution::AsyncTask>(std::move(utility), std::function<void()>{}, m_post);
+        }
     } else if (outcomes) {
-        m_post_status = [outcomes = std::move(outcomes)](std::shared_ptr<execution::Task> task) {
-            const bool accepted = outcomes->post([task = std::move(task)] {
-                task->execute();
-                task->deliver();
-            });
-            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
-        };
+        m_verify_task = std::make_unique<execution::AsyncTask>(std::move(outcomes), std::function<void()>{}, m_post);
     }
-    if (!m_post_status) return;
-    m_address_query = std::make_shared<execution::SnapshotQuery<AddressChecks>>(
-        [input = m_address_input] {
-            QString sign, verify; quint64 revision;
-            { std::lock_guard lock{input->mutex}; sign = input->sign; verify = input->verify; revision = input->revision; }
-            return AddressChecks{revision, walletmessage::IsLegacy(sign), walletmessage::IsLegacy(verify)};
-        }, [post = m_post, observer] { post([observer] { if (observer) observer->publishAddressValidation(); }); },
-        m_post_status);
-    requestAddressValidation();
+    updateAddressValidation();
 }
 
 void SignVerifyMessageModel::close()
 {
+    if (m_closed) return;
     m_closed = true;
-    if (m_address_query) m_address_query->close();
+    if (m_sign_task) m_sign_task->close();
+    if (m_verify_task) m_verify_task->close();
     m_signing_state = SigningClosed;
     m_verification_state = VerificationClosed;
     const QPointer<SignVerifyMessageModel> guard{this};
@@ -69,29 +53,33 @@ void SignVerifyMessageModel::close()
     }
     if (m_prompt) m_prompt->project(false, false, {});
 }
-void SignVerifyMessageModel::retryUpdates()
-{
-    if (m_closed) return;
-    const QPointer<SignVerifyMessageModel> guard{this};
-    if (m_sign_active) publishSigning(m_sign_id, m_sign_operation_revision);
-    if (!guard || m_closed) return;
-    if (m_verify_active) publishVerification(m_verify_id, m_verify_operation_revision);
-    if (!guard || m_closed) return;
-    if (m_address_query) publishAddressValidation();
-}
+
 void SignVerifyMessageModel::setSecurityStateChangedFn(SecurityStateChangedFn fn) { m_security_state_changed = std::move(fn); }
 
 void SignVerifyMessageModel::invalidateSigning()
 {
     ++m_sign_revision;
     m_signature.clear(); m_signing_error.clear(); m_signing_needs_unlock = false; m_error = {};
-    m_signing_state = m_sign_active ? SigningDiscarding : SigningIdle;
+    if (signingBusy()) {
+        m_sign_discarded = true;
+        m_signing_state = SigningDiscarding;
+    } else {
+        m_sign_discarded = false;
+        m_signing_state = SigningIdle;
+    }
 }
+
 void SignVerifyMessageModel::invalidateVerification()
 {
-    ++m_verify_revision;
-    m_verification_state = m_verify_active ? VerificationDiscarding : VerificationIdle;
+    if (verificationBusy()) {
+        m_verify_discarded = true;
+        m_verification_state = VerificationDiscarding;
+    } else {
+        m_verify_discarded = false;
+        m_verification_state = VerificationIdle;
+    }
 }
+
 bool SignVerifyMessageModel::notifySigning()
 {
     if (m_closed) return false;
@@ -104,6 +92,7 @@ bool SignVerifyMessageModel::notifySigning()
     Q_EMIT signingStateChanged(); if (!guard) return false;
     Q_EMIT capabilitiesChanged(); return bool(guard);
 }
+
 bool SignVerifyMessageModel::notifyVerification()
 {
     if (m_closed) return false;
@@ -111,10 +100,12 @@ bool SignVerifyMessageModel::notifyVerification()
     Q_EMIT verificationChanged(); if (!guard) return false;
     Q_EMIT capabilitiesChanged(); return bool(guard);
 }
+
 MessageSigningError SignVerifyMessageModel::error() const
 {
     return m_closed ? MessageSigningError{MessageSigningError::Closed, tr("This wallet opening has closed.")} : m_error;
 }
+
 MessageVerificationSnapshot SignVerifyMessageModel::verification() const
 {
     MessageVerificationSnapshot result;
@@ -131,14 +122,23 @@ MessageVerificationSnapshot SignVerifyMessageModel::verification() const
     }
     return result;
 }
+
 void SignVerifyMessageModel::cancel()
 {
     if (m_closed) return;
-    ++m_sign_revision; m_signing_error.clear(); m_signing_needs_unlock = false; m_error = {};
-    m_signing_state = m_sign_active ? SigningDiscarding : m_signature.isEmpty() ? SigningIdle : SigningSucceeded;
+    ++m_sign_revision;
+    m_signing_error.clear(); m_signing_needs_unlock = false; m_error = {};
+    if (signingBusy()) {
+        m_sign_discarded = true;
+        m_signing_state = SigningDiscarding;
+    } else {
+        m_sign_discarded = false;
+        m_signing_state = m_signature.isEmpty() ? SigningIdle : SigningSucceeded;
+    }
     invalidateVerification();
     if (notifySigning()) notifyVerification();
 }
+
 QString SignVerifyMessageModel::sign()
 {
     const QPointer<SignVerifyMessageModel> observer{this};
@@ -149,6 +149,7 @@ QString SignVerifyMessageModel::sign()
             m_closed ? tr("This wallet opening has closed.") : tr("Signing could not start. Try again.")}));
     return {};
 }
+
 QString SignVerifyMessageModel::verify(const QString& signature)
 {
     const QPointer<SignVerifyMessageModel> observer{this};
@@ -159,6 +160,7 @@ QString SignVerifyMessageModel::verify(const QString& signature)
             m_closed ? tr("This wallet opening has closed.") : tr("Verification could not start. Try again.")}));
     return {};
 }
+
 void SignVerifyMessageModel::closeSigningPrompt()
 {
     auto* prompt = std::exchange(m_prompt, nullptr);
@@ -168,9 +170,10 @@ void SignVerifyMessageModel::closeSigningPrompt()
     if (!guard) return;
     prompt->deleteLater(); Q_EMIT signingPromptChanged();
 }
+
 void SignVerifyMessageModel::updateSigningPrompt()
 {
-    if (m_prompt && (m_closed || m_prompt_revision != m_sign_revision || (!m_signing_needs_unlock && !m_sign_active))) {
+    if (m_prompt && (m_closed || m_prompt_revision != m_sign_revision || (!m_signing_needs_unlock && !signingBusy()))) {
         closeSigningPrompt(); return;
     }
     if (!m_prompt && m_signing_needs_unlock) {
@@ -185,27 +188,38 @@ void SignVerifyMessageModel::updateSigningPrompt()
         }, this);
         m_prompt_revision = revision;
         const QPointer<SignVerifyMessageModel> guard{this};
-        m_prompt->project(true, m_sign_active, m_signing_error);
+        m_prompt->project(true, signingBusy(), m_signing_error);
         if (guard) Q_EMIT signingPromptChanged();
-    } else if (m_prompt) m_prompt->project(true, m_sign_active, m_signing_error);
+    } else if (m_prompt) {
+        m_prompt->project(true, signingBusy(), m_signing_error);
+    }
 }
+
 void SignVerifyMessageModel::cancelSigningPrompt()
 {
     if (m_closed || !m_prompt) return;
     ++m_sign_revision;
     m_signing_error.clear(); m_signing_needs_unlock = false; m_error = {};
-    m_signing_state = m_sign_active ? SigningDiscarding : m_signature.isEmpty() ? SigningIdle : SigningSucceeded;
+    if (signingBusy()) {
+        m_sign_discarded = true;
+        m_signing_state = SigningDiscarding;
+    } else {
+        m_sign_discarded = false;
+        m_signing_state = m_signature.isEmpty() ? SigningIdle : SigningSucceeded;
+    }
     notifySigning();
 }
+
 void SignVerifyMessageModel::setSigningAddress(const QString& value)
 {
     if (m_closed || m_sign_address == value) return;
     m_sign_address = value; invalidateSigning();
     const QPointer<SignVerifyMessageModel> guard{this};
     m_address_input_text.project(value); if (!guard || m_closed) return;
-    requestAddressValidation(); if (!guard) return;
+    updateAddressValidation(); if (!guard) return;
     if (notifySigning()) Q_EMIT inputsChanged();
 }
+
 void SignVerifyMessageModel::setSigningMessage(const QString& value)
 {
     if (m_closed || m_sign_message == value) return;
@@ -214,14 +228,16 @@ void SignVerifyMessageModel::setSigningMessage(const QString& value)
     m_message_input_text.project(value); if (!guard || m_closed) return;
     if (notifySigning()) Q_EMIT inputsChanged();
 }
+
 void SignVerifyMessageModel::setVerificationAddress(const QString& value)
 {
     if (m_closed || m_verify_address == value) return;
     m_verify_address = value; invalidateVerification();
     const QPointer<SignVerifyMessageModel> guard{this};
-    requestAddressValidation(); if (!guard) return;
+    updateAddressValidation(); if (!guard) return;
     notifyVerification(); if (guard) Q_EMIT inputsChanged();
 }
+
 void SignVerifyMessageModel::setVerificationMessage(const QString& value)
 {
     if (m_closed || m_verify_message == value) return;
@@ -229,6 +245,7 @@ void SignVerifyMessageModel::setVerificationMessage(const QString& value)
     const QPointer<SignVerifyMessageModel> guard{this};
     notifyVerification(); if (guard) Q_EMIT inputsChanged();
 }
+
 void SignVerifyMessageModel::setVerificationSignature(const QString& value)
 {
     if (m_closed || m_verify_signature == value) return;
@@ -236,41 +253,35 @@ void SignVerifyMessageModel::setVerificationSignature(const QString& value)
     const QPointer<SignVerifyMessageModel> guard{this};
     notifyVerification(); if (guard) Q_EMIT inputsChanged();
 }
-void SignVerifyMessageModel::requestAddressValidation()
+
+void SignVerifyMessageModel::updateAddressValidation()
 {
-    { std::lock_guard lock{m_address_input->mutex}; m_address_input->sign = m_sign_address; m_address_input->verify = m_verify_address; m_address_input->revision = ++m_address_revision; }
-    m_sign_address_valid = m_verify_address_valid = false;
-    m_address_pending = bool(m_address_query);
-    if (m_address_query) m_address_query->request();
+    const bool sign_valid = walletmessage::IsLegacy(m_sign_address);
+    const bool verify_valid = walletmessage::IsLegacy(m_verify_address);
+    if (m_sign_address_valid == sign_valid && m_verify_address_valid == verify_valid) return;
+    m_sign_address_valid = sign_valid;
+    m_verify_address_valid = verify_valid;
     const QPointer<SignVerifyMessageModel> guard{this};
-    Q_EMIT addressValidationChanged(); if (guard && !m_closed) Q_EMIT capabilitiesChanged();
+    Q_EMIT addressValidationChanged();
+    if (guard && !m_closed) Q_EMIT capabilitiesChanged();
 }
-void SignVerifyMessageModel::publishAddressValidation()
-{
-    const auto result = m_address_query->take();
-    if (m_closed || !result) return;
-    if (result->snapshot && result->snapshot->revision != m_address_revision) return;
-    m_address_pending = false;
-    m_sign_address_valid = result->snapshot && result->snapshot->sign;
-    m_verify_address_valid = result->snapshot && result->snapshot->verify;
-    const QPointer<SignVerifyMessageModel> guard{this};
-    Q_EMIT addressValidationChanged(); if (guard && !m_closed) Q_EMIT capabilitiesChanged();
-}
+
 bool SignVerifyMessageModel::isLegacyP2PKHAddress(const QString& address) const
 {
-    return (address == m_sign_address && m_sign_address_valid) || (address == m_verify_address && m_verify_address_valid);
+    return walletmessage::IsLegacy(address);
 }
 
 quint64 SignVerifyMessageModel::requestSignMessage(const QString& address, const QString& message)
 {
-    if (m_closed || m_sign_active) return 0;
+    if (m_closed || signingBusy()) return 0;
     const QPointer<SignVerifyMessageModel> guard{this};
     setSigningAddress(address); if (!guard || m_closed) return 0;
     setSigningMessage(message); return guard ? sign({}) : 0;
 }
+
 quint64 SignVerifyMessageModel::requestSignMessageWithPassphrase(const QString& address, const QString& message, const QString& passphrase)
 {
-    if (m_closed || m_sign_active) return 0;
+    if (m_closed || signingBusy()) return 0;
     const QPointer<SignVerifyMessageModel> guard{this};
     setSigningAddress(address); if (!guard || m_closed) return 0;
     setSigningMessage(message); if (!guard || m_closed) return 0;
@@ -283,9 +294,10 @@ quint64 SignVerifyMessageModel::requestSignMessageWithPassphrase(const QString& 
     }
     return sign({}, captured.input);
 }
+
 quint64 SignVerifyMessageModel::sign(std::optional<SecureString> passphrase, secretinput::Captured captured)
 {
-    if (m_closed || m_sign_active) return 0;
+    if (m_closed || signingBusy()) return 0;
     if (!m_opening) {
         const auto revision = ++m_sign_revision;
         m_signing_state = SigningFailed;
@@ -294,7 +306,7 @@ quint64 SignVerifyMessageModel::sign(std::optional<SecureString> passphrase, sec
         m_signature.clear();
         const QPointer<SignVerifyMessageModel> observer{this};
         const auto current = [observer, revision] {
-            return observer && !observer->m_closed && !observer->m_sign_active &&
+            return observer && !observer->m_closed && !observer->signingBusy() &&
                 !observer->m_opening && observer->m_sign_revision == revision;
         };
         Q_EMIT signingErrorChanged(); if (!current()) return 0;
@@ -303,36 +315,46 @@ quint64 SignVerifyMessageModel::sign(std::optional<SecureString> passphrase, sec
         Q_EMIT signingStateChanged();
         return 0;
     }
-    if (!m_opening->available()) return 0;
-    const auto action = m_opening->startAction();
-    if (!action) return 0;
-    const auto id = m_sign_id + 1, revision = m_sign_revision;
-    const QPointer<SignVerifyMessageModel> observer{this};
-    auto request = std::make_shared<walletmessage::SignRequest>(walletmessage::SignRequest{m_sign_address, m_sign_message, std::move(passphrase), std::move(captured)});
-    auto operation = std::make_shared<execution::AsyncCommand<walletmessage::SignResult>>(
-        [post = m_post, observer, id, revision] { post([observer, id, revision] { if (observer) observer->publishSigning(id, revision); }); });
-    if (!operation->startWith([opening = m_opening, action, request](auto done, auto failed) {
-        return opening->perform(action, [request](interfaces::Wallet& wallet) { return walletmessage::Sign(wallet, std::move(*request)); }, std::move(done), std::move(failed));
-    })) {
+    if (!m_opening->available() || !m_sign_task) return 0;
+    const auto id = m_sign_id + 1;
+    auto request = std::make_shared<walletmessage::SignRequest>(
+        walletmessage::SignRequest{m_sign_address, m_sign_message, std::move(passphrase), std::move(captured)});
+    m_sign_discarded = false;
+    if (!m_sign_task->tryRun(
+            [opening = m_opening, request]() -> walletmessage::SignResult {
+                try {
+                    return opening->withWallet([&](interfaces::Wallet& wallet) {
+                        return walletmessage::Sign(wallet, std::move(*request));
+                    });
+                } catch (...) {
+                    walletmessage::SignResult uncertain;
+                    uncertain.error = walletmessage::Error::Uncertain;
+                    return uncertain;
+                }
+            },
+            [this](walletmessage::SignResult result) {
+                publishSigning(std::move(result));
+            })) {
         m_signing_state = SigningFailed; m_signature.clear(); m_signing_needs_unlock = false;
-        m_signing_error = tr("Signing could not start. Try again."); m_error = {MessageSigningError::Refused, m_signing_error}; notifySigning(); return 0;
+        m_signing_error = tr("Signing could not start. Try again."); m_error = {MessageSigningError::Refused, m_signing_error};
+        notifySigning();
+        return 0;
     }
-    m_sign_id = id; m_sign_operation_revision = revision;
-    m_sign_operation = std::move(operation);
-    m_sign_active = true; m_signing_state = SigningPending; m_signing_error.clear(); m_signing_needs_unlock = false; m_error = {};
+    m_sign_id = id;
+    m_signing_state = SigningPending; m_signing_error.clear(); m_signing_needs_unlock = false; m_error = {};
     notifySigning();
     return id;
 }
-void SignVerifyMessageModel::publishSigning(quint64 id, quint64 revision)
+
+void SignVerifyMessageModel::publishSigning(walletmessage::SignResult value)
 {
-    if (!m_sign_active || id != m_sign_id || !m_sign_operation) return;
-    const auto result = m_sign_operation->result();
-    if (!result) return;
-    m_sign_active = false;
+    m_last_sign_result = value;
     if (m_closed) return;
-    if (revision != m_sign_revision) { m_signing_state = m_signature.isEmpty() ? SigningIdle : SigningSucceeded; notifySigning(); return; }
-    auto value = result->value.value_or(walletmessage::SignResult{});
-    if (result->error) value.error = walletmessage::Error::Uncertain;
+    if (std::exchange(m_sign_discarded, false)) {
+        m_signing_state = m_signature.isEmpty() ? SigningIdle : SigningSucceeded;
+        notifySigning();
+        return;
+    }
     m_signing_needs_unlock = value.error == walletmessage::Error::NeedsUnlock || value.error == walletmessage::Error::IncorrectPassphrase;
     m_signing_error = value.message;
     m_error.code = static_cast<MessageSigningError::Code>(value.error);
@@ -347,49 +369,52 @@ void SignVerifyMessageModel::publishSigning(quint64 id, quint64 revision)
     }
     if (notifySigning() && m_opening && m_opening->available() && m_security_state_changed) m_security_state_changed();
 }
-std::optional<walletmessage::SignResult> SignVerifyMessageModel::signingResult() const
-{
-    if (!m_sign_operation) return {};
-    const auto result = m_sign_operation->result();
-    return result ? result->value : std::nullopt;
-}
 
 quint64 SignVerifyMessageModel::requestVerifyMessage(const QString& address, const QString& message, const QString& signature)
 {
-    if (m_closed || m_verify_active || !m_post_status) return 0;
+    if (m_closed || verificationBusy() || !m_verify_task) return 0;
     const QPointer<SignVerifyMessageModel> guard{this};
     setVerificationAddress(address); if (!guard || m_closed) return 0;
     setVerificationMessage(message); if (!guard || m_closed) return 0;
     setVerificationSignature(signature); if (!guard || m_closed) return 0;
-    const auto id = m_verify_id + 1, revision = m_verify_revision;
-    auto operation = std::make_shared<execution::AsyncCommand<walletmessage::VerifyResult>>(
-        [post = m_post, guard, id, revision] { post([guard, id, revision] { if (guard) guard->publishVerification(id, revision); }); });
-    auto verify = [address, message, signature] { return walletmessage::Verify(address, message, signature); };
-    const auto post_task = m_post_status;
-    const auto submitted = operation->startWith([&](auto done, auto failed) {
-        return post_task(execution::MakeTask(std::move(verify), std::move(done), std::move(failed)));
-    });
-    if (!submitted) {
-        m_verification_state = VerificationFailed; notifyVerification(); return 0;
+    const auto id = m_verify_id + 1;
+    m_verify_discarded = false;
+    if (!m_verify_task->tryRun(
+            [address, message, signature]() -> walletmessage::VerifyResult {
+                try {
+                    return walletmessage::Verify(address, message, signature);
+                } catch (...) {
+                    walletmessage::VerifyResult failed;
+                    failed.failed = true;
+                    return failed;
+                }
+            },
+            [this](walletmessage::VerifyResult result) {
+                publishVerification(std::move(result));
+            })) {
+        m_verification_state = VerificationFailed;
+        notifyVerification();
+        return 0;
     }
-    m_verify_id = id; m_verify_operation_revision = revision;
-    m_verify_operation = std::move(operation);
-    m_verify_active = true; m_verification_state = VerificationPending;
+    m_verify_id = id;
+    m_verification_state = VerificationPending;
     notifyVerification();
     return id;
 }
-void SignVerifyMessageModel::publishVerification(quint64 id, quint64 revision)
+
+void SignVerifyMessageModel::publishVerification(walletmessage::VerifyResult result)
 {
-    if (!m_verify_active || id != m_verify_id || !m_verify_operation) return;
-    const auto result = m_verify_operation->result();
-    if (!result) return;
-    m_verify_active = false;
     if (m_closed) return;
-    if (revision != m_verify_revision) m_verification_state = VerificationIdle;
-    else if (result->error || !result->value || result->value->failed) m_verification_state = VerificationFailed;
-    else m_verification_state = result->value->valid ? VerificationValid : VerificationInvalid;
+    if (std::exchange(m_verify_discarded, false)) {
+        m_verification_state = VerificationIdle;
+        notifyVerification();
+        return;
+    }
+    if (result.failed) m_verification_state = VerificationFailed;
+    else m_verification_state = result.valid ? VerificationValid : VerificationInvalid;
     notifyVerification();
 }
+
 QString SignVerifyMessageModel::verificationText() const
 {
     if (m_verification_state == VerificationValid) return tr("Message verified successfully.");
@@ -397,18 +422,29 @@ QString SignVerifyMessageModel::verificationText() const
     if (m_verification_state == VerificationFailed) return tr("Message verification could not be completed.");
     return {};
 }
+
 void SignVerifyMessageModel::clear()
 {
-    if (m_sign_active) { Q_EMIT commandRejected(QUuid::createUuid().toString(QUuid::WithoutBraces), (MessageSigningError{MessageSigningError::Refused, tr("Signing is still in progress.")})); return; }
-    const QPointer<SignVerifyMessageModel> guard{this}; clearSigningStatus(); if (guard) clearVerification();
+    if (signingBusy()) {
+        Q_EMIT commandRejected(QUuid::createUuid().toString(QUuid::WithoutBraces),
+            (MessageSigningError{MessageSigningError::Refused, tr("Signing is still in progress.")}));
+        return;
+    }
+    const QPointer<SignVerifyMessageModel> guard{this};
+    clearSigningStatus();
+    if (guard) clearVerification();
 }
+
 void SignVerifyMessageModel::clearSigningStatus()
 {
-    if (m_closed || m_sign_active) return;
-    invalidateSigning(); notifySigning();
+    if (m_closed || signingBusy()) return;
+    invalidateSigning();
+    notifySigning();
 }
+
 void SignVerifyMessageModel::clearVerification()
 {
     if (m_closed) return;
-    invalidateVerification(); notifyVerification();
+    invalidateVerification();
+    notifyVerification();
 }

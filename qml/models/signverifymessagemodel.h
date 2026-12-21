@@ -5,14 +5,17 @@
 #ifndef BITCOIN_QML_MODELS_SIGNVERIFYMESSAGEMODEL_H
 #define BITCOIN_QML_MODELS_SIGNVERIFYMESSAGEMODEL_H
 
-#include <qml/walletmessage.h>
+#include <qml/asynctask.h>
+#include <qml/guithread.h>
 #include <qml/models/messagesigningprompt.h>
 #include <qml/models/texteditormodel.h>
+#include <qml/walletmessage.h>
 #include <qml/walletopening.h>
-#include <qml/snapshotquery.h>
-#include <qml/guithread.h>
+
 #include <QObject>
 #include <QString>
+#include <memory>
+#include <optional>
 
 class SignVerifyMessageModel : public QObject
 {
@@ -52,10 +55,11 @@ public:
     Q_ENUM(VerificationState)
     using SecurityStateChangedFn = std::function<void()>;
     explicit SignVerifyMessageModel(QObject* parent = nullptr);
+    ~SignVerifyMessageModel() override;
     void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post,
                     std::shared_ptr<execution::WorkerQueue> outcomes = {});
     void close();
-    void retryUpdates();
+    void retryUpdates() {}
     void setSecurityStateChangedFn(SecurityStateChangedFn fn);
 
     QString signingError() const { return m_signing_error; }
@@ -63,8 +67,8 @@ public:
     MessageSigningPrompt* signingPrompt() const { return m_prompt; }
     TextEditInput* address() { return &m_address_input_text; }
     TextEditInput* message() { return &m_message_input_text; }
-    bool canSign() const { return !m_closed && !m_sign_active && !m_address_pending && m_sign_address_valid; }
-    bool canVerify() const { return !m_closed && !m_verify_active && !m_address_pending && m_verify_address_valid; }
+    bool canSign() const { return !m_closed && !signingBusy() && m_sign_address_valid; }
+    bool canVerify() const { return !m_closed && !verificationBusy() && m_verify_address_valid; }
     MessageSigningError error() const;
     MessageVerificationSnapshot verification() const;
     Q_INVOKABLE QString sign();
@@ -72,11 +76,11 @@ public:
     Q_INVOKABLE void cancel();
     QString signature() const { return m_signature; }
     SigningState signingState() const { return m_signing_state; }
-    bool signingBusy() const { return m_sign_active; }
+    bool signingBusy() const { return m_sign_task && m_sign_task->busy(); }
     bool signingSucceeded() const { return m_signing_state == SigningSucceeded; }
     quint64 signingId() const { return m_sign_id; }
     VerificationState verificationState() const { return m_verification_state; }
-    bool verificationBusy() const { return m_verify_active; }
+    bool verificationBusy() const { return m_verify_task && m_verify_task->busy(); }
     bool verificationValid() const { return m_verification_state == VerificationValid; }
     quint64 verificationId() const { return m_verify_id; }
     QString verificationText() const;
@@ -92,10 +96,8 @@ public:
     void setVerificationSignature(const QString& value);
     bool signingAddressValid() const { return m_sign_address_valid; }
     bool verificationAddressValid() const { return m_verify_address_valid; }
-    bool addressValidationPending() const { return m_address_pending; }
-    std::optional<walletmessage::SignResult> signingResult() const;
-    std::shared_ptr<const execution::AsyncCommand<walletmessage::SignResult>> signingOperation() const { return m_sign_operation; }
-    std::shared_ptr<const execution::AsyncCommand<walletmessage::VerifyResult>> verificationOperation() const { return m_verify_operation; }
+    bool addressValidationPending() const { return false; }
+    std::optional<walletmessage::SignResult> signingResult() const { return m_last_sign_result; }
 
     quint64 requestSignMessage(const QString& address, const QString& message);
     Q_INVOKABLE quint64 requestSignMessageWithPassphrase(const QString& address, const QString& message, const QString& passphrase);
@@ -119,13 +121,10 @@ Q_SIGNALS:
     void commandRejected(const QString& command_id, const MessageSigningError& error);
 
 private:
-    struct AddressInput;
-    struct AddressChecks;
     quint64 sign(std::optional<SecureString> passphrase, secretinput::Captured captured = {});
-    void publishSigning(quint64 id, quint64 revision);
-    void publishVerification(quint64 id, quint64 revision);
-    void publishAddressValidation();
-    void requestAddressValidation();
+    void publishSigning(walletmessage::SignResult result);
+    void publishVerification(walletmessage::VerifyResult result);
+    void updateAddressValidation();
     void invalidateSigning();
     void invalidateVerification();
     bool notifySigning();
@@ -135,20 +134,18 @@ private:
 
     std::shared_ptr<walletopening::Session> m_opening;
     guithread::Post m_post;
-    std::shared_ptr<AddressInput> m_address_input;
-    execution::SnapshotQuery<AddressChecks>::Post m_post_status;
-    std::shared_ptr<execution::SnapshotQuery<AddressChecks>> m_address_query;
-    std::shared_ptr<execution::AsyncCommand<walletmessage::SignResult>> m_sign_operation;
-    std::shared_ptr<execution::AsyncCommand<walletmessage::VerifyResult>> m_verify_operation;
+    std::unique_ptr<execution::AsyncTask> m_sign_task;
+    std::unique_ptr<execution::AsyncTask> m_verify_task;
+    std::optional<walletmessage::SignResult> m_last_sign_result;
     MessageSigningPrompt* m_prompt{nullptr};
     TextEditInput m_address_input_text{this}, m_message_input_text{this};
     SecurityStateChangedFn m_security_state_changed;
     QString m_signing_error, m_signature;
     QString m_sign_address, m_sign_message, m_verify_address, m_verify_message, m_verify_signature;
-    bool m_signing_needs_unlock{false}, m_closed{false}, m_sign_active{false}, m_verify_active{false};
-    bool m_sign_address_valid{false}, m_verify_address_valid{false}, m_address_pending{false};
-    quint64 m_prompt_revision{0}, m_sign_id{0}, m_verify_id{0}, m_sign_revision{0}, m_verify_revision{0}, m_address_revision{0};
-    quint64 m_sign_operation_revision{0}, m_verify_operation_revision{0};
+    bool m_signing_needs_unlock{false}, m_closed{false};
+    bool m_sign_discarded{false}, m_verify_discarded{false};
+    bool m_sign_address_valid{false}, m_verify_address_valid{false};
+    quint64 m_prompt_revision{0}, m_sign_id{0}, m_verify_id{0}, m_sign_revision{0};
     MessageSigningError m_error;
     SigningState m_signing_state{SigningIdle};
     VerificationState m_verification_state{VerificationIdle};

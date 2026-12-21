@@ -10018,7 +10018,7 @@ void WalletQmlModelTests::signVerifyMessageWithoutWalletSurfacesError()
 
     QCOMPARE(sign_verify.requestSignMessage(VALID_MAINNET_ADDRESS, "hello"), quint64{0});
     QCOMPARE(sign_verify.signingState(), SignVerifyMessageModel::SigningFailed);
-    QVERIFY(!sign_verify.signingOperation());
+    QVERIFY(!sign_verify.signingResult());
     QVERIFY(!sign_verify.signingBusy());
     QCOMPARE(sign_verify.signingError(), QString("No wallet is selected."));
     QVERIFY(sign_verify.signature().isEmpty());

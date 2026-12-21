@@ -85,7 +85,7 @@ private Q_SLOTS:
         QVERIFY(model.signature().isEmpty());
         QVERIFY(!model.signingNeedsUnlock());
         QVERIFY(!model.signingBusy());
-        QVERIFY(!model.signingOperation()); // No accepted Core/security effect exists.
+        QVERIFY(!model.signingResult()); // No accepted Core/security effect exists.
     }
     void quietClosedNoWalletRejectsWithoutPublication() {
         SignVerifyMessageModel model;
@@ -99,7 +99,7 @@ private Q_SLOTS:
         QVERIFY(model.signingError().isEmpty());
         QVERIFY(model.signingAddress().isEmpty());
         QVERIFY(model.signingMessage().isEmpty());
-        QVERIFY(!model.signingOperation());
+        QVERIFY(!model.signingResult());
         QCOMPARE(errors.count(), 0);
         QCOMPARE(signatures.count(), 0);
         QCOMPARE(states.count(), 0);
@@ -112,7 +112,7 @@ private Q_SLOTS:
         QCOMPARE(f.model->requestSignMessage(Address(), "statement"), quint64{0});
         QCOMPARE(f.model->requestSignMessageWithPassphrase(Address(), "statement", "secret"), quint64{0});
         QVERIFY(f.model->signingError().isEmpty());
-        QVERIFY(!f.model->signingOperation());
+        QVERIFY(!f.model->signingResult());
         QCOMPARE(errors.count(), 0);
         QCOMPARE(f.wallet->signs, 0);
         QCOMPARE(f.wallet->unlocks, 0);
@@ -177,16 +177,21 @@ private Q_SLOTS:
         QFETCH(bool, close_first); Fixture f; f.wallet->encrypted = true; f.wallet->long_secret_chars = 40'000;
         f.setInput("original statement"); QString password(40'000, QChar{'p'});
         const auto request_id = f.model->requestSignMessageWithPassphrase(Address(), "original statement", password); QVERIFY(request_id);
-        const auto owner = f.model->signingOperation(); password = "changed";
+        password = "changed";
         QCOMPARE(f.wallet->unlocks, 0); QCOMPARE(f.wallet->signs, 0);
         if (close_first) f.model->close();
         QVERIFY(f.commands.step(execution::Queue::Core));
         QCOMPARE(f.wallet->unlocks, 1); QCOMPARE(f.wallet->signs, 1); QCOMPARE(f.wallet->locks, 1); QVERIFY(f.wallet->locked);
-        QVERIFY(!owner->result()); f.commands.drain();
-        QVERIFY(owner->result()); QCOMPARE(owner->result()->value->error, walletmessage::Error::None);
+        f.commands.drain();
         f.publish();
-        if (!close_first) { QCOMPARE(f.model->signingId(), request_id); QCOMPARE(f.model->signingState(), SignVerifyMessageModel::SigningSucceeded); }
-        else QCOMPARE(f.model->signingState(), SignVerifyMessageModel::SigningClosed);
+        if (!close_first) {
+            QCOMPARE(f.model->signingId(), request_id);
+            QCOMPARE(f.model->signingState(), SignVerifyMessageModel::SigningSucceeded);
+            QVERIFY(f.model->signingResult());
+            QCOMPARE(f.model->signingResult()->error, walletmessage::Error::None);
+        } else {
+            QCOMPARE(f.model->signingState(), SignVerifyMessageModel::SigningClosed);
+        }
     }
     void manualSignSeparatesEffectOutcomeAndGui()
     {
@@ -194,18 +199,15 @@ private Q_SLOTS:
         const auto id = f.model->requestSignMessage(Address(), "original statement"); QVERIFY(id);
         QCOMPARE(f.wallet->signs, 0); QVERIFY(f.model->signature().isEmpty());
         QVERIFY(f.commands.step(execution::Queue::Core));
-        QCOMPARE(f.wallet->signs, 1); QVERIFY(f.model->signature().isEmpty());
-        QVERIFY(!f.model->signingOperation()->result());
-        QVERIFY(f.commands.step(execution::Queue::Utility));
-        QVERIFY(f.model->signingOperation()->result());
-        QVERIFY(f.model->signature().isEmpty()); QVERIFY(f.model->signingBusy());
+        QCOMPARE(f.wallet->signs, 1); QVERIFY(f.model->signature().isEmpty()); QVERIFY(f.model->signingBusy());
+        QVERIFY(!f.publications.empty());
         f.publish();
         QCOMPARE(f.model->signingId(), id);
         QCOMPARE(f.model->signingState(), SignVerifyMessageModel::SigningSucceeded);
         QCOMPARE(f.model->signature(), QStringLiteral("owned-signature"));
         QCOMPARE(f.wallet->internals, 0);
     }
-    void failedGuiTransportRetainsResultAndRetriesOnlyProjection()
+    void failedGuiTransportFallsBackWithoutReRunningSigning()
     {
         Fixture f; f.setInput("original statement");
         bool fail{false};
@@ -216,25 +218,21 @@ private Q_SLOTS:
         f.finish(); fail = true;
         QVERIFY(f.model->requestSignMessage(Address(), "original statement"));
         f.commands.drain();
-        QVERIFY(f.model->signingBusy()); QCOMPARE(f.wallet->signs, 1);
-        const auto owner = f.model->signingOperation();
-        QVERIFY(owner->result()); QVERIFY(owner->result()->update_failed);
-        QCOMPARE(owner->result()->value->signature, QStringLiteral("owned-signature"));
-        f.model->retryUpdates();
-        QVERIFY(f.model->signingSucceeded()); QCOMPARE(f.wallet->signs, 1);
-        f.model->retryUpdates(); f.publish(); QCOMPARE(f.wallet->signs, 1);
+        QCOMPARE(f.wallet->signs, 1);
+        QTRY_VERIFY(f.model->signingSucceeded());
+        QCOMPARE(f.wallet->signs, 1);
+        QCOMPARE(f.model->signature(), QStringLiteral("owned-signature"));
     }
     void successorDraftCannotReceiveTheOldSignature()
     {
         Fixture f; f.setInput("original statement");
         QVERIFY(f.model->requestSignMessage(Address(), "original statement"));
-        const auto owner = f.model->signingOperation();
         f.model->setSigningMessage("successor statement");
         QCOMPARE(f.model->signingState(), SignVerifyMessageModel::SigningDiscarding);
         QVERIFY(!f.model->requestSignMessage(Address(), "successor statement"));
         f.finish();
         QCOMPARE(f.wallet->last_message, QStringLiteral("original statement"));
-        QVERIFY(owner->result()); QCOMPARE(owner->result()->value->signature, QStringLiteral("owned-signature"));
+        QVERIFY(f.model->signingResult()); QCOMPARE(f.model->signingResult()->signature, QStringLiteral("owned-signature"));
         QVERIFY(f.model->signature().isEmpty());
         QCOMPARE(f.model->signingState(), SignVerifyMessageModel::SigningIdle);
         QVERIFY(f.model->requestSignMessage(Address(), "successor statement")); f.finish();
@@ -244,13 +242,9 @@ private Q_SLOTS:
     {
         Fixture f; f.setInput("original statement");
         QVERIFY(f.model->requestSignMessage(Address(), "original statement"));
-        const auto owner = f.model->signingOperation();
         f.model->close(); f.model.reset(); f.opening->close();
         QVERIFY(f.commands.step(execution::Queue::Core));
-        QCOMPARE(f.wallet->signs, 1); QVERIFY(!owner->result());
-        QVERIFY(f.commands.step(execution::Queue::Utility));
-        QVERIFY(owner->result()); QVERIFY(owner->result()->value);
-        QCOMPARE(owner->result()->value->signature, QStringLiteral("owned-signature"));
+        QCOMPARE(f.wallet->signs, 1);
         f.publish(); QCOMPARE(f.wallet->signs, 1); QCOMPARE(f.wallet->internals, 0);
     }
     void unlockAndRestoreOutcomesAreExplicit_data()
@@ -444,12 +438,12 @@ private Q_SLOTS:
     void narrowCommandsRejectDuplicateAndClosedIntents()
     {
         Fixture f; f.setInput("original"); QSignalSpy rejected{f.model.get(), &SignVerifyMessageModel::commandRejected};
-        QVERIFY(!f.model->sign().isEmpty()); const auto owner = f.model->signingOperation();
+        QVERIFY(!f.model->sign().isEmpty());
         QVERIFY(f.model->sign().isEmpty()); QCOMPARE(rejected.size(), 1); QCOMPARE(f.wallet->signs, 0);
         f.model->cancel(); QVERIFY(f.model->signingBusy()); f.finish();
-        QCOMPARE(f.wallet->signs, 1); QVERIFY(owner->result()->value); QCOMPARE(owner->result()->value->signature, QStringLiteral("owned-signature"));
+        QCOMPARE(f.wallet->signs, 1); QVERIFY(f.model->signingResult()); QCOMPARE(f.model->signingResult()->signature, QStringLiteral("owned-signature"));
         QVERIFY(f.model->signature().isEmpty()); QVERIFY(!f.model->signingBusy());
-        QVERIFY(f.model->verify(QString(32769, 'x')).isEmpty()); QCOMPARE(rejected.size(), 2); QVERIFY(!f.model->verificationOperation());
+        QVERIFY(f.model->verify(QString(32769, 'x')).isEmpty()); QCOMPARE(rejected.size(), 2); QVERIFY(!f.model->verificationBusy());
         f.model->close(); QVERIFY(f.model->sign().isEmpty()); QVERIFY(f.model->verify("signature").isEmpty());
         QCOMPARE(rejected.size(), 4); QCOMPARE(f.wallet->signs, 1);
     }
@@ -458,9 +452,9 @@ private Q_SLOTS:
         Fixture f; CKey key; key.MakeNewKey(true); const QString address = QString::fromStdString(EncodeDestination(PKHash{key.GetPubKey()}));
         std::string signature; QVERIFY(MessageSign(key, "original verification", signature));
         f.model->setVerificationAddress(address); f.model->setVerificationMessage("original verification"); f.finish();
-        QVERIFY(!f.model->verify(QString::fromStdString(signature)).isEmpty()); const auto owner = f.model->verificationOperation(); QVERIFY(owner);
+        QVERIFY(!f.model->verify(QString::fromStdString(signature)).isEmpty());
         f.model->cancel(); QVERIFY(f.model->verificationBusy()); QCOMPARE(f.model->verificationState(), SignVerifyMessageModel::VerificationDiscarding);
-        f.finish(); QVERIFY(owner->result()->value); QVERIFY(owner->result()->value->valid);
+        f.finish();
         QCOMPARE(f.model->verificationState(), SignVerifyMessageModel::VerificationIdle); QVERIFY(!f.model->verification().valid);
         QVERIFY(!f.model->verificationBusy()); QCOMPARE(f.wallet->signs, 0); QCOMPARE(f.wallet->unlocks, 0);
     }
