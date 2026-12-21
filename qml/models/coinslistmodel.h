@@ -5,15 +5,17 @@
 #define BITCOIN_QML_MODELS_COINSLISTMODEL_H
 
 #include <interfaces/wallet.h>
+#include <qml/asynctask.h>
 #include <qml/guithread.h>
 #include <qml/models/coinselection.h>
-#include <qml/snapshotquery.h>
 #include <qml/walletopening.h>
 #include <QAbstractListModel>
 #include <QDateTime>
 #include <QStringList>
+#include <QTimer>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <vector>
@@ -62,16 +64,32 @@ public:
         size_t requested{0}, changed{0};
         std::vector<LockItemOutcome> items;
     };
-    std::shared_ptr<const execution::AsyncCommand<LockOutcome>> lockOperation() const { return m_last_lock; }
+    struct LockResult {
+        std::optional<LockOutcome> outcome() const
+        {
+            std::lock_guard lock{m_mutex};
+            return m_outcome;
+        }
+        void complete(LockOutcome value)
+        {
+            std::lock_guard lock{m_mutex};
+            m_outcome = std::move(value);
+        }
+    private:
+        mutable std::mutex m_mutex;
+        std::optional<LockOutcome> m_outcome;
+    };
+    std::shared_ptr<const LockResult> lockOperation() const { return m_last_lock; }
     explicit CoinsListModel(WalletModel* parent = nullptr);
     ~CoinsListModel() override;
     void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post);
+    void setFilterDebounceMs(int ms) { m_filter_debounce_ms = ms; }
     void close();
-    void retryUpdates();
+    void retryUpdates() {}
     QString readError() const { return m_read_error; }
     QString lockError() const { return m_lock_error; }
-    bool lockPending() const { return !m_lock_commands.empty(); }
-    bool loading() const { return m_read_delivered < m_read_requested || m_controls_delivered < m_controls_requested || bool(m_target); }
+    bool lockPending() const { return !m_lock_queue.empty(); }
+    bool loading() const;
     bool selectionPending() const { return lockPending(); }
     quint64 selectionVersion() const { return m_session ? m_session->revision() : 0; }
     QString selectionId() const { return QString::number(selectionVersion()); }
@@ -136,17 +154,17 @@ private:
     struct Controls;
     struct Inventory;
     struct View;
-    struct ViewDelivery;
-    struct Backend;
-    struct Rows;
+    struct PendingLock;
+    struct LockRunner;
     struct Disposed;
-    struct LockCommand { std::shared_ptr<execution::AsyncCommand<LockOutcome>> operation; };
     void cleanupValues();
     void setReadError(const QString& error);
-    void applyViewDelivery(ViewDelivery delivery);
-    void recheck(quint64 turn);
-    void publishLocks();
-    void rebuildView();
+    void requestInventoryRead();
+    void startViewProjection(bool immediate);
+    void launchViewProjection();
+    void applyView(std::shared_ptr<const View> view);
+    void startNextLock();
+    void finishLock(quint64 id, LockOutcome outcome);
     void emitRoleChangesForDiff(const Selection& before, const Selection& after, int role);
     void refreshSelectedTotal();
     bool applySelectionAction(coinselection::Session::Action intent, std::optional<COutPoint> outpoint = {}, std::shared_ptr<const Selection> replacement = {});
@@ -154,24 +172,28 @@ private:
     //! Reports a refused mark change; returns false.
     bool refuseMark(bool clearing);
     bool lockCoins(const QStringList& ids, bool locked, bool marked);
-    Controls currentControls(quint64 seq) const;
+    Controls currentControls() const;
 
-    std::deque<LockCommand> m_lock_commands;
-    std::shared_ptr<execution::AsyncCommand<LockOutcome>> m_last_lock;
-    std::shared_ptr<Backend> m_backend;
+    std::unique_ptr<execution::AsyncTask> m_inventory_task;
+    std::unique_ptr<execution::AsyncTask> m_view_task;
+    QTimer m_filter_timer;
+    int m_filter_debounce_ms{150};
+    std::deque<PendingLock> m_lock_queue;
+    bool m_lock_active{false};
+    bool m_read_after_locks{false};
+    quint64 m_next_lock_id{0};
+    std::shared_ptr<LockResult> m_last_lock;
     std::shared_ptr<Disposed> m_stopped;
-    std::shared_ptr<Rows> m_rows;
+    std::vector<std::shared_ptr<const Coin>> m_rows;
     std::unique_ptr<coinselection::Session> m_session;
     std::shared_ptr<const Inventory> m_inventory;
-    std::shared_ptr<const View> m_target, m_published_view;
+    std::shared_ptr<const View> m_published_view;
     std::shared_ptr<walletopening::Session> m_opening;
     guithread::Post m_post;
     WalletModel* m_wallet_model;
     bool m_stopping{false}, m_changing_rows{false}, m_descending{true};
-    quint64 m_read_requested{0}, m_read_delivered{0};
-    quint64 m_controls_requested{0}, m_controls_delivered{0};
-    quint64 m_recheck_turn{0}, m_selection_handle{0};
-    int m_coin_count{0}, m_locked_count{0}, m_insert_cursor{0};
+    quint64 m_selection_handle{0};
+    int m_coin_count{0}, m_locked_count{0};
     qint64 m_total{0}, m_locked_total{0}, m_selected_total{0}, m_available_min{0}, m_available_max{0};
     QString m_read_error, m_lock_error, m_mark_error, m_selection_error;
     QString m_search, m_sort{"date"}, m_filter{"all"}, m_group{"date"};

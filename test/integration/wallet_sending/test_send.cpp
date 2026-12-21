@@ -1445,7 +1445,7 @@ private Q_SLOTS:
         QCOMPARE(toggle->property("text").toString(), QStringLiteral("Lock coin"));
         QVERIFY(qmltest::Click(toggle)); QTRY_VERIFY(!coins->lockPending());
         QVERIFY2(coins->lockError().contains(QStringLiteral("already locked")), qPrintable(coins->lockError()));
-        QCOMPARE(coins->lockOperation()->result()->value->changed, size_t{0});
+        QCOMPARE(coins->lockOperation()->outcome()->changed, size_t{0});
         // Only the temporary lock exists: reopening the wallet clears it.
         auto* controller = qmltest::Model<WalletController>(m_app, "walletController"); QVERIFY(controller);
         QPointer<WalletModel> original{wallet}; controller->closeWallet(wallet->name()); QTRY_VERIFY(original.isNull());
@@ -1743,9 +1743,9 @@ private Q_SLOTS:
         QVERIFY(coins->setCoinsLocked({id}, true)); QTRY_VERIFY(!coins->lockPending());
         // The adapter refuses a persistence upgrade it cannot identify safely.
         QVERIFY(coins->lockError().contains(QStringLiteral("already locked")));
-        QVERIFY(coins->lockOperation()->result() && coins->lockOperation()->result()->value);
-        QVERIFY(coins->lockOperation()->result()->value->already_locked);
-        QCOMPARE(coins->lockOperation()->result()->value->changed, size_t{0});
+        QVERIFY(coins->lockOperation()->outcome());
+        QVERIFY(coins->lockOperation()->outcome()->already_locked);
+        QCOMPARE(coins->lockOperation()->outcome()->changed, size_t{0});
         QVERIFY(coins->setCoinsLocked({id}, false)); QTRY_VERIFY(!coins->lockPending());
         QVERIFY2(coins->lockError().isEmpty(), qPrintable(coins->lockError()));
         QCOMPARE(qmltest::Rpc(m_app, "listlockunspent", {}, wallet->name()).size(), size_t{0});
