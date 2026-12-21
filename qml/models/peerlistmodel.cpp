@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/peerlistmodel.h>
 #include <qml/models/sortedlistdiff.h>
-#include <qml/peercommandinterface.h>
+#include <qml/models/peercommandmodel.h>
 #include <qml/peerstatsutil.h>
 #include <interfaces/node.h>
 
@@ -277,24 +277,18 @@ std::shared_ptr<const PeerRow> PeerListModel::rowForIdPtr(qint64 id) const
     return rowAt(rowForId(id));
 }
 
-PeerCommandInterface* PeerListModel::commands() const
+PeerCommandModel* PeerListModel::commands() const
 {
-    return !m_stopping && m_commands_object ? m_commands : nullptr;
+    return !m_stopping ? m_commands.data() : nullptr;
 }
 
-void PeerListModel::setCommands(PeerCommandInterface* commands)
+void PeerListModel::setCommands(PeerCommandModel* commands)
 {
-    if (m_stopping || !commands || !commands->observerObject() || m_commands_object) return;
+    if (m_stopping || !commands || m_commands) return;
     disconnect(m_commands_change);
-    disconnect(m_commands_destroyed);
     m_commands = commands;
-    m_commands_object = commands->observerObject();
-    m_commands_change = commands->observe(this, [this] { Q_EMIT commandsChanged(); });
-    m_commands_destroyed = connect(m_commands_object, &QObject::destroyed, this, [this] {
-        m_commands = nullptr;
-        m_commands_object.clear();
-        Q_EMIT commandsChanged();
-    });
+    m_commands_change = connect(commands, &PeerCommandModel::changed, this, &PeerListModel::commandsChanged);
+    connect(commands, &QObject::destroyed, this, &PeerListModel::commandsChanged);
     Q_EMIT commandsChanged();
 }
 

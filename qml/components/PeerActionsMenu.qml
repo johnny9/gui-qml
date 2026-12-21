@@ -23,25 +23,25 @@ ContextMenu {
         objectName: "peerBanDuration_3600"
         enabled: root.canBan
         text: qsTr("1 hour")
-        onTriggered: root.banRequested(PeerCommandOperation.Hour)
+        onTriggered: root.banRequested(PeerCommandModel.Hour)
     }
     ContextMenuButton {
         objectName: "peerBanDuration_86400"
         enabled: root.canBan
         text: qsTr("1 day")
-        onTriggered: root.banRequested(PeerCommandOperation.Day)
+        onTriggered: root.banRequested(PeerCommandModel.Day)
     }
     ContextMenuButton {
         objectName: "peerBanDuration_604800"
         enabled: root.canBan
         text: qsTr("1 week")
-        onTriggered: root.banRequested(PeerCommandOperation.Week)
+        onTriggered: root.banRequested(PeerCommandModel.Week)
     }
     ContextMenuButton {
         objectName: "peerBanDuration_31536000"
         enabled: root.canBan
         text: qsTr("1 year")
-        onTriggered: root.banRequested(PeerCommandOperation.Year)
+        onTriggered: root.banRequested(PeerCommandModel.Year)
     }
     ContextMenuDivider { }
     ContextMenuButton {

@@ -32,7 +32,7 @@ class WorkerQueue;
 QT_BEGIN_NAMESPACE
 class QTimer;
 QT_END_NAMESPACE
-class PeerCommandInterface;
+class PeerCommandModel;
 
 struct PeerRow {
     qint64 node_id{-1};
@@ -70,8 +70,8 @@ public:
     std::shared_ptr<const PeerRow> rowAt(int row) const;
     std::shared_ptr<const PeerRow> rowForIdPtr(qint64 id) const;
     void watchDetails(qint64 id, PeerDetailsObserver* details);
-    void setCommands(PeerCommandInterface* commands);
-    PeerCommandInterface* commands() const;
+    void setCommands(PeerCommandModel* commands);
+    PeerCommandModel* commands() const;
 
     enum Role {
         StatsRole = Qt::UserRole,
@@ -120,8 +120,7 @@ private:
     bool m_auto_refresh_requested{false};
     bool m_stopping{false};
     bool m_destroying{false};
-    PeerCommandInterface* m_commands{nullptr};
-    QPointer<QObject> m_commands_object;
-    QMetaObject::Connection m_commands_change, m_commands_destroyed;
+    QPointer<PeerCommandModel> m_commands;
+    QMetaObject::Connection m_commands_change;
 };
 #endif // BITCOIN_QML_MODELS_PEERLISTMODEL_H

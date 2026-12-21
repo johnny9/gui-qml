@@ -2,8 +2,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/peerdetailsmodel.h>
+#include <qml/models/peercommandmodel.h>
 #include <qml/models/peerlistmodel.h>
-PeerDetailsModel::PeerDetailsModel(PeerStatsHandle stats, PeerListModel* model) : PeerActionsInterface(model), m_model(model)
+PeerDetailsModel::PeerDetailsModel(PeerStatsHandle stats, PeerListModel* model) : QObject(model), m_model(model)
 {
     if (!stats || !model) return;
     m_node_id = stats->nodeStats.nodeid;
@@ -30,18 +31,8 @@ void PeerDetailsModel::update(const PeerSnapshot& value, bool available) {
 }
 PeerListModel* PeerDetailsModel::source() const { return m_model; }
 bool PeerDetailsModel::connected() const { return !m_disconnected && m_model && m_model->readingAvailable(); }
-bool PeerDetailsModel::canDisconnect() const { const auto* port = m_model ? m_model->commands() : nullptr; return connected() && port && port->canStart(); }
+bool PeerDetailsModel::canDisconnect() const { const auto* commands = m_model ? m_model->commands() : nullptr; return connected() && commands && commands->canStart(); }
 bool PeerDetailsModel::canBan() const { return canDisconnect() && m_connection.ban_supported; }
-PeerCommandOperation* PeerDetailsModel::prepareDisconnect()
-{
-    auto* port = m_model ? m_model->commands() : nullptr;
-    return connected() && port ? port->prepare(m_connection, peercommands::Kind::Disconnect, 0) : nullptr;
-}
-PeerCommandOperation* PeerDetailsModel::prepareBan(PeerCommandOperation::BanDuration duration)
-{
-    auto* port = m_model ? m_model->commands() : nullptr;
-    return connected() && port ? port->prepare(m_connection, peercommands::Kind::Ban, static_cast<int64_t>(duration)) : nullptr;
-}
 void PeerDetailsModel::markDisconnected() {
     if (m_disconnected) return;
     m_disconnected = true;

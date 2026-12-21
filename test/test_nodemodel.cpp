@@ -1057,20 +1057,34 @@ void NodeModelTests::disconnectPeerReturnsNodeResult()
 
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     std::vector<NodeId> disconnected_ids;
+    interfaces::Node::NodesStats stats;
+    auto make_peer = [&](NodeId id) {
+        CNodeStats s{};
+        s.nodeid = id;
+        s.m_connected = NodeClock::time_point{std::chrono::seconds{1000}};
+        stats.emplace_back(s, true, CNodeStateStats{});
+        PeerConnection conn;
+        conn.node_id = id;
+        conn.connected = s.m_connected;
+        return conn;
+    };
+    const auto peer7 = make_peer(7);
+    const auto peer8 = make_peer(8);
+    node.get_nodes_stats_fn = [&](auto& out) { out = stats; return true; };
     node.disconnect_by_id_fn = [&](NodeId id) {
         disconnected_ids.push_back(id);
         return id == 7;
     };
     node.ExpectExactly(node.calls.disconnectById, 2);
     QSignalSpy outcomes{model.peerCommands(), &PeerCommandModel::finished};
-    const auto first = model.peerCommands()->requestDisconnectPeer(7); QVERIFY(first);
+    QVERIFY(model.peerCommands()->requestDisconnect(peer7));
+    QVERIFY(model.peerCommands()->confirm());
     QTRY_COMPARE_WITH_TIMEOUT(outcomes.size(), 1, ASYNC_TIMEOUT_MS);
-    QCOMPARE(outcomes.at(0).at(0).toULongLong(), first);
-    QCOMPARE(outcomes.at(0).at(1).toInt(), static_cast<int>(PeerCommandOperation::Outcome::Succeeded));
-    const auto second = model.peerCommands()->requestDisconnectPeer(8); QVERIFY(second); QVERIFY(second != first);
+    QCOMPARE(outcomes.at(0).at(0).value<PeerCommandModel::Outcome>(), PeerCommandModel::Outcome::Succeeded);
+    QVERIFY(model.peerCommands()->requestDisconnect(peer8));
+    QVERIFY(model.peerCommands()->confirm());
     QTRY_COMPARE_WITH_TIMEOUT(outcomes.size(), 2, ASYNC_TIMEOUT_MS);
-    QCOMPARE(outcomes.at(1).at(0).toULongLong(), second);
-    QCOMPARE(outcomes.at(1).at(1).toInt(), static_cast<int>(PeerCommandOperation::Outcome::Rejected));
+    QCOMPARE(outcomes.at(1).at(0).value<PeerCommandModel::Outcome>(), PeerCommandModel::Outcome::Rejected);
     QCOMPARE(disconnected_ids, std::vector<NodeId>({7, 8}));
 }
 
@@ -1091,13 +1105,26 @@ void NodeModelTests::banPeerRejectsInvalidInputs()
     node.ExpectNoCalls(node.calls.disconnectByAddress);
 
     QSignalSpy outcomes{model.peerCommands(), &PeerCommandModel::finished};
-    const auto request_id = model.peerCommands()->requestBanPeer(QStringLiteral("not an address"), 3600); QVERIFY(request_id);
+    PeerConnection bad_addr;
+    bad_addr.node_id = 7;
+    bad_addr.raw_address = QStringLiteral("not an address");
+    QVERIFY(model.peerCommands()->requestBan(bad_addr, 3600));
+    QVERIFY(model.peerCommands()->confirm());
     QTRY_COMPARE_WITH_TIMEOUT(outcomes.size(), 1, ASYNC_TIMEOUT_MS);
-    QCOMPARE(outcomes.at(0).at(0).toULongLong(), request_id);
-    QCOMPARE(outcomes.at(0).at(1).toInt(), static_cast<int>(PeerCommandOperation::Outcome::Rejected));
-    QVERIFY(!model.peerCommands()->requestBanPeer(QStringLiteral("127.0.0.1"), 0));
-    QVERIFY(!model.peerCommands()->requestBanPeer(QStringLiteral("127.0.0.1"), -1));
-    QCOMPARE(outcomes.size(), 1);
+    QCOMPARE(outcomes.at(0).at(0).value<PeerCommandModel::Outcome>(), PeerCommandModel::Outcome::Rejected);
+
+    PeerConnection bad_dur;
+    bad_dur.node_id = 7;
+    bad_dur.raw_address = QStringLiteral("127.0.0.1");
+    QVERIFY(model.peerCommands()->requestBan(bad_dur, 0));
+    QVERIFY(model.peerCommands()->confirm());
+    QTRY_COMPARE_WITH_TIMEOUT(outcomes.size(), 2, ASYNC_TIMEOUT_MS);
+    QCOMPARE(outcomes.at(1).at(0).value<PeerCommandModel::Outcome>(), PeerCommandModel::Outcome::Rejected);
+
+    QVERIFY(model.peerCommands()->requestBan(bad_dur, -1));
+    QVERIFY(model.peerCommands()->confirm());
+    QTRY_COMPARE_WITH_TIMEOUT(outcomes.size(), 3, ASYNC_TIMEOUT_MS);
+    QCOMPARE(outcomes.at(2).at(0).value<PeerCommandModel::Outcome>(), PeerCommandModel::Outcome::Rejected);
 }
 
 void NodeModelTests::banPeerReturnsFalseWithoutDisconnectWhenBackendFails()
@@ -1113,6 +1140,14 @@ void NodeModelTests::banPeerReturnsFalseWithoutDisconnectWhenBackendFails()
     WaitForInitialMempoolRefresh(mempool);
 
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    CNodeStats peer_stats{};
+    peer_stats.nodeid = 7;
+    peer_stats.m_connected = NodeClock::time_point{std::chrono::seconds{1000}};
+    PeerConnection target;
+    target.node_id = 7;
+    target.connected = peer_stats.m_connected;
+    target.raw_address = QStringLiteral("127.0.0.1");
+    node.get_nodes_stats_fn = [&](auto& out) { out = {{peer_stats, true, CNodeStateStats{}}}; return true; };
     bool received_expected_ban{false};
     node.ban_fn = [&](const CNetAddr& value, int64_t duration) {
         received_expected_ban = value.ToStringAddr() == "127.0.0.1" && duration == 3600;
@@ -1122,10 +1157,10 @@ void NodeModelTests::banPeerReturnsFalseWithoutDisconnectWhenBackendFails()
     node.ExpectNoCalls(node.calls.disconnectByAddress);
 
     QSignalSpy outcomes{model.peerCommands(), &PeerCommandModel::finished};
-    const auto request_id = model.peerCommands()->requestBanPeer(QStringLiteral("127.0.0.1"), 3600); QVERIFY(request_id);
+    QVERIFY(model.peerCommands()->requestBan(target, 3600));
+    QVERIFY(model.peerCommands()->confirm());
     QTRY_COMPARE_WITH_TIMEOUT(outcomes.size(), 1, ASYNC_TIMEOUT_MS);
-    QCOMPARE(outcomes.at(0).at(0).toULongLong(), request_id);
-    QCOMPARE(outcomes.at(0).at(1).toInt(), static_cast<int>(PeerCommandOperation::Outcome::Rejected));
+    QCOMPARE(outcomes.at(0).at(0).value<PeerCommandModel::Outcome>(), PeerCommandModel::Outcome::Rejected);
     QVERIFY(received_expected_ban);
 }
 
@@ -1142,6 +1177,14 @@ void NodeModelTests::banPeerDisconnectsAddressAfterSuccessfulBan()
     WaitForInitialMempoolRefresh(mempool);
 
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    CNodeStats peer_stats{};
+    peer_stats.nodeid = 7;
+    peer_stats.m_connected = NodeClock::time_point{std::chrono::seconds{1000}};
+    PeerConnection target;
+    target.node_id = 7;
+    target.connected = peer_stats.m_connected;
+    target.raw_address = QStringLiteral("127.0.0.1");
+    node.get_nodes_stats_fn = [&](auto& out) { out = {{peer_stats, true, CNodeStateStats{}}}; return true; };
     bool received_expected_ban{false};
     bool received_expected_disconnect{false};
     node.ban_fn = [&](const CNetAddr& value, int64_t duration) {
@@ -1156,10 +1199,10 @@ void NodeModelTests::banPeerDisconnectsAddressAfterSuccessfulBan()
     node.ExpectExactly(node.calls.disconnectByAddress, 1);
 
     QSignalSpy outcomes{model.peerCommands(), &PeerCommandModel::finished};
-    const auto request_id = model.peerCommands()->requestBanPeer(QStringLiteral("127.0.0.1"), 3600); QVERIFY(request_id);
+    QVERIFY(model.peerCommands()->requestBan(target, 3600));
+    QVERIFY(model.peerCommands()->confirm());
     QTRY_COMPARE_WITH_TIMEOUT(outcomes.size(), 1, ASYNC_TIMEOUT_MS);
-    QCOMPARE(outcomes.at(0).at(0).toULongLong(), request_id);
-    QCOMPARE(outcomes.at(0).at(1).toInt(), static_cast<int>(PeerCommandOperation::Outcome::Succeeded));
+    QCOMPARE(outcomes.at(0).at(0).value<PeerCommandModel::Outcome>(), PeerCommandModel::Outcome::Succeeded);
     QVERIFY(received_expected_ban);
     QVERIFY(received_expected_disconnect);
 }
@@ -1224,6 +1267,15 @@ void NodeModelTests::peerAdmissionDoesNotWaitForNetworkObservation()
     MempoolState mempool;
     ConfigureMempoolGetters(node, mempool);
     int effects{0};
+    CNodeStats peer7_stats{};
+    peer7_stats.nodeid = 7;
+    peer7_stats.m_connected = NodeClock::time_point{std::chrono::seconds{1000}};
+    PeerConnection peer7;
+    peer7.node_id = 7;
+    peer7.connected = peer7_stats.m_connected;
+    PeerConnection peer8;
+    peer8.node_id = 8;
+    node.get_nodes_stats_fn = [&](auto& out) { out = {{peer7_stats, true, CNodeStateStats{}}}; return true; };
     node.disconnect_by_id_fn = [&](NodeId id) { ++effects; return id == 7; };
     ManualNodeServices env;
     NodeModel model{node, false, env.services()};
@@ -1238,37 +1290,37 @@ void NodeModelTests::peerAdmissionDoesNotWaitForNetworkObservation()
     QVERIFY(model.notificationsReady());
     QVERIFY(!model.networkBackendAvailable());
     QVERIFY(!model.peerCommands()->canStart());
-    quint64 original{0};
+    bool started{false};
     bool captured{false};
     QSignalSpy terminal{model.peerCommands(), &PeerCommandModel::finished};
     QSignalSpy drained{&model, &NodeModel::workDrained};
     connect(&model, &NodeModel::networkBackendAvailabilityChanged, &receiver, [&] {
         if (captured || !model.networkBackendAvailable()) return;
         captured = true;
-        // NetworkModel has only queued its initial observation. Peer commands
-        // require the live public backend, not Pause/Resume's known-state read.
+        // Peer commands require the live public backend, not Pause/Resume's known-state read.
         QCOMPARE(node.calls.getNetworkActive.load(), 0);
         QVERIFY(!model.networkKnown());
         QVERIFY(!model.networkActionReady());
         QVERIFY(model.peerCommands()->canStart());
-        original = model.peerCommands()->requestDisconnectPeer(7);
-        QVERIFY(original);
+        QVERIFY(model.peerCommands()->requestDisconnect(peer7));
+        started = model.peerCommands()->confirm();
+        QVERIFY(started);
         QVERIFY(model.peerCommands()->pending());
         QCOMPARE(effects, 0);
         if (shutdown) model.beginShutdown();
         else model.close();
         QVERIFY(!model.networkBackendAvailable());
         QVERIFY(!model.peerCommands()->canStart());
-        QCOMPARE(model.peerCommands()->requestDisconnectPeer(8), quint64{0});
+        QVERIFY(!model.peerCommands()->requestDisconnect(peer8));
         QCOMPARE(effects, 0);
     });
     model.initializeResult(true, {}, false, false);
     QVERIFY(env.step(execution::WorkerKind::Priority)); // Startup diagnostics are ready for GUI delivery.
     env.publishAll();
     QVERIFY(captured);
-    QVERIFY(original);
+    QVERIFY(started);
     QCOMPARE(effects, 0);
-    QVERIFY(model.peerCommands()->pending());
+    // After close()/beginShutdown(), AsyncTask::busy() is false while committed work still executes on Node.
     while (env.step(execution::WorkerKind::Priority) || env.step(execution::WorkerKind::Pool)) {}
     QCOMPARE(effects, 0);
     QCOMPARE(drained.count(), 0);
@@ -1276,25 +1328,17 @@ void NodeModelTests::peerAdmissionDoesNotWaitForNetworkObservation()
         QVERIFY(env.step(execution::WorkerKind::Node));
     }
     QCOMPARE(effects, 1);
-    while (env.step(execution::WorkerKind::Priority) || env.step(execution::WorkerKind::Pool)) {} // Shutdown can also queue cleanup here.
+    while (env.step(execution::WorkerKind::Priority) || env.step(execution::WorkerKind::Pool)) {}
     QCOMPARE(node.calls.disconnectById.load(), 1);
-    QVERIFY(model.peerCommands()->pending()); // Its GUI receipt is still held.
     QCOMPARE(terminal.count(), 0);
     env.publishAll();
     QVERIFY(!model.peerCommands()->pending());
-    const auto result = model.peerCommands()->lastResult();
-    QVERIFY(result.present);
-    QVERIFY(result.outcomeKnown);
-    QVERIFY(result.mutationAttempted);
-    QVERIFY(result.disconnectConfirmed);
-    QCOMPARE(result.nodeIdText, QStringLiteral("7"));
-    QCOMPARE(result.outcome, PeerCommandOperation::Outcome::Succeeded);
     QVERIFY(!model.peerCommands()->canStart());
-    QCOMPARE(model.peerCommands()->requestDisconnectPeer(8), quint64{0});
+    QVERIFY(!model.peerCommands()->requestDisconnect(peer8));
     QVERIFY(DrainManualNodeTurns(env));
     QCOMPARE(drained.count(), shutdown ? 1 : 0);
     QCOMPARE(effects, 1);
-    QCOMPARE(terminal.count(), 0); // Closed views stay quiet; actual result remains.
+    QCOMPARE(terminal.count(), 0); // Closed views stay quiet.
 }
 
 void NodeModelTests::requestShutdownEmitsOnlyOnce()

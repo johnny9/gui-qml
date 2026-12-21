@@ -24,7 +24,6 @@ public:
 Q_DECLARE_METATYPE(SignerDiscoveryError)
 class SignerDiscoveryModel final : public QAbstractListModel {
     Q_OBJECT
-    Q_PROPERTY(ReaderPhase phase READ phase NOTIFY changed)
     Q_PROPERTY(bool fresh READ fresh NOTIFY changed)
     Q_PROPERTY(bool pending READ pending NOTIFY changed)
     Q_PROPERTY(bool canRefresh READ canRefresh NOTIFY changed)
@@ -59,8 +58,6 @@ public:
         Ready,           //!< exactly one usable device
     };
     Q_ENUM(Status)
-    enum ReaderPhase { Idle, Scheduled, Reading, ReadingWithPendingWork, Applying, Current, Failed, Stopping, Stopped };
-    Q_ENUM(ReaderPhase)
     enum Role { SignerIdRole = Qt::UserRole + 1, NameRole, FingerprintRole, AvailableRole };
     Q_ENUM(Role)
     struct Services {
@@ -80,7 +77,6 @@ public:
     int rowCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
-    ReaderPhase phase() const { return m_phase; }
     bool fresh() const { return m_fresh; }
     bool pending() const { return m_pending || m_saving; }
     bool invocationActive() const { return m_invocation; }
@@ -128,8 +124,8 @@ private:
     void onSaved(signerdiscovery::Result result);
     void onSaveFailed();
     void onDiscoveryTimeout(quint64 run_id);
-    void onDiscovered(quint64 run_id, std::optional<signerdiscovery::Result> result);
-    void onDiscoveryFailed(quint64 run_id, std::exception_ptr error);
+    void onDiscovered(quint64 run_id, bool resolves_unknown, std::optional<signerdiscovery::Result> result);
+    void onDiscoveryFailed(quint64 run_id, bool resolves_unknown, std::exception_ptr error);
     void reject(QString command, SignerDiscoveryError error);
     void applyConfiguration(const signerdiscovery::Configuration& config);
     void finishDrain();
@@ -137,7 +133,6 @@ private:
     Services m_services;
     std::shared_ptr<execution::WorkerQueue> m_configuration_queue;
     std::shared_ptr<execution::WorkerQueue> m_discovery_queue;
-    std::shared_ptr<QObject> m_bridge;
     struct Drain { std::function<void()> notify; ~Drain(); };
     std::shared_ptr<Drain> m_drain;
     std::unique_ptr<execution::AsyncTask> m_config_task;
@@ -145,11 +140,10 @@ private:
     std::unique_ptr<execution::AsyncTask> m_discover_task;
     std::shared_ptr<std::atomic_bool> m_active_timeout;
     std::vector<signerdiscovery::Device> m_devices;
-    ReaderPhase m_phase{Idle};
-    quint64 m_discover_run{0}, m_edit_revision{0}, m_save_edit_revision{0}, m_gate_revision{0}, m_unknown_run{0};
+    quint64 m_discover_run{0}, m_gate_revision{0};
     QString m_edited, m_effective, m_config_id, m_source, m_suggested{QStringLiteral("external_signer")};
     SignerDiscoveryError m_error, m_edit_error;
-    bool m_fresh{false}, m_pending{false}, m_invocation{false}, m_timed_out{false}, m_editable{true}, m_saving{false}, m_closed{false}, m_drained{false}, m_edited_by_user{false};
+    bool m_fresh{false}, m_pending{false}, m_invocation{false}, m_timed_out{false}, m_editable{true}, m_saving{false}, m_closed{false}, m_drained{false}, m_edited_by_user{false}, m_edited_during_save{false};
     bool m_save_unknown{false};
     bool m_read_fresh{false};
     bool m_last_save_persisted{false};

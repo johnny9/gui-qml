@@ -218,12 +218,9 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
         [this] { updateNetworkActionPending(); },
         reliable_post);
     m_notifications->post = post;
-    m_peer_actions = new PeerCommandModel(node, post, [this] {
+    m_peer_actions = new PeerCommandModel(node, m_watchers->core, post, [this] {
         return networkBackendAvailable();
-    }, this, [queue = m_watchers->core](std::function<void()> work) -> execution::SubmitResult {
-        const bool accepted = queue->post(std::move(work));
-        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
-    });
+    }, this);
     connect(this, &NodeModel::networkBackendAvailabilityChanged, m_peer_actions, [this] {
         if (m_closed || m_workers_stopping || m_shutdown_requested) m_peer_actions->close();
         else m_peer_actions->readinessChanged();

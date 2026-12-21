@@ -36,9 +36,6 @@
 #include <qml/models/psbtoperation.h>
 #include <qml/models/paymentrequestdeletecontroller.h>
 #include <qml/models/paymentrequestviewcontroller.h>
-#include <qml/models/peercommandcontroller.h>
-#include <qml/models/peercommandoperation.h>
-#include <qml/models/peeractionsinterface.h>
 #include <qml/models/securityoperation.h>
 #include <qml/models/senddraftcontroller.h>
 #include <qml/models/feebumpcontroller.h>
@@ -171,47 +168,8 @@ public:
 
 class MockNodeModel;
 class MockPeerDetailsModel;
-struct MockPeerOperationState;
-class MockPeerCommandOperation : public PeerCommandOperation {
-    Q_OBJECT
-public:
-    MockPeerCommandOperation(MockNodeModel* node, std::shared_ptr<MockPeerOperationState> original);
-    QString operationId() const override;
-    QString connectionId() const override;
-    QString nodeIdText() const override;
-    QString address() const override;
-    int banDuration() const override;
-    bool confirmationRequired() const override;
-    bool pending() const override;
-    bool queryPending() const override;
-    bool resultPresent() const override;
-    bool outcomeKnown() const override;
-    QString errorText() const override;
-    QString queryError() const override;
-    PeerCommandResult result() const override;
-    bool confirm() override;
-    bool cancel() override;
-    bool recheck() override;
-    void refresh() override;
-    void close() override;
-private:
-    bool cancelOriginal();
-    QPointer<MockNodeModel> m_node;
-    std::shared_ptr<MockPeerOperationState> m_original;
-    bool m_stopped{false};
-};
 
-struct MockPeerOperationState {
-    QString id, connection, node_id, raw_address, address;
-    int duration{0};
-    quint64 request_id{0};
-    QPointer<MockPeerDetailsModel> target;
-    PeerCommandResult result;
-    bool confirmed{false}, pending{false}, query_pending{false};
-    std::function<void()> notify;
-};
-
-class MockPeerDetailsModel : public PeerActionsInterface
+class MockPeerDetailsModel : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(qint64 nodeId MEMBER m_node_id NOTIFY dataChanged)
@@ -251,15 +209,13 @@ class MockPeerDetailsModel : public PeerActionsInterface
     Q_PROPERTY(QString timeOffset MEMBER m_time_offset NOTIFY dataChanged)
 
 public:
-    explicit MockPeerDetailsModel(QObject* parent = nullptr) : PeerActionsInterface(parent) {}
+    explicit MockPeerDetailsModel(QObject* parent = nullptr) : QObject(parent) {}
     QString nodeIdText() const { return QString::number(m_node_id); }
     QString connectionId() const { return m_connection_id; }
     bool connected() const { return m_connected; }
-    bool canDisconnect() const override;
-    bool canBan() const override { return canDisconnect() && !m_raw_address.isEmpty(); }
+    bool canDisconnect() const;
+    bool canBan() const { return canDisconnect() && !m_raw_address.isEmpty(); }
     void setCommands(MockNodeModel* node);
-    Q_INVOKABLE MockPeerCommandOperation* prepareDisconnect() override;
-    Q_INVOKABLE MockPeerCommandOperation* prepareBan(PeerCommandOperation::BanDuration duration) override;
     Q_INVOKABLE void resetConnectionForTest() { m_connected = true; Q_EMIT dataChanged(); }
     qint64 m_node_id{7};
     QString m_raw_address{QStringLiteral("127.0.0.1")};
@@ -5040,9 +4996,77 @@ private:
     QStringList m_rows;
 };
 
+class MockPeerCommandModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool pending READ pending NOTIFY changed)
+    Q_PROPERTY(bool canStart READ canStart NOTIFY changed)
+    Q_PROPERTY(Prompt prompt READ prompt NOTIFY changed)
+    Q_PROPERTY(QObject* promptOwner READ promptOwner NOTIFY changed)
+    Q_PROPERTY(QString targetAddress READ targetAddress NOTIFY changed)
+    Q_PROPERTY(QString banDurationText READ banDurationText NOTIFY changed)
+    Q_PROPERTY(QString errorText READ errorText NOTIFY changed)
+    Q_PROPERTY(bool errorShown READ errorShown NOTIFY changed)
+    Q_PROPERTY(QObject* errorOwner READ errorOwner NOTIFY changed)
+    Q_PROPERTY(Outcome lastOutcome READ lastOutcome NOTIFY changed)
+
+public:
+    enum class BanDuration { Hour = 3600, Day = 86400, Week = 604800, Year = 31536000 };
+    Q_ENUM(BanDuration)
+    enum class Prompt { None, Disconnect, Ban };
+    Q_ENUM(Prompt)
+    enum class Outcome { Succeeded, Rejected, PartiallyApplied, Cancelled };
+    Q_ENUM(Outcome)
+
+    explicit MockPeerCommandModel(MockNodeModel* node, QObject* parent = nullptr)
+        : QObject(parent), m_node(node) {}
+
+    bool pending() const { return m_pending; }
+    bool canStart() const;
+    Prompt prompt() const { return m_prompt; }
+    QObject* promptOwner() const { return m_prompt_owner; }
+    QString targetAddress() const { return m_target_address; }
+    QString banDurationText() const {
+        if (m_duration >= int(BanDuration::Year)) return QStringLiteral("1 year");
+        if (m_duration >= int(BanDuration::Week)) return QStringLiteral("1 week");
+        if (m_duration >= int(BanDuration::Day)) return QStringLiteral("1 day");
+        return QStringLiteral("1 hour");
+    }
+    QString errorText() const { return m_error; }
+    bool errorShown() const { return m_error_shown; }
+    QObject* errorOwner() const { return m_error_owner; }
+    Outcome lastOutcome() const { return m_last_outcome; }
+
+    Q_INVOKABLE bool requestDisconnect(QObject* peer_obj, QObject* owner = nullptr);
+    Q_INVOKABLE bool requestBan(QObject* peer_obj, int duration, QObject* owner = nullptr);
+    Q_INVOKABLE bool confirm(QObject* owner = nullptr);
+    Q_INVOKABLE bool cancel(QObject* owner = nullptr);
+    Q_INVOKABLE void dismissError(QObject* owner = nullptr);
+    void complete(Outcome outcome, const QString& error);
+    void reset();
+    void close();
+
+Q_SIGNALS:
+    void changed();
+
+private:
+    MockNodeModel* m_node;
+    Prompt m_prompt{Prompt::None};
+    QPointer<QObject> m_prompt_owner;
+    QPointer<MockPeerDetailsModel> m_target;
+    QString m_target_connection, m_target_raw_address, m_target_address;
+    qint64 m_target_node_id{-1};
+    int m_duration{0};
+    bool m_pending{false}, m_error_shown{false}, m_closed{false};
+    QPointer<QObject> m_active_owner, m_error_owner;
+    QString m_error;
+    Outcome m_last_outcome{Outcome::Cancelled};
+};
+
 class MockNodeModel : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(MockPeerCommandModel* peerCommands READ peerCommands CONSTANT)
     Q_PROPERTY(MockRuntimePrompt* runtimePrompt READ runtimePrompt NOTIFY runtimeDialogChanged)
     Q_PROPERTY(QVariantList runtimePrompts READ runtimePrompts NOTIFY runtimeDialogChanged)
     Q_PROPERTY(int lifecyclePhase MEMBER m_lifecycle_phase NOTIFY lifecyclePhaseChanged)
@@ -5082,8 +5106,6 @@ class MockNodeModel : public QObject
     Q_PROPERTY(bool banPeerResult MEMBER m_ban_peer_result NOTIFY peerActionStateChanged)
     Q_PROPERTY(QVariantList informationRows READ nodeInformationRows NOTIFY peerActionStateChanged)
     Q_PROPERTY(bool autoCompletePeerAction MEMBER m_auto_complete_peer_action)
-    Q_PROPERTY(bool autoCompletePeerQuery MEMBER m_auto_complete_peer_query)
-    Q_PROPERTY(int peerQueryCalls READ peerQueryCalls NOTIFY peerCommandStateChanged)
     Q_PROPERTY(int lastBanDuration MEMBER m_last_ban_duration NOTIFY peerActionCallsChanged)
     Q_PROPERTY(int disconnectPeerCalls READ disconnectPeerCalls NOTIFY peerActionCallsChanged)
     Q_PROPERTY(int banPeerCalls READ banPeerCalls NOTIFY peerActionCallsChanged)
@@ -5091,8 +5113,7 @@ class MockNodeModel : public QObject
     Q_PROPERTY(QString lastBannedAddress MEMBER m_last_banned_address NOTIFY peerActionCallsChanged)
 
 public:
-    enum class PeerActionOutcome { Succeeded, Rejected, PartiallyApplied, Uncertain };
-    Q_ENUM(PeerActionOutcome)
+    MockPeerCommandModel* peerCommands() const { return m_peer_commands; }
     QAbstractItemModel* startupDiagnostics() const { return m_startup_diagnostics; }
     bool hasStartupDiagnostics() const { return m_startup_diagnostics->rowCount() > 0; }
     UiServices* diagnosticServices() const { return MockUiServices(); }
@@ -5139,56 +5160,22 @@ public:
     bool m_mempool_information_available{true};
     bool m_disconnect_peer_result{true};
     bool m_ban_peer_result{true};
-    bool m_auto_complete_peer_action{true}, m_auto_complete_peer_query{true};
-    bool m_typed_peer_pending{false}, m_peer_commands_closed{false};
-    int m_peer_query_calls{0}, m_last_ban_duration{0};
-    QHash<QString, std::shared_ptr<MockPeerOperationState>> m_typed_peer_operations;
+    bool m_auto_complete_peer_action{true};
+    int m_last_ban_duration{0};
+    MockPeerCommandModel* m_peer_commands{new MockPeerCommandModel(this, this)};
     std::function<void()> m_refresh_peer_inventories;
-    int peerQueryCalls() const { return m_peer_query_calls; }
-    bool canStartPeerCommand() const { return !m_peer_commands_closed && m_network_action_ready && !m_typed_peer_pending; }
-    Q_INVOKABLE void closePeerCommandAdmission() { m_peer_commands_closed = true; Q_EMIT peerCommandStateChanged(); }
-    MockPeerCommandOperation* preparePeerCommand(MockPeerDetailsModel* details, int duration);
-    bool confirmPeerCommand(std::shared_ptr<MockPeerOperationState> original);
-    Q_INVOKABLE void completePeerOperation(const QString& id) {
-        const auto original = m_typed_peer_operations.value(id);
-        if (original && original->request_id) completePeerAction(original->request_id);
+    bool canStartPeerCommand() const { return m_peer_commands->canStart(); }
+    Q_INVOKABLE void closePeerCommandAdmission() { m_peer_commands->close(); Q_EMIT peerCommandStateChanged(); }
+    Q_INVOKABLE void completePeerAction() {
+        const bool ok = m_last_ban_duration > 0 ? m_ban_peer_result : m_disconnect_peer_result;
+        const QString err = ok ? QString{}
+            : (m_last_ban_duration > 0 ? QStringLiteral("The peer could not be banned.")
+                                       : QStringLiteral("The peer could not be disconnected. It may already be disconnected."));
+        m_peer_commands->complete(ok ? MockPeerCommandModel::Outcome::Succeeded : MockPeerCommandModel::Outcome::Rejected, err);
     }
-    Q_INVOKABLE void completePeerOperationWithOutcome(const QString& id, int outcome, const QString& error) {
-        const auto original = m_typed_peer_operations.value(id);
-        if (original && original->request_id) completePeerActionWithOutcome(original->request_id, outcome, error);
+    Q_INVOKABLE void completePeerActionWithOutcome(int outcome, const QString& error) {
+        m_peer_commands->complete(static_cast<MockPeerCommandModel::Outcome>(outcome), error);
     }
-    Q_INVOKABLE void completePeerQuery(const QString& id, bool connected, bool banned, const QString& error) {
-        const auto original = m_typed_peer_operations.value(id);
-        if (!original || !original->query_pending) return;
-        original->query_pending = false; original->pending = false;
-        original->result.queryError = error;
-        original->result.statusAvailable = error.isEmpty(); original->result.targetConnected = connected;
-        original->result.banStatusAvailable = error.isEmpty(); original->result.targetBanned = banned;
-        m_typed_peer_pending = false;
-        if (original->notify) original->notify();
-        Q_EMIT peerCommandStateChanged();
-    }
-    Q_INVOKABLE void repeatPeerOperationNotification(const QString& id) {
-        const auto original = m_typed_peer_operations.value(id);
-        if (!original || !original->request_id || !original->result.present) return;
-        Q_EMIT peerActionFinished(original->request_id, static_cast<int>(original->result.outcome), original->result.errorText);
-    }
-    bool reconcilePeerCommand(std::shared_ptr<MockPeerOperationState> original) {
-        if (original->pending || !original->result.present || original->result.outcomeKnown) return false;
-        if (!canStartPeerCommand()) {
-            original->result.queryError = QStringLiteral("The node is busy or closing. Peer status was not refreshed.");
-            if (original->notify) original->notify();
-            return false;
-        }
-        original->query_pending = original->pending = m_typed_peer_pending = true; ++m_peer_query_calls;
-        if (original->notify) original->notify();
-        Q_EMIT peerCommandStateChanged();
-        if (m_auto_complete_peer_query) QTimer::singleShot(0, this, [this, id = original->id] { completePeerQuery(id, true, false, {}); });
-        return true;
-    }
-    quint64 m_peer_ticket{0};
-    struct PeerOutcome { PeerActionOutcome outcome; QString error; };
-    QMap<quint64, PeerOutcome> m_peer_outcomes;
     int m_disconnect_peer_calls{0};
     int m_ban_peer_calls{0};
     bool hasWarnings() const { return !m_warning_list.isEmpty(); }
@@ -5285,10 +5272,9 @@ public:
         m_disconnect_peer_result = true;
         m_ban_peer_result = true;
         m_auto_complete_peer_action = true;
-        m_peer_outcomes.clear();
-        m_typed_peer_operations.clear(); m_typed_peer_pending = false; m_peer_commands_closed = false;
-        m_auto_complete_peer_query = true; m_peer_query_calls = 0; m_last_ban_duration = 0;
+        m_last_ban_duration = 0;
         m_network_action_ready = true;
+        m_peer_commands->reset();
         Q_EMIT peerCommandStateChanged();
         Q_EMIT networkActionReadyChanged();
         m_disconnect_peer_calls = 0;
@@ -5300,61 +5286,10 @@ public:
     Q_INVOKABLE bool disconnectPeer(int node_id)
     {
         m_last_disconnected_node_id = node_id;
+        m_last_ban_duration = 0;
         ++m_disconnect_peer_calls;
         Q_EMIT peerActionCallsChanged();
         return m_disconnect_peer_result;
-    }
-    Q_INVOKABLE quint64 requestDisconnectPeer(qint64 node_id)
-    {
-        const bool success = disconnectPeer(node_id);
-        return queuePeerOutcome(success, success ? QString{} : QStringLiteral("The peer could not be disconnected. It may already be disconnected."));
-    }
-    Q_INVOKABLE quint64 requestBanPeer(const QString& address, qint64 duration)
-    {
-        const bool success = banPeer(address, duration);
-        return queuePeerOutcome(success, success ? QString{} : QStringLiteral("The peer could not be banned."));
-    }
-    quint64 queuePeerOutcome(bool success, QString error)
-    {
-        const auto request_id = ++m_peer_ticket;
-        m_peer_outcomes.insert(request_id, {success ? PeerActionOutcome::Succeeded : PeerActionOutcome::Rejected, std::move(error)});
-        if (m_auto_complete_peer_action) QTimer::singleShot(0, this, [this, request_id] { completePeerAction(request_id); });
-        return request_id;
-    }
-    Q_INVOKABLE void completePeerAction(quint64 request_id)
-    {
-        const auto found = m_peer_outcomes.find(request_id);
-        if (found == m_peer_outcomes.end()) return;
-        auto result = std::move(found.value());
-        m_peer_outcomes.erase(found);
-        // Only a terminal receipt belonging to an admitted typed operation
-        // drives composition refresh. Arbitrary legacy signals have no owner.
-        std::shared_ptr<MockPeerOperationState> original;
-        for (const auto& candidate : std::as_const(m_typed_peer_operations)) {
-            if (candidate->request_id == request_id && !candidate->result.present) { original = candidate; break; }
-        }
-        if (original) {
-            auto& value = original->result;
-            value.operationId = original->id; value.connectionId = original->connection;
-            value.nodeIdText = original->node_id; value.address = original->address;
-            value.outcome = static_cast<PeerCommandOperation::Outcome>(result.outcome);
-            value.present = true; value.outcomeKnown = result.outcome != PeerActionOutcome::Uncertain;
-            value.errorText = result.error; value.mutationAttempted = true;
-            value.banApplied = original->duration > 0 && (result.outcome == PeerActionOutcome::Succeeded || result.outcome == PeerActionOutcome::PartiallyApplied);
-            value.disconnectConfirmed = result.outcome == PeerActionOutcome::Succeeded;
-            original->pending = false; m_typed_peer_pending = false;
-            if (!m_peer_commands_closed && m_refresh_peer_inventories && result.outcome != PeerActionOutcome::Rejected) m_refresh_peer_inventories();
-            if (original->notify) original->notify();
-            Q_EMIT peerCommandStateChanged();
-        }
-        Q_EMIT peerActionFinished(request_id, static_cast<int>(result.outcome), result.error);
-    }
-    Q_INVOKABLE void completePeerActionWithOutcome(quint64 request_id, int outcome, const QString& error)
-    {
-        const auto found = m_peer_outcomes.find(request_id);
-        if (found == m_peer_outcomes.end() || outcome < 0 || outcome > static_cast<int>(PeerActionOutcome::Uncertain)) return;
-        found->outcome = static_cast<PeerActionOutcome>(outcome); found->error = error;
-        completePeerAction(request_id);
     }
     Q_INVOKABLE bool banPeer(const QString& raw_address, qint64 ban_duration)
     {
@@ -5397,80 +5332,124 @@ Q_SIGNALS:
     void peerActionCallsChanged();
 };
 
-QString MockPeerCommandOperation::operationId() const { return m_original->id; }
-QString MockPeerCommandOperation::connectionId() const { return m_original->connection; }
-QString MockPeerCommandOperation::nodeIdText() const { return m_original->node_id; }
-QString MockPeerCommandOperation::address() const { return m_original->address; }
-int MockPeerCommandOperation::banDuration() const { return m_original->duration; }
-bool MockPeerCommandOperation::confirmationRequired() const { return !m_stopped && !m_original->confirmed; }
-bool MockPeerCommandOperation::pending() const { return m_original->pending; }
-bool MockPeerCommandOperation::queryPending() const { return m_original->query_pending; }
-bool MockPeerCommandOperation::resultPresent() const { return m_original->result.present; }
-bool MockPeerCommandOperation::outcomeKnown() const { return m_original->result.outcomeKnown; }
-QString MockPeerCommandOperation::errorText() const { return m_original->result.errorText; }
-QString MockPeerCommandOperation::queryError() const { return m_original->result.queryError; }
-PeerCommandResult MockPeerCommandOperation::result() const { return m_original->result; }
-void MockPeerCommandOperation::refresh() { if (!m_stopped && m_node && !m_node->m_peer_commands_closed) Q_EMIT changed(); }
-void MockPeerCommandOperation::close() { if (m_stopped) return; m_stopped = true; cancelOriginal(); }
-MockPeerCommandOperation::MockPeerCommandOperation(MockNodeModel* node, std::shared_ptr<MockPeerOperationState> original)
-    : PeerCommandOperation(nullptr), m_node(node), m_original(std::move(original))
+bool MockPeerCommandModel::canStart() const { return !m_closed && !m_pending && m_node && m_node->m_network_action_ready; }
+bool MockPeerCommandModel::requestDisconnect(QObject* peer_obj, QObject* owner)
 {
-    const QPointer<MockPeerCommandOperation> observer{this};
-    m_original->notify = [observer] { if (observer) observer->refresh(); };
-    QQmlEngine::setObjectOwnership(this, QQmlEngine::JavaScriptOwnership);
-}
-bool MockPeerCommandOperation::confirm()
-{
-    if (m_stopped || m_original->confirmed) return false;
-    return m_node && m_node->confirmPeerCommand(m_original);
-}
-bool MockPeerCommandOperation::cancelOriginal()
-{
-    if (m_original->confirmed) return false;
-    m_original->confirmed = true;
-    auto& result = m_original->result;
-    result.operationId = operationId(); result.connectionId = connectionId(); result.nodeIdText = nodeIdText(); result.address = address();
-    result.present = result.outcomeKnown = true; result.outcome = PeerCommandOperation::Outcome::Cancelled;
+    auto* peer = qobject_cast<MockPeerDetailsModel*>(peer_obj);
+    if (!peer || !peer->canDisconnect() || m_prompt != Prompt::None) return false;
+    m_prompt = Prompt::Disconnect;
+    m_prompt_owner = owner;
+    m_target = peer;
+    m_target_connection = peer->connectionId();
+    m_target_node_id = peer->m_node_id;
+    m_target_raw_address = peer->m_raw_address;
+    m_target_address = peer->m_address;
+    m_duration = 0;
+    m_error.clear();
+    m_error_shown = false;
+    m_error_owner.clear();
+    Q_EMIT changed();
     return true;
 }
-bool MockPeerCommandOperation::cancel()
+bool MockPeerCommandModel::requestBan(QObject* peer_obj, int duration, QObject* owner)
 {
-    if (m_stopped || !cancelOriginal()) return false;
-    refresh(); return true;
+    auto* peer = qobject_cast<MockPeerDetailsModel*>(peer_obj);
+    if (!peer || !peer->canBan() || m_prompt != Prompt::None) return false;
+    m_prompt = Prompt::Ban;
+    m_prompt_owner = owner;
+    m_target = peer;
+    m_target_connection = peer->connectionId();
+    m_target_node_id = peer->m_node_id;
+    m_target_raw_address = peer->m_raw_address;
+    m_target_address = peer->m_address;
+    m_duration = duration;
+    m_error.clear();
+    m_error_shown = false;
+    m_error_owner.clear();
+    Q_EMIT changed();
+    return true;
 }
-bool MockPeerCommandOperation::recheck() { return !m_stopped && m_node && m_node->reconcilePeerCommand(m_original); }
-MockPeerCommandOperation* MockNodeModel::preparePeerCommand(MockPeerDetailsModel* details, int duration)
+bool MockPeerCommandModel::confirm(QObject* owner)
 {
-    if (!details || !details->connected()) return nullptr;
-    auto original = std::make_shared<MockPeerOperationState>();
-    original->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    original->connection = details->connectionId(); original->node_id = details->nodeIdText();
-    original->address = details->m_address; original->raw_address = details->m_raw_address;
-    original->duration = duration; original->target = details;
-    m_typed_peer_operations.insert(original->id, original);
-    return new MockPeerCommandOperation(this, std::move(original));
-}
-bool MockNodeModel::confirmPeerCommand(std::shared_ptr<MockPeerOperationState> original)
-{
-    if (original->confirmed) return false;
-    original->confirmed = true;
-    if (!canStartPeerCommand() || !original->target || !original->target->connected()
-        || original->target->connectionId() != original->connection) {
-        auto& result = original->result;
-        result.operationId = original->id; result.connectionId = original->connection;
-        result.nodeIdText = original->node_id; result.address = original->address;
-        result.present = result.outcomeKnown = true; result.outcome = PeerCommandOperation::Outcome::Rejected;
-        result.errorText = QStringLiteral("The original peer command was not admitted. The node is busy, closing, or the connection has ended.");
-        if (original->notify) original->notify();
+    if (m_closed || m_prompt == Prompt::None) return false;
+    if (owner && m_prompt_owner && owner != m_prompt_owner) return false;
+    const auto kind = std::exchange(m_prompt, Prompt::None);
+    const auto command_owner = std::exchange(m_prompt_owner, {});
+    if (!canStart() || !m_target || !m_target->connected() || m_target->connectionId() != m_target_connection) {
+        m_active_owner = command_owner;
+        complete(Outcome::Rejected,
+                 QStringLiteral("The node is busy, closing, or the peer connection has ended."));
         return false;
     }
-    original->pending = m_typed_peer_pending = true;
-    // Reuse the fixture's existing single mutation/effect and outcome ledger.
-    original->request_id = original->duration > 0 ? requestBanPeer(original->raw_address, original->duration)
-        : requestDisconnectPeer(original->node_id.toLongLong());
-    if (original->notify) original->notify();
-    Q_EMIT peerCommandStateChanged();
+    m_pending = true;
+    m_active_owner = command_owner;
+    if (kind == Prompt::Ban) m_node->banPeer(m_target_raw_address, m_duration);
+    else m_node->disconnectPeer(static_cast<int>(m_target_node_id));
+    Q_EMIT changed();
+    Q_EMIT m_node->peerCommandStateChanged();
+    if (m_node->m_auto_complete_peer_action) {
+        QTimer::singleShot(0, m_node, [node = m_node] { node->completePeerAction(); });
+    }
     return true;
+}
+bool MockPeerCommandModel::cancel(QObject* owner)
+{
+    if (m_prompt == Prompt::None) return false;
+    if (owner && m_prompt_owner && owner != m_prompt_owner) return false;
+    m_prompt = Prompt::None;
+    m_prompt_owner.clear();
+    m_last_outcome = Outcome::Cancelled;
+    Q_EMIT changed();
+    return true;
+}
+void MockPeerCommandModel::dismissError(QObject* owner)
+{
+    if (!m_error_shown) return;
+    if (owner && m_error_owner && owner != m_error_owner) return;
+    m_error_shown = false;
+    m_error_owner.clear();
+    Q_EMIT changed();
+}
+void MockPeerCommandModel::complete(Outcome outcome, const QString& error)
+{
+    m_pending = false;
+    m_last_outcome = outcome;
+    m_error = error;
+    m_error_shown = !error.isEmpty();
+    m_error_owner = m_error_shown ? m_active_owner : QPointer<QObject>{};
+    if (!m_closed && m_node && m_node->m_refresh_peer_inventories && outcome != Outcome::Rejected && outcome != Outcome::Cancelled) {
+        m_node->m_refresh_peer_inventories();
+    }
+    if (!m_closed) {
+        Q_EMIT changed();
+        if (m_node) Q_EMIT m_node->peerCommandStateChanged();
+    }
+}
+void MockPeerCommandModel::reset()
+{
+    m_prompt = Prompt::None;
+    m_prompt_owner.clear();
+    m_target.clear();
+    m_target_connection.clear();
+    m_target_raw_address.clear();
+    m_target_address.clear();
+    m_target_node_id = -1;
+    m_duration = 0;
+    m_pending = false;
+    m_error_shown = false;
+    m_closed = false;
+    m_active_owner.clear();
+    m_error_owner.clear();
+    m_error.clear();
+    m_last_outcome = Outcome::Cancelled;
+    Q_EMIT changed();
+}
+void MockPeerCommandModel::close()
+{
+    m_closed = true;
+    m_prompt = Prompt::None;
+    m_prompt_owner.clear();
+    Q_EMIT changed();
 }
 bool MockPeerDetailsModel::canDisconnect() const { return connected() && m_commands && m_commands->canStartPeerCommand(); }
 void MockPeerDetailsModel::setCommands(MockNodeModel* node)
@@ -5479,8 +5458,6 @@ void MockPeerDetailsModel::setCommands(MockNodeModel* node)
     connect(node, &MockNodeModel::peerCommandStateChanged, this, &MockPeerDetailsModel::dataChanged);
     connect(node, &MockNodeModel::networkActionReadyChanged, this, &MockPeerDetailsModel::dataChanged);
 }
-MockPeerCommandOperation* MockPeerDetailsModel::prepareDisconnect() { return m_commands ? m_commands->preparePeerCommand(this, 0) : nullptr; }
-MockPeerCommandOperation* MockPeerDetailsModel::prepareBan(PeerCommandOperation::BanDuration duration) { return m_commands ? m_commands->preparePeerCommand(this, static_cast<int>(duration)) : nullptr; }
 
 class MockPeerTableModel : public QObject
 {
@@ -7943,12 +7920,8 @@ public Q_SLOTS:
             "PeerDetailsModel",
             "Test stub type"
         );
-        qmlRegisterUncreatableType<PeerCommandOperation>("org.bitcoincore.qt", 1, 0, "PeerCommandOperation", "Captured peer operation");
-        qmlRegisterUncreatableType<PeerActionsInterface>("org.bitcoincore.qt", 1, 0, "PeerActionsInterface", "A peer");
-        qmlRegisterType<PeerCommandController>("org.bitcoincore.qt", 1, 0, "PeerCommandController");
+        qmlRegisterUncreatableType<MockPeerCommandModel>("org.bitcoincore.qt", 1, 0, "PeerCommandModel", "Application peer commands");
         qmlRegisterType<MockPeerSelectionModel>("org.bitcoincore.qt", 1, 0, "PeerSelectionModel");
-        qRegisterMetaType<PeerCommandResult>();
-        qmlRegisterUncreatableMetaObject(PeerCommandResult::staticMetaObject, "org.bitcoincore.qt", 1, 0, "PeerCommandResult", "Retained peer result");
         qmlRegisterUncreatableType<MockNodeModel>("org.bitcoincore.qt", 1, 0, "NodeModel", "Provided by ApplicationModels");
         qmlRegisterType<BitcoinAmount>("org.bitcoincore.qt", 1, 0, "BitcoinAmount");
         RegisterReceiveTypes();

@@ -9,7 +9,6 @@
 class ArgsManager;
 namespace interfaces { class Node; }
 namespace signerdiscovery {
-enum class Phase { Idle, Scheduled, Reading, ReadingWithPendingWork, Applying, Current, Failed, Stopping, Stopped };
 // Values match SignerDiscoveryError::Code, which adds the GUI-only results.
 enum class Error { None, Unconfigured, InvalidPath, Unavailable, Backend, InvalidResponse, Rejected, Timeout, ConfigurationChanged, Closed, Persistence,
     //! The signer command listed a device that reported an error, for example

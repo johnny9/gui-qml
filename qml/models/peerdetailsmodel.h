@@ -5,16 +5,14 @@
 #ifndef BITCOIN_QML_MODELS_PEERDETAILSMODEL_H
 #define BITCOIN_QML_MODELS_PEERDETAILSMODEL_H
 
-#include <qml/models/peeractionsinterface.h>
 #include <qml/models/peerrecord.h>
-#include <qml/peercommandinterface.h>
 
 #include <QObject>
 #include <QPointer>
 
 class PeerListModel;
 
-class PeerDetailsModel : public PeerActionsInterface, public PeerDetailsObserver
+class PeerDetailsModel : public QObject, public PeerDetailsObserver
 {
     Q_OBJECT
     Q_PROPERTY(qint64 nodeId READ nodeId NOTIFY dataChanged)
@@ -61,10 +59,8 @@ public:
     bool connected() const;
     PeerConnection commandTarget() const { return m_connection; }
     PeerListModel* source() const;
-    bool canDisconnect() const override;
-    bool canBan() const override;
-    PeerCommandOperation* prepareDisconnect() override;
-    PeerCommandOperation* prepareBan(PeerCommandOperation::BanDuration duration) override;
+    bool canDisconnect() const;
+    bool canBan() const;
     QString rawAddress() const { return m_cache.rawAddress; }
     QString address() const { return m_cache.address; }
     QString addressLocal() const { return m_cache.addressLocal; }

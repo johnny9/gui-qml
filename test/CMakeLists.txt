@@ -339,10 +339,6 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/signerdiscovery.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/onboarding_storage.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/settingsvalues.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/peercommandoperation.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/peeractionsinterface.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/peercommandcontroller.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/peercommandcontroller.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/signerconfiguration.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/signerdiscoverymodel.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/walletcreation.h

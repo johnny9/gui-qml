@@ -90,8 +90,6 @@
 #include <qml/models/uipreferences.h>
 #include <qml/models/peerdetailsmodel.h>
 #include <qml/models/peercommandmodel.h>
-#include <qml/models/peercommandcontroller.h>
-#include <qml/models/peercommandoperation.h>
 #include <qml/models/peerselectionmodel.h>
 #include <qml/models/peerlistproxymodel.h>
 #include <qml/models/peerlistmodel.h>
@@ -469,12 +467,7 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterType<DescriptorHighlighter>("org.bitcoincore.qt", 1, 0, "DescriptorHighlighter");
     qmlRegisterUncreatableType<PeerDetailsModel>("org.bitcoincore.qt", 1, 0, "PeerDetailsModel", "");
     qmlRegisterUncreatableType<PeerCommandModel>("org.bitcoincore.qt", 1, 0, "PeerCommandModel", "Application peer commands");
-    qmlRegisterUncreatableType<PeerCommandOperation>("org.bitcoincore.qt", 1, 0, "PeerCommandOperation", "Created by a peer action");
-    qmlRegisterUncreatableType<PeerActionsInterface>("org.bitcoincore.qt", 1, 0, "PeerActionsInterface", "A peer");
-    qmlRegisterType<PeerCommandController>("org.bitcoincore.qt", 1, 0, "PeerCommandController");
     qmlRegisterType<PeerSelectionModel>("org.bitcoincore.qt", 1, 0, "PeerSelectionModel");
-    qRegisterMetaType<PeerCommandResult>();
-    qmlRegisterUncreatableMetaObject(PeerCommandResult::staticMetaObject, "org.bitcoincore.qt", 1, 0, "PeerCommandResult", "Value type");
     qmlRegisterUncreatableType<NodeModel>("org.bitcoincore.qt", 1, 0, "NodeModel", "Provided by ApplicationModels");
     qmlRegisterUncreatableType<DesktopRequestModel>("org.bitcoincore.qt", 1, 0, "DesktopRequestModel", "Owned by the application");
     qmlRegisterUncreatableType<RuntimePromptModel>("org.bitcoincore.qt",1,0,"RuntimePromptModel","Owned by the node prompt");
@@ -1577,8 +1570,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         QObject::connect(&node_model, &NodeModel::chainStateReady,
                          &ban_list_model, &BanListModel::backendInitialized);
         QObject::connect(node_model.peerCommands(), &PeerCommandModel::finished, &peer_model,
-                         [&](quint64, PeerCommandOperation::Outcome outcome, const QString&) {
-            if (outcome == PeerCommandOperation::Outcome::Rejected || outcome == PeerCommandOperation::Outcome::Cancelled) return;
+                         [&](PeerCommandModel::Outcome outcome, const QString&) {
+            if (outcome == PeerCommandModel::Outcome::Rejected || outcome == PeerCommandModel::Outcome::Cancelled) return;
             peer_model.refresh(); ban_list_model.refresh();
         });
 

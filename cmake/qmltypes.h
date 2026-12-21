@@ -35,7 +35,6 @@
 #include <qml/models/walletpasswordcontroller.h>
 #include <qml/models/walletbackupcontroller.h>
 #include <qml/models/feebumpcontroller.h>
-#include <qml/models/peercommandcontroller.h>
 #include <qml/models/senddraftinterface.h>
 #include <qml/models/sendoperation.h>
 #include <qml/models/transactionreviewcontroller.h>
@@ -56,7 +55,6 @@
 #include <qml/models/networkstatusmodel.h>
 #include <qml/models/networktraffictower.h>
 #include <qml/models/nodemodel.h>
-#include <qml/models/networkmodel.h>
 #include <qml/models/runtimepromptmodel.h>
 #include <qml/nodelifecycle.h>
 #include <qml/descriptorhighlighter.h>
@@ -67,7 +65,6 @@
 #include <qml/models/uipreferences.h>
 #include <qml/models/peerdetailsmodel.h>
 #include <qml/models/peercommandmodel.h>
-#include <qml/models/peercommandoperation.h>
 #include <qml/models/peerselectionmodel.h>
 #include <qml/models/peerlistmodel.h>
 #include <qml/models/peerlistproxymodel.h>
@@ -231,31 +228,6 @@ struct PeerCommandModelForeign {
     QML_FOREIGN(PeerCommandModel)
     QML_NAMED_ELEMENT(PeerCommandModel)
     QML_UNCREATABLE("Application peer commands")
-};
-struct PeerActionsInterfaceForeign {
-    Q_GADGET
-    QML_FOREIGN(PeerActionsInterface)
-    QML_NAMED_ELEMENT(PeerActionsInterface)
-    QML_UNCREATABLE("A peer")
-};
-
-struct PeerCommandControllerForeign {
-    Q_GADGET
-    QML_FOREIGN(PeerCommandController)
-    QML_NAMED_ELEMENT(PeerCommandController)
-};
-
-struct PeerCommandOperationForeign {
-    Q_GADGET
-    QML_FOREIGN(PeerCommandOperation)
-    QML_NAMED_ELEMENT(PeerCommandOperation)
-    QML_UNCREATABLE("Created by a peer action")
-};
-struct PeerCommandResultForeign {
-    Q_GADGET
-    QML_FOREIGN(PeerCommandResult)
-    QML_NAMED_ELEMENT(PeerCommandResult)
-    QML_UNCREATABLE("Value type")
 };
 struct PeerSelectionModelForeign {
     Q_GADGET

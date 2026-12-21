@@ -15,7 +15,7 @@ static_assert(int(signerdiscovery::Error::Persistence) == SignerDiscoveryError::
 }
 SignerDiscoveryModel::Drain::~Drain() { if (notify) notify(); }
 SignerDiscoveryModel::SignerDiscoveryModel(Services services, QObject* parent)
-    : QAbstractListModel(parent), m_services(std::move(services)), m_bridge(guithread::MakeGuiObject())
+    : QAbstractListModel(parent), m_services(std::move(services))
 {
     if (!m_services.executor) throw std::invalid_argument{"Signer discovery requires an executor"};
     auto& executor = *m_services.executor;
@@ -26,7 +26,7 @@ SignerDiscoveryModel::SignerDiscoveryModel(Services services, QObject* parent)
     m_configuration_queue = m_services.configuration_queue
         ? m_services.configuration_queue
         : std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
-    if (!m_services.discovery_post) m_services.discovery_post = [bridge = m_bridge](auto work) { QMetaObject::invokeMethod(bridge.get(), std::move(work), Qt::QueuedConnection); };
+    if (!m_services.discovery_post) m_services.discovery_post = guithread::QueuedPost();
     if (!m_services.configuration_post) m_services.configuration_post = m_services.discovery_post;
     m_services.discovery_post = guithread::ReliablePost(std::move(m_services.discovery_post));
     m_services.configuration_post = guithread::ReliablePost(std::move(m_services.configuration_post));
@@ -66,7 +66,8 @@ QHash<int, QByteArray> SignerDiscoveryModel::roleNames() const { return {{Signer
 void SignerDiscoveryModel::editPath(const QString& text)
 {
     if (m_closed) return;
-    ++m_edit_revision; m_edited_by_user = true;
+    m_edited_during_save = true;
+    m_edited_by_user = true;
     // A file chosen in a dialog arrives as a URL; the path is what runs.
     const QUrl url{text.trimmed()};
     const QString path{url.isLocalFile() ? url.toLocalFile() : text};
@@ -87,7 +88,8 @@ void SignerDiscoveryModel::reject(QString command, SignerDiscoveryError error)
 void SignerDiscoveryModel::discardChanges()
 {
     if (m_closed) return;
-    ++m_edit_revision; m_edited = m_effective; m_edited_by_user = false; m_edit_error = {};
+    m_edited_during_save = true;
+    m_edited = m_effective; m_edited_by_user = false; m_edit_error = {};
     const QPointer<SignerDiscoveryModel> guard{this};
     Q_EMIT editedChanged();
     if (guard && !m_closed) Q_EMIT changed();
@@ -115,7 +117,7 @@ bool SignerDiscoveryModel::apply()
         reject(QStringLiteral("apply"), {m_closed ? SignerDiscoveryError::Closed : m_edited.size() > 32768 ? SignerDiscoveryError::InvalidPath : SignerDiscoveryError::Unavailable, tr("The signer configuration cannot be applied now.")}); return false;
     }
     m_config_task->discard();
-    m_saving = true; m_fresh = false; m_save_edit_revision = m_edit_revision;
+    m_saving = true; m_fresh = false; m_edited_during_save = false;
     m_last_save_persisted = false;
     m_version_gate->store(++m_gate_revision);
     const QPointer<SignerDiscoveryModel> observer{this};
@@ -157,11 +159,11 @@ void SignerDiscoveryModel::onSaved(signerdiscovery::Result result)
     if (result.configuration_known) { applyConfiguration(result.configuration); if (!guard || m_closed) return; }
     m_edit_error = Error(result);
     if (result.error == signerdiscovery::Error::None) {
-        if (m_edit_revision == m_save_edit_revision) { m_edited = m_effective; m_edited_by_user = false; }
+        if (!m_edited_during_save) { m_edited = m_effective; m_edited_by_user = false; }
         Q_EMIT editedChanged(); if (!guard || m_closed) return;
         scheduleRefresh();
     } else {
-        if (result.persisted) { m_save_unknown = true; m_unknown_run = m_discover_run; m_read_fresh = false; }
+        if (result.persisted) { m_save_unknown = true; m_read_fresh = false; }
         m_fresh = m_read_fresh;
         Q_EMIT editedChanged();
     }
@@ -172,7 +174,6 @@ void SignerDiscoveryModel::onSaveFailed()
     if (m_closed) return;
     m_saving = false;
     m_save_unknown = true;
-    m_unknown_run = m_discover_run;
     m_read_fresh = false;
     const QPointer<SignerDiscoveryModel> guard{this};
     reject(QStringLiteral("apply"), {SignerDiscoveryError::OutcomeUnknown, tr("The signer setting may not have changed. Refresh before trying again.")});
@@ -213,11 +214,11 @@ void SignerDiscoveryModel::refresh()
 void SignerDiscoveryModel::scheduleRefresh()
 {
     const auto run_id = ++m_discover_run;
+    const bool resolves_unknown = m_save_unknown;
     m_timed_out = false;
     m_version_gate->store(++m_gate_revision);
     loadConfiguration();
     m_pending = true; m_fresh = false; m_read_fresh = false;
-    m_phase = m_invocation ? ReadingWithPendingWork : Reading;
     m_error = {};
     auto timeout_flag = std::make_shared<std::atomic_bool>(false);
     m_active_timeout = timeout_flag;
@@ -228,12 +229,11 @@ void SignerDiscoveryModel::scheduleRefresh()
             signerdiscovery::ValidateResult(result);
             return result;
         },
-        [this, run_id](std::optional<signerdiscovery::Result> result) { onDiscovered(run_id, std::move(result)); },
-        [this, run_id](std::exception_ptr error) { onDiscoveryFailed(run_id, error); });
+        [this, run_id, resolves_unknown](std::optional<signerdiscovery::Result> result) { onDiscovered(run_id, resolves_unknown, std::move(result)); },
+        [this, run_id, resolves_unknown](std::exception_ptr error) { onDiscoveryFailed(run_id, resolves_unknown, error); });
     if (!accepted) {
         m_pending = false;
         m_invocation = false;
-        m_phase = Failed;
         m_error = {SignerDiscoveryError::Rejected, signerdiscovery::Text("The signer program could not start. Try again.")};
         Q_EMIT changed();
         return;
@@ -251,13 +251,12 @@ void SignerDiscoveryModel::onDiscoveryTimeout(quint64 run_id)
     m_timed_out = true;
     if (m_active_timeout) m_active_timeout->store(true, std::memory_order_release);
     m_pending = false;
-    m_phase = Failed;
     m_fresh = false;
     m_read_fresh = false;
     m_error = {SignerDiscoveryError::Timeout, signerdiscovery::Text("The signer check timed out. The signer program is still running.")};
     Q_EMIT changed();
 }
-void SignerDiscoveryModel::onDiscoveryFailed(quint64 run_id, std::exception_ptr error)
+void SignerDiscoveryModel::onDiscoveryFailed(quint64 run_id, bool resolves_unknown, std::exception_ptr error)
 {
     if (m_closed || run_id != m_discover_run) return;
     signerdiscovery::Result failure;
@@ -269,9 +268,9 @@ void SignerDiscoveryModel::onDiscoveryFailed(quint64 run_id, std::exception_ptr 
     } catch (...) {
         failure = signerdiscovery::Failure(signerdiscovery::Error::Backend, signerdiscovery::Text("The signer check failed."));
     }
-    onDiscovered(run_id, std::move(failure));
+    onDiscovered(run_id, resolves_unknown, std::move(failure));
 }
-void SignerDiscoveryModel::onDiscovered(quint64 run_id, std::optional<signerdiscovery::Result> maybe_result)
+void SignerDiscoveryModel::onDiscovered(quint64 run_id, bool resolves_unknown, std::optional<signerdiscovery::Result> maybe_result)
 {
     if (m_closed || run_id != m_discover_run) return;
     m_invocation = false;
@@ -292,13 +291,12 @@ void SignerDiscoveryModel::onDiscovered(quint64 run_id, std::optional<signerdisc
     if (maybe_result && result.configuration_known && !result.configuration.id.isEmpty()) {
         applyConfiguration(result.configuration);
         if (!guard || m_closed) return;
-        if (run_id > m_unknown_run && m_save_unknown) {
+        if (resolves_unknown && m_save_unknown) {
             m_save_unknown = false; m_edit_error = {};
             Q_EMIT editedChanged(); if (!guard || m_closed) return;
         }
     }
     const bool success = result.error == signerdiscovery::Error::None;
-    m_phase = success ? Current : Failed;
     m_read_fresh = success;
     m_fresh = m_read_fresh && !m_saving && !m_save_unknown;
     m_error = Error(result);
@@ -315,7 +313,7 @@ void SignerDiscoveryModel::close()
 {
     if (std::exchange(m_closed, true)) return;
     m_version_gate->store(0);
-    m_phase = Stopping; m_pending = false; m_saving = false; m_fresh = false;
+    m_pending = false; m_saving = false; m_fresh = false;
     if (m_services.stop) m_services.stop();
     if (m_active_timeout) m_active_timeout->store(true, std::memory_order_release);
     if (m_discover_task) m_discover_task->close();
@@ -327,7 +325,7 @@ void SignerDiscoveryModel::close()
 void SignerDiscoveryModel::finishDrain()
 {
     if (!m_closed || m_drained) return;
-    m_drained = true; m_phase = Stopped; m_invocation = false;
+    m_drained = true; m_invocation = false;
     const QPointer<SignerDiscoveryModel> guard{this};
     Q_EMIT changed(); if (guard) Q_EMIT shutdownFinished();
 }
