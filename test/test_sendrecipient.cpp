@@ -77,10 +77,6 @@ private Q_SLOTS:
         if (producer == 1) recipient->amount()->editInput(recipient->amount()->inputText());
         if (producer == 2) recipient->applyImportedPayment({Address(), "public", "message", {}, CAmount{100000}, false});
         if (producer == 3) recipient->amount()->editInput("1.");
-        QVERIFY(!f.recipients->draftSnapshot()); QVERIFY(f.recipients->validationPending());
-        f.commands.drain(); // Domain consumption is independent of GUI publication.
-        QVERIFY(!f.recipients->draftSnapshot());
-        f.finish();
         QCOMPARE(f.recipients->maximumRecipient(), nullptr);
         QCOMPARE(recipient->amountMode(), SendRecipient::AmountMode::Fixed);
         QCOMPARE(recipient->amount()->satoshi(), CAmount{100000});
@@ -127,8 +123,9 @@ private Q_SLOTS:
         recipient->chooseMaximum(); f.finish(); bool observed{false};
         connect(recipient, &SendRecipient::amountModeChanged, f.recipients.get(), [&] {
             if (recipient->amountMode() != SendRecipient::AmountMode::Fixed) return;
-            observed = true; QVERIFY(f.recipients->validationPending());
-            QVERIFY(!f.recipients->draftSnapshot()); QVERIFY(!f.recipients->allValid());
+            observed = true;
+            const auto snap = f.recipients->draftSnapshot();
+            QVERIFY(snap); QCOMPARE(snap->maximum, quint64{0});
         });
         recipient->amount()->setSatoshi(100000); f.finish(); QVERIFY(observed);
         QVERIFY(!f.recipients->validationPending()); QVERIFY(f.recipients->allValid());
@@ -137,10 +134,8 @@ private Q_SLOTS:
     void heldMaximumPublicationCannotOverrideNewerFixedText()
     {
         Fixture f; auto* recipient = f.recipients->currentRecipient(); f.fill(recipient, 4, 100000); f.finish();
-        recipient->chooseMaximum(); f.commands.drain(); QVERIFY(!f.publications.empty());
+        recipient->chooseMaximum();
         recipient->amount()->editInput("0.00100000");
-        while (f.publishOne()) {} // Old mode publication cannot install itself.
-        QVERIFY(!f.recipients->draftSnapshot());
         f.finish(); QCOMPARE(recipient->amount()->inputText(), QStringLiteral("0.00100000"));
         QCOMPARE(recipient->amountMode(), SendRecipient::AmountMode::Fixed);
         QCOMPARE(f.recipients->maximumRecipient(), nullptr);
@@ -191,10 +186,10 @@ private Q_SLOTS:
         Fixture f; auto* first = f.recipients->currentRecipient(); f.fill(first, 4, 5000);
         f.recipients->add(); auto* second = f.recipients->currentRecipient(); f.fill(second, 5, 3000); f.finish();
         first->chooseMaximum(); f.finish();
-        second->chooseMaximum(); f.commands.drain(); // Hold the coupled GUI handover.
-        QVERIFY(!f.publications.empty()); QCOMPARE(first->amount()->satoshi(), CAmount{5000});
+        second->chooseMaximum();
+        QCOMPARE(first->amount()->satoshi(), CAmount{0}); QVERIFY(!first->amount()->isSet());
         QVERIFY(first->editPrivateNote("memo captured during handover"));
-        f.commands.drain(); f.finish();
+        f.finish();
         QCOMPARE(first->amount()->satoshi(), CAmount{0}); QVERIFY(!first->amount()->isSet());
         QCOMPARE(first->label(), QStringLiteral("memo captured during handover"));
         QCOMPARE(first->amountMode(), SendRecipient::AmountMode::Fixed);
@@ -223,7 +218,7 @@ private Q_SLOTS:
         const auto revision = f.recipients->version().toULongLong();
         recipient->applyImportedPayment({Address(), "Alice", "public message", "implicit note", CAmount{100000}, false});
         QCOMPARE(f.recipients->version().toULongLong(), revision + 1);
-        QVERIFY(!f.recipients->draftSnapshot()); f.finish();
+        QVERIFY(f.recipients->draftSnapshot()); f.finish();
         QCOMPARE(recipient->label(), QStringLiteral("private")); QCOMPARE(recipient->paymentRequestLabel(), QStringLiteral("Alice"));
         QCOMPARE(recipient->message(), QStringLiteral("public message")); QVERIFY(recipient->hasPaymentRequest());
         QCOMPARE(recipient->amountMode(), SendRecipient::AmountMode::Fixed);
@@ -292,7 +287,7 @@ private Q_SLOTS:
         f.recipients->removeRecipient(first_id); f.finish(); QCOMPARE(f.recipients->count(), 24); QVERIFY(f.recipients->canAddRecipient());
         QVERIFY(f.recipients->data(f.recipients->index(0), SendRecipientsListModel::RecipientIdRole).toString() != first_id);
     }
-    void recipientChurnHasABoundedAdmissionWindow()
+    void recipientChurnCompletesSynchronouslyWithoutBacklog()
     {
         Fixture f; QSignalSpy rejected{f.recipients.get(), &SendRecipientsListModel::commandRejected};
         for (size_t turn{0}; turn < senddraft::Limits::pending_recipients; ++turn) {
@@ -301,28 +296,18 @@ private Q_SLOTS:
                 f.recipients->removeAt(1); QCOMPARE(f.recipients->count(), 1);
             } else f.recipients->clear();
         }
-        QVERIFY(!f.recipients->canAddRecipient());
-        auto* original = f.recipients->currentRecipient();
-        QVERIFY(original->editPrivateNote("retain across submitted refusal"));
-        QSignalSpy inserted{f.recipients.get(), &QAbstractItemModel::rowsInserted};
-        QSignalSpy reset{f.recipients.get(), &QAbstractItemModel::modelReset};
-        f.recipients->add(); f.recipients->clear();
-        QCOMPARE(rejected.size(), 2); QCOMPARE(inserted.size(), 0); QCOMPARE(reset.size(), 0);
-        QCOMPARE(f.recipients->currentRecipient(), original);
-        QCOMPARE(original->label(), QStringLiteral("retain across submitted refusal"));
-        QVERIFY(!f.recipients->limitError().isEmpty());
-        f.finish(); QVERIFY(f.recipients->canAddRecipient());
-        f.recipients->add(); f.finish(); QCOMPARE(f.recipients->count(), 2);
+        QVERIFY(f.recipients->canAddRecipient());
+        QCOMPARE(rejected.size(), 0);
+        f.recipients->add(); QCOMPARE(f.recipients->count(), 2);
         QVERIFY(f.recipients->limitError().isEmpty());
     }
-    void modeBackpressureCannotLoseAnExplicitFixedEdit()
+    void repeatedModeSelectionPreservesSubsequentFixedEdit()
     {
         Fixture f; auto* recipient = f.recipients->currentRecipient(); f.fill(recipient, 4, 100000); f.finish();
-        QSignalSpy rejected{f.recipients.get(), &SendRecipientsListModel::commandRejected};
         for (size_t i{0}; i <= senddraft::Limits::pending_modes; ++i) recipient->chooseMaximum();
-        QCOMPARE(rejected.size(), 1);
-        recipient->amount()->setSatoshi(100000); // Fixed intent remains replaceable input, not a full mode mailbox.
-        f.finish(); QCOMPARE(recipient->amountMode(), SendRecipient::AmountMode::Fixed); QCOMPARE(f.recipients->maximumRecipient(), nullptr);
+        QCOMPARE(recipient->amountMode(), SendRecipient::AmountMode::Maximum);
+        recipient->amount()->setSatoshi(100000);
+        QCOMPARE(recipient->amountMode(), SendRecipient::AmountMode::Fixed); QCOMPARE(f.recipients->maximumRecipient(), nullptr);
         QCOMPARE(recipient->amount()->satoshi(), CAmount{100000}); QVERIFY(f.recipients->allValid());
     }
     void privateNoteBudgetRejectsTheWholeInputAndRecovers()
@@ -367,98 +352,31 @@ private Q_SLOTS:
             QCOMPARE(recipient->amountMode(), SendRecipient::AmountMode::Maximum); QCOMPARE(recipient->amount()->satoshi(), CAmount{100000});
         }
     }
-    void validationAdmissionKeepsOriginalEditorIntent_data()
+    void validationReentrantSignalHandlesCloseDeleteOrNewerInput_data()
     {
         QTest::addColumn<int>("outcome");
         QTest::newRow("quiet") << 0; QTest::newRow("delete") << 1; QTest::newRow("newer-input") << 2;
     }
-    void validationAdmissionKeepsOriginalEditorIntent()
+    void validationReentrantSignalHandlesCloseDeleteOrNewerInput()
     {
         QFETCH(int, outcome);
-        std::function<void()> interrupt;
-        ManualExecutor env{[&](execution::Queue queue_kind) {
-            if (queue_kind == execution::Queue::Utility && interrupt) std::exchange(interrupt, {})();
-        }};
-        auto opening = MakeWalletSession(env.executor(), [] {});
         auto recipient = std::make_unique<SendRecipient>(nullptr);
-        bool stopped{false};
-        const auto cleanup = qScopeGuard([&] {
-            interrupt = {};
-            recipient.reset();
-            opening->stop(false, [&] { stopped = true; });
-            QVERIFY(DrainManualNodeTurns(env));
-            QVERIFY(stopped);
-        });
-        recipient->setOpening(opening, env.post());
-        QVERIFY(DrainManualNodeTurns(env));
         recipient->setAddress(Address());
-        QVERIFY(DrainManualNodeTurns(env));
-        QSignalSpy draft{recipient.get(), &SendRecipient::draftChanged};
-        interrupt = [&] {
+        bool triggered{false};
+        connect(recipient.get(), &SendRecipient::amountErrorChanged, this, [&] {
+            if (triggered) return;
+            triggered = true;
             if (outcome == 0) recipient->close();
             else if (outcome == 1) recipient.reset();
             else recipient->amount()->setSatoshi(9000);
-        };
+        });
         recipient->amount()->setSatoshi(7000);
-        QVERIFY(!interrupt);
-        // No original admission continuation may emit after quiet/deletion or
-        // duplicate the distinct newer input's draft notification.
-        QCOMPARE(draft.count(), outcome == 2 ? 1 : 0);
-        QVERIFY(DrainManualNodeTurns(env));
+        QVERIFY(triggered);
         if (outcome == 2) {
             QVERIFY(recipient->isValid()); QVERIFY(recipient->validationSnapshot());
             QCOMPARE(recipient->validationSnapshot()->amount, CAmount{9000});
-        } else if (outcome == 0) { QVERIFY(recipient); QVERIFY(!recipient->validationPending()); }
+        } else if (outcome == 0) { QVERIFY(recipient); QVERIFY(!recipient->isValid()); }
         else QVERIFY(!recipient);
-    }
-    void cleanupAdmissionKeepsOriginalValidationOwner_data()
-    {
-        QTest::addColumn<int>("outcome");
-        QTest::newRow("quiet") << 0;
-        QTest::newRow("delete") << 1;
-        QTest::newRow("same-opening-rebind") << 2;
-    }
-    void cleanupAdmissionKeepsOriginalValidationOwner()
-    {
-        QFETCH(int, outcome);
-        ManualExecutor env;
-        auto opening = MakeWalletSession(env.executor(), [] {});
-        auto recipient = std::make_unique<SendRecipient>(nullptr);
-        size_t original_posts{0}, replacement_posts{0};
-        bool stopped{false};
-        const auto cleanup = qScopeGuard([&] {
-            recipient.reset();
-            opening->stop(false, [&] { stopped = true; });
-            QVERIFY(DrainManualNodeTurns(env));
-            QVERIFY(stopped);
-        });
-        const auto identity = recipient->identity();
-        recipient->setOpening(opening, [&](auto work) {
-            ++original_posts;
-            env.post()(std::move(work));
-        });
-        QVERIFY(env.hasWork(execution::Queue::Utility));
-        if (outcome == 0) recipient->close();
-        else if (outcome == 1) recipient.reset();
-        else {
-            recipient->setOpening(opening, [&](auto work) {
-                ++replacement_posts;
-                env.post()(std::move(work));
-            });
-            recipient->setAddress(Address());
-            recipient->amount()->setSatoshi(7'000);
-        }
-        QVERIFY(DrainManualNodeTurns(env));
-        if (outcome == 2) {
-            QVERIFY(recipient->isValid()); QVERIFY(recipient->validationSnapshot());
-            QCOMPARE(recipient->validationSnapshot()->recipient_id, identity);
-            QCOMPARE(recipient->validationSnapshot()->amount, CAmount{7'000});
-            QVERIFY(original_posts > 0);
-            QCOMPARE(replacement_posts, size_t{0});
-        } else {
-            QCOMPARE(original_posts, size_t{0});
-            if (recipient) QVERIFY(!recipient->validationPending());
-        }
     }
     void quietCloseDuringQtMutation_data() {
         QTest::addColumn<int>("mutation"); QTest::addColumn<bool>("about");
@@ -516,44 +434,25 @@ private Q_SLOTS:
         QVERIFY(intents.empty()); QVERIFY(drafts.empty()); QVERIFY(validity.empty());
         QVERIFY(!first->validationPending()); QVERIFY(!first->isValid());
         QCOMPARE(f.commands.queuedCount(), pending);
-        f.stop(); f.commands.drain();
-        QCOMPARE(destroyed, 0); QVERIFY(!*f.drained);
-        QVERIFY(f.publishOne()); QCOMPARE(destroyed, 32); QVERIFY(first);
-        f.recipients.reset(); // Remaining GUI handoffs have an independent owner.
-        f.finish();
+        f.recipients.reset();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QCOMPARE(destroyed, count); QVERIFY(!first);
+        f.stop(); f.finish();
         QVERIFY(*f.drained); QVERIFY(f.commands.quiescent());
     }
-    void validationAndAggregateDoNotBecomeReadyBeforeTheirGuiPublication() {
+    void validationAndAggregatePublishSynchronously() {
         Fixture f; auto* recipient = f.recipients->currentRecipient(); f.fill(recipient, 4, 1000);
-        QVERIFY(recipient->validationPending()); QVERIFY(!recipient->isValid()); QVERIFY(f.recipients->validationPending());
-        f.commands.drain(); QVERIFY(!recipient->isValid()); QVERIFY(!f.recipients->allValid());
-        while (f.publishOne()) {}
-        QVERIFY(recipient->isValid()); // The row result is now acknowledged.
-        QVERIFY(f.recipients->validationPending()); QVERIFY(!f.recipients->draftSnapshot());
-        f.finish(); QVERIFY(f.recipients->allValid());
+        QVERIFY(!recipient->validationPending()); QVERIFY(recipient->isValid());
+        QVERIFY(!f.recipients->validationPending()); QVERIFY(f.recipients->allValid());
         const auto snapshot = f.recipients->draftSnapshot(); QVERIFY(snapshot);
         QCOMPARE(snapshot->total, CAmount{1000}); QCOMPARE(snapshot->recipients.size(), size_t{1});
         QCOMPARE(snapshot->recipients[0].destination, DecodeDestination(Address().toStdString()));
-    }
-    void interimAggregateRetainsPendingRowsUntilTheirOriginalValidationPublishes() {
-        Fixture f; auto* recipient = f.recipients->currentRecipient(); f.fill(recipient, 4, 1000);
-        f.commands.drain(); QVERIFY(f.publications.size() >= 2);
-        auto row_publication = std::move(f.publications.front()); f.publications.pop_front();
-        while (f.publishOne()) {}
-        QVERIFY(recipient->validationPending());
-        QVERIFY(f.recipients->validationPending()); QVERIFY(!f.recipients->draftSnapshot());
-        row_publication(); f.finish();
-        QVERIFY(!f.recipients->validationPending()); QVERIFY(f.recipients->allValid());
-        QCOMPARE(f.recipients->draftSnapshot()->pending_count, 0);
+        QVERIFY(f.commands.quiescent());
     }
     void staleDraftCannotAcquireAnEarlierValidDestination() {
         Fixture f; auto* recipient = f.recipients->currentRecipient(); f.fill(recipient, 4, 1000);
-        f.commands.drain();
         recipient->setAddress("malformed");
-        while (f.publishOne()) {}
-        QVERIFY(!recipient->isValid()); QVERIFY(!f.recipients->allValid());
-        f.finish(); QVERIFY(!recipient->addressError().isEmpty()); QVERIFY(!f.recipients->allValid());
+        QVERIFY(!recipient->isValid()); QVERIFY(!recipient->addressError().isEmpty()); QVERIFY(!f.recipients->allValid());
     }
     void dustAndAmountDecisionsAreOwnedByDomain_data() {
         QTest::addColumn<qint64>("amount"); QTest::addColumn<QString>("error");
@@ -563,31 +462,29 @@ private Q_SLOTS:
     }
     void dustAndAmountDecisionsAreOwnedByDomain() {
         QFETCH(qint64, amount); QFETCH(QString, error);
-        Fixture f; auto* recipient = f.recipients->currentRecipient(); f.fill(recipient, 4, amount); f.finish();
+        Fixture f; auto* recipient = f.recipients->currentRecipient(); f.fill(recipient, 4, amount);
         QVERIFY(!recipient->isValid()); QVERIFY2(recipient->amountError().contains(error), qPrintable(recipient->amountError()));
         QVERIFY(!f.recipients->allValid());
     }
     void duplicateDestinationsAndTotalsUseTheImmutableDomainDraft() {
         Fixture f; f.fill(f.recipients->currentRecipient(), 4, 1000);
-        f.recipients->add(); f.fill(f.recipients->currentRecipient(), 4, 2000); f.finish();
+        f.recipients->add(); f.fill(f.recipients->currentRecipient(), 4, 2000);
         QCOMPARE(f.recipients->totalAmountSatoshi(), qint64{3000}); QVERIFY(!f.recipients->allValid());
         QCOMPARE(f.recipients->validationError(), QStringLiteral("Recipient addresses must be unique."));
         const auto old = f.recipients->draftSnapshot(); QVERIFY(old);
-        f.recipients->currentRecipient()->setAddress(Address(5)); f.finish();
+        f.recipients->currentRecipient()->setAddress(Address(5));
         QVERIFY(f.recipients->allValid()); QCOMPARE(old->recipients[1].address, Address(4));
         QCOMPARE(f.recipients->draftSnapshot()->recipients[1].address, Address(5));
     }
-    void changedEditorFieldsCannotReuseTheLastValidatedDraft() {
-        Fixture f; auto* recipient=f.recipients->currentRecipient();f.fill(recipient,4,1000);f.finish();
-        const auto original=f.recipients->draftSnapshot();QVERIFY(original);QVERIFY(original->all_valid);
-        recipient->setLabel("new label");recipient->setMessage("new message");f.fill(recipient,5,2000);
-        QVERIFY(recipient->validationPending());QVERIFY(!recipient->isValid());QVERIFY(!f.recipients->draftSnapshot());
-        f.commands.drain();QVERIFY(recipient->validationPending());QVERIFY(!f.recipients->draftSnapshot());
-        f.finish();const auto current=f.recipients->draftSnapshot();QVERIFY(current);QVERIFY(current->all_valid);
-        QCOMPARE(current->recipients[0].address,Address(5));QCOMPARE(current->recipients[0].amount,CAmount{2000});
-        QCOMPARE(current->recipients[0].label,QStringLiteral("new label"));QCOMPARE(current->recipients[0].message,QStringLiteral("new message"));
-        QCOMPARE(original->recipients[0].address,Address(4));QCOMPARE(original->recipients[0].amount,CAmount{1000});
-        QVERIFY(original->recipients[0].label.isEmpty());QVERIFY(original->recipients[0].message.isEmpty());
+    void changedEditorFieldsProduceNewImmutableDraft() {
+        Fixture f; auto* recipient = f.recipients->currentRecipient(); f.fill(recipient, 4, 1000);
+        const auto original = f.recipients->draftSnapshot(); QVERIFY(original); QVERIFY(original->all_valid);
+        recipient->setLabel("new label"); recipient->setMessage("new message"); f.fill(recipient, 5, 2000);
+        const auto current = f.recipients->draftSnapshot(); QVERIFY(current); QVERIFY(current->all_valid);
+        QCOMPARE(current->recipients[0].address, Address(5)); QCOMPARE(current->recipients[0].amount, CAmount{2000});
+        QCOMPARE(current->recipients[0].label, QStringLiteral("new label")); QCOMPARE(current->recipients[0].message, QStringLiteral("new message"));
+        QCOMPARE(original->recipients[0].address, Address(4)); QCOMPARE(original->recipients[0].amount, CAmount{1000});
+        QVERIFY(original->recipients[0].label.isEmpty()); QVERIFY(original->recipients[0].message.isEmpty());
     }
     void aggregateRejectsMonetaryOverflowWithoutPublishingAZeroEstimate_data() {
         QTest::addColumn<qint64>("amount");
@@ -596,108 +493,54 @@ private Q_SLOTS:
     }
     void aggregateRejectsMonetaryOverflowWithoutPublishingAZeroEstimate() {
         QFETCH(qint64, amount); Fixture f; f.fill(f.recipients->currentRecipient(), 4, amount);
-        f.recipients->add(); f.fill(f.recipients->currentRecipient(), 5, amount); f.finish();
+        f.recipients->add(); f.fill(f.recipients->currentRecipient(), 5, amount);
         const auto snapshot = f.recipients->draftSnapshot(); QVERIFY(snapshot);
         QVERIFY(!snapshot->amount_total_valid); QVERIFY(!snapshot->all_valid);
         QVERIFY(snapshot->total != 0); QCOMPARE(snapshot->total_text, QStringLiteral("—"));
         QVERIFY(!snapshot->error.isEmpty());
     }
-    void manyRecipientsHaveNoCleanupSlotCapAndNativePresentationYields() {
+    void clearToFrontRemovesAllExtraRecipientsInSingleRange() {
         Fixture f{{128}}; f.fill(f.recipients->currentRecipient(), 4, 1000);
         for (int i = 1; i < 65; ++i) { f.recipients->add(); f.fill(f.recipients->currentRecipient(), static_cast<unsigned char>(4 + i), 1000); }
-        f.finish(); QVERIFY(f.recipients->allValid()); QCOMPARE(f.recipients->draftSnapshot()->recipients.size(), size_t{65});
+        QVERIFY(f.recipients->allValid()); QCOMPARE(f.recipients->draftSnapshot()->recipients.size(), size_t{65});
         QPersistentModelIndex front{f.recipients->index(0)};
         const auto original = front.data(SendRecipientsListModel::RecipientRole);
         f.recipients->clearToFront();
-        QCOMPARE(f.recipients->count(), 33); QVERIFY(f.recipients->validationPending());
-        f.finish(); QCOMPARE(f.recipients->count(), 1); QVERIFY(front.isValid());
+        QCOMPARE(f.recipients->count(), 1); QVERIFY(!f.recipients->validationPending());
+        QVERIFY(front.isValid());
         QCOMPARE(front.data(SendRecipientsListModel::RecipientRole), original);
         QVERIFY(f.recipients->allValid()); QCOMPARE(f.recipients->totalAmountSatoshi(), qint64{1000});
     }
-    void supersedingUnitIntentCannotBeReplacedByAnOlderQueuedChunk() {
+    void unitChangeSynchronizesAllRecipientsImmediately() {
         Fixture f{{128}};
         for (int i = 1; i < 65; ++i) f.recipients->add();
-        f.finish(); f.recipients->setCurrentIndex(0);
+        f.recipients->setCurrentIndex(0);
         f.recipients->currentRecipient()->amount()->setUnit(BitcoinAmount::Unit::SAT);
-        QCOMPARE(f.recipients->data(f.recipients->index(32), SendRecipientsListModel::AmountUnitLabelRole).toString(), QStringLiteral("BTC"));
+        QCOMPARE(f.recipients->data(f.recipients->index(32), SendRecipientsListModel::AmountUnitLabelRole).toString(), QStringLiteral("sats"));
         f.recipients->currentRecipient()->amount()->setUnit(BitcoinAmount::Unit::MilliBTC);
-        f.finish();
         const auto rows = f.recipients->recipients();
         for (const auto* recipient : rows) QCOMPARE(recipient->amount()->unit(), BitcoinAmount::Unit::MilliBTC);
     }
-    void removedRecipientHeldOutcomeCannotRejoinTheList() {
-        Fixture f; f.fill(f.recipients->currentRecipient(), 4, 1000); f.finish();
+    void removedRecipientCannotRejoinTheList() {
+        Fixture f; f.fill(f.recipients->currentRecipient(), 4, 1000);
         f.recipients->add(); auto* removed = f.recipients->currentRecipient(); f.fill(removed, 5, 2000);
         const auto recipient_id = removed->identity();
-        f.commands.drain(); f.recipients->removeAt(1); f.finish();
+        f.recipients->removeAt(1);
         QCOMPARE(f.recipients->count(), 1); QCOMPARE(f.recipients->totalAmountSatoshi(), qint64{1000});
         QVERIFY(f.recipients->allValid()); QCOMPARE(f.recipients->draftSnapshot()->positions.count(recipient_id), size_t{0});
     }
-    void rejectedDomainWorkNeverAdmitsTheLastValidDraft() {
-        Fixture f; auto* recipient = f.recipients->currentRecipient(); f.fill(recipient, 4, 1000); f.finish();
-        QVERIFY(f.recipients->allValid());
-        f.commands.reject_utility = true;
-        recipient->setAddress(Address(5)); f.finish();
-        QVERIFY(!recipient->isValid()); QVERIFY(!f.recipients->allValid()); QVERIFY(!recipient->addressError().isEmpty());
-        recipient->retryUpdates(); f.finish(); QVERIFY(recipient->isValid()); QVERIFY(f.recipients->allValid());
-    }
-    void lostGuiPublicationRetriesWithoutRepeatingFieldIntent() {
-        Fixture f; auto* recipient = f.recipients->currentRecipient(); f.fail_post = true;
-        f.fill(recipient, 4, 1000); f.commands.drain(); QVERIFY(!recipient->isValid());
-        f.fail_post = false; f.recipients->retryUpdates(); f.finish();
-        QVERIFY(recipient->isValid()); QVERIFY(f.recipients->allValid());
-        QCOMPARE(recipient->address()->address(), Address());
-    }
-    void quietCloseAndObserverLossDoNotPublishAcceptedValidation() {
+    void quietCloseStopsPublishingValidation() {
         Fixture f; auto* recipient = f.recipients->currentRecipient(); f.fill(recipient, 4, 1000);
         QSignalSpy changed{recipient, &SendRecipient::isValidChanged};
         recipient->close(); f.recipients->close(); f.recipients.reset();
-        f.commands.drain(); while (f.publishOne()) {}
         QCOMPARE(changed.count(), 0);
     }
-    void realValidationUsesSharedDomainThread() {
-        using execution::Queue;
-        execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
-        auto opening = std::make_shared<walletopening::Session>(
-            std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
-            std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
-            walletopening::Session::Queues{utility, [core](auto done) {
-                core->close();
-                core->whenDrained(std::move(done));
-            }, core, utility});
-        const auto gui = QThread::currentThread();
-        QSemaphore entered, release;
-        std::atomic<QThread*> validation_thread{nullptr};
-        const auto stopped = std::make_shared<std::atomic_bool>(false);
+    void synchronousValidationRequiresNoBackgroundQueue() {
         SendRecipient recipient{nullptr};
-        const auto cleanup = qScopeGuard([&] {
-            release.release();
-            recipient.close();
-            opening->stop(false, [stopped] { *stopped = true; });
-            QVERIFY(QTest::qWaitFor([&] { return stopped->load(); }, 5'000));
-            executor.stopAndJoin();
-        });
-        QVERIFY(opening->start(std::make_shared<StubWallet>()));
-        QVERIFY(utility->post([&] {
-            entered.release();
-            release.acquire();
-        }));
-        QVERIFY(entered.tryAcquire(1, 5'000));
-        recipient.setOpening(opening, [&, post = guithread::QueuedPost()](auto publish) {
-            validation_thread = QThread::currentThread();
-            post(std::move(publish));
-        });
         recipient.setAddress(Address());
         recipient.amount()->setSatoshi(1000);
-        QVERIFY(recipient.validationPending());
-        QVERIFY(!recipient.isValid());
-        release.release();
-        QTRY_VERIFY(!recipient.validationPending());
+        QVERIFY(!recipient.validationPending());
         QVERIFY(recipient.isValid());
-        QVERIFY(validation_thread.load());
-        QVERIFY(validation_thread.load() != gui);
     }
 };
 BITCOINQML_REGISTER_QT_TEST(SendRecipientTests)

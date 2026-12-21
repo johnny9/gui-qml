@@ -6,11 +6,13 @@
 #define BITCOIN_QML_MODELS_SENDRECIPIENT_H
 
 #include <qml/bitcoinamount.h>
-#include <qml/models/bitcoinaddress.h>
-#include <qml/snapshotquery.h>
 #include <qml/guithread.h>
-#include <qml/walletopening.h>
+#include <qml/models/bitcoinaddress.h>
 #include <qml/senddraft.h>
+#include <qml/walletopening.h>
+
+#include <policy/feerate.h>
+#include <policy/policy.h>
 
 #include <QObject>
 #include <QString>
@@ -52,19 +54,19 @@ public:
     using Snapshot = senddraft::Recipient;
     explicit SendRecipient(WalletModel* wallet, QObject* parent = nullptr);
     ~SendRecipient() override;
-    void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post);
+    void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post = {});
     void close();
     /** The owning list sets this flag while it imports a payment request, from
      * its background import work. User input is ignored while it is set. */
     void setImportLock(std::shared_ptr<const std::atomic_bool> importing) { m_importing = std::move(importing); }
     void projectImportedPayment(const senddraft::Recipient& value, const QString& formatted_address,
                                 bool amount_changed, bool private_note_changed);
-    void retryUpdates();
+    void retryUpdates() {}
     quint64 identity() const { return m_identity; }
-    bool validationPending() const { return !closed() && m_pending; }
+    bool validationPending() const { return false; }
     quint64 validationVersion() const { return m_revision; }
     quint64 amountEditVersion() const { return m_amount_intent_revision; }
-    std::shared_ptr<const Snapshot> validationSnapshot() const { return !closed() && !validationPending() && m_validated && m_validated->revision == m_revision ? m_validated : nullptr; }
+    std::shared_ptr<const Snapshot> validationSnapshot() const { return !closed() && m_validated && m_validated->revision == m_revision ? m_validated : nullptr; }
     Snapshot draft() const;
     void applyParsedPaymentRequest(const QVariantMap& parsed, bool replace_private_note = false);
 
@@ -107,34 +109,31 @@ private:
     bool closed() const { return m_closed; }
     /** User input is ignored once closed or while the list imports a payment request. */
     bool inputLocked() const;
-    std::shared_ptr<const std::atomic_bool> m_importing;
-    struct Disposed;
-    std::shared_ptr<Disposed> m_stopped;
-    struct Input;
     Snapshot editorDraft() const;
-    void requestValidation();
+    void validate(bool notify = true);
     void recordAmountEdit();
-    void publishValidation();
 
     const WalletModel* m_wallet;
     const quint64 m_identity;
-    quint64 m_revision{0}, m_setup_revision{0}, m_amount_intent_revision{0}, m_import_sequence{0};
+    quint64 m_revision{0}, m_amount_intent_revision{0}, m_import_sequence{0};
     QString m_address_intent_value;
-    bool m_pending{true}, m_closed{false}, m_batching{false};
+    bool m_closed{false}, m_batching{false};
+    bool m_last_amount_set{false}, m_last_wallet{false}, m_last_balance_known{false};
+    CAmount m_last_balance{0};
+    CFeeRate m_last_dust{DUST_RELAY_TX_FEE};
     AmountMode m_amount_mode{AmountMode::Fixed};
     QString m_limit_error;
+    std::shared_ptr<const std::atomic_bool> m_importing;
     std::shared_ptr<walletopening::Session> m_opening;
-    std::shared_ptr<Input> m_input;
-    std::shared_ptr<execution::SnapshotQuery<std::shared_ptr<const Snapshot>>> m_query;
     std::shared_ptr<const Snapshot> m_validated;
     BitcoinAddress* m_address;
-    QString m_addressError{""};
-    QString m_label{""};
-    QString m_message{""};
+    QString m_addressError;
+    QString m_label;
+    QString m_message;
     QString m_request_label;
     QString m_request_address;
     BitcoinAmount* m_amount;
-    QString m_amountError{""};
+    QString m_amountError;
 };
 
 #endif // BITCOIN_QML_MODELS_SENDRECIPIENT_H

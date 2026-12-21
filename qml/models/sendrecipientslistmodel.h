@@ -4,15 +4,12 @@
 #ifndef BITCOIN_QML_MODELS_SENDRECIPIENTSLISTMODEL_H
 #define BITCOIN_QML_MODELS_SENDRECIPIENTSLISTMODEL_H
 #include <atomic>
-#include <functional>
+#include <memory>
+#include <vector>
 
 #include <qml/models/sendrecipient.h>
-#include <qml/indexedsequence.h>
 #include <QAbstractListModel>
 #include <QPointer>
-#include <map>
-#include <deque>
-#include <vector>
 
 namespace paymentimport { struct TargetCallbacks; }
 
@@ -44,15 +41,15 @@ public:
     quint64 editVersion() const { return m_intent_revision; }
     DraftState state() const;
     int maximumRecipients() const { return m_limits.recipients; }
-    bool canAddRecipient() const { return !m_closed && !importPending() && count() < maximumRecipients() && m_pending_row_creations < senddraft::Limits::pending_recipients; }
+    bool canAddRecipient() const { return !m_closed && !importPending() && count() < maximumRecipients(); }
     QString limitError() const { return m_command_error; }
     SendRecipient* maximumRecipient() const { return m_maximum_recipient; }
     void chooseAmountMode(SendRecipient* recipient, SendRecipient::AmountMode mode);
     Q_INVOKABLE void removeRecipient(const QString& recipient_id);
     ~SendRecipientsListModel() override;
-    void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post);
+    void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post = {});
     void close();
-    void retryUpdates();
+    void retryUpdates() {}
     std::shared_ptr<const DraftSnapshot> draftSnapshot() const;
     std::shared_ptr<const paymentimport::TargetCallbacks> importTarget(SendRecipient* recipient);
     bool importPending() const { return m_import_pending->load(); }
@@ -70,12 +67,12 @@ public:
     Q_INVOKABLE void setCurrentIndex(int row);
     Q_INVOKABLE void removeAt(int row);
     SendRecipient* currentRecipient() const;
-    int count() const { return m_recipients->size(); }
+    int count() const { return static_cast<int>(m_recipients.size()); }
     // Test/legacy C++ inspection only. Production capture uses draftSnapshot().
     QList<SendRecipient*> recipients() const;
     qint64 totalAmountSatoshi() const { return m_totalAmount; }
-    bool validationPending() const { return !m_closed && (m_pending || m_initializing || m_clearing || m_units_pending || (!m_failed && m_snapshot && m_snapshot->revision == m_revision && m_snapshot->pending_count > 0)); }
-    bool allValid() const { return !m_closed && !importPending() && !m_failed && !validationPending() && m_snapshot && m_snapshot->revision == m_revision && m_snapshot->all_valid; }
+    bool validationPending() const { return false; }
+    bool allValid() const { return !m_closed && !importPending() && m_snapshot && m_snapshot->all_valid; }
     QString validationError() const { return m_error; }
 Q_SIGNALS:
     void draftEdited();
@@ -91,52 +88,39 @@ Q_SIGNALS:
     void validationChanged();
     void recipientDraftChanged(quint64 recipient_id, quint64 validation_revision);
 private:
-    using Rows = IndexedSequence<SendRecipient*>;
-    struct Backend;
-    struct Disposed;
-    static void cleanupClosedRows(std::shared_ptr<Disposed> disposed);
+    struct ImportBridge;
     void cleanupValues();
-    bool m_changing_rows{false};
     void connectRecipientSignals(SendRecipient* recipient);
     int recipientRow(const SendRecipient* recipient) const;
-    void submitRecipient(SendRecipient* recipient);
+    void submitRecipient(SendRecipient* recipient, bool notify = true);
     void recordEdit();
-    void removeDraft(quint64 recipient_id);
-    void publishDraft();
-    bool projectImport(const senddraft::AppliedImport& value, quint64 revision);
-    void initializeRecipients(int row);
-    void retryRecipients(int row);
-    void synchronizeUnits(BitcoinAmount::Unit unit, int row, quint64 generation);
-    void cleanupRecipients(std::shared_ptr<Rows> rows);
-    void trimToFront(quint64 generation);
+    void rebuildSnapshot(bool notify = true);
+    void syncImportBridge();
+    bool projectImport(const senddraft::AppliedImport& value);
+    void synchronizeUnits(BitcoinAmount::Unit unit);
     SendRecipient* createRecipient();
+    void rejectCommand(const QString& error);
+    bool clearCommandError();
+
     WalletModel* m_wallet;
     const senddraft::Limits m_limits;
-    size_t m_pending_row_creations{0};
     const quint64 m_identity;
     QPointer<SendRecipient> m_maximum_recipient;
     QString m_command_error;
-    void rejectCommand(const QString& error);
-    bool clearCommandError();
-    std::shared_ptr<QObject> m_recipient_owner;
     std::shared_ptr<std::atomic_bool> m_owner_closed{std::make_shared<std::atomic_bool>(false)};
     std::shared_ptr<std::atomic_bool> m_import_pending{std::make_shared<std::atomic_bool>(false)};
     quint64 m_import_owner{0}, m_import_child{0};
     bool m_projecting_import{false};
-    std::function<void(std::function<void()>)> m_cleanup_post;
-    std::shared_ptr<Disposed> m_stopped;
-    std::shared_ptr<Rows> m_empty_rows{std::make_shared<Rows>()};
-    std::shared_ptr<Rows> m_recipients{std::make_shared<Rows>()};
-    std::shared_ptr<Backend> m_backend;
+    bool m_changing_rows{false}, m_syncing_units{false}, m_closed{false};
+    std::vector<SendRecipient*> m_recipients;
+    senddraft::Draft m_draft;
+    std::shared_ptr<const DraftSnapshot> m_snapshot;
     std::shared_ptr<walletopening::Session> m_opening;
     guithread::Post m_post;
-    std::shared_ptr<const DraftSnapshot> m_snapshot;
-    std::shared_ptr<execution::SnapshotQuery<std::shared_ptr<const DraftSnapshot>>> m_query;
-    int m_current{0}, m_initialize_row{0}, m_unit_row{0};
-    BitcoinAmount::Unit m_pending_unit{BitcoinAmount::Unit::BTC};
+    std::shared_ptr<ImportBridge> m_import_bridge;
+    int m_current{0};
     qint64 m_totalAmount{0};
-    quint64 m_revision{0}, m_intent_revision{0}, m_epoch{0}, m_unit_generation{0}, m_clear_generation{0}, m_setup_revision{0};
+    quint64 m_revision{0}, m_intent_revision{0}, m_epoch{0};
     QString m_error;
-    bool m_syncing_units{false}, m_pending{true}, m_closed{false}, m_initializing{false}, m_clearing{false}, m_retrying{false}, m_units_pending{false}, m_failed{false};
 };
 #endif // BITCOIN_QML_MODELS_SENDRECIPIENTSLISTMODEL_H

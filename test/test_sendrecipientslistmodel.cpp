@@ -87,7 +87,6 @@ private Q_SLOTS:
         QPointer<SendRecipient> successor;
         if (initializing) {
             f.bind();
-            QVERIFY(!f.env.publicationsIdle());
         } else {
             model->add();
             QCOMPARE(model->count(), 2);
@@ -117,23 +116,20 @@ private Q_SLOTS:
     void cleanupAdmissionKeepsOriginalSetup()
     {
         QFETCH(int, stage); QFETCH(int, outcome);
-        size_t original_posts{0}, replacement_posts{0};
         ListFixture f;
         auto& model = f.model;
         const QPointer<SendRecipient> original{model->currentRecipient()};
-        model->setOpening(f.opening, [&](auto turn) { ++original_posts; f.env.post()(std::move(turn)); });
-        if (stage >= 1) QVERIFY(f.env.step(execution::Queue::Utility));
-        if (stage == 2) f.env.drain();
+        model->setOpening(f.opening, f.env.post());
+        if (stage >= 1) f.env.drain();
         if (outcome == 0) model->close();
         else if (outcome == 1) model.reset();
         else {
-            model->setOpening(f.opening, [&](auto turn) { ++replacement_posts; f.env.post()(std::move(turn)); });
+            model->setOpening(f.opening, f.env.post());
             QCOMPARE(model->currentRecipient(), original.data());
             model->currentRecipient()->setLabel(QStringLiteral("successor"));
         }
         f.settle();
         if (outcome == 2) {
-            QVERIFY(original_posts > 0); QCOMPARE(replacement_posts, size_t{0});
             QCOMPARE(model->currentRecipient(), original.data());
             QCOMPARE(original->label(), QStringLiteral("successor"));
             QVERIFY(!model->validationPending());
