@@ -3,24 +3,14 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #ifndef BITCOIN_QML_MODELS_FEESELECTIONMODEL_H
 #define BITCOIN_QML_MODELS_FEESELECTIONMODEL_H
-#include <qml/guithread.h>
 #include <qml/models/feeestimatevalues.h>
-#include <qml/snapshotquery.h>
+#include <QHash>
 #include <QObject>
 #include <policy/policy.h>
-#include <memory>
 #include <optional>
 namespace feepolicy {
 std::optional<CAmount> ParseRate(const QString& text, QChar decimal = QLatin1Char{'.'});
 QString FormatRate(CAmount rate);
-struct Snapshot {
-    quint64 generation{0}, intent{0};
-    unsigned int target{6};
-    int target_index{3};
-    bool manual_mode{false}, manual_rate{false};
-    QString text, error;
-    std::optional<CAmount> rate;
-};
 }
 class FeeRateEntry : public QObject {
     Q_OBJECT
@@ -31,8 +21,8 @@ class FeeRateEntry : public QObject {
 public:
     explicit FeeRateEntry(QObject* parent = nullptr) : QObject(parent) {}
     QString text() const { return m_text; }
-    bool valid() const { return !m_pending && m_valid; }
-    bool pending() const { return m_pending; }
+    bool valid() const { return m_valid; }
+    bool pending() const { return false; }
     QString error() const { return m_error; }
     Q_INVOKABLE void edit(const QString& text) { Q_EMIT edited(text); }
 Q_SIGNALS:
@@ -41,7 +31,7 @@ Q_SIGNALS:
 private:
     friend class FeeSelectionModel;
     QString m_text, m_error;
-    bool m_valid{false}, m_pending{false};
+    bool m_valid{false};
 };
 class FeeSelectionModel : public QObject {
     Q_OBJECT
@@ -69,7 +59,6 @@ public:
 public:
     explicit FeeSelectionModel(QObject* parent = nullptr);
     ~FeeSelectionModel() override;
-    void setServices(guithread::Post post, execution::SnapshotQuery<feepolicy::Snapshot>::Post submit);
     void observe(CAmount minimum, QHash<unsigned int, CAmount> rates);
     void close();
     void finishStop();
@@ -77,11 +66,11 @@ public:
     int targetBlocks() const { return static_cast<int>(m_target); }
     QString version() const { return QString::number(m_selection_version); }
     int presetIndex() const;
-    int targetIndex() const;
+    int targetIndex() const { return m_target_index; }
     FeeRateEntry* customRate() const { return m_rate; }
-    bool selectionPending() const { return m_pending; }
-    bool customDefaultPending() const { return m_pending && m_manual_mode && !m_manual_rate; }
-    std::optional<CAmount> ratePerKvB() const;
+    bool selectionPending() const { return false; }
+    bool customDefaultPending() const { return false; }
+    std::optional<CAmount> ratePerKvB() const { return m_closed ? std::nullopt : m_parsed_rate; }
     quint64 generation() const { return m_generation; }
     quint64 selectionVersion() const { return m_selection_version; }
     quint64 statusVersion() const { return m_watchers; }
@@ -116,20 +105,17 @@ Q_SIGNALS:
     void estimateChanged();
     void commandRejected(const QString& error);
 private:
-    struct Input;
-    void request(bool bump_version);
-    void publishPolicy();
+    void evaluate(bool bump_version, bool notify = true);
     void reject(const QString& error);
-    std::shared_ptr<Input> m_input;
-    std::shared_ptr<execution::SnapshotQuery<feepolicy::Snapshot>> m_query;
-    std::optional<feepolicy::Snapshot> m_snapshot;
     FeeRateEntry* m_rate;
     unsigned int m_target{6};
-    bool m_manual_mode{false}, m_manual_rate{false}, m_pending{true}, m_closed{false};
+    int m_target_index{3};
+    bool m_manual_mode{false}, m_manual_rate{false}, m_closed{false};
     quint64 m_generation{0}, m_selection_version{0}, m_watchers{0};
     CAmount m_minimum{DEFAULT_MIN_RELAY_TX_FEE};
     QHash<unsigned int, CAmount> m_rates;
     QString m_manual_text;
+    std::optional<CAmount> m_parsed_rate;
     EstimateState m_estimate_state{Idle};
     FeeReadResult m_estimates;
     feeestimate::Dependencies m_estimate_dependencies;

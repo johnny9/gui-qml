@@ -937,17 +937,6 @@ void WalletModel::initializeFeeEstimator()
             return read ? std::move(*read) : FeeReadResult{};
         };
     }
-    auto policy_post = m_opening ? m_opening->statusPost(execution::Queue::Utility) : nullptr;
-    if (!m_opening) {
-        policy_post = [outcomes = m_services.outcomes](std::shared_ptr<execution::Task> task) {
-            const bool accepted = outcomes->post([task = std::move(task)] {
-                task->execute();
-                task->deliver();
-            });
-            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
-        };
-    }
-    m_fees->setServices(m_fee_read_services.post, std::move(policy_post));
     const QPointer<WalletModel> fee_observer{this};
     auto notify = [post = guithread::ReliablePost(m_fee_read_services.post), fee_observer] {
         post([fee_observer] { if (fee_observer) fee_observer->publishFeeEstimates(); });

@@ -1895,10 +1895,6 @@ public:
             m_flow_details.setSource(m_current_transaction_flow, m_current_transaction ? m_current_transaction->property("reviewedRecipients").toList() : QVariantList{}, m_current_transaction, m_flow_revision);
         });
         MockFeeOwners().emplace_back(m_fees);
-        if (const auto* ui_services = MockUiServices()) {
-            m_fees->setServices(ui_services->callbacks().post, ui_services->statusPost());
-        }
-        m_fees->observe(100, {{2, 2500}, {3, 2500}, {4, 2500}, {6, 2500}, {10, 2500}, {25, 2500}, {50, 2500}});
         connect(m_fees, &FeeSelectionModel::selectionChanged, this, [this] {
             const bool mode_changed = m_custom_fee_enabled != (m_fees->mode() == FeeSelectionModel::Manual);
             const bool target_changed = m_target_blocks != m_fees->targetBlocks();
@@ -1909,10 +1905,6 @@ public:
             if (target_changed) Q_EMIT targetBlocksChanged();
             if (rate_changed) Q_EMIT customFeeRateChanged();
             Q_EMIT customFeeRateValidChanged();
-            if (m_fees->selectionPending()) {
-                m_custom_fee_estimate.clear();
-                Q_EMIT feeEstimateVersionChanged(); return;
-            }
             FeeReadResult result;
             result.estimates.insert(2, SendFeePreview{750, 1, 2500, {}, false, feeestimate::FeeSource::Estimated, 2});
             result.estimates.insert(6, SendFeePreview{500, 1, 2500, {}, false, feeestimate::FeeSource::Estimated, 6});
@@ -1921,9 +1913,10 @@ public:
             // the actual fee-selection domain owns validity and rate intent.
             if (m_fees->ratePerKvB()) result.custom = SendFeePreview{400, 1, *m_fees->ratePerKvB(), {}, false, feeestimate::FeeSource::Manual, 0};
             m_custom_fee_estimate = m_fees->ratePerKvB() ? QStringLiteral("0.00000400 BTC") : QString{};
-                m_fees->publishEstimate(feeestimate::Phase::Current, std::move(result), true);
+            m_fees->publishEstimate(feeestimate::Phase::Current, std::move(result), true);
             Q_EMIT feeEstimateVersionChanged();
         });
+        m_fees->observe(100, {{2, 2500}, {3, 2500}, {4, 2500}, {6, 2500}, {10, 2500}, {25, 2500}, {50, 2500}});
     }
 
     WalletReceiveModel* receive() const { return m_receive; }

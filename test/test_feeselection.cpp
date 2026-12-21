@@ -19,28 +19,12 @@ namespace {
 using execution::Queue;
 
 struct PolicyFixture {
-    ManualExecutor worker;
-    std::deque<std::function<void()>> gui;
     FeeSelectionModel model;
     PolicyFixture()
     {
-        model.setServices([this](auto turn) { gui.push_back(std::move(turn)); },
-            [this](std::shared_ptr<execution::Task> task) {
-                const bool accepted = worker.outcomes.post([task = std::move(task)] {
-                    task->execute();
-                    task->deliver();
-                });
-                return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
-            });
-        model.observe(100, {{2, 1000}, {3, 1000}, {4, 1000}, {6, 1000}, {10, 1000}, {25, 1000}, {50, 1000}}); finish();
+        model.observe(100, {{2, 1000}, {3, 1000}, {4, 1000}, {6, 1000}, {10, 1000}, {25, 1000}, {50, 1000}});
     }
-    ~PolicyFixture() { model.close(); finish(); }
-    void publish() { while (!gui.empty()) { auto turn = std::move(gui.front()); gui.pop_front(); turn(); } }
-    void finish()
-    {
-        do { worker.drain(); publish(); }
-        while (!worker.quiescent() || !gui.empty());
-    }
+    ~PolicyFixture() { model.close(); }
 };
 FeeReadInput Input(CAmount amount) { FeeReadInput value; value.recipients.push_back({"captured", amount}); value.dependencies = {quint64(amount), 2, 3, 4, 5}; return value; }
 FeeReadResult Estimate(CAmount fee = 700) { FeeReadResult value; value.estimates.insert(6, SendFeePreview{fee, 1, 2500, {}, false, feeestimate::FeeSource::Estimated, 6}); return value; }
@@ -92,50 +76,45 @@ class FeeSelectionTests : public QObject {
     Q_OBJECT
 private Q_SLOTS:
     void manualRateSurvivesReselectionAndObservedDefaults() {
-        PolicyFixture f; f.model.chooseCustom(); f.finish(); QCOMPARE(f.model.customRate()->text(), QStringLiteral("1.000"));
-        f.model.customRate()->edit("17"); f.finish(); QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
+        PolicyFixture f; f.model.chooseCustom(); QCOMPARE(f.model.customRate()->text(), QStringLiteral("1.000"));
+        f.model.customRate()->edit("17"); QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
         const auto revision = f.model.version(); f.model.chooseCustom(); f.model.chooseCustomTarget(6);
-        QCOMPARE(f.model.version(), revision); QVERIFY(f.worker.quiescent());
-        f.model.observe(100, {{2, 2000}, {3, 2000}, {4, 2000}, {6, 2000}, {10, 2000}, {25, 2000}, {50, 2000}}); f.finish();
+        QCOMPARE(f.model.version(), revision);
+        f.model.observe(100, {{2, 2000}, {3, 2000}, {4, 2000}, {6, 2000}, {10, 2000}, {25, 2000}, {50, 2000}});
         QCOMPARE(f.model.customRate()->text(), QStringLiteral("17")); QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
-        f.model.choosePreset(2); f.finish(); QCOMPARE(f.model.mode(), FeeSelectionModel::Automatic);
-        f.model.chooseCustom(); f.finish(); QCOMPARE(f.model.customRate()->text(), QStringLiteral("17"));
+        f.model.choosePreset(2); QCOMPARE(f.model.mode(), FeeSelectionModel::Automatic);
+        f.model.chooseCustom(); QCOMPARE(f.model.customRate()->text(), QStringLiteral("17"));
     }
     void targetWithoutAnEstimateKeepsTheEnteredRate()
     {
-        PolicyFixture f; f.model.observe(1000, {{2, 3000}, {6, 2000}}); f.finish();
-        f.model.chooseCustom(); f.finish(); f.model.customRate()->edit("17"); f.finish();
+        PolicyFixture f; f.model.observe(1000, {{2, 3000}, {6, 2000}});
+        f.model.chooseCustom(); f.model.customRate()->edit("17");
         // The slider's target has no estimate; the entered rate stays.
-        f.model.chooseCustomTarget(10); f.finish();
+        f.model.chooseCustomTarget(10);
         QCOMPARE(f.model.targetBlocks(), 10); QCOMPARE(f.model.customRate()->text(), QStringLiteral("17"));
         QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
         // A target with an estimate still suggests it.
-        f.model.chooseCustomTarget(2); f.finish(); QCOMPARE(f.model.customRate()->text(), QStringLiteral("3.000"));
+        f.model.chooseCustomTarget(2); QCOMPARE(f.model.customRate()->text(), QStringLiteral("3.000"));
     }
-    void customActivationNormalizesTheTargetOnDomain()
+    void customActivationNormalizesTheTarget()
     {
-        PolicyFixture f; f.model.captureTarget(42); f.finish(); QCOMPARE(f.model.targetBlocks(), 42);
-        f.model.chooseCustom(); QVERIFY(f.model.selectionPending()); QCOMPARE(f.model.targetBlocks(), 42);
-        f.finish(); QCOMPARE(f.model.targetBlocks(), 50); QCOMPARE(f.model.targetIndex(), 6);
+        PolicyFixture f; f.model.captureTarget(42); QCOMPARE(f.model.targetBlocks(), 42);
+        f.model.chooseCustom(); QCOMPARE(f.model.targetBlocks(), 50); QCOMPARE(f.model.targetIndex(), 6);
         QCOMPARE(f.model.customRate()->text(), QStringLiteral("1.000"));
     }
-    void defaultPendingDoesNotDisableExplicitRateValidation()
+    void defaultRateCanBeOverriddenImmediately()
     {
-        PolicyFixture f; f.model.chooseCustom(); QVERIFY(f.model.customDefaultPending()); QVERIFY(f.model.selectionPending());
-        f.model.customRate()->edit("17"); QVERIFY(!f.model.customDefaultPending()); QVERIFY(f.model.selectionPending());
-        f.finish(); QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
-        f.model.observe(1000, {{2, 2000}, {6, 2000}}); QVERIFY(f.model.selectionPending()); QVERIFY(!f.model.customDefaultPending());
-        f.finish(); QCOMPARE(f.model.customRate()->text(), QStringLiteral("17"));
+        PolicyFixture f; f.model.chooseCustom(); QCOMPARE(f.model.customRate()->text(), QStringLiteral("1.000"));
+        f.model.customRate()->edit("17"); QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
+        f.model.observe(1000, {{2, 2000}, {6, 2000}});
+        QCOMPARE(f.model.customRate()->text(), QStringLiteral("17"));
     }
-    void lateTargetDefaultCannotOverwriteManualRate() {
+    void targetChangeFollowedByManualRateKeepsManualRate() {
         PolicyFixture f;
         f.model.chooseCustomTarget(3);
-        QVERIFY(f.worker.step(Queue::Utility));
-        QVERIFY(!f.gui.empty());
-        f.model.customRate()->edit("17"); f.publish(); QCOMPARE(f.model.customRate()->text(), QStringLiteral("17"));
-        QVERIFY(f.model.selectionPending()); f.finish(); QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
-        QCOMPARE(f.worker.coreSubmissions(), size_t{0});
-        QVERIFY(f.worker.quiescent());
+        f.model.customRate()->edit("17");
+        QCOMPARE(f.model.customRate()->text(), QStringLiteral("17"));
+        QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
     }
     void exactRateTransport_data() {
         QTest::addColumn<QString>("text"); QTest::addColumn<qint64>("rate");
@@ -167,21 +146,19 @@ private Q_SLOTS:
     }
     void exactRateTransport() {
         QFETCH(QString, text); QFETCH(qint64, rate); PolicyFixture f;
-        f.model.chooseCustom(); f.finish(); f.model.customRate()->edit(text);
-        QVERIFY(f.model.selectionPending()); QVERIFY(!f.model.ratePerKvB()); f.finish();
+        f.model.chooseCustom(); f.model.customRate()->edit(text);
         QCOMPARE(f.model.customRate()->text(), text.left(33));
         QCOMPARE(f.model.customRate()->valid(), rate >= 0);
         if (rate >= 0) QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{rate});
         else { QVERIFY(!f.model.ratePerKvB()); QVERIFY(!f.model.customRate()->error().isEmpty()); }
     }
-    void rejectedValidationRecoversOnlyWithExplicitInterest()
+    void refreshReemitsInterestWithoutBumpingVersion()
     {
-        PolicyFixture f; f.model.chooseCustom(); f.finish(); f.worker.reject_utility = true;
-        f.model.customRate()->edit("17"); f.finish(); QVERIFY(!f.model.customRate()->valid());
-        QVERIFY(!f.model.customRate()->error().isEmpty()); QVERIFY(!f.model.selectionPending());
-        const auto intent = f.model.version(); f.model.chooseCustom(); f.model.customRate()->edit("17");
-        QVERIFY(f.worker.quiescent()); QVERIFY(!f.model.customRate()->valid());
-        f.model.refresh(); QVERIFY(f.model.selectionPending()); f.finish();
+        PolicyFixture f; f.model.chooseCustom(); f.model.customRate()->edit("17");
+        const auto intent = f.model.version();
+        QSignalSpy refreshed{&f.model, &FeeSelectionModel::refreshRequested};
+        f.model.refresh();
+        QCOMPARE(refreshed.size(), 1);
         QCOMPARE(f.model.version(), intent); QCOMPARE(f.model.ratePerKvB(), std::optional<CAmount>{17000});
     }
     void failedEstimateRetainsVisibleStaleDataWithoutAuthority() {
@@ -197,7 +174,7 @@ private Q_SLOTS:
     }
     void partialFailureRetainsSelectedPreviousData()
     {
-        PolicyFixture f; f.model.choosePreset(2); f.finish();
+        PolicyFixture f; f.model.choosePreset(2);
         auto first = Estimate(); first.estimates.insert(2, SendFeePreview{700, 1, 2500, {}, false, feeestimate::FeeSource::Estimated, 2});
         f.model.publishEstimate(feeestimate::Phase::Current, first, true, {1, 2, 3, 4, 5});
         FeeReadResult partial; partial.estimates.insert(6, SendFeePreview{600, 1, 2000, {}, false}); partial.errors.insert(2, "Original priority fee limit.");
@@ -339,12 +316,12 @@ private Q_SLOTS:
         QCOMPARE(f.model.hasEstimatorTarget(), source == int(feeestimate::FeeSource::Estimated));
         QCOMPARE(f.model.estimatedRate(), QStringLiteral("2.500"));
     }
-    void stoppedPolicyCannotPublishHeldValidation() {
-        PolicyFixture f; f.model.chooseCustomTarget(3); f.worker.drain();
+    void stoppedPolicyIgnoresUpdatesAndClearsRate() {
+        PolicyFixture f; f.model.chooseCustomTarget(3);
         QSignalSpy changes{&f.model, &FeeSelectionModel::selectionChanged}; f.model.close();
-        f.publish(); QCOMPARE(changes.size(), 0); QVERIFY(!f.model.ratePerKvB());
+        f.model.choosePreset(2); QCOMPARE(changes.size(), 0); QVERIFY(!f.model.ratePerKvB());
         QCOMPARE(f.model.estimateState(), FeeSelectionModel::Stopping);
-        QVERIFY(f.worker.quiescent()); f.model.finishStop(); QCOMPARE(f.model.estimateState(), FeeSelectionModel::Stopped);
+        f.model.finishStop(); QCOMPARE(f.model.estimateState(), FeeSelectionModel::Stopped);
     }
     void closeRetainsActualDrainAndRejectsLatePublication_data() {
         QTest::addColumn<int>("point"); QTest::newRow("Domain-queued") << 0; QTest::newRow("Core-queued") << 1; QTest::newRow("Core-finished-outcome-held") << 2;
@@ -419,7 +396,7 @@ private Q_SLOTS:
     }
     void estimatorUnavailableAndRejectedMessagesGuideNextAction() {
         PolicyFixture f;
-        f.model.choosePreset(6); f.finish();
+        f.model.choosePreset(6);
         // All presets lack estimator data: hide raw -fallbackfee hints and guide to Custom.
         FeeReadResult all_missing;
         all_missing.error = feeestimate::Error::Unavailable;
@@ -433,7 +410,7 @@ private Q_SLOTS:
         QCOMPARE(f.model.errorText(), QStringLiteral("Fee estimates aren't available yet. Choose Custom in Speed to set a fee rate, or wait for more blocks."));
 
         // Partial estimator unavailability names the available speeds.
-        f.model.choosePreset(2); f.finish();
+        f.model.choosePreset(2);
         FeeReadResult two_available;
         two_available.errors.insert(2, QStringLiteral("Fee estimation failed. Fallbackfee is disabled."));
         two_available.estimator_unavailable.insert(2);
@@ -443,7 +420,7 @@ private Q_SLOTS:
         QCOMPARE(f.model.error(), FeeSelectionModel::Unavailable);
         QCOMPARE(f.model.errorText(), QStringLiteral("No fee estimate for Priority yet. Choose Standard, Flexible, or Custom in Speed."));
 
-        f.model.choosePreset(6); f.finish();
+        f.model.choosePreset(6);
         FeeReadResult one_available;
         one_available.errors.insert(6, QStringLiteral("Fee estimation failed. Fallbackfee is disabled."));
         one_available.estimator_unavailable.insert(6);
@@ -469,7 +446,7 @@ private Q_SLOTS:
         QCOMPARE(f.model.error(), FeeSelectionModel::Rejected);
         QCOMPARE(f.model.errorText(), QStringLiteral("The fee estimate couldn't be updated. Choose Custom in Speed to set a fee rate, or try again shortly."));
 
-        f.model.chooseCustom(); f.finish();
+        f.model.chooseCustom();
         f.model.publishEstimate(feeestimate::Phase::Failed, std::move(rejected), false);
         QCOMPARE(f.model.error(), FeeSelectionModel::Rejected);
         QCOMPARE(f.model.errorText(), QStringLiteral("The fee estimate couldn't be updated. Edit the fee rate or try again shortly."));
