@@ -318,15 +318,20 @@ bool WalletReceiveModel::eraseRequest(const QString& id, std::function<void(cons
     return true;
 }
 
-void WalletReceiveModel::completeErase(uint64_t erase_id, const RequestSaveResult& result)
+void WalletReceiveModel::finishErase(uint64_t erase_id, const RequestSaveResult& result)
 {
     const auto it = m_erases.find(erase_id);
     if (it == m_erases.end()) return;
     auto done = std::move(it->second.done);
     m_erases.erase(it);
-    const QPointer<WalletReceiveModel> guard{this};
     if (result.present) Q_EMIT requestPersisted(result);
     if (done) done(result);
+}
+
+void WalletReceiveModel::completeErase(uint64_t erase_id, const RequestSaveResult& result)
+{
+    const QPointer<WalletReceiveModel> guard{this};
+    finishErase(erase_id, result);
     if (guard && result.erased) refresh();
 }
 
@@ -431,7 +436,7 @@ void WalletReceiveModel::readEraseRequest(uint64_t erase_id)
         result.requestId = QString::number(id);
         result.error = walletrequests::Error::Rejected;
         result.errorText = walletrequests::ErrorText(result.error, false);
-        completeErase(erase_id, result);
+        finishErase(erase_id, result);
     }
 }
 RequestSharingModel* WalletReceiveModel::sharing(PaymentRequestEditorModel* editor, QObject* view)

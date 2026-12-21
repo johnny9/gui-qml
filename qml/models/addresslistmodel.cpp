@@ -361,7 +361,7 @@ void AddressListModel::launchFull(bool replace_active)
         : m_read_task->refresh(std::move(work), std::move(on_done), std::move(on_failed));
     if (!observer || m_stopping || generation != m_generation) return;
     if (!accepted) {
-        publishFullFailed(generation);
+        recordFullFailed(generation);
         return;
     }
     notifyRefreshState();
@@ -391,7 +391,7 @@ void AddressListModel::launchLabels(bool replace_active)
         : m_read_task->refresh(std::move(work), std::move(on_done), std::move(on_failed));
     if (!observer || m_stopping || generation != m_generation) return;
     if (!accepted) {
-        publishLabelsFailed(generation);
+        recordLabelsFailed(generation);
         return;
     }
     notifyRefreshState();
@@ -415,7 +415,7 @@ void AddressListModel::publishFull(quint64 generation, FullReadResult result)
     else notifyRefreshState();
 }
 
-void AddressListModel::publishFullFailed(quint64 generation)
+void AddressListModel::recordFullFailed(quint64 generation)
 {
     if (m_stopping || generation != m_generation || (m_opening && !m_opening->updatesOpen())) return;
     const QPointer<AddressListModel> observer{this};
@@ -426,8 +426,15 @@ void AddressListModel::publishFullFailed(quint64 generation)
         Q_EMIT readErrorChanged();
         if (!observer || m_stopping || generation != m_generation) return;
     }
+    notifyRefreshState();
+}
+
+void AddressListModel::publishFullFailed(quint64 generation)
+{
+    const QPointer<AddressListModel> observer{this};
+    recordFullFailed(generation);
+    if (!observer || m_stopping || generation != m_generation || (m_opening && !m_opening->updatesOpen())) return;
     if (m_dirty || m_labels_dirty) rebuild();
-    else notifyRefreshState();
 }
 
 void AddressListModel::publishLabels(quint64 generation, std::map<QString, QString> labels)
@@ -463,14 +470,10 @@ void AddressListModel::publishLabels(quint64 generation, std::map<QString, QStri
     else notifyRefreshState();
 }
 
-void AddressListModel::publishLabelsFailed(quint64 generation)
+void AddressListModel::recordLabelsFailed(quint64 generation)
 {
     if (m_stopping || generation != m_generation || !m_opening || !m_opening->updatesOpen()) return;
     const QPointer<AddressListModel> observer{this};
-    if (m_dirty || m_labels_dirty) {
-        rebuild();
-        return;
-    }
     const auto error = tr("Wallet address labels could not be refreshed.");
     if (m_read_error != error) {
         m_read_error = error;
@@ -478,6 +481,16 @@ void AddressListModel::publishLabelsFailed(quint64 generation)
         if (!observer || m_stopping || generation != m_generation) return;
     }
     notifyRefreshState();
+}
+
+void AddressListModel::publishLabelsFailed(quint64 generation)
+{
+    if (m_stopping || generation != m_generation || !m_opening || !m_opening->updatesOpen()) return;
+    if (m_dirty || m_labels_dirty) {
+        rebuild();
+        return;
+    }
+    recordLabelsFailed(generation);
 }
 
 QList<int> AddressListModel::changedRoles(const AddressEntry& before, const AddressEntry& after)

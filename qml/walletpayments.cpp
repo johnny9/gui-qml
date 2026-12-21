@@ -295,13 +295,14 @@ void Reader::plan()
     // status polls stay quiet unless an actual change or failure occurs.
     if (!work.background_poll) publish({{}, {}, Status::Pending, false, false, work.revision});
     if (work.full && !work.addresses.empty()) {
-        auto changes = work.changes;
-        auto addresses = work.addresses;
+        auto read_changes = work.changes;
+        auto done_changes = std::move(work.changes);
+        auto addresses = std::move(work.addresses);
         const bool rescan = work.rescan;
         const bool background_poll = work.background_poll;
         const auto revision = work.revision;
         const auto native_revision = work.native_revision;
-        const auto submitted = m_opening->read([changes](interfaces::Wallet& wallet) {
+        const auto submitted = m_opening->read([changes = std::move(read_changes)](interfaces::Wallet& wallet) {
             std::vector<Payment> payments;
             std::set<Txid> seen;
             const auto txs = wallet.getWalletTxs();
@@ -321,7 +322,7 @@ void Reader::plan()
                 if (!seen.contains(id)) payments.push_back(Read(wallet, id));
             }
             return payments;
-        }, [self, changes = std::move(changes), addresses = std::move(addresses), rescan, revision, native_revision, background_poll](std::vector<Payment> payments) mutable {
+        }, [self, changes = std::move(done_changes), addresses = std::move(addresses), rescan, revision, native_revision, background_poll](std::vector<Payment> payments) mutable {
             { std::lock_guard lock{self->m_mutex}; if (self->m_closed) return; }
             self->clearPayments();
             self->complete(std::move(payments), std::move(changes), std::move(addresses), rescan, revision, native_revision, background_poll, /*full_scan=*/true);

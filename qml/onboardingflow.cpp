@@ -166,7 +166,7 @@ struct Service::State {
     ~State()
     {
         queues->core.close();
-        queues->core.whenDrained([queues = queues, drained = std::move(drained)] {
+        queues->core.whenDrained([queues = queues, drained = std::move(drained)]() mutable {
             queues->utility->close();
             if (drained) queues->utility->whenDrained(std::move(drained));
         });

@@ -108,6 +108,7 @@ private:
     };
     PaymentRequestEditorModel* makeEditor(int64_t id, std::optional<requestedit::Editor::Values> initial = {});
     void readEraseRequest(uint64_t erase_id);
+    void finishErase(uint64_t erase_id, const RequestSaveResult& result);
     void completeErase(uint64_t erase_id, const RequestSaveResult& result);
     bool begin(Replacement target);
     void askToReplace();

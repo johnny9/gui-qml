@@ -118,8 +118,10 @@ private:
     void launchFull(bool replace_active);
     void launchLabels(bool replace_active);
     void publishFull(quint64 generation, FullReadResult result);
+    void recordFullFailed(quint64 generation);
     void publishFullFailed(quint64 generation);
     void publishLabels(quint64 generation, std::map<QString, QString> labels);
+    void recordLabelsFailed(quint64 generation);
     void publishLabelsFailed(quint64 generation);
     void applyEntries(quint64 generation, std::vector<AddressEntry> next_entries);
     void notifyRefreshState();

@@ -351,13 +351,14 @@ void Reader::close()
 void Reader::whenClosed(Notify done)
 {
     if (!done) return;
-    bool already_stopped{false};
     {
         std::lock_guard lock{m_control->mutex};
-        if (m_control->stopped) already_stopped = true;
-        else m_control->closed_callbacks.push_back(std::move(done));
+        if (!m_control->stopped) {
+            m_control->closed_callbacks.push_back(std::move(done));
+            return;
+        }
     }
-    if (already_stopped) done();
+    done();
 }
 
 void Reader::dispose()
