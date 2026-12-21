@@ -4,7 +4,6 @@
 #include <qml/startuppreparation.h>
 #include <qml/executor.h>
 #include <qml/offguideleter.h>
-#include <qml/outcomequeue.h>
 
 #include <atomic>
 #include <cassert>
@@ -41,72 +40,82 @@ struct Service::State {
         explicit Queues(execution::Executor& executor)
             : core(executor.makeQueue(execution::Queue::Node)),
               utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility))),
-              outcomes(std::make_shared<execution::OutcomeQueue>(utility)),
               deleter(std::make_shared<execution::OffGuiDeleter>(utility)) {}
 
         execution::WorkerQueue core;
         const std::shared_ptr<execution::WorkerQueue> utility;
-        const std::shared_ptr<execution::OutcomeQueue> outcomes;
         const std::shared_ptr<execution::OffGuiDeleter> deleter;
     };
     struct TransportReply {
-        struct Payload {
-            std::mutex mutex;
-            std::optional<transport::StartResult> result;
-        };
-        std::shared_ptr<Payload> payload{std::make_shared<Payload>()};
         std::mutex mutex;
-        std::shared_ptr<void> delivery;
+        std::shared_ptr<execution::WorkerQueue> utility;
+        std::shared_ptr<State> state;
+        ~TransportReply() { cancel(); }
 
         void complete(transport::StartResult value)
         {
-            std::shared_ptr<void> finish;
+            std::shared_ptr<execution::WorkerQueue> queue;
+            std::shared_ptr<State> target;
             {
                 std::lock_guard lock{mutex};
-                finish = std::exchange(delivery, {});
+                queue = std::exchange(utility, {});
+                target = std::exchange(state, {});
             }
-            if (!finish) return;
-            {
-                std::lock_guard lock{payload->mutex};
-                payload->result = std::move(value);
+            if (!queue) return;
+            if (!queue->postReserved([target = std::move(target), value = std::move(value)]() mutable {
+                    try { target->transported(std::move(value)); } catch (...) {}
+                })) {
+                std::terminate();
             }
         }
         bool cancel()
         {
-            std::shared_ptr<void> finish;
+            std::shared_ptr<execution::WorkerQueue> queue;
+            std::shared_ptr<State> target;
             {
                 std::lock_guard lock{mutex};
-                finish = std::exchange(delivery, {});
+                queue = std::exchange(utility, {});
+                target = std::exchange(state, {});
             }
-            return bool(finish);
+            if (!queue) return false;
+            queue->cancelReservation();
+            return true;
         }
     };
     struct CloseReply {
-        struct Payload {
-            std::atomic_bool completed{false};
-        };
-        std::shared_ptr<Payload> payload{std::make_shared<Payload>()};
         std::mutex mutex;
-        std::shared_ptr<void> delivery;
+        std::shared_ptr<execution::WorkerQueue> utility;
+        std::shared_ptr<State> state;
+        ~CloseReply() { cancel(); }
 
         void complete()
         {
-            std::shared_ptr<void> finish;
+            std::shared_ptr<execution::WorkerQueue> queue;
+            std::shared_ptr<State> target;
             {
                 std::lock_guard lock{mutex};
-                finish = std::exchange(delivery, {});
+                queue = std::exchange(utility, {});
+                target = std::exchange(state, {});
             }
-            if (!finish) return;
-            payload->completed.store(true);
+            if (!queue) return;
+            if (!queue->postReserved([target = std::move(target)]() mutable {
+                    try { target->disposed(); } catch (...) {}
+                })) {
+                std::terminate();
+            }
         }
         bool cancel()
         {
-            std::shared_ptr<void> finish;
+            std::shared_ptr<execution::WorkerQueue> queue;
+            std::shared_ptr<State> target;
             {
                 std::lock_guard lock{mutex};
-                finish = std::exchange(delivery, {});
+                queue = std::exchange(utility, {});
+                target = std::exchange(state, {});
             }
-            return bool(finish);
+            if (!queue) return false;
+            queue->cancelReservation();
+            return true;
         }
     };
     struct Prepared { bool started{false}; std::optional<startup::PreparationOutcome> outcome; };
@@ -134,20 +143,42 @@ struct Service::State {
         queues->core.close();
         queues->core.whenDrained([queues = queues] {
             queues->deleter->close({});
-            queues->outcomes->close({});
+            queues->utility->close();
         });
     }
 
     execution::SubmitResult post(Done command)
     {
-        return queues->outcomes->postUtility(execution::MakeTask(std::move(command), [] {}, {}));
+        const bool accepted = queues->utility->post([command = std::move(command)] {
+            try { command(); } catch (...) {}
+        });
+        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
     }
 
     template <typename Work, typename Complete>
     bool submitCore(Work work, Complete complete, std::function<void(std::exception_ptr)> failed)
     {
-        return bool(queues->outcomes->post(
-            queues->core, execution::MakeTask(std::move(work), std::move(complete), std::move(failed))));
+        if (!queues->utility->reserveSlot()) return false;
+        struct Reserved {
+            std::shared_ptr<execution::WorkerQueue> queue;
+            explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
+            Reserved(const Reserved&) = delete;
+            Reserved& operator=(const Reserved&) = delete;
+            ~Reserved() { if (queue) queue->cancelReservation(); }
+            void post(std::function<void()> fn)
+            {
+                auto target = std::exchange(queue, {});
+                if (!target->postReserved(std::move(fn))) std::terminate();
+            }
+        };
+        auto reserved = std::make_shared<Reserved>(queues->utility);
+        auto task = execution::MakeTask(std::move(work), std::move(complete), std::move(failed));
+        return queues->core.post([task = std::move(task), reserved]() mutable {
+            try { task->execute(); } catch (...) {}
+            reserved->post([task = std::move(task)]() mutable {
+                try { task->deliver(); } catch (...) {}
+            });
+        });
     }
 
     void stage(Phase phase) { update_record->phase = phase; }
@@ -195,11 +226,7 @@ struct Service::State {
         disposing = true;
         stage(Phase::Closing);
         const auto self = owner.lock();
-        const auto reply = std::make_shared<CloseReply>();
-        reply->delivery = queues->outcomes->reserve([self, payload = reply->payload] {
-            if (payload->completed.load()) self->disposed();
-        });
-        if (!reply->delivery) {
+        if (!queues->utility->reserveSlot()) {
             if (physicallyClosed()) {
                 disposed();
                 return;
@@ -208,6 +235,9 @@ struct Service::State {
             stage(Phase::CloseBlocked);
             return;
         }
+        const auto reply = std::make_shared<CloseReply>();
+        reply->utility = queues->utility;
+        reply->state = self;
         try {
             const auto submitted = callbacks.close_transport([reply] { reply->complete(); });
             if (submitted) return;
@@ -303,19 +333,13 @@ struct Service::State {
         if (closing) { cancel(QStringLiteral("Startup was closed before the request was sent.")); return; }
         stage(Phase::StartingTransport);
         const auto self = owner.lock();
-        const auto reply = std::make_shared<TransportReply>();
-        reply->delivery = queues->outcomes->reserve([self, payload = reply->payload] {
-            std::optional<transport::StartResult> result;
-            {
-                std::lock_guard lock{payload->mutex};
-                result = std::move(payload->result);
-            }
-            if (result) self->transported(std::move(*result));
-        });
-        if (!reply->delivery) {
+        if (!queues->utility->reserveSlot()) {
             settle(Status::Failed, QStringLiteral("The request could not be sent to the running app."));
             return;
         }
+        const auto reply = std::make_shared<TransportReply>();
+        reply->utility = queues->utility;
+        reply->state = self;
         try {
             const auto submitted = callbacks.start_transport(*value.profile, [reply](transport::StartResult result) {
                 reply->complete(std::move(result));

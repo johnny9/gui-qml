@@ -25,7 +25,7 @@
 #include <utility>
 #include <vector>
 
-namespace execution { class OffGuiDeleter; class OutcomeQueue; }
+namespace execution { class OffGuiDeleter; }
 class WalletLifecycleTests;
 namespace walletloading { class LoadWatcher; class ObservedLoad; }
 
@@ -110,7 +110,7 @@ private:
 
     const std::shared_ptr<execution::WorkerQueue> m_core;
     const std::shared_ptr<execution::WorkerQueue> m_utility;
-    const std::shared_ptr<execution::OutcomeQueue> m_outcomes;
+    const std::shared_ptr<execution::WorkerQueue> m_outcomes;
     const std::shared_ptr<execution::OffGuiDeleter> m_deleter;
     const Register m_registration;
     const Capture m_capture;

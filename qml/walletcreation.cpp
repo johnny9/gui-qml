@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/walletcreation.h>
 #include <qml/executor.h>
-#include <qml/outcomequeue.h>
 #include <qml/walletidentity.h>
 #include <qml/walletnames.h>
 #include <qml/util.h>
@@ -53,13 +52,35 @@ WalletLifecycleOperationError Error(const char* code, QString message, const cha
 execution::SubmitResult Services::post(execution::Queue queue_kind, std::shared_ptr<execution::Task> task) const
 {
     assert(queue_kind == execution::Queue::Core || queue_kind == execution::Queue::Utility);
+    if (!task) return {execution::Rejection::Invalid};
     if (queue_kind == execution::Queue::Core) {
-        auto delivery = std::make_shared<execution::OutcomeQueue>(outcomes);
-        return delivery->post(*core, std::move(task));
+        if (!outcomes->reserveSlot()) return {execution::Rejection::Closed};
+        struct Reserved {
+            std::shared_ptr<execution::WorkerQueue> queue;
+            explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
+            Reserved(const Reserved&) = delete;
+            Reserved& operator=(const Reserved&) = delete;
+            ~Reserved() { if (queue) queue->cancelReservation(); }
+            void post(std::function<void()> fn)
+            {
+                auto target = std::exchange(queue, {});
+                if (!target->postReserved(std::move(fn))) std::terminate();
+            }
+        };
+        auto reserved = std::make_shared<Reserved>(outcomes);
+        const bool accepted = core->post([task = std::move(task), reserved]() mutable {
+            try { task->execute(); } catch (...) {}
+            reserved->post([task = std::move(task)]() mutable {
+                try { task->deliver(); } catch (...) {}
+            });
+        });
+        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
     }
     const bool accepted = outcomes->post([task = std::move(task)] {
-        task->execute();
-        task->deliver();
+        try {
+            task->execute();
+            task->deliver();
+        } catch (...) {}
     });
     return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
@@ -363,20 +384,22 @@ void Service::start()
     if (std::exchange(m_started, true)) return;
     m_keep_alive = shared_from_this(); update(Phase::Validating);
     const auto weak = weak_from_this();
-    m_info = std::make_shared<execution::AsyncCommand<ValidationInfo>>([weak] { if (const auto owner = weak.lock()) owner->infoReady(); });
-    const auto started = m_services.start(*m_info, [self = shared_from_this()] {
+    const auto started = m_services.run([self = shared_from_this()] {
         if ((self->m_services.shutdown && self->m_services.shutdown->load()) || self->m_cancelled->load()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
         return ReadInfo(*self->m_services.node, self->m_request, self->m_services.open_names);
+    }, [weak](ValidationInfo info) {
+        if (const auto owner = weak.lock()) owner->infoReady(std::move(info));
+    }, [weak](std::exception_ptr) {
+        if (const auto owner = weak.lock()) owner->infoReady(std::nullopt);
     });
     if (!started) complete(Phase::Rejected, Error("TransportRejected", Text("Wallet creation could not start. No wallet was created.")));
 }
-void Service::infoReady()
+void Service::infoReady(std::optional<ValidationInfo> value)
 {
-    const auto result = m_info->result(); if (!result) return;
     if (m_cancelled->load() || (m_services.shutdown && m_services.shutdown->load())) { complete(Phase::Cancelled); return; }
-    if (!result->value) { complete(Phase::Failed, Error("ValidationUnavailable", Text("Wallet details could not be checked. No wallet was created."))); return; }
+    if (!value) { complete(Phase::Failed, Error("ValidationUnavailable", Text("Wallet details could not be checked. No wallet was created."))); return; }
     if (!m_services.initialized || !m_services.initialized->load()) { complete(Phase::Failed, Error("Unavailable", Text("Wallets are still loading. Try again in a moment."))); return; }
-    m_decision = Validate(m_request, *result->value);
+    m_decision = Validate(m_request, *value);
     { std::lock_guard lock{m_mutex}; m_snapshot.target_id = m_decision.name; }
     if (!m_decision.error.empty()) { complete(Phase::Failed, m_decision.error); return; }
     if (!m_services.creation_guard->reserveName(m_request.id, m_decision.name)) { complete(Phase::Rejected, Error("Busy", Text("Wait for the current wallet operation to finish."))); return; }
@@ -393,10 +416,9 @@ void Service::prepareUpdate(std::shared_ptr<walletloading::Release> release)
         { std::lock_guard lock{self->m_mutex}; self->m_snapshot.update_requested = false; }
         self->update(Phase::Creating);
         const auto weak = self->weak_from_this();
-        self->m_create = std::make_shared<execution::AsyncCommand<NativeResult>>([weak] { if (const auto owner = weak.lock()) owner->created(); });
         const auto backend = retained_backend;
         { std::lock_guard lock{self->m_mutex}; self->m_backend = std::move(retained_backend); self->m_backend_retained = true; }
-        const auto started = self->m_services.start(*self->m_create, [self, backend] {
+        const auto started = self->m_services.run([self, backend] {
             if (self->m_cancelled->load()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
             std::unique_ptr<interfaces::Wallet> wallet;
             auto result = Create(*self->m_services.node, self->m_request, self->m_decision, wallet, self->m_services.history_start);
@@ -411,29 +433,31 @@ void Service::prepareUpdate(std::shared_ptr<walletloading::Release> release)
                 if (self->m_load_watcher->failed()) { result.incomplete = true; result.error = Text("Wallet storage was created, but its status could not be checked. Check the wallet directory before retrying."); }
             }
             return result;
+        }, [weak](NativeResult result) {
+            if (const auto owner = weak.lock()) owner->created(std::move(result), {});
+        }, [weak](std::exception_ptr error) {
+            if (const auto owner = weak.lock()) owner->created(std::nullopt, std::move(error));
         });
         if (!started) self->complete(Phase::Rejected, Error("TransportRejected", Text("Wallet creation could not start. No wallet was created.")));
     });
     if (!started) complete(Phase::Rejected, Error("TransportRejected", Text("Wallet creation could not start. No wallet was created.")));
 }
-void Service::created()
+void Service::created(std::optional<NativeResult> value, std::exception_ptr error)
 {
-    const auto result = m_create->result(); if (!result) return;
-    if (!result->value) {
-        bool cancelled{false}; try { if (result->error) std::rethrow_exception(result->error); } catch (const execution::NotStarted&) { cancelled = true; } catch (...) {}
+    if (!value) {
+        bool cancelled{false}; try { if (error) std::rethrow_exception(error); } catch (const execution::NotStarted&) { cancelled = true; } catch (...) {}
         complete(cancelled ? Phase::Cancelled : Phase::Uncertain, cancelled ? WalletLifecycleOperationError{} : Error("OutcomeUnknown", Text("The wallet may not have been created. Check the wallet directory before trying again."))); return;
     }
-    { std::lock_guard lock{m_mutex}; m_actual = *result->value; m_native_created = m_actual.created; }
+    { std::lock_guard lock{m_mutex}; m_actual = std::move(*value); m_native_created = m_actual.created; }
     if (!m_native_created || m_actual.uncertain || m_actual.incomplete) {
         complete(m_actual.uncertain ? Phase::Uncertain : m_actual.created ? Phase::Partial : Phase::Failed, Error("CoreCreateFailed", m_actual.error.left(1024), "", Text("Check the wallet directory before retrying."))); return;
     }
     if (m_request.kind != Kind::WatchOnly) { readyToPublish(); return; }
     update(Phase::SettingUp);
     const auto weak = weak_from_this();
-    m_setup = std::make_shared<execution::AsyncCommand<QString>>([weak] { if (const auto owner = weak.lock()) owner->setupReady(); });
     std::shared_ptr<Backend> backend;
     { std::lock_guard lock{m_mutex}; backend = m_backend; }
-    const auto started = m_services.start(*m_setup, [self = shared_from_this(), backend] {
+    const auto started = m_services.run([self = shared_from_this(), backend] {
         QString error;
         const std::weak_ptr<Service> weak_self{self};
         const SetupProgress progress{
@@ -447,13 +471,16 @@ void Service::created()
         if (!error.isEmpty() && self->m_cancelled->load()) self->m_setup_cancelled = true;
         if (!error.isEmpty()) try { backend->get()->remove(); } catch (...) { error += QLatin1Char('\n') + Text("The incomplete wallet could not be unloaded."); }
         return error;
+    }, [weak](QString error) {
+        if (const auto owner = weak.lock()) owner->setupReady(std::move(error));
+    }, [weak](std::exception_ptr) {
+        if (const auto owner = weak.lock()) owner->setupReady(std::nullopt);
     });
     if (!started) { { std::lock_guard lock{m_mutex}; m_actual.incomplete = true; } complete(Phase::Partial, Error("SetupNotQueued", Text("The wallet file was created, but its setup could not start."), "", Text("Keep the created wallet file; do not repeat creation."))); }
 }
-void Service::setupReady()
+void Service::setupReady(std::optional<QString> value)
 {
-    const auto result = m_setup->result(); if (!result) return;
-    const auto error = result->value ? *result->value : Text("The wallet file was created, but its setup may not have finished.");
+    const auto error = value ? *value : Text("The wallet file was created, but its setup may not have finished.");
     if (!error.isEmpty() && m_setup_cancelled.load()) {
         // Wallet files are not deleted here: the wallet is unloaded and its
         // file kept, as for any setup that did not finish.

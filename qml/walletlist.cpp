@@ -6,7 +6,6 @@
 
 #include <qml/bitcoinunits.h>
 #include <qml/execution.h>
-#include <qml/outcomequeue.h>
 #include <qml/walletidentity.h>
 #include <QDir>
 
@@ -167,18 +166,25 @@ struct Reader::Attempt { bool started{false}, completed{false}; };
 
 Reader::Reader(execution::Executor& executor, Read read, Notify notify)
     : m_core(executor.makeQueue(execution::Queue::Core)), m_utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility))),
-      m_outcomes(std::make_shared<execution::OutcomeQueue>(m_utility)),
       m_read(std::move(read)), m_notify(std::move(notify)), m_control(std::make_unique<Control>()),
       m_data(std::make_unique<Data>())
 {
-    auto closing = std::make_shared<std::shared_ptr<Reader>>();
-    auto hold = m_outcomes->reserve([closing] {
-        if (*closing) (*closing)->dispose();
-    });
-    if (!hold) throw std::invalid_argument("Wallet list queue is closed");
-    m_post_cleanup = [closing, hold = std::move(hold)](auto self) mutable {
-        *closing = std::move(self);
-        hold.reset();
+    if (!m_utility->reserveSlot()) throw std::invalid_argument("Wallet list queue is closed");
+    struct CleanupSlot {
+        std::shared_ptr<execution::WorkerQueue> utility;
+        explicit CleanupSlot(std::shared_ptr<execution::WorkerQueue> q) : utility(std::move(q)) {}
+        CleanupSlot(const CleanupSlot&) = delete;
+        CleanupSlot& operator=(const CleanupSlot&) = delete;
+        ~CleanupSlot() { if (utility) utility->cancelReservation(); }
+        void post(std::function<void()> fn)
+        {
+            auto target = std::exchange(utility, {});
+            if (!target->postReserved(std::move(fn))) std::terminate();
+        }
+    };
+    auto slot = std::make_shared<CleanupSlot>(m_utility);
+    m_post_cleanup = [slot = std::move(slot)](auto self) mutable {
+        slot->post([self = std::move(self)] { self->dispose(); });
     };
 }
 
@@ -214,10 +220,29 @@ void Reader::submit()
     const auto attempt = std::make_shared<Attempt>();
     bool submitted{false};
     try {
-        auto task = execution::MakeTask([self, attempt] { return self->read(attempt); },
-            [self, attempt](std::shared_ptr<const Snapshot> snapshot) { self->complete(attempt, std::move(snapshot), false); },
-            [self, attempt](std::exception_ptr) { self->complete(attempt, {}, true); });
-        submitted = bool(m_outcomes->post(m_core, std::move(task)));
+        if (!m_utility->reserveSlot()) { rejected(attempt); return; }
+        struct Reserved {
+            std::shared_ptr<execution::WorkerQueue> utility;
+            explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : utility(std::move(q)) {}
+            Reserved(const Reserved&) = delete;
+            Reserved& operator=(const Reserved&) = delete;
+            ~Reserved() { if (utility) utility->cancelReservation(); }
+            void post(std::function<void()> fn)
+            {
+                auto target = std::exchange(utility, {});
+                if (!target->postReserved(std::move(fn))) std::terminate();
+            }
+        };
+        auto reserved = std::make_shared<Reserved>(m_utility);
+        submitted = m_core.post([self, attempt, reserved]() mutable {
+            std::shared_ptr<const Snapshot> snapshot;
+            bool failed{false};
+            try { snapshot = self->read(attempt); }
+            catch (...) { failed = true; }
+            reserved->post([self, attempt, snapshot = std::move(snapshot), failed]() mutable {
+                try { self->complete(attempt, std::move(snapshot), failed); } catch (...) {}
+            });
+        });
     } catch (...) { rejected(attempt); return; }
     if (!submitted) rejected(attempt);
 }

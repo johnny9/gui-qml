@@ -188,18 +188,20 @@ void Service::start()
 void Service::inspect()
 {
     update(Phase::Validating); const auto weak = weak_from_this();
-    m_inspect = std::make_shared<execution::AsyncCommand<Info>>([weak] { if (const auto owner = weak.lock()) owner->inspected(); });
-    if (!m_services.start(*m_inspect, [self = shared_from_this()] {
+    if (!m_services.run([self = shared_from_this()] {
             if (self->m_cancelled.load() || (self->m_services.shutdown && self->m_services.shutdown->load())) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
             return Inspect(*self->m_services.node, self->m_request, self->m_target, self->m_copied);
+        }, [weak](Info info) {
+            if (const auto owner = weak.lock()) owner->inspected(std::move(info));
+        }, [weak](std::exception_ptr) {
+            if (const auto owner = weak.lock()) owner->inspected(std::nullopt);
         })) complete(Phase::Rejected, Failure::Backend, Text("The wallet check could not start. No wallet was changed."));
 }
-void Service::inspected()
+void Service::inspected(std::optional<Info> value)
 {
-    const auto outcome = m_inspect->result(); if (!outcome) return;
     if (m_cancelled.load() || m_detached.load()) { complete(Phase::Cancelled); return; }
-    if (!outcome->value) { complete(Phase::Failed, Failure::Backend, Text("Wallet details could not be read. No restore or migration was started.")); return; }
-    m_info = *outcome->value;
+    if (!value) { complete(Phase::Failed, Failure::Backend, Text("Wallet details could not be read. No restore or migration was started.")); return; }
+    m_info = std::move(*value);
     if (m_reload_only && m_info.stamp != m_actual.target_stamp) { complete(Phase::Partial, Failure::Changed, Text("The copied wallet changed before it could be checked. It was not reopened.")); return; }
     if (m_info.failure != Failure::None) { complete(m_copied ? Phase::Partial : Phase::Failed, m_info.failure, m_info.error); return; }
     if (!m_target.isEmpty() && m_target != m_info.target) { complete(Phase::Failed, Failure::Changed, Text("The draft changed.")); return; }
@@ -256,8 +258,10 @@ void Service::perform()
         backend = m_services.deleteOffGui<walletcreation::Backend>([child] { auto value = std::make_unique<walletcreation::Backend>(); value->release = child; return value; });
         if (!backend) { child->release(); complete(Phase::Rejected, Failure::Backend, Text("The wallet action could not start. Nothing was changed.")); return; }
     }
-    const auto weak = weak_from_this(); m_effect = std::make_shared<execution::AsyncCommand<NativeResult>>([weak] { if (const auto owner = weak.lock()) owner->performed(); });
-    if (!m_services.start(*m_effect, [self = shared_from_this()] { return self->effect(); })) complete(Phase::Rejected, Failure::Backend, Text("The wallet action could not start."));
+    const auto weak = weak_from_this();
+    if (!m_services.run([self = shared_from_this()] { return self->effect(); },
+        [weak](NativeResult result) { if (const auto owner = weak.lock()) owner->performed(std::move(result)); },
+        [weak](std::exception_ptr) { if (const auto owner = weak.lock()) owner->performed(std::nullopt); })) complete(Phase::Rejected, Failure::Backend, Text("The wallet action could not start."));
 }
 void Service::loadResult(NativeResult& out, const QString& name, size_t index)
 {
@@ -378,12 +382,11 @@ NativeResult Service::performEffect()
     }
     return out;
 }
-void Service::performed()
+void Service::performed(std::optional<NativeResult> value)
 {
-    const auto outcome = m_effect->result(); if (!outcome) return;
-    if (!outcome->value) { complete(Phase::Uncertain, Failure::Exception, Text("Core did not report whether the wallet action finished.")); return; }
+    if (!value) { complete(Phase::Uncertain, Failure::Exception, Text("Core did not report whether the wallet action finished.")); return; }
     { std::lock_guard lock{m_mutex};
-        auto current = *outcome->value;
+        auto current = std::move(*value);
         m_history.push_back(current);
         if (m_reload_only && !m_actual.error.isEmpty()) Append(current.warnings, Text("Opening the wallet did not finish earlier. The copied wallet is now open; no backup was copied again.") + QLatin1Char('\n') + m_actual.error);
         if (!m_actual.warnings.isEmpty()) { auto warnings = m_actual.warnings; Append(warnings, current.warnings); current.warnings = std::move(warnings); }

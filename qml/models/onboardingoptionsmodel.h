@@ -12,7 +12,6 @@
 #include <qml/onboarding_settings.h>
 #include <qml/onboardingflow.h>
 #include <qml/onboarding_storage.h>
-#include <qml/outcomequeue.h>
 
 #include <QObject>
 #include <QString>
@@ -284,7 +283,7 @@ private:
 
     guithread::Post m_post;
     std::shared_ptr<execution::WorkerQueue> m_core;
-    std::shared_ptr<execution::OutcomeQueue> m_outcomes;
+    std::shared_ptr<execution::WorkerQueue> m_utility;
     bool m_queues_closing{false};
     QString m_default_data_dir;
     QUrl m_default_data_directory;

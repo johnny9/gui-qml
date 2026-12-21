@@ -4,8 +4,8 @@
 #ifndef BITCOIN_QML_STARTUPEFFECTS_H
 #define BITCOIN_QML_STARTUPEFFECTS_H
 
-#include <qml/snapshotquery.h>
 #include <qml/asyncjoin.h>
+#include <qml/execution.h>
 #include <qml/guithread.h>
 #include <qml/executor.h>
 #include <QCoreApplication>
@@ -13,6 +13,8 @@
 #include <QEventLoop>
 #include <QPointer>
 #include <exception>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 
@@ -30,32 +32,53 @@ auto Run(execution::WorkerQueue* core, execution::WorkerQueue* outcomes, Work wo
     if (!core || !outcomes) throw std::invalid_argument{"Startup execution services are unavailable"};
     QEventLoop phase;
     const QPointer<QEventLoop> observer{&phase};
-    auto operation = std::make_shared<execution::AsyncCommand<Value>>(
-        [post = std::move(post), fallback = guithread::QueuedPost(), observer] {
-            const auto wake = [observer] { if (observer) observer->quit(); };
-            // Enqueue callbacks must either retain the turn or throw; silent drops
-            // violate the observer contract. A throwing primary cannot strand this
-            // borrowed startup phase after its actual outcome exists.
-            try { if (post) post(wake); else fallback(wake); }
-            catch (...) { fallback(wake); }
-        });
-    const auto started = operation->startWith([core, outcomes, work = std::move(work)](auto done, auto failed) mutable {
-        auto packet = execution::MakeTask(std::move(work), std::move(done), std::move(failed));
-        const bool accepted = core->post([outcomes, packet = std::move(packet)]() mutable {
-            packet->execute();
-            auto deliver = [packet = std::move(packet)] { packet->deliver(); };
-            // Even if Utility refuses the transfer, the accepted result must
-            // release the startup phase waiting for it on Qt.
-            if (!outcomes->post(deliver)) deliver();
-        });
-        return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    struct Outcome {
+        std::mutex mutex;
+        bool ready{false};
+        std::optional<Value> value;
+        std::exception_ptr error;
+    };
+    auto outcome = std::make_shared<Outcome>();
+    auto notify = [post = std::move(post), fallback = guithread::QueuedPost(), observer] {
+        const auto wake = [observer] { if (observer) observer->quit(); };
+        // Enqueue callbacks must either retain the turn or throw; silent drops
+        // violate the observer contract. A throwing primary cannot strand this
+        // borrowed startup phase after its actual outcome exists.
+        try { if (post) post(wake); else fallback(wake); }
+        catch (...) { fallback(wake); }
+    };
+    auto task = std::make_shared<Work>(std::move(work));
+    const bool accepted = core->post([outcomes, outcome, notify = std::move(notify), task = std::move(task)]() mutable {
+        std::optional<Value> value;
+        std::exception_ptr error;
+        try { value.emplace((*task)()); }
+        catch (...) { error = std::current_exception(); }
+        task.reset();
+        auto deliver = [outcome, notify = std::move(notify), value = std::move(value), error = std::move(error)]() mutable {
+            {
+                std::lock_guard lock{outcome->mutex};
+                outcome->value = std::move(value);
+                outcome->error = std::move(error);
+                outcome->ready = true;
+            }
+            notify();
+        };
+        // Even if Utility refuses the transfer, the accepted result must
+        // release the startup phase waiting for it on Qt.
+        if (!outcomes->post(deliver)) deliver();
     });
-    if (!started) throw std::runtime_error{"Startup work could not be queued"};
-    auto result = operation->result();
-    while (!result) { phase.exec(); result = operation->result(); }
-    if (result->error) std::rethrow_exception(result->error);
-    if (!result->value) throw std::runtime_error{"Startup work has no outcome"};
-    return std::move(*result->value);
+    if (!accepted) throw std::runtime_error{"Startup work could not be queued"};
+    for (;;) {
+        {
+            std::lock_guard lock{outcome->mutex};
+            if (outcome->ready) {
+                if (outcome->error) std::rethrow_exception(outcome->error);
+                if (!outcome->value) throw std::runtime_error{"Startup work has no outcome"};
+                return std::move(*outcome->value);
+            }
+        }
+        phase.exec();
+    }
 }
 /** Application lifecycle only: interfaces outlive every producer and join. */
 template <typename Dispose, typename StopWorkers>

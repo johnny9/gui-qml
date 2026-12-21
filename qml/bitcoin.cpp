@@ -869,7 +869,29 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         desktop_request_model.installFileOpenHandler();
         std::shared_ptr<desktoprequest::transport::Service> desktop_service;
         std::shared_ptr<startup::preparation::Service> startup_preparation;
-        std::shared_ptr<execution::AsyncCommand<StartupPreparationSummary>> preparation_summary;
+        struct PreparationCell {
+            mutable std::mutex mutex;
+            std::optional<StartupPreparationSummary> value;
+            std::function<void()> wake;
+            bool started{false};
+            void complete(StartupPreparationSummary summary)
+            {
+                std::function<void()> notify;
+                {
+                    std::lock_guard lock{mutex};
+                    if (value) return;
+                    value.emplace(std::move(summary));
+                    notify = wake;
+                }
+                if (notify) notify();
+            }
+            std::optional<StartupPreparationSummary> result() const
+            {
+                std::lock_guard lock{mutex};
+                return value;
+            }
+        };
+        std::shared_ptr<PreparationCell> preparation_summary;
         const auto cleanup_startup_runtime=[&](std::function<void()> done){
             startup_diagnostics.close();
             desktop_request_model.close();
@@ -1069,30 +1091,38 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         }
         if(role_profile.probe_eligible){
             QEventLoop probe_loop;const QPointer<QEventLoop> probe_observer{&probe_loop};
-            auto probe=std::make_shared<execution::AsyncCommand<StartupProbeSummary>>(
-                [post=guithread::ReliablePost(startup_post),probe_observer]{
-                    post([probe_observer]{if(probe_observer)probe_observer->quit();});
-                });
-            probe->startWith([service=desktop_service,&role_profile,&command_line](auto done,auto){
-                try{
-                    const auto accepted=service->probeExisting(role_profile.network_data_dir,role_profile.network,
-                        command_line.parsed.requests,[done](desktoprequest::transport::ProbeResult actual){
-                            const bool dropped=DroppedTransfer(actual.transfer);
-                            done(StartupProbeSummary{actual.status,std::move(actual.transfer),dropped});
-                        });
-                    if(!accepted)done(StartupProbeSummary{desktoprequest::transport::ProbeStatus::Rejected,
-                        {desktoprequest::transport::StartStatus::Rejected,QStringLiteral("Could not check for an app that is already running."),{}},false});
-                    return accepted;
-                }catch(...){
-                    done(StartupProbeSummary{desktoprequest::transport::ProbeStatus::Unknown,
-                        {desktoprequest::transport::StartStatus::Unknown,QStringLiteral("The request may not have reached the running app. Check it before trying again."),{}},false});
-                    return execution::SubmitResult{};
+            struct ProbeCell {
+                mutable std::mutex mutex;
+                std::optional<StartupProbeSummary> value;
+            };
+            auto probe = std::make_shared<ProbeCell>();
+            auto wake = [post=guithread::ReliablePost(startup_post),probe_observer]{
+                post([probe_observer]{if(probe_observer)probe_observer->quit();});
+            };
+            auto complete_probe = [probe, wake = std::move(wake)](StartupProbeSummary summary) {
+                {
+                    std::lock_guard lock{probe->mutex};
+                    if (probe->value) return;
+                    probe->value.emplace(std::move(summary));
                 }
-            });
-            auto actual=probe->result();
-            while(!actual){probe_loop.exec();actual=probe->result();}
-            if(!actual->value)return EXIT_FAILURE;
-            const auto outcome=std::move(*actual->value);
+                wake();
+            };
+            try{
+                const auto accepted=desktop_service->probeExisting(role_profile.network_data_dir,role_profile.network,
+                    command_line.parsed.requests,[complete_probe](desktoprequest::transport::ProbeResult actual){
+                        const bool dropped=DroppedTransfer(actual.transfer);
+                        complete_probe(StartupProbeSummary{actual.status,std::move(actual.transfer),dropped});
+                    });
+                if(!accepted)complete_probe(StartupProbeSummary{desktoprequest::transport::ProbeStatus::Rejected,
+                    {desktoprequest::transport::StartStatus::Rejected,QStringLiteral("Could not check for an app that is already running."),{}},false});
+            }catch(...){
+                complete_probe(StartupProbeSummary{desktoprequest::transport::ProbeStatus::Unknown,
+                    {desktoprequest::transport::StartStatus::Unknown,QStringLiteral("The request may not have reached the running app. Check it before trying again."),{}},false});
+            }
+            auto read_probe = [&] { std::lock_guard lock{probe->mutex}; return probe->value; };
+            auto actual=read_probe();
+            while(!actual){probe_loop.exec();actual=read_probe();}
+            const auto outcome=std::move(*actual);
             if(outcome.status!=desktoprequest::transport::ProbeStatus::Missing){
                 desktop_service->close();desktop_request_model.close();
 #ifdef ENABLE_TEST_AUTOMATION
@@ -1220,29 +1250,31 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         startup_preparation=std::make_shared<startup::preparation::Service>(executor,std::move(preparation_callbacks));
         QEventLoop preparation_loop;
         const QPointer<QEventLoop> preparation_observer{&preparation_loop};
-        preparation_summary=std::make_shared<execution::AsyncCommand<StartupPreparationSummary>>(
-            [post=guithread::ReliablePost(startup_post),preparation_observer]{
-                post([preparation_observer]{if(preparation_observer)preparation_observer->quit();});
-            });
+        preparation_summary=std::make_shared<PreparationCell>();
+        preparation_summary->wake=[post=guithread::ReliablePost(startup_post),preparation_observer]{
+            post([preparation_observer]{if(preparation_observer)preparation_observer->quit();});
+        };
         const auto start_preparation=[weak_owner=std::weak_ptr{startup_preparation},weak_summary=std::weak_ptr{preparation_summary},startup_error_reported](startup::preparation::Context context,startup::preparation::CompleteResult complete){
             const auto owner=weak_owner.lock();const auto summary=weak_summary.lock();
             if(!owner||!summary)return execution::SubmitResult{execution::Rejection::Closed};
-            return summary->startWith([owner,startup_error_reported,context=std::move(context),complete=std::move(complete)](auto done,auto)mutable{
-                try{
-                    const auto accepted=owner->start(std::move(context),[done,startup_error_reported,complete=std::move(complete)](auto actual){
-                        const bool dropped=actual->transport&&DroppedTransfer(*actual->transport);
-                        done(StartupPreparationSummary{actual->status,actual->closing,actual->cancelled,dropped,startup_error_reported->load(),actual->error,actual->transport});
-                        if(complete)complete(std::move(actual));
-                    });
-                    if(!accepted)done(StartupPreparationSummary{startup::preparation::Status::Failed,false,false,false,startup_error_reported->load(),
-                        QStringLiteral("Startup preparation could not start. Nothing was repeated."),{}});
-                    return accepted;
-                }catch(...){
-                    done(StartupPreparationSummary{startup::preparation::Status::Uncertain,false,false,false,startup_error_reported->load(),
-                        QStringLiteral("The request may not have reached the running app. Check it before trying again."),{}});
-                    return execution::SubmitResult{};
-                }
-            });
+            {
+                std::lock_guard lock{summary->mutex};
+                if (std::exchange(summary->started, true)) return execution::SubmitResult{execution::Rejection::Invalid};
+            }
+            try{
+                const auto accepted=owner->start(std::move(context),[summary,startup_error_reported,complete=std::move(complete)](auto actual){
+                    const bool dropped=actual->transport&&DroppedTransfer(*actual->transport);
+                    summary->complete(StartupPreparationSummary{actual->status,actual->closing,actual->cancelled,dropped,startup_error_reported->load(),actual->error,actual->transport});
+                    if(complete)complete(std::move(actual));
+                });
+                if(!accepted)summary->complete(StartupPreparationSummary{startup::preparation::Status::Failed,false,false,false,startup_error_reported->load(),
+                    QStringLiteral("Startup preparation could not start. Nothing was repeated."),{}});
+                return accepted;
+            }catch(...){
+                summary->complete(StartupPreparationSummary{startup::preparation::Status::Uncertain,false,false,false,startup_error_reported->load(),
+                    QStringLiteral("The request may not have reached the running app. Check it before trying again."),{}});
+                return execution::SubmitResult{};
+            }
         };
         const auto startup_quit_connection=QObject::connect(&quit_handler,&QmlQuitHandler::quitRequested,&preparation_loop,
             [weak=std::weak_ptr{startup_preparation}]{if(const auto owner=weak.lock())owner->close();});
@@ -1280,8 +1312,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         auto prepared=preparation_summary->result();
         while(!prepared&&!unstarted_preparation){preparation_loop.exec();prepared=preparation_summary->result();}
         QObject::disconnect(startup_quit_connection);
-        if(prepared&&!prepared->value)return EXIT_FAILURE;
-        const auto preparation=prepared?std::move(*prepared->value):std::move(*unstarted_preparation);
+        const auto preparation=prepared?std::move(*prepared):std::move(*unstarted_preparation);
 #ifdef ENABLE_TEST_AUTOMATION
         if(preparation.transport){
             if(!run_startup([transfer=*preparation.transport]{

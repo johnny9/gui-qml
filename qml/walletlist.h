@@ -16,8 +16,6 @@
 #include <utility>
 #include <vector>
 
-namespace execution { class OutcomeQueue; }
-
 namespace walletlist {
 enum class LoadState { Closed, Open, Loading, LoadError };
 enum class Phase { Idle, Scheduled, Reading, ReadingWithPendingWork, Applying, Current, Failed, Stopping, Stopped };
@@ -100,7 +98,6 @@ private:
     void dispose();
     execution::WorkerQueue m_core;
     const std::shared_ptr<execution::WorkerQueue> m_utility;
-    const std::shared_ptr<execution::OutcomeQueue> m_outcomes;
     std::function<void(std::shared_ptr<Reader>)> m_post_cleanup;
     const Read m_read;
     const Notify m_notify;

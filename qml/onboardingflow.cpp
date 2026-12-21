@@ -4,7 +4,6 @@
 #include <qml/onboardingflow.h>
 #include <qml/executor.h>
 #include <qml/offguideleter.h>
-#include <qml/outcomequeue.h>
 
 #include <limits>
 #include <exception>
@@ -123,37 +122,33 @@ struct Service::State {
         explicit Queues(execution::Executor& executor)
             : core(executor.makeQueue(execution::Queue::Node)),
               utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility))),
-              outcomes(std::make_shared<execution::OutcomeQueue>(utility)),
               deleter(std::make_shared<execution::OffGuiDeleter>(utility)) {}
         execution::WorkerQueue core;
         const std::shared_ptr<execution::WorkerQueue> utility;
-        const std::shared_ptr<execution::OutcomeQueue> outcomes;
         const std::shared_ptr<execution::OffGuiDeleter> deleter;
     };
 
     struct PreparationReply {
         using Value = std::shared_ptr<const startup::preparation::Result>;
-        struct Payload {
-            std::mutex mutex;
-            Value result;
-            std::exception_ptr failure;
-        };
-        std::shared_ptr<Payload> payload{std::make_shared<Payload>()};
         std::mutex mutex;
-        std::shared_ptr<void> delivery;
+        std::shared_ptr<execution::WorkerQueue> utility;
+        std::shared_ptr<State> state;
+        ~PreparationReply() { settle({}, {}); }
 
         void settle(Value value, std::exception_ptr error)
         {
-            std::shared_ptr<void> finish;
+            std::shared_ptr<execution::WorkerQueue> queue;
+            std::shared_ptr<State> target;
             {
                 std::lock_guard lock{mutex};
-                finish = std::exchange(delivery, {});
+                queue = std::exchange(utility, {});
+                target = std::exchange(state, {});
             }
-            if (!finish) return;
-            {
-                std::lock_guard lock{payload->mutex};
-                payload->result = std::move(value);
-                payload->failure = std::move(error);
+            if (!queue) return;
+            if (!queue->postReserved([target = std::move(target), value = std::move(value), error = std::move(error)]() mutable {
+                    try { target->completePreparation(std::move(value), std::move(error)); } catch (...) {}
+                })) {
+                std::terminate();
             }
         }
         void accept(Value value) { settle(std::move(value), {}); }
@@ -168,7 +163,8 @@ struct Service::State {
         queues->core.close();
         queues->core.whenDrained([queues = queues, drained = std::move(drained)] {
             queues->deleter->close({});
-            queues->outcomes->close(drained);
+            queues->utility->close();
+            if (drained) queues->utility->whenDrained(std::move(drained));
         });
     }
     const Publish publish;
@@ -197,14 +193,34 @@ struct Service::State {
     template <typename Work, typename Done>
     bool submitCore(Work work, Done done, std::function<void(std::exception_ptr)> failed)
     {
-        return bool(queues->outcomes->post(
-            queues->core, execution::MakeTask(std::move(work), std::move(done), std::move(failed))));
+        if (!queues->utility->reserveSlot()) return false;
+        struct Reserved {
+            std::shared_ptr<execution::WorkerQueue> queue;
+            explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
+            Reserved(const Reserved&) = delete;
+            Reserved& operator=(const Reserved&) = delete;
+            ~Reserved() { if (queue) queue->cancelReservation(); }
+            void post(std::function<void()> fn)
+            {
+                auto target = std::exchange(queue, {});
+                if (!target->postReserved(std::move(fn))) std::terminate();
+            }
+        };
+        auto reserved = std::make_shared<Reserved>(queues->utility);
+        auto task = execution::MakeTask(std::move(work), std::move(done), std::move(failed));
+        return queues->core.post([task = std::move(task), reserved]() mutable {
+            try { task->execute(); } catch (...) {}
+            reserved->post([task = std::move(task)]() mutable {
+                try { task->deliver(); } catch (...) {}
+            });
+        });
     }
 
     bool post(std::function<void(State&)> command)
     {
-        return bool(queues->outcomes->postUtility(execution::MakeTask(
-            [self = owner.lock(), command = std::move(command)] { command(*self); }, [] {}, {})));
+        return queues->utility->post([self = owner.lock(), command = std::move(command)] {
+            try { command(*self); } catch (...) {}
+        });
     }
     void check(Checks value, std::function<QString()> validate) {
         if (disposed || flow.pending() || flow.result().replacement_written || flow.result().uncertain) return;
@@ -391,22 +407,14 @@ struct Service::State {
             notify();return;
         }
         const auto self = owner.lock();
-        auto reply = std::make_shared<PreparationReply>();
-        reply->delivery = queues->outcomes->reserve([self, payload = reply->payload] {
-            PreparationReply::Value result;
-            std::exception_ptr failure;
-            {
-                std::lock_guard lock{payload->mutex};
-                result = std::move(payload->result);
-                failure = std::move(payload->failure);
-            }
-            self->completePreparation(std::move(result), std::move(failure));
-        });
-        if (!reply->delivery) {
+        if (!queues->utility->reserveSlot()) {
             requestPreparationClose(preparation);
             completePreparation({}, std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
             return;
         }
+        auto reply = std::make_shared<PreparationReply>();
+        reply->utility = queues->utility;
+        reply->state = self;
         active_preparation = std::move(preparation);
         startPreparation(reply);
         notify();
@@ -427,7 +435,25 @@ Service::Service(execution::Executor& executor, Publish publish, std::function<v
     if (m_owner) {
         m_state = m_owner;
         m_owner->owner = m_owner;
-        m_close_delivery = queues->outcomes->reserve([state = m_owner] { state->dispose(); });
+        if (queues->utility->reserveSlot()) {
+            struct CloseDelivery {
+                std::shared_ptr<execution::WorkerQueue> utility;
+                std::shared_ptr<State> state;
+                CloseDelivery(std::shared_ptr<execution::WorkerQueue> q, std::shared_ptr<State> s)
+                    : utility(std::move(q)), state(std::move(s)) {}
+                CloseDelivery(const CloseDelivery&) = delete;
+                CloseDelivery& operator=(const CloseDelivery&) = delete;
+                ~CloseDelivery()
+                {
+                    if (!utility->postReserved([state = std::move(state)] {
+                            try { state->dispose(); } catch (...) {}
+                        })) {
+                        std::terminate();
+                    }
+                }
+            };
+            m_close_delivery = std::make_shared<CloseDelivery>(queues->utility, m_owner);
+        }
     } else {
         m_closed_publish = std::move(publish);
         m_closed_drained = std::move(drained);

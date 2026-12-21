@@ -20,18 +20,6 @@ UiServices::UiServices(Callbacks callbacks, QObject* parent)
     }
 }
 
-std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> UiServices::statusPost() const
-{
-    if (!m_callbacks.utility) return {};
-    return [utility = m_callbacks.utility](std::shared_ptr<execution::Task> packet) {
-        const bool accepted = utility->post([packet = std::move(packet)] {
-            packet->execute();
-            packet->deliver();
-        });
-        return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
-    };
-}
-
 execution::OffGuiDelete UiServices::offGuiDelete() const
 {
     if (!m_deleter) return {};

@@ -5,9 +5,9 @@
 #define BITCOIN_QML_STARTUPPREPARATION_H
 
 #include <qml/desktoprequesttransport.h>
+#include <qml/execution.h>
 #include <qml/onboarding_settings.h>
 #include <qml/startupdiagnostics.h>
-#include <qml/snapshotquery.h>
 
 #include <functional>
 #include <memory>

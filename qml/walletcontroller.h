@@ -191,7 +191,24 @@ private:
         std::optional<WalletOperationState> open_intent_state;
         QString name, error_description, open_intent_warning;
     };
-    using Command = execution::AsyncCommand<CommandResult>;
+    struct Command {
+        struct Result {
+            std::optional<CommandResult> value;
+            std::exception_ptr error;
+        };
+        mutable std::mutex mutex;
+        std::optional<Result> outcome;
+        std::optional<Result> result() const
+        {
+            std::lock_guard lock{mutex};
+            return outcome;
+        }
+        void complete(std::optional<CommandResult> value, std::exception_ptr error = {})
+        {
+            std::lock_guard lock{mutex};
+            outcome = Result{std::move(value), std::move(error)};
+        }
+    };
     walletcreation::Services commandServices(bool allocate_core = false) const;
     bool creationTargetsWallet(const QString& path) const;
     bool submitWalletCommand(std::function<CommandResult(std::unique_ptr<interfaces::Wallet>&)> effect,
@@ -204,6 +221,20 @@ private:
     void recordCommandWallet(WalletModel* wallet);
     struct OpenWalletInfo { bool native_failed{false}; walletopening::Opening observed; std::weak_ptr<walletopening::Session> owner; };
     struct OpenIntentResolution { WalletOperationState state; walletopening::Opening opening; };
+    struct OpenResolution {
+        mutable std::mutex mutex;
+        std::optional<std::optional<OpenIntentResolution>> outcome;
+        std::optional<std::optional<OpenIntentResolution>> result() const
+        {
+            std::lock_guard lock{mutex};
+            return outcome;
+        }
+        void complete(std::optional<OpenIntentResolution> value)
+        {
+            std::lock_guard lock{mutex};
+            outcome = std::move(value);
+        }
+    };
     static OpenIntentResolution resolveOpenIntent(const OpenWalletInfo& info);
     using OpenState = WalletManager::OpenState;
     using OpenOrigin = WalletManager::OpenOrigin;
@@ -223,7 +254,7 @@ private:
     std::shared_ptr<CommandBackend> m_command_backend;
     bool m_command_attached{false};
     bool m_command_is_open{false};
-    std::shared_ptr<execution::AsyncCommand<OpenIntentResolution>> m_open_resolution;
+    std::shared_ptr<OpenResolution> m_open_resolution;
     QPointer<WalletModel> m_open_resolution_wallet;
     bool m_open_resolution_rejected{false};
     std::shared_ptr<std::shared_ptr<Command>> m_command_owner;
@@ -253,9 +284,6 @@ private:
     void publishWalletInfo(WalletModel* wallet_model);
     void subscribeWalletInfo(WalletModel* wallet_model);
     void initializeWalletInfo(WalletModel* wallet_model);
-    void publishWalletInfoTurn(quint64 generation);
-    quint64 m_info_generation{0};
-    std::optional<WalletModel*> m_info_cursor;
 
     backup::Services backupServices() const;
     std::shared_ptr<backup::FileGuard> m_backup_installs{std::make_shared<backup::FileGuard>()};

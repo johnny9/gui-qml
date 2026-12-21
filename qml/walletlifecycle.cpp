@@ -5,11 +5,11 @@
 #include <qml/walletlifecycle.h>
 #include <qml/walletloading.h>
 #include <qml/offguideleter.h>
-#include <qml/outcomequeue.h>
 
 #include <QScopeGuard>
 
 #include <algorithm>
+#include <exception>
 #include <iterator>
 #include <limits>
 #include <stdexcept>
@@ -20,8 +20,7 @@ LoadSubscription::LoadSubscription(execution::Executor* executor, Register regis
     : m_core(executor ? std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::Queue::Core)) : nullptr),
       m_utility(executor ? std::make_shared<execution::WorkerQueue>(
           executor->makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup)) : nullptr),
-      m_outcomes(executor ? std::make_shared<execution::OutcomeQueue>(
-          std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::Queue::Utility))) : nullptr),
+      m_outcomes(executor ? std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::Queue::Utility)) : nullptr),
       m_deleter(m_utility ? std::make_shared<execution::OffGuiDeleter>(m_utility) : nullptr),
       m_registration(std::move(registration)), m_capture(std::move(capture)), m_notify(std::move(notify)),
       m_incoming_stamp(std::move(incoming_stamp)),
@@ -136,18 +135,39 @@ bool LoadSubscription::postCore(void (LoadSubscription::*work)(), void (LoadSubs
 {
     // Claim the live subscription when the turn starts. A queued scan must
     // never delay disposal of notifications that Core itself is waiting for.
-    auto active = std::make_shared<std::shared_ptr<ActiveWork>>();
-    auto task = execution::MakeTask([weak = weak_from_this(), active, work] {
-        if (auto self = weak.lock()) {
-            *active = self->beginWork();
-            if (*active) ((*self).*work)();
+    if (!m_outcomes->reserveSlot()) return false;
+    struct Reserved {
+        std::shared_ptr<execution::WorkerQueue> queue;
+        explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
+        Reserved(const Reserved&) = delete;
+        Reserved& operator=(const Reserved&) = delete;
+        ~Reserved() { if (queue) queue->cancelReservation(); }
+        void post(std::function<void()> fn)
+        {
+            auto target = std::exchange(queue, {});
+            if (!target->postReserved(std::move(fn))) std::terminate();
         }
-    }, [active, done] {
-        if (*active) ((*(*active)->owner).*done)();
-    }, [active](std::exception_ptr) {
-        if (*active) (*active)->owner->failed();
+    };
+    auto reserved = std::make_shared<Reserved>(m_outcomes);
+    return m_core->post([weak = weak_from_this(), work, done, reserved]() mutable {
+        std::shared_ptr<ActiveWork> active;
+        bool had_error{false};
+        try {
+            if (auto self = weak.lock()) {
+                active = self->beginWork();
+                if (active) ((*self).*work)();
+            }
+        } catch (...) {
+            had_error = true;
+        }
+        reserved->post([active = std::move(active), done, had_error] {
+            if (!active) return;
+            try {
+                if (had_error) active->owner->failed();
+                else ((*active->owner).*done)();
+            } catch (...) {}
+        });
     });
-    return bool(m_outcomes->post(*m_core, std::move(task)));
 }
 
 void LoadSubscription::scheduleCleanup()

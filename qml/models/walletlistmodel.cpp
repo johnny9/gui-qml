@@ -159,26 +159,24 @@ void WalletListModel::publishSnapshot()
         Q_EMIT walletListChanged(rowCount() > 0); if (!guard || m_stopping) return;
     }
     if (first) { Q_EMIT walletDirLoadedChanged(); if (!guard || m_stopping) return; }
-    m_notice = reset ? next->notices.size() : 0;
-    publishNotices(next->revision);
+    if (!reset) {
+        publishNotices(next->revision);
+    } else {
+        if (next->revision == m_revision) m_pending = false;
+        Q_EMIT stateChanged();
+    }
 }
 void WalletListModel::publishNotices(quint64 revision)
 {
     if (m_stopping || !m_visible || m_visible->revision != revision) return;
     const auto snapshot = m_visible; const QPointer<WalletListModel> guard{this};
-    for (int size_limit = 0; size_limit < 32 && m_notice < snapshot->notices.size(); ++size_limit) {
-        const auto& [row, fields] = snapshot->notices[m_notice++];
+    for (const auto& [row, fields] : snapshot->notices) {
         const auto roles = RolesFor(fields);
         Q_EMIT dataChanged(index(row), index(row), roles);
         if (!guard || m_stopping || m_visible != snapshot) return;
     }
-    if (m_notice < snapshot->notices.size()) {
-        try { m_post([guard, revision] { if (guard) guard->publishNotices(revision); }); }
-        catch (...) { m_error = tr("Wallet list could not be updated. Refresh to retry."); m_pending = false; m_fresh = false; m_phase = ReaderPhase::Failed; Q_EMIT stateChanged(); }
-    } else {
-        if (revision == m_revision) m_pending = false;
-        Q_EMIT stateChanged();
-    }
+    if (revision == m_revision) m_pending = false;
+    Q_EMIT stateChanged();
 }
 int WalletListModel::rowCount(const QModelIndex& parent) const { return parent.isValid() || !m_visible ? 0 : int(m_visible->rows.size()); }
 QVariant WalletListModel::data(const QModelIndex& index, int role) const

@@ -8,7 +8,7 @@
 #include <qml/guithread.h>
 #include <qml/offguideleter.h>
 #include <qml/secretinput.h>
-#include <qml/snapshotquery.h>
+#include <qml/execution.h>
 #include <qml/walletloading.h>
 
 #include <outputtype.h>
@@ -279,12 +279,10 @@ struct Services {
     {
         return post(queue_kind, execution::MakeTask(std::move(work), [] {}, {}));
     }
-    template <typename Value, typename Work>
-    execution::SubmitResult start(execution::AsyncCommand<Value>& command, Work work, execution::Queue queue_kind = execution::Queue::Core) const
+    template <typename Work, typename Done, typename Failed>
+    execution::SubmitResult run(Work work, Done done, Failed failed, execution::Queue queue_kind = execution::Queue::Core) const
     {
-        return command.startWith([this, queue_kind, work = std::move(work)](auto done, auto failed) mutable {
-            return this->post(queue_kind, execution::MakeTask(std::move(work), std::move(done), std::move(failed)));
-        });
+        return post(queue_kind, execution::MakeTask(std::move(work), std::move(done), std::move(failed)));
     }
 };
 // Common value/effect contract. Creation and restore/migration remain separate
@@ -335,9 +333,9 @@ public:
     Kind kind() const { return m_request.kind; }
 private:
     Service(Services services, Request request, Notify notify, std::shared_ptr<walletloading::Release> release, std::shared_ptr<walletloading::LoadWatcher> load_watcher);
-    void infoReady();
-    void created();
-    void setupReady();
+    void infoReady(std::optional<ValidationInfo> value);
+    void created(std::optional<NativeResult> value, std::exception_ptr error);
+    void setupReady(std::optional<QString> value);
     void readyToPublish();
     void complete(Phase phase, WalletLifecycleOperationError error = {});
     void update(Phase phase);
@@ -351,9 +349,6 @@ private:
     mutable std::mutex m_mutex;
     Snapshot m_snapshot;
     std::shared_ptr<Service> m_keep_alive;
-    std::shared_ptr<execution::AsyncCommand<ValidationInfo>> m_info;
-    std::shared_ptr<execution::AsyncCommand<NativeResult>> m_create;
-    std::shared_ptr<execution::AsyncCommand<QString>> m_setup;
     std::shared_ptr<Backend> m_backend;
     Decision m_decision;
     NativeResult m_actual;

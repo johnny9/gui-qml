@@ -43,7 +43,6 @@ public:
     explicit UiServices(Callbacks callbacks, QObject* parent = nullptr);
 
     const Callbacks& callbacks() const { return m_callbacks; }
-    std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> statusPost() const;
     execution::OffGuiDelete offGuiDelete() const;
     bool isClosed() const { return m_closed; }
     /** End all users' background work. Emits closed() once. */

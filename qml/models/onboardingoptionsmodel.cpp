@@ -44,8 +44,7 @@ OnboardingOptionsModel::OnboardingOptionsModel(std::vector<std::string> argv, bo
                                                guithread::Post post)
     : QObject(parent), m_post(guithread::ReliablePost(std::move(post))),
       m_core(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node))),
-      m_outcomes(std::make_shared<execution::OutcomeQueue>(
-          std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)))),
+      m_utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility))),
       m_can_listen_ipc(ipc)
 {
     m_settings_namespace=UiPreferencesNamespace::Capture();
@@ -115,10 +114,10 @@ void OnboardingOptionsModel::closeQueues(std::function<void()> drained)
 {
     if (!std::exchange(m_queues_closing, true)) {
         m_core->close();
-        m_core->whenDrained([outcomes = m_outcomes] { outcomes->close([] {}); });
+        m_core->whenDrained([utility = m_utility] { utility->close(); });
     }
     if (drained) {
-        m_outcomes->whenDrained([post = m_post, drained = std::move(drained)] { post(drained); });
+        m_utility->whenDrained([post = m_post, drained = std::move(drained)] { post(drained); });
     }
 }
 
@@ -150,9 +149,35 @@ bool OnboardingOptionsModel::submitWork(Work work, Done done, Failed failed, exe
                 });
             } catch (...) {}
         });
-    const bool submitted = (queue_kind == execution::Queue::Utility
-        ? bool(m_outcomes->postUtility(std::move(task)))
-        : bool(m_outcomes->post(*m_core, std::move(task))));
+    bool submitted{false};
+    if (queue_kind == execution::Queue::Utility) {
+        submitted = m_utility->post([task = std::move(task)] {
+            try {
+                task->execute();
+                task->deliver();
+            } catch (...) {}
+        });
+    } else if (m_utility->reserveSlot()) {
+        struct Reserved {
+            std::shared_ptr<execution::WorkerQueue> queue;
+            explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
+            Reserved(const Reserved&) = delete;
+            Reserved& operator=(const Reserved&) = delete;
+            ~Reserved() { if (queue) queue->cancelReservation(); }
+            void post(std::function<void()> fn)
+            {
+                auto target = std::exchange(queue, {});
+                if (!target->postReserved(std::move(fn))) std::terminate();
+            }
+        };
+        auto reserved = std::make_shared<Reserved>(m_utility);
+        submitted = m_core->post([task = std::move(task), reserved]() mutable {
+            try { task->execute(); } catch (...) {}
+            reserved->post([task = std::move(task)]() mutable {
+                try { task->deliver(); } catch (...) {}
+            });
+        });
+    }
     if (!submitted) {
         const auto error = std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport});
         try {

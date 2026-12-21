@@ -85,9 +85,9 @@ private:
     Service(walletcreation::Services services, Request request, Notify notify,
         std::shared_ptr<walletloading::Release> release, std::shared_ptr<walletloading::LoadWatcher> load_watcher, secretinput::Captured secret);
     void inspect();
-    void inspected();
+    void inspected(std::optional<Info> value);
     void perform();
-    void performed();
+    void performed(std::optional<NativeResult> value);
     void prompt(walletcreation::Phase phase, QString error = {}, Failure reason = Failure::Credentials);
     void publishReady();
     void complete(walletcreation::Phase phase, Failure reason = Failure::None, QString error = {});
@@ -110,8 +110,6 @@ private:
     std::shared_ptr<walletloading::LoadWatcher> m_load_watcher;
     std::array<std::shared_ptr<walletcreation::Backend>, 3> m_backends;
     std::shared_ptr<Service> m_keep_alive;
-    std::shared_ptr<execution::AsyncCommand<Info>> m_inspect;
-    std::shared_ptr<execution::AsyncCommand<NativeResult>> m_effect;
     std::atomic_bool m_cancelled{false}, m_detached{false};
     quint64 m_prompt_sequence{0};
     bool m_backend_retained{false};

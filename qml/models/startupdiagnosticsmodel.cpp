@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/startupdiagnosticsmodel.h>
+#include <qml/executor.h>
 #include <qml/guithread.h>
 #include <qml/offguideleter.h>
 #include <QPointer>
@@ -87,10 +88,10 @@ std::shared_ptr<startupdiagnostics::Collection> startupdiagnostics::Create(const
 StartupDiagnosticsModel::StartupDiagnosticsModel(guithread::Post post, UiServices& diagnostics, QObject* parent)
     : QAbstractListModel(parent),
       m_post(guithread::ReliablePost(std::move(post))),
-      m_status_post(diagnostics.statusPost()),
+      m_utility(diagnostics.callbacks().utility),
       m_off_gui_delete(diagnostics.offGuiDelete())
 {
-    m_input = m_status_post ? startupdiagnostics::Create(m_off_gui_delete) : nullptr;
+    m_input = m_utility ? startupdiagnostics::Create(m_off_gui_delete) : nullptr;
     if (!m_input) m_error = tr("Startup diagnostic is unavailable.");
 }
 StartupDiagnosticsModel::~StartupDiagnosticsModel() { dispose(false); }
@@ -125,56 +126,60 @@ bool StartupDiagnosticsModel::project(bool success, QString failure, QString war
     auto prepared = DeleteDiagnosticOffGui<Prepared>(m_off_gui_delete);
     if (!prepared) { m_error = tr("Startup diagnostic is unavailable."); m_deferred_changed = true; flushChanges(); return false; }
     const QPointer<StartupDiagnosticsModel> observer{this};
-    auto operation = std::make_shared<execution::AsyncCommand<std::shared_ptr<Prepared>>>(
-        [post = m_post, fallback = guithread::QueuedPost(), observer] {
-            const auto wake = [observer] { if (observer) observer->publish(); };
-            try { post(wake); } catch (...) { fallback(wake); }
-        });
+    auto operation = std::make_shared<Operation>();
     auto input = m_input;
     const auto generation = ++m_generation;
     m_operation = operation; m_busy = true; m_error.clear(); m_authoritative_input = input;
-    auto work = [input, prepared, success, failure = std::move(failure), warning_heading = std::move(warning_heading), error_prefix = std::move(error_prefix), normalize, intake_error = m_intake_error] {
-        QStringList warnings, errors; QSet<QString> warning_set, error_set;
-        // Explicit stack avoids recursively walking attached collections.
-        struct Cursor { const startupdiagnostics::Collection* collection; std::list<startupdiagnostics::Collection::Batch>::const_iterator next; };
-        input->seal();
-        std::vector<Cursor> stack{{input.get(), input->batches.begin()}};
-        while (!stack.empty()) {
-            auto& cursor = stack.back();
-            if (cursor.next == cursor.collection->batches.end()) { stack.pop_back(); continue; }
-            const auto& batch = *cursor.next++;
-            if (batch.previous) { batch.previous->seal(); stack.push_back({batch.previous.get(), batch.previous->batches.begin()}); continue; }
-            for (const auto& raw : batch.messages) {
-                const auto text = normalize ? raw.trimmed() : raw;
-                auto& seen = batch.warning ? warning_set : error_set;
-                if (text.isEmpty() || seen.contains(text)) continue;
-                seen.insert(text); (batch.warning ? warnings : errors).push_back(text);
-            }
-        }
-        prepared->warnings = !warnings.empty();
-        QString text;
-        if (success) text = warnings.join(QStringLiteral("\n\n"));
-        else {
-            text = errors.empty() ? failure : errors.join(QStringLiteral("\n\n"));
-            if (!error_prefix.isEmpty()) text = error_prefix + (text.isEmpty() ? QString{} : QStringLiteral("\n\n") + text);
-            if (!warnings.empty()) text = warning_heading + QStringLiteral("\n") + warnings.join(QStringLiteral("\n\n")) + QStringLiteral("\n\n") + text;
-        }
-        prepared->intake_error = intake_error;
-        if (!intake_error.isEmpty()) text = intake_error + QStringLiteral("\n\n") + text;
-        prepared->summary = text.left(16384);
-        if (text.size() > 16384) prepared->summary += QObject::tr("\n[Complete diagnostics are available below.]");
-        for (qsizetype offset = 0; offset < text.size(); offset += 1024) prepared->rows.push_back(text.mid(offset, 1024));
-        return prepared;
+    auto wake = [post = m_post, fallback = guithread::QueuedPost(), observer] {
+        const auto notify = [observer] { if (observer) observer->publish(); };
+        try { post(notify); } catch (...) { fallback(notify); }
     };
-    const auto started = operation->startWith([&](auto done, auto failed) {
-        return m_status_post(execution::MakeTask(std::move(work), std::move(done), std::move(failed)));
+    const bool started = m_utility && m_utility->post([operation, wake = std::move(wake), input, prepared, success,
+        failure = std::move(failure), warning_heading = std::move(warning_heading), error_prefix = std::move(error_prefix),
+        normalize, intake_error = m_intake_error] {
+        try {
+            QStringList warnings, errors; QSet<QString> warning_set, error_set;
+            // Explicit stack avoids recursively walking attached collections.
+            struct Cursor { const startupdiagnostics::Collection* collection; std::list<startupdiagnostics::Collection::Batch>::const_iterator next; };
+            input->seal();
+            std::vector<Cursor> stack{{input.get(), input->batches.begin()}};
+            while (!stack.empty()) {
+                auto& cursor = stack.back();
+                if (cursor.next == cursor.collection->batches.end()) { stack.pop_back(); continue; }
+                const auto& batch = *cursor.next++;
+                if (batch.previous) { batch.previous->seal(); stack.push_back({batch.previous.get(), batch.previous->batches.begin()}); continue; }
+                for (const auto& raw : batch.messages) {
+                    const auto text = normalize ? raw.trimmed() : raw;
+                    auto& seen = batch.warning ? warning_set : error_set;
+                    if (text.isEmpty() || seen.contains(text)) continue;
+                    seen.insert(text); (batch.warning ? warnings : errors).push_back(text);
+                }
+            }
+            prepared->warnings = !warnings.empty();
+            QString text;
+            if (success) text = warnings.join(QStringLiteral("\n\n"));
+            else {
+                text = errors.empty() ? failure : errors.join(QStringLiteral("\n\n"));
+                if (!error_prefix.isEmpty()) text = error_prefix + (text.isEmpty() ? QString{} : QStringLiteral("\n\n") + text);
+                if (!warnings.empty()) text = warning_heading + QStringLiteral("\n") + warnings.join(QStringLiteral("\n\n")) + QStringLiteral("\n\n") + text;
+            }
+            prepared->intake_error = intake_error;
+            if (!intake_error.isEmpty()) text = intake_error + QStringLiteral("\n\n") + text;
+            prepared->summary = text.left(16384);
+            if (text.size() > 16384) prepared->summary += QObject::tr("\n[Complete diagnostics are available below.]");
+            for (qsizetype offset = 0; offset < text.size(); offset += 1024) prepared->rows.push_back(text.mid(offset, 1024));
+            { std::lock_guard lock{operation->mutex}; operation->value = prepared; operation->ready = true; }
+        } catch (...) {
+            { std::lock_guard lock{operation->mutex}; operation->failed = true; operation->ready = true; }
+        }
+        wake();
     });
     if (generation == m_generation && m_operation == operation && !m_closed) {
         if (started) m_input.reset();
         else { m_busy = false; m_operation.reset(); m_error = tr("Startup diagnostics could not be shown. Try again."); }
     }
     m_deferred_changed = true; flushChanges();
-    return bool(started);
+    return started;
 }
 void StartupDiagnosticsModel::publish() {
     if (m_closed || !m_operation || !m_busy) return;
@@ -182,18 +187,26 @@ void StartupDiagnosticsModel::publish() {
     m_update_pending = false;
     const auto operation = m_operation;
     const auto generation = m_generation;
-    const auto result = operation->result(); if (!result) return;
+    bool ready{false}, failed{false};
+    std::shared_ptr<Prepared> value;
+    {
+        std::lock_guard lock{operation->mutex};
+        ready = operation->ready;
+        failed = operation->failed;
+        value = operation->value;
+    }
+    if (!ready) return;
     const QPointer<StartupDiagnosticsModel> observer{this};
     const auto current = [&] { return observer && !m_closed && generation == m_generation && m_operation == operation; };
     m_publishing = true;
-    if (result->error || !result->value) {
+    if (failed || !value) {
         m_error = tr("Startup diagnostics could not be shown. Try again.");
         m_input = m_authoritative_input;
     }
     else {
         beginResetModel(); if (!observer) return;
         if (current()) {
-            m_prepared = *result->value; m_error = m_prepared->intake_error;
+            m_prepared = std::move(value); m_error = m_prepared->intake_error;
             m_rows_reset_pending = false;
         } else if (m_rows_reset_pending) {
             m_prepared.reset(); m_rows_reset_pending = false;
@@ -211,7 +224,7 @@ void StartupDiagnosticsModel::publish() {
 }
 bool StartupDiagnosticsModel::resetInput() {
     const QPointer<StartupDiagnosticsModel> observer{this};
-    auto input = m_status_post ? startupdiagnostics::Create(m_off_gui_delete) : nullptr;
+    auto input = m_utility ? startupdiagnostics::Create(m_off_gui_delete) : nullptr;
     ++m_generation;
     m_operation.reset(); m_busy = false; m_closed = false; m_error.clear(); m_intake_error.clear(); m_input = input; m_authoritative_input.reset();
     m_update_pending = false; m_rows_reset_pending = true; m_deferred_changed = true;
@@ -254,7 +267,7 @@ void StartupDiagnosticsModel::deliverDisplay() {
     // A nested GUI loop can deliver this turn inside a reset signal. The
     // enclosing transaction schedules any still-pending request after it ends.
     if (m_publishing) return;
-    if (!m_closed && m_busy && m_operation && m_operation->result()) {
+    if (!m_closed && m_busy && m_operation && m_operation->isReady()) {
         publish(); // A current update also consumes an older clear request.
         return;
     }

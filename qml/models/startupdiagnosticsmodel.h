@@ -5,7 +5,6 @@
 #define BITCOIN_QML_MODELS_STARTUPDIAGNOSTICSMODEL_H
 #include <qml/guithread.h>
 #include <qml/uiservices.h>
-#include <qml/snapshotquery.h>
 #include <QAbstractListModel>
 #include <QStringList>
 #include <atomic>
@@ -75,13 +74,19 @@ private:
     void deliverDisplay();
     void flushChanges();
     struct Prepared { QString summary, intake_error; QStringList rows; bool warnings{false}; };
+    struct Operation {
+        mutable std::mutex mutex;
+        bool ready{false}, failed{false};
+        std::shared_ptr<Prepared> value;
+        bool isReady() const { std::lock_guard lock{mutex}; return ready; }
+    };
     void publish();
     guithread::Post m_post;
-    execution::SnapshotQuery<Prepared>::Post m_status_post;
+    std::shared_ptr<execution::WorkerQueue> m_utility;
     execution::OffGuiDelete m_off_gui_delete;
     std::shared_ptr<startupdiagnostics::Collection> m_input, m_authoritative_input;
     std::shared_ptr<const Prepared> m_prepared;
-    std::shared_ptr<execution::AsyncCommand<std::shared_ptr<Prepared>>> m_operation;
+    std::shared_ptr<Operation> m_operation;
     bool m_closed{false}, m_busy{false}, m_publishing{false}, m_deferred_changed{false};
     bool m_rows_reset_pending{false}, m_update_pending{false}, m_display_scheduled{false};
     quint64 m_generation{0};

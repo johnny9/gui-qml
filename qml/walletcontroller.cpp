@@ -314,12 +314,12 @@ bool WalletController::submitWalletCommand(std::function<CommandResult(std::uniq
     updateNotificationContext();
     if (!observer || observer->m_shutting_down || id != observer->m_command_id) return false;
     auto command_status = std::make_shared<CommandStatus>(); command_status->name = m_command_requested_target; m_command_status = command_status;
-    auto weak = std::make_shared<std::weak_ptr<Command>>();
+    auto command = std::make_shared<Command>();
     // The actual effect owns its backend cell through result capture,
     // including observer loss. Retained metadata owns no backend after that.
     auto completion_backend = std::make_shared<std::shared_ptr<CommandBackend>>();
-    auto command = std::make_shared<Command>([weak, command_status, observer, id, post, completion_backend] {
-        if (const auto command = weak->lock()) if (const auto result = command->result()) {
+    auto notify = [command, command_status, observer, id, post, completion_backend] {
+        if (const auto result = command->result()) {
             auto description = result->value ? PrepareImportError(result->value->error) : QString{};
             if (description.isEmpty()) description = WalletController::tr("The selected file could not be restored as a wallet. Check that it is a valid wallet backup, then try another file.");
             const auto display = result->value ? result->value->error.left(1024) : QString{};
@@ -349,8 +349,7 @@ bool WalletController::submitWalletCommand(std::function<CommandResult(std::uniq
         }
         completion_backend->reset();
         post([observer, id] { if (observer) observer->publishWalletCommand(id); });
-    });
-    *weak = command;
+    };
     auto owner = services.deleteOffGui<std::shared_ptr<Command>>([&] { return std::make_unique<std::shared_ptr<Command>>(command); });
     const auto backend = services.deleteOffGui<CommandBackend>([&] {
         auto value = std::make_unique<CommandBackend>(); value->lifetime = result_lifetime; return value;
@@ -380,7 +379,9 @@ bool WalletController::submitWalletCommand(std::function<CommandResult(std::uniq
         if (result.open_attempted && subscription) result.notification_sequence = subscription->notificationSequence();
         return result;
     };
-    const auto submitted = services.start(*command, std::move(work));
+    const auto submitted = services.run(std::move(work),
+        [command, notify](CommandResult value) { command->complete(std::move(value)); notify(); },
+        [command, notify](std::exception_ptr error) { command->complete(std::nullopt, std::move(error)); notify(); });
     if (!observer || observer->m_shutting_down || id != observer->m_command_id) return bool(submitted);
     if (!submitted) {
         m_command_state = WalletOperationState::WalletOperationFailed;
@@ -410,11 +411,13 @@ void WalletController::publishWalletCommand(quint64 id)
             m_open_resolution_wallet = recheckedOpenWallet(*result->value);
             const auto session = m_open_resolution_wallet ? m_open_resolution_wallet->opening() : std::shared_ptr<walletopening::Session>{};
             const OpenWalletInfo info{true, session ? session->identity() : walletopening::Opening{}, session};
-            m_open_resolution = std::make_shared<execution::AsyncCommand<OpenIntentResolution>>(
-                [observer, id, post = m_services.post] { post([observer, id] { if (observer) observer->publishWalletCommand(id); }); });
+            m_open_resolution = std::make_shared<OpenResolution>();
             const auto resolution_owner = m_open_resolution;
             const auto services = commandServices();
             const auto command_status = m_command_status;
+            const auto wake = [observer, id, post = m_services.post] {
+                post([observer, id] { if (observer) observer->publishWalletCommand(id); });
+            };
             execution::SubmitResult submitted{execution::Rejection::Transport};
             try {
                 auto work = [info, command_status] {
@@ -422,7 +425,15 @@ void WalletController::publishWalletCommand(quint64 id)
                     { std::lock_guard lock{command_status->mutex}; command_status->open_intent_state = decision.state; }
                     return decision;
                 };
-                submitted = services.start(*resolution_owner, std::move(work), execution::Queue::Utility);
+                submitted = services.run(std::move(work),
+                    [resolution_owner, wake](OpenIntentResolution decision) {
+                        resolution_owner->complete(std::move(decision));
+                        wake();
+                    },
+                    [resolution_owner, wake](std::exception_ptr) {
+                        resolution_owner->complete(std::nullopt);
+                        wake();
+                    }, execution::Queue::Utility);
             } catch (...) { /* Pre-submitted failure has no outcome to await. */ }
             if (!observer || m_shutting_down || id != m_command_id || m_open_resolution != resolution_owner) return;
             m_open_resolution_rejected = !submitted;
@@ -430,7 +441,7 @@ void WalletController::publishWalletCommand(quint64 id)
         }
         const auto resolved = m_open_resolution->result();
         if (!resolved && !m_open_resolution_rejected) return;
-        if (resolved && resolved->value) resolution = *resolved->value;
+        if (resolved && *resolved) resolution = **resolved;
     }
     // Keep the public operation Pending through attachment. The immutable Native
     // result is already terminal; GUI ownership must be committed separately.
@@ -842,19 +853,14 @@ void WalletController::initializeWalletInfo(WalletModel* wallet_model)
 void WalletController::publishOpenWalletsInfo()
 {
     if (m_shutting_down) return;
-    m_info_cursor.reset(); publishWalletInfoTurn(++m_info_generation);
-}
-void WalletController::publishWalletInfoTurn(quint64 generation)
-{
-    if (m_shutting_down || generation != m_info_generation) return;
     const QPointer<WalletController> guard{this};
-    for (int size_limit = 0; size_limit < 32; ++size_limit) {
-        const auto next = m_info_cursor ? m_manager->information().upper_bound(*m_info_cursor) : m_manager->information().begin();
-        if (next == m_manager->information().end()) return;
-        auto* wallet = next->first; m_info_cursor = wallet;
-        publishWalletInfo(wallet); if (!guard || m_shutting_down || generation != m_info_generation) return;
+    std::vector<QPointer<WalletModel>> wallets;
+    wallets.reserve(m_manager->information().size());
+    for (const auto& [wallet, _] : m_manager->information()) wallets.emplace_back(wallet);
+    for (const auto& wallet : wallets) {
+        if (wallet) publishWalletInfo(wallet);
+        if (!guard || m_shutting_down) return;
     }
-    QMetaObject::invokeMethod(this, [guard, generation] { if (guard) guard->publishWalletInfoTurn(generation); }, Qt::QueuedConnection);
 }
 
 void WalletController::subscribeWalletInfo(WalletModel* wallet_model)

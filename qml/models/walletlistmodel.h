@@ -106,7 +106,6 @@ private:
     QHash<QString, OpenWalletBinding> m_open_wallets;
     guithread::Post m_post;
     quint64 m_revision{0}, m_directory_epoch{0};
-    size_t m_notice{0};
     bool m_pending{false}, m_stopping{false}, m_wallet_dir_loaded{false};
     bool m_fresh{false};
     ReaderPhase m_phase{ReaderPhase::Idle};
