@@ -11,7 +11,6 @@
 #include <functional>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 
 #include <QObject>
@@ -56,14 +55,14 @@ public:
     Q_INVOKABLE QString displayName(const QString& name) const;
     //! Saves a display name for wallet \p name; false when it can't start.
     bool setDisplayName(const QString& name, const QString& display_name);
-    bool nameWritePending() const { return m_write_pending; }
-    bool nameWriteSucceeded() const;
-    QString nameWriteError() const;
+    bool nameWritePending() const { return !m_closed && m_write_task && m_write_task->busy(); }
+    bool nameWriteSucceeded() const { return m_write_succeeded; }
+    QString nameWriteError() const { return m_write_error; }
 
     //! Shows \p wallet's file location in the system file browser.
     Q_INVOKABLE bool openLocation(WalletModel* wallet);
     Q_INVOKABLE void clearLocationError();
-    bool locationPending() const { return m_location_pending; }
+    bool locationPending() const { return !m_closed && m_location_task && m_location_task->busy(); }
     QString locationError() const { return m_location_error; }
 
     //! Reads the saved names again and applies them to the open wallets.
@@ -81,25 +80,23 @@ Q_SIGNALS:
 private:
     struct Aliases { std::map<QString, QString> names; QString home; };
     struct WriteResult { QString error; bool saved{false}; };
-    struct WriteStatus { std::mutex mutex; bool ready{false}, saved{false}; QString error; };
     struct LocationResult { QString path, error; };
     void publishAliases(std::shared_ptr<const Aliases> aliases);
     void applyAliases();
-    void publishWrite(quint64 id);
-    void publishLocation(quint64 id, std::optional<LocationResult> result);
+    void publishWrite(WriteResult result);
+    void publishLocation(std::optional<LocationResult> result);
     void setLocationError(const QString& error);
 
     Services m_services;
     bool m_closed{false};
     QString m_home_path;
     std::unique_ptr<execution::AsyncTask> m_refresh_task;
+    std::unique_ptr<execution::AsyncTask> m_write_task;
+    std::unique_ptr<execution::AsyncTask> m_location_task;
     std::shared_ptr<const Aliases> m_names;
-    quint64 m_write_id{0}, m_location_id{0};
-    std::shared_ptr<WriteStatus> m_write_status;
-    bool m_write_pending{false};
+    bool m_write_succeeded{false};
     QString m_write_error;
     QPointer<WalletModel> m_location_wallet;
-    bool m_location_pending{false};
     QString m_location_error;
     OpenLocalPath m_open_local_path;
 };

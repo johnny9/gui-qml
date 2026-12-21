@@ -24,9 +24,9 @@ WalletNamesController::WalletNamesController(Services services, QObject* parent)
       m_open_local_path([](const QString& path) { return QDesktopServices::openUrl(QUrl::fromLocalFile(path)); })
 {
     m_refresh_task = std::make_unique<execution::AsyncTask>(
-        [utility = m_services.utility](std::function<void()> fn) { return utility && utility->post(std::move(fn)); },
-        std::function<void()>{},
-        m_services.post);
+        m_services.utility, std::function<void()>{}, m_services.post);
+    m_write_task = std::make_unique<execution::AsyncTask>(
+        m_services.utility, std::function<void()>{}, m_services.post);
 }
 
 QString WalletNamesController::displayName(const QString& name) const
@@ -38,55 +38,42 @@ QString WalletNamesController::displayName(const QString& name) const
 
 bool WalletNamesController::setDisplayName(const QString& name, const QString& display_name)
 {
-    if (m_closed || m_write_pending || !m_services.utility || name.size() > 32768 || display_name.size() > 32768) return false;
+    if (m_closed || !m_write_task || m_write_task->busy() || !m_services.utility
+        || name.size() > 32768 || display_name.size() > 32768) {
+        return false;
+    }
     const auto alias = display_name.trimmed();
-    const auto id = ++m_write_id;
-    m_write_pending = true; m_write_error.clear();
-    auto write_status = std::make_shared<WriteStatus>(); m_write_status = write_status;
+    m_write_succeeded = false;
+    m_write_error.clear();
     const QPointer<WalletNamesController> guard{this};
-    const auto post = m_services.post;
-    const bool started = m_services.utility->post([name, alias, write_status, guard, id, post] {
-        WriteResult result;
-        bool failed{false};
-        try {
+    const bool started = m_write_task->tryRun(
+        [name, alias] {
+            WriteResult result;
             QSettings settings;
             walletidentity::WriteAlias(settings, name, alias);
             settings.sync();
             result.saved = settings.status() == QSettings::NoError;
             if (!result.saved) result.error = tr("Wallet display name could not be saved.");
-        } catch (...) {
-            failed = true;
-        }
-        {
-            std::lock_guard lock{write_status->mutex};
-            write_status->ready = true;
-            write_status->saved = !failed && result.saved;
-            write_status->error = failed ? WalletNamesController::tr("The wallet name may not have been saved.") : result.error;
-        }
-        post([guard, id] { if (guard) guard->publishWrite(id); });
-    });
-    if (!started) { m_write_pending = false; m_write_error = tr("The wallet name could not be saved. Try again."); }
-    Q_EMIT nameWriteChanged(); return started;
+            return result;
+        },
+        [guard](WriteResult result) {
+            if (guard) guard->publishWrite(std::move(result));
+        },
+        [guard](std::exception_ptr) {
+            if (guard) guard->publishWrite({WalletNamesController::tr("The wallet name may not have been saved."), false});
+        });
+    if (!started) m_write_error = tr("The wallet name could not be saved. Try again.");
+    Q_EMIT nameWriteChanged();
+    return started;
 }
 
-bool WalletNamesController::nameWriteSucceeded() const
+void WalletNamesController::publishWrite(WriteResult result)
 {
-    if (!m_write_status) return false;
-    std::lock_guard lock{m_write_status->mutex}; return m_write_status->ready && m_write_status->saved;
-}
-
-QString WalletNamesController::nameWriteError() const
-{
-    if (m_write_status) { std::lock_guard lock{m_write_status->mutex}; if (m_write_status->ready) return m_write_status->error; }
-    return m_write_error;
-}
-
-void WalletNamesController::publishWrite(quint64 id)
-{
-    if (m_closed || id != m_write_id || !m_write_pending) return;
-    m_write_pending = false; m_write_error = nameWriteError();
+    if (m_closed) return;
+    m_write_succeeded = result.saved;
+    m_write_error = std::move(result.error);
     const QPointer<WalletNamesController> guard{this};
-    if (nameWriteSucceeded()) refresh();
+    if (m_write_succeeded) refresh();
     if (guard) Q_EMIT nameWriteChanged();
 }
 
@@ -115,7 +102,8 @@ void WalletNamesController::publishAliases(std::shared_ptr<const Aliases> aliase
 {
     if (m_closed) return;
     if (!aliases) { Q_EMIT namesChanged(); return; }
-    m_names = std::move(aliases); m_home_path = m_names->home;
+    m_names = std::move(aliases);
+    m_home_path = m_names->home;
     applyAliases();
 }
 
@@ -139,23 +127,23 @@ void WalletNamesController::apply(WalletModel* wallet) const
 
 bool WalletNamesController::openLocation(WalletModel* wallet)
 {
-    if (m_closed || m_location_pending) return false;
+    if (m_closed || locationPending()) return false;
     if (!wallet || wallet == m_services.empty_wallet) {
         setLocationError(tr("No wallet file is available to view."));
         return false;
     }
     if (!wallet->available()) return false;
     const auto opening = wallet->opening();
-    const auto action = opening->startAction(); if (!action) return false;
+    if (!opening || !opening->available()) return false;
     const auto name = wallet->name();
-    const auto id = ++m_location_id;
-    m_location_wallet = wallet; m_location_pending = true; m_location_error.clear();
+    m_location_wallet = wallet;
+    m_location_error.clear();
+    m_location_task = std::make_unique<execution::AsyncTask>(
+        opening->actionPost(), std::function<void()>{}, m_services.post);
     const QPointer<WalletNamesController> guard{this};
-    const auto post = m_services.post;
-    const bool started = opening->actionPost(action)([opening, name, node = m_services.node, guard, id, post] {
-        std::optional<LocationResult> result;
-        try {
-            result = opening->withWallet([name, node](interfaces::Wallet&) {
+    const bool started = m_location_task->tryRun(
+        [opening, name, node = m_services.node] {
+            return opening->withWallet([name, node](interfaces::Wallet&) {
                 LocationResult value;
                 QFileInfo path{name.isEmpty() ? QString::fromStdString(node->walletLoader().getWalletDir()) : name};
                 if (!path.isAbsolute()) path = QFileInfo{QDir{QString::fromStdString(node->walletLoader().getWalletDir())}.filePath(name)};
@@ -163,24 +151,35 @@ bool WalletNamesController::openLocation(WalletModel* wallet)
                 value.path = path.isDir() ? path.absoluteFilePath() : path.absolutePath();
                 return value;
             });
-        } catch (...) {}
-        post([guard, id, result = std::move(result)]() mutable {
-            if (guard) guard->publishLocation(id, std::move(result));
+        },
+        [guard](LocationResult result) {
+            if (guard) guard->publishLocation(std::move(result));
+        },
+        [guard](std::exception_ptr) {
+            if (guard) guard->publishLocation({});
         });
-    });
-    if (!started) { m_location_pending = false; m_location_error = tr("Wallet location could not be checked."); }
-    Q_EMIT locationChanged(); return started;
+    if (!started) {
+        m_location_task.reset();
+        m_location_error = tr("Wallet location could not be checked.");
+    }
+    Q_EMIT locationChanged();
+    return started;
 }
 
-void WalletNamesController::publishLocation(quint64 id, std::optional<LocationResult> result)
+void WalletNamesController::publishLocation(std::optional<LocationResult> result)
 {
-    if (m_closed || id != m_location_id || !m_location_pending) return;
-    m_location_pending = false;
+    m_location_task.reset();
+    if (m_closed) return;
     m_location_error = result ? result->error : tr("Wallet location could not be checked.");
     const QPointer<WalletNamesController> guard{this};
     if (m_location_error.isEmpty() && m_location_wallet && m_location_wallet->available()) {
-        if (!m_open_local_path(result->path)) { if (!guard) return; m_location_error = tr("Could not open wallet file location."); }
-    } else if (m_location_error.isEmpty()) m_location_error = tr("This wallet is closing.");
+        if (!m_open_local_path(result->path)) {
+            if (!guard) return;
+            m_location_error = tr("Could not open wallet file location.");
+        }
+    } else if (m_location_error.isEmpty()) {
+        m_location_error = tr("This wallet is closing.");
+    }
     if (guard) Q_EMIT locationChanged();
 }
 
@@ -198,9 +197,12 @@ void WalletNamesController::close()
     if (m_closed) return;
     m_closed = true;
     if (m_refresh_task) m_refresh_task->close();
-    m_refresh_task.reset(); m_names.reset();
-    m_write_pending = false;
-    m_location_pending = false;
+    if (m_write_task) m_write_task->close();
+    if (m_location_task) m_location_task->close();
+    m_refresh_task.reset();
+    m_write_task.reset();
+    m_location_task.reset();
+    m_names.reset();
     if (m_services.utility) m_services.utility->close();
 }
 

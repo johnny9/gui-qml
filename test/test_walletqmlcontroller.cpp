@@ -7344,7 +7344,7 @@ void WalletQmlControllerTests::walletDisplayNameWriteOwnsOutcome()
 
     QVERIFY(graph.step(graph.utility));
     QVERIFY(names.nameWritePending());
-    QVERIFY(names.nameWriteSucceeded());
+    QVERIFY(!names.nameWriteSucceeded());
     QVERIFY(names.nameWriteError().isEmpty());
     QCOMPARE(graph.gui.size(), size_t{1});
     settings.sync();
@@ -7386,10 +7386,10 @@ void WalletQmlControllerTests::walletDisplayNameWriteSettlesAfterExecutorStop()
     QVERIFY(graph.names.setDisplayName(name, QStringLiteral("Savings")));
     graph.executor.stopAndJoin();
     QVERIFY(graph.step(graph.utility));
-    QVERIFY(graph.names.nameWriteSucceeded());
     QVERIFY(graph.names.nameWritePending());
     QVERIFY(graph.step(graph.gui));
     QVERIFY(!graph.names.nameWritePending());
+    QVERIFY(graph.names.nameWriteSucceeded());
     settings.sync();
     QCOMPARE(walletidentity::ReadAliases(settings).at(name), QStringLiteral("Savings"));
 }
