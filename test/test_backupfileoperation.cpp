@@ -38,7 +38,7 @@ struct Fixture {
     backup::Services services()
     {
         backup::Services ports;
-        ports.utility = std::make_shared<execution::WorkerQueue>(environment.executor().makeQueue(execution::WorkerKind::Control));
+        ports.utility = std::make_shared<execution::WorkerQueue>(environment.executor().makeQueue(execution::WorkerKind::Priority));
         ports.post = environment.post();
         ports.wallet_name = [] { return "test-wallet"; };
         ports.inspect = [this](const auto& raw, const auto& name) {
@@ -189,7 +189,7 @@ private Q_SLOTS:
     }
     void admissionFailureDoesNotClaimWrite()
     {
-        Fixture f; f.environment.rejectNext(execution::WorkerKind::Control); BackupFileOperation operation{"/selected", f.services()};
+        Fixture f; f.environment.rejectNext(execution::WorkerKind::Priority); BackupFileOperation operation{"/selected", f.services()};
         QVERIFY(!operation.start()); QCOMPARE(operation.phase(), BackupFileOperation::Phase::Failed);
         QVERIFY(!operation.error().isEmpty()); f.drain(); QCOMPARE(f.written, 0);
     }
@@ -202,7 +202,7 @@ private Q_SLOTS:
     {
         QFETCH(bool, approve);
         Fixture f; BackupFileOperation operation{"/selected", f.services()}; QVERIFY(operation.start()); f.drain();
-        f.environment.rejectNext(execution::WorkerKind::Control); QVERIFY(!(approve ? operation.confirm() : operation.cancel())); f.drain();
+        f.environment.rejectNext(execution::WorkerKind::Priority); QVERIFY(!(approve ? operation.confirm() : operation.cancel())); f.drain();
         QVERIFY(operation.confirmationRequired()); QCOMPARE(f.written, 0);
         QVERIFY(approve ? operation.confirm() : operation.cancel()); f.drain(); QCOMPARE(f.written, approve ? 1 : 0);
     }

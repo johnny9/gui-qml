@@ -48,7 +48,7 @@ struct OwnedExecutor {
 
     std::shared_ptr<execution::WorkerQueue> makeUtilityQueue()
     {
-        return std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+        return std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
     }
 };
 
@@ -56,8 +56,8 @@ struct OwnedUiServices {
     execution::Executor executor{execution::Executor::Config{}};
     UiServices ui_services{UiServices::Callbacks{
         guithread::QueuedPost(),
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)),
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool)),
     }};
 
     OwnedUiServices() = default;

@@ -114,7 +114,7 @@ public:
     }
     InputWork export_work;
     const std::shared_ptr<execution::WorkerQueue> export_queue =
-        std::make_shared<execution::WorkerQueue>(export_work.worker.executor().makeQueue(execution::WorkerKind::Control));
+        std::make_shared<execution::WorkerQueue>(export_work.worker.executor().makeQueue(execution::WorkerKind::Priority));
     void controlFiles(activityexport::Files files) { m_files = std::move(files); }
     void controlRawTransaction(std::function<QString(const QString&)> read) { m_raw = std::move(read); }
     int activityRowForId(const QString& id) const override {
@@ -523,7 +523,7 @@ void ActivityFilterProxyModelTests::chooserCaptureKeepsTheOriginalSnapshotAndUni
     ManualExecutor gui;
     ManualExecutor worker;
     const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Pool));
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Control));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Priority));
     auto opening = std::make_shared<walletopening::Session>(
         std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
         std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -664,13 +664,13 @@ void ActivityFilterProxyModelTests::heldPatchRetirementKeepsOwnerCleanupReserved
 
     // Applying the final patch schedules disposal of its transient roots.
     // Hold that task while the GUI drops its last committed snapshot lease.
-    auto cleanup_queue = env.take(execution::WorkerKind::Control);
+    auto cleanup_queue = env.take(execution::WorkerKind::Priority);
     QVERIFY(cleanup_queue);
     proxy.reset();
     QVERIFY(env.turnsIdle());
     cleanup_queue();
     cleanup_queue = {};
-    QVERIFY(env.hasWork(execution::WorkerKind::Control));
+    QVERIFY(env.hasWork(execution::WorkerKind::Priority));
     env.drain();
     env.publishAll();
     QVERIFY(env.turnsIdle());

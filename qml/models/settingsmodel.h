@@ -45,7 +45,7 @@ class Node;
 
 /** Post-startup application and Bitcoin Core settings model.
  * Core setting writes validate and commit atomically through effectivesettings
- * on the configured settings queue (WorkerKind::Priority in production); display
+ * on the configured settings queue (WorkerKind::Pool in production); display
  * and language preferences persist off the GUI thread.
  */
 class SettingsModel : public QObject

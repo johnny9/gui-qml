@@ -335,8 +335,8 @@ private Q_SLOTS:
         PeerListModel peers(node, nullptr, true, {}, [] { return NodeClock::now(); }, list_node_queue);
         BanListModel bans(node, nullptr, true, {}, list_node_queue);
         ManualExecutor worker;
-        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
-        const auto cleanup = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
+        const auto cleanup = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
         UiServices services{{{}, utility, cleanup}};
         auto history = std::make_shared<BlockClockHistory>();
         BlockClockModel clock(history, services);

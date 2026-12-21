@@ -98,7 +98,7 @@ struct Fixture {
             publish();
         }
     }
-    void utility() { while (execution.step(WorkerKind::Control)) {} publish(); }
+    void utility() { while (execution.step(WorkerKind::Priority)) {} publish(); }
     ~Fixture()
     {
         editor.reset(); drain();
@@ -328,7 +328,7 @@ private Q_SLOTS:
         Fixture f; f.drain();
         for (int i{0}; i < 64; ++i) {
             f.editor->text()->edit(QString::number(i));
-            while (f.execution.step(WorkerKind::Control)) {}
+            while (f.execution.step(WorkerKind::Priority)) {}
             QVERIFY(f.gui.size() <= 1);
         }
         f.publish(); QCOMPARE(f.editor->text()->text(), QString{"63"}); QVERIFY(f.editor->dirty());
@@ -405,7 +405,7 @@ private Q_SLOTS:
     {
         execution::Executor executor{execution::Executor::Config{}};
         auto core = executor.makeQueue(WorkerKind::Node);
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Priority));
         const auto gui = QThread::currentThread();
         std::atomic<QThread*> read_thread{nullptr}, write_thread{nullptr}, validation_thread{nullptr};
         std::atomic<int> writes{0};

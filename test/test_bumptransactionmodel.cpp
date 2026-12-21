@@ -84,8 +84,8 @@ struct Fixture {
     void admitCommitNative() {
         // Authorize the exact review before admitting the Native command.
         // Hold that effect and its receipt independently.
-        for (int turn = 0; turn < 16 && commands.hasWork(execution::WorkerKind::Control); ++turn)
-            QVERIFY(commands.step(execution::WorkerKind::Control));
+        for (int turn = 0; turn < 16 && commands.hasWork(execution::WorkerKind::Priority); ++turn)
+            QVERIFY(commands.step(execution::WorkerKind::Priority));
         QVERIFY(commands.hasWork(execution::WorkerKind::Pool));
     }
     void finish() {
@@ -312,8 +312,8 @@ private Q_SLOTS:
         auto wallet = MakeBumpableWallet();
         ManualExecutor worker;
         const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Pool));
-        const auto outcomes = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Control));
-        const auto cleanup = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Control));
+        const auto outcomes = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Priority));
+        const auto cleanup = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Priority));
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},

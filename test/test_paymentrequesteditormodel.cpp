@@ -248,8 +248,8 @@ private Q_SLOTS:
     {
         execution::Executor executor{execution::Executor::Config{}};
         auto core = executor.makeQueue(WorkerKind::Pool);
-        auto reads = executor.makeQueue(WorkerKind::Control);
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        auto reads = executor.makeQueue(WorkerKind::Priority);
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Priority));
         const auto gui = QThread::currentThread();
         std::atomic<QThread*> read_thread{nullptr}, write_thread{nullptr};
         std::atomic_int writes{0};

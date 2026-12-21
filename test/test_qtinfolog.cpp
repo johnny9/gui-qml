@@ -27,7 +27,7 @@ std::vector<std::string> CaptureQtInfo()
     auto* gui_thread = QThread::currentThread();
     execution::Executor executor{execution::Executor::Config{}};
     auto core = executor.makeQueue(execution::WorkerKind::Pool);
-    auto outcomes = executor.makeQueue(execution::WorkerKind::Control);
+    auto outcomes = executor.makeQueue(execution::WorkerKind::Priority);
     auto lines = startup::Run(&core, &outcomes, [info, gui_thread] {
         std::vector<std::string> lines;
         bool wrote_on_gui{false};

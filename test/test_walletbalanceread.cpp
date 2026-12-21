@@ -47,7 +47,7 @@ private Q_SLOTS:
         execution::Executor executor{execution::Executor::Config{}};
         using execution::WorkerKind;
         const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Priority));
         const auto closed = std::make_shared<std::atomic_bool>(false);
         const auto metadata_ready = std::make_shared<QSemaphore>();
         const auto stopped = std::make_shared<std::atomic_bool>(false);
@@ -110,7 +110,7 @@ private Q_SLOTS:
     {
         execution::Executor executor{execution::Executor::Config{}};
         const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority));
         const auto closed = std::make_shared<std::atomic_bool>(false);
         const auto stopped = std::make_shared<std::atomic_bool>(false);
         const auto opening = std::make_shared<walletopening::Session>(

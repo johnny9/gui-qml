@@ -19,7 +19,7 @@
 
 DesktopRequestModel::DesktopRequestModel(execution::Executor& executor, guithread::Post post_to_gui, bool wallet_enabled, QObject* parent)
     : QObject(parent), m_post(guithread::ReliablePost(std::move(post_to_gui))),
-      m_queue(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))),
+      m_queue(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool))),
       m_wallet_enabled(wallet_enabled)
 {
     const QPointer<DesktopRequestModel> observer{this};

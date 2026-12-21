@@ -40,42 +40,35 @@ class ExecutionTests : public QObject
                                                std::shared_ptr<execution::Task> task)
     {
         if (!task) return {execution::Rejection::Invalid};
-        if (!outcomes->reserveSlot()) return {execution::Rejection::Closed};
-        struct Reserved {
-            std::shared_ptr<execution::WorkerQueue> queue;
-            explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
-            Reserved(const Reserved&) = delete;
-            Reserved& operator=(const Reserved&) = delete;
-            ~Reserved() { if (queue) queue->cancelReservation(); }
-            void post(std::function<void()> fn)
-            {
-                auto target = std::exchange(queue, {});
-                if (!target->postReserved(std::move(fn))) std::terminate();
-            }
-        };
-        auto reserved = std::make_shared<Reserved>(outcomes);
-        const bool accepted = worker.post([task = std::move(task), reserved]() mutable {
+        if (outcomes->closed()) return {execution::Rejection::Closed};
+        const bool accepted = worker.post([task = std::move(task), outcomes]() mutable {
             try { task->execute(); } catch (...) {}
-            reserved->post([task = std::move(task)]() mutable {
-                try { task->deliver(); } catch (...) {}
-            });
+            auto slot = std::make_shared<std::shared_ptr<execution::Task>>(std::move(task));
+            auto deliver = [slot] {
+                if (auto current = std::exchange(*slot, {})) {
+                    try { current->deliver(); } catch (...) {}
+                }
+            };
+            if (!outcomes->post(deliver)) {
+                outcomes->whenDrained(std::move(deliver));
+            }
         });
         return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
     }
     static std::shared_ptr<execution::OffGuiDeleter> cleanupQueue(execution::Executor& executor)
     {
         return std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)));
+            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority)));
     }
     static std::shared_ptr<execution::WorkerQueue> outcomeQueue(execution::Executor& executor)
     {
-        return std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+        return std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority));
     }
     static void checkCleanupInterleaving(bool close_executor)
     {
         using namespace execution;
         ManualExecutor worker;
-        auto queue = std::make_shared<WorkerQueue>(worker.executor().makeQueue(WorkerKind::Control));
+        auto queue = std::make_shared<WorkerQueue>(worker.executor().makeQueue(WorkerKind::Priority));
         auto values = std::make_shared<OffGuiDeleter>(queue);
         std::vector<std::shared_ptr<void>> held;
         int disposed{0};
@@ -108,7 +101,7 @@ private Q_SLOTS:
         ManualExecutor env;
         auto delivery = outcomeQueue(env.executor());
         auto cleanup = std::make_shared<OffGuiDeleter>(
-            std::make_shared<WorkerQueue>(env.executor().makeQueue(WorkerKind::Control)));
+            std::make_shared<WorkerQueue>(env.executor().makeQueue(WorkerKind::Priority)));
         auto held = std::make_shared<std::shared_ptr<void>>();
         std::vector<int> order;
         const auto finish = qScopeGuard([&] { held.reset(); env.drain(); });
@@ -118,14 +111,14 @@ private Q_SLOTS:
         QVERIFY(*held);
         held.reset();
         cleanup->close([&] { order.push_back(4); });
-        QVERIFY(!env.hasWork(WorkerKind::Control));
+        QVERIFY(!env.hasWork(WorkerKind::Priority));
         QVERIFY(env.step(WorkerKind::Pool));
         QCOMPARE(order, std::vector<int>({1}));
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(WorkerKind::Priority));
         QCOMPARE(order, std::vector<int>({1, 2}));
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(WorkerKind::Priority));
         QCOMPARE(order, std::vector<int>({1, 2, 3}));
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(WorkerKind::Priority));
         QCOMPARE(order, std::vector<int>({1, 2, 3, 4}));
         QVERIFY(env.quiescent());
     }
@@ -154,8 +147,8 @@ private Q_SLOTS:
             return true;
         }};
         auto work = executor.makeQueue(priority ? WorkerKind::Priority : WorkerKind::Pool);
-        auto cleanup = std::make_shared<OffGuiDeleter>(std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control)));
-        auto outcomes = executor.makeQueue(WorkerKind::Control);
+        auto cleanup = std::make_shared<OffGuiDeleter>(std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Priority)));
+        auto outcomes = executor.makeQueue(WorkerKind::Priority);
         const auto step = [&] { auto turn = std::move(turns.front()); turns.pop_front(); turn(); };
         int effects{0}, delivered{0}, disposed{0}, failed{0};
         const auto drain = qScopeGuard([&] { while (!turns.empty()) step(); });
@@ -194,7 +187,7 @@ private Q_SLOTS:
         struct Turn { WorkerKind queue_kind; std::function<void()> run; };
         std::deque<Turn> turns;
         int core_posts{0}, destroyed{0};
-        WorkerKind active{WorkerKind::Priority}, destroyed_on{WorkerKind::Priority};
+        WorkerKind active{WorkerKind::Node}, destroyed_on{WorkerKind::Node};
         std::vector<int> effects, outcomes;
         Executor executor{[&](WorkerKind queue_kind, auto turn) {
             if (queue_kind == WorkerKind::Pool && ++core_posts == 2) {
@@ -224,7 +217,7 @@ private Q_SLOTS:
                 effects.push_back(value);
                 return value;
             }, [&, value, owner = value == 2 ? capture : nullptr](int result) {
-                QCOMPARE(active, WorkerKind::Control);
+                QCOMPARE(active, WorkerKind::Priority);
                 QCOMPARE(result, value);
                 outcomes.push_back(result);
             }, {})));
@@ -236,7 +229,7 @@ private Q_SLOTS:
         QCOMPARE(effects, std::vector<int>({1, 2, 3}));
         QCOMPARE(outcomes, effects);
         QCOMPARE(destroyed, 1);
-        QCOMPARE(destroyed_on, WorkerKind::Control);
+        QCOMPARE(destroyed_on, WorkerKind::Priority);
         QVERIFY(turns.empty());
     }
     void finalAdmissionPreservesExistingDrain_data()
@@ -332,12 +325,12 @@ private Q_SLOTS:
         QVERIFY(original);
         auto borrowed = original;
         borrowed.reset();
-        QVERIFY(!env.step(WorkerKind::Control));
+        QVERIFY(!env.step(WorkerKind::Priority));
         values->close({});
-        QVERIFY(!env.step(WorkerKind::Control));
+        QVERIFY(!env.step(WorkerKind::Priority));
         QCOMPARE(disposed, 0);
         original.reset();
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(WorkerKind::Priority));
         QCOMPARE(disposed, 1);
         QVERIFY(env.quiescent());
     }
@@ -352,12 +345,12 @@ private Q_SLOTS:
         const auto finish = qScopeGuard([&] { held.reset(); env.drain(); });
         values->close([&] { ++drained; });
         values.reset();
-        QVERIFY(!env.step(WorkerKind::Control));
+        QVERIFY(!env.step(WorkerKind::Priority));
         held.reset();
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(WorkerKind::Priority));
         QCOMPARE(disposed, 1);
         QCOMPARE(drained, 0);
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(WorkerKind::Priority));
         QCOMPARE(drained, 1);
         QVERIFY(env.quiescent());
     }
@@ -394,13 +387,13 @@ private Q_SLOTS:
         QVERIFY(stale);
         stale();
         QCOMPARE(cancelled, 0);
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(WorkerKind::Priority));
         QCOMPARE(cancelled, 1);
         stale();
         QCOMPARE(effects, 0);
         QCOMPARE(completed, 0);
         QCOMPARE(disposed, 0);
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(WorkerKind::Priority));
         QCOMPARE(disposed, 1);
         QCOMPARE(drained, 0);
         env.drain();
@@ -416,7 +409,7 @@ private Q_SLOTS:
         QCOMPARE(constructed, 0);
 
         ManualExecutor env;
-        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::WorkerKind::Control));
+        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::WorkerKind::Priority));
         auto values = std::make_shared<execution::OffGuiDeleter>(queue);
         bool drained{false};
         int disposed{0};
@@ -433,7 +426,7 @@ private Q_SLOTS:
     {
         using namespace execution;
         ManualExecutor env;
-        auto queue = std::make_shared<WorkerQueue>(env.executor().makeQueue(WorkerKind::Control));
+        auto queue = std::make_shared<WorkerQueue>(env.executor().makeQueue(WorkerKind::Priority));
         auto values = std::make_shared<OffGuiDeleter>(queue);
         int constructed{0}, disposed{0};
         const OffGuiDelete reject = [&](auto cleanup) -> std::shared_ptr<void> {
@@ -447,7 +440,7 @@ private Q_SLOTS:
         QVERIFY(!DeleteOffGui<int>(reject, [&] { ++constructed; return std::make_unique<int>(42); }));
         QCOMPARE(constructed, 0);
         QCOMPARE(disposed, 0);
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(WorkerKind::Priority));
         QCOMPARE(disposed, 1);
         QVERIFY(env.quiescent());
     }
@@ -484,7 +477,7 @@ private Q_SLOTS:
     {
         ManualExecutor env;
         auto core = env.executor().makeQueue(execution::WorkerKind::Pool);
-        auto utility = env.executor().makeQueue(execution::WorkerKind::Control);
+        auto utility = env.executor().makeQueue(execution::WorkerKind::Priority);
         int reads{0}, fee_observed{0}, facts_observed{0}, outcome_value{0};
         QSemaphore start, posted;
         std::thread native{[&] {
@@ -508,7 +501,7 @@ private Q_SLOTS:
         QCOMPARE(reads, 1);
         QCOMPARE(fee_observed, 0);
         QCOMPARE(facts_observed, 0);
-        QVERIFY(env.step(execution::WorkerKind::Control));
+        QVERIFY(env.step(execution::WorkerKind::Priority));
         native.join();
         QCOMPARE(outcome_value, 42);
         auto fee = env.takePublicationBack();
@@ -566,14 +559,14 @@ private Q_SLOTS:
         }, 3000));
         native.join();
         QCOMPARE(env.queuedCount(), size_t{1});
-        auto cleanup_queue = env.take(WorkerKind::Control);
+        auto cleanup_queue = env.take(WorkerKind::Priority);
         QVERIFY(cleanup_queue);
         QCOMPARE(disposed, 0);
         QCOMPARE(outcomes, 0);
         cleanup_queue();
         QCOMPARE(disposed, 1);
         QCOMPARE(outcomes, 0);
-        auto outcome = env.take(WorkerKind::Control);
+        auto outcome = env.take(WorkerKind::Priority);
         QVERIFY(outcome);
         outcome();
         QCOMPARE(outcomes, 1);
@@ -640,7 +633,7 @@ private Q_SLOTS:
     {
         ManualExecutor env;
         auto core = env.executor().makeQueue(execution::WorkerKind::Pool);
-        auto utility = env.executor().makeQueue(execution::WorkerKind::Control);
+        auto utility = env.executor().makeQueue(execution::WorkerKind::Priority);
         const auto submit = postTask(core, utility);
         std::atomic<int> effects{0}, outcomes{0}, publications{0};
         std::atomic_bool finished{false}, rejected{false};
@@ -725,9 +718,9 @@ private Q_SLOTS:
         values->close({});
         held.reset();
         values.reset();
-        QVERIFY(!env.step(WorkerKind::Control));
+        QVERIFY(!env.step(WorkerKind::Priority));
         borrowed.reset();
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(WorkerKind::Priority));
         QCOMPARE(disposed, 1);
         env.drain();
         QVERIFY(env.quiescent());
@@ -774,7 +767,7 @@ private Q_SLOTS:
         QVERIFY(held);
         values->close({});
         held.reset();
-        QVERIFY(env.hasWork(WorkerKind::Control));
+        QVERIFY(env.hasWork(WorkerKind::Priority));
         QVERIFY(!values->hold([&] { ++touched_after_retirement; }));
         env.drain();
         QCOMPARE(disposed, 1);
@@ -804,7 +797,7 @@ private Q_SLOTS:
         auto core = env.executor().makeQueue(WorkerKind::Pool);
         auto other = env.executor().makeQueue(WorkerKind::Pool);
         auto priority = env.executor().makeQueue(WorkerKind::Priority);
-        auto outcomes = env.executor().makeQueue(WorkerKind::Control);
+        auto outcomes = env.executor().makeQueue(WorkerKind::Priority);
         std::atomic<uint64_t> original{0}, revoked{0};
         int effects{0}, completed{0}, cancelled{0};
         const auto finish = qScopeGuard([&] { env.drain(); });
@@ -902,19 +895,19 @@ private Q_SLOTS:
         env.core.close();
         QVERIFY(!values->hold([] {}));
         QVERIFY(!env.core.post([] {}));
-        QVERIFY(!env.hasWork(WorkerKind::Control));
+        QVERIFY(!env.hasWork(WorkerKind::Priority));
         QVERIFY(env.step(WorkerKind::Pool));
         QCOMPARE(effects, 1);
         QCOMPARE(outcomes, 0);
         borrowed.reset();
         QCOMPARE(disposed, 0);
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(WorkerKind::Priority));
         QCOMPARE(outcomes, 1);
         QCOMPARE(disposed, 0);
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(WorkerKind::Priority));
         QCOMPARE(disposed, 1);
         QCOMPARE(drained, 0);
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(WorkerKind::Priority));
         QCOMPARE(drained, 1);
         QVERIFY(env.quiescent());
     }
@@ -928,7 +921,7 @@ private Q_SLOTS:
         QVERIFY(borrowed);
         values->close({});
         QVERIFY(!values->hold([] {}));
-        QVERIFY(!env.step(WorkerKind::Control));
+        QVERIFY(!env.step(WorkerKind::Priority));
         borrowed.reset();
         env.drain();
         QCOMPARE(disposed, 1);
@@ -1017,7 +1010,7 @@ private Q_SLOTS:
         while (env.step(WorkerKind::Pool)) {}
         QCOMPARE(effects, std::vector<int>({1, 3, 4, 2}));
         QVERIFY(outcomes.empty());
-        auto first = env.take(WorkerKind::Control);
+        auto first = env.take(WorkerKind::Priority);
         QVERIFY(first);
         QVERIFY(outcomes.empty());
         first();
@@ -1033,7 +1026,7 @@ private Q_SLOTS:
         auto core = env.executor().makeQueue(WorkerKind::Pool);
         auto rpc = env.executor().makeQueue(WorkerKind::Pool);
         auto control = env.executor().makeQueue(WorkerKind::Priority);
-        auto utility = env.executor().makeQueue(WorkerKind::Control);
+        auto utility = env.executor().makeQueue(WorkerKind::Priority);
         std::vector<int> effects, outcomes;
         int interrupted{0}, disposed{0};
         const auto drain = qScopeGuard([&] { while (env.step(WorkerKind::Pool)) {} env.drain(); });
@@ -1054,8 +1047,8 @@ private Q_SLOTS:
         QVERIFY(!submit(core, 4));
         QVERIFY(control.post([&] { ++interrupted; }));
         QVERIFY(utility.post([&] { ++disposed; }));
-        QVERIFY(env.step(WorkerKind::Priority));
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(control));
+        QVERIFY(env.step(utility));
         QCOMPARE(interrupted, 1);
         QCOMPARE(disposed, 1);
         QVERIFY(effects.empty());
@@ -1114,7 +1107,7 @@ private Q_SLOTS:
         QVERIFY(!pending.expired());
         env.core.close();
         QVERIFY(!env.core.post([] {}));
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(WorkerKind::Priority));
         QCOMPARE(domain, 9);
         QCOMPARE(observed, 0);
         QVERIFY(pending.expired());
@@ -1178,7 +1171,7 @@ private Q_SLOTS:
             [](std::unique_ptr<Value>) {}, {})));
         QVERIFY(env.step(WorkerKind::Pool));
         QCOMPARE(released, 0);
-        QVERIFY(env.step(WorkerKind::Control));
+        QVERIFY(env.step(WorkerKind::Priority));
         QCOMPARE(released, 1);
         QVERIFY(env.quiescent());
     }

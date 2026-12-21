@@ -499,7 +499,7 @@ void AddressListModelTests::manualProjectionBudgetsAndPersistentIdentity()
     QCOMPARE(wallet->reads.load(), 0); QCOMPARE(model.count(), 0);
     QVERIFY(worker.step(execution::WorkerKind::Pool)); // Public wallet reads and formatting.
     QCOMPARE(wallet->reads.load(), 1); QCOMPARE(model.count(), 0);
-    QVERIFY(gui.step(execution::WorkerKind::Control)); QCOMPARE(model.count(), 96); QCOMPARE(inserted.size(), 1);
+    QVERIFY(gui.step(execution::WorkerKind::Priority)); QCOMPARE(model.count(), 96); QCOMPARE(inserted.size(), 1);
     const auto reads = wallet->reads.load();
     const QPersistentModelIndex stable{model.index(60)};
     const auto address = stable.data(AddressListModel::AddressRole).toString();

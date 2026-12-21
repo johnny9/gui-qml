@@ -144,7 +144,7 @@ struct Fixture {
         work();
         return true;
     }
-    void drain() { while (step(WorkerKind::Pool) || step(WorkerKind::Control)) {} }
+    void drain() { while (step(WorkerKind::Pool) || step(WorkerKind::Priority)) {} }
     bool quiescent() { return pendingCount() == 0; }
     size_t pendingCount()
     {
@@ -189,7 +189,7 @@ struct Fixture {
             // and m_outcomes (strand 3, Control). Route m_utility to the utility/Control test
             // lane so cleanup can be stepped independently of m_core.
             const Queue lane = (queue_kind == WorkerKind::Pool && strand == execution::StrandId{2})
-                ? WorkerKind::Control : queue_kind;
+                ? WorkerKind::Priority : queue_kind;
             bool accept;
             {
                 std::lock_guard lock{mutex};
@@ -231,7 +231,7 @@ ScheduleRun RunLifecycleSchedule(uint32_t seed, bool inline_callback, bool captu
     if (inline_callback) f.during_registration = [&] { f.notify("DO_NOT_TRACE_inline_callback"); };
     if (!f.owner->start()) { result.error = QStringLiteral("initial submitted refused"); return result; }
     auto effects = f.executor.makeQueue(WorkerKind::Pool);
-    auto outcomes = f.executor.makeQueue(WorkerKind::Control);
+    auto outcomes = f.executor.makeQueue(WorkerKind::Priority);
     const auto finish = qScopeGuard([&] { f.owner->dispose(); f.drain(); });
     for (int value : {1, 2}) {
         if (!effects.post([&, value] {
@@ -241,7 +241,7 @@ ScheduleRun RunLifecycleSchedule(uint32_t seed, bool inline_callback, bool captu
             result.error = QStringLiteral("independent Core submission refused"); return result;
         }
     }
-    auto utility = f.executor.makeQueue(WorkerKind::Control);
+    auto utility = f.executor.makeQueue(WorkerKind::Priority);
     if (!utility.post([] {})) {
         result.error = QStringLiteral("independent Utility submission refused"); return result;
     }
@@ -312,8 +312,8 @@ ScheduleRun RunLifecycleSchedule(uint32_t seed, bool inline_callback, bool captu
     result.registrations = static_cast<int>(f.probe->registrations.size());
     result.disconnects = static_cast<int>(f.probe->disconnects.size());
     for (const auto& entry : f.probe->destroyed)
-        result.backend_off_gui &= entry.second == WorkerKind::Pool || entry.second == WorkerKind::Control;
-    for (const auto& queue_kind : f.probe->disconnects) result.backend_off_gui &= queue_kind == WorkerKind::Control;
+        result.backend_off_gui &= entry.second == WorkerKind::Pool || entry.second == WorkerKind::Priority;
+    for (const auto& queue_kind : f.probe->disconnects) result.backend_off_gui &= queue_kind == WorkerKind::Priority;
     result.transport = f.trace;
     return result;
 }
@@ -584,7 +584,7 @@ private Q_SLOTS:
         QCOMPARE(f.count(UpdateKind::Changed), 0); QCOMPARE(f.count(UpdateKind::Failed), 0);
         QCOMPARE(f.count(UpdateKind::Closed), 1); QCOMPARE(f.probe->captures.size(), size_t{1});
         QVERIFY(f.probe->names.empty()); QCOMPARE(f.probe->destroyed.size(), size_t{1});
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{WorkerKind::Control});
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{WorkerKind::Priority});
         QVERIFY(f.quiescent());
     }
     void retirementBetweenCleanupReservationAndRegistration()
@@ -629,7 +629,7 @@ private Q_SLOTS:
         QCOMPARE(f.count(UpdateKind::Closed), 1);
         QCOMPARE(f.count(UpdateKind::Failed), 0);
         QCOMPARE(f.probe->destroyed.size(), size_t{1});
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{WorkerKind::Control});
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{WorkerKind::Priority});
         QVERIFY(f.quiescent());
     }
     void callbackRetirementAfterItsLeaseDisposesBeforeCleanup()
@@ -686,7 +686,7 @@ private Q_SLOTS:
         f.notify("retired-before-scan-body"); f.drain();
         QVERIFY(f.probe->names.empty());
         QCOMPARE(f.count(UpdateKind::Changed), 0); QCOMPARE(f.count(UpdateKind::Closed), 1);
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{WorkerKind::Control});
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{WorkerKind::Priority});
         QVERIFY(f.quiescent());
     }
     void missingPortsAreRejected_data()
@@ -769,7 +769,7 @@ private Q_SLOTS:
         QCOMPARE(f.count(UpdateKind::Failed), 1);
         QCOMPARE(f.count(UpdateKind::Closed), 1);
         QCOMPARE(f.probe->destroyed.size(), size_t{1});
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{WorkerKind::Control});
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{WorkerKind::Priority});
         QVERIFY(f.quiescent());
     }
     void schedulerClosureFencesProducerBeforeCleanupExecutes()
@@ -853,7 +853,7 @@ private Q_SLOTS:
         QCOMPARE(f.probe->captures.size(), size_t{1});
         QCOMPARE(f.probe->destroyed.size(), size_t{96});
         QCOMPARE(f.probe->unload_subscriptions.size(), size_t{96});
-        QCOMPARE(f.probe->unload_disconnects, std::vector<std::optional<Queue>>(96, WorkerKind::Control));
+        QCOMPARE(f.probe->unload_disconnects, std::vector<std::optional<Queue>>(96, WorkerKind::Priority));
         f.owner->dispose(); f.drain();
         QVERIFY(f.quiescent());
     }
@@ -985,7 +985,7 @@ private Q_SLOTS:
         QCOMPARE(owner->settlementThrough(owner->notificationSequence()), walletlifecycle::LoadSubscription::Settlement::Pending);
         owner->dispose();
         // Cleanup on m_utility completes on its own Pool strand without executing the held scan.
-        while (scheduler.step(WorkerKind::Pool) || scheduler.step(WorkerKind::Control)) {}
+        while (scheduler.step(WorkerKind::Pool) || scheduler.step(WorkerKind::Priority)) {}
         QVERIFY(drained);
         QCOMPARE(probe->disposed.available(), 1);
         QCOMPARE(probe->disconnects.load(), 1);
@@ -1030,7 +1030,7 @@ private Q_SLOTS:
         fixture.drain();
         QVERIFY(stopped);
         QCOMPARE(fixture.probe->destroyed.size(), size_t{1});
-        QVERIFY(fixture.probe->destroyed.front().second == WorkerKind::Control);
+        QVERIFY(fixture.probe->destroyed.front().second == WorkerKind::Priority);
 
         fixture.notify("same-name");
         fixture.drain();
@@ -1199,7 +1199,7 @@ private Q_SLOTS:
         pending.reset();
         f.drain();
         QVERIFY(original.expired());
-        QVERIFY(destroyed == WorkerKind::Pool || destroyed == WorkerKind::Control);
+        QVERIFY(destroyed == WorkerKind::Pool || destroyed == WorkerKind::Priority);
     }
 
     void notificationRetainsTheProducingCommandContext()
@@ -1253,14 +1253,14 @@ private Q_SLOTS:
         std::unique_ptr<walletlifecycle::LoadSubscription::PendingLoad> pending;
         if (stage >= 3) { pending = f.owner->takeInitial(); QVERIFY(pending); }
         if (stage >= 4) pending.reset();
-        if (stage >= 5) QVERIFY(f.step(WorkerKind::Control));
+        if (stage >= 5) QVERIFY(f.step(WorkerKind::Priority));
         if (stage >= 6) f.notify("DO_NOT_TRACE_after_initial_disposal");
         if (stage >= 7) f.drain();
         f.owner->dispose();
         if (pending) {
             // Worker turns cannot retire the handler while the original
             // handoff still holds the wallet.
-            while (f.step(WorkerKind::Control)) {}
+            while (f.step(WorkerKind::Priority)) {}
             QVERIFY(f.probe->disconnects.empty());
             QVERIFY(f.probe->destroyed.empty());
             pending.reset();
@@ -1273,7 +1273,7 @@ private Q_SLOTS:
         f.drain();
         QVERIFY(f.quiescent());
         for (const auto& event : f.trace) QVERIFY(event.find("DO_NOT_TRACE") == std::string::npos);
-        for (const auto& entry : f.probe->destroyed) QVERIFY(entry.second == WorkerKind::Pool || entry.second == WorkerKind::Control);
+        for (const auto& entry : f.probe->destroyed) QVERIFY(entry.second == WorkerKind::Pool || entry.second == WorkerKind::Priority);
     }
     void callbackDuringRegistrationRetainsBothInitialAndNotifiedWallets()
     {
@@ -1301,8 +1301,8 @@ private Q_SLOTS:
         QCOMPARE(f.count(UpdateKind::Closed), 1);
         QCOMPARE(f.probe->destroyed.size(), size_t{2});
         for (const auto& entry : f.probe->names) QCOMPARE(entry.second, std::optional<Queue>{WorkerKind::Pool});
-        for (const auto& entry : f.probe->destroyed) QCOMPARE(entry.second, std::optional<Queue>{WorkerKind::Control});
-        QCOMPARE(f.probe->disconnects, std::vector<std::optional<Queue>>{WorkerKind::Control});
+        for (const auto& entry : f.probe->destroyed) QCOMPARE(entry.second, std::optional<Queue>{WorkerKind::Priority});
+        QCOMPARE(f.probe->disconnects, std::vector<std::optional<Queue>>{WorkerKind::Priority});
         QVERIFY(f.quiescent());
     }
     void retirementBeforeRegistrationOutcomeCannotPublishReady()
@@ -1316,7 +1316,7 @@ private Q_SLOTS:
         QCOMPARE(f.count(UpdateKind::Closed), 1);
         QVERIFY(!f.owner->takeInitial());
         QCOMPARE(f.probe->destroyed.size(), size_t{1});
-        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{WorkerKind::Control});
+        QCOMPARE(f.probe->destroyed.front().second, std::optional<Queue>{WorkerKind::Priority});
         QVERIFY(f.quiescent());
     }
     void executorClosePreservesHandoffAndSubscriptionRetirement()
@@ -1345,12 +1345,12 @@ private Q_SLOTS:
         auto pending = f.owner->takeInitial();
         QVERIFY(pending); QCOMPARE(pending->entries.size(), size_t{2});
         f.owner->dispose();
-        QVERIFY(!f.step(WorkerKind::Control));
+        QVERIFY(!f.step(WorkerKind::Priority));
         pending.reset();
         QVERIFY(f.probe->destroyed.empty());
-        QVERIFY(f.step(WorkerKind::Control));
+        QVERIFY(f.step(WorkerKind::Priority));
         QCOMPARE(f.probe->destroyed.size(), size_t{2});
-        QCOMPARE(f.probe->unload_disconnects, std::vector<std::optional<Queue>>(2, WorkerKind::Control));
+        QCOMPARE(f.probe->unload_disconnects, std::vector<std::optional<Queue>>(2, WorkerKind::Priority));
         f.drain();
         QCOMPARE(f.probe->destroyed_before_disconnect, std::vector<size_t>{2});
         QCOMPARE(f.probe->disconnects.size(), size_t{1});
@@ -1453,7 +1453,7 @@ private Q_SLOTS:
 
         // Control must stay responsive while LoadSubscription::cleanup() is
         // blocked disconnecting the load handler on WorkerKind::Pool.
-        auto control = executor.makeQueue(WorkerKind::Control);
+        auto control = executor.makeQueue(WorkerKind::Priority);
         std::atomic_bool control_ran{false};
         std::mutex tid_mutex;
         std::thread::id control_tid{};

@@ -35,7 +35,6 @@ class ManualExecutor
     size_t m_node_submissions{0};
     size_t m_pool_submissions{0};
     size_t m_priority_submissions{0};
-    size_t m_control_submissions{0};
     bool m_reject_any{false};
     std::optional<execution::WorkerKind> m_reject_kind;
     std::optional<execution::StrandId> m_reject_strand;
@@ -56,7 +55,6 @@ private:
             case execution::WorkerKind::Node: ++m_node_submissions; break;
             case execution::WorkerKind::Pool: ++m_pool_submissions; break;
             case execution::WorkerKind::Priority: ++m_priority_submissions; break;
-            case execution::WorkerKind::Control: ++m_control_submissions; break;
             }
             if (std::exchange(m_reject_any, false)) return false;
             if (m_reject_strand && *m_reject_strand == strand) {
@@ -71,8 +69,7 @@ private:
                 reject_core.exchange(false)) {
                 return false;
             }
-            if ((kind == execution::WorkerKind::Control || kind == execution::WorkerKind::Priority) &&
-                reject_utility.exchange(false)) {
+            if (kind == execution::WorkerKind::Priority && reject_utility.exchange(false)) {
                 return false;
             }
             m_entries.push_back(Entry{strand, kind, std::move(turn)});
@@ -88,7 +85,7 @@ public:
     // Convenience strands for unit tests that need a single primary + outcome pair.
     execution::WorkerQueue node = m_executor.makeQueue(execution::WorkerKind::Node);
     execution::WorkerQueue core = m_executor.makeQueue(execution::WorkerKind::Pool);
-    execution::WorkerQueue outcomes = m_executor.makeQueue(execution::WorkerKind::Control);
+    execution::WorkerQueue outcomes = m_executor.makeQueue(execution::WorkerKind::Priority);
 
     explicit ManualExecutor(std::function<void(execution::WorkerKind)> before_dispatch = {})
         : m_before_dispatch(std::move(before_dispatch))
@@ -200,7 +197,7 @@ public:
     void drain()
     {
         while (step(execution::WorkerKind::Node) || step(execution::WorkerKind::Pool) ||
-               step(execution::WorkerKind::Priority) || step(execution::WorkerKind::Control)) {}
+               step(execution::WorkerKind::Priority)) {}
     }
 
     size_t queuedCount() const
@@ -224,7 +221,6 @@ public:
         case execution::WorkerKind::Node: return m_node_submissions;
         case execution::WorkerKind::Pool: return m_pool_submissions;
         case execution::WorkerKind::Priority: return m_priority_submissions;
-        case execution::WorkerKind::Control: return m_control_submissions;
         }
         return 0;
     }

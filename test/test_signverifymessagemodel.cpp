@@ -289,7 +289,7 @@ private Q_SLOTS:
         f.model->setVerificationSignature(encoded); f.finish();
         const auto id = f.model->requestVerifyMessage(address, "exact statement", encoded); QVERIFY(id);
         QVERIFY(f.model->verificationBusy()); QVERIFY(!f.model->verificationValid());
-        QVERIFY(f.commands.step(execution::WorkerKind::Control));
+        QVERIFY(f.commands.step(execution::WorkerKind::Priority));
         QVERIFY(!f.publications.empty());
         QVERIFY(!f.model->verificationValid());
         f.publish();
@@ -308,7 +308,7 @@ private Q_SLOTS:
         int unexpected_dispatches{0};
         std::deque<std::function<void()>> utility, publications;
         execution::Executor executor{[&](execution::WorkerKind queue_kind, auto turn) {
-            if (queue_kind != execution::WorkerKind::Control) {
+            if (queue_kind != execution::WorkerKind::Priority) {
                 ++unexpected_dispatches;
                 return false;
             }
@@ -322,7 +322,7 @@ private Q_SLOTS:
                 turn();
             }
         };
-        auto outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+        auto outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority));
         const auto cleanup = qScopeGuard([&] {
             outcomes->close();
             drain(utility);
@@ -472,8 +472,8 @@ private Q_SLOTS:
         using execution::WorkerKind;
         execution::Executor executor{execution::Executor::Config{}};
         const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
-        const auto outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
-        const auto cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        const auto outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Priority));
+        const auto cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Priority));
         auto wallet = std::make_shared<Wallet>(); wallet->encrypted = true; wallet->long_secret_chars = 40'000;
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},

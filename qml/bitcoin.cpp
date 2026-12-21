@@ -852,7 +852,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         QQuickStyle::setStyle(QStringLiteral("Basic"));
 
         auto startup_core = executor.makeQueue(execution::WorkerKind::Node);
-        auto startup_outcomes = executor.makeQueue(execution::WorkerKind::Control);
+        auto startup_outcomes = executor.makeQueue(execution::WorkerKind::Pool);
         const auto run_startup = [&](auto work) {
             return startup::Run(&startup_core, &startup_outcomes, std::move(work));
         };
@@ -860,7 +860,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         // A startup error can hold Core until the dialog closes.
         const auto diagnostic_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
         UiServices startup_diagnostics{{startup_post,
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)),
+            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool)),
             diagnostic_cleanup}};
         // FileOpen can arrive in the very first startup::Run event loop.
         // Capture owned values now; factory/readiness follow actual Core init.
@@ -954,7 +954,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                     result = startup::DeliverError(startup_canceled, quit_handler.isQuitRequested(), [&] {
                         if (startup_error_window) return StartupErrorInWindow(*startup_error_window, error.summary, quit_handler);
                         return InitErrorMessageBox(error.summary, startup_post,
-                            executor, execution::WorkerKind::Control, error.details, quit_handler,
+                            executor, execution::WorkerKind::Pool, error.details, quit_handler,
                             [this](QQmlApplicationEngine& engine) { qmlEngineCreated(engine); }, startup_diagnostics, nullptr, diagnostic_loss, wallet_display->load(),
                             &startup_diagnostics, startup_error_automation_socket);
                     });
@@ -1371,7 +1371,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         // Fatal errors from interrupt or shutdown still need Utility after
         // startup services and ordinary node work have drained.
         UiServices node_values{{ui_post,
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)),
+            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool)),
             node_cleanup}};
         const auto close_node_values = qScopeGuard([&] {
             node_values.close();
@@ -1392,8 +1392,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         NodeModel node_model{*node, backend_ready, std::move(node_services)};
         // Background services for UI objects that QML creates.
         UiServices ui_services{{ui_post,
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)),
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))}};
+            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool)),
+            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool))}};
         bitcoin_uri_model.setServices(ui_post, wallet_enabled ? &executor : nullptr);
 #ifdef ENABLE_WALLET
         if(wallet_enabled)desktop_request_model.setFactory(&bitcoin_uri_model);
@@ -1448,7 +1448,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             wallet_services.make_wallet_services = [&executor, wallet_cleanup](bool) {
                 WalletModel::Services services;
                 services.core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
-                services.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+                services.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
                 services.cleanup = wallet_cleanup;
                 services.native_cleanup = std::make_shared<execution::WorkerQueue>(
                     executor.makeQueue(execution::WorkerKind::Pool));
@@ -1518,7 +1518,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             node_model.handleRunawayException(message);
             if (!main_window) {
                 InitErrorMessageBox(QObject::tr("A fatal node error occurred."), ui_post,
-                                    executor, execution::WorkerKind::Control, {}, quit_handler,
+                                    executor, execution::WorkerKind::Pool, {}, quit_handler,
                                     [this](QQmlApplicationEngine& engine) { qmlEngineCreated(engine); },
                                     node_values, static_cast<StartupDiagnosticsModel*>(node_model.startupDiagnostics()), diagnostic_loss, wallet_enabled,
                                     &node_values);

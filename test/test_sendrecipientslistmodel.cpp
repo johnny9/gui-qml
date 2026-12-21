@@ -171,7 +171,7 @@ private Q_SLOTS:
         using execution::WorkerKind;
         m_executor = std::make_unique<execution::Executor>(execution::Executor::Config{});
         const auto core = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(WorkerKind::Pool));
-        const auto utility = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(WorkerKind::Control));
+        const auto utility = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(WorkerKind::Priority));
         m_opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -195,7 +195,7 @@ private Q_SLOTS:
         using execution::WorkerKind;
         execution::Executor executor{execution::Executor::Config{}};
         const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Priority));
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},

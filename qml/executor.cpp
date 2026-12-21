@@ -235,10 +235,14 @@ struct Workers {
         switch (kind) {
         case WorkerKind::Priority: return priority.post(std::move(callback));
         case WorkerKind::Node: return node.post(std::move(callback));
-        case WorkerKind::Control: return control.post(std::move(callback));
         case WorkerKind::Pool: return pool.post(std::move(callback));
         }
         return false;
+    }
+
+    bool postDrain(Callback callback)
+    {
+        return control.post(std::move(callback));
     }
 
     void stopAndJoin()
@@ -256,8 +260,10 @@ struct Workers {
 } // namespace
 
 struct WorkerQueue::State : std::enable_shared_from_this<WorkerQueue::State> {
-    State(Executor::StrandDispatch dispatch, StrandId strand_id, WorkerKind kind)
-        : dispatch(std::move(dispatch)), strand_id(strand_id), kind(kind) {}
+    using DrainDispatch = std::function<bool(StrandId, Callback)>;
+
+    State(Executor::StrandDispatch dispatch, DrainDispatch drain_dispatch, StrandId strand_id, WorkerKind kind)
+        : dispatch(std::move(dispatch)), drain_dispatch(std::move(drain_dispatch)), strand_id(strand_id), kind(kind) {}
 
     void run()
     {
@@ -312,14 +318,14 @@ struct WorkerQueue::State : std::enable_shared_from_this<WorkerQueue::State> {
     void notify(std::vector<Callback> ready)
     {
         if (ready.empty()) return;
-        // Drain callbacks always deliver on Control so file I/O or blocked
-        // strands never delay queue drain notifications.
+        // Drain callbacks always deliver on the internal drain worker so file
+        // I/O or blocked strands never delay queue drain notifications.
         const auto deliver = [ready = std::move(ready)] {
             for (const auto& callback : ready) callback();
         };
         bool accepted{false};
         try {
-            accepted = dispatch(strand_id, WorkerKind::Control, deliver);
+            accepted = drain_dispatch(strand_id, deliver);
         } catch (...) {
             // A transport failure still leaves this drain result deliverable.
         }
@@ -330,11 +336,11 @@ struct WorkerQueue::State : std::enable_shared_from_this<WorkerQueue::State> {
     std::vector<Callback> takeListeners()
     {
         std::vector<Callback> ready;
-        if (closed && !active && disposing == 0 && reservations == 0) ready.swap(listeners);
+        if (closed && !active && disposing == 0) ready.swap(listeners);
         return ready;
     }
 
-    bool post(Callback task, bool reserved = false)
+    bool post(Callback task)
     {
         if (!task) return false;
         const char attempt{};
@@ -342,9 +348,8 @@ struct WorkerQueue::State : std::enable_shared_from_this<WorkerQueue::State> {
             std::unique_lock lock{mutex};
             // Do not accept a second task until dispatch accepts the first.
             // run() releases the wait before invoking work for inline dispatch.
-            changed.wait(lock, [this, reserved] { return (!reserved && closed) || !pending_start; });
-            if (closed && !reserved) return false;
-            if (reserved) --reservations;
+            changed.wait(lock, [this] { return closed || !pending_start; });
+            if (closed) return false;
             tasks.push_back(std::move(task));
             if (active) return true;
             active = true;
@@ -405,7 +410,7 @@ struct WorkerQueue::State : std::enable_shared_from_this<WorkerQueue::State> {
         if (!done) return;
         {
             std::lock_guard lock{mutex};
-            if (!closed || active || disposing != 0 || reservations != 0) {
+            if (!closed || active || disposing != 0) {
                 listeners.push_back(std::move(done));
                 return;
             }
@@ -416,10 +421,11 @@ struct WorkerQueue::State : std::enable_shared_from_this<WorkerQueue::State> {
     void waitIdle()
     {
         std::unique_lock lock{mutex};
-        changed.wait(lock, [this] { return !active && disposing == 0 && reservations == 0; });
+        changed.wait(lock, [this] { return !active && disposing == 0; });
     }
 
     const Executor::StrandDispatch dispatch;
+    const DrainDispatch drain_dispatch;
     const StrandId strand_id;
     const WorkerKind kind;
     std::mutex mutex;
@@ -430,7 +436,6 @@ struct WorkerQueue::State : std::enable_shared_from_this<WorkerQueue::State> {
     bool active{false};
     const char* pending_start{nullptr};
     unsigned disposing{0};
-    size_t reservations{0};
 };
 
 WorkerQueue::WorkerQueue(std::shared_ptr<State> state) : m_state(std::move(state)) {}
@@ -439,35 +444,6 @@ bool WorkerQueue::post(Callback task)
 {
     const auto state = m_state;
     return state && state->post(std::move(task));
-}
-
-bool WorkerQueue::reserveSlot()
-{
-    const auto state = m_state;
-    if (!state) return false;
-    std::lock_guard lock{state->mutex};
-    if (state->closed) return false;
-    ++state->reservations;
-    return true;
-}
-
-void WorkerQueue::cancelReservation()
-{
-    const auto state = m_state;
-    std::vector<Callback> ready;
-    {
-        std::lock_guard lock{state->mutex};
-        assert(state->reservations > 0);
-        --state->reservations;
-        ready = state->takeListeners();
-    }
-    state->changed.notify_all();
-    state->notify(std::move(ready));
-}
-
-bool WorkerQueue::postReserved(Callback task)
-{
-    return m_state->post(std::move(task), true);
 }
 
 void WorkerQueue::close()
@@ -489,6 +465,7 @@ void WorkerQueue::whenDrained(Callback done)
 struct Executor::State {
     std::shared_ptr<Workers> workers;
     StrandDispatch dispatch;
+    WorkerQueue::State::DrainDispatch drain_dispatch;
     std::atomic<uint64_t> next_strand{0};
     std::mutex mutex;
     bool stopped{false};
@@ -500,6 +477,9 @@ Executor::Executor(Config config) : m_state(std::make_unique<State>())
     m_state->workers = std::make_shared<Workers>(config);
     m_state->dispatch = [workers = m_state->workers](StrandId, WorkerKind kind, Callback callback) {
         return workers->post(kind, std::move(callback));
+    };
+    m_state->drain_dispatch = [workers = m_state->workers](StrandId, Callback callback) {
+        return workers->postDrain(std::move(callback));
     };
 }
 
@@ -532,6 +512,9 @@ Executor::Executor(StrandDispatch dispatch) : m_state(std::make_unique<State>())
         turn->task = {};
         return false;
     };
+    m_state->drain_dispatch = [dispatch = m_state->dispatch](StrandId strand_id, Callback callback) {
+        return dispatch(strand_id, WorkerKind::Priority, std::move(callback));
+    };
 }
 
 Executor::~Executor() { stopAndJoin(); }
@@ -539,7 +522,7 @@ Executor::~Executor() { stopAndJoin(); }
 WorkerQueue Executor::makeQueue(WorkerKind kind)
 {
     const StrandId strand_id{m_state->next_strand.fetch_add(1, std::memory_order_relaxed) + 1};
-    auto queue = std::make_shared<WorkerQueue::State>(m_state->dispatch, strand_id, kind);
+    auto queue = std::make_shared<WorkerQueue::State>(m_state->dispatch, m_state->drain_dispatch, strand_id, kind);
     std::lock_guard lock{m_state->mutex};
     if (m_state->stopped) queue->close();
     else {

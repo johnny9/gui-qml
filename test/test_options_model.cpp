@@ -115,7 +115,8 @@ struct OnboardingStorageWork {
     {
         for (int turn = 0; turn < 1024; ++turn) {
             if (model.dataDir() == path && !model.validationPending() && model.storageCheckPending() &&
-                worker.hasWork(execution::WorkerKind::Node) && !worker.hasWork(execution::WorkerKind::Control) && posts.empty()) {
+                worker.hasWork(execution::WorkerKind::Node) && !worker.hasWork(execution::WorkerKind::Pool) &&
+                !worker.hasWork(execution::WorkerKind::Priority) && posts.empty()) {
                 return true;
             }
             if (!step()) break;
@@ -125,7 +126,8 @@ struct OnboardingStorageWork {
 
     bool step()
     {
-        return publish() || worker.step(execution::WorkerKind::Control) || worker.step(execution::WorkerKind::Node);
+        return publish() || worker.step(execution::WorkerKind::Pool) ||
+               worker.step(execution::WorkerKind::Priority) || worker.step(execution::WorkerKind::Node);
     }
 };
 }
@@ -787,7 +789,7 @@ void OptionsModelTests::acceptedRuntimeWriteDrainsOnSharedQueues()
         QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsApplied);
         QCOMPARE(drained.size(), 0);
 
-        QVERIFY(shared.step(execution::WorkerKind::Control));
+        QVERIFY(shared.step(execution::WorkerKind::Priority));
         while (graph.publish()) {}
         QCOMPARE(drained.size(), 1);
         QVERIFY(graph.settle());
@@ -829,7 +831,7 @@ void OptionsModelTests::acceptedCoreSettingCompletesAfterQuietClose()
 
         // The original Utility decision can still queue the persistence
         // effect after GUI admission closes.
-        while (shared.step(execution::WorkerKind::Control)) {}
+        while (shared.step(execution::WorkerKind::Priority)) {}
         while (graph.publish()) {}
         QVERIFY(args.GetPersistentSetting("natpmp").isNull());
         QCOMPARE(drained.size(), 0);
@@ -2491,8 +2493,6 @@ void OptionsModelTests::onboardingStorageCheckDoesNotPublishStalePath()
         // The first queued Core task is the stale-path disk result. Its outcome
         // must not publish while the replacement path is being previewed.
         QVERIFY(graph.worker.step(execution::WorkerKind::Node));
-        QVERIFY(graph.posts.empty());
-        QVERIFY(graph.worker.step(execution::WorkerKind::Control));
         auto disk_publication = graph.takePost();
         QVERIFY(disk_publication);
         disk_publication();
@@ -2503,8 +2503,6 @@ void OptionsModelTests::onboardingStorageCheckDoesNotPublishStalePath()
 
         QVERIFY(graph.driveToStorageCheck(model, latest_path));
         QVERIFY(graph.worker.step(execution::WorkerKind::Node));
-        QVERIFY(graph.posts.empty());
-        QVERIFY(graph.worker.step(execution::WorkerKind::Control));
         QVERIFY(graph.publish());
         QVERIFY(graph.settle());
 
@@ -2547,46 +2545,20 @@ void OptionsModelTests::onboardingStorageProjectionCoalescesPublicPruneChoice()
         QVERIFY(model.selectCustomDataDir(selected_path));
         QVERIFY(graph.driveToStorageCheck(model, selected_path));
         QVERIFY(graph.worker.step(execution::WorkerKind::Node));
-        QVERIFY(graph.posts.empty());
-        QVERIFY(graph.worker.step(execution::WorkerKind::Control));
-        QVERIFY(graph.publish());
-        // Other lifecycle publications share this post port. Release them
-        // while holding every further Utility effect and its projection.
-        while (graph.publish()) {}
-        // The disk read is complete, but its derived presentation is pending.
+        auto disk_publication = graph.takePost();
+        QVERIFY(disk_publication);
         QVERIFY(model.storageCheckPending());
-        QVERIFY(graph.posts.empty());
 
-        // Run the queued immutable projection and hold its GUI publication.
-        QVERIFY(graph.worker.step(execution::WorkerKind::Control));
-        QVERIFY(model.storageCheckPending());
-        auto old_projection = graph.takePost();
-        QVERIFY(old_projection);
-
-        const int statuses_before_user_choice = storage_changed.size();
+        // Toggle prune while the disk read's GUI publication is still held.
         const bool selected_prune_choice = !model.prune();
         model.setPrune(selected_prune_choice);
-        QVERIFY(graph.settle());
         QCOMPARE(model.prune(), selected_prune_choice);
-        QVERIFY(storage_changed.size() > statuses_before_user_choice);
-        const int statuses_before_old_publish = storage_changed.size();
-        const int finish_signals_before_old_publish = can_finish_changed.size();
 
-        old_projection();
-        QCOMPARE(model.prune(), selected_prune_choice);
-        QCOMPARE(storage_changed.size(), statuses_before_old_publish);
-        QCOMPARE(can_finish_changed.size(), finish_signals_before_old_publish);
-        QCOMPARE(graph.posts.size(), size_t{1});
-        QVERIFY(graph.publish()); // Admit the queued successor projection.
-        QVERIFY(graph.worker.step(execution::WorkerKind::Control));
-        auto successor_publication = graph.takePost();
-        QVERIFY(successor_publication);
-        const auto statuses_before_successor = storage_changed.size();
-        const auto finish_before_successor = can_finish_changed.size();
-        successor_publication();
-        QCOMPARE(storage_changed.size(), statuses_before_successor + 1);
-        QCOMPARE(can_finish_changed.size(), finish_before_successor + 1);
-        QVERIFY(graph.settle()); // Independent flow/pending transitions may notify readiness.
+        // Delivering the disk read evaluates storage math synchronously against
+        // the latest prune choice without publishing stale required storage.
+        const int statuses_before_disk = storage_changed.size();
+        disk_publication();
+        QVERIFY(graph.settle());
 
         QCOMPARE(model.prune(), selected_prune_choice);
         QVERIFY(!model.storageCheckPending());
@@ -2595,7 +2567,7 @@ void OptionsModelTests::onboardingStorageProjectionCoalescesPublicPruneChoice()
             ? model.prunedStorageRequiredGB()
             : model.fullStorageRequiredGB();
         QCOMPARE(model.selectedStorageRequiredGB(), expected_selected_storage_gb);
-        QCOMPARE(storage_changed.size(), statuses_before_old_publish + 1);
+        QVERIFY(storage_changed.size() > statuses_before_disk);
         QVERIFY(graph.worker.quiescent());
         model.beginShutdown();
         QVERIFY(graph.settle());

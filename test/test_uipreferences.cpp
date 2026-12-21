@@ -194,7 +194,7 @@ void UiPreferencesTests::acceptedWriteAndDrainSurviveQuietClose(){
     QCOMPARE(write_status->load(), UiPreferencesStore::Applied);
     while (Deliver(gui)) {}
     QCOMPARE(drains, 0); // Physical Core completion still leaves the queue drain callback.
-    QVERIFY(transport.step(execution::WorkerKind::Control));
+    QVERIFY(transport.step(execution::WorkerKind::Priority));
     while (Deliver(gui)) {}
     QCOMPARE(drains, 1);
     QVERIFY(Settle(transport, gui)); QCOMPARE(drains, 1); QCOMPARE(notices.size(), 0);

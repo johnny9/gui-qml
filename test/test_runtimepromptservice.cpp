@@ -17,9 +17,9 @@ constexpr uint32_t OK{CClientUIInterface::BTN_OK},CANCEL{CClientUIInterface::BTN
 struct Fixture {
     ManualExecutor worker;
     const std::shared_ptr<execution::WorkerQueue> utility =
-        std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+        std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
     const std::shared_ptr<execution::WorkerQueue> retire_queue =
-        std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+        std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
     UiServices values{{{}, retire_queue, retire_queue}};
     std::deque<std::function<void()>> gui;
     int publications{0},drained{0};bool reject_projection{false};

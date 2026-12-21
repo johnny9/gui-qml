@@ -72,7 +72,7 @@ public:
     ~ManualConsoleExecution() { drain(); }
 
     bool step(execution::WorkerKind queue_kind) { return step(m_turns[queue_kind]); }
-    bool step() { return step(execution::WorkerKind::Pool) || step(execution::WorkerKind::Priority) || step(execution::WorkerKind::Control); }
+    bool step() { return step(execution::WorkerKind::Pool) || step(execution::WorkerKind::Priority); }
     void drain() { while (step()) {} }
     bool quiescent() const
     {

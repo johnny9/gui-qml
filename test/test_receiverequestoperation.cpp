@@ -207,7 +207,7 @@ private Q_SLOTS:
         draft->publicLabel()->edit("another"); f.settle();
         draft->save();
         QVERIFY(draft->busy()); QCOMPARE(f.wallet->writes, 0); QVERIFY(draft->requestId().isEmpty());
-        while (f.env.step(execution::WorkerKind::Control)) {}
+        while (f.env.step(execution::WorkerKind::Priority)) {}
         QCOMPARE(f.wallet->writes, 0);
         f.env.drain();
         QCOMPARE(f.wallet->writes, 1);
@@ -296,7 +296,7 @@ private Q_SLOTS:
         auto* receive = f.model->receive();
         QVERIFY(receive->useAddress(address));
         QCOMPARE(f.wallet->address_reads, 0); QCOMPARE(f.wallet->generated, 0);
-        while (f.env.step(execution::WorkerKind::Control)) {}
+        while (f.env.step(execution::WorkerKind::Priority)) {}
         QCOMPARE(f.wallet->address_reads, 0);
         f.settle();
         QVERIFY(f.wallet->address_reads > 0); QCOMPARE(f.wallet->generated, 0);

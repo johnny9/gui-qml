@@ -230,7 +230,7 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     connect(m_startup_diagnostics, &StartupDiagnosticsModel::changed, this, &NodeModel::startupDiagnosticsChanged);
     connect(m_startup_diagnostics, &StartupDiagnosticsModel::finished, this, &NodeModel::finishStartupDiagnostics);
     runtimeprompt::Service::Queues prompt_queues{
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority)),
     };
     m_prompt_service = std::make_shared<runtimeprompt::Service>(std::move(prompt_queues),
         [observer, post] { post([observer] { if (observer) observer->publishRuntimePrompt(); }); },
@@ -246,7 +246,7 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     network_callbacks.post = post;
     network_callbacks.queues = {
         std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node)),
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool)),
     };
     network_callbacks.observe=[node=&m_node,state=m_notifications]{
         uint64_t generation;

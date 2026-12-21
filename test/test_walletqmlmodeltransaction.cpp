@@ -102,7 +102,7 @@ private Q_SLOTS:
         QVERIFY(!review);
         QVERIFY(!parent);
         QVERIFY(!transaction.expired());
-        QVERIFY(f.worker.step(execution::WorkerKind::Control));
+        QVERIFY(f.worker.step(execution::WorkerKind::Priority));
         if (pending) f.settle();
         QVERIFY(transaction.expired());
         QVERIFY(f.publications.empty());

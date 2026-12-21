@@ -85,7 +85,7 @@ private Q_SLOTS:
                 if (!quit_before_effect) quit();
             } else if (stage == 1) {
                 ++stage; QVERIFY(!finished);
-                QVERIFY(environment.step(execution::WorkerKind::Control));
+                QVERIFY(environment.step(execution::WorkerKind::Priority));
                 QCOMPARE(publications.size(), size_t{1}); QVERIFY(!finished);
             } else if (stage == 2) {
                 ++stage; driver.stop();
@@ -116,7 +116,7 @@ private Q_SLOTS:
         QFETCH(bool, failure);
         execution::Executor executor{execution::Executor::Config{}};
         auto core = executor.makeQueue(execution::WorkerKind::Pool);
-        auto outcomes = executor.makeQueue(execution::WorkerKind::Control);
+        auto outcomes = executor.makeQueue(execution::WorkerKind::Priority);
         std::atomic<QThread*> native{nullptr}; std::atomic<int> effects{0}, posts{0};
         const auto post = [&](auto) { ++posts; throw std::runtime_error("Primary presentation post rejected"); };
         bool failed{false};
@@ -157,7 +157,7 @@ private Q_SLOTS:
                 ++stage; QCOMPARE(effects, 0); QVERIFY(environment.step(execution::WorkerKind::Pool));
                 QCOMPARE(effects, 1); QCOMPARE(posts, 0);
             } else if (stage == 1) {
-                ++stage; driver.stop(); QVERIFY(environment.step(execution::WorkerKind::Control));
+                ++stage; driver.stop(); QVERIFY(environment.step(execution::WorkerKind::Priority));
                 QCOMPARE(posts, enqueued_then_threw ? 1 : 0);
             }
         });
@@ -188,7 +188,7 @@ private Q_SLOTS:
         QTimer driver;
         connect(&driver, &QTimer::timeout, this, [&] {
             if (stage == 0) { ++stage; QVERIFY(environment.step(execution::WorkerKind::Pool)); QCOMPARE(effects, 1); }
-            else if (stage == 1) { ++stage; driver.stop(); QVERIFY(environment.step(execution::WorkerKind::Control)); }
+            else if (stage == 1) { ++stage; driver.stop(); QVERIFY(environment.step(execution::WorkerKind::Priority)); }
         });
         driver.start(0);
         const auto result = startup::Run(&environment.core, &environment.outcomes, [&]() -> std::optional<QString> {

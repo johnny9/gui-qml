@@ -234,8 +234,8 @@ struct ReceiveEditorCallbacks {
     void drain() { for (size_t turns{0}; turns < 1000; ++turns) { drainWorkers(); if (gui.empty()) return; publish(); } }
     void domain()
     {
-        while (execution.step(execution::WorkerKind::Control) ||
-               editor_work.step(execution::WorkerKind::Control)) {}
+        while (execution.step(execution::WorkerKind::Priority) ||
+               editor_work.step(execution::WorkerKind::Priority)) {}
         publish();
     }
     bool quiescent() { return execution.quiescent() && editor_work.quiescent(); }

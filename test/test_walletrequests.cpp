@@ -187,7 +187,7 @@ private Q_SLOTS:
         QFETCH(bool, external);
         Fixture f; f.load(); auto command = f.edit(f.record(), "new request note"); command.expected_label = "private";
         const auto operation = f.store->submit(command).operation; QVERIFY(operation);
-        while (f.commands.step(WorkerKind::Control)) {}
+        while (f.commands.step(WorkerKind::Priority)) {}
         if (external) f.wallet->label = "external address note";
         f.commands.drain(); const auto result = operation->result(); QVERIFY(result); QVERIFY(result->request_saved);
         QCOMPARE(result->error, external ? Error::Changed : Error::None); QCOMPARE(result->label_saved, !external);
@@ -233,7 +233,7 @@ private Q_SLOTS:
         reject_preparation = true;
         const auto started = f.store->submit(command, [&] { ++completed; }); QVERIFY(started);
         if (mode == 6) {
-            while (f.commands.step(WorkerKind::Control)) {}
+            while (f.commands.step(WorkerKind::Priority)) {}
             QVERIFY(f.commands.step(WorkerKind::Pool)); QCOMPARE(f.wallet->writes, 1);
             f.opening->close();
         }
@@ -520,7 +520,7 @@ private Q_SLOTS:
         int largest{0}; bool closed{false};
         while (!f.commands.quiescent()) {
             const auto before = f.wallet->label_writes;
-            QVERIFY((f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Control))); largest = std::max(largest, f.wallet->label_writes - before); QVERIFY(f.wallet->label_writes - before <= 16);
+            QVERIFY((f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Priority))); largest = std::max(largest, f.wallet->label_writes - before); QVERIFY(f.wallet->label_writes - before <= 16);
             if (f.wallet->label_writes && !closed) {
                 closed = true; QVERIFY(!operation->result()); f.store->close(); f.opening->stop(false, {}); f.client.reset();
             }
@@ -618,7 +618,7 @@ private Q_SLOTS:
                 QCOMPARE(unchanged.use_count(), references);
             }
         }));
-        QVERIFY(f.commands.step(WorkerKind::Control));
+        QVERIFY(f.commands.step(WorkerKind::Priority));
         QVERIFY(f.cleanup_queue.quiescent());
         f.commands.drain(); QVERIFY(f.store->displayCurrent()); QCOMPARE(f.wallet->writes, 3);
     }
@@ -634,8 +634,8 @@ private Q_SLOTS:
         int injected{0}, turns{0};
         while (!f.commands.quiescent()) {
             QVERIFY(++turns < 2'000);
-            QVERIFY((f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Control)));
-            while (f.cleanup_queue.step(WorkerKind::Control)) {}
+            QVERIFY((f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Priority)));
+            while (f.cleanup_queue.step(WorkerKind::Priority)) {}
             if (injected < 20) {
                 addresses.insert(QStringLiteral("z-latest-%1").arg(injected++));
                 // A complete cumulative source, as supplied by Reader; replaced
@@ -655,7 +655,7 @@ private Q_SLOTS:
         f.opening->utilityQueue()->close();
         QVERIFY(!f.opening->utilityQueue()->post([&] { f.store->observed(f.paymentSnapshot({Address()})); }));
         QCOMPARE(f.wallet->writes, 0);
-        *f.opening->utilityQueue() = f.commands.executor().makeQueue(WorkerKind::Control);
+        *f.opening->utilityQueue() = f.commands.executor().makeQueue(WorkerKind::Priority);
         f.observe({Address()}); QVERIFY(f.store->displayCurrent()); QCOMPARE(f.wallet->writes, 3);
     }
     void failedPartialPaymentPreparationRepairsAlreadyObservedAddressOnRetry()
@@ -754,7 +754,7 @@ private Q_SLOTS:
         while (!f.commands.quiescent()) {
             QVERIFY(!f.commands.quiescent());
             const int before = encodes;
-            QVERIFY((f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Control)));
+            QVERIFY((f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Priority)));
             max_in_turn = std::max(max_in_turn, encodes - before);
             QVERIFY(encodes - before <= 32);
             if (auto update = f.store->take()) {
@@ -813,7 +813,7 @@ private Q_SLOTS:
         const auto started = store->submit(Intent(Kind::Reload));
         QVERIFY(started);
         const auto original = started.operation;
-        QVERIFY(workers.step(WorkerKind::Control));
+        QVERIFY(workers.step(WorkerKind::Priority));
         QVERIFY(workers.step(WorkerKind::Pool));
         QCOMPARE(decoded, 0);
         QVERIFY(!original->result());
@@ -864,7 +864,7 @@ private Q_SLOTS:
         Fixture f{Encode, [&](std::string_view blob) { ++decoded; return DecodeOne(blob); }};
         for (int id{1}; id <= 97; ++id) f.wallet->stored[util::ToString(id)] = Encode(Entry(id));
         const auto started = f.store->submit(Intent(Kind::Reload)); QVERIFY(started);
-        QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(f.commands.step(WorkerKind::Pool));
+        QVERIFY(f.commands.step(WorkerKind::Priority)); QVERIFY(f.commands.step(WorkerKind::Pool));
         QVERIFY(f.opening->utilityQueue()->post([&] { f.store->observed(f.paymentSnapshot({Address()})); }));
         f.commands.drain(); QVERIFY(started.operation->result()); QCOMPARE(started.operation->result()->error, Error::None);
         QCOMPARE(decoded, 97); QCOMPARE(f.wallet->writes, 97);
@@ -897,7 +897,7 @@ private Q_SLOTS:
         Fixture f{Encode, [&](std::string_view blob) { ++decoded; return DecodeOne(blob); }};
         for (int id{1}; id <= 97; ++id) f.wallet->stored[util::ToString(id)] = Encode(Entry(id));
         const auto started = f.store->submit(Intent(Kind::Reload)); QVERIFY(started);
-        QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(f.commands.step(WorkerKind::Pool));
+        QVERIFY(f.commands.step(WorkerKind::Priority)); QVERIFY(f.commands.step(WorkerKind::Pool));
         QCOMPARE(decoded, 0); QVERIFY(!started.operation->result());
         f.store->close(); f.opening->stop(false, {}); f.client.reset(); f.drain();
         QCOMPARE(decoded, 0); QVERIFY(started.operation->result()); QCOMPARE(started.operation->result()->error, Error::Closed);
@@ -980,7 +980,7 @@ private Q_SLOTS:
         Fixture f;
         for (int64_t id{1}; id <= 257; ++id) f.wallet->stored[util::ToString(id)] = Encode(Entry(id));
         const auto started = f.store->submit(Intent(Kind::Reload)); QVERIFY(started);
-        QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(f.commands.step(WorkerKind::Pool));
+        QVERIFY(f.commands.step(WorkerKind::Priority)); QVERIFY(f.commands.step(WorkerKind::Pool));
         QVERIFY(!started.operation->result()); f.store->close();
         f.opening->stop(false, {}); f.client.reset(); f.drain();
         QVERIFY(started.operation->result()); QCOMPARE(started.operation->result()->error, Error::Closed);
@@ -1084,7 +1084,7 @@ private Q_SLOTS:
         const auto held = f.commands.take(WorkerKind::Pool); QVERIFY(held);
         execution::DropOffGui(f.opening->cleanupQueue(), std::move(tracked));
         QVERIFY(!deleted);
-        while (f.cleanup_queue.step(WorkerKind::Control)) {}
+        while (f.cleanup_queue.step(WorkerKind::Priority)) {}
         QCOMPARE(native, 0);
         QCOMPARE(f.wallet->loads, 0); QCOMPARE(f.wallet->writes, 0);
         QVERIFY(deleted);
@@ -1109,7 +1109,7 @@ private Q_SLOTS:
         QCOMPARE(released, 0);
         int at_marker{-1};
         QVERIFY(opening->utilityQueue()->post([&] { at_marker = released; }));
-        while (at_marker < 0 && worker.step(WorkerKind::Control)) {}
+        while (at_marker < 0 && worker.step(WorkerKind::Priority)) {}
         QVERIFY(at_marker > 0); QVERIFY(at_marker < 40);
         worker.drain(); QCOMPARE(released, 40);
         QCOMPARE(wallet->loads, 0); QCOMPARE(wallet->writes, 0);
@@ -1210,7 +1210,7 @@ private Q_SLOTS:
         Fixture f; f.wallet->stored["1"] = Encode(Entry());
         auto started = f.store->submit(Intent(Kind::Reload)); QVERIFY(started);
         QCOMPARE(f.wallet->loads, 0); QVERIFY(!started.operation->result());
-        QVERIFY(f.commands.step(WorkerKind::Control)); QCOMPARE(f.wallet->loads, 0);
+        QVERIFY(f.commands.step(WorkerKind::Priority)); QCOMPARE(f.wallet->loads, 0);
         QVERIFY(f.commands.step(WorkerKind::Pool)); QCOMPARE(f.wallet->loads, 1);
         QVERIFY(!started.operation->result()); QVERIFY(!f.store->take()->loaded);
         f.commands.drain(); QVERIFY(started.operation->result());
@@ -1221,7 +1221,7 @@ private Q_SLOTS:
         Fixture f; f.load(0); int completions{0};
         const auto started = f.store->submit(Create(), [&] { ++completions; }); QVERIFY(started);
         QVERIFY(!started.operation->result()); QCOMPARE(f.wallet->writes, 0);
-        while (f.commands.step(WorkerKind::Control)) {}
+        while (f.commands.step(WorkerKind::Priority)) {}
         QVERIFY(f.commands.step(WorkerKind::Pool)); QCOMPARE(f.wallet->writes, 1);
         QVERIFY(!started.operation->result()); QCOMPARE(completions, 0);
         f.commands.drain(); QCOMPARE(completions, 1);
@@ -1314,7 +1314,7 @@ private Q_SLOTS:
     void paymentDuringAcceptedEditIsMergedBeforeAnyLaterWriter()
     {
         Fixture f; f.load(); auto edit = f.store->submit(f.edit(f.record())); QVERIFY(edit);
-        while (f.commands.step(WorkerKind::Control)) {}
+        while (f.commands.step(WorkerKind::Priority)) {}
         // The Native effect has completed, but its authoritative consumption
         // is held while a receipt arrives on Domain.
         QVERIFY(f.commands.step(WorkerKind::Pool));
@@ -1327,7 +1327,7 @@ private Q_SLOTS:
     {
         Fixture f; f.load(); auto command = f.edit(f.record()); command.draft.amount = 200;
         const auto started = f.store->submit(command); QVERIFY(started);
-        while (f.commands.step(WorkerKind::Control)) {}
+        while (f.commands.step(WorkerKind::Priority)) {}
         // Reconciliation has already consumed the payment. Matching current
         // native revision alone must not authorize the previously derived edit.
         f.store->observed(f.paymentSnapshot({Address()}));
@@ -1355,7 +1355,7 @@ private Q_SLOTS:
     void nativeNoticeBeforeDispatchRejectsUnreconciledEdit()
     {
         Fixture f; f.load(); auto edit = f.store->submit(f.edit(f.record()));
-        while (f.commands.step(WorkerKind::Control)) {}
+        while (f.commands.step(WorkerKind::Priority)) {}
         f.wallet->transaction(Txid::FromUint256(uint256{uint8_t{2}}), CT_NEW);
         f.commands.drain(); QCOMPARE(edit.operation->result()->error, Error::Checking);
         QCOMPARE(f.wallet->writes, 0);
@@ -1383,7 +1383,7 @@ private Q_SLOTS:
         const auto started = f.store->submit(command); QVERIFY(started);
         bool marker{false}, marker_queued{false};
         while (!f.commands.quiescent()) {
-            const int before = encodes; QVERIFY((f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Control)));
+            const int before = encodes; QVERIFY((f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Priority)));
             largest_turn = std::max(largest_turn, encodes - before); QVERIFY(encodes - before <= 32);
             if (!marker_queued) {
                 marker_queued = true;
@@ -1435,7 +1435,7 @@ private Q_SLOTS:
         Fixture f; f.load(70);
         Command command; command.kind = Kind::Label; command.address = Address(); command.label = "renamed";
         const auto operation = f.store->submit(command).operation;
-        while (f.commands.step(WorkerKind::Control)) {}
+        while (f.commands.step(WorkerKind::Priority)) {}
         QVERIFY(f.commands.step(WorkerKind::Pool)); QCOMPARE(f.wallet->writes, 32);
         // The first real effect exists; hold its Domain consumption while the
         // immutable receipt input arrives, then release all legal lanes.
@@ -1453,7 +1453,7 @@ private Q_SLOTS:
     {
         Fixture f; f.load(70); f.wallet->fail_write = 33;
         Command label; label.kind = Kind::Label; label.address = Address(); label.label = "renamed";
-        auto started = f.store->submit(label); while (f.commands.step(WorkerKind::Control)) {}
+        auto started = f.store->submit(label); while (f.commands.step(WorkerKind::Priority)) {}
         QVERIFY(f.commands.step(WorkerKind::Pool)); QCOMPARE(f.wallet->writes, 32);
         QVERIFY(!started.operation->result()); f.commands.drain();
         const auto result = *started.operation->result(); QCOMPARE(result.error, Error::Partial);
@@ -1478,7 +1478,7 @@ private Q_SLOTS:
         command.address = Address(); command.label = "my edit"; command.expected_label = "private";
         int completed{0}; std::optional<Result> operation_result;
         const auto started = f.store->submitResult(command, [&](const Result& value) { ++completed; operation_result = value; });
-        QVERIFY(started); while (f.commands.step(WorkerKind::Control)) {}
+        QVERIFY(started); while (f.commands.step(WorkerKind::Priority)) {}
         f.wallet->label = "external";
         f.commands.drain(); QCOMPARE(completed, 1); QVERIFY(operation_result);
         QCOMPARE(operation_result->error, Error::Changed); QCOMPARE(operation_result->current_label, std::optional<QString>{"external"});
@@ -1703,7 +1703,7 @@ private Q_SLOTS:
         Fixture f; f.load(70);
         auto command = Intent(Kind::Label); command.address = Address(); command.label = "after-close";
         const auto operation = f.store->submit(command).operation;
-        while (f.commands.step(WorkerKind::Control)) {}
+        while (f.commands.step(WorkerKind::Priority)) {}
         QVERIFY(f.commands.step(WorkerKind::Pool)); QCOMPARE(f.wallet->writes, 32);
         bool stopped{false};
         f.store->close(); f.opening->stop(false, [&] { stopped = true; }); f.client.reset();
@@ -1732,7 +1732,7 @@ private Q_SLOTS:
         f.wallet->fail_all_writes = label_only;
         auto command = Intent(Kind::Label); command.address = Address(); command.label = "partial";
         const auto operation = f.store->submit(command).operation;
-        while (f.commands.step(WorkerKind::Control)) {}
+        while (f.commands.step(WorkerKind::Priority)) {}
         QVERIFY(f.commands.step(WorkerKind::Pool)); QCOMPARE(f.wallet->writes, 32);
         if (transport_failure) f.commands.reject_core = true;
         else f.opening->close();

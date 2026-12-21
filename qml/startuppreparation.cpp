@@ -9,6 +9,7 @@
 #include <exception>
 #include <mutex>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 namespace startup::preparation {
@@ -38,7 +39,7 @@ struct Service::State {
     struct Queues {
         explicit Queues(execution::Executor& executor)
             : core(executor.makeQueue(execution::WorkerKind::Node)),
-              utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))) {}
+              utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool))) {}
 
         execution::WorkerQueue core;
         const std::shared_ptr<execution::WorkerQueue> utility;
@@ -59,10 +60,15 @@ struct Service::State {
                 target = std::exchange(state, {});
             }
             if (!queue) return;
-            if (!queue->postReserved([target = std::move(target), value = std::move(value)]() mutable {
-                    try { target->transported(std::move(value)); } catch (...) {}
-                })) {
-                std::terminate();
+            auto payload = std::make_shared<std::pair<std::shared_ptr<State>, transport::StartResult>>(
+                std::move(target), std::move(value));
+            auto deliver = [payload] {
+                auto current = std::exchange(payload->first, {});
+                if (!current) return;
+                try { current->transported(std::move(payload->second)); } catch (...) {}
+            };
+            if (!queue->post(deliver)) {
+                queue->whenDrained(std::move(deliver));
             }
         }
         bool cancel()
@@ -74,9 +80,7 @@ struct Service::State {
                 queue = std::exchange(utility, {});
                 target = std::exchange(state, {});
             }
-            if (!queue) return false;
-            queue->cancelReservation();
-            return true;
+            return bool(queue);
         }
     };
     struct CloseReply {
@@ -95,10 +99,14 @@ struct Service::State {
                 target = std::exchange(state, {});
             }
             if (!queue) return;
-            if (!queue->postReserved([target = std::move(target)]() mutable {
-                    try { target->disposed(); } catch (...) {}
-                })) {
-                std::terminate();
+            auto slot = std::make_shared<std::shared_ptr<State>>(std::move(target));
+            auto deliver = [slot] {
+                if (auto current = std::exchange(*slot, {})) {
+                    try { current->disposed(); } catch (...) {}
+                }
+            };
+            if (!queue->post(deliver)) {
+                queue->whenDrained(std::move(deliver));
             }
         }
         bool cancel()
@@ -110,9 +118,7 @@ struct Service::State {
                 queue = std::exchange(utility, {});
                 target = std::exchange(state, {});
             }
-            if (!queue) return false;
-            queue->cancelReservation();
-            return true;
+            return bool(queue);
         }
     };
     struct Prepared { bool started{false}; std::optional<startup::PreparationOutcome> outcome; };
@@ -154,26 +160,19 @@ struct Service::State {
     template <typename Work, typename Complete>
     bool submitCore(Work work, Complete complete, std::function<void(std::exception_ptr)> failed)
     {
-        if (!queues->utility->reserveSlot()) return false;
-        struct Reserved {
-            std::shared_ptr<execution::WorkerQueue> queue;
-            explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
-            Reserved(const Reserved&) = delete;
-            Reserved& operator=(const Reserved&) = delete;
-            ~Reserved() { if (queue) queue->cancelReservation(); }
-            void post(std::function<void()> fn)
-            {
-                auto target = std::exchange(queue, {});
-                if (!target->postReserved(std::move(fn))) std::terminate();
-            }
-        };
-        auto reserved = std::make_shared<Reserved>(queues->utility);
+        if (queues->utility->closed()) return false;
         auto task = execution::MakeTask(std::move(work), std::move(complete), std::move(failed));
-        return queues->core.post([task = std::move(task), reserved]() mutable {
+        return queues->core.post([task = std::move(task), utility = queues->utility]() mutable {
             try { task->execute(); } catch (...) {}
-            reserved->post([task = std::move(task)]() mutable {
-                try { task->deliver(); } catch (...) {}
-            });
+            auto slot = std::make_shared<std::shared_ptr<execution::Task>>(std::move(task));
+            auto deliver = [slot] {
+                if (auto current = std::exchange(*slot, {})) {
+                    try { current->deliver(); } catch (...) {}
+                }
+            };
+            if (!utility->post(deliver)) {
+                utility->whenDrained(std::move(deliver));
+            }
         });
     }
 
@@ -222,7 +221,7 @@ struct Service::State {
         disposing = true;
         stage(Phase::Closing);
         const auto self = owner.lock();
-        if (!queues->utility->reserveSlot()) {
+        if (queues->utility->closed()) {
             if (physicallyClosed()) {
                 disposed();
                 return;
@@ -329,7 +328,7 @@ struct Service::State {
         if (closing) { cancel(QStringLiteral("Startup was closed before the request was sent.")); return; }
         stage(Phase::StartingTransport);
         const auto self = owner.lock();
-        if (!queues->utility->reserveSlot()) {
+        if (queues->utility->closed()) {
             settle(Status::Failed, QStringLiteral("The request could not be sent to the running app."));
             return;
         }

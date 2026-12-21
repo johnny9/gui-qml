@@ -3,11 +3,11 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/onboardingflow.h>
 #include <qml/executor.h>
-#include <qml/offguideleter.h>
 
 #include <limits>
 #include <exception>
 #include <mutex>
+#include <tuple>
 #include <utility>
 
 namespace onboarding {
@@ -121,7 +121,7 @@ struct Service::State {
     struct Queues {
         explicit Queues(execution::Executor& executor)
             : core(executor.makeQueue(execution::WorkerKind::Node)),
-              utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))) {}
+              utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool))) {}
         execution::WorkerQueue core;
         const std::shared_ptr<execution::WorkerQueue> utility;
     };
@@ -143,10 +143,17 @@ struct Service::State {
                 target = std::exchange(state, {});
             }
             if (!queue) return;
-            if (!queue->postReserved([target = std::move(target), value = std::move(value), error = std::move(error)]() mutable {
-                    try { target->completePreparation(std::move(value), std::move(error)); } catch (...) {}
-                })) {
-                std::terminate();
+            auto payload = std::make_shared<std::tuple<std::shared_ptr<State>, Value, std::exception_ptr>>(
+                std::move(target), std::move(value), std::move(error));
+            auto deliver = [payload] {
+                auto current = std::exchange(std::get<0>(*payload), {});
+                if (!current) return;
+                try {
+                    current->completePreparation(std::move(std::get<1>(*payload)), std::move(std::get<2>(*payload)));
+                } catch (...) {}
+            };
+            if (!queue->post(deliver)) {
+                queue->whenDrained(std::move(deliver));
             }
         }
         void accept(Value value) { settle(std::move(value), {}); }
@@ -190,26 +197,19 @@ struct Service::State {
     template <typename Work, typename Done>
     bool submitCore(Work work, Done done, std::function<void(std::exception_ptr)> failed)
     {
-        if (!queues->utility->reserveSlot()) return false;
-        struct Reserved {
-            std::shared_ptr<execution::WorkerQueue> queue;
-            explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
-            Reserved(const Reserved&) = delete;
-            Reserved& operator=(const Reserved&) = delete;
-            ~Reserved() { if (queue) queue->cancelReservation(); }
-            void post(std::function<void()> fn)
-            {
-                auto target = std::exchange(queue, {});
-                if (!target->postReserved(std::move(fn))) std::terminate();
-            }
-        };
-        auto reserved = std::make_shared<Reserved>(queues->utility);
+        if (queues->utility->closed()) return false;
         auto task = execution::MakeTask(std::move(work), std::move(done), std::move(failed));
-        return queues->core.post([task = std::move(task), reserved]() mutable {
+        return queues->core.post([task = std::move(task), utility = queues->utility]() mutable {
             try { task->execute(); } catch (...) {}
-            reserved->post([task = std::move(task)]() mutable {
-                try { task->deliver(); } catch (...) {}
-            });
+            auto slot = std::make_shared<std::shared_ptr<execution::Task>>(std::move(task));
+            auto deliver = [slot] {
+                if (auto current = std::exchange(*slot, {})) {
+                    try { current->deliver(); } catch (...) {}
+                }
+            };
+            if (!utility->post(deliver)) {
+                utility->whenDrained(std::move(deliver));
+            }
         });
     }
 
@@ -404,7 +404,7 @@ struct Service::State {
             notify();return;
         }
         const auto self = owner.lock();
-        if (!queues->utility->reserveSlot()) {
+        if (queues->utility->closed()) {
             requestPreparationClose(preparation);
             completePreparation({}, std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
             return;

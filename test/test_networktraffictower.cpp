@@ -240,7 +240,7 @@ void NetworkTrafficTowerTests::manualSamplesAndActivationFence()
     const auto cleanup = qScopeGuard([&] { tower.close(); transport.drain(); });
     auto deliver = [&] {
         while (gui.empty()) {
-            if (!transport.step(execution::WorkerKind::Control)) return false;
+            if (!transport.step(execution::WorkerKind::Priority)) return false;
         }
         return true;
     };
@@ -250,7 +250,7 @@ void NetworkTrafficTowerTests::manualSamplesAndActivationFence()
     QVERIFY(complete());
     QCOMPARE(node.calls.getTotalBytesRecv.load(),0); // Configuration cannot sample inline.
     QCOMPARE(gui.size(),size_t{1});
-    while (transport.step(execution::WorkerKind::Control)) {}
+    while (transport.step(execution::WorkerKind::Priority)) {}
     QVERIFY(transport.quiescent()); // Only the GUI successor can admit a new read.
     QVERIFY(publish()); // Explicit guarded successor admits the original sample.
     QCOMPARE(node.calls.getTotalBytesRecv.load(),0);
@@ -262,7 +262,7 @@ void NetworkTrafficTowerTests::manualSamplesAndActivationFence()
     tower.setActive(false);QVERIFY(publish());QCOMPARE(tower.totalBytesReceived(),quint64{100});
     QCOMPARE(node.calls.getTotalBytesRecv.load(),2);
     QCOMPARE(gui.size(),size_t{1});
-    while (transport.step(execution::WorkerKind::Control)) {}
+    while (transport.step(execution::WorkerKind::Priority)) {}
     QVERIFY(transport.quiescent());
     QVERIFY(publish()); // Stale activation completion posts, never recursively executes, its successor.
     QCOMPARE(node.calls.getTotalBytesRecv.load(),2);
@@ -288,7 +288,7 @@ void NetworkTrafficTowerTests::manualFailureRejectionAndDrain()
     const auto cleanup = qScopeGuard([&] { tower.close(); transport.drain(); });
     auto deliver = [&] {
         while (gui.empty()) {
-            if (!transport.step(execution::WorkerKind::Control)) return false;
+            if (!transport.step(execution::WorkerKind::Priority)) return false;
         }
         return true;
     };
@@ -299,7 +299,7 @@ void NetworkTrafficTowerTests::manualFailureRejectionAndDrain()
     QVERIFY(!tower.readError().isEmpty());QVERIFY(!tower.samplePending());
     // The coalesced request is an independently controlled presentation turn,
     // never a recursive submission from the failure callback.
-    while (transport.step(execution::WorkerKind::Control)) {}
+    while (transport.step(execution::WorkerKind::Priority)) {}
     QVERIFY(transport.quiescent());
     QCOMPARE(gui.size(),size_t{1});
     fail=false;QVERIFY(publish());QVERIFY(tower.samplePending());
@@ -310,7 +310,7 @@ void NetworkTrafficTowerTests::manualFailureRejectionAndDrain()
     QSignalSpy history{&tower,&NetworkTrafficTower::receivedRateListChanged};
     tower.close();tower.beginShutdown();QCOMPARE(drained.size(),0);
     QVERIFY(transport.step(execution::WorkerKind::Node));QCOMPARE(drained.size(),0);
-    QVERIFY(transport.step(execution::WorkerKind::Control));
+    QVERIFY(transport.step(execution::WorkerKind::Priority));
     transport.drain(); while(publish()){}
     QCOMPARE(drained.size(),1);QCOMPARE(history.size(),0);QVERIFY(!timer->tick);
     transport.drain();QVERIFY(transport.quiescent());
@@ -345,7 +345,7 @@ void NetworkTrafficTowerTests::sharedQueuesKeepLateTrafficSnapshotsOutOfTheClose
     NetworkTrafficTower tower{node, transport.executor(), 1000, [&](auto turn) { gui.push_back(std::move(turn)); }, timer};
     const auto cleanup = qScopeGuard([&] {
         tower.beginShutdown();
-        while (step(WorkerKind::Node) || step(WorkerKind::Control)) {}
+        while (step(WorkerKind::Node) || step(WorkerKind::Priority)) {}
         publish();
     });
     tower.setActive(true);
@@ -375,13 +375,13 @@ void NetworkTrafficTowerTests::sharedQueuesKeepLateTrafficSnapshotsOutOfTheClose
     publish();
     QCOMPARE(drained.count(), 0);
     if (!outcome_ready) {
-        while (step(WorkerKind::Control)) {}
+        while (step(WorkerKind::Priority)) {}
         publish();
         QCOMPARE(drained.count(), 0);
         QVERIFY(step(WorkerKind::Node));
     }
-    QVERIFY(step(WorkerKind::Control));
-    while (step(WorkerKind::Control)) {}
+    QVERIFY(step(WorkerKind::Priority));
+    while (step(WorkerKind::Priority)) {}
     publish();
     QCOMPARE(drained.count(), 1);
     QVERIFY(!step(WorkerKind::Node));

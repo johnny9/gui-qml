@@ -32,7 +32,7 @@ void Publish() { QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall); 
 
 std::shared_ptr<execution::WorkerQueue> QrQueue(execution::Executor& executor)
 {
-    return std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+    return std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority));
 }
 
 struct ManualQrWork {

@@ -99,9 +99,9 @@ bool Enabled(Key key, const Value& value)
         ? std::get<QString>(value).trimmed() : std::get<QString>(value);
     return !text.isEmpty() && text != "0";
 }
-Snapshot Project(ArgsManager& current, const common::Settings& source, const std::string& network)
+Snapshot Project(ArgsManager& current, ArgsManager& next, const common::Settings& source, QString revision)
 {
-    auto next = NextArgs(source, network); Snapshot result; result.ready = true; result.revision = Revision(source, network);
+    Snapshot result; result.ready = true; result.revision = std::move(revision);
     result.persistence_available = current.GetSettingsPath(nullptr);
     for (const auto key : KEYS) {
         const auto name = Name(key);
@@ -123,7 +123,7 @@ Snapshot Project(ArgsManager& current, const common::Settings& source, const std
             }
             return Scalar(key, target.GetSetting(argument));
         };
-        Field field{key,Type(key),scalar_value(current),scalar_value(current),scalar_value(*next)};
+        Field field{key,Type(key),scalar_value(current),scalar_value(current),scalar_value(next)};
         field.has_override = stored != source.rw_settings.end() && !stored->second.isNull();
         if (field.has_override) field.committed = Scalar(key, stored->second);
         field.editable = status.value("canEdit").toBool();
@@ -242,36 +242,24 @@ Validation Policy(const Snapshot& candidate,const Batch& batch,const Constraints
     const auto signer=String(candidate,Key::Signer);if(editing_signer&&!signer.isEmpty())if(const auto error=signerdiscovery::PathError(signer);!error.isEmpty())result.errors[Key::Signer]=error;
     return result;
 }
-} // namespace
-Validation Validate(const Snapshot& candidate,const Batch& batch,const Constraints& constraints)
+Snapshot ReadLocked(ArgsManager& args, const SavedValues* verified_disk = nullptr)
 {
-    const auto shape=Shape(candidate,batch);return shape.valid()?Policy(candidate,batch,constraints):shape;
-}
-Check ReviewCurrent(ArgsManager& args)
-{
-    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
     try {
-        const auto source=Capture(args);const auto network=args.GetChainTypeString();auto current=CapturedArgs(source,network);
-        if(current->GetSettingsPath(nullptr)&&!SameSavedValues(source.rw_settings,Disk(*current)))return {false,{}, {},Text("Active overrides and the settings file disagree. Refresh after the other writer finishes.")};
-        const auto snapshot=Project(*current,source,network);auto next=NextArgs(source,network);
-        const auto candidate=Project(*next,source,network);
-        const auto checked=Policy(candidate,{},Inspect(*next));
-        return {checked.valid(),snapshot,checked,checked.valid()?QString{}:checked.errors.begin()->second};
-    }catch(const std::exception& error){return {false,{}, {},QString::fromUtf8(error.what()).left(4096)};}
-    catch(...){return {false,{}, {},Text("The current configuration could not be checked.")};}
-}
-Snapshot Read(ArgsManager& args)
-{
-    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
-    try {
-        const auto settings=Capture(args);const auto network=args.GetChainTypeString();auto current=CapturedArgs(settings,network);
-        if (current->GetSettingsPath(nullptr) && !SameSavedValues(settings.rw_settings, Disk(*current))) return {{},{},false,Text("Active overrides and the settings file disagree. Refresh after the other writer finishes, or reload the saved settings explicitly.")};
-        return Project(*current,settings,network);
+        const auto settings = Capture(args);
+        const auto network = args.GetChainTypeString();
+        auto current = CapturedArgs(settings, network);
+        if (current->GetSettingsPath(nullptr)) {
+            const auto disk = verified_disk ? *verified_disk : Disk(*current);
+            if (!SameSavedValues(settings.rw_settings, disk)) {
+                return {{}, {}, false, Text("Active overrides and the settings file disagree. Refresh after the other writer finishes, or reload the saved settings explicitly.")};
+            }
+        }
+        auto next = NextArgs(settings, network);
+        return Project(*current, *next, settings, Revision(settings, network));
     }
-    catch(const std::exception& error){return {{},{},false,QString::fromUtf8(error.what()).left(4096)};}
-    catch(...){return {{},{},false,Text("The effective settings could not be read.")};}
+    catch (const std::exception& error) { return {{}, {}, false, QString::fromUtf8(error.what()).left(4096)}; }
+    catch (...) { return {{}, {}, false, Text("The effective settings could not be read.")}; }
 }
-namespace {
 struct Prepared {
     Result result;
     std::map<std::string,std::optional<common::SettingsValue>> writes;
@@ -279,16 +267,35 @@ struct Prepared {
     std::string network;
     bool ready{false};
 };
-Prepared Prepare(ArgsManager& args,const Snapshot& original,const Batch& batch,bool verify_disk=true)
+Prepared PrepareLocked(ArgsManager& args, const Snapshot& original, const Batch& batch, bool verify_disk = true,
+                       const common::Settings* pre_captured = nullptr)
 {
     Prepared prepared;
-    if(!original.ready||batch.base_revision!=original.revision||batch.edits.empty()||batch.edits.size()>KEYS.size()){prepared.result.error=Text("The settings could not be checked. Refresh and try again.");return prepared;}
-    const auto source=Capture(args);prepared.network=args.GetChainTypeString();const auto& network=prepared.network;
-    if (verify_disk && !SameSavedValues(source.rw_settings, Disk(args))) { prepared.result.outcome=Outcome::Conflict;prepared.result.error=Text("The settings file changed independently. Reload and review it before saving.");return prepared; }
-    if(Revision(source,network)!=original.revision){prepared.result.outcome=Outcome::Conflict;prepared.result.snapshot=Read(args);prepared.result.error=Text("The effective configuration changed. Review the settings before saving.");return prepared;}
+    if (!original.ready || batch.base_revision != original.revision || batch.edits.empty() || batch.edits.size() > KEYS.size()) {
+        prepared.result.error = Text("The settings could not be checked. Refresh and try again.");
+        return prepared;
+    }
+    const auto source = pre_captured ? *pre_captured : Capture(args);
+    prepared.network = args.GetChainTypeString();
+    const auto& network = prepared.network;
+    if (verify_disk && (!pre_captured || !original.persistence_available) && !SameSavedValues(source.rw_settings, Disk(args))) {
+        prepared.result.outcome = Outcome::Conflict;
+        prepared.result.error = Text("The settings file changed independently. Reload and review it before saving.");
+        return prepared;
+    }
+    if (!pre_captured && Revision(source, network) != original.revision) {
+        prepared.result.outcome = Outcome::Conflict;
+        prepared.result.snapshot = ReadLocked(args);
+        prepared.result.error = Text("The effective configuration changed. Review the settings before saving.");
+        return prepared;
+    }
     prepared.result.validation = Shape(original, batch);
-    if (!prepared.result.validation.valid()) { prepared.result.snapshot = original; prepared.result.error = prepared.result.validation.errors.begin()->second; return prepared; }
-    auto& writes=prepared.writes;
+    if (!prepared.result.validation.valid()) {
+        prepared.result.snapshot = original;
+        prepared.result.error = prepared.result.validation.errors.begin()->second;
+        return prepared;
+    }
+    auto& writes = prepared.writes;
     for (const auto& edit : batch.edits) {
         const auto name = Name(edit.key).toStdString();
         writes[name] = QmlCoreSettings::LegacyCompatibleRwSettingValue(Name(edit.key), Stored(edit.key, edit.value));
@@ -306,113 +313,102 @@ Prepared Prepare(ArgsManager& args,const Snapshot& original,const Batch& batch,b
         }
     }
     const auto apply = [&](common::Settings& settings) {
-        for (const auto& [name,value] : writes) {
+        for (const auto& [name, value] : writes) {
             if (value) settings.rw_settings[name] = *value;
             else settings.rw_settings.erase(name);
         }
     };
-    auto proposed=source; apply(proposed);
-    prepared.next=NextArgs(proposed,network);const auto& next=prepared.next;const auto candidate=Project(*next,proposed,network);auto constraints=Inspect(*next);
-    const auto* prune_field=Find(original,Key::Prune);
-    const bool running_pruned=prune_field&&std::holds_alternative<int64_t>(prune_field->effective)&&std::get<int64_t>(prune_field->effective)>0;
-    constraints.pruned_chain=running_pruned||Integer(original,Key::Prune)>0;
-    prepared.result.validation=Validate(candidate,batch,constraints);
-    if(!prepared.result.validation.valid()){prepared.result.snapshot=original;prepared.result.error=prepared.result.validation.errors.begin()->second;return prepared;}
-    prepared.ready=true;
+    auto proposed = source;
+    apply(proposed);
+    prepared.next = NextArgs(proposed, network);
+    const auto& next = prepared.next;
+    const auto candidate = Project(*next, *next, proposed, {});
+    auto constraints = Inspect(*next);
+    const auto* prune_field = Find(original, Key::Prune);
+    const bool running_pruned = prune_field && std::holds_alternative<int64_t>(prune_field->effective) && std::get<int64_t>(prune_field->effective) > 0;
+    constraints.pruned_chain = running_pruned || Integer(original, Key::Prune) > 0;
+    const auto shape = Shape(candidate, batch);
+    prepared.result.validation = shape.valid() ? Policy(candidate, batch, constraints) : shape;
+    if (!prepared.result.validation.valid()) {
+        prepared.result.snapshot = original;
+        prepared.result.error = prepared.result.validation.errors.begin()->second;
+        return prepared;
+    }
+    prepared.ready = true;
     return prepared;
 }
-} // namespace
-Check ReviewStaged(ArgsManager& args,const Batch& input)
+Result CommitLocked(interfaces::Node& node, ArgsManager& args, const Snapshot& original, const Batch& batch,
+                    const common::Settings* pre_captured = nullptr)
 {
-    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
-    try {
-        const auto source=Capture(args);const auto network=args.GetChainTypeString();auto current=CapturedArgs(source,network);
-        const auto original=Project(*current,source,network);
-        if(!original.persistence_available)return {false,original,{},Text("Persistent settings are disabled in this profile.")};
-        if(input.edits.empty()){
-            auto next=NextArgs(source,network);const auto candidate=Project(*next,source,network);
-            const auto checked=Policy(candidate,input,Inspect(*next));
-            return {checked.valid(),original,checked,checked.valid()?QString{}:checked.errors.begin()->second};
-        }
-        auto batch=input;batch.base_revision=original.revision;
-        const auto prepared=Prepare(args,original,batch,false);
-        return {prepared.ready,prepared.result.snapshot,prepared.result.validation,prepared.result.error};
-    }catch(const std::exception& error){return {false,{}, {},QString::fromUtf8(error.what()).left(4096)};}
-    catch(...){return {false,{}, {},Text("The staged startup configuration could not be checked.")};}
-}
-
-Check Review(ArgsManager& args,const Snapshot& original,const Batch& batch)
-{
-    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
-    try {const auto prepared=Prepare(args,original,batch);return {prepared.ready,prepared.result.snapshot,prepared.result.validation,prepared.result.error};}
-    catch(const std::exception& error){return {false,{}, {},QString::fromUtf8(error.what()).left(4096)};}
-    catch(...){return {false,{}, {},Text("The effective batch could not be checked.")};}
-}
-Result Commit(interfaces::Node& node,ArgsManager& args,const Snapshot& original,const Batch& batch)
-{
-    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
     Result result;
     bool write_attempted{false};
     try {
-    auto prepared=Prepare(args,original,batch);
-    result=std::move(prepared.result);
-    if(!prepared.ready)return result;
-    const auto& writes=prepared.writes;const auto& next=prepared.next;const auto& network=prepared.network;
-    const auto apply=[&](common::Settings& settings){for(const auto& [name,value]:writes){if(value)settings.rw_settings[name]=*value;else settings.rw_settings.erase(name);}};
-    QStringList keys;
-    for (const auto& [name, value] : writes) keys.push_back(QString::fromStdString(name));
-    bool conflict{false};
-    write_attempted = true;
-    QString write_error;
-    const bool persisted = QmlCoreSettings::WriteRwSettings(args, keys, [&] {
-        bool accepted{false};
-        args.LockSettings([&](common::Settings& current) {
-            if (Revision(current, network) != original.revision) { conflict = true; return; }
-            apply(current);
-            accepted = true;
-        });
-        return accepted;
-    }, &write_error);
-    if (!persisted) {
-        result.outcome = conflict ? Outcome::Conflict : Outcome::Failed;
-        result.error = write_error;
-        if (!result.snapshot.ready) result.snapshot = Read(args);
-        return result;
-    }
-    result.write_completed = true;
-    result.persisted = true;
-    try {
-        const auto disk = Disk(args);
-        for (const auto key : KEYS) {
-            const auto item = disk.find(Name(key).toStdString());
-            result.persisted_values[key] = item == disk.end() ? std::nullopt : std::make_optional(Scalar(key, item->second));
-            const auto memory = disk.find(Name(key).toStdString() + "-prev");
-            result.remembered_values[key] = memory == disk.end() ? std::nullopt : std::make_optional(Scalar(key, memory->second));
-        }
-        for (const auto& edit : batch.edits) {
-            if (edit.key == Key::Natpmp) {
-                const bool enabled = next->GetBoolArg("-natpmp", false);
-                if (!enabled || args.GetBoolArg("-listen", DEFAULT_LISTEN)) {
-                    // Clear any stale startup forced_settings["natpmp"] so rw_settings takes effect cleanly.
-                    node.forceSetting("natpmp", common::SettingsValue{});
-                    node.mapPort(enabled);
-                }
+        auto prepared = PrepareLocked(args, original, batch, true, pre_captured);
+        result = std::move(prepared.result);
+        if (!prepared.ready) return result;
+        const auto& writes = prepared.writes;
+        const auto& next = prepared.next;
+        const auto& network = prepared.network;
+        const auto apply = [&](common::Settings& settings) {
+            for (const auto& [name, value] : writes) {
+                if (value) settings.rw_settings[name] = *value;
+                else settings.rw_settings.erase(name);
             }
-            if (edit.key == Key::Signer) node.forceSetting("signer", next->GetSetting("-signer"));
+        };
+        QStringList keys;
+        for (const auto& [name, value] : writes) keys.push_back(QString::fromStdString(name));
+        bool conflict{false};
+        write_attempted = true;
+        QString write_error;
+        const bool persisted = QmlCoreSettings::WriteRwSettings(args, keys, [&] {
+            bool accepted{false};
+            args.LockSettings([&](common::Settings& current) {
+                if (Revision(current, network) != original.revision) { conflict = true; return; }
+                apply(current);
+                accepted = true;
+            });
+            return accepted;
+        }, &write_error);
+        if (!persisted) {
+            result.outcome = conflict ? Outcome::Conflict : Outcome::Failed;
+            result.error = write_error;
+            if (!result.snapshot.ready) result.snapshot = ReadLocked(args);
+            return result;
         }
-        result.snapshot = Read(args);
-        if (!result.snapshot.ready) throw std::runtime_error("The saved settings could not be read back.");
-        result.runtime_confirmed = true;
-        result.outcome = Outcome::Applied;
-    } catch (const std::exception& error) {
-        result.outcome = Outcome::Uncertain;
-        result.error = Text("The settings were saved, but runtime application could not be confirmed.") + QLatin1Char(' ') + QString::fromUtf8(error.what()).left(4096);
-    } catch (...) {
-        result.outcome = Outcome::Uncertain;
-        result.error = Text("The settings were saved, but runtime application could not be confirmed.");
-    }
-    if (!result.snapshot.ready) result.snapshot = Read(args);
-    return result;
+        result.write_completed = true;
+        result.persisted = true;
+        try {
+            const auto disk = Disk(args);
+            for (const auto key : KEYS) {
+                const auto item = disk.find(Name(key).toStdString());
+                result.persisted_values[key] = item == disk.end() ? std::nullopt : std::make_optional(Scalar(key, item->second));
+                const auto memory = disk.find(Name(key).toStdString() + "-prev");
+                result.remembered_values[key] = memory == disk.end() ? std::nullopt : std::make_optional(Scalar(key, memory->second));
+            }
+            for (const auto& edit : batch.edits) {
+                if (edit.key == Key::Natpmp) {
+                    const bool enabled = next->GetBoolArg("-natpmp", false);
+                    if (!enabled || args.GetBoolArg("-listen", DEFAULT_LISTEN)) {
+                        // Clear any stale startup forced_settings["natpmp"] so rw_settings takes effect cleanly.
+                        node.forceSetting("natpmp", common::SettingsValue{});
+                        node.mapPort(enabled);
+                    }
+                }
+                if (edit.key == Key::Signer) node.forceSetting("signer", next->GetSetting("-signer"));
+            }
+            result.snapshot = ReadLocked(args, &disk);
+            if (!result.snapshot.ready) throw std::runtime_error("The saved settings could not be read back.");
+            result.runtime_confirmed = true;
+            result.outcome = Outcome::Applied;
+        } catch (const std::exception& error) {
+            result.outcome = Outcome::Uncertain;
+            result.error = Text("The settings were saved, but runtime application could not be confirmed.") + QLatin1Char(' ') + QString::fromUtf8(error.what()).left(4096);
+        } catch (...) {
+            result.outcome = Outcome::Uncertain;
+            result.error = Text("The settings were saved, but runtime application could not be confirmed.");
+        }
+        if (!result.snapshot.ready) result.snapshot = ReadLocked(args);
+        return result;
     } catch (const std::exception& error) {
         result.outcome = write_attempted ? Outcome::Uncertain : Outcome::Failed;
         result.error = QString::fromUtf8(error.what()).left(4096);
@@ -423,15 +419,98 @@ Result Commit(interfaces::Node& node,ArgsManager& args,const Snapshot& original,
         return result;
     }
 }
+} // namespace
+Validation Validate(const Snapshot& candidate,const Batch& batch,const Constraints& constraints)
+{
+    const auto shape=Shape(candidate,batch);return shape.valid()?Policy(candidate,batch,constraints):shape;
+}
+Check ReviewCurrent(ArgsManager& args)
+{
+    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
+    try {
+        const auto source = Capture(args);
+        const auto network = args.GetChainTypeString();
+        auto current = CapturedArgs(source, network);
+        if (current->GetSettingsPath(nullptr) && !SameSavedValues(source.rw_settings, Disk(*current))) {
+            return {false, {}, {}, Text("Active overrides and the settings file disagree. Refresh after the other writer finishes.")};
+        }
+        auto next = NextArgs(source, network);
+        const auto revision = Revision(source, network);
+        const auto snapshot = Project(*current, *next, source, revision);
+        const auto candidate = Project(*next, *next, source, {});
+        const auto checked = Policy(candidate, {}, Inspect(*next));
+        return {checked.valid(), snapshot, checked, checked.valid() ? QString{} : checked.errors.begin()->second};
+    } catch (const std::exception& error) { return {false, {}, {}, QString::fromUtf8(error.what()).left(4096)}; }
+    catch (...) { return {false, {}, {}, Text("The current configuration could not be checked.")}; }
+}
+Snapshot Read(ArgsManager& args)
+{
+    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
+    return ReadLocked(args);
+}
+Check ReviewStaged(ArgsManager& args,const Batch& input)
+{
+    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
+    try {
+        const auto source = Capture(args);
+        const auto network = args.GetChainTypeString();
+        auto current = CapturedArgs(source, network);
+        auto next = NextArgs(source, network);
+        const auto original = Project(*current, *next, source, Revision(source, network));
+        if (!original.persistence_available) return {false, original, {}, Text("Persistent settings are disabled in this profile.")};
+        if (input.edits.empty()) {
+            const auto candidate = Project(*next, *next, source, {});
+            const auto checked = Policy(candidate, input, Inspect(*next));
+            return {checked.valid(), original, checked, checked.valid() ? QString{} : checked.errors.begin()->second};
+        }
+        auto batch = input;
+        batch.base_revision = original.revision;
+        const auto prepared = PrepareLocked(args, original, batch, false, &source);
+        return {prepared.ready, prepared.result.snapshot, prepared.result.validation, prepared.result.error};
+    } catch (const std::exception& error) { return {false, {}, {}, QString::fromUtf8(error.what()).left(4096)}; }
+    catch (...) { return {false, {}, {}, Text("The staged startup configuration could not be checked.")}; }
+}
+
+Check Review(ArgsManager& args,const Snapshot& original,const Batch& batch)
+{
+    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
+    try {
+        const auto prepared = PrepareLocked(args, original, batch);
+        return {prepared.ready, prepared.result.snapshot, prepared.result.validation, prepared.result.error};
+    } catch (const std::exception& error) { return {false, {}, {}, QString::fromUtf8(error.what()).left(4096)}; }
+    catch (...) { return {false, {}, {}, Text("The effective batch could not be checked.")}; }
+}
+Result Commit(interfaces::Node& node,ArgsManager& args,const Snapshot& original,const Batch& batch)
+{
+    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
+    return CommitLocked(node, args, original, batch);
+}
 Result CommitEdits(interfaces::Node& node, ArgsManager& args, std::vector<Edit> edits, bool accept_redownload)
 {
-    const auto current = Read(args);
-    if (!current.ready) {
+    const std::lock_guard lock{QmlCoreSettings::SettingsWriterMutex()};
+    try {
+        const auto source = Capture(args);
+        const auto network = args.GetChainTypeString();
+        auto current = CapturedArgs(source, network);
+        if (current->GetSettingsPath(nullptr) && !SameSavedValues(source.rw_settings, Disk(*current))) {
+            Result result;
+            result.outcome = Outcome::Failed;
+            result.error = Text("Active overrides and the settings file disagree. Refresh after the other writer finishes, or reload the saved settings explicitly.");
+            return result;
+        }
+        auto next = NextArgs(source, network);
+        const auto original = Project(*current, *next, source, Revision(source, network));
+        return CommitLocked(node, args, original, Batch{original.revision, std::move(edits), accept_redownload}, &source);
+    } catch (const std::exception& error) {
         Result result;
         result.outcome = Outcome::Failed;
-        result.error = current.error.isEmpty() ? Text("The settings could not be read.") : current.error;
+        result.error = QString::fromUtf8(error.what()).left(4096);
+        return result;
+    } catch (...) {
+        Result result;
+        result.outcome = Outcome::Failed;
+        result.error = Text("The effective settings could not be read.");
         return result;
     }
-    return Commit(node, args, current, Batch{current.revision, std::move(edits), accept_redownload});
 }
 } // namespace effectivesettings

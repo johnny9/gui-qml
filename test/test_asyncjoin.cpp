@@ -120,7 +120,7 @@ private Q_SLOTS:
         auto gate = std::make_shared<Gate>();
         const auto finished = std::make_shared<std::atomic_bool>(false);
         auto executor = std::make_shared<execution::Executor>(execution::Executor::Config{});
-        auto queue = std::make_unique<execution::WorkerQueue>(executor->makeQueue(execution::WorkerKind::Control));
+        auto queue = std::make_unique<execution::WorkerQueue>(executor->makeQueue(execution::WorkerKind::Priority));
         const auto release = qScopeGuard([gate] { gate->release.release(); });
         QVERIFY(queue->post([gate, finished] {
             gate->entered.release();
@@ -160,7 +160,7 @@ private Q_SLOTS:
         QFETCH(bool, bounded);
         using namespace execution;
         auto executor = std::make_shared<Executor>(Executor::Config{});
-        auto queue = executor->makeQueue(bounded ? WorkerKind::Pool : WorkerKind::Control);
+        auto queue = executor->makeQueue(bounded ? WorkerKind::Pool : WorkerKind::Priority);
         const auto completed = std::make_shared<std::atomic_bool>(false);
         QVERIFY(queue.post([completed] { *completed = true; }));
         QObject receiver;
@@ -195,7 +195,7 @@ private Q_SLOTS:
         using namespace execution;
         auto executor = std::make_shared<Executor>(Executor::Config{});
         auto core = executor->makeQueue(WorkerKind::Pool);
-        auto utility = executor->makeQueue(WorkerKind::Control);
+        auto utility = executor->makeQueue(WorkerKind::Priority);
         const auto gate = std::make_shared<Gate>();
         const auto unblock = qScopeGuard([gate] { gate->release.release(); });
         const auto consumed = std::make_shared<std::atomic_int>(0);
@@ -229,7 +229,7 @@ private Q_SLOTS:
         using namespace execution;
         auto executor = std::make_shared<Executor>(Executor::Config{});
         auto core = executor->makeQueue(WorkerKind::Pool);
-        const auto utility = std::make_shared<WorkerQueue>(executor->makeQueue(WorkerKind::Control));
+        const auto utility = std::make_shared<WorkerQueue>(executor->makeQueue(WorkerKind::Priority));
         auto observer = std::make_unique<QObject>();
         const QPointer<QObject> view{observer.get()};
         const auto post = guithread::QueuedPost();

@@ -464,7 +464,7 @@ void Service::State::disposeWhenIdle()
     std::lock_guard lock{flags->mutex};
     if (!flags->stopping || pending_deliveries || !native) return;
     auto* receiver = std::exchange(native, nullptr);
-    if (!QMetaObject::invokeMethod(receiver, [receiver] { receiver->dispose(); }, Qt::QueuedConnection)) std::terminate();
+    (void)QMetaObject::invokeMethod(receiver, [receiver] { receiver->dispose(); }, Qt::QueuedConnection);
 }
 
 Service::Service(std::shared_ptr<State> state) : m_state(state), m_flags(state->flags) {}

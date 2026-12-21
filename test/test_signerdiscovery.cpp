@@ -44,6 +44,8 @@ struct Fixture {
         SignerDiscoveryModel::Services services;
         auto post = [this](auto callback) { gui.push_back(std::move(callback)); };
         services.executor = executor ? executor : &worker.executor();
+        services.configuration_queue = std::make_shared<execution::WorkerQueue>(
+            services.executor->makeQueue(WorkerKind::Priority));
         services.discovery_post = post; services.configuration_post = post;
         services.dispose = post;
         services.callbacks.configuration = [this] { return result.configuration; };
@@ -61,7 +63,7 @@ struct Fixture {
     bool settle()
     {
         for (int i{0}; i < 2048; ++i) {
-            if (worker.step(WorkerKind::Control) || worker.step(WorkerKind::Priority) || worker.step(WorkerKind::Node) || worker.step(WorkerKind::Pool) || publish()) continue;
+            if (worker.step(WorkerKind::Priority) || worker.step(WorkerKind::Node) || worker.step(WorkerKind::Pool) || publish()) continue;
             return worker.quiescent();
         }
         return false;
@@ -128,6 +130,8 @@ private Q_SLOTS:
         SignerDiscoveryModel::Services services;
         auto post = [&](auto callback) { f.gui.push_back(std::move(callback)); };
         services.executor = &f.worker.executor();
+        services.configuration_queue = std::make_shared<execution::WorkerQueue>(
+            f.worker.executor().makeQueue(WorkerKind::Priority));
         services.discovery_post = post; services.configuration_post = post; services.dispose = post;
         services.callbacks.configuration = [&] { return f.result.configuration; };
         services.callbacks.enumerate = [&](const auto&) {
@@ -449,7 +453,8 @@ private Q_SLOTS:
         model.editPath(command);
         QVERIFY(model.apply());
         QTRY_COMPARE(model.effectivePath(), command);
-        QVERIFY(save_thread.load() == core_thread.load());
+        QVERIFY(save_thread.load() && save_thread.load() != QThread::currentThread());
+        QVERIFY(save_thread.load() != enumeration_thread.load());
         QSignalSpy finished{&model, &SignerDiscoveryModel::shutdownFinished};
         model.close();
         QVERIFY(!model.drained());

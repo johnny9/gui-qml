@@ -7736,10 +7736,10 @@ public Q_SLOTS:
         m_executor = std::make_unique<execution::Executor>(execution::Executor::Config{});
         qmlRegisterUncreatableType<FeeSelectionModel>("org.bitcoincore.qt", 1, 0, "FeeSelectionModel", "Owned fee policy");
         qmlRegisterUncreatableType<FeeRateEntry>("org.bitcoincore.qt", 1, 0, "FeeRateEntry", "Owned fee input");
-        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::WorkerKind::Control));
+        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::WorkerKind::Priority));
         m_ui_services = std::make_unique<UiServices>(UiServices::Callbacks{
             [this](std::function<void()> work) { QMetaObject::invokeMethod(this, std::move(work), Qt::QueuedConnection); },
-            std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::WorkerKind::Control)),
+            std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::WorkerKind::Priority)),
             cleanup_queue});
         MockUiServices() = m_ui_services.get();
         qmlRegisterType<MonospaceOutputModel>("org.bitcoincore.qt", 1, 0, "MonospaceOutputModel");
@@ -7864,7 +7864,7 @@ public Q_SLOTS:
         while(!preferences->ready()&&preferences->error().isEmpty())preferences_loop.exec();
         engine->rootContext()->setContextProperty(QStringLiteral("testSetup"), this);
         engine->addImageProvider(QStringLiteral("images"), new TestIconProvider);
-        auto queue = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::WorkerKind::Control));
+        auto queue = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::WorkerKind::Priority));
         engine->addImageProvider(QStringLiteral("qr"), new QRImageProvider{std::move(queue), QRImageProvider::RenderImage, engine});
         engine->addImportPath(QStringLiteral(BITCOINQML_QML_TEST_MOCKS_DIR));
         static MockAppMode app_mode;

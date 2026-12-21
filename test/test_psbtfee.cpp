@@ -124,7 +124,7 @@ private Q_SLOTS:
         std::function<void()> publish;
         ManualExecutor worker;
         const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
-        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
         bool published{false}, failed{false};
         psbtfee::Services services{psbtfee::NodeLookup(&node),
             [&publish](auto callback) { publish = std::move(callback); },
@@ -159,7 +159,7 @@ private Q_SLOTS:
         std::function<void()> publish;
         ManualExecutor worker;
         const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Pool));
-        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Control));
+        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Priority));
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -197,7 +197,7 @@ private Q_SLOTS:
             }, opening));
         if (close_before_read) opening->close();
         QVERIFY(looked_up.empty());
-        QVERIFY(!worker.step(WorkerKind::Control));
+        QVERIFY(!worker.step(WorkerKind::Priority));
         QVERIFY(worker.step(WorkerKind::Pool));
         QCOMPARE(looked_up, close_before_read ? std::vector<COutPoint>{} : std::vector<COutPoint>{outpoint});
         // Session drains cleanly even while the GUI delivery callback is still queued.
@@ -546,7 +546,7 @@ private Q_SLOTS:
         services.lookup = [](const COutPoint&) { return std::optional<CTxOut>{}; };
         services.post = [](auto callback) { callback(); };
         services.core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
-        services.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+        services.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
         if (missing == "lookup") services.lookup = {};
         if (missing == "post") services.post = {};
         if (missing == "core") services.core.reset();

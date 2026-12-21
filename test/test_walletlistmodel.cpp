@@ -92,7 +92,7 @@ struct CatalogExecution {
     execution::Executor executor{[this](WorkerKind queue_kind, auto turn) {
         if (reject == queue_kind) { reject.reset(); return false; }
         if (queue_kind == WorkerKind::Pool) core.push_back(std::move(turn));
-        else if (queue_kind == WorkerKind::Control) utility.push_back(std::move(turn));
+        else if (queue_kind == WorkerKind::Priority) utility.push_back(std::move(turn));
         else return false;
         return true;
     }};

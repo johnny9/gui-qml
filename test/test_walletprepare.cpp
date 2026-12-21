@@ -230,7 +230,7 @@ private Q_SLOTS:
         if(scenario==2){QVERIFY(!accepted);commands.drain();QCOMPARE(wallet->unlocks,0);QCOMPARE(wallet->creates,0);}
         else{QVERIFY(accepted);if(scenario==1)opening->close();QVERIFY(commands.step(execution::WorkerKind::Pool));
             QCOMPARE(wallet->unlocks,1);QCOMPARE(wallet->creates,1);QCOMPARE(wallet->locks,1);QVERIFY(wallet->locked);QVERIFY(!result);
-            QVERIFY(commands.step(execution::WorkerKind::Control));QVERIFY(result);QCOMPARE(result->error,walletprepare::Error::None);QVERIFY(result->review);}
+            QVERIFY(commands.step(execution::WorkerKind::Priority));QVERIFY(result);QCOMPARE(result->error,walletprepare::Error::None);QVERIFY(result->review);}
         captured.input.reset();result.reset();output.reset();action.reset();opening->stop(false, {});commands.drain();QVERIFY(commands.quiescent());
     }
     void capturedPreparationPasswordUnlocksOnRealWorker()
@@ -373,7 +373,7 @@ private Q_SLOTS:
         QCOMPARE(wallet->creates, 1); QVERIFY(!result);
         opening->close();
         QVERIFY(!opening->startAction());
-        QVERIFY(commands.step(execution::WorkerKind::Control));
+        QVERIFY(commands.step(execution::WorkerKind::Priority));
         QCOMPARE(notices, 1);
         QVERIFY(result && result->review);
         QCOMPARE(wallet->creates, 1); QCOMPARE(wallet->internals, 0);

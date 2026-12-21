@@ -32,7 +32,7 @@ struct Fixture {
     backup::Services services()
     {
         backup::Services result;
-        result.utility = std::make_shared<execution::WorkerQueue>(execution.executor().makeQueue(execution::WorkerKind::Control));
+        result.utility = std::make_shared<execution::WorkerQueue>(execution.executor().makeQueue(execution::WorkerKind::Priority));
         result.post = execution.post();
         result.guard = std::make_shared<backup::FileGuard>();
         return result;
@@ -124,7 +124,7 @@ private Q_SLOTS:
         std::atomic<int> outcomes{0};
         std::atomic<int> outcome_phase{-1};
         backup::Services services;
-        services.utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+        services.utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority));
         services.post = [&gui](auto callback) {
             if (!QMetaObject::invokeMethod(&gui, std::move(callback), Qt::QueuedConnection)) {
                 throw std::runtime_error("GUI publication could not be queued");
@@ -221,16 +221,16 @@ private Q_SLOTS:
         QVERIFY(!state->destroyed);
 
         while (operation.busy()) {
-            QVERIFY(fixture.execution.step(execution::WorkerKind::Control));
+            QVERIFY(fixture.execution.step(execution::WorkerKind::Priority));
             fixture.deliverGui();
         }
         QVERIFY(!operation.busy());
         QVERIFY(!QFile::exists(path));
         // The explicit retire event was queued behind inspection, before
         // inspection released the document and queued its cleanup.
-        QVERIFY(fixture.execution.step(execution::WorkerKind::Control));
+        QVERIFY(fixture.execution.step(execution::WorkerKind::Priority));
         QVERIFY(!state->destroyed);
-        QVERIFY(fixture.execution.step(execution::WorkerKind::Control));
+        QVERIFY(fixture.execution.step(execution::WorkerKind::Priority));
         QVERIFY(state->destroyed);
         fixture.execution.drain();
         QVERIFY(fixture.execution.turnsIdle());
@@ -274,7 +274,7 @@ private Q_SLOTS:
         QVERIFY(!state->destroyed);
         QVERIFY(operation.cancel());
         while (operation.busy()) {
-            QVERIFY(fixture.execution.step(execution::WorkerKind::Control));
+            QVERIFY(fixture.execution.step(execution::WorkerKind::Priority));
             fixture.deliverGui();
         }
 
@@ -283,7 +283,7 @@ private Q_SLOTS:
         QCOMPARE(ReadFile(path), original);
         QCOMPARE(outcomes, 1);
         QVERIFY(!state->destroyed);
-        QVERIFY(fixture.execution.step(execution::WorkerKind::Control));
+        QVERIFY(fixture.execution.step(execution::WorkerKind::Priority));
         QVERIFY(state->destroyed);
         fixture.execution.drain();
         QVERIFY(fixture.execution.turnsIdle());
@@ -298,14 +298,14 @@ private Q_SLOTS:
         Fixture fixture;
         FileExportOperation operation{directory.filePath(QStringLiteral("rejected.psbt")), document, fixture.services()};
         document.reset();
-        fixture.execution.rejectNext(execution::WorkerKind::Control);
+        fixture.execution.rejectNext(execution::WorkerKind::Priority);
 
         QVERIFY(!operation.start());
         QVERIFY(!operation.busy());
         QCOMPARE(operation.error(), QStringLiteral("The PSBT could not be saved. Try again."));
         QVERIFY(!state->destroyed);
         // The rejected request releases its retained PSBT through Cleanup.
-        QVERIFY(fixture.execution.step(execution::WorkerKind::Control));
+        QVERIFY(fixture.execution.step(execution::WorkerKind::Priority));
         QVERIFY(state->destroyed);
         fixture.execution.drain();
         QVERIFY(fixture.execution.turnsIdle());
@@ -319,7 +319,7 @@ private Q_SLOTS:
         auto deletion = std::make_shared<DeletionState>();
         execution::Executor executor{execution::Executor::Config{}};
         backup::Services services;
-        services.utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+        services.utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority));
         {
             FileExportOperation operation{path, TrackedDocument(deletion), std::move(services)};
             QVERIFY(!deletion->destroyed.load());
@@ -346,7 +346,7 @@ private Q_SLOTS:
         execution::Executor executor{execution::Executor::Config{}};
         QObject gui;
         backup::Services services;
-        services.utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+        services.utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority));
         services.post = [&gui](auto callback) {
             if (!QMetaObject::invokeMethod(&gui, std::move(callback), Qt::QueuedConnection)) {
                 throw std::runtime_error("GUI publication could not be queued");
@@ -484,13 +484,13 @@ private Q_SLOTS:
         // terminal outcome and must retire before any overwrite is admitted.
         if (delete_projection) operation.reset();
         else operation->dispose();
-        QVERIFY(fixture.execution.step(execution::WorkerKind::Control));
+        QVERIFY(fixture.execution.step(execution::WorkerKind::Priority));
 
         QCOMPARE(outcomes.load(), 1);
         QCOMPARE(terminal_phase.load(), static_cast<int>(backup::Phase::Closed));
         QCOMPARE(ReadFile(path), original);
         QVERIFY(!deletion->destroyed);
-        QVERIFY(fixture.execution.step(execution::WorkerKind::Control));
+        QVERIFY(fixture.execution.step(execution::WorkerKind::Priority));
         QVERIFY(deletion->destroyed);
 
         fixture.deliverGui();
@@ -828,7 +828,7 @@ private Q_SLOTS:
         Fixture gui;
         ManualExecutor workers;
         backup::Services services;
-        services.utility = std::make_shared<execution::WorkerQueue>(workers.executor().makeQueue(execution::WorkerKind::Control));
+        services.utility = std::make_shared<execution::WorkerQueue>(workers.executor().makeQueue(execution::WorkerKind::Priority));
         services.post = gui.services().post;
         std::atomic_int outcomes{0};
         std::atomic_int terminal_phase{-1};

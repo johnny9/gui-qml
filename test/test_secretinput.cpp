@@ -31,7 +31,7 @@ private Q_SLOTS:
         }));
         QVERIFY(!native); QVERIFY(!outcome); QVERIFY(commands.worker.step(execution::WorkerKind::Pool));
         QVERIFY(native); QVERIFY(match); QVERIFY(!outcome);
-        QVERIFY(commands.worker.step(execution::WorkerKind::Control)); QVERIFY(outcome);
+        QVERIFY(commands.worker.step(execution::WorkerKind::Priority)); QVERIFY(outcome);
         captured.input.reset(); commands.worker.drain(); QVERIFY(commands.worker.quiescent());
     }
     void emptyLiteralIsDistinctFromMissingAndNullIsTypedFailure() {

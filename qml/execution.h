@@ -17,11 +17,10 @@
 namespace execution {
 enum class Rejection { None, Closed, Transport, Capacity, Invalid };
 // Physical Executor worker groups:
-// - Priority: dedicated priority thread (urgent interrupts, shutdown poll, console stop).
+// - Priority: dedicated priority thread (urgent interrupts, shutdown poll, console stop, runtime prompts).
 // - Node: dedicated node thread (node, chain, peer/banlist, traffic, startup/onboarding).
-// - Control: dedicated control thread (whenDrained notifications and short non-blocking coordination).
-// - Pool: elastic BlockingPool (per-wallet core strands, settings, preferences, IO, signer, RPC, cleanup, view).
-enum class WorkerKind { Priority, Node, Control, Pool };
+// - Pool: elastic BlockingPool (per-wallet core/outcomes, settings, preferences, IO, signer, RPC, cleanup, view).
+enum class WorkerKind { Priority, Node, Pool };
 enum class WorkClass { Action, Read };
 struct SubmitResult {
     Rejection rejection{Rejection::None};

@@ -89,8 +89,8 @@ private Q_SLOTS:
             pending.push_back(std::move(task));
             return true;
         }};
-        auto first = executor.makeQueue(WorkerKind::Control);
-        auto second = executor.makeQueue(WorkerKind::Control);
+        auto first = executor.makeQueue(WorkerKind::Pool);
+        auto second = executor.makeQueue(WorkerKind::Pool);
         std::vector<int> order;
         QVERIFY(first.post([&] { order.push_back(1); }));
         QVERIFY(first.post([&] { order.push_back(3); }));
@@ -180,7 +180,7 @@ private Q_SLOTS:
         auto priority = executor.makeQueue(WorkerKind::Priority);
         auto rpc = executor.makeQueue(WorkerKind::Pool);
         auto signer = executor.makeQueue(WorkerKind::Pool);
-        auto cleanup = executor.makeQueue(WorkerKind::Control);
+        auto cleanup = executor.makeQueue(WorkerKind::Pool);
 
         std::promise<void> release, core_started, signer_started, priority_done, rpc_done, cleanup_done, drained;
         const auto barrier = release.get_future().share();
@@ -240,7 +240,6 @@ private Q_SLOTS:
         auto node = executor.makeQueue(WorkerKind::Node);
         auto priority = executor.makeQueue(WorkerKind::Priority);
         auto rpc = executor.makeQueue(WorkerKind::Pool);
-        auto control = executor.makeQueue(WorkerKind::Control);
         auto io = executor.makeQueue(WorkerKind::Pool);
         auto signer = executor.makeQueue(WorkerKind::Pool);
         auto cleanup_b = executor.makeQueue(WorkerKind::Pool);
@@ -248,9 +247,9 @@ private Q_SLOTS:
 
         std::latch a_entered{1};
         std::latch release_a{1};
-        std::latch others_done{9};
+        std::latch others_done{8};
         std::atomic<std::thread::id> a_thread{}, b_thread{}, node_thread{}, priority_thread{}, rpc_thread{},
-            control_thread{}, io_thread{}, signer_thread{}, drain_thread{}, cleanup_b_thread{};
+            io_thread{}, signer_thread{}, drain_thread{}, cleanup_b_thread{};
 
         QVERIFY(wallet_a.post([&] {
             a_thread.store(std::this_thread::get_id());
@@ -275,10 +274,6 @@ private Q_SLOTS:
             rpc_thread.store(std::this_thread::get_id());
             others_done.count_down();
         }));
-        QVERIFY(control.post([&] {
-            control_thread.store(std::this_thread::get_id());
-            others_done.count_down();
-        }));
         QVERIFY(io.post([&] {
             io_thread.store(std::this_thread::get_id());
             others_done.count_down();
@@ -297,7 +292,7 @@ private Q_SLOTS:
         });
         idle.close();
 
-        // All nine other lanes/strands finish while Wallet A is still held.
+        // All eight other lanes/strands finish while Wallet A is still held.
         others_done.wait();
         release_a.count_down();
         executor.stopAndJoin();
@@ -305,12 +300,11 @@ private Q_SLOTS:
         QVERIFY(a_thread.load() != b_thread.load());
         QVERIFY(node_thread.load() != a_thread.load());
         QVERIFY(node_thread.load() != b_thread.load());
-        QVERIFY(priority_thread.load() != control_thread.load());
+        QVERIFY(priority_thread.load() != drain_thread.load());
         QVERIFY(priority_thread.load() != a_thread.load());
         QVERIFY(priority_thread.load() != node_thread.load());
-        QVERIFY(drain_thread.load() == control_thread.load());
-        QVERIFY(control_thread.load() != a_thread.load());
-        QVERIFY(control_thread.load() != node_thread.load());
+        QVERIFY(drain_thread.load() != a_thread.load());
+        QVERIFY(drain_thread.load() != node_thread.load());
         QVERIFY(rpc_thread.load() != a_thread.load());
         QVERIFY(io_thread.load() != a_thread.load());
         QVERIFY(signer_thread.load() != a_thread.load());
@@ -323,12 +317,12 @@ private Q_SLOTS:
         Executor executor{Executor::Config{}};
         auto cleanup_a = executor.makeQueue(WorkerKind::Pool);
         auto cleanup_b = executor.makeQueue(WorkerKind::Pool);
-        auto control = executor.makeQueue(WorkerKind::Control);
+        auto priority = executor.makeQueue(WorkerKind::Priority);
 
         std::latch a_entered{1};
         std::latch release_a{1};
-        std::latch b_and_control_done{2};
-        std::atomic<std::thread::id> a_thread{}, b_thread{}, control_thread{};
+        std::latch b_and_priority_done{2};
+        std::atomic<std::thread::id> a_thread{}, b_thread{}, priority_thread{};
 
         QVERIFY(cleanup_a.post([&] {
             a_thread.store(std::this_thread::get_id());
@@ -339,20 +333,20 @@ private Q_SLOTS:
 
         QVERIFY(cleanup_b.post([&] {
             b_thread.store(std::this_thread::get_id());
-            b_and_control_done.count_down();
+            b_and_priority_done.count_down();
         }));
-        QVERIFY(control.post([&] {
-            control_thread.store(std::this_thread::get_id());
-            b_and_control_done.count_down();
+        QVERIFY(priority.post([&] {
+            priority_thread.store(std::this_thread::get_id());
+            b_and_priority_done.count_down();
         }));
 
-        b_and_control_done.wait();
+        b_and_priority_done.wait();
         release_a.count_down();
         executor.stopAndJoin();
 
         QVERIFY(a_thread.load() != b_thread.load());
-        QVERIFY(control_thread.load() != a_thread.load());
-        QVERIFY(control_thread.load() != b_thread.load());
+        QVERIFY(priority_thread.load() != a_thread.load());
+        QVERIFY(priority_thread.load() != b_thread.load());
     }
 
     void blockedFileIoDoesNotBlockControlOrWhenDrained()
@@ -360,13 +354,13 @@ private Q_SLOTS:
         using namespace execution;
         Executor executor{Executor::Config{}};
         auto io = executor.makeQueue(WorkerKind::Pool);
-        auto control = executor.makeQueue(WorkerKind::Control);
+        auto priority = executor.makeQueue(WorkerKind::Priority);
         auto idle = executor.makeQueue(WorkerKind::Node);
 
         std::latch io_entered{1};
         std::latch release_io{1};
         std::latch control_done{2};
-        std::atomic<std::thread::id> io_thread{}, control_thread{}, drain_thread{};
+        std::atomic<std::thread::id> io_thread{}, priority_thread{}, drain_thread{};
 
         QVERIFY(io.post([&] {
             io_thread.store(std::this_thread::get_id());
@@ -375,8 +369,8 @@ private Q_SLOTS:
         }));
         io_entered.wait();
 
-        QVERIFY(control.post([&] {
-            control_thread.store(std::this_thread::get_id());
+        QVERIFY(priority.post([&] {
+            priority_thread.store(std::this_thread::get_id());
             control_done.count_down();
         }));
         idle.whenDrained([&] {
@@ -389,8 +383,8 @@ private Q_SLOTS:
         release_io.count_down();
         executor.stopAndJoin();
 
-        QVERIFY(io_thread.load() != control_thread.load());
-        QVERIFY(drain_thread.load() == control_thread.load());
+        QVERIFY(io_thread.load() != drain_thread.load());
+        QVERIFY(priority_thread.load() != drain_thread.load());
     }
 
     void blockingPoolReapsIdleThreadsCleanly()
@@ -491,25 +485,18 @@ private Q_SLOTS:
                                                std::shared_ptr<execution::Task> task)
     {
         if (!task) return {execution::Rejection::Invalid};
-        if (!outcomes->reserveSlot()) return {execution::Rejection::Closed};
-        struct Reserved {
-            std::shared_ptr<execution::WorkerQueue> queue;
-            explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
-            Reserved(const Reserved&) = delete;
-            Reserved& operator=(const Reserved&) = delete;
-            ~Reserved() { if (queue) queue->cancelReservation(); }
-            void post(std::function<void()> fn)
-            {
-                auto target = std::exchange(queue, {});
-                if (!target->postReserved(std::move(fn))) std::terminate();
-            }
-        };
-        auto reserved = std::make_shared<Reserved>(outcomes);
-        const bool accepted = worker.post([task = std::move(task), reserved]() mutable {
+        if (outcomes->closed()) return {execution::Rejection::Closed};
+        const bool accepted = worker.post([task = std::move(task), outcomes]() mutable {
             try { task->execute(); } catch (...) {}
-            reserved->post([task = std::move(task)]() mutable {
-                try { task->deliver(); } catch (...) {}
-            });
+            auto slot = std::make_shared<std::shared_ptr<execution::Task>>(std::move(task));
+            auto deliver = [slot] {
+                if (auto current = std::exchange(*slot, {})) {
+                    try { current->deliver(); } catch (...) {}
+                }
+            };
+            if (!outcomes->post(deliver)) {
+                outcomes->whenDrained(std::move(deliver));
+            }
         });
         return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
     }
@@ -529,7 +516,7 @@ private Q_SLOTS:
             utility.push_back(std::move(turn));
             return true;
         }};
-        outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Priority));
         auto core = executor.makeQueue(WorkerKind::Pool);
         const auto result = postOutcome(core, outcomes, MakeTask([] {}, [&] { ++deliveries; }, {}));
         QCOMPARE(result.rejection, Rejection::Transport);
@@ -547,16 +534,18 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto queue = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        auto queue = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Priority));
         auto cleanup = std::make_shared<OffGuiDeleter>(queue);
         std::thread::id utility, disposed;
         QVERIFY(queue->post([&] { utility = std::this_thread::get_id(); }));
         auto hold = cleanup->hold([&] { disposed = std::this_thread::get_id(); });
         QVERIFY(hold);
-        queue->close();
+        std::atomic_bool drained{false};
+        cleanup->close([&] { drained = true; });
         QVERIFY(!cleanup->hold([] {}));
         auto core = executor.makeQueue(WorkerKind::Pool);
         QVERIFY(core.post([hold = std::move(hold)] {}));
+        QTRY_VERIFY_WITH_TIMEOUT(drained.load(), TIMEOUT);
         executor.stopAndJoin();
         QVERIFY(utility != std::thread::id{});
         QVERIFY(disposed == utility);
@@ -631,7 +620,7 @@ private Q_SLOTS:
         using namespace execution;
         Executor executor{Executor::Config{}};
         const auto values = std::make_shared<OffGuiDeleter>(
-            std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control)));
+            std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Pool)));
         const auto gui = QThread::currentThread();
         const auto retired_off_gui = std::make_shared<std::atomic_bool>(false);
         auto held = values->hold([retired_off_gui, gui] { *retired_off_gui = QThread::currentThread() != gui; });
@@ -662,7 +651,7 @@ private Q_SLOTS:
         const auto executor = std::make_shared<Executor>(Executor::Config{});
         auto core = executor->makeQueue(WorkerKind::Pool);
         auto priority = executor->makeQueue(WorkerKind::Priority);
-        const auto utility = std::make_shared<WorkerQueue>(executor->makeQueue(WorkerKind::Control));
+        const auto utility = std::make_shared<WorkerQueue>(executor->makeQueue(WorkerKind::Pool));
         const auto gate = std::make_shared<Gate>();
         const auto release = qScopeGuard([gate] { gate->release.release(); });
         struct Probe {
@@ -772,7 +761,7 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
         struct Probe {
             QSemaphore completed;
             std::atomic_bool worker_ok{false}, completion_ok{false};
@@ -800,7 +789,7 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
         auto gate = std::make_shared<Gate>();
         const auto release = qScopeGuard([gate] { gate->release.release(); });
         const auto consumed = std::make_shared<std::atomic_int>(0);
@@ -827,7 +816,7 @@ private Q_SLOTS:
         using namespace execution;
         Executor executor{Executor::Config{}};
         auto core = executor.makeQueue(WorkerKind::Pool);
-        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
         const auto gui_thread = QThread::currentThread();
         const auto worker_thread = std::make_shared<std::atomic<QThread*>>(nullptr);
         const auto post = guithread::QueuedPost();
@@ -870,7 +859,7 @@ private Q_SLOTS:
         using namespace execution;
         Executor executor{Executor::Config{}};
         auto core = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
-        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
         const auto gate = std::make_shared<Gate>();
         const auto unblock = qScopeGuard([gate] { gate->release.release(); });
         const auto post = guithread::QueuedPost();
@@ -909,10 +898,10 @@ private Q_SLOTS:
         using namespace execution;
         Executor executor{Executor::Config{}};
         auto core = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Node));
-        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
-        auto utility = executor.makeQueue(WorkerKind::Control);
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
+        auto utility = executor.makeQueue(WorkerKind::Pool);
         const auto values = std::make_shared<OffGuiDeleter>(
-            std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control)));
+            std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Pool)));
         const auto gui = QThread::currentThread();
         struct Value {
             QThread* gui;
@@ -965,9 +954,9 @@ private Q_SLOTS:
         using namespace execution;
         Executor executor{Executor::Config{}};
         auto core = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Node));
-        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
-        auto dispose = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
-        auto probe = use_core_probe ? executor.makeQueue(WorkerKind::Pool) : executor.makeQueue(WorkerKind::Control);
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
+        auto dispose = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
+        auto probe = use_core_probe ? executor.makeQueue(WorkerKind::Pool) : executor.makeQueue(WorkerKind::Pool);
         const auto values = std::make_shared<OffGuiDeleter>(dispose);
         const auto gui = QThread::currentThread();
         struct State {

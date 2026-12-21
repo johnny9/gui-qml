@@ -290,8 +290,8 @@ void PeerListModelTests::sharedQueuesDeliverListsAndFinishAcceptedUnbanAfterClos
 {
     using execution::WorkerKind;
     ManualExecutor transport, retirement_transport;
-    const auto list_outcomes = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(WorkerKind::Control));
-    const auto list_cleanup = std::make_shared<execution::WorkerQueue>(retirement_transport.executor().makeQueue(WorkerKind::Control));
+    const auto list_outcomes = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(WorkerKind::Priority));
+    const auto list_cleanup = std::make_shared<execution::WorkerQueue>(retirement_transport.executor().makeQueue(WorkerKind::Priority));
     std::deque<std::function<void()>> gui;
     const guithread::Post post = [&](auto turn) { gui.push_back(std::move(turn)); };
     UiServices list_values{{post, list_outcomes, list_cleanup}};

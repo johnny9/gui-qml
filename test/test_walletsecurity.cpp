@@ -309,7 +309,7 @@ private Q_SLOTS:
         QVERIFY(f.wallet->encrypted);
         QCOMPARE(notices, 0);
         QVERIFY(!operation->result());
-        QVERIFY(f.commands.step(WorkerKind::Control));
+        QVERIFY(f.commands.step(WorkerKind::Priority));
         QCOMPARE(notices, 1);
         const auto result = operation->result();
         QVERIFY(result && result->error == Error::None && result->state_known && result->encrypted && result->locked);
@@ -323,7 +323,7 @@ private Q_SLOTS:
         });
         QVERIFY(operation->start({Kind::Encrypt, {}, SecureString{"replacement"}}));
         QVERIFY(f.commands.step(WorkerKind::Pool)); QCOMPARE(f.wallet->encryptions, 1); QVERIFY(!operation->result());
-        QVERIFY(f.commands.step(WorkerKind::Control)); f.commands.drain();
+        QVERIFY(f.commands.step(WorkerKind::Priority)); f.commands.drain();
         const auto result = operation->result(); QVERIFY(result); QCOMPARE(result->error, Error::None);
         QVERIFY(result->state_known); QVERIFY(result->encrypted);
         QVERIFY(f.commands.quiescent());
@@ -369,12 +369,12 @@ private Q_SLOTS:
         auto operation = std::make_shared<walletsecurity::Operation>(f.session, Kind::Encrypt, [] {});
         QVERIFY(operation->start({Kind::Encrypt, {}, SecureString{"replacement"}}));
         f.session->stop(true, {});
-        QVERIFY(!f.cleanup_queue.step(WorkerKind::Control));
+        QVERIFY(!f.cleanup_queue.step(WorkerKind::Priority));
         QVERIFY(f.commands.step(WorkerKind::Pool));
         QCOMPARE(f.wallet->encryptions, 1);
         QCOMPARE(f.wallet->removals, 0);
-        QVERIFY(!f.cleanup_queue.step(WorkerKind::Control));
-        QVERIFY(f.commands.step(WorkerKind::Control));
+        QVERIFY(!f.cleanup_queue.step(WorkerKind::Priority));
+        QVERIFY(f.commands.step(WorkerKind::Priority));
         QVERIFY(operation->result() && operation->result()->error == Error::None);
         f.commands.drain();
         f.cleanup_queue.drain();

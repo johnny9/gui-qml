@@ -322,7 +322,7 @@ void DesktopWindowBehaviorModelTests::manualPreferencesOwnOutcomesAfterClose()
     Model::Values persisted{true, true, false};
     int reads{0}, writes{0};
     ManualExecutor worker;
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
     auto model = std::make_unique<Model>(true, [&](auto work) { gui.post(std::move(work)); },
         Model::Store{[&] { ++reads; return persisted; }, [&](auto values) { ++writes; persisted = values; }}, nullptr, utility);
     QVERIFY(!model->settingsReady()); QCOMPARE(reads, 0);
@@ -355,7 +355,7 @@ void DesktopWindowBehaviorModelTests::manualPreferencesRejectAndRetryLoad()
     ManualGuiDispatcher gui;
     int reads{0};
     ManualExecutor worker;
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
     worker.reject_utility = true;
     Model model{true, [&](auto work) { gui.post(std::move(work)); },
         {[&] { ++reads; return Model::Values{false, false, true}; }, [](auto) {}}, nullptr, utility};
@@ -374,7 +374,7 @@ void DesktopWindowBehaviorModelTests::manualLostPublicationRecoversActualLoadAnd
     int reads{0}, writes{0};
     Model::Values persisted{true, false, false};
     ManualExecutor worker;
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
     Model model{true, [](auto) { throw std::runtime_error("post failed"); },
         Model::Store{[&] { ++reads; return persisted; }, [&](auto value) { ++writes; persisted = value; }}, nullptr, utility};
     worker.drain(); QVERIFY(!model.settingsReady()); QVERIFY(model.persistencePending()); QCOMPARE(reads, 1);
@@ -390,7 +390,7 @@ void DesktopWindowBehaviorModelTests::manualPreferencesReportWriteFailure()
     ManualGuiDispatcher gui;
     int writes{0};
     ManualExecutor worker;
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
     Model model{true, [&](auto work) { gui.post(std::move(work)); },
         {[] { return Model::Values{}; }, [&](auto) { ++writes; throw std::runtime_error{"disk full"}; }}, nullptr, utility};
     worker.drain(); gui.drain(); QVERIFY(model.settingsReady());
@@ -414,7 +414,7 @@ void DesktopWindowBehaviorModelTests::manualRetryQueriesWithoutReplayingAWrite()
     int reads{0}, writes{0};
     Model::Values persisted;
     ManualExecutor worker;
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
     Model model{true, [&](auto turn) { gui.post(std::move(turn)); },
         {[&] { ++reads; return persisted; }, [&](auto value) {
             ++writes;
@@ -453,7 +453,7 @@ void DesktopWindowBehaviorModelTests::manualRefreshWaitsForWriteAndCoalesces()
     int reads{0}, writes{0};
     Model::Values persisted;
     ManualExecutor worker;
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
     Model model{true, [&](auto turn) { gui.post(std::move(turn)); },
         {[&] { ++reads; return persisted; }, [&](auto value) { ++writes; persisted = value; }}, nullptr, utility};
     worker.drain();gui.drain();QVERIFY(model.settingsReady());QCOMPARE(reads,1);
@@ -466,7 +466,7 @@ void DesktopWindowBehaviorModelTests::nativeWritePreservesUnrelatedExternalPrefe
 {
     ManualGuiDispatcher gui;
     ManualExecutor worker;
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
     DesktopWindowBehaviorModel model{true, [&](auto turn) { gui.post(std::move(turn)); }, {}, nullptr, utility};
     worker.drain();gui.drain();QVERIFY(!model.minimizeOnClose());
     // The external write happens after the GUI snapshot and before the app's
@@ -490,7 +490,7 @@ void DesktopWindowBehaviorModelTests::heldNativeWorkKeepsOriginalPreferenceNames
     QCoreApplication::setApplicationName(QStringLiteral("DesktopWindowOriginal"));
     ManualGuiDispatcher gui;
     ManualExecutor worker;
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
     DesktopWindowBehaviorModel model{true, [&](auto turn) { gui.post(std::move(turn)); }, {}, nullptr, utility};
     QCoreApplication::setApplicationName(QStringLiteral("DesktopWindowSuccessor"));
     worker.drain();gui.drain();QVERIFY(model.settingsReady());QVERIFY(!model.showTrayIcon());

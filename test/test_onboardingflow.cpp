@@ -163,7 +163,8 @@ struct ManualOnboarding {
     bool quiescent() const { return execution.quiescent(); }
     bool settle() {
         for (int i = 0; i < 1000; ++i) {
-            if (execution.step(execution::WorkerKind::Node) || execution.step(execution::WorkerKind::Control) || publish()) continue;
+            if (execution.step(execution::WorkerKind::Node) || execution.step(execution::WorkerKind::Pool) ||
+                execution.step(execution::WorkerKind::Priority) || publish()) continue;
             return true;
         }
         return false;
@@ -246,7 +247,7 @@ private Q_SLOTS:
         QList<onboarding::Snapshot> frames;int validations{0};ManualExecutor transport;
         onboarding::Service owner{transport.executor(), [&](auto frame) { frames.push_back(std::move(frame)); }};
         owner.check({1,true,true,true,{}},[&]{++validations;return QString{};});
-        QVERIFY(transport.step(execution::WorkerKind::Control));QCOMPARE(validations,0);
+        QVERIFY(transport.step(execution::WorkerKind::Pool));QCOMPARE(validations,0);
         owner.check({2,true,true,true,{}},[&]{++validations;return QString{};});
         owner.check({3,true,true,true,{}},[&]{++validations;return QString{};});
         transport.drain();QCOMPARE(validations,2);QVERIFY(!frames.empty());
@@ -304,7 +305,7 @@ private Q_SLOTS:
         f.model->commitSettings();QVERIFY(f.model->setupCommitPending());QVERIFY(!f.model->canFinish());
         f.model->commitSettings();QVERIFY(!f.model->selectCustomDataDir(QStringLiteral("/another-profile")));
         f.model->setListen(true);QCOMPARE(writes,0);
-        QVERIFY(f.step(execution::WorkerKind::Control));QVERIFY(f.step(execution::WorkerKind::Node));
+        QVERIFY(f.step(execution::WorkerKind::Pool));QVERIFY(f.step(execution::WorkerKind::Node));
         QCOMPARE(writes,1);QCOMPARE(written_path,f.directory.path());QVERIFY(!written_listen);QVERIFY(committed.empty());
         QVERIFY(!f.model->setupCommitted());QVERIFY(f.model->setupCommitPending());
         QVERIFY(f.settle());QCOMPARE(committed.size(),1);QVERIFY(f.model->setupCommitted());
@@ -340,7 +341,7 @@ private Q_SLOTS:
         ManualOnboarding f;QVERIFY(f.settle());QVERIFY(f.model->canFinish());int writes{0};
         onboarding::Callbacks ports;ports.write=[&](const auto&){++writes;return Saved();};f.model->setProfileCallbacks(ports);
         const auto start_result=f.model->setupCommitStatus();f.model->commitSettings();
-        QVERIFY(f.step(execution::WorkerKind::Control));
+        QVERIFY(f.step(execution::WorkerKind::Pool));
         QCOMPARE(writes, 0);
         f.model.reset();
         QVERIFY(f.step(execution::WorkerKind::Node));
@@ -370,13 +371,13 @@ private Q_SLOTS:
         QVERIFY(owner.finish(1, Request(), save));
         owner.close();
         QVERIFY(!owner.finish(1, Request(), save));
-        while (frames.back().phase != onboarding::Phase::Closing) QVERIFY(shared.step(execution::WorkerKind::Control));
+        while (frames.back().phase != onboarding::Phase::Closing) QVERIFY(shared.step(execution::WorkerKind::Pool));
         QCOMPARE(writes, 0);
         QCOMPARE(drained, 0);
         QVERIFY(shared.step(execution::WorkerKind::Node));
         QCOMPARE(writes, 1);
         QCOMPARE(drained, 0);
-        while (frames.back().phase != onboarding::Phase::Closed) QVERIFY(shared.step(execution::WorkerKind::Control));
+        while (frames.back().phase != onboarding::Phase::Closed) QVERIFY(shared.step(execution::WorkerKind::Pool));
         QVERIFY(frames.back().profile_complete);
         QCOMPARE(drained, 0);
         shared.drain();
@@ -398,8 +399,8 @@ private Q_SLOTS:
         connect(f.model.get(),&OnboardingOptionsModel::shutdownFinished,this,[&]{order<<QStringLiteral("shutdown");});
         const auto disconnect_before_captures_die=qScopeGuard([&]{if(f.model)disconnect(f.model.get(),nullptr,this,nullptr);});
         f.model->prepareNode(f.args,[&]{++calls;if(outcome=="throw")throw std::runtime_error("original preparation failed");return outcome=="success";});
-        QVERIFY(f.execution.step(execution::WorkerKind::Control));
-        if(close_before_core){f.model->beginShutdown();while(f.execution.step(execution::WorkerKind::Control)){};}
+        QVERIFY(f.execution.step(execution::WorkerKind::Pool));
+        if(close_before_core){f.model->beginShutdown();while(f.execution.step(execution::WorkerKind::Pool)){};}
         QVERIFY(f.execution.step(execution::WorkerKind::Node));QCOMPARE(calls,1);
         if(!close_before_core)f.model->beginShutdown();
         QVERIFY(prepared.empty());QVERIFY(shutdown.empty());QVERIFY(f.settle());
@@ -411,15 +412,15 @@ private Q_SLOTS:
     void facadePreparationSignalWaitsForFlowCleanup() {
         ManualOnboarding f;QVERIFY(f.settle());QVERIFY(f.model->canFinish());f.model->configureSettingsCommit(f.args);f.model->commitSettings();QVERIFY(f.settle());
         QSignalSpy prepared{f.model.get(),&OnboardingOptionsModel::nodePrepared},shutdown{f.model.get(),&OnboardingOptionsModel::shutdownFinished};
-        f.model->prepareNode(f.args,[]{return true;});QVERIFY(f.execution.step(execution::WorkerKind::Control));QVERIFY(f.execution.step(execution::WorkerKind::Node));
-        while(f.execution.step(execution::WorkerKind::Control)){};
+        f.model->prepareNode(f.args,[]{return true;});QVERIFY(f.execution.step(execution::WorkerKind::Pool));QVERIFY(f.execution.step(execution::WorkerKind::Node));
+        while(f.execution.step(execution::WorkerKind::Pool)){};
         while(f.publish()){};
         QVERIFY(prepared.empty());QVERIFY(shutdown.empty());f.model->beginShutdown();
         QVERIFY(f.settle());QCOMPARE(prepared.size(),1);QCOMPARE(shutdown.size(),1);QVERIFY(f.execution.quiescent());
     }
     void facadeRejectedChecksPermitExplicitRetry() {
         ManualOnboarding f;QVERIFY(f.settle());QVERIFY(f.model->canFinish());
-        f.execution.reject_utility = true;f.model->retrySetupChecks();QVERIFY(!f.model->canFinish());
+        f.execution.rejectNext(execution::WorkerKind::Pool);f.model->retrySetupChecks();QVERIFY(!f.model->canFinish());
         QVERIFY(!f.model->setupCommitError().isEmpty());QVERIFY(f.settle());QVERIFY(!f.model->canFinish());
         f.model->retrySetupChecks();QVERIFY(f.settle());QVERIFY(f.model->canFinish());
         f.model->beginShutdown();QVERIFY(f.settle());QVERIFY(f.execution.quiescent());
@@ -431,7 +432,7 @@ private Q_SLOTS:
         QFETCH(bool,ordinary_closed);ManualOnboarding f;QVERIFY(f.settle());QVERIFY(f.model->canFinish());
         f.model->configureSettingsCommit(f.args);f.model->commitSettings();QVERIFY(f.settle());int calls{0};
         QSignalSpy prepared{f.model.get(),&OnboardingOptionsModel::nodePrepared};
-        if (ordinary_closed) f.execution.reject_utility = true; else f.execution.reject_core = true;
+        if (ordinary_closed) f.execution.rejectNext(execution::WorkerKind::Pool); else f.execution.rejectNext(execution::WorkerKind::Node);
         f.model->prepareNode(f.args,[&]{++calls;return true;});QVERIFY(f.settle());
         QCOMPARE(calls,0);QCOMPARE(prepared.size(),1);QVERIFY(!prepared.front().at(0).toBool());
         QCOMPARE(f.model->preparationState(),OnboardingOptionsModel::PreparationFailed);QVERIFY(f.model->setupCommitted());
@@ -463,7 +464,8 @@ private Q_SLOTS:
         QSignalSpy shutdown{&model, &OnboardingOptionsModel::shutdownFinished};
         model.beginShutdown();
         for (int i = 0; i < 100; ++i) {
-            if (transport.step(execution::WorkerKind::Node) || transport.step(execution::WorkerKind::Control)) continue;
+            if (transport.step(execution::WorkerKind::Node) || transport.step(execution::WorkerKind::Pool) ||
+                transport.step(execution::WorkerKind::Priority)) continue;
             if (gui.empty()) break;
             auto turn = std::move(gui.front());
             gui.pop_front();
@@ -490,11 +492,11 @@ private Q_SLOTS:
         QCOMPARE(f.frames.back().phase,onboarding::Phase::PreparingNode);QVERIFY(f.frames.back().pending);
         f.startup.execution.drain();QCOMPARE(f.startup.transports,1);QCOMPARE(f.startup.preparations,0);
         f.startup.deliver(static_cast<S>(status));
-        while(f.startup.execution.step(execution::WorkerKind::Control)){}
+        while(f.startup.execution.step(execution::WorkerKind::Pool)){}
         QCOMPARE(f.finished_frames,0);QCOMPARE(f.startup.retire_effects,0);
         f.startup.execution.drain();
         QCOMPARE(f.frames.back().phase,onboarding::Phase::PreparingNode);QCOMPARE(f.finished_frames,0);
-        QVERIFY(f.step(execution::WorkerKind::Control));
+        QVERIFY(f.step(execution::WorkerKind::Pool));
         const auto expected=status==int(S::Primary)?D::Ready:status==int(S::Forwarded)?D::Forwarded:D::Uncertain;
         QVERIFY(f.frames.back().preparation_status);QCOMPARE(*f.frames.back().preparation_status,expected);
         QCOMPARE(f.frames.back().phase,status==int(S::Primary)?onboarding::Phase::Completed:status==int(S::Forwarded)?onboarding::Phase::Forwarded:onboarding::Phase::Rechecking);
@@ -507,12 +509,12 @@ private Q_SLOTS:
     }
     void asyncReceiverSurvivesOriginalOrdinaryCloseAndHeldGui() {
         AsyncConsumer f;f.ready();f.finish();f.startup.execution.drain();
-        f.execution.reject_utility = true;
+        f.execution.rejectNext(execution::WorkerKind::Pool);
         QVERIFY(!f.owner->prepareAsync(f.startup.port()));
         f.startup.deliver(desktoprequest::transport::StartStatus::Forwarded);
         f.startup.execution.drain();
         QCOMPARE(f.startup.retire_effects,1);QCOMPARE(f.finished_frames,0);QVERIFY(f.gui_frames.empty());
-        QVERIFY(f.execution.step(execution::WorkerKind::Control));
+        QVERIFY(f.execution.step(execution::WorkerKind::Pool));
         QCOMPARE(f.finished_frames,1);QCOMPARE(f.frames.back().phase,onboarding::Phase::Forwarded);
         QVERIFY(f.frames.back().profile_complete);QVERIFY(!f.frames.back().preparation_complete);QCOMPARE(f.writes,1);
         f.publish();QCOMPARE(f.gui_frames.back().phase,onboarding::Phase::Forwarded);
@@ -538,7 +540,7 @@ private Q_SLOTS:
     void asyncDuplicateFinishCannotReplaceTheOriginalPreparationPort() {
         AsyncConsumer f;f.ready();
         QVERIFY(f.owner->finishAndPrepareAsync(1,Request(),f.savePort(),f.startup.port()));
-        while(f.step(execution::WorkerKind::Control)){}
+        while(f.step(execution::WorkerKind::Pool)){}
         QCOMPARE(f.writes,0);QVERIFY(f.frames.back().pending);
         int replacement_starts{0},replacement_closes{0},replacement_writes{0};
         onboarding::AsyncPreparation replacement{
@@ -671,7 +673,7 @@ private Q_SLOTS:
         f.model->prepareNodeAsync(f.args,startup.port());f.execution.drain();startup.execution.drain();
         QCOMPARE(startup.starts,1);QVERIFY(startup.saved_complete);QCOMPARE(writes,1);QCOMPARE(startup.observed_directory,f.directory.path());
         startup.deliver(desktoprequest::transport::StartStatus::Forwarded);
-        while(startup.execution.step(execution::WorkerKind::Control)){}
+        while(startup.execution.step(execution::WorkerKind::Pool)){}
         QCOMPARE(startup.retire_effects,0);QCOMPARE(typed.size(),0);QCOMPARE(legacy.size(),0);
         startup.execution.drain();f.execution.drain();
         QCOMPARE(f.model->preparationState(),OnboardingOptionsModel::PreparationForwarded);

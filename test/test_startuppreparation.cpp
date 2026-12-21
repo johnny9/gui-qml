@@ -22,7 +22,7 @@ namespace {
 using namespace startup::preparation;
 using execution::WorkerKind;
 struct Trace {
-    WorkerKind queue_kind{WorkerKind::Control};
+    WorkerKind queue_kind{WorkerKind::Pool};
     QStringList calls;
     int captures_destroyed{0};
     bool lanes_correct{true}, cleanup_correct{true};
@@ -56,7 +56,7 @@ struct Fixture {
 
     Fixture()
     {
-        auto capture = std::make_shared<NativeCapture>(trace, WorkerKind::Control);
+        auto capture = std::make_shared<NativeCapture>(trace, WorkerKind::Pool);
         Callbacks ports;
         ports.read_profile = [this, capture] {
             (void)capture; // Native capture ownership is an independent retirement oracle.
@@ -66,7 +66,7 @@ struct Fixture {
             return profile;
         };
         ports.start_transport = [this](Profile original, CompleteTransport done) {
-            trace->call(QStringLiteral("start"), WorkerKind::Control); ++starts; observed_start = std::move(original);
+            trace->call(QStringLiteral("start"), WorkerKind::Pool); ++starts; observed_start = std::move(original);
             if (throw_start) throw std::runtime_error{"original start error"};
             if (reject_start) return execution::SubmitResult{execution::Rejection::Capacity};
             const bool accepted = endpoint_worker.node.post([this, done = std::move(done)] {
@@ -83,7 +83,7 @@ struct Fixture {
             return native_outcome;
         };
         ports.close_transport = [this](Done done) {
-            trace->call(QStringLiteral("retire"), WorkerKind::Control); ++retire_requests;
+            trace->call(QStringLiteral("retire"), WorkerKind::Pool); ++retire_requests;
             if (retire_before_registration) {
                 endpoint_closed = true;
                 return execution::SubmitResult{execution::Rejection::Closed};
@@ -97,7 +97,7 @@ struct Fixture {
             });
             return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
-        ports.transport_closed = [this] { trace->call(QStringLiteral("retired?"), WorkerKind::Control); return endpoint_closed; };
+        ports.transport_closed = [this] { trace->call(QStringLiteral("retired?"), WorkerKind::Pool); return endpoint_closed; };
         guard = std::make_unique<Service>(shared.executor(), std::move(ports));
     }
     ~Fixture() { dispose(); }
@@ -112,7 +112,7 @@ struct Fixture {
     void drain()
     {
         for (int turn = 0; turn < 512; ++turn) {
-            if (!step(WorkerKind::Control) && !step(WorkerKind::Node)) break;
+            if (!step(WorkerKind::Pool) && !step(WorkerKind::Node) && !step(WorkerKind::Priority)) break;
         }
     }
 
@@ -121,7 +121,7 @@ struct Fixture {
     execution::SubmitResult start(Context context = {})
     {
         return guard->start(std::move(context), [this](std::shared_ptr<const Result> result) {
-            trace->call(QStringLiteral("completed"), WorkerKind::Control); ++completions;
+            trace->call(QStringLiteral("completed"), WorkerKind::Pool); ++completions;
             if (throw_completion) throw std::runtime_error{"observer publication failed"};
             if (post_summary) {
                 const auto status = result->status;
@@ -136,7 +136,7 @@ struct Fixture {
         QVERIFY(!transport_callbacks.empty());
         auto callback = std::move(transport_callbacks.front()); transport_callbacks.pop_front();
         transport::StartResult start_result{status, std::move(error), {{71, 37, delivery_status}}, {QStringLiteral("original-producer:71")}};
-        QVERIFY(endpoint_worker.outcomes.post([callback = std::move(callback), start_result = std::move(start_result)]() mutable {
+        QVERIFY(endpoint_worker.core.post([callback = std::move(callback), start_result = std::move(start_result)]() mutable {
             callback(std::move(start_result));
         }));
     }
@@ -151,6 +151,7 @@ struct Fixture {
         }
         guard.reset(); received.reset(); duplicate_transport = {}; duplicate_retire = {};
         endpoint_worker.node.close();
+        endpoint_worker.core.close();
         endpoint_worker.outcomes.close();
         drain();
     }
@@ -171,7 +172,7 @@ private Q_SLOTS:
         Fixture fixture;
         QVERIFY(fixture.start(Saved()));
         QCOMPARE(fixture.reads, 0); QCOMPARE(fixture.starts, 0);
-        QVERIFY(fixture.step(WorkerKind::Control));
+        QVERIFY(fixture.step(WorkerKind::Pool));
         QCOMPARE(fixture.reads, 0);
         QVERIFY(fixture.step(WorkerKind::Node));
         QCOMPARE(fixture.reads, 1); QCOMPARE(fixture.starts, 0);
@@ -179,7 +180,7 @@ private Q_SLOTS:
         QCOMPARE(fixture.starts, 1); QCOMPARE(fixture.preparations, 0);
         QVERIFY(fixture.observed_start == fixture.profile);
         fixture.deliver(transport::StartStatus::Primary);
-        QVERIFY(fixture.step(WorkerKind::Control));
+        QVERIFY(fixture.step(WorkerKind::Pool));
         QCOMPARE(fixture.preparations, 0);
         fixture.drain();
         QVERIFY(fixture.received);
@@ -207,7 +208,7 @@ private Q_SLOTS:
         QFETCH(int, status); QFETCH(int, expected_status); QFETCH(int, request_disposition);
         Fixture fixture; QVERIFY(fixture.start(Saved())); fixture.drain();
         fixture.deliver(static_cast<transport::StartStatus>(status), QStringLiteral("original transport diagnostic"), static_cast<desktoprequest::Status>(request_disposition));
-        while (fixture.step(WorkerKind::Control)) {}
+        while (fixture.step(WorkerKind::Pool)) {}
         QCOMPARE(fixture.retire_requests, 1); QCOMPARE(fixture.retire_effects, 0);
         QCOMPARE(fixture.completions, 0); QVERIFY(!fixture.guard->result());
         fixture.drain();
@@ -274,10 +275,10 @@ private Q_SLOTS:
         fixture.throw_read = failure == 0; fixture.reject_start = failure == 1; fixture.throw_start = failure == 2;
         fixture.native_outcome = failure == 3 ? startup::PreparationOutcome::BaseInitializationFailed : startup::PreparationOutcome::Ready;
         fixture.throw_prepare = failure == 4;
-        if (failure == 5) fixture.shared.reject_core = true;
+        if (failure == 5) fixture.shared.rejectNext(WorkerKind::Node);
         QVERIFY(fixture.start(Saved())); fixture.drain();
         if (failure == 3 || failure == 4 || failure == 6) {
-            if (failure == 6) fixture.shared.reject_core = true;
+            if (failure == 6) fixture.shared.rejectNext(WorkerKind::Node);
             fixture.deliver(transport::StartStatus::Primary); fixture.drain();
         }
         QVERIFY(fixture.received);
@@ -297,7 +298,7 @@ private Q_SLOTS:
     void closeBeforeOrAfterNativeReadNeverStartsTransport()
     {
         QFETCH(int, read_stage); Fixture fixture; QVERIFY(fixture.start(Saved()));
-        if (read_stage > 0) QVERIFY(fixture.step(WorkerKind::Control));
+        if (read_stage > 0) QVERIFY(fixture.step(WorkerKind::Pool));
         if (read_stage == 2) QVERIFY(fixture.step(WorkerKind::Node));
         fixture.guard->close(); fixture.drain();
         QVERIFY(fixture.received); QCOMPARE(fixture.received->status, Status::Failed);
@@ -312,8 +313,8 @@ private Q_SLOTS:
     {
         Fixture fixture; QVERIFY(fixture.start()); fixture.drain();
         fixture.deliver(transport::StartStatus::Primary);
-        QVERIFY(fixture.step(WorkerKind::Control));
-        QVERIFY(fixture.step(WorkerKind::Control));
+        QVERIFY(fixture.step(WorkerKind::Pool));
+        QVERIFY(fixture.step(WorkerKind::Pool));
         fixture.guard->close();
         fixture.drain();
         QVERIFY(fixture.received); QCOMPARE(fixture.received->status, Status::Failed);
@@ -337,8 +338,8 @@ private Q_SLOTS:
     {
         Fixture fixture; QVERIFY(fixture.start()); fixture.drain();
         fixture.deliver(transport::StartStatus::Primary);
-        QVERIFY(fixture.step(WorkerKind::Control));
-        QVERIFY(fixture.step(WorkerKind::Control));
+        QVERIFY(fixture.step(WorkerKind::Pool));
+        QVERIFY(fixture.step(WorkerKind::Pool));
         QVERIFY(fixture.step(WorkerKind::Node));
         QCOMPARE(fixture.preparations, 1); QCOMPARE(fixture.completions, 0);
         fixture.guard->close();
@@ -363,8 +364,8 @@ private Q_SLOTS:
         fixture.throw_prepare = failure == 1; fixture.cancel_from_prepare = failure == 2;
         QVERIFY(fixture.start(Saved())); fixture.drain();
         fixture.deliver(transport::StartStatus::Primary);
-        QVERIFY(fixture.step(WorkerKind::Control));
-        QVERIFY(fixture.step(WorkerKind::Control)); QVERIFY(fixture.step(WorkerKind::Node));
+        QVERIFY(fixture.step(WorkerKind::Pool));
+        QVERIFY(fixture.step(WorkerKind::Pool)); QVERIFY(fixture.step(WorkerKind::Node));
         QCOMPARE(fixture.preparations, 1); QCOMPARE(fixture.completions, 0);
         fixture.guard->close(); fixture.drain();
         QVERIFY(fixture.received);
@@ -393,23 +394,23 @@ private Q_SLOTS:
         QFETCH(int, phase); QFETCH(bool, closing); Fixture fixture;
         QVERIFY(fixture.start(Saved()));
         if (phase == 1) {
-            QVERIFY(fixture.step(WorkerKind::Control));
+            QVERIFY(fixture.step(WorkerKind::Pool));
             fixture.cancel_before_read = !closing;
         }
         if (phase == 2) {
             fixture.drain();
             fixture.deliver(transport::StartStatus::Primary);
-            QVERIFY(fixture.step(WorkerKind::Control));
-            if (closing) QVERIFY(fixture.step(WorkerKind::Control));
+            QVERIFY(fixture.step(WorkerKind::Pool));
+            if (closing) QVERIFY(fixture.step(WorkerKind::Pool));
         }
         if (closing) {
             // Close fences the next accepted turn at its original stage.
-            QVERIFY(fixture.shared.hasWork(phase == 0 ? WorkerKind::Control : WorkerKind::Node));
+            QVERIFY(fixture.shared.hasWork(phase == 0 ? WorkerKind::Pool : WorkerKind::Node));
             fixture.guard->close();
         } else if (phase != 1) {
             // A refused Core dispatch reports a failure with no native effect.
             // WorkerQueue does not withdraw an accepted origin without close.
-            fixture.shared.reject_core = true;
+            fixture.shared.rejectNext(WorkerKind::Node);
         }
         fixture.drain();
         QVERIFY(fixture.received); QCOMPARE(fixture.received->status, Status::Failed);
@@ -437,7 +438,7 @@ private Q_SLOTS:
     {
         Fixture fixture; QVERIFY(fixture.start()); fixture.drain(); fixture.deliver(transport::StartStatus::Primary); fixture.drain();
         fixture.endpoint_worker.outcomes.close();
-        fixture.shared.reject_utility = true;
+        fixture.shared.rejectNext(WorkerKind::Pool);
         fixture.guard->close();
         QCOMPARE(fixture.guard->phase(), Phase::CloseBlocked);
         QCOMPARE(fixture.retire_requests, 0); QCOMPARE(fixture.guard->result()->status, Status::Ready);
@@ -572,7 +573,7 @@ private Q_SLOTS:
     }
     void ordinaryClosureRejectsANewOriginBeforeAnyRead()
     {
-        Fixture fixture; fixture.shared.reject_utility = true;
+        Fixture fixture; fixture.shared.rejectNext(WorkerKind::Pool);
         QVERIFY(!fixture.start(Saved())); fixture.drain();
         QCOMPARE(fixture.reads, 0); QCOMPARE(fixture.starts, 0); QCOMPARE(fixture.preparations, 0); QCOMPARE(fixture.completions, 0);
     }
@@ -686,7 +687,7 @@ private Q_SLOTS:
     {
         Fixture fixture;
         QVERIFY(fixture.start());
-        fixture.shared.reject_core = true;
+        fixture.shared.rejectNext(WorkerKind::Node);
         fixture.drain();
         QVERIFY(fixture.received); QCOMPARE(fixture.received->status, Status::Failed);
         QCOMPARE(fixture.reads, 0); QCOMPARE(fixture.starts, 0); QCOMPARE(fixture.preparations, 0);

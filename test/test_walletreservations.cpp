@@ -295,7 +295,7 @@ private Q_SLOTS:
         if(scenario==2)f.commands.reject_core = true;
         const auto accepted=f.store->submit(std::move(command));source.fill(QChar{'y'});QCOMPARE(f.wallet->unlocked,0);QCOMPARE(f.wallet->generated,0);captured.input.reset();
         if(scenario==2){f.commands.drain();QVERIFY(accepted.operation->result());QCOMPARE(accepted.operation->result()->error,Error::Rejected);QCOMPARE(f.wallet->unlocked,0);QCOMPARE(f.wallet->generated,0);}
-        else{QVERIFY(accepted);int turns{0};while(f.wallet->generated==0&&!f.commands.quiescent()&&turns++<128)QVERIFY(f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Control));
+        else{QVERIFY(accepted);int turns{0};while(f.wallet->generated==0&&!f.commands.quiescent()&&turns++<128)QVERIFY(f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Priority));
             QCOMPARE(f.wallet->unlocked,1);QCOMPARE(f.wallet->generated,1);QCOMPARE(f.wallet->relocked,1);QVERIFY(f.wallet->locked);QVERIFY(!accepted.operation->result());
             if(scenario==1){f.store->close();f.opening->stop(false, {});}
             f.commands.drain();QVERIFY(accepted.operation->result());QVERIFY(accepted.operation->result()->address);QCOMPARE(accepted.operation->result()->address->address,Address(1));}
@@ -306,16 +306,16 @@ private Q_SLOTS:
         Fixture f;
         const auto accepted = f.store->submit(Reserve()); QVERIFY(accepted);
         QCOMPARE(f.wallet->generated, 0); QCOMPARE(f.storage.reads, 0);
-        while (f.commands.step(WorkerKind::Control)) {}
+        while (f.commands.step(WorkerKind::Priority)) {}
         QVERIFY(f.commands.step(WorkerKind::Pool)); QCOMPARE(f.storage.reads, 1); QCOMPARE(f.wallet->generated, 0);
-        while (f.commands.step(WorkerKind::Control)) {}
+        while (f.commands.step(WorkerKind::Priority)) {}
         QVERIFY(f.commands.step(WorkerKind::Pool)); QCOMPARE(f.wallet->generated, 1); QCOMPARE(f.storage.writes, 0);
         QVERIFY(!accepted.operation->result());
-        while (f.commands.step(WorkerKind::Control)) {}
+        while (f.commands.step(WorkerKind::Priority)) {}
         while (f.storage.writes == 0) {
             QVERIFY(f.commands.step(WorkerKind::Pool));
             // An independent metadata read may run between Native effects.
-            if (f.storage.writes == 0) while (f.commands.step(WorkerKind::Control)) {}
+            if (f.storage.writes == 0) while (f.commands.step(WorkerKind::Priority)) {}
         }
         QCOMPARE(f.storage.writes, 1);
         QVERIFY(!accepted.operation->result());
@@ -434,16 +434,15 @@ private Q_SLOTS:
         tx.vout.emplace_back(100,GetScriptForDestination(Destination(50)));
         interfaces::WalletTx payment{};payment.tx=MakeTransactionRef(tx);payment.txout_is_mine.assign(600,true);f.wallet->transactions.insert(payment);
         const auto original=f.store->submit(Reserve());QVERIFY(original);
-        while(f.commands.step(WorkerKind::Control)){}
+        while(f.commands.step(WorkerKind::Priority)){}
         QVERIFY(f.commands.step(WorkerKind::Pool));QCOMPARE(f.wallet->reads,1);QCOMPARE(f.wallet->generated,0);
         if(boundary==2)f.opening->utilityQueue()->close();
-        QVERIFY(f.commands.step(WorkerKind::Control));
+        QVERIFY(f.commands.step(WorkerKind::Priority));
         std::shared_ptr<Operation> newer;
         if(boundary==0){
-            QVERIFY(!f.commands.step(WorkerKind::Pool));
+            QCOMPARE(f.wallet->generated,0);
             QVERIFY(f.opening->utilityQueue()->post([&]{independent_domain=true;}));
-            QVERIFY(f.commands.step(WorkerKind::Control));QVERIFY(!independent_domain);QCOMPARE(f.wallet->generated,0);
-            QVERIFY(f.commands.step(WorkerKind::Control));QVERIFY(independent_domain);QCOMPARE(f.wallet->generated,0);
+            QVERIFY(f.commands.step(WorkerKind::Priority));QVERIFY(independent_domain);QCOMPARE(f.wallet->generated,0);
         }else if(boundary==1)f.opening->close();
         else if(boundary==3){const auto accepted=f.store->submit(Reserve(true));QVERIFY(accepted);newer=accepted.operation;}
         f.commands.drain();QVERIFY(original.operation->result());
@@ -579,9 +578,9 @@ private Q_SLOTS:
         const auto question = f.settle(Reserve());
         auto command = f.Resume(question, "correct"); const auto secret = command.secret;
         const auto approval = f.store->submit(command); QVERIFY(approval);
-        while (f.commands.step(WorkerKind::Control)) {}
+        while (f.commands.step(WorkerKind::Priority)) {}
         QVERIFY(f.commands.step(WorkerKind::Pool)); // Capture completed, credentials not used.
-        while (f.commands.step(WorkerKind::Control)) {}
+        while (f.commands.step(WorkerKind::Priority)) {}
         const auto newer = f.store->submit(Reserve(true)); QVERIFY(newer);
         QVERIFY(f.commands.step(WorkerKind::Pool)); // Final Native admission guard sees the newer intent.
         f.commands.drain();

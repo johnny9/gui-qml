@@ -238,7 +238,7 @@ private Q_SLOTS:
         connect(model.get(),&NodeModel::chainStateReady,this,[&]{++chain_ready;});
         // Availability ingress is already admitted by the earlier connection;
         // reject the next fresh prompt intake, before any handoff is owned.
-        connect(model.get(),&NodeModel::networkBackendAvailabilityChanged,this,[&]{if(!armed){armed=true;env.rejectNext(execution::WorkerKind::Control);}});
+        connect(model.get(),&NodeModel::networkBackendAvailabilityChanged,this,[&]{if(!armed){armed=true;env.rejectNext(execution::WorkerKind::Priority);}});
         connect(model.get(),&NodeModel::statusErrorChanged,this,[&]{rejection=true;model.reset();});
         model->addStartupWarnings({QStringLiteral("Original startup warning")});
         model->initializeResult(true,{},false,false);
@@ -316,7 +316,7 @@ private Q_SLOTS:
         model->setPause(true);
         // Hold the queued Core effect and its original Utility outcome separately.
         for (int turn = 0; turn < 8 && !env.hasWork(execution::WorkerKind::Node); ++turn) {
-            QVERIFY(env.step(execution::WorkerKind::Control));
+            QVERIFY(env.step(execution::WorkerKind::Pool));
         }
         QVERIFY(env.step(execution::WorkerKind::Node));
         QCOMPARE(writes,std::vector<bool>{false});QVERIFY(model->networkActionPending());
@@ -400,8 +400,8 @@ private Q_SLOTS:
             model.handleRunawayException(diagnostic);
             QVERIFY(model.fatalException()); QVERIFY(model.startupDiagnosticsPending());
             QVERIFY(model.startupError().isEmpty());
-            QVERIFY(env.hasWork(execution::WorkerKind::Control));
-            while (env.step(execution::WorkerKind::Control)) {}
+            QVERIFY(env.hasWork(execution::WorkerKind::Priority));
+            while (env.step(execution::WorkerKind::Priority)) {}
             QCOMPARE(env.coreSubmissions(), core_submissions);
             QVERIFY(model.startupError().isEmpty()); // Native completion alone does not publish.
             env.publishAll();
@@ -424,7 +424,7 @@ private Q_SLOTS:
                 output.setActive(true);
                 const auto step_output = [&] {
                     QCoreApplication::processEvents();
-                    while (env.step(execution::WorkerKind::Control)) {}
+                    while (env.step(execution::WorkerKind::Priority)) {}
                     env.publishAll();
                     return output.rowCount() > 0;
                 };
@@ -614,9 +614,10 @@ void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
     ManualNodeServices env;
     NodeModel model{node, false, env.services()};
     auto work_core = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(WorkerKind::Node));
-    auto work_outcomes = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(WorkerKind::Control));
+    auto work_outcomes = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(WorkerKind::Priority));
+    auto pending_guard = std::make_shared<execution::OffGuiDeleter>(work_outcomes);
     const auto values = std::make_shared<execution::OffGuiDeleter>(
-        std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(WorkerKind::Control)));
+        std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(WorkerKind::Priority)));
     struct Value {
         int& disposed;
         explicit Value(int& count) : disposed(count) {}
@@ -630,7 +631,7 @@ void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
         model.beginShutdown();
         closed = true;
         work_core->close();
-        work_outcomes->close();
+        pending_guard->close({});
         pending_action.reset();
         value.reset();
         QVERIFY(DrainManualNodeTurns(env));
@@ -638,28 +639,17 @@ void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
     QVERIFY(DrainManualNodeTurns(env));
     QVERIFY(model.notificationsReady());
 
-    // The original feature owns its reserved delivery before shutdown starts.
-    QVERIFY(work_outcomes->reserveSlot());
-    struct PendingAction {
-        std::shared_ptr<execution::WorkerQueue> outcomes;
-        std::function<void()> deliver;
-        PendingAction(std::shared_ptr<execution::WorkerQueue> q, std::function<void()> fn)
-            : outcomes(std::move(q)), deliver(std::move(fn)) {}
-        PendingAction(const PendingAction&) = delete;
-        PendingAction& operator=(const PendingAction&) = delete;
-        ~PendingAction() { if (!outcomes->postReserved(std::move(deliver))) std::terminate(); }
-    };
-    pending_action = std::make_shared<PendingAction>(work_outcomes, [&] {
+    // The original feature owns its held delivery before shutdown starts.
+    pending_action = pending_guard->hold([&] {
         env.post()([&] { if (!closed) ++published; });
     });
     QVERIFY(pending_action);
     model.close();
     QVERIFY(!model.postNative(WorkerKind::Node)(execution::MakeTask([] {}, [] {}, {})));
-    QVERIFY(work_outcomes->reserveSlot());
     QVERIFY(work_core->post([&] {
         ++effects;
         int result = 7;
-        QVERIFY(work_outcomes->postReserved([&, result] {
+        QVERIFY(work_outcomes->post([&, result] {
             QCOMPARE(result, 7);
             ++outcomes;
             value = execution::DeleteOffGui<Value>(values->reserve(),
@@ -669,9 +659,8 @@ void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
     QVERIFY(work_outcomes->post([&] { effects += 10; ++outcomes; }));
     closed = true;
     work_core->close();
-    work_core->whenDrained([work_outcomes, post = env.post(), &work_drained] {
-        work_outcomes->close();
-        work_outcomes->whenDrained([post, &work_drained] { post([&work_drained] { work_drained = true; }); });
+    work_core->whenDrained([pending_guard, post = env.post(), &work_drained] {
+        pending_guard->close([post, &work_drained] { post([&work_drained] { work_drained = true; }); });
     });
     QVERIFY(!work_core->post([] {}));
     QCOMPARE(effects, 0);
@@ -832,9 +821,9 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
         return true;
     };
     const auto post = [&](auto turn) { env.post(std::move(turn)); };
-    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
     UiServices diagnostics{{post,
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Pool)),
         cleanup_queue}};
     std::function<void()> shutdown_poll;
     NodeModel::Services services;
@@ -850,7 +839,7 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
     NodeModel model{node, true, std::move(services)};
     const auto cleanup = qScopeGuard([&] {
         model.beginShutdown();
-        while (step(WorkerKind::Node) || step(WorkerKind::Priority) || step(WorkerKind::Control)) {}
+        while (step(WorkerKind::Node) || step(WorkerKind::Priority) || step(WorkerKind::Pool)) {}
         env.publishAll();
     });
     const auto post_core = model.postNative(WorkerKind::Node);
@@ -893,11 +882,11 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
     env.publishAll();
     QVERIFY(!model.isDrained());
     QCOMPARE(disconnected, 0);
-    QVERIFY(step(WorkerKind::Control));
-    while (step(WorkerKind::Control)) {}
+    QVERIFY(step(WorkerKind::Pool) || step(WorkerKind::Priority));
+    while (step(WorkerKind::Pool) || step(WorkerKind::Priority)) {}
     QVERIFY(!step(WorkerKind::Node));
     QCOMPARE(disconnected, 1);
-    QVERIFY(cleanup_lane == WorkerKind::Control);
+    QVERIFY(cleanup_lane == WorkerKind::Priority);
     QCOMPARE(drained.size(), 0);
     env.publishAll();
     QCOMPARE(drained.size(), 1);
@@ -1279,20 +1268,20 @@ void NodeModelTests::peerAdmissionDoesNotWaitForNetworkObservation()
         QCOMPARE(effects, 0);
     });
     model.initializeResult(true, {}, false, false);
-    QVERIFY(env.step(execution::WorkerKind::Control)); // Startup diagnostics are ready for GUI delivery.
+    QVERIFY(env.step(execution::WorkerKind::Priority)); // Startup diagnostics are ready for GUI delivery.
     env.publishAll();
     QVERIFY(captured);
     QVERIFY(original);
     QCOMPARE(effects, 0);
     QVERIFY(model.peerCommands()->pending());
-    while (env.step(execution::WorkerKind::Control)) {}
+    while (env.step(execution::WorkerKind::Priority) || env.step(execution::WorkerKind::Pool)) {}
     QCOMPARE(effects, 0);
     QCOMPARE(drained.count(), 0);
     for (int turn = 0; turn < 4 && effects == 0; ++turn) {
         QVERIFY(env.step(execution::WorkerKind::Node));
     }
     QCOMPARE(effects, 1);
-    while (env.step(execution::WorkerKind::Control)) {} // Shutdown can also queue cleanup here.
+    while (env.step(execution::WorkerKind::Priority) || env.step(execution::WorkerKind::Pool)) {} // Shutdown can also queue cleanup here.
     QCOMPARE(node.calls.disconnectById.load(), 1);
     QVERIFY(model.peerCommands()->pending()); // Its GUI receipt is still held.
     QCOMPARE(terminal.count(), 0);
@@ -3127,7 +3116,7 @@ void NodeModelTests::fatalExceptionExitsWithoutDraining()
     connect(&guard, &ShutdownCoordinator::finished, this, [] { std::_Exit(86); });
 
     QSemaphore entered, release;
-    auto stalled = worker.makeQueue(execution::WorkerKind::Control);
+    auto stalled = worker.makeQueue(execution::WorkerKind::Pool);
     if (!stalled.post([&] { entered.release(); release.acquire(); })) std::_Exit(87);
     if (!entered.tryAcquire(1, 5'000)) std::_Exit(87);
     const auto request_quit = [] {

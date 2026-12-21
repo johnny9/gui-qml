@@ -137,7 +137,7 @@ void DebugLogModelTests::manualReadAndProjectionUseSeparateDeliveryTurns()
     QVERIFY(model.busy()); QCOMPARE(model.rowCount(), 0);
     QVERIFY(env.step(execution::WorkerKind::Pool)); // Actual file read and reduction.
     QCOMPARE(model.rowCount(), 0); QVERIFY(!model.logAvailable());
-    while (env.step(execution::WorkerKind::Pool) || env.step(execution::WorkerKind::Control)) {}
+    while (env.step(execution::WorkerKind::Pool) || env.step(execution::WorkerKind::Priority)) {}
     QCOMPARE(model.rowCount(), 0);
     env.publishAll();
     QVERIFY(!model.busy()); QCOMPARE(model.rowCount(), 2); QVERIFY(model.logAvailable());
@@ -1386,7 +1386,7 @@ void DebugLogModelTests::staleActivationCannotPublishOrLoseRetainedRows()
     const auto settle = qScopeGuard([&] { model.stop(); QVERIFY(DrainManualNodeTurns(env)); });
     model.setActive(true); QVERIFY(env.step(execution::WorkerKind::Pool)); // Native owns an old snapshot; no GUI adoption.
     model.setActive(false);
-    while (env.step(execution::WorkerKind::Pool) || env.step(execution::WorkerKind::Control)) {}
+    while (env.step(execution::WorkerKind::Pool) || env.step(execution::WorkerKind::Priority)) {}
     env.publishAll();
     QVERIFY(!model.busy()); QCOMPARE(model.rowCount(), 0);
     QVERIFY(WriteBytes(path, Record("new activation"), QIODevice::WriteOnly | QIODevice::Append));
@@ -1399,7 +1399,7 @@ void DebugLogModelTests::staleActivationCannotPublishOrLoseRetainedRows()
     // superseded availability/error facts cannot publish into the new visit.
     model.refresh(); QVERIFY(env.step(execution::WorkerKind::Pool)); model.setActive(false); model.setActive(true);
     QVERIFY(WriteBytes(path, Record("latest activation"), QIODevice::WriteOnly | QIODevice::Append));
-    while (env.step(execution::WorkerKind::Pool) || env.step(execution::WorkerKind::Control)) {}
+    while (env.step(execution::WorkerKind::Pool) || env.step(execution::WorkerKind::Priority)) {}
     env.publishAll();
     QCOMPARE(model.rowCount(), 2); QVERIFY(model.busy());
     QTRY_VERIFY(([&] { env.drain(); env.publishAll(); return !model.busy(); })());
