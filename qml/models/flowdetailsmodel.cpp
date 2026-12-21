@@ -29,8 +29,8 @@ struct FlowDetailSnapshot {
     QVariantList inputs, outputs, recipients, document;
 };
 
-FlowDetailRowsModel::FlowDetailRowsModel(Kind kind, std::shared_ptr<const std::atomic_bool> closed, QObject* parent)
-    : QAbstractListModel(parent), m_kind(kind), m_closed(std::move(closed)) {}
+FlowDetailRowsModel::FlowDetailRowsModel(Kind kind, const bool* closed, QObject* parent)
+    : QAbstractListModel(parent), m_kind(kind), m_closed(closed) {}
 
 const QVariantList* FlowDetailRowsModel::values() const
 {
@@ -74,7 +74,7 @@ FlowDetailsModel::~FlowDetailsModel() { close(); }
 void FlowDetailsModel::publishSource(const QVariantMap& flow, const QVariantList& recipients, QObject* context,
                                      quint64 revision, std::shared_ptr<const void> anchor, int display_unit)
 {
-    if (*m_closed) return;
+    if (m_closed) return;
     if (context && m_context == context && m_revision == revision && m_error.isEmpty() &&
         m_snapshot && m_snapshot->display_unit == display_unit &&
         m_snapshot->flow == flow && m_snapshot->raw_recipients == recipients) {
@@ -84,7 +84,7 @@ void FlowDetailsModel::publishSource(const QVariantMap& flow, const QVariantList
     const QPointer<FlowDetailsModel> observer{this};
     const QPointer<QObject> context_ref{context};
     const auto owns = [observer, context_ref, generation, revision] {
-        return observer && !*observer->m_closed && observer->m_generation == generation &&
+        return observer && !observer->m_closed && observer->m_generation == generation &&
             observer->m_context == context_ref && observer->m_revision == revision;
     };
     QObject::disconnect(m_context_connection); m_context = context; m_revision = revision;
@@ -135,7 +135,7 @@ void FlowDetailsModel::publishSource(const QVariantMap& flow, const QVariantList
 
 bool FlowDetailsModel::requestEntryDetails(const QString& side, int row, QObject* expected_context)
 {
-    if (*m_closed || !m_snapshot || !m_context || m_context != expected_context || row < 0) return false;
+    if (m_closed || !m_snapshot || !m_context || m_context != expected_context || row < 0) return false;
     const auto entries = side == "inputs" ? m_snapshot->flow.value("inputs").toList()
         : side == "outputs" ? m_snapshot->flow.value("outputs").toList()
         : side == "recipients" ? m_snapshot->raw_recipients : QVariantList{};
@@ -155,11 +155,11 @@ bool FlowDetailsModel::requestEntryDetails(const QString& side, int row, QObject
     } catch (...) {
         m_document_error = tr("Entry details could not be prepared.");
         m_document.setSnapshot({});
-        if (guard && !*m_closed && generation == m_generation) Q_EMIT entryDetailsChanged();
+        if (guard && !m_closed && generation == m_generation) Q_EMIT entryDetailsChanged();
         return false;
     }
     m_document.setSnapshot(std::move(doc));
-    if (guard && !*m_closed && generation == m_generation) Q_EMIT entryDetailsChanged();
+    if (guard && !m_closed && generation == m_generation) Q_EMIT entryDetailsChanged();
     return true;
 }
 
@@ -175,18 +175,18 @@ void FlowDetailsModel::clearRows(bool quiet)
 
 void FlowDetailsModel::clearSource()
 {
-    if (*m_closed) return;
+    if (m_closed) return;
     const auto generation = ++m_generation;
     QObject::disconnect(m_context_connection); m_context = nullptr; m_revision = 0;
     m_snapshot.reset(); m_error.clear(); m_document_error.clear();
     const QPointer<FlowDetailsModel> guard{this}; clearRows(false);
-    if (!guard || *m_closed || generation != m_generation) return;
-    Q_EMIT snapshotChanged(); if (guard && !*m_closed && generation == m_generation) Q_EMIT entryDetailsChanged();
+    if (!guard || m_closed || generation != m_generation) return;
+    Q_EMIT snapshotChanged(); if (guard && !m_closed && generation == m_generation) Q_EMIT entryDetailsChanged();
 }
 
 void FlowDetailsModel::close()
 {
-    if (m_closed->exchange(true)) return;
+    if (std::exchange(m_closed, true)) return;
     ++m_generation;
     m_context = nullptr; m_snapshot.reset(); clearRows(true);
 }

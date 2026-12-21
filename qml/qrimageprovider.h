@@ -5,28 +5,22 @@
 #ifndef BITCOIN_QML_QRIMAGEPROVIDER_H
 #define BITCOIN_QML_QRIMAGEPROVIDER_H
 
-#include <qml/executor.h>
-
 #include <QImage>
-#include <QQuickAsyncImageProvider>
+#include <QQuickImageProvider>
 #include <QString>
 
 #include <functional>
-#include <memory>
 
-class QRImageProvider : public QQuickAsyncImageProvider
+class QRImageProvider : public QQuickImageProvider
 {
 public:
-    // Pure value rendering on the injected Utility queue. Qt owns each response
-    // until its finished signal, including cancelled responses.
     using Render = std::function<QImage(const QString&)>;
-    explicit QRImageProvider(std::shared_ptr<execution::WorkerQueue> queue, Render render = RenderImage, QObject* engine_lifetime = nullptr);
-    QQuickImageResponse* requestImageResponse(const QString& id, const QSize& requested_size) override;
+    explicit QRImageProvider(Render render = RenderImage);
+    QImage requestImage(const QString& id, QSize* size, const QSize& requested_size) override;
     static QImage RenderImage(const QString& id);
+
 private:
-    const std::shared_ptr<execution::WorkerQueue> m_queue;
     const Render m_render;
-    QObject* const m_engine_lifetime;
 };
 
 #endif // BITCOIN_QML_QRIMAGEPROVIDER_H

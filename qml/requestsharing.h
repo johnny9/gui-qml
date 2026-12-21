@@ -3,13 +3,18 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #ifndef BITCOIN_QML_REQUESTSHARING_H
 #define BITCOIN_QML_REQUESTSHARING_H
+
 #include <qml/execution.h>
 #include <qml/guithread.h>
 #include <qml/walletopeningstate.h>
+
 #include <QImage>
 #include <QObject>
 #include <QString>
+
 #include <atomic>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 
@@ -22,11 +27,13 @@ public:
     enum class Code { None, Missing, Changed, Used, Closed, Inactive, Rejected, Oversize, QrEncoding, Native, Unknown, Cancelled };
     Q_ENUM(Code)
 };
+
 namespace requestshare {
 enum class Kind { Uri, Qr };
 enum class Phase { Checking, Preparing, Authorizing, Delivering, Cancelling, Completed, Failed, OutcomeUnknown, Cancelled };
 using Error = SharingError::Code;
 enum class Delivery { Accepted, Failed, Unknown };
+
 struct Source {
     walletopening::Opening opening;
     int64_t request_id{0};
@@ -36,6 +43,7 @@ struct Source {
     // Bounded cached authorization only; never calls Core or performs I/O.
     std::function<bool()> current;
 };
+
 struct View {
     enum class Interest { Inactive, Active, Closed };
     std::atomic<Interest> interest{Interest::Inactive};
@@ -46,6 +54,7 @@ struct View {
     bool setActive(bool active);
     void close();
 };
+
 /** One source/UI prompt handle. Native start linearizes before its
  * effect. Revocation before that point prevents delivery; afterward the actual
  * effect owns its result and cannot be reported as undone. */
@@ -65,41 +74,22 @@ private:
     mutable std::mutex m_mutex;
     State m_state{State::Open};
 };
-struct Result {
-    Source source;
-    Kind kind{Kind::Uri};
-    Delivery outcome{Delivery::Failed};
-    Error error{Error::None};
-    bool accepted{false}, performed{false};
-};
-using Post = std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)>;
-struct Scope {
-    Post work;
-    Post file_io;
-    explicit operator bool() const { return bool(work) && bool(file_io); }
-};
+
 struct Services {
     guithread::Post post;
-    Post submit;
-    Post submit_file_io;
+    std::shared_ptr<execution::WorkerQueue> work_queue;
+    std::shared_ptr<execution::WorkerQueue> file_io_queue;
     std::function<execution::SubmitResult(int64_t, std::function<void(Source)>)> read;
     std::function<QImage(const QString&)> render;
     // Necessary native transfer, on GUI only. Its result describes this local
     // caller effect, not durable clipboard ownership by another OS process.
     std::function<Delivery(Kind, const QString&, const QImage&)> deliver;
     std::shared_ptr<const requestimageexport::Services> files;
-    std::shared_ptr<execution::WorkerQueue> utility;
     std::function<std::shared_ptr<void>()> hold;
-};
-Scope WorkScope(const Services& services, bool retain);
 
-template <typename Work, typename Done>
-execution::SubmitResult Submit(const Post& target, Work work, Done done,
-                               std::function<void(std::exception_ptr)> failed)
-{
-    if (!target) return {execution::Rejection::Closed};
-    return target(execution::MakeTask(std::move(work), std::move(done), std::move(failed)));
-}
+    std::shared_ptr<execution::WorkerQueue> ioQueue() const { return file_io_queue ? file_io_queue : work_queue; }
+};
+
 QString ErrorText(Error error);
 QImage RenderQr(const QString& payload);
 } // namespace requestshare

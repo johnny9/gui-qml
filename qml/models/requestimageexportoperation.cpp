@@ -7,8 +7,9 @@
 #include <QPointer>
 #include <QUuid>
 
+#include <utility>
+
 namespace {
-using requestshare::Scope;
 RequestImageExportError::Code FileError(backup::Error error)
 {
     switch (error) {
@@ -25,216 +26,161 @@ RequestImageExportError::Code FileError(backup::Error error)
     }
     return RequestImageExportError::Unknown;
 }
-}
-struct RequestImageExportOperation::Cell {
-    std::mutex mutex;
-    Phase phase{Checking};
-    RequestImageExportError::Code error{RequestImageExportError::None};
-    requestshare::Error source_error{requestshare::Error::None};
-    RequestImageExportResult result;
-    backup::Proposal target;
-    std::shared_ptr<requestshare::Request> share_request;
-    std::atomic_bool cancelled{false};
-    bool pending{true};
-    std::function<void()> notify;
-};
-struct RequestImageExportOperation::Work : std::enable_shared_from_this<Work> {
-    const int64_t id;
-    requestshare::Services services;
-    const std::shared_ptr<requestshare::View> view;
-    const uint64_t view_id;
-    const uint64_t input_revision;
-    const std::shared_ptr<Cell> cell;
-    backup::Snapshot policy;
-    QImage image;
-    std::optional<requestshare::Source> expected;
-    Work(int64_t request_id, requestshare::Services ports, std::shared_ptr<requestshare::View> interest, std::shared_ptr<Cell> result)
-        : id(request_id), services(std::move(ports)), view(std::move(interest)), view_id(view->view_id.load()),
-          input_revision(view->input_counter ? view->input_counter->load() : 0), cell(std::move(result)) {}
-    void notice() { cell->notify(); }
-    void finish(RequestImageExportError::Code error, requestshare::Error source_error = requestshare::Error::None,
-                bool written = false, bool unknown = false)
-    {
-        {
-            std::lock_guard lock{cell->mutex};
-            if (cell->result.present) return;
-            const bool started = cell->share_request && cell->share_request->accepted();
-            cell->pending = false;
-            cell->error = error; cell->source_error = source_error;
-            cell->result.present = true; cell->result.accepted = started;
-            cell->result.written = written; cell->result.outcomeKnown = !unknown;
-            cell->phase = unknown ? OutcomeUnknown : written ? Completed : error == RequestImageExportError::Cancelled ? Cancelled : Failed;
-        }
-        notice();
-    }
-    bool stopped()
-    {
-        { std::lock_guard lock{cell->mutex}; if (cell->result.present) return true; }
-        if (!cell->cancelled.load()) return false;
-        finish(RequestImageExportError::Cancelled); return true;
-    }
-    template<typename Effect, typename Done>
-    bool stepOn(Scope scope, const requestshare::Post& target, Effect effect, Done done, bool mutation = false)
-    {
-        if (!scope || !target) { finish(RequestImageExportError::Rejected); return false; }
-        const auto self = shared_from_this();
-        const auto submitted = requestshare::Submit(target, std::move(effect),
-            [self, scope, done = std::move(done)](auto result) mutable { done(std::move(result), std::move(scope)); },
-            [self, scope, mutation](std::exception_ptr failure) {
-                // A thrown native writer can have installed a file. Only an
-                // caller's known result may classify it as not written.
-                try { std::rethrow_exception(failure); }
-                catch (const execution::NotStarted&) { self->finish(RequestImageExportError::Rejected); return; }
-                catch (...) { }
-                self->finish(mutation ? RequestImageExportError::Unknown : RequestImageExportError::Rejected, requestshare::Error::None, false, mutation);
-            });
-        if (!submitted) { finish(RequestImageExportError::Rejected); return false; }
-        return true;
-    }
-    template<typename Effect, typename Done>
-    bool stepWork(Scope scope, Effect effect, Done done)
-    {
-        const auto target = scope.work;
-        return stepOn(std::move(scope), target, std::move(effect), std::move(done));
-    }
-    template<typename Effect, typename Done>
-    bool stepFileIo(Scope scope, Effect effect, Done done, bool mutation = false)
-    {
-        const auto target = scope.file_io;
-        return stepOn(std::move(scope), target, std::move(effect), std::move(done), mutation);
-    }
-    void begin(Scope scope)
-    {
-        if (stopped()) return;
-        if (view->interest.load() != requestshare::View::Interest::Active || view->view_id.load() != view_id) {
-            finish(RequestImageExportError::Source, requestshare::Error::Inactive); return;
-        }
-        if (expected && expected->error != requestshare::Error::None) {
-            finish(RequestImageExportError::Source, expected->error); return;
-        }
-        if (!view->active(view_id, input_revision)) { finish(RequestImageExportError::Source, requestshare::Error::Inactive); return; }
-        if (expected && (!expected->current || !expected->current())) {
-            finish(RequestImageExportError::Source, requestshare::Error::Changed); return;
-        }
-        const auto self = shared_from_this();
-        if (!services.read || !services.files || !services.files->inspect || !services.files->write || !services.render) { finish(RequestImageExportError::Rejected); return; }
-        const auto submitted = services.read(id, [self, scope](requestshare::Source source) mutable {
-            if (self->stopped()) return;
-            if (!source.opening || source.request_id != self->id || source.record_revision == 0) {
-                self->finish(RequestImageExportError::Source, requestshare::Error::Changed); return;
-            }
-            if (self->expected && (self->expected->opening != source.opening || self->expected->request_id != source.request_id ||
-                self->expected->record_revision != source.record_revision || self->expected->payload != source.payload)) {
-                self->finish(RequestImageExportError::Source, requestshare::Error::Changed); return;
-            }
-            if (source.error != requestshare::Error::None || source.payload.isEmpty() || !source.current) {
-                self->finish(RequestImageExportError::Source, source.error == requestshare::Error::None ? requestshare::Error::Missing : source.error); return;
-            }
-            if (source.payload.size() > 16'384) { self->finish(RequestImageExportError::Source, requestshare::Error::Oversize); return; }
-            const auto share_request = std::make_shared<requestshare::Request>(source, self->view, self->view_id, self->input_revision);
-            {
-                std::lock_guard lock{self->cell->mutex};
-                self->cell->share_request = share_request;
-                self->cell->phase = Preparing;
-                self->cell->result.requestId = QString::number(source.request_id);
-                    }
-            self->notice();
-            self->stepWork(std::move(scope),
-                [render = self->services.render, payload = std::move(source.payload)] { return render(payload); },
-                [self](QImage image, Scope work_scope) {
-                    if (self->stopped()) return;
-                    if (image.isNull() || image.width() <= 1 || image.width() != image.height() || image.width() > 736) {
-                        self->finish(RequestImageExportError::Source, requestshare::Error::QrEncoding); return;
-                    }
-                    self->image = std::move(image);
-                    work_scope = {};
-                    { std::lock_guard lock{self->cell->mutex}; self->cell->phase = Choosing; self->cell->pending = false; }
-                    self->notice();
-                });
-        });
-        if (!submitted) finish(RequestImageExportError::Rejected);
-    }
-    void inspect(QUrl destination, Scope scope)
-    {
-        if (stopped()) return;
-        policy = backup::Advance(policy, backup::Event::Start).snapshot;
-        const auto self = shared_from_this();
-        stepFileIo(std::move(scope),
-            [inspect = services.files->inspect, destination = std::move(destination)] { return inspect(destination); },
-            [self](backup::Proposal proposal, Scope work_scope) {
-                if (self->stopped()) return;
-                const auto decision = backup::Advance(self->policy, backup::Event::Inspected, proposal);
-                self->policy = decision.snapshot;
-                if (self->policy.phase == backup::Phase::Failed) { self->finish(FileError(self->policy.error)); return; }
-                {
-                    std::lock_guard lock{self->cell->mutex};
-                    self->cell->target = proposal;
-                    self->cell->result.finalPath = QString::fromUtf8(proposal.path.data(), static_cast<qsizetype>(proposal.path.size()));
-                }
-                if (self->policy.phase == backup::Phase::AwaitingConfirmation) {
-                    work_scope = {};
-                    { std::lock_guard lock{self->cell->mutex}; self->cell->phase = Confirming; self->cell->pending = false; }
-                    self->notice();
-                } else self->write(std::move(work_scope));
-            });
-    }
-    void write(Scope scope)
-    {
-        if (stopped()) return;
-        const auto decision = backup::Advance(policy, backup::Event::StartWrite);
-        if (!decision.accepted) { finish(RequestImageExportError::Rejected); return; }
-        policy = decision.snapshot;
-        std::shared_ptr<requestshare::Request> share_request;
-        { std::lock_guard lock{cell->mutex}; cell->phase = Writing; share_request = cell->share_request; }
-        notice();
-        const auto self = shared_from_this();
-        stepFileIo(std::move(scope),
-            [writer = services.files->write, target = policy.target, approved = policy.destination_approved, pixels = image, share_request] {
-                return writer(target, approved, pixels, share_request);
-            }, [self, share_request](backup::WriteResult result, Scope) {
-                self->policy = backup::Advance(self->policy, backup::Event::Written, {}, result).snapshot;
-                if (result.error == backup::Error::None) {
-                    if (!share_request || !share_request->accepted()) { self->finish(RequestImageExportError::Unknown, requestshare::Error::None, false, true); return; }
-                    self->finish(RequestImageExportError::None, requestshare::Error::None, true); return;
-                }
-                if (self->cell->cancelled.load() && (!share_request || !share_request->accepted())) { self->finish(RequestImageExportError::Cancelled); return; }
-                if (share_request && !share_request->accepted() && !share_request->current() && result.error == backup::Error::Changed) {
-                    self->finish(RequestImageExportError::Source, requestshare::Error::Changed); return;
-                }
-                self->finish(FileError(result.error), requestshare::Error::None, false, result.error == backup::Error::Unknown);
-            }, true);
-    }
-};
+} // namespace
 
-RequestImageExportOperation::RequestImageExportOperation(int64_t id, requestshare::Services services, std::shared_ptr<requestshare::View> view,
-    std::optional<requestshare::Source> expected, QObject* parent)
-    : FileSaveOperation(parent), m_id(QUuid::createUuid().toString(QUuid::WithoutBraces)), m_cell(std::make_shared<Cell>()),
-      m_work(std::make_shared<Work>(id, std::move(services), std::move(view), m_cell))
+RequestImageExportOperation::RequestImageExportOperation(int64_t id, requestshare::Services services,
+    std::shared_ptr<requestshare::View> view, std::optional<requestshare::Source> expected, QObject* parent)
+    : FileSaveOperation(parent),
+      m_id(QUuid::createUuid().toString(QUuid::WithoutBraces)),
+      m_request_id(id),
+      m_services(std::move(services)),
+      m_post(guithread::ReliablePost(m_services.post)),
+      m_view(std::move(view)),
+      m_view_id(m_view ? m_view->view_id.load() : 0),
+      m_input_revision(m_view && m_view->input_counter ? m_view->input_counter->load() : 0),
+      m_expected(std::move(expected))
 {
-    m_work->expected = std::move(expected);
-    m_cell->result.operationId = m_id;
+    m_result.operationId = m_id;
+    m_result.requestId = QString::number(m_request_id);
+    if (m_services.work_queue) {
+        m_work_task = std::make_unique<execution::AsyncTask>(m_services.work_queue, std::function<void()>{}, m_post);
+    }
+    if (auto io = m_services.ioQueue()) {
+        m_io_task = std::make_unique<execution::AsyncTask>(std::move(io), std::function<void()>{}, m_post);
+    }
+
+    auto hold = m_services.hold ? m_services.hold() : nullptr;
+    if (m_services.hold && !hold) { finish(RequestImageExportError::Rejected); return; }
+    if (!m_view || m_view->interest.load() != requestshare::View::Interest::Active || m_view->view_id.load() != m_view_id) {
+        finish(RequestImageExportError::Source, requestshare::Error::Inactive);
+        return;
+    }
+    if (m_expected && m_expected->error != requestshare::Error::None) {
+        finish(RequestImageExportError::Source, m_expected->error);
+        return;
+    }
+    if (!m_view->active(m_view_id, m_input_revision)) {
+        finish(RequestImageExportError::Source, requestshare::Error::Inactive);
+        return;
+    }
+    if (m_expected && (!m_expected->current || !m_expected->current())) {
+        finish(RequestImageExportError::Source, requestshare::Error::Changed);
+        return;
+    }
+    if (!m_services.read || !m_services.files || !m_services.files->inspect || !m_services.files->write ||
+        !m_services.render || !m_work_task || !m_io_task) {
+        finish(RequestImageExportError::Rejected);
+        return;
+    }
+
+    m_reading = true;
     const QPointer<RequestImageExportOperation> observer{this};
-    const auto post = guithread::ReliablePost(m_work->services.post);
-    m_cell->notify = [observer, post] { post([observer] { if (observer) Q_EMIT observer->changed(); }); };
-    auto scope = requestshare::WorkScope(m_work->services, /*retain=*/true);
-    const auto work = m_work;
-    if (scope) work->stepWork(scope, [] { return true; }, [work](bool, Scope work_scope) { work->begin(std::move(work_scope)); });
-    else work->finish(RequestImageExportError::Rejected);
+    const auto post = m_post;
+    const auto submitted = m_services.read(m_request_id, [observer, post, hold](requestshare::Source source) mutable {
+        hold.reset();
+        post([observer, source = std::move(source)]() mutable {
+            if (observer) observer->onRead(std::move(source));
+        });
+    });
+    if (!submitted) {
+        m_reading = false;
+        finish(RequestImageExportError::Rejected);
+    }
 }
-RequestImageExportOperation::~RequestImageExportOperation() { cancel(); }
-RequestImageExportOperation::Phase RequestImageExportOperation::phase() const { std::lock_guard lock{m_cell->mutex}; return m_cell->phase; }
-bool RequestImageExportOperation::replacing() const { std::lock_guard lock{m_cell->mutex}; return m_cell->target.exists; }
-QString RequestImageExportOperation::finalPath() const { std::lock_guard lock{m_cell->mutex}; return m_cell->result.finalPath; }
-RequestImageExportError::Code RequestImageExportOperation::errorCode() const { std::lock_guard lock{m_cell->mutex}; return m_cell->error; }
-RequestImageExportResult RequestImageExportOperation::result() const { std::lock_guard lock{m_cell->mutex}; return m_cell->result; }
+
+RequestImageExportOperation::~RequestImageExportOperation()
+{
+    m_cancelled = true;
+    if (m_share_request) m_share_request->revoke();
+    if (m_work_task) m_work_task->close();
+    if (m_io_task) m_io_task->close();
+}
+
+bool RequestImageExportOperation::workerActive() const
+{
+    return m_reading || (m_work_task && m_work_task->busy()) || (m_io_task && m_io_task->busy());
+}
+
+void RequestImageExportOperation::finish(RequestImageExportError::Code error, requestshare::Error source_error,
+                                         bool written, bool unknown)
+{
+    if (m_result.present) return;
+    const bool started = m_share_request && m_share_request->accepted();
+    m_error = error;
+    m_source_error = source_error;
+    m_result.present = true;
+    m_result.accepted = started;
+    m_result.written = written;
+    m_result.outcomeKnown = !unknown;
+    m_phase = unknown ? OutcomeUnknown
+        : written ? Completed
+        : error == RequestImageExportError::Cancelled ? Cancelled : Failed;
+    Q_EMIT changed();
+}
+
+void RequestImageExportOperation::onRead(requestshare::Source source)
+{
+    m_reading = false;
+    if (m_result.present) return;
+    if (m_cancelled) { finish(RequestImageExportError::Cancelled); return; }
+    if (!source.opening || source.request_id != m_request_id || source.record_revision == 0) {
+        finish(RequestImageExportError::Source, requestshare::Error::Changed);
+        return;
+    }
+    if (m_expected && (m_expected->opening != source.opening || m_expected->request_id != source.request_id ||
+        m_expected->record_revision != source.record_revision || m_expected->payload != source.payload)) {
+        finish(RequestImageExportError::Source, requestshare::Error::Changed);
+        return;
+    }
+    if (source.error != requestshare::Error::None || source.payload.isEmpty() || !source.current) {
+        finish(RequestImageExportError::Source,
+            source.error == requestshare::Error::None ? requestshare::Error::Missing : source.error);
+        return;
+    }
+    if (source.payload.size() > 16'384) {
+        finish(RequestImageExportError::Source, requestshare::Error::Oversize);
+        return;
+    }
+    auto hold = m_services.hold ? m_services.hold() : nullptr;
+    if (m_services.hold && !hold) { finish(RequestImageExportError::Rejected); return; }
+
+    m_share_request = std::make_shared<requestshare::Request>(source, m_view, m_view_id, m_input_revision);
+    m_result.requestId = QString::number(source.request_id);
+    m_phase = Preparing;
+    const QPointer<RequestImageExportOperation> observer{this};
+    Q_EMIT changed();
+    if (!observer || m_result.present) return;
+    if (m_cancelled) { finish(RequestImageExportError::Cancelled); return; }
+
+    const auto payload = std::move(source.payload);
+    const auto render = m_services.render;
+    const bool started = m_work_task->tryRun(
+        [render, payload, hold] { return render(payload); },
+        [this](QImage image) { onRendered(std::move(image)); },
+        [this](std::exception_ptr) {
+            if (!m_result.present) finish(RequestImageExportError::Rejected);
+        });
+    if (!started && observer && !m_result.present) finish(RequestImageExportError::Rejected);
+}
+
+void RequestImageExportOperation::onRendered(QImage image)
+{
+    if (m_result.present) return;
+    if (m_cancelled) { finish(RequestImageExportError::Cancelled); return; }
+    if (image.isNull() || image.width() <= 1 || image.width() != image.height() || image.width() > 736) {
+        finish(RequestImageExportError::Source, requestshare::Error::QrEncoding);
+        return;
+    }
+    m_image = std::move(image);
+    m_phase = Choosing;
+    Q_EMIT changed();
+}
+
 QString RequestImageExportOperation::error() const
 {
-    RequestImageExportError::Code error;
-    requestshare::Error source;
-    { std::lock_guard lock{m_cell->mutex}; error = m_cell->error; source = m_cell->source_error; }
-    switch (error) {
+    switch (m_error) {
     case RequestImageExportError::None: return {};
-    case RequestImageExportError::Source: return requestshare::ErrorText(source);
+    case RequestImageExportError::Source: return requestshare::ErrorText(m_source_error);
     case RequestImageExportError::Rejected: return tr("The image could not be saved. Try again.");
     case RequestImageExportError::InvalidPath: return tr("Choose a valid local PNG destination.");
     case RequestImageExportError::Inspection: return tr("The image destination could not be inspected.");
@@ -249,53 +195,142 @@ QString RequestImageExportOperation::error() const
     }
     return {};
 }
+
 bool RequestImageExportOperation::choose(const QUrl& destination)
 {
-    if (destination.toString().size() > 32'768) { Q_EMIT commandRejected(QStringLiteral("choose")); return false; }
-    {
-        std::lock_guard lock{m_cell->mutex};
-        if (m_cell->phase != Choosing || m_cell->pending) return false;
-        m_cell->pending = true; m_cell->phase = Inspecting;
+    if (destination.toString().size() > 32'768) {
+        Q_EMIT commandRejected(QStringLiteral("choose"));
+        return false;
     }
-    auto scope = requestshare::WorkScope(m_work->services, /*retain=*/true);
-    const auto work = m_work;
-    const bool started = work->stepWork(scope, [destination] { return destination; },
-        [work](QUrl target, Scope work_scope) { work->inspect(std::move(target), std::move(work_scope)); });
-    Q_EMIT changed(); return started;
-}
-bool RequestImageExportOperation::confirm()
-{
-    {
-        std::lock_guard lock{m_cell->mutex};
-        if (m_cell->phase != Confirming || m_cell->pending) return false;
-        m_cell->pending = true; m_cell->phase = Writing;
+    if (m_phase != Choosing || workerActive()) return false;
+    auto hold = m_services.hold ? m_services.hold() : nullptr;
+    if (!m_io_task || (m_services.hold && !hold)) {
+        finish(RequestImageExportError::Rejected);
+        return false;
     }
-    auto scope = requestshare::WorkScope(m_work->services, /*retain=*/true);
-    const auto work = m_work;
-    const bool started = work->stepWork(scope, [] { return true; },
-        [work](bool, Scope work_scope) {
-            const auto decision = backup::Advance(work->policy, backup::Event::Approve);
-            if (!decision.accepted) { work->finish(RequestImageExportError::Rejected); return; }
-            work->policy = decision.snapshot; work->write(std::move(work_scope));
+    m_policy = backup::Advance(m_policy, backup::Event::Start).snapshot;
+    m_phase = Inspecting;
+    const auto inspect = m_services.files->inspect;
+    const bool started = m_io_task->tryRun(
+        [inspect, destination, hold] { return inspect(destination); },
+        [this](backup::Proposal proposal) { onInspected(std::move(proposal)); },
+        [this](std::exception_ptr) {
+            if (!m_result.present) finish(RequestImageExportError::Rejected);
         });
-    Q_EMIT changed(); return started;
-}
-bool RequestImageExportOperation::cancel()
-{
-    bool waiting{false};
-    {
-        std::lock_guard lock{m_cell->mutex};
-        if (m_cell->result.present || m_cell->cancelled.exchange(true)) return false;
-        if (m_cell->share_request) m_cell->share_request->revoke();
-        waiting = m_cell->pending;
-        m_cell->phase = Cancelling;
+    if (!started) {
+        finish(RequestImageExportError::Rejected);
+        return false;
     }
-    if (!waiting) m_work->finish(RequestImageExportError::Cancelled);
-    else Q_EMIT changed();
+    Q_EMIT changed();
     return true;
 }
+
+void RequestImageExportOperation::onInspected(backup::Proposal proposal)
+{
+    if (m_result.present) return;
+    if (m_cancelled) { finish(RequestImageExportError::Cancelled); return; }
+    const auto decision = backup::Advance(m_policy, backup::Event::Inspected, proposal);
+    m_policy = decision.snapshot;
+    if (m_policy.phase == backup::Phase::Failed) {
+        finish(FileError(m_policy.error));
+        return;
+    }
+    m_target = std::move(proposal);
+    m_result.finalPath = QString::fromUtf8(m_target.path.data(), static_cast<qsizetype>(m_target.path.size()));
+    if (m_policy.phase == backup::Phase::AwaitingConfirmation) {
+        m_phase = Confirming;
+        Q_EMIT changed();
+    } else {
+        startWrite();
+    }
+}
+
+bool RequestImageExportOperation::confirm()
+{
+    if (m_phase != Confirming || workerActive()) return false;
+    const auto decision = backup::Advance(m_policy, backup::Event::Approve);
+    if (!decision.accepted) {
+        finish(RequestImageExportError::Rejected);
+        return false;
+    }
+    m_policy = decision.snapshot;
+    return startWrite();
+}
+
+bool RequestImageExportOperation::startWrite()
+{
+    if (m_result.present) return false;
+    if (m_cancelled) { finish(RequestImageExportError::Cancelled); return false; }
+    const auto decision = backup::Advance(m_policy, backup::Event::StartWrite);
+    if (!decision.accepted) { finish(RequestImageExportError::Rejected); return false; }
+    auto hold = m_services.hold ? m_services.hold() : nullptr;
+    if (!m_io_task || (m_services.hold && !hold)) { finish(RequestImageExportError::Rejected); return false; }
+    m_policy = decision.snapshot;
+    m_phase = Writing;
+    const auto writer = m_services.files->write;
+    const auto target = m_policy.target;
+    const bool approved = m_policy.destination_approved;
+    const auto pixels = m_image;
+    const auto share_request = m_share_request;
+    const bool started = m_io_task->tryRun(
+        [writer, target, approved, pixels, share_request, hold] {
+            return writer(target, approved, pixels, share_request);
+        },
+        [this, share_request](backup::WriteResult result) { onWritten(std::move(result), share_request); },
+        [this](std::exception_ptr failure) {
+            if (m_result.present) return;
+            try { std::rethrow_exception(failure); }
+            catch (const execution::NotStarted&) { finish(RequestImageExportError::Rejected); return; }
+            catch (...) {}
+            // A thrown native writer can have installed a file.
+            finish(RequestImageExportError::Unknown, requestshare::Error::None, false, true);
+        });
+    if (!started) {
+        finish(RequestImageExportError::Rejected);
+        return false;
+    }
+    Q_EMIT changed();
+    return true;
+}
+
+void RequestImageExportOperation::onWritten(backup::WriteResult result, const std::shared_ptr<requestshare::Request>& share_request)
+{
+    if (m_result.present) return;
+    m_policy = backup::Advance(m_policy, backup::Event::Written, {}, result).snapshot;
+    if (result.error == backup::Error::None) {
+        if (!share_request || !share_request->accepted()) {
+            finish(RequestImageExportError::Unknown, requestshare::Error::None, false, true);
+            return;
+        }
+        finish(RequestImageExportError::None, requestshare::Error::None, true);
+        return;
+    }
+    if (m_cancelled && (!share_request || !share_request->accepted())) {
+        finish(RequestImageExportError::Cancelled);
+        return;
+    }
+    if (share_request && !share_request->accepted() && !share_request->current() && result.error == backup::Error::Changed) {
+        finish(RequestImageExportError::Source, requestshare::Error::Changed);
+        return;
+    }
+    finish(FileError(result.error), requestshare::Error::None, false, result.error == backup::Error::Unknown);
+}
+
+bool RequestImageExportOperation::cancel()
+{
+    if (m_result.present || std::exchange(m_cancelled, true)) return false;
+    if (m_share_request) m_share_request->revoke();
+    if (workerActive()) {
+        m_phase = Cancelling;
+        Q_EMIT changed();
+    } else {
+        finish(RequestImageExportError::Cancelled);
+    }
+    return true;
+}
+
 void RequestImageExportOperation::chooserFailed()
 {
-    if (phase() != Choosing) return;
-    m_work->finish(RequestImageExportError::Chooser);
+    if (m_phase != Choosing) return;
+    finish(RequestImageExportError::Chooser);
 }

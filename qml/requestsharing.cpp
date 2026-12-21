@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/requestsharing.h>
-#include <qml/executor.h>
+
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 #ifdef USE_QRCODE
 #include <qrencode.h>
@@ -14,62 +14,41 @@
 #include <algorithm>
 #include <limits>
 
-requestshare::Scope requestshare::WorkScope(const Services& services, bool retain)
-{
-    const auto hold_guard = retain && services.hold ? services.hold() : nullptr;
-    if (retain && !hold_guard) return {};
-    if (services.utility) {
-        Post post = [queue = services.utility, hold_guard](std::shared_ptr<execution::Task> task) {
-            const bool accepted = queue->post([task = std::move(task), hold_guard] {
-                task->execute();
-                task->deliver();
-            });
-            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
-        };
-        return {post, post};
-    }
-    if (!services.submit) return {};
-    Post work = [submit = services.submit, hold_guard](std::shared_ptr<execution::Task> task) {
-        return submit(std::move(task));
-    };
-    Post file_io = services.submit_file_io
-        ? Post{[submit = services.submit_file_io, hold_guard](std::shared_ptr<execution::Task> task) {
-              return submit(std::move(task));
-          }}
-        : work;
-    return {std::move(work), std::move(file_io)};
-}
-
 bool requestshare::View::active(uint64_t expected, std::optional<uint64_t> input_revision) const
 {
     const uint64_t counter = input_counter ? input_counter->load() : 0;
     return interest.load() == Interest::Active && view_id.load() == expected && (!input || input->load()) &&
         (!input_counter || (counter != std::numeric_limits<uint64_t>::max() && (!input_revision || counter == *input_revision)));
 }
+
 bool requestshare::View::setActive(bool enabled)
 {
     if (interest.load() == Interest::Closed) return false;
     const auto next = enabled ? Interest::Active : Interest::Inactive;
     if (interest.load() == next) return true;
-    const auto previous = view_id.load();
-    if (previous == std::numeric_limits<uint64_t>::max()) { close(); return false; }
-    view_id.store(previous + 1);
+    view_id.fetch_add(1);
     interest.store(next);
     return true;
 }
+
 void requestshare::View::close()
 {
     interest.store(Interest::Closed);
 }
+
 requestshare::Request::Request(Source value, std::shared_ptr<View> view, uint64_t view_id, uint64_t input_revision)
     : source(std::move(value)), m_view(std::move(view)), m_tag(view_id), m_input_revision(input_revision) {}
+
 bool requestshare::Request::acceptWork()
 {
     std::lock_guard lock{m_mutex};
     if (m_state != State::Open) return false;
     bool valid{false};
-    try { valid = m_view && m_view->active(m_tag, m_input_revision) && source.opening && source.request_id > 0 && source.record_revision > 0 &&
-        !source.payload.isEmpty() && source.error == Error::None && source.current && source.current(); } catch (...) { }
+    try {
+        valid = m_view && m_view->active(m_tag, m_input_revision) && source.opening && source.request_id > 0 &&
+            source.record_revision > 0 && !source.payload.isEmpty() && source.error == Error::None &&
+            source.current && source.current();
+    } catch (...) {}
     if (!valid) {
         m_state = State::Revoked;
         return false;
@@ -77,23 +56,31 @@ bool requestshare::Request::acceptWork()
     m_state = State::Accepted;
     return true;
 }
+
 bool requestshare::Request::current() const
 {
     std::lock_guard lock{m_mutex};
-    try { return m_state == State::Open && m_view && m_view->active(m_tag, m_input_revision) && source.opening && source.request_id > 0 &&
-        source.record_revision > 0 && !source.payload.isEmpty() && source.error == Error::None && source.current && source.current(); }
-    catch (...) { return false; }
+    try {
+        return m_state == State::Open && m_view && m_view->active(m_tag, m_input_revision) && source.opening &&
+            source.request_id > 0 && source.record_revision > 0 && !source.payload.isEmpty() &&
+            source.error == Error::None && source.current && source.current();
+    } catch (...) {
+        return false;
+    }
 }
+
 void requestshare::Request::revoke()
 {
     std::lock_guard lock{m_mutex};
     if (m_state == State::Open) m_state = State::Revoked;
 }
+
 bool requestshare::Request::accepted() const
 {
     std::lock_guard lock{m_mutex};
     return m_state == State::Accepted;
 }
+
 QString requestshare::ErrorText(Error error)
 {
     switch (error) {
@@ -112,6 +99,7 @@ QString requestshare::ErrorText(Error error)
     }
     return {};
 }
+
 QImage requestshare::RenderQr(const QString& payload)
 {
     if (payload.isEmpty() || payload.size() > 16'384 || payload.contains(QChar{0})) return {};

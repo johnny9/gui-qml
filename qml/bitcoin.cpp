@@ -1481,16 +1481,9 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             QObject::disconnect(&node_model, nullptr, &block_clock_model, nullptr);
         });
 
-        auto qr_queue = std::make_shared<execution::WorkerQueue>(
-            executor.makeQueue(execution::WorkerKind::Pool));
-        shutdown_coordinator.addStopHook([qr_queue] { qr_queue->close(); });
-        shutdown_coordinator.addAfterInterruptTask([qr_queue](std::function<void()> done) {
-            qr_queue->whenDrained(std::move(done));
-        });
-
         QScopedPointer<const NetworkStyle> network_style{NetworkStyle::instantiate(runtime.network)};
         assert(!network_style.isNull());
-        auto engine = CreateMainEngine(network_style.data(), std::move(qr_queue));
+        auto engine = CreateMainEngine(network_style.data());
         qmlEngineCreated(*engine);
 
         pre_init_onboarding_context.finishPreferences();

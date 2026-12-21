@@ -6,7 +6,6 @@
 #include <QAbstractListModel>
 #include <QPointer>
 #include <QVariantMap>
-#include <atomic>
 #include <memory>
 
 struct FlowDetailSnapshot;
@@ -14,7 +13,7 @@ class FlowDetailRowsModel final : public QAbstractListModel
 {
 public:
     enum class Kind { Inputs, Outputs, Recipients, Document };
-    FlowDetailRowsModel(Kind kind, std::shared_ptr<const std::atomic_bool> closed, QObject* parent);
+    FlowDetailRowsModel(Kind kind, const bool* closed, QObject* parent);
     int rowCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override { return {{Qt::UserRole, "entry"}}; }
@@ -24,7 +23,7 @@ private:
     quint64 m_sequence{0};
     bool m_resetting{false};
     const Kind m_kind;
-    const std::shared_ptr<const std::atomic_bool> m_closed;
+    const bool* const m_closed;
     std::shared_ptr<const FlowDetailSnapshot> m_snapshot;
 };
 
@@ -65,12 +64,12 @@ Q_SIGNALS:
     void entryDetailsChanged();
 private:
     void clearRows(bool quiet);
-    const std::shared_ptr<std::atomic_bool> m_closed{std::make_shared<std::atomic_bool>(false)};
+    bool m_closed{false};
     std::shared_ptr<const FlowDetailSnapshot> m_snapshot;
-    FlowDetailRowsModel m_inputs{FlowDetailRowsModel::Kind::Inputs, m_closed, this};
-    FlowDetailRowsModel m_outputs{FlowDetailRowsModel::Kind::Outputs, m_closed, this};
-    FlowDetailRowsModel m_recipients{FlowDetailRowsModel::Kind::Recipients, m_closed, this};
-    FlowDetailRowsModel m_document{FlowDetailRowsModel::Kind::Document, m_closed, this};
+    FlowDetailRowsModel m_inputs{FlowDetailRowsModel::Kind::Inputs, &m_closed, this};
+    FlowDetailRowsModel m_outputs{FlowDetailRowsModel::Kind::Outputs, &m_closed, this};
+    FlowDetailRowsModel m_recipients{FlowDetailRowsModel::Kind::Recipients, &m_closed, this};
+    FlowDetailRowsModel m_document{FlowDetailRowsModel::Kind::Document, &m_closed, this};
     QPointer<QObject> m_context;
     QMetaObject::Connection m_context_connection;
     quint64 m_revision{0}, m_generation{0};

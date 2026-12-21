@@ -4,17 +4,19 @@
 #ifndef BITCOIN_QML_MODELS_REQUESTSHARINGMODEL_H
 #define BITCOIN_QML_MODELS_REQUESTSHARINGMODEL_H
 
-#include <qml/requestsharing.h>
+#include <qml/asynctask.h>
 #include <qml/models/requestimageexportoperation.h>
-#include <QJSValue>
+#include <qml/requestsharing.h>
 
 #include <QImage>
+#include <QJSValue>
 #include <QObject>
 #include <QPointer>
 #include <QUrl>
 
 #include <atomic>
-#include <mutex>
+#include <memory>
+#include <optional>
 
 class QQmlEngine;
 
@@ -31,8 +33,8 @@ public:
 };
 Q_DECLARE_METATYPE(ShareResult)
 
-/** Each returned snapshot has its own outcome. Native workers own all
- * preparation; a queued GUI callback retains no Wallet or executor reference. */
+/** One clipboard share operation. All operation state lives on the GUI thread;
+ * off-GUI source reads and QR rendering deliver back through AsyncTask / post. */
 class ShareOperation final : public QObject
 {
     Q_OBJECT
@@ -46,25 +48,40 @@ public:
     enum Phase { Checking, Preparing, Authorizing, Delivering, Cancelling, Completed, Failed, OutcomeUnknown, Cancelled };
     Q_ENUM(Phase)
     ShareOperation(requestshare::Kind kind, int64_t request_id, requestshare::Services services,
-                        std::shared_ptr<requestshare::View> view, std::optional<requestshare::Source> expected = {},
-                        QImage cached_image = {}, QObject* parent = nullptr);
+                   std::shared_ptr<requestshare::View> view, std::optional<requestshare::Source> expected = {},
+                   QImage cached_image = {}, QObject* parent = nullptr);
     ~ShareOperation() override;
     QString operationId() const { return m_id; }
-    Phase phase() const;
-    bool busy() const;
-    bool outcomeKnown() const;
-    SharingError::Code error() const;
-    QString errorText() const;
-    ShareResult result() const;
+    Phase phase() const { return m_phase; }
+    bool busy() const { return m_phase < Completed; }
+    bool outcomeKnown() const { return m_result.outcomeKnown; }
+    SharingError::Code error() const { return m_error; }
+    QString errorText() const { return requestshare::ErrorText(m_error); }
+    ShareResult result() const { return m_result; }
     Q_INVOKABLE void cancel();
 Q_SIGNALS:
     void changed();
 private:
-    struct Cell;
-    struct Work;
-    void publish();
+    void onRead(requestshare::Source source);
+    void authorizeAndDeliver(requestshare::Source source, QImage image);
+    void finish(requestshare::Delivery outcome, requestshare::Error failure, bool performed = false);
+
     const QString m_id;
-    const std::shared_ptr<Cell> m_cell;
+    const requestshare::Kind m_kind;
+    const int64_t m_request_id;
+    requestshare::Services m_services;
+    guithread::Post m_post;
+    const std::shared_ptr<requestshare::View> m_view;
+    const uint64_t m_view_id;
+    const uint64_t m_input_revision;
+    std::optional<requestshare::Source> m_expected;
+    QImage m_cached_image;
+    std::unique_ptr<execution::AsyncTask> m_render_task;
+    std::shared_ptr<requestshare::Request> m_share_request;
+    Phase m_phase{Checking};
+    SharingError::Code m_error{SharingError::Code::None};
+    ShareResult m_result;
+    bool m_cancelled{false};
 };
 
 class RequestSharingModel final : public QObject
@@ -87,8 +104,8 @@ class RequestSharingModel final : public QObject
 public:
     enum State { Inactive, Active, Closed };
     Q_ENUM(State)
-    RequestSharingModel(int64_t id, requestshare::Services services, std::shared_ptr<std::atomic_bool> input = {}, QObject* parent = nullptr,
-        std::shared_ptr<std::atomic<uint64_t>> input_counter = {});
+    RequestSharingModel(int64_t id, requestshare::Services services, std::shared_ptr<std::atomic_bool> input = {},
+                        QObject* parent = nullptr, std::shared_ptr<std::atomic<uint64_t>> input_counter = {});
     ~RequestSharingModel() override;
     QString requestId() const { return QString::number(m_request_id); }
     State phase() const;
@@ -118,16 +135,18 @@ Q_SIGNALS:
 private:
     struct Cache;
     ShareOperation* copy(requestshare::Kind kind);
+    void onReadDone(requestshare::Source source, uint64_t view_id);
     void publish(std::shared_ptr<const Cache> cache, uint64_t view_id);
+
     const int64_t m_request_id;
     requestshare::Services m_services;
     const std::shared_ptr<requestshare::View> m_view;
+    std::unique_ptr<execution::AsyncTask> m_render_task;
     std::shared_ptr<const Cache> m_cache;
     QPointer<ShareOperation> m_last;
     QPointer<RequestImageExportOperation> m_qr_export;
     QPointer<QQmlEngine> m_gui_engine;
     QJSValue m_last_script;
-    uint64_t m_refresh{0};
     bool m_refresh_pending{false}, m_refresh_again{false};
 };
 

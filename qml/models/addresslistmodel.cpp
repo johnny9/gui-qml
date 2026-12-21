@@ -279,12 +279,7 @@ void AddressListModel::attachSession(std::shared_ptr<walletopening::Session> ope
 {
     Q_ASSERT(!m_read_task && !m_has_inventory);
     m_opening = std::move(opening);
-    m_post = std::move(post);
-    if (!m_post) {
-        m_bridge = guithread::MakeGuiObject();
-        m_post = [bridge = m_bridge](auto turn) { QMetaObject::invokeMethod(bridge.get(), std::move(turn), Qt::QueuedConnection); };
-    }
-    m_post = guithread::ReliablePost(std::move(m_post));
+    m_post = guithread::ReliablePost(post ? std::move(post) : guithread::QueuedPost());
     if (m_opening) {
         m_read_task = std::make_unique<execution::AsyncTask>(
             m_opening->readPost(),

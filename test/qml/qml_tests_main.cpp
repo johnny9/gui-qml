@@ -7760,8 +7760,7 @@ public Q_SLOTS:
         while(!preferences->ready()&&preferences->error().isEmpty())preferences_loop.exec();
         engine->rootContext()->setContextProperty(QStringLiteral("testSetup"), this);
         engine->addImageProvider(QStringLiteral("images"), new TestIconProvider);
-        auto queue = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::WorkerKind::Priority));
-        engine->addImageProvider(QStringLiteral("qr"), new QRImageProvider{std::move(queue), QRImageProvider::RenderImage, engine});
+        engine->addImageProvider(QStringLiteral("qr"), new QRImageProvider{});
         engine->addImportPath(QStringLiteral(BITCOINQML_QML_TEST_MOCKS_DIR));
         static MockAppMode app_mode;
         static MockBitcoinUri bitcoin_uri;

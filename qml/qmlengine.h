@@ -10,7 +10,6 @@
 #include <memory>
 
 class NetworkStyle;
-namespace execution { class WorkerQueue; }
 
 //! Every QML engine must be created through this function so that it cannot
 //! access the network.
@@ -18,8 +17,6 @@ std::unique_ptr<QQmlApplicationEngine> CreateQmlEngine();
 
 std::unique_ptr<QQmlApplicationEngine> CreateInitErrorEngine();
 std::unique_ptr<QQmlApplicationEngine> CreatePreInitEngine(const NetworkStyle* network_style);
-std::unique_ptr<QQmlApplicationEngine> CreateMainEngine(
-    const NetworkStyle* network_style,
-    std::shared_ptr<execution::WorkerQueue> qr_queue);
+std::unique_ptr<QQmlApplicationEngine> CreateMainEngine(const NetworkStyle* network_style);
 
 #endif // BITCOIN_QML_QMLENGINE_H

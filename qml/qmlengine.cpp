@@ -95,13 +95,10 @@ std::unique_ptr<QQmlApplicationEngine> CreatePreInitEngine(const NetworkStyle* n
     return engine;
 }
 
-std::unique_ptr<QQmlApplicationEngine> CreateMainEngine(
-    const NetworkStyle* network_style,
-    std::shared_ptr<execution::WorkerQueue> qr_queue)
+std::unique_ptr<QQmlApplicationEngine> CreateMainEngine(const NetworkStyle* network_style)
 {
     auto engine = CreateQmlEngine();
     engine->addImageProvider(QStringLiteral("images"), new ImageProvider{network_style});
-    engine->addImageProvider(QStringLiteral("qr"), new QRImageProvider{
-        std::move(qr_queue), QRImageProvider::RenderImage, engine.get()});
+    engine->addImageProvider(QStringLiteral("qr"), new QRImageProvider{});
     return engine;
 }

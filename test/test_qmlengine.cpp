@@ -4,8 +4,6 @@
 
 #include <QtTest/QtTest>
 
-#include <qml/execution.h>
-#include <qml/executor.h>
 #include <qml/networkstyle.h>
 #include <qml/qmlengine.h>
 
@@ -143,17 +141,13 @@ void QmlEngineTests::preInitEngine_loadsLocalImages()
 
 void QmlEngineTests::mainEngine_blocksNetwork()
 {
-    execution::Executor executor{execution::Executor::Config{}};
-    const auto engine = CreateMainEngine(m_network_style.get(),
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority)));
+    const auto engine = CreateMainEngine(m_network_style.get());
     VerifyNetworkBlocked(*engine);
 }
 
 void QmlEngineTests::mainEngine_loadsLocalImages()
 {
-    execution::Executor executor{execution::Executor::Config{}};
-    const auto engine = CreateMainEngine(m_network_style.get(),
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority)));
+    const auto engine = CreateMainEngine(m_network_style.get());
     VerifyImageLoads(*engine, BUNDLED_IMAGE);
     VerifyImageLoads(*engine, PROVIDER_IMAGE);
     VerifyImageLoads(*engine, QR_IMAGE);

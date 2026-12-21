@@ -131,7 +131,6 @@ private:
 
     std::shared_ptr<walletopening::Session> m_opening;
     guithread::Post m_post;
-    std::shared_ptr<QObject> m_bridge;
     std::unique_ptr<execution::AsyncTask> m_read_task;
     std::vector<AddressEntry> m_entries;
     std::vector<AddressEntry> m_hidden;

@@ -20,7 +20,10 @@ struct ReceiveEditorCallbacks {
     using Values = requestedit::Editor::Values;
     using Error = walletrequests::Error;
     ManualExecutor execution;
-    execution::WorkerQueue file_io{execution.executor().makeQueue(execution::WorkerKind::Pool)};
+    std::shared_ptr<execution::WorkerQueue> work_queue{
+        std::make_shared<execution::WorkerQueue>(execution.executor().makeQueue(execution::WorkerKind::Priority))};
+    std::shared_ptr<execution::WorkerQueue> file_io_queue{
+        std::make_shared<execution::WorkerQueue>(execution.executor().makeQueue(execution::WorkerKind::Pool))};
     ManualExecutor editor_work;
     bool accepting_edits{true};
     std::deque<std::function<void()>> gui;
@@ -186,11 +189,12 @@ struct ReceiveEditorCallbacks {
     {
         requestshare::Services ports;
         ports.post = [this](auto turn) { gui.push_back(std::move(turn)); };
-        ports.submit = [this](auto task) { return postOutcome(execution.outcomes, std::move(task)); };
-        ports.submit_file_io = [this](auto task) { return postOutcome(file_io, std::move(task)); };
+        ports.work_queue = work_queue;
+        ports.file_io_queue = file_io_queue;
         ports.hold = [] { return std::make_shared<int>(); };
         ports.read = [this](int64_t id, auto done) {
-            auto task = execution::MakeTask([this, id] {
+            if (execution.outcomes.closed()) return execution::SubmitResult{execution::Rejection::Closed};
+            const bool accepted = execution.outcomes.post([this, id, done = std::move(done)]() mutable {
                 requestshare::Source result; result.opening = opening; result.request_id = id;
                 const auto source = snapshot(id, 0); result.record_revision = source.revision; result.current = source.permission;
                 if (closed) result.error = requestshare::Error::Closed;
@@ -200,9 +204,9 @@ struct ReceiveEditorCallbacks {
                 // Opaque injected prepared payload. Production formatting and
                 // independent QR decoding have separate Core/renderer oracles.
                 else result.payload = QStringLiteral("bitcoin:bcrt1q-original?amount=0.000001&message=original%20message");
-                return result;
-            }, std::move(done), {});
-            return postOutcome(execution.outcomes, std::move(task));
+                done(std::move(result));
+            });
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
         ports.render = [](const QString&) { QImage image{21, 21, QImage::Format_RGB32}; image.fill(Qt::black); return image; };
         ports.deliver = [this](requestshare::Kind kind, const QString& text, const QImage& image) {

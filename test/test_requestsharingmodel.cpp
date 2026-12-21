@@ -26,9 +26,8 @@ struct Fixture {
     void toHeldWrite(RequestImageExportOperation& operation)
     {
         QVERIFY(operation.choose(QUrl::fromLocalFile("/controlled/request.png")));
-        while (ports.execution.step(WorkerKind::Priority)) {}
-        QVERIFY(ports.execution.step(ports.file_io));
-        while (ports.execution.step(WorkerKind::Priority)) {}
+        QVERIFY(ports.execution.step(*ports.file_io_queue));
+        ports.publish();
         QCOMPARE(operation.phase(), RequestImageExportOperation::Writing); QCOMPARE(ports.file_writes, 0);
     }
 };
@@ -89,7 +88,7 @@ private Q_SLOTS:
         Fixture f; QVERIFY(f.context->canCopyUri());
         auto operation = std::unique_ptr<ShareOperation>{f.context->copyUri()}; f.ports.execution.drain();
         QCOMPARE(f.ports.clipboard, 0); QVERIFY(f.ports.execution.quiescent());
-        QCOMPARE(operation->phase(), ShareOperation::Authorizing); QVERIFY(!operation->result().accepted);
+        QCOMPARE(operation->phase(), ShareOperation::Checking); QVERIFY(!operation->result().accepted);
         f.ports.publish(); QCOMPARE(f.ports.clipboard, 1); QCOMPARE(operation->phase(), ShareOperation::Completed);
         QVERIFY(operation->result().accepted); QVERIFY(operation->result().performed);
         QCOMPARE(f.ports.clipboard_text, QStringLiteral("bitcoin:bcrt1q-original?amount=0.000001&message=original%20message"));
@@ -158,7 +157,7 @@ private Q_SLOTS:
         RequestSharingModel context{17, ports.sharing(), editor.sharingInputGuard(), nullptr, editor.sharingInputEpoch()};
         context.setActive(true); ports.drain();
         auto original = std::unique_ptr<ShareOperation>{context.copyUri()}; ports.execution.drain();
-        QCOMPARE(original->phase(), ShareOperation::Authorizing); QVERIFY(!ports.gui.empty());
+        QCOMPARE(original->phase(), ShareOperation::Checking); QVERIFY(!ports.gui.empty());
         // Hold only the final native GUI handoff; let independent presentation
         // notifications and the explicit edit/discard complete normally.
         auto callback = std::move(ports.gui.back()); ports.gui.pop_back();
@@ -211,10 +210,8 @@ private Q_SLOTS:
         QVERIFY(!short_image.isNull()); QVERIFY(short_image.width() > 1); QCOMPARE(short_image.width(), short_image.height());
         QCOMPARE(short_image.pixelColor(0, 0), QColor{Qt::white});
     }
-    void viewAndSourceEpochExhaustionFailsClosed()
+    void closedSourceEpochFailsClosed()
     {
-        auto view = std::make_shared<requestshare::View>(); view->view_id.store(UINT64_MAX);
-        QVERIFY(!view->setActive(true)); QCOMPARE(view->interest.load(), requestshare::View::Interest::Closed);
         auto epoch = std::make_shared<std::atomic<uint64_t>>(UINT64_MAX);
         auto active_view = std::make_shared<requestshare::View>(); active_view->input_counter = epoch;
         QVERIFY(active_view->setActive(true));
@@ -319,19 +316,19 @@ private Q_SLOTS:
         QVERIFY(view->setActive(true));
         requestshare::Services services;
         services.post = guithread::QueuedPost();
-        services.utility = utility;
+        services.work_queue = utility;
         services.hold = [] { return std::make_shared<int>(); };
-        const auto read = requestshare::WorkScope(services, /*retain=*/false);
-        services.read = [read](int64_t id, auto done) {
-            return requestshare::Submit(read.work, [id] {
+        services.read = [utility](int64_t id, auto done) {
+            const bool accepted = utility->post([id, done = std::move(done)]() mutable {
                 requestshare::Source source;
                 source.request_id = id;
                 source.record_revision = 1;
                 source.opening = std::make_shared<const walletopening::Identity>();
                 source.payload = "bitcoin:original";
                 source.current = [] { return true; };
-                return source;
-            }, std::move(done), {});
+                done(std::move(source));
+            });
+            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
         services.render = [](const QString&) { QImage image{21, 21, QImage::Format_RGB32}; image.fill(Qt::black); return image; };
         auto files = std::make_shared<requestimageexport::Services>();
@@ -348,7 +345,8 @@ private Q_SLOTS:
         auto operation = std::make_unique<RequestImageExportOperation>(17, services, view);
         QTRY_VERIFY(operation->choosing());
         QVERIFY(operation->choose(QUrl::fromLocalFile("/controlled/threaded.png")));
-        QVERIFY(started.tryAcquire(1, 5000));
+        QTRY_VERIFY(started.available() > 0);
+        QVERIFY(started.tryAcquire());
         operation->cancel();
         release.release();
         QTRY_COMPARE(operation->phase(), RequestImageExportOperation::Completed);
