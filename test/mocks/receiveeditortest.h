@@ -35,19 +35,14 @@ struct ReceiveEditorCallbacks {
     execution::SubmitResult postOutcome(execution::WorkerQueue& worker, std::shared_ptr<execution::Task> task)
     {
         if (!task) return {execution::Rejection::Invalid};
-        if (!execution.outcomes.reserveSlot()) return {execution::Rejection::Closed};
+        if (execution.outcomes.closed()) return {execution::Rejection::Closed};
         const bool accepted = worker.post([this, task = std::move(task)]() mutable {
             try { task->execute(); } catch (...) {}
-            if (!execution.outcomes.postReserved([task = std::move(task)]() mutable {
-                    try { task->deliver(); } catch (...) {}
-                })) {
-                std::terminate();
-            }
+            (void)execution.outcomes.post([task = std::move(task)]() mutable {
+                try { task->deliver(); } catch (...) {}
+            });
         });
-        if (!accepted) {
-            execution.outcomes.cancelReservation();
-            return {execution::Rejection::Transport};
-        }
+        if (!accepted) return {execution::Rejection::Transport};
         return {execution::Rejection::None};
     }
     std::map<int64_t, Source> records;
@@ -104,7 +99,6 @@ struct ReceiveEditorCallbacks {
     {
         PaymentRequestEditorModel::Callbacks ports;
         ports.post = [this](auto turn) { gui.push_back(std::move(turn)); };
-        ports.postWork = [this](auto work) { return editor_work.outcomes.post(std::move(work)); };
         ports.read = [this](int64_t id, uint64_t view, auto done) {
             const bool accepted = editor_work.outcomes.post([this, id, view, done = std::move(done)] {
                 done(snapshot(id, view));

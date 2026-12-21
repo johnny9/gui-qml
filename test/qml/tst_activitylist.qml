@@ -314,7 +314,7 @@ TestCase {
         const error = findChild(page, "activityDeletePaymentRequestConfirmationError")
         if (data.succeeds) {
             compare(error.opened, false)
-            compare(confirmation.controller.deletion, null)
+            compare(confirmation.controller.active, false)
         } else {
             tryCompare(error, "opened", true)
             verify(confirmation.controller.error.length > 0)
@@ -322,7 +322,7 @@ TestCase {
             if (data.walletChange) testWalletModel.setReceive(null)
             else findChild(error.contentItem, "deletePaymentRequestErrorCloseButton").clicked()
             tryCompare(error, "visible", false)
-            compare(confirmation.controller.deletion, null)
+            compare(confirmation.controller.active, false)
         }
         compare(page.depth, 1)
         testWalletModel.setReceive(null)

@@ -203,5 +203,4 @@ ColumnLayout {
             onClicked: root.editor.save()
         }
     }
-    ReceiveEditorClosePrompt { editor: root.editor; active: root.viewActive }
 }

@@ -8,6 +8,8 @@
 #include <qml/guithread.h>
 #include <QObject>
 #include <QString>
+#include <functional>
+#include <optional>
 
 class TextEditInput final : public QObject {
     Q_OBJECT
@@ -85,9 +87,9 @@ private:
     const QString m_id;
 };
 
-/** Bounded QML model. The editor state and all read/validation/write decisions
- * belong to State on Domain. Callbacks must report actual effects, not UI guesses.
- * The owner survives a destroyed snapshot until an accepted write settles.
+/** Bounded QML model for editing one persisted text value.
+ * Local draft editing and validation run synchronously on the GUI thread;
+ * store reads, writes, and outcome queries run asynchronously via Callbacks.
  */
 class TextEditorModel : public QObject {
     Q_OBJECT
@@ -95,8 +97,6 @@ class TextEditorModel : public QObject {
     Q_PROPERTY(Phase phase READ phase NOTIFY changed)
     Q_PROPERTY(bool available READ available NOTIFY changed)
     Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
-    /** True from the first local edit, before the worker has seen it. A view
-     * shows text.text from then on, even while the editor is still Loading. */
     Q_PROPERTY(bool hasLocalInput READ hasLocalInput NOTIFY changed)
     Q_PROPERTY(bool valid READ valid NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
@@ -128,9 +128,6 @@ public:
     using Writer = std::function<execution::SubmitResult(const Editor::Attempt&, std::function<void(Write)>)>;
     struct Callbacks {
         guithread::Post post;
-        std::function<bool(std::function<void()>)> postWork;
-        // Completions run on the same worker queue as this editor. They must
-        // survive quiet close; GUI delivery is never a persistence dependency.
         std::function<execution::SubmitResult(std::function<void(Read)>)> read;
         Writer write;
         std::function<Writer()> beginWrite;
@@ -151,12 +148,12 @@ public:
     bool canSave() const;
     bool canDiscard() const;
     TextEditError error() const;
-    bool conflict() const;
+    bool conflict() const { return m_editor.conflicts().any(); }
     QList<TextEditConflict> conflicts() const;
-    QString committedText() const;
+    QString committedText() const { return m_editor.base()[0]; }
     TextEditInput* text() { return &m_text; }
     TextEditClosePrompt* closePrompt() const { return m_prompt; }
-    TextEditSaveResult saveResult() const;
+    TextEditSaveResult saveResult() const { return m_result; }
     Q_INVOKABLE void save();
     Q_INVOKABLE void discard();
     Q_INVOKABLE void requestClose();
@@ -169,23 +166,37 @@ Q_SIGNALS:
     void closed(const QString& editor_id);
     void commandRejected(const QString& command_id, const TextEditError& error);
 private:
-    struct State;
-    struct Snapshot;
-    struct SharedState;
-    void publish();
+    struct PendingSave {
+        QString value;
+        Writer writer;
+    };
+    bool evaluate() const;
+    void applyEdit(QString value);
+    void finishRead(uint64_t prompt_id, Read value);
+    void startSave(Writer writer, std::optional<uint64_t> close_id);
+    void finishWrite(const Editor::Attempt& attempt, Write value, bool recheck_state);
+    void setResult(const Editor::Attempt& attempt, persistentedit::Outcome outcome, bool persisted, const QString& value, const TextEditError& failure);
+    void syncPromptAndFields(bool project_text = true);
+    void emitRejected(const QString& command, TextEditError failure);
     QString closePromptId() const;
     void answerClose(const QString& prompt_id, CloseChoice choice);
     void saveCommand(std::optional<uint64_t> close_id = {});
     bool refuseBusy(const QString& command);
-    bool submit(std::function<void(State&)> command, const QString& name);
+
     const QString m_editor_id, m_target_id;
+    Callbacks m_callbacks;
+    guithread::Post m_post;
+    Editor m_editor;
+    TextEditError m_error;
     TextEditError m_immediate_error;
+    TextEditSaveResult m_result;
     TextEditClosePrompt* m_prompt{nullptr};
     TextEditInput m_text{this};
-    std::shared_ptr<State> m_state;
-    std::shared_ptr<SharedState> m_shared;
-    std::shared_ptr<const Snapshot> m_snapshot;
-    uint64_t m_input_sequence{0}, m_next_save_sequence{0}, m_pending_save_sequence{0}, m_seen_rejection{0};
+    std::optional<QString> m_pending_input;
+    std::optional<PendingSave> m_pending_save;
+    uint64_t m_observation_revision{0}, m_read_id{0}, m_input_sequence{0}, m_rejection_sequence{0};
     bool m_stopped{false}, m_input_invalid{false}, m_closed_notified{false};
+    bool m_reading{false}, m_error_from_save{false}, m_validation_valid{false};
+    bool m_close_after_load{false}, m_read_failed{false};
 };
 #endif // BITCOIN_QML_MODELS_TEXTEDITORMODEL_H

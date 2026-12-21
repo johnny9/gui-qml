@@ -11,6 +11,7 @@
 #include <qml/executor.h>
 #include <qml/models/activityfilterproxymodel.h>
 #include <qml/models/addresslistmodel.h>
+#include <qml/models/paymentrequestdeletecontroller.h>
 #include <qml/walletrequests.h>
 
 #include <common/args.h>
@@ -1792,17 +1793,15 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "activityTabButton")); QVERIFY(openFromActivity(other_id));
         auto* wallet = qmltest::CreateWallet(m_app, "same-id-original"); QVERIFY(wallet);
         const auto id = saveMessageRequest(wallet->receive(), "original wallet request"); QCOMPARE(id, other_id);
-        QPointer<PaymentRequestEditorModel> deletion{wallet->receive()->deleteRequest(id)}; QVERIFY(deletion);
-        for (int attempt{0}; attempt < 5; ++attempt) {
-            QTRY_VERIFY(!wallet->receiveRequestRefreshPending() && deletion &&
-                deletion->available() && !deletion->busy() && deletion->valid() &&
-                (deletion->closePrompt() || deletion->canSave()));
-            if (deletion->closePrompt()) deletion->closePrompt()->answer(TextEditClosePrompt::Save);
-            else deletion->save();
-            QTRY_VERIFY(deletion && !deletion->busy());
-            if (deletion->saveResult().erased) break;
-        }
-        QVERIFY(deletion && deletion->saveResult().erased); QTRY_COMPARE(wallet->receiveRequests()->count(), 0);
+        PaymentRequestDeleteController deletion;
+        deletion.setReceive(wallet->receive());
+        QSignalSpy deleted{&deletion, &PaymentRequestDeleteController::deleted};
+        QVERIFY(deletion.request(id));
+        QVERIFY(deletion.asking());
+        deletion.confirm();
+        QTRY_VERIFY_WITH_TIMEOUT(!deletion.active(), 30'000);
+        QCOMPARE(deleted.size(), 1); QCOMPARE(deleted.front().front().toString(), id);
+        QTRY_COMPARE(wallet->receiveRequests()->count(), 0);
         const auto stored = [&](WalletModel* owner) {
             return walletrequests::Decode(storedRequests(*owner)).entries;
         };
@@ -1855,11 +1854,11 @@ private Q_SLOTS:
         menu = qmltest::WaitForVisible(m_app, "paymentRequestMoreMenu"); QVERIFY(menu);
         QTRY_VERIFY(menu->property("opened").toBool());
         QVERIFY(qmltest::Click(m_app, "savedRequestDeleteButton"));
-        auto* prompt = qmltest::WaitForVisible(m_app, "receiveEditorClosePrompt"); QVERIFY(prompt);
+        auto* prompt = qmltest::WaitForVisible(m_app, "savedRequestDeleteConfirmation"); QVERIFY(prompt);
         QTRY_VERIFY(prompt->property("opened").toBool());
         QCOMPARE(wallet->receiveRequests()->count(), 1);
-        QTRY_VERIFY_WITH_TIMEOUT(qmltest::VisiblePropertyOf(m_app, "receiveSaveCloseButton", "enabled").toBool(), 30'000);
-        QVERIFY(qmltest::Click(m_app, "receiveSaveCloseButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(qmltest::VisiblePropertyOf(m_app, "deletePaymentRequestConfirmButton", "enabled").toBool(), 30'000);
+        QVERIFY(qmltest::Click(m_app, "deletePaymentRequestConfirmButton"));
         QTRY_VERIFY(!modal->property("visible").toBool());
         QTRY_COMPARE(wallet->receiveRequests()->count(), 0);
         QVERIFY(walletrequests::Decode(storedRequests(*wallet)).entries.empty());

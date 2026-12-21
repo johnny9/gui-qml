@@ -1562,7 +1562,7 @@ private Q_SLOTS:
         worker.drain();
 
         auto ports = MakeReceiveCallbacks(opening, store, [&](auto turn) { ui.outcomes.post(std::move(turn)); }, {});
-        editor = std::make_unique<PaymentRequestEditorModel>(1, 2, false, std::move(ports.editor));
+        editor = std::make_unique<PaymentRequestEditorModel>(1, 2, std::move(ports.editor));
         worker.drain();
         ui.drain();
         QVERIFY(editor->available());

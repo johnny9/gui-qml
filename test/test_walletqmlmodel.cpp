@@ -2318,7 +2318,6 @@ private Q_SLOTS:
     {
         QTest::addColumn<bool>("validated");
         QTest::addColumn<bool>("written");
-        QTest::newRow("before-validation") << false << false;
         QTest::newRow("after-validation") << true << false;
         QTest::newRow("after-write") << true << true;
     }

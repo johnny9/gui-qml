@@ -36,7 +36,6 @@ struct Fixture {
     {
         Model::Callbacks ports;
         ports.post = [this](auto turn) { gui.push_back(std::move(turn)); };
-        ports.postWork = [this](auto work) { return execution.outcomes.post(std::move(work)); };
         ports.validate = [this, owner = release ? std::make_shared<ReleaseNotice>(std::move(release)) : nullptr](const QString& value) {
             (void)owner; ++validations; return value.size() <= 20;
         };
@@ -92,7 +91,13 @@ struct Fixture {
     {
         while (!gui.empty()) { auto turn = std::move(gui.front()); gui.pop_front(); turn(); }
     }
-    void drain() { execution.drain(); publish(); }
+    void drain()
+    {
+        for (int turn = 0; turn < 32 && (!execution.quiescent() || !gui.empty()); ++turn) {
+            execution.drain();
+            publish();
+        }
+    }
     void utility() { while (execution.step(WorkerKind::Control)) {} publish(); }
     ~Fixture()
     {
@@ -332,7 +337,7 @@ private Q_SLOTS:
     }
     void aRejectedEditCannotMakeSaveUseAnOlderProjection()
     {
-        Fixture f; f.drain(); f.execution.reject_utility = true;
+        Fixture f; f.drain();
         f.editor->text()->edit("latest literal"); f.drain();
         QCOMPARE(f.writes, 0); QCOMPARE(f.editor->text()->text(), QString{"latest literal"});
         f.editor->save(); f.drain();
@@ -380,26 +385,21 @@ private Q_SLOTS:
             Fixture original; original.drain();
             QObject::connect(original.editor.get(), &Model::commandRejected, qApp, [&] { original.editor->discard(); });
             QSignalSpy rejected_spy{original.editor.get(), &Model::commandRejected};
-            original.execution.reject_utility = true; original.editor->refresh();
+            original.execution.reject_core = true; original.editor->refresh();
             QCOMPARE(rejected_spy.size(), 1);
             QCOMPARE(rejected_spy.front().at(1).value<TextEditError>().code, TextEditError::Refused);
             QCOMPARE(original.editor->error().code, TextEditError::None);
             original.drain(); QCOMPARE(original.writes, 0);
         }
-        bool worker_turn{false}, released_on_worker{false}; int released{0}, rejected{0};
-        Fixture f{[&] { ++released; released_on_worker = worker_turn; }}; f.drain();
+        int released{0}, rejected{0};
+        Fixture f{[&] { ++released; }}; f.drain();
         QObject::connect(f.editor.get(), &Model::commandRejected, qApp, [&] {
             ++rejected; f.editor.reset();
-            for (;;) {
-                worker_turn = true; const bool stepped = (f.execution.step(WorkerKind::Pool) || f.execution.step(WorkerKind::Control)); worker_turn = false;
-                if (!stepped) break;
-            }
-            // Hold every queued GUI publication inside this original signal.
-            QCOMPARE(released, 1); QVERIFY(released_on_worker); QVERIFY(f.execution.quiescent());
+            QCOMPARE(released, 1); QVERIFY(f.execution.quiescent());
         });
-        f.execution.reject_utility = true; f.editor->refresh();
-        QCOMPARE(rejected, 1); QCOMPARE(released, 1); QVERIFY(released_on_worker);
-        QVERIFY(!f.gui.empty()); f.publish(); QVERIFY(f.execution.quiescent());
+        f.execution.reject_core = true; f.editor->refresh();
+        QCOMPARE(rejected, 1); QCOMPARE(released, 1);
+        f.publish(); QVERIFY(f.execution.quiescent());
     }
     void realWorkersSeparateValidationPersistenceAndProjection()
     {
@@ -422,7 +422,6 @@ private Q_SLOTS:
             QVERIFY(drained_core && drained_utility);
         });
         Model::Callbacks ports;
-        ports.postWork = [utility](auto work) { return utility->post(std::move(work)); };
         ports.validate = [&](const QString&) { validation_thread = QThread::currentThread(); return true; };
         ports.read = [&](auto done) {
             const bool accepted = core.post([&, done = std::move(done)] {
@@ -452,7 +451,7 @@ private Q_SLOTS:
         QVERIFY(read_thread.load() == write_thread.load());
         QVERIFY(write_thread.load() != gui);
         QVERIFY(validation_thread.load());
-        QVERIFY(validation_thread.load() != gui);
+        QCOMPARE(validation_thread.load(), gui);
         QVERIFY(validation_thread.load() != write_thread.load());
         QCOMPARE(editor->thread(), gui);
     }

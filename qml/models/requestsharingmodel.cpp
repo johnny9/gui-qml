@@ -54,6 +54,7 @@ struct ShareOperation::Work : std::enable_shared_from_this<Work> {
     uint64_t input_revision;
     std::shared_ptr<Cell> cell;
     std::optional<requestshare::Source> expected;
+    QImage cached_image;
     bool stopped()
     {
         { std::lock_guard lock{cell->mutex}; if (cell->result.present) return true; }
@@ -121,6 +122,12 @@ struct ShareOperation::Work : std::enable_shared_from_this<Work> {
             if (source.payload.isEmpty() || !source.current) { self->fail(requestshare::Error::Missing); return; }
             if (source.payload.size() > 16'384) { self->fail(requestshare::Error::Oversize); return; }
             if (self->kind == requestshare::Kind::Uri) { self->prepared(std::move(source), {}, std::move(scope)); return; }
+            if (!self->cached_image.isNull() && self->expected
+                && self->expected->record_revision == source.record_revision
+                && self->expected->payload == source.payload) {
+                self->prepared(std::move(source), self->cached_image, std::move(scope));
+                return;
+            }
             { std::lock_guard lock{self->cell->mutex}; self->cell->phase = requestshare::Phase::Preparing; }
             self->cell->notify();
             const auto payload = source.payload;
@@ -138,7 +145,7 @@ struct ShareOperation::Work : std::enable_shared_from_this<Work> {
     }
 };
 ShareOperation::ShareOperation(requestshare::Kind kind, int64_t request_id, requestshare::Services services,
-    std::shared_ptr<requestshare::View> view, std::optional<requestshare::Source> expected, QObject* parent)
+    std::shared_ptr<requestshare::View> view, std::optional<requestshare::Source> expected, QImage cached_image, QObject* parent)
     : QObject(parent), m_id(QUuid::createUuid().toString(QUuid::WithoutBraces)), m_cell(std::make_shared<Cell>())
 {
     services.post = guithread::ReliablePost(std::move(services.post));
@@ -150,11 +157,10 @@ ShareOperation::ShareOperation(requestshare::Kind kind, int64_t request_id, requ
     work->view_id = work->view->view_id.load(); work->cell = m_cell;
     work->input_revision = work->view->input_counter ? work->view->input_counter->load() : 0;
     work->expected = std::move(expected);
+    work->cached_image = std::move(cached_image);
     const auto scope = requestshare::WorkScope(work->services, /*retain=*/true);
     if (!scope) { work->fail(requestshare::Error::Rejected); return; }
-    const auto submitted = requestshare::Submit(scope.work, [] { return true; },
-        [work, scope](bool) { work->begin(scope); }, [work](std::exception_ptr) { work->fail(requestshare::Error::Rejected); });
-    if (!submitted) work->fail(requestshare::Error::Rejected);
+    work->begin(scope);
 }
 ShareOperation::~ShareOperation() { cancel(); }
 ShareOperation::Phase ShareOperation::phase() const { std::lock_guard lock{m_cell->mutex}; return static_cast<Phase>(m_cell->phase); }
@@ -265,8 +271,16 @@ void RequestSharingModel::publish(std::shared_ptr<const Cache> cache, uint64_t v
 ShareOperation* RequestSharingModel::copy(requestshare::Kind kind)
 {
     requestshare::Source expected;
-    if (m_cache) expected = m_cache->source; else expected.error = requestshare::Error::Rejected;
-    const auto operation = new ShareOperation(kind, m_request_id, m_services, m_view, std::move(expected));
+    QImage cached_image;
+    if (m_cache) {
+        expected = m_cache->source;
+        if (kind == requestshare::Kind::Qr && m_cache->qr_error == requestshare::Error::None) {
+            cached_image = m_cache->image;
+        }
+    } else {
+        expected.error = requestshare::Error::Rejected;
+    }
+    const auto operation = new ShareOperation(kind, m_request_id, m_services, m_view, std::move(expected), std::move(cached_image));
     QQmlEngine::setObjectOwnership(operation, QQmlEngine::JavaScriptOwnership);
     m_last = operation;
     // Retain one current script snapshot even when a QML action ignores its

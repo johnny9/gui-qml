@@ -1700,7 +1700,6 @@ TextEditorModel* WalletModel::editAddressLabel(const QString& address, QObject* 
     if (!available() || !m_request_store || address.isEmpty() || address.size() > 128) return nullptr;
     TextEditorModel::Callbacks callbacks;
     callbacks.post = m_fee_read_services.post;
-    callbacks.postWork = [utility = m_opening->utilityQueue()](auto work) { return utility->post(std::move(work)); };
     callbacks.validate = [](const QString& value) { return value.size() <= 16384; };
     callbacks.read = [weak = std::weak_ptr<walletopening::Session>{m_opening}, address](auto done) {
         const auto opening = weak.lock();

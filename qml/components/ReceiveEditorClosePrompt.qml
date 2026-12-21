@@ -10,22 +10,19 @@ AlertPopup {
     objectName: "receiveEditorClosePrompt"
     property PaymentRequestEditorModel editor: null
     property bool active: true
-    readonly property bool deleting: editor !== null && editor.mutationKind === PaymentRequestEditorModel.Delete
     shown: root.active && editor !== null && editor.closePrompt !== null
-    title: deleting ? qsTr("Delete this saved request?") : qsTr("Save this request before closing?")
-    message: deleting
-        ? qsTr("This removes the payment request from your history. The address remains in your wallet.")
-        : qsTr("You have unsaved edits to this payment request.")
-    tone: deleting ? AlertPopup.Warning : AlertPopup.Default
+    title: qsTr("Save this request before closing?")
+    message: qsTr("You have unsaved edits to this payment request.")
+    tone: AlertPopup.Default
     escapeAction: keepAction
-    actionList: deleting ? [keepAction, confirmAction] : [keepAction, discardAction, confirmAction]
+    actionList: [keepAction, discardAction, confirmAction]
     onCloseRequested: root.answer(TextEditClosePrompt.KeepEditing)
     function answer(choice) {
         if (root.editor && root.editor.closePrompt) root.editor.closePrompt.answer(choice)
     }
     AlertAction {
         id: keepAction
-        text: root.deleting ? qsTr("Cancel") : qsTr("Keep editing")
+        text: qsTr("Keep editing")
         role: AlertAction.Cancel
         buttonObjectName: root.visible ? "receiveKeepEditingButton" : ""
     }
@@ -39,8 +36,8 @@ AlertPopup {
     }
     AlertAction {
         id: confirmAction
-        text: root.deleting ? qsTr("Delete") : qsTr("Save")
-        role: root.deleting ? AlertAction.Destructive : AlertAction.Normal
+        text: qsTr("Save")
+        role: AlertAction.Normal
         enabled: root.editor !== null && root.editor.canSaveFromClosePrompt
         buttonObjectName: root.visible ? "receiveSaveCloseButton" : ""
         closesPopup: false

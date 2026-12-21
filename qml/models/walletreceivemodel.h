@@ -83,8 +83,10 @@ public:
     //! Starts opening saved request \p id, owned by \p owner. Null when it
     //! cannot start (another open is pending); error() says why.
     PaymentRequestOpenOperation* openRequest(const QString& id, QObject* owner);
-    //! A delete question for saved request \p id; the caller owns it.
-    PaymentRequestEditorModel* deleteRequest(const QString& id);
+    //! Checks whether saved request \p id can start a delete confirmation.
+    bool canDeleteRequest(const QString& id, QString* error_out = nullptr) const;
+    //! Directly erases saved request \p id without creating a hidden editor.
+    bool eraseRequest(const QString& id, std::function<void(const RequestSaveResult&)> done);
     Q_INVOKABLE RequestSharingModel* sharing(PaymentRequestEditorModel* editor, QObject* view = nullptr);
     Q_INVOKABLE RequestSharingModel* sharingRequest(const QString& id, QObject* view);
     void refresh();
@@ -104,7 +106,9 @@ private:
         int64_t source{0};
         uint64_t reservation_id{0};
     };
-    PaymentRequestEditorModel* makeEditor(int64_t id, bool erase = false, std::optional<requestedit::Editor::Values> initial = {});
+    PaymentRequestEditorModel* makeEditor(int64_t id, std::optional<requestedit::Editor::Values> initial = {});
+    void readEraseRequest(uint64_t erase_id);
+    void completeErase(uint64_t erase_id, const RequestSaveResult& result);
     bool begin(Replacement target);
     void askToReplace();
     void readTemplate();
@@ -139,6 +143,12 @@ private:
     QPointer<PaymentRequestEditorModel> m_open_editor;
     QMetaObject::Connection m_open_ready;
     bool m_open_refresh_pending{false};
+    struct PendingErase {
+        int64_t request_id{0};
+        bool waiting{false}, refresh_pending{false}, writing{false};
+        std::function<void(const RequestSaveResult&)> done;
+    };
+    std::map<uint64_t, PendingErase> m_erases;
     bool m_observing{false}, m_observe_again{false};
     TextEditError m_error;
 };

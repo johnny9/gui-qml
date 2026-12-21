@@ -80,7 +80,7 @@ private Q_SLOTS:
         RequestSharingModel context{17, services}; context.setActive(true); ports.drain(); QVERIFY(context.canCopyQr());
         auto operation = std::unique_ptr<ShareOperation>{context.copyQr()}; ports.drain();
         const QString expected{QStringLiteral("bitcoin:bcrt1q-original?amount=0.000001&message=original%20message")};
-        QCOMPARE(rendered, QStringList({expected, expected})); QCOMPARE(ports.clipboard, 1);
+        QCOMPARE(rendered, QStringList({expected})); QCOMPARE(ports.clipboard, 1);
         QVERIFY(operation->result().performed); QCOMPARE(ports.clipboard_image, context.image());
         QVERIFY(ports.clipboard_image.width() > 1); context.close(); ports.drain();
     }
@@ -128,7 +128,7 @@ private Q_SLOTS:
     }
     void firstInputRevocationPreventsCopyBeforeTheEditedProjectionArrives()
     {
-        ReceiveEditorCallbacks ports; PaymentRequestEditorModel editor{17, 2, false, ports.editors()}; ports.drain();
+        ReceiveEditorCallbacks ports; PaymentRequestEditorModel editor{17, 2, ports.editors()}; ports.drain();
         RequestSharingModel context{17, ports.sharing(), editor.sharingInputGuard()}; context.setActive(true); ports.drain();
         QVERIFY(context.canCopyUri()); editor.message()->edit("unpublished input"); QVERIFY(!context.canCopyUri());
         auto operation = std::unique_ptr<ShareOperation>{context.copyUri()}; ports.drain();
@@ -136,7 +136,7 @@ private Q_SLOTS:
     }
     void privateNoteEditsKeepTheSavedRequestShareable()
     {
-        ReceiveEditorCallbacks ports; PaymentRequestEditorModel editor{17, 2, false, ports.editors()}; ports.drain();
+        ReceiveEditorCallbacks ports; PaymentRequestEditorModel editor{17, 2, ports.editors()}; ports.drain();
         RequestSharingModel context{17, ports.sharing(), editor.sharingInputGuard(), nullptr, editor.sharingInputEpoch()};
         context.setActive(true); ports.drain();
         QVERIFY(context.canCopyUri()); const auto epoch = editor.sharingInputEpoch()->load();
@@ -154,7 +154,7 @@ private Q_SLOTS:
     }
     void discardedInputCannotRearmAnOlderQueuedClipboardGrant()
     {
-        ReceiveEditorCallbacks ports; PaymentRequestEditorModel editor{17, 2, false, ports.editors()}; ports.drain();
+        ReceiveEditorCallbacks ports; PaymentRequestEditorModel editor{17, 2, ports.editors()}; ports.drain();
         RequestSharingModel context{17, ports.sharing(), editor.sharingInputGuard(), nullptr, editor.sharingInputEpoch()};
         context.setActive(true); ports.drain();
         auto original = std::unique_ptr<ShareOperation>{context.copyUri()}; ports.execution.drain();
@@ -362,7 +362,7 @@ private Q_SLOTS:
     void usedSavedRequestWithEditorInputGuardReportsUsedInsteadOfInactive()
     {
         ReceiveEditorCallbacks ports;
-        PaymentRequestEditorModel editor{17, 2, false, ports.editors()};
+        PaymentRequestEditorModel editor{17, 2, ports.editors()};
         ports.drain();
         RequestSharingModel context{17, ports.sharing(), editor.sharingInputGuard(), nullptr, editor.sharingInputEpoch()};
         context.setActive(true);

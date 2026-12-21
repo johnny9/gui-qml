@@ -38,8 +38,6 @@ WalletReceiveModel::Callbacks MakeReceiveCallbacks(const std::shared_ptr<walleto
     const auto weak_store = std::weak_ptr<walletrequests::Store>{store};
     const auto weak_opening = std::weak_ptr<walletopening::Session>{opening};
     callbacks.editor.post = post;
-    const auto utility = opening->utilityQueue();
-    callbacks.editor.postWork = [utility](auto work) { return utility->post(std::move(work)); };
     callbacks.editor.read = [weak_store](int64_t id, uint64_t view, auto done) {
         const auto writer = weak_store.lock();
         if (!writer) return execution::SubmitResult{execution::Rejection::Closed};

@@ -18,7 +18,7 @@ using execution::WorkerKind;
 struct Fixture {
     ReceiveEditorCallbacks ports;
     std::unique_ptr<Model> editor;
-    explicit Fixture(int64_t id = 17) : editor(std::make_unique<Model>(id, 2, false, ports.editors())) { ports.drain(); }
+    explicit Fixture(int64_t id = 17) : editor(std::make_unique<Model>(id, 2, ports.editors())) { ports.drain(); }
     ~Fixture() { editor.reset(); ports.drain(); QVERIFY(ports.quiescent()); }
 };
 }
@@ -34,7 +34,7 @@ private Q_SLOTS:
             if (reads == 1) { held = std::move(done); return execution::SubmitResult{execution::Rejection::None}; }
             return original(id, view, std::move(done));
         };
-        Model editor{17, 2, false, std::move(services)}; ports.drain(); QCOMPARE(reads, 1); QVERIFY(held);
+        Model editor{17, 2, std::move(services)}; ports.drain(); QCOMPARE(reads, 1); QVERIFY(held);
         auto older = ports.snapshot(17, 2); older.current = false;
         editor.refresh(); ports.drain(); QCOMPARE(reads, 1);
         QVERIFY(ports.editor_work.outcomes.post([done = std::move(held), older] { done(older); }));
@@ -271,7 +271,6 @@ private Q_SLOTS:
             QVERIFY(drained_reads && drained_core && drained_utility);
         });
         Model::Callbacks ports;
-        ports.postWork = [utility](auto work) { return utility->post(std::move(work)); };
         ports.read = [&](int64_t, uint64_t, auto done) {
             const bool accepted = reads.post([&, done = std::move(done)] {
                 read_thread = QThread::currentThread();
@@ -297,7 +296,7 @@ private Q_SLOTS:
                 return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Closed};
             };
         };
-        auto editor = std::make_unique<Model>(17, 2, false, std::move(ports));
+        auto editor = std::make_unique<Model>(17, 2, std::move(ports));
         QTRY_COMPARE(editor->phase(), Model::Editing);
         editor->message()->edit("threaded write");
         editor->save();
@@ -313,7 +312,7 @@ private Q_SLOTS:
     void closePromptAllowsSavingValidUnsavedEdits()
     {
         ReceiveEditorCallbacks ports;
-        Model editor{17, 2, false, ports.editors()};
+        Model editor{17, 2, ports.editors()};
         ports.drain();
         QCOMPARE(editor.phase(), Model::Editing);
         QVERIFY(!editor.canSave());

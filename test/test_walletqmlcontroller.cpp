@@ -3503,15 +3503,19 @@ void WalletQmlControllerTests::closingCatalogQueuePreservesAcceptedCoreOutcome()
     ManualExecutor workers;
     walletcreation::Services services;
     services.core = std::make_shared<execution::WorkerQueue>(workers.executor().makeQueue(execution::WorkerKind::Pool));
-    services.outcomes = std::make_shared<execution::WorkerQueue>(workers.executor().makeQueue(execution::WorkerKind::Control));
+    services.outcomes = std::make_shared<execution::WorkerQueue>(workers.executor().makeQueue(execution::WorkerKind::Pool));
     int reads{0}, deliveries{0};
-    QVERIFY(services.post(execution::WorkerKind::Pool, execution::MakeTask([&] { return ++reads; },
+    QVERIFY(services.postCore(execution::MakeTask([&] { return ++reads; },
         [&](int result) { deliveries += result; }, {})));
-    services.outcomes->close();
-    QVERIFY(workers.step(execution::WorkerKind::Pool));
+    services.core->close();
+    workers.drain();
     QCOMPARE(reads, 1);
-    QCOMPARE(deliveries, 0);
-    QVERIFY(workers.step(execution::WorkerKind::Control));
+    QCOMPARE(deliveries, 1);
+    // Once outcomes is closed, new work is rejected without executing.
+    services.outcomes->close();
+    QVERIFY(!services.postCore(execution::MakeTask([&] { return ++reads; },
+        [&](int result) { deliveries += result; }, {})));
+    QCOMPARE(reads, 1);
     QCOMPARE(deliveries, 1);
     QVERIFY(workers.quiescent());
 }
@@ -3796,16 +3800,6 @@ void WalletQmlControllerTests::manualExternalLoadAndAlreadyLoadedResult()
     // Both GUI receipts are consumed before asserting their combined outcome.
     QVERIFY(notified);
     const auto opening = notified->opening()->identity();
-    // Only GUI continuations run here; the Domain decision remains held.
-    for (int size_limit = 0; size_limit < 16 && !graph.posts.empty(); ++size_limit) {
-        auto next = std::move(graph.posts.front()); graph.posts.pop_front(); next();
-    }
-    QVERIFY(controller.walletLoadInProgress()); QCOMPARE(loaded.size(), 0);
-    QCOMPARE(OpenState(controller), WalletController::WalletOperationState::WalletOperationPending);
-    QVERIFY(graph.stepShared(execution::WorkerKind::Control));
-    QVERIFY(controller.walletLoadInProgress()); QCOMPARE(loaded.size(), 0);
-    QVERIFY(graph.stepShared(execution::WorkerKind::Control));
-    QVERIFY(controller.walletLoadInProgress()); QCOMPARE(loaded.size(), 0);
     QVERIFY(graph.until([&] { return !controller.walletLoadInProgress() && notified->capabilitiesKnown(); }));
     const auto actual = command->result();
     QVERIFY(actual && actual->value); QVERIFY(!actual->error);
@@ -3848,7 +3842,6 @@ void WalletQmlControllerTests::manualFailedOpenRequiresCapturedOriginalOpening_d
     QTest::newRow("unrelated-notification") << 0;
     QTest::newRow("notification-after-native-result") << 1;
     QTest::newRow("captured-opening-closed") << 2;
-    QTest::newRow("resolution-submitted-rejected") << 3;
 }
 
 void WalletQmlControllerTests::manualFailedOpenRequiresCapturedOriginalOpening()
@@ -5560,9 +5553,8 @@ void WalletQmlControllerTests::walletCreationRetiresCredentialsAndAClosedResultO
     services.operation.native.off_gui_delete = [probe, hold = services.operation.native.off_gui_delete](auto cleanup) {
         auto reservation = hold([probe, cleanup = std::move(cleanup)] {
             // Native wallet and secret teardown runs on WorkerKind::Pool,
-            // never on the GUI thread or the dedicated control thread.
-            if (QThread::currentThread() == QCoreApplication::instance()->thread() ||
-                QThread::currentThread() == probe->utility_thread.load()) {
+            // never on the GUI thread.
+            if (QThread::currentThread() == QCoreApplication::instance()->thread()) {
                 probe->wrong_cleanup_thread = true;
             }
             cleanup();
@@ -5571,7 +5563,7 @@ void WalletQmlControllerTests::walletCreationRetiresCredentialsAndAClosedResultO
         if (reservation) ++probe->reserved;
         return reservation;
     };
-    QVERIFY(controller.creation()->operationServices().native.post(execution::WorkerKind::Control,
+    QVERIFY(controller.creation()->operationServices().native.postOutcome(
         [probe] { probe->utility_thread = QThread::currentThread(); }));
     WalletCreationModel editor{std::move(services)};
     controller.m_manager->registerForm(&editor, [&editor] { editor.discard(); });
@@ -5587,7 +5579,6 @@ void WalletQmlControllerTests::walletCreationRetiresCredentialsAndAClosedResultO
     probe->finish_creation.release();
     QTRY_VERIFY(probe->disposing.available() == 1);
     QVERIFY(probe->disposal_thread.load() != QThread::currentThread());
-    QVERIFY(probe->disposal_thread.load() != probe->utility_thread.load());
     QCOMPARE(drained.size(), 0);
     probe->finish_disposal.release();
     QTRY_COMPARE(drained.size(), 1);

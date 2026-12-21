@@ -4,17 +4,7 @@
 
 #include <qml/models/paymentrequestdeletecontroller.h>
 
-#include <QQmlEngine>
-
 PaymentRequestDeleteController::PaymentRequestDeleteController(QObject* parent) : QObject(parent) {}
-
-PaymentRequestDeleteController::~PaymentRequestDeleteController()
-{
-    if (!m_deletion) return;
-    disconnect(m_deletion, nullptr, this, nullptr);
-    if (!m_deletion->busy()) m_deletion->dispose();
-    QQmlEngine::setObjectOwnership(m_deletion, QQmlEngine::JavaScriptOwnership);
-}
 
 void PaymentRequestDeleteController::setReceive(WalletReceiveModel* receive)
 {
@@ -24,65 +14,68 @@ void PaymentRequestDeleteController::setReceive(WalletReceiveModel* receive)
     Q_EMIT receiveChanged();
 }
 
-bool PaymentRequestDeleteController::asking() const
-{
-    return m_deletion && m_deletion->closePrompt() && !m_deletion->busy();
-}
-
-bool PaymentRequestDeleteController::failed() const
-{
-    if (!m_refusal.isEmpty()) return true;
-    if (!m_deletion || m_deletion->busy() || m_deletion->closePrompt()) return false;
-    const auto result = m_deletion->saveResult();
-    return (result.present && !result.erased) || m_deletion->error().code != TextEditError::None;
-}
-
-QString PaymentRequestDeleteController::error() const
-{
-    if (!failed()) return {};
-    if (!m_refusal.isEmpty()) return m_refusal;
-    const auto result = m_deletion->saveResult();
-    return !result.errorText.isEmpty() ? result.errorText : m_deletion->error().message;
-}
-
 bool PaymentRequestDeleteController::request(const QString& id)
 {
-    // A question already open stays the one on screen.
-    if (m_deletion) return false;
+    // A question or delete already active stays the one on screen.
+    if (m_asking || m_busy) return false;
     if (!m_receive) return refuse(tr("Payment requests are not available."));
-    auto* deletion = m_receive->deleteRequest(id);
-    if (!deletion) {
-        const auto reason = m_receive->error().message;
+    QString reason;
+    if (!m_receive->canDeleteRequest(id, &reason)) {
         return refuse(reason.isEmpty() ? tr("This payment request could not be deleted. Try again.") : reason);
     }
-    m_refusal.clear();
-    // QML does not collect the question while this controller follows it.
-    QQmlEngine::setObjectOwnership(deletion, QQmlEngine::CppOwnership);
-    m_deletion = deletion;
-    connect(deletion, &PaymentRequestEditorModel::changed, this, &PaymentRequestDeleteController::changed);
-    connect(deletion, &PaymentRequestEditorModel::keptEditing, this, &PaymentRequestDeleteController::release);
-    connect(deletion, &PaymentRequestEditorModel::closed, this, &PaymentRequestDeleteController::release);
-    connect(deletion, &QObject::destroyed, this, &PaymentRequestDeleteController::changed);
-    connect(deletion, &PaymentRequestEditorModel::persisted, this, [this](const RequestSaveResult& result) {
-        if (result.erased) Q_EMIT deleted(result.requestId);
-    });
+    m_error.clear();
+    m_pending_id = id;
+    m_asking = true;
     Q_EMIT changed();
     return true;
 }
 
 void PaymentRequestDeleteController::confirm()
 {
-    if (asking()) m_deletion->closePrompt()->answer(TextEditClosePrompt::Save);
+    if (!m_asking || !m_receive) return;
+    const QString id = m_pending_id;
+    const quint64 generation = ++m_generation;
+    m_asking = false;
+    m_busy = true;
+    m_error.clear();
+    Q_EMIT changed();
+    const QPointer<PaymentRequestDeleteController> guard{this};
+    const bool started = m_receive->eraseRequest(id, [guard, id, generation](const RequestSaveResult& result) {
+        if (!guard || guard->m_generation != generation) return;
+        guard->m_busy = false;
+        guard->m_pending_id.clear();
+        if (result.erased) {
+            guard->m_error.clear();
+            Q_EMIT guard->changed();
+            if (guard) Q_EMIT guard->deleted(id);
+            return;
+        }
+        guard->m_error = !result.errorText.isEmpty()
+            ? result.errorText
+            : tr("This payment request could not be deleted. Try again.");
+        Q_EMIT guard->changed();
+    });
+    if (!guard || m_generation != generation) return;
+    if (!started) {
+        m_busy = false;
+        m_pending_id.clear();
+        const QString reason = m_receive ? m_receive->error().message : QString{};
+        m_error = reason.isEmpty() ? tr("This payment request could not be deleted. Try again.") : reason;
+        Q_EMIT changed();
+    }
 }
 
 void PaymentRequestDeleteController::cancel()
 {
-    if (asking()) m_deletion->closePrompt()->answer(TextEditClosePrompt::KeepEditing);
+    if (!m_asking) return;
+    m_asking = false;
+    m_pending_id.clear();
+    Q_EMIT changed();
 }
 
 bool PaymentRequestDeleteController::refuse(QString reason)
 {
-    m_refusal = std::move(reason);
+    m_error = std::move(reason);
     Q_EMIT changed();
     return false;
 }
@@ -90,25 +83,17 @@ bool PaymentRequestDeleteController::refuse(QString reason)
 void PaymentRequestDeleteController::dismiss()
 {
     if (!failed()) return;
-    if (!m_refusal.isEmpty()) { m_refusal.clear(); Q_EMIT changed(); return; }
-    m_deletion->dispose();
-    release();
+    m_error.clear();
+    Q_EMIT changed();
 }
 
 void PaymentRequestDeleteController::reset()
 {
-    if (!m_refusal.isEmpty()) { m_refusal.clear(); Q_EMIT changed(); }
-    if (!m_deletion) return;
-    if (asking()) { cancel(); return; }
-    if (!m_deletion->busy()) m_deletion->dispose();
-    release();
-}
-
-void PaymentRequestDeleteController::release()
-{
-    if (!m_deletion) return;
-    disconnect(m_deletion, nullptr, this, nullptr);
-    QQmlEngine::setObjectOwnership(m_deletion, QQmlEngine::JavaScriptOwnership);
-    m_deletion = nullptr;
-    Q_EMIT changed();
+    const bool had_state = m_asking || m_busy || !m_error.isEmpty() || !m_pending_id.isEmpty();
+    ++m_generation;
+    m_asking = false;
+    m_busy = false;
+    m_pending_id.clear();
+    m_error.clear();
+    if (had_state) Q_EMIT changed();
 }

@@ -14,7 +14,10 @@ AlertPopup {
     id: root
 
     property WalletReceiveModel receive: null
+    property bool active: true
+    property alias controllerObjectName: deletion.objectName
     readonly property PaymentRequestDeleteController controller: deletion
+    signal deleted(string id)
 
     //! Asks whether to delete saved request \p id.
     function confirmDelete(id) { return deletion.request(id) }
@@ -22,9 +25,10 @@ AlertPopup {
     PaymentRequestDeleteController {
         id: deletion
         receive: root.receive
+        onDeleted: function(id) { root.deleted(id) }
     }
 
-    shown: deletion.asking
+    shown: root.active && deletion.asking
     onCloseRequested: deletion.cancel()
     title: qsTr("Delete payment request?")
     message: qsTr("The request is removed from this wallet. This can't be undone. Payments to its address will still arrive in your wallet, but won't be linked to a payment request.")

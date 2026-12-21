@@ -181,7 +181,7 @@ void Service::start()
     m_keep_alive = shared_from_this();
     if (m_request.kind == Kind::Migrate && !m_confirmed) {
         const auto self = shared_from_this();
-        if (!m_services.post(execution::WorkerKind::Control, [self] { self->prompt(Phase::AwaitingConfirmation); })) complete(Phase::Rejected, Failure::Backend, Text("The update question could not be shown. No wallet was changed."));
+        if (!m_services.postOutcome([self] { self->prompt(Phase::AwaitingConfirmation); })) complete(Phase::Rejected, Failure::Backend, Text("The update question could not be shown. No wallet was changed."));
     } else inspect();
 }
 void Service::inspect()
@@ -431,7 +431,7 @@ void Service::updateConsumed(walletloading::Availability value, QString error) {
 void Service::updatesConsumed(std::vector<walletloading::Availability> values, QString error)
 {
     const auto self = shared_from_this();
-    if (!m_services.post(execution::WorkerKind::Control, [self, values = std::move(values), error = std::move(error)] {
+    if (!m_services.postOutcome([self, values = std::move(values), error = std::move(error)] {
             if (!self->m_awaited) return;
             self->m_awaited = false;
             bool all_available{true};
@@ -524,7 +524,7 @@ void Service::cancel()
     if (phase != Phase::Requested && phase != Phase::Validating && phase != Phase::AwaitingConfirmation && phase != Phase::AwaitingPassphrase) return;
     m_cancelled = true;
     const auto self = shared_from_this();
-    const auto accepted = m_services.post(execution::WorkerKind::Control, [self] { const auto current = self->snapshot().phase; if (current == Phase::AwaitingConfirmation || current == Phase::AwaitingPassphrase) self->complete(Phase::Cancelled); });
+    const auto accepted = m_services.postOutcome([self] { const auto current = self->snapshot().phase; if (current == Phase::AwaitingConfirmation || current == Phase::AwaitingPassphrase) self->complete(Phase::Cancelled); });
     // A rejected transport cannot leave a prompt's self-retention cycle alive.
     // Cancellation is already proven by the pre-effect atomic guard; this
     // bounded fallback performs no Core/I/O and closes all payloads on Native.
@@ -534,6 +534,6 @@ void Service::detach()
 {
     m_detached = true; const auto phase = snapshot().phase;
     if (phase == Phase::Requested || phase == Phase::Validating || phase == Phase::AwaitingConfirmation || phase == Phase::AwaitingPassphrase) cancel();
-    if (phase == Phase::Opening) { const auto self = shared_from_this(); (void)m_services.post(execution::WorkerKind::Control, [self] { self->complete(Phase::Partial, Failure::Backend, Text("The window closed; wallet files and results were kept.")); }); }
+    if (phase == Phase::Opening) { const auto self = shared_from_this(); (void)m_services.postOutcome([self] { self->complete(Phase::Partial, Failure::Backend, Text("The window closed; wallet files and results were kept.")); }); }
 }
 } // namespace walletrestoration

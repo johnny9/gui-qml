@@ -221,20 +221,6 @@ private:
     void recordCommandWallet(WalletModel* wallet);
     struct OpenWalletInfo { bool native_failed{false}; walletopening::Opening observed; std::weak_ptr<walletopening::Session> owner; };
     struct OpenIntentResolution { WalletOperationState state; walletopening::Opening opening; };
-    struct OpenResolution {
-        mutable std::mutex mutex;
-        std::optional<std::optional<OpenIntentResolution>> outcome;
-        std::optional<std::optional<OpenIntentResolution>> result() const
-        {
-            std::lock_guard lock{mutex};
-            return outcome;
-        }
-        void complete(std::optional<OpenIntentResolution> value)
-        {
-            std::lock_guard lock{mutex};
-            outcome = std::move(value);
-        }
-    };
     static OpenIntentResolution resolveOpenIntent(const OpenWalletInfo& info);
     using OpenState = WalletManager::OpenState;
     using OpenOrigin = WalletManager::OpenOrigin;
@@ -254,9 +240,6 @@ private:
     std::shared_ptr<CommandBackend> m_command_backend;
     bool m_command_attached{false};
     bool m_command_is_open{false};
-    std::shared_ptr<OpenResolution> m_open_resolution;
-    QPointer<WalletModel> m_open_resolution_wallet;
-    bool m_open_resolution_rejected{false};
     std::shared_ptr<std::shared_ptr<Command>> m_command_owner;
     std::shared_ptr<CommandStatus> m_command_status;
     std::function<void(const CommandResult&)> m_command_done;

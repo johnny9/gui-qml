@@ -260,7 +260,7 @@ execution::SubmitResult WalletController::postNative(std::shared_ptr<execution::
 {
     if (m_shutting_down) return {execution::Rejection::Closed};
     if (!task) return {execution::Rejection::Invalid};
-    return commandServices().post(execution::WorkerKind::Pool, std::move(task));
+    return commandServices().postCore(std::move(task));
 }
 
 walletcreation::Services WalletController::commandServices(bool allocate_core) const
@@ -301,7 +301,6 @@ bool WalletController::submitWalletCommand(std::function<CommandResult(std::uniq
     disconnect(m_result_available_connection); disconnect(m_result_destroyed_connection);
     m_result_wallet.clear();
     m_command_attached = false;
-    m_open_resolution.reset(); m_open_resolution_wallet.clear(); m_open_resolution_rejected = false;
     const auto services = commandServices(/*allocate_core=*/true);
     const auto post = m_services.post;
     auto origin = newOpenOrigin();
@@ -406,42 +405,14 @@ void WalletController::publishWalletCommand(quint64 id)
     }
     const QPointer<WalletController> observer{this};
     std::optional<OpenIntentResolution> resolution;
+    QPointer<WalletModel> resolved_wallet;
     if (failed_open) {
-        if (!m_open_resolution) {
-            m_open_resolution_wallet = recheckedOpenWallet(*result->value);
-            const auto session = m_open_resolution_wallet ? m_open_resolution_wallet->opening() : std::shared_ptr<walletopening::Session>{};
-            const OpenWalletInfo info{true, session ? session->identity() : walletopening::Opening{}, session};
-            m_open_resolution = std::make_shared<OpenResolution>();
-            const auto resolution_owner = m_open_resolution;
-            const auto services = commandServices();
-            const auto command_status = m_command_status;
-            const auto wake = [observer, id, post = m_services.post] {
-                post([observer, id] { if (observer) observer->publishWalletCommand(id); });
-            };
-            execution::SubmitResult submitted{execution::Rejection::Transport};
-            try {
-                auto work = [info, command_status] {
-                    const auto decision = resolveOpenIntent(info);
-                    { std::lock_guard lock{command_status->mutex}; command_status->open_intent_state = decision.state; }
-                    return decision;
-                };
-                submitted = services.run(std::move(work),
-                    [resolution_owner, wake](OpenIntentResolution decision) {
-                        resolution_owner->complete(std::move(decision));
-                        wake();
-                    },
-                    [resolution_owner, wake](std::exception_ptr) {
-                        resolution_owner->complete(std::nullopt);
-                        wake();
-                    }, execution::WorkerKind::Control);
-            } catch (...) { /* Pre-submitted failure has no outcome to await. */ }
-            if (!observer || m_shutting_down || id != m_command_id || m_open_resolution != resolution_owner) return;
-            m_open_resolution_rejected = !submitted;
-            if (submitted) return;
-        }
-        const auto resolved = m_open_resolution->result();
-        if (!resolved && !m_open_resolution_rejected) return;
-        if (resolved && *resolved) resolution = **resolved;
+        resolved_wallet = recheckedOpenWallet(*result->value);
+        const auto session = resolved_wallet ? resolved_wallet->opening() : std::shared_ptr<walletopening::Session>{};
+        const OpenWalletInfo info{true, session ? session->identity() : walletopening::Opening{}, session};
+        const auto decision = resolveOpenIntent(info);
+        { std::lock_guard lock{m_command_status->mutex}; m_command_status->open_intent_state = decision.state; }
+        resolution = decision;
     }
     // Keep the public operation Pending through attachment. The immutable Native
     // result is already terminal; GUI ownership must be committed separately.
@@ -449,7 +420,7 @@ void WalletController::publishWalletCommand(quint64 id)
     const auto failed = m_command_failed;
     const auto previous_update = std::exchange(m_publishing_command, id);
     const auto previous_origin = m_manager->exchangePublishingOrigin(m_manager->commandOrigin());
-    const QPointer<WalletModel> observed{resolution && resolution->state == WalletOperationState::WalletOperationSucceeded ? m_open_resolution_wallet : nullptr};
+    const QPointer<WalletModel> observed{resolution && resolution->state == WalletOperationState::WalletOperationSucceeded ? resolved_wallet : nullptr};
     if (resolution && resolution->state == WalletOperationState::WalletOperationSucceeded) {
         // The failed Core call remains in the immutable Native result. The
         // Open intent is fulfilled by its separately owned, exact notification.
@@ -616,7 +587,7 @@ WalletController::Services ValidateControllerServices(WalletController::Services
     std::function<std::shared_ptr<execution::WorkerQueue>()> raw_factory = services.wallet_list_queues.make_core;
     if (!services.wallet_list_queues.core) {
         services.wallet_list_queues.core = std::make_shared<execution::WorkerQueue>(services.executor->makeQueue(execution::WorkerKind::Pool));
-        services.wallet_list_queues.outcomes = std::make_shared<execution::WorkerQueue>(services.executor->makeQueue(execution::WorkerKind::Control));
+        services.wallet_list_queues.outcomes = std::make_shared<execution::WorkerQueue>(services.executor->makeQueue(execution::WorkerKind::Pool));
         if (!raw_factory) {
             raw_factory = [executor = services.executor] {
                 return std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::WorkerKind::Pool));
@@ -921,7 +892,6 @@ void WalletController::close()
     m_command_state = WalletOperationState::WalletOperationClosed;
     m_manager->close();
     m_command.reset(); m_command_owner.reset(); m_command_backend.reset();
-    m_open_resolution.reset(); m_open_resolution_wallet.clear();
     m_deferred_command_update = 0;
     m_deferred_notification_update = false;
     m_names->close();

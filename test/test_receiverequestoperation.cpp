@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <qml/models/paymentrequestdeletecontroller.h>
 #include <qml/models/paymentrequesteditormodel.h>
 #include <qml/models/requestimageexportoperation.h>
 #include <qml/models/requestsharingmodel.h>
@@ -239,15 +240,17 @@ private Q_SLOTS:
     }
     void aPendingDeletionCanBeConfirmed()
     {
-        // The delete question's confirm action is enabled by canSave.
         Fixture f; f.settle();
-        QPointer<PaymentRequestEditorModel> deletion{f.model->receive()->deleteRequest(QStringLiteral("1"))}; QVERIFY(deletion);
+        PaymentRequestDeleteController deletion;
+        deletion.setReceive(f.model->receive());
+        QSignalSpy deleted{&deletion, &PaymentRequestDeleteController::deleted};
+        QVERIFY(deletion.request(QStringLiteral("1")));
+        QVERIFY(deletion.asking());
+        deletion.confirm();
         f.settle();
-        QCOMPARE(deletion->mutationKind(), PaymentRequestEditorModel::Delete);
-        QVERIFY(deletion->closePrompt());
-        QVERIFY(deletion->canSave());
-        deletion->closePrompt()->answer(TextEditClosePrompt::Save); f.settle();
-        QVERIFY(!deletion || deletion->saveResult().erased);
+        QCOMPARE(deleted.size(), 1);
+        QCOMPARE(deleted.front().front().toString(), QStringLiteral("1"));
+        QVERIFY(!deletion.active());
         QCOMPARE(f.model->receiveRequests()->count(), 0);
     }
     void aSecondSaveWhileTheFirstRunsIsRefused()

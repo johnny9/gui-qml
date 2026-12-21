@@ -49,38 +49,32 @@ WalletLifecycleOperationError Error(const char* code, QString message, const cha
 { return {QString::fromLatin1(code), std::move(message), QString::fromLatin1(field), std::move(recovery)}; }
 }
 
-execution::SubmitResult Services::post(execution::WorkerKind queue_kind, std::shared_ptr<execution::Task> task) const
+execution::SubmitResult Services::postCore(std::shared_ptr<execution::Task> task) const
 {
-    assert(queue_kind == execution::WorkerKind::Pool || queue_kind == execution::WorkerKind::Control);
     if (!task) return {execution::Rejection::Invalid};
-    if (queue_kind == execution::WorkerKind::Pool) {
-        if (!outcomes->reserveSlot()) return {execution::Rejection::Closed};
-        struct Reserved {
-            std::shared_ptr<execution::WorkerQueue> queue;
-            explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
-            Reserved(const Reserved&) = delete;
-            Reserved& operator=(const Reserved&) = delete;
-            ~Reserved() { if (queue) queue->cancelReservation(); }
-            void post(std::function<void()> fn)
-            {
-                auto target = std::exchange(queue, {});
-                if (!target->postReserved(std::move(fn))) std::terminate();
-            }
-        };
-        auto reserved = std::make_shared<Reserved>(outcomes);
-        const bool accepted = core->post([task = std::move(task), reserved]() mutable {
-            try { task->execute(); } catch (...) {}
-            reserved->post([task = std::move(task)]() mutable {
-                try { task->deliver(); } catch (...) {}
-            });
+    if (!core || !outcomes || outcomes->closed()) return {execution::Rejection::Closed};
+    const bool accepted = core->post([task = std::move(task), out = outcomes]() mutable {
+        try { task->execute(); } catch (...) {}
+        auto slot = std::make_shared<std::shared_ptr<execution::Task>>(std::move(task));
+        const bool delivered = out->post([slot]() mutable {
+            auto pending = std::exchange(*slot, {});
+            if (pending) try { pending->deliver(); } catch (...) {}
         });
-        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
-    }
-    const bool accepted = outcomes->post([task = std::move(task)] {
-        try {
-            task->execute();
-            task->deliver();
-        } catch (...) {}
+        if (!delivered) {
+            out->whenDrained([slot = std::move(slot)]() mutable {
+                auto pending = std::exchange(*slot, {});
+                if (pending) try { pending->deliver(); } catch (...) {}
+            });
+        }
+    });
+    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
+}
+execution::SubmitResult Services::postOutcome(std::function<void()> work) const
+{
+    if (!work) return {execution::Rejection::Invalid};
+    if (!outcomes) return {execution::Rejection::Closed};
+    const bool accepted = outcomes->post([work = std::move(work)] {
+        try { work(); } catch (...) {}
     });
     return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
@@ -407,7 +401,7 @@ void Service::infoReady(std::optional<ValidationInfo> value)
 void Service::prepareUpdate(std::shared_ptr<walletloading::Release> release)
 {
     const auto self = shared_from_this();
-    const auto started = m_services.post(execution::WorkerKind::Control, [self, release = std::move(release)] {
+    const auto started = m_services.postOutcome([self, release = std::move(release)] {
         if (!release) { self->complete(Phase::Rejected, Error("LoadUnavailable", Text("Wallet creation could not start. No wallet was created."))); return; }
         if (self->m_cancelled->load() || self->m_detached.load() || (self->m_services.shutdown && self->m_services.shutdown->load())) { release->release(); self->complete(Phase::Cancelled); return; }
         auto retained_backend = self->m_services.deleteOffGui<Backend>([release] { auto value = std::make_unique<Backend>(); value->release = release; return value; });
@@ -500,7 +494,7 @@ void Service::readyToPublish()
 void Service::updateConsumed(walletloading::Availability availability, QString error)
 {
     const auto self = shared_from_this();
-    const auto started = m_services.post(execution::WorkerKind::Control, [self, availability, error = std::move(error)] {
+    const auto started = m_services.postOutcome([self, availability, error = std::move(error)] {
         if (!self->m_update_awaited) return;
         self->m_update_awaited = false;
         {
@@ -554,7 +548,7 @@ void Service::detach()
     if (frame.phase == Phase::Requested || frame.phase == Phase::Validating) m_cancelled->store(true);
     if (frame.phase == Phase::Opening || frame.update_requested) {
         const auto self = shared_from_this();
-        (void)m_services.post(execution::WorkerKind::Control, [self] { if (self->m_native_created) self->complete(Phase::Partial, Error("OperationClosed", Text("Wallet storage was created after the view closed."))); else self->complete(Phase::Cancelled); });
+        (void)m_services.postOutcome([self] { if (self->m_native_created) self->complete(Phase::Partial, Error("OperationClosed", Text("Wallet storage was created after the view closed."))); else self->complete(Phase::Cancelled); });
     }
 }
 void Service::recheckLoad()

@@ -486,7 +486,7 @@ TestCase {
         // The card now shows another request: the question about the saved
         // one is dropped, so its Delete cannot erase what is no longer shown.
         view.saved = false
-        tryVerify(function() { view.control.settle(); return deletion.deletion === null })
+        tryVerify(function() { view.control.settle(); return !deletion.active })
         compare(deletion.asking, false)
         compare(view.control.writes, 0)
     }

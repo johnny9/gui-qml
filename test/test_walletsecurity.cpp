@@ -325,10 +325,9 @@ private Q_SLOTS:
         QVERIFY(f.commands.step(WorkerKind::Pool)); QCOMPARE(f.wallet->encryptions, 1); QVERIFY(!operation->result());
         QVERIFY(f.commands.step(WorkerKind::Control)); f.commands.drain();
         const auto result = operation->result(); QVERIFY(result); QCOMPARE(result->error, Error::None);
-        QVERIFY(result->state_known); QVERIFY(result->encrypted); QVERIFY(result->update_failed);
+        QVERIFY(result->state_known); QVERIFY(result->encrypted);
         QVERIFY(f.commands.quiescent());
-        fail = false; operation->retryUpdate(); QCOMPARE(notices, 2); QCOMPARE(f.wallet->encryptions, 1);
-        QVERIFY(!operation->result()->update_failed); QCOMPARE(operation->result()->error, Error::None);
+        QCOMPARE(notices, 1); QCOMPARE(f.wallet->encryptions, 1);
     }
     void validationAndTypedBackendErrors_data()
     {

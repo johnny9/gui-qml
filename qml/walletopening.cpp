@@ -59,12 +59,11 @@ struct Session::Resources {
     interfaces::Wallet* get() const { return wallet ? wallet.get() : shared_wallet.get(); }
 };
 
-namespace {
-Metadata ReadMetadata(interfaces::Wallet& wallet, const Session::Preferences& preferences, std::vector<std::string> unavailable_receive_types)
+Metadata Session::readMetadata(interfaces::Wallet& wallet, bool refresh_descriptors)
 {
     auto name = wallet.getWalletName();
     if (name.size() > 32'768) throw std::length_error("Wallet name is too long");
-    auto saved = preferences.read ? preferences.read(name) : std::string{};
+    auto saved = m_preferences.read ? m_preferences.read(name) : std::string{};
     // IDs are a closed vocabulary; never copy arbitrary persistent input into
     // the bounded metadata transport. Invalid values use the supported default.
     if (saved != "bech32m" && saved != "bech32" && saved != "p2sh-segwit" && saved != "legacy") saved.clear();
@@ -72,18 +71,39 @@ Metadata ReadMetadata(interfaces::Wallet& wallet, const Session::Preferences& pr
     // explicit setting overrides the app's own Taproot default.
     std::string configured{gArgs.IsArgSet("-addresstype") ? FormatOutputType(wallet.getDefaultAddressType()) : std::string{}};
     Metadata metadata{std::move(name), wallet.privateKeysDisabled(), wallet.hasExternalSigner(), wallet.isCrypted(), wallet.isLocked(),
-            wallet.canGetAddresses(), wallet.taprootEnabled(), std::move(saved), std::move(configured), std::move(unavailable_receive_types)};
-    if (preferences.descriptors) {
-        if (const auto descriptors = preferences.descriptors(metadata.name)) {
+            wallet.canGetAddresses(), wallet.taprootEnabled(), std::move(saved), std::move(configured), unavailableReceiveTypes()};
+    if (m_preferences.descriptors) {
+        CachedDescriptors cached;
+        bool need_read{refresh_descriptors};
+        {
+            std::lock_guard lock{m_mutex};
+            if (!m_cached_descriptors.loaded) need_read = true;
+            else if (!need_read) cached = m_cached_descriptors;
+        }
+        if (need_read) {
+            if (const auto descriptors = m_preferences.descriptors(metadata.name)) {
+                cached.loaded = true;
+                cached.descriptor_types_known = true;
+                cached.receive_types = ActiveOutputTypes(*descriptors, /*internal=*/false);
+                cached.change_types = ActiveOutputTypes(*descriptors, /*internal=*/true);
+                cached.change_type_fallback = ChangeTypeFallback(cached.change_types, gArgs.IsArgSet("-changetype"));
+                cached.descriptor_exports = DescribeDescriptors(*descriptors);
+                std::lock_guard lock{m_mutex};
+                m_cached_descriptors = cached;
+            }
+        }
+        if (cached.descriptor_types_known) {
             metadata.descriptor_types_known = true;
-            metadata.receive_types = ActiveOutputTypes(*descriptors, /*internal=*/false);
-            metadata.change_types = ActiveOutputTypes(*descriptors, /*internal=*/true);
-            metadata.change_type_fallback = ChangeTypeFallback(metadata.change_types, gArgs.IsArgSet("-changetype"));
-            metadata.descriptor_exports = DescribeDescriptors(*descriptors);
+            metadata.receive_types = std::move(cached.receive_types);
+            metadata.change_types = std::move(cached.change_types);
+            metadata.change_type_fallback = std::move(cached.change_type_fallback);
+            metadata.descriptor_exports = std::move(cached.descriptor_exports);
         }
     }
     return metadata;
 }
+
+namespace {
 
 constexpr uint64_t CLOSED_EPOCH{std::numeric_limits<uint64_t>::max()};
 void AdvanceEpoch(std::atomic<uint64_t>& epoch)
@@ -201,7 +221,7 @@ Session::Start Session::startWith(const std::function<void(Resources&)>& acquire
             self->enqueueEvent(3);
             throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
         }
-        return ReadMetadata(value, self->m_preferences, self->unavailableReceiveTypes());
+        return self->readMetadata(value, /*refresh_descriptors=*/true);
     }, [self](Metadata metadata) { self->refreshed(std::move(metadata), {}); }, [self](std::exception_ptr) {
         { std::lock_guard lock{self->m_mutex}; self->m_refresh_pending = false; }
         self->dispose();
@@ -263,11 +283,6 @@ bool Session::acceptAction()
     if (!available()) return false;
     ++m_consequences;
     return true;
-}
-
-bool Session::control(std::function<void()> effect)
-{
-    return bool(PostUtility(*m_outcomes, std::move(effect)));
 }
 
 std::function<bool(std::function<void()>)> Session::readPost()
@@ -378,29 +393,24 @@ interfaces::Wallet& Session::nativeWallet() const
 execution::SubmitResult Session::postCore(std::shared_ptr<execution::Task> packet)
 {
     if (!packet) return {execution::Rejection::Invalid};
-    if (!m_outcomes->reserveSlot()) return {execution::Rejection::Closed};
-    struct Reserved {
-        std::shared_ptr<execution::WorkerQueue> queue;
-        explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
-        Reserved(const Reserved&) = delete;
-        Reserved& operator=(const Reserved&) = delete;
-        ~Reserved() { if (queue) queue->cancelReservation(); }
-        void post(std::function<void()> fn)
-        {
-            auto target = std::exchange(queue, {});
-            if (!target->postReserved(std::move(fn))) std::terminate();
-        }
-    };
-    auto reserved = std::make_shared<Reserved>(m_outcomes);
+    if (m_outcomes->closed()) return {execution::Rejection::Closed};
     const auto self = shared_from_this();
-    const bool accepted = m_core_queue->post([self, packet = std::move(packet), reserved]() mutable {
+    const bool accepted = m_core_queue->post([self, packet = std::move(packet)]() mutable {
         {
             ActiveStrandScope active{self.get()};
             try { packet->execute(); } catch (...) {}
         }
-        reserved->post([packet = std::move(packet)]() mutable {
-            try { packet->deliver(); } catch (...) {}
+        auto slot = std::make_shared<std::shared_ptr<execution::Task>>(std::move(packet));
+        const bool delivered = self->m_outcomes->post([slot]() mutable {
+            auto task = std::exchange(*slot, {});
+            if (task) try { task->deliver(); } catch (...) {}
         });
+        if (!delivered) {
+            self->m_outcomes->whenDrained([slot = std::move(slot)]() mutable {
+                auto task = std::exchange(*slot, {});
+                if (task) try { task->deliver(); } catch (...) {}
+            });
+        }
     });
     if (!accepted) return {execution::Rejection::Transport};
     return {execution::Rejection::None};
@@ -448,27 +458,27 @@ void Session::onTransactions(Transactions consumer)
 
 void Session::requestClose()
 {
-    const auto self = shared_from_this();
-    if (!control([self] {
-        if (self->available()) self->m_state.requestClose(self->m_consequences.load());
-        self->publishState();
-    })) { Update failed; failed.failed = true; publish(std::move(failed)); }
+    {
+        std::lock_guard lock{m_mutex};
+        if (available()) m_state.requestClose(m_consequences.load());
+    }
+    publishState();
 }
 
 void Session::answerClose(ClosePrompt question, bool accept)
 {
-    const auto self = shared_from_this();
-    if (!control([self, question = std::move(question), accept] {
-        Answer answer;
-        {
-            std::lock_guard lock{self->m_mutex};
-            if (!self->available()) return;
-            answer = self->m_state.answer(question, self->m_consequences.load(), accept);
-            if (answer == Answer::Close) self->m_closed->store(true);
+    Answer answer{Answer::Ignored};
+    {
+        std::lock_guard lock{m_mutex};
+        if (!available()) return;
+        answer = m_state.answer(question, m_consequences.load(), accept);
+        if (answer == Answer::Close) {
+            m_closed->store(true);
+            m_remove = true;
+            m_pending = {};
         }
-        if (answer == Answer::Close) self->dispose(true);
-        self->publishState();
-    })) { Update failed; failed.failed = true; publish(std::move(failed)); }
+    }
+    publishState();
 }
 
 void Session::dispose(bool remove_wallet)
@@ -558,16 +568,16 @@ void Session::enqueueEvent(int kind, const Txid& txid, ChangeType change)
         resources = m_resources;
     }
     if (kind == 3) {
-        dispose();
-        Update closing; closing.unloaded = true; closing.phase = Phase::Closing;
+        Update closing;
+        {
+            std::lock_guard lock{m_mutex};
+            m_closed->store(true);
+            m_pending = {};
+            m_state.dispose();
+            closing.unloaded = true;
+            closing.phase = m_state.phase();
+        }
         publish(std::move(closing));
-        const auto self = shared_from_this();
-        control([self] {
-            self->m_state.dispose();
-            Update update; update.unloaded = true;
-            update.phase = self->m_state.phase();
-            self->publish(std::move(update));
-        });
         return;
     }
     if (!resources) {
@@ -593,17 +603,18 @@ void Session::enqueueEvent(int kind, const Txid& txid, ChangeType change)
 void Session::scheduleRefresh()
 {
     Update events;
+    bool refresh_descriptors{false};
     {
         std::lock_guard lock{m_mutex};
         if (!updatesOpen() || m_refresh_pending || m_clock() < m_retry_after) return;
         if (!m_metadata_dirty && !m_pending.status && !m_pending.addresses && !m_pending.rescan && m_pending.transactions.empty()) return;
         m_refresh_pending = true;
         events = std::exchange(m_pending, {});
-        m_metadata_dirty = false;
+        refresh_descriptors = std::exchange(m_metadata_dirty, false);
     }
     const auto self = shared_from_this();
     const bool transactions = events.rescan || !events.transactions.empty();
-    const auto started = read([self](interfaces::Wallet& wallet) { return ReadMetadata(wallet, self->m_preferences, self->unavailableReceiveTypes()); },
+    const auto started = read([self, refresh_descriptors](interfaces::Wallet& wallet) { return self->readMetadata(wallet, refresh_descriptors); },
         [self, events = std::move(events)](Metadata metadata) mutable { self->refreshed(std::move(metadata), std::move(events)); },
         [self, transactions](std::exception_ptr) { self->refreshFailed(transactions); }, execution::WorkClass::Read);
     if (!started) refreshFailed(transactions);
@@ -673,20 +684,20 @@ execution::SubmitResult Session::setReceivePreference(std::string type, std::sha
     const auto work = [self, type](interfaces::Wallet& wallet) {
         const bool supported = type != "bech32m" || wallet.taprootEnabled();
         const bool persisted = supported && self->m_preferences.write && self->m_preferences.write(wallet.getWalletName(), type);
-        auto metadata = ReadMetadata(wallet, self->m_preferences, self->unavailableReceiveTypes());
+        auto metadata = self->readMetadata(wallet, /*refresh_descriptors=*/false);
         const bool saved = persisted && metadata.receive_preference == type;
         return std::pair{std::move(metadata), saved};
     };
     const auto complete = [self, revision, done](std::pair<Metadata, bool> result) {
         const bool saved = result.second;
         Update update; update.metadata = std::move(result.first); update.preference_saved = result.second; update.preference_revision = revision;
-        update.phase = self->m_state.phase(); update.question = self->m_state.question();
+        { std::lock_guard lock{self->m_mutex}; update.phase = self->m_state.phase(); update.question = self->m_state.question(); }
         self->publish(std::move(update));
         try { if (done) done(saved); } catch (...) { }
     };
     const auto failed = [self, revision, done](std::exception_ptr) {
         Update update; update.preference_saved = false; update.preference_revision = revision;
-        update.phase = self->m_state.phase(); update.question = self->m_state.question();
+        { std::lock_guard lock{self->m_mutex}; update.phase = self->m_state.phase(); update.question = self->m_state.question(); }
         self->publish(std::move(update));
         try { if (done) done(false); } catch (...) { }
     };
@@ -702,12 +713,16 @@ execution::SubmitResult Session::setReceivePreference(std::string type, std::sha
 void Session::refreshed(Metadata metadata, Update events)
 {
     Transactions consumer;
-    { std::lock_guard lock{m_mutex}; m_refresh_pending = false; m_refresh_failures = 0; m_retry_after = {}; consumer = m_transactions_consumer; }
+    {
+        std::lock_guard lock{m_mutex};
+        m_refresh_pending = false; m_refresh_failures = 0; m_retry_after = {};
+        consumer = m_transactions_consumer;
+        events.phase = m_state.phase();
+        events.question = m_state.question();
+    }
     if (!available()) return;
     if (consumer && (!events.transactions.empty() || events.rescan)) consumer(events.transaction_revision, events.transactions, events.rescan);
     events.metadata = std::move(metadata);
-    events.phase = m_state.phase();
-    events.question = m_state.question();
     publish(std::move(events));
     scheduleRefresh();
 }
@@ -715,8 +730,11 @@ void Session::refreshed(Metadata metadata, Update events)
 void Session::publishState()
 {
     Update update;
-    update.phase = m_state.phase();
-    update.question = m_state.question();
+    {
+        std::lock_guard lock{m_mutex};
+        update.phase = m_state.phase();
+        update.question = m_state.question();
+    }
     publish(std::move(update));
 }
 

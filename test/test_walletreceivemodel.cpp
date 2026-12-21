@@ -106,14 +106,11 @@ private Q_SLOTS:
         QVERIFY(!deletion.request(QStringLiteral("not-an-id")));
         QVERIFY(deletion.failed()); QVERIFY(!deletion.asking()); QVERIFY(!deletion.error().isEmpty()); QVERIFY(changed.count() > 0);
         deletion.dismiss(); QVERIFY(!deletion.failed()); QVERIFY(deletion.error().isEmpty());
-        // The receive model's own reason reaches the delete question's owner.
-        std::vector<QPointer<PaymentRequestEditorModel>> open;
-        while (auto* editor = f.receive->deleteRequest(QStringLiteral("17"))) open.emplace_back(editor);
-        const auto reason = f.receive->error().message; QVERIFY(!reason.isEmpty());
+        // Closing the receive model refuses new delete requests with a clear error.
+        f.receive->close();
         QVERIFY(!deletion.request(QStringLiteral("17")));
-        QVERIFY(deletion.failed()); QCOMPARE(deletion.error(), reason);
+        QVERIFY(deletion.failed()); QVERIFY(!deletion.error().isEmpty());
         deletion.reset(); QVERIFY(!deletion.failed());
-        for (const auto& editor : open) if (editor) editor->dispose();
         f.ports.drain();
     }
     void aDeletedOpenStopsAndAllowsTheNextOne()
@@ -289,14 +286,18 @@ private Q_SLOTS:
     void delayedDeleteOfOriginalRequestDoesNotCloseANewerEditor()
     {
         Fixture f; auto second = f.ports.records.at(17); second.id = 19; f.ports.records.emplace(19, second);
-        auto* deletion = f.receive->deleteRequest("17"); QVERIFY(deletion); f.ports.drain(); QVERIFY(deletion->closePrompt());
-        deletion->closePrompt()->answer(TextEditClosePrompt::Save); f.ports.domain(); QCOMPARE(f.ports.writes, 0);
+        PaymentRequestDeleteController deletion; deletion.setReceive(f.receive.get());
+        QSignalSpy deleted{&deletion, &PaymentRequestDeleteController::deleted};
+        QVERIFY(deletion.request(QStringLiteral("17"))); QVERIFY(deletion.asking());
+        deletion.confirm(); QVERIFY(deletion.busy());
+        f.ports.domain(); QCOMPARE(f.ports.writes, 0);
         const auto open = f.open("19"); QVERIFY(open);
         // Hold the original Core delete while the independent source/facade
         // reads and their GUI projections complete their controlled turns.
         for (size_t turn{0}; open->pending() && turn < 32; ++turn) f.ports.domain();
-        QPointer<PaymentRequestEditorModel> newer{open->editor()}; QVERIFY(newer); QCOMPARE(f.ports.writes, 0); QVERIFY(!deletion->saveResult().present);
-        f.ports.drain(); QVERIFY(deletion->saveResult().erased); QVERIFY(!f.ports.records.contains(17));
+        QPointer<PaymentRequestEditorModel> newer{open->editor()}; QVERIFY(newer); QCOMPARE(f.ports.writes, 0); QVERIFY(deleted.empty());
+        f.ports.drain(); QCOMPARE(deleted.size(), 1); QCOMPARE(deleted.front().front().toString(), QStringLiteral("17"));
+        QVERIFY(!f.ports.records.contains(17));
         QVERIFY(newer->available()); QCOMPARE(newer->requestId(), QStringLiteral("19")); QVERIFY(f.ports.records.contains(19));
     }
     void sharingFactoryKeepsStableIdentityPerViewAndSeparateViews()

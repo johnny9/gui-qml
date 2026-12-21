@@ -97,8 +97,6 @@ private:
     void notify();
     void dispose();
     execution::WorkerQueue m_core;
-    const std::shared_ptr<execution::WorkerQueue> m_utility;
-    std::function<void(std::shared_ptr<Reader>)> m_post_cleanup;
     const Read m_read;
     const Notify m_notify;
     const std::unique_ptr<Control> m_control;

@@ -40,25 +40,37 @@ struct State {
     bool loaded{false};
     int unit{0};
     quint64 revision{0}, directory_epoch{0}, directory_revision{0};
+    std::map<QString, QString> aliases;
+    bool aliases_dirty{true};
 
     void apply(const Input& input)
     {
         revision = std::max(revision, input.revision);
         switch (input.kind) {
-        case Input::Kind::Directory: case Input::Kind::Names: break;
+        case Input::Kind::Directory: case Input::Kind::Names: aliases_dirty = true; break;
         case Input::Kind::Unit: unit = input.unit; break;
         case Input::Kind::Info: information[input.name] = {input.balance, input.scheme, input.known}; break;
         case Input::Kind::Availability: availability = input.availability; break;
-        case Input::Kind::OpenWallet: wallet_views[input.name] = input.revision; break;
+        case Input::Kind::OpenWallet:
+            wallet_views[input.name] = input.revision;
+            if (!aliases.contains(input.name)) aliases_dirty = true;
+            break;
         case Input::Kind::Operation:
             if (input.operation.isEmpty()) operations.erase(input.name);
-            else operations[input.name] = {input.operation, input.restoring};
+            else {
+                operations[input.name] = {input.operation, input.restoring};
+                if (input.restoring && !aliases.contains(input.name)) aliases_dirty = true;
+            }
             break;
         case Input::Kind::Load:
             if (input.load == LoadState::Loading) { loading = input.name; failed.reset(); row_error.clear(); }
             else if (input.load == LoadState::LoadError) { loading.reset(); failed = input.name; row_error = input.error; }
             else {
-                if (input.load == LoadState::Open) { open.insert(input.name); if (QDir::isAbsolutePath(input.name)) observed_external.insert(input.name); } else open.remove(input.name);
+                if (input.load == LoadState::Open) {
+                    open.insert(input.name);
+                    if (QDir::isAbsolutePath(input.name)) observed_external.insert(input.name);
+                    if (!aliases.contains(input.name)) aliases_dirty = true;
+                } else open.remove(input.name);
                 if (loading == input.name) loading.reset();
                 if (failed == input.name) { failed.reset(); row_error.clear(); }
             }
@@ -150,8 +162,9 @@ struct Reader::Control {
     mutable std::mutex mutex;
     ReadResult read_result;
     quint64 desired_directory{0};
-    bool active{false}, started{false}, closed{false}, notification_pending{false};
+    bool active{false}, started{false}, closed{false}, stopped{false}, notification_pending{false};
     std::shared_ptr<const Snapshot> latest, published;
+    std::vector<Notify> closed_callbacks;
     void notify(const Notify& wake)
     {
         {
@@ -165,27 +178,10 @@ struct Reader::Control {
 struct Reader::Attempt { bool started{false}, completed{false}; };
 
 Reader::Reader(execution::Executor& executor, Read read, Notify notify)
-    : m_core(executor.makeQueue(execution::WorkerKind::Pool)), m_utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))),
+    : m_core(executor.makeQueue(execution::WorkerKind::Pool)),
       m_read(std::move(read)), m_notify(std::move(notify)), m_control(std::make_unique<Control>()),
       m_data(std::make_unique<Data>())
 {
-    if (!m_utility->reserveSlot()) throw std::invalid_argument("Wallet list queue is closed");
-    struct CleanupSlot {
-        std::shared_ptr<execution::WorkerQueue> utility;
-        explicit CleanupSlot(std::shared_ptr<execution::WorkerQueue> q) : utility(std::move(q)) {}
-        CleanupSlot(const CleanupSlot&) = delete;
-        CleanupSlot& operator=(const CleanupSlot&) = delete;
-        ~CleanupSlot() { if (utility) utility->cancelReservation(); }
-        void post(std::function<void()> fn)
-        {
-            auto target = std::exchange(utility, {});
-            if (!target->postReserved(std::move(fn))) std::terminate();
-        }
-    };
-    auto slot = std::make_shared<CleanupSlot>(m_utility);
-    m_post_cleanup = [slot = std::move(slot)](auto self) mutable {
-        slot->post([self = std::move(self)] { self->dispose(); });
-    };
 }
 
 Reader::~Reader() = default;
@@ -220,28 +216,12 @@ void Reader::submit()
     const auto attempt = std::make_shared<Attempt>();
     bool submitted{false};
     try {
-        if (!m_utility->reserveSlot()) { rejected(attempt); return; }
-        struct Reserved {
-            std::shared_ptr<execution::WorkerQueue> utility;
-            explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : utility(std::move(q)) {}
-            Reserved(const Reserved&) = delete;
-            Reserved& operator=(const Reserved&) = delete;
-            ~Reserved() { if (utility) utility->cancelReservation(); }
-            void post(std::function<void()> fn)
-            {
-                auto target = std::exchange(utility, {});
-                if (!target->postReserved(std::move(fn))) std::terminate();
-            }
-        };
-        auto reserved = std::make_shared<Reserved>(m_utility);
-        submitted = m_core.post([self, attempt, reserved]() mutable {
+        submitted = m_core.post([self, attempt]() mutable {
             std::shared_ptr<const Snapshot> snapshot;
             bool failed{false};
             try { snapshot = self->read(attempt); }
             catch (...) { failed = true; }
-            reserved->post([self, attempt, snapshot = std::move(snapshot), failed]() mutable {
-                try { self->complete(attempt, std::move(snapshot), failed); } catch (...) {}
-            });
+            try { self->complete(attempt, std::move(snapshot), failed); } catch (...) {}
         });
     } catch (...) { rejected(attempt); return; }
     if (!submitted) rejected(attempt);
@@ -298,7 +278,11 @@ std::shared_ptr<const Snapshot> Reader::read(const std::shared_ptr<Attempt>& att
         std::lock_guard lock{m_control->mutex};
         if (!m_control->closed) m_control->read_result.phase = data.hasPending() ? Phase::ReadingWithPendingWork : Phase::Applying;
     }
-    return data.wallet_list.project(published, ReadAliases(data.wallet_list));
+    if (data.wallet_list.aliases_dirty) {
+        data.wallet_list.aliases = ReadAliases(data.wallet_list);
+        data.wallet_list.aliases_dirty = false;
+    }
+    return data.wallet_list.project(published, data.wallet_list.aliases);
 }
 
 void Reader::complete(const std::shared_ptr<Attempt>& attempt, std::shared_ptr<const Snapshot> snapshot, bool failed)
@@ -360,25 +344,29 @@ void Reader::close()
     }
     m_core.close();
     const auto self = shared_from_this();
-    m_core.whenDrained([self] {
-        auto post = std::move(self->m_post_cleanup);
-        post(self);
-        self->m_utility->close();
-    });
+    m_core.whenDrained([self] { self->dispose(); });
     notify();
 }
 
 void Reader::whenClosed(Notify done)
 {
-    m_utility->whenDrained(std::move(done));
+    if (!done) return;
+    bool already_stopped{false};
+    {
+        std::lock_guard lock{m_control->mutex};
+        if (m_control->stopped) already_stopped = true;
+        else m_control->closed_callbacks.push_back(std::move(done));
+    }
+    if (already_stopped) done();
 }
 
 void Reader::dispose()
 {
-    // No future input can be accepted. Release the wallet list on Utility after
-    // all Core turns and their outcomes have finished.
+    // No future input can be accepted. Release the wallet list once all turns
+    // have drained from the serial Pool queue.
     m_data.reset();
     std::shared_ptr<const Snapshot> latest, published;
+    std::vector<Notify> callbacks;
     {
         std::lock_guard lock{m_control->mutex};
         latest = std::move(m_control->latest);
@@ -389,7 +377,10 @@ void Reader::dispose()
     {
         std::lock_guard lock{m_control->mutex};
         m_control->read_result.phase = Phase::Stopped;
+        m_control->stopped = true;
+        callbacks.swap(m_control->closed_callbacks);
     }
     notify();
+    for (const auto& callback : callbacks) callback();
 }
 } // namespace walletlist

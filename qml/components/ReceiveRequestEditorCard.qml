@@ -11,15 +11,8 @@ Pane {
     id: root
     property WalletReceiveModel receive: null
     property PaymentRequestEditorModel editor: null
-    readonly property PaymentRequestEditorModel deleteEditor: deletion.deletion
-    PaymentRequestDeleteController {
-        id: deletion
-        objectName: "savedRequestDeleteController"
-        receive: root.receive
-        onDeleted: function(id) { if (root.editor && id === root.editor.requestId) root.deleted(id) }
-    }
     // A question belongs to the request it was asked about.
-    onEditorChanged: deletion.reset()
+    onEditorChanged: deleteConfirmation.controller.reset()
     property bool viewActive: true
     property bool closable: true
     property bool modalView: closable
@@ -92,7 +85,7 @@ Pane {
                     // A new request starts from the saved one, so unsaved edits,
                     // the private note included, would be lost.
                     requestAgainEnabled: root.editor !== null && !root.editor.dirty && !root.editor.busy
-                    deleteEnabled: root.receive !== null && root.editor !== null && !root.editor.busy && root.deleteEditor === null
+                    deleteEnabled: root.receive !== null && root.editor !== null && !root.editor.busy && !deleteConfirmation.controller.active
                     copyQrObjectName: "savedRequestCopyQrButton"
                     saveQrObjectName: "savedRequestExportQrButton"
                     requestAgainObjectName: "savedRequestAgainButton"
@@ -100,7 +93,7 @@ Pane {
                     onCopyQrRequested: if (root.sharing) root.sharing.copyQr()
                     onSaveQrRequested: if (root.sharing) root.sharing.beginQrExport()
                     onRequestAgainRequested: if (root.editor) root.requestAgain(root.editor.requestId)
-                    onDeleteRequested: if (root.editor) deletion.request(root.editor.requestId)
+                    onDeleteRequested: if (root.editor) deleteConfirmation.confirmDelete(root.editor.requestId)
                 }
             }
             CloseButton {
@@ -219,14 +212,14 @@ Pane {
             onPrimaryClicked: if (root.receive) root.receive.nextAddress()
             onDismissClicked: root.pickedAddressCancelled()
         }
-        ReceiveEditorClosePrompt { editor: root.deleteEditor; active: root.viewActive }
-        CoreText {
-            width: cardColumn.width
-            horizontalAlignment: Text.AlignLeft
-            textStyle: Theme.text.caption
-            text: deletion.error
-            visible: text.length > 0
-            color: Theme.color.dangerText
+        ReceiveEditorClosePrompt { editor: root.editor; active: root.viewActive }
+        PaymentRequestDeleteConfirmation {
+            id: deleteConfirmation
+            objectName: "savedRequestDeleteConfirmation"
+            controllerObjectName: "savedRequestDeleteController"
+            receive: root.receive
+            active: root.viewActive
+            onDeleted: function(id) { if (root.editor && id === root.editor.requestId) root.deleted(id) }
         }
     }
     Connections {

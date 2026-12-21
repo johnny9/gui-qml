@@ -433,7 +433,6 @@ public:
         if (auto* held = labelEditor(address); held && held->phase() != TextEditorModel::Closed) return held;
         if (!m_notes->contains(address)) return nullptr;
         TextEditorModel::Callbacks ports;
-        ports.postWork = [queue = m_label_queue](auto work) { return queue->post(std::move(work)); };
         ports.validate = [](const QString& value) { return value.size() <= 16384; };
         ports.read = [notes = m_notes, queue = m_label_queue, address](auto done) {
             const bool accepted = queue->post([notes, address, done = std::move(done)] {

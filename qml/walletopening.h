@@ -277,10 +277,18 @@ public:
     }
 private:
     struct Resources;
+    struct CachedDescriptors {
+        bool loaded{false};
+        bool descriptor_types_known{false};
+        std::vector<std::string> receive_types, change_types;
+        std::string change_type_fallback;
+        backup::DescriptorExports descriptor_exports;
+    };
     bool hasNativeWallet() const;
     std::shared_ptr<interfaces::Wallet> borrowInternal() const;
     std::shared_ptr<interfaces::Wallet> strandWallet() const;
     interfaces::Wallet& nativeWallet() const;
+    Metadata readMetadata(interfaces::Wallet& wallet, bool refresh_descriptors);
     execution::SubmitResult postCore(std::shared_ptr<execution::Task> packet);
     Start startWith(const std::function<void(Resources&)>& acquire);
     void enqueueEvent(int kind, const Txid& txid = {}, ChangeType change = CT_UPDATED);
@@ -295,7 +303,6 @@ private:
     void drainWork(std::function<void(Notify)> stop_work);
     bool cleanup(Resources& resources);
     void completeStop(bool failed);
-    bool control(std::function<void()> effect);
 
     const Opening m_identity{std::make_shared<const Identity>()};
     const std::shared_ptr<std::atomic_bool> m_closed;
@@ -309,7 +316,8 @@ private:
     const std::shared_ptr<execution::OffGuiDeleter> m_native_deleter;
     const std::shared_ptr<std::atomic<uint64_t>> m_source_epoch{std::make_shared<std::atomic<uint64_t>>(0)};
     std::shared_ptr<Resources> m_resources;
-    State m_state{m_identity}; // Shared command Domain only
+    State m_state{m_identity}; // guarded by m_mutex
+    CachedDescriptors m_cached_descriptors; // guarded by m_mutex
     std::atomic<uint64_t> m_preference_revision{0};
     std::atomic<uint64_t> m_consequences{0}; // transport start, not Core source of truth
     std::atomic_bool m_transactions_pending{false}, m_drained{false};

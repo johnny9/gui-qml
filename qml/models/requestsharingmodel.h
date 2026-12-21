@@ -46,7 +46,8 @@ public:
     enum Phase { Checking, Preparing, Authorizing, Delivering, Cancelling, Completed, Failed, OutcomeUnknown, Cancelled };
     Q_ENUM(Phase)
     ShareOperation(requestshare::Kind kind, int64_t request_id, requestshare::Services services,
-                        std::shared_ptr<requestshare::View> view, std::optional<requestshare::Source> expected = {}, QObject* parent = nullptr);
+                        std::shared_ptr<requestshare::View> view, std::optional<requestshare::Source> expected = {},
+                        QImage cached_image = {}, QObject* parent = nullptr);
     ~ShareOperation() override;
     QString operationId() const { return m_id; }
     Phase phase() const;

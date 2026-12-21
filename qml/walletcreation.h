@@ -274,15 +274,12 @@ struct Services {
         return execution::DeleteOffGui<T>(off_gui_delete, std::move(factory));
     }
 
-    execution::SubmitResult post(execution::WorkerKind queue_kind, std::shared_ptr<execution::Task> task) const;
-    execution::SubmitResult post(execution::WorkerKind queue_kind, std::function<void()> work) const
-    {
-        return post(queue_kind, execution::MakeTask(std::move(work), [] {}, {}));
-    }
+    execution::SubmitResult postCore(std::shared_ptr<execution::Task> task) const;
+    execution::SubmitResult postOutcome(std::function<void()> work) const;
     template <typename Work, typename Done, typename Failed>
-    execution::SubmitResult run(Work work, Done done, Failed failed, execution::WorkerKind queue_kind = execution::WorkerKind::Pool) const
+    execution::SubmitResult run(Work work, Done done, Failed failed) const
     {
-        return post(queue_kind, execution::MakeTask(std::move(work), std::move(done), std::move(failed)));
+        return postCore(execution::MakeTask(std::move(work), std::move(done), std::move(failed)));
     }
 };
 // Common value/effect contract. Creation and restore/migration remain separate
