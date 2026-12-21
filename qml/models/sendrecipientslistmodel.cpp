@@ -2,7 +2,6 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/sendrecipientslistmodel.h>
-#include <qml/guithread.h>
 #include <qml/models/walletmodel.h>
 
 #include <QPointer>
@@ -39,19 +38,18 @@ SendRecipient* SendRecipientsListModel::createRecipient()
 {
     auto* recipient = new SendRecipient(m_wallet, this);
     connectRecipientSignals(recipient);
-    if (m_opening) recipient->setOpening(m_opening, m_post);
+    if (m_opening) recipient->setOpening(m_opening);
     return recipient;
 }
 
-void SendRecipientsListModel::setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post)
+void SendRecipientsListModel::setOpening(std::shared_ptr<walletopening::Session> opening)
 {
     if (m_closed || !opening || (m_opening && m_opening != opening)) return;
     if (m_opening == opening) return;
     m_opening = std::move(opening);
-    m_post = post ? std::move(post) : guithread::QueuedPost();
     const QPointer<SendRecipientsListModel> guard{this};
     for (auto* recipient : m_recipients) {
-        recipient->setOpening(m_opening, m_post);
+        recipient->setOpening(m_opening);
         if (!guard || m_closed) return;
         m_draft.update(recipient->draft());
     }

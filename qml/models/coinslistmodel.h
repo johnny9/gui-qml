@@ -155,7 +155,6 @@ private:
     struct Inventory;
     struct View;
     struct PendingLock;
-    struct LockRunner;
     void cleanupValues();
     void setReadError(const QString& error);
     void requestInventoryRead();

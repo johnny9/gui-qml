@@ -6,7 +6,6 @@
 #define BITCOIN_QML_MODELS_SENDRECIPIENT_H
 
 #include <qml/bitcoinamount.h>
-#include <qml/guithread.h>
 #include <qml/models/bitcoinaddress.h>
 #include <qml/senddraft.h>
 #include <qml/walletopening.h>
@@ -53,7 +52,7 @@ public:
     using Snapshot = senddraft::Recipient;
     explicit SendRecipient(WalletModel* wallet, QObject* parent = nullptr);
     ~SendRecipient() override;
-    void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post = {});
+    void setOpening(std::shared_ptr<walletopening::Session> opening);
     void close();
     void projectImportedPayment(const senddraft::Recipient& value, const QString& formatted_address,
                                 bool amount_changed, bool private_note_changed);

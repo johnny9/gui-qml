@@ -136,15 +136,16 @@ private Q_SLOTS:
         QVERIFY(f.recipient()->address()->address().isEmpty());
     }
 
-    void publicSemanticIdentityAndMatchingIncludeMessageButNeverPrivateNote()
+    void publicMatchingIncludesMessageButNeverPrivateNote()
     {
         const auto original = paymentimport::ReadSource({paymentimport::Input::Kind::Text, Uri()});
         const auto reordered = paymentimport::ReadSource({paymentimport::Input::Kind::Text,
             "BITCOIN:" + Address() + "?message=%4Dessage&label=Public&amount=0.12345678"});
-        QCOMPARE(original.payment_identity, reordered.payment_identity);
-        QVERIFY(original.source_identity != reordered.source_identity);
+        QCOMPARE(original.payment.address, reordered.payment.address);
+        QCOMPARE(original.payment.amount, reordered.payment.amount);
+        QCOMPARE(original.payment.label, reordered.payment.label);
+        QCOMPARE(original.payment.message, reordered.payment.message);
         const auto changed = paymentimport::ReadSource({paymentimport::Input::Kind::Text, Uri() + "2"});
-        QVERIFY(original.payment_identity != changed.payment_identity);
 
         senddraft::Recipient current;
         current.address = Address();
@@ -216,11 +217,8 @@ private Q_SLOTS:
         QVERIFY(result.payment.private_note.isEmpty());
     }
 
-    void sourceIdentityIncludesMessageAndCanonicalPath()
+    void localFileAndFileUrlBothReadPaymentRequest()
     {
-        const auto first = paymentimport::ReadSource({paymentimport::Input::Kind::Text, Uri()});
-        const auto second = paymentimport::ReadSource({paymentimport::Input::Kind::Text, Uri() + "2"});
-        QVERIFY(first.source_identity != second.source_identity);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto path = dir.filePath("payment");
@@ -231,8 +229,10 @@ private Q_SLOTS:
         }
         const auto local = paymentimport::ReadSource({paymentimport::Input::Kind::File, path});
         QCOMPARE(local.kind, paymentimport::Kind::Payment);
-        QVERIFY(first.source_identity != local.source_identity);
-        QCOMPARE(local.source_identity, paymentimport::ReadSource({paymentimport::Input::Kind::File, QUrl::fromLocalFile(path).toString()}).source_identity);
+        QCOMPARE(local.payment.address, Address());
+        const auto from_url = paymentimport::ReadSource({paymentimport::Input::Kind::File, QUrl::fromLocalFile(path).toString()});
+        QCOMPARE(from_url.kind, paymentimport::Kind::Payment);
+        QCOMPARE(from_url.payment.address, Address());
     }
 
     void boundedAndMalformedSourcesNeverBecomeCapabilities_data()
@@ -390,13 +390,27 @@ private Q_SLOTS:
         QCOMPARE(f.model->currentTransaction(), nullptr);
     }
 
-    void closeDropsPendingReadAndDrainsPoolCleanly()
+    void plainBitcoinUriParsesSynchronouslyWhileFileReadCancelsAndDrainsPool()
     {
         ManualExecutor worker;
         BitcoinUriModel importer;
         QObject view;
         importer.setServices({}, &worker.executor());
-        auto* op = importer.requestImportText(Uri(), nullptr, nullptr, &view);
+        auto* sync_op = importer.requestImportText(Uri(), nullptr, nullptr, &view);
+        QVERIFY(sync_op);
+        QCOMPARE(sync_op->state(), PaymentImportOperation::State::Inspecting);
+        QCOMPARE(sync_op->address(), Address());
+        QVERIFY(worker.quiescent());
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("request.txt");
+        {
+            QFile file{path};
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(Uri().toUtf8()), Uri().toUtf8().size());
+        }
+        auto* op = importer.requestImportFile(path, nullptr, nullptr, &view);
         QVERIFY(op);
         QCOMPARE(op->state(), PaymentImportOperation::State::Reading);
         op->close();

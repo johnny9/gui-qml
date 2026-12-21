@@ -366,7 +366,7 @@ void WalletQmlModelTransactionTests::removingRecipientUpdatesTotalOnce()
         if (!fixture.worker.quiescent())
             QTest::qFail("Recipient removal did not physically retire its original owners", __FILE__, __LINE__);
     });
-    recipients->setOpening(fixture.opening, [&](auto callback) { fixture.publications.push_back(std::move(callback)); });
+    recipients->setOpening(fixture.opening);
     settle();
     recipients->currentRecipient()->amount()->setSatoshi(1000); settle();
     QCOMPARE(recipients->totalAmountSatoshi(), 1000);

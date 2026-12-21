@@ -22,9 +22,8 @@ SettingsPage {
     readonly property bool verifyResultSuccess: signVerifyModel ? signVerifyModel.verificationValid : false
     property int initialTab: SignVerifyMessage.SignTab
     property int selectedMode: root.initialTab
-    onVisibleChanged: if (!root.visible && signPassphrasePopup && signPassphrasePopup.context) signPassphrasePopup.context.close()
-    onSignVerifyModelChanged: if (signPassphrasePopup && signPassphrasePopup.context
-            && (!root.signVerifyModel || root.signVerifyModel.signingPrompt !== signPassphrasePopup.context)) signPassphrasePopup.context.close()
+    onVisibleChanged: if (!root.visible && signPassphrasePopup.visible) signPassphrasePopup.close()
+    onSignVerifyModelChanged: if (signPassphrasePopup.visible) signPassphrasePopup.close()
 
     enum Tabs { SignTab, VerifyTab }
     readonly property bool signingComplete: !!root.signVerifyModel
@@ -72,8 +71,7 @@ SettingsPage {
     }
 
     function submitVerify() {
-        if (root.signVerifyModel && !root.signVerifyModel.verificationBusy
-                && verifyMessageText.exactTextValid && verifySignature.exactTextValid)
+        if (root.signVerifyModel && verifyMessageText.exactTextValid && verifySignature.exactTextValid)
             root.signVerifyModel.verify(verifySignature.exactText)
     }
 
@@ -310,23 +308,15 @@ SettingsPage {
         descriptionText: qsTr("Enter the wallet password to sign this message.")
         confirmText: qsTr("Unlock and sign")
         busyConfirmText: qsTr("Signing…")
-        property MessageSigningPrompt context: null
-        contextValid: context !== null && context.pending && root.visible
-            && root.signVerifyModel !== null && root.signVerifyModel.signingPrompt === context
-        onAboutToShow: context = root.signVerifyModel ? root.signVerifyModel.signingPrompt : null
-        // Also covers a prompt that is already stale when the popup opens.
-        Timer {
-            interval: 0
-            running: signPassphrasePopup.visible && !signPassphrasePopup.contextValid
-            onTriggered: if (!signPassphrasePopup.contextValid) signPassphrasePopup.close()
-        }
+        contextValid: root.visible && root.signVerifyModel !== null
+            && (root.signVerifyModel.signingNeedsUnlock || root.signVerifyModel.signingBusy)
         onClosed: {
-            if (context) context.cancel()
-            context = null
+            if (root.signVerifyModel && (root.signVerifyModel.signingNeedsUnlock || root.signVerifyModel.signingBusy))
+                root.signVerifyModel.cancelSigningPrompt()
         }
-        busy: contextValid && context.busy
-        errorText: contextValid ? context.error : ""
-        onSubmitted: (passphrase) => { if (contextValid) context.submit(passphrase) }
+        busy: contextValid && root.signVerifyModel.signingBusy
+        errorText: contextValid ? root.signVerifyModel.signingError : ""
+        onSubmitted: (passphrase) => { if (contextValid) root.submitSign(passphrase) }
     }
 
 }

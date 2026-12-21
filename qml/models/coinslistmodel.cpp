@@ -21,10 +21,6 @@
 #include <unordered_map>
 #include <utility>
 
-namespace {
-constexpr size_t LOCK_BATCH_SIZE{32};
-} // namespace
-
 struct CoinsListModel::Coin {
     COutPoint outpoint;
     QString address, note, id, amount_text, group;
@@ -64,112 +60,6 @@ struct CoinsListModel::PendingLock {
     std::shared_ptr<const Selection> marks_at_start;
     bool locked{false}, from_marks{false};
     std::shared_ptr<LockResult> receipt;
-};
-
-// Executes one admitted coin-lock job on the wallet Core strand in <=32-coin
-// turns so large batches do not starve reads and finish even if the GUI closes.
-struct CoinsListModel::LockRunner : std::enable_shared_from_this<LockRunner> {
-    std::shared_ptr<walletopening::Session> opening;
-    std::shared_ptr<const walletopening::Session::Action> action;
-    std::shared_ptr<LockResult> receipt;
-    guithread::Post post_gui;
-    QPointer<CoinsListModel> observer;
-    quint64 id{0};
-    std::vector<COutPoint> targets;
-    std::vector<LockItemOutcome> items;
-    size_t cursor{0}, requested{0}, changed{0};
-    bool locked{false}, from_marks{false};
-    bool failed{false}, uncertain{false}, already_locked{false};
-
-    void startNextBatch()
-    {
-        if (failed || uncertain || cursor >= targets.size()) {
-            finish();
-            return;
-        }
-        const auto self = shared_from_this();
-        const size_t begin = cursor;
-        const size_t end = std::min(begin + LOCK_BATCH_SIZE, targets.size());
-        const auto post_action = opening->actionPost(action);
-        const bool submitted = post_action && post_action([self, begin, end] {
-            try {
-                self->opening->withWallet([&](interfaces::Wallet& wallet) {
-                    for (size_t i = begin; i < end; ++i) {
-                        auto& item = self->items[i];
-                        try {
-                            const auto& target = self->targets[i];
-                            if (self->locked) {
-                                bool available{false}, already_locked{false};
-                                try {
-                                    const auto current = wallet.getCoins({target});
-                                    available = current.size() == 1 && !current.front().txout.IsNull() &&
-                                        !current.front().is_spent && current.front().depth_in_main_chain >= 0;
-                                    if (available) already_locked = wallet.isLockedCoin(target);
-                                } catch (...) { available = false; /* No mutation was attempted. */ }
-                                if (!available || already_locked) {
-                                    // Public Wallet cannot report lock persistence.
-                                    // Never silently upgrade a possibly temporary lock.
-                                    item.state = already_locked ? LockItemOutcome::State::AlreadyLocked : LockItemOutcome::State::Failed;
-                                    self->already_locked |= already_locked;
-                                    self->failed = true;
-                                    continue;
-                                }
-                            }
-                            if (self->locked ? wallet.lockCoin(target, true) : wallet.unlockCoin(target)) {
-                                item.state = LockItemOutcome::State::Changed;
-                                ++self->changed;
-                            } else {
-                                item.state = LockItemOutcome::State::Failed;
-                                self->failed = true;
-                            }
-                        } catch (...) {
-                            item.state = LockItemOutcome::State::Unknown;
-                            self->uncertain = true;
-                        }
-                        if (self->uncertain) break;
-                    }
-                    self->cursor = self->uncertain ? end : end;
-                });
-            } catch (...) {
-                for (size_t i = begin; i < end; ++i) {
-                    if (self->items[i].state == LockItemOutcome::State::NotAttempted) {
-                        self->items[i].state = LockItemOutcome::State::Unknown;
-                    }
-                }
-                self->cursor = end;
-                self->uncertain = true;
-            }
-            if (self->uncertain || self->cursor >= self->targets.size()) {
-                self->finish();
-            } else {
-                self->startNextBatch();
-            }
-        });
-        if (!submitted) {
-            failed = true;
-            finish();
-        }
-    }
-
-    void finish()
-    {
-        LockOutcome outcome{
-            failed, uncertain, already_locked, locked, from_marks,
-            requested, changed, std::move(items)};
-        if (receipt) receipt->complete(outcome);
-        auto post = std::move(post_gui);
-        auto guard = observer;
-        const auto job_id = id;
-        action.reset();
-        opening.reset();
-        receipt.reset();
-        targets.clear();
-        if (post) {
-            post([guard, job_id, outcome = std::move(outcome)]() mutable {
-                if (guard) guard->finishLock(job_id, std::move(outcome));
-            });
-        }
-    }
 };
 
 CoinsListModel::CoinsListModel(WalletModel* parent) : QAbstractListModel(parent), m_wallet_model(parent)
@@ -251,7 +141,7 @@ void CoinsListModel::close()
 void CoinsListModel::cleanupValues()
 {
     auto rows = std::move(m_rows);
-    auto session = std::move(m_session);
+    m_session.reset();
     auto inventory = std::move(m_inventory);
     auto published = std::move(m_published_view);
     m_last_lock.reset();
@@ -259,7 +149,6 @@ void CoinsListModel::cleanupValues()
     execution::DropOffGui(cleanup, std::move(rows));
     execution::DropOffGui(cleanup, std::move(inventory));
     execution::DropOffGui(cleanup, std::move(published));
-    execution::DropOffGui(cleanup, std::move(session));
 }
 
 void CoinsListModel::setReadError(const QString& error)
@@ -828,57 +717,125 @@ void CoinsListModel::startNextLock()
     if (m_stopping || m_lock_active || m_lock_queue.empty() || !m_opening) return;
     m_lock_active = true;
     const auto& pending = m_lock_queue.front();
-    auto runner = std::make_shared<LockRunner>();
-    runner->opening = m_opening;
-    runner->action = pending.action;
-    runner->receipt = pending.receipt;
-    runner->post_gui = m_post;
-    runner->observer = this;
-    runner->id = pending.id;
-    runner->locked = pending.locked;
-    runner->from_marks = pending.from_marks;
+    LockOutcome outcome;
+    outcome.locked = pending.locked;
+    outcome.from_marks = pending.from_marks;
+    std::vector<COutPoint> targets;
 
     if (pending.from_marks) {
-        runner->requested = pending.marks_at_start ? pending.marks_at_start->size() : 0;
+        outcome.requested = pending.marks_at_start ? pending.marks_at_start->size() : 0;
         if (!pending.marks_at_start || pending.marks_at_start->empty()) {
-            runner->failed = true;
+            outcome.failed = true;
         } else {
             for (const auto& target : *pending.marks_at_start) {
                 const QString id = QString::fromStdString(target.hash.GetHex()) + ":" + QString::number(target.n);
-                runner->items.push_back({id, target, LockItemOutcome::State::NotAttempted});
+                outcome.items.push_back({id, target, LockItemOutcome::State::NotAttempted});
                 if (!m_inventory || !m_inventory->outpoints.contains(target)) {
-                    runner->items.back().state = LockItemOutcome::State::Failed;
-                    runner->failed = true;
+                    outcome.items.back().state = LockItemOutcome::State::Failed;
+                    outcome.failed = true;
                     continue;
                 }
-                runner->targets.push_back(target);
+                targets.push_back(target);
             }
-            if (runner->failed) runner->targets.clear();
+            if (outcome.failed) targets.clear();
         }
     } else {
         const std::set<QString> requested{pending.ids.begin(), pending.ids.end()};
-        runner->requested = requested.size();
+        outcome.requested = requested.size();
         if (requested.empty()) {
-            runner->failed = true;
+            outcome.failed = true;
         } else if (!m_inventory) {
-            for (const auto& id : requested) runner->items.push_back({id, {}, LockItemOutcome::State::Failed});
-            runner->failed = true;
+            for (const auto& id : requested) outcome.items.push_back({id, {}, LockItemOutcome::State::Failed});
+            outcome.failed = true;
         } else {
             for (const auto& id : requested) {
                 const auto found = m_inventory->by_id.find(id);
                 if (found == m_inventory->by_id.end()) {
-                    runner->items.push_back({id, {}, LockItemOutcome::State::Failed});
-                    runner->failed = true;
+                    outcome.items.push_back({id, {}, LockItemOutcome::State::Failed});
+                    outcome.failed = true;
                     continue;
                 }
                 const auto target = m_inventory->coins[found->second].outpoint;
-                runner->items.push_back({id, target, LockItemOutcome::State::NotAttempted});
-                runner->targets.push_back(target);
+                outcome.items.push_back({id, target, LockItemOutcome::State::NotAttempted});
+                targets.push_back(target);
             }
-            if (runner->failed) runner->targets.clear();
+            if (outcome.failed) targets.clear();
         }
     }
-    runner->startNextBatch();
+
+    auto deliver = [post = m_post, guard = QPointer<CoinsListModel>{this}, id = pending.id,
+                    receipt = pending.receipt](LockOutcome result) {
+        if (receipt) receipt->complete(result);
+        if (post) {
+            post([guard, id, result = std::move(result)]() mutable {
+                if (guard) guard->finishLock(id, std::move(result));
+            });
+        }
+    };
+
+    if (outcome.failed || targets.empty()) {
+        deliver(std::move(outcome));
+        return;
+    }
+
+    const auto post_action = m_opening->actionPost(pending.action);
+    auto state = std::make_shared<LockOutcome>(std::move(outcome));
+    const bool submitted = post_action && post_action(
+        [opening = m_opening, action = pending.action, targets = std::move(targets),
+         state, deliver]() mutable {
+            try {
+                opening->withWallet([&](interfaces::Wallet& wallet) {
+                    for (size_t i = 0; i < targets.size(); ++i) {
+                        auto& item = state->items[i];
+                        try {
+                            const auto& target = targets[i];
+                            if (state->locked) {
+                                bool available{false}, already_locked{false};
+                                try {
+                                    const auto current = wallet.getCoins({target});
+                                    available = current.size() == 1 && !current.front().txout.IsNull() &&
+                                        !current.front().is_spent && current.front().depth_in_main_chain >= 0;
+                                    if (available) already_locked = wallet.isLockedCoin(target);
+                                } catch (...) { available = false; /* No mutation was attempted. */ }
+                                if (!available || already_locked) {
+                                    // Public Wallet cannot report lock persistence.
+                                    // Never silently upgrade a possibly temporary lock.
+                                    item.state = already_locked ? LockItemOutcome::State::AlreadyLocked : LockItemOutcome::State::Failed;
+                                    state->already_locked |= already_locked;
+                                    state->failed = true;
+                                    continue;
+                                }
+                            }
+                            if (state->locked ? wallet.lockCoin(target, true) : wallet.unlockCoin(target)) {
+                                item.state = LockItemOutcome::State::Changed;
+                                ++state->changed;
+                            } else {
+                                item.state = LockItemOutcome::State::Failed;
+                                state->failed = true;
+                            }
+                        } catch (...) {
+                            item.state = LockItemOutcome::State::Unknown;
+                            state->uncertain = true;
+                        }
+                        if (state->uncertain) break;
+                    }
+                });
+            } catch (...) {
+                for (auto& item : state->items) {
+                    if (item.state == LockItemOutcome::State::NotAttempted) {
+                        item.state = LockItemOutcome::State::Unknown;
+                    }
+                }
+                state->uncertain = true;
+            }
+            action.reset();
+            opening.reset();
+            deliver(std::move(*state));
+        });
+    if (!submitted) {
+        state->failed = true;
+        deliver(std::move(*state));
+    }
 }
 
 void CoinsListModel::finishLock(quint64 id, LockOutcome outcome)

@@ -21,11 +21,8 @@ inline bool AwaitMessageSigning(SignVerifyMessageModel& model, const QString& ad
 }
 inline bool AwaitMessageVerification(SignVerifyMessageModel& model, const QString& address, const QString& message, const QString& signature)
 {
-    const QPointer<SignVerifyMessageModel> guard{&model};
     const auto id = model.requestVerifyMessage(address, message, signature);
-    if (!id) return false;
-    return QTest::qWaitFor([&] { return !guard || !guard->verificationBusy(); }, 5000) && guard &&
-        guard->verificationId() == id && guard->verificationState() == SignVerifyMessageModel::VerificationValid;
+    return id != 0 && model.verificationId() == id && model.verificationState() == SignVerifyMessageModel::VerificationValid;
 }
 inline bool AwaitMessageAddressValidation(SignVerifyMessageModel& model, const QString& address, bool signing = true)
 {

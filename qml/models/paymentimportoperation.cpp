@@ -9,11 +9,28 @@
 
 #include <utility>
 
+namespace {
+bool CanParseSynchronously(const paymentimport::Input& input)
+{
+    if (input.kind == paymentimport::Input::Kind::File) return false;
+    if (input.kind == paymentimport::Input::Kind::Drop) {
+        if (input.url_count < 0 || input.url_count > 1) return true;
+        if (input.url_count == 1 && input.url.isLocalFile()) return false;
+        const QString text = (input.url_count == 1 ? input.url.toString() : input.value).trimmed();
+        return text.startsWith(QLatin1String{"bitcoin:"}, Qt::CaseInsensitive);
+    }
+    return input.value.trimmed().startsWith(QLatin1String{"bitcoin:"}, Qt::CaseInsensitive);
+}
+} // namespace
+
 PaymentImportOperation::PaymentImportOperation(quint64 identity, std::shared_ptr<execution::WorkerQueue> reads,
                                                guithread::Post post, backup::Services export_services, QObject* parent)
     : ImportOperation(parent), m_identity(identity), m_reads(std::move(reads)),
       m_post(std::move(post)), m_export_services(std::move(export_services))
 {
+    if (m_reads) {
+        m_read_task = std::make_unique<execution::AsyncTask>(m_reads, std::function<void()>{}, m_post);
+    }
 }
 
 PaymentImportOperation::~PaymentImportOperation() { cancel(); }
@@ -81,29 +98,29 @@ bool PaymentImportOperation::startRead(paymentimport::Input input)
     m_prompt_revision = 0;
     m_outcome = Outcome::NoOutcome;
     m_error.clear();
+    if (CanParseSynchronously(*m_input)) {
+        auto output = std::make_shared<paymentimport::Inspection>(paymentimport::ReadSource(*m_input));
+        finishRead(source_id, std::move(output), /*failed=*/false);
+        return true;
+    }
     m_state = State::Reading;
     m_pending = true;
 
-    const QPointer<PaymentImportOperation> self{this};
-    const auto reads = m_reads;
-    const auto post = m_post;
     const auto captured = *m_input;
-    const bool submitted = reads->post([self, reads, post, source_id, captured]() mutable {
-        auto output = std::make_shared<paymentimport::Inspection>();
-        bool failed{false};
-        try {
-            *output = paymentimport::ReadSource(captured);
+    const bool submitted = m_read_task && m_read_task->tryRun(
+        [captured]() -> std::shared_ptr<paymentimport::Inspection> {
+            auto output = std::make_shared<paymentimport::Inspection>(paymentimport::ReadSource(captured));
             if (output->kind == paymentimport::Kind::Psbt && output->error.isEmpty()) {
                 *output = paymentimport::AnalyzeSource(*output);
             }
-        } catch (...) {
-            failed = true;
-        }
-        post([self, reads, source_id, output = std::move(output), failed]() mutable {
-            if (self) self->finishRead(source_id, std::move(output), failed);
-            else execution::DropOffGui(reads, std::move(output));
+            return output;
+        },
+        [this, source_id](std::shared_ptr<paymentimport::Inspection> result) {
+            finishRead(source_id, std::move(result), /*failed=*/false);
+        },
+        [this, source_id](std::exception_ptr) {
+            finishRead(source_id, {}, /*failed=*/true);
         });
-    });
     if (!submitted) {
         m_pending = false;
         m_state = State::Failed;
@@ -308,6 +325,7 @@ bool PaymentImportOperation::requestFile(const QUrl& file)
 void PaymentImportOperation::close()
 {
     if (std::exchange(m_closed, true)) return;
+    if (m_read_task) m_read_task->close();
     m_pending = false;
     m_use_requested = false;
     m_prompt_id = 0;

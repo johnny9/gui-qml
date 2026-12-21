@@ -401,7 +401,6 @@ WalletModel::WalletModel(interfaces::Node* node, Services services, QObject* par
     initializeBackend();
     initializeFeeEstimator();
     initializePsbtFeeReader();
-    m_sign_verify_message_model->setOpening({}, m_fee_read_services.post, m_services.outcomes);
 }
 
 struct WalletModel::ReviewCleanup : std::enable_shared_from_this<ReviewCleanup> {
@@ -950,7 +949,7 @@ void WalletModel::initializeFeeEstimator()
         Q_EMIT feeEstimateVersionChanged();
     });
     if (m_send_recipients) {
-        m_send_recipients->setOpening(m_opening, m_fee_read_services.post);
+        m_send_recipients->setOpening(m_opening);
         connect(m_send_recipients, &SendRecipientsListModel::maximumRecipientChanged, this, &WalletModel::projectMaximumRecipient);
         connect(m_send_recipients, &SendRecipientsListModel::draftEdited, this, [this] {
             if (m_updating_maximum) { noteReentrantMaximumEdit(); return; }

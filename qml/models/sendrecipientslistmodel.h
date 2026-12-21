@@ -45,7 +45,7 @@ public:
     void chooseAmountMode(SendRecipient* recipient, SendRecipient::AmountMode mode);
     Q_INVOKABLE void removeRecipient(const QString& recipient_id);
     ~SendRecipientsListModel() override;
-    void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post = {});
+    void setOpening(std::shared_ptr<walletopening::Session> opening);
     void close();
     std::shared_ptr<const DraftSnapshot> draftSnapshot() const;
     bool hasRecipient(const SendRecipient* recipient) const { return !m_closed && recipientRow(recipient) >= 0; }
@@ -111,7 +111,6 @@ private:
     senddraft::Draft m_draft;
     std::shared_ptr<const DraftSnapshot> m_snapshot;
     std::shared_ptr<walletopening::Session> m_opening;
-    guithread::Post m_post;
     int m_current{0};
     qint64 m_totalAmount{0};
     quint64 m_revision{0}, m_intent_revision{0};

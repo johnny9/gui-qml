@@ -48,7 +48,6 @@
 #include <qml/models/texteditormodel.h>
 #include <qml/models/walletreceivemodel.h>
 #include <qml/components/qrimageitem.h>
-#include <qml/models/messagesigningprompt.h>
 #include <qml/models/flowdetailsmodel.h>
 #include <qml/models/desktoptrayiconcontroller.h>
 #include <qml/models/desktopwindowbehaviormodel.h>
@@ -86,7 +85,6 @@
 #include <qml/models/walletsendimport.h>
 #include <qml/models/transactionreviewmodel.h>
 #include <qml/qmlfiledialog.h>
-#include <qml/nativelistmodel.h>
 #include <qml/urlopener.h>
 #include <qml/walletcontroller.h>
 
@@ -301,9 +299,6 @@ struct RequestImageExportErrorForeign { Q_GADGET QML_FOREIGN(RequestImageExportE
 struct RequestSaveResultForeign { Q_GADGET QML_FOREIGN(RequestSaveResult) QML_ANONYMOUS };
 struct ShareResultForeign { Q_GADGET QML_FOREIGN(ShareResult) QML_ANONYMOUS };
 struct QrImageItemForeign { Q_GADGET QML_FOREIGN(QrImageItem) QML_NAMED_ELEMENT(QrImageItem) };
-struct MessageSigningPromptForeign { Q_GADGET QML_FOREIGN(MessageSigningPrompt) QML_NAMED_ELEMENT(MessageSigningPrompt) QML_UNCREATABLE("Owned by a signing attempt") };
-struct MessageSigningErrorForeign { Q_GADGET QML_FOREIGN(MessageSigningError) QML_ANONYMOUS };
-struct MessageVerificationSnapshotForeign { Q_GADGET QML_FOREIGN(MessageVerificationSnapshot) QML_ANONYMOUS };
 
 struct BitcoinAmountForeign {
     Q_GADGET

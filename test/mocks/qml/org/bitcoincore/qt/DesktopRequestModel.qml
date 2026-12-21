@@ -6,12 +6,11 @@ import QtQuick 2.15
 // Presentation fixture. The production owner/factory and Native timing are
 // exercised separately through the existing C++ unit/integration runners.
 QtObject {
-    enum State { WaitingReady, Ready, Delivering, RecheckingDelivery, Stopping, Stopped, Forwarding }
+    enum State { WaitingReady, Ready, Delivering, Stopping, Stopped, Forwarding }
     property int state: DesktopRequestModel.WaitingReady
     property int pendingCount: 0
     property bool canInspect: false
     property bool canDismiss: false
-    property bool canRecheck: false
     property string error: ""
     property PaymentImportOperation pendingRequest: null
     readonly property bool hasPendingRequest: pendingRequest !== null
@@ -31,5 +30,4 @@ QtObject {
     function closePendingRequest() { if (pendingRequest) pendingRequest.cancel(); pendingRequest = null }
     function inspectNext() {}
     function dismiss() {}
-    function recheck() {}
 }

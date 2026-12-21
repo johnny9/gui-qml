@@ -1380,10 +1380,10 @@ private Q_SLOTS:
         QVERIFY(qmltest::SetText(m_app, "verifyMessageAddressField", address));
         QVERIFY(qmltest::SetText(m_app, "verifyMessageMessageField", message));
         QVERIFY(qmltest::SetText(m_app, "verifyMessageSignatureField", signature));
-        QVERIFY(qmltest::Click(m_app, "verifyMessageButton")); QTRY_VERIFY(!model->verificationBusy());
+        QVERIFY(qmltest::Click(m_app, "verifyMessageButton"));
         QVERIFY(model->verificationValid());
         QVERIFY(qmltest::SetText(m_app, "verifyMessageMessageField", changed));
-        QVERIFY(qmltest::Click(m_app, "verifyMessageButton")); QTRY_VERIFY(!model->verificationBusy());
+        QVERIFY(qmltest::Click(m_app, "verifyMessageButton"));
         QVERIFY(!model->verificationValid()); QCOMPARE(model->verificationState(), SignVerifyMessageModel::VerificationInvalid);
     }
     void publishedNbspSignatureVerifiesThroughTheNativeEditor()
@@ -1398,10 +1398,10 @@ private Q_SLOTS:
         QVERIFY(qmltest::SetText(m_app, "verifyMessageMessageField", message));
         QVERIFY(qmltest::SetText(m_app, "verifyMessageSignatureField", signature));
         QVERIFY(qmltest::Click(m_app, "verifyMessageButton"));
-        auto* model = wallet->signVerifyMessageModel(); QTRY_VERIFY(!model->verificationBusy());
+        auto* model = wallet->signVerifyMessageModel();
         QVERIFY(model->verificationValid());
         QVERIFY(qmltest::SetText(m_app, "verifyMessageMessageField", "Audit statement"));
-        QVERIFY(qmltest::Click(m_app, "verifyMessageButton")); QTRY_VERIFY(!model->verificationBusy());
+        QVERIFY(qmltest::Click(m_app, "verifyMessageButton"));
         QVERIFY(!model->verificationValid());
     }
     // #1091: a non-breaking space that arrives through paste() reaches Verify
@@ -1432,7 +1432,7 @@ private Q_SLOTS:
         QVERIFY(paste("verifyMessageMessageField"));
         QVERIFY(qmltest::SetText(m_app, "verifyMessageSignatureField", core_signature));
         auto* model = wallet->signVerifyMessageModel();
-        QVERIFY(qmltest::Click(m_app, "verifyMessageButton")); QTRY_VERIFY(!model->verificationBusy());
+        QVERIFY(qmltest::Click(m_app, "verifyMessageButton"));
         QCOMPARE(model->verificationMessage(), message); QVERIFY(model->verificationValid());
         QVERIFY(qmltest::Click(m_app, "signMessageTab"));
         QVERIFY(qmltest::SetText(m_app, "signMessageAddressField", address));
@@ -1518,9 +1518,9 @@ private Q_SLOTS:
         QVERIFY(qmltest::SetText(m_app, "signMessageMessageField", "Watch-only cannot sign"));
         QVERIFY(qmltest::Click(m_app, "signMessageButton")); auto* model = wallet->signVerifyMessageModel();
         QTRY_VERIFY(!model->signingBusy()); QCOMPARE(model->signingState(), SignVerifyMessageModel::SigningFailed);
-        QVERIFY(!model->signingNeedsUnlock()); QVERIFY(!model->signingPrompt()); QVERIFY(model->signature().isEmpty());
+        QVERIFY(!model->signingNeedsUnlock()); QVERIFY(model->signature().isEmpty());
         QVERIFY(!qmltest::PropertyOf(m_app, "signMessagePassphrasePopup", "visible").toBool());
-        QCOMPARE(model->error().code, MessageSigningError::Signing);
+        QVERIFY(model->signingResult()); QCOMPARE(model->signingResult()->error, walletmessage::Error::Signing);
     }
     void retiredLabelEditorCannotWriteToTheReopenedWallet()
     {

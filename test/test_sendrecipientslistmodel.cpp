@@ -28,7 +28,7 @@ struct ListFixture {
     std::unique_ptr<SendRecipientsListModel> model;
     explicit ListFixture(int limit = 25)
         : model(std::make_unique<SendRecipientsListModel>(nullptr, senddraft::Limits{limit})) {}
-    void bind() { model->setOpening(opening, env.post()); }
+    void bind() { model->setOpening(opening); }
     void settle()
     {
         for (int turn{0}; turn < 512; ++turn) {
@@ -57,7 +57,7 @@ class SendRecipientsListModelTests : public QObject
     std::unique_ptr<execution::Executor> m_executor;
     std::shared_ptr<walletopening::Session> m_opening;
 
-    void bind(SendRecipientsListModel& model) { model.setOpening(m_opening, {}); }
+    void bind(SendRecipientsListModel& model) { model.setOpening(m_opening); }
 private Q_SLOTS:
     void recipientBudgetIsEnforcedWithoutAQmlButton()
     {
@@ -119,12 +119,12 @@ private Q_SLOTS:
         ListFixture f;
         auto& model = f.model;
         const QPointer<SendRecipient> original{model->currentRecipient()};
-        model->setOpening(f.opening, f.env.post());
+        model->setOpening(f.opening);
         if (stage >= 1) f.env.drain();
         if (outcome == 0) model->close();
         else if (outcome == 1) model.reset();
         else {
-            model->setOpening(f.opening, f.env.post());
+            model->setOpening(f.opening);
             QCOMPARE(model->currentRecipient(), original.data());
             model->currentRecipient()->setLabel(QStringLiteral("successor"));
         }
@@ -210,7 +210,7 @@ private Q_SLOTS:
         });
         QVERIFY(opening->start(std::make_shared<StubWallet>()));
         SendRecipientsListModel recipients;
-        recipients.setOpening(opening, {});
+        recipients.setOpening(opening);
         auto* recipient = recipients.currentRecipient();
         recipient->setAddress("malformed-address");
         recipient->amount()->setSatoshi(2'000'000);

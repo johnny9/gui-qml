@@ -1071,14 +1071,12 @@ private Q_SLOTS:
         QVERIFY(completed.expired());
         QCOMPARE(fixture.wallet->lockCalls(),std::vector<bool>{true});
     }
-    void admittedLockBatchDrainsInBoundedChunksAfterObserverClose() {
+    void admittedLockBatchCompletesAfterObserverClose() {
         ManualCoins fixture{97}; auto& coins = *fixture.model;
         QStringList ids; for (int i = 0; i < coins.rowCount(); ++i) ids.push_back(coins.data(coins.index(i), CoinsListModel::CoinIdRole).toString());
         QVERIFY(coins.setCoinsLocked(ids, true));
         const auto owner = coins.lockOperation(); QVERIFY(owner);
         QCOMPARE(fixture.wallet->lockCalls().size(), size_t{0});
-        QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
-        QCOMPARE(fixture.wallet->lockCalls().size(), size_t{32});
         fixture.model->close(); fixture.model.reset(); fixture.opening->close();
         fixture.commands.drain();
         QCOMPARE(fixture.wallet->lockCalls().size(), size_t{97});
@@ -1086,19 +1084,15 @@ private Q_SLOTS:
         QCOMPARE(owner->outcome()->changed, size_t{97});
         QVERIFY(!owner->outcome()->uncertain);
     }
-    void rejectedContinuationRetainsActualPartialLockOutcome() {
-        ManualCoins fixture{97}; auto& coins = *fixture.model;
+    void partialLockFailureRetainsActualPartialLockOutcome() {
+        ManualCoins fixture{40}; auto& coins = *fixture.model;
         QStringList ids; for (int i = 0; i < coins.rowCount(); ++i) ids.push_back(coins.data(coins.index(i), CoinsListModel::CoinIdRole).toString());
-        fixture.wallet->on_lock = [&fixture](size_t count) {
-            if (count == 32) fixture.opening->coreQueue()->close();
-        };
+        fixture.wallet->fail_lock.insert(COutPoint{Txid{}, 15});
         QVERIFY(coins.setCoinsLocked(ids, true)); const auto owner = coins.lockOperation();
-        QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
-        QCOMPARE(fixture.wallet->lockCalls().size(), size_t{32});
         fixture.finish();
         QVERIFY(owner->outcome());
-        QCOMPARE(owner->outcome()->changed, size_t{32}); QVERIFY(owner->outcome()->failed); QVERIFY(!owner->outcome()->uncertain);
-        QCOMPARE(fixture.wallet->lockCalls().size(), size_t{32}); QVERIFY(!coins.lockError().isEmpty());
+        QCOMPARE(owner->outcome()->changed, size_t{39}); QVERIFY(owner->outcome()->failed); QVERIFY(!owner->outcome()->uncertain);
+        QCOMPARE(fixture.wallet->lockCalls().size(), size_t{40}); QVERIFY(!coins.lockError().isEmpty());
     }
     void oppositeLockIntentsAreNotSuppressedByTheCachedRow() {
         auto wallet = std::make_unique<CoinWallet>();

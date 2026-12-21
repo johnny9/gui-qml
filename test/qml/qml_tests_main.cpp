@@ -8,7 +8,6 @@
 #include <qml/receivetyperegistration.h>
 #include <qml/components/qrimageitem.h>
 #include <qml/models/exacttextdocument.h>
-#include <qml/models/messagesigningprompt.h>
 #include <qml/localeformat.h>
 #include <qml/guithread.h>
 #include <qml/qmlcachepolicy.h>
@@ -1359,12 +1358,9 @@ class MockSignVerifyMessageModel : public QObject
     Q_OBJECT
     Q_PROPERTY(bool canSign READ canSign NOTIFY signingStateChanged)
     Q_PROPERTY(bool canVerify READ canVerify NOTIFY verificationChanged)
-    Q_PROPERTY(TextEditInput* address READ address CONSTANT)
-    Q_PROPERTY(TextEditInput* message READ message CONSTANT)
     Q_PROPERTY(QString signature READ signature WRITE setSignature NOTIFY signatureChanged)
     Q_PROPERTY(QString signingError READ signingError WRITE setSigningError NOTIFY signingStateChanged)
     Q_PROPERTY(bool signingNeedsUnlock READ signingNeedsUnlock WRITE setNeedsUnlock NOTIFY signingStateChanged)
-    Q_PROPERTY(MessageSigningPrompt* signingPrompt READ signingPrompt NOTIFY signingStateChanged)
     Q_PROPERTY(bool signingBusy MEMBER m_sign_busy NOTIFY signingStateChanged)
     Q_PROPERTY(bool signingSucceeded READ signingSucceeded NOTIFY signingStateChanged)
     Q_PROPERTY(quint64 signingId MEMBER m_sign_id NOTIFY signingStateChanged)
@@ -1375,7 +1371,6 @@ class MockSignVerifyMessageModel : public QObject
     Q_PROPERTY(QString verificationSignature READ verificationSignature WRITE setVerificationSignature NOTIFY inputsChanged)
     Q_PROPERTY(bool signingAddressValid READ signingAddressValid NOTIFY inputsChanged)
     Q_PROPERTY(bool verificationAddressValid READ verificationAddressValid NOTIFY inputsChanged)
-    Q_PROPERTY(bool verificationBusy MEMBER m_verify_busy NOTIFY verificationChanged)
     Q_PROPERTY(bool verificationValid MEMBER m_verify_valid NOTIFY verificationChanged)
     Q_PROPERTY(QString verificationText MEMBER m_verify_text NOTIFY verificationChanged)
     Q_PROPERTY(quint64 verificationId MEMBER m_verify_id NOTIFY verificationChanged)
@@ -1387,20 +1382,14 @@ class MockSignVerifyMessageModel : public QObject
     Q_PROPERTY(QString lastSigningMessage MEMBER m_last_message NOTIFY fixtureChanged)
     Q_PROPERTY(QString lastPassphrase MEMBER m_last_passphrase NOTIFY fixtureChanged)
 public:
-    explicit MockSignVerifyMessageModel(QObject* parent = nullptr) : QObject(parent) {
-        connect(&m_address_text, &TextEditInput::edited, this, &MockSignVerifyMessageModel::setSigningAddress);
-        connect(&m_message_text, &TextEditInput::edited, this, &MockSignVerifyMessageModel::setSigningMessage);
-    }
-    TextEditInput* address() { return &m_address_text; }
-    TextEditInput* message() { return &m_message_text; }
+    explicit MockSignVerifyMessageModel(QObject* parent = nullptr) : QObject(parent) {}
     bool canSign() const { return signingAddressValid() && !m_sign_busy; }
-    bool canVerify() const { return verificationAddressValid() && !m_verify_busy; }
-    Q_INVOKABLE QString sign() { const auto id = requestSignMessage(m_address_text.text(), m_message_text.text()); return id ? QString::number(id) : QString{}; }
+    bool canVerify() const { return verificationAddressValid(); }
+    Q_INVOKABLE QString sign() { const auto id = requestSignMessage(m_sign_address, m_sign_message); return id ? QString::number(id) : QString{}; }
     Q_INVOKABLE QString verify(const QString& signature) { const auto id = requestVerifyMessage(m_verify_address, m_verify_message, signature); return id ? QString::number(id) : QString{}; }
     QString signature() const { return m_signature; }
     QString signingError() const { return m_signing_error; }
     bool signingNeedsUnlock() const { return m_needs_unlock; }
-    MessageSigningPrompt* signingPrompt() const { return m_prompt; }
     QString signingAddress() const { return m_sign_address; }
     QString signingMessage() const { return m_sign_message; }
     QString verificationAddress() const { return m_verify_address; }
@@ -1410,18 +1399,22 @@ public:
     bool signingAddressValid() const { return m_sign_address == QStringLiteral("1ValidLegacyAddress"); }
     bool verificationAddressValid() const { return m_verify_address == QStringLiteral("1ValidLegacyAddress"); }
     void setSignature(const QString& value) { m_signature = value; Q_EMIT signatureChanged(); Q_EMIT signingStateChanged(); }
-    void setSigningError(const QString& value) { m_signing_error = value; updatePrompt(); Q_EMIT signingStateChanged(); }
-    void setNeedsUnlock(bool value) { m_needs_unlock = value; updatePrompt(); Q_EMIT signingStateChanged(); }
-    void setSigningAddress(const QString& value) { if (m_sign_address == value) return; m_sign_address = value; m_address_text.project(value); invalidateSign(); Q_EMIT inputsChanged(); }
-    void setSigningMessage(const QString& value) { if (m_sign_message == value) return; m_sign_message = value; m_message_text.project(value); invalidateSign(); Q_EMIT inputsChanged(); }
+    void setSigningError(const QString& value) { m_signing_error = value; Q_EMIT signingStateChanged(); }
+    void setNeedsUnlock(bool value) { m_needs_unlock = value; Q_EMIT signingStateChanged(); }
+    void setSigningAddress(const QString& value) { if (m_sign_address == value) return; m_sign_address = value; invalidateSign(); Q_EMIT inputsChanged(); }
+    void setSigningMessage(const QString& value) { if (m_sign_message == value) return; m_sign_message = value; invalidateSign(); Q_EMIT inputsChanged(); }
     void setVerificationAddress(const QString& value) { if (m_verify_address == value) return; m_verify_address = value; clearVerification(); Q_EMIT inputsChanged(); }
     void setVerificationMessage(const QString& value) { if (m_verify_message == value) return; m_verify_message = value; clearVerification(); Q_EMIT inputsChanged(); }
     void setVerificationSignature(const QString& value) { if (m_verify_signature == value) return; m_verify_signature = value; clearVerification(); Q_EMIT inputsChanged(); }
     Q_INVOKABLE void clear() { clearSigningStatus(); clearVerification(); }
     Q_INVOKABLE void clearSigningStatus() { if (!m_sign_busy) invalidateSign(); }
-    Q_INVOKABLE void clearVerification() { ++m_verify_revision; m_verify_valid = false; m_verify_text.clear(); Q_EMIT verificationChanged(); }
+    Q_INVOKABLE void clearVerification() { m_verify_valid = false; m_verify_text.clear(); Q_EMIT verificationChanged(); }
+    Q_INVOKABLE void cancelSigningPrompt() {
+        if (!m_needs_unlock && !m_sign_busy) return;
+        ++m_sign_revision; m_needs_unlock = false; m_signing_error.clear(); Q_EMIT signingStateChanged();
+    }
     Q_INVOKABLE void resetForTest() {
-        m_manual = false; m_pending_sign.reset(); m_pending_verify.reset(); m_sign_busy = false; m_verify_busy = false;
+        m_manual = false; m_pending_sign.reset(); m_sign_busy = false;
         setSigningAddress({}); setSigningMessage({}); setVerificationAddress({}); setVerificationMessage({}); setVerificationSignature({});
         clear(); m_sign_calls = m_passphrase_calls = m_verify_calls = 0; m_last_address.clear(); m_last_message.clear(); m_last_passphrase.clear();
         Q_EMIT fixtureChanged();
@@ -1439,24 +1432,16 @@ public:
             if (outcome == "success") m_signature = pending->address == "1ValidLegacyAddress" && !pending->message.isEmpty() ? QStringLiteral("test-signature") : QString{};
             m_needs_unlock = outcome == "unlock"; m_signing_error = error;
         }
-        updatePrompt(); Q_EMIT signatureChanged(); Q_EMIT signingStateChanged(); return true;
+        Q_EMIT signatureChanged(); Q_EMIT signingStateChanged(); return true;
     }
     Q_INVOKABLE quint64 requestVerifyMessage(const QString& address, const QString& message, const QString& signature) {
-        ++m_verify_calls; Q_EMIT fixtureChanged(); if (m_verify_busy) return 0;
+        ++m_verify_calls; Q_EMIT fixtureChanged();
         setVerificationAddress(address); setVerificationMessage(message); setVerificationSignature(signature);
-        const auto id = ++m_verify_id; m_pending_verify = Pending{id, m_verify_revision, address, message, signature};
-        m_verify_busy = true; Q_EMIT verificationChanged();
-        if (!m_manual) QTimer::singleShot(0, this, [this, id] { if (m_pending_verify && m_pending_verify->id == id) completeVerificationForTest(); });
+        const auto id = ++m_verify_id;
+        m_verify_valid = address == "1ValidLegacyAddress" && message == "Signed statement" && signature == "test-signature";
+        m_verify_text = m_verify_valid ? "Message verified successfully." : "Message verification failed.";
+        Q_EMIT verificationChanged();
         return id;
-    }
-    Q_INVOKABLE bool completeVerificationForTest() {
-        if (!m_pending_verify) return false;
-        const auto pending = std::exchange(m_pending_verify, {}); if (pending->id != m_verify_id) return false;
-        if (pending->revision == m_verify_revision) {
-            m_verify_valid = pending->address == "1ValidLegacyAddress" && pending->message == "Signed statement" && pending->signature == "test-signature";
-            m_verify_text = m_verify_valid ? "Message verified successfully." : "Message verification failed.";
-        }
-        m_verify_busy = false; Q_EMIT verificationChanged(); return true;
     }
 Q_SIGNALS:
     void signatureChanged();
@@ -1465,47 +1450,26 @@ Q_SIGNALS:
     void inputsChanged();
     void fixtureChanged();
 private:
-    struct Pending { quint64 id, revision; QString address, message, signature; };
-    void retirePrompt() {
-        auto* prompt = std::exchange(m_prompt, nullptr); if (!prompt) return;
-        prompt->project(false, false, {}); prompt->deleteLater();
-    }
-    void updatePrompt() {
-        if (m_prompt && (m_prompt_revision != m_sign_revision || (!m_needs_unlock && !m_sign_busy))) { retirePrompt(); return; }
-        if (!m_prompt && m_needs_unlock) {
-            const auto revision = m_sign_revision;
-            const auto address = m_sign_address, message = m_sign_message;
-            m_prompt = new MessageSigningPrompt([this, revision, address, message](const QString& secret) {
-                return revision == m_sign_revision ? requestSignMessageWithPassphrase(address, message, secret) : 0;
-            }, [this, revision] {
-                if (revision != m_sign_revision) return;
-                ++m_sign_revision; m_needs_unlock = false; m_signing_error.clear(); retirePrompt(); Q_EMIT signingStateChanged();
-            }, this);
-            m_prompt_revision = revision;
-        }
-        if (m_prompt) m_prompt->project(true, m_sign_busy, m_signing_error);
-    }
+    struct Pending { quint64 id, revision; QString address, message; };
     void invalidateSign() {
         ++m_sign_revision; m_signature.clear(); m_signing_error.clear(); m_needs_unlock = false;
-        updatePrompt(); Q_EMIT signatureChanged(); Q_EMIT signingStateChanged();
+        Q_EMIT signatureChanged(); Q_EMIT signingStateChanged();
     }
     quint64 queueSign(const QString& address, const QString& message) {
         if (m_sign_busy) return 0;
         setSigningAddress(address); setSigningMessage(message);
-        const auto id = ++m_sign_id; m_pending_sign = Pending{id, m_sign_revision, address, message, {}};
+        const auto id = ++m_sign_id; m_pending_sign = Pending{id, m_sign_revision, address, message};
         m_last_address = address; m_last_message = message; m_needs_unlock = false; m_signing_error.clear(); m_sign_busy = true;
-        updatePrompt(); Q_EMIT fixtureChanged(); Q_EMIT signingStateChanged();
+        Q_EMIT fixtureChanged(); Q_EMIT signingStateChanged();
         if (!m_manual) QTimer::singleShot(0, this, [this, id] { if (m_pending_sign && m_pending_sign->id == id) completeSigningForTest("success", {}); });
         return id;
     }
     QString m_signature, m_signing_error, m_sign_address, m_sign_message, m_verify_address, m_verify_message, m_verify_signature, m_verify_text;
     QString m_last_address, m_last_message, m_last_passphrase;
-    bool m_needs_unlock{false}, m_sign_busy{false}, m_verify_busy{false}, m_verify_valid{false}, m_manual{false};
+    bool m_needs_unlock{false}, m_sign_busy{false}, m_verify_valid{false}, m_manual{false};
     int m_sign_calls{0}, m_passphrase_calls{0}, m_verify_calls{0};
-    quint64 m_sign_id{0}, m_verify_id{0}, m_sign_revision{0}, m_verify_revision{0}, m_prompt_revision{0};
-    std::optional<Pending> m_pending_sign, m_pending_verify;
-    TextEditInput m_address_text{this}, m_message_text{this};
-    MessageSigningPrompt* m_prompt{nullptr};
+    quint64 m_sign_id{0}, m_verify_id{0}, m_sign_revision{0};
+    std::optional<Pending> m_pending_sign;
 };
 
 // Presentation fixture only. Native executor/ownership behavior is exercised by
@@ -2950,7 +2914,7 @@ class MockPaymentImportOperation : public ImportOperation
     Q_PROPERTY(QObject* originalWallet READ originalWallet NOTIFY changed)
 
 public:
-    enum class State { Empty, Reading, Analyzing, Inspecting, AwaitingReplacement, Applying, CreatingReview, Rechecking, Applied, ReviewOpened, Failed, Closing, Closed };
+    enum class State { Empty, Reading, Analyzing, Inspecting, AwaitingReplacement, Applying, CreatingReview, Applied, ReviewOpened, Failed, Closing, Closed };
     Q_ENUM(State)
     enum class SourceKind { UnknownSource, PaymentSource, PsbtSource };
     Q_ENUM(SourceKind)
@@ -7904,13 +7868,11 @@ public Q_SLOTS:
         qmlRegisterType<AppPreferences>("org.bitcoincore.qt",1,0,"AppPreferences");
         qmlRegisterUncreatableType<MockCoreSettingsModel>("org.bitcoincore.qt",1,0,"CoreSettingsModel","Test fixture");
         qmlRegisterType<MockSignVerifyMessageModel>("org.bitcoincore.qt", 1, 0, "SignVerifyMessageModel");
-        qmlRegisterUncreatableType<MessageSigningPrompt>("org.bitcoincore.qt", 1, 0, "MessageSigningPrompt", "Owned by signing attempt");
         qmlRegisterType<ExactTextDocument>("org.bitcoincore.qt", 1, 0, "ExactTextDocument");
         qmlRegisterUncreatableType<TextEditorModel>("org.bitcoincore.qt", 1, 0, "TextEditorModel", "Owned by editor factory");
         qmlRegisterUncreatableType<TextEditInput>("org.bitcoincore.qt", 1, 0, "TextEditInput", "Owned by editor");
         qmlRegisterUncreatableType<TextEditClosePrompt>("org.bitcoincore.qt", 1, 0, "TextEditClosePrompt", "Owned by editor");
         qRegisterMetaType<TextEditError>(); qRegisterMetaType<TextEditSaveResult>(); qRegisterMetaType<TextEditConflict>(); qRegisterMetaType<QList<TextEditConflict>>();
-        qRegisterMetaType<MessageSigningError>(); qRegisterMetaType<MessageVerificationResult>();
         qmlRegisterUncreatableType<MockAddressListModel>("org.bitcoincore.qt", 1, 0, "AddressListModel", "Test stub type");
         qmlRegisterUncreatableType<MockReceiveRequestOperation>("org.bitcoincore.qt", 1, 0, "ReceiveRequestOperation", "Test fixture");
         qmlRegisterUncreatableType<MockTransaction>("org.bitcoincore.qt", 1, 0, "Transaction", "Test stub type");

@@ -267,7 +267,6 @@ qt6_add_resources(QMLTESTS_QRC_CPP ${qml_test_manifests})
 add_executable(bitcoinqml_qmltests
   qml/qml_tests_main.cpp
   mocks/receiveqmlfixture.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/messagesigningprompt.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/sendimportinterface.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/sendimportcontroller.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/sendimportcontroller.h

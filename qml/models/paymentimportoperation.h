@@ -4,6 +4,7 @@
 #ifndef BITCOIN_QML_MODELS_PAYMENTIMPORTOPERATION_H
 #define BITCOIN_QML_MODELS_PAYMENTIMPORTOPERATION_H
 
+#include <qml/asynctask.h>
 #include <qml/guithread.h>
 #include <qml/models/fileexportoperation.h>
 #include <qml/models/sendimportinterface.h>
@@ -29,7 +30,6 @@ class PaymentImportOperation final : public ImportOperation
     Q_PROPERTY(bool pending READ pending NOTIFY changed)
     Q_PROPERTY(bool canApply READ canApply NOTIFY changed)
     Q_PROPERTY(bool canReview READ canReview NOTIFY changed)
-    Q_PROPERTY(bool canRecheck READ canRecheck NOTIFY changed)
     Q_PROPERTY(quint64 promptId READ promptId NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QString address READ address NOTIFY changed)
@@ -40,7 +40,7 @@ class PaymentImportOperation final : public ImportOperation
     Q_PROPERTY(FileSaveOperation* fileExportOperation READ fileExportOperation NOTIFY exportChanged)
 public:
     enum class State { Empty, Reading, Analyzing, Inspecting, AwaitingReplacement, Applying, CreatingReview,
-        Rechecking, Applied, ReviewOpened, Failed, Closing, Closed };
+        Applied, ReviewOpened, Failed, Closing, Closed };
     Q_ENUM(State)
     enum class SourceKind { UnknownSource, PaymentSource, PsbtSource };
     Q_ENUM(SourceKind)
@@ -61,7 +61,6 @@ public:
     bool canApply() const;
     bool canReview() const;
     bool canExport() const;
-    bool canRecheck() const { return false; }
     quint64 promptId() const override { return m_prompt_id; }
     quint64 resultId() const { return m_result_id; }
     QString resultKey() const override { return m_result_id ? QString::number(m_identity) + QLatin1Char(':') + QString::number(m_result_id) : QString{}; }
@@ -83,7 +82,6 @@ public:
     void openReview();
     Q_INVOKABLE void replace(quint64 prompt) override;
     void keepDraft(quint64 prompt);
-    Q_INVOKABLE void recheck() {}
     Q_INVOKABLE bool requestFile(const QUrl& file) override;
     Q_INVOKABLE void cancel() override;
 
@@ -101,6 +99,7 @@ private:
 
     const quint64 m_identity;
     std::shared_ptr<execution::WorkerQueue> m_reads;
+    std::unique_ptr<execution::AsyncTask> m_read_task;
     guithread::Post m_post;
     backup::Services m_export_services;
     FileExportOperation* m_export{nullptr};

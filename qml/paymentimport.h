@@ -31,8 +31,6 @@ struct Inspection {
     SourceField field{SourceField::WholeRequest};
     std::shared_ptr<const psbtwork::Snapshot> psbt;
     QString error;
-    QString source_identity;
-    QString payment_identity;
 };
 
 Inspection ReadSource(const Input& input);

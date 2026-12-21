@@ -31,10 +31,7 @@ struct Fixture {
         QVERIFY(opening->start(std::make_shared<StubWallet>()));
         commands.drain();
         opening->take();
-        recipients->setOpening(opening, [this](std::function<void()> turn) {
-            if (fail_post) throw std::runtime_error{"GUI transport unavailable"};
-            publications.push_back(std::move(turn));
-        });
+        recipients->setOpening(opening);
         finish();
     }
     ~Fixture() {

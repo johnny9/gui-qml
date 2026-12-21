@@ -162,7 +162,7 @@ TestCase {
         const popup = findChild(page, "signMessagePassphrasePopup")
         tryCompare(popup, "opened", true)
         compare(popup.contextValid, true)
-        compare(popup.context, mockSignVerifyModel.signingPrompt)
+        compare(mockSignVerifyModel.signingNeedsUnlock, true)
         compare(mockSignVerifyModel.lastSigningAddress, "1ValidLegacyAddress")
         compare(mockSignVerifyModel.lastSigningMessage, "Signed statement")
         compare(findChild(page, "signMessageErrorText").visible, false)
@@ -564,7 +564,6 @@ TestCase {
         fillVerification(page, data.signature)
         clickVisible(page, "verifyMessageButton")
         compare(mockSignVerifyModel.verifyCalls, 1)
-        verify(mockSignVerifyModel.completeVerificationForTest())
         compare(page.verifyResultSuccess, data.success)
         compare(page.verifyResultText, data.success ? "Message verified successfully." : "Message verification failed.")
         compare(findChild(page, "verifyMessageResultBanner").visible, true)
@@ -626,7 +625,7 @@ TestCase {
             tryCompare(popup, "visible", false)
             compare(page.signingComplete, true)
             compare(mockSignVerifyModel.signature, "test-signature")
-            compare(popup.context, null)
+            compare(popup.contextValid, false)
         } else {
             tryCompare(popup, "opened", true)
             compare(page.signingComplete, false)
@@ -635,7 +634,7 @@ TestCase {
             field.text = "clear on cancel"
             clickVisible(popup.contentItem, "signMessagePassphraseCancelButton")
             tryCompare(popup, "visible", false)
-            compare(popup.context, null)
+            compare(popup.contextValid, false)
         }
         compare(field.text, "")
         compare(mockSignVerifyModel.passphraseCalls, 1)
@@ -658,7 +657,6 @@ TestCase {
         else if (data.change === "model") page.signVerifyModel = null
         else page.visible = false
         tryCompare(popup, "visible", false)
-        compare(popup.context, null)
         compare(popup.contextValid, false)
         compare(field.text, "")
         popup.submitted("stale queued credential")
@@ -688,7 +686,7 @@ TestCase {
         const message = findChild(page, "signMessageMessageField")
         verify(testSetup.replaceText(address, "1ValidLegacyAddress"))
         verify(testSetup.replaceText(message, data.value))
-        tryCompare(mockSignVerifyModel.message, "text", data.value)
+        tryCompare(mockSignVerifyModel, "signingMessage", data.value)
         clickVisible(page, "signMessageButton")
         compare(mockSignVerifyModel.signCalls, 1)
         compare(mockSignVerifyModel.lastSigningMessage, data.value)
@@ -724,7 +722,6 @@ TestCase {
         compare(mockSignVerifyModel.signCalls, data.verifyMode ? 0 : 1)
         compare(mockSignVerifyModel.verifyCalls, data.verifyMode ? 1 : 0)
         if (data.verifyMode) {
-            verify(mockSignVerifyModel.completeVerificationForTest())
             compare(page.verifyResultSuccess, true)
         } else {
             compare(mockSignVerifyModel.lastSigningMessage, "Corrected message")
@@ -733,27 +730,21 @@ TestCase {
         }
     }
 
-    function test_held_verification_discards_edited_input_outcome() {
-        mockSignVerifyModel.manualCompletion = true
+    function test_editing_verification_input_clears_previous_result() {
         const page = createControlledPage()
         fillVerification(page, "test-signature")
         const ticket = mockSignVerifyModel.verificationId
         clickVisible(page, "verifyMessageButton")
         compare(mockSignVerifyModel.verifyCalls, 1)
         compare(mockSignVerifyModel.verificationId, ticket + 1)
-        compare(mockSignVerifyModel.verificationBusy, true)
-        compare(findChild(page, "verifyMessageButton").enabled, false)
-        page.submitVerify()
-        compare(mockSignVerifyModel.verifyCalls, 1)
+        compare(page.verifyResultSuccess, true)
+        compare(page.verifyResultText, "Message verified successfully.")
         findChild(page, "verifyMessageSignatureField").text = "changed-signature"
-        verify(mockSignVerifyModel.completeVerificationForTest())
-        compare(mockSignVerifyModel.verificationBusy, false)
         compare(page.verifyResultText, "")
         compare(findChild(page, "verifyMessageResultBanner").visible, false)
         clickVisible(page, "verifyMessageButton")
         compare(mockSignVerifyModel.verifyCalls, 2)
         compare(mockSignVerifyModel.verificationId, ticket + 2)
-        verify(mockSignVerifyModel.completeVerificationForTest())
         compare(page.verifyResultSuccess, false)
         compare(page.verifyResultText, "Message verification failed.")
     }

@@ -65,7 +65,7 @@ SendRecipient::~SendRecipient() { close(); }
 
 bool SendRecipient::inputLocked() const { return m_closed; }
 
-void SendRecipient::setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post)
+void SendRecipient::setOpening(std::shared_ptr<walletopening::Session> opening)
 {
     if (closed() || (m_opening && m_opening != opening)) return;
     if (m_opening == opening) return;
