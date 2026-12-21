@@ -195,7 +195,6 @@ private Q_SLOTS:
         QCOMPARE(outcome->submission, walletbump::Submission::Mempool);
         QCOMPARE(bump->walletRecordState(), BumpTransactionModel::WalletRecordRecorded);
         QCOMPARE(bump->walletSubmissionState(), BumpTransactionModel::WalletSubmissionMempool);
-        QCOMPARE(bump->relayState(), BumpTransactionModel::RelayUnknown);
         const auto mempool = Mempool(m_app);
         QVERIFY(mempool.contains(replacement.toStdString())); QVERIFY(!mempool.contains(original.toStdString()));
         const auto transaction = qmltest::Rpc(m_app, "gettransaction", qmltest::Json("[\"" + replacement.toStdString() + "\"]"), wallet->name());

@@ -14,7 +14,6 @@
 #include <qml/models/transactionreviewinterface.h>
 #include <qml/models/addresslistmodel.h>
 #include <qml/models/texteditormodel.h>
-#include <qml/reviewtracker.h>
 #include <qml/walletopening.h>
 #include <qml/senddraft.h>
 #include <qml/models/walletsecuritymodel.h>
@@ -69,7 +68,7 @@ class Node;
 } // namespace interfaces
 
 namespace walletsend { class SendTask; class CommitConsent; }
-namespace walletsigning { class ApprovalService; struct ApprovalSnapshot; }
+namespace walletsigning { struct Result; }
 namespace walletprepare { struct Request; struct Result; }
 
 class TransactionReviewInterface;
@@ -78,10 +77,9 @@ class WalletTransactionReview;
 class WalletSendDraft;
 class WalletClosePrompt;
 
-class WalletModel : public QObject, public ReviewTracker
+class WalletModel : public QObject
 {
     Q_OBJECT
-    Q_INTERFACES(ReviewTracker)
 
 public:
     enum class SendSubmission { SubmissionUnknown, SubmissionMempool, SubmissionConfirmed, SubmissionNotInMempool, SubmissionConflicted, SubmissionAbandoned, SubmissionAccepted };
@@ -356,8 +354,6 @@ public:
     QString signerApprovalError() const;
     bool signerApprovalSignerNotFound() const;
     void close();
-    void registerReview(TransactionReviewModel* review) override;
-    void setReviewCleanupPostForTesting(std::function<void(std::function<void()>)> post);
     void beginShutdown(bool remove_wallet = false);
 
     ReceiveRequestOperation* setAddressLabel(const QString& address, const QString& label);
@@ -522,7 +518,6 @@ private:
     bool m_sent_labels_pending{false};
     QString m_sent_labels_error, m_sent_labels_txid;
     const std::shared_ptr<std::atomic_bool> m_sending_commit{std::make_shared<std::atomic_bool>(false)};
-    const std::shared_ptr<std::atomic<quint64>> m_approval_running{std::make_shared<std::atomic<quint64>>(0)};
     quint64 m_send_request_id{0};
     quint64 m_send_review_id{0};
     QString m_send_draft_revision;
@@ -573,8 +568,8 @@ private:
     WalletSecurityModel* const m_security{new WalletSecurityModel(this)};
     void initializeOpening(SharedWallet wallet);
     void publishOpening();
-    struct ReviewCleanup;
-    std::shared_ptr<ReviewCleanup> m_review_cleanup;
+    void closeState(bool delete_reviews);
+    void deleteChildReviews();
     std::shared_ptr<walletopening::Session> m_opening;
     std::optional<qint64> m_ready_send_total;
     qint64 m_coin_selection_target{0};
@@ -607,6 +602,7 @@ private:
     bool m_balance_known{false};
     BalanceState m_balance_state{BalanceState::Unavailable};
     bool m_stopping{false};
+    bool m_closing_reviews{false};
     bool m_shutdown_finished{false};
     interfaces::Node* m_node{nullptr};
     TransactionActivityModel* m_transaction_activity_model{nullptr};
@@ -651,16 +647,14 @@ private:
     ApprovalState m_approval_state{ApprovalState::ApprovalInitial};
     QString m_approval_error;
     bool m_approval_signer_not_found{false};
-    bool m_approval_local_pending{false};
-    bool m_approval_started{false};
-    std::shared_ptr<walletsigning::ApprovalService> m_signer_approval_operation;
-    std::shared_ptr<const walletsigning::ApprovalSnapshot> m_approval_snapshot;
+    std::unique_ptr<execution::AsyncTask> m_approval_task;
+    std::shared_ptr<const walletsigning::Result> m_approval_result;
     quint64 m_approval_attempt_review{0}, m_approval_attempt_view{0};
     std::unique_ptr<execution::AsyncTask> m_preparation_task;
     transactionattempt::Preparation m_preparation;
     quint64 m_next_preparation_id{0};
     quint64 m_current_review_identity{0};
-    void publishApproval(walletsigning::ApprovalSnapshot snapshot);
+    void publishApproval(quint64 request_id, quint64 review_id, quint64 view, walletsigning::Result result);
     struct SendLimits {
         CAmount available{0}, selected{0}, dust{0}, minimum_relay{0};
         QHash<unsigned int, CAmount> target_rates;

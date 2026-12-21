@@ -37,8 +37,7 @@ struct FrozenReview {
         });
         if (!accepted) { QTest::qFail("Fixture preparation was rejected", __FILE__, __LINE__); return {}; }
         worker.drain();
-        return std::make_unique<TransactionReviewModel>(snapshot, opening,
-            [this](auto callback) { publications.push_back(std::move(callback)); });
+        return std::make_unique<TransactionReviewModel>(snapshot, opening);
     }
     void publishAll()
     {
@@ -89,8 +88,7 @@ private Q_SLOTS:
         tx.vout.emplace_back(1000, CScript{});
         parent->snapshot.transaction = MakeTransactionRef(std::move(tx));
         const std::weak_ptr<const CTransaction> transaction = parent->snapshot.transaction;
-        QPointer<TransactionReviewModel> review = new TransactionReviewModel(parent->snapshot, f.opening,
-            [&](auto callback) { f.publications.push_back(std::move(callback)); }, parent.get());
+        QPointer<TransactionReviewModel> review = new TransactionReviewModel(parent->snapshot, f.opening, parent.get());
         parent->snapshot.transaction.reset();
         QVERIFY(!transaction.expired());
         if (pending) {
@@ -107,45 +105,20 @@ private Q_SLOTS:
         QVERIFY(transaction.expired());
         QVERIFY(f.publications.empty());
     }
-    void throwingPosterKeepsOriginalPresentation_data()
-    {
-        QTest::addColumn<bool>("enqueue");
-        QTest::newRow("before-enqueue") << false; QTest::newRow("after-enqueue") << true;
-    }
-    void feeCloneDefersAdmissionUntilConstructionCompletes()
+    void feeClonePreservesDisplayUnit()
     {
         FrozenReview f;
         auto original = f.create(AmountSnapshot(1000));
         original->setDisplayUnit(3);
-        QVERIFY(!original->updatePending());
         QCOMPARE(original->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
         auto parent = std::make_unique<QObject>();
         QPointer<TransactionReviewModel> clone = new TransactionReviewModel(*original, 25, parent.get());
         QVERIFY(clone);
-        QVERIFY(!clone->updatePending());
         QCOMPARE(clone->getTransactionFee(), CAmount{25});
         QCOMPARE(clone->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
         parent.reset();
         QVERIFY(!clone);
         f.settle();
-    }
-    void throwingPosterKeepsOriginalPresentation()
-    {
-        QFETCH(bool, enqueue); FrozenReview f;
-        Q_UNUSED(enqueue);
-        auto retained = std::make_shared<walletreview::Snapshot>();
-        retained->amount = 1000;
-        auto review = std::make_unique<TransactionReviewModel>(std::move(retained), f.opening,
-            [](auto) { throw std::runtime_error{"post failed"}; });
-        const auto cleanup = qScopeGuard([&] { if (review) review->close(); review.reset(); f.settle(); });
-        QSignalSpy changed{review.get(), &TransactionReviewModel::reviewedRecipientsChanged};
-        review->setDisplayUnit(3);
-        QVERIFY(!review->updatePending());
-        QVERIFY(review->updateError().isEmpty());
-        QCOMPARE(changed.count(), 1);
-        QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
-        review->close(); review.reset(); f.settle();
-        QVERIFY(f.worker.quiescent());
     }
     void unknownFeeIsDistinctFromKnownZero()
     {
@@ -218,8 +191,6 @@ void WalletQmlModelTransactionTests::presentationAdmissionKeepsOriginalReview()
     f.settle();
     if (action == 2) {
         QVERIFY(original);
-        QVERIFY(!review->updatePending());
-        QVERIFY(review->updateError().isEmpty());
         QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::BTC);
         QCOMPARE(review->amountAmount()->satoshi(), qint64{1000});
         QCOMPARE(review->reviewedRecipients().size(), qsizetype{1});
@@ -233,7 +204,6 @@ void WalletQmlModelTransactionTests::presentationAdmissionKeepsOriginalReview()
         QCOMPARE(changes.count(), changes_after);
         QCOMPARE(recipients.count(), recipients_after);
         if (original) {
-            QVERIFY(!review->updatePending());
             QVERIFY(review->reviewedRecipients().isEmpty());
         }
     }
@@ -250,15 +220,14 @@ void WalletQmlModelTransactionTests::manualDisplayUnitProjectionRejectsStalePubl
     FrozenReview fixture; auto snapshot = AmountSnapshot(1000); snapshot.recipients.append({QStringLiteral("address"), QStringLiteral("frozen note"), 1000, false});
     auto review = fixture.create(snapshot);
     review->setDisplayUnit(3);
-    QVERIFY(!review->updatePending()); QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
+    QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
     review->setDisplayUnit(0);
-    QVERIFY(!review->updatePending()); QVERIFY(review->updateError().isEmpty());
     QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::BTC);
     QCOMPARE(review->reviewedRecipients().first().toMap().value("label").toString(), QStringLiteral("frozen note"));
     QSignalSpy quiet(review.get(), &TransactionReviewModel::reviewedRecipientsChanged);
     review->close();
     review->setDisplayUnit(3);
-    QCOMPARE(quiet.size(), 0); QVERIFY(!review->updatePending()); QVERIFY(review->reviewedRecipients().isEmpty());
+    QCOMPARE(quiet.size(), 0); QVERIFY(review->reviewedRecipients().isEmpty());
 }
 
 void WalletQmlModelTransactionTests::settledReviewAmountsFollowADisplayUnitChange()
@@ -269,7 +238,6 @@ void WalletQmlModelTransactionTests::settledReviewAmountsFollowADisplayUnitChang
     auto review = fixture.create(snapshot);
     QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::BTC);
     review->setDisplayUnit(3); fixture.settle();
-    QVERIFY(!review->updatePending()); QVERIFY(review->updateError().isEmpty());
     QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
     QCOMPARE(review->feeAmount()->unit(), BitcoinAmount::Unit::SAT);
     QCOMPARE(review->totalAmount()->unit(), BitcoinAmount::Unit::SAT);

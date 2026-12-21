@@ -542,44 +542,30 @@ private Q_SLOTS:
         QCOMPARE(f.wallet->commits, 0); QCOMPARE(f.wallet->unlocks, 0); QCOMPARE(f.wallet->locks, 0);
         QCOMPARE(psbtwork::SerializeRaw(*send.psbt), original);
     }
-    void unavailableFeeOwnsTheOriginalApprovalOutcome_data()
+    void unavailableFeeRefusesApprovalWithoutCallingSigner_data()
     {
         QTest::addColumn<int>("mode");
         QTest::newRow("missing-proof") << 0;
         QTest::newRow("missing-approved-fee") << 1;
         QTest::newRow("unknown-proof-amount") << 2;
     }
-    void unavailableFeeOwnsTheOriginalApprovalOutcome()
+    void unavailableFeeRefusesApprovalWithoutCallingSigner()
     {
         QFETCH(int, mode);
         Fixture f; f.wallet->signer = true;
         const auto send = PsbtRequest(); const auto original = psbtwork::SerializeRaw(*send.psbt);
-        auto request = std::make_shared<walletsigning::Request>(send.reviewed, send.psbt, send.proof, send.approved_fee);
-        if (mode == 0) request->proof.reset();
-        if (mode == 1) request->approved_fee.reset();
+        walletsigning::Request request{send.reviewed, send.psbt, send.proof, send.approved_fee};
+        if (mode == 0) request.proof.reset();
+        if (mode == 1) request.approved_fee.reset();
         if (mode == 2) {
-            auto proof = std::make_shared<psbtfee::Analysis>(*request->proof);
+            auto proof = std::make_shared<psbtfee::Analysis>(*request.proof);
             proof->amount.reset(); proof->state = psbtfee::State::Missing;
-            request->proof = std::move(proof);
+            request.proof = std::move(proof);
         }
-        std::vector<walletsigning::ApprovalSnapshot> snapshots;
-        auto owner = std::make_shared<walletsigning::ApprovalService>(f.opening, [&snapshots](auto snapshot) { snapshots.push_back(std::move(snapshot)); });
-        constexpr uint64_t review{71}, view{4}, attempt{91};
-        QVERIFY(owner->reviewChanged(review, view)); f.commands.drain();
-        QVERIFY(owner->request(attempt, review, view, std::move(request)));
-        QCOMPARE(f.wallet->signs, 0); QVERIFY(f.wallet->fill_options.empty());
-        f.commands.drain();
-        const auto original_outcome = snapshots.back();
-        QCOMPARE(original_outcome.error, walletsigning::Error::FeeUnavailable);
-        QCOMPARE(original_outcome.phase, walletsigning::ApprovalPhase::Failed);
-        QCOMPARE(original_outcome.attempt_id, attempt); QCOMPARE(original_outcome.attempt_review, review); QCOMPARE(original_outcome.attempt_view, view);
-        QVERIFY(original_outcome.publishable); QVERIFY(!original_outcome.in_flight);
-        QVERIFY(owner->reviewChanged(review + 1, view + 1)); f.commands.drain();
-        QCOMPARE(snapshots.back().current_review, review + 1); QCOMPARE(snapshots.back().current_view, view + 1);
-        QCOMPARE(original_outcome.error, walletsigning::Error::FeeUnavailable); QCOMPARE(original_outcome.attempt_review, review);
+        const auto outcome = walletsigning::Approve(*f.wallet, request, f.opening);
+        QCOMPARE(outcome.error, walletsigning::Error::FeeUnavailable);
         QCOMPARE(f.wallet->signs, 0); QCOMPARE(f.wallet->commits, 0); QCOMPARE(f.wallet->unlocks, 0); QCOMPARE(f.wallet->locks, 0);
         QVERIFY(f.wallet->fill_options.empty()); QCOMPARE(psbtwork::SerializeRaw(*send.psbt), original);
-        QVERIFY(owner->close()); f.commands.drain();
     }
     void approvalCannotStartDeviceWorkWithoutReservedOutput()
     {
@@ -1095,19 +1081,18 @@ private Q_SLOTS:
         outcome.reset(); output.reset(); action.reset();
         f.commands.drain();
     }
-    void approvalOwnerPreservesTheCapturedReviewAcrossManualTurns_data()
+    void approvalVerifiesAndQuarantinesUnverifiedSignatures_data()
     {
-        QTest::addColumn<bool>("review_changes_while_device_is_held");
         QTest::addColumn<bool>("unverified");
-        QTest::newRow("current-review") << false << false;
-        QTest::newRow("replacement-review") << true << false;
-        QTest::newRow("unverified-current-review") << false << true;
-        QTest::newRow("unverified-replacement-review") << true << true;
+        QTest::addColumn<bool>("incompatible_signer_result");
+        QTest::newRow("verified-complete") << false << false;
+        QTest::newRow("unverified-quarantined") << true << false;
+        QTest::newRow("incompatible-signature") << false << true;
     }
-    void approvalOwnerPreservesTheCapturedReviewAcrossManualTurns()
+    void approvalVerifiesAndQuarantinesUnverifiedSignatures()
     {
-        QFETCH(bool, review_changes_while_device_is_held);
         QFETCH(bool, unverified);
+        QFETCH(bool, incompatible_signer_result);
         ECC_Context ecc;
         Fixture f;
         f.wallet->signer = true;
@@ -1123,240 +1108,36 @@ private Q_SLOTS:
             request = {MakeTransactionRef(*original.GetUnsignedTx()),
                 std::make_shared<const PartiallySignedTransaction>(original),
                 std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(original)), 500};
+        } else if (incompatible_signer_result) {
+            auto invalid = *f.wallet->completed_document;
+            const auto incompatible = psbtfeefixture::Legacy(2, false);
+            for (size_t i = 0; i < invalid.inputs.size(); ++i)
+                invalid.inputs[i].final_script_sig = incompatible.inputs[i].final_script_sig;
+            f.wallet->completed_document = std::make_shared<const PartiallySignedTransaction>(std::move(invalid));
         }
-        std::vector<walletsigning::ApprovalSnapshot> snapshots;
-        auto owner = std::make_shared<walletsigning::ApprovalService>(f.opening, [&snapshots](auto snapshot) {
-            snapshots.push_back(std::move(snapshot));
-        });
 
-        constexpr uint64_t review = 71, view = 4, attempt = 91;
-        QVERIFY(owner->reviewChanged(review, view));
-        QVERIFY(f.commands.step(WorkerKind::Priority));
-        QCOMPARE(snapshots.back().current_review, review);
-        QCOMPARE(snapshots.back().current_view, view);
-        auto retained = std::make_shared<walletsigning::Request>(request);
-        QVERIFY(owner->request(attempt, review, view, retained));
-        retained.reset();
-        for (int turn = 0; snapshots.back().phase != walletsigning::ApprovalPhase::WaitingDevice && turn < 8; ++turn)
-            QVERIFY(f.commands.step(WorkerKind::Priority)); // Drain the owner command's Utility cleanups, never the held Core effect.
-        QCOMPARE(snapshots.back().phase, walletsigning::ApprovalPhase::WaitingDevice);
-        QCOMPARE(snapshots.back().attempt_id, attempt);
-        QCOMPARE(snapshots.back().attempt_review, review);
-        QCOMPARE(snapshots.back().attempt_view, view);
-        QCOMPARE(f.wallet->signs, 0);
-        QCOMPARE(f.wallet->commits, 0);
-
-        if (review_changes_while_device_is_held) {
-            QVERIFY(owner->reviewChanged(review + 1, view + 1));
-            for (int turn = 0; snapshots.back().current_review != review + 1 && turn < 8; ++turn)
-                QVERIFY(f.commands.step(WorkerKind::Priority));
-            QCOMPARE(snapshots.back().phase, walletsigning::ApprovalPhase::Cancelling);
-            QVERIFY(snapshots.back().in_flight);
-            QVERIFY(!snapshots.back().publishable);
-        }
-        QVERIFY(f.commands.step(WorkerKind::Pool)); // The captured signer request is the only device effect.
+        const auto outcome = walletsigning::ApproveInto(*f.wallet, request, std::make_shared<walletsigning::Result>());
         QCOMPARE(f.wallet->signs, 1);
         QCOMPARE(f.wallet->commits, 0);
-        for (int turn = 0; snapshots.back().in_flight && turn < 8; ++turn)
-            QVERIFY(f.commands.step(WorkerKind::Priority)); // Consume the exact native result on Utility.
-        QVERIFY(!snapshots.back().in_flight);
-        auto terminal = snapshots.back();
-        QCOMPARE(terminal.attempt_id, attempt);
-        QCOMPARE(terminal.attempt_review, review);
-        QCOMPARE(terminal.attempt_view, view);
-        QCOMPARE(terminal.current_review, review_changes_while_device_is_held ? review + 1 : review);
-        QCOMPARE(terminal.current_view, review_changes_while_device_is_held ? view + 1 : view);
-        QVERIFY(!terminal.in_flight);
-        QCOMPARE(terminal.publishable, !review_changes_while_device_is_held);
-        if (review_changes_while_device_is_held) {
-            QCOMPARE(terminal.phase, walletsigning::ApprovalPhase::Idle);
-            QVERIFY(!terminal.result);
-        } else if (unverified) {
-            QCOMPARE(terminal.phase, walletsigning::ApprovalPhase::Unverified);
-            QVERIFY(terminal.result);
-            QCOMPARE(terminal.result->error, walletsigning::Error::UnverifiedSignatures);
-            QVERIFY(terminal.result->quarantined_document);
-            QVERIFY(!terminal.result->partial);
-            QVERIFY(!terminal.result->signed_transaction);
+        if (unverified) {
+            QCOMPARE(outcome.error, walletsigning::Error::UnverifiedSignatures);
+            QVERIFY(outcome.quarantined_document);
+            QVERIFY(!outcome.partial);
+            QVERIFY(!outcome.signed_transaction);
+        } else if (incompatible_signer_result) {
+            QCOMPARE(outcome.error, walletsigning::Error::InvalidSignature);
+            QVERIFY(!outcome.signed_transaction);
+            QCOMPARE(outcome.document->GetUnsignedTx()->GetHash(), request.document->GetUnsignedTx()->GetHash());
         } else {
-            QCOMPARE(terminal.phase, walletsigning::ApprovalPhase::Complete);
-            QVERIFY(terminal.result);
-            QCOMPARE(terminal.result->error, walletsigning::Error::None);
-            QVERIFY(terminal.result->signed_transaction);
-            CMutableTransaction signed_terms{*terminal.result->signed_transaction};
+            QCOMPARE(outcome.error, walletsigning::Error::None);
+            QVERIFY(outcome.signed_transaction);
+            CMutableTransaction signed_terms{*outcome.signed_transaction};
             for (auto& input : signed_terms.vin) {
                 input.scriptSig.clear();
                 input.scriptWitness.SetNull();
             }
             QCOMPARE(MakeTransactionRef(std::move(signed_terms))->GetHash(), request.reviewed->GetHash());
         }
-
-        terminal.result.reset();
-        snapshots.clear();
-        QVERIFY(owner->close());
-        f.commands.drain();
-        owner.reset();
-        f.opening->stop(false, {});
-        f.drain();
-        QVERIFY(f.commands.quiescent()); QVERIFY(f.cleanup_queue.quiescent());
-    }
-    void approvalOwnerRunsSignerAndDomainReceiptOffGuiWithoutBlocking_data()
-    {
-        QTest::addColumn<bool>("replace_review_while_device_is_held");
-        QTest::addColumn<bool>("close_while_device_is_held");
-        QTest::addColumn<bool>("incompatible_signer_result");
-        QTest::newRow("current-review-compatible") << false << false << false;
-        QTest::newRow("current-review-incompatible") << false << false << true;
-        QTest::newRow("replacement-review-compatible") << true << false << false;
-        QTest::newRow("replacement-review-incompatible") << true << false << true;
-        QTest::newRow("closed-compatible") << false << true << false;
-        QTest::newRow("closed-incompatible") << false << true << true;
-    }
-    void approvalOwnerRunsSignerAndDomainReceiptOffGuiWithoutBlocking()
-    {
-        QFETCH(bool, replace_review_while_device_is_held);
-        QFETCH(bool, close_while_device_is_held);
-        QFETCH(bool, incompatible_signer_result);
-        struct State {
-            QSemaphore entered, release, initial_review, replacement_review, cancelling, terminal, closed;
-            std::mutex mutex;
-            bool discard{false};
-            std::vector<walletsigning::ApprovalSnapshot> snapshots;
-            std::atomic<QThread*> notification_thread{nullptr};
-        };
-        ECC_Context ecc;
-        auto state = std::make_shared<State>();
-        execution::Executor executor{execution::Executor::Config{}};
-        auto opening = MakeWalletSession(executor, [] {});
-        const auto stopped = std::make_shared<std::atomic_bool>(false);
-        const auto cleanup = qScopeGuard([&] {
-            {
-                std::lock_guard lock{state->mutex};
-                state->discard = true;
-                state->snapshots.clear();
-            }
-            state->release.release();
-            opening->stop(false, [stopped] { *stopped = true; });
-            const bool drained = QTest::qWaitFor([&] { return stopped->load(); }, 5'000);
-            executor.stopAndJoin();
-            QVERIFY(drained);
-        });
-        auto wallet = std::make_shared<Wallet>();
-        wallet->signer = true;
-        wallet->before_sign = [state] {
-            state->entered.release();
-            state->release.acquire();
-        };
-        auto registered = opening->start(wallet);
-        QVERIFY(registered.borrower);
-        const auto request = VerifiedApprovalRequest(*wallet);
-        auto owner = std::make_shared<walletsigning::ApprovalService>(opening, [state](auto snapshot) {
-            state->notification_thread = QThread::currentThread();
-            {
-                std::lock_guard lock{state->mutex};
-                if (!state->discard) state->snapshots.push_back(snapshot);
-            }
-            if (snapshot.phase == walletsigning::ApprovalPhase::Cancelling && snapshot.in_flight) state->cancelling.release();
-            if (snapshot.phase == walletsigning::ApprovalPhase::Closed) state->closed.release();
-            if (snapshot.current_review == 51) state->initial_review.release();
-            if (snapshot.current_review == 52) state->replacement_review.release();
-            if (snapshot.attempt_id == 101 && !snapshot.in_flight) state->terminal.release();
-        });
-        QVERIFY(owner->reviewChanged(51, 3));
-        QVERIFY(state->initial_review.tryAcquire(1, 5000));
-        auto retained = std::make_shared<walletsigning::Request>(request);
-        QVERIFY(owner->request(101, 51, 3, retained));
-        retained.reset();
-        registered.borrower.reset();
-
-        const auto gui_thread = QCoreApplication::instance()->thread();
-        QVERIFY(state->entered.tryAcquire(1, 5000));
-        QVERIFY(wallet->sign_thread.load());
-        QVERIFY(wallet->sign_thread.load() != gui_thread);
-
-        // Utility remains available while the physical signer call is held.
-        if (replace_review_while_device_is_held) {
-            QVERIFY(owner->reviewChanged(52, 4));
-            QVERIFY(state->replacement_review.tryAcquire(1, 5000));
-        }
-        if (close_while_device_is_held) {
-            QVERIFY(owner->close());
-            QVERIFY(state->cancelling.tryAcquire(1, 5000));
-            std::lock_guard lock{state->mutex};
-            const auto found = std::find_if(state->snapshots.rbegin(), state->snapshots.rend(), [](const auto& snapshot) {
-                return snapshot.attempt_id == 101 && snapshot.phase == walletsigning::ApprovalPhase::Cancelling;
-            });
-            QVERIFY(found != state->snapshots.rend());
-            QVERIFY(found->in_flight);
-            QVERIFY(!found->publishable);
-        }
-        QVERIFY(state->notification_thread.load());
-        QVERIFY(state->notification_thread.load() != gui_thread);
-        QCOMPARE(wallet->commits, 0);
-
-        if (incompatible_signer_result) {
-            auto invalid = [&] {
-                std::lock_guard lock{wallet->document_mutex};
-                return *wallet->completed_document;
-            }();
-            const auto incompatible = psbtfeefixture::Legacy(2, false);
-            for (size_t i = 0; i < invalid.inputs.size(); ++i)
-                invalid.inputs[i].final_script_sig = incompatible.inputs[i].final_script_sig;
-            // The wallet is held in before_sign; the semaphore handoff below
-            // makes this replacement response deterministic before it reads it.
-            std::lock_guard lock{wallet->document_mutex};
-            wallet->completed_document = std::make_shared<const PartiallySignedTransaction>(std::move(invalid));
-        }
-
-        state->release.release();
-        QVERIFY(state->terminal.tryAcquire(1, 5000));
-        {
-            std::lock_guard lock{state->mutex};
-            QVERIFY(!state->snapshots.empty());
-            const auto found = std::find_if(state->snapshots.rbegin(), state->snapshots.rend(), [](const auto& snapshot) {
-                return snapshot.attempt_id == 101 && !snapshot.in_flight;
-            });
-            QVERIFY(found != state->snapshots.rend());
-            QCOMPARE(found->current_review, uint64_t{replace_review_while_device_is_held ? 52U : 51U});
-            QCOMPARE(found->current_view, uint64_t{replace_review_while_device_is_held ? 4U : 3U});
-            if (close_while_device_is_held || replace_review_while_device_is_held) {
-                QVERIFY(!found->publishable);
-                QVERIFY(!found->result);
-                QCOMPARE(found->phase, close_while_device_is_held ? walletsigning::ApprovalPhase::Closed : walletsigning::ApprovalPhase::Idle);
-            } else {
-                QVERIFY(found->publishable);
-                QVERIFY(found->result);
-                if (incompatible_signer_result) {
-                    QCOMPARE(found->phase, walletsigning::ApprovalPhase::Failed);
-                    QCOMPARE(found->result->error, walletsigning::Error::InvalidSignature);
-                    QVERIFY(!found->result->signed_transaction);
-                    QCOMPARE(found->result->document->GetUnsignedTx()->GetHash(), request.document->GetUnsignedTx()->GetHash());
-                } else {
-                    QCOMPARE(found->phase, walletsigning::ApprovalPhase::Complete);
-                    QCOMPARE(found->result->error, walletsigning::Error::None);
-                    QVERIFY(found->result->signed_transaction);
-                    CMutableTransaction signed_terms{*found->result->signed_transaction};
-                    for (auto& input : signed_terms.vin) {
-                        input.scriptSig.clear();
-                        input.scriptWitness.SetNull();
-                    }
-                    QCOMPARE(MakeTransactionRef(std::move(signed_terms))->GetHash(), request.reviewed->GetHash());
-                }
-            }
-        }
-        QCOMPARE(wallet->signs, 1);
-        QCOMPARE(wallet->commits, 0);
-
-        if (!close_while_device_is_held) QVERIFY(owner->close());
-        QVERIFY(state->closed.tryAcquire(1, 5000));
-        owner.reset();
-        {
-            std::lock_guard lock{state->mutex};
-            state->snapshots.clear();
-        }
-        wallet.reset();
-        opening->stop(false, [stopped] { *stopped = true; });
-        QTRY_VERIFY(stopped->load());
     }
     void signerPreservesAuthenticatedOutputOnError_data()
     {

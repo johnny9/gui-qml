@@ -944,7 +944,6 @@ private Q_SLOTS:
         QCOMPARE(result->submission, expected_submission[scenario]);
         QCOMPARE(fixture.model->walletRecordState(), static_cast<BumpTransactionModel::WalletRecordState>(expected_record[scenario]));
         QCOMPARE(fixture.model->walletSubmissionState(), static_cast<BumpTransactionModel::WalletSubmissionState>(expected_submission[scenario]));
-        QCOMPARE(fixture.model->relayState(), BumpTransactionModel::RelayUnknown);
         QCOMPARE(result->original.GetHex(), TEST_TXID.toStdString());
         QCOMPARE(result->txid, wallet->replacement->GetHash());
 

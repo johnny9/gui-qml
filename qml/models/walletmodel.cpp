@@ -403,60 +403,6 @@ WalletModel::WalletModel(interfaces::Node* node, Services services, QObject* par
     initializePsbtFeeReader();
 }
 
-struct WalletModel::ReviewCleanup : std::enable_shared_from_this<ReviewCleanup> {
-    std::map<TransactionReviewModel*, QPointer<TransactionReviewModel>> reviews;
-    std::shared_ptr<QObject> bridge{guithread::MakeGuiObject()};
-    std::function<void(std::function<void()>)> post{guithread::ReliablePost(
-        [bridge = bridge](auto callback) { QMetaObject::invokeMethod(bridge.get(), std::move(callback), Qt::QueuedConnection); })};
-    std::function<void()> done;
-    bool closing{false}, scheduled{false};
-    void add(TransactionReviewModel* review) {
-        reviews.emplace(review, review);
-        // This tracker closes views in bounded turns. QObject parenting
-        // would also delete an in-flight view if its destroyed handler closes
-        // the model and releases the bridge before that destructor returns.
-        review->setParent(nullptr);
-        QQmlEngine::setObjectOwnership(review,QQmlEngine::CppOwnership);
-        const auto weak = weak_from_this();
-        QObject::connect(review, &QObject::destroyed, bridge.get(), [weak, review] { if (const auto state = weak.lock()) state->reviews.erase(review); });
-        if (closing) enqueue();
-    }
-    void enqueue() {
-        if (std::exchange(scheduled, true)) return;
-        const auto self = shared_from_this();
-        post([self] { self->pump(); });
-    }
-    void pump() {
-        // A destroyed handler can run a nested Qt loop. Keep this batch
-        // active until each destructor returns before acknowledging cleanup.
-        while (!reviews.empty()) {
-            const auto review = reviews.begin()->second; reviews.erase(reviews.begin());
-            if (review) { review->close(); delete review; }
-        }
-        scheduled = false;
-        if (!reviews.empty()) { enqueue(); return; }
-        if (auto callback = std::exchange(done, {})) callback();
-    }
-    void close() { closing = true; if (!reviews.empty()) enqueue(); }
-    void whenClosed(std::function<void()> callback)
-    {
-        if (scheduled || !reviews.empty()) done = std::move(callback);
-        else callback();
-    }
-};
-void WalletModel::setReviewCleanupPostForTesting(std::function<void(std::function<void()>)> post)
-{
-    if (m_closed || !post) return;
-    if (!m_review_cleanup) m_review_cleanup = std::make_shared<ReviewCleanup>();
-    m_review_cleanup->post = guithread::ReliablePost(std::move(post));
-}
-void WalletModel::registerReview(TransactionReviewModel* review)
-{
-    if (!m_review_cleanup) m_review_cleanup = std::make_shared<ReviewCleanup>();
-    m_review_cleanup->add(review);
-    if (m_closed) m_review_cleanup->close();
-}
-
 WalletModel::~WalletModel()
 {
     blockSignals(true);
@@ -514,19 +460,8 @@ void WalletModel::initializeOpening(SharedWallet wallet)
         }, std::move(wallet.preferences), std::chrono::steady_clock::now, m_closed.shared(), std::move(wallet.native_events),
         walletopening::Session::Queues{m_services.cleanup, m_services.shutdown, m_services.core, m_services.outcomes,
                                        m_services.native_cleanup, m_services.io});
-    const QPointer<WalletModel> approval_observer{this};
-    const auto approval_post = guithread::ReliablePost(m_fee_read_services.post);
-    const auto approval_gate = m_approval_running;
-    m_signer_approval_operation = std::make_shared<walletsigning::ApprovalService>(m_opening,
-        [approval_observer, approval_post, approval_gate](walletsigning::ApprovalSnapshot snapshot) mutable {
-            if (!snapshot.in_flight && snapshot.attempt_id) {
-                auto expected = static_cast<quint64>(snapshot.attempt_id);
-                approval_gate->compare_exchange_strong(expected, 0);
-            }
-            approval_post([approval_observer, snapshot = std::move(snapshot)]() mutable {
-                if (approval_observer) approval_observer->publishApproval(std::move(snapshot));
-            });
-        });
+    m_approval_task = std::make_unique<execution::AsyncTask>(
+        m_opening->actionPost(), std::function<void()>{}, guithread::ReliablePost(m_fee_read_services.post));
     m_security->bind(m_opening, m_notification_bridge, [this] {
         return available() && !preparationBusy() && !sendBusy() && !signerApprovalBusy();
     });
@@ -706,14 +641,12 @@ void WalletModel::initializeBackend()
     connect(this, &WalletModel::feeTargetBlocksChanged, this, &WalletModel::invalidatePreparation);
     connect(this, &WalletModel::currentTransactionChanged, this, [this] {
         const bool had_approval = signerApprovalBusy() || m_approval_state != ApprovalState::ApprovalInitial;
-        if (m_signer_approval_operation) {
-            m_signer_approval_operation->reviewChanged(m_current_review_identity, m_psbt_view_epoch);
-        }
-        if (m_approval_local_pending && !m_approval_started &&
+        if (!signerApprovalBusy() &&
             (m_approval_attempt_review != m_current_review_identity || m_approval_attempt_view != m_psbt_view_epoch)) {
-            m_approval_local_pending = false;
             m_approval_state = ApprovalState::ApprovalInitial;
-            m_approval_error.clear(); m_approval_signer_not_found = false;
+            m_approval_error.clear();
+            m_approval_signer_not_found = false;
+            m_approval_result.reset();
         }
         if (had_approval) Q_EMIT signerApprovalChanged();
     });
@@ -721,18 +654,41 @@ void WalletModel::initializeBackend()
 
 void WalletModel::finishShutdown()
 {
-    if (!m_stopping || !m_native_drain->finished || m_shutdown_finished) return;
-    auto finished = [observer = QPointer<WalletModel>{this}] {
-        if (!observer || std::exchange(observer->m_shutdown_finished, true)) return;
-        if (observer->m_fees) observer->m_fees->finishStop();
-        Q_EMIT observer->shutdownFinished();
-    };
-    if (const auto reviews = m_review_cleanup) reviews->whenClosed(std::move(finished));
-    else finished();
+    if (!m_stopping || !m_native_drain->finished || m_shutdown_finished || m_closing_reviews) return;
+    m_shutdown_finished = true;
+    if (m_fees) m_fees->finishStop();
+    Q_EMIT shutdownFinished();
+}
+
+void WalletModel::deleteChildReviews()
+{
+    if (m_closing_reviews) return;
+    const QPointer<WalletModel> observer{this};
+    m_closing_reviews = true;
+    auto finish_closing = qScopeGuard([observer] { if (observer) observer->m_closing_reviews = false; });
+    const auto child_reviews = findChildren<TransactionReviewModel*>(Qt::FindDirectChildrenOnly);
+    QList<QPointer<TransactionReviewModel>> tracked_reviews;
+    tracked_reviews.reserve(child_reviews.size());
+    for (auto* review : child_reviews) tracked_reviews.append(review);
+    setCurrentTransaction(nullptr);
+    for (const auto& review : tracked_reviews) {
+        if (review) {
+            review->setParent(nullptr);
+            review->close();
+            delete review.data();
+            if (!observer) return;
+        }
+    }
 }
 
 void WalletModel::close()
 {
+    closeState(/*delete_reviews=*/true);
+}
+
+void WalletModel::closeState(bool delete_reviews)
+{
+    const QPointer<WalletModel> observer{this};
     const bool start_changed = !std::exchange(m_closed, true);
     if (m_receive) m_receive->close();
     m_preparation.close();
@@ -744,15 +700,11 @@ void WalletModel::close()
     ++m_flow_revision;
     m_current_flow.clear(); m_flow_document.reset(); m_flow_proof.reset(); m_flow_transaction.reset();
     if (m_current_transaction) { m_current_transaction->setPsbt({}); m_current_transaction->setFeeProof({}); }
-    if (m_signer_approval_operation) m_signer_approval_operation->close();
-    m_signer_approval_operation.reset();
-    m_approval_snapshot.reset();
-    m_approval_local_pending = false;
-    m_approval_started = false;
+    if (m_approval_task) { m_approval_task->close(); m_approval_task.reset(); }
+    m_approval_result.reset();
     m_approval_state = ApprovalState::ApprovalClosed;
     m_approval_error.clear(); m_approval_signer_not_found = false;
-    setCurrentTransaction(nullptr); // Review aliases close through the independent bounded tracker.
-    if (m_review_cleanup) m_review_cleanup->close();
+    setCurrentTransaction(nullptr);
     m_send_operation.reset();
     if (m_preparation_task) { m_preparation_task->close(); m_preparation_task.reset(); }
     if (m_fees) m_fees->close();
@@ -770,15 +722,24 @@ void WalletModel::close()
     if (m_transaction_activity_model) m_transaction_activity_model->close();
     if (m_sign_verify_message_model) m_sign_verify_message_model->close();
     if (m_fee_bumps) m_fee_bumps->close();
-    if (start_changed) Q_EMIT preparationChanged();
+    if (delete_reviews) {
+        deleteChildReviews();
+        if (!observer) return;
+    }
+    if (start_changed) {
+        Q_EMIT preparationChanged();
+        if (!observer) return;
+    }
+    finishShutdown();
 }
 
 void WalletModel::beginShutdown(bool remove_wallet)
 {
     if (m_stopping) return;
-    close();
     m_stopping = true;
     const QPointer<WalletModel> observer{this};
+    closeState(/*delete_reviews=*/false);
+    if (!observer) return;
     const bool was_available{std::exchange(m_available_published, false)};
     m_unload_requested->store(true);
     m_balance_timer.stop();
@@ -819,6 +780,8 @@ void WalletModel::beginShutdown(bool remove_wallet)
     };
     if (m_opening) m_opening->stop(remove_wallet, std::move(drained));
     else m_services.shutdown(std::move(drained));
+    if (!observer) return;
+    deleteChildReviews();
     if (!observer) return;
     if (m_transaction_activity_model) { m_transaction_activity_model->stop(); if (!observer) return; }
     m_security->close(); if (!observer) return;
@@ -1383,7 +1346,7 @@ WalletModel::ApprovalState WalletModel::signerApprovalState() const
 
 bool WalletModel::signerApprovalBusy() const
 {
-    return m_approval_running->load() || m_approval_local_pending || (m_approval_snapshot && m_approval_snapshot->in_flight);
+    return m_approval_task && m_approval_task->busy();
 }
 
 QString WalletModel::signerUnverifiedResultId() const
@@ -1394,13 +1357,12 @@ QString WalletModel::signerUnverifiedResultId() const
         if (result && result->quarantined_document)
             return QStringLiteral("local:") + QString::number(m_send_request_id) + QLatin1Char(':') + QString::number(m_send_review_id);
     }
-    const auto& snapshot = m_approval_snapshot;
-    if (!updatesAllowed() || !available() || !snapshot || snapshot->in_flight || !snapshot->publishable ||
-        snapshot->attempt_id != m_approval_id || snapshot->attempt_review != m_current_review_identity ||
-        snapshot->attempt_view != m_psbt_view_epoch || snapshot->current_review != m_current_review_identity ||
-        snapshot->current_view != m_psbt_view_epoch || !snapshot->result || !snapshot->result->quarantined_document) return {};
-    return QStringLiteral("external:") + QString::number(snapshot->attempt_id) + QLatin1Char(':') + QString::number(snapshot->attempt_review) +
-        QLatin1Char(':') + QString::number(snapshot->attempt_view);
+    if (!updatesAllowed() || !available() || signerApprovalBusy() ||
+        m_approval_attempt_review != m_current_review_identity ||
+        m_approval_attempt_view != m_psbt_view_epoch ||
+        !m_approval_result || !m_approval_result->quarantined_document) return {};
+    return QStringLiteral("external:") + QString::number(m_approval_id) + QLatin1Char(':') + QString::number(m_approval_attempt_review) +
+        QLatin1Char(':') + QString::number(m_approval_attempt_view);
 }
 
 QString WalletModel::signerApprovalError() const
@@ -2188,7 +2150,7 @@ void WalletModel::publishPreparation(const execution::AsyncTask* task, walletpre
             return;
         }
         TransactionReviewModel* prepared{nullptr};
-        try { prepared = new TransactionReviewModel(m_preparation.candidate(), opening, m_fee_read_services.post, this); }
+        try { prepared = new TransactionReviewModel(m_preparation.candidate(), opening, this); }
         catch (const std::exception&) {
             m_preparation.discard(attempt_id, transactionattempt::Phase::Failed);
             setTransactionStatus(tr("Transaction review is unavailable."));
@@ -2260,94 +2222,60 @@ quint64 WalletModel::approveExternalSignerTransaction()
     if (!updatesAllowed() || currentTransactionNeedsRevalidation() || signerApprovalState() == ApprovalState::ApprovalUncertain ||
         signerApprovalState() == ApprovalState::ApprovalUnverified || psbtActionBusy() || signerApprovalBusy() ||
         preparationBusy() || sendBusy() || m_sending_commit->load() || !available() || !m_opening || !m_current_transaction ||
-        !m_current_transaction->getWtx() || !m_signer_approval_operation || m_approval_id == std::numeric_limits<quint64>::max()) return 0;
-    const QPointer<WalletModel> observer{this};
-    const QPointer<TransactionReviewModel> review{m_current_transaction};
+        !m_current_transaction->getWtx() || !m_approval_task || m_approval_id == std::numeric_limits<quint64>::max()) return 0;
+    const auto review = m_current_transaction;
     const auto opening = m_opening;
-    const auto owner = m_signer_approval_operation;
     const auto reviewed = review->getWtx();
     const auto view = m_psbt_view_epoch;
     const auto review_id = m_current_review_identity;
-    const walletsigning::Request request{reviewed, m_current_transaction->psbt(), m_current_transaction->feeProof(), review->reviewedFee()};
+    const walletsigning::Request request{reviewed, review->psbt(), review->feeProof(), review->reviewedFee()};
     const auto request_id = ++m_approval_id;
-    const auto owns = [observer, opening, request_id] {
-        return observer && observer->updatesAllowed() && observer->available() &&
-            observer->m_opening == opening && observer->m_approval_id == request_id;
-    };
-    const auto owns_view = [owns, observer, review, view, review_id, reviewed] {
-        return owns() && review && observer->m_current_transaction == review &&
-            observer->m_current_review_identity == review_id && observer->m_psbt_view_epoch == view &&
-            review->getWtx() == reviewed;
-    };
-    const auto gate = m_approval_running;
-    quint64 no_approval{0};
-    if (!gate->compare_exchange_strong(no_approval, request_id)) return 0;
-    auto release = qScopeGuard([gate, request_id] {
-        auto expected = request_id;
-        gate->compare_exchange_strong(expected, 0);
-    });
+    m_approval_attempt_review = review_id;
+    m_approval_attempt_view = view;
+    m_approval_error.clear();
+    m_approval_signer_not_found = false;
+    m_approval_result.reset();
 
-    observer->m_approval_attempt_review = review_id;
-    observer->m_approval_attempt_view = view;
-    observer->m_approval_state = ApprovalState::ApprovalWaiting;
-    observer->m_approval_error.clear(); observer->m_approval_signer_not_found = false;
-    observer->m_approval_local_pending = true;
-    observer->m_approval_started = false;
-
-    const auto retained_request = std::make_shared<walletsigning::Request>(request);
-    const auto started = owner->request(request_id, review_id, view, retained_request);
-    if (started) {
-        release.dismiss();
-    }
-    if (!owns()) return request_id;
-    if (started) observer->m_approval_started = true;
+    const bool started = m_approval_task->tryRun(
+        [opening, request]() -> walletsigning::Result {
+            try {
+                return opening->withWallet([&](interfaces::Wallet& wallet) {
+                    return walletsigning::ApproveInto(wallet, request, std::make_shared<walletsigning::Result>());
+                });
+            } catch (const execution::NotStarted&) {
+                return walletsigning::Result{.error = walletsigning::Error::Failed};
+            } catch (...) {
+                return walletsigning::Result{.error = walletsigning::Error::Uncertain};
+            }
+        },
+        [this, request_id, review_id, view](walletsigning::Result value) {
+            publishApproval(request_id, review_id, view, std::move(value));
+        });
     if (!started) {
-        const bool same_view = owns_view();
-        observer->m_approval_local_pending = false;
-        observer->m_approval_started = false;
-        observer->m_approval_state = same_view ? ApprovalState::ApprovalFailed : ApprovalState::ApprovalInitial;
-        observer->m_approval_error = same_view ? tr("The external signer approval could not start. Try again.") : QString{};
-        observer->m_approval_signer_not_found = false;
-        Q_EMIT observer->signerApprovalChanged();
+        m_approval_state = ApprovalState::ApprovalFailed;
+        m_approval_error = tr("The external signer approval could not start. Try again.");
+        Q_EMIT signerApprovalChanged();
         return request_id;
     }
-    if (owns_view()) Q_EMIT observer->signerApprovalChanged();
+    m_approval_state = ApprovalState::ApprovalWaiting;
+    Q_EMIT signerApprovalChanged();
     return request_id;
 }
 
-void WalletModel::publishApproval(walletsigning::ApprovalSnapshot snapshot)
+void WalletModel::publishApproval(quint64 request_id, quint64 review_id, quint64 view, walletsigning::Result value)
 {
-    if (!updatesAllowed() || !available()) return;
-    if (m_approval_snapshot && snapshot.sequence <= m_approval_snapshot->sequence) return;
-    m_approval_snapshot = std::make_shared<const walletsigning::ApprovalSnapshot>(snapshot);
-    if (snapshot.attempt_id != m_approval_id) return;
-    const bool same_view = snapshot.attempt_review == m_current_review_identity &&
-        snapshot.attempt_view == m_psbt_view_epoch && snapshot.current_review == m_current_review_identity &&
-        snapshot.current_view == m_psbt_view_epoch;
-    if (!snapshot.in_flight) m_approval_started = false;
-    if (!same_view || !snapshot.publishable) {
-        if (snapshot.in_flight) {
-            m_approval_local_pending = false;
-            m_approval_state = ApprovalState::ApprovalWaiting;
-        } else {
-            m_approval_local_pending = false;
-            m_approval_state = ApprovalState::ApprovalInitial;
-            m_approval_error.clear(); m_approval_signer_not_found = false;
-        }
+    if (!updatesAllowed() || !available() || request_id != m_approval_id) return;
+    if (review_id != m_current_review_identity || view != m_psbt_view_epoch || !m_current_transaction) {
+        m_approval_state = ApprovalState::ApprovalInitial;
+        m_approval_error.clear();
+        m_approval_signer_not_found = false;
+        m_approval_result.reset();
         Q_EMIT signerApprovalChanged();
         return;
     }
-    m_approval_local_pending = false;
-    if (snapshot.in_flight) {
-        m_approval_state = ApprovalState::ApprovalWaiting;
-        m_approval_error.clear(); m_approval_signer_not_found = false;
-        Q_EMIT signerApprovalChanged();
-        return;
-    }
-
-    const auto value = snapshot.result ? *snapshot.result : walletsigning::Result{.error = snapshot.error};
-    m_approval_local_pending = false;
-    m_approval_error.clear(); m_approval_signer_not_found = value.error == walletsigning::Error::SignerNotFound;
+    m_approval_result = value.quarantined_document ? std::make_shared<const walletsigning::Result>(value) : nullptr;
+    m_approval_error.clear();
+    m_approval_signer_not_found = value.error == walletsigning::Error::SignerNotFound;
     switch (value.error) {
     case walletsigning::Error::None: break;
     case walletsigning::Error::FeeUnavailable: m_approval_error = tr("The transaction fee is missing or invalid."); break;
@@ -2516,7 +2444,7 @@ bool WalletModel::prepareImportedPsbtReview(quint64 request_id, quint64 result_i
             }
             const auto review = std::shared_ptr<const walletreview::Snapshot>{imported, imported->review.get()};
             TransactionReviewModel* transaction{nullptr};
-            try { transaction = new TransactionReviewModel(review, opening, observer->m_fee_read_services.post, observer); }
+            try { transaction = new TransactionReviewModel(review, opening, observer); }
             catch (const std::exception&) {
                 if (observer && current->load()) {
                     observer->m_psbt_action_state = PsbtActionState::PsbtFailed;
@@ -2573,7 +2501,7 @@ quint64 WalletModel::requestSaveUnverifiedSignerResult(const QString& result_id,
 {
     if (result_id.isEmpty() || result_id != signerUnverifiedResultId()) return 0;
     const auto document = result_id.startsWith(QStringLiteral("local:"))
-        ? m_send_operation->result()->quarantined_document : m_approval_snapshot->result->quarantined_document;
+        ? m_send_operation->result()->quarantined_document : m_approval_result->quarantined_document;
     return startPsbtAction(PsbtActionKind::Save, path, document);
 }
 quint64 WalletModel::requestBroadcastCurrentTransaction() { return startPsbtAction(PsbtActionKind::Broadcast); }
@@ -3047,7 +2975,7 @@ void WalletModel::publishPsbtAction(quint64 action_id, std::shared_ptr<PsbtActio
                 m_psbt_matched_txid = imported.txid;
             } else if (imported.review) {
                 TransactionReviewModel* transaction{nullptr};
-                try { transaction = new TransactionReviewModel(imported.review, m_opening, m_fee_read_services.post, this); }
+                try { transaction = new TransactionReviewModel(imported.review, m_opening, this); }
                 catch (const std::exception&) {
                     if (!owns_view()) return;
                     m_psbt_action_state = PsbtActionState::PsbtFailed;
@@ -3219,7 +3147,10 @@ void WalletModel::discardCurrentTransaction()
         return observer && updatesAllowed() && !m_current_transaction && revision == m_preparation.editVersion()
             && preparation_id == m_preparation.id() && send_id == m_send_request_id && view_epoch == m_psbt_view_epoch;
     };
-    delete previous;
+    if (previous) {
+        previous->setParent(nullptr);
+        delete previous;
+    }
     if (!observer || !updatesAllowed()) return;
     if (!current()) {
         if (had_transaction_state) Q_EMIT currentTransactionChanged();

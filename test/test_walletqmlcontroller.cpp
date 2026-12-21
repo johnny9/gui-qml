@@ -3137,14 +3137,12 @@ void WalletQmlControllerTests::manualReviewRetirementGatesFinalNativeDrain()
     const auto cleanup = qScopeGuard([&] { if (controller) controller->beginShutdown(); const bool presentation_drained = QTest::qWaitFor([&] { while (!review_turns.empty()) { auto next = std::move(review_turns.front()); review_turns.pop_front(); next(); } QCoreApplication::processEvents(); return review_turns.empty(); }, 5000); if (!presentation_drained) QTest::qFail("Review retirement presentation did not drain", __FILE__, __LINE__); controller.reset(); testutil::StopAndJoinExecutor(owned.executor); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); });
     controller->initialize(); QTRY_VERIFY(controller->initialized()); QTRY_COMPARE(controller->openWallets().size(), 1);
     auto* wallet = controller->walletForName("reviews"); QVERIFY(wallet);
-    wallet->setReviewCleanupPostForTesting([&review_turns](auto callback) { review_turns.push_back(std::move(callback)); });
     std::vector<QPointer<TransactionReviewModel>> reviews;
-    for (int i = 0; i < 65; ++i) { walletreview::Snapshot value; value.amount = 1000; reviews.emplace_back(new TransactionReviewModel(value, wallet->opening(), [](auto callback) { QTimer::singleShot(0, QCoreApplication::instance(), std::move(callback)); }, wallet)); }
+    for (int i = 0; i < 65; ++i) { walletreview::Snapshot value; value.amount = 1000; reviews.emplace_back(new TransactionReviewModel(value, wallet->opening(), wallet)); }
     QSignalSpy drained(controller.get(), &WalletController::walletsDrained);
-    controller->beginShutdown(); QTRY_VERIFY(!review_turns.empty()); QVERIFY(drained.empty());
-    int batches{0};
-    while (!review_turns.empty()) { auto next = std::move(review_turns.front()); review_turns.pop_front(); next(); ++batches; }
-    QCOMPARE(batches, 1); for (const auto& review : reviews) QVERIFY(review.isNull()); QTRY_COMPARE(drained.size(), 1);
+    controller->beginShutdown();
+    QTRY_COMPARE(drained.size(), 1);
+    for (const auto& review : reviews) QVERIFY(review.isNull());
 }
 
 void WalletQmlControllerTests::standaloneControllerSharesCoreAndJoinsAfterWalletRetirement()

@@ -1217,7 +1217,7 @@ private Q_SLOTS:
         snapshot.fee = 2;
         snapshot.recipients.push_back({VALID_MAINNET_ADDRESS, QStringLiteral("reviewed label"), snapshot.amount, true});
         snapshot.formatted = walletreview::FormatRecipients(snapshot.recipients, 0);
-        TransactionReviewModel review{snapshot, opening, guithread::QueuedPost()};
+        TransactionReviewModel review{snapshot, opening};
         QSignalSpy rows_changed{&review, &TransactionReviewModel::reviewedRecipientsChanged};
 
         struct Hold { QSemaphore entered, release; };
@@ -1231,8 +1231,6 @@ private Q_SLOTS:
         // Unit reformatting runs synchronously on GUI without waiting on background workers.
         review.setDisplayUnit(1);
         review.setDisplayUnit(2);
-        QVERIFY(!review.updatePending());
-        QVERIFY(review.updateError().isEmpty());
         QCOMPARE(rows_changed.size(), 2);
         const auto rows = review.reviewedRecipients();
         QCOMPARE(rows.size(), qsizetype{1});
@@ -1247,38 +1245,16 @@ private Q_SLOTS:
         hold->release.release();
     }
 
-    void reviewRetirementSurvivesThrowingPost_data()
+    void reviewRetirementClosesAndDeletesChildReviews()
     {
-        QTest::addColumn<int>("mode");
-        QTest::newRow("manual-transport") << 0;
-        QTest::newRow("throw-before-enqueue") << 1;
-        QTest::newRow("enqueue-then-throw") << 2;
-    }
-    void reviewRetirementSurvivesThrowingPost()
-    {
-        QFETCH(int, mode);
         auto [wallet, model] = MakePasswordWalletModel(); Q_UNUSED(wallet);
-        std::deque<std::function<void()>> turns;
-        int destroyed{0}, posts{0}; bool shutdown_from_destructor{false};
+        int destroyed{0}; bool shutdown_from_destructor{false};
         std::vector<QPointer<TransactionReviewModel>> reviews;
-        model->setReviewCleanupPostForTesting([&](auto turn) {
-            ++posts;
-            if (mode != 1) turns.push_back(std::move(turn));
-            if (mode != 0) throw std::runtime_error{"Review retirement transport refused"};
-        });
         QSignalSpy drained{model.get(), &WalletModel::shutdownFinished};
         const auto native_drained = WatchWalletNativeDrain(*model);
-        const auto settle = qScopeGuard([&] {
-            model->beginShutdown();
-            QVERIFY(QTest::qWaitFor([&] {
-                while (!turns.empty()) { auto turn = std::move(turns.front()); turns.pop_front(); turn(); }
-                QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-                return destroyed == static_cast<int>(reviews.size()) && *native_drained;
-            }, 10'000));
-        });
         for (int row = 0; row < 65; ++row) {
             walletreview::Snapshot snapshot;
-            auto* review = new TransactionReviewModel(snapshot, model->opening(), guithread::QueuedPost(), model.get());
+            auto* review = new TransactionReviewModel(snapshot, model->opening(), model.get());
             reviews.emplace_back(review);
             connect(review, &QObject::destroyed, this, [&] {
                 ++destroyed;
@@ -1286,22 +1262,13 @@ private Q_SLOTS:
                 // destructor cannot delete that QObject for a second time.
                 if (!std::exchange(shutdown_from_destructor, true)) model->beginShutdown();
             });
-            QVERIFY(!review->parent());
-            QCOMPARE(QQmlEngine::objectOwnership(review), QQmlEngine::CppOwnership);
+            QCOMPARE(review->parent(), model.get());
         }
-        model->close(); QCOMPARE(destroyed, 0); QVERIFY(drained.empty());
-        if (mode == 1) QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        else {
-            QCOMPARE(turns.size(), size_t{1});
-            auto turn = std::move(turns.front()); turns.pop_front(); turn();
-        }
+        model->close();
         QCOMPARE(destroyed, 65);
-        QCOMPARE(posts, 1); QVERIFY(turns.empty()); QVERIFY(shutdown_from_destructor);
+        QVERIFY(shutdown_from_destructor);
         for (const auto& review : reviews) QVERIFY(!review);
-        // Held duplicate primary/fallback deliveries retain only the original
-        // once token. They must not rerun a retirement batch or its outcome.
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        QCOMPARE(destroyed, 65); QCOMPARE(posts, 1);
+        QTRY_VERIFY_WITH_TIMEOUT(*native_drained, 10'000);
         QTRY_COMPARE_WITH_TIMEOUT(drained.size(), 1, 10'000);
         QVERIFY(model); model->beginShutdown(); QCOMPARE(drained.size(), 1);
     }
@@ -1311,7 +1278,7 @@ private Q_SLOTS:
         auto [wallet, model] = MakePasswordWalletModel();
         Q_UNUSED(wallet);
         walletreview::Snapshot snapshot;
-        auto* review = new TransactionReviewModel(snapshot, model->opening(), guithread::QueuedPost(), model.get());
+        auto* review = new TransactionReviewModel(snapshot, model->opening(), model.get());
         const auto native_drained = WatchWalletNativeDrain(*model);
         QSignalSpy finished{model.get(), &WalletModel::shutdownFinished};
         bool nested{false};
@@ -3432,7 +3399,6 @@ private Q_SLOTS:
                 .arg(action == 0 ? "quiet" : action == 1 ? "delete" : "withdraw-review").toUtf8();
             QTest::newRow(name.constData()) << int(effect) << action;
         }
-        QTest::newRow("accepted-Domain-delete") << 2 << 1;
     }
     void signerApprovalAdmissionKeepsOriginalEffectAndPhase()
     {
@@ -3481,14 +3447,14 @@ private Q_SLOTS:
                 rejected = true;
                 callback();
             }, Qt::SingleShotConnection);
-            environment.rejectNext(execution::WorkerKind::Priority);
+            environment.rejectNext(execution::WorkerKind::Pool);
         }
         const auto request_id = original->approveExternalSignerTransaction();
         QVERIFY(request_id);
         if (boundary == 0) {
             QVERIFY(rejected);
         } else if (boundary == 1) {
-            while (!environment.hasWork(execution::WorkerKind::Pool)) QVERIFY(environment.step(execution::WorkerKind::Priority));
+            QVERIFY(environment.hasWork(execution::WorkerKind::Pool));
         }
         QCOMPARE(device_calls->load(), 0);
         if (boundary) callback();
@@ -8650,7 +8616,6 @@ void WalletQmlModelTests::importPsbtFromFile_opensOwnedUnsignedPsbtWithoutSignin
     QCOMPARE(model->currentTransaction()->getWtx()->vin.size(), size_t{1});
     QVERIFY(model->currentTransaction()->getWtx()->vin[0].scriptSig.empty());
     QVERIFY(model->currentTransaction()->getWtx()->vin[0].scriptWitness.IsNull());
-    QTRY_VERIFY(!model->currentTransaction()->updatePending());
     const auto recipients = model->currentTransaction()->reviewedRecipients();
     QCOMPARE(recipients.size(), qsizetype{1});
     QCOMPARE(recipients.first().toMap().value("address").toString(), QString{VALID_MAINNET_ADDRESS});
@@ -8695,7 +8660,6 @@ void WalletQmlModelTests::importPsbtFromFile_opensForeignUnsignedPsbtForReviewOn
     }));
     QVERIFY(model->currentTransaction() != nullptr);
     QVERIFY(model->currentTransaction()->getWtx() != nullptr);
-    QTRY_VERIFY(!model->currentTransaction()->updatePending());
     const auto recipients = model->currentTransaction()->reviewedRecipients();
     QCOMPARE(recipients.size(), qsizetype{1});
     QCOMPARE(recipients.first().toMap().value("address").toString(), QString{VALID_MAINNET_ADDRESS});
@@ -9449,7 +9413,6 @@ void WalletQmlModelTests::importPsbtFromFile_skipsZeroValueOpReturnOutputs()
     QCOMPARE(reviewed_tx->vout.size(), size_t{2});
     QCOMPARE(reviewed_tx->vout.back().nValue, CAmount{0});
     QVERIFY(reviewed_tx->vout.back().scriptPubKey.IsUnspendable());
-    QTRY_VERIFY(!model->currentTransaction()->updatePending());
     const auto recipients = model->currentTransaction()->reviewedRecipients();
     QCOMPARE(recipients.size(), qsizetype{1});
     QCOMPARE(recipients.first().toMap().value("address").toString(), QString{VALID_MAINNET_ADDRESS});

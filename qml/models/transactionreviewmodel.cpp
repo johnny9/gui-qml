@@ -3,54 +3,37 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/transactionreviewmodel.h>
-#include <qml/reviewtracker.h>
 
 #include <qml/bitcoinunits.h>
-#include <qml/executor.h>
-#include <qml/guithread.h>
 #include <qml/offguideleter.h>
 
-#include <stdexcept>
-#include <tuple>
-#include <utility>
 #include <QPointer>
 #include <QVariantMap>
 
+#include <tuple>
+#include <utility>
+
 TransactionReviewModel::TransactionReviewModel(const walletreview::Snapshot& snapshot,
-    std::shared_ptr<walletopening::Session> opening, std::function<void(std::function<void()>)> post, QObject* parent)
-    : TransactionReviewModel(prepareConstruction(snapshot, std::move(opening), std::move(post), parent)) {}
-
-TransactionReviewModel::ConstructionInput TransactionReviewModel::prepareConstruction(
-    const walletreview::Snapshot& snapshot, std::shared_ptr<walletopening::Session> opening,
-    std::function<void(std::function<void()>)> post, QObject* parent)
-{
-    ConstructionInput input{{}, std::move(opening), std::move(post), QPointer<QObject>{parent}};
-    input.snapshot = std::make_shared<const walletreview::Snapshot>(snapshot);
-    if (parent && !input.parent) throw std::runtime_error{"The review owner is no longer available"};
-    return input;
-}
-
-TransactionReviewModel::TransactionReviewModel(ConstructionInput input)
-    : TransactionReviewModel(std::move(input.snapshot), std::move(input.opening), std::move(input.post), input.parent.data()) {}
+    std::shared_ptr<walletopening::Session> opening, QObject* parent)
+    : TransactionReviewModel(std::make_shared<const walletreview::Snapshot>(snapshot), std::move(opening), parent) {}
 
 TransactionReviewModel::TransactionReviewModel(std::shared_ptr<const walletreview::Snapshot> retained,
-    std::shared_ptr<walletopening::Session> opening, std::function<void(std::function<void()>)> post, QObject* parent)
+    std::shared_ptr<walletopening::Session> opening, QObject* parent)
     : QObject(parent), m_review_lifetime(std::move(retained)),
       m_recipient_labels(m_review_lifetime->notes), m_reviewed_recipients(m_review_lifetime->recipients),
       m_reviewed_formatted(m_review_lifetime->formatted), m_reviewed_addresses(m_review_lifetime->destinations),
       m_opening(std::move(opening)), m_review_target_blocks(m_review_lifetime->target_blocks),
-      m_review_fee_rate(m_review_lifetime->fee_rate), m_review_fee_source(static_cast<int>(m_review_lifetime->fee_source)), m_amount(m_review_lifetime->amount), m_fee(m_review_lifetime->fee),
+      m_review_fee_rate(m_review_lifetime->fee_rate), m_review_fee_source(static_cast<int>(m_review_lifetime->fee_source)),
+      m_amount(m_review_lifetime->amount), m_fee(m_review_lifetime->fee),
       m_fee_known(m_review_lifetime->proof && m_review_lifetime->proof->state == psbtfee::State::Known && m_review_lifetime->proof->amount.has_value()),
       m_amount_amount(new BitcoinAmount(this)), m_fee_amount(new BitcoinAmount(this)),
       m_total_amount(new BitcoinAmount(this)), m_wtx(m_review_lifetime->transaction), m_display_unit(m_review_lifetime->display_unit)
 {
-    Q_UNUSED(post);
     const auto& snapshot = *m_review_lifetime;
-    m_node_policy_status = snapshot.node_policy_status; m_node_policy_blocked = snapshot.node_policy_blocked;
+    m_node_policy_status = snapshot.node_policy_status;
+    m_node_policy_blocked = snapshot.node_policy_blocked;
     if (snapshot.assessment) m_assessed_psbt = std::shared_ptr<const PartiallySignedTransaction>{m_review_lifetime, snapshot.assessment.get()};
     const auto unit = static_cast<BitcoinAmount::Unit>(static_cast<int>(QmlBitcoinUnits::fromDisplayUnit(snapshot.display_unit)));
-    // Every transaction copy, including flow/request identity captures, must
-    // retain native cleanup rather than merely the underlying raw tx ref.
     if (snapshot.transaction) m_wtx = CTransactionRef{m_review_lifetime, snapshot.transaction.get()};
     m_txid = m_wtx ? QString::fromStdString(m_wtx->GetHash().ToString()) : QString{};
     m_amount_amount->setUnit(unit);
@@ -59,22 +42,20 @@ TransactionReviewModel::TransactionReviewModel(std::shared_ptr<const walletrevie
     m_amount_amount->setSatoshi(m_amount);
     m_fee_amount->setSatoshi(m_fee);
     m_total_amount->setSatoshi(m_amount + m_fee);
-    if (auto* owner = qobject_cast<ReviewTracker*>(parent)) owner->registerReview(this);
 }
 
 TransactionReviewModel::TransactionReviewModel(const TransactionReviewModel& reviewed, CAmount authenticated_fee, QObject* parent)
     : QObject(parent),
       m_review_lifetime(reviewed.m_review_lifetime),
-      m_address(reviewed.m_address),
       m_txid(reviewed.m_txid),
-      m_label(reviewed.m_label),
       m_recipient_labels(reviewed.m_recipient_labels),
       m_reviewed_recipients(reviewed.m_reviewed_recipients),
       m_reviewed_formatted(reviewed.m_reviewed_formatted),
       m_reviewed_addresses(reviewed.m_reviewed_addresses),
       m_opening(reviewed.m_opening),
       m_review_target_blocks(reviewed.m_review_target_blocks),
-      m_review_fee_rate(reviewed.m_review_fee_rate), m_review_fee_source(reviewed.m_review_fee_source),
+      m_review_fee_rate(reviewed.m_review_fee_rate),
+      m_review_fee_source(reviewed.m_review_fee_source),
       m_amount(reviewed.m_amount),
       m_fee(authenticated_fee),
       m_fee_known(true),
@@ -97,7 +78,8 @@ TransactionReviewModel::TransactionReviewModel(const TransactionReviewModel& rev
     m_key_can_send = reviewed.m_key_can_send;
     m_can_commit_complete = reviewed.m_can_commit_complete;
     m_review_message = reviewed.m_review_message;
-    m_node_policy_status = reviewed.m_node_policy_status; m_node_policy_blocked = reviewed.m_node_policy_blocked;
+    m_node_policy_status = reviewed.m_node_policy_status;
+    m_node_policy_blocked = reviewed.m_node_policy_blocked;
     const auto unit = reviewed.m_amount_amount->unit();
     m_amount_amount->setUnit(unit);
     m_amount_amount->setSatoshi(m_amount);
@@ -105,13 +87,13 @@ TransactionReviewModel::TransactionReviewModel(const TransactionReviewModel& rev
     m_fee_amount->setSatoshi(m_fee);
     m_total_amount->setUnit(unit);
     m_total_amount->setSatoshi(m_amount + m_fee);
-    if (auto* owner = qobject_cast<ReviewTracker*>(parent)) owner->registerReview(this);
 }
 
 void TransactionReviewModel::setNodePolicyStatus(QString status, bool blocked)
 {
     if (m_node_policy_status == status && m_node_policy_blocked == blocked) return;
-    m_node_policy_status = std::move(status); m_node_policy_blocked = blocked;
+    m_node_policy_status = std::move(status);
+    m_node_policy_blocked = blocked;
     Q_EMIT nodePolicyChanged();
 }
 
@@ -152,11 +134,6 @@ QString TransactionReviewModel::total() const
     return m_fee_known ? formatWithUnit(m_amount + m_fee, m_display_unit) : tr("Unknown");
 }
 
-QString TransactionReviewModel::label() const
-{
-    return m_label;
-}
-
 QString TransactionReviewModel::txid() const
 {
     return m_txid;
@@ -170,8 +147,6 @@ TransactionReviewModel::~TransactionReviewModel()
 void TransactionReviewModel::close()
 {
     if (std::exchange(m_closed, true)) return;
-    // Quietly drop aliases before releasing their reserved cleanup owners.
-    // The shutdown view retains bounded scalar UI only.
     auto wtx = std::exchange(m_wtx, {});
     auto psbt = std::exchange(m_psbt, {});
     auto assessed = std::exchange(m_assessed_psbt, {});
