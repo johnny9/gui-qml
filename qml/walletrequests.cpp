@@ -25,7 +25,7 @@ void AdvanceEpoch(std::atomic<uint64_t>& epoch)
     auto old = epoch.load();
     while (old != CLOSED_EPOCH && !epoch.compare_exchange_weak(old, old + 1)) {}
 }
-constexpr size_t MAX_COMMAND_BYTES{65'536}, WRITE_BATCH{32};
+constexpr size_t MAX_COMMAND_BYTES{65'536};
 size_t Bytes(const Command& command)
 {
     size_t size{sizeof(Command)};
@@ -73,28 +73,10 @@ struct Store::Effect {
     std::shared_ptr<const AddressRequest> reservation;
     Kind kind{Kind::Edit};
     std::vector<Write> writes;
-    size_t offset{0};
     uint64_t payment_epoch{0};
     bool paid{false}, require_unused{false}, consume_address{false};
-    bool label_stream{false}, label_counted{false}, label_exhausted{false};
-    QString label_address;
-    std::string label_note;
-    int64_t label_cursor{0};
     std::optional<std::pair<CTxDestination, QString>> label;
     std::optional<QString> expected_label;
-    Result result;
-};
-
-struct Store::SentLabels {
-    struct Note { CTxDestination destination; QString address; std::string label; };
-    explicit SentLabels(Queued value) : queued(std::move(value)), next(queued.command.sent_labels.cbegin()) {
-        result.sent_transaction = queued.command.sent_transaction;
-        result.notes_total = static_cast<size_t>(queued.command.sent_labels.size());
-    }
-    Queued queued;
-    QMap<QString, QString>::const_iterator next;
-    size_t bytes{0};
-    bool validated{false};
     Result result;
 };
 
@@ -141,7 +123,6 @@ StartCheck Store::submitImpl(Command command, Notify complete, std::shared_ptr<c
         if (m_closed.load() && !action) return {{}, execution::Rejection::Closed};
         if (!action) action = m_opening->startAction();
         if (!action) return {{}, execution::Rejection::Closed};
-        if (m_next_operation == std::numeric_limits<uint64_t>::max()) return {{}, execution::Rejection::Capacity};
         const auto operation_id = m_next_operation++;
         auto intent = command.resume;
         if (command.kind == Kind::ReserveAddress || command.kind == Kind::SelectAddress || command.kind == Kind::ForgetAddress ||
@@ -190,21 +171,17 @@ void Store::plan()
     m_active = true;
     // Always derive writes from the latest source of truth, including payment details
     // received while a previous Native effect was waiting for consumption.
-    bool command_waiting;
-    { std::lock_guard lock{m_mutex}; command_waiting = !m_queue.empty(); }
-    if (m_loaded && !m_paid_dirty.empty() && m_paid_action && !m_uncertain && (!command_waiting || !m_previous_paid_batch)) {
-        m_previous_paid_batch = true;
+    if (m_loaded && !m_paid_dirty.empty() && m_paid_action && !m_uncertain) {
         auto effect = std::make_shared<Effect>();
-        effect->action = m_paid_action; effect->paid = true;
+        effect->action = std::exchange(m_paid_action, {});
+        effect->paid = true;
         m_active_action = effect->action;
-        for (size_t selected{0}; selected < WRITE_BATCH && !m_paid_dirty.empty(); ++selected) {
-            const auto id = *m_paid_dirty.begin();
-            m_paid_dirty.erase(m_paid_dirty.begin());
+        const auto dirty = std::exchange(m_paid_dirty, {});
+        for (const auto id : dirty) {
             if (const auto found = m_records.find(id); found != m_records.end()) {
                 effect->writes.push_back({*found->second, m_encode(found->second->entry)});
             }
         }
-        if (m_paid_dirty.empty()) m_paid_action.reset();
         execute(std::move(effect));
         return;
     }
@@ -215,7 +192,6 @@ void Store::plan()
         else { queued = std::move(m_queue.front()); m_queue.pop_front(); }
     }
     if (!queued.operation) { m_active_action.reset(); publish(m_persistence_error); return; }
-    m_previous_paid_batch = false;
     m_active_action = queued.action;
     publishMetadata(m_persistence_error);
     const auto& command = queued.command;
@@ -234,8 +210,7 @@ void Store::plan()
         return;
     }
     if (command.kind == Kind::SentLabels) {
-        auto work = std::make_shared<SentLabels>(std::move(queued));
-        scheduleSentLabels(work); return;
+        executeSentLabels(std::move(queued)); return;
     }
     if (queued.operation->address_request || command.kind == Kind::ResumeAddress || command.kind == Kind::ForgetAddress) {
         reserve(std::move(queued)); return;
@@ -306,9 +281,30 @@ void Store::planMutation(Queued queued)
         const auto destination = DecodeDestination(command.address.toStdString());
         if (!IsValidDestination(destination)) { reject(Error::Invalid); return; }
         effect->label = {destination, command.label};
-        effect->label_stream = true; effect->label_address = command.address; effect->label_note = command.label.toStdString();
-        m_mutating.store(true); publishMetadata(m_persistence_error);
-        scheduleLabel(effect); return;
+        const std::string note = command.label.toStdString();
+        try {
+            if (const auto index = m_records_by_address.find(command.address); index != m_records_by_address.end()) {
+                for (const auto id : index->second) {
+                    const auto& record = m_records.at(id);
+                    if (record->entry.recipient.noteSelf == note) continue;
+                    ++effect->result.records_total;
+                    auto edited = *record;
+                    edited.entry.recipient.noteSelf = note;
+                    auto blob = m_encode(edited.entry);
+                    effect->writes.push_back({std::move(edited), std::move(blob)});
+                }
+            }
+        } catch (const std::exception&) {
+            effect->result.records_total = 0;
+            if (const auto index = m_records_by_address.find(command.address); index != m_records_by_address.end()) {
+                for (const auto id : index->second) {
+                    if (m_records.at(id)->entry.recipient.noteSelf != note) ++effect->result.records_total;
+                }
+            }
+            effect->result.error = Error::Rejected;
+            finish(effect->operation, effect->result);
+            return;
+        }
     } else {
         Record record;
         if (command.kind != Kind::Create) {
@@ -442,137 +438,82 @@ void Store::loaded(std::vector<std::string> blobs, std::vector<interfaces::Walle
     }
 }
 
-void Store::scheduleSentLabels(const std::shared_ptr<SentLabels>& work)
+void Store::executeSentLabels(Queued queued)
 {
-    const auto self = shared_from_this();
-    if (m_opening->planAction(work->queued.action, [self, work] { self->advanceSentLabels(work); })) return;
-    work->result.error = work->result.notes_saved || work->result.notes_unchanged ? Error::Partial : Error::Rejected;
-    finish(work->queued.operation, work->result);
-}
-
-void Store::advanceSentLabels(const std::shared_ptr<SentLabels>& work)
-{
-    // Validate the shared immutable input incrementally before any note write.
-    // Root snapshots are captured in O(1); string conversion/Core work is here.
-    if (!work->validated) {
-        for (size_t n{0}; n < 128 && work->next != work->queued.command.sent_labels.cend(); ++n, ++work->next) {
-            work->bytes += static_cast<size_t>(work->next.key().size() + work->next.value().size()) * 3 + sizeof(SentLabels::Note);
-            if (work->bytes > MAX_COMMAND_BYTES) { work->result.error = Error::Rejected; finish(work->queued.operation, work->result); return; }
+    struct Note { CTxDestination destination; QString address; std::string label; };
+    Result result;
+    result.sent_transaction = queued.command.sent_transaction;
+    result.notes_total = static_cast<size_t>(queued.command.sent_labels.size());
+    size_t bytes{0};
+    for (auto it = queued.command.sent_labels.cbegin(); it != queued.command.sent_labels.cend(); ++it) {
+        bytes += static_cast<size_t>(it.key().size() + it.value().size()) * 3 + sizeof(Note);
+        if (bytes > MAX_COMMAND_BYTES) {
+            result.error = Error::Rejected;
+            finish(queued.operation, std::move(result));
+            return;
         }
-        if (work->next == work->queued.command.sent_labels.cend()) { work->validated = true; work->next = work->queued.command.sent_labels.cbegin(); }
-        scheduleSentLabels(work); return;
     }
-    std::vector<SentLabels::Note> notes;
-    for (size_t n{0}; n < 16 && work->next != work->queued.command.sent_labels.cend(); ++n, ++work->next) {
-        const auto address = work->next.key(); const auto label = work->next.value();
+    std::vector<Note> notes;
+    for (auto it = queued.command.sent_labels.cbegin(); it != queued.command.sent_labels.cend(); ++it) {
+        const auto& address = it.key();
+        const auto& label = it.value();
         const auto destination = DecodeDestination(address.toStdString());
-        if (!IsValidDestination(destination)) { ++work->result.notes_failed; work->result.error = Error::Partial; continue; }
-        if (label.trimmed().isEmpty()) { ++work->result.notes_unchanged; continue; }
+        if (!IsValidDestination(destination)) { ++result.notes_failed; result.error = Error::Partial; continue; }
+        if (label.trimmed().isEmpty()) { ++result.notes_unchanged; continue; }
         notes.push_back({destination, address, label.toStdString()});
     }
     if (notes.empty()) {
-        if (work->next != work->queued.command.sent_labels.cend()) scheduleSentLabels(work);
-        else finish(work->queued.operation, work->result);
+        finish(queued.operation, std::move(result));
         return;
     }
     struct Native { size_t saved{0}, unchanged{0}, failed{0}; bool uncertain{false}; std::vector<size_t> confirmed; };
     const auto self = shared_from_this();
-    const auto batch = std::make_shared<const std::vector<SentLabels::Note>>(std::move(notes));
-    const auto started = m_opening->perform(work->queued.action, [batch](interfaces::Wallet& wallet) {
-        Native result;
+    const auto batch = std::make_shared<const std::vector<Note>>(std::move(notes));
+    const auto operation = queued.operation;
+    const auto started = m_opening->perform(queued.action, [batch](interfaces::Wallet& wallet) {
+        Native native;
         try {
             for (size_t n{0}; n < batch->size(); ++n) {
-                const auto& note = batch->at(n); std::string old;
+                const auto& note = batch->at(n);
+                std::string old;
                 const bool exists = wallet.getAddress(note.destination, &old, nullptr);
-                if (exists && old == note.label) { ++result.unchanged; result.confirmed.push_back(n); continue; }
+                if (exists && old == note.label) { ++native.unchanged; native.confirmed.push_back(n); continue; }
                 if (wallet.setAddressBook(note.destination, note.label, exists ? std::nullopt : std::optional{wallet::AddressPurpose::SEND})) {
-                    ++result.saved; result.confirmed.push_back(n);
-                } else ++result.failed;
+                    ++native.saved; native.confirmed.push_back(n);
+                } else ++native.failed;
             }
-        } catch (...) { result.uncertain = true; }
-        return result;
-    }, [self, work, batch](Native result) {
-        work->result.notes_saved += result.saved; work->result.notes_unchanged += result.unchanged; work->result.notes_failed += result.failed;
-        for (const auto index : result.confirmed) {
-            const auto& note = batch->at(index); const auto label = QString::fromStdString(note.label);
+        } catch (...) { native.uncertain = true; }
+        return native;
+    }, [self, operation, result, batch](Native native) mutable {
+        result.notes_saved += native.saved;
+        result.notes_unchanged += native.unchanged;
+        result.notes_failed += native.failed;
+        for (const auto index : native.confirmed) {
+            const auto& note = batch->at(index);
+            const auto label = QString::fromStdString(note.label);
             if (const auto prior = self->m_labels.find(note.address); prior == self->m_labels.end() || prior->second != label) {
                 self->m_labels[note.address] = label; ++self->m_revision;
             }
         }
-        if (result.uncertain) { work->result.error = Error::Uncertain; self->finish(work->queued.operation, work->result); return; }
-        if (result.failed) work->result.error = Error::Partial;
-        if (work->next == work->queued.command.sent_labels.cend()) self->finish(work->queued.operation, work->result);
-        else self->scheduleSentLabels(work);
-    }, [self, work](std::exception_ptr error) {
+        if (native.uncertain) result.error = Error::Uncertain;
+        else if (native.failed) result.error = Error::Partial;
+        self->finish(operation, std::move(result));
+    }, [self, operation, result](std::exception_ptr error) mutable {
         try { std::rethrow_exception(error); }
-        catch (const execution::NotStarted&) { work->result.error = work->result.notes_saved || work->result.notes_unchanged ? Error::Partial : Error::Rejected; }
-        catch (...) { work->result.error = Error::Uncertain; }
-        self->finish(work->queued.operation, work->result);
+        catch (const execution::NotStarted&) { result.error = result.notes_saved || result.notes_unchanged ? Error::Partial : Error::Rejected; }
+        catch (...) { result.error = Error::Uncertain; }
+        self->finish(operation, std::move(result));
     });
-    if (!started) { work->result.error = work->result.notes_saved || work->result.notes_unchanged ? Error::Partial : Error::Rejected; finish(work->queued.operation, work->result); }
-}
-
-void Store::scheduleLabel(const std::shared_ptr<Effect>& effect)
-{
-    const auto self = shared_from_this();
-    if (m_opening->planAction(effect->action, [self, effect] { self->advanceLabel(effect); })) return;
-    auto result = effect->result;
-    result.error = result.label_saved || result.records_saved ? Error::Partial : Error::Rejected;
-    finish(effect->operation, std::move(result));
-}
-
-void Store::advanceLabel(const std::shared_ptr<Effect>& effect)
-{
-    try {
-        const auto index = m_records_by_address.find(effect->label_address);
-        if (effect->label_counted && effect->label_exhausted) { execute(effect); return; }
-        size_t bytes{0};
-        for (size_t scanned{0}; scanned < 128; ++scanned) {
-            if (index == m_records_by_address.end()) { effect->label_exhausted = true; break; }
-            const auto next = index->second.upper_bound(effect->label_cursor);
-            if (next == index->second.end()) { effect->label_exhausted = true; break; }
-            const auto& record = m_records.at(*next);
-            const auto& entry = record->entry;
-            if (!effect->label_counted) {
-                effect->label_cursor = *next;
-                if (entry.recipient.noteSelf != effect->label_note) ++effect->result.records_total;
-                continue;
-            }
-            if (entry.recipient.noteSelf == effect->label_note) { effect->label_cursor = *next; continue; }
-            const size_t row_bytes = entry.recipient.address.size() + entry.recipient.label.size() + entry.recipient.message.size() + effect->label_note.size() + 128;
-            if (!effect->writes.empty() && row_bytes > 256 * 1024 - std::min(bytes, size_t{256 * 1024})) break;
-            auto edited = *record; edited.entry.recipient.noteSelf = effect->label_note;
-            auto blob = m_encode(edited.entry);
-            effect->writes.push_back({std::move(edited), std::move(blob)});
-            effect->label_cursor = *next; bytes += row_bytes;
-            if (effect->writes.size() == WRITE_BATCH) break;
-        }
-        if (!effect->label_counted) {
-            if (effect->label_exhausted) {
-                effect->label_counted = true; effect->label_cursor = 0;
-                effect->label_exhausted = effect->result.records_total == 0;
-            }
-            scheduleLabel(effect); return;
-        }
-        if (effect->writes.empty() && !effect->label_exhausted) { scheduleLabel(effect); return; }
-        if (effect->writes.empty() && effect->result.label_saved) {
-            auto result = effect->result;
-            if (result.records_saved && result.records_saved != result.records_total && result.error == Error::Persistence) result.error = Error::Partial;
-            finish(effect->operation, std::move(result)); return;
-        }
-        effect->payment_epoch = m_payment_epoch.load();
-        execute(effect);
-    } catch (const std::exception&) {
-        auto result = effect->result;
-        result.error = result.label_saved || result.records_saved ? Error::Partial : Error::Rejected;
-        finish(effect->operation, std::move(result));
+    if (!started) {
+        result.error = result.notes_saved || result.notes_unchanged ? Error::Partial : Error::Rejected;
+        finish(operation, std::move(result));
     }
 }
 
 void Store::execute(std::shared_ptr<Effect> effect)
 {
     if (!effect->paid) { m_mutating.store(true); publishMetadata(m_persistence_error); }
-    if (!effect->label_stream) effect->result.records_total = effect->writes.size();
+    effect->result.records_total = effect->writes.size();
     struct Native {
         std::vector<size_t> saved;
         std::optional<QString> current_label;
@@ -581,8 +522,7 @@ void Store::execute(std::shared_ptr<Effect> effect)
         Error error{Error::None};
     };
     const auto self = shared_from_this();
-    const size_t end = std::min(effect->offset + WRITE_BATCH, effect->writes.size());
-    const auto scheduled = m_opening->perform(effect->action, [self, effect, end](interfaces::Wallet& wallet) {
+    const auto scheduled = m_opening->perform(effect->action, [self, effect](interfaces::Wallet& wallet) {
         Native result;
         if (!effect->paid && effect->kind != Kind::Erase && (!self->m_payments_ready.load() || !self->m_ready() ||
             effect->payment_epoch != self->m_payment_epoch.load() ||
@@ -609,12 +549,12 @@ void Store::execute(std::shared_ptr<Effect> effect)
             if (effect->consume_address && effect->reservation && effect->reservation->revoked->load()) {
                 result.error = Error::Changed; return result;
             }
-            if (effect->consume_address && effect->offset == 0 && self->m_storage.dispose &&
+            if (effect->consume_address && self->m_storage.dispose &&
                 !self->m_storage.dispose(wallet, QString::fromStdString(effect->writes.front().record.entry.recipient.address))) {
                 result.error = Error::ReservationPersistence; return result;
             }
-            if (effect->label && effect->kind == Kind::Label && effect->offset == 0 && !effect->result.label_saved && !label()) return result;
-            if (effect->require_unused && effect->offset == 0) {
+            if (effect->label && effect->kind == Kind::Label && !label()) return result;
+            if (effect->require_unused) {
                 const auto& destination = effect->writes.front().record.destination;
                 for (const auto& tx : wallet.getWalletTxs()) {
                     if (!tx.tx) continue;
@@ -625,12 +565,12 @@ void Store::execute(std::shared_ptr<Effect> effect)
                     }
                 }
             }
-            for (size_t index{effect->offset}; index < end; ++index) {
+            for (size_t index{0}; index < effect->writes.size(); ++index) {
                 const auto& write = effect->writes[index];
                 if (wallet.setAddressReceiveRequest(write.record.destination, util::ToString(write.record.entry.id), write.blob)) result.saved.push_back(index);
                 else result.error = Error::Persistence;
             }
-            if (effect->label && effect->kind != Kind::Label && end == effect->writes.size() && !result.saved.empty()) label();
+            if (effect->label && effect->kind != Kind::Label && !result.saved.empty()) label();
             if (effect->consume_address && !result.saved.empty()) {
                 result.reservation_released = self->m_release && self->m_release(wallet,
                     QString::fromStdString(effect->writes.front().record.entry.recipient.address));
@@ -642,7 +582,7 @@ void Store::execute(std::shared_ptr<Effect> effect)
             result.error = Error::Uncertain;
         }
         return result;
-    }, [self, effect, end](Native native) {
+    }, [self, effect](Native native) {
         if (native.error == Error::Paid && !effect->writes.empty()) {
             const auto address = QString::fromStdString(effect->writes.front().record.entry.recipient.address);
             effect->result.paid_address = address;
@@ -701,16 +641,6 @@ void Store::execute(std::shared_ptr<Effect> effect)
             self->m_preparation_error = effect->result.error;
             self->m_paid_action.reset(); self->m_paid_dirty.clear();
             self->finish(effect->operation, effect->result); return;
-        }
-        effect->offset = end;
-        if (end < effect->writes.size() && native.error != Error::Uncertain && native.error != Error::Checking && native.error != Error::Changed &&
-            !(native.error == Error::LabelPersistence && !effect->result.label_saved)) {
-            self->execute(effect); return;
-        }
-        if (effect->label_stream && native.error != Error::Uncertain && native.error != Error::Checking && native.error != Error::Changed &&
-            !(native.error == Error::LabelPersistence && !effect->result.label_saved) && !effect->label_exhausted) {
-            effect->offset = 0; effect->writes.clear();
-            self->scheduleLabel(effect); return;
         }
         if (effect->result.records_saved && effect->result.records_saved != effect->result.records_total && effect->result.error == Error::Persistence) effect->result.error = Error::Partial;
         if (effect->paid && effect->result.error != Error::None) self->m_persistence_error = effect->result.error;

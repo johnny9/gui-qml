@@ -106,7 +106,7 @@ bool WalletReceiveModel::chooseAddressType(const QString& type)
 }
 bool WalletReceiveModel::begin(Replacement target)
 {
-    if (m_closed || m_pending || m_repeat || m_tag == UINT64_MAX || !m_editor || m_editor->busy())
+    if (m_closed || m_pending || m_repeat || !m_editor || m_editor->busy())
         return refuse(QStringLiteral("replace"), {TextEditError::Refused, tr("Answer the open question about this request first.")});
     target.reservation_id = ++m_tag; target.editor_id = m_editor->editorId();
     m_pending = std::move(target); m_error = {};
@@ -125,7 +125,7 @@ void WalletReceiveModel::askToReplace()
 bool WalletReceiveModel::newRequest() { return begin({}); }
 bool WalletReceiveModel::requestAgain(PaymentRequestEditorModel* editor)
 {
-    if (m_closed || m_pending || m_repeat || !owns(editor) || !editor->available() || editor->busy() || editor->requestId().isEmpty() || m_tag == UINT64_MAX)
+    if (m_closed || m_pending || m_repeat || !owns(editor) || !editor->available() || editor->busy() || editor->requestId().isEmpty())
         return refuse(QStringLiteral("requestAgain"), {TextEditError::Refused, tr("Wait for the current request to finish before requesting again.")});
     if (editor == m_editor) return useTemplate(editor->requestId());
     const auto reservation_id = ++m_tag;
@@ -309,7 +309,7 @@ bool WalletReceiveModel::canDeleteRequest(const QString& id, QString* error_out)
 bool WalletReceiveModel::eraseRequest(const QString& id, std::function<void(const RequestSaveResult&)> done)
 {
     const auto parsed = RequestId(id);
-    if (!parsed || m_closed || !m_callbacks.editor.read || !m_callbacks.editor.beginWrite || m_tag == UINT64_MAX) {
+    if (!parsed || m_closed || !m_callbacks.editor.read || !m_callbacks.editor.beginWrite) {
         return refuse(QStringLiteral("delete"), {TextEditError::Refused, tr("This payment request could not be deleted. Try again.")});
     }
     const auto erase_id = ++m_tag;

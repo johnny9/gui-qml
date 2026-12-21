@@ -222,7 +222,7 @@ void PaymentRequestEditorModel::syncUi(bool project_fields, bool reset_amount)
 
 void PaymentRequestEditorModel::refresh()
 {
-    if (m_stopped || busy() || m_editor.phase() == persistentedit::Phase::Closed || m_read_id == UINT64_MAX) return;
+    if (m_stopped || busy() || m_editor.phase() == persistentedit::Phase::Closed) return;
     if (m_reading) { m_read_again = true; return; }
     m_reading = true;
     m_read_again = false;
@@ -278,10 +278,6 @@ void PaymentRequestEditorModel::readDone(uint64_t prompt_id, requestedit::Source
     m_source = std::move(value);
     if (std::exchange(m_read_error, false)) {
         m_error = m_result.present && m_result.requestSaved ? Failure(m_result.error, true) : TextEditError{};
-    }
-    if (m_observation_revision == UINT64_MAX) {
-        reject(QStringLiteral("refresh"), {TextEditError::Refused, tr("This editor has reached its revision limit.")});
-        return;
     }
     m_editor.observe(m_source.values, ++m_observation_revision);
     if (!m_initialized) {
@@ -430,7 +426,7 @@ void PaymentRequestEditorModel::saveCommand(std::optional<uint64_t> close_id)
         return;
     }
     const requestedit::EditRequest intent{*m_editor.active(), m_source, /*erase=*/false};
-    if (m_read_id != UINT64_MAX) ++m_read_id;
+    ++m_read_id;
     m_reading = false;
     m_immediate_error = {};
     syncUi(/*project_fields=*/false);
@@ -469,7 +465,7 @@ void PaymentRequestEditorModel::finishWrite(const requestedit::EditRequest& inte
         if (actual.record) save_result.values = requestedit::PrepareSource(actual.record, m_view).values;
         save_result.values[requestedit::Mutation].intent = false;
     }
-    if (outcome.current && m_observation_revision != UINT64_MAX) {
+    if (outcome.current) {
         save_result.observed = requestedit::Editor::ReadState{outcome.current->values, ++m_observation_revision, intent.edit.attempt_id};
     }
     const bool resolving = recheck_state || (m_editor.phase() == persistentedit::Phase::Uncertain && m_editor.active() && m_editor.active()->attempt_id == intent.edit.attempt_id);

@@ -145,10 +145,8 @@ private:
     };
     struct Effect;
     struct AddressWork;
-    struct SentLabels;
     StartCheck submitImpl(Command command, Notify complete, std::shared_ptr<const walletopening::Session::Action> action, std::function<void(const Result&)> result_notify = {});
-    void advanceSentLabels(const std::shared_ptr<SentLabels>& work);
-    void scheduleSentLabels(const std::shared_ptr<SentLabels>& work);
+    void executeSentLabels(Queued queued);
     execution::SubmitResult schedule(const std::shared_ptr<const walletopening::Session::Action>& action);
     void plan();
     void planMutation(Queued queued);
@@ -162,8 +160,6 @@ private:
                 const std::shared_ptr<Operation>& operation,
                 const std::shared_ptr<const walletopening::Session::Action>& action);
     void execute(std::shared_ptr<Effect> effect);
-    void advanceLabel(const std::shared_ptr<Effect>& effect);
-    void scheduleLabel(const std::shared_ptr<Effect>& effect);
     void finish(const std::shared_ptr<Operation>& operation, Result result);
     void fail(const std::shared_ptr<Operation>& operation, Error error);
     void publish(Error error = Error::None);
@@ -196,7 +192,7 @@ private:
     bool m_notice_pending{false};
 
     // Domain-only source of truth below.
-    bool m_active{false}, m_loaded{false}, m_previous_paid_batch{false};
+    bool m_active{false}, m_loaded{false};
     std::atomic<uint64_t> m_revision{0}, m_published_revision{0};
     std::atomic_bool m_snapshot_ready{false}, m_mutating{false}, m_payments_ready{false}, m_status_pending{false}, m_uncertain{false};
     std::shared_ptr<const walletopening::Session::Action> m_active_action;

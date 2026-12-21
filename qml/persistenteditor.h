@@ -66,8 +66,8 @@ public:
     bool busy() const { return m_phase == Phase::Checking || m_phase == Phase::Saving || m_phase == Phase::Closing; }
     bool hasClosePrompt() const { return m_close_prompt; }
     uint64_t closePromptId() const { return m_close_prompt_id; }
-    bool canSave() const { return m_phase == Phase::Editing && dirty() && m_conflicts.none() && !m_close_prompt && m_tag != UINT64_MAX; }
-    bool canSaveFromClosePrompt() const { return m_phase == Phase::Editing && dirty() && m_conflicts.none() && m_close_prompt && m_tag != UINT64_MAX; }
+    bool canSave() const { return m_phase == Phase::Editing && dirty() && m_conflicts.none() && !m_close_prompt; }
+    bool canSaveFromClosePrompt() const { return m_phase == Phase::Editing && dirty() && m_conflicts.none() && m_close_prompt; }
     bool canDiscard() const { return !busy() && m_phase != Phase::Loading && m_phase != Phase::Closed && m_phase != Phase::Uncertain; }
     uint64_t editVersion() const { return m_edit_revision; }
     const std::optional<SaveResult>& result() const { return m_result; }
@@ -94,7 +94,7 @@ public:
 
     bool edit(size_t field, Value value)
     {
-        if (field >= Fields || m_phase == Phase::Loading || m_phase == Phase::Closed || m_phase == Phase::Closing || m_edit_revision == UINT64_MAX) return false;
+        if (field >= Fields || m_phase == Phase::Loading || m_phase == Phase::Closed || m_phase == Phase::Closing) return false;
         if (m_draft[field] == value) return true;
         m_draft[field] = std::move(value);
         m_edits[field] = ++m_edit_revision;
@@ -107,7 +107,7 @@ public:
 
     bool resolve(size_t field, bool keep_edit)
     {
-        if (field >= Fields || !m_conflicts[field] || busy() || m_phase == Phase::Uncertain || m_phase == Phase::Closed || m_edit_revision == UINT64_MAX) return false;
+        if (field >= Fields || !m_conflicts[field] || busy() || m_phase == Phase::Uncertain || m_phase == Phase::Closed) return false;
         if (!keep_edit) m_draft[field] = m_base[field];
         m_conflicts[field] = false;
         m_dirty[field] = m_draft[field] != m_base[field];
@@ -186,7 +186,7 @@ public:
     }
     bool discard()
     {
-        if (!canDiscard() || m_edit_revision > UINT64_MAX - Fields) return false;
+        if (!canDiscard()) return false;
         m_draft = m_base; m_dirty.reset(); m_conflicts.reset();
         for (auto& edit : m_edits) edit = ++m_edit_revision;
         m_close_prompt = false; m_close_after_save = false; settle();
@@ -198,7 +198,6 @@ public:
         if (busy()) return false;
         if (m_phase == Phase::Loading || m_phase == Phase::Uncertain || !dirty()) { m_phase = Phase::Closed; return true; }
         if (!m_close_prompt) {
-            if (m_close_prompt_id == UINT64_MAX) return false;
             m_close_prompt = true; refreshPrompt();
         }
         return false;
@@ -231,7 +230,6 @@ private:
     void refreshPrompt()
     {
         if (!m_close_prompt) return;
-        if (m_close_prompt_id == UINT64_MAX) { m_close_prompt = false; return; }
         ++m_close_prompt_id; m_prompt_base = m_base_revision; m_prompt_edit = m_edit_revision;
     }
     void settle() { m_phase = m_conflicts.any() ? Phase::Conflict : Phase::Editing; }

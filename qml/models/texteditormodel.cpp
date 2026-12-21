@@ -39,7 +39,7 @@ TextEditorModel::TextEditorModel(QString entity, Callbacks callbacks, QObject* p
       m_editor({m_editor_id.toStdString(), m_target_id.toStdString()})
 {
     connect(&m_text, &TextEditInput::edited, this, [this](const QString& value) {
-        if (m_stopped || m_input_sequence == UINT64_MAX) return;
+        if (m_stopped) return;
         m_input_invalid = false;
         m_immediate_error = {};
         ++m_input_sequence;
@@ -114,7 +114,7 @@ void TextEditorModel::syncPromptAndFields(bool project_text)
 
 void TextEditorModel::emitRejected(const QString& command, TextEditError failure)
 {
-    if (m_rejection_sequence != UINT64_MAX) ++m_rejection_sequence;
+    ++m_rejection_sequence;
     const QPointer<TextEditorModel> guard{this};
     Q_EMIT changed();
     if (guard) Q_EMIT commandRejected(command, failure);
@@ -190,8 +190,7 @@ void TextEditorModel::setResult(const Editor::Attempt& attempt, persistentedit::
 void TextEditorModel::refresh()
 {
     if (!available() || m_reading || m_editor.phase() == persistentedit::Phase::Saving
-        || m_editor.phase() == persistentedit::Phase::Closed || m_editor.phase() == persistentedit::Phase::Closing
-        || m_read_id == UINT64_MAX) return;
+        || m_editor.phase() == persistentedit::Phase::Closed || m_editor.phase() == persistentedit::Phase::Closing) return;
     m_reading = true;
     const auto prompt_id = ++m_read_id;
     const QPointer<TextEditorModel> observer{this};
@@ -218,7 +217,7 @@ void TextEditorModel::finishRead(uint64_t prompt_id, Read value)
 {
     if (m_stopped || prompt_id != m_read_id) return;
     m_reading = false;
-    if (value.error.code == TextEditError::None && value.value.size() <= 32768 && m_observation_revision != UINT64_MAX) {
+    if (value.error.code == TextEditError::None && value.value.size() <= 32768) {
         if (m_editor.phase() == persistentedit::Phase::Loading || value.value != m_editor.base()[0]) {
             m_editor.observe({std::move(value.value)}, ++m_observation_revision);
         }
@@ -322,7 +321,7 @@ void TextEditorModel::startSave(Writer writer, std::optional<uint64_t> close_id)
         return;
     }
     const auto accepted = *m_editor.active();
-    if (m_read_id != UINT64_MAX) ++m_read_id;
+    ++m_read_id;
     m_reading = false;
     const QPointer<TextEditorModel> observer{this};
     syncPromptAndFields();
@@ -354,7 +353,7 @@ void TextEditorModel::finishWrite(const Editor::Attempt& attempt, Write value, b
     }
     Editor::SaveResult save_result{attempt, value.outcome, {}, {value.value}, {}};
     save_result.persisted[0] = value.persisted;
-    if (!recheck_state && value.current && value.current->error.code == TextEditError::None && m_observation_revision != UINT64_MAX) {
+    if (!recheck_state && value.current && value.current->error.code == TextEditError::None) {
         save_result.observed = Editor::ReadState{{value.current->value}, ++m_observation_revision, attempt.attempt_id};
     }
     if (!(recheck_state ? m_editor.rechecked(save_result) : m_editor.finished(save_result))) return;

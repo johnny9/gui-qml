@@ -33,7 +33,7 @@ void AddressReservationModel::revokePrompt()
 }
 bool AddressReservationModel::start(walletrequests::Command command, bool cancellation, std::optional<QString> secret)
 {
-    if (m_phase == Closed || m_sequence == UINT64_MAX || m_revision == UINT64_MAX || !m_callbacks.submit)
+    if (m_phase == Closed || !m_callbacks.submit)
         return refuse(QStringLiteral("address"), {TextEditError::Closed, tr("This receive view is closed.")});
     const auto sequence = ++m_sequence;
     command.view = m_view; command.view_revision = ++m_revision;
