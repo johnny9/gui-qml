@@ -83,14 +83,8 @@ PeerListModel::PeerListModel(interfaces::Node& node, QObject* parent, bool backe
     : QAbstractListModel(parent),
       m_node(node),
       m_clock(clock ? std::move(clock) : [] { return NodeClock::now(); }),
-      m_bridge(guithread::MakeGuiObject()),
       m_backend_ready(backend_ready)
 {
-    if (!post) {
-        post = [bridge = m_bridge](std::function<void()> fn) {
-            QMetaObject::invokeMethod(bridge.get(), std::move(fn), Qt::QueuedConnection);
-        };
-    }
     if (node_queue) {
         m_read_task = std::make_unique<execution::AsyncTask>(
             std::move(node_queue),

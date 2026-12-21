@@ -5,6 +5,7 @@
 #ifndef BITCOIN_QML_MODELS_NETWORKTRAFFICTOWER_H
 #define BITCOIN_QML_MODELS_NETWORKTRAFFICTOWER_H
 
+#include <qml/asynctask.h>
 #include <QObject>
 #include <QQueue>
 #include <functional>
@@ -45,7 +46,7 @@ public:
     void beginShutdown();
     void close();
     Q_PROPERTY(QString readError READ readError NOTIFY sampleStateChanged)
-    bool samplePending() const {return m_inflight;}
+    bool samplePending() const { return m_task && m_task->busy(); }
     QString readError() const {return m_error;}
 
     bool active() const { return m_active; }
@@ -73,24 +74,26 @@ Q_SIGNALS:
     void sentRateListChanged();
 
 private:
-    struct Queues;
     void requestSnapshot(bool sample);
     void finishSnapshot(std::shared_ptr<const TrafficSnapshot> snapshot);
     void publish(std::shared_ptr<const TrafficSnapshot> snapshot);
     interfaces::Node& m_node;
     std::function<void(std::function<void()>)> m_post;
-    std::shared_ptr<Queues> m_queues;
+    bool m_owns_core{true};
+    std::shared_ptr<execution::WorkerQueue> m_core;
+    std::unique_ptr<execution::AsyncTask> m_task;
     std::shared_ptr<TrafficTimer> m_timer;
     std::shared_ptr<TrafficEngine> m_engine;
     std::shared_ptr<const TrafficSnapshot> m_snapshot;
     int m_interval;
     int m_window{30};
     QString m_error;
-    bool m_inflight{false},m_again{false},m_need_sample{false},m_shutdown_started{false};
+    bool m_shutdown_started{false};
     bool m_active{false};
     bool m_stopping{false};
     bool m_sampling_started{false};
     quint64 m_activation_generation{0};
+    quint64 m_sample_requested{0};
     quint64 m_total_bytes_received{0};
     quint64 m_total_bytes_sent{0};
     float m_max_received_rate_bps{0.0f};

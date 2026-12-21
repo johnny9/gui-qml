@@ -53,6 +53,7 @@ class ShutdownProducersTests : public QObject
             release->release();
             if (joiner.joinable()) joiner.join();
         });
+        QSemaphore started;
         {
             auto cleanup = std::shared_ptr<int>(new int{0}, [entered, release, &cleaned](int* value) {
                 entered->release();
@@ -60,7 +61,8 @@ class ShutdownProducersTests : public QObject
                 delete value;
                 cleaned = true;
             });
-            node.get_total_bytes_recv_fn = [cleanup = std::move(cleanup)]() mutable {
+            node.get_total_bytes_recv_fn = [cleanup = std::move(cleanup), &started]() mutable {
+                started.release();
                 // Release a value owned only by this accepted sample.
                 auto last = std::move(cleanup);
                 return int64_t{100};
@@ -69,6 +71,7 @@ class ShutdownProducersTests : public QObject
         QSignalSpy drained{tower.get(), &NetworkTrafficTower::drained};
         QVERIFY(drained.isValid());
         tower->startSampling();
+        QVERIFY(started.tryAcquire(1, 5000));
         tower->beginShutdown();
         QTRY_VERIFY(entered->available() > 0);
         QVERIFY(!cleaned);

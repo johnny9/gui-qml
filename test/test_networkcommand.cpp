@@ -1,20 +1,18 @@
 // Copyright (c) 2026 The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
-#include <qml/networkcommand.h>
-#include <qml/models/networkmodel.h>
+#include <qml/models/nodemodel.h>
 #include <qml/executor.h>
+#include <qml/uiservices.h>
 #include <test/mocks/manualexecutor.h>
+#include <test/mocks/mocknode.h>
+#include <util/translation.h>
 #include <test/qt_test_registry.h>
 
 #include <QCoreApplication>
-#include <QEvent>
-#include <QEventLoop>
 #include <QScopeGuard>
-#include <QSemaphore>
 #include <QSignalSpy>
 #include <QThread>
-#include <QTimer>
 #include <QtTest/QtTest>
 
 #include <atomic>
@@ -23,619 +21,246 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace {
-using namespace networkcommand;
-Effect Applied(uint64_t id, bool active, uint64_t before, uint64_t after)
+struct NoopHandler final : interfaces::Handler {
+    void disconnect() override {}
+};
+
+void ConfigureDefaults(MockNode& node)
 {
-    Effect result;
-    result.id = id; result.status = EffectStatus::Applied;
-    result.attempted = true; result.succeeded = true; result.own_cutoff = true;
-    result.before = before; result.after = result.current = after;
-    result.observed_status = Status{active, after};
-    return result;
+    node.handle_notify_block_tip_fn = [](auto) { return std::make_unique<NoopHandler>(); };
+    node.handle_notify_header_tip_fn = [](auto) { return std::make_unique<NoopHandler>(); };
+    node.handle_notify_num_connections_changed_fn = [](auto) { return std::make_unique<NoopHandler>(); };
+    node.handle_notify_network_active_changed_fn = [](auto) { return std::make_unique<NoopHandler>(); };
+    node.handle_notify_alert_changed_fn = [](auto) { return std::make_unique<NoopHandler>(); };
+    node.handle_message_box_fn = [](auto) { return std::make_unique<NoopHandler>(); };
+    node.handle_question_fn = [](auto) { return std::make_unique<NoopHandler>(); };
+    node.handle_banned_list_changed_fn = [](auto) { return std::make_unique<NoopHandler>(); };
+    node.get_warnings_fn = [] { return Untranslated(""); };
+    node.get_num_blocks_fn = [] { return 10; };
+    node.is_initial_block_download_fn = [] { return false; };
+    node.get_node_count_fn = [](ConnectionDirection) { return size_t{0}; };
 }
-struct Fixture {
+
+struct NetworkNode final : MockNode {
+    std::function<void(bool)> set_active;
+    void setNetworkActive(bool value) override { if (set_active) set_active(value); }
+};
+
+struct ManualFixture {
     ManualExecutor worker;
-    const std::shared_ptr<execution::WorkerQueue> retirement_queue =
-        std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority));
-    UiServices ui_services{{{}, retirement_queue, retirement_queue}};
+    std::shared_ptr<execution::WorkerQueue> priority{std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority))};
+    std::shared_ptr<execution::WorkerQueue> utility{std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool))};
+    UiServices ui_services{{{}, utility, utility}};
     std::deque<std::function<void()>> gui;
-    bool active{true}, throw_write{false}, throw_read{false}, throw_post{false}, advance_generation_on_write{true};
-    uint64_t generation{1};
-    int reads{0}, writes{0}, generation_reads{0};
-    std::unique_ptr<NetworkModel> model;
-    Fixture()
+    NetworkNode node;
+    interfaces::Node::NotifyNetworkActiveChangedFn network_changed;
+    bool active{true};
+    bool throw_write{false};
+    bool ignore_write{false};
+    std::vector<bool> writes;
+    std::unique_ptr<NodeModel> model;
+
+    explicit ManualFixture(bool backend_ready = true)
     {
-        NetworkModel::Callbacks ports;
-        ports.queues = {
-            std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Node)),
-            std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Priority)),
+        ConfigureDefaults(node);
+        node.get_network_active_fn = [this] { return active; };
+        node.handle_notify_network_active_changed_fn = [this](auto cb) {
+            network_changed = std::move(cb);
+            return std::make_unique<NoopHandler>();
         };
-        ports.post = [this](auto turn) {
-            if (std::exchange(throw_post, false)) throw std::runtime_error{"GUI transport rejected"};
-            gui.push_back(std::move(turn));
+        node.set_active = [this](bool value) {
+            writes.push_back(value);
+            if (std::exchange(throw_write, false)) throw std::runtime_error{"setNetworkActive failed"};
+            if (ignore_write) return;
+            if (active != value) {
+                active = value;
+                if (network_changed) network_changed(value);
+            }
         };
-        ports.observe = [this] {
-            ++reads;
-            if (std::exchange(throw_read, false)) throw std::runtime_error{"Status unavailable"};
-            return Status{active, generation};
-        };
-        ports.generation = [this] { ++generation_reads; return generation; };
-        ports.set_active = [this](bool value) {
-            ++writes; if(advance_generation_on_write)rpc(value);else active=value;
-            if (std::exchange(throw_write, false)) throw std::runtime_error{"Original effect outcome unavailable"};
-        };
-        model = std::make_unique<NetworkModel>(std::move(ports));
+        NodeModel::Services services;
+        services.post = [this](auto turn) { gui.push_back(std::move(turn)); };
+        services.status_executor = &worker.executor();
+        services.diagnostics = &ui_services;
+        model = std::make_unique<NodeModel>(node, backend_ready, std::move(services));
     }
-    ~Fixture() { model.reset(); settle(); }
-    void rpc(bool value) { if (active != value) { active = value; ++generation; } }
-    void publish() { while (!gui.empty()) { auto turn = std::move(gui.front()); gui.pop_front(); turn(); } }
-    bool step(execution::WorkerKind queue_kind)
+
+    ~ManualFixture()
     {
-        return worker.step(queue_kind == execution::WorkerKind::Node ? queue_kind : execution::WorkerKind::Priority);
+        if (model) model->beginShutdown();
+        model.reset();
+        settle();
     }
-    void settle()
+
+    void publish()
     {
-        for (int pass = 0; pass < 8; ++pass) {
-            worker.drain(); publish();
-            QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        while (!gui.empty()) {
+            auto turn = std::move(gui.front());
+            gui.pop_front();
+            turn();
         }
     }
-    void ready() { model->setAvailable(true); settle(); }
+
+    void settle()
+    {
+        for (int pass = 0; pass < 16; ++pass) {
+            worker.drain();
+            publish();
+        }
+    }
 };
 } // namespace
 
 class NetworkCommandTests : public QObject
 {
     Q_OBJECT
+
 private Q_SLOTS:
-    void observationsAndAvailabilityAuthorizeEffects()
+    void refusesToggleUntilStatusObserved()
     {
-        Command command;
-        QVERIFY(!command.request({1, false, 0, 0}));
-        QCOMPARE(command.snapshot().outcome, Outcome::Rejected);
-        QVERIFY(!command.snapshot().known);
-        command.setAvailable(true, 1);
-        QVERIFY(!command.snapshot().ready);
-        QVERIFY(command.observe({true, 7}));
-        QVERIFY(command.snapshot().ready);
-        const auto intent = command.request({2, false, 7, 1});
-        QVERIFY(intent);
-        QVERIFY(command.snapshot().active);
-        QVERIFY(command.snapshot().pending);
-        QVERIFY(!command.observe({false, 6}));
-        QVERIFY(command.snapshot().active);
-        QVERIFY(!command.finish(Applied(2, false, 7, 8)));
-        QVERIFY(!command.snapshot().active);
-        QCOMPARE(command.snapshot().outcome, Outcome::Succeeded);
+        ManualFixture f(/*backend_ready=*/false);
+        f.settle();
+        QVERIFY(!f.model->networkActionReady());
+        f.model->setPause(true);
+        QVERIFY(!f.model->networkActionPending());
+        QVERIFY(!f.model->networkActionError().isEmpty());
+        QVERIFY(f.writes.empty());
     }
 
-    void ownNotificationAllowsLatestSuccessor()
+    void toggleRunsOnNodeQueueAndUpdatesPauseState()
     {
-        Command command;
-        command.setAvailable(true, 1); command.observe({true, 10});
-        QVERIFY(command.request({1, false, 10, 1}));
-        QVERIFY(!command.request({2, true, 10, 1}));
-        command.observe({false, 11});
-        const auto successor = command.finish(Applied(1, false, 10, 11));
-        QVERIFY(successor);
-        QCOMPARE(successor->id, uint64_t{2});
-        QCOMPARE(successor->base, uint64_t{11});
-        QVERIFY(!command.snapshot().active);
-        QVERIFY(!command.finish(Applied(2, true, 11, 12)));
-        QCOMPARE(command.snapshot().outcome, Outcome::Succeeded);
-        QVERIFY(command.snapshot().active);
+        ManualFixture f;
+        f.settle();
+        QVERIFY(f.model->networkActionReady());
+        QVERIFY(!f.model->pause());
+
+        QSignalSpy pause_spy{f.model.get(), &NodeModel::pauseChanged};
+        QSignalSpy pending_spy{f.model.get(), &NodeModel::networkActionPendingChanged};
+        f.model->setPause(true);
+        QVERIFY(f.model->networkActionPending());
+        QVERIFY(f.writes.empty());
+
+        f.settle();
+        QCOMPARE(f.writes, std::vector<bool>{false});
+        QVERIFY(f.model->pause());
+        QVERIFY(!f.model->networkActionPending());
+        QVERIFY(f.model->networkActionError().isEmpty());
+        QCOMPARE(pause_spy.size(), 1);
+        QCOMPARE(pending_spy.size(), 2);
     }
 
-    void ownedWriteWithoutCallbackRetainsItsFreshReadAndLatestSuccessor()
+    void rapidTogglesCoalesceToLatestIntent()
     {
-        Fixture fixture;
-        fixture.advance_generation_on_write = false;
-        fixture.ready();
-        QVERIFY(fixture.model->requestActive(false));
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        QVERIFY(fixture.step(execution::WorkerKind::Node));
-        QCOMPARE(fixture.writes, 1);
-        QVERIFY(!fixture.active);
-        // The original physical read is held before Domain accounting. The
-        // latest explicit successor is still based on the current public clock.
-        QVERIFY(fixture.model->requestActive(true));
-        fixture.settle();
-        QCOMPARE(fixture.writes, 2);
-        QVERIFY(fixture.active);
-        QVERIFY(fixture.model->observedActive());
-        QVERIFY(!fixture.model->pending());
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Succeeded);
-        QCOMPARE(fixture.model->requestId(), quint64{2});
-        QVERIFY(fixture.model->effect().attempted);
-        QVERIFY(fixture.model->effect().succeeded);
-        QCOMPARE(fixture.model->effect().after, uint64_t{1});
+        ManualFixture f;
+        f.settle();
+        QVERIFY(f.model->networkActionReady());
+
+        f.model->setPause(true);
+        // While the first toggle is still queued (not yet started), rapid follow-ups
+        // cancel the superseded write so only the latest intent executes.
+        f.model->setPause(false);
+        f.model->setPause(true);
+        f.model->setPause(false);
+        QVERIFY(f.model->networkActionPending());
+
+        f.settle();
+        QCOMPARE(f.writes, std::vector<bool>{true});
+        QVERIFY(!f.model->pause());
+        QVERIFY(!f.model->networkActionPending());
+        QVERIFY(f.model->networkActionError().isEmpty());
+
+        // When a toggle is already executed on Node and waiting to publish, rapid
+        // follow-ups coalesce into a single subsequent write.
+        f.writes.clear();
+        f.model->setPause(true);
+        QVERIFY(f.worker.step(execution::WorkerKind::Node));
+        f.model->setPause(false);
+        f.model->setPause(true);
+        f.model->setPause(false);
+        f.settle();
+        QCOMPARE(f.writes, std::vector<bool>({false, true}));
+        QVERIFY(!f.model->pause());
+        QVERIFY(!f.model->networkActionPending());
+        QVERIFY(f.model->networkActionError().isEmpty());
     }
 
-    void passiveFacadeRetirementDrainsTheOriginalAdmittedAction_data()
+    void reportsFailureAndMismatchErrors()
     {
-        QTest::addColumn<bool>("domain_consumed");
-        QTest::newRow("original-GUI-submitted") << false;
-        QTest::newRow("original-Native-turn-queued") << true;
-    }
-    void passiveFacadeRetirementDrainsTheOriginalAdmittedAction()
-    {
-        QFETCH(bool, domain_consumed);
-        Fixture fixture;
-        fixture.ready();
-        QVERIFY(fixture.model->requestActive(false));
-        if(domain_consumed)QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        QCOMPARE(fixture.writes, 0);
-        fixture.model.reset();
-        QCOMPARE(fixture.writes, 0);
-        fixture.settle();
-        QCOMPARE(fixture.writes, 1);
-        QVERIFY(!fixture.active);
-        QVERIFY(fixture.worker.quiescent());
-        fixture.settle();
-        QCOMPARE(fixture.writes, 1);
-    }
+        ManualFixture f;
+        f.settle();
+        QVERIFY(f.model->networkActionReady());
 
-    void cachedNoOpCannotSkipTheCurrentNativeValue()
-    {
-        Fixture fixture;
-        fixture.ready();
-        QVERIFY(fixture.model->observedActive());
-        fixture.active = false; // The public value changed before its notice.
-        QVERIFY(fixture.model->requestActive(true));
-        QCOMPARE(fixture.writes, 0);
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        QCOMPARE(fixture.writes, 0);
-        QVERIFY(fixture.step(execution::WorkerKind::Node));
-        QCOMPARE(fixture.writes, 1);
-        fixture.settle();
-        QVERIFY(fixture.active);
-        QVERIFY(fixture.model->observedActive());
-        QVERIFY(!fixture.model->pending());
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Succeeded);
-        QVERIFY(fixture.model->effect().attempted);
+        f.throw_write = true;
+        f.model->setPause(true);
+        f.settle();
+        QVERIFY(!f.model->networkActionPending());
+        QVERIFY(!f.model->networkActionError().isEmpty());
+        QVERIFY(!f.model->pause());
+
+        f.ignore_write = true;
+        f.model->setPause(true);
+        f.settle();
+        QVERIFY(!f.model->networkActionPending());
+        QVERIFY(!f.model->networkActionError().isEmpty());
+        QVERIFY(!f.model->pause());
+
+        f.ignore_write = false;
+        f.model->setPause(true);
+        f.settle();
+        QVERIFY(f.model->pause());
+        QVERIFY(f.model->networkActionError().isEmpty());
     }
 
-    void capturedExternalObservationOwnsAnIntentBeforeItsGuiProjection()
+    void closeAndShutdownRefuseFurtherTogglesAndDrain()
     {
-        Fixture fixture;fixture.ready();
-        fixture.rpc(false);
-        fixture.model->observe(false,fixture.generation);
-        // Hold both Domain intake and its GUI frame. This explicit successor
-        // is based on the captured external notice, not the old displayed one.
-        QVERIFY(fixture.model->requestActive(true));
-        QCOMPARE(fixture.writes,0);
-        fixture.settle();
-        QCOMPARE(fixture.writes,1);QVERIFY(fixture.active);
-        QVERIFY(fixture.model->observedActive());QVERIFY(!fixture.model->pending());
-        QCOMPARE(fixture.model->outcome(),NetworkModel::Succeeded);
-        QCOMPARE(fixture.model->effect().before,uint64_t{2});
-        QCOMPARE(fixture.model->effect().after,uint64_t{3});
+        ManualFixture f;
+        f.settle();
+        QVERIFY(f.model->networkActionReady());
+
+        f.model->close();
+        QVERIFY(!f.model->networkActionReady());
+        f.model->setPause(true);
+        QVERIFY(!f.model->networkActionPending());
+        QVERIFY(f.writes.empty());
+
+        f.model->beginShutdown();
+        f.settle();
+        QVERIFY(f.model->isDrained());
     }
 
-    void externalObservationSupersedesOlderQueuedIntent()
+    void realWorkerThreadExecutesOffGuiThread()
     {
-        Command command;
-        command.setAvailable(true, 1); command.observe({true, 10});
-        QVERIFY(command.request({1, false, 10, 1}));
-        command.request({2, true, 10, 1});
-        command.observe({false, 13});
-        QVERIFY(!command.finish(Applied(1, false, 10, 11)));
-        QCOMPARE(command.snapshot().request_id, uint64_t{2});
-        QCOMPARE(command.snapshot().outcome, Outcome::Superseded);
-        QCOMPARE(command.snapshot().generation, uint64_t{13});
-        QVERIFY(!command.snapshot().pending);
-        QVERIFY(command.snapshot().effect.attempted);
-        QVERIFY(command.snapshot().effect.succeeded);
-    }
-
-    void freshIntentAfterExternalObservationRemainsExplicit()
-    {
-        Command command;
-        command.setAvailable(true, 1); command.observe({true, 10});
-        QVERIFY(command.request({1, false, 10, 1}));
-        command.observe({false, 13});
-        command.request({2, true, 13, 1});
-        const auto next = command.finish(Applied(1, false, 10, 11));
-        QVERIFY(next);
-        QCOMPARE(next->id, uint64_t{2});
-        QCOMPARE(next->base, uint64_t{13});
-    }
-
-    void unknownOutcomeDoesNotReplayQueuedDesire()
-    {
-        Command command;
-        command.setAvailable(true, 1); command.observe({true, 10});
-        QVERIFY(command.request({1, false, 10, 1}));
-        command.request({2, true, 10, 1});
-        Effect unknown; unknown.id = 1; unknown.attempted = true; unknown.status = EffectStatus::Uncertain;
-        QVERIFY(!command.finish(unknown));
-        QCOMPARE(command.snapshot().outcome, Outcome::Uncertain);
-        QVERIFY(!command.snapshot().pending);
-        command.observe({false, 11});
-        QCOMPARE(command.snapshot().outcome, Outcome::Uncertain);
-        QVERIFY(command.request({3, true, 11, 1}));
-    }
-
-    void olderReceiptDoesNotRewriteNewerRejection()
-    {
-        Command command;
-        command.setAvailable(true, 1); command.observe({true, 10});
-        QVERIFY(command.request({1, false, 10, 1}));
-        command.setAvailable(false, 2);
-        command.request({2, true, 10, 2});
-        Effect unknown; unknown.id = 1; unknown.attempted = true; unknown.status = EffectStatus::Uncertain;
-        command.finish(unknown);
-        QCOMPARE(command.snapshot().request_id, uint64_t{2});
-        QCOMPARE(command.snapshot().outcome, Outcome::Rejected);
-        QCOMPARE(command.snapshot().error, Error::Unavailable);
-        QCOMPARE(command.snapshot().effect.status, EffectStatus::Uncertain);
-    }
-
-    void closeRetainsFactualOriginalEffect()
-    {
-        Command command;
-        command.setAvailable(true, 1); command.observe({true, 10});
-        QVERIFY(command.request({1, false, 10, 1}));
-        command.close();
-        QVERIFY(command.snapshot().pending);
-        command.finish(Applied(1, false, 10, 11));
-        QCOMPARE(command.snapshot().outcome, Outcome::Closed);
-        QVERIFY(!command.snapshot().pending);
-        QVERIFY(!command.snapshot().active);
-        QVERIFY(command.snapshot().effect.attempted);
-        QVERIFY(command.snapshot().effect.succeeded);
-    }
-
-    void modelStartsUnknownAndGettersNeverReadNative()
-    {
-        Fixture fixture;
-        QVERIFY(!fixture.model->known()); QVERIFY(!fixture.model->ready());
-        QVERIFY(!fixture.model->requestActive(false));
-        for (int n = 0; n < 100; ++n) {
-            (void)fixture.model->observedActive(); (void)fixture.model->known();
-            (void)fixture.model->ready(); (void)fixture.model->pending();
-            (void)fixture.model->error(); (void)fixture.model->outcome();
-        }
-        QCOMPARE(fixture.reads, 0); QCOMPARE(fixture.writes, 0); QCOMPARE(fixture.generation_reads, 0);
-        fixture.ready();
-        QVERIFY(fixture.model->known()); QVERIFY(fixture.model->ready()); QVERIFY(fixture.model->observedActive());
-        QCOMPARE(fixture.reads, 1);
-    }
-
-    void guiIngressPendingWaitsForItsOwnAcknowledgment()
-    {
-        Fixture fixture; fixture.ready();
-        QVERIFY(fixture.model->requestActive(false));
-        QVERIFY(fixture.model->pending());
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        QVERIFY(fixture.model->requestActive(true));
-        QCOMPARE(fixture.model->requestId(), quint64{2});
-        fixture.publish(); // Only request1 has reached Domain.
-        QVERIFY(fixture.model->pending());
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Pending);
-        fixture.settle();
-        QVERIFY(!fixture.model->pending());
-        QCOMPARE(fixture.model->requestId(), quint64{2});
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Succeeded);
-    }
-
-    void failedInitialObservationStaysUnknownAndCanBeRefreshed()
-    {
-        Fixture fixture; fixture.throw_read = true; fixture.ready();
-        QVERIFY(!fixture.model->known()); QVERIFY(!fixture.model->ready());
-        QVERIFY(!fixture.model->pending()); QVERIFY(!fixture.model->error().isEmpty());
-        QCOMPARE(fixture.writes, 0);
-        fixture.ready();
-        QVERIFY(fixture.model->known()); QVERIFY(fixture.model->ready());
-        QVERIFY(fixture.model->error().isEmpty());
-        QCOMPARE(fixture.reads, 2);
-    }
-
-    void rejectedCoalescedReadIsPublishedWithoutAdmissionRescue()
-    {
-        Fixture fixture;
-        fixture.model->setAvailable(true);
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        const auto held = fixture.worker.take(execution::WorkerKind::Node); QVERIFY(held);
-        fixture.model->setAvailable(true);
-        while (fixture.step(execution::WorkerKind::Priority)) {}
-        fixture.worker.reject_core = true;
-        held(); fixture.settle();
-        QVERIFY(!fixture.model->known()); QVERIFY(!fixture.model->ready());
-        QVERIFY(!fixture.model->pending()); QVERIFY(!fixture.model->error().isEmpty());
-        QCOMPARE(fixture.writes, 0); QCOMPARE(fixture.reads, 0);
-        QCOMPARE(fixture.worker.coreSubmissions(), size_t{2});
-        fixture.ready();
-        QVERIFY(fixture.model->known()); QVERIFY(fixture.model->ready()); QVERIFY(fixture.model->error().isEmpty());
-        QCOMPARE(fixture.reads, 1); QCOMPARE(fixture.worker.coreSubmissions(), size_t{3});
-    }
-
-    void guiBurstCoalescesWithoutEffectOrGetterLoop()
-    {
-        Fixture fixture; fixture.ready();
-        QVERIFY(fixture.model->requestActive(false));
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        const auto held = fixture.worker.take(execution::WorkerKind::Node);
-        QVERIFY(held);
-        for (int n = 0; n < 100; ++n) QVERIFY(fixture.model->requestActive(n % 2 != 0));
-        QCOMPARE(fixture.writes, 0); QCOMPARE(fixture.reads, 1);
-        held();
-        fixture.settle();
-        QCOMPARE(fixture.writes, 2); QCOMPARE(fixture.reads, 3);
-        QVERIFY(fixture.active); QVERIFY(fixture.model->observedActive());
-        QVERIFY(!fixture.model->pending());
-        QCOMPARE(fixture.model->requestId(), quint64{101});
-    }
-
-    void nativeGenerationFenceSkipsSupersededWrite()
-    {
-        Fixture fixture; fixture.ready();
-        QVERIFY(fixture.model->requestActive(false));
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        fixture.rpc(false); fixture.rpc(true);
-        fixture.model->observe(fixture.active, fixture.generation);
-        fixture.settle();
-        QCOMPARE(fixture.writes, 0);
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Superseded);
-        QVERIFY(!fixture.model->effect().attempted);
-        QVERIFY(fixture.model->observedActive()); QVERIFY(!fixture.model->pending());
-    }
-
-    void queuedSuccessorYieldsToLaterRpcObservation()
-    {
-        Fixture fixture; fixture.ready();
-        QVERIFY(fixture.model->requestActive(false));
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        QVERIFY(fixture.step(execution::WorkerKind::Node)); // Captured first result; Domain receipt remains held.
-        QCOMPARE(fixture.writes, 1);
-        QVERIFY(fixture.model->requestActive(true));
-        fixture.rpc(true); fixture.rpc(false); // Both transitions notify on real Core.
-        fixture.model->observe(fixture.active, fixture.generation);
-        fixture.settle();
-        QCOMPARE(fixture.writes, 1);
-        QVERIFY(!fixture.active); QVERIFY(!fixture.model->observedActive());
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Superseded);
-        QVERIFY(!fixture.model->pending());
-    }
-
-    void sameObservedValueStillNeedsCurrentNativeFence()
-    {
-        Fixture fixture; fixture.ready();
-        QVERIFY(fixture.model->requestActive(true));
-        QVERIFY(fixture.model->pending());
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        fixture.rpc(false);
-        fixture.model->observe(fixture.active, fixture.generation);
-        fixture.settle();
-        QCOMPARE(fixture.writes, 0);
-        QVERIFY(!fixture.model->observedActive());
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Superseded);
-        QVERIFY(!fixture.model->effect().attempted);
-    }
-
-    void ownPublicNotificationDoesNotCancelQueuedSuccessor()
-    {
-        Fixture fixture; fixture.ready();
-        QVERIFY(fixture.model->requestActive(false));
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        QVERIFY(fixture.step(execution::WorkerKind::Node));
-        fixture.model->observe(fixture.active, fixture.generation);
-        QVERIFY(fixture.model->requestActive(true));
-        fixture.settle();
-        QCOMPARE(fixture.writes, 2); QVERIFY(fixture.active);
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Succeeded);
-    }
-
-    void currentObservationFencesOlderSuccessfulReceipt()
-    {
-        Fixture fixture; fixture.ready();
-        QVERIFY(fixture.model->requestActive(false));
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        QVERIFY(fixture.step(execution::WorkerKind::Node));
-        fixture.rpc(true);
-        fixture.model->observe(fixture.active, fixture.generation);
-        fixture.settle();
-        QVERIFY(fixture.model->observedActive());
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Superseded);
-        QVERIFY(fixture.model->effect().attempted); QVERIFY(fixture.model->effect().succeeded);
-    }
-
-    void laterIdleObservationSupersedesWithoutReassertingDesire()
-    {
-        Fixture fixture; fixture.ready();
-        QVERIFY(fixture.model->requestActive(false)); fixture.settle();
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Succeeded);
-        fixture.rpc(true); fixture.model->observe(fixture.active, fixture.generation);
-        fixture.settle();
-        QCOMPARE(fixture.writes, 1);
-        QVERIFY(fixture.model->observedActive());
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Superseded);
-        QVERIFY(fixture.model->effect().succeeded);
-    }
-
-    void unknownNativeEffectOnlySchedulesObservation()
-    {
-        Fixture fixture; fixture.ready(); fixture.throw_write = true;
-        QVERIFY(fixture.model->requestActive(false));
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        QVERIFY(fixture.model->requestActive(true));
-        fixture.settle();
-        QCOMPARE(fixture.writes, 1); QVERIFY(!fixture.active);
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Uncertain);
-        QVERIFY(!fixture.model->pending()); QVERIFY(!fixture.model->error().isEmpty());
-        QVERIFY(fixture.model->known()); QVERIFY(!fixture.model->observedActive());
-        QVERIFY(fixture.model->requestActive(true));
-        fixture.settle();
-        QCOMPARE(fixture.writes, 2); QVERIFY(fixture.active);
-    }
-
-    void rejectedRecoveryReadDoesNotRewriteUncertainMutation()
-    {
-        Fixture fixture; fixture.ready(); fixture.throw_write = true;
-        QVERIFY(fixture.model->requestActive(false));
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        QVERIFY(fixture.step(execution::WorkerKind::Node));
-        fixture.worker.reject_core = true;
-        fixture.settle();
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Uncertain); QVERIFY(!fixture.model->pending());
-        QVERIFY(fixture.model->effect().attempted); QCOMPARE(fixture.model->effect().status, EffectStatus::Uncertain);
-        QCOMPARE(fixture.writes, 1); QCOMPARE(fixture.reads, 1);
-        QCOMPARE(fixture.worker.coreSubmissions(), size_t{3});
-        fixture.model->observe(fixture.active, fixture.generation); fixture.settle();
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Uncertain);
-        QCOMPARE(fixture.writes, 1);
-        QVERIFY(fixture.model->requestActive(true)); fixture.settle();
-        QCOMPARE(fixture.writes, 2); QVERIFY(fixture.active);
-    }
-
-    void ordinaryRootClosureRejectsFreshIntent()
-    {
-        Fixture fixture; fixture.ready();
-        fixture.worker.reject_utility = true;
-        QVERIFY(!fixture.model->requestActive(false));
-        QVERIFY(!fixture.model->pending());
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Rejected);
-        QCOMPARE(fixture.writes, 0);
-        fixture.rpc(false); fixture.model->observe(fixture.active, fixture.generation);
-        fixture.settle();
-        QVERIFY(!fixture.model->observedActive());
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Rejected);
-    }
-
-    void nativeAdmissionRejectionIsKnownAndRetryIsExplicit()
-    {
-        Fixture fixture; fixture.ready();
-        fixture.worker.reject_core = true;
-        QVERIFY(fixture.model->requestActive(false));
-        fixture.settle();
-        QCOMPARE(fixture.writes, 0);
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Rejected);
-        QVERIFY(!fixture.model->effect().attempted);
-        QVERIFY(!fixture.model->pending());
-        QVERIFY(fixture.model->requestActive(false)); fixture.settle();
-        QCOMPARE(fixture.writes, 1);
-    }
-
-
-    void availabilityRevisionFencesAlreadyQueuedEffect()
-    {
-        Fixture fixture; fixture.ready();
-        QVERIFY(fixture.model->requestActive(false));
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        fixture.model->setAvailable(false); fixture.model->setAvailable(true);
-        QVERIFY(!fixture.model->ready());
-        fixture.settle();
-        QCOMPARE(fixture.writes, 0);
-        QVERIFY(!fixture.model->effect().attempted);
-        QVERIFY(fixture.model->ready()); QVERIFY(!fixture.model->pending());
-    }
-
-    void rejectedGuiTransportStillAcknowledgesOriginalOutcome()
-    {
-        Fixture fixture; fixture.ready();
-        fixture.throw_post = true;
-        QVERIFY(fixture.model->requestActive(false));
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        fixture.worker.reject_utility = true; // Preserve the accepted receipt if Utility refuses delivery.
-        QVERIFY(fixture.step(execution::WorkerKind::Node));
-        QVERIFY(!fixture.worker.reject_utility);
-        fixture.settle();
-        QCOMPARE(fixture.writes, 1);
-        QVERIFY(!fixture.model->pending());
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Succeeded);
-    }
-
-    void closeRetiresSnapshotsAndPortsBeforeDrained()
-    {
-        Fixture fixture; fixture.ready();
-        QSignalSpy drained{fixture.model.get(), &NetworkModel::shutdownFinished};
-        QVERIFY(fixture.model->requestActive(false));
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        QVERIFY(fixture.step(execution::WorkerKind::Node));
-        fixture.model->close();
-        QVERIFY(!fixture.model->drained());
-        fixture.settle();
-        QCOMPARE(drained.size(), 1);
-        QVERIFY(fixture.model->drained()); QVERIFY(!fixture.model->pending());
-        QVERIFY(fixture.model->effect().attempted);
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Closed);
-        fixture.model->close(); fixture.settle();
-        QCOMPARE(drained.size(), 1);
-        QVERIFY(fixture.worker.quiescent());
-    }
-
-    void closeBeforeNativeEffectRecordsNoAttempt()
-    {
-        Fixture fixture; fixture.ready();
-        QVERIFY(fixture.model->requestActive(false));
-        QVERIFY(fixture.step(execution::WorkerKind::Priority));
-        fixture.model->close(); fixture.settle();
-        QCOMPARE(fixture.writes, 0);
-        QVERIFY(!fixture.model->effect().attempted);
-        QVERIFY(fixture.model->drained());
-        QVERIFY(!fixture.model->pending());
-        QCOMPARE(fixture.model->outcome(), NetworkModel::Closed);
-    }
-
-    void realNativeEffectAndPortRetirementOutliveFacade()
-    {
-        struct Trace {
-            std::atomic_bool active{true}, off_gui{true}, destructor_off_gui{true};
-            std::atomic<uint64_t> generation{1};
-            std::atomic_int writes{0}, destroyed{0};
-        };
-        struct Captured {
-            std::shared_ptr<Trace> trace;
-            ~Captured() {
-                trace->destructor_off_gui = QThread::currentThread() != QCoreApplication::instance()->thread();
-                ++trace->destroyed;
-            }
-        };
-        const auto trace = std::make_shared<Trace>();
-        auto captured = std::make_shared<Captured>(); captured->trace = trace;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto retirement_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority));
-        UiServices ui_services{{{}, retirement_queue, retirement_queue}};
-        QSemaphore entered, release;
-        NetworkModel::Callbacks ports;
-        ports.queues = {
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node)),
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority)),
+        auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
+        UiServices ui_services{{{}, utility, utility}};
+        NetworkNode node;
+        std::atomic<bool> active{true};
+        std::atomic<QThread*> write_thread{nullptr};
+        ConfigureDefaults(node);
+        node.get_network_active_fn = [&] { return active.load(); };
+        node.set_active = [&](bool value) {
+            write_thread.store(QThread::currentThread());
+            active.store(value);
         };
-        const auto native = [trace] { if (QThread::currentThread() == QCoreApplication::instance()->thread()) trace->off_gui = false; };
-        ports.observe = [captured, native] { native(); return Status{captured->trace->active.load(), captured->trace->generation.load()}; };
-        ports.generation = [captured, native] { native(); return captured->trace->generation.load(); };
-        ports.set_active = [captured, native, &entered, &release](bool active) {
-            native(); entered.release(); release.acquire();
-            captured->trace->active = active; ++captured->trace->generation; ++captured->trace->writes;
-        };
-        auto model = std::make_unique<NetworkModel>(std::move(ports)); captured.reset();
-        bool gui_publication{true};
-        QObject observer;
-        connect(model.get(), &NetworkModel::changed, &observer, [&] {
-            gui_publication = gui_publication && QThread::currentThread() == QCoreApplication::instance()->thread();
+        NodeModel::Services services;
+        services.status_executor = &executor;
+        services.diagnostics = &ui_services;
+        NodeModel model{node, true, std::move(services)};
+        const auto cleanup = qScopeGuard([&] {
+            model.beginShutdown();
+            QTRY_VERIFY(model.isDrained());
+            ui_services.close();
+            utility->close();
+            executor.stopAndJoin();
         });
-        const auto finish = qScopeGuard([&] { release.release(); model.reset(); executor.stopAndJoin(); });
-        QEventLoop readiness;
-        QTimer timeout; timeout.setSingleShot(true);
-        connect(&timeout, &QTimer::timeout, &readiness, &QEventLoop::quit);
-        const auto readiness_connection = connect(model.get(), &NetworkModel::changed, &readiness, [&] { if (model->ready()) readiness.quit(); });
-        model->setAvailable(true); timeout.start(5000);
-        if (!model->ready()) readiness.exec();
-        QVERIFY(model->ready());
-        disconnect(readiness_connection);
-        timeout.stop();
-        QVERIFY(model->requestActive(false));
-        QVERIFY(entered.tryAcquire(1, 5000));
-        model.reset();
-        QCOMPARE(trace->destroyed.load(), 0);
-        release.release();
-        QTRY_COMPARE_WITH_TIMEOUT(trace->destroyed.load(), 1, 5000);
-        QCOMPARE(trace->writes.load(), 1); QVERIFY(!trace->active.load());
-        QCOMPARE(trace->destroyed.load(), 1);
-        QVERIFY(trace->off_gui.load()); QVERIFY(trace->destructor_off_gui.load()); QVERIFY(gui_publication);
+        QTRY_VERIFY(model.networkActionReady());
+        model.setPause(true);
+        QTRY_VERIFY(model.pause());
+        QTRY_VERIFY(!model.networkActionPending());
+        QVERIFY(write_thread.load() != nullptr);
+        QVERIFY(write_thread.load() != QThread::currentThread());
     }
 };
 

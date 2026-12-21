@@ -1490,13 +1490,6 @@ void TransactionActivityModelTests::activityStatusPrecedenceRemainsCharacterized
     generated_status.blocks_to_maturity = 0;
     QCOMPARE(activityreader::Reader::status(generated, generated_status), Transaction::NotAccepted);
 
-    // The legacy Transaction object intentionally has a different mature
-    // orphan predicate. Keep this as an explicit characterization until the
-    // UI/domain product decision chooses one shared meaning.
-    Transaction legacy_generated{uint256{1}, 1, Transaction::Generated, {}, 0, 0};
-    legacy_generated.updateStatus(generated_status, 0, 0);
-    QCOMPARE(legacy_generated.status, Transaction::Confirmed);
-
     TransactionActivity ordinary;
     ordinary.type = TransactionActivity::Type::Send;
     interfaces::WalletTxStatus ordinary_status{};

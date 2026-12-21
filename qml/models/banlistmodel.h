@@ -70,7 +70,6 @@ private:
     void setError(const QString& error);
 
     interfaces::Node& m_node;
-    std::shared_ptr<QObject> m_bridge;
     std::unique_ptr<execution::AsyncTask> m_read_task;
     std::unique_ptr<execution::AsyncTask> m_unban_task;
     std::vector<std::shared_ptr<const BanRow>> m_rows;

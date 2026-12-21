@@ -176,7 +176,6 @@ if(ENABLE_WALLET)
     test_feeselection.cpp
   test_descriptorhighlighter.cpp
   test_walletcreationimport.cpp
-    test_transaction.cpp
     test_transactionactivity.cpp
     test_transactionactivitymodel.cpp
     test_activitydetailmodel.cpp

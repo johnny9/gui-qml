@@ -10,7 +10,6 @@
 #include <clientversion.h>
 #include <qml/asynctask.h>
 #include <qml/models/syncprogresstracker.h>
-#include <qml/models/networkmodel.h>
 #include <qml/models/runtimepromptmodel.h>
 #include <qml/nodelifecycle.h>
 #include <qml/models/peercommandmodel.h>
@@ -118,12 +117,12 @@ public:
     bool isDrained() const { return m_drained; }
     bool notificationsReady() const { return m_subscriptions_ready; }
     QString statusError() const;
-    NetworkModel* networkModel() const { return m_network_model; }
     nodelifecycle::Phase lifecyclePhase() const { return m_lifecycle_phase; }
     void setLifecyclePhase(nodelifecycle::Phase phase);
     bool networkBackendAvailable() const { return m_backend_queries_ready && m_subscriptions_ready && !m_closed && !m_shutdown_requested && !m_workers_stopping; }
     // Command readiness additionally requires an actual current status check.
-    bool networkActionReady() const { return networkBackendAvailable() && m_network_model && m_network_model->ready(); }
+    bool networkActionReady() const { return networkBackendAvailable() && m_network_known; }
+    bool networkKnown() const { return m_network_known; }
     PeerCommandModel* peerCommands() const { return m_peer_actions; }
     bool networkActionPending() const { return m_network_action_pending; }
     QString networkActionError() const { return m_network_action_error; }
@@ -251,17 +250,16 @@ private:
     bool m_initialization_dispatched{false};
     std::unique_ptr<execution::AsyncTask> m_status_task;
     std::unique_ptr<execution::AsyncTask> m_shutdown_task;
+    std::unique_ptr<execution::AsyncTask> m_network_task;
     QString m_status_error, m_mempool_error, m_shutdown_error;
     bool m_closed{false};
     PeerCommandModel* m_peer_actions{nullptr};
     QString m_information_local_addresses;
     QString m_information_data_dir, m_information_blocks_dir, m_information_network;
     uint64_t m_chain_read_generation{0};
-    NetworkModel* m_network_model{nullptr};
-    bool m_network_available{false};
     nodelifecycle::Phase m_lifecycle_phase{nodelifecycle::Phase::Constructed};
     void updateNetworkAvailability();
-    void publishNetworkAction();
+    void updateNetworkActionPending();
     bool m_network_known{false}, m_network_ready_snapshot{false};
     uint64_t m_pause_generation{0};
     bool m_network_action_pending{false};

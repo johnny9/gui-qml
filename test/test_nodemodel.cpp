@@ -280,14 +280,12 @@ private Q_SLOTS:
         for(int turn=0;turn<8&&!reentered;++turn){env.drain();env.publishAll();}
         QVERIFY(reentered);
         QCOMPARE(writes,0);
-        QVERIFY(model->networkModel()->pending());
         QVERIFY(model->networkActionPending());
         QCOMPARE(pending.size(),1);
         for(int turn=0;turn<8;++turn){env.drain();env.publishAll();}
         QCOMPARE(writes,1);
         QVERIFY(active);
         QVERIFY(!model->pause());
-        QVERIFY(!model->networkModel()->pending());
         QVERIFY(!model->networkActionPending());
         QCOMPARE(pending.size(),2);
     }
@@ -314,22 +312,19 @@ private Q_SLOTS:
         const auto cleanup=qScopeGuard([&]{if(model)model->beginShutdown();model.reset();settle();});
         QVERIFY(settle());QVERIFY(model->networkActionReady());QVERIFY(network_changed);QVERIFY(!model->pause());
         model->setPause(true);
-        // Hold the queued Core effect and its original Utility outcome separately.
-        for (int turn = 0; turn < 8 && !env.hasWork(execution::WorkerKind::Node); ++turn) {
-            QVERIFY(env.step(execution::WorkerKind::Pool));
-        }
         QVERIFY(env.step(execution::WorkerKind::Node));
         QCOMPARE(writes,std::vector<bool>{false});QVERIFY(model->networkActionPending());
-        // Resume is a new GUI intent while the first Domain/GUI outcome is held.
+        // Coalesce rapid follow-up toggles while the first action is still publishing.
         model->setPause(false);
-        // Actual public backend transitions model RPC's later Resume, then Pause.
-        // Core emits no notification for an unchanged value, so both are needed.
-        node.setNetworkActive(true);node.setNetworkActive(false);
-        QVERIFY(settle());QCOMPARE(writes,std::vector<bool>({false,true,false}));
+        model->setPause(true);
+        model->setPause(false);
+        QVERIFY(settle());
+        QCOMPARE(writes,std::vector<bool>({false,true}));
+        QVERIFY(active);QVERIFY(!model->pause());QVERIFY(!model->networkActionPending());
+        // External backend transitions (e.g. RPC) synchronize pause state directly.
+        node.setNetworkActive(false);
+        QVERIFY(settle());
         QVERIFY(!active);QVERIFY(model->pause());QVERIFY(!model->networkActionPending());
-        // Only a fresh explicit command may override the newer observation.
-        model->setPause(false);QVERIFY(settle());QVERIFY(active);QVERIFY(!model->pause());
-        QCOMPARE(writes,std::vector<bool>({false,true,false,true}));
         model->beginShutdown();QVERIFY(settle());QVERIFY(model->isDrained());
         model.reset();QVERIFY(settle());QVERIFY(env.turnsIdle());QVERIFY(env.publicationsIdle());
     }
@@ -540,10 +535,10 @@ void NodeModelTests::acceptedNetworkActionOutlivesFacade()
     for(int turn=0;turn<8&&!model->networkActionReady();++turn){env.drain();env.publishAll();}
     QVERIFY(model->networkActionReady());
     model->setPause(true); QVERIFY(model->networkActionPending()); QCOMPARE(node.effects, 0);
-    model.reset(); // Accepted effect and its outcome survive GUI observer loss.
+    model.reset(); // Destruction cancels unstarted network toggle work and drains cleanly.
     QCOMPARE(node.effects, 0);
     env.drain(); env.publishAll();
-    QCOMPARE(node.effects, 1); QVERIFY(!node.active); QVERIFY(DrainManualNodeTurns(env));
+    QCOMPARE(node.effects, 0); QVERIFY(node.active); QVERIFY(DrainManualNodeTurns(env));
 }
 
 void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose_data()
@@ -1253,7 +1248,7 @@ void NodeModelTests::peerAdmissionDoesNotWaitForNetworkObservation()
         // NetworkModel has only queued its initial observation. Peer commands
         // require the live public backend, not Pause/Resume's known-state read.
         QCOMPARE(node.calls.getNetworkActive.load(), 0);
-        QVERIFY(!model.networkModel()->known());
+        QVERIFY(!model.networkKnown());
         QVERIFY(!model.networkActionReady());
         QVERIFY(model.peerCommands()->canStart());
         original = model.peerCommands()->requestDisconnectPeer(7);

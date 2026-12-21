@@ -28,14 +28,8 @@ BanListModel::BanListModel(interfaces::Node& node, QObject* parent, bool backend
                            std::shared_ptr<execution::WorkerQueue> node_queue)
     : QAbstractListModel(parent),
       m_node(node),
-      m_bridge(guithread::MakeGuiObject()),
       m_backend_ready(backend_ready)
 {
-    if (!post) {
-        post = [bridge = m_bridge](std::function<void()> fn) {
-            QMetaObject::invokeMethod(bridge.get(), std::move(fn), Qt::QueuedConnection);
-        };
-    }
     auto reliable_post = guithread::ReliablePost(std::move(post));
     if (node_queue) {
         m_read_task = std::make_unique<execution::AsyncTask>(

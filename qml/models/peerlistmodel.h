@@ -111,7 +111,6 @@ private:
 
     interfaces::Node& m_node;
     std::function<NodeClock::time_point()> m_clock;
-    std::shared_ptr<QObject> m_bridge;
     std::unique_ptr<execution::AsyncTask> m_read_task;
     std::vector<std::shared_ptr<const PeerRow>> m_rows;
     std::map<qint64, std::set<PeerDetailsObserver*>> m_details;

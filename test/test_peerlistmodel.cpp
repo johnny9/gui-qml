@@ -600,7 +600,6 @@ void PeerListModelTests::sortProxySortsByRoles()
 
     const auto assert_sort = [&](const QString& role_name, auto less_than) {
         proxy.setSortBy(role_name);
-        QTRY_VERIFY(!proxy.updatePending());
         QCOMPARE(proxy.rowCount(), 3);
 
         QVector<qint64> actual_ids;
@@ -653,40 +652,28 @@ void PeerListModelTests::sortProxySortsByRoles()
     });
 
     proxy.setSortBy("nodeId");
-    QTRY_VERIFY(!proxy.updatePending());
     proxy.setSortAscending(false);
-    QTRY_VERIFY(!proxy.updatePending());
     QCOMPARE(proxy.data(proxy.index(0, 0), PeerListModel::NetNodeId).toLongLong(), 30LL);
 
     proxy.setSearchText("10.0.0.10");
-    QTRY_VERIFY(!proxy.updatePending());
     QCOMPARE(proxy.rowCount(), 1);
     QCOMPARE(proxy.data(proxy.index(0, 0), PeerListModel::NetNodeId).toLongLong(), 20LL);
     proxy.setSearchText({});
-    QTRY_VERIFY(!proxy.updatePending());
 
     proxy.setDirectionFilters({QStringLiteral("outbound")});
-    QTRY_VERIFY(!proxy.updatePending());
     QCOMPARE(proxy.rowCount(), 2);
     proxy.setNetworkFilters({QStringLiteral("onion")});
-    QTRY_VERIFY(!proxy.updatePending());
     QCOMPARE(proxy.rowCount(), 1);
     QCOMPARE(proxy.data(proxy.index(0, 0), PeerListModel::NetNodeId).toLongLong(), 30LL);
     proxy.setDirectionFilters({});
-    QTRY_VERIFY(!proxy.updatePending());
     proxy.setNetworkFilters({});
-    QTRY_VERIFY(!proxy.updatePending());
 
     proxy.setDirectionFilters({QStringLiteral("inbound"), QStringLiteral("outbound")});
-    QTRY_VERIFY(!proxy.updatePending());
     QCOMPARE(proxy.rowCount(), 3);
     proxy.setConnectionTypeFilters({QStringLiteral("manual"), QStringLiteral("block-relay")});
-    QTRY_VERIFY(!proxy.updatePending());
     QCOMPARE(proxy.rowCount(), 2);
     proxy.setDirectionFilters({});
-    QTRY_VERIFY(!proxy.updatePending());
     proxy.setConnectionTypeFilters({});
-    QTRY_VERIFY(!proxy.updatePending());
 
     const int node_20_row = proxy.indexOfNodeId(20);
     QVERIFY(node_20_row >= 0);
@@ -789,7 +776,7 @@ void PeerListModelTests::unchangedRefreshSkipsRedundantNoticesAndDisjointFilterD
         for (int turn = 0; turn < 64; ++turn) {
             transport.drain();
             while (!gui.empty()) { auto fn = std::move(gui.front()); gui.pop_front(); fn(); }
-            if (transport.quiescent() && !model.updatePending() && !proxy.updatePending()) return true;
+            if (transport.quiescent() && !model.updatePending()) return true;
         }
         return false;
     };

@@ -213,6 +213,10 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     m_status_task = std::make_unique<execution::AsyncTask>(m_watchers->core, std::function<void()>{}, reliable_post);
     m_mempool_task = std::make_unique<execution::AsyncTask>(m_watchers->core, std::function<void()>{}, reliable_post);
     m_shutdown_task = std::make_unique<execution::AsyncTask>(m_watchers->priority, std::function<void()>{}, reliable_post);
+    m_network_task = std::make_unique<execution::AsyncTask>(
+        m_watchers->core,
+        [this] { updateNetworkActionPending(); },
+        reliable_post);
     m_notifications->post = post;
     m_peer_actions = new PeerCommandModel(node, post, [this] {
         return networkBackendAvailable();
@@ -242,22 +246,6 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
             });
         });
     m_notifications->prompts=m_prompt_service;
-    NetworkModel::Callbacks network_callbacks;
-    network_callbacks.post = post;
-    network_callbacks.queues = {
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node)),
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool)),
-    };
-    network_callbacks.observe=[node=&m_node,state=m_notifications]{
-        uint64_t generation;
-        { std::lock_guard lock{state->mutex}; generation=state->network_generation; }
-        return networkcommand::Status{node->getNetworkActive(),generation};
-    };
-    network_callbacks.set_active=[node=&m_node](bool active){node->setNetworkActive(active);};
-    network_callbacks.generation=[state=m_notifications]{std::lock_guard lock{state->mutex};return state->network_generation;};
-    m_network_model=new NetworkModel(std::move(network_callbacks),this);
-    connect(m_network_model,&NetworkModel::changed,this,&NodeModel::publishNetworkAction);
-    connect(m_network_model,&NetworkModel::shutdownFinished,this,&NodeModel::finishDrain);
     connect(this,&NodeModel::networkBackendAvailabilityChanged,this,&NodeModel::updateNetworkAvailability);
     initializeMempoolInfoPolling();
     initializeSubscriptions();
@@ -280,6 +268,8 @@ void NodeModel::close()
     if (m_prompt_service) m_prompt_service->close();
     if (m_status_task) m_status_task->close();
     if (m_mempool_task) m_mempool_task->close();
+    if (m_network_task) m_network_task->close();
+    updateNetworkActionPending();
     Q_EMIT networkBackendAvailabilityChanged();if(!observer)return;
     setNodeReady(false);if(!observer)return;
     if (m_startup_diagnostics) m_startup_diagnostics->close();
@@ -305,11 +295,9 @@ void NodeModel::beginShutdown()
     if (m_status_task) m_status_task->close();
     if (m_mempool_task) m_mempool_task->close();
     if (m_shutdown_task) m_shutdown_task->close();
+    if (m_network_task) m_network_task->close();
+    updateNetworkActionPending();
     closeWatchers();
-    if(m_network_model){
-        if(m_destroying)m_network_model->dispose();
-        else m_network_model->close();
-    }
     if(!observer)return;
     if (m_startup_diagnostics) m_startup_diagnostics->close();
     if(!observer)return;
@@ -331,8 +319,7 @@ void NodeModel::beginShutdown()
 
 void NodeModel::finishDrain()
 {
-    if (!m_workers_stopping || m_drained || !m_watchers_drained ||
-        !m_network_model->drained() || !m_prompt_drained) return;
+    if (!m_workers_stopping || m_drained || !m_watchers_drained || !m_prompt_drained) return;
     m_drained = true;
     Q_EMIT workDrained();
 }
@@ -479,14 +466,12 @@ void NodeModel::publishNotifications()
     updateSyncCompletion();
     if (!current()) return;
     if (block_changed || header || peers || warnings || network_active) refreshStatus();
-    if (network_active && m_network_model) {
-        m_network_model->observe(*network_active, network_generation);
-        // This bounded legacy property projects the actual captured Core fact.
-        // Domain still owns intent recheck. A delayed Domain frame may
-        // not overwrite a newer native notification during readiness transfer.
-        if(network_generation>=m_pause_generation){
+    if (network_active) {
+        if (network_generation >= m_pause_generation) {
             m_pause_generation = network_generation;
             m_network_known = true;
+            updateNetworkAvailability();
+            if (!current()) return;
             if (m_pause == *network_active) {
                 m_pause = !*network_active;
                 Q_EMIT pauseChanged(m_pause);
@@ -524,7 +509,7 @@ void NodeModel::refreshStatus()
             result.warnings = warning_text.left(32768);
             if (result.warnings.size() < warning_text.size()) result.warnings += QStringLiteral(" ") + QObject::tr("[additional warning text omitted]");
             result.warning_list = SplitWarnings(result.warnings);
-            result.network_active = ready ? std::optional<bool>{node->getNetworkActive()} : std::nullopt;
+            result.network_active = node->getNetworkActive();
             result.mempool_available = !gArgs.GetBoolArg("-blocksonly", DEFAULT_BLOCKSONLY);
             result.data_dir = QString::fromStdString(fs::PathToString(gArgs.GetDataDirNet()));
             result.blocks_dir = QString::fromStdString(fs::PathToString(gArgs.GetBlocksDirPath()));
@@ -603,8 +588,19 @@ void NodeModel::publishStatus(std::optional<StatusSnapshot> snapshot_opt, bool f
         m_warnings = snapshot.warnings; m_warning_list = snapshot.warning_list; Q_EMIT warningsChanged();
         if (!current()) return;
     }
-    if (snapshot.network_active && network_current && m_network_model)
-        m_network_model->observe(*snapshot.network_active,snapshot.network_generation);
+    if (snapshot.network_active && network_current) {
+        if (snapshot.network_generation >= m_pause_generation) {
+            m_pause_generation = snapshot.network_generation;
+            m_network_known = true;
+            updateNetworkAvailability();
+            if (!current()) return;
+            if (m_pause == *snapshot.network_active) {
+                m_pause = !*snapshot.network_active;
+                Q_EMIT pauseChanged(m_pause);
+                if (!current()) return;
+            }
+        }
+    }
     if (m_mempool_information_available != snapshot.mempool_available) {
         m_mempool_information_available = snapshot.mempool_available; Q_EMIT mempoolInfoChanged();
         if (!current()) return;
@@ -841,30 +837,72 @@ void NodeModel::updateSyncCompletion()
 
 void NodeModel::setPause(bool new_pause)
 {
-    if(networkActionReady())m_network_model->requestActive(!new_pause);
+    if (!networkActionReady() || !m_network_task) {
+        m_network_action_error = tr("Network controls are not ready yet. Wait for the node status to load.");
+        return;
+    }
+    const bool desired_active = !new_pause;
+    const auto base_generation = m_pause_generation;
+    m_network_action_error.clear();
+    struct ToggleResult {
+        bool active{false};
+        uint64_t generation{0};
+    };
+    const bool accepted = m_network_task->replace(
+        [node = &m_node, state = m_notifications, desired_active] {
+            node->setNetworkActive(desired_active);
+            const bool observed = node->getNetworkActive();
+            uint64_t generation{0};
+            {
+                std::lock_guard lock{state->mutex};
+                generation = state->network_generation;
+            }
+            return ToggleResult{observed, generation};
+        },
+        [this, desired_active, base_generation](ToggleResult result) {
+            if (m_destroying) return;
+            const QPointer<NodeModel> observer{this};
+            if (result.generation >= m_pause_generation) {
+                m_pause_generation = result.generation;
+                m_network_known = true;
+                if (m_pause == result.active) {
+                    m_pause = !result.active;
+                    Q_EMIT pauseChanged(m_pause);
+                    if (!observer) return;
+                }
+            }
+            if (result.active != desired_active && result.generation == base_generation) {
+                m_network_action_error = tr("The requested network state was not observed.");
+            } else {
+                m_network_action_error.clear();
+            }
+            updateNetworkAvailability();
+            if (!observer) return;
+            Q_EMIT nodeInformationChanged();
+        },
+        [this](std::exception_ptr) {
+            if (m_destroying) return;
+            m_network_action_error = tr("The network change could not be applied. Try again.");
+        });
+    if (!accepted) {
+        m_network_action_error = tr("The network change could not be started. Retry explicitly when the node is ready.");
+    }
 }
 void NodeModel::updateNetworkAvailability()
 {
-    const bool available=networkBackendAvailable();
-    if(!m_network_model||available==m_network_available)return;
-    m_network_available=available;
-    m_network_model->setAvailable(available);
+    if (m_destroying) return;
+    const bool ready = networkActionReady();
+    if (m_network_ready_snapshot == ready) return;
+    m_network_ready_snapshot = ready;
+    Q_EMIT networkActionReadyChanged();
 }
-void NodeModel::publishNetworkAction()
+void NodeModel::updateNetworkActionPending()
 {
-    if(!m_network_model||m_destroying)return;
-    const QPointer<NodeModel> observer{this};
-    const bool current_status=m_network_model->known()&&m_network_model->observedGeneration()>=m_pause_generation;
-    if(current_status){m_network_known=true;m_pause_generation=m_network_model->observedGeneration();}
-    if(current_status && m_pause==m_network_model->observedActive()){
-        m_pause=!m_network_model->observedActive();Q_EMIT pauseChanged(m_pause);if(!observer)return;
-    }
-    const bool pending=m_network_model->pending();
-    if(m_network_action_pending!=pending){m_network_action_pending=pending;Q_EMIT networkActionPendingChanged();if(!observer)return;}
-    m_network_action_error=m_network_model->error();
-    const bool ready=networkActionReady();
-    if(m_network_ready_snapshot!=ready){m_network_ready_snapshot=ready;Q_EMIT networkActionReadyChanged();if(!observer)return;}
-    Q_EMIT nodeInformationChanged();
+    if (m_destroying) return;
+    const bool pending = m_network_task && m_network_task->busy();
+    if (m_network_action_pending == pending) return;
+    m_network_action_pending = pending;
+    Q_EMIT networkActionPendingChanged();
 }
 void NodeModel::setLifecyclePhase(nodelifecycle::Phase phase)
 {
@@ -1028,6 +1066,8 @@ void NodeModel::finishInitialization(bool success, interfaces::BlockAndHeaderTip
     } else {
         m_backend_queries_ready = true;
         Q_EMIT networkBackendAvailabilityChanged();
+        if (!current()) return;
+        refreshStatus();
         if (!current()) return;
         if (m_mempool_info_polling_active) {
             schedulePoll(Poll::Mempool);

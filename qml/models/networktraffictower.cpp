@@ -2,15 +2,12 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/networktraffictower.h>
-#include <qml/execution.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
 #include <interfaces/node.h>
 #include <QPointer>
 #include <QTimer>
 #include <algorithm>
-#include <mutex>
-#include <optional>
 namespace {
 constexpr int MAX_SAMPLES{86400};
 constexpr int DEFAULT_FILTER_WINDOW_SIZE{30};
@@ -34,45 +31,6 @@ struct TrafficSnapshot {
     QQueue<float> sent_rate_list;
 };
 
-struct NetworkTrafficTower::Queues {
-    Queues(execution::Executor& executor, std::shared_ptr<execution::WorkerQueue> shared_node)
-        : owns_core(!shared_node),
-          core(shared_node ? std::move(shared_node)
-                           : std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node))) {}
-
-    bool store(std::shared_ptr<const TrafficSnapshot> value)
-    {
-        std::lock_guard lock{mutex};
-        if (closed) return false;
-        outcome.emplace(std::move(value));
-        return true;
-    }
-
-    std::optional<std::shared_ptr<const TrafficSnapshot>> take()
-    {
-        std::lock_guard lock{mutex};
-        return std::exchange(outcome, {});
-    }
-
-    void closeSharedState()
-    {
-        std::optional<std::shared_ptr<const TrafficSnapshot>> pending;
-        {
-            std::lock_guard lock{mutex};
-            closed = true;
-            pending = std::exchange(outcome, {});
-        }
-        pending.reset();
-    }
-
-    const bool owns_core{true};
-    std::shared_ptr<execution::WorkerQueue> core;
-    std::mutex mutex;
-    // An engaged null value reports a failed read.
-    std::optional<std::shared_ptr<const TrafficSnapshot>> outcome;
-    bool closed{false};
-};
-
 namespace {
 quint64 NonNegativeTotal(int64_t total)
 {
@@ -87,6 +45,7 @@ float RateDelta(quint64 current, quint64 previous)
 
 struct TrafficEngine
 {
+    quint64 last_sampled{0};
     TrafficSnapshot snapshot;
     void setActive(bool active, quint64 generation)
     {
@@ -280,8 +239,15 @@ NetworkTrafficTower::NetworkTrafficTower(interfaces::Node& node, execution::Exec
     std::function<void(std::function<void()>)> post, std::shared_ptr<TrafficTimer> timer,
     std::shared_ptr<execution::WorkerQueue> node_queue)
     : m_node(node), m_post(guithread::ReliablePost(std::move(post))),
-      m_queues(std::make_shared<Queues>(executor, std::move(node_queue))),
-      m_timer(timer ? std::move(timer) : std::make_shared<QtTrafficTimer>()), m_engine(std::make_shared<TrafficEngine>()),
+      m_owns_core(!node_queue),
+      m_core(node_queue ? std::move(node_queue)
+                        : std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node))),
+      m_task(std::make_unique<execution::AsyncTask>(
+          m_core,
+          [this] { if (!m_stopping) Q_EMIT sampleStateChanged(); },
+          m_post)),
+      m_timer(timer ? std::move(timer) : std::make_shared<QtTrafficTimer>()),
+      m_engine(std::make_shared<TrafficEngine>()),
       m_interval(std::max(1, interval))
 {
 }
@@ -290,27 +256,27 @@ void NetworkTrafficTower::close()
 {
     if (std::exchange(m_stopping, true)) return;
     m_timer->stop();
-    m_inflight = false;
-    m_again = false;
-    // GUI wakeups hold no snapshot. Release the cache and any undelivered
-    // value before closing Utility, which also takes the accepted outcomes.
-    const auto queues = m_queues;
-    queues->closeSharedState();
+    if (m_task) m_task->close();
     m_snapshot.reset();
-    if (queues->owns_core) queues->core->close();
-    queues->core->whenDrained([engine = std::exchange(m_engine, {})]() mutable {
-        engine.reset();
-    });
+    if (m_owns_core && m_core) m_core->close();
+    if (m_core) {
+        m_core->whenDrained([engine = std::exchange(m_engine, {})]() mutable {
+            engine.reset();
+        });
+    } else {
+        m_engine.reset();
+    }
 }
 void NetworkTrafficTower::beginShutdown()
 {
     if (std::exchange(m_shutdown_started, true)) return;
     close();
     const QPointer<NetworkTrafficTower> observer{this};
-    const auto queues = m_queues;
-    queues->core->whenDrained([observer, post = m_post] {
-        post([observer] { if (observer) Q_EMIT observer->drained(); });
-    });
+    if (m_core) {
+        m_core->whenDrained([observer, post = m_post] {
+            post([observer] { if (observer) Q_EMIT observer->drained(); });
+        });
+    }
 }
 void NetworkTrafficTower::startSampling(){
     if(m_stopping||m_sampling_started)return;
@@ -328,51 +294,43 @@ void NetworkTrafficTower::updateFilterWindowSize(int size){
     size=std::clamp(size,1,MAX_SAMPLES);if(m_window==size)return;m_window=size;++m_activation_generation;requestSnapshot(false);
 }
 void NetworkTrafficTower::requestSnapshot(bool sample){
-    if(m_stopping||!m_engine)return;
-    m_need_sample=m_need_sample||(sample&&m_sampling_started);
-    if(m_inflight){m_again=true;return;}m_inflight=true;
-    const bool take_sample=std::exchange(m_need_sample,false);const bool active=m_active;const auto generation=m_activation_generation;const auto window=m_window;
+    if(m_stopping||!m_engine||!m_task)return;
+    if (sample && m_sampling_started) ++m_sample_requested;
+    const bool active = m_active;
+    const auto generation = m_activation_generation;
+    const auto window = m_window;
+    const auto sample_requested = m_sample_requested;
     const QPointer<NetworkTrafficTower> observer{this};
-    const auto queues = m_queues;
-    const auto done = [queues, observer, post = m_post](std::shared_ptr<const TrafficSnapshot> snapshot) {
-        if (!queues->store(std::move(snapshot))) return;
-        post([queues, observer] {
-            if (!observer || observer->m_stopping) return;
-            auto result = queues->take();
-            if (result) observer->finishSnapshot(std::move(*result));
-        });
-    };
-    const bool accepted = queues->core->post(
-        [engine = m_engine, node = &m_node,
-         take_sample, active, generation, window, done]() {
-            std::shared_ptr<const TrafficSnapshot> snapshot;
-            try {
-                engine->setFilterWindowSize(window);
-                engine->setActive(active, generation);
-                if (take_sample) engine->sample(*node);
-                snapshot = std::make_shared<const TrafficSnapshot>(engine->snapshot);
-            } catch (...) {
+    const bool accepted = m_task->refresh(
+        [engine = m_engine, node = &m_node, active, generation, window, sample_requested] {
+            engine->setFilterWindowSize(window);
+            engine->setActive(active, generation);
+            if (sample_requested != engine->last_sampled) {
+                engine->last_sampled = sample_requested;
+                engine->sample(*node);
             }
-            done(std::move(snapshot));
+            return std::make_shared<const TrafficSnapshot>(engine->snapshot);
+        },
+        [this](std::shared_ptr<const TrafficSnapshot> snapshot) {
+            finishSnapshot(std::move(snapshot));
+        },
+        [this](std::exception_ptr) {
+            finishSnapshot({});
         });
-    if (!accepted) {
-        done({});
+    if (!accepted && observer && !m_stopping) {
+        m_error = tr("Traffic statistics could not be refreshed.");
+        Q_EMIT sampleStateChanged();
     }
-    if(observer&&!m_stopping)Q_EMIT sampleStateChanged();
 }
 
 void NetworkTrafficTower::finishSnapshot(std::shared_ptr<const TrafficSnapshot> snapshot)
 {
     if (m_stopping) return;
     const QPointer<NetworkTrafficTower> observer{this};
-    m_inflight = false;
     m_error = snapshot ? QString{} : tr("Traffic statistics could not be refreshed.");
     if (snapshot) publish(std::move(snapshot));
     if (!observer || m_stopping) return;
     Q_EMIT sampleStateChanged();
-    if (observer && !m_stopping && std::exchange(m_again, false)) {
-        m_post([observer] { if (observer && !observer->m_stopping) observer->requestSnapshot(false); });
-    }
 }
 
 QQueue<float> NetworkTrafficTower::receivedRateList() const{return m_snapshot?m_snapshot->received_rate_list:QQueue<float>{};}

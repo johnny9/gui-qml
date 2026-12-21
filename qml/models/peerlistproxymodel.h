@@ -27,7 +27,6 @@ class PeerListProxyModel : public QSortFilterProxyModel
     Q_PROPERTY(QStringList networkFilters READ networkFilters WRITE setNetworkFilters NOTIFY networkFiltersChanged)
     Q_PROPERTY(QStringList transportFilters READ transportFilters WRITE setTransportFilters NOTIFY transportFiltersChanged)
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
-    Q_PROPERTY(bool updatePending READ updatePending NOTIFY snapshotReady)
 
 public:
     explicit PeerListProxyModel(QObject* parent = nullptr);
@@ -35,7 +34,6 @@ public:
     void setSourceModel(QAbstractItemModel* source) override;
     void close();
 
-    bool updatePending() const { return false; }
     QModelIndex index(int row, int column = 0, const QModelIndex& parent = {}) const override
     {
         return QSortFilterProxyModel::index(row, column, parent);

@@ -601,12 +601,6 @@ namespace NodeLifecycleForeign {
     QML_FOREIGN_NAMESPACE(nodelifecycle)
     QML_NAMED_ELEMENT(NodeLifecycle)
 }
-struct NetworkModelForeign {
-    Q_GADGET
-    QML_FOREIGN(NetworkModel)
-    QML_NAMED_ELEMENT(NetworkModel)
-    QML_UNCREATABLE("Owned by node")
-};
 struct RuntimePromptModelForeign {
     Q_GADGET
     QML_FOREIGN(RuntimePromptModel)

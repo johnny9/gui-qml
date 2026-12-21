@@ -537,9 +537,6 @@ def test_displayed_peer_id_search(gui, harness, node_id):
         gui.type_text("peerSearchField", text)
         gui.wait_for_property("peerSearchField", "text", text)
         gui.wait_for_property("peerListView", "model.searchText", text)
-        # A visible delegate alone could still belong to the previous query.
-        # Wait for this query's Domain projection before inspecting its rows.
-        gui.wait_for_property("peerListView", "model.updatePending", False)
         gui.wait_for_property("peerListView", "model.count", expected_count)
 
     search(str(node_id), 1)
@@ -551,7 +548,6 @@ def test_displayed_peer_id_search(gui, harness, node_id):
         "Searching must not disconnect or replace a Core connection"
     gui.set_text("peerSearchField", "")
     gui.wait_for_property("peerListView", "model.searchText", "")
-    gui.wait_for_property("peerListView", "model.updatePending", False)
 
 
 def run_displayed_peer_id_search():
