@@ -58,9 +58,9 @@ never delay queue drain notifications:
   interruption (`startShutdown`), shutdown polling, explicit console `stop`,
   and runtime prompts. Never runs settings or preferences disk I/O.
 - **`WorkerKind::Node` (dedicated `node` thread):** one shared FIFO `node`
-  queue for `NodeModel`, `NetworkModel`, `PeerCommandModel`, `PeerListModel`,
-  `BanListModel`, `NetworkTrafficTower`, and pre-init startup/onboarding node
-  reads, so node status never waits behind wallet work.
+  queue for `NodeModel`, `PeerCommandModel`, `PeerListModel`, `BanListModel`,
+  `NetworkTrafficTower`, `QmlInitExecutor` startup/shutdown, and pre-init
+  startup/onboarding node reads, so node status never waits behind wallet work.
 - **`WorkerKind::Pool` (elastic `BlockingPool`, warm floor 2, 30 s idle timeout,
   zero detached threads; all workers joined on `stopAndJoin()`):**
   - Shared `settings` queue (`SettingsModel` `settings.json` I/O and
@@ -73,17 +73,20 @@ never delay queue drain notifications:
     strands (backups, PSBT, CSV, QR PNG).
   - Per-view compute queues (`CoinsListModel` filtering/sorting, `ActivityFilterProxyModel`)
     so heavy in-memory projections never block wallet `core` sends or balance reads.
-  - Independent strands for pre-session wallet loads/creations/restores,
-    `RpcConsoleModel` RPC execution, `SignerDiscoveryModel` external-signer probes,
-    `DebugLogModel` file reads, `DesktopRequestModel`, onboarding/startup
-    coordination, and QR generation.
+  - Independent strands for `WalletListModel` directory/alias reads,
+    `WalletNamesController` alias reads/writes, pre-session wallet
+    loads/creations/restores, `RpcConsoleModel` RPC execution,
+    `SignerDiscoveryModel` external-signer probes, `DebugLogModel` file reads,
+    and `DesktopRequestModel` client forwarding probes.
 
 Pure bounded in-memory UI logic (`FeeSelectionModel`, `SendRecipient`,
-`SendRecipientsListModel`, `SignVerifyMessageModel` address format check,
-`PeerListProxyModel`, `CoinsListModel` selection/marks, `TransactionReviewModel`
-display unit formatting, `FlowDetailsModel`, `OnboardingOptionsModel` storage
-math, `TextEditorModel`, `PaymentRequestEditorModel`, `WalletController::resolveOpenIntent`,
-and `Session::requestClose`/`answerClose`) runs synchronously on the GUI thread.
+`SendRecipientsListModel`, `SignVerifyMessageModel` address check and message
+verification, `PeerListProxyModel`, `CoinsListModel` selection/marks,
+`TransactionReviewModel` display unit formatting, `FlowDetailsModel`,
+`OnboardingOptionsModel` storage math, `WalletListModel` local row updates,
+`QRImageProvider`, `BlockClockDial`, `TextEditorModel`,
+`PaymentRequestEditorModel`, `WalletController::resolveOpenIntent`, and
+`Session::requestClose`/`answerClose`) runs synchronously on the GUI thread.
 Models update Qt item models in a single GUI turn — using in-place diffing on
 live refreshes (preserving `#1119` macOS Accessibility stability via shared
 `sortedlistdiff.h` and `QAbstractItemModel` range moves/updates) and $O(1)$
@@ -106,7 +109,7 @@ wallet locking.
 Observer-gone effect outcomes use two-level ownership without extra concurrency
 primitives or slot-reservation `std::terminate()` paths: (1) when a page closes
 while its wallet stays open, long-lived owners (`WalletModel`, `WalletController`,
-`PeerCommandStore`) retain the `AsyncTask` and outcome state; (2) when a wallet
+`PeerCommandModel`) retain the `AsyncTask` and outcome state; (2) when a wallet
 closes or the app shuts down mid-effect, accepted `tryRun()` work still completes
 on its worker (with `Session::actionPost()` holding its `Action` lease) and
 performs non-GUI post-commit bookkeeping inside `work()` before returning.
@@ -133,30 +136,28 @@ Two small lifecycle helpers sit alongside `WorkerQueue`:
   already closed during exit). Small plain UI values live and die directly on
   the GUI thread.
 
-`AtomicSharedPtr` (`qml/atomicsharedptr.h`) provides lock-safe atomic
-shared-pointer swaps for cross-thread log and transport hooks on older libc++
-versions. `ShutdownCoordinator` delivers worker task completions back to the GUI
-thread through `guithread::Post` before inspecting its `QPointer`.
-
-`QmlInitExecutor` owns one thread for `appInitMain()`, its subscription
-cleanup, and `appShutdown()`. This leaves the `node`, `priority`, and `pool`
-workers available for settings writes and shutdown interrupts during initialization.
-The payment-link transport owns one Qt thread for its local server, sockets, and
-timers, while its request service uses a `WorkerKind::Pool` strand. `QtLogHandler`
-owns one process-wide logging thread outside the shared executor so Qt diagnostics
-emitted during `QApplication` teardown are still flushed before exit.
+`execution::Executor` is the sole application thread owner:
+- `QmlInitExecutor` runs `appInitMain()`, its subscription cleanup, and
+  `appShutdown()` on `WorkerQueue`s (`WorkerKind::Node` for lifecycle work and
+  `WorkerKind::Priority` for shutdown interrupts), keeping settings writes and
+  interrupts responsive during initialization without a dedicated extra thread.
+- `desktoprequest::Server` is an event-driven `QLocalServer` on the GUI thread
+  (no dedicated socket thread), while client forwarding probes run on a
+  `WorkerKind::Pool` strand.
+- `QtLogHandler` dispatches Qt diagnostics synchronously to Core's thread-safe
+  logger without a separate logging thread.
+- `ShutdownCoordinator` delivers worker drain completions back to the GUI thread
+  through `guithread::Post` before inspecting its `QPointer`.
 
 On quit, the application stops accepting new work and cancels waiting prompts.
 It drains the aligned `settings` and `preferences` queues and startup work and
-joins the payment-link thread before interrupting the node on
+closes the local desktop-request server before interrupting the node on
 `WorkerKind::Priority`. Neither `settings` nor `preferences` waits behind a
 wallet load before the interrupt. It then drains the remaining features and
-pre-session strands before running `appShutdown()` and joining the node
-lifecycle thread. After destroying the QML engine and models, it flushes
-deferred deletions, joins the shared executor, and destroys the native
-interfaces on a final thread. Qt continues processing events during the final
-joins. After `QApplication` is destroyed, `QtLogHandler::finishAfterGui()`
-flushes and joins the logging thread before choosing the final exit status.
+pre-session strands before running `appShutdown()`. After destroying the QML
+engine and models, it flushes deferred deletions, joins the shared executor,
+and destroys the native interfaces off the GUI thread. Qt continues processing
+events during the final joins.
 
 ## Rules
 

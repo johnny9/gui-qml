@@ -21,14 +21,71 @@
 #include <functional>
 #include <optional>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
+#include <variant>
+
+namespace {
+struct TestTask {
+    virtual ~TestTask() = default;
+    virtual void execute() = 0;
+    virtual void notStarted(execution::NotStarted::Cause cause) = 0;
+    virtual void deliver() = 0;
+};
+
+template <typename Work, typename Done>
+std::shared_ptr<TestTask> MakeTask(Work work, Done done, std::function<void(std::exception_ptr)> failed)
+{
+    using Return = std::invoke_result_t<Work>;
+    using Result = std::conditional_t<std::is_void_v<Return>, std::monostate, Return>;
+    struct Packet final : TestTask {
+        std::optional<Work> work;
+        Done done;
+        std::function<void(std::exception_ptr)> failed;
+        std::optional<Result> result;
+        std::exception_ptr error;
+        Packet(Work w, Done d, std::function<void(std::exception_ptr)> f)
+            : work(std::move(w)), done(std::move(d)), failed(std::move(f)) {}
+        void execute() override
+        {
+            try {
+                if constexpr (std::is_void_v<Return>) {
+                    std::invoke(*work);
+                    result.emplace();
+                } else {
+                    result.emplace(std::invoke(*work));
+                }
+            } catch (...) {
+                error = std::current_exception();
+            }
+            work.reset();
+        }
+        void deliver() override
+        {
+            if (error) {
+                if (failed) failed(error);
+            } else if constexpr (std::is_void_v<Return>) {
+                std::invoke(done);
+            } else {
+                std::invoke(done, std::move(*result));
+            }
+        }
+        void notStarted(execution::NotStarted::Cause cause) override
+        {
+            error = std::make_exception_ptr(execution::NotStarted{cause});
+            work.reset();
+        }
+    };
+    return std::make_shared<Packet>(std::move(work), std::move(done), std::move(failed));
+}
+} // namespace
 
 class ExecutionTests : public QObject
 {
     Q_OBJECT
-    static std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> postTask(execution::WorkerQueue& queue, execution::WorkerQueue& outcomes)
+    static std::function<execution::SubmitResult(std::shared_ptr<TestTask>)> postTask(execution::WorkerQueue& queue, execution::WorkerQueue& outcomes)
     {
-        return [&queue, &outcomes](std::shared_ptr<execution::Task> task) {
+        return [&queue, &outcomes](std::shared_ptr<TestTask> task) {
             const bool accepted = queue.post([task, &outcomes] {
                 task->execute();
                 QVERIFY(outcomes.post([task] { task->deliver(); }));
@@ -37,13 +94,13 @@ class ExecutionTests : public QObject
         };
     }
     static execution::SubmitResult postOutcome(execution::WorkerQueue& worker, const std::shared_ptr<execution::WorkerQueue>& outcomes,
-                                               std::shared_ptr<execution::Task> task)
+                                               std::shared_ptr<TestTask> task)
     {
         if (!task) return {execution::Rejection::Invalid};
         if (outcomes->closed()) return {execution::Rejection::Closed};
         const bool accepted = worker.post([task = std::move(task), outcomes]() mutable {
             try { task->execute(); } catch (...) {}
-            auto slot = std::make_shared<std::shared_ptr<execution::Task>>(std::move(task));
+            auto slot = std::make_shared<std::shared_ptr<TestTask>>(std::move(task));
             auto deliver = [slot] {
                 if (auto current = std::exchange(*slot, {})) {
                     try { current->deliver(); } catch (...) {}
@@ -491,7 +548,7 @@ private Q_SLOTS:
             env.drain();
             env.publishAll();
         });
-        QVERIFY(postTask(core, utility)(execution::MakeTask([&] { ++reads; return 42; }, [&](int value) {
+        QVERIFY(postTask(core, utility)(MakeTask([&] { ++reads; return 42; }, [&](int value) {
             outcome_value = value;
             start.release();
             posted.acquire();
@@ -641,7 +698,7 @@ private Q_SLOTS:
         std::thread native{[&] {
             start.acquire();
             for (int index = 0; index < 8; ++index) {
-                const auto started = submit(execution::MakeTask([&] { ++effects; }, [&] { ++outcomes; }, {}));
+                const auto started = submit(MakeTask([&] { ++effects; }, [&] { ++outcomes; }, {}));
                 if (!started) rejected = true;
                 env.post()([&] { ++publications; });
             }
@@ -1098,7 +1155,7 @@ private Q_SLOTS:
             domain = result;
             callback = [&] { observed = domain; };
         }, {});
-        const std::weak_ptr<Task> pending = task;
+        const std::weak_ptr<TestTask> pending = task;
         QVERIFY(postTask(env.core, env.outcomes)(std::move(task)));
         QCOMPARE(effect, 0);
         QVERIFY(env.step(WorkerKind::Pool));

@@ -19,6 +19,7 @@
 namespace guithread {
 using Post = std::function<void(std::function<void()>)>;
 
+namespace detail {
 /** Create and own a parentless GUI object. A final Native reference transfers
  * ownership to a queued GUI cleanup, never calls deleteLater on Native.
  * Qt's deleteLater flag shares a bitfield with ordinary GUI notification reads.
@@ -32,6 +33,7 @@ inline std::shared_ptr<QObject> MakeGuiObject()
             qFatal("GUI object cleanup could not be queued");
     }};
 }
+} // namespace detail
 
 /** Application/test lifecycle only, after quiet start and Native producer
  * drain. A drained list may not enter an event loop, so consume cleanup
@@ -80,7 +82,7 @@ struct ReliableBridge {
  * The executor owner drains all accepted producers before application exit. */
 inline Post QueuedPost()
 {
-    return detail::QueuedBridge{MakeGuiObject()};
+    return detail::QueuedBridge{detail::MakeGuiObject()};
 }
 
 /** Keep one independent GUI bridge before start. If an injected primary
@@ -94,7 +96,7 @@ inline Post ReliablePost(Post primary)
     if (primary.target<detail::QueuedBridge>() || primary.target<detail::ReliableBridge>()) {
         return primary;
     }
-    return detail::ReliableBridge{std::move(primary), detail::QueuedBridge{MakeGuiObject()}};
+    return detail::ReliableBridge{std::move(primary), detail::QueuedBridge{detail::MakeGuiObject()}};
 }
 
 } // namespace guithread

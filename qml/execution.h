@@ -5,14 +5,8 @@
 #ifndef BITCOIN_QML_EXECUTION_H
 #define BITCOIN_QML_EXECUTION_H
 
-#include <cstdint>
 #include <exception>
-#include <functional>
-#include <memory>
 #include <optional>
-#include <type_traits>
-#include <utility>
-#include <variant>
 
 namespace execution {
 enum class Rejection { None, Closed, Transport, Capacity, Invalid };
@@ -42,62 +36,6 @@ inline std::optional<NotStarted::Cause> NotStartedCause(const std::exception_ptr
     catch (const NotStarted& stopped) { return stopped.cause; }
     catch (...) { return {}; }
 }
-
-/** Owned data and callbacks. Execution and outcome delivery are separate turns. */
-struct Task {
-    virtual ~Task() = default;
-    virtual void execute() = 0;
-    virtual void notStarted(NotStarted::Cause cause) = 0;
-    virtual void deliver() = 0;
-};
-
-template <typename Work, typename Done>
-std::shared_ptr<Task> MakeTask(Work work, Done done, std::function<void(std::exception_ptr)> failed)
-{
-    using Return = std::invoke_result_t<Work>;
-    static_assert(!std::is_reference_v<Return>, "Return an owned result");
-    using Result = std::conditional_t<std::is_void_v<Return>, std::monostate, Return>;
-    struct Packet final : Task {
-        std::optional<Work> work;
-        Done done;
-        std::function<void(std::exception_ptr)> failed;
-        std::optional<Result> result;
-        std::exception_ptr error;
-        Packet(Work w, Done d, std::function<void(std::exception_ptr)> f)
-            : work(std::move(w)), done(std::move(d)), failed(std::move(f)) {}
-        void execute() override
-        {
-            try {
-                if constexpr (std::is_void_v<Return>) {
-                    std::invoke(*work);
-                    result.emplace();
-                } else {
-                    result.emplace(std::invoke(*work));
-                }
-            } catch (...) {
-                error = std::current_exception();
-            }
-            work.reset();
-        }
-        void deliver() override
-        {
-            if (error) {
-                if (failed) failed(error);
-            } else if constexpr (std::is_void_v<Return>) {
-                std::invoke(done);
-            } else {
-                std::invoke(done, std::move(*result));
-            }
-        }
-        void notStarted(NotStarted::Cause cause) override
-        {
-            error = std::make_exception_ptr(NotStarted{cause});
-            work.reset();
-        }
-    };
-    return std::make_shared<Packet>(std::move(work), std::move(done), std::move(failed));
-}
-
 } // namespace execution
 
 #endif // BITCOIN_QML_EXECUTION_H

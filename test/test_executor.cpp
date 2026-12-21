@@ -23,16 +23,66 @@
 #include <future>
 #include <latch>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 using namespace std::chrono_literals;
 
 namespace {
 constexpr int TIMEOUT{5'000};
+
+struct TestTask {
+    virtual ~TestTask() = default;
+    virtual void execute() = 0;
+    virtual void deliver() = 0;
+};
+
+template <typename Work, typename Done>
+std::shared_ptr<TestTask> MakeTask(Work work, Done done, std::function<void(std::exception_ptr)> failed)
+{
+    using Return = std::invoke_result_t<Work>;
+    using Result = std::conditional_t<std::is_void_v<Return>, std::monostate, Return>;
+    struct Packet final : TestTask {
+        std::optional<Work> work;
+        Done done;
+        std::function<void(std::exception_ptr)> failed;
+        std::optional<Result> result;
+        std::exception_ptr error;
+        Packet(Work w, Done d, std::function<void(std::exception_ptr)> f)
+            : work(std::move(w)), done(std::move(d)), failed(std::move(f)) {}
+        void execute() override
+        {
+            try {
+                if constexpr (std::is_void_v<Return>) {
+                    std::invoke(*work);
+                    result.emplace();
+                } else {
+                    result.emplace(std::invoke(*work));
+                }
+            } catch (...) {
+                error = std::current_exception();
+            }
+            work.reset();
+        }
+        void deliver() override
+        {
+            if (error) {
+                if (failed) failed(error);
+            } else if constexpr (std::is_void_v<Return>) {
+                std::invoke(done);
+            } else {
+                std::invoke(done, std::move(*result));
+            }
+        }
+    };
+    return std::make_shared<Packet>(std::move(work), std::move(done), std::move(failed));
+}
 struct Gate {
     QSemaphore entered;
     QSemaphore release;
@@ -482,13 +532,13 @@ private Q_SLOTS:
 
     static execution::SubmitResult postOutcome(execution::WorkerQueue& worker,
                                                const std::shared_ptr<execution::WorkerQueue>& outcomes,
-                                               std::shared_ptr<execution::Task> task)
+                                               std::shared_ptr<TestTask> task)
     {
         if (!task) return {execution::Rejection::Invalid};
         if (outcomes->closed()) return {execution::Rejection::Closed};
         const bool accepted = worker.post([task = std::move(task), outcomes]() mutable {
             try { task->execute(); } catch (...) {}
-            auto slot = std::make_shared<std::shared_ptr<execution::Task>>(std::move(task));
+            auto slot = std::make_shared<std::shared_ptr<TestTask>>(std::move(task));
             auto deliver = [slot] {
                 if (auto current = std::exchange(*slot, {})) {
                     try { current->deliver(); } catch (...) {}

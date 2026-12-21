@@ -37,7 +37,7 @@ private Q_SLOTS:
         std::vector<int> events;
         QThread* destroyed_on{nullptr};
         const auto* gui = QThread::currentThread();
-        auto owner = guithread::MakeGuiObject();
+        auto owner = guithread::detail::MakeGuiObject();
         const QPointer<QObject> original{owner.get()};
         connect(owner.get(), &QObject::destroyed, &receiver, [&] {
             destroyed_on = QThread::currentThread(); events.push_back(2);
@@ -124,19 +124,17 @@ private Q_SLOTS:
             guithread::FlushCleanups();
         });
         int input{50'000};
-        auto task = execution::MakeTask(
-            [observed, original = input] { ++observed->effects; return original; },
-            [post, observed](int value) {
-                post([observed, value] {
+        auto token = std::make_shared<int>(0);
+        const std::weak_ptr<int> original = token;
+        QVERIFY(graph.core.post([outcomes, post, observed, captured = input, token = std::move(token)]() mutable {
+            ++observed->effects;
+            QVERIFY(outcomes->post([post, observed, captured, token = std::move(token)]() mutable {
+                post([observed, captured] {
                     ++observed->delivered;
-                    observed->value = value;
+                    observed->value = captured;
                     observed->delivered_on = QThread::currentThread();
                 });
-            }, {});
-        const std::weak_ptr<execution::Task> original = task;
-        QVERIFY(graph.core.post([outcomes, task = std::move(task)]() mutable {
-            task->execute();
-            QVERIFY(outcomes->post([task = std::move(task)]() mutable { task->deliver(); }));
+            }));
         }));
         input = 60'000;
         QVERIFY(graph.step(execution::WorkerKind::Pool));
@@ -201,7 +199,7 @@ private Q_SLOTS:
         QVERIFY(owners);
         owners->objects.reserve(32);
         for (int row = 0; row < 32; ++row) {
-            auto object = guithread::MakeGuiObject();
+            auto object = guithread::detail::MakeGuiObject();
             connect(object.get(), &QObject::destroyed, &pulse, [&] {
                 ++destroyed;
                 wrong_affinity |= QThread::currentThread() != gui;

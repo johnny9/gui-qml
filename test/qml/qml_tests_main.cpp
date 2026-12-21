@@ -396,23 +396,17 @@ public:
         };
         const QPointer<MockAddressListModel> observer{this};
         ports.write = [notes = m_notes, address, observer, queue = m_label_queue](const auto& attempt, auto done) {
-            const auto effect = execution::MakeTask([notes, address, attempt, observer] {
+            const bool accepted = queue->post([notes, address, attempt, observer, done = std::move(done)] {
                 TextEditorModel::Write value; value.value = attempt.values[0];
                 if (!observer || !observer->m_set_address_label_succeeds) {
-                    value.error = {TextEditError::Persistence, "The address note could not be saved."}; return value;
+                    value.error = {TextEditError::Persistence, "The address note could not be saved."};
+                } else if (notes->value(address) != attempt.base[0]) {
+                    value.error = {TextEditError::Changed, "The note changed."}; value.current = TextEditorModel::Read{notes->value(address), {}};
+                } else {
+                    notes->insert(address, value.value); value.persisted = true; value.outcome = persistentedit::Outcome::Saved;
                 }
-                if (notes->value(address) != attempt.base[0]) {
-                    value.error = {TextEditError::Changed, "The note changed."}; value.current = TextEditorModel::Read{notes->value(address), {}}; return value;
-                }
-                notes->insert(address, value.value); value.persisted = true; value.outcome = persistentedit::Outcome::Saved;
-                return value;
-            }, [observer, address, done](auto value) {
                 if (observer && value.persisted) observer->projectNote(address, value.value);
                 done(std::move(value));
-            }, {});
-            const bool accepted = queue->post([effect] {
-                effect->execute();
-                effect->deliver();
             });
             return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Closed};
         };
@@ -579,10 +573,11 @@ private:
     }
 
     std::vector<Entry> m_rows;
-    const std::shared_ptr<QObject> m_label_bridge{guithread::MakeGuiObject()};
+    const guithread::Post m_label_post{guithread::QueuedPost()};
     const std::shared_ptr<execution::Executor> m_label_executor{std::make_shared<execution::Executor>(
-        [bridge = m_label_bridge](execution::WorkerKind, auto turn) {
-            return QMetaObject::invokeMethod(bridge.get(), std::move(turn), Qt::QueuedConnection);
+        [post = m_label_post](execution::WorkerKind, auto turn) {
+            post(std::move(turn));
+            return true;
         })};
     const std::shared_ptr<execution::WorkerQueue> m_label_queue{
         std::make_shared<execution::WorkerQueue>(m_label_executor->makeQueue(execution::WorkerKind::Pool))};

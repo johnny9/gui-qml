@@ -35,19 +35,6 @@ struct ReceiveEditorCallbacks {
         auto old = epoch->load();
         while (old != CLOSED_EPOCH && !epoch->compare_exchange_weak(old, old + 1)) {}
     }
-    execution::SubmitResult postOutcome(execution::WorkerQueue& worker, std::shared_ptr<execution::Task> task)
-    {
-        if (!task) return {execution::Rejection::Invalid};
-        if (execution.outcomes.closed()) return {execution::Rejection::Closed};
-        const bool accepted = worker.post([this, task = std::move(task)]() mutable {
-            try { task->execute(); } catch (...) {}
-            (void)execution.outcomes.post([task = std::move(task)]() mutable {
-                try { task->deliver(); } catch (...) {}
-            });
-        });
-        if (!accepted) return {execution::Rejection::Transport};
-        return {execution::Rejection::None};
-    }
     std::map<int64_t, Source> records;
     Source draft;
     std::shared_ptr<const walletrequests::AddressRequest> reservation;
@@ -151,35 +138,39 @@ struct ReceiveEditorCallbacks {
             if (!intent) intent = std::make_shared<const walletrequests::AddressRequest>(walletrequests::AddressRequest{
                 opening, ++request_id, command.view, command.view_revision, command.draft, command.next, command.explicit_type, false,
                 command.kind == walletrequests::Kind::SelectAddress, command.remember_type});
-            auto task = execution::MakeTask( [this, command, intent, authorized] {
+            if (execution.outcomes.closed()) return AddressReservationModel::StartResult{intent, {}, execution::Rejection::Closed};
+            const bool accepted = execution.core.post([this, command, intent, authorized, done = std::move(done)]() mutable {
                 walletrequests::Result result;
                 if (command.kind == walletrequests::Kind::ForgetAddress) {
-                    reservation.reset(); draft.reservation.reset(); advanceEpoch(); return result;
+                    reservation.reset(); draft.reservation.reset(); advanceEpoch();
+                } else if (intent->revoked->load()) {
+                    result.error = Error::Changed;
+                } else {
+                    if (authorized) ++authorizations;
+                    result.error = std::exchange(next_generation, Error::None);
+                    if (result.error == Error::None) {
+                        QString type = command.draft.address_type;
+                        if (command.resume) type = command.resume->draft.address_type;
+                        if (type.isEmpty()) type = QStringLiteral("bech32");
+                        if (command.kind == walletrequests::Kind::SelectAddress && command.draft.address == records.at(17).address) {
+                            result.request_loaded = true; result.id = 17; result.record = record(records.at(17));
+                        } else {
+                            QString address = draft.address;
+                            if (command.kind == walletrequests::Kind::SelectAddress) address = command.draft.address;
+                            else if (command.next || address.isEmpty() || draft.address_type != type) address = QStringLiteral("bcrt1q-generated-%1").arg(++generations);
+                            result.address = walletrequests::ReservedAddress{{}, address, type, {}, true};
+                            if (command.remember_type) {
+                                ++preferences; result.preference_requested = true; result.preference_saved = preference_saves;
+                                if (!preference_saves) result.error = Error::PreferencePersistence;
+                            }
+                            reservation = intent; draft.reservation = intent; draft.address = address; draft.address_type = type;
+                            draft.used = false; draft.current = true; advanceEpoch();
+                        }
+                    }
                 }
-                if (intent->revoked->load()) { result.error = Error::Changed; return result; }
-                if (authorized) ++authorizations;
-                result.error = std::exchange(next_generation, Error::None);
-                if (result.error != Error::None) return result;
-                QString type = command.draft.address_type;
-                if (command.resume) type = command.resume->draft.address_type;
-                if (type.isEmpty()) type = QStringLiteral("bech32");
-                if (command.kind == walletrequests::Kind::SelectAddress && command.draft.address == records.at(17).address) {
-                    result.request_loaded = true; result.id = 17; result.record = record(records.at(17)); return result;
-                }
-                QString address = draft.address;
-                if (command.kind == walletrequests::Kind::SelectAddress) address = command.draft.address;
-                else if (command.next || address.isEmpty() || draft.address_type != type) address = QStringLiteral("bcrt1q-generated-%1").arg(++generations);
-                result.address = walletrequests::ReservedAddress{{}, address, type, {}, true};
-                if (command.remember_type) {
-                    ++preferences; result.preference_requested = true; result.preference_saved = preference_saves;
-                    if (!preference_saves) result.error = Error::PreferencePersistence;
-                }
-                reservation = intent; draft.reservation = intent; draft.address = address; draft.address_type = type;
-                draft.used = false; draft.current = true; advanceEpoch();
-                return result;
-            }, [done = std::move(done)](walletrequests::Result result) { done(result); }, {});
-            const auto submitted = postOutcome(execution.core, std::move(task));
-            return AddressReservationModel::StartResult{intent, {}, submitted.rejection};
+                (void)execution.outcomes.post([done = std::move(done), result = std::move(result)] { done(result); });
+            });
+            return AddressReservationModel::StartResult{intent, {}, accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
         ports.submit = [submit](auto command, auto done) { return submit(std::move(command), std::move(done), false); };
         ports.authorize = [submit](auto command, const QString&, auto done) { return submit(std::move(command), std::move(done), true); };
