@@ -202,7 +202,7 @@ public:
     void setCompletionPrefix(const QString& prefix);
     QStringList completionSuggestions() const { return m_completion_suggestions; }
     QString completionError() const { return m_completion_error; }
-    bool completionBusy() const { return m_completion_busy; }
+    bool completionBusy() const { return false; }
     bool executing() const { return m_executing; }
     quint64 commandId() const { return m_command_id; }
     quint64 outputGeneration() const { return m_output_generation; }
@@ -282,8 +282,6 @@ private:
     std::shared_ptr<RpcConsoleDrainState> m_drain_state;
     QString m_completion_prefix, m_completion_error;
     QStringList m_completion_suggestions;
-    quint64 m_completion_generation{0};
-    bool m_completion_busy{false};
     bool m_metadata_pending{false};
     bool m_command_finished{false};
     std::deque<std::shared_ptr<const RpcOutputListModel::Batch>> m_pending_rows;

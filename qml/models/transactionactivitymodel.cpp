@@ -139,11 +139,9 @@ struct TransactionActivityModel::State {
     std::shared_ptr<const activityview::Hold> previous;
     std::shared_ptr<const walletrequests::Snapshot> requests;
     std::shared_ptr<const activityview::Snapshot> view;
-    std::vector<activityview::Patch> patches;
-    bool counts_changed{false};
     QString error;
     void clear() {
-        input.reset(); result.reset(); previous.reset(); requests.reset(); view.reset(); patches.clear();
+        input.reset(); result.reset(); previous.reset(); requests.reset(); view.reset();
     }
 };
 struct TransactionActivityModel::Job {
@@ -203,12 +201,11 @@ TransactionActivityModel::TransactionActivityModel(WalletModel* wallet, Services
 
 TransactionActivityModel::~TransactionActivityModel() { m_in_model_update = false; close(); finishClose(); }
 
-int TransactionActivityModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : activityview::Size(m_root); }
+int TransactionActivityModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : static_cast<int>(m_items.size()); }
 QVariant TransactionActivityModel::data(const QModelIndex& index, int role) const
 {
-    if (!index.isValid() || index.model() != this || index.column() != 0) return {};
-    const auto* row = activityview::At(m_root, index.row());
-    return row ? row->row->value(role) : QVariant{};
+    if (!index.isValid() || index.model() != this || index.column() != 0 || index.row() < 0 || index.row() >= static_cast<int>(m_items.size())) return {};
+    return m_items[static_cast<size_t>(index.row())].row->value(role);
 }
 QHash<int, QByteArray> TransactionActivityModel::roleNames() const { return roles(); }
 
@@ -223,16 +220,14 @@ void TransactionActivityModel::close()
 void TransactionActivityModel::finishClose()
 {
     if (m_in_model_update) return;
-    auto root = std::exchange(m_root, {});
+    auto items = std::exchange(m_items, {});
+    auto row_index = std::exchange(m_row_index, {});
     auto core_state = std::exchange(m_core_state, {});
     m_core_hold.reset();
     auto published = std::exchange(m_published, {});
     auto active = std::exchange(m_active, {});
     const auto cleanup = m_opening ? m_opening->cleanupQueue() : nullptr;
-    execution::DropOffGui(cleanup, std::move(root));
-    execution::DropOffGui(cleanup, std::move(core_state));
-    execution::DropOffGui(cleanup, std::move(published));
-    execution::DropOffGui(cleanup, std::move(active));
+    execution::DropOffGui(cleanup, std::tuple{std::move(items), std::move(row_index), std::move(core_state), std::move(published), std::move(active)});
 }
 void TransactionActivityModel::stop()
 {
@@ -387,7 +382,6 @@ void TransactionActivityModel::project(const std::shared_ptr<Job>& job)
         const auto found = snapshot->records.constFind(txid);
         return found != snapshot->records.cend() && found->transaction ? QString::fromStdString(EncodeHexTx(*found->transaction)) : QString{};
     };
-    auto tree = owner.previous && owner.previous->snapshot ? owner.previous->snapshot->tree : activityview::Tree{};
 
     QMap<QString, QVariantList> request_matches;
     if (owner.requests) {
@@ -450,59 +444,55 @@ void TransactionActivityModel::project(const std::shared_ptr<Job>& job)
 
     for (auto it = building->rows.begin(); it != building->rows.end(); ) {
         if (job->cancelled->load()) return;
-        const auto& [id, full] = *it++;
+        const auto& id = it->first;
+        const auto& full = it->second;
         bool kept{true};
         if (full->value(IsPendingRequestRole).toBool()) {
             bool valid{false}; const auto request_id = full->value(RequestIdRole).toString(); const auto number = request_id.toLongLong(&valid);
             kept = valid && owner.requests && owner.requests->find(number) && !fulfilled.contains(request_id);
         } else kept = owner.result->records.contains(full->value(TxidRole).toString());
         if (!kept) {
-            building->rows.erase(id);
             building->changed_ids.push_back(id);
+            it = building->rows.erase(it);
             continue;
         }
         if (full->value(IsPendingRequestRole).toBool()) ++building->requests;
         else ++building->transactions;
+        ++it;
     }
 
-    if (owner.previous && owner.previous->snapshot) {
-        for (const auto& [id, row] : owner.previous->snapshot->rows) {
-            if (job->cancelled->load()) return;
-            if (!building->rows.contains(id)) {
-                const int position = activityview::Rank(tree, id); tree = activityview::Erase(tree, id);
-                const bool request = row->value(IsPendingRequestRole).toBool();
-                owner.counts_changed = true;
-                owner.patches.push_back({activityview::Patch::Kind::Remove, position, tree, {}, request ? 0 : -1, request ? -1 : 0});
-            }
-        }
-    }
-
+    building->items.reserve(building->rows.size());
+    building->row_index.reserve(building->rows.size());
+    const auto* prev_snap = owner.previous ? owner.previous->snapshot.get() : nullptr;
     for (const auto& [id, full] : building->rows) {
         if (job->cancelled->load()) return;
-        const auto old = owner.previous ? owner.previous->snapshot->rows.find(id) : building->rows.end();
-        if (owner.previous && old != owner.previous->snapshot->rows.end() && old->second == full) continue;
-        auto row = std::make_shared<const Row>(displayRow(*full));
+        activityview::SharedRow row;
+        if (prev_snap) {
+            const auto old = prev_snap->rows.find(id);
+            const auto old_idx = prev_snap->row_index.find(id);
+            if (old != prev_snap->rows.end() && old->second == full &&
+                old_idx != prev_snap->row_index.end() &&
+                old_idx->second >= 0 && static_cast<size_t>(old_idx->second) < prev_snap->items.size()) {
+                row = prev_snap->items[static_cast<size_t>(old_idx->second)].row;
+            }
+        }
+        if (!row) row = std::make_shared<const Row>(displayRow(*full));
         const auto amount = full->value(NetAmountSatRole).toLongLong();
         const bool request = full->value(IsPendingRequestRole).toBool();
-        const activityview::Measure measure{request ? 0 : 1, request ? 1 : 0,
-            !request && full->value(IsPendingRole).toBool() ? amount : 0,
-            amount == std::numeric_limits<qint64>::min() ? std::numeric_limits<qint64>::max() : amount < 0 ? -amount : amount};
-        const int position = activityview::Rank(tree, id);
-        const auto* previous = activityview::At(tree, position);
-        if (!previous || previous->id != id) {
-            tree = activityview::Insert(tree, id, row, measure);
-            owner.counts_changed = true;
-            owner.patches.push_back({activityview::Patch::Kind::Insert, position, tree, {}, request ? 0 : 1, request ? 1 : 0});
-        } else if (*previous->row != *row) {
-            QList<int> changed;
-            for (auto role = row->cbegin(); role != row->cend(); ++role) if (previous->row->value(role.key()) != role.value()) changed.append(role.key());
-            tree = activityview::Insert(tree, id, row, measure);
-            owner.patches.push_back({activityview::Patch::Kind::Change, position, tree, changed});
+        if (request) ++building->total.requests;
+        else ++building->total.transactions;
+        if (!request && full->value(IsPendingRole).toBool()) {
+            building->total.pending = activityview::Sum(building->total.pending, amount);
         }
+        const qint64 magnitude = amount == std::numeric_limits<qint64>::min()
+            ? std::numeric_limits<qint64>::max() : amount < 0 ? -amount : amount;
+        building->total.maximum = std::max(building->total.maximum, magnitude);
+        building->row_index.emplace(id, static_cast<int>(building->items.size()));
+        building->items.push_back({id, std::move(row)});
     }
 
     if (job->cancelled->load()) return;
-    building->tree = std::move(tree); building->statistics_valid = true; owner.view = std::move(building);
+    building->statistics_valid = true; owner.view = std::move(building);
     owner.input.reset(); owner.previous.reset();
     job->shared_state->publish(job);
 }
@@ -543,63 +533,142 @@ void TransactionActivityModel::receive()
     if (ready->snapshot_generation != m_snapshot_generation) {
         m_pending.refresh_rows = true; m_active.reset(); m_work_pending = false; schedule(); return;
     }
-    applyPatches();
+    applySnapshot();
 }
-void TransactionActivityModel::applyPatches()
+void TransactionActivityModel::applySnapshot()
 {
     if (m_stopped || !m_active || (m_opening && !m_opening->updatesOpen())) return;
     const auto job = m_active;
-    const auto& patches = job->owner->patches;
+    const auto& view = job->owner->view;
     const QPointer<TransactionActivityModel> observer{this};
-    if (!m_root && !patches.empty() && std::all_of(patches.begin(), patches.end(),
-            [](const auto& patch) { return patch.kind == activityview::Patch::Kind::Insert; })) {
-        const auto final_tree = job->owner->view ? job->owner->view->tree : patches.back().root;
-        const int final_size = activityview::Size(final_tree);
-        if (final_size > 0) {
+    const bool snapshot_changed = !m_published || m_published->snapshot != view;
+    const int old_tx_count = m_transaction_count;
+    const int old_req_count = m_request_count;
+    const int old_row_count = static_cast<int>(m_items.size());
+    const auto rebuild_index = [this] {
+        m_row_index.clear();
+        m_row_index.reserve(m_items.size());
+        for (int i = 0; i < static_cast<int>(m_items.size()); ++i) {
+            m_row_index.emplace(m_items[static_cast<size_t>(i)].id, i);
+        }
+    };
+    const auto apply_delta = [this](const activityview::Entry& entry, int sign) {
+        if (entry.row->value(IsPendingRequestRole).toBool()) m_request_count += sign;
+        else m_transaction_count += sign;
+    };
+
+    if (snapshot_changed && view) {
+        const auto& next = view->items;
+        if (m_items.empty() && !next.empty()) {
             m_in_model_update = true;
-            beginInsertRows({}, 0, final_size - 1);
+            beginInsertRows({}, 0, static_cast<int>(next.size()) - 1);
             if (!observer) return;
-            m_root = final_tree;
-            m_transaction_count = job->owner->view ? job->owner->view->transactions : m_transaction_count;
-            m_request_count = job->owner->view ? job->owner->view->requests : m_request_count;
+            m_items = next;
+            m_row_index = view->row_index;
+            m_transaction_count = view->transactions;
+            m_request_count = view->requests;
             endInsertRows();
             if (!observer) return;
             m_in_model_update = false;
             if (m_stopped) { finishClose(); return; }
-        }
-    } else {
-        for (const auto& patch : patches) {
+        } else if (next.empty() && !m_items.empty()) {
             m_in_model_update = true;
-            if (patch.kind == activityview::Patch::Kind::Insert) {
-                beginInsertRows({}, patch.position, patch.position);
-                if (!observer) return;
-                m_root = patch.root; m_transaction_count += patch.transaction_delta; m_request_count += patch.request_delta; endInsertRows();
-            } else if (patch.kind == activityview::Patch::Kind::Remove) {
-                beginRemoveRows({}, patch.position, patch.position);
-                if (!observer) return;
-                m_root = patch.root; m_transaction_count += patch.transaction_delta; m_request_count += patch.request_delta; endRemoveRows();
-            } else { m_root = patch.root; Q_EMIT dataChanged(index(patch.position), index(patch.position), patch.roles); }
+            beginRemoveRows({}, 0, static_cast<int>(m_items.size()) - 1);
+            if (!observer) return;
+            m_items.clear();
+            m_row_index.clear();
+            m_transaction_count = 0;
+            m_request_count = 0;
+            endRemoveRows();
             if (!observer) return;
             m_in_model_update = false;
             if (m_stopped) { finishClose(); return; }
+        } else {
+            // Both m_items and next are sorted ascending by id.
+            std::vector<std::pair<int, int>> remove_ranges;
+            {
+                size_t i = 0, j = 0;
+                while (i < m_items.size()) {
+                    while (j < next.size() && next[j].id < m_items[i].id) ++j;
+                    if (j < next.size() && next[j].id == m_items[i].id) { ++i; ++j; }
+                    else {
+                        const int start = static_cast<int>(i);
+                        while (i < m_items.size() && (j >= next.size() || m_items[i].id < next[j].id)) ++i;
+                        remove_ranges.emplace_back(start, static_cast<int>(i) - 1);
+                    }
+                }
+            }
+            for (auto it = remove_ranges.rbegin(); it != remove_ranges.rend(); ++it) {
+                m_in_model_update = true;
+                beginRemoveRows({}, it->first, it->second);
+                if (!observer) return;
+                for (int r = it->first; r <= it->second; ++r) apply_delta(m_items[static_cast<size_t>(r)], -1);
+                m_items.erase(m_items.begin() + it->first, m_items.begin() + it->second + 1);
+                rebuild_index();
+                endRemoveRows();
+                if (!observer) return;
+                m_in_model_update = false;
+                if (m_stopped) { finishClose(); return; }
+            }
+
+            size_t i = 0, j = 0;
+            while (j < next.size()) {
+                if (i == m_items.size() || next[j].id < m_items[i].id) {
+                    const size_t j_start = j;
+                    while (j < next.size() && (i == m_items.size() || next[j].id < m_items[i].id)) ++j;
+                    const int count_added = static_cast<int>(j - j_start);
+                    const int pos = static_cast<int>(i);
+                    m_in_model_update = true;
+                    beginInsertRows({}, pos, pos + count_added - 1);
+                    if (!observer) return;
+                    for (size_t k = j_start; k < j; ++k) apply_delta(next[k], +1);
+                    m_items.insert(m_items.begin() + pos, next.begin() + static_cast<ptrdiff_t>(j_start), next.begin() + static_cast<ptrdiff_t>(j));
+                    rebuild_index();
+                    endInsertRows();
+                    if (!observer) return;
+                    m_in_model_update = false;
+                    if (m_stopped) { finishClose(); return; }
+                    i += static_cast<size_t>(count_added);
+                } else {
+                    if (m_items[i].row != next[j].row && *m_items[i].row != *next[j].row) {
+                        QList<int> changed;
+                        const auto& prev_row = *m_items[i].row;
+                        const auto& next_row = *next[j].row;
+                        for (auto role = next_row.cbegin(); role != next_row.cend(); ++role) {
+                            if (prev_row.value(role.key()) != role.value()) changed.append(role.key());
+                        }
+                        m_items[i].row = next[j].row;
+                        m_in_model_update = true;
+                        Q_EMIT dataChanged(index(static_cast<int>(i)), index(static_cast<int>(i)), changed);
+                        if (!observer) return;
+                        m_in_model_update = false;
+                        if (m_stopped) { finishClose(); return; }
+                    } else {
+                        m_items[i].row = next[j].row;
+                    }
+                    ++i;
+                    ++j;
+                }
+            }
+            m_transaction_count = view->transactions;
+            m_request_count = view->requests;
         }
     }
-    const bool snapshot_changed = !m_published || m_published->snapshot != job->owner->view;
+    const bool counts_changed = m_transaction_count != old_tx_count || m_request_count != old_req_count || static_cast<int>(m_items.size()) != old_row_count;
     const bool had_error = !m_load_error.isEmpty();
     const bool was_loading = m_loading;
     const bool was_activity_loading = activityLoading();
     const bool was_initial_loading = initialLoading();
-    auto hold = std::make_shared<activityview::Hold>(); hold->snapshot = job->owner->view;
+    auto hold = std::make_shared<activityview::Hold>(); hold->snapshot = view;
     auto prev_published = std::exchange(m_published, std::move(hold));
     m_active.reset();
     const auto cleanup = m_opening ? m_opening->cleanupQueue() : nullptr;
     execution::DropOffGui(cleanup, std::move(prev_published));
-    execution::DropOffGui(cleanup, std::move(job->owner->patches));
     if (!observer || m_stopped) return;
     m_work_pending = false; m_load_error.clear();
     m_loading = !m_pending.empty();
     m_poll_only = m_loading && bool(m_published) && IsPollOnly(m_pending);
-    if (job->owner->counts_changed) Q_EMIT countChanged();
+    if (counts_changed) Q_EMIT countChanged();
     if (!observer || m_stopped) return;
     if (snapshot_changed) {
         Q_EMIT snapshotChanged();

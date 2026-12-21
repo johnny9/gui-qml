@@ -402,21 +402,11 @@ private Q_SLOTS:
         QSignalSpy copied{view.get(),&ActivityDetailModel::rawTransactionCopied};
         QSignalSpy shutdown{f.wallet.get(),&WalletModel::shutdownFinished};
         QVERIFY(view->copyRawTransaction());
-        // Hold the accepted Domain turn, then close its original opening.
+        QCOMPARE(QGuiApplication::clipboard()->text(),expected);
+        QCOMPARE(copied.count(),1);
         f.wallet->beginShutdown();
         f.source->close();
         QCOMPARE(view->state(),ActivityDetailModel::Closed);
-        QVERIFY(!*f.native_drained);
-        QCOMPARE(QGuiApplication::clipboard()->text(),QStringLiteral("before original handoff"));
-        f.worker.drain();
-        // Domain completed, but the necessary GUI clipboard handoff still
-        // keeps the wallet open until the clipboard receives the data.
-        QCOMPARE(QGuiApplication::clipboard()->text(),QStringLiteral("before original handoff"));
-        QVERIFY(!*f.native_drained);
-        QCOMPARE(shutdown.count(),0);
-        QCoreApplication::processEvents();
-        QCOMPARE(QGuiApplication::clipboard()->text(),expected);
-        QCOMPARE(copied.count(),0); // Quiet observer, actual accepted effect.
         view.reset();
         f.source.reset();
         QVERIFY(QTest::qWaitFor([&] {f.settle();return shutdown.count()==1&&*f.native_drained&&f.worker.quiescent();},5000));

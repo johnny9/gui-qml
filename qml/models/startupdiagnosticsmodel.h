@@ -4,6 +4,7 @@
 #ifndef BITCOIN_QML_MODELS_STARTUPDIAGNOSTICSMODEL_H
 #define BITCOIN_QML_MODELS_STARTUPDIAGNOSTICSMODEL_H
 #include <qml/guithread.h>
+#include <qml/models/monospaceoutputmodel.h>
 #include <qml/uiservices.h>
 #include <QAbstractListModel>
 #include <QStringList>
@@ -38,7 +39,7 @@ struct Collection {
 std::shared_ptr<Collection> Create();
 }
 
-class StartupDiagnosticsModel : public QAbstractListModel {
+class StartupDiagnosticsModel : public QAbstractListModel, public MonospaceOutputSource {
     Q_OBJECT
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString summary READ summary NOTIFY changed)
@@ -51,6 +52,7 @@ public:
     int rowCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
+    std::shared_ptr<const MonospaceOutputSnapshot> monospaceSnapshot() const override;
     bool busy() const { return m_busy; }
     QString summary() const;
     QString error() const { return m_error; }

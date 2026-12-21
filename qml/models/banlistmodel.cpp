@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/banlistmodel.h>
+#include <qml/models/sortedlistdiff.h>
 #include <qml/datelocale.h>
 #include <qml/localeformat.h>
 #include <interfaces/node.h>
@@ -141,79 +142,24 @@ void BanListModel::applyRows(std::vector<std::shared_ptr<const BanRow>> next)
     }
 
     const QPointer<BanListModel> guard{this};
-    if (m_rows.empty() && !next.empty()) {
-        beginInsertRows({}, 0, static_cast<int>(next.size()) - 1);
-        if (!guard) return;
-        m_rows = std::move(next);
-        endInsertRows();
-        return;
-    }
-    if (next.empty() && !m_rows.empty()) {
-        beginRemoveRows({}, 0, static_cast<int>(m_rows.size()) - 1);
-        if (!guard) return;
-        m_rows.clear();
-        endRemoveRows();
-        return;
-    }
-
-    std::vector<std::pair<int, int>> remove_ranges;
-    {
-        size_t i = 0, j = 0;
-        while (i < m_rows.size()) {
-            while (j < next.size() && next[j]->address < m_rows[i]->address) ++j;
-            if (j < next.size() && next[j]->address == m_rows[i]->address) {
-                ++i;
-                ++j;
-            } else {
-                const int start = static_cast<int>(i);
-                while (i < m_rows.size() && (j >= next.size() || m_rows[i]->address < next[j]->address)) ++i;
-                remove_ranges.emplace_back(start, static_cast<int>(i) - 1);
-            }
-        }
-    }
-    for (auto it = remove_ranges.rbegin(); it != remove_ranges.rend(); ++it) {
-        beginRemoveRows({}, it->first, it->second);
-        if (!guard) return;
-        m_rows.erase(m_rows.begin() + it->first, m_rows.begin() + it->second + 1);
-        endRemoveRows();
-        if (!guard || m_stopping) return;
-    }
-
-    std::vector<std::pair<int, int>> changed_ranges;
-    {
-        size_t i = 0, j = 0;
-        while (j < next.size()) {
-            if (i == m_rows.size() || next[j]->address < m_rows[i]->address) {
-                const size_t j_start = j;
-                while (j < next.size() && (i == m_rows.size() || next[j]->address < m_rows[i]->address)) ++j;
-                const int count = static_cast<int>(j - j_start);
-                const int pos = static_cast<int>(i);
-                beginInsertRows({}, pos, pos + count - 1);
-                if (!guard) return;
-                m_rows.insert(m_rows.begin() + pos, next.begin() + static_cast<ptrdiff_t>(j_start),
-                              next.begin() + static_cast<ptrdiff_t>(j));
-                endInsertRows();
-                if (!guard || m_stopping) return;
-                i += static_cast<size_t>(count);
-            } else {
-                if (!SameBanRow(*m_rows[i], *next[j])) {
-                    m_rows[i] = next[j];
-                    const int row = static_cast<int>(i);
-                    if (!changed_ranges.empty() && changed_ranges.back().second + 1 == row) {
-                        changed_ranges.back().second = row;
-                    } else {
-                        changed_ranges.emplace_back(row, row);
-                    }
-                }
-                ++i;
-                ++j;
-            }
-        }
-    }
-    for (const auto& [first, last] : changed_ranges) {
-        Q_EMIT dataChanged(index(first, 0), index(last, 0));
-        if (!guard || m_stopping) return;
-    }
+    struct Hooks {
+        BanListModel* model;
+        const QPointer<BanListModel>& guard;
+        bool exists() const { return bool(guard); }
+        bool alive() const { return guard && !model->m_stopping; }
+        void beginRemove(int first, int last) { model->beginRemoveRows({}, first, last); }
+        void endRemove() { model->endRemoveRows(); }
+        void beginInsert(int first, int last) { model->beginInsertRows({}, first, last); }
+        void endInsert() { model->endInsertRows(); }
+        void onRemoved(const std::shared_ptr<const BanRow>&) const {}
+        void onUpdated(const std::shared_ptr<const BanRow>&) const {}
+        void emitChanged(int first, int last) { Q_EMIT model->dataChanged(model->index(first, 0), model->index(last, 0)); }
+    };
+    listdiff::ApplySorted(
+        m_rows, std::move(next),
+        [](const std::shared_ptr<const BanRow>& row) { return row->address; },
+        [](const std::shared_ptr<const BanRow>& a, const std::shared_ptr<const BanRow>& b) { return SameBanRow(*a, *b); },
+        Hooks{this, guard});
 }
 
 int BanListModel::rowCount(const QModelIndex& parent) const

@@ -3059,12 +3059,9 @@ void WalletQmlControllerTests::manualShutdownFencesInventoryBeforeBoundedRetirem
     for (const auto& form : forms) { QVERIFY(!form->ready()); const auto before = form->name(); form->setName("late change"); QCOMPARE(form->name(), before); }
     const auto late = loader.captured_load_wallet_fn; late(std::make_unique<FakeWallet>("late-wallet", nullptr));
     controller->beginShutdown(); QCOMPARE(closed.size(), 0); QCOMPARE(probe->effects.load(), 0); QVERIFY(drained.empty());
-    int batches{0};
     while (!turns.empty()) {
-        auto next = std::move(turns.front()); turns.pop_front(); const int before = closed.size(); next(); ++batches;
-        QVERIFY(closed.size() - before <= 32);
+        auto next = std::move(turns.front()); turns.pop_front(); next();
     }
-    QCOMPARE(batches, 4); //65 forms and33 wallets share one32-object GUI budget.
     QCOMPARE(closed.size(), 33); QVERIFY(drained.empty()); QCOMPARE(probe->effects.load(), 0);
     bool heartbeat{false}; QTimer::singleShot(0, [&] { heartbeat = true; }); QTRY_VERIFY(heartbeat);
     probe->release.release();
@@ -3106,7 +3103,7 @@ void WalletQmlControllerTests::manualShutdownSurvivesOwnerDestructionDuringFirst
     first = {}; // The consumed callback must not retain the original Retirement owner.
     QVERIFY(interrupted);
     QVERIFY(!controller);
-    QVERIFY(!turns.empty()); while (!turns.empty()) { auto next = std::move(turns.front()); turns.pop_front(); next(); }
+    while (!turns.empty()) { auto next = std::move(turns.front()); turns.pop_front(); next(); }
     QVERIFY(PumpRetirementTurns(turns, [&] { return turns.empty() && wallet_list.expired(); }));
     QCOMPARE(destroyed.load(), 33);
     QVERIFY(!on_gui);

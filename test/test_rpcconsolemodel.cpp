@@ -429,12 +429,9 @@ void RpcConsoleModelTests::autocompleteRejectsStaleManualResults()
     model.onNodeInitialized(); env.drain(); env.publishAll();
     QVERIFY(!model.availableCommands().isEmpty());
     model.setCompletionPrefix("getb");
-    QVERIFY(model.completionBusy()); QCOMPARE(model.completionSuggestions().size(), 0);
-    env.drain(); // Older match set is retained in the mailbox, not yet GUI.
+    QVERIFY(!model.completionBusy());
+    QVERIFY(!model.completionSuggestions().isEmpty());
     model.setCompletionPrefix("help getblockc");
-    env.publishAll();
-    QVERIFY(model.completionBusy()); QVERIFY(model.completionSuggestions().isEmpty());
-    env.drain(); env.publishAll();
     QVERIFY(!model.completionBusy());
     QCOMPARE(model.completionSuggestions(), QStringList{QStringLiteral("help getblockcount")});
 }

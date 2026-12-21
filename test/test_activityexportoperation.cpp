@@ -34,7 +34,7 @@ std::shared_ptr<const activityview::Hold> Source()
         {A::IdRole, "tx:original"}, {A::TxidRole, "original"}, {A::TimestampRole, qint64{1000}}, {A::LabelRole, "Original, \"note\"\nnext"},
         {A::AddressRole, "destination"}, {A::NetAmountSatRole, qint64{123'456'789}}, {A::StatusRole, int(Transaction::Confirmed)},
         {A::StatusKnownRole, true}, {A::DepthRole, 1}, {A::IsPendingRequestRole, false}, {A::ActivityTypeRole, int(A::Receive)}});
-    frame->rows.emplace("tx:original", row); frame->tree = activityview::Insert({}, "tx:original", row);
+    frame->rows.emplace("tx:original", row); frame->items.push_back({"tx:original", row}); frame->row_index.emplace("tx:original", 0);
     auto hold = std::make_shared<activityview::Hold>(); hold->snapshot = std::move(frame); return hold;
 }
 void SetUtility(activityexport::Files& files, const std::shared_ptr<walletopening::Session>& opening)

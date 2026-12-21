@@ -26,23 +26,24 @@ struct Payment {
 };
 Payment Read(interfaces::Wallet& wallet, const Txid& id);
 
-struct PaymentIdNode;
-struct RecheckSnapshot;
-/** Immutable ordered result IDs. Capturing a recheck interest shares a root;
- * individual status changes and cursor lookups visit logarithmic paths.
- * Domain changes nodes; retained recheck roots close on Cleanup. */
+/** Ordered unconfirmed payment transaction IDs. */
 class PaymentIds
 {
 public:
-    bool empty() const { return !m_root; }
-    size_t size() const;
-    bool contains(const Txid& id) const;
-    void insert(const Txid& id);
-    void erase(const Txid& id);
-    void clear() { m_root.reset(); }
-    std::optional<Txid> next(const std::optional<Txid>& after) const;
+    bool empty() const { return m_ids.empty(); }
+    size_t size() const { return m_ids.size(); }
+    bool contains(const Txid& id) const { return m_ids.contains(id); }
+    void insert(const Txid& id) { m_ids.insert(id); }
+    void erase(const Txid& id) { m_ids.erase(id); }
+    void clear() { m_ids.clear(); }
+    const std::set<Txid>& ids() const { return m_ids; }
+    std::optional<Txid> next(const std::optional<Txid>& after) const
+    {
+        const auto it = after ? m_ids.upper_bound(*after) : m_ids.begin();
+        return it == m_ids.end() ? std::nullopt : std::optional<Txid>{*it};
+    }
 private:
-    std::shared_ptr<const PaymentIdNode> m_root;
+    std::set<Txid> m_ids;
 };
 
 /** Deterministic payment tracker. It is owned and changed on Domain. Observing
@@ -106,13 +107,10 @@ private:
     struct Work;
     void schedule();
     void plan();
-    struct Scan;
-    void beginScan(Work work, std::set<interfaces::WalletTx> transactions);
-    void scanNext(std::shared_ptr<Scan> scan);
     void readChanges(Work work);
     void complete(std::vector<Payment> payments, std::map<Txid, ChangeType> changes,
                   QSet<QString> addresses, bool rescan, uint64_t revision, uint64_t native_revision,
-                  bool background_poll);
+                  bool background_poll, bool full_scan = false);
     void failed(Status status);
     void publish(Update update);
     struct Work {
@@ -131,16 +129,8 @@ private:
     std::atomic_bool m_settled{false};
     std::atomic<uint64_t> m_settled_native_revision{0};
     Tracker m_tracker; // Domain only
-    // A new notice captures an immutable root, without copying the inventory.
-    // Only its already-read bounded batch is skipped. Thus prior reads never
-    // suppress a later replacement check.
-    bool restartRechecks();
-    bool clearPayments();
-    std::optional<Txid> nextRecheck();
-    std::shared_ptr<const RecheckSnapshot> m_recheck; // Mutex-protected alias; Cleanup owns root cleanup.
-    const std::shared_ptr<std::atomic_uint> m_recheck_inventory{std::make_shared<std::atomic_uint>(0)};
-    std::optional<Txid> m_recheck_after;
-    std::set<Txid> m_recheck_skip; // At most 256 changes + 128 status reads.
+    void clearPayments();
+    std::set<Txid> m_recheck_ids; // Domain only
     std::mutex m_mutex;
     QSet<QString> m_addresses;
     std::map<Txid, ChangeType> m_changes;

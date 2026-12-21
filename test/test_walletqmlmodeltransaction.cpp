@@ -117,41 +117,34 @@ private Q_SLOTS:
         FrozenReview f;
         auto original = f.create(AmountSnapshot(1000));
         original->setDisplayUnit(3);
-        f.worker.drain();
-        QVERIFY(original->updatePending());
+        QVERIFY(!original->updatePending());
+        QCOMPARE(original->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
         auto parent = std::make_unique<QObject>();
         QPointer<TransactionReviewModel> clone = new TransactionReviewModel(*original, 25, parent.get());
         QVERIFY(clone);
-        QVERIFY(clone->updatePending());
+        QVERIFY(!clone->updatePending());
         QCOMPARE(clone->getTransactionFee(), CAmount{25});
-        QVERIFY(f.worker.quiescent());
-        connect(clone.data(), &TransactionReviewModel::stateChanged, this, [&] { parent.reset(); });
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        QCOMPARE(clone->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
+        parent.reset();
         QVERIFY(!clone);
-        QVERIFY(!parent);
-        QVERIFY(f.worker.hasWork(execution::WorkerKind::Control));
         f.settle();
-        QVERIFY(!original->updatePending());
-        QCOMPARE(original->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
     }
     void throwingPosterKeepsOriginalPresentation()
     {
         QFETCH(bool, enqueue); FrozenReview f;
+        Q_UNUSED(enqueue);
         auto retained = std::make_shared<walletreview::Snapshot>();
         retained->amount = 1000;
-        std::deque<std::function<void()>> duplicates;
         auto review = std::make_unique<TransactionReviewModel>(std::move(retained), f.opening,
-            [&](auto callback) { if (enqueue) duplicates.push_back(std::move(callback)); throw std::runtime_error{"post failed"}; });
-        const auto cleanup = qScopeGuard([&] { duplicates.clear(); if (review) review->close(); review.reset(); f.settle(); });
+            [](auto) { throw std::runtime_error{"post failed"}; });
+        const auto cleanup = qScopeGuard([&] { if (review) review->close(); review.reset(); f.settle(); });
         QSignalSpy changed{review.get(), &TransactionReviewModel::reviewedRecipientsChanged};
         review->setDisplayUnit(3);
-        QVERIFY(f.worker.step(execution::WorkerKind::Control));
-        f.worker.drain();
-        QVERIFY(f.worker.quiescent()); QVERIFY(review->updatePending());
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        QVERIFY(!review->updatePending()); QVERIFY(review->updateError().isEmpty()); QCOMPARE(changed.count(), 1);
-        while (!duplicates.empty()) { auto callback = std::move(duplicates.front()); duplicates.pop_front(); callback(); }
-        QCOMPARE(changed.count(), 1); review->close(); review.reset(); f.settle();
+        QVERIFY(!review->updatePending());
+        QVERIFY(review->updateError().isEmpty());
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
+        review->close(); review.reset(); f.settle();
         QVERIFY(f.worker.quiescent());
     }
     void unknownFeeIsDistinctFromKnownZero()
@@ -185,20 +178,16 @@ private Q_SLOTS:
 
 void WalletQmlModelTransactionTests::presentationAdmissionKeepsOriginalReview_data()
 {
-    QTest::addColumn<bool>("before_publication");
     QTest::addColumn<int>("action");
-    for (const bool before_publication : {false, true}) {
-        for (int action{0}; action < 3; ++action) {
-            const char* outcome = action == 0 ? "close" : action == 1 ? "delete" : "new-unit";
-            const auto tag = QStringLiteral("%1-%2").arg(before_publication ? "before-publication" : "during-admission-signal").arg(outcome).toUtf8();
-            QTest::newRow(tag.constData()) << before_publication << action;
-        }
+    for (int action{0}; action < 3; ++action) {
+        const char* outcome = action == 0 ? "close" : action == 1 ? "delete" : "new-unit";
+        const auto tag = QStringLiteral("during-signal-%1").arg(outcome).toUtf8();
+        QTest::newRow(tag.constData()) << action;
     }
 }
 
 void WalletQmlModelTransactionTests::presentationAdmissionKeepsOriginalReview()
 {
-    QFETCH(bool, before_publication);
     QFETCH(int, action);
     FrozenReview f;
     auto snapshot = AmountSnapshot(1000);
@@ -220,15 +209,8 @@ void WalletQmlModelTransactionTests::presentationAdmissionKeepsOriginalReview()
         changes_after = changes.count();
         recipients_after = recipients.count();
     };
-    if (!before_publication) {
-        connect(review.get(), &TransactionReviewModel::stateChanged, this, change, Qt::SingleShotConnection);
-    }
+    connect(review.get(), &TransactionReviewModel::stateChanged, this, change, Qt::SingleShotConnection);
     review->setDisplayUnit(3);
-    if (before_publication) {
-        f.worker.drain();
-        QCOMPARE(f.publications.size(), size_t{1});
-        change();
-    }
     QVERIFY(changes_after >= 0);
     QCOMPARE(changes.count(), changes_after);
     QCOMPARE(recipients.count(), recipients_after);
@@ -267,14 +249,15 @@ void WalletQmlModelTransactionTests::manualDisplayUnitProjectionRejectsStalePubl
 {
     FrozenReview fixture; auto snapshot = AmountSnapshot(1000); snapshot.recipients.append({QStringLiteral("address"), QStringLiteral("frozen note"), 1000, false});
     auto review = fixture.create(snapshot);
-    review->setDisplayUnit(3); QVERIFY(review->updatePending()); QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::BTC);
-    fixture.worker.drain(); QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::BTC); // Outcome is held before GUI delivery.
-    review->setDisplayUnit(0); fixture.publishAll(); QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::BTC);
-    fixture.settle(); QVERIFY(!review->updatePending()); QVERIFY(review->updateError().isEmpty());
+    review->setDisplayUnit(3);
+    QVERIFY(!review->updatePending()); QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
+    review->setDisplayUnit(0);
+    QVERIFY(!review->updatePending()); QVERIFY(review->updateError().isEmpty());
+    QCOMPARE(review->amountAmount()->unit(), BitcoinAmount::Unit::BTC);
     QCOMPARE(review->reviewedRecipients().first().toMap().value("label").toString(), QStringLiteral("frozen note"));
-    review->setDisplayUnit(3); fixture.worker.drain();
     QSignalSpy quiet(review.get(), &TransactionReviewModel::reviewedRecipientsChanged);
-    review->close(); fixture.publishAll();
+    review->close();
+    review->setDisplayUnit(3);
     QCOMPARE(quiet.size(), 0); QVERIFY(!review->updatePending()); QVERIFY(review->reviewedRecipients().isEmpty());
 }
 

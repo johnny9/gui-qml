@@ -271,21 +271,18 @@ void Store::reserve(Queued queued)
 
 void Store::scanAddress(const std::shared_ptr<AddressWork>& work)
 {
-    size_t size_limit{256};
-    while (size_limit > 0 && !work->paid && work->transaction != work->history.cend()) {
-        --size_limit;
-        const auto& tx = *work->transaction;
-        if (!tx.tx || work->output == tx.tx->vout.size()) { ++work->transaction; work->output = 0; continue; }
-        const size_t index = work->output++;
-        const auto& output = tx.tx->vout[index];
-        if (index >= tx.txout_is_mine.size() || !tx.txout_is_mine[index] || output.nValue <= 0) continue;
-        CTxDestination destination;
-        if (ExtractDestination(output.scriptPubKey, destination) && destination == work->candidate) work->paid = true;
-    }
-    if (!work->paid && work->transaction != work->history.cend()) {
-        const auto self = shared_from_this();
-        if (!m_opening->planAction(work->queued.action, [self, work] { self->scanAddress(work); })) addressReady(work, {}, Error::Rejected);
-        return;
+    for (const auto& tx : work->history) {
+        if (work->paid) break;
+        if (!tx.tx) continue;
+        for (size_t index{0}; index < tx.tx->vout.size(); ++index) {
+            const auto& output = tx.tx->vout[index];
+            if (index >= tx.txout_is_mine.size() || !tx.txout_is_mine[index] || output.nValue <= 0) continue;
+            CTxDestination destination;
+            if (ExtractDestination(output.scriptPubKey, destination) && destination == work->candidate) {
+                work->paid = true;
+                break;
+            }
+        }
     }
     if (work->paid) noteNativePayment(work->stored.address);
     const auto actual_type = DestinationType(work->candidate);

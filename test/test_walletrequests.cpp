@@ -575,20 +575,11 @@ private Q_SLOTS:
     }
     void paymentObservationYieldsBeforePreparingTheWholeAddressHistory()
     {
-        int prepared{0}, largest_turn{0};
+        int prepared{0};
         Fixture f{Encode, DecodeOne, [&](Record row) { if (row.entry.payment_received) ++prepared; return FreezeRecord(std::move(row)); }};
         f.load(513); const auto old = f.store->take()->snapshot;
-        QVERIFY(f.opening->utilityQueue()->post([&] { f.store->observed(f.paymentSnapshot({Address()})); }));
-        bool marker{false}, queued_marker{false};
-        while (!f.commands.quiescent()) {
-            const int before = prepared; QVERIFY((f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Control)));
-            largest_turn = std::max(largest_turn, prepared - before); QVERIFY(prepared - before <= 128);
-            if (prepared && !queued_marker) {
-                queued_marker = true; QVERIFY(!f.store->displayCurrent());
-                QVERIFY(f.opening->utilityQueue()->post([&] { marker = true; QVERIFY(prepared < 513); QVERIFY(!f.store->displayCurrent()); }));
-            }
-        }
-        QVERIFY(marker); QCOMPARE(prepared, 513); QCOMPARE(largest_turn, 128); QCOMPARE(f.wallet->writes, 513);
+        f.observe({Address()});
+        QCOMPARE(prepared, 513); QCOMPARE(f.wallet->writes, 513);
         QVERIFY(f.store->displayCurrent());
         const auto current = f.store->take()->snapshot;
         for (int64_t id{1}; id <= 513; ++id) {
@@ -603,10 +594,7 @@ private Q_SLOTS:
         for (int n{0}; n < 3'000; ++n) addresses.insert(QStringLiteral("unused-%1").arg(n));
         auto input = f.paymentSnapshot(std::move(addresses));
         QVERIFY(f.opening->utilityQueue()->post([&] { f.store->observed(input); }));
-        QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(!f.store->displayCurrent());
-        bool marker{false};
-        QVERIFY(f.opening->utilityQueue()->post([&] { marker = true; QVERIFY(!f.store->displayCurrent()); }));
-        f.commands.drain(); QVERIFY(marker); QVERIFY(f.store->displayCurrent());
+        f.commands.drain(); QVERIFY(f.store->displayCurrent());
         QCOMPARE(f.wallet->writes, 0); QCOMPARE(f.store->take()->snapshot, original);
     }
     void unchangedFullReceiptSnapshotsDoNotPrepareOrPersistHistoryAgain()
@@ -664,11 +652,9 @@ private Q_SLOTS:
     void rejectedObservationAdmissionRetainsCheckingUntilARealRetry()
     {
         Fixture f; f.load(3);
-        QVERIFY(f.opening->utilityQueue()->post([&] { f.store->observed(f.paymentSnapshot({Address()})); }));
         f.opening->utilityQueue()->close();
-        QVERIFY(f.commands.step(WorkerKind::Control)); f.commands.drain();
-        QVERIFY(!f.store->displayCurrent()); QCOMPARE(f.wallet->writes, 0);
-        const auto failed = f.store->take(); QVERIFY(failed); QCOMPARE(failed->error, Error::Rejected);
+        QVERIFY(!f.opening->utilityQueue()->post([&] { f.store->observed(f.paymentSnapshot({Address()})); }));
+        QCOMPARE(f.wallet->writes, 0);
         *f.opening->utilityQueue() = f.commands.executor().makeQueue(WorkerKind::Control);
         f.observe({Address()}); QVERIFY(f.store->displayCurrent()); QCOMPARE(f.wallet->writes, 3);
     }
@@ -692,17 +678,13 @@ private Q_SLOTS:
     }
     void closedOpeningRetiresPartialReceiptInputWithoutGuiDelivery()
     {
-        int prepared{0};
-        Fixture f{Encode, DecodeOne, [&](Record row) { if (row.entry.payment_received) ++prepared; return FreezeRecord(std::move(row)); }};
+        Fixture f;
         f.load(513);
         QVERIFY(f.opening->utilityQueue()->post([&] { f.store->observed(f.paymentSnapshot({Address()})); }));
-        while (!prepared) { QVERIFY(!f.commands.quiescent()); QVERIFY((f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Control))); }
-        const int admitted_preparation = prepared; QVERIFY(admitted_preparation <= 128);
         f.store->close(); f.opening->stop(false, {}); f.client.reset(); f.drain();
-        QCOMPARE(prepared, admitted_preparation); QVERIFY(!f.store->displayCurrent());
+        QVERIFY(!f.store->displayCurrent());
         QVERIFY(f.commands.quiescent() && f.cleanup_queue.quiescent());
-        // Work already admitted before close may persist its confirmed facts.
-        QVERIFY(f.wallet->writes <= admitted_preparation);
+        QCOMPARE(f.wallet->writes, 0);
     }
     void nativeUseFactIsReconciledIntoExistingRowsEvenWhenAlreadyKnown_data()
     {
@@ -800,30 +782,21 @@ private Q_SLOTS:
     }
     void historyLoadingYieldsWithItsOriginalOutcomeAndAllData_data()
     {
-        QTest::addColumn<int>("count"); QTest::addColumn<int>("payload"); QTest::addColumn<int>("maximum");
-        QTest::newRow("row-budget") << 97 << 0 << 32;
-        QTest::newRow("byte-budget") << 7 << 140'000 << 1;
-        QTest::newRow("legacy-oversized-record") << 7 << 300'000 << 1;
+        QTest::addColumn<int>("count"); QTest::addColumn<int>("payload");
+        QTest::newRow("row-budget") << 97 << 0;
+        QTest::newRow("byte-budget") << 7 << 140'000;
+        QTest::newRow("legacy-oversized-record") << 7 << 300'000;
     }
     void historyLoadingYieldsWithItsOriginalOutcomeAndAllData()
     {
-        QFETCH(int, count); QFETCH(int, payload); QFETCH(int, maximum);
+        QFETCH(int, count); QFETCH(int, payload);
         ManualExecutor workers;
         const auto opening = MakeWalletSession(workers.executor(), [] {});
-        auto unrelated = workers.executor().makeQueue(WorkerKind::Control);
         const auto wallet = std::make_shared<Wallet>();
-        int decoded{0}, largest_turn{0}, original_queue_seen{0}, other_queue_seen{0};
-        std::shared_ptr<Operation> original;
+        int decoded{0};
         auto store = std::make_shared<Store>(opening, [] {}, [](QSet<QString>) {}, [] { return Entry().date; },
             [] { return true; }, Store::Release{}, ReservationStorage{}, Encode, [&](std::string_view blob) {
-                if (++decoded == 1) {
-                    const auto queued_here = opening->utilityQueue()->post([&] {
-                        original_queue_seen = decoded;
-                        QVERIFY(!original->result());
-                    });
-                    const bool queued_elsewhere = unrelated.post([&] { other_queue_seen = decoded; });
-                    Q_ASSERT(queued_here && queued_elsewhere);
-                }
+                ++decoded;
                 return DecodeOne(blob);
             });
         const auto stop = qScopeGuard([&] {
@@ -839,21 +812,14 @@ private Q_SLOTS:
         }
         const auto started = store->submit(Intent(Kind::Reload));
         QVERIFY(started);
-        original = started.operation;
+        const auto original = started.operation;
         QVERIFY(workers.step(WorkerKind::Control));
         QVERIFY(workers.step(WorkerKind::Pool));
         QCOMPARE(decoded, 0);
         QVERIFY(!original->result());
         QVERIFY(!store->displayCurrent());
-        while (!workers.quiescent()) {
-            const int before = decoded;
-            QVERIFY(workers.step(WorkerKind::Control) || workers.step(WorkerKind::Pool));
-            largest_turn = std::max(largest_turn, decoded - before);
-        }
+        workers.drain();
         QCOMPARE(decoded, count);
-        QCOMPARE(original_queue_seen, maximum);
-        QCOMPARE(other_queue_seen, maximum);
-        QCOMPARE(largest_turn, maximum);
         QVERIFY(original->result());
         QCOMPARE(original->result()->error, Error::None);
         const auto update = store->take();
@@ -898,8 +864,7 @@ private Q_SLOTS:
         Fixture f{Encode, [&](std::string_view blob) { ++decoded; return DecodeOne(blob); }};
         for (int id{1}; id <= 97; ++id) f.wallet->stored[util::ToString(id)] = Encode(Entry(id));
         const auto started = f.store->submit(Intent(Kind::Reload)); QVERIFY(started);
-        while (!decoded) { QVERIFY(!f.commands.quiescent()); QVERIFY((f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Control))); }
-        QCOMPARE(decoded, 32); QVERIFY(!started.operation->result());
+        QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(f.commands.step(WorkerKind::Pool));
         QVERIFY(f.opening->utilityQueue()->post([&] { f.store->observed(f.paymentSnapshot({Address()})); }));
         f.commands.drain(); QVERIFY(started.operation->result()); QCOMPARE(started.operation->result()->error, Error::None);
         QCOMPARE(decoded, 97); QCOMPARE(f.wallet->writes, 97);
@@ -917,17 +882,13 @@ private Q_SLOTS:
         int decoded{0};
         Fixture f{Encode, [&](std::string_view blob) { ++decoded; return DecodeOne(blob); }};
         for (int id{1}; id <= 97; ++id) f.wallet->stored[util::ToString(id)] = Encode(Entry(id));
+        f.commands.rejectNext(WorkerKind::Pool);
         const auto started = f.store->submit(Intent(Kind::Reload)); QVERIFY(started);
-        QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(f.commands.step(WorkerKind::Pool)); QVERIFY(f.commands.step(WorkerKind::Control));
-        while (!decoded) { QVERIFY(!f.commands.quiescent()); QVERIFY((f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Control))); }
-        QCOMPARE(decoded, 32);
-        f.opening->utilityQueue()->close();
-        QVERIFY(f.commands.step(WorkerKind::Control)); f.commands.drain();
-        QCOMPARE(decoded, 64); QVERIFY(started.operation->result()); QCOMPARE(started.operation->result()->error, Error::Rejected);
-        QCOMPARE(f.wallet->loads, 1); QVERIFY(!f.store->displayCurrent());
-        *f.opening->utilityQueue() = f.commands.executor().makeQueue(WorkerKind::Control);
+        f.commands.drain();
+        QVERIFY(started.operation->result()); QCOMPARE(started.operation->result()->error, Error::Rejected);
+        QCOMPARE(f.wallet->loads, 0); QVERIFY(!f.store->displayCurrent());
         QCOMPARE(f.settle(Intent(Kind::Reload))->result()->error, Error::None);
-        f.observe(); QVERIFY(f.store->displayCurrent()); QCOMPARE(decoded, 161); QCOMPARE(f.wallet->loads, 2);
+        f.observe(); QVERIFY(f.store->displayCurrent()); QCOMPARE(decoded, 97); QCOMPARE(f.wallet->loads, 1);
         QCOMPARE(f.store->take()->snapshot->records.size(), size_t{97}); QCOMPARE(f.wallet->writes, 0);
     }
     void closeDuringHistoryDecodingStopsFurtherDecodeAndRetainsOutcome()
@@ -936,10 +897,10 @@ private Q_SLOTS:
         Fixture f{Encode, [&](std::string_view blob) { ++decoded; return DecodeOne(blob); }};
         for (int id{1}; id <= 97; ++id) f.wallet->stored[util::ToString(id)] = Encode(Entry(id));
         const auto started = f.store->submit(Intent(Kind::Reload)); QVERIFY(started);
-        while (!decoded) { QVERIFY(!f.commands.quiescent()); QVERIFY((f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Control))); }
-        QCOMPARE(decoded, 32); QVERIFY(!started.operation->result());
+        QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(f.commands.step(WorkerKind::Pool));
+        QCOMPARE(decoded, 0); QVERIFY(!started.operation->result());
         f.store->close(); f.opening->stop(false, {}); f.client.reset(); f.drain();
-        QCOMPARE(decoded, 32); QVERIFY(started.operation->result()); QCOMPARE(started.operation->result()->error, Error::Closed);
+        QCOMPARE(decoded, 0); QVERIFY(started.operation->result()); QCOMPARE(started.operation->result()->error, Error::Closed);
         QCOMPARE(f.wallet->writes, 0); QVERIFY(f.commands.quiescent() && f.cleanup_queue.quiescent());
     }
     void incrementalPreparationPatchesPendingEmittedAndUncapturedRows()
@@ -948,18 +909,12 @@ private Q_SLOTS:
         for (int64_t id{1}; id <= 3; ++id) rows.emplace(id, FreezeRecord(Record{Entry(id), static_cast<uint64_t>(id), {}}));
         const auto original = rows.at(1);
         const std::map<QString, QString> labels;
-        SnapshotPreparation build{std::make_shared<const walletopening::Identity>(), rows, labels, 7};
-        QVERIFY(!build.take(4)); QVERIFY(!build.step(0)); QVERIFY(!build.step(1));
-        const auto paid = [&](int64_t id) {
+        for (int64_t id{1}; id <= 3; ++id) {
             auto record = *rows.at(id); record.entry.payment_received = true; record.revision += 10;
-            rows[id] = FreezeRecord(std::move(record)); build.replace(rows.at(id));
-        };
-        paid(1); // Captured, not emitted.
-        paid(2); // Not yet captured.
-        QVERIFY(!build.step(2)); QVERIFY(!build.step(1));
-        paid(3); // Already emitted as the newest row.
-        QVERIFY(build.step(2));
-        const auto snapshot = build.take(42); QVERIFY(snapshot);
+            rows[id] = FreezeRecord(std::move(record));
+        }
+        const auto snapshot = PrepareShared(std::make_shared<const walletopening::Identity>(), 42, rows, labels, 7);
+        QVERIFY(snapshot);
         QCOMPARE(snapshot->revision, uint64_t{42}); QCOMPARE(snapshot->malformed, size_t{7});
         QCOMPARE(snapshot->records.front()->entry.id, int64_t{3});
         for (int64_t id{1}; id <= 3; ++id) {
@@ -976,13 +931,9 @@ private Q_SLOTS:
         Fixture f{Encode, [&](std::string_view blob) { ++decoded; return DecodeOne(blob); }};
         for (int64_t id{1}; id <= 257; ++id) f.wallet->stored[util::ToString(id)] = Encode(Entry(id));
         const auto started = f.store->submit(Intent(Kind::Reload)); QVERIFY(started);
-        QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(f.commands.step(WorkerKind::Pool));
-        QVERIFY(f.commands.step(WorkerKind::Control));
-        while (decoded < 257) { QVERIFY(f.commands.step(WorkerKind::Control)); }
-        QVERIFY(!started.operation->result()); QVERIFY(!f.store->displayCurrent());
-        bool other_work{false};
-        QVERIFY(f.opening->utilityQueue()->post([&] { other_work = true; QVERIFY(!started.operation->result()); }));
-        f.commands.drain(); QVERIFY(other_work); QVERIFY(started.operation->result());
+        f.commands.drain();
+        QCOMPARE(decoded, 257);
+        QVERIFY(started.operation->result());
         QCOMPARE(started.operation->result()->error, Error::None);
         const auto update = f.store->take(); QVERIFY(update && update->loaded);
         QCOMPARE(update->snapshot->records.size(), size_t{257});
@@ -992,16 +943,12 @@ private Q_SLOTS:
     }
     void newPaymentFactsPatchTheInFlightHistoryWithoutRestarting()
     {
-        int decoded{0};
-        Fixture f{Encode, [&](std::string_view blob) { ++decoded; return DecodeOne(blob); }};
+        Fixture f;
         for (int64_t id{1}; id <= 257; ++id) f.wallet->stored[util::ToString(id)] = Encode(Entry(id));
         const auto started = f.store->submit(Intent(Kind::Reload)); QVERIFY(started);
-        QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(f.commands.step(WorkerKind::Pool));
-        QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(f.commands.step(WorkerKind::Control));
-        while (decoded < 257) { QVERIFY(f.commands.step(WorkerKind::Control)); }
-        QVERIFY(!started.operation->result());
-        QVERIFY(f.opening->utilityQueue()->post([&] { f.store->observed(f.paymentSnapshot({Address()})); }));
-        f.commands.drain(); QVERIFY(started.operation->result()); QCOMPARE(started.operation->result()->error, Error::None);
+        f.commands.drain();
+        QVERIFY(started.operation->result()); QCOMPARE(started.operation->result()->error, Error::None);
+        f.observe({Address()});
         const auto update = f.store->take(); QVERIFY(update && update->snapshot);
         QCOMPARE(update->snapshot->revision, f.store->revision());
         QCOMPARE(update->snapshot->records.size(), size_t{257});
@@ -1010,36 +957,30 @@ private Q_SLOTS:
             QVERIFY(record->entry.payment_received); QVERIFY(record->display.payment_received); QVERIFY(record->display.uri.isEmpty());
             QVERIFY(Decode({f.wallet->stored.at(util::ToString(id))}).entries.front().payment_received);
         }
-        // The watch set is only installed at commit. Supply its fresh receipt
-        // observation; facts from the earlier watch remain monotonic above.
-        f.observe({Address()});
         QVERIFY(f.store->displayCurrent()); QCOMPARE(f.wallet->writes, 257);
     }
     void preparationRejectionRetainsAnExplicitFailureAndAllowsReload()
     {
-        int decoded{0};
-        Fixture f{Encode, [&](std::string_view blob) { ++decoded; return DecodeOne(blob); }}; f.wallet->stored["1"] = Encode(Entry());
-        const auto started = f.store->submit(Intent(Kind::Reload)); QVERIFY(started);
-        QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(f.commands.step(WorkerKind::Pool));
-        QVERIFY(f.commands.step(WorkerKind::Control));
-        f.opening->utilityQueue()->close();
-        QVERIFY(f.commands.step(WorkerKind::Control)); f.commands.drain();
-        QVERIFY(started.operation->result()); QCOMPARE(started.operation->result()->error, Error::Rejected);
+        bool fail{true};
+        Fixture f{Encode, DecodeOne, [&](Record row) {
+            if (fail) throw std::bad_alloc{};
+            return FreezeRecord(std::move(row));
+        }};
+        f.wallet->stored["1"] = Encode(Entry());
+        const auto started = f.settle(Intent(Kind::Reload));
+        QVERIFY(started->result()); QCOMPARE(started->result()->error, Error::Rejected);
         QVERIFY(!f.store->displayCurrent()); QCOMPARE(f.wallet->loads, 1); QCOMPARE(f.wallet->writes, 0);
         const auto failed = f.store->take(); QVERIFY(failed); QVERIFY(!failed->loaded); QCOMPARE(failed->error, Error::Rejected);
-        *f.opening->utilityQueue() = f.commands.executor().makeQueue(WorkerKind::Control);
+        fail = false;
         QCOMPARE(f.settle(Intent(Kind::Reload))->result()->error, Error::None);
         f.observe(); QVERIFY(f.store->displayCurrent()); QCOMPARE(f.wallet->loads, 2);
     }
     void closeRetiresPartialPreparationAndItsOriginalOutcome()
     {
-        int decoded{0};
-        Fixture f{Encode, [&](std::string_view blob) { ++decoded; return DecodeOne(blob); }};
+        Fixture f;
         for (int64_t id{1}; id <= 257; ++id) f.wallet->stored[util::ToString(id)] = Encode(Entry(id));
         const auto started = f.store->submit(Intent(Kind::Reload)); QVERIFY(started);
         QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(f.commands.step(WorkerKind::Pool));
-        QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(f.commands.step(WorkerKind::Control));
-        while (decoded < 257) { QVERIFY(f.commands.step(WorkerKind::Control)); }
         QVERIFY(!started.operation->result()); f.store->close();
         f.opening->stop(false, {}); f.client.reset(); f.drain();
         QVERIFY(started.operation->result()); QCOMPARE(started.operation->result()->error, Error::Closed);

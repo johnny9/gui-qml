@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/peerlistmodel.h>
+#include <qml/models/sortedlistdiff.h>
 #include <qml/peercommandinterface.h>
 #include <qml/peerstatsutil.h>
 #include <interfaces/node.h>
@@ -224,99 +225,29 @@ void PeerListModel::applyRows(std::vector<std::shared_ptr<const PeerRow>> next)
     }
 
     const QPointer<PeerListModel> guard{this};
-    if (m_rows.empty() && !next.empty()) {
-        beginInsertRows({}, 0, static_cast<int>(next.size()) - 1);
-        if (!guard) return;
-        m_rows = std::move(next);
-        endInsertRows();
-        if (guard && !m_stopping) Q_EMIT snapshotReady();
-        return;
-    }
-    if (next.empty() && !m_rows.empty()) {
-        std::vector<qint64> removed_ids;
-        removed_ids.reserve(m_rows.size());
-        for (const auto& row : m_rows) removed_ids.push_back(row->node_id);
-        beginRemoveRows({}, 0, static_cast<int>(m_rows.size()) - 1);
-        if (!guard) return;
-        m_rows.clear();
-        endRemoveRows();
-        if (!guard || m_stopping) return;
-        for (const qint64 id : removed_ids) {
-            notifyDetails(id, true);
-            if (!guard || m_stopping) return;
-        }
-        Q_EMIT snapshotReady();
-        return;
-    }
-
-    // Both m_rows and next are sorted ascending by node_id.
-    // Pass 1: remove disappeared rows in batched contiguous ranges.
-    std::vector<std::pair<int, int>> remove_ranges;
     std::vector<qint64> removed_ids;
-    {
-        size_t i = 0, j = 0;
-        while (i < m_rows.size()) {
-            while (j < next.size() && next[j]->node_id < m_rows[i]->node_id) ++j;
-            if (j < next.size() && next[j]->node_id == m_rows[i]->node_id) {
-                ++i;
-                ++j;
-            } else {
-                const int start = static_cast<int>(i);
-                while (i < m_rows.size() && (j >= next.size() || m_rows[i]->node_id < next[j]->node_id)) {
-                    removed_ids.push_back(m_rows[i]->node_id);
-                    ++i;
-                }
-                remove_ranges.emplace_back(start, static_cast<int>(i) - 1);
-            }
-        }
-    }
-    for (auto it = remove_ranges.rbegin(); it != remove_ranges.rend(); ++it) {
-        beginRemoveRows({}, it->first, it->second);
-        if (!guard) return;
-        m_rows.erase(m_rows.begin() + it->first, m_rows.begin() + it->second + 1);
-        endRemoveRows();
-        if (!guard || m_stopping) return;
-    }
-
-    // Pass 2: insert newly arrived rows in batched contiguous ranges and update changed rows.
-    std::vector<std::pair<int, int>> changed_ranges;
     std::vector<qint64> updated_ids;
-    {
-        size_t i = 0, j = 0;
-        while (j < next.size()) {
-            if (i == m_rows.size() || next[j]->node_id < m_rows[i]->node_id) {
-                const size_t j_start = j;
-                while (j < next.size() && (i == m_rows.size() || next[j]->node_id < m_rows[i]->node_id)) ++j;
-                const int count = static_cast<int>(j - j_start);
-                const int pos = static_cast<int>(i);
-                beginInsertRows({}, pos, pos + count - 1);
-                if (!guard) return;
-                m_rows.insert(m_rows.begin() + pos, next.begin() + static_cast<ptrdiff_t>(j_start),
-                              next.begin() + static_cast<ptrdiff_t>(j));
-                endInsertRows();
-                if (!guard || m_stopping) return;
-                i += static_cast<size_t>(count);
-            } else {
-                if (!SamePeerRow(*m_rows[i], *next[j])) {
-                    m_rows[i] = next[j];
-                    const int row = static_cast<int>(i);
-                    if (!changed_ranges.empty() && changed_ranges.back().second + 1 == row) {
-                        changed_ranges.back().second = row;
-                    } else {
-                        changed_ranges.emplace_back(row, row);
-                    }
-                    updated_ids.push_back(m_rows[i]->node_id);
-                }
-                ++i;
-                ++j;
-            }
-        }
-    }
-
-    for (const auto& [first, last] : changed_ranges) {
-        Q_EMIT dataChanged(index(first, 0), index(last, 0));
-        if (!guard || m_stopping) return;
-    }
+    struct Hooks {
+        PeerListModel* model;
+        const QPointer<PeerListModel>& guard;
+        std::vector<qint64>& removed;
+        std::vector<qint64>& updated;
+        bool exists() const { return bool(guard); }
+        bool alive() const { return guard && !model->m_stopping; }
+        void beginRemove(int first, int last) { model->beginRemoveRows({}, first, last); }
+        void endRemove() { model->endRemoveRows(); }
+        void beginInsert(int first, int last) { model->beginInsertRows({}, first, last); }
+        void endInsert() { model->endInsertRows(); }
+        void onRemoved(const std::shared_ptr<const PeerRow>& row) { removed.push_back(row->node_id); }
+        void onUpdated(const std::shared_ptr<const PeerRow>& row) { updated.push_back(row->node_id); }
+        void emitChanged(int first, int last) { Q_EMIT model->dataChanged(model->index(first, 0), model->index(last, 0)); }
+    };
+    const bool ok = listdiff::ApplySorted(
+        m_rows, std::move(next),
+        [](const std::shared_ptr<const PeerRow>& row) { return row->node_id; },
+        [](const std::shared_ptr<const PeerRow>& a, const std::shared_ptr<const PeerRow>& b) { return SamePeerRow(*a, *b); },
+        Hooks{this, guard, removed_ids, updated_ids});
+    if (!ok) return;
     for (const qint64 id : removed_ids) {
         notifyDetails(id, true);
         if (!guard || m_stopping) return;

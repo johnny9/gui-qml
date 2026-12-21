@@ -178,7 +178,7 @@ public:
     bool existingProfile() const { return m_profile.existing_profile; }
     int currentStorageChoice() const;
     QString fullStorageAdvisory() const;
-    bool storageCheckPending() const { return m_storage_check_pending||m_storage_sync_pending; }
+    bool storageCheckPending() const { return m_storage_check_pending; }
     int storageAvailableGB() const;
     QString storageAvailableText() const;
     QString storagePathMessage() const { return m_storage_path_message; }
@@ -257,8 +257,6 @@ private:
     QmlCoreSettings::Values coreValues() const;
     QmlOnboardingStorage::State storageState() const;
     QmlOnboardingStorage::Info storageInfo() const {return m_storage_info;}
-    void queueStorageSync();
-    void startStorageSync();
     void publishShutdown();
     void setPreviewError(const QString& error);
 
@@ -279,11 +277,10 @@ private:
     bool m_last_unpruning_confirmed{false};
     void closeQueues(std::function<void()> drained = {});
     template <typename Work, typename Done, typename Failed>
-    bool submitWork(Work work, Done done, Failed failed, execution::WorkerKind queue_kind = execution::WorkerKind::Node);
+    bool submitWork(Work work, Done done, Failed failed);
 
     guithread::Post m_post;
     std::shared_ptr<execution::WorkerQueue> m_core;
-    std::shared_ptr<execution::WorkerQueue> m_utility;
     bool m_queues_closing{false};
     QString m_default_data_dir;
     QUrl m_default_data_directory;
@@ -291,8 +288,6 @@ private:
     quint64 m_path_revision{0};
     QString m_path_source;
     QmlOnboardingStorage::Info m_storage_info;
-    quint64 m_storage_sync_version{0};
-    bool m_storage_sync_pending{false},m_storage_sync_inflight{false};
     std::shared_ptr<std::atomic<int>> m_preparation_state{std::make_shared<std::atomic<int>>(PreparationIdle)};
     bool m_preparing{false};
     bool m_stopping{false};

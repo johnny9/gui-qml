@@ -3,8 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #ifndef BITCOIN_QML_MODELS_FLOWDETAILSMODEL_H
 #define BITCOIN_QML_MODELS_FLOWDETAILSMODEL_H
-#include <qml/asynctask.h>
-#include <qml/guithread.h>
 #include <QAbstractListModel>
 #include <QPointer>
 #include <QVariantMap>
@@ -46,16 +44,15 @@ class FlowDetailsModel final : public QObject
 public:
     explicit FlowDetailsModel(QObject* parent = nullptr);
     ~FlowDetailsModel() override;
-    void setServices(guithread::Post publish, execution::AsyncTask::PostWorker submit);
     void publishSource(const QVariantMap& flow, const QVariantList& recipients, QObject* context,
                        quint64 revision, std::shared_ptr<const void> anchor = {}, int display_unit = 0);
     void clearSource();
     void close();
     QObject* context() const { return m_context; }
     quint64 revision() const { return m_revision; }
-    bool pending() const { return !*m_closed && m_snapshot_task && m_snapshot_task->busy(); }
+    bool pending() const { return false; }
     QString error() const { return m_error; }
-    bool entryDetailsBusy() const { return !*m_closed && m_document_task && m_document_task->busy(); }
+    bool entryDetailsBusy() const { return false; }
     QString entryDetailsError() const { return m_document_error; }
     QAbstractItemModel* inputRows() { return &m_inputs; }
     QAbstractItemModel* outputRows() { return &m_outputs; }
@@ -67,13 +64,8 @@ Q_SIGNALS:
     void snapshotChanged();
     void entryDetailsChanged();
 private:
-    void publishSnapshot(quint64 generation, std::shared_ptr<const FlowDetailSnapshot> snapshot);
-    void publishDocument(quint64 generation, quint64 doc_generation, std::shared_ptr<const FlowDetailSnapshot> snapshot);
     void clearRows(bool quiet);
     const std::shared_ptr<std::atomic_bool> m_closed{std::make_shared<std::atomic_bool>(false)};
-    guithread::Post m_publish;
-    std::unique_ptr<execution::AsyncTask> m_snapshot_task;
-    std::unique_ptr<execution::AsyncTask> m_document_task;
     std::shared_ptr<const FlowDetailSnapshot> m_snapshot;
     FlowDetailRowsModel m_inputs{FlowDetailRowsModel::Kind::Inputs, m_closed, this};
     FlowDetailRowsModel m_outputs{FlowDetailRowsModel::Kind::Outputs, m_closed, this};
@@ -81,7 +73,7 @@ private:
     FlowDetailRowsModel m_document{FlowDetailRowsModel::Kind::Document, m_closed, this};
     QPointer<QObject> m_context;
     QMetaObject::Connection m_context_connection;
-    quint64 m_revision{0}, m_generation{0}, m_document_generation{0};
+    quint64 m_revision{0}, m_generation{0};
     QString m_error, m_document_error;
 };
 #endif // BITCOIN_QML_MODELS_FLOWDETAILSMODEL_H

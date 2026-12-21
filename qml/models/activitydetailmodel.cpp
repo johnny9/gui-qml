@@ -83,7 +83,6 @@ ActivityDetailModel::ActivityDetailModel(TransactionActivityModel& source, QObje
         m_detail_task = std::make_unique<execution::AsyncTask>(m_opening->readPost(), std::function<void()>{}, m_post);
         if (auto pool = m_opening->ioQueue() ? m_opening->ioQueue() : m_opening->utilityQueue()) {
             m_preview_task = std::make_unique<execution::AsyncTask>(pool, std::function<void()>{}, m_post);
-            m_entry_task = std::make_unique<execution::AsyncTask>(pool, std::function<void()>{}, m_post);
         }
     }
     connect(&source, &TransactionActivityModel::snapshotChanged, this, &ActivityDetailModel::onSourceSnapshotChanged);
@@ -166,12 +165,10 @@ void ActivityDetailModel::close()
 {
     if (std::exchange(m_closed, true)) return;
     ++m_generation;
-    ++m_entry_generation;
     m_pending = m_full = m_had_full = false;
     m_source_snapshot.reset();
     if (m_detail_task) m_detail_task->close();
     if (m_preview_task) m_preview_task->close();
-    if (m_entry_task) m_entry_task->close();
     clearRows(true);
 }
 void ActivityDetailModel::onSourceSnapshotChanged()
@@ -220,8 +217,6 @@ void ActivityDetailModel::refresh(bool preserve_rows)
     const QPointer<ActivityDetailModel> observer{this};
     if (!keep_current) {
         m_had_full = false;
-        ++m_entry_generation;
-        if (m_entry_task) m_entry_task->discard();
         m_entry_error.clear();
         clearRows(false);
         if (!observer || m_closed) return;
@@ -444,7 +439,7 @@ void ActivityDetailModel::publish(quint64 generation, Snapshot snapshot, bool fa
 }
 quint64 ActivityDetailModel::requestEntryDetails(const QString& side, int row)
 {
-    if (!active() || !m_error.isEmpty() || !m_opening->available() || !m_entry_task || !hasCurrentSnapshot() ||
+    if (!active() || !m_error.isEmpty() || !m_opening->available() || !hasCurrentSnapshot() ||
         row < 0 || (side != QLatin1String("inputs") && side != QLatin1String("outputs") && side != QLatin1String("actions"))) {
         return 0;
     }
@@ -452,102 +447,35 @@ quint64 ActivityDetailModel::requestEntryDetails(const QString& side, int row)
         : side == QLatin1String("outputs") ? m_hold->snapshot->full_outputs : m_hold->snapshot->full_actions;
     if (!entries || row >= entries->size()) return 0;
     const QPointer<ActivityDetailModel> observer{this};
-    const auto generation = ++m_entry_generation;
-    auto input = std::make_shared<Input>();
-    input->previous = m_hold;
-    input->generation = generation;
     m_entry_error.clear();
     const auto copy_id = ++m_copy_id;
-    auto project = [input, side, row] {
-        const auto& snapshot = *input->previous->snapshot;
-        const auto rows = side == QLatin1String("inputs") ? snapshot.full_inputs
-            : side == QLatin1String("outputs") ? snapshot.full_outputs : snapshot.full_actions;
-        auto view = std::make_shared<activityview::Snapshot>();
-        view->entry_document = std::make_shared<const QVariantList>(FlowEntryDocument(rows->at(row)));
-        input->hold.snapshot = std::move(view);
-        return Snapshot{input->generation, 0, std::shared_ptr<const activityview::Hold>{input, &input->hold}, {}};
-    };
-    const bool accepted = m_entry_task->replace(
-        std::move(project),
-        [this, generation](Snapshot snapshot) { publishEntry(generation, std::move(snapshot), false); },
-        [this, generation](std::exception_ptr) { publishEntry(generation, {}, true); });
-    if (!observer || !active() || !m_error.isEmpty() || m_entry_generation != generation) return 0;
-    if (!accepted) {
-        m_entry_error = tr("Entry details could not be loaded right now. Try again after pending operations finish.");
-        Q_EMIT entryDetailsChanged();
-        return 0;
-    }
+    auto view = std::make_shared<activityview::Snapshot>();
+    view->entry_document = std::make_shared<const QVariantList>(FlowEntryDocument(entries->at(row)));
+    auto hold = std::make_shared<activityview::Hold>();
+    hold->snapshot = std::move(view);
+    m_document->setSnapshot(std::move(hold));
+    if (!observer || m_closed) return 0;
     Q_EMIT entryDetailsChanged();
     return copy_id;
-}
-void ActivityDetailModel::publishEntry(quint64 generation, Snapshot snapshot, bool failed)
-{
-    if (m_closed || !active() || !m_opening->updatesOpen()) return;
-    if (generation != m_entry_generation || (!failed && snapshot.generation != m_entry_generation)) return;
-    const QPointer<ActivityDetailModel> observer{this};
-    if (failed) m_entry_error = tr("Entry details could not be loaded right now. Try again after pending operations finish.");
-    else m_document->setSnapshot(std::move(snapshot.hold));
-    if (observer && !m_closed) Q_EMIT entryDetailsChanged();
 }
 bool ActivityDetailModel::copyRawTransaction()
 {
     m_copy_error.clear();
-    m_copy_handle = startCopy();
-    if (!m_copy_handle) m_copy_error = tr("The raw transaction could not be copied.");
-    Q_EMIT copyChanged();
-    return m_copy_handle != 0;
-}
-void ActivityDetailModel::finishCopy(quint64 copy_id, bool copied)
-{
-    if (copy_id != m_copy_handle) return;
-    m_copy_handle = 0;
-    m_copy_error = copied ? QString{} : tr("The raw transaction could not be copied.");
+    if (!active() || m_pending || !m_error.isEmpty() || !m_opening->available() ||
+        m_txid.isEmpty() || !hasCurrentSnapshot() || m_hold->snapshot->selected_raw.isEmpty() || !QGuiApplication::clipboard()) {
+        m_copy_error = tr("The raw transaction could not be copied.");
+        Q_EMIT copyChanged();
+        return false;
+    }
+    QGuiApplication::clipboard()->setText(m_hold->snapshot->selected_raw);
     const QPointer<ActivityDetailModel> observer{this};
     Q_EMIT copyChanged();
-    if (observer && copied) Q_EMIT rawTransactionCopied();
+    if (observer && active()) Q_EMIT rawTransactionCopied();
+    return true;
 }
 void ActivityDetailModel::clearCopy()
 {
-    if (!m_copy_handle && m_copy_error.isEmpty()) return;
-    m_copy_handle = 0;
+    if (m_copy_error.isEmpty()) return;
     m_copy_error.clear();
     Q_EMIT copyChanged();
-}
-quint64 ActivityDetailModel::startCopy()
-{
-    const auto txid = m_txid;
-    if (!active() || m_pending || !m_error.isEmpty() || !m_opening->available() ||
-        txid.isEmpty() || !hasCurrentSnapshot() || m_hold->snapshot->selected_raw.isEmpty() || !m_hold->snapshot->raw) {
-        return 0;
-    }
-    auto utility = m_opening->ioQueue() ? m_opening->ioQueue() : m_opening->utilityQueue();
-    if (!utility) return 0;
-    struct Copy {
-        std::shared_ptr<const activityview::Hold> hold;
-        QString text;
-    };
-    const QPointer<ActivityDetailModel> observer{this};
-    const auto opening = m_opening;
-    const auto cleanup = opening->cleanupQueue();
-    auto copy = std::make_shared<Copy>(Copy{m_hold, {}});
-    const auto action = opening->startAction();
-    if (!action) return 0;
-    const auto copy_id = ++m_copy_id;
-    const auto complete = [copy, cleanup, action, observer, copy_id](bool prepared) {
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [copy, cleanup, action, observer, copy_id, prepared]() mutable {
-            const bool copied = prepared && !copy->text.isEmpty() && QGuiApplication::clipboard();
-            if (copied) QGuiApplication::clipboard()->setText(copy->text);
-            execution::DropOffGui(cleanup, std::move(copy));
-            if (observer && observer->active() && observer->m_opening->updatesOpen()) observer->finishCopy(copy_id, copied);
-        }, Qt::QueuedConnection);
-    };
-    const bool accepted = utility->post([copy, txid, complete] {
-        bool ok{false};
-        try {
-            copy->text = copy->hold->snapshot->raw(txid);
-            ok = true;
-        } catch (...) {}
-        complete(ok);
-    });
-    return accepted ? copy_id : 0;
 }

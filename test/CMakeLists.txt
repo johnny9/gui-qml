@@ -76,7 +76,6 @@ add_executable(bitcoinqml_unit_tests
   test_executor.cpp
   test_guithread.cpp
   test_atomicsharedptr.cpp
-  test_persistenttrees.cpp
   test_core_settings_model.cpp
   test_settingspreservation.cpp
   test_effectivesettings.cpp

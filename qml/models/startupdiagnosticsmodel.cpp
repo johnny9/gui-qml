@@ -80,6 +80,22 @@ QVariant StartupDiagnosticsModel::data(const QModelIndex& index, int role) const
     return m_prepared->rows[index.row()];
 }
 QHash<int, QByteArray> StartupDiagnosticsModel::roleNames() const { return {{Qt::UserRole + 1, "content"}}; }
+std::shared_ptr<const MonospaceOutputSnapshot> StartupDiagnosticsModel::monospaceSnapshot() const
+{
+    auto prepared = m_prepared;
+    if (!prepared) return {};
+    struct View final : MonospaceOutputSnapshot {
+        std::shared_ptr<const Prepared> prepared;
+        explicit View(std::shared_ptr<const Prepared> p) : prepared(std::move(p)) {}
+        int count() const override { return static_cast<int>(prepared->rows.size()); }
+        QVariant field(int row, const QString& role) const override
+        {
+            if (row < 0 || row >= prepared->rows.size()) return {};
+            return role == QLatin1String("content") ? QVariant{prepared->rows[row]} : QVariant{};
+        }
+    };
+    return std::make_shared<View>(std::move(prepared));
+}
 QString StartupDiagnosticsModel::summary() const { return m_prepared ? m_prepared->summary : QString{}; }
 bool StartupDiagnosticsModel::hasWarnings() const { return m_prepared && m_prepared->warnings; }
 bool StartupDiagnosticsModel::append(QString message, bool warning) {

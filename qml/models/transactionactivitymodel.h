@@ -141,9 +141,8 @@ public:
     bool activityLoading() const override { return m_loading && (!m_published || !m_poll_only); }
     QString activityError() const override { return m_load_error; }
     int activityRowForId(const QString& id) const override {
-        const int row = activityview::Rank(m_root, id);
-        const auto* value = activityview::At(m_root, row);
-        return value && value->id == id ? row : -1;
+        const auto found = m_row_index.find(id);
+        return found == m_row_index.end() ? -1 : found->second;
     }
     QList<QMetaObject::Connection> observeActivity(QObject* receiver, std::function<void()> changed) override {
         return {connect(this, &TransactionActivityModel::snapshotChanged, receiver, changed),
@@ -199,7 +198,7 @@ private:
     static void readCompleted(const std::shared_ptr<Job>& job);
     static void project(const std::shared_ptr<Job>& job);
     void receive();
-    void applyPatches();
+    void applySnapshot();
     void finishClose();
     void armPoll();
 
@@ -215,7 +214,8 @@ private:
     std::shared_ptr<void> m_core_hold;
     quint64 m_snapshot_generation{0}, m_work_revision{0};
     std::shared_ptr<const activityview::Hold> m_published;
-    activityview::Tree m_root;
+    std::vector<activityview::Entry> m_items;
+    std::unordered_map<QString, int> m_row_index;
     QTimer m_timer;
     int m_transaction_count{0}, m_request_count{0};
     Work m_pending;

@@ -7,147 +7,18 @@
 #include <QMutexLocker>
 #include <QScopeGuard>
 #include <algorithm>
-#include <array>
 #include <utility>
+#include <vector>
 
 struct OpenWalletListModel::State {
-    struct Node {
-        uint64_t key{0};
-        WalletModel* wallet{nullptr};
-        Node* left{nullptr};
-        Node* right{nullptr};
-        int height{1};
-        int size{1};
-    };
     WalletNameList manager;
-    std::deque<Node> arena;
-    std::deque<Node*> free;
-    std::map<WalletModel*, uint64_t> keys;
-    Node* root{nullptr};
-    uint64_t next{0};
+    std::vector<WalletModel*> rows;
     bool transaction{false};
     bool closed{false};
     bool rechecking{false};
-    bool scheduled{false};
     WalletModel* inserting{nullptr};
     std::set<WalletModel*> removals;
     std::map<WalletModel*, QPointer<WalletModel>> observers;
-    static int Size(const Node* node) { return node ? node->size : 0; }
-    static int Height(const Node* node) { return node ? node->height : 0; }
-    static void UpdateMetadata(Node* node)
-    {
-        node->size = 1 + Size(node->left) + Size(node->right);
-        node->height = 1 + std::max(Height(node->left), Height(node->right));
-    }
-    static Node* RotateLeft(Node* node)
-    {
-        auto* replacement = node->right;
-        node->right = replacement->left;
-        replacement->left = node;
-        UpdateMetadata(node);
-        UpdateMetadata(replacement);
-        return replacement;
-    }
-    static Node* RotateRight(Node* node)
-    {
-        auto* replacement = node->left;
-        node->left = replacement->right;
-        replacement->right = node;
-        UpdateMetadata(node);
-        UpdateMetadata(replacement);
-        return replacement;
-    }
-    static Node* Rebalance(Node* node)
-    {
-        UpdateMetadata(node);
-        if (Height(node->left) > Height(node->right) + 1) {
-            if (Height(node->left->right) > Height(node->left->left)) {
-                node->left = RotateLeft(node->left);
-            }
-            return RotateRight(node);
-        }
-        if (Height(node->right) > Height(node->left) + 1) {
-            if (Height(node->right->left) > Height(node->right->right)) {
-                node->right = RotateRight(node->right);
-            }
-            return RotateLeft(node);
-        }
-        return node;
-    }
-    static Node* Insert(Node* root, Node* node) {
-        // An AVL tree with an int row count has height below 64.
-        std::array<Node**, 64> path{};
-        size_t depth{0};
-        auto** link = &root;
-        while (*link) {
-            Q_ASSERT(depth < path.size());
-            path[depth++] = link;
-            link = node->key < (*link)->key ? &(*link)->left : &(*link)->right;
-        }
-        *link = node;
-        while (depth) {
-            auto** ancestor = path[--depth];
-            *ancestor = Rebalance(*ancestor);
-        }
-        return root;
-    }
-    static Node* Remove(Node* root, uint64_t key, Node*& removed) {
-        std::array<Node**, 64> path{};
-        size_t depth{0};
-        auto** link = &root;
-        while (key != (*link)->key) {
-            Q_ASSERT(depth < path.size());
-            path[depth++] = link;
-            link = key < (*link)->key ? &(*link)->left : &(*link)->right;
-        }
-        if ((*link)->left && (*link)->right) {
-            auto* target = *link;
-            Q_ASSERT(depth < path.size());
-            path[depth++] = link;
-            link = &target->right;
-            while ((*link)->left) {
-                Q_ASSERT(depth < path.size());
-                path[depth++] = link;
-                link = &(*link)->left;
-            }
-            std::swap(target->key, (*link)->key);
-            std::swap(target->wallet, (*link)->wallet);
-        }
-        removed = *link;
-        *link = removed->left ? removed->left : removed->right;
-        while (depth) {
-            auto** ancestor = path[--depth];
-            *ancestor = Rebalance(*ancestor);
-        }
-        return root;
-    }
-    static const Node* At(const Node* root, int row) {
-        while (root) {
-            const int left_size = Size(root->left);
-            if (row == left_size) return root;
-            if (row < left_size) {
-                root = root->left;
-            } else {
-                row -= left_size + 1;
-                root = root->right;
-            }
-        }
-        return nullptr;
-    }
-    int Rank(uint64_t key) const {
-        int row{0};
-        const auto* node = root;
-        while (node) {
-            if (key == node->key) return row + Size(node->left);
-            if (key < node->key) {
-                node = node->left;
-            } else {
-                row += Size(node->left) + 1;
-                node = node->right;
-            }
-        }
-        return -1;
-    }
 };
 OpenWalletListModel::OpenWalletListModel(const WalletManager&, QObject* parent, guithread::Post post)
     : QAbstractListModel(parent), m_state(std::make_shared<State>()),
@@ -165,11 +36,11 @@ void OpenWalletListModel::close()
     m_state->closed = true;
     if (!m_state->transaction) m_state.reset();
 }
-int OpenWalletListModel::rowCount(const QModelIndex& parent) const { return parent.isValid() || !m_state ? 0 : State::Size(m_state->root); }
+int OpenWalletListModel::rowCount(const QModelIndex& parent) const { return parent.isValid() || !m_state ? 0 : static_cast<int>(m_state->rows.size()); }
 QModelIndex OpenWalletListModel::index(int row, int column, const QModelIndex& parent) const
 {
     if (parent.isValid() || column != 0 || row < 0 || row >= rowCount()) return {};
-    return createIndex(row, column, State::At(m_state->root, row)->wallet);
+    return createIndex(row, column, m_state->rows[static_cast<size_t>(row)]);
 }
 QVariant OpenWalletListModel::data(const QModelIndex& index, int role) const
 {
@@ -181,14 +52,15 @@ QHash<int, QByteArray> OpenWalletListModel::roleNames() const { return {{Qt::Use
 int OpenWalletListModel::rowForWallet(WalletModel* wallet) const
 {
     if (!m_state) return -1;
-    const auto key = m_state->keys.find(wallet); return key == m_state->keys.end() ? -1 : m_state->Rank(key->second);
+    const auto it = std::find(m_state->rows.begin(), m_state->rows.end(), wallet);
+    return it == m_state->rows.end() ? -1 : static_cast<int>(it - m_state->rows.begin());
 }
 bool OpenWalletListModel::addWallet(WalletModel* wallet)
 {
     if (!m_state || m_state->closed || m_state->transaction || !wallet || !wallet->available()) return false;
-    if (m_state->keys.contains(wallet)) return true;
+    if (m_state->observers.contains(wallet)) return true;
     const int row = rowCount();
-    if (row == std::numeric_limits<int>::max() || m_state->next == std::numeric_limits<uint64_t>::max()) return false;
+    if (row == std::numeric_limits<int>::max()) return false;
     auto state = m_state;
     const QPointer<OpenWalletListModel> guard{this};
     const QPointer<WalletModel> wallet_ref{wallet};
@@ -196,20 +68,8 @@ bool OpenWalletListModel::addWallet(WalletModel* wallet)
     state->inserting = wallet;
     beginInsertRows({}, row, row);
     if (!guard) return false;
-    State::Node* node;
-    if (state->free.empty()) {
-        state->arena.emplace_back();
-        node = &state->arena.back();
-    } else {
-        node = state->free.front();
-        state->free.pop_front();
-        *node = {};
-    }
-    node->key = ++state->next;
-    node->wallet = wallet;
-    state->keys.emplace(wallet, node->key);
+    state->rows.push_back(wallet);
     state->observers.emplace(wallet, wallet_ref);
-    state->root = State::Insert(state->root, node);
     endInsertRows();
     if (!guard) return false;
     state->inserting = nullptr;
@@ -220,7 +80,7 @@ bool OpenWalletListModel::addWallet(WalletModel* wallet)
     }
     if (!wallet_ref || !wallet_ref->available()) state->removals.insert(wallet);
     recheck();
-    return guard && m_state == state && state->keys.contains(wallet);
+    return guard && m_state == state && state->observers.contains(wallet);
 }
 void OpenWalletListModel::removeWallet(WalletModel* wallet)
 {
@@ -234,24 +94,19 @@ bool OpenWalletListModel::removeWalletRow(WalletModel* wallet)
     if (m_state->transaction) {
         // Only a live row or the single promised insertion can enter this
         // inventory; foreign pointers cannot grow a deferred-removal queue.
-        if (m_state->keys.contains(wallet) || m_state->inserting == wallet) m_state->removals.insert(wallet);
+        if (m_state->observers.contains(wallet) || m_state->inserting == wallet) m_state->removals.insert(wallet);
         return false;
     }
     const int row = rowForWallet(wallet);
     if (row < 0) return false;
     auto state = m_state;
-    const auto key = state->keys.at(wallet);
     const QPointer<OpenWalletListModel> guard{this};
     state->transaction = true;
     beginRemoveRows({}, row, row);
     if (!guard) return false;
-    State::Node* removed{nullptr};
-    state->root = State::Remove(state->root, key, removed);
-    state->keys.erase(wallet);
+    state->rows.erase(state->rows.begin() + row);
     state->observers.erase(wallet);
     state->removals.erase(wallet);
-    removed->wallet = nullptr;
-    state->free.push_back(removed);
     endRemoveRows();
     if (!guard) return false;
     state->transaction = false;
@@ -259,7 +114,7 @@ bool OpenWalletListModel::removeWalletRow(WalletModel* wallet)
         m_state.reset();
         return false;
     }
-    // The caller owns recheck, so the bounded drain does not recurse.
+    // The caller owns recheck, so the drain does not recurse.
     return true;
 }
 void OpenWalletListModel::recheck()
@@ -268,37 +123,25 @@ void OpenWalletListModel::recheck()
     const auto state = m_state;
     const QPointer<OpenWalletListModel> guard{this};
     state->rechecking = true;
-    for (int size_limit = 32; size_limit > 0 && !state->removals.empty(); --size_limit) {
+    while (!state->removals.empty()) {
         auto* wallet = *state->removals.begin();
         state->removals.erase(state->removals.begin());
         removeWalletRow(wallet);
         if (!guard || m_state != state) return;
     }
     state->rechecking = false;
-    if (!state->removals.empty() && !state->scheduled) {
-        state->scheduled = true;
-        m_post([guard, state] {
-            state->scheduled = false;
-            if (guard && guard->m_state == state) guard->recheck();
-        });
-    }
 }
 
 void WalletManager::Cleanup::prunePendingOpens()
 {
     if (!values) return;
     const uint64_t oldest = std::min(values->starting_origin, values->origins.empty() ? std::numeric_limits<uint64_t>::max() : *values->origins.begin());
-    int size_limit{32};
-    while (size_limit-- > 0 && !values->close_order.empty()) {
+    while (!values->close_order.empty()) {
         const auto next = values->close_order.begin();
         if (next->first.first >= oldest) break;
         const auto found = values->closed.find(next->second->name);
         if (found != values->closed.end() && found->second == next->second) values->closed.erase(found);
         values->close_order.erase(next);
-    }
-    if (!values->close_order.empty() && values->close_order.begin()->first.first < oldest) {
-        const auto self = shared_from_this();
-        post([self] { self->prunePendingOpens(); });
     }
 }
 
@@ -365,14 +208,11 @@ void WalletManager::Cleanup::drainValues(std::function<void()> done)
 void WalletManager::Cleanup::pump()
 {
     if (!started || batches_done || !values) return;
-    int size_limit{32};
-    while (size_limit-- > 0) {
-        if (!values->forms.empty()) {
-            auto form = std::move(values->forms.begin()->second); values->forms.erase(values->forms.begin());
-            if (form.owner) form.close();
-            continue;
-        }
-        if (values->pending.empty()) break;
+    while (!values->forms.empty()) {
+        auto form = std::move(values->forms.begin()->second); values->forms.erase(values->forms.begin());
+        if (form.owner) form.close();
+    }
+    while (!values->pending.empty()) {
         auto* raw = values->pending.front(); values->pending.pop_front();
         const auto found = values->alive.find(raw);
         if (found == values->alive.end() || !found->second) continue;
@@ -385,7 +225,6 @@ void WalletManager::Cleanup::pump()
             if (observer) host->loadState(name, false);
         }
     }
-    if (!values->forms.empty() || !values->pending.empty()) { enqueue(); return; }
     batches_done = true;
     if (empty) { attachEntry(empty, false); empty->beginShutdown(); }
     const auto self = shared_from_this();

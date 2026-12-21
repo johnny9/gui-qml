@@ -59,8 +59,8 @@ public:
     QString total() const;
     QString label() const;
     QString txid() const;
-    bool updatePending() const { return m_update_pending; }
-    QString updateError() const { return m_update_error; }
+    bool updatePending() const { return false; }
+    QString updateError() const { return {}; }
     QVariantList reviewedRecipients() const;
     bool isReviewedRecipient(const QString& address) const;
     int reviewTargetBlocks() const { return m_review_target_blocks; }
@@ -160,9 +160,7 @@ private:
     QString m_review_message;
     QString m_node_policy_status;
     bool m_node_policy_blocked{false};
-    bool m_update_pending{false};
     bool m_closed{false};
-    QString m_update_error;
 
     QString m_address;
     QString m_txid;
@@ -174,9 +172,6 @@ private:
     QVariantList m_reviewed_formatted;
     QSet<QString> m_reviewed_addresses;
     std::shared_ptr<walletopening::Session> m_opening;
-    std::function<void(std::function<void()>)> m_post;
-    quint64 m_display_version{0};
-    void refreshRecipientDisplay();
     int m_review_target_blocks{0};
     QString m_review_fee_rate;
     int m_review_fee_source{0};
@@ -188,7 +183,6 @@ private:
     BitcoinAmount* m_total_amount;
     CTransactionRef m_wtx;
     int m_display_unit{0};
-    int m_requested_display_unit{0};
 };
 
 #endif // BITCOIN_QML_MODELS_TRANSACTIONREVIEWMODEL_H

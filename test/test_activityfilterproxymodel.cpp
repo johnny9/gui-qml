@@ -245,9 +245,14 @@ private:
             if (changed) value->changed_ids.push_back(id);
             const bool request = prepared->value(TransactionActivityModel::IsPendingRequestRole).toBool();
             const auto amount = prepared->value(TransactionActivityModel::NetAmountSatRole).toLongLong();
-            value->tree = activityview::Insert(value->tree, id, prepared,
-                {request ? 0 : 1, request ? 1 : 0, !request && prepared->value(TransactionActivityModel::IsPendingRole).toBool() ? amount : 0, amount < 0 ? -amount : amount});
+            if (request) ++value->total.requests; else ++value->total.transactions;
+            if (!request && prepared->value(TransactionActivityModel::IsPendingRole).toBool()) value->total.pending = activityview::Sum(value->total.pending, amount);
+            value->total.maximum = std::max(value->total.maximum, amount < 0 ? -amount : amount);
+            value->row_index.emplace(id, static_cast<int>(value->items.size()));
+            value->items.push_back({id, prepared});
         }
+        value->transactions = value->total.transactions;
+        value->requests = value->total.requests;
         if (m_snapshot) for (const auto& [id, row] : m_snapshot->snapshot->rows) {
             Q_UNUSED(row); if (!value->rows.contains(id)) value->changed_ids.push_back(id);
         }
@@ -342,7 +347,6 @@ private Q_SLOTS:
             m_executor.reset();
         }
     }
-    void persistentValuesShareUnchangedPathsAndPreserveIndependentSnapshots();
     void incrementalSourceChangeVisitsOnlyExactChangedRows();
     void staleDeltaBaseFallsBackWithoutLosingOriginalRows();
     void relativeDateRefreshUsesManualClockAndRejectsYesterdayBeforePublish();
@@ -364,7 +368,6 @@ private Q_SLOTS:
     void manualPublicationAndStaleFilterDecisions();
     void exportWritesItsCapturedRowsAndEndsWithItsProxy();
     void nativeExportLeavesGuiResponsiveAndReportsFailure();
-    void persistentTreePreservesRanksAcrossRotationsAndRemoval();
     void searchMatchesLabelAddressAndTxid();
     void filtersByDateBuckets();
     void filtersByCustomDateRange();
@@ -386,32 +389,6 @@ private Q_SLOTS:
     void exportsCsvNeutralizesFormulaInjection();
 };
 
-void ActivityFilterProxyModelTests::persistentValuesShareUnchangedPathsAndPreserveIndependentSnapshots()
-{
-    activityview::Map<int> values;
-    std::map<QString, int> expected;
-    for (int i{0}; i < 1024; ++i) { const auto id = QString::number((i * 67) % 1024).rightJustified(5, u'0'); values.emplace(id, i); expected.emplace(id, i); }
-    const auto original = values;
-    std::set<const void*> old_nodes;
-    const auto collect = [](const activityview::Map<int>::Tree& root, std::set<const void*>& result) {
-        std::vector<activityview::Map<int>::Tree> pending{root};
-        while (!pending.empty()) {
-            const auto node = pending.back(); pending.pop_back();
-            if (!node) continue;
-            result.insert(node.get()); pending.push_back(node->left); pending.push_back(node->right);
-        }
-    };
-    collect(original.storage(), old_nodes);
-    values.insert_or_assign("00500", -17); expected.insert_or_assign("00500", -17);
-    std::set<const void*> changed_nodes; collect(values.storage(), changed_nodes);
-    size_t allocated{0}; for (const auto* node : changed_nodes) if (!old_nodes.contains(node)) ++allocated;
-    QVERIFY(allocated <= size_t{32}); QVERIFY(original.at("00500") != -17); QCOMPARE(values.at("00500"), -17);
-    for (int i{0}; i < 1024; i += 3) { const auto id = QString::number(i).rightJustified(5, u'0'); QCOMPARE(values.erase(id), expected.erase(id)); }
-    auto cursor = values.begin();
-    for (const auto& [id, value] : expected) { QVERIFY(cursor != values.end()); QCOMPARE(cursor->first, id); QCOMPARE(cursor->second, value); ++cursor; }
-    QVERIFY(cursor == values.end()); QCOMPARE(original.size(), size_t{1024});
-    values.clear(); QVERIFY(values.empty()); QVERIFY(original.contains("00500"));
-}
 void ActivityFilterProxyModelTests::incrementalSourceChangeVisitsOnlyExactChangedRows()
 {
     TestActivityModel source; QList<ActivityRow> rows;
@@ -791,18 +768,6 @@ void ActivityFilterProxyModelTests::nativeExportLeavesGuiResponsiveAndReportsFai
     writer->release.release(); QTRY_VERIFY(!proxy.exportBusy()); QCOMPARE(completed.size(), 1);
     QCOMPARE(completed.first()[0].toULongLong(), export_id); QVERIFY(!completed.first()[1].toBool());
     QCOMPARE(proxy.exportError(), QStringLiteral("The Activity CSV could not be written.")); QVERIFY(proxy.exportedPath().isEmpty());
-}
-void ActivityFilterProxyModelTests::persistentTreePreservesRanksAcrossRotationsAndRemoval()
-{
-    activityview::Tree root;
-    std::vector<activityview::Tree> retained;
-    for (int i = 1023; i >= 0; --i) { const auto id = QString::number(i).rightJustified(4, '0'); root = activityview::Insert(root, id, std::make_shared<const activityview::Row>(activityview::Row{{Qt::UserRole, i}})); if (i % 128 == 0) retained.push_back(root); }
-    QCOMPARE(activityview::Size(root), 1024); QVERIFY(activityview::Height(root) <= 12);
-    for (int i = 0; i < 1024; ++i) { const auto id = QString::number(i).rightJustified(4, '0'); QCOMPARE(activityview::Rank(root, id), i); QCOMPARE(activityview::At(root, i)->row->value(Qt::UserRole).toInt(), i); }
-    const auto original = root;
-    for (int i = 0; i < 1024; i += 2) root = activityview::Erase(root, QString::number(i).rightJustified(4, '0'));
-    QCOMPARE(activityview::Size(original), 1024); QCOMPARE(activityview::Size(root), 512); QVERIFY(activityview::Height(root) <= 11);
-    for (int i = 0; i < 512; ++i) QCOMPARE(activityview::At(root, i)->row->value(Qt::UserRole).toInt(), 2 * i + 1);
 }
 
 void ActivityFilterProxyModelTests::searchMatchesLabelAddressAndTxid()

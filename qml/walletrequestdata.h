@@ -69,31 +69,6 @@ struct Snapshot {
     size_t malformed{0};
     const Record* find(int64_t id) const;
 };
-/** Incremental value preparation. The owner keeps row keys/labels stable while
- * this runs. Payment-only replacements preserve keys/order and are patched
- * into either the sorted candidates or the emitted row without restarting. */
-class SnapshotPreparation
-{
-public:
-    SnapshotPreparation(walletopening::Opening opening, const SharedRecords& records,
-                        const std::map<QString, QString>& labels, size_t malformed);
-    bool step(size_t size_limit);
-    void replace(const SharedRecord& record);
-    std::shared_ptr<const Snapshot> take(uint64_t revision);
-private:
-    struct Newest {
-        bool operator()(const std::pair<QDateTime, int64_t>& a, const std::pair<QDateTime, int64_t>& b) const;
-    };
-    enum class Phase { Capture, Labels, Emit, Done };
-    const SharedRecords& m_source;
-    const std::map<QString, QString>& m_labels;
-    SharedRecords::const_iterator m_next;
-    std::map<QString, QString>::const_iterator m_next_label;
-    std::map<std::pair<QDateTime, int64_t>, SharedRecord, Newest> m_sorted;
-    std::map<QString, size_t> m_counts;
-    std::shared_ptr<Snapshot> m_snapshot;
-    Phase m_phase{Phase::Capture};
-};
 std::shared_ptr<const Snapshot> PrepareShared(walletopening::Opening opening, uint64_t revision,
     const SharedRecords& records, std::map<QString, QString> labels = {}, size_t malformed = 0);
 std::shared_ptr<const Snapshot> Prepare(walletopening::Opening opening, uint64_t revision,

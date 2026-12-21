@@ -13,84 +13,7 @@
 #include <utility>
 
 namespace walletpayments {
-struct PaymentIdNode {
-    Txid id;
-    std::shared_ptr<const PaymentIdNode> left, right;
-    int height{1};
-    size_t size{1};
-};
-struct RecheckSnapshot {
-    // Members release in reverse order: the slot is refunded only after the
-    // actual immutable tree allocation has been released on Cleanup.
-    std::shared_ptr<void> inventory;
-    PaymentIds ids;
-};
-struct ClosedPayments {
-    std::shared_ptr<void> inventory;
-    std::unique_ptr<Tracker> tracker;
-};
 namespace {
-struct RecheckSlot {
-    explicit RecheckSlot(std::shared_ptr<std::atomic_uint> count) : count(std::move(count))
-    {
-        auto live = this->count->load();
-        while (live < 2) {
-            if (this->count->compare_exchange_strong(live, live + 1)) {
-                accepted = true;
-                break;
-            }
-        }
-    }
-    ~RecheckSlot() { if (accepted) count->fetch_sub(1); }
-    const std::shared_ptr<std::atomic_uint> count;
-    bool accepted{false};
-};
-using IdTree = std::shared_ptr<const PaymentIdNode>;
-int Height(const IdTree& tree) { return tree ? tree->height : 0; }
-size_t Size(const IdTree& tree) { return tree ? tree->size : 0; }
-IdTree Make(const Txid& id, IdTree left = {}, IdTree right = {})
-{
-    auto node = std::make_shared<PaymentIdNode>();
-    node->id = id;
-    node->left = std::move(left);
-    node->right = std::move(right);
-    node->height = 1 + std::max(Height(node->left), Height(node->right));
-    node->size = 1 + Size(node->left) + Size(node->right);
-    return node;
-}
-IdTree RotateLeft(const IdTree& tree)
-{
-    const auto& child = tree->right;
-    return Make(child->id, Make(tree->id, tree->left, child->left), child->right);
-}
-IdTree RotateRight(const IdTree& tree)
-{
-    const auto& child = tree->left;
-    return Make(child->id, child->left, Make(tree->id, child->right, tree->right));
-}
-IdTree Balance(IdTree tree)
-{
-    const auto delta = Height(tree->left) - Height(tree->right);
-    if (delta > 1) {
-        if (Height(tree->left->right) > Height(tree->left->left)) tree = Make(tree->id, RotateLeft(tree->left), tree->right);
-        return RotateRight(tree);
-    }
-    if (delta < -1) {
-        if (Height(tree->right->left) > Height(tree->right->right)) tree = Make(tree->id, tree->left, RotateRight(tree->right));
-        return RotateLeft(tree);
-    }
-    return tree;
-}
-struct IdAncestor { const PaymentIdNode* node; bool left; };
-IdTree Rebuild(const std::vector<IdAncestor>& path, IdTree result)
-{
-    for (auto it = path.rbegin(); it != path.rend(); ++it) {
-        const auto* node = it->node;
-        result = Balance(it->left ? Make(node->id, std::move(result), node->right)
-            : Make(node->id, node->left, std::move(result)));
-    }
-    return result;
-}
 Payment Capture(const interfaces::WalletTx& tx, const interfaces::WalletTx& current, const interfaces::WalletTxStatus& status, bool mempool)
 {
     Payment result;
@@ -113,69 +36,6 @@ Payment Capture(const interfaces::WalletTx& tx, const interfaces::WalletTx& curr
     return result;
 }
 } // namespace
-
-size_t PaymentIds::size() const { return Size(m_root); }
-
-bool PaymentIds::contains(const Txid& id) const
-{
-    auto* node = m_root.get();
-    while (node && node->id != id) node = (id < node->id ? node->left : node->right).get();
-    return node != nullptr;
-}
-
-void PaymentIds::insert(const Txid& id)
-{
-    std::vector<IdAncestor> path;
-    path.reserve(Height(m_root));
-    auto* node = m_root.get();
-    while (node && node->id != id) {
-        const bool left = id < node->id;
-        path.push_back({node, left});
-        node = (left ? node->left : node->right).get();
-    }
-    if (node) return;
-    m_root = Rebuild(path, Make(id));
-}
-
-void PaymentIds::erase(const Txid& id)
-{
-    std::vector<IdAncestor> path;
-    path.reserve(Height(m_root));
-    auto* node = m_root.get();
-    while (node && node->id != id) {
-        const bool left = id < node->id;
-        path.push_back({node, left});
-        node = (left ? node->left : node->right).get();
-    }
-    if (!node) return;
-    IdTree result;
-    if (!node->left) result = node->right;
-    else if (!node->right) result = node->left;
-    else {
-        std::vector<IdAncestor> successor_path;
-        successor_path.reserve(Height(node->right));
-        auto* successor = node->right.get();
-        while (successor->left) {
-            successor_path.push_back({successor, true});
-            successor = successor->left.get();
-        }
-        result = Balance(Make(successor->id, node->left, Rebuild(successor_path, successor->right)));
-    }
-    m_root = Rebuild(path, std::move(result));
-}
-
-std::optional<Txid> PaymentIds::next(const std::optional<Txid>& after) const
-{
-    auto* node = m_root.get();
-    const PaymentIdNode* next{nullptr};
-    while (node) {
-        if (!after || *after < node->id) {
-            next = node;
-            node = node->left.get();
-        } else node = node->right.get();
-    }
-    return next ? std::optional<Txid>{next->id} : std::nullopt;
-}
 
 Payment Read(interfaces::Wallet& wallet, const Txid& id)
 {
@@ -338,7 +198,6 @@ void Reader::retry() { schedule(); }
 
 void Reader::close()
 {
-    std::shared_ptr<const RecheckSnapshot> disposed;
     std::shared_ptr<const Snapshot> current;
     std::optional<Update> latest;
     {
@@ -347,12 +206,12 @@ void Reader::close()
         m_settled = false;
         m_background_poll = false;
         m_changes.clear(); m_full = m_poll = false;
-        disposed = std::exchange(m_recheck, {});
         current = std::exchange(m_current, {});
         latest = std::exchange(m_latest, {});
     }
-    // Closing a live model must release idle off-GUI-deleted snapshots too.
-    // Their teardown runs on Cleanup, outside this incoming mutex.
+    const auto cleanup = m_opening ? m_opening->cleanupQueue() : nullptr;
+    if (current) execution::DropOffGui(cleanup, std::move(current));
+    if (latest && (latest->snapshot || !latest->transactions.empty())) execution::DropOffGui(cleanup, std::move(latest));
 }
 
 bool Reader::settled() const
@@ -396,62 +255,10 @@ void Reader::schedule()
     }
 }
 
-bool Reader::restartRechecks()
+void Reader::clearPayments()
 {
-    // Confirmation can remove every current tracker node while this old root
-    // still describes required reads. Its final release may be wallet-sized;
-    // reserve existing Cleanup ownership before capturing it, so finishing a
-    // bounded Domain batch never destroys the full snapshot inline.
-    std::shared_ptr<const RecheckSnapshot> next;
-    if (!m_tracker.unconfirmed().empty()) {
-        const auto slot = std::make_shared<RecheckSlot>(m_recheck_inventory);
-        if (!slot->accepted) return false;
-        next = std::make_shared<RecheckSnapshot>(RecheckSnapshot{slot, m_tracker.unconfirmed()});
-    }
-    {
-        std::lock_guard lock{m_mutex};
-        if (m_closed) return false;
-        next = std::exchange(m_recheck, std::move(next));
-    }
-    execution::DropOffGui(m_opening->cleanupQueue(), std::move(next));
-    m_recheck_after.reset();
-    m_recheck_skip.clear();
-    return true;
-}
-
-bool Reader::clearPayments()
-{
-    if (m_tracker.emptyPayments()) return true;
-    const auto slot = std::make_shared<RecheckSlot>(m_recheck_inventory);
-    if (!slot->accepted) return false;
-    auto disposed = std::make_shared<ClosedPayments>(ClosedPayments{slot, m_tracker.takePayments()});
-    execution::DropOffGui(m_opening->cleanupQueue(), std::move(disposed));
-    return true;
-}
-
-std::optional<Txid> Reader::nextRecheck()
-{
-    // Only the current completed read batch can be skipped (at most 384 IDs).
-    std::shared_ptr<const RecheckSnapshot> snapshot;
-    {
-        std::lock_guard lock{m_mutex};
-        if (m_closed) return std::nullopt;
-        snapshot = m_recheck;
-    }
-    if (!snapshot) return std::nullopt;
-    auto next = snapshot->ids.next(m_recheck_after);
-    while (next && m_recheck_skip.contains(*next)) {
-        m_recheck_after = next;
-        next = snapshot->ids.next(m_recheck_after);
-    }
-    if (next) return next;
-    {
-        std::lock_guard lock{m_mutex};
-        if (m_recheck == snapshot) m_recheck.reset();
-    }
-    m_recheck_after.reset();
-    m_recheck_skip.clear();
-    return std::nullopt;
+    if (m_tracker.emptyPayments()) return;
+    execution::DropOffGui(m_opening->cleanupQueue(), m_tracker.takePayments());
 }
 
 void Reader::plan()
@@ -474,15 +281,13 @@ void Reader::plan()
         m_inflight = work.changes;
         m_active = true;
     }
-    if (poll && !restartRechecks()) {
-        failed(Status::Rejected);
-        return;
+    if (poll && !work.full) {
+        for (const auto& id : m_tracker.unconfirmed().ids()) m_recheck_ids.insert(id);
     }
-    while (work.statuses.size() < 128) {
-        const auto id = nextRecheck();
-        if (!id) break;
-        m_recheck_after = id;
-        work.statuses.insert(*id);
+    if (!work.full) {
+        work.statuses = std::exchange(m_recheck_ids, {});
+    } else {
+        m_recheck_ids.clear();
     }
     const auto self = shared_from_this();
     // Start is pending before any read, and stays pending through Domain
@@ -490,72 +295,42 @@ void Reader::plan()
     // status polls stay quiet unless an actual change or failure occurs.
     if (!work.background_poll) publish({{}, {}, Status::Pending, false, false, work.revision});
     if (work.full && !work.addresses.empty()) {
-        const auto submitted = m_opening->read([](interfaces::Wallet& wallet) { return wallet.getWalletTxs(); },
-            [self, work = std::move(work)](std::set<interfaces::WalletTx> transactions) mutable {
-                self->beginScan(std::move(work), std::move(transactions));
-            }, [self](std::exception_ptr) { self->failed(Status::Failed); });
+        auto changes = work.changes;
+        auto addresses = work.addresses;
+        const bool rescan = work.rescan;
+        const bool background_poll = work.background_poll;
+        const auto revision = work.revision;
+        const auto native_revision = work.native_revision;
+        const auto submitted = m_opening->read([changes](interfaces::Wallet& wallet) {
+            std::vector<Payment> payments;
+            std::set<Txid> seen;
+            const auto txs = wallet.getWalletTxs();
+            payments.reserve(txs.size() + changes.size());
+            for (const auto& tx : txs) {
+                if (!tx.tx) continue;
+                const auto id = tx.tx->GetHash();
+                seen.insert(id);
+                interfaces::WalletTxStatus status{};
+                std::vector<std::string> messages, requests;
+                bool mempool{false}; int blocks{0};
+                const auto current = wallet.getWalletTxDetails(id, status, messages, requests, mempool, blocks);
+                payments.push_back(Capture(tx, current, status, mempool));
+            }
+            for (const auto& [id, change] : changes) {
+                Q_UNUSED(change);
+                if (!seen.contains(id)) payments.push_back(Read(wallet, id));
+            }
+            return payments;
+        }, [self, changes = std::move(changes), addresses = std::move(addresses), rescan, revision, native_revision, background_poll](std::vector<Payment> payments) mutable {
+            { std::lock_guard lock{self->m_mutex}; if (self->m_closed) return; }
+            self->clearPayments();
+            self->complete(std::move(payments), std::move(changes), std::move(addresses), rescan, revision, native_revision, background_poll, /*full_scan=*/true);
+        }, [self](std::exception_ptr) { self->failed(Status::Failed); });
         if (!submitted) failed(Status::Rejected);
     } else {
-        if (work.full && !clearPayments()) {
-            failed(Status::Rejected);
-            return;
-        }
+        if (work.full) clearPayments();
         readChanges(std::move(work));
     }
-}
-
-struct Reader::Scan {
-    Work work;
-    std::set<interfaces::WalletTx> transactions;
-    std::set<interfaces::WalletTx>::const_iterator next;
-};
-
-void Reader::beginScan(Work work, std::set<interfaces::WalletTx> transactions)
-{
-    { std::lock_guard lock{m_mutex}; if (m_closed) return; }
-    if (!clearPayments()) {
-        failed(Status::Rejected);
-        return;
-    }
-    auto scan = std::make_shared<Scan>();
-    scan->work = std::move(work);
-    scan->transactions = std::move(transactions);
-    scan->next = scan->transactions.begin();
-    scanNext(std::move(scan));
-}
-
-void Reader::scanNext(std::shared_ptr<Scan> scan)
-{
-    { std::lock_guard lock{m_mutex}; if (m_closed) return; }
-    // getWalletTxs is the public interface's single bulk capture. Subsequent
-    // status reads and tracker updates yield after each bounded batch.
-    std::vector<interfaces::WalletTx> batch;
-    while (scan->next != scan->transactions.end() && batch.size() < 128) {
-        const auto& tx = *scan->next++;
-        if (tx.tx) batch.push_back(tx);
-    }
-    if (batch.empty()) {
-        readChanges(std::move(scan->work));
-        return;
-    }
-    const auto self = shared_from_this();
-    const auto submitted = m_opening->read([batch = std::move(batch)](interfaces::Wallet& wallet) {
-        std::vector<Payment> payments;
-        payments.reserve(batch.size());
-        for (const auto& tx : batch) {
-            interfaces::WalletTxStatus status{};
-            std::vector<std::string> messages, requests;
-            bool mempool{false}; int blocks{0};
-            const auto current = wallet.getWalletTxDetails(tx.tx->GetHash(), status, messages, requests, mempool, blocks);
-            payments.push_back(Capture(tx, current, status, mempool));
-        }
-        return payments;
-    }, [self, scan = std::move(scan)](std::vector<Payment> payments) mutable {
-        { std::lock_guard lock{self->m_mutex}; if (self->m_closed) return; }
-        for (const auto& payment : payments) self->m_tracker.apply(payment, scan->work.addresses);
-        self->scanNext(std::move(scan));
-    }, [self](std::exception_ptr) { self->failed(Status::Failed); });
-    if (!submitted) failed(Status::Rejected);
 }
 
 void Reader::readChanges(Work work)
@@ -567,8 +342,6 @@ void Reader::readChanges(Work work)
     const bool background_poll = work.background_poll;
     const auto revision = work.revision;
     const auto native_revision = work.native_revision;
-    // This batch is independently bounded by the incoming (256) and status
-    // recheck (128) limits, including when a full scan has just completed.
     const auto submitted = m_opening->read([work = std::move(work)](interfaces::Wallet& wallet) {
         std::vector<Payment> payments;
         for (const auto& [id, change] : work.changes) {
@@ -585,7 +358,7 @@ void Reader::readChanges(Work work)
 
 void Reader::complete(std::vector<Payment> payments, std::map<Txid, ChangeType> changes,
                       QSet<QString> addresses, bool rescan, uint64_t revision, uint64_t native_revision,
-                      bool background_poll)
+                      bool background_poll, bool full_scan)
 {
     std::shared_ptr<const Snapshot> current;
     {
@@ -597,21 +370,21 @@ void Reader::complete(std::vector<Payment> payments, std::map<Txid, ChangeType> 
         if (m_announcements.size() < 256 || m_announcements.contains(id)) m_announcements[id] = change;
         else rescan = true;
     }
-    // The replacement can pay a different request (or remove an old output),
-    // so matching destination addresses cannot identify every stale result.
-    // Capture prior unconfirmed IDs once per notice batch; status continuations
-    // remain bounded, and IDs already read in this batch are removed below.
-    if (!changes.empty()) {
-        if (!restartRechecks()) {
-            failed(Status::Rejected);
-            return;
+    // A replacement can pay a different request (or remove an old output), so
+    // matching destination addresses cannot identify every stale result.
+    // Recheck prior unconfirmed IDs that were not already read in this batch.
+    if (!changes.empty() && !full_scan) {
+        std::set<Txid> read_ids;
+        for (const auto& payment : payments) read_ids.insert(payment.id);
+        for (const auto& id : m_tracker.unconfirmed().ids()) {
+            if (!read_ids.contains(id)) m_recheck_ids.insert(id);
         }
-        for (const auto& payment : payments) m_recheck_skip.insert(payment.id);
     }
     for (const auto& payment : payments) {
         m_tracker.apply(payment, addresses);
+        m_recheck_ids.erase(payment.id);
     }
-    const bool rechecking = nextRecheck().has_value();
+    const bool rechecking = !m_recheck_ids.empty();
     const bool has_unconfirmed = !m_tracker.unconfirmed().empty();
     const bool values_unchanged = background_poll && !rechecking && current && has_unconfirmed &&
         m_tracker.totals() == current->totals && m_tracker.observed() == current->observed;

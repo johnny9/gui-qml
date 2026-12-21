@@ -38,13 +38,13 @@ TransactionReviewModel::TransactionReviewModel(std::shared_ptr<const walletrevie
     : QObject(parent), m_review_lifetime(std::move(retained)),
       m_recipient_labels(m_review_lifetime->notes), m_reviewed_recipients(m_review_lifetime->recipients),
       m_reviewed_formatted(m_review_lifetime->formatted), m_reviewed_addresses(m_review_lifetime->destinations),
-      m_opening(std::move(opening)), m_post(guithread::ReliablePost(std::move(post))), m_review_target_blocks(m_review_lifetime->target_blocks),
+      m_opening(std::move(opening)), m_review_target_blocks(m_review_lifetime->target_blocks),
       m_review_fee_rate(m_review_lifetime->fee_rate), m_review_fee_source(static_cast<int>(m_review_lifetime->fee_source)), m_amount(m_review_lifetime->amount), m_fee(m_review_lifetime->fee),
       m_fee_known(m_review_lifetime->proof && m_review_lifetime->proof->state == psbtfee::State::Known && m_review_lifetime->proof->amount.has_value()),
       m_amount_amount(new BitcoinAmount(this)), m_fee_amount(new BitcoinAmount(this)),
-      m_total_amount(new BitcoinAmount(this)), m_wtx(m_review_lifetime->transaction), m_display_unit(m_review_lifetime->display_unit),
-      m_requested_display_unit(m_review_lifetime->display_unit)
+      m_total_amount(new BitcoinAmount(this)), m_wtx(m_review_lifetime->transaction), m_display_unit(m_review_lifetime->display_unit)
 {
+    Q_UNUSED(post);
     const auto& snapshot = *m_review_lifetime;
     m_node_policy_status = snapshot.node_policy_status; m_node_policy_blocked = snapshot.node_policy_blocked;
     if (snapshot.assessment) m_assessed_psbt = std::shared_ptr<const PartiallySignedTransaction>{m_review_lifetime, snapshot.assessment.get()};
@@ -73,7 +73,6 @@ TransactionReviewModel::TransactionReviewModel(const TransactionReviewModel& rev
       m_reviewed_formatted(reviewed.m_reviewed_formatted),
       m_reviewed_addresses(reviewed.m_reviewed_addresses),
       m_opening(reviewed.m_opening),
-      m_post(reviewed.m_post),
       m_review_target_blocks(reviewed.m_review_target_blocks),
       m_review_fee_rate(reviewed.m_review_fee_rate), m_review_fee_source(reviewed.m_review_fee_source),
       m_amount(reviewed.m_amount),
@@ -83,8 +82,7 @@ TransactionReviewModel::TransactionReviewModel(const TransactionReviewModel& rev
       m_fee_amount(new BitcoinAmount(this)),
       m_total_amount(new BitcoinAmount(this)),
       m_wtx(reviewed.m_wtx),
-      m_display_unit(reviewed.m_display_unit),
-      m_requested_display_unit(reviewed.m_requested_display_unit)
+      m_display_unit(reviewed.m_display_unit)
 {
     m_assessed_psbt = reviewed.m_assessed_psbt;
     m_source = reviewed.m_source;
@@ -108,16 +106,6 @@ TransactionReviewModel::TransactionReviewModel(const TransactionReviewModel& rev
     m_total_amount->setUnit(unit);
     m_total_amount->setSatoshi(m_amount + m_fee);
     if (auto* owner = qobject_cast<ReviewTracker*>(parent)) owner->registerReview(this);
-    if (m_requested_display_unit != m_display_unit) {
-        m_update_pending = true;
-        const QPointer<TransactionReviewModel> observer{this};
-        const auto revision = m_display_version;
-        const auto unit = m_requested_display_unit;
-        guithread::QueuedPost()([observer, revision, unit] {
-            if (observer && !observer->m_closed && observer->m_display_version == revision &&
-                observer->m_requested_display_unit == unit) observer->refreshRecipientDisplay();
-        });
-    }
 }
 
 void TransactionReviewModel::setNodePolicyStatus(QString status, bool blocked)
@@ -184,8 +172,6 @@ void TransactionReviewModel::close()
     if (std::exchange(m_closed, true)) return;
     // Quietly drop aliases before releasing their reserved cleanup owners.
     // The shutdown view retains bounded scalar UI only.
-    ++m_display_version;
-    m_update_pending = false;
     auto wtx = std::exchange(m_wtx, {});
     auto psbt = std::exchange(m_psbt, {});
     auto assessed = std::exchange(m_assessed_psbt, {});
@@ -220,77 +206,26 @@ void TransactionReviewModel::setReviewFeeDetails(int target_blocks, const QStrin
 void TransactionReviewModel::setDisplayUnit(int unit)
 {
     if (m_closed || (m_opening && !m_opening->updatesOpen())) return;
-    if (unit == m_requested_display_unit && m_update_error.isEmpty()) return;
-    m_requested_display_unit = unit;
-    refreshRecipientDisplay();
-}
-
-void TransactionReviewModel::refreshRecipientDisplay()
-{
-    if (m_closed || (m_opening && !m_opening->updatesOpen())) return;
-    if (!m_opening || !m_post) {
-        m_update_pending = false;
-        m_update_error = tr("Transaction review is unavailable.");
-        Q_EMIT stateChanged();
-        return;
-    }
-    const auto revision = ++m_display_version;
+    if (unit == m_display_unit) return;
     const QPointer<TransactionReviewModel> observer{this};
-    const int unit = m_requested_display_unit;
-    const auto opening = m_opening;
-    const auto lifetime = m_review_lifetime;
-    const auto post = m_post;
-    const auto owns = [observer, opening, revision, unit] {
-        return observer && !observer->m_closed && observer->m_opening == opening && opening->updatesOpen() &&
-            observer->m_display_version == revision && observer->m_requested_display_unit == unit;
-    };
-    auto rows = std::make_shared<QVariantList>();
-    if (!owns()) return;
-    if (!lifetime || !opening->available()) {
-        m_update_pending = false;
-        m_update_error = tr("Transaction review is still updating. Try again shortly.");
-        Q_EMIT stateChanged();
-        return;
-    }
-    const bool submitted = opening->updatesOpen() && opening->utilityQueue()->post([lifetime, unit, rows, post, observer, revision] {
-        try {
-            *rows = walletreview::FormatRecipients(lifetime->recipients, unit);
-            post([observer, revision, unit, result = rows] {
-                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-                observer->m_display_unit = unit;
-                observer->m_reviewed_formatted = *result;
-                observer->m_update_pending = false;
-                observer->m_update_error.clear();
-                const auto native_unit = static_cast<BitcoinAmount::Unit>(static_cast<int>(QmlBitcoinUnits::fromDisplayUnit(unit)));
-                observer->m_amount_amount->setUnit(native_unit);
-                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-                observer->m_fee_amount->setUnit(native_unit);
-                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-                observer->m_total_amount->setUnit(native_unit);
-                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-                Q_EMIT observer->stateChanged();
-                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-                Q_EMIT observer->amountChanged();
-                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-                Q_EMIT observer->feeChanged();
-                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-                Q_EMIT observer->totalChanged();
-                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-                Q_EMIT observer->reviewedRecipientsChanged();
-            });
-        } catch (...) {
-            post([observer, revision] {
-                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-                observer->m_update_pending = false;
-                observer->m_update_error = tr("Transaction review could not be prepared.");
-                Q_EMIT observer->stateChanged();
-            });
-        }
-    });
-    if (!owns()) return;
-    m_update_pending = bool(submitted);
-    m_update_error = submitted ? QString{} : tr("The review could not be shown. Try again in a moment.");
+    m_display_unit = unit;
+    m_reviewed_formatted = walletreview::FormatRecipients(m_reviewed_recipients, unit);
+    const auto native_unit = static_cast<BitcoinAmount::Unit>(static_cast<int>(QmlBitcoinUnits::fromDisplayUnit(unit)));
+    m_amount_amount->setUnit(native_unit);
+    if (!observer || m_closed || (m_opening && !m_opening->updatesOpen()) || m_display_unit != unit) return;
+    m_fee_amount->setUnit(native_unit);
+    if (!observer || m_closed || (m_opening && !m_opening->updatesOpen()) || m_display_unit != unit) return;
+    m_total_amount->setUnit(native_unit);
+    if (!observer || m_closed || (m_opening && !m_opening->updatesOpen()) || m_display_unit != unit) return;
     Q_EMIT stateChanged();
+    if (!observer || m_closed || (m_opening && !m_opening->updatesOpen()) || m_display_unit != unit) return;
+    Q_EMIT amountChanged();
+    if (!observer || m_closed || (m_opening && !m_opening->updatesOpen()) || m_display_unit != unit) return;
+    Q_EMIT feeChanged();
+    if (!observer || m_closed || (m_opening && !m_opening->updatesOpen()) || m_display_unit != unit) return;
+    Q_EMIT totalChanged();
+    if (!observer || m_closed || (m_opening && !m_opening->updatesOpen()) || m_display_unit != unit) return;
+    Q_EMIT reviewedRecipientsChanged();
 }
 
 CTransactionRef& TransactionReviewModel::getWtx()

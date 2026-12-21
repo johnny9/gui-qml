@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <limits>
 #include <QScopeGuard>
+#include <tuple>
 #include <utility>
 
 namespace walletrequests {
@@ -82,46 +83,6 @@ struct Store::Effect {
     std::optional<std::pair<CTxDestination, QString>> label;
     std::optional<QString> expected_label;
     Result result;
-};
-
-struct Store::Loading {
-    explicit Loading(std::shared_ptr<std::atomic_size_t> count) : in_flight(std::move(count)) { ++(*in_flight); }
-    ~Loading() { if (in_flight) --(*in_flight); }
-    std::shared_ptr<std::atomic_size_t> in_flight;
-    std::vector<std::string> blobs;
-    std::vector<interfaces::WalletAddress> addresses;
-    SharedRecords closed_records;
-    std::map<QString, std::set<int64_t>> closed_record_index;
-    std::map<QString, QString> closed_labels;
-    std::set<int64_t> closed_dirty;
-    QSet<QString> known_addresses;
-    size_t next_blob{0}, next_address{0};
-    bool payments_reusable{false};
-};
-
-struct Store::ActivePreparation {
-    ActivePreparation(SnapshotPreparation value, std::shared_ptr<std::atomic_size_t> count)
-        : preparation(std::move(value)), in_flight(std::move(count)) { ++(*in_flight); }
-    ~ActivePreparation() { if (in_flight) --(*in_flight); }
-    SnapshotPreparation preparation;
-    std::shared_ptr<std::atomic_size_t> in_flight;
-};
-
-struct Store::StatusHold {
-    StatusHold(std::shared_ptr<const walletpayments::Snapshot> value, std::shared_ptr<std::atomic_size_t> count)
-        : snapshot(std::move(value)), in_flight(std::move(count)) { ++(*in_flight); }
-    ~StatusHold() { if (in_flight) --(*in_flight); }
-    std::shared_ptr<const walletpayments::Snapshot> snapshot;
-    std::shared_ptr<std::atomic_size_t> in_flight;
-};
-
-struct Store::ObservedData {
-    explicit ObservedData(std::shared_ptr<StatusHold> value)
-        : input(std::move(value)), next(input->snapshot->observed.begin()) {}
-    std::shared_ptr<StatusHold> input;
-    std::set<QString>::const_iterator next;
-    std::optional<QString> address;
-    int64_t last_id{0};
 };
 
 struct Store::SentLabels {
@@ -226,10 +187,6 @@ execution::SubmitResult Store::schedule(const std::shared_ptr<const walletopenin
 
 void Store::plan()
 {
-    if (m_preparing || m_loading) {
-        afterPreparation([self = shared_from_this()] { self->plan(); });
-        return;
-    }
     m_active = true;
     // Always derive writes from the latest source of truth, including payment details
     // received while a previous Native effect was waiting for consumption.
@@ -267,7 +224,6 @@ void Store::plan()
     }
     const auto self = shared_from_this();
     if (command.kind == Kind::Reload) {
-        if (m_loading_in_flight->load() >= 2) { fail(queued.operation, Error::Rejected); return; }
         m_mutating.store(true);
         const auto started = m_opening->perform(queued.action, [](interfaces::Wallet& wallet) {
             return std::pair{wallet.getAddressReceiveRequests(), wallet.getAddresses()};
@@ -441,88 +397,49 @@ void Store::loaded(std::vector<std::string> blobs, std::vector<interfaces::Walle
                    const std::shared_ptr<Operation>& operation,
                    const std::shared_ptr<const walletopening::Session::Action>& action)
 {
-    if (m_preparing) {
-        afterPreparation([self = shared_from_this(), blobs = std::move(blobs), addresses = std::move(addresses), operation, action]() mutable {
-            self->loaded(std::move(blobs), std::move(addresses), operation, action);
-        });
-        return;
-    }
+    if (m_closed.load()) { fail(operation, Error::Closed); return; }
     m_active_action = action;
     m_preparation_failed_revision.reset(); m_preparation_error = Error::None;
-    m_loading_operation = operation;
-    auto loading = std::make_shared<Loading>(m_loading_in_flight);
-    loading->payments_reusable = m_payments_ready.load() && m_ready() && m_checked_revision.load() == m_opening->transactionRevision();
-    loading->known_addresses = m_watched;
-    loading->blobs = std::move(blobs); loading->addresses = std::move(addresses);
-    loading->closed_records.swap(m_records); loading->closed_record_index.swap(m_records_by_address); loading->closed_labels.swap(m_labels); loading->closed_dirty.swap(m_paid_dirty);
+    bool payments_reusable = m_payments_ready.load() && m_ready() && m_checked_revision.load() == m_opening->transactionRevision();
+    const QSet<QString> known_addresses = m_watched;
+    SharedRecords old_records;
+    std::map<QString, std::set<int64_t>> old_index;
+    std::map<QString, QString> old_labels;
+    std::set<int64_t> old_dirty;
+    old_records.swap(m_records);
+    old_index.swap(m_records_by_address);
+    old_labels.swap(m_labels);
+    old_dirty.swap(m_paid_dirty);
     m_paid_action.reset(); m_payments_ready.store(false); m_loaded = false; m_malformed = 0; ++m_revision;
-    m_loading = std::move(loading);
-    publishMetadata(m_persistence_error);
-    const auto self = shared_from_this();
-    if (!m_opening->planAction(m_active_action, [self] { self->advanceLoad(); })) stopLoad(Error::Rejected);
-}
-
-void Store::advanceLoad()
-{
-    if (!m_loading) return;
-    if (m_closed.load()) { stopLoad(Error::Closed); return; }
     try {
-        constexpr size_t ROWS{32}, BYTES{256 * 1024};
-        size_t used{0};
-        for (size_t row{0}; row < ROWS; ++row) {
-            if (m_loading->next_blob < m_loading->blobs.size()) {
-                const size_t bytes = m_loading->blobs[m_loading->next_blob].size();
-                // An existing oversized record gets its own turn rather than
-                // being dropped. Per-record legacy limits remain independent
-                // of this aggregate row/byte scheduling limit.
-                if (used && bytes > BYTES - std::min(used, BYTES)) break;
-                auto blob = std::move(m_loading->blobs[m_loading->next_blob++]);
-                used += bytes;
-                auto entry = m_decode(blob);
-                if (!entry) { ++m_malformed; continue; }
-                auto destination = DecodeDestination(entry->recipient.address);
-                if (entry->id <= 0 || !IsValidDestination(destination) || m_records.contains(entry->id)) { ++m_malformed; continue; }
-                const auto address = QString::fromStdString(entry->recipient.address);
-                m_loading->payments_reusable = m_loading->payments_reusable && m_loading->known_addresses.contains(address);
-                m_highest_id = std::max(m_highest_id, entry->id);
-                if (m_observed.contains(address) && !entry->payment_received) { entry->payment_received = true; m_paid_dirty.insert(entry->id); }
-                const auto id = entry->id;
-                m_consumed_addresses.try_emplace(address, id);
-                m_records.emplace(id, m_prepare_record(Record{std::move(*entry), ++m_revision, std::move(destination)}));
-                m_records_by_address[address].insert(id);
-            } else if (m_loading->next_address < m_loading->addresses.size()) {
-                const auto& source = m_loading->addresses[m_loading->next_address];
-                const size_t bytes = source.name.size() + 128;
-                if (used && bytes > BYTES - std::min(used, BYTES)) break;
-                auto address = std::move(m_loading->addresses[m_loading->next_address++]);
-                used += bytes;
-                m_labels[QString::fromStdString(EncodeDestination(address.dest))] = QString::fromStdString(address.name);
-            } else break;
+        for (const auto& blob : blobs) {
+            auto entry = m_decode(blob);
+            if (!entry) { ++m_malformed; continue; }
+            auto destination = DecodeDestination(entry->recipient.address);
+            if (entry->id <= 0 || !IsValidDestination(destination) || m_records.contains(entry->id)) { ++m_malformed; continue; }
+            const auto address = QString::fromStdString(entry->recipient.address);
+            payments_reusable = payments_reusable && known_addresses.contains(address);
+            m_highest_id = std::max(m_highest_id, entry->id);
+            if (m_observed.contains(address) && !entry->payment_received) { entry->payment_received = true; m_paid_dirty.insert(entry->id); }
+            const auto id = entry->id;
+            m_consumed_addresses.try_emplace(address, id);
+            m_records.emplace(id, m_prepare_record(Record{std::move(*entry), ++m_revision, std::move(destination)}));
+            m_records_by_address[address].insert(id);
         }
-        if (m_loading->next_blob != m_loading->blobs.size() || m_loading->next_address != m_loading->addresses.size()) {
-            const auto self = shared_from_this();
-            if (!m_opening->planAction(m_active_action, [self] { self->advanceLoad(); })) stopLoad(Error::Rejected);
-            return;
+        for (const auto& address : addresses) {
+            m_labels[QString::fromStdString(EncodeDestination(address.dest))] = QString::fromStdString(address.name);
         }
-        const bool reusable = m_loading->payments_reusable && !m_status_pending.load() && m_ready() && m_checked_revision.load() == m_opening->transactionRevision();
+        const bool reusable = payments_reusable && !m_status_pending.load() && m_ready() && m_checked_revision.load() == m_opening->transactionRevision();
         ++m_revision; m_reload_needs_payments = !reusable; m_payments_ready.store(reusable);
         m_loaded = true; m_uncertain = false; m_persistence_error = Error::None; m_watch_started = false;
         if (!m_paid_dirty.empty()) m_paid_action = m_active_action;
-        const auto operation = std::exchange(m_loading_operation, {});
-        // Vectors of consumed inputs and old maps are deleted on Utility,
-        // never by one full-history destructor on GUI.
-        m_loading.reset();
+        execution::DropOffGui(m_opening->cleanupQueue(), std::tuple{std::move(old_records), std::move(old_index), std::move(old_labels), std::move(old_dirty)});
         finish(operation, {});
-    } catch (const std::exception&) { stopLoad(Error::Rejected); }
-}
-
-void Store::stopLoad(Error error)
-{
-    m_loading.reset();
-    const auto operation = std::exchange(m_loading_operation, {});
-    m_loaded = false; m_payments_ready.store(false);
-    if (error != Error::Closed) { m_preparation_failed_revision = m_revision.load(); m_preparation_error = error; }
-    Result result; result.error = error; finish(operation, std::move(result));
+    } catch (const std::exception&) {
+        m_loaded = false; m_payments_ready.store(false);
+        m_preparation_failed_revision = m_revision.load(); m_preparation_error = Error::Rejected;
+        Result result; result.error = Error::Rejected; finish(operation, std::move(result));
+    }
 }
 
 void Store::scheduleSentLabels(const std::shared_ptr<SentLabels>& work)
@@ -575,19 +492,17 @@ void Store::advanceSentLabels(const std::shared_ptr<SentLabels>& work)
         } catch (...) { result.uncertain = true; }
         return result;
     }, [self, work, batch](Native result) {
-        self->afterPreparation([self, work, batch, result = std::move(result)] {
-            work->result.notes_saved += result.saved; work->result.notes_unchanged += result.unchanged; work->result.notes_failed += result.failed;
-            for (const auto index : result.confirmed) {
-                const auto& note = batch->at(index); const auto label = QString::fromStdString(note.label);
-                if (const auto prior = self->m_labels.find(note.address); prior == self->m_labels.end() || prior->second != label) {
-                    self->m_labels[note.address] = label; ++self->m_revision;
-                }
+        work->result.notes_saved += result.saved; work->result.notes_unchanged += result.unchanged; work->result.notes_failed += result.failed;
+        for (const auto index : result.confirmed) {
+            const auto& note = batch->at(index); const auto label = QString::fromStdString(note.label);
+            if (const auto prior = self->m_labels.find(note.address); prior == self->m_labels.end() || prior->second != label) {
+                self->m_labels[note.address] = label; ++self->m_revision;
             }
-            if (result.uncertain) { work->result.error = Error::Uncertain; self->finish(work->queued.operation, work->result); return; }
-            if (result.failed) work->result.error = Error::Partial;
-            if (work->next == work->queued.command.sent_labels.cend()) self->finish(work->queued.operation, work->result);
-            else self->scheduleSentLabels(work);
-        });
+        }
+        if (result.uncertain) { work->result.error = Error::Uncertain; self->finish(work->queued.operation, work->result); return; }
+        if (result.failed) work->result.error = Error::Partial;
+        if (work->next == work->queued.command.sent_labels.cend()) self->finish(work->queued.operation, work->result);
+        else self->scheduleSentLabels(work);
     }, [self, work](std::exception_ptr error) {
         try { std::rethrow_exception(error); }
         catch (const execution::NotStarted&) { work->result.error = work->result.notes_saved || work->result.notes_unchanged ? Error::Partial : Error::Rejected; }
@@ -728,7 +643,6 @@ void Store::execute(std::shared_ptr<Effect> effect)
         }
         return result;
     }, [self, effect, end](Native native) {
-        self->afterPreparation([self, effect, end, native = std::move(native)]() mutable {
         if (native.error == Error::Paid && !effect->writes.empty()) {
             const auto address = QString::fromStdString(effect->writes.front().record.entry.recipient.address);
             effect->result.paid_address = address;
@@ -750,10 +664,6 @@ void Store::execute(std::shared_ptr<Effect> effect)
                 self->m_labels[QString::fromStdString(EncodeDestination(effect->label->first))] = effect->label->second;
             }
             for (const auto index : native.saved) {
-                // Paid details were committed by observed()/loaded() before the
-                // write was planned. Confirmation changes persistence status, not
-                // row values/revision. Rebuilding every history between batches
-                // would turn bounded serialization into quadratic snapshot work.
                 if (effect->paid) continue;
                 auto record = effect->writes[index].record;
                 const int64_t id = record.entry.id;
@@ -785,8 +695,6 @@ void Store::execute(std::shared_ptr<Effect> effect)
                 }
             }
         } catch (...) {
-            // The persisted documents remain authoritative; this partial row
-            // cache must not derive another mutation until an explicit reload.
             effect->result.error = native.error == Error::Uncertain ? Error::Uncertain : Error::Partial;
             self->m_loaded = false; self->m_snapshot_ready.store(false);
             self->m_preparation_failed_revision = self->m_revision.load();
@@ -807,7 +715,6 @@ void Store::execute(std::shared_ptr<Effect> effect)
         if (effect->result.records_saved && effect->result.records_saved != effect->result.records_total && effect->result.error == Error::Persistence) effect->result.error = Error::Partial;
         if (effect->paid && effect->result.error != Error::None) self->m_persistence_error = effect->result.error;
         self->finish(effect->operation, effect->result);
-        });
     }, [self, effect](std::exception_ptr error) {
         Error outcome{Error::Uncertain};
         try { std::rethrow_exception(error); } catch (const execution::NotStarted&) { outcome = Error::Rejected; } catch (...) {}
@@ -832,9 +739,7 @@ void Store::finish(const std::shared_ptr<Operation>& operation, Result result)
     m_active = false;
     m_mutating.store(false);
     publish(m_persistence_error);
-    afterPreparation([self = shared_from_this(), operation, result = std::move(result)]() mutable {
-        self->finishPrepared(operation, std::move(result));
-    });
+    finishPrepared(operation, std::move(result));
 }
 
 void Store::finishPrepared(const std::shared_ptr<Operation>& operation, Result result)
@@ -908,100 +813,57 @@ void Store::observed(const std::shared_ptr<const walletpayments::Snapshot>& snap
     // Reader snapshots are cumulative for one opening. Equal/smaller sets add
     // no new details; retain the newest native revision without re-walking rows.
     m_status_native_version = std::max(m_status_native_version, snapshot->native_revision);
-    if (snapshot->observed.size() <= m_accepted_observed_size && !m_incomplete_paid_address && m_native_paid_repairs.empty()) {
-        if (!m_observing) {
-            m_checked_revision.store(m_status_native_version); m_payments_ready.store(true);
-            publishMetadata(m_persistence_error);
-        }
+    if (snapshot->observed.size() <= m_accepted_observed_size && m_native_paid_repairs.empty()) {
+        m_checked_revision.store(m_status_native_version);
+        m_payments_ready.store(true);
+        publishMetadata(m_persistence_error);
         return;
     }
-    m_payments_ready.store(false);
-    const size_t pending_status_deletions = m_status_in_flight->load() - size_t(bool(m_observing)) - size_t(bool(m_pending_status));
-    if (pending_status_deletions >= 2) {
-        // Leave the Reader's current immutable status check with its producer.
-        // Explicit reload/new status check can retry after cleanup recovers.
-        stopWatch(Error::Rejected); return;
-    }
-    auto held = std::make_shared<StatusHold>(snapshot, m_status_in_flight);
     m_status_error = Error::None;
     m_accepted_observed_size = std::max(m_accepted_observed_size, snapshot->observed.size());
     ++m_payment_epoch; // Boundary already-planned writes before new details are reduced.
-    if (m_observing) {
-        m_pending_status = std::move(held);
-        publishMetadata(m_persistence_error); return;
-    }
-    m_status_action = m_opening->startAction();
-    if (!m_status_action) { m_accepted_observed_size = m_rechecked_size; m_status_error = Error::Closed; publishMetadata(m_status_error); return; }
-    m_status_pending.store(true);
-    m_observing = std::make_unique<ObservedData>(std::move(held));
-    m_observing->address = m_incomplete_paid_address;
-    const auto self = shared_from_this();
-    if (!m_opening->planAction(m_status_action, [self] { self->advanceStatus(); })) stopWatch(Error::Rejected);
-    else publishMetadata(m_persistence_error);
-}
-
-void Store::advanceStatus()
-{
-    if (!m_observing) return;
-    if (m_closed.load()) { stopWatch(Error::Closed); return; }
     try {
-        for (size_t work{0}; work < 128; ++work) {
-            auto& observing = *m_observing;
-            if (observing.address) {
-                // IDs are looked up afresh: erase/reload may run between turns.
-                // New rows already inherit monotonic details at their own commit.
-                const auto index = m_records_by_address.find(*observing.address);
-                if (index == m_records_by_address.end()) { m_native_paid_repairs.erase(*observing.address); observing.address.reset(); m_incomplete_paid_address.reset(); continue; }
-                const auto next = index->second.upper_bound(observing.last_id);
-                if (next == index->second.end()) { m_native_paid_repairs.erase(*observing.address); observing.address.reset(); m_incomplete_paid_address.reset(); continue; }
-                observing.last_id = *next;
-                auto& record = m_records.at(*next);
+        const auto mark_address = [this](const QString& address) {
+            const auto index = m_records_by_address.find(address);
+            if (index == m_records_by_address.end()) return;
+            for (const auto id : index->second) {
+                auto& record = m_records.at(id);
                 if (record->entry.payment_received) continue;
                 auto paid = *record; paid.entry.payment_received = true; paid.revision = ++m_revision;
                 record = m_prepare_record(std::move(paid));
-                if (m_preparing) m_preparing->preparation.replace(record);
-                m_paid_dirty.insert(*next);
-            } else if (observing.next != observing.input->snapshot->observed.end()) {
-                const auto& address = *observing.next++;
-                if (m_observed.insert(address).second || m_native_paid_repairs.contains(address)) {
-                    observing.address = m_incomplete_paid_address = address; observing.last_id = 0;
-                }
-            } else {
-                m_rechecked_size = std::max(m_rechecked_size, observing.input->snapshot->observed.size());
-                m_observing.reset();
-                if (m_pending_status) {
-                    m_observing = std::make_unique<ObservedData>(std::exchange(m_pending_status, {}));
-                    continue; // Finish the accepted input before taking the latest; never restart it.
-                }
-                m_checked_revision.store(m_status_native_version); m_status_pending.store(false); m_payments_ready.store(m_native_paid_repairs.empty());
-                m_status_error = Error::None;
-                flushPaid(); m_status_action.reset(); return;
+                m_paid_dirty.insert(id);
             }
+        };
+        for (const auto& address : snapshot->observed) {
+            const bool inserted = m_observed.insert(address).second;
+            if (!inserted && !m_native_paid_repairs.contains(address)) continue;
+            m_native_paid_repairs.insert(address);
+            mark_address(address);
+            m_native_paid_repairs.erase(address);
         }
+        m_rechecked_size = std::max(m_rechecked_size, snapshot->observed.size());
+        m_checked_revision.store(m_status_native_version);
+        m_status_pending.store(false);
+        m_payments_ready.store(m_native_paid_repairs.empty());
         flushPaid();
-        const auto self = shared_from_this();
-        if (!m_opening->planAction(m_status_action, [self] { self->advanceStatus(); })) stopWatch(Error::Rejected);
-    } catch (const std::exception&) { stopWatch(Error::Rejected); }
-}
-
-void Store::stopWatch(Error error)
-{
-    m_observing.reset();
-    m_pending_status.reset();
-    m_accepted_observed_size = m_rechecked_size;
-    m_status_pending.store(false); m_payments_ready.store(false); m_status_error = error;
-    flushPaid(); m_status_action.reset();
+    } catch (const std::exception&) {
+        m_accepted_observed_size = m_rechecked_size;
+        m_status_pending.store(false);
+        m_payments_ready.store(false);
+        m_status_error = Error::Rejected;
+        flushPaid();
+    }
 }
 
 void Store::flushPaid()
 {
-    if (!m_loaded && !m_loading) {
+    if (!m_loaded) {
         m_paid_dirty.clear(); m_paid_action.reset(); publish(m_persistence_error); return;
     }
     if (m_uncertain) {
         m_paid_dirty.clear(); m_paid_action.reset(); publish(Error::Uncertain); return;
     }
-    if (!m_paid_dirty.empty() && !m_paid_action) m_paid_action = m_status_action ? m_status_action : m_opening->startAction();
+    if (!m_paid_dirty.empty() && !m_paid_action) m_paid_action = m_opening->startAction();
     // Never call plan while another high-level command owns the writer.
     publish(m_persistence_error);
     if (!m_paid_dirty.empty() && m_paid_action) {
@@ -1043,69 +905,24 @@ execution::SubmitResult Store::interest(uint64_t view, QString address)
     return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 
-void Store::afterPreparation(std::function<void()> work)
-{
-    if (m_preparing || m_loading) m_after_preparation.push_back(std::move(work));
-    else work();
-}
-
 void Store::publish(Error error)
 {
-    if (!m_closed.load() && m_loaded && (!m_current || m_current->revision != m_revision.load()) && !m_preparing &&
+    if (!m_closed.load() && m_loaded && (!m_current || m_current->revision != m_revision.load()) &&
         m_preparation_failed_revision != m_revision.load()) {
-        m_prepare_action = m_active_action ? m_active_action : m_paid_action ? m_paid_action : m_opening->startAction();
-        if (!m_prepare_action || m_preparing_in_flight->load() >= 2) {
-            m_prepare_action.reset(); m_preparation_failed_revision = m_revision.load();
+        try {
+            auto prev = std::exchange(m_current, PrepareShared(m_opening->identity(), m_revision.load(), m_records, m_labels, m_malformed));
+            if (prev) execution::DropOffGui(m_opening->cleanupQueue(), std::move(prev));
+            if (std::exchange(m_reload_needs_payments, false)) m_payments_ready.store(false);
+            m_published_revision.store(m_current->revision);
+            m_snapshot_ready.store(true);
+            m_preparation_failed_revision.reset(); m_preparation_error = Error::None;
+            updateWatch();
+        } catch (const std::exception&) {
+            m_preparation_failed_revision = m_revision.load();
             m_preparation_error = Error::Rejected;
-        } else {
-            try {
-                m_preparing = std::make_shared<ActivePreparation>(
-                    SnapshotPreparation{m_opening->identity(), m_records, m_labels, m_malformed},
-                    m_preparing_in_flight);
-                const auto self = shared_from_this();
-                if (!m_preparing || !m_opening->planAction(m_prepare_action, [self] { self->advancePreparation(); })) stopPreparation(Error::Rejected);
-            } catch (const std::exception&) { stopPreparation(Error::Rejected); }
         }
     }
     publishMetadata(error == Error::None ? m_persistence_error : error);
-}
-
-void Store::advancePreparation()
-{
-    if (!m_preparing) return;
-    if (m_closed.load()) { stopPreparation(Error::Closed); return; }
-    try {
-        if (!m_preparing->preparation.step(128)) {
-            const auto self = shared_from_this();
-            if (!m_opening->planAction(m_prepare_action, [self] { self->advancePreparation(); })) stopPreparation(Error::Rejected);
-            return;
-        }
-        m_current = m_preparing->preparation.take(m_revision.load());
-        if (std::exchange(m_reload_needs_payments, false)) m_payments_ready.store(false);
-        m_published_revision.store(m_current->revision);
-        m_snapshot_ready.store(true);
-        m_preparation_failed_revision.reset(); m_preparation_error = Error::None;
-        // Sorted candidates/counts were consumed incrementally. This completed
-        // preparation has no full-history temporary container left to destroy.
-        m_preparing.reset(); m_prepare_action.reset();
-        updateWatch();
-        publishMetadata(m_persistence_error);
-        auto ready = std::exchange(m_after_preparation, {});
-        for (auto& work : ready) afterPreparation(std::move(work));
-        if (!m_preparing && !m_scheduled && !m_active && m_current->revision != m_revision.load()) publish(m_persistence_error);
-    } catch (const std::exception&) { stopPreparation(Error::Rejected); }
-}
-
-void Store::stopPreparation(Error error)
-{
-    m_preparing.reset();
-    m_prepare_action.reset();
-    if (error != Error::Closed) {
-        m_preparation_failed_revision = m_revision.load(); m_preparation_error = error;
-    }
-    publishMetadata(error);
-    auto ready = std::exchange(m_after_preparation, {});
-    for (auto& work : ready) afterPreparation(std::move(work));
 }
 
 void Store::publishMetadata(Error error)
@@ -1120,7 +937,7 @@ void Store::publishMetadata(Error error)
         std::lock_guard lock{m_mutex};
         const auto snapshot = m_closed.load() ? nullptr : m_current;
         superseded = std::exchange(m_latest, Update{snapshot, error, m_loaded && bool(snapshot),
-            m_active || bool(m_preparing) || bool(m_loading) || bool(m_observing) || !m_queue.empty() || !m_paid_dirty.empty()});
+            m_active || !m_queue.empty() || !m_paid_dirty.empty()});
         notify = !std::exchange(m_notice_pending, true);
     }
     superseded.reset();
@@ -1143,13 +960,11 @@ void Store::close()
         std::lock_guard lock{m_mutex};
         latest = std::exchange(m_latest, {});
     }
-    execution::DropOffGui(m_opening->cleanupQueue(), std::move(latest));
+    if (latest) execution::DropOffGui(m_opening->cleanupQueue(), std::move(latest));
     const auto self = shared_from_this();
     m_opening->utilityQueue()->post([self] {
-        if (self->m_loading) self->stopLoad(Error::Closed);
-        if (self->m_preparing) self->stopPreparation(Error::Closed);
-        if (self->m_observing || self->m_pending_status) self->stopWatch(Error::Closed);
-        self->m_current.reset();
+        auto current = std::exchange(self->m_current, {});
+        if (current) execution::DropOffGui(self->m_opening->cleanupQueue(), std::move(current));
         std::optional<Update> trailing;
         {
             std::lock_guard lock{self->m_mutex};

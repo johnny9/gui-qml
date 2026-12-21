@@ -145,10 +145,6 @@ private:
     };
     struct Effect;
     struct AddressWork;
-    struct Loading;
-    struct ActivePreparation;
-    struct StatusHold;
-    struct ObservedData;
     struct SentLabels;
     StartCheck submitImpl(Command command, Notify complete, std::shared_ptr<const walletopening::Session::Action> action, std::function<void(const Result&)> result_notify = {});
     void advanceSentLabels(const std::shared_ptr<SentLabels>& work);
@@ -165,8 +161,6 @@ private:
     void loaded(std::vector<std::string> blobs, std::vector<interfaces::WalletAddress> addresses,
                 const std::shared_ptr<Operation>& operation,
                 const std::shared_ptr<const walletopening::Session::Action>& action);
-    void advanceLoad();
-    void stopLoad(Error error);
     void execute(std::shared_ptr<Effect> effect);
     void advanceLabel(const std::shared_ptr<Effect>& effect);
     void scheduleLabel(const std::shared_ptr<Effect>& effect);
@@ -174,13 +168,8 @@ private:
     void fail(const std::shared_ptr<Operation>& operation, Error error);
     void publish(Error error = Error::None);
     void publishMetadata(Error error);
-    void afterPreparation(std::function<void()> work);
-    void advancePreparation();
-    void stopPreparation(Error error);
     void finishPrepared(const std::shared_ptr<Operation>& operation, Result result);
     void updateWatch();
-    void advanceStatus();
-    void stopWatch(Error error);
     void flushPaid();
     void noteNativePayment(const QString& address);
 
@@ -194,9 +183,6 @@ private:
     const Ready m_ready;
     const Release m_release;
     const ReservationStorage m_storage;
-    const std::shared_ptr<std::atomic_size_t> m_preparing_in_flight{std::make_shared<std::atomic_size_t>(0)};
-    const std::shared_ptr<std::atomic_size_t> m_loading_in_flight{std::make_shared<std::atomic_size_t>(0)};
-    const std::shared_ptr<std::atomic_size_t> m_status_in_flight{std::make_shared<std::atomic_size_t>(0)};
     std::atomic_bool m_closed{false};
     const std::shared_ptr<std::atomic<uint64_t>> m_source_epoch{std::make_shared<std::atomic<uint64_t>>(0)};
     std::atomic<uint64_t> m_checked_revision{0};
@@ -213,11 +199,7 @@ private:
     bool m_active{false}, m_loaded{false}, m_previous_paid_batch{false};
     std::atomic<uint64_t> m_revision{0}, m_published_revision{0};
     std::atomic_bool m_snapshot_ready{false}, m_mutating{false}, m_payments_ready{false}, m_status_pending{false}, m_uncertain{false};
-    std::shared_ptr<ActivePreparation> m_preparing;
-    std::shared_ptr<Loading> m_loading;
-    std::shared_ptr<Operation> m_loading_operation;
-    std::shared_ptr<const walletopening::Session::Action> m_active_action, m_prepare_action;
-    std::deque<std::function<void()>> m_after_preparation;
+    std::shared_ptr<const walletopening::Session::Action> m_active_action;
     std::optional<uint64_t> m_preparation_failed_revision;
     int64_t m_highest_id{0};
     size_t m_malformed{0};
@@ -233,10 +215,6 @@ private:
     std::map<uint64_t, std::shared_ptr<const AddressRequest>> m_address_questions;
     std::set<uint64_t> m_fresh_address_views;
     std::set<QString> m_observed, m_native_paid_repairs;
-    std::unique_ptr<ObservedData> m_observing;
-    std::shared_ptr<StatusHold> m_pending_status;
-    std::shared_ptr<const walletopening::Session::Action> m_status_action;
-    std::optional<QString> m_incomplete_paid_address;
     size_t m_accepted_observed_size{0}, m_rechecked_size{0};
     uint64_t m_status_native_version{0};
     Error m_status_error{Error::None};

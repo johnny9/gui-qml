@@ -177,27 +177,6 @@ DebugLogModel::Snapshot DebugLogModel::snapshot() const
     return m_snapshot;
 }
 
-std::shared_ptr<const MonospaceOutputSnapshot> DebugLogModel::monospaceSnapshot() const
-{
-    auto lines = snapshot();
-    if (!lines) return {};
-    struct View final : MonospaceOutputSnapshot {
-        Snapshot lines;
-        explicit View(Snapshot s) : lines(std::move(s)) {}
-        int count() const override { return int(lines->size()); }
-        QVariant field(int row, const QString& role) const override
-        {
-            const auto& line = lines->at(row);
-            if (role == QLatin1String("message")) return line.message;
-            if (role == QLatin1String("timestamp")) return line.timestamp;
-            if (role == QLatin1String("isError")) return line.is_error;
-            if (role == QLatin1String("isWarning")) return line.is_warning;
-            return {};
-        }
-    };
-    return std::make_shared<View>(std::move(lines));
-}
-
 int DebugLogModel::rowCount(const QModelIndex& parent) const
 {
     if (parent.isValid()) return 0;

@@ -133,79 +133,30 @@ SharedRecord FreezeRecord(Record record)
     return std::make_shared<const Record>(std::move(record));
 }
 
-bool SnapshotPreparation::Newest::operator()(const std::pair<QDateTime, int64_t>& a, const std::pair<QDateTime, int64_t>& b) const
-{
-    if (a.first != b.first) return a.first > b.first;
-    return a.second > b.second;
-}
-
-SnapshotPreparation::SnapshotPreparation(walletopening::Opening opening, const SharedRecords& records,
-                                         const std::map<QString, QString>& labels, size_t malformed)
-    : m_source(records), m_labels(labels), m_next(records.begin()), m_next_label(labels.begin()),
-      m_snapshot(std::make_shared<Snapshot>())
-{
-    m_snapshot->opening = std::move(opening);
-    m_snapshot->malformed = malformed;
-    // One allocation, no full-history pointer copies on vector growth.
-    m_snapshot->records.reserve(records.size());
-}
-
-bool SnapshotPreparation::step(size_t size_limit)
-{
-    while (m_phase != Phase::Done) {
-        if (m_phase == Phase::Capture && m_next == m_source.end()) { m_phase = Phase::Labels; continue; }
-        if (m_phase == Phase::Labels && m_next_label == m_labels.end()) { m_phase = Phase::Emit; continue; }
-        if (m_phase == Phase::Emit && m_sorted.empty()) { m_phase = Phase::Done; continue; }
-        if (size_limit == 0) return false;
-        --size_limit;
-        if (m_phase == Phase::Capture) {
-            const auto& [id, record] = *m_next++;
-            m_snapshot->max_id = std::max(m_snapshot->max_id, id);
-            m_sorted.emplace(std::pair{record->entry.date, id}, record);
-            ++m_counts[record->display.address];
-        } else if (m_phase == Phase::Labels) {
-            m_snapshot->labels.insert(*m_next_label++);
-        } else {
-            auto node = m_sorted.extract(m_sorted.begin());
-            auto record = std::move(node.mapped());
-            const auto& address = record->display.address;
-            if (const auto count = m_counts.find(address); count != m_counts.end()) {
-                m_snapshot->by_address[address].reserve(count->second);
-                m_counts.erase(count);
-            }
-            const auto row = m_snapshot->records.size();
-            m_snapshot->by_id.emplace(record->entry.id, row);
-            m_snapshot->by_address.at(address).push_back(record->entry.id);
-            m_snapshot->addresses.insert(address);
-            m_snapshot->records.push_back(std::move(record));
-        }
-    }
-    return true;
-}
-
-void SnapshotPreparation::replace(const SharedRecord& record)
-{
-    if (const auto row = m_snapshot->by_id.find(record->entry.id); row != m_snapshot->by_id.end()) {
-        m_snapshot->records.at(row->second) = record;
-    } else if (const auto pending = m_sorted.find({record->entry.date, record->entry.id}); pending != m_sorted.end()) {
-        pending->second = record;
-    }
-    // Uncaptured rows are read from the current source on a later step.
-}
-
-std::shared_ptr<const Snapshot> SnapshotPreparation::take(uint64_t revision)
-{
-    if (m_phase != Phase::Done) return {};
-    m_snapshot->revision = revision;
-    return std::exchange(m_snapshot, {});
-}
-
 std::shared_ptr<const Snapshot> PrepareShared(walletopening::Opening opening, uint64_t revision,
     const SharedRecords& records, std::map<QString, QString> labels, size_t malformed)
 {
-    SnapshotPreparation preparation{std::move(opening), records, labels, malformed};
-    while (!preparation.step(128)) {}
-    return preparation.take(revision);
+    auto snapshot = std::make_shared<Snapshot>();
+    snapshot->opening = std::move(opening);
+    snapshot->revision = revision;
+    snapshot->malformed = malformed;
+    snapshot->labels = std::move(labels);
+    snapshot->records.reserve(records.size());
+    for (const auto& [id, record] : records) {
+        snapshot->max_id = std::max(snapshot->max_id, id);
+        snapshot->records.push_back(record);
+    }
+    std::sort(snapshot->records.begin(), snapshot->records.end(), [](const SharedRecord& a, const SharedRecord& b) {
+        if (a->entry.date != b->entry.date) return a->entry.date > b->entry.date;
+        return a->entry.id > b->entry.id;
+    });
+    for (size_t row = 0; row < snapshot->records.size(); ++row) {
+        const auto& record = snapshot->records[row];
+        snapshot->by_id.emplace(record->entry.id, row);
+        snapshot->by_address[record->display.address].push_back(record->entry.id);
+        snapshot->addresses.insert(record->display.address);
+    }
+    return snapshot;
 }
 
 std::shared_ptr<const Snapshot> Prepare(walletopening::Opening opening, uint64_t revision,

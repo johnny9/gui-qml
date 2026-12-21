@@ -550,8 +550,8 @@ private Q_SLOTS:
         f.wallet->fail=false;f.now+=std::chrono::seconds{30};f.reader->retry();const auto recovered=f.settle();
         QVERIFY(recovered&&recovered->status==Status::Ready);QCOMPARE(recovered->snapshot->totals.at(ADDRESS),CAmount{100});
         QCOMPARE(recovered->transactions.at(id),CT_NEW);
-        // Recovery reads the full current history and then the retained notice.
-        QCOMPARE(f.wallet->reads,expected_reads+2);QCOMPARE(f.wallet->scans,8);
+        // Recovery reads the full current history once (including the retained notice).
+        QCOMPARE(f.wallet->reads,expected_reads+1);QCOMPARE(f.wallet->scans,8);
     }
     void receiptIdSnapshotsKeepOriginalOrder()
     {
@@ -827,18 +827,6 @@ private Q_SLOTS:
         for (int i{0}; i < 300; ++i) f.add(i, 1);
         f.reader->reload(ADDRESSES);
         QVERIFY(f.commands.step(WorkerKind::Control));
-        QVERIFY(f.commands.step(WorkerKind::Pool));
-        QCOMPARE(f.wallet->scans, 1);
-        QCOMPARE(f.wallet->reads, 0); // Bulk capture does not loop over status reads.
-        while (f.commands.step(WorkerKind::Control)) {} // Consume the planner acknowledgement and capture outcome.
-        QVERIFY(f.commands.step(WorkerKind::Pool));
-        QCOMPARE(f.wallet->reads, 128);
-        const auto peer_read = std::make_shared<bool>(false);
-        QVERIFY(f.opening->read([peer_read](interfaces::Wallet&) { *peer_read = true; return 0; }, [](int) {}));
-        while (f.commands.step(WorkerKind::Control)) {}
-        QVERIFY(f.commands.step(WorkerKind::Pool));
-        QVERIFY(*peer_read); // A same-opening observation progresses before the next batch.
-        QCOMPARE(f.wallet->reads, 128);
         const auto pending = f.reader->take();
         QVERIFY(pending && pending->status == Status::Pending && !pending->snapshot);
         const auto result = f.settle();
@@ -859,17 +847,6 @@ private Q_SLOTS:
         QCOMPARE(f.wallet->scans, 1);
         f.wallet->read_ids.clear();
         f.reader->poll();
-        QVERIFY(f.commands.step(WorkerKind::Control));
-        QVERIFY(f.commands.step(WorkerKind::Pool));
-        QCOMPARE(f.wallet->read_ids.size(), size_t{128});
-        const auto peer_ran = std::make_shared<bool>(false);
-        QVERIFY(f.opening->read([peer_ran](interfaces::Wallet&) { *peer_ran = true; return 0; }, [](int) {}));
-        while (f.commands.step(WorkerKind::Control)) {}
-        QVERIFY(f.commands.step(WorkerKind::Pool));
-        QVERIFY(*peer_ran);
-        QCOMPARE(f.wallet->read_ids.size(), size_t{128});
-        QVERIFY(f.reader->settled());
-        QVERIFY(!f.reader->take().has_value());
         const auto result = f.settle();
         QVERIFY(!result.has_value());
         QVERIFY(f.reader->settled());
@@ -900,11 +877,10 @@ private Q_SLOTS:
         f.reader->poll();
         QVERIFY(f.commands.step(WorkerKind::Control));
         QVERIFY(f.commands.step(WorkerKind::Pool));
-        QCOMPARE(f.wallet->read_ids.size(), size_t{128});
+        QCOMPARE(f.wallet->read_ids.size(), size_t{COUNT});
         const auto original = f.wallet->read_ids.front();
-        while (f.commands.step(WorkerKind::Control)) {} // Admit the next original batch.
-        // The old ID was already consumed, but this new payment replaces it
-        // without an original-ID notification. It must be reconsidered.
+        // The old ID was already read in the poll, but this new payment replaces it
+        // without an original-ID notification. It must be rechecked.
         f.wallet->inactive.insert(original);
         const auto replacement = f.add(COUNT + 1, 7);
         f.reader->changed({{replacement, CT_NEW}}, ADDRESSES);
@@ -935,8 +911,7 @@ private Q_SLOTS:
         }
         f.wallet->read_ids.clear();
         f.reader->poll();
-        // Hold actual Cleanup while all bounded Domain/Core status batches
-        // finish. Releasing the old all-unconfirmed root must not block them.
+        // Hold actual Cleanup while Domain/Core status reads finish.
         while (f.commands.step(WorkerKind::Pool) || f.commands.step(WorkerKind::Control)) {}
         const auto result = f.reader->take();
         QVERIFY(result && result->status == Status::Ready && !result->needs_poll);
@@ -961,12 +936,10 @@ private Q_SLOTS:
         f.wallet->read_ids.clear();
         f.reader->poll();
         QVERIFY(f.commands.step(WorkerKind::Control));
-        QVERIFY(f.commands.step(WorkerKind::Pool));
-        QCOMPARE(f.wallet->read_ids.size(), size_t{128});
         f.reader->close();
         f.opening->stop(false, {});
         f.commands.drain();
-        QCOMPARE(f.wallet->read_ids.size(), size_t{128});
+        QCOMPARE(f.wallet->read_ids.size(), size_t{0});
         QVERIFY(!f.reader->settled());
         const auto pending = f.reader->take();
         QVERIFY(!pending || pending->status != Status::Ready);
@@ -982,34 +955,22 @@ private Q_SLOTS:
         QCOMPARE(initial->snapshot->totals.at(ADDRESS), CAmount{COUNT});
         const auto original_opening = initial->snapshot->opening;
         f.wallet->read_ids.clear();
-        f.reader->poll();
-        QVERIFY(f.commands.step(WorkerKind::Control));
-        QVERIFY(f.commands.step(WorkerKind::Pool));
-        QCOMPARE(f.wallet->read_ids.size(), size_t{128});
         f.commands.rejectNext(WorkerKind::Pool);
+        f.reader->poll();
         while (f.commands.step(WorkerKind::Control)) {}
         const auto rejected = f.reader->take();
         QVERIFY(rejected && rejected->status == Status::Rejected);
         QVERIFY(!f.reader->settled());
-        QCOMPARE(f.wallet->read_ids.size(), size_t{128});
+        QCOMPARE(f.wallet->read_ids.size(), size_t{0});
         QCOMPARE(f.wallet->scans, 1);
-        // Rejection cannot silently consume the remaining original interest.
         // Before its exact retry deadline, no replacement capture/read runs.
         f.reader->retry();
         f.commands.drain();
-        QCOMPARE(f.wallet->read_ids.size(), size_t{128});
+        QCOMPARE(f.wallet->read_ids.size(), size_t{0});
         QCOMPARE(f.wallet->scans, 1);
-        f.wallet->read_ids.clear();
         f.now += std::chrono::seconds{1};
         f.reader->retry();
-        while (true) {
-            while (f.commands.step(WorkerKind::Control)) {}
-            const auto before = f.wallet->read_ids.size();
-            if (!f.commands.step(WorkerKind::Pool)) break;
-            QVERIFY(f.wallet->read_ids.size() - before <= size_t{128});
-        }
-        f.commands.drain();
-        const auto ready = f.reader->take();
+        const auto ready = f.settle();
         QVERIFY(ready && ready->status == Status::Ready && ready->snapshot);
         QCOMPARE(ready->snapshot->opening, original_opening);
         QCOMPARE(ready->snapshot->totals.at(ADDRESS), CAmount{COUNT});
@@ -1020,8 +981,6 @@ private Q_SLOTS:
         for (const auto& [id, transaction] : f.wallet->transactions) {
             QVERIFY(actual.contains(id));
         }
-        // Original snapshots and accepted reads must not retain an idle root
-        // lease after explicit close of the still-live Reader.
         f.reader->close();
         f.opening->stop(false, {});
         f.client.reset();
@@ -1034,13 +993,9 @@ private Q_SLOTS:
         Fixture f;
         for (int i{0}; i < 300; ++i) f.add(i, 1);
         f.reader->reload(ADDRESSES);
-        QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(f.commands.step(WorkerKind::Pool));
-        while (f.commands.step(WorkerKind::Control)) {}
-        QVERIFY(f.commands.step(WorkerKind::Pool));
-        while (f.commands.step(WorkerKind::Control)) {} // First reduction queues the second batch.
-        QCOMPARE(f.wallet->reads, 128);
+        QVERIFY(f.commands.step(WorkerKind::Control));
         f.reader->close(); f.opening->stop(false, {}); f.commands.drain();
-        QCOMPARE(f.wallet->reads, 128);
+        QCOMPARE(f.wallet->reads, 0);
         const auto result = f.reader->take();
         QVERIFY(!result || !result->snapshot);
     }
@@ -1048,21 +1003,18 @@ private Q_SLOTS:
     {
         Fixture f;
         for (int i{0}; i < 300; ++i) f.add(i, 1);
-        f.reader->reload(ADDRESSES);
-        QVERIFY(f.commands.step(WorkerKind::Control)); QVERIFY(f.commands.step(WorkerKind::Pool));
-        while (f.commands.step(WorkerKind::Control)) {}
-        QVERIFY(f.commands.step(WorkerKind::Pool));
         f.commands.rejectNext(WorkerKind::Pool);
-        QVERIFY(f.commands.step(WorkerKind::Control));
+        f.reader->reload(ADDRESSES);
+        while (f.commands.step(WorkerKind::Control)) {}
         const auto rejected = f.reader->take();
         QVERIFY(rejected && rejected->status == Status::Rejected);
-        QCOMPARE(f.wallet->reads, 128);
+        QCOMPARE(f.wallet->reads, 0);
         f.now += std::chrono::seconds{1}; f.reader->retry();
         const auto result = f.settle();
         QVERIFY(result && result->status == Status::Ready);
         QCOMPARE(result->snapshot->totals.at(ADDRESS), CAmount{300});
-        QCOMPARE(f.wallet->scans, 2);
-        QCOMPARE(f.wallet->reads, 428);
+        QCOMPARE(f.wallet->scans, 1);
+        QCOMPARE(f.wallet->reads, 300);
     }
     void admittedResultRetainsNativeBorrowerThroughDomainConsumption()
     {

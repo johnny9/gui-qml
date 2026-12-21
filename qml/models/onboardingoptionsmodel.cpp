@@ -44,7 +44,6 @@ OnboardingOptionsModel::OnboardingOptionsModel(std::vector<std::string> argv, bo
                                                guithread::Post post)
     : QObject(parent), m_post(guithread::ReliablePost(std::move(post))),
       m_core(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node))),
-      m_utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))),
       m_can_listen_ipc(ipc)
 {
     m_settings_namespace=UiPreferencesNamespace::Capture();
@@ -114,15 +113,14 @@ void OnboardingOptionsModel::closeQueues(std::function<void()> drained)
 {
     if (!std::exchange(m_queues_closing, true)) {
         m_core->close();
-        m_core->whenDrained([utility = m_utility] { utility->close(); });
     }
     if (drained) {
-        m_utility->whenDrained([post = m_post, drained = std::move(drained)] { post(drained); });
+        m_core->whenDrained([post = m_post, drained = std::move(drained)] { post(drained); });
     }
 }
 
 template <typename Work, typename Done, typename Failed>
-bool OnboardingOptionsModel::submitWork(Work work, Done done, Failed failed, execution::WorkerKind queue_kind)
+bool OnboardingOptionsModel::submitWork(Work work, Done done, Failed failed)
 {
     if (m_queues_closing) {
         failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
@@ -149,35 +147,12 @@ bool OnboardingOptionsModel::submitWork(Work work, Done done, Failed failed, exe
                 });
             } catch (...) {}
         });
-    bool submitted{false};
-    if (queue_kind == execution::WorkerKind::Control) {
-        submitted = m_utility->post([task = std::move(task)] {
-            try {
-                task->execute();
-                task->deliver();
-            } catch (...) {}
-        });
-    } else if (m_utility->reserveSlot()) {
-        struct Reserved {
-            std::shared_ptr<execution::WorkerQueue> queue;
-            explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
-            Reserved(const Reserved&) = delete;
-            Reserved& operator=(const Reserved&) = delete;
-            ~Reserved() { if (queue) queue->cancelReservation(); }
-            void post(std::function<void()> fn)
-            {
-                auto target = std::exchange(queue, {});
-                if (!target->postReserved(std::move(fn))) std::terminate();
-            }
-        };
-        auto reserved = std::make_shared<Reserved>(m_utility);
-        submitted = m_core->post([task = std::move(task), reserved]() mutable {
-            try { task->execute(); } catch (...) {}
-            reserved->post([task = std::move(task)]() mutable {
-                try { task->deliver(); } catch (...) {}
-            });
-        });
-    }
+    const bool submitted = m_core->post([task = std::move(task)]() mutable {
+        try {
+            task->execute();
+            task->deliver();
+        } catch (...) {}
+    });
     if (!submitted) {
         const auto error = std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport});
         try {
@@ -192,7 +167,7 @@ bool OnboardingOptionsModel::submitWork(Work work, Done done, Failed failed, exe
 void OnboardingOptionsModel::close()
 {
     if(std::exchange(m_stopping,true))return;
-    ++m_preview_request_id;++m_storage_request_id;++m_storage_sync_version;++m_path_revision;
+    ++m_preview_request_id;++m_storage_request_id;++m_path_revision;
     closeQueues();m_argv.reset();
     if(m_flow&&!m_preparing){m_flow->close();m_flow.reset();}
     m_core_settings.close();
@@ -290,7 +265,7 @@ bool OnboardingOptionsModel::checksAvailable() const
 {
     return !m_preparing && !setupCommitPending() && !setupCommitted() && m_setup_commit->load()!=SetupUncertain
         && !m_stopping && !m_path_pending && !m_core_settings.pending() && m_core_settings.pruneTargetError().isEmpty()
-        && !m_preview_pending && m_preview_error.isEmpty() && !m_storage_check_pending && !m_storage_sync_pending
+        && !m_preview_pending && m_preview_error.isEmpty() && !m_storage_check_pending
         && m_storage_result_valid && m_storage_error_text.isEmpty() && m_storage_info.enough_for_selected;
 }
 void OnboardingOptionsModel::notifyCanFinish()
@@ -305,7 +280,7 @@ void OnboardingOptionsModel::notifyCanFinish()
         const auto argv = m_argv;
         const bool ipc = m_can_listen_ipc;
         onboarding::Checks checks{revision, !m_path_pending && !m_preview_pending && m_preview_error.isEmpty(),
-            !m_storage_check_pending && !m_storage_sync_pending && m_storage_result_valid && m_storage_info.enough_for_selected,
+            !m_storage_check_pending && m_storage_result_valid && m_storage_info.enough_for_selected,
             !m_core_settings.pending() && m_core_settings.pruneTargetError().isEmpty(), {}};
         const bool started=m_flow->check(checks, [argv,ipc,request] {
             if (!argv) return QStringLiteral("The startup profile is unavailable.");
@@ -430,7 +405,7 @@ void OnboardingOptionsModel::prepareNode(ArgsManager& args,std::function<bool()>
         configureSettingsCommit(args);
         started=m_flow->finishAndPrepare(m_flow_revision,applyRequest(),m_profile_callbacks,effect);
     }
-    m_stopping=true;++m_preview_request_id;++m_storage_request_id;++m_storage_sync_version;++m_path_revision;
+    m_stopping=true;++m_preview_request_id;++m_storage_request_id;++m_path_revision;
     closeQueues();m_argv.reset();m_core_settings.close();if(!observer)return;
     if(!started){
         m_preparation_state->store(PreparationFailed);
@@ -471,7 +446,7 @@ void OnboardingOptionsModel::prepareNodeAsync(ArgsManager& args,onboarding::Asyn
         configureSettingsCommit(args);
         started=m_flow->finishAndPrepareAsync(m_flow_revision,applyRequest(),m_profile_callbacks,std::move(preparation));
     }
-    m_stopping=true;++m_preview_request_id;++m_storage_request_id;++m_storage_sync_version;++m_path_revision;
+    m_stopping=true;++m_preview_request_id;++m_storage_request_id;++m_path_revision;
     closeQueues();m_argv.reset();m_core_settings.close();if(!observer)return;
     if(!started){
         m_preparation_state->store(PreparationFailed);
@@ -751,51 +726,28 @@ void OnboardingOptionsModel::applyStorageCheckResult(uint64_t request_id, const 
 
 void OnboardingOptionsModel::emitStorageStatusChanged()
 {
-    if(m_stopping)return;
-    ++m_storage_sync_version;m_storage_sync_pending=true;
-    const QPointer<OnboardingOptionsModel> observer{this};
-    if(!m_storage_sync_inflight)startStorageSync();
-    if(!observer||m_stopping)return;
-    Q_EMIT storageStatusChanged();if(observer&&!m_stopping)notifyCanFinish();
-}
-void OnboardingOptionsModel::queueStorageSync()
-{
     if (m_stopping) return;
-    m_storage_sync_inflight = true; // Coalesce newer edits until the queued follow-up starts.
     const QPointer<OnboardingOptionsModel> observer{this};
-    m_post([observer] {
-        if (observer && !observer->m_stopping) observer->startStorageSync();
-    });
-}
-
-void OnboardingOptionsModel::startStorageSync()
-{
-    if(m_stopping)return;
-    m_storage_sync_inflight=true;const auto revision=m_storage_sync_version;const auto core_revision=m_core_settings.userRevision();
-    const auto state=storageState();const auto status=m_core_settings.statuses().value(QStringLiteral("prune")).toMap();
-    const bool touched=m_core_settings.isTouched(QStringLiteral("prune"))&&!m_prune_auto_recommended;
-    const QPointer<OnboardingOptionsModel> observer{this};
-    submitWork([state=QmlOnboardingStorage::State{state},status,touched]() mutable {
-        const bool eligible=state.result_valid&&state.error_text.isEmpty()&&!state.existing_profile&&!touched
-            &&status.value(QStringLiteral("canEdit"),true).toBool()&&status.value(QStringLiteral("source")).toString()==QStringLiteral("default");
-        const bool recommend=eligible&&QmlOnboardingStorage::ShouldRecommendPrune(state);
-        if(eligible){state.prune=recommend;state.prune_size_gb=DEFAULT_PRUNE_TARGET_GB;}
-        return std::tuple{QmlOnboardingStorage::Evaluate(state),eligible,recommend};
-    },[observer,revision,core_revision](const auto& result){
-        if(!observer||observer->m_stopping)return;
-        observer->m_storage_sync_inflight=false;
-        if(revision!=observer->m_storage_sync_version){observer->queueStorageSync();return;}
-        const auto& [info,eligible,recommend]=result;observer->m_storage_info=info;observer->m_storage_sync_pending=false;
-        if(eligible){observer->m_prune_auto_recommended=recommend;observer->m_core_settings.changePruneRecommendation(recommend,DEFAULT_PRUNE_TARGET_GB,recommend,core_revision);}
-        if(!observer||observer->m_stopping)return;
-        Q_EMIT observer->storageStatusChanged();if(observer&&!observer->m_stopping)observer->notifyCanFinish();
-    },[observer,revision](std::exception_ptr){
-        if(!observer||observer->m_stopping)return;
-        observer->m_storage_sync_inflight=false;
-        if(revision!=observer->m_storage_sync_version){observer->queueStorageSync();return;}
-        observer->m_storage_sync_pending=false;observer->m_storage_error_text=tr("Storage requirements could not be calculated.");
-        observer->m_storage_info.status=QStringLiteral("error");Q_EMIT observer->storageStatusChanged();if(observer&&!observer->m_stopping)observer->notifyCanFinish();
-    },execution::WorkerKind::Control);
+    const auto core_revision = m_core_settings.userRevision();
+    auto state = storageState();
+    const auto status = m_core_settings.statuses().value(QStringLiteral("prune")).toMap();
+    const bool touched = m_core_settings.isTouched(QStringLiteral("prune")) && !m_prune_auto_recommended;
+    const bool eligible = state.result_valid && state.error_text.isEmpty() && !state.existing_profile && !touched
+        && status.value(QStringLiteral("canEdit"), true).toBool()
+        && status.value(QStringLiteral("source")).toString() == QStringLiteral("default");
+    const bool recommend = eligible && QmlOnboardingStorage::ShouldRecommendPrune(state);
+    if (eligible) {
+        state.prune = recommend;
+        state.prune_size_gb = DEFAULT_PRUNE_TARGET_GB;
+    }
+    m_storage_info = QmlOnboardingStorage::Evaluate(state);
+    if (eligible) {
+        m_prune_auto_recommended = recommend;
+        m_core_settings.changePruneRecommendation(recommend, DEFAULT_PRUNE_TARGET_GB, recommend, core_revision);
+    }
+    if (!observer || m_stopping) return;
+    Q_EMIT storageStatusChanged();
+    if (observer && !m_stopping) notifyCanFinish();
 }
 
 QmlOnboardingStorage::State OnboardingOptionsModel::storageState() const

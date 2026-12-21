@@ -932,7 +932,7 @@ void TransactionActivityModelTests::manualAcceptedRawCopyRetainsOriginalDocument
     const auto expected = QString::fromStdString(EncodeHexTx(*tx.tx));
     QGuiApplication::clipboard()->setText(QStringLiteral("before"));
     QVERIFY(view->copyRawTransaction());
-    QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("before"));
+    QCOMPARE(QGuiApplication::clipboard()->text(), expected);
     view.reset();
     fixture.activity.reset(); original->locked()->transactions.clear();
     fixture.worker.drain(); QCoreApplication::processEvents(); env.publishAll();

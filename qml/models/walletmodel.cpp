@@ -893,13 +893,6 @@ void WalletModel::initializeFeeEstimator()
             post([gate, callback = std::move(callback)] { if (!gate->load()) callback(); });
         };
     }
-    execution::AsyncTask::PostWorker submit_flow;
-    if (m_opening && m_opening->utilityQueue()) {
-        submit_flow = [queue = m_opening->utilityQueue()](std::function<void()> work) {
-            return queue->post(std::move(work));
-        };
-    }
-    m_flow_details->setServices(m_fee_read_services.post, std::move(submit_flow));
     if (!m_fee_read_services.read) {
         m_fee_read_services.read = [opening = m_opening](const FeeReadInput& input) {
             if (!opening) return FeeReadResult{};
