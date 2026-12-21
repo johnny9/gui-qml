@@ -153,7 +153,6 @@ if(ENABLE_WALLET)
     test_signerdiscovery.cpp
     test_coinslistmodel.cpp
     test_psbtfee.cpp
-    test_psbtqmlmodel.cpp
     test_psbtwork.cpp
     test_paymentimport.cpp
     test_psbtdocument.cpp

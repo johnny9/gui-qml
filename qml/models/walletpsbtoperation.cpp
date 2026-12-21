@@ -57,7 +57,7 @@ void WalletPsbtOperation::follow()
     case A::PsbtIdle:
     case A::PsbtPending: return;
     case A::PsbtImported: publish(State::Imported, {}, {}, int(wallet->psbtImportResult())); return;
-    case A::PsbtKnown: publish(State::Known, {}, {}, int(wallet->psbtImportResult())); return;
+    case A::PsbtKnown: publish(State::Known, {}, wallet->psbtMatchedTxid(), int(wallet->psbtImportResult())); return;
     case A::PsbtSaved: publish(State::Saved); return;
     case A::PsbtSubmitted: publish(State::Submitted, {}, wallet->psbtSubmittedTxid()); return;
     case A::PsbtFailed: publish(State::Failed, wallet->psbtActionError(), {}, int(wallet->psbtImportResult())); return;

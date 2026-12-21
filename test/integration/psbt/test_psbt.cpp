@@ -10,7 +10,7 @@
 #include <test/mocks/messagebumptest.h>
 #include <test/integration/runner/test_cases.h>
 #include <test/integration/fixture/test_wallet.h>
-#include <qml/models/psbtqmlmodel.h>
+#include <qml/psbtwork.h>
 #include <qml/psbtwork.h>
 #include <core_io.h>
 #include <key.h>
@@ -153,8 +153,8 @@ private Q_SLOTS:
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
     }
 
-    // draft-109-RC29: wallet shutdown clears the imported PSBT model's
-    // document and its sign and broadcast capabilities before it goes away.
+    // draft-109-RC29: wallet shutdown clears the imported PSBT review's
+    // sign and broadcast capabilities before it goes away.
     void importedPsbtCapabilitiesClearOnWalletShutdown()
     {
         QPointer<WalletModel> wallet{qmltest::CreateWallet(m_app, "psbt-shutdown")}; QVERIFY(wallet);
@@ -166,43 +166,23 @@ private Q_SLOTS:
         QTemporaryDir directory; QVERIFY(directory.isValid());
         const auto path = directory.filePath("shutdown.psbt");
         QFile file{path}; QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(bytes), bytes.size()); file.close();
-        QPointer<PsbtQmlModel> model{wallet->importedPsbt()}; QVERIFY(model);
-        {
-            struct Gate { QSemaphore entered, release; };
-            const auto gate = std::make_shared<Gate>();
-            const auto release_on_exit = qScopeGuard([gate] { gate->release.release(); });
-            const auto opening = wallet->opening();
-            QVERIFY(opening);
-            const auto action = opening->startAction();
-            QVERIFY(action);
-            QVERIFY(opening->perform(action, [gate](interfaces::Wallet&) {
-                gate->entered.release();
-                gate->release.acquire();
-                return true;
-            }, [](bool) {}));
-            QVERIFY(gate->entered.tryAcquire(1, 5000));
-
-            QVERIFY(model->requestLoadFromFile(directory.filePath("missing.psbt")));
-            QVERIFY(QTest::qWaitFor([&] { return !model->busy(); }, 5000));
-            QCOMPARE(model->phase(), PsbtQmlModel::Phase::Failed);
-            QVERIFY(model->error().contains(QStringLiteral("Could not open PSBT file")));
-        }
-        QVERIFY(model->requestLoadFromFile(path));
-        QVERIFY(QTest::qWaitFor([&] { return !model->busy(); }, 5'000));
-        QVERIFY(model->loaded()); QVERIFY(model->canSign());
-        QVERIFY(model->requestSign());
-        QVERIFY(QTest::qWaitFor([&] { return !model->busy(); }, 5'000));
-        QVERIFY(model->complete()); QVERIFY(model->canBroadcast());
+        QCOMPARE(AwaitPsbtImport(*wallet, path), WalletModel::PsbtImportResult::WalletCanSign);
+        QVERIFY(wallet->currentTransactionCanSignOnly());
+        const auto sign = StartSend(*wallet, true); QVERIFY(sign);
+        QVERIFY(QTest::qWaitFor([&] { return sign->finished(); }, 5'000));
+        QCOMPARE(sign->state(), SendOperation::State::SignedOnly);
+        QVERIFY(wallet->currentTransactionCanBroadcast());
         QVERIFY(qmltest::CreateWallet(m_app, "psbt-standby"));
-        struct { bool seen{false}, loaded{true}, can_sign{true}, can_broadcast{true}; } at_shutdown;
-        // Shutdown detaches the model and publishes it while it still exists.
-        QObject::connect(model, &PsbtQmlModel::changed, wallet, [&, wallet, model] {
-            if (!at_shutdown.seen && wallet && !wallet->available() && model) at_shutdown = {true, model->loaded(), model->canSign(), model->canBroadcast()};
+        struct { bool seen{false}, can_send{true}, can_broadcast{true}; } at_shutdown;
+        QObject::connect(wallet, &WalletModel::availableChanged, wallet, [&, wallet] {
+            if (!at_shutdown.seen && wallet && !wallet->available()) {
+                at_shutdown = {true, wallet->currentTransactionCanSend(), wallet->currentTransactionCanBroadcast()};
+            }
         });
         UniValue request{UniValue::VARR}; request.push_back("psbt-shutdown");
         qmltest::Rpc(m_app, "unloadwallet", request);
         QTRY_VERIFY_WITH_TIMEOUT(at_shutdown.seen, 30'000);
-        QVERIFY(!at_shutdown.loaded); QVERIFY(!at_shutdown.can_sign); QVERIFY(!at_shutdown.can_broadcast);
+        QVERIFY(!at_shutdown.can_send); QVERIFY(!at_shutdown.can_broadcast);
         QTRY_VERIFY_WITH_TIMEOUT(wallet.isNull(), 30'000);
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
     }
@@ -237,8 +217,8 @@ private Q_SLOTS:
             auto retry = *parsed;
             if (retry.outputs[0].amount <= 1'000) throw std::runtime_error("retry output");
             retry.outputs[0].amount -= 1'000;
-            std::array<QByteArray, 3> bytes{PsbtQmlModel::SerializePsbtRaw(*parsed),
-                PsbtQmlModel::SerializePsbtRaw(bad), PsbtQmlModel::SerializePsbtRaw(retry)};
+            std::array<QByteArray, 3> bytes{psbtwork::SerializeRaw(*parsed),
+                psbtwork::SerializeRaw(bad), psbtwork::SerializeRaw(retry)};
             // Each input is a valid decoded PSBT. The intended failure occurs
             // later in analysis/review, not in file I/O or the decoder.
             for (const auto& item : bytes) if (!DecodeBase64PSBT(item.toBase64().toStdString())) throw std::runtime_error("post-decode fixture");
@@ -344,7 +324,7 @@ private Q_SLOTS:
             // Both duplicate inputs carry their UTXO, as in the issue; the
             // out-of-range rows omit it so the fee stays unknown.
             if (mutation == 0) for (auto& input : document.inputs) { input.non_witness_utxo = parent; input.witness_utxo = parent->vout[vout]; }
-            const auto encoded = PsbtQmlModel::SerializePsbtRaw(document);
+            const auto encoded = psbtwork::SerializeRaw(document);
             if (!DecodeBase64PSBT(encoded.toBase64().toStdString())) throw std::runtime_error("fixture must decode");
             return encoded;
         });
@@ -461,25 +441,12 @@ private Q_SLOTS:
             transaction.vout.emplace_back(990'000, GetScriptForDestination(DecodeDestination(destination.toStdString())));
             PartiallySignedTransaction document{transaction, 2};
             document.inputs[0].non_witness_utxo = previous;
-            return std::pair{PsbtQmlModel::SerializePsbtRaw(document), transaction.GetHash().ToString()};
+            return std::pair{psbtwork::SerializeRaw(document), transaction.GetHash().ToString()};
         });
         QTemporaryDir directory; QVERIFY(directory.isValid());
         const auto original_path = directory.filePath("self-transfer.psbt");
         QFile source{original_path}; QVERIFY(source.open(QIODevice::WriteOnly));
         QCOMPARE(source.write(original.first), original.first.size()); source.close();
-        {
-            // The same real-Core document can be inspected and exported with
-            // no selected wallet. Production background composition owns both
-            // the parsed document and its analysis throughout these commands.
-            testutil::StandalonePsbtModel standalone{false, nullptr};
-            QVERIFY(standalone.requestLoadFromFile(original_path));
-            QTRY_VERIFY(!standalone.busy());
-            QVERIFY(standalone.loaded());
-            QCOMPARE(standalone.phase(), PsbtQmlModel::Phase::Ready);
-            QVERIFY(!standalone.canSign()); QVERIFY(!standalone.canBroadcast());
-            QCOMPARE(PsbtQmlModel::SerializePsbtRaw(*standalone.document()), original.first);
-            standalone.close();
-        }
         QCOMPARE(qmltest::SelectOpenWalletForSetup(m_app, wallet->name()), wallet);
         QVERIFY(qmltest::Click(m_app, "sendTabButton"));
         auto* import_path = qmltest::Find(m_app, "psbtImportPathField"); QVERIFY(import_path);
@@ -521,7 +488,7 @@ private Q_SLOTS:
         QFile signed_file{signed_path}; QVERIFY(signed_file.open(QIODevice::WriteOnly));
         QCOMPARE(signed_file.write(finalized_bytes), finalized_bytes.size()); signed_file.close();
         QCOMPARE(AwaitPsbtImport(*wallet, signed_path), WalletModel::PsbtImportResult::TransactionAlreadyKnown);
-        QCOMPARE(wallet->importedPsbt()->matchedTxid(), QString::fromStdString(final_txid));
+        QCOMPARE(wallet->psbtMatchedTxid(), QString::fromStdString(final_txid));
         QCOMPARE(qmltest::Rpc(m_app, "gettransaction", qmltest::Json("[\"" + final_txid + "\"]"), wallet->name()).find_value("fee").getValStr(), std::string{"-0.00010000"});
     }
 
@@ -760,7 +727,7 @@ private Q_SLOTS:
             QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), confirmed ? 0U : 1U);
             QCOMPARE(AwaitPsbtImport(*wallet, path), WalletModel::PsbtImportResult::TransactionAlreadyKnown);
             QCOMPARE(wallet->psbtActionState(), WalletModel::PsbtActionState::PsbtKnown);
-            QCOMPARE(wallet->importedPsbt()->matchedTxid(), QString::fromStdString(final_txid));
+            QCOMPARE(wallet->psbtMatchedTxid(), QString::fromStdString(final_txid));
             QVERIFY(!wallet->currentTransactionCanBroadcast()); QVERIFY(!wallet->currentTransactionCanSend());
         }
     }
@@ -839,42 +806,32 @@ private Q_SLOTS:
         QTemporaryDir directory; QVERIFY(directory.isValid());
         const auto path = directory.filePath("reviewed.psbt");
         QFile file{path}; QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write(imported), imported.size()); file.close();
-        auto* model = wallet->importedPsbt(); QVERIFY(model);
-        QVERIFY(model->requestLoadFromFile(path));
-        QVERIFY(QTest::qWaitFor([&] { return !model->busy(); }, 5'000));
-        QVERIFY(model->loaded()); QVERIFY(model->complete()); QVERIFY(model->signaturesVerified());
+        const auto result = AwaitPsbtImport(*wallet, path);
+        QVERIFY(result == WalletModel::PsbtImportResult::ReviewPending || result == WalletModel::PsbtImportResult::WalletCanSign
+            || result == WalletModel::PsbtImportResult::WalletCannotSign);
+        QVERIFY(wallet->currentTransactionIsImportedPsbt());
+        const auto policy = wallet->currentTransaction()->nodePolicyStatus();
+        const auto final_txid = qmltest::Rpc(m_app, "decoderawtransaction", qmltest::Json("[\"" + raw + "\"]")).find_value("txid").get_str();
         if (scenario < 3 || scenario == 5) {
-            QVERIFY(!model->canBroadcast());
-            const auto status = model->status().toLower();
+            QVERIFY(!wallet->currentTransactionCanBroadcast());
+            QVERIFY(!wallet->currentTransactionCanSend());
+            const auto status = policy.toLower();
             QVERIFY2(status.contains(scenario == 0 ? "spent" : scenario == 1 ? "lock time"
                 : scenario == 2 ? "minimum" : "non-bip68-final"), qPrintable(status));
         } else if (scenario == 6) {
-            QVERIFY(model->canBroadcast());
-            QVERIFY2(model->status().contains(QString::fromStdString(competing)), qPrintable(model->status()));
+            QVERIFY(wallet->currentTransactionCanBroadcast() || wallet->currentTransactionCanSend());
+            QVERIFY2(policy.contains(QString::fromStdString(competing)), qPrintable(policy));
+            QVERIFY(wallet->currentTransactionCanBroadcast() ? AwaitPsbtBroadcast(*wallet) : AwaitCommittedSend(*wallet));
+        } else if (scenario == 3) {
+            QVERIFY(!wallet->currentTransactionCanBroadcast());
+            QVERIFY(!wallet->currentTransactionCanSend());
         } else {
-            if (scenario == 3) {
-                QVERIFY(!model->canBroadcast());
-                QVERIFY(!model->requestBroadcast());
-                QVERIFY(!model->submitted());
-            } else {
-                QVERIFY(model->canBroadcast());
-                independent_spend(true);
-                QVERIFY(model->requestBroadcast());
-                QVERIFY(QTest::qWaitFor([&] { return !model->busy(); }, 5'000));
-                QVERIFY(!model->submitted()); QVERIFY(!model->error().isEmpty());
-                QVERIFY(!model->canBroadcast()); QVERIFY(!model->requestBroadcast());
-            }
-        }
-        const auto final_txid = qmltest::Rpc(m_app, "decoderawtransaction", qmltest::Json("[\"" + raw + "\"]")).find_value("txid").get_str();
-        if (scenario == 0 || scenario == 6) {
-            // #1071: the Send -> Import PSBT review reaches the same verdict.
-            const auto result = AwaitPsbtImport(*wallet, path);
-            QVERIFY(result == WalletModel::PsbtImportResult::ReviewPending || result == WalletModel::PsbtImportResult::WalletCanSign);
-            QVERIFY(wallet->currentTransactionIsImportedPsbt());
-            const auto policy = wallet->currentTransaction()->nodePolicyStatus();
-            QCOMPARE(wallet->currentTransactionCanBroadcast() || wallet->currentTransactionCanSend(), scenario == 6);
-            QVERIFY2(policy.contains(scenario == 0 ? QStringLiteral("spent") : QString::fromStdString(competing)), qPrintable(policy));
-            if (scenario == 6) QVERIFY(wallet->currentTransactionCanBroadcast() ? AwaitPsbtBroadcast(*wallet) : AwaitCommittedSend(*wallet));
+            QVERIFY(wallet->currentTransactionCanBroadcast());
+            independent_spend(true);
+            QVERIFY(AwaitPsbtAction(*wallet, wallet->requestBroadcastCurrentTransaction()));
+            QCOMPARE(wallet->psbtActionState(), WalletModel::PsbtActionState::PsbtFailed);
+            QVERIFY(!wallet->psbtActionError().isEmpty());
+            QVERIFY(!wallet->currentTransactionCanBroadcast());
         }
         const auto verdict = qmltest::Rpc(m_app, "testmempoolaccept", qmltest::Json("[[\"" + raw + "\"]]"))[0];
         QVERIFY(!verdict.find_value("allowed").get_bool());
@@ -885,19 +842,14 @@ private Q_SLOTS:
         if (scenario == 3) {
             QVERIFY2(reason.find("conflict") != std::string::npos || reason.find("replacement") != std::string::npos
                     || reason.find("insufficient fee") != std::string::npos, reason.c_str());
-            QVERIFY(model->status().contains(QString::fromStdString(reason)));
+            QVERIFY(policy.contains(QString::fromStdString(reason)));
         }
         if (scenario == 5) QVERIFY2(reason.find("non-BIP68-final") != std::string::npos, reason.c_str());
         const auto pool = qmltest::Rpc(m_app, "getrawmempool");
         QCOMPARE(pool.size(), scenario == 3 || scenario == 6 ? 1U : 0U);
         if (scenario == 3) QCOMPARE(pool[0].get_str(), competing);
         if (scenario == 6) QCOMPARE(pool[0].get_str(), final_txid);
-        QCOMPARE(qmltest::Call(m_app, [document = model->psbt()](interfaces::Node*) { return psbtwork::SerializeRaw(*document); }), imported);
         if (scenario == 1) {
-            QCOMPARE(AwaitPsbtImport(*wallet, path), WalletModel::PsbtImportResult::ReviewPending);
-            QVERIFY(wallet->currentTransactionIsImportedPsbt());
-            QVERIFY(!wallet->currentTransactionCanBroadcast());
-            QVERIFY(!wallet->currentTransactionCanSend());
             const auto original = wallet->currentTransaction()->getWtx()->GetWitnessHash();
             qmltest::Rpc(m_app, "generatetoaddress", qmltest::Json("[100,\"" + mining.toStdString() + "\"]"));
             QVERIFY(AwaitPsbtAction(*wallet, wallet->requestRecheckCurrentTransaction()));
@@ -906,8 +858,6 @@ private Q_SLOTS:
             QVERIFY(AwaitPsbtBroadcast(*wallet));
             QVERIFY(!wallet->currentTransactionIsImportedPsbt());
             QVERIFY(!wallet->currentTransactionCanBroadcast()); QVERIFY(!wallet->currentTransactionCanSend());
-            // Unavailable facade commands return a terminal error receipt;
-            // a nonzero receipt does not imply dispatch to Native.
             QVERIFY(AwaitPsbtAction(*wallet, wallet->requestBroadcastCurrentTransaction()));
             QCOMPARE(wallet->psbtActionState(), WalletModel::PsbtActionState::PsbtFailed);
             const auto submitted = qmltest::Rpc(m_app, "getrawmempool");
@@ -916,9 +866,6 @@ private Q_SLOTS:
             QCOMPARE(AwaitPsbtImport(*wallet, path), WalletModel::PsbtImportResult::TransactionAlreadyKnown);
         }
         if (scenario == 5) {
-            QCOMPARE(AwaitPsbtImport(*wallet, path), WalletModel::PsbtImportResult::ReviewPending);
-            QVERIFY(wallet->currentTransactionIsImportedPsbt());
-            QVERIFY(!wallet->currentTransactionCanBroadcast());
             const auto reviewed = wallet->currentTransaction()->getWtx()->GetWitnessHash();
             qmltest::Rpc(m_app, "generatetoaddress", qmltest::Json("[1,\"" + mining.toStdString() + "\"]"));
             QVERIFY(AwaitPsbtAction(*wallet, wallet->requestRecheckCurrentTransaction()));
@@ -1171,7 +1118,7 @@ private Q_SLOTS:
             transaction.vin.emplace_back(COutPoint{previous->GetHash(), uint32_t(index)});
             transaction.vout.emplace_back(990'000, GetScriptForDestination(DecodeDestination(destination)));
             PartiallySignedTransaction document{transaction, 2}; document.inputs[0].non_witness_utxo = previous;
-            return PsbtQmlModel::SerializePsbtRaw(document).toBase64().toStdString();
+            return psbtwork::SerializeRaw(document).toBase64().toStdString();
         });
         const auto signed_psbt = qmltest::Rpc(m_app, "walletprocesspsbt", qmltest::Json("[\"" + unsigned_psbt + "\",true,\"ALL\",false,false]"), miner->name()).find_value("psbt").get_str();
         const auto original = qmltest::Call(m_app, [signed_psbt](interfaces::Node*) {
@@ -1182,7 +1129,7 @@ private Q_SLOTS:
             auto withheld = *parsed; withheld.inputs[0].witness_script.clear(); withheld.inputs[0].redeem_script.clear();
             auto control = withheld; CMutableTransaction absent;
             if (FinalizeAndExtractPSBT(control, absent)) throw std::runtime_error("scripts were not necessary");
-            return std::pair{PsbtQmlModel::SerializePsbtRaw(withheld), MakeTransactionRef(extracted)->GetWitnessHash().ToString()};
+            return std::pair{psbtwork::SerializeRaw(withheld), MakeTransactionRef(extracted)->GetWitnessHash().ToString()};
         });
         QTemporaryDir directory; QVERIFY(directory.isValid());
         const auto source_path = directory.filePath("withheld.psbt");
@@ -1267,7 +1214,7 @@ private Q_SLOTS:
             QCOMPARE(funding_transactions[i]->GetHash(), tx.vin[i].prevout.hash);
             unsigned_psbt.inputs[i].non_witness_utxo = funding_transactions[i];
         }
-        auto encoded = PsbtQmlModel::SerializePsbtRaw(unsigned_psbt).toBase64().toStdString();
+        auto encoded = psbtwork::SerializeRaw(unsigned_psbt).toBase64().toStdString();
         for (const auto* signer : {reviewer, foreign}) {
             encoded = qmltest::Rpc(m_app, "walletprocesspsbt", qmltest::Json("[\"" + encoded + "\", true, \"ALL\", true, true]"), signer->name()).find_value("psbt").get_str();
         }
@@ -1381,7 +1328,7 @@ private Q_SLOTS:
         QVERIFY(wallet->currentTransactionIsImportedPsbt());
         QVERIFY(wallet->currentTransactionCanSend());
         QVERIFY(!wallet->currentTransactionCanBroadcast());
-        QVERIFY(wallet->importedPsbt()->error().isEmpty());
+        QVERIFY(wallet->psbtActionError().isEmpty());
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
     }
 

@@ -9,7 +9,7 @@
 #include <test/mocks/psbtactiontest.h>
 #include <test/integration/runner/test_cases.h>
 #include <test/integration/fixture/test_wallet.h>
-#include <qml/models/psbtqmlmodel.h>
+#include <qml/psbtwork.h>
 #include <qml/models/walletbackupinterface.h>
 #include <qml/models/signertransaction.h>
 #include <qml/models/settingsmodel.h>
@@ -435,7 +435,7 @@ private Q_SLOTS:
         QCOMPARE(wallet->psbtActionState(), WalletModel::PsbtActionState::PsbtFailed);
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
         PartiallySignedTransaction psbt{CMutableTransaction{}, /*version=*/2};
-        QCOMPARE(PsbtQmlModel::LoadPsbtFromFile(path, psbt), QString{});
+        QCOMPARE(psbtwork::LoadFile(path, psbt), QString{});
         QVERIFY(!psbt.inputs.empty());
         for (const auto& input : psbt.inputs) QVERIFY(input.partial_sigs.empty());
         const auto exported = psbt.GetUnsignedTx();

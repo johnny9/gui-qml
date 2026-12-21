@@ -1565,24 +1565,6 @@ private:
     MockFlowRows m_inputs{this}, m_outputs{this}, m_recipients{this}, m_document{this};
 };
 
-// PSBT document presentation owned by the original mock wallet. The async
-// command below owns its result separately from this observation object.
-class MockPsbtDocument : public QObject
-{
-    Q_OBJECT
-    Q_PROPERTY(QString error READ error NOTIFY changed)
-    Q_PROPERTY(QString matchedTxid READ matchedTxid NOTIFY changed)
-public:
-    explicit MockPsbtDocument(QObject* parent=nullptr):QObject(parent){}
-    QString error()const{return m_error;}
-    QString matchedTxid()const{return m_matched_txid;}
-    Q_INVOKABLE void setMatchedTxidForTest(const QString& id){if(m_matched_txid==id)return;m_matched_txid=id;Q_EMIT changed();}
-    void setError(QString error){if(m_error==error)return;m_error=std::move(error);Q_EMIT changed();}
-    Q_INVOKABLE void clear(){setError({});setMatchedTxidForTest({});}
-Q_SIGNALS:void changed();
-private:QString m_error,m_matched_txid;
-};
-
 namespace {
 UiServices*& MockUiServices() { static UiServices* value{nullptr}; return value; }
 std::vector<QPointer<FeeSelectionModel>>& MockFeeOwners() { static std::vector<QPointer<FeeSelectionModel>> value; return value; }
@@ -1791,7 +1773,8 @@ class MockWalletQmlModel : public QObject
     Q_PROPERTY(bool psbtActionBusy READ psbtActionBusy NOTIFY psbtActionChanged)
     Q_PROPERTY(PsbtImportResult psbtImportResult READ psbtImportResult NOTIFY psbtActionChanged)
     Q_PROPERTY(QString psbtSavedPath READ psbtSavedPath NOTIFY psbtActionChanged)
-    Q_PROPERTY(QObject* importedPsbt READ importedPsbt CONSTANT)
+    Q_PROPERTY(QString psbtMatchedTxid READ psbtMatchedTxid NOTIFY psbtActionChanged)
+    Q_PROPERTY(QString psbtMatchedTxidForTest MEMBER m_next_psbt_matched_txid)
     Q_PROPERTY(bool holdPsbtPublicationForTest MEMBER m_hold_psbt_publication)
     Q_PROPERTY(bool failNextPsbtSaveForTest MEMBER m_fail_next_psbt_save_for_test)
     Q_PROPERTY(PsbtImportResult psbtImportResultForTest MEMBER m_next_psbt_import_result)
@@ -2044,7 +2027,7 @@ public:
     QString psbtActionError()const{return m_psbt_action_error;}
     QString psbtSavedPath()const{return m_saved_psbt_receipt&&m_saved_psbt_receipt->saved?m_saved_psbt_receipt->path:QString{};}
     QString psbtSubmittedTxid()const{return m_submitted_psbt_receipt&&m_submitted_psbt_receipt->submitted?m_submitted_psbt_receipt->txid:QString{};}
-    QObject* importedPsbt(){return &m_imported_psbt;}
+    QString psbtMatchedTxid() const { return m_psbt_matched_txid; }
     Q_INVOKABLE void adoptImportReviewForTest(quint64 owner, quint64 child) {
         m_imported_review_token = QString::number(owner) + QLatin1Char(':') + QString::number(child);
         m_current_transaction_is_imported_psbt = true;
@@ -2061,7 +2044,7 @@ public:
     Q_INVOKABLE void resetPsbtForTest(){
         m_hold_psbt_publication=false;m_psbt_operation.reset();m_saved_psbt_receipt.reset();m_submitted_psbt_receipt.reset();
         m_psbt_action_state=PsbtActionState::PsbtIdle;m_psbt_import_result=PsbtImportResult::PsbtUnsupported;m_next_psbt_import_result=PsbtImportResult::WalletCanSign;
-        m_psbt_action_error.clear();m_imported_review_token.clear();m_imported_psbt.clear();Q_EMIT psbtActionChanged();
+        m_psbt_action_error.clear();m_psbt_matched_txid.clear();m_next_psbt_matched_txid.clear();m_imported_review_token.clear();Q_EMIT psbtActionChanged();
     }
     static void completePsbtPacket(const std::shared_ptr<PsbtPacket>& packet){
         if(packet->ready)return;
@@ -2077,7 +2060,7 @@ public:
         if(!m_available||sendBusy()||preparationBusy()||(psbtActionBusy()&&!(kind==PsbtKind::Import&&m_psbt_operation&&m_psbt_operation->kind==PsbtKind::Import)))return 0;
         const QPointer<MockWalletQmlModel> observer{this};
         auto packet=std::make_shared<PsbtPacket>();packet->kind=kind;packet->request_id=++m_psbt_action_id;packet->review_revision=m_review_revision;
-        packet->review=m_current_transaction;packet->path=path;packet->txid=kind==PsbtKind::Import&&!m_imported_psbt.matchedTxid().isEmpty()?m_imported_psbt.matchedTxid():m_current_transaction?m_current_transaction->property("txid").toString():QString{};
+        packet->review=m_current_transaction;packet->path=path;packet->txid=kind==PsbtKind::Import&&!m_next_psbt_matched_txid.isEmpty()?m_next_psbt_matched_txid:m_current_transaction?m_current_transaction->property("txid").toString():QString{};
         packet->imported=kind==PsbtKind::Import?m_next_psbt_import_result:PsbtImportResult::PsbtUnsupported;
         const bool reject_save = kind == PsbtKind::Save && std::exchange(m_fail_next_psbt_save_for_test, false);
         packet->allowed=!reject_save&&(kind==PsbtKind::Import?!path.isEmpty():m_current_transaction&&(kind==PsbtKind::Save?!path.isEmpty():m_current_transaction_can_broadcast&&!m_transaction_fee_pending));
@@ -2102,8 +2085,7 @@ public:
         m_psbt_action_state=same?packet->terminal:PsbtActionState::PsbtStale;
         m_psbt_action_error=same?packet->error:QStringLiteral("The transaction review changed before publication.");
         m_psbt_import_result=packet->imported;const QPointer<MockWalletQmlModel> observer{this};
-        m_imported_psbt.setError(m_psbt_action_error);if(!observer||!m_available||m_psbt_operation!=packet)return;
-        if(same&&packet->terminal==PsbtActionState::PsbtKnown){m_imported_psbt.setMatchedTxidForTest(packet->txid);if(!observer||!m_available||m_psbt_operation!=packet)return;}
+        if(same&&packet->terminal==PsbtActionState::PsbtKnown)m_psbt_matched_txid=packet->txid;
         if(same&&packet->kind==PsbtKind::Import&&packet->terminal==PsbtActionState::PsbtImported){
             ++m_review_revision;m_current_transaction_is_imported_psbt=true;m_current_transaction_can_send=packet->imported==PsbtImportResult::WalletCanSign;
             m_transaction_fee_pending=packet->imported==PsbtImportResult::ReviewPending;m_current_transaction_can_broadcast=false;Q_EMIT currentTransactionChanged();
@@ -2541,7 +2523,7 @@ Q_SIGNALS:
 private:
     FeeSelectionModel* m_fees;
     MockWalletSecurity m_security{this, [this] { return m_available && !securityBusy(); }, [this] { return startSecurityForTest(); }};
-    MockPsbtDocument m_imported_psbt{this};
+    QString m_psbt_matched_txid, m_next_psbt_matched_txid;
     PsbtActionState m_psbt_action_state{PsbtActionState::PsbtIdle};
     PsbtImportResult m_psbt_import_result{PsbtImportResult::PsbtUnsupported},m_next_psbt_import_result{PsbtImportResult::WalletCanSign};
     quint64 m_psbt_action_id{0},m_review_revision{0};bool m_hold_psbt_publication{false},m_fail_next_psbt_save_for_test{false};QString m_psbt_action_error;
@@ -2736,7 +2718,7 @@ private:
         case A::PsbtIdle:
         case A::PsbtPending: return;
         case A::PsbtImported: publish(State::Imported, {}, {}, int(m_wallet->psbtImportResult())); return;
-        case A::PsbtKnown: publish(State::Known, {}, {}, int(m_wallet->psbtImportResult())); return;
+        case A::PsbtKnown: publish(State::Known, {}, m_wallet->psbtMatchedTxid(), int(m_wallet->psbtImportResult())); return;
         case A::PsbtSaved: publish(State::Saved); return;
         case A::PsbtSubmitted: publish(State::Submitted, {}, m_wallet->psbtSubmittedTxid()); return;
         case A::PsbtFailed: publish(State::Failed, m_wallet->psbtActionError(), {}, int(m_wallet->psbtImportResult())); return;

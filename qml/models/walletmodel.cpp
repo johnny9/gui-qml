@@ -22,7 +22,6 @@
 #include <common/messages.h>
 #include <qml/bitcoinamount.h>
 #include <qml/models/addresslistmodel.h>
-#include <qml/models/psbtqmlmodel.h>
 #include <qml/models/receiverequestentry.h>
 #include <qml/models/receiverequesthistorymodel.h>
 #include <qml/models/sendrecipient.h>
@@ -305,7 +304,6 @@ WalletModel::WalletModel(SharedWallet wallet, interfaces::Node* node,
             this, &WalletModel::sendAmountExhaustsBalanceChanged);
     m_sign_verify_message_model = new SignVerifyMessageModel(this);
     m_sign_verify_message_model->setSecurityStateChangedFn([this]() { refreshSecurityState(); });
-    m_imported_psbt_model = new PsbtQmlModel(true, m_node, this);
     initializeBackend();
     initializeOpening(std::move(wallet));
     const QPointer<WalletModel> status_observer{this};
@@ -375,7 +373,6 @@ WalletModel::WalletModel(SharedWallet wallet, interfaces::Node* node,
     initializePsbtFeeReader();
     initializeBalanceReader();
     m_sign_verify_message_model->setOpening(m_opening, m_fee_read_services.post);
-    m_imported_psbt_model->configureSession(m_opening, m_psbt_fee_services);
 }
 
 WalletModel::WalletModel(interfaces::Node* node, Services services, QObject* parent)
@@ -401,12 +398,10 @@ WalletModel::WalletModel(interfaces::Node* node, Services services, QObject* par
     m_sign_verify_message_model = new SignVerifyMessageModel(this);
     m_sign_verify_message_model->setSecurityStateChangedFn([this]() { refreshSecurityState(); });
     m_receive_requests = new ReceiveRequestHistoryModel(this);
-    m_imported_psbt_model = new PsbtQmlModel(false, m_node, this);
     initializeBackend();
     initializeFeeEstimator();
     initializePsbtFeeReader();
     m_sign_verify_message_model->setOpening({}, m_fee_read_services.post, m_services.outcomes);
-    m_imported_psbt_model->configureSession({}, m_psbt_fee_services);
 }
 
 struct WalletModel::ReviewCleanup : std::enable_shared_from_this<ReviewCleanup> {
@@ -476,7 +471,6 @@ WalletModel::~WalletModel()
     delete m_send_recipients;
     delete m_sign_verify_message_model;
     delete m_receive_requests;
-    delete m_imported_psbt_model;
     if (m_current_transaction) {
         delete m_current_transaction;
     }
@@ -499,10 +493,6 @@ void WalletModel::setNode(interfaces::Node* node)
     if (m_node != node) m_psbt_fee_services.policy = {};
     m_node = node;
     if (!m_custom_psbt_lookup) m_psbt_fee_services.lookup = psbtfee::NodeLookup(node);
-    if (m_imported_psbt_model) {
-        m_imported_psbt_model->setFeeServices(m_psbt_fee_services);
-        m_imported_psbt_model->setNode(node);
-    }
     if (observer && recheck_fee && updatesAllowed() && m_current_transaction && m_current_transaction->psbt()) requestPsbtFeeProof();
 }
 
@@ -781,7 +771,6 @@ void WalletModel::close()
     if (m_transaction_activity_model) m_transaction_activity_model->close();
     if (m_sign_verify_message_model) m_sign_verify_message_model->close();
     if (m_fee_bumps) m_fee_bumps->close();
-    if (m_imported_psbt_model) m_imported_psbt_model->close();
     if (start_changed) Q_EMIT preparationChanged();
 }
 
@@ -814,7 +803,6 @@ void WalletModel::beginShutdown(bool remove_wallet)
         m_payments->close();
     }
     if (m_fee_bumps) m_fee_bumps->close();
-    if (m_imported_psbt_model) m_imported_psbt_model->detachWallet();
     m_sign_verify_message_model->setSecurityStateChangedFn({});
     auto request_store = std::exchange(m_request_store, {});
     auto payments = std::exchange(m_payments, {});
@@ -999,7 +987,6 @@ void WalletModel::initializePsbtFeeReader()
     if (!m_psbt_fee_services.utility) m_psbt_fee_services.utility = m_services.outcomes;
     if (!m_psbt_fee_services.post) m_psbt_fee_services.post = m_fee_read_services.post;
     if (!m_custom_psbt_lookup) m_psbt_fee_services.lookup = psbtfee::NodeLookup(m_node);
-    m_imported_psbt_model->setFeeServices(m_psbt_fee_services);
 }
 
 bool WalletModel::requestPsbtFeeProof()
@@ -2369,7 +2356,7 @@ void WalletModel::publishApproval(walletsigning::ApprovalSnapshot snapshot)
     case walletsigning::Error::ChangedTransaction: m_approval_error = tr("External signer changed the reviewed transaction."); break;
     case walletsigning::Error::SignerNotFound: m_approval_error = tr("External signer not found. Connect one device and try again."); break;
     case walletsigning::Error::SignerFailed: m_approval_error = tr("External signer failed to sign. Try again."); break;
-    case walletsigning::Error::Fill: m_approval_error = value.fill_error ? PsbtQmlModel::PsbtErrorText(*value.fill_error) : tr("The transaction could not be signed."); break;
+    case walletsigning::Error::Fill: m_approval_error = value.fill_error ? psbtwork::ErrorText(*value.fill_error) : tr("The transaction could not be signed."); break;
     case walletsigning::Error::Failed: m_approval_error = tr("External signer approval failed."); break;
     case walletsigning::Error::Uncertain: m_approval_error = tr("It is not known what the signer did. Check the PSBT before trying again."); break;
     case walletsigning::Error::UnverifiedInputs: m_approval_error = tr("The transaction inputs could not be verified. Refresh the wallet before trying again."); break;
@@ -2787,7 +2774,7 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
     const auto id = ++m_psbt_action_id;
     m_psbt_action_kind = kind; m_psbt_action_state = PsbtActionState::PsbtPending;
     m_psbt_file_export_action_id = 0;
-    m_psbt_action_error.clear(); m_psbt_import_result = PsbtImportResult::PsbtUnsupported;
+    m_psbt_action_error.clear(); m_psbt_matched_txid.clear(); m_psbt_import_result = PsbtImportResult::PsbtUnsupported;
     m_psbt_action_path = path;
     if (kind == PsbtActionKind::Import || kind == PsbtActionKind::Recheck) { invalidateImportReview(); ++m_psbt_view_epoch; }
     const auto view = m_psbt_view_epoch;
@@ -3058,8 +3045,7 @@ void WalletModel::publishPsbtAction(quint64 action_id, std::shared_ptr<PsbtActio
                     m_current_transaction->setCanSend(false); m_current_transaction->setCanSign(false); m_current_transaction->setKeyCanSign(false); m_current_transaction->setCanBroadcast(false);
                     m_current_transaction->setSource(CurrentTransactionSource::None);
                 }
-                m_imported_psbt_model->setMatchedTxid(imported.txid);
-                if (!observer) return;
+                m_psbt_matched_txid = imported.txid;
             } else if (imported.review) {
                 TransactionReviewModel* transaction{nullptr};
                 try { transaction = new TransactionReviewModel(imported.review, m_opening, m_fee_read_services.post, this); }
@@ -3115,7 +3101,6 @@ void WalletModel::publishPsbtAction(quint64 action_id, std::shared_ptr<PsbtActio
     };
     if (!m_psbt_action_error.isEmpty() && same && owns_status()) {
         setTransactionStatus(m_psbt_action_error); if (!owns_view()) return;
-        if (owns_status() && action_kind == PsbtActionKind::Import && m_imported_psbt_model) { m_imported_psbt_model->setError(m_psbt_action_error); if (!owns_view()) return; }
     }
     if (!owns_view()) return;
     const auto notified_review = QPointer<TransactionReviewModel>{m_current_transaction};

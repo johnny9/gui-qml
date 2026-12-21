@@ -68,7 +68,6 @@
 #include <qml/models/peerselectionmodel.h>
 #include <qml/models/peerlistmodel.h>
 #include <qml/models/peerlistproxymodel.h>
-#include <qml/models/psbtqmlmodel.h>
 #include <qml/models/receiverequesthistorymodel.h>
 #include <qml/models/receiverequestoperation.h>
 #include <qml/models/rpcconsolemodel.h>
@@ -560,12 +559,6 @@ struct SignVerifyMessageModelForeign {
     QML_FOREIGN(SignVerifyMessageModel)
     QML_NAMED_ELEMENT(SignVerifyMessageModel)
     QML_UNCREATABLE("Owned by a wallet")
-};
-
-struct PsbtQmlModelForeign {
-    Q_GADGET
-    QML_FOREIGN(PsbtQmlModel)
-    QML_ANONYMOUS
 };
 
 namespace NodeLifecycleForeign {

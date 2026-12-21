@@ -2276,7 +2276,7 @@ TestCase {
         const spy = createTemporaryObject(transactionNavigationSpyComponent, this, {target: page})
         testWalletModel.psbtImportResultForTest = data.result
         testWalletModel.holdPsbtPublicationForTest = true
-        testWalletModel.importedPsbt.setMatchedTxidForTest("1".repeat(64))
+        testWalletModel.psbtMatchedTxidForTest = "1".repeat(64)
         const prepareCalls = testWalletModel.prepareTransactionCalls
         try {
             page.requestPsbtImport("captured-public-result.psbt")
@@ -2284,7 +2284,7 @@ TestCase {
             testWalletModel.completePsbtWorkForTest()
             compare(testWalletModel.psbtActionBusy, true)
             compare(findChild(page, data.popup).visible, false)
-            testWalletModel.importedPsbt.setMatchedTxidForTest("2".repeat(64))
+            testWalletModel.psbtMatchedTxidForTest = "2".repeat(64)
             testWalletModel.finishPsbtPublicationForTest()
             compare(testWalletModel.psbtActionId, ticket)
             compare(testWalletModel.psbtImportResult, data.result)

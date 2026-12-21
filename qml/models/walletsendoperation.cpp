@@ -5,7 +5,7 @@
 #include <qml/models/walletsendoperation.h>
 
 #include <qml/models/coinslistmodel.h>
-#include <qml/models/psbtqmlmodel.h>
+#include <qml/psbtwork.h>
 #include <qml/models/sendrecipientslistmodel.h>
 #include <qml/models/walletpsbtoperation.h>
 #include <qml/models/walletmodel.h>
@@ -50,7 +50,7 @@ SendResultText DescribeSendResult(const walletsend::Result& result, bool sign_on
     case Error::InvalidSignature: message = WalletModel::tr("The returned signatures could not be verified for the reviewed transaction. Check the signing device and try again."); break;
     case Error::UnverifiedSignatures: message = WalletModel::tr("The signer returned a PSBT that cannot be verified yet. The reviewed transaction is unchanged. Export the result to check it elsewhere."); break;
     case Error::UncommittedOutputs: message = WalletModel::tr("The signatures do not cover every recipient of the reviewed transaction. Nothing was sent. Sign again with the default signature type."); break;
-    case Error::Signer: message = result.signer_error ? PsbtQmlModel::PsbtErrorText(*result.signer_error) : WalletModel::tr("Signing failed."); break;
+    case Error::Signer: message = result.signer_error ? psbtwork::ErrorText(*result.signer_error) : WalletModel::tr("Signing failed."); break;
     case Error::Uncertain: message = WalletModel::tr("The transaction result could not be confirmed. Check wallet activity before retrying."); break;
     case Error::Cancelled: message = WalletModel::tr("The transaction confirmation was cancelled."); break;
     case Error::Rejected: message = WalletModel::tr("The transaction could not be sent. Try again."); break;

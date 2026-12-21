@@ -31,6 +31,8 @@ class SendDraftController : public QObject
     Q_PROPERTY(bool importing READ importing NOTIFY importChanged)
     //! WalletModel::PsbtImportResult of a finished import.
     Q_PROPERTY(int importResult READ importResult NOTIFY importChanged)
+    Q_PROPERTY(QString importTxid READ importTxid NOTIFY importChanged)
+    Q_PROPERTY(QString importError READ importError NOTIFY importChanged)
     //! The user is asked to confirm a draft that sends all available funds.
     Q_PROPERTY(bool sweepConsentRequested READ sweepConsentRequested NOTIFY sweepConsentChanged)
 
@@ -50,6 +52,8 @@ public:
     PsbtOperation::State importState() const { return m_import ? m_import->state() : PsbtOperation::State::None; }
     bool importing() const { return m_import && m_import->pending(); }
     int importResult() const { return m_import ? m_import->importResult() : 0; }
+    QString importTxid() const { return m_import ? m_import->txid() : QString{}; }
+    QString importError() const { return m_import ? m_import->error() : QString{}; }
     bool sweepConsentRequested() const { return m_sweep_consent; }
 
     bool canPrepare() const;

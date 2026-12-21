@@ -7,7 +7,6 @@
 
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <qml/models/psbtqmlmodel.h>
 #include <qml/models/walletmodel.h>
 #include <qml/offguideleter.h>
 #include <test/mocks/testexecutor.h>
@@ -135,17 +134,6 @@ struct OwnedPsbtServices {
     {
         return psbtfee::Services{{}, guithread::QueuedPost(), {}, core, utility};
     }
-};
-
-class StandalonePsbtModel : private OwnedPsbtServices, public PsbtQmlModel
-{
-public:
-    explicit StandalonePsbtModel(bool wallet_expected, interfaces::Node* node, QObject* parent = nullptr)
-        : PsbtQmlModel(wallet_expected, node, parent)
-    {
-        setFeeServices(services());
-    }
-    ~StandalonePsbtModel() override { close(); }
 };
 
 } // namespace testutil

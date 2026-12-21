@@ -18,7 +18,7 @@
 #include <qml/walletcontroller.h>
 #include <qml/walletidentity.h>
 #include <qml/walletsettings.h>
-#include <qml/models/psbtqmlmodel.h>
+#include <qml/psbtwork.h>
 #include <qml/models/transactionreviewmodel.h>
 #include <qml/models/walletselectionmodel.h>
 #include <qml/models/walletlifecyclequeuemodel.h>
@@ -5488,8 +5488,6 @@ void WalletQmlControllerTests::detachedPsbtAliasKeepsRegistryCleanupPending()
     });
     controller.initialize();
     QTRY_VERIFY(controller.initialized());
-    auto* model = controller.m_empty_wallet->findChild<PsbtQmlModel*>();
-    QVERIFY(model);
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const auto path = directory.filePath("retained-detached.psbt");
@@ -5502,23 +5500,14 @@ void WalletQmlControllerTests::detachedPsbtAliasKeepsRegistryCleanupPending()
     QCOMPARE(detached->psbtActionId(), import);
     QCOMPARE(detached->psbtActionState(), WalletModel::PsbtActionState::PsbtFailed);
     QCOMPARE(detached->psbtActionError(), QStringLiteral("No wallet is loaded."));
-    QVERIFY(model->requestLoadFromFile(path));
-    QTRY_VERIFY(model->loaded());
-    auto document = model->document();
-    QVERIFY(document);
-    const auto original_bytes = PsbtQmlModel::SerializePsbtRaw(original);
-    QCOMPARE(PsbtQmlModel::SerializePsbtRaw(*document), original_bytes);
 
     const auto manager_cleanup = controller.m_manager->cleanup();
     const auto hold_value = controller.m_manager->offGuiDelete();
     QVERIFY(hold_value);
     controller.beginShutdown();
-    QVERIFY(!model->loaded());
     QTRY_VERIFY(!manager_cleanup->values);
     QTRY_VERIFY(!hold_value([] {}));
     QTRY_COMPARE(drained.size(), 1);
-    QCOMPARE(PsbtQmlModel::SerializePsbtRaw(*document), original_bytes);
-    document.reset();
 }
 
 void WalletQmlControllerTests::walletCreationRetiresCredentialsAndAClosedResultOnUtility()

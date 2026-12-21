@@ -72,7 +72,6 @@ namespace walletsend { class SendTask; class CommitConsent; }
 namespace walletsigning { class ApprovalService; struct ApprovalSnapshot; }
 namespace walletprepare { struct Request; struct Result; }
 
-class PsbtQmlModel;
 class TransactionReviewInterface;
 class WalletSendOperation;
 class WalletTransactionReview;
@@ -178,6 +177,7 @@ private:
     Q_PROPERTY(bool psbtActionBusy READ psbtActionBusy NOTIFY psbtActionChanged)
     Q_PROPERTY(PsbtImportResult psbtImportResult READ psbtImportResult NOTIFY psbtActionChanged)
     Q_PROPERTY(QString psbtSavedPath READ psbtSavedPath NOTIFY psbtActionChanged)
+    Q_PROPERTY(QString psbtMatchedTxid READ psbtMatchedTxid NOTIFY psbtActionChanged)
     Q_PROPERTY(PreparationState preparationState READ preparationState NOTIFY preparationChanged)
     Q_PROPERTY(quint64 preparationId READ preparationId NOTIFY preparationChanged)
     Q_PROPERTY(bool preparationBusy READ preparationBusy NOTIFY preparationChanged)
@@ -199,7 +199,6 @@ private:
     Q_PROPERTY(WalletSecurityModel* security READ security CONSTANT)
     Q_PROPERTY(WalletReceiveModel* receive READ receive CONSTANT)
     Q_PROPERTY(bool securityBusy READ securityBusy NOTIFY securityOperationChanged)
-    Q_PROPERTY(PsbtQmlModel* importedPsbt READ importedPsbt CONSTANT)
 
 public:
     struct Services {
@@ -340,8 +339,8 @@ public:
     QString psbtActionError() const { return m_psbt_action_error; }
     QString psbtSavedPath() const;
     QString psbtSubmittedTxid() const;
+    QString psbtMatchedTxid() const { return m_psbt_matched_txid; }
     Q_INVOKABLE void discardCurrentTransaction();
-    PsbtQmlModel* importedPsbt() const { return m_imported_psbt_model; }
     interfaces::Node* node() const { return m_node; }
     std::shared_ptr<execution::WorkerQueue> coreQueue() const { return m_services.core; }
     void whenNativeDrained(QObject& receiver, std::function<void()> done);
@@ -567,6 +566,7 @@ private:
     bool m_psbt_action_had_review{false};
     QString m_psbt_action_error;
     QString m_psbt_action_path;
+    QString m_psbt_matched_txid;
 
 
     bool startSecurity(walletsecurity::Kind kind, const QString& current, const QString& replacement);
@@ -704,7 +704,6 @@ private:
     QString m_display_name;
     std::shared_ptr<std::atomic<bool>> m_unload_requested{std::make_shared<std::atomic<bool>>(false)};
     int m_display_unit{0};
-    PsbtQmlModel* m_imported_psbt_model{nullptr};
 };
 
 /** One "close this wallet?" question. Answering a question the wallet has
