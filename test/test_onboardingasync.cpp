@@ -136,7 +136,7 @@ void OnboardingAsyncTests::manualSelectionAndDefaultGettersAreOwned()
     QVERIFY(model.selectCustomDataDir(second.path()));QVERIFY(publish());
     QVERIFY(settle());QCOMPARE(model.dataDir(),second.path());QVERIFY(!model.validationPending());
     QVERIFY(!model.storageCheckPending());
-    transport.rejectNext(execution::WorkerKind::Node);QVERIFY(!model.selectCustomDataDir(first.path()));QVERIFY(publish());
+    transport.rejectNext(execution::WorkerKind::Node);QVERIFY(!model.selectCustomDataDir(first.path()));
     QVERIFY(!model.previewError().isEmpty());QVERIFY(!model.canFinish());
     model.beginShutdown();QVERIFY(settle());transport.drain();QVERIFY(transport.quiescent());
 }

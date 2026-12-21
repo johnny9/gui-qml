@@ -41,11 +41,6 @@ struct Values {
     int64_t prune_target_mib{-1};
 };
 
-/** Worker/test-only metadata envelope. The producer measures structural values
- * once on Native; GUI start reads only the cached byte count. */
-struct StatusSnapshot {QVariantMap values;std::shared_ptr<const char> identity{};};
-StatusSnapshot CaptureStatuses(QVariantMap values);
-
 struct Change {
     bool accepted{false};
     QString setting_name;
@@ -116,9 +111,7 @@ bool ProxyRequiresNameLookup(const QString& location);
 common::SettingsValue ProxySetting(bool enabled, const QString& address);
 common::SettingsValue OnionSetting(bool enabled, const QString& address);
 
-Values LoadPersistentValues(interfaces::Node& node);
 Values LoadEffectiveValues(ArgsManager& args);
-Values LoadDisplayValues(interfaces::Node& node, ArgsManager& args);
 
 common::SettingsValue DefaultCoreSettingValue(const QString& name);
 common::SettingsValue DisplaySettingValue(interfaces::Node& node, ArgsManager& args, const QString& name);

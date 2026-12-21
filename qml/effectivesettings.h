@@ -20,6 +20,7 @@ enum class Kind { Boolean, Integer, Text };
 enum class Source { Default, Configuration, Persistent, CommandLine, Startup };
 enum class Applicability { Restart, Live };
 using Value = std::variant<bool, int64_t, QString>;
+
 struct Field {
     Key key;
     Kind kind;
@@ -30,55 +31,65 @@ struct Field {
     QString information{};
     std::optional<Value> remembered{};
 };
+
 struct Snapshot {
-    QString revision;
     std::vector<Field> fields;
     bool ready{false};
     QString error;
     bool persistence_available{true};
 };
-struct Edit { Key key; Value value; std::optional<Value> remembered{}; };
-struct Batch { QString base_revision; std::vector<Edit> edits; bool accept_redownload{false}; };
+
+struct Edit {
+    Key key;
+    Value value;
+    std::optional<Value> remembered{};
+};
+
+struct Batch {
+    std::vector<Edit> edits;
+    bool accept_redownload{false};
+};
+
 struct Constraints {
     bool binds{false}, listen_onion_explicit{false}, only_onion{false}, inbound_onion{false};
     bool indexes{false}, reindex_chainstate{false}, pruned_chain{false}, dns{true};
     int64_t minimum_mempool_mb{5};
-    // Documented -proxy list grammar is validated on Native, before the
-    // scalar-only editor is formatted. Preserve per-network ordering.
-    bool structured_proxy{false},proxy_onion_route{false};
+    bool structured_proxy{false}, proxy_onion_route{false};
     QString proxy_error;
 };
+
 struct Validation {
     std::map<Key, QString> errors;
     bool requires_redownload{false};
     bool valid() const { return errors.empty(); }
 };
-enum class Outcome { Applied, Rejected, Conflict, Failed, Uncertain };
+
+enum class Outcome { Applied, Rejected, Failed, Uncertain };
+
 struct Result {
     Outcome outcome{Outcome::Rejected};
     Snapshot snapshot;
     Validation validation;
     QString error;
-    bool write_completed{false};
-    bool persisted{false}, runtime_confirmed{false};
-    std::map<Key, std::optional<Value>> persisted_values{};
-    std::map<Key, std::optional<Value>> remembered_values{};
 };
+
+struct Check {
+    bool valid{false};
+    Snapshot snapshot;
+    Validation validation;
+    QString error;
+};
+
 QString Name(Key key);
 Kind Type(Key key);
 const Field* Find(const Snapshot& snapshot, Key key);
 Validation Validate(const Snapshot& candidate, const Batch& batch, const Constraints& constraints);
-/** Read/commit are Native-only helpers. They capture complete current settings,
- * use Core's own soft parameter interactions on a private ArgsManager, and
- * validate before the first persistent mutation. */
-struct Check { bool valid{false}; Snapshot snapshot; Validation validation; QString error; };
+
+/** Worker-only helpers. Capture settings once under SettingsWriterMutex,
+ * run Core's soft parameter interactions on a private ArgsManager, and
+ * validate before mutating settings.json. */
 Snapshot Read(ArgsManager& args);
-Check ReviewCurrent(ArgsManager& args);
-// Onboarding validates its private staged settings before the replacement
-// exists. No disk-currency claim and no process-wide network selection.
 Check ReviewStaged(ArgsManager& args, const Batch& batch);
-Check Review(ArgsManager& args, const Snapshot& original, const Batch& batch);
-Result Commit(interfaces::Node& node, ArgsManager& args, const Snapshot& original, const Batch& batch);
 Result CommitEdits(interfaces::Node& node, ArgsManager& args, std::vector<Edit> edits, bool accept_redownload = false);
 } // namespace effectivesettings
 #endif // BITCOIN_QML_EFFECTIVESETTINGS_H

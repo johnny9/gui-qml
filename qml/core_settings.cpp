@@ -115,11 +115,6 @@ common::SettingsValue ForcedParameterInteractionValue(ArgsManager& args, const Q
     return value;
 }
 
-bool HasEffectiveSetting(ArgsManager& args, const QString& name)
-{
-    return !args.GetSetting(std::string{"-"} + name.toStdString()).isNull();
-}
-
 std::string TrimTrailingRootDot(std::string host)
 {
     if (!host.empty() && host.back() == '.') host.pop_back();
@@ -171,8 +166,6 @@ bool IsValidHostnameSyntax(const std::string& host)
 } // namespace
 
 namespace QmlCoreSettings {
-StatusSnapshot CaptureStatuses(QVariantMap values){return {std::move(values),std::make_shared<const char>(0)};}
-
 
 const QStringList& CoreSettingNames()
 {
@@ -306,35 +299,6 @@ bool ProxyRequiresNameLookup(const QString& location)
     return !LookupNumeric(address, DEFAULT_PROXY_PORT).IsValid();
 }
 
-Values LoadPersistentValues(interfaces::Node& node)
-{
-    Values values;
-    values.listen = SettingToBool(node.getPersistentSetting("listen")).value_or(DEFAULT_LISTEN);
-    values.natpmp = SettingToBool(node.getPersistentSetting("natpmp")).value_or(DEFAULT_NATPMP);
-    values.server = SettingToBool(node.getPersistentSetting("server")).value_or(false);
-
-    const common::SettingsValue prune_setting = node.getPersistentSetting("prune");
-    values.prune = PruneEnabled(prune_setting);
-    values.prune_size_gb = values.prune
-        ? PruneSizeGBFromSetting(prune_setting)
-        : PruneSizeGBFromSetting(node.getPersistentSetting("prune-prev"));
-    values.prune_target_mib = SettingTo<int64_t>(values.prune ? prune_setting : node.getPersistentSetting("prune-prev")).value_or(-1);
-
-    const QString proxy_setting = ProxyAddressFromSetting(node.getPersistentSetting("proxy"));
-    values.proxy_enabled = !proxy_setting.isEmpty();
-    values.proxy_address = values.proxy_enabled
-        ? proxy_setting
-        : QString::fromStdString(SettingToString(node.getPersistentSetting("proxy-prev")).value_or(""));
-
-    const QString onion_setting = ProxyAddressFromSetting(node.getPersistentSetting("onion"));
-    values.tor_enabled = !onion_setting.isEmpty();
-    values.tor_address = values.tor_enabled
-        ? onion_setting
-        : QString::fromStdString(SettingToString(node.getPersistentSetting("onion-prev")).value_or(""));
-
-    return values;
-}
-
 Values LoadEffectiveValues(ArgsManager& args)
 {
     Values values;
@@ -385,37 +349,6 @@ bool IsCommandLineOverridden(ArgsManager& args, const QString& name)
         }
     });
     return overridden;
-}
-
-Values LoadDisplayValues(interfaces::Node& node, ArgsManager& args)
-{
-    Values values = LoadPersistentValues(node);
-    const Values effective_values = LoadEffectiveValues(args);
-
-    if (HasEffectiveSetting(args, QStringLiteral("listen"))) {
-        values.listen = effective_values.listen;
-    }
-    if (HasEffectiveSetting(args, QStringLiteral("natpmp"))) {
-        values.natpmp = effective_values.natpmp;
-    }
-    if (HasEffectiveSetting(args, QStringLiteral("server"))) {
-        values.server = effective_values.server;
-    }
-    if (HasEffectiveSetting(args, QStringLiteral("prune"))) {
-        values.prune = effective_values.prune;
-        values.prune_size_gb = effective_values.prune_size_gb;
-        values.prune_target_mib = effective_values.prune_target_mib;
-    }
-    if (HasEffectiveSetting(args, QStringLiteral("proxy"))) {
-        values.proxy_enabled = effective_values.proxy_enabled;
-        values.proxy_address = effective_values.proxy_address;
-    }
-    if (HasEffectiveSetting(args, QStringLiteral("onion"))) {
-        values.tor_enabled = effective_values.tor_enabled;
-        values.tor_address = effective_values.tor_address;
-    }
-
-    return values;
 }
 
 bool ValuesEqual(const Values& left, const Values& right)

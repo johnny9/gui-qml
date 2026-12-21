@@ -5,6 +5,7 @@
 #ifndef BITCOIN_QML_MODELS_ONBOARDINGOPTIONSMODEL_H
 #define BITCOIN_QML_MODELS_ONBOARDINGOPTIONSMODEL_H
 
+#include <qml/asynctask.h>
 #include <qml/core_settings.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
@@ -245,23 +246,18 @@ private:
     void finishNodePreparation(bool success, const QString& error);
     void setDataDir(const QString& path);
     void refreshPreview();
-    void queuePreview();
     void startPreview();
-    void applyPreview(const QmlOnboardingSettings::PreviewResult& preview,uint64_t request_id,quint64 context);
+    void applyPreview(const QmlOnboardingSettings::PreviewResult& preview, quint64 context);
     void setPreviewPending(bool pending);
     void requestStorageCheck();
-    void queueStorageCheck();
-    void startStorageCheck(uint64_t request_id, const QString& path);
-    void applyStorageCheckResult(uint64_t request_id, const QmlDataDir::StorageSpaceResult& result);
+    void applyStorageCheckResult(const QmlDataDir::StorageSpaceResult& result);
     void emitStorageStatusChanged();
     QmlCoreSettings::Values coreValues() const;
     QmlOnboardingStorage::State storageState() const;
-    QmlOnboardingStorage::Info storageInfo() const {return m_storage_info;}
+    QmlOnboardingStorage::Info storageInfo() const { return m_storage_info; }
     void publishShutdown();
     void setPreviewError(const QString& error);
 
-    struct FlowState;
-    std::shared_ptr<FlowState> m_flow_shared;
     std::unique_ptr<onboarding::Service> m_flow;
     onboarding::Callbacks m_profile_callbacks;
     onboarding::Snapshot m_flow_state;
@@ -276,15 +272,15 @@ private:
     QString m_unprune_consent;
     bool m_last_unpruning_confirmed{false};
     void closeQueues(std::function<void()> drained = {});
-    template <typename Work, typename Done, typename Failed>
-    bool submitWork(Work work, Done done, Failed failed);
 
     guithread::Post m_post;
     std::shared_ptr<execution::WorkerQueue> m_core;
+    std::unique_ptr<execution::AsyncTask> m_preview_task;
+    std::unique_ptr<execution::AsyncTask> m_storage_task;
     bool m_queues_closing{false};
     QString m_default_data_dir;
     QUrl m_default_data_directory;
-    bool m_preparation_started{false},m_preparation_terminal_pending{false},m_preparation_published{false},m_shutdown_published{false};
+    bool m_preparation_started{false}, m_preparation_terminal_pending{false}, m_preparation_published{false}, m_shutdown_published{false};
     quint64 m_path_revision{0};
     QString m_path_source;
     QmlOnboardingStorage::Info m_storage_info;
@@ -294,15 +290,11 @@ private:
     bool m_shutdown_requested{false};
     bool m_preview_pending{true};
     bool m_path_pending{false};
-    bool m_preview_in_flight{false};
-    uint64_t m_preview_request_id{0};
     std::shared_ptr<const std::vector<std::string>> m_argv;
     bool m_can_listen_ipc;
     QString m_data_dir;
-    // Where bitcoin.conf sends the node, when it differs from m_data_dir.
     QString m_resolved_data_dir;
     int64_t m_current_prune_target_mib{0};
-    // The directory whose preview the touched choices were made against.
     QString m_choices_data_dir;
     QmlOnboardingSettings::DataDirSource m_data_dir_source{QmlOnboardingSettings::DataDirSource::Default};
     QString m_custom_datadir_string;
@@ -312,13 +304,10 @@ private:
     QmlOnboardingSettings::ProfileSummary m_profile;
     int m_assumed_blockchain_size{0};
     int m_assumed_chainstate_size{0};
-    uint64_t m_storage_request_id{0};
     uint64_t m_storage_available_bytes{0};
-    bool m_storage_check_in_flight{false};
     bool m_storage_check_pending{false};
     bool m_storage_result_valid{false};
     bool m_prune_auto_recommended{false};
-    QString m_storage_check_path;
     QString m_storage_path_message;
     QString m_storage_error_text;
     QString m_proxy_save_error;

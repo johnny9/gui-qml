@@ -64,8 +64,8 @@ private Q_SLOTS:
     {
         QmlCoreSettings::Values initial;
         initial.listen = true;
-        QmlCoreSettings::StatusSnapshot statuses;
-        statuses.values.insert(QStringLiteral("listen"), ReadOnlyStatus());
+        QVariantMap statuses;
+        statuses.insert(QStringLiteral("listen"), ReadOnlyStatus());
         CoreSettingsModel model{initial, statuses};
 
         QVERIFY(!model.canEdit(QStringLiteral("listen")));
@@ -141,8 +141,8 @@ private Q_SLOTS:
     void applyProxyPairCommitsBothAndRespectsReadOnly()
     {
         QmlCoreSettings::Values initial;
-        QmlCoreSettings::StatusSnapshot statuses;
-        statuses.values.insert(QStringLiteral("proxy"), ReadOnlyStatus());
+        QVariantMap statuses;
+        statuses.insert(QStringLiteral("proxy"), ReadOnlyStatus());
         CoreSettingsModel model{initial, statuses};
 
         QVERIFY(model.applyProxyPair(true, QStringLiteral("10.0.0.1:9050"), true, QStringLiteral("127.0.0.1:9150")));
@@ -176,8 +176,8 @@ private Q_SLOTS:
         initial.tor_enabled = false;
         initial.tor_address = QStringLiteral("127.0.0.1:9150");
 
-        QmlCoreSettings::StatusSnapshot statuses;
-        statuses.values.insert(QStringLiteral("listen"), QVariantMap{
+        QVariantMap statuses;
+        statuses.insert(QStringLiteral("listen"), QVariantMap{
             {QStringLiteral("canEdit"), true},
             {QStringLiteral("infoText"), QStringLiteral("Editable")},
             {QStringLiteral("createsGuiOverride"), true},

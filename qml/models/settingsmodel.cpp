@@ -149,13 +149,14 @@ struct SettingsModel::Snapshot {
     QString core_error;
 };
 
-SettingsModel::Snapshot SettingsModel::readSnapshot(interfaces::Node& node, ArgsManager& args)
+SettingsModel::Snapshot SettingsModel::readSnapshot(interfaces::Node& node, ArgsManager& args,
+                                                    std::optional<effectivesettings::Snapshot> pre_read)
 {
     Snapshot result;
     result.languages = buildAvailableLanguages();
     result.min_threads = -GetNumCores();
     result.statuses = QmlCoreSettings::BuildCoreSettingStatuses(args, QmlCoreSettings::CoreSettingNames());
-    result.effective = effectivesettings::Read(args);
+    result.effective = (pre_read && pre_read->ready) ? std::move(*pre_read) : effectivesettings::Read(args);
 
     if (result.effective.ready) {
         const auto get_field = [&](effectivesettings::Key key) -> const effectivesettings::Field* {
@@ -278,7 +279,6 @@ SettingsModel::SettingsModel(interfaces::Node& node, execution::Executor& execut
                              std::shared_ptr<execution::WorkerQueue> settings_queue)
     : m_node{node}, m_args{args},
       m_post{guithread::ReliablePost(std::move(post))},
-      m_queue{queue_kind},
       m_owns_core_queue{!settings_queue},
       m_core{settings_queue ? std::move(settings_queue) : std::make_shared<execution::WorkerQueue>(executor.makeQueue(queue_kind))}
 {
@@ -301,47 +301,29 @@ void SettingsModel::closeQueues(std::function<void()> drained)
 }
 
 template <typename Work, typename Done, typename Failed>
-bool SettingsModel::submitWork(Work work, Done done, Failed failed)
+void SettingsModel::postWork(Work work, Done done, Failed failed)
 {
-    if (m_queues_closing) {
-        failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
-        return false;
-    }
     const auto post = m_post;
     const QPointer<SettingsModel> observer{this};
-    auto work_fn = std::make_shared<Work>(std::move(work));
-    auto done_fn = std::make_shared<Done>(std::move(done));
-    auto failed_fn = std::make_shared<Failed>(std::move(failed));
-    const bool submitted = m_core->post([post, observer, work_fn = std::move(work_fn),
-                                         done_fn = std::move(done_fn), failed_fn]() mutable {
-        try {
-            auto result = (*work_fn)();
-            work_fn.reset();
-            auto value = std::make_shared<std::decay_t<decltype(result)>>(std::move(result));
+    if (m_queues_closing || !m_core->post([post, observer, work = std::move(work),
+                                           done = std::move(done), failed]() mutable {
             try {
-                post([observer, done_fn = std::move(done_fn), value = std::move(value)]() mutable {
-                    if (observer && !observer->m_stopping) (*done_fn)(std::move(*value));
+                auto result = work();
+                post([observer, done = std::move(done), result = std::move(result)]() mutable {
+                    if (observer && !observer->m_stopping) done(std::move(result));
                 });
-            } catch (...) {}
-        } catch (...) {
-            work_fn.reset();
-            const auto error = std::current_exception();
-            try {
-                post([observer, failed_fn = std::move(failed_fn), error]() mutable {
-                    if (observer && !observer->m_stopping) (*failed_fn)(error);
+            } catch (...) {
+                const auto error = std::current_exception();
+                post([observer, failed = std::move(failed), error]() mutable {
+                    if (observer && !observer->m_stopping) failed(error);
                 });
-            } catch (...) {}
-        }
-    });
-    if (!submitted) {
+            }
+        })) {
         const auto error = std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport});
-        try {
-            post([observer, failed_fn = std::move(failed_fn), error]() mutable {
-                if (observer && !observer->m_stopping) (*failed_fn)(error);
-            });
-        } catch (...) {}
+        post([observer, failed = std::move(failed), error]() mutable {
+            if (observer && !observer->m_stopping) failed(error);
+        });
     }
-    return submitted;
 }
 
 void SettingsModel::close()
@@ -438,7 +420,7 @@ void SettingsModel::refreshDisplaySettings()
 
 void SettingsModel::finishPreferenceRefresh()
 {
-    if (m_stopping || m_pending_commands || m_submitting_commands || !m_preference_refresh_requested) return;
+    if (m_stopping || m_pending_commands || !m_preference_refresh_requested) return;
     m_preference_refresh_requested = false;
     runCommand([](interfaces::Node&, ArgsManager&) { return QString{}; }, /*status_check=*/true);
 }
@@ -576,10 +558,6 @@ void SettingsModel::runCommand(std::function<QString(interfaces::Node&, ArgsMana
 {
     if (m_stopping) return;
     const QPointer<SettingsModel> observer{this};
-    ++m_submitting_commands;
-    const auto submitting = qScopeGuard([observer] { if (observer) --observer->m_submitting_commands; });
-    auto write_status = std::make_shared<std::atomic<int>>(SettingsPending);
-    if (!status_check) m_operation_state = write_status;
     const quint64 revision = status_check ? m_command_revision : ++m_command_revision;
     ++m_pending_commands;
     const bool clear_error = !status_check && (!m_error.isEmpty() || !m_status_error.isEmpty());
@@ -587,11 +565,9 @@ void SettingsModel::runCommand(std::function<QString(interfaces::Node&, ArgsMana
     m_pending = true;
     if (clear_error) { m_error.clear(); m_status_error.clear(); }
 
-    const bool started = submitWork(
-        [node = &m_node, args = &m_args, command = std::move(command), write_status] {
-            QString error;
-            try { error = command(*node, *args); } catch (...) { write_status->store(SettingsUncertain); throw; }
-            write_status->store(error.isEmpty() ? SettingsApplied : SettingsFailed);
+    postWork(
+        [node = &m_node, args = &m_args, command = std::move(command)] {
+            const QString error = command(*node, *args);
             return std::make_pair(readSnapshot(*node, *args), error);
         },
         [observer, revision, status_check](auto result) {
@@ -609,13 +585,9 @@ void SettingsModel::runCommand(std::function<QString(interfaces::Node&, ArgsMana
             if (revision == observer->m_command_revision && !result.second.isEmpty()) observer->setError(result.second);
             if (!observer || observer->m_stopping) return;
             if (--observer->m_pending_commands == 0) observer->setPending(false);
-            if (observer && !observer->m_stopping && !status_check && revision == observer->m_command_revision) {
-                Q_EMIT observer->settingsOperationChanged();
-            }
             if (observer && !observer->m_stopping) observer->finishPreferenceRefresh();
         },
-        [observer, write_status, revision, status_check](std::exception_ptr exception) {
-            if (write_status->load() == SettingsPending) write_status->store(SettingsFailed);
+        [observer, revision, status_check](std::exception_ptr exception) {
             if (!observer || observer->m_stopping) return;
             QString error;
             try { std::rethrow_exception(exception); }
@@ -628,16 +600,11 @@ void SettingsModel::runCommand(std::function<QString(interfaces::Node&, ArgsMana
             }
             if (!observer || observer->m_stopping) return;
             if (--observer->m_pending_commands == 0) observer->setPending(false);
-            if (observer && !observer->m_stopping && !status_check && revision == observer->m_command_revision) {
-                Q_EMIT observer->settingsOperationChanged();
-            }
         });
 
-    if (!started) write_status->store(SettingsFailed);
     if (!observer || m_stopping) return;
     if (clear_error) { Q_EMIT settingsErrorChanged(); if (!observer || m_stopping) return; }
-    if (!was_pending && m_pending) { Q_EMIT settingsPendingChanged(); if (!observer || m_stopping) return; }
-    if (!status_check) Q_EMIT settingsOperationChanged();
+    if (!was_pending && m_pending) Q_EMIT settingsPendingChanged();
 }
 
 void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, CoreSection section,
@@ -645,10 +612,6 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
 {
     if (m_stopping || edits.empty()) return;
     const QPointer<SettingsModel> observer{this};
-    ++m_submitting_commands;
-    const auto submitting = qScopeGuard([observer] { if (observer) --observer->m_submitting_commands; });
-    auto write_status = std::make_shared<std::atomic<int>>(SettingsPending);
-    m_operation_state = write_status;
     const quint64 revision = ++m_command_revision;
     const quint64 section_revision = ++m_section_revisions[static_cast<size_t>(section)];
     ++m_pending_commands;
@@ -735,17 +698,12 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
         }
     };
 
-    const bool started = submitWork(
-        [node = &m_node, args = &m_args, edits = std::move(edits), accept_redownload, write_status]() mutable {
+    postWork(
+        [node = &m_node, args = &m_args, edits = std::move(edits), accept_redownload]() mutable {
             auto committed = effectivesettings::CommitEdits(*node, *args, std::move(edits), accept_redownload);
-            if (committed.outcome == effectivesettings::Outcome::Applied) {
-                write_status->store(SettingsApplied);
-            } else if (committed.outcome == effectivesettings::Outcome::Uncertain) {
-                write_status->store(SettingsUncertain);
-            } else {
-                write_status->store(SettingsFailed);
-            }
-            return CommitOutput{std::move(committed), readSnapshot(*node, *args)};
+            auto snapshot = readSnapshot(*node, *args,
+                committed.snapshot.ready ? std::make_optional(committed.snapshot) : std::nullopt);
+            return CommitOutput{std::move(committed), std::move(snapshot)};
         },
         [observer, revision, section_revision, section, is_proxy_save, rollback_section](CommitOutput output) {
             if (!observer || observer->m_stopping) return;
@@ -810,11 +768,9 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
                 if (!observer || observer->m_stopping) return;
             }
             if (--observer->m_pending_commands == 0) observer->setPending(false);
-            if (observer && !observer->m_stopping && is_latest) Q_EMIT observer->settingsOperationChanged();
             if (observer && !observer->m_stopping) observer->finishPreferenceRefresh();
         },
-        [observer, write_status, revision, section_revision, section, is_proxy_save, rollback_section](std::exception_ptr exception) {
-            if (write_status->load() == SettingsPending) write_status->store(SettingsFailed);
+        [observer, revision, section_revision, section, is_proxy_save, rollback_section](std::exception_ptr exception) {
             if (!observer || observer->m_stopping) return;
             const bool is_latest = (revision == observer->m_command_revision);
             const bool is_latest_section = (section_revision == observer->m_section_revisions[static_cast<size_t>(section)]);
@@ -843,16 +799,11 @@ void SettingsModel::commitCoreEdits(std::vector<effectivesettings::Edit> edits, 
                 if (!observer || observer->m_stopping) return;
             }
             if (--observer->m_pending_commands == 0) observer->setPending(false);
-            if (observer && !observer->m_stopping && is_latest) {
-                Q_EMIT observer->settingsOperationChanged();
-            }
         });
 
-    if (!started) write_status->store(SettingsFailed);
     if (!observer || m_stopping) return;
     if (clear_error) { Q_EMIT settingsErrorChanged(); if (!observer || m_stopping) return; }
-    if (!was_pending && m_pending) { Q_EMIT settingsPendingChanged(); if (!observer || m_stopping) return; }
-    Q_EMIT settingsOperationChanged();
+    if (!was_pending && m_pending) Q_EMIT settingsPendingChanged();
 }
 
 bool SettingsModel::connectionSettingsDirty() const

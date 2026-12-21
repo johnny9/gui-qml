@@ -23,7 +23,6 @@
 #include <stdexcept>
 #include <utility>
 #include <tuple>
-#include <mutex>
 
 namespace {
 struct InitialOnboarding {
@@ -33,39 +32,32 @@ struct InitialOnboarding {
     QUrl default_url;
     bool is_default{false};
 };
-}
-struct OnboardingOptionsModel::FlowState {
-    std::mutex mutex;
-    onboarding::Snapshot latest;
-    std::atomic_bool posted{false};
-};
+} // namespace
+
 OnboardingOptionsModel::OnboardingOptionsModel(std::vector<std::string> argv, bool ipc,
                                                execution::Executor& executor, QObject* parent,
                                                guithread::Post post)
-    : QObject(parent), m_post(guithread::ReliablePost(std::move(post))),
+    : QObject(parent),
+      m_post(guithread::ReliablePost(std::move(post))),
       m_core(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node))),
+      m_preview_task(std::make_unique<execution::AsyncTask>(m_core, nullptr, m_post)),
+      m_storage_task(std::make_unique<execution::AsyncTask>(m_core, nullptr, m_post)),
       m_can_listen_ipc(ipc)
 {
-    m_settings_namespace=UiPreferencesNamespace::Capture();
-    m_flow_shared = std::make_shared<FlowState>();
+    m_settings_namespace = UiPreferencesNamespace::Capture();
     const QPointer<OnboardingOptionsModel> flow_observer{this};
     const auto flow_post = m_post;
     m_flow = std::make_unique<onboarding::Service>(
         executor,
-        [shared_state = m_flow_shared,flow_observer,flow_post,preparation_state=m_preparation_state](onboarding::Snapshot value) {
-            if(value.preparation_status) {
-                using Status=startup::preparation::Status;
-                const auto outcome=*value.preparation_status;
-                preparation_state->store(outcome==Status::Ready ? PreparationSucceeded
-                    : outcome==Status::Forwarded ? PreparationForwarded
-                    : outcome==Status::Uncertain ? PreparationUncertain : PreparationFailed);
+        [flow_observer, flow_post, preparation_state = m_preparation_state](onboarding::Snapshot value) {
+            if (value.preparation_status) {
+                using Status = startup::preparation::Status;
+                const auto outcome = *value.preparation_status;
+                preparation_state->store(outcome == Status::Ready ? PreparationSucceeded
+                    : outcome == Status::Forwarded ? PreparationForwarded
+                    : outcome == Status::Uncertain ? PreparationUncertain : PreparationFailed);
             }
-            { std::lock_guard lock{shared_state->mutex}; shared_state->latest = std::move(value); }
-            if (shared_state->posted.exchange(true)) return;
-            flow_post([shared_state,flow_observer] {
-                shared_state->posted.store(false);
-                onboarding::Snapshot value;
-                { std::lock_guard lock{shared_state->mutex}; value = shared_state->latest; }
+            flow_post([flow_observer, value = std::move(value)]() mutable {
                 if (flow_observer) flow_observer->publishFlow(std::move(value));
             });
         }, [flow_observer, flow_post] {
@@ -76,42 +68,78 @@ OnboardingOptionsModel::OnboardingOptionsModel(std::vector<std::string> argv, bo
             });
         });
     m_core_settings.setReadyToStart(false);
-    connect(&m_core_settings,&CoreSettingsModel::operationChanged,this,[this]{if(m_stopping)return;const QPointer<OnboardingOptionsModel> guard{this};notifyCanFinish();if(guard&&!m_stopping)Q_EMIT pruneTargetInputChanged();});
+    connect(&m_core_settings, &CoreSettingsModel::operationChanged, this, [this] {
+        if (m_stopping) return;
+        const QPointer<OnboardingOptionsModel> guard{this};
+        notifyCanFinish();
+        if (guard && !m_stopping) Q_EMIT pruneTargetInputChanged();
+    });
     m_argv = std::make_shared<std::vector<std::string>>(std::move(argv));
-    m_core_settings.setAfterChangeHandler([this](const QmlCoreSettings::Change& change,CoreSettingsModel::ChangeOrigin origin){
-        const QPointer<OnboardingOptionsModel> observer{this};QmlCoreSettings::EmitCoreSettingSignals(*this,change);if(!observer||m_stopping)return;
-        if(origin==CoreSettingsModel::ChangeOrigin::User&&(QmlCoreSettings::PruneChanged(change)||QmlCoreSettings::PruneSizeGBChanged(change))){
-            m_prune_auto_recommended=false;
-            // Choosing an existing profile's current storage again keeps it
-            // untouched, so its exact target is not rewritten.
-            if(const auto target=QmlCoreSettings::PruneSetting(change.after);existingProfile()&&change.accepted&&target.isNum()&&target.getInt<int64_t>()==m_current_prune_target_mib)m_core_settings.clearTouched(QStringLiteral("prune"));
-            if(!observer||m_stopping)return;
+    m_core_settings.setAfterChangeHandler([this](const QmlCoreSettings::Change& change, CoreSettingsModel::ChangeOrigin origin) {
+        const QPointer<OnboardingOptionsModel> observer{this};
+        QmlCoreSettings::EmitCoreSettingSignals(*this, change);
+        if (!observer || m_stopping) return;
+        if (origin == CoreSettingsModel::ChangeOrigin::User && (QmlCoreSettings::PruneChanged(change) || QmlCoreSettings::PruneSizeGBChanged(change))) {
+            m_prune_auto_recommended = false;
+            if (const auto target = QmlCoreSettings::PruneSetting(change.after);
+                existingProfile() && change.accepted && target.isNum() && target.getInt<int64_t>() == m_current_prune_target_mib) {
+                m_core_settings.clearTouched(QStringLiteral("prune"));
+            }
+            if (!observer || m_stopping) return;
             emitStorageStatusChanged();
         }
     });
-    if(!m_argv){m_preview_error=tr("Startup settings are unavailable.");m_preview_pending=false;return;}
-    m_preview_in_flight=true;const auto request_id=++m_preview_request_id;
+    if (!m_argv) { m_preview_error = tr("Startup settings are unavailable."); m_preview_pending = false; return; }
     const QPointer<OnboardingOptionsModel> observer{this};
-    submitWork([argv=m_argv,ipc,identity=m_settings_namespace]{InitialOnboarding result;result.default_path=QmlDataDir::DefaultDataDirString();result.default_url=QUrl::fromLocalFile(result.default_path);
-        result.status=QmlOnboardingSettings::ResolveOnboardingStartupStatus(*argv,ipc,&identity);result.active_display=QmlDataDir::DisplayPath(result.status.active_data_dir);result.is_default=QmlDataDir::IsDefaultDataDir(result.status.active_data_dir);return result;},
-        [observer,request_id](const InitialOnboarding& result){
-            if(!observer||observer->m_stopping)return;
-            observer->m_preview_in_flight=false;
-            observer->m_default_data_dir=result.default_path;observer->m_default_data_directory=result.default_url;
-            Q_EMIT observer->dataDirDefaultsChanged();if(!observer||observer->m_stopping)return;
-            if(request_id!=observer->m_preview_request_id){observer->startPreview();return;}
-            if(!result.status.ok){observer->setPreviewError(result.status.error);if(observer&&!observer->m_stopping)observer->setPreviewPending(false);return;}
-            observer->m_data_dir=result.status.active_data_dir;observer->m_data_dir_source=result.status.data_dir_source;
-            observer->m_custom_datadir_string=result.is_default?QString{}:observer->m_data_dir;observer->m_custom_datadir_display=result.is_default?QString{}:result.active_display;
-            Q_EMIT observer->dataDirChanged(observer->m_data_dir);if(!observer||observer->m_stopping)return;
-            Q_EMIT observer->customDataDirStringChanged(observer->m_custom_datadir_string);if(observer&&!observer->m_stopping)observer->startPreview();
-        },[observer](std::exception_ptr){if(!observer||observer->m_stopping)return;observer->m_preview_in_flight=false;
-            observer->setPreviewError(tr("The startup settings could not be read."));if(observer&&!observer->m_stopping)observer->setPreviewPending(false);});
+    if (!m_preview_task->replace(
+            [argv = m_argv, ipc, identity = m_settings_namespace] {
+                InitialOnboarding result;
+                result.default_path = QmlDataDir::DefaultDataDirString();
+                result.default_url = QUrl::fromLocalFile(result.default_path);
+                result.status = QmlOnboardingSettings::ResolveOnboardingStartupStatus(*argv, ipc, &identity);
+                result.active_display = QmlDataDir::DisplayPath(result.status.active_data_dir);
+                result.is_default = QmlDataDir::IsDefaultDataDir(result.status.active_data_dir);
+                return result;
+            },
+            [this](const InitialOnboarding& result) {
+                if (m_stopping) return;
+                const QPointer<OnboardingOptionsModel> guard{this};
+                m_default_data_dir = result.default_path;
+                m_default_data_directory = result.default_url;
+                Q_EMIT dataDirDefaultsChanged();
+                if (!guard || m_stopping) return;
+                if (!result.status.ok) {
+                    setPreviewError(result.status.error);
+                    if (guard && !m_stopping) setPreviewPending(false);
+                    return;
+                }
+                m_data_dir = result.status.active_data_dir;
+                m_data_dir_source = result.status.data_dir_source;
+                m_custom_datadir_string = result.is_default ? QString{} : m_data_dir;
+                m_custom_datadir_display = result.is_default ? QString{} : result.active_display;
+                Q_EMIT dataDirChanged(m_data_dir);
+                if (!guard || m_stopping) return;
+                Q_EMIT customDataDirStringChanged(m_custom_datadir_string);
+                if (guard && !m_stopping) startPreview();
+            },
+            [this](std::exception_ptr) {
+                if (m_stopping) return;
+                const QPointer<OnboardingOptionsModel> guard{this};
+                setPreviewError(tr("The startup settings could not be read."));
+                if (guard && !m_stopping) setPreviewPending(false);
+            })) {
+        if (observer && !m_stopping) {
+            setPreviewError(tr("The startup settings could not be read."));
+            if (observer && !m_stopping) setPreviewPending(false);
+        }
+    }
 }
 
 void OnboardingOptionsModel::closeQueues(std::function<void()> drained)
 {
     if (!std::exchange(m_queues_closing, true)) {
+        if (m_preview_task) m_preview_task->close();
+        if (m_storage_task) m_storage_task->close();
         m_core->close();
     }
     if (drained) {
@@ -119,57 +147,13 @@ void OnboardingOptionsModel::closeQueues(std::function<void()> drained)
     }
 }
 
-template <typename Work, typename Done, typename Failed>
-bool OnboardingOptionsModel::submitWork(Work work, Done done, Failed failed)
-{
-    if (m_queues_closing) {
-        failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
-        return false;
-    }
-    const auto post = m_post;
-    const QPointer<OnboardingOptionsModel> observer{this};
-    auto done_fn = std::make_shared<Done>(std::move(done));
-    auto failed_fn = std::make_shared<Failed>(std::move(failed));
-    auto task = execution::MakeTask(
-        std::move(work),
-        [post, observer, done_fn = std::move(done_fn)](auto result) mutable {
-            auto value = std::make_shared<std::decay_t<decltype(result)>>(std::move(result));
-            try {
-                post([observer, done_fn = std::move(done_fn), value = std::move(value)]() mutable {
-                    if (observer && !observer->m_stopping) (*done_fn)(std::move(*value));
-                });
-            } catch (...) {}
-        },
-        [post, observer, failed_fn](std::exception_ptr error) mutable {
-            try {
-                post([observer, failed_fn = std::move(failed_fn), error]() mutable {
-                    if (observer && !observer->m_stopping) (*failed_fn)(error);
-                });
-            } catch (...) {}
-        });
-    const bool submitted = m_core->post([task = std::move(task)]() mutable {
-        try {
-            task->execute();
-            task->deliver();
-        } catch (...) {}
-    });
-    if (!submitted) {
-        const auto error = std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport});
-        try {
-            post([observer, failed_fn = std::move(failed_fn), error]() mutable {
-                if (observer && !observer->m_stopping) (*failed_fn)(error);
-            });
-        } catch (...) {}
-    }
-    return submitted;
-}
-
 void OnboardingOptionsModel::close()
 {
-    if(std::exchange(m_stopping,true))return;
-    ++m_preview_request_id;++m_storage_request_id;++m_path_revision;
-    closeQueues();m_argv.reset();
-    if(m_flow&&!m_preparing){m_flow->close();m_flow.reset();}
+    if (std::exchange(m_stopping, true)) return;
+    ++m_path_revision;
+    closeQueues();
+    m_argv.reset();
+    if (m_flow && !m_preparing) { m_flow->close(); m_flow.reset(); }
     m_core_settings.close();
 }
 
@@ -263,8 +247,8 @@ void OnboardingOptionsModel::confirmUnpruning()
 }
 bool OnboardingOptionsModel::checksAvailable() const
 {
-    return !m_preparing && !setupCommitPending() && !setupCommitted() && m_setup_commit->load()!=SetupUncertain
-        && !m_stopping && !m_path_pending && !m_core_settings.pending() && m_core_settings.pruneTargetError().isEmpty()
+    return !m_preparing && !setupCommitPending() && !setupCommitted() && m_setup_commit->load() != SetupUncertain
+        && !m_stopping && !m_path_pending && m_core_settings.pruneTargetError().isEmpty()
         && !m_preview_pending && m_preview_error.isEmpty() && !m_storage_check_pending
         && m_storage_result_valid && m_storage_error_text.isEmpty() && m_storage_info.enough_for_selected;
 }
@@ -281,7 +265,7 @@ void OnboardingOptionsModel::notifyCanFinish()
         const bool ipc = m_can_listen_ipc;
         onboarding::Checks checks{revision, !m_path_pending && !m_preview_pending && m_preview_error.isEmpty(),
             !m_storage_check_pending && m_storage_result_valid && m_storage_info.enough_for_selected,
-            !m_core_settings.pending() && m_core_settings.pruneTargetError().isEmpty(), {}};
+            m_core_settings.pruneTargetError().isEmpty(), {}};
         const bool started=m_flow->check(checks, [argv,ipc,request] {
             if (!argv) return QStringLiteral("The startup profile is unavailable.");
             return QmlOnboardingSettings::Preview(*argv, ipc, request.data_dir, &request).error;
@@ -405,8 +389,8 @@ void OnboardingOptionsModel::prepareNode(ArgsManager& args,std::function<bool()>
         configureSettingsCommit(args);
         started=m_flow->finishAndPrepare(m_flow_revision,applyRequest(),m_profile_callbacks,effect);
     }
-    m_stopping=true;++m_preview_request_id;++m_storage_request_id;++m_path_revision;
-    closeQueues();m_argv.reset();m_core_settings.close();if(!observer)return;
+    m_stopping = true; ++m_path_revision;
+    closeQueues(); m_argv.reset(); m_core_settings.close(); if (!observer) return;
     if(!started){
         m_preparation_state->store(PreparationFailed);
         if(m_flow){m_flow->close();m_flow.reset();}
@@ -446,8 +430,8 @@ void OnboardingOptionsModel::prepareNodeAsync(ArgsManager& args,onboarding::Asyn
         configureSettingsCommit(args);
         started=m_flow->finishAndPrepareAsync(m_flow_revision,applyRequest(),m_profile_callbacks,std::move(preparation));
     }
-    m_stopping=true;++m_preview_request_id;++m_storage_request_id;++m_path_revision;
-    closeQueues();m_argv.reset();m_core_settings.close();if(!observer)return;
+    m_stopping = true; ++m_path_revision;
+    closeQueues(); m_argv.reset(); m_core_settings.close(); if (!observer) return;
     if(!started){
         m_preparation_state->store(PreparationFailed);
         if(m_flow){m_flow->close();m_flow.reset();}
@@ -466,47 +450,97 @@ QString OnboardingOptionsModel::validateCustomDataDir(const QString& path) const
 }
 bool OnboardingOptionsModel::selectCustomDataDir(const QString& path)
 {
-    if(m_stopping||setupCommitPending()||setupCommitted()||setupPartial()||setupUncertain())return false;
+    if (m_stopping || setupCommitPending() || setupCommitted() || setupPartial() || setupUncertain()) return false;
+    if (!m_preview_task) return false;
     m_path_pending = true;
     m_preview_pending = true;
-    const auto revision=++m_path_revision;
-    ++m_preview_request_id;++m_storage_request_id;m_path_source=path;
+    const auto revision = ++m_path_revision;
+    if (m_storage_task) m_storage_task->discard();
+    m_path_source = path;
     const QPointer<OnboardingOptionsModel> observer{this};
-    m_core_settings.setReadyToStart(false);if(!observer||m_stopping||revision!=m_path_revision)return false;
+    m_core_settings.setReadyToStart(false);
+    if (!observer || m_stopping || revision != m_path_revision) return false;
     m_core_settings.invalidatePreviewContext();
-    const bool started=submitWork([path]{if(path.size()>32768)throw std::length_error("Data directory path is too long");const auto normalized=QmlDataDir::NormalizeLocalPath(path);return std::pair{normalized,QmlDataDir::DisplayPath(normalized)};},
-        [observer,revision](const std::pair<QString,QString>& result){if(!observer||observer->m_stopping||revision!=observer->m_path_revision)return;
-            observer->m_path_pending=false;
-            const auto& [normalized,display]=result;observer->m_custom_datadir_display=display;
-            if(normalized.isEmpty()){observer->setPreviewError(tr("Choose a data directory."));if(observer&&!observer->m_stopping)observer->setPreviewPending(false);return;}
-            observer->m_data_dir_source=QmlOnboardingSettings::DataDirSource::UserSelection;
-            if(observer->m_custom_datadir_string!=normalized){observer->m_custom_datadir_string=normalized;Q_EMIT observer->customDataDirStringChanged(normalized);}
-            if(observer&&!observer->m_stopping&&revision==observer->m_path_revision)observer->setDataDir(normalized);
-        },[observer,revision](std::exception_ptr){if(!observer||observer->m_stopping||revision!=observer->m_path_revision)return;
-            observer->m_path_pending=false;
-            observer->setPreviewError(tr("The selected directory could not be checked."));if(observer&&!observer->m_stopping)observer->setPreviewPending(false);});
-    if(observer&&!m_stopping){Q_EMIT validationPendingChanged();if(observer&&!m_stopping)notifyCanFinish();}
+    auto fail_select = [observer, revision](std::exception_ptr) {
+        if (!observer || observer->m_stopping || revision != observer->m_path_revision) return;
+        observer->m_path_pending = false;
+        observer->setPreviewError(tr("The selected directory could not be checked."));
+        if (observer && !observer->m_stopping) observer->setPreviewPending(false);
+    };
+    const bool started = m_preview_task->replace(
+        [path] {
+            if (path.size() > 32768) throw std::length_error("Data directory path is too long");
+            const auto normalized = QmlDataDir::NormalizeLocalPath(path);
+            return std::pair{normalized, QmlDataDir::DisplayPath(normalized)};
+        },
+        [observer, revision](const std::pair<QString, QString>& result) {
+            if (!observer || observer->m_stopping || revision != observer->m_path_revision) return;
+            observer->m_path_pending = false;
+            const auto& [normalized, display] = result;
+            observer->m_custom_datadir_display = display;
+            if (normalized.isEmpty()) {
+                observer->setPreviewError(tr("Choose a data directory."));
+                if (observer && !observer->m_stopping) observer->setPreviewPending(false);
+                return;
+            }
+            observer->m_data_dir_source = QmlOnboardingSettings::DataDirSource::UserSelection;
+            if (observer->m_custom_datadir_string != normalized) {
+                observer->m_custom_datadir_string = normalized;
+                Q_EMIT observer->customDataDirStringChanged(normalized);
+            }
+            if (observer && !observer->m_stopping && revision == observer->m_path_revision) {
+                observer->setDataDir(normalized);
+            }
+        },
+        fail_select);
+    if (!started) {
+        fail_select({});
+        return false;
+    }
+    if (observer && !m_stopping) {
+        Q_EMIT validationPendingChanged();
+        if (observer && !m_stopping) notifyCanFinish();
+    }
     return started;
 }
 void OnboardingOptionsModel::useDefaultDataDir()
 {
-    if(m_stopping||setupCommitPending()||setupCommitted()||setupPartial()||setupUncertain())return;
+    if (m_stopping || setupCommitPending() || setupCommitted() || setupPartial() || setupUncertain()) return;
+    if (!m_preview_task) return;
     m_path_pending = true;
     m_preview_pending = true;
-    const auto revision=++m_path_revision;
-    ++m_preview_request_id;++m_storage_request_id;
+    const auto revision = ++m_path_revision;
+    if (m_storage_task) m_storage_task->discard();
     const QPointer<OnboardingOptionsModel> observer{this};
-    m_core_settings.setReadyToStart(false);if(!observer||m_stopping||revision!=m_path_revision)return;
+    m_core_settings.setReadyToStart(false);
+    if (!observer || m_stopping || revision != m_path_revision) return;
     m_core_settings.invalidatePreviewContext();
-    submitWork([]{return QmlDataDir::DefaultDataDirString();},[observer,revision](const QString& path){
-        if(!observer||observer->m_stopping||revision!=observer->m_path_revision)return;
-        observer->m_path_pending=false;
-        observer->m_path_source=path;observer->m_data_dir_source=QmlOnboardingSettings::DataDirSource::UserSelection;
-        if(observer&&!observer->m_stopping&&revision==observer->m_path_revision)observer->setDataDir(path);
-    },[observer,revision](std::exception_ptr){if(!observer||observer->m_stopping||revision!=observer->m_path_revision)return;
-        observer->m_path_pending=false;
-        observer->setPreviewError(tr("The default directory could not be checked."));if(observer&&!observer->m_stopping)observer->setPreviewPending(false);});
-    if(observer&&!m_stopping){Q_EMIT validationPendingChanged();if(observer&&!m_stopping)notifyCanFinish();}
+    auto fail_default = [observer, revision](std::exception_ptr) {
+        if (!observer || observer->m_stopping || revision != observer->m_path_revision) return;
+        observer->m_path_pending = false;
+        observer->setPreviewError(tr("The default directory could not be checked."));
+        if (observer && !observer->m_stopping) observer->setPreviewPending(false);
+    };
+    const bool started = m_preview_task->replace(
+        [] { return QmlDataDir::DefaultDataDirString(); },
+        [observer, revision](const QString& path) {
+            if (!observer || observer->m_stopping || revision != observer->m_path_revision) return;
+            observer->m_path_pending = false;
+            observer->m_path_source = path;
+            observer->m_data_dir_source = QmlOnboardingSettings::DataDirSource::UserSelection;
+            if (observer && !observer->m_stopping && revision == observer->m_path_revision) {
+                observer->setDataDir(path);
+            }
+        },
+        fail_default);
+    if (!started) {
+        fail_default({});
+        return;
+    }
+    if (observer && !m_stopping) {
+        Q_EMIT validationPendingChanged();
+        if (observer && !m_stopping) notifyCanFinish();
+    }
 }
 void OnboardingOptionsModel::setDataDir(const QString& canonical)
 {
@@ -668,60 +702,35 @@ QString OnboardingOptionsModel::fullStorageAdvisory() const
 void OnboardingOptionsModel::requestStorageCheck()
 {
     const QPointer<OnboardingOptionsModel> observer{this};
-    if(m_stopping)return;
-    ++m_storage_request_id;
-    m_storage_check_path = m_resolved_data_dir.isEmpty() ? m_data_dir : m_resolved_data_dir;
+    if (m_stopping || !m_storage_task) return;
+    const QString path = m_resolved_data_dir.isEmpty() ? m_data_dir : m_resolved_data_dir;
     m_storage_check_pending = true;
     emitStorageStatusChanged();
-    if(!observer||m_stopping)return;
-    if (!m_storage_check_in_flight) {
-        startStorageCheck(m_storage_request_id, m_storage_check_path);
-    }
-}
-
-void OnboardingOptionsModel::queueStorageCheck()
-{
-    if (m_stopping) return;
-    m_storage_check_in_flight = true; // Coalesce newer edits until the queued follow-up starts.
-    const QPointer<OnboardingOptionsModel> observer{this};
-    m_post([observer] {
-        if (observer && !observer->m_stopping) observer->startStorageCheck(observer->m_storage_request_id, observer->m_storage_check_path);
-    });
-}
-
-void OnboardingOptionsModel::startStorageCheck(uint64_t request_id, const QString& path)
-{
-    m_storage_check_in_flight = true;
-    const QPointer<OnboardingOptionsModel> observer{this};
-    submitWork([path] { return QmlDataDir::CheckStorageSpace(path); },
-        [observer, request_id](const QmlDataDir::StorageSpaceResult& result) {
-            if (observer && !observer->m_stopping) observer->applyStorageCheckResult(request_id, result);
-        },
-        [observer, request_id](std::exception_ptr) {
-            if (!observer || observer->m_stopping) return;
+    if (!observer || m_stopping) return;
+    const bool accepted = m_storage_task->replace(
+        [path] { return QmlDataDir::CheckStorageSpace(path); },
+        [this](const QmlDataDir::StorageSpaceResult& result) { applyStorageCheckResult(result); },
+        [this](std::exception_ptr) {
             QmlDataDir::StorageSpaceResult result;
             result.message = tr("Available storage could not be checked.");
-            observer->applyStorageCheckResult(request_id, result);
+            applyStorageCheckResult(result);
         });
+    if (!accepted && observer && !m_stopping) {
+        QmlDataDir::StorageSpaceResult result;
+        result.message = tr("Available storage could not be checked.");
+        applyStorageCheckResult(result);
+    }
 }
 
-void OnboardingOptionsModel::applyStorageCheckResult(uint64_t request_id, const QmlDataDir::StorageSpaceResult& result)
+void OnboardingOptionsModel::applyStorageCheckResult(const QmlDataDir::StorageSpaceResult& result)
 {
-    const QPointer<OnboardingOptionsModel> observer{this};
-    if(m_stopping)return;
-    m_storage_check_in_flight = false;
-    if (request_id != m_storage_request_id) {
-        if (!m_preview_pending && !m_stopping) queueStorageCheck();
-        return;
-    }
-
+    if (m_stopping) return;
     m_storage_check_pending = false;
     m_storage_result_valid = result.ok;
     m_storage_available_bytes = result.ok ? result.available_bytes : 0;
     m_storage_path_message = result.message;
     m_storage_error_text = result.ok ? QString{} : result.message;
     emitStorageStatusChanged();
-    if(!observer||m_stopping)return;
 }
 
 void OnboardingOptionsModel::emitStorageStatusChanged()
@@ -788,67 +797,52 @@ void OnboardingOptionsModel::setPreviewError(const QString& error)
 void OnboardingOptionsModel::refreshPreview()
 {
     const QPointer<OnboardingOptionsModel> observer{this};
-    if(m_stopping)return;
-    ++m_preview_request_id;
-    ++m_storage_request_id;
-    setPreviewPending(true);if(!observer||m_stopping)return;
-    if (!m_preview_in_flight && !m_path_pending) startPreview();
-}
-
-void OnboardingOptionsModel::queuePreview()
-{
     if (m_stopping) return;
-    m_preview_in_flight = true; // Coalesce newer edits until the queued follow-up starts.
-    const QPointer<OnboardingOptionsModel> observer{this};
-    m_post([observer] {
-        if (observer && !observer->m_stopping) {
-            if (observer->m_path_pending) observer->m_preview_in_flight=false;
-            else observer->startPreview();
-        }
-    });
+    if (m_storage_task) m_storage_task->discard();
+    setPreviewPending(true);
+    if (!observer || m_stopping) return;
+    if (!m_path_pending) startPreview();
 }
 
 void OnboardingOptionsModel::startPreview()
 {
-    if (m_stopping) return;
-    if (m_path_pending) { m_preview_in_flight=false; return; }
-    m_preview_in_flight = true;
-    const auto request_id = m_preview_request_id;const auto context=m_core_settings.previewContext();
+    if (m_stopping || m_path_pending || !m_preview_task) return;
+    const auto context = m_core_settings.previewContext();
     const QPointer<OnboardingOptionsModel> observer{this};
-    submitWork([argv = m_argv, ipc = m_can_listen_ipc,
-        selection = QmlOnboardingSettings::DataDirSelection{m_data_dir, m_data_dir_source}] {
-        return QmlOnboardingSettings::Preview(*argv, ipc, selection);
-    }, [observer, request_id, context](const QmlOnboardingSettings::PreviewResult& preview) {
+    auto fail_preview = [observer](std::exception_ptr) {
         if (!observer || observer->m_stopping) return;
-        observer->m_preview_in_flight = false;
-        if (request_id != observer->m_preview_request_id) {
-            observer->queuePreview();
-            return;
-        }
-        observer->applyPreview(preview, request_id, context);
-    }, [observer, request_id](std::exception_ptr) {
-        if (!observer || observer->m_stopping) return;
-        observer->m_preview_in_flight = false;
-        if (request_id != observer->m_preview_request_id) {
-            observer->queuePreview();
-            return;
-        }
         const QString error = tr("The selected directory could not be checked.");
-        observer->setPreviewError(error); if (!observer || observer->m_stopping) return;
-        observer->setPreviewPending(false); if (observer && !observer->m_stopping) Q_EMIT observer->dataDirSelectionFinished(false, error);
-    });
+        observer->setPreviewError(error);
+        if (!observer || observer->m_stopping) return;
+        observer->setPreviewPending(false);
+        if (observer && !observer->m_stopping) Q_EMIT observer->dataDirSelectionFinished(false, error);
+    };
+    const bool started = m_preview_task->replace(
+        [argv = m_argv, ipc = m_can_listen_ipc,
+         selection = QmlOnboardingSettings::DataDirSelection{m_data_dir, m_data_dir_source}] {
+            return QmlOnboardingSettings::Preview(*argv, ipc, selection);
+        },
+        [observer, context](const QmlOnboardingSettings::PreviewResult& preview) {
+            if (!observer || observer->m_stopping) return;
+            observer->applyPreview(preview, context);
+        },
+        fail_preview);
+    if (!started) fail_preview({});
 }
 
-void OnboardingOptionsModel::applyPreview(const QmlOnboardingSettings::PreviewResult& preview,uint64_t request_id,quint64 context)
+void OnboardingOptionsModel::applyPreview(const QmlOnboardingSettings::PreviewResult& preview, quint64 context)
 {
     const QPointer<OnboardingOptionsModel> observer{this};
-    if(m_stopping)return;
+    if (m_stopping) return;
     if (!preview.ok) {
-        setPreviewError(preview.error);if(!observer||m_stopping)return;setPreviewPending(false);
-        if(observer&&!m_stopping)Q_EMIT dataDirSelectionFinished(false,preview.error);
+        setPreviewError(preview.error);
+        if (!observer || m_stopping) return;
+        setPreviewPending(false);
+        if (observer && !observer->m_stopping) Q_EMIT dataDirSelectionFinished(false, preview.error);
         return;
     }
 
+    const auto path_revision = m_path_revision;
     const int old_assumed_blockchain_size = m_assumed_blockchain_size;
     const int old_assumed_chainstate_size = m_assumed_chainstate_size;
     const bool old_existing_profile = m_profile.existing_profile;
@@ -864,25 +858,23 @@ void OnboardingOptionsModel::applyPreview(const QmlOnboardingSettings::PreviewRe
     if (directory_changed) m_prune_auto_recommended = false;
     if (m_profile.existing_profile && m_prune_auto_recommended) {
         m_core_settings.changePruneRecommendation(preview.values.prune, preview.values.prune_size_gb, /*touched=*/false);
-        if(!observer||m_stopping)return;
+        if (!observer || m_stopping) return;
         m_prune_auto_recommended = false;
     }
     if (old_assumed_blockchain_size != m_assumed_blockchain_size || old_assumed_chainstate_size != m_assumed_chainstate_size) {
         Q_EMIT assumedSizesChanged();
-    if(!observer||m_stopping)return;
+        if (!observer || m_stopping) return;
         emitStorageStatusChanged();
-    if(!observer||m_stopping)return;
+        if (!observer || m_stopping) return;
     }
     if (old_existing_profile != m_profile.existing_profile) {
         emitStorageStatusChanged();
-    if(!observer||m_stopping)return;
+        if (!observer || m_stopping) return;
     }
 
-    const auto revision = request_id;
     const bool accepted = m_core_settings.applyPreviewValuesPreservingTouched(
-        preview.values, QmlCoreSettings::StatusSnapshot{preview.core_setting_statuses},
-        directory_changed, {}, context);
-    if (!observer || m_stopping || revision != m_preview_request_id) return;
+        preview.values, preview.core_setting_statuses, directory_changed, {}, context);
+    if (!observer || m_stopping || path_revision != m_path_revision || (m_preview_task && m_preview_task->busy())) return;
     if (!accepted) {
         setPreviewError(tr("The settings preview could not be applied."));
         if (observer && !m_stopping) setPreviewPending(false);

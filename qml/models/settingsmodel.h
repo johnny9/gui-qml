@@ -32,11 +32,11 @@
 #include <QVariantMap>
 
 #include <array>
-#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace interfaces {
@@ -110,17 +110,12 @@ class SettingsModel : public QObject
     Q_PROPERTY(bool hideAmounts READ hideAmounts WRITE setHideAmounts NOTIFY hideAmountsChanged)
 
 public:
-    enum SettingsOperationState { SettingsIdle, SettingsPending, SettingsApplied, SettingsFailed, SettingsUncertain };
-    Q_ENUM(SettingsOperationState)
-
     explicit SettingsModel(interfaces::Node& node, execution::Executor& executor, ArgsManager& args = gArgs,
                            guithread::Post post = {}, execution::WorkerKind queue_kind = execution::WorkerKind::Node,
                            std::shared_ptr<execution::WorkerQueue> settings_queue = {});
     ~SettingsModel() override;
 
     bool uiOpen() const { return !m_stopping; }
-    SettingsOperationState settingsOperationState() const { return SettingsOperationState(m_operation_state->load()); }
-    quint64 settingsOperationId() const { return m_command_revision; }
     bool settingsReady() const { return m_ready; }
     bool settingsPending() const { return m_pending; }
     QString settingsError() const;
@@ -223,7 +218,6 @@ public:
 Q_SIGNALS:
     void settingsReadyChanged();
     void settingsPendingChanged();
-    void settingsOperationChanged();
     void settingsErrorChanged();
     void shutdownFinished();
     void dataDirChanged(QString data_dir);
@@ -277,7 +271,8 @@ private:
     };
 
     struct Snapshot;
-    static Snapshot readSnapshot(interfaces::Node& node, ArgsManager& args);
+    static Snapshot readSnapshot(interfaces::Node& node, ArgsManager& args,
+                                 std::optional<effectivesettings::Snapshot> pre_read = {});
     static QStringList buildAvailableLanguages();
 
     void applySnapshot(Snapshot snapshot, bool update_status_error = false);
@@ -298,25 +293,22 @@ private:
 
     void closeQueues(std::function<void()> drained = {});
     template <typename Work, typename Done, typename Failed>
-    bool submitWork(Work work, Done done, Failed failed);
+    void postWork(Work work, Done done, Failed failed);
 
     interfaces::Node& m_node;
     ArgsManager& m_args;
     guithread::Post m_post;
-    const execution::WorkerKind m_queue;
     const bool m_owns_core_queue{true};
     std::shared_ptr<execution::WorkerQueue> m_core;
     bool m_queues_closing{false};
     preferences::Watch m_preference_watch{[this] { refreshDisplaySettings(); }};
 
-    std::shared_ptr<std::atomic<int>> m_operation_state{std::make_shared<std::atomic<int>>(SettingsIdle)};
     bool m_ready{false};
     bool m_pending{false};
     int m_pending_commands{0};
     quint64 m_command_revision{0};
     std::array<quint64, 6> m_section_revisions{};
     std::shared_ptr<Snapshot> m_last_committed_snapshot;
-    size_t m_submitting_commands{0};
     bool m_stopping{false};
     bool m_shutdown_started{false};
     bool m_preference_refresh_requested{false};

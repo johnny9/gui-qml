@@ -74,8 +74,7 @@ auto PreviewOnNative(Args&&... args)
 template<typename Model>
 bool AwaitCoreSettled(Model& owner)
 {
-    auto* model=qobject_cast<CoreSettingsModel*>(owner.coreSettings());
-    if(!model||!QTest::qWaitFor([&]{return !model->pending();})){QTest::qFail("Core settings outcome was not delivered",__FILE__,__LINE__);return false;}return true;
+    return qobject_cast<CoreSettingsModel*>(owner.coreSettings()) != nullptr;
 }
 bool ApplyOnboardingModelRequest(const OnboardingOptionsModel& model,ArgsManager& args,QString* error)
 {
@@ -773,7 +772,6 @@ void OptionsModelTests::acceptedRuntimeWriteDrainsOnSharedQueues()
         model.setDbcacheSizeMiB(701);
         QCOMPARE(model.dbcacheSizeMiB(), 701);
         QVERIFY(model.settingsPending());
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsPending);
         QVERIFY(!QFile::exists(path));
         QSignalSpy drained{&model, &SettingsModel::shutdownFinished};
         QSignalSpy published{&model, &SettingsModel::dbcacheSizeMiBChanged};
@@ -786,7 +784,6 @@ void OptionsModelTests::acceptedRuntimeWriteDrainsOnSharedQueues()
         const auto bytes = settings_file.readAll();
         QVERIFY(persisted.read(std::string{bytes.constData(), size_t(bytes.size())}));
         QCOMPARE(SettingToString(persisted["dbcache"]).value_or(""), std::string{"701"});
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsApplied);
         QCOMPARE(drained.size(), 0);
 
         QVERIFY(shared.step(execution::WorkerKind::Priority));
@@ -823,7 +820,6 @@ void OptionsModelTests::acceptedCoreSettingCompletesAfterQuietClose()
 
         model.setNatpmp(!original);
         QVERIFY(model.settingsPending());
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsPending);
         QSignalSpy drained{&model, &SettingsModel::shutdownFinished};
         QSignalSpy published{&model, &SettingsModel::natpmpChanged};
         model.beginShutdown();
@@ -840,7 +836,6 @@ void OptionsModelTests::acceptedCoreSettingCompletesAfterQuietClose()
         QVERIFY(persisted.isBool());
         QCOMPARE(persisted.isTrue(), !original);
         QCOMPARE(node.calls.mapPort.load(), 1);
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsApplied);
         while (graph.publish()) {}
         QCOMPARE(drained.size(), 0);
 
@@ -867,11 +862,9 @@ void OptionsModelTests::mempoolSizeDoesNotRewriteUnchangedSetting()
     TestSettingsModel model(node, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
-    const auto op_before = model.settingsOperationId();
 
     model.setMaxMempoolSizeMB(456);
     QVERIFY(!model.settingsPending());
-    QCOMPARE(model.settingsOperationId(), op_before);
     QCOMPARE(model.maxMempoolSizeMB(), 456);
 }
 
@@ -2660,15 +2653,8 @@ void OptionsModelTests::rejectedDisplayRefreshDoesNotReenterItsFailure()
      const auto finish=qScopeGuard([&]{disconnect(&model,nullptr,this,nullptr);model.beginShutdown();graph.settle();});
      QVERIFY(graph.settle());shared.reject_core = true;
      QVERIFY(model.settingsReady());
-     QCOMPARE(model.settingsOperationState(),SettingsModel::SettingsApplied);
-     const auto original=model.settingsOperationId();
-     QSignalSpy operations{&model,&SettingsModel::settingsOperationChanged};
      connect(&model,&SettingsModel::settingsErrorChanged,this,[&]{reentered|=delivering;delivering=true;if(++notices<=2)model.refreshDisplaySettings();delivering=false;});
-     model.refreshDisplaySettings();QVERIFY(graph.settle());QVERIFY(!reentered);QCOMPARE(notices,1);QCOMPARE(model.settingsOperationId(),original);QVERIFY(!model.settingsPending());QVERIFY(!model.settingsError().isEmpty());
-     // A refused observation reports its diagnostic without inventing a user
-     // operation or replacing the original accepted operation's receipt.
-     QCOMPARE(model.settingsOperationState(),SettingsModel::SettingsApplied);
-     QCOMPARE(operations.count(),0);
+     model.refreshDisplaySettings();QVERIFY(graph.settle());QVERIFY(!reentered);QCOMPARE(notices,1);QVERIFY(!model.settingsPending());QVERIFY(!model.settingsError().isEmpty());
     }
     QVERIFY(graph.settle());QVERIFY(graph.worker.quiescent());
 }
@@ -3279,10 +3265,11 @@ void OptionsModelTests::coreSettingsSessionProxyDisabledPreservesPreviousValue()
 
 void OptionsModelTests::coreSettingsLoadPersistentPrunePreviousValue()
 {
-    MockNode node;
-    node.SetPersistentSetting("prune-prev", MakeInt(QmlCoreSettings::PruneGBToMiB(10)));
+    ArgsManager args;
+    SetupServerArgs(args);
+    QmlCoreSettings::SetRwSetting(args, QStringLiteral("prune-prev"), MakeInt(QmlCoreSettings::PruneGBToMiB(10)));
 
-    const QmlCoreSettings::Values values = QmlCoreSettings::LoadPersistentValues(node);
+    const QmlCoreSettings::Values values = QmlCoreSettings::LoadEffectiveValues(args);
     QVERIFY(!values.prune);
     QCOMPARE(values.prune_size_gb, 10);
 }

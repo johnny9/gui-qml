@@ -250,27 +250,19 @@ private Q_SLOTS:
         QVERIFY(SettleManualOptions(transport, gui));
         fixture.blockWrites(false);
         QVERIFY(!model.settingsPending());
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsFailed);
-        const auto original_id = model.settingsOperationId();
         const auto original_error = model.settingsError();
         QVERIFY(!original_error.isEmpty());
         QCOMPARE(model.maxMempoolSizeMB(), initial);
         QVERIFY(fixture.args.GetPersistentSetting("maxmempool").isNull());
 
         // An observation can load a fresh snapshot, but is not a successor
-        // user intent and must not replace this known failed write receipt.
-        QSignalSpy operations{&model, &SettingsModel::settingsOperationChanged};
+        // user intent and must not erase this known failed write error.
         const auto forced_before_refresh = fixture.node.calls.forceSetting.load();
         model.refreshDisplaySettings();
-        QCOMPARE(model.settingsOperationId(), original_id);
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsFailed);
         QCOMPARE(model.settingsError(), original_error);
         QVERIFY(SettleManualOptions(transport, gui));
         QVERIFY(!model.settingsPending());
-        QCOMPARE(model.settingsOperationId(), original_id);
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsFailed);
         QCOMPARE(model.settingsError(), original_error);
-        QCOMPARE(operations.size(), 0);
         QCOMPARE(fixture.node.calls.forceSetting.load(), forced_before_refresh);
         QVERIFY(fixture.args.GetPersistentSetting("maxmempool").isNull());
     }
@@ -299,8 +291,6 @@ private Q_SLOTS:
         model.setMaxMempoolSizeMB(model.maxMempoolSizeMB() + 10);
         QVERIFY(SettleManualOptions(transport, gui));
         fixture.blockWrites(false);
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsFailed);
-        const auto original_id = model.settingsOperationId();
         const auto original_error = model.settingsError();
         QVERIFY(!original_error.isEmpty());
         const auto original_writes = fixture.node.calls.forceSetting.load();
@@ -311,13 +301,10 @@ private Q_SLOTS:
             return fixture.args.GetPersistentSetting(name);
         };
         if (reject_transport) transport.reject_core = true;
-        QSignalSpy operations{&model, &SettingsModel::settingsOperationChanged};
         QSignalSpy errors{&model, &SettingsModel::settingsErrorChanged};
         model.refreshDisplaySettings();
         QVERIFY(SettleManualOptions(transport, gui));
         QVERIFY(!model.settingsPending());
-        QCOMPARE(model.settingsOperationId(), original_id);
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsFailed);
         QVERIFY(model.settingsError().startsWith(original_error + QLatin1Char('\n')));
         if (reject_transport) {
             QCOMPARE(reads->load(), 0);
@@ -325,7 +312,6 @@ private Q_SLOTS:
             QCOMPARE(reads->load(), 1);
             QVERIFY(model.settingsError().contains(QStringLiteral("Observed settings read failed")));
         }
-        QCOMPARE(operations.size(), 0);
         QVERIFY(!errors.empty());
         QCOMPARE(fixture.node.calls.forceSetting.load(), original_writes);
 
@@ -335,10 +321,7 @@ private Q_SLOTS:
         model.refreshDisplaySettings();
         QVERIFY(SettleManualOptions(transport, gui));
         QVERIFY(reads->load() > 0);
-        QCOMPARE(model.settingsOperationId(), original_id);
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsFailed);
         QCOMPARE(model.settingsError(), original_error);
-        QCOMPARE(operations.size(), 0);
         QCOMPARE(fixture.node.calls.forceSetting.load(), original_writes);
         QVERIFY(fixture.args.GetPersistentSetting("maxmempool").isNull());
     }
@@ -366,9 +349,7 @@ private Q_SLOTS:
         fixture.blockWrites(true);
         model.setMaxMempoolSizeMB(model.maxMempoolSizeMB() + 5);
         QVERIFY(SettleManualOptions(transport, gui));
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsFailed);
         QVERIFY(!model.settingsError().isEmpty());
-        const auto original_id = model.settingsOperationId();
         if (earlier == 1) {
             fixture.node.get_persistent_setting_fn = [](const std::string&) -> common::SettingsValue {
                 throw std::runtime_error("Old observation failure must not replace its successor");
@@ -388,32 +369,23 @@ private Q_SLOTS:
         transport.reject_core = false;
         fixture.blockWrites(false);
         fixture.node.get_persistent_setting_fn = [&fixture](const std::string& name) { return fixture.args.GetPersistentSetting(name); };
-        const auto before_successor = model.settingsOperationId();
         const auto amount = model.maxMempoolSizeMB() + 10;
-        QSignalSpy operations{&model, &SettingsModel::settingsOperationChanged};
         model.setMaxMempoolSizeMB(amount);
-        QCOMPARE(model.settingsOperationId(), before_successor + 1);
-        QVERIFY(model.settingsOperationId() > original_id);
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsPending);
+        QVERIFY(model.settingsPending());
         QVERIFY(model.settingsError().isEmpty());
-        QCOMPARE(operations.size(), 1);
 
         // Release the old GUI packet before the successor's result. Neither
         // its old snapshot nor its error owns the newer operation projection.
         auto old_publication = std::move(gui.front());
         gui.pop_front();
         old_publication();
-        QCOMPARE(model.settingsOperationId(), before_successor + 1);
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsPending);
+        QVERIFY(model.settingsPending());
         QVERIFY(model.settingsError().isEmpty());
-        QCOMPARE(operations.size(), 1);
         QVERIFY(SettleManualOptions(transport, gui));
         QVERIFY(!model.settingsPending());
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsApplied);
         QVERIFY(model.settingsError().isEmpty());
         QCOMPARE(model.maxMempoolSizeMB(), amount);
         QCOMPARE(fixture.args.GetPersistentSetting("maxmempool").getInt<int>(), amount);
-        QCOMPARE(operations.size(), 2);
     }
 
     void recoveryNotificationCannotApplyAnOldSnapshotToItsReentrantSuccessor()
@@ -440,7 +412,6 @@ private Q_SLOTS:
         fixture.blockWrites(false);
         original_error = model.settingsError();
         QVERIFY(!original_error.isEmpty());
-        const auto original_id = model.settingsOperationId();
         throw_read->store(true);
         model.refreshDisplaySettings();
         QVERIFY(SettleManualOptions(transport, gui));
@@ -448,7 +419,6 @@ private Q_SLOTS:
         throw_read->store(false);
         amount = model.maxMempoolSizeMB() + 10;
         QSignalSpy values{&model, &SettingsModel::maxMempoolSizeMBChanged};
-        QSignalSpy operations{&model, &SettingsModel::settingsOperationChanged};
         connect(&model, &SettingsModel::settingsErrorChanged, &model, [&] {
             if (successor_started || !model.uiOpen() || model.settingsError() != original_error) return;
             successor_started = true;
@@ -457,15 +427,12 @@ private Q_SLOTS:
         model.refreshDisplaySettings();
         QVERIFY(SettleManualOptions(transport, gui));
         QVERIFY(successor_started);
-        QCOMPARE(model.settingsOperationId(), original_id + 1);
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsApplied);
         QVERIFY(!model.settingsPending());
         QVERIFY(model.settingsError().isEmpty());
         QCOMPARE(model.maxMempoolSizeMB(), amount);
         QCOMPARE(fixture.args.GetPersistentSetting("maxmempool").getInt<int>(), amount);
         QVERIFY(!values.empty());
         for (const auto& value : values) QCOMPARE(value.front().toInt(), amount);
-        QCOMPARE(operations.size(), 2);
     }
 
     void savingSettingsOnlyNotifiesChangedValues()
@@ -594,11 +561,8 @@ private Q_SLOTS:
         QVERIFY(!model.settingsPending());
         const int initial = model.maxMempoolSizeMB();
         model.setMaxMempoolSizeMB(initial + 10);
-        const auto operation_id = model.settingsOperationId();
-        QVERIFY(operation_id);
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsPending);
+        QVERIFY(model.settingsPending());
         QVERIFY(transport.step(execution::WorkerKind::Node));
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsApplied);
         QCOMPARE(SettingTo<int64_t>(fixture.args.GetPersistentSetting("maxmempool")).value_or(0), int64_t{initial + 10});
         QSignalSpy changes{&model, &SettingsModel::settingsPendingChanged};
         QSignalSpy drained{&model, &SettingsModel::shutdownFinished};
@@ -609,8 +573,6 @@ private Q_SLOTS:
         while (publish()) {}
         QCOMPARE(drained.size(), 1);
         QCOMPARE(changes.size(), 0);
-        QCOMPARE(model.settingsOperationId(), operation_id);
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsApplied);
         transport.drain();
         QVERIFY(transport.quiescent());
     }
@@ -633,7 +595,6 @@ private Q_SLOTS:
         QVERIFY(model.settingsReady());
         transport.reject_core = true;
         model.setMaxMempoolSizeMB(model.maxMempoolSizeMB() + 10);
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsFailed);
         QVERIFY(publish());
         QVERIFY(SettleManualOptions(transport, gui));
         QVERIFY(!model.settingsPending());
@@ -702,9 +663,7 @@ private Q_SLOTS:
         int mapping_calls{0};
         fixture.node.map_port_fn = [&](bool value) { QCOMPARE(value, requested); ++mapping_calls; };
         model.setNatpmp(requested);
-        const auto operation_id = model.settingsOperationId();
-        QVERIFY(operation_id);
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsPending);
+        QVERIFY(model.settingsPending());
         QCOMPARE(mapping_calls, 0);
 
         QSignalSpy drained{&model, &SettingsModel::shutdownFinished};
@@ -716,8 +675,6 @@ private Q_SLOTS:
         QVERIFY(env.step(WorkerKind::Node));
         QCOMPARE(mapping_calls, 1);
         QCOMPARE(SettingToBool(fixture.args.GetPersistentSetting("natpmp")).value_or(!requested), requested);
-        QCOMPARE(model.settingsOperationId(), operation_id);
-        QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsApplied);
         QVERIFY(DrainManualNodeTurns(env));
         QCOMPARE(drained.size(), 1);
         QCOMPARE(values.size(), 0);

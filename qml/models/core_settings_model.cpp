@@ -136,10 +136,10 @@ CoreSettingsModel::CoreSettingsModel(QObject* parent)
 {
 }
 
-CoreSettingsModel::CoreSettingsModel(QmlCoreSettings::Values values, QmlCoreSettings::StatusSnapshot statuses,
+CoreSettingsModel::CoreSettingsModel(QmlCoreSettings::Values values, QVariantMap statuses,
                                      QObject* parent)
     : QObject{parent}
-    , m_session{std::move(values), std::move(statuses.values)}
+    , m_session{std::move(values), std::move(statuses)}
 {
 }
 
@@ -231,10 +231,10 @@ void CoreSettingsModel::setTouchedSettings(const QSet<QString>& touched)
     if (!m_stopping) m_session.setTouchedSettings(touched);
 }
 
-void CoreSettingsModel::setStatuses(const QmlCoreSettings::StatusSnapshot& statuses)
+void CoreSettingsModel::setStatuses(const QVariantMap& statuses)
 {
-    if (m_stopping || statuses.values == m_session.statuses()) return;
-    m_session.setStatuses(statuses.values);
+    if (m_stopping || statuses == m_session.statuses()) return;
+    m_session.setStatuses(statuses);
     notifyStatusesChanged();
 }
 
@@ -364,14 +364,14 @@ bool CoreSettingsModel::changePruneRecommendation(bool prune, int size, bool tou
 }
 
 bool CoreSettingsModel::applyPreviewValuesPreservingTouched(const QmlCoreSettings::Values& values,
-                                                            const QmlCoreSettings::StatusSnapshot& statuses,
+                                                            const QVariantMap& statuses,
                                                             bool reset_touched,
                                                             std::optional<quint64> expected_user,
                                                             std::optional<quint64> expected_context)
 {
     return mutate(ChangeOrigin::Preview, [values, statuses, reset_touched](QmlCoreSettings::Session& session) {
         if (reset_touched) session.clearTouchedSettings();
-        return session.applyPreviewValuesPreservingTouched(values, statuses.values);
+        return session.applyPreviewValuesPreservingTouched(values, statuses);
     }, expected_user, expected_context);
 }
 

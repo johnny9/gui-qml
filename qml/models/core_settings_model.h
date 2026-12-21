@@ -64,7 +64,6 @@ private:
 class CoreSettingsModel : public QObject
 {
     Q_OBJECT
-    Q_PROPERTY(bool pending READ pending CONSTANT)
     Q_PROPERTY(StorageChoice storageChoice READ storageChoice NOTIFY operationChanged)
     Q_PROPERTY(bool showCustomStorage READ showCustomStorage NOTIFY operationChanged)
     Q_PROPERTY(QString customStorageDescription READ customStorageDescription NOTIFY operationChanged)
@@ -78,14 +77,13 @@ public:
     using AfterChangeHandler = std::function<void(const QmlCoreSettings::Change&, ChangeOrigin)>;
 
     explicit CoreSettingsModel(QObject* parent = nullptr);
-    explicit CoreSettingsModel(QmlCoreSettings::Values values, QmlCoreSettings::StatusSnapshot statuses = {},
+    explicit CoreSettingsModel(QmlCoreSettings::Values values, QVariantMap statuses = {},
                                QObject* parent = nullptr);
     ~CoreSettingsModel() override;
 
     void close();
     bool uiOpen() const { return !m_stopping; }
     void setReadyToStart(bool ready);
-    bool pending() const { return false; }
 
     quint64 userRevision() const { return m_user_revision; }
     quint64 previewContext() const { return m_context; }
@@ -105,7 +103,7 @@ public:
     void clearTouched(const QString& name);
     void clearTouchedSettings();
     void setTouchedSettings(const QSet<QString>& touched);
-    void setStatuses(const QmlCoreSettings::StatusSnapshot& statuses);
+    void setStatuses(const QVariantMap& statuses);
 
     QString defaultProxyAddress() const { return m_session.defaultProxyAddress(); }
     QString pruneTargetText() const { return m_session.pruneTargetText(); }
@@ -129,7 +127,7 @@ public:
     bool applyProxyPair(bool proxy_enabled, const QString& proxy_address, bool tor_enabled, const QString& tor_address);
     bool changePruneRecommendation(bool prune, int size, bool touched, std::optional<quint64> expected_user = {});
     bool applyPreviewValuesPreservingTouched(const QmlCoreSettings::Values& values,
-                                             const QmlCoreSettings::StatusSnapshot& statuses,
+                                             const QVariantMap& statuses,
                                              bool reset_touched = false,
                                              std::optional<quint64> expected_user = {},
                                              std::optional<quint64> expected_context = {});
