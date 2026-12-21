@@ -54,6 +54,7 @@ struct Session::Resources {
     std::shared_ptr<interfaces::Wallet> shared_wallet;
     std::unique_ptr<interfaces::Handler> unload_handler;
     std::vector<std::unique_ptr<interfaces::Handler>> handlers;
+    std::shared_ptr<Session> stop_owner;
     bool acquired{false};
 
     interfaces::Wallet* get() const { return wallet ? wallet.get() : shared_wallet.get(); }
@@ -191,8 +192,23 @@ Session::Start Session::startWith(const std::function<void(Resources&)>& acquire
         if (m_started) return {{execution::Rejection::Invalid}, {}};
         if (m_drained || !updatesOpen()) return {{execution::Rejection::Closed}, {}};
         auto native = std::make_shared<Resources>();
-        auto hold = m_native_deleter->hold([self, native] {
-            if (native->acquired) self->completeStop(self->cleanup(*native));
+        const auto weak = weak_from_this();
+        auto hold = m_native_deleter->hold([weak, native] {
+            if (!native->acquired) return;
+            auto owner = std::exchange(native->stop_owner, {});
+            if (!owner) owner = weak.lock();
+            if (owner) {
+                owner->completeStop(owner->cleanup(*native));
+            } else {
+                for (auto& handler : native->handlers) {
+                    try { if (handler) handler->disconnect(); } catch (...) {}
+                }
+                native->handlers.clear();
+                try { if (native->unload_handler) native->unload_handler->disconnect(); } catch (...) {}
+                native->unload_handler.reset();
+                native->wallet.reset();
+                native->shared_wallet.reset();
+            }
         });
         if (!hold) return {{execution::Rejection::Closed}, {}};
         resources = std::shared_ptr<Resources>{std::move(hold), native.get()};
@@ -519,7 +535,13 @@ void Session::drainWork(std::function<void(Notify)> stop_work)
             std::lock_guard lock{self->m_mutex};
             resources = std::move(self->m_resources);
         }
-        if (!resources) self->completeStop(false);
+        if (!resources) {
+            self->completeStop(false);
+            return;
+        }
+        // Keep Session alive through off-GUI cleanup without forming a cycle
+        // while m_resources is still owned by Session.
+        resources->stop_owner = self;
         // The last borrower releases the wallet on its cleanup worker.
     });
 }

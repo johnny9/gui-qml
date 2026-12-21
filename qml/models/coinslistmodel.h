@@ -64,21 +64,7 @@ public:
         size_t requested{0}, changed{0};
         std::vector<LockItemOutcome> items;
     };
-    struct LockResult {
-        std::optional<LockOutcome> outcome() const
-        {
-            std::lock_guard lock{m_mutex};
-            return m_outcome;
-        }
-        void complete(LockOutcome value)
-        {
-            std::lock_guard lock{m_mutex};
-            m_outcome = std::move(value);
-        }
-    private:
-        mutable std::mutex m_mutex;
-        std::optional<LockOutcome> m_outcome;
-    };
+    struct LockResult;
     std::shared_ptr<const LockResult> lockOperation() const { return m_last_lock; }
     explicit CoinsListModel(WalletModel* parent = nullptr);
     ~CoinsListModel() override;
@@ -140,6 +126,21 @@ public:
     Q_INVOKABLE bool setManualInputSelection(bool manual);
     // Start result only; lockPending/lockError and lockOperation own the outcome.
     Q_INVOKABLE bool setCoinsLocked(const QStringList& coin_ids, bool locked);
+    struct LockResult {
+        std::optional<LockOutcome> outcome() const
+        {
+            std::lock_guard lock{m_mutex};
+            return m_outcome;
+        }
+        void complete(LockOutcome value)
+        {
+            std::lock_guard lock{m_mutex};
+            m_outcome = std::move(value);
+        }
+    private:
+        mutable std::mutex m_mutex;
+        std::optional<LockOutcome> m_outcome;
+    };
 Q_SIGNALS:
     void selectedCoinsCountChanged();
     void coinCountChanged();
