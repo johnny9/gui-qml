@@ -146,7 +146,7 @@ quint64 BumpTransactionModel::requestPrepareFeeBump(const QString& txid, unsigne
     m_attempt_snapshot = {};
     m_attempt_snapshot.kind = transactionattempt::Kind::Replacement;
     m_attempt_snapshot.attempt_id = attempt_id;
-    auto operation = std::make_shared<execution::AsyncCommand<walletbump::Preparation>>(
+    auto operation = std::make_shared<Operation<walletbump::Preparation>>(
         [post = m_post, observer, attempt, revision] { post([observer, attempt, revision] { if (observer) observer->publishPreparation(attempt, revision); }); });
     m_attempt_id = attempt; m_view_revision = revision; m_preparation_revision = revision;
     m_prepare_operation = std::move(operation); m_commit_operation.reset(); m_review.reset();
@@ -164,11 +164,17 @@ quint64 BumpTransactionModel::requestPrepareFeeBump(const QString& txid, unsigne
                 });
                 return;
             }
-            const auto submitted = operation->startWith([opening, action, txid, target_blocks, review = std::move(review)](auto done, auto failed) mutable {
-                return opening->perform(action,
-                    [txid, target_blocks, review = std::move(review)](interfaces::Wallet& wallet) mutable {
+            const bool submitted = opening->actionPost(action)([opening, operation, txid, target_blocks, review = std::move(review)]() mutable {
+                try {
+                    auto value = opening->withWallet([&](interfaces::Wallet& wallet) {
                         return walletbump::Prepare(wallet, txid, target_blocks, std::move(review));
-                    }, std::move(done), std::move(failed));
+                    });
+                    review.reset();
+                    operation->succeed(std::move(value));
+                } catch (...) {
+                    review.reset();
+                    operation->fail(std::current_exception());
+                }
             });
             if (submitted) return;
             const auto failed = owner->fail(attempt_id, current_state, transactionattempt::Phase::Failed,
@@ -279,7 +285,7 @@ quint64 BumpTransactionModel::confirm(std::optional<SecureString> passphrase, se
     if (expected != transactionattempt::Phase::Reviewing && expected != transactionattempt::Phase::NeedsUnlock) return 0;
     const QPointer<BumpTransactionModel> observer{this};
     auto secret = std::make_shared<std::optional<SecureString>>(std::move(passphrase));
-    auto operation = std::make_shared<execution::AsyncCommand<walletbump::Commit>>(
+    auto operation = std::make_shared<Operation<walletbump::Commit>>(
         [post = m_post, observer, attempt, commit] { post([observer, attempt, commit] { if (observer) observer->publishCommit(attempt, commit); }); });
     const auto owner = m_attempt_owner;
     const auto attempt_id = m_attempt_handle;
@@ -295,11 +301,21 @@ quint64 BumpTransactionModel::confirm(std::optional<SecureString> passphrase, se
                 });
                 return;
             }
-            const auto started = operation->startWith([opening, action, review, secret, captured, bump_services](auto done, auto failed) {
-                return opening->perform(action,
-                    [review, secret, captured, bump_services](interfaces::Wallet& wallet) {
-                        return walletbump::Execute(wallet, *review, std::move(*secret), captured, bump_services);
-                    }, std::move(done), std::move(failed));
+            const bool started = opening->actionPost(action)([opening, operation, review_copy = review, secret, captured, bump_services]() mutable {
+                try {
+                    auto value = opening->withWallet([&](interfaces::Wallet& wallet) {
+                        return walletbump::Execute(wallet, *review_copy, std::move(*secret), captured, bump_services);
+                    });
+                    secret.reset();
+                    captured = {};
+                    review_copy.reset();
+                    operation->succeed(std::move(value));
+                } catch (...) {
+                    secret.reset();
+                    captured = {};
+                    review_copy.reset();
+                    operation->fail(std::current_exception());
+                }
             });
             if (started) return;
             const auto failed = owner->advance(attempt_id, {current_state.session, current_state.review, opening->available()},
@@ -395,15 +411,20 @@ quint64 BumpTransactionModel::requestRecheckFeeBumpOutcome()
     if (!action) return 0;
     const auto attempt = m_attempt_id, commit = m_commit_id, check_id = ++m_check_id;
     const QPointer<BumpTransactionModel> observer{this};
-    auto operation = std::make_shared<execution::AsyncCommand<walletbump::Commit>>(
+    auto operation = std::make_shared<Operation<walletbump::Commit>>(
         [post = m_post, observer, attempt, commit, check_id] {
             post([observer, attempt, commit, check_id] { if (observer) observer->publishStatus(attempt, commit, check_id); });
         });
     m_status_op = operation;
     m_rechecking = true;
-    const auto submitted = operation->startWith([opening, action, commit_result](auto done, auto failed) {
-        return opening->perform(action, [commit_result](interfaces::Wallet& wallet) { return walletbump::ObserveOutcome(wallet, commit_result); },
-            std::move(done), std::move(failed));
+    const bool submitted = opening->actionPost(action)([opening, operation, commit_result] {
+        try {
+            operation->succeed(opening->withWallet([&](interfaces::Wallet& wallet) {
+                return walletbump::ObserveOutcome(wallet, commit_result);
+            }));
+        } catch (...) {
+            operation->fail(std::current_exception());
+        }
     });
     if (!observer || m_closed) return submitted ? check_id : 0;
     if (!submitted) {

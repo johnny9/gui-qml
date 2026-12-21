@@ -5,8 +5,8 @@
 #ifndef BITCOIN_QML_WALLETNAMESCONTROLLER_H
 #define BITCOIN_QML_WALLETNAMESCONTROLLER_H
 
+#include <qml/asynctask.h>
 #include <qml/guithread.h>
-#include <qml/snapshotquery.h>
 
 #include <functional>
 #include <map>
@@ -21,7 +21,7 @@
 
 class WalletModel;
 namespace interfaces { class Node; }
-namespace execution { class OutcomeQueue; class WorkerQueue; }
+namespace execution { class WorkerQueue; }
 
 /** The app's wallet names and files: display names for open wallets, the
  * home folder for file dialogs, and showing a wallet's file location. It
@@ -84,26 +84,21 @@ private:
     struct WriteResult { QString error; bool saved{false}; };
     struct WriteStatus { std::mutex mutex; bool ready{false}, saved{false}; QString error; };
     struct LocationResult { QString path, error; };
-    void publishAliases();
-    void applyAliases(quint64 generation);
+    void publishAliases(std::shared_ptr<const Aliases> aliases);
+    void applyAliases();
     void publishWrite(quint64 id);
-    void publishLocation(quint64 id);
+    void publishLocation(quint64 id, std::optional<LocationResult> result);
     void setLocationError(const QString& error);
-    execution::SnapshotQuery<std::shared_ptr<const Aliases>>::Post utilityPost() const;
 
     Services m_services;
-    std::shared_ptr<execution::OutcomeQueue> m_outcome_delivery;
     bool m_closed{false};
     QString m_home_path;
-    std::shared_ptr<execution::SnapshotQuery<std::shared_ptr<const Aliases>>> m_query;
+    std::unique_ptr<execution::AsyncTask> m_refresh_task;
     std::shared_ptr<const Aliases> m_names;
-    std::optional<WalletModel*> m_cursor;
-    quint64 m_generation{0}, m_write_id{0}, m_location_id{0};
-    std::shared_ptr<execution::AsyncCommand<WriteResult>> m_write;
+    quint64 m_write_id{0}, m_location_id{0};
     std::shared_ptr<WriteStatus> m_write_status;
     bool m_write_pending{false};
     QString m_write_error;
-    std::shared_ptr<execution::AsyncCommand<LocationResult>> m_location;
     QPointer<WalletModel> m_location_wallet;
     bool m_location_pending{false};
     QString m_location_error;

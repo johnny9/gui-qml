@@ -6,7 +6,6 @@
 #include <qml/executor.h>
 #include <qml/psbtdocument.h>
 #include <qml/offguideleter.h>
-#include <qml/outcomequeue.h>
 #include <qml/walletopening.h>
 
 #include <coins.h>
@@ -82,30 +81,39 @@ execution::SubmitResult psbtfee::Request(const Services& services, std::shared_p
                                          std::shared_ptr<const Analysis> seed, const std::shared_ptr<FeeRequest>& request,
                                          const std::shared_ptr<walletopening::Session>& opening)
 {
+    if (!request) return {execution::Rejection::Invalid};
     if (!services.lookup || !services.post) return {execution::Rejection::Transport};
-    const auto submit = opening ? opening->statusPost() : nullptr;
-    if (!opening && (!services.core || !services.utility || !services.off_gui_delete)) return {execution::Rejection::Transport};
-    if (opening && (!submit || !opening->available())) return {execution::Rejection::Closed};
+    if (!opening && (!services.core || !services.off_gui_delete)) return {execution::Rejection::Transport};
+    if (opening && !opening->available()) return {execution::Rejection::Closed};
     // An off-GUI-deleted result owns the PSBT, authenticated output map and raw
     // transaction on the same deleter queue even if GUI drops the review.
     const auto make_output = [] { return std::make_unique<Resolution>(); };
     auto output = opening ? walletopening::DeleteOffGui<Resolution>(opening, make_output)
                           : execution::DeleteOffGui<Resolution>(services.off_gui_delete, make_output);
     if (!output) return {execution::Rejection::Closed};
-    auto work = [opening, document = std::move(document), seed = std::move(seed),
-                 lookup = services.lookup, policy = services.policy, output] {
-        if (opening && !opening->available()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-        *output = Resolve(*document, *seed, lookup, policy);
-        auto value = *output;
-        if (value.proof) value.proof = std::shared_ptr<const Analysis>{output, value.proof.get()};
-        if (value.analysis) value.analysis = std::shared_ptr<const psbtwork::Snapshot>{output, value.analysis.get()};
-        if (value.transaction) value.transaction = CTransactionRef{output, value.transaction.get()};
-        return value;
+    if (!request->tryStart()) return {execution::Rejection::Invalid};
+    auto run = [opening, document = std::move(document), seed = std::move(seed),
+                lookup = services.lookup, policy = services.policy, output = std::move(output), request]() mutable {
+        try {
+            if (opening && !opening->available()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
+            *output = Resolve(*document, *seed, lookup, policy);
+            auto value = *output;
+            if (value.proof) value.proof = std::shared_ptr<const Analysis>{output, value.proof.get()};
+            if (value.analysis) value.analysis = std::shared_ptr<const psbtwork::Snapshot>{output, value.analysis.get()};
+            if (value.transaction) value.transaction = CTransactionRef{output, value.transaction.get()};
+            document.reset();
+            seed.reset();
+            output.reset();
+            request->succeed(std::move(value));
+        } catch (...) {
+            document.reset();
+            seed.reset();
+            output.reset();
+            request->fail(std::current_exception());
+        }
     };
-    return request->startWith([&](auto done, auto failed) {
-        auto task = execution::MakeTask(std::move(work), std::move(done), std::move(failed));
-        if (submit) return submit(std::move(task));
-        auto delivery = std::make_shared<execution::OutcomeQueue>(services.utility);
-        return delivery->post(*services.core, std::move(task));
-    });
+    const bool accepted = opening
+        ? (opening->updatesOpen() && opening->coreQueue()->post(std::move(run)))
+        : services.core->post(std::move(run));
+    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }

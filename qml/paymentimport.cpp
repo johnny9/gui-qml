@@ -4,7 +4,6 @@
 
 #include <qml/paymentimport.h>
 #include <qml/executor.h>
-#include <qml/outcomequeue.h>
 #include <qml/models/bitcoinuri.h>
 #include <qml/psbtwork.h>
 
@@ -120,6 +119,28 @@ Inspection AnalyzeSource(const Inspection& source, const psbtfee::Lookup& lookup
     return result;
 }
 
+namespace {
+struct ReservedSlot {
+    std::shared_ptr<execution::WorkerQueue> queue;
+    bool armed{false};
+    explicit ReservedSlot(std::shared_ptr<execution::WorkerQueue> q)
+        : queue(std::move(q)), armed(queue && queue->reserveSlot()) {}
+    ~ReservedSlot() { cancel(); }
+    ReservedSlot(const ReservedSlot&) = delete;
+    ReservedSlot& operator=(const ReservedSlot&) = delete;
+    explicit operator bool() const { return armed; }
+    void cancel()
+    {
+        if (std::exchange(armed, false) && queue) queue->cancelReservation();
+    }
+    void deliver(std::function<void()> fn)
+    {
+        if (!std::exchange(armed, false) || !queue) return;
+        if (!queue->postReserved(std::move(fn))) std::terminate();
+    }
+};
+} // namespace
+
 struct Service::Reply {
     std::optional<Target> target;
     std::optional<ChildReply> child;
@@ -132,22 +153,36 @@ struct Service::Delivery {
         Reply reply;
     };
     std::shared_ptr<Cell> cell;
-    std::shared_ptr<void> outcome;
+    std::shared_ptr<ReservedSlot> slot;
+    std::function<void()> deliver_fn;
     ReplyKind kind;
     std::optional<Child> child;
     uint64_t identity{0}, source{0}, target{0};
+    ~Delivery()
+    {
+        std::shared_ptr<ReservedSlot> pending_slot;
+        std::function<void()> fn;
+        {
+            std::lock_guard lock{cell->mutex};
+            pending_slot = std::move(slot);
+            fn = std::move(deliver_fn);
+        }
+        if (pending_slot && *pending_slot) pending_slot->deliver(std::move(fn));
+    }
     void complete(Reply value)
     {
-        std::shared_ptr<void> release;
+        std::shared_ptr<ReservedSlot> pending_slot;
+        std::function<void()> fn;
         {
             std::lock_guard lock{cell->mutex};
             if (!cell->ready) {
                 cell->reply = std::move(value);
                 cell->ready = true;
-                release = std::move(outcome);
+                pending_slot = std::move(slot);
+                fn = std::move(deliver_fn);
             }
         }
-        release.reset();
+        if (pending_slot) pending_slot->deliver(std::move(fn));
     }
 };
 struct Service::State {
@@ -164,8 +199,7 @@ struct Service::State {
     std::chrono::steady_clock::time_point retry_at{};
 };
 Service::Service(uint64_t identity, Services services, Notify notify, Disposed disposed, std::shared_ptr<State> state)
-    : m_identity(identity), m_services(std::move(services)),
-      m_outcomes(std::make_shared<execution::OutcomeQueue>(m_services.outcomes)), m_notify(std::move(notify)),
+    : m_identity(identity), m_services(std::move(services)), m_notify(std::move(notify)),
       m_stopped(std::move(disposed)), m_state(std::move(state)) {}
 
 std::shared_ptr<Service> Service::Create(uint64_t identity, Services services, Notify notify, Disposed disposed)
@@ -176,14 +210,10 @@ std::shared_ptr<Service> Service::Create(uint64_t identity, Services services, N
     if (!services.now) services.now = std::chrono::steady_clock::now;
     auto owner = std::shared_ptr<Service>{new Service(identity, std::move(services), std::move(notify),
         std::move(disposed), std::make_shared<State>())};
-    auto closing = std::make_shared<std::shared_ptr<Service>>();
-    auto reservation = owner->m_outcomes->reserve([closing] {
-        if (*closing) (*closing)->closeOnQueue();
-    });
-    if (!reservation) return owner;
-    owner->m_post_close = [closing, reservation = std::move(reservation)](auto self) mutable {
-        *closing = std::move(self);
-        reservation.reset();
+    auto close_slot = std::make_shared<ReservedSlot>(owner->m_services.outcomes);
+    if (!*close_slot) return owner;
+    owner->m_post_close = [close_slot = std::move(close_slot)](std::shared_ptr<Service> self) mutable {
+        close_slot->deliver([self = std::move(self)] { self->closeOnQueue(); });
     };
     return owner;
 }
@@ -276,12 +306,25 @@ void Service::read(uint64_t source)
         self->consumed<Analysis>(source, output, error);
         self->cancelObsolete(); self->publish();
     };
-    auto task = execution::MakeTask([output, input, inspection, services = m_services, ui_allowed = m_ui_allowed] {
-        *output = Analysis ? services.analyze(*inspection) : services.read(*input);
-        output->ui_allowed = ui_allowed;
-    }, [completed] { completed({}); }, completed);
-    const auto submitted = m_outcomes->post(*m_services.reads, std::move(task));
-    if (!submitted) completed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
+    auto slot = std::make_shared<ReservedSlot>(m_services.outcomes);
+    if (!*slot) {
+        completed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
+        return;
+    }
+    const bool submitted = m_services.reads->post([output, input, inspection, services = m_services, ui_allowed = m_ui_allowed, completed, slot]() mutable {
+        std::exception_ptr error;
+        try {
+            *output = Analysis ? services.analyze(*inspection) : services.read(*input);
+            output->ui_allowed = ui_allowed;
+        } catch (...) {
+            error = std::current_exception();
+        }
+        slot->deliver([completed = std::move(completed), error]() mutable { completed(error); });
+    });
+    if (!submitted) {
+        slot->cancel();
+        completed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
+    }
 }
 
 std::shared_ptr<Service::Delivery> Service::reserve(ReplyKind kind, std::optional<Child> child)
@@ -291,9 +334,12 @@ std::shared_ptr<Service::Delivery> Service::reserve(ReplyKind kind, std::optiona
     const auto identity = ++state.delivery_sequence;
     const auto source = state.flow.source();
     const auto target = state.target_sequence;
+    auto slot = std::make_shared<ReservedSlot>(m_services.outcomes);
+    if (!*slot) return {};
     auto cell = std::make_shared<Delivery::Cell>();
     auto delivery = std::make_shared<Delivery>();
     delivery->cell = cell;
+    delivery->slot = std::move(slot);
     delivery->kind = kind;
     delivery->child = child;
     delivery->identity = identity;
@@ -307,9 +353,7 @@ std::shared_ptr<Service::Delivery> Service::reserve(ReplyKind kind, std::optiona
         self->m_state->deliveries.erase(identity);
         self->finish(std::move(reply), kind, source, target, child, identity);
     };
-    auto outcome = m_outcomes->reserve([take, consume] { consume(take()); });
-    if (!outcome) return {};
-    delivery->outcome = std::move(outcome);
+    delivery->deliver_fn = [take, consume] { consume(take()); };
     try {
         state.deliveries.emplace(identity, delivery);
     } catch (...) {

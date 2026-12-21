@@ -2863,6 +2863,8 @@ void WalletQmlControllerTests::lifecyclePublicationSurvivesReentrantRetirement()
         interrupted = true;
         if (initial && signal_index >= 6) {
             original_signer_observation_held = signer_environment.hasWork(execution::Queue::Utility)
+                || signer_environment.hasWork(execution::Queue::Utility, execution::UtilityWorker::Signer)
+                || signer_environment.hasWork(execution::Queue::Priority)
                 || signer_environment.hasWork(execution::Queue::Core);
         }
         if (destroy_owner) controller.reset();
@@ -5215,22 +5217,23 @@ void WalletQmlControllerTests::provisioningChecksOwnManualPhases()
     WalletValidationModel check{node, [&](auto turn) { publications.push_back(std::move(turn)); },
         nullptr, {}, {}, {}, false, queues};
     check.setXpub(VALID_XPUB);
-    drain(work); drain(publications);
+    while (!work.empty() || !publications.empty()) { drain(work); drain(publications); }
     QVERIFY(check.ready()); QVERIFY(check.xpubValid());
     const auto before = loader.list_wallet_dir_calls;
     if (scenario == 2) reject = true;
     check.setName("taken");
-    QCOMPARE(loader.list_wallet_dir_calls, before); QVERIFY(check.pending()); QVERIFY(!check.ready());
+    QCOMPARE(loader.list_wallet_dir_calls, before);
+    QCOMPARE(check.pending(), scenario != 2); QVERIFY(!check.ready());
     if (scenario == 4) queues.outcomes->close();
     drain(work);
-    QVERIFY(check.pending()); QVERIFY(!check.xpubValid());
+    QCOMPARE(check.pending(), scenario != 2); QVERIFY(!check.xpubValid());
     if (scenario == 1) { check.setName("different"); check.setXpub("garbage"); }
     if (scenario == 3) {
         QSignalSpy changes{&check, &WalletValidationModel::changed};
         check.close(); QCOMPARE(changes.size(), 0);
         drain(publications); QCOMPARE(changes.size(), 0);
     } else {
-        drain(work); drain(publications);
+        while (!work.empty() || !publications.empty()) { drain(work); drain(publications); }
         if (scenario == 2) { QVERIFY(!check.ready()); QVERIFY(!check.error().isEmpty()); QVERIFY(!check.xpubValid()); }
         else if (scenario == 1) { QVERIFY(check.ready()); QVERIFY(check.nameError().isEmpty()); QVERIFY(!check.xpubValid()); QCOMPARE(check.name(), QStringLiteral("different")); }
         else { QVERIFY(check.ready()); QCOMPARE(check.nameError(), QStringLiteral("A wallet with this name already exists")); QVERIFY(check.xpubValid()); }
@@ -6181,24 +6184,18 @@ void WalletQmlControllerTests::signerDiscoveryKeepsNewerIntentAcrossHeldPublicat
     QVERIFY(SignerPending(controller.creation()));
     QVERIFY(!controller.creation()->canCreateExternalSignerWallet());
     QCOMPARE(reads, 0);
-    while (gui.empty()) QVERIFY(env.step(execution::Queue::Utility));
-    QCOMPARE(gui.size(), size_t{1});
-    publish(); // Acknowledge the new explicit Reading phase.
-    QVERIFY(SignerPending(controller.creation()));
     QVERIFY(env.step(execution::Queue::Utility, execution::UtilityWorker::Signer));
     QCOMPARE(reads, 1);
-    QVERIFY(gui.empty());
+    QVERIFY(!gui.empty());
     controller.creation()->refreshSigners();
-    while (gui.empty()) QVERIFY(env.step(execution::Queue::Utility));
-    QCOMPARE(gui.size(), size_t{1});
-    publish();
+    while (env.step(execution::Queue::Priority)) {}
+    while (!gui.empty()) publish();
     QVERIFY(SignerPending(controller.creation()));
     QVERIFY(SignerName(controller.creation()).isEmpty());
     QVERIFY(env.step(execution::Queue::Utility, execution::UtilityWorker::Signer));
     QCOMPARE(reads, 2);
-    while (gui.empty()) QVERIFY(env.step(execution::Queue::Utility));
-    QCOMPARE(gui.size(), size_t{1});
-    publish();
+    while (env.step(execution::Queue::Priority)) {}
+    while (!gui.empty()) publish();
     QVERIFY(!SignerPending(controller.creation()));
     QCOMPARE(SignerName(controller.creation()), QStringLiteral("Latest"));
     QVERIFY(controller.creation()->canCreateExternalSignerWallet());
@@ -6217,10 +6214,9 @@ void WalletQmlControllerTests::signerDiscoveryRejectsPublicationAfterQuietClose(
     controller.creation()->setSignerExecutor(env.executor(), [&](auto callback) { gui.push_back(std::move(callback)); });
     const auto cleanup = qScopeGuard([&] { controller.beginShutdown(); env.drain(); });
     controller.creation()->refreshSigners();
-    while (gui.empty()) QVERIFY(env.step(execution::Queue::Utility));
     QVERIFY(env.step(execution::Queue::Utility, execution::UtilityWorker::Signer));
-    while (env.step(execution::Queue::Utility)) {}
-    QCOMPARE(gui.size(), size_t{1});
+    while (env.step(execution::Queue::Priority)) {}
+    QVERIFY(!gui.empty());
     controller.close();
     QSignalSpy changed{controller.creation(), &WalletCreationController::signersChanged};
     while (!gui.empty()) { gui.front()(); gui.pop_front(); }
@@ -7349,10 +7345,9 @@ void WalletQmlControllerTests::walletDisplayNameWriteOwnsOutcome()
 
     QVERIFY(graph.step(graph.utility));
     QVERIFY(names.nameWritePending());
-    QVERIFY(!names.nameWriteSucceeded());
+    QVERIFY(names.nameWriteSucceeded());
     QVERIFY(names.nameWriteError().isEmpty());
-    QCOMPARE(graph.utility.size(), size_t{1});
-    QVERIFY(graph.gui.empty());
+    QCOMPARE(graph.gui.size(), size_t{1});
     settings.sync();
     if (expected_alias == wallet_name) {
         QVERIFY(settings.value(key).toString().isEmpty());
@@ -7360,13 +7355,6 @@ void WalletQmlControllerTests::walletDisplayNameWriteOwnsOutcome()
         QCOMPARE(settings.value(key).toString(), expected_alias);
     }
     QCOMPARE(write_changed.size(), 1);
-
-    // The file effect and the receipt have distinct Utility turns.
-    QVERIFY(graph.step(graph.utility));
-    QVERIFY(names.nameWritePending());
-    QVERIFY(names.nameWriteSucceeded());
-    QVERIFY(names.nameWriteError().isEmpty());
-    QCOMPARE(graph.gui.size(), size_t{1});
 
     QVERIFY(graph.step(graph.gui));
     QVERIFY(!names.nameWritePending());
@@ -7376,10 +7364,8 @@ void WalletQmlControllerTests::walletDisplayNameWriteOwnsOutcome()
     QCOMPARE(names_changed.size(), 0);
 
     QVERIFY(graph.step(graph.utility));
-    QVERIFY(graph.gui.empty());
-    QCOMPARE(names_changed.size(), 0);
-    QVERIFY(graph.step(graph.utility));
     QCOMPARE(graph.gui.size(), size_t{1});
+    QCOMPARE(names_changed.size(), 0);
     QVERIFY(graph.step(graph.gui));
     QCOMPARE(names_changed.size(), 1);
     QCOMPARE(names.displayName(wallet_name), expected_alias);
@@ -7400,7 +7386,6 @@ void WalletQmlControllerTests::walletDisplayNameWriteSettlesAfterExecutorStop()
     graph.readInitial();
     QVERIFY(graph.names.setDisplayName(name, QStringLiteral("Savings")));
     graph.executor.stopAndJoin();
-    QVERIFY(graph.step(graph.utility));
     QVERIFY(graph.step(graph.utility));
     QVERIFY(graph.names.nameWriteSucceeded());
     QVERIFY(graph.names.nameWritePending());

@@ -146,9 +146,6 @@ private Q_SLOTS:
         QVERIFY(!request->result());
         if (close_outcomes) utility->close();
         QVERIFY(worker.step(execution::Queue::Core));
-        QVERIFY(!request->result());
-        QVERIFY(!published);
-        while (!request->result()) QVERIFY(worker.step(execution::Queue::Utility));
         QVERIFY(request->result());
         QVERIFY(!published);
         QVERIFY(publish);
@@ -222,9 +219,7 @@ private Q_SLOTS:
         QVERIFY(!worker.step(Queue::Utility));
         QVERIFY(worker.step(Queue::Core));
         QCOMPARE(looked_up, close_before_read ? std::vector<COutPoint>{} : std::vector<COutPoint>{outpoint});
-        QVERIFY(!request->result());
-        QCOMPARE(notices, 0);
-        while (notices == 0) QVERIFY(worker.step(Queue::Utility));
+        QVERIFY(request->result());
         QCOMPARE(notices, 1);
         std::shared_ptr<const psbtfee::Analysis> proof;
         {
@@ -568,7 +563,7 @@ private Q_SLOTS:
     void missingServicePortsRejectAdmission_data()
     {
         QTest::addColumn<QString>("missing");
-        for (const auto* port : {"lookup", "post", "core", "utility", "cleanup"})
+        for (const auto* port : {"lookup", "post", "core", "cleanup"})
             QTest::newRow(port) << QString::fromLatin1(port);
     }
 

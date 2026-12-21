@@ -137,8 +137,15 @@ std::shared_ptr<const paymentimport::TargetCallbacks> SendRecipientsListModel::i
     const auto draft_id = m_identity;
     const auto recipient_id = recipient->identity();
     const auto post = guithread::ReliablePost(m_post);
-    const auto post_status = opening->statusPost(execution::Queue::Utility);
-    if (!post_status) return {};
+    const auto post_status = [opening](std::shared_ptr<execution::Task> task) -> execution::SubmitResult {
+        if (!task) return {execution::Rejection::Invalid};
+        if (!opening->updatesOpen()) return {execution::Rejection::Closed};
+        const bool accepted = opening->utilityQueue()->post([task = std::move(task)] {
+            task->execute();
+            task->deliver();
+        });
+        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    };
     const auto notify = [post, observer] {
         try { post([observer] { if (observer && !observer->m_closed) Q_EMIT observer->validationChanged(); }); }
         catch (...) {}

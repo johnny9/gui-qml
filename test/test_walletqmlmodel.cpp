@@ -7060,7 +7060,10 @@ void WalletQmlModelTests::prepareTransaction_disallowsOtherInputsWhenCoinsSelect
     QVERIFY(recipient);
     recipient->address()->setAddress(VALID_MAINNET_ADDRESS, 0);
     recipient->amount()->setSatoshi(50'000);
-    QTRY_VERIFY(!model->coinsListModel()->loading());
+    QVERIFY(QTest::qWaitFor([&] {
+        pump();
+        return !model->coinsListModel()->loading();
+    }, 5000));
     QVERIFY(model->coinsListModel()->setManualInputSelection(true));
     model->selectCoin(selected_outpoint);
     QVERIFY(QTest::qWaitFor([&] {

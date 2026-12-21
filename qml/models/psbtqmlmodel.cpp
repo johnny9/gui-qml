@@ -8,7 +8,6 @@
 #include <qml/guithread.h>
 #include <qml/psbtdocument.h>
 #include <qml/offguideleter.h>
-#include <qml/outcomequeue.h>
 #include <limits>
 #include <QClipboard>
 #include <QGuiApplication>
@@ -47,39 +46,6 @@ psbtwork::Result ReadForInspection(psbtwork::Request& request)
 }
 } // namespace
 
-struct PsbtQmlModel::SummaryRequestState {
-    mutable std::mutex mutex;
-    std::shared_ptr<const psbtwork::SummarySource> source;
-    quint64 generation{0}, request{0};
-    int offset{0}, count{128};
-
-    psbtwork::SummaryPage read() const
-    {
-        std::shared_ptr<const psbtwork::SummarySource> captured_source;
-        quint64 captured_generation, captured_request;
-        int captured_offset, captured_count;
-        {
-            std::lock_guard lock{mutex};
-            captured_source = source;
-            captured_generation = generation;
-            captured_request = request;
-            captured_offset = offset;
-            captured_count = count;
-        }
-        try {
-            return psbtwork::ProjectSummaryPage(std::move(captured_source), captured_offset,
-                captured_count, captured_generation, captured_request);
-        } catch (...) {
-            psbtwork::SummaryPage page;
-            page.generation = captured_generation;
-            page.request = captured_request;
-            page.offset = captured_offset;
-            page.error = QObject::tr("The PSBT summary page could not be prepared.");
-            return page;
-        }
-    }
-};
-
 QString PsbtQmlModel::LocalFilePath(const QString& path) { return psbtwork::LocalFilePath(path); }
 QString PsbtQmlModel::LoadPsbtFromFile(const QString& path, PartiallySignedTransaction& document) { return psbtwork::LoadFile(path, document); }
 QByteArray PsbtQmlModel::SerializePsbtRaw(const PartiallySignedTransaction& document) { return psbtwork::SerializeRaw(document); }
@@ -103,9 +69,9 @@ void PsbtQmlModel::configureSession(std::shared_ptr<walletopening::Session> open
 void PsbtQmlModel::setFeeServices(psbtfee::Services services)
 {
     closeDocumentOwner();
+    closeSummaryQuery();
     m_services = std::move(services);
-    m_services.post=guithread::ReliablePost(std::move(m_services.post));
-    m_outcome_delivery = m_services.utility ? std::make_shared<execution::OutcomeQueue>(m_services.utility) : nullptr;
+    m_services.post = guithread::ReliablePost(std::move(m_services.post));
 }
 void PsbtQmlModel::ensureServices()
 {
@@ -147,10 +113,8 @@ void PsbtQmlModel::detachWallet()
 }
 void PsbtQmlModel::closeSummaryQuery()
 {
-    ++m_summary_epoch;
-    if (m_summary_query) m_summary_query->close();
-    m_summary_query.reset();
-    m_summary_request_state.reset();
+    if (m_summary_task) m_summary_task->close();
+    m_summary_task.reset();
     m_summary_pending = false;
 }
 void PsbtQmlModel::releaseSnapshot()
@@ -160,7 +124,6 @@ void PsbtQmlModel::releaseSnapshot()
     m_summary_window.clear();
     m_summary_offset = 0;
     m_summary_size = 128;
-    m_summary_request_id = 0;
     m_summary_error.clear();
     m_snapshot_hold.reset();
 }
@@ -210,93 +173,95 @@ void PsbtQmlModel::prepareSummaryPaging()
     m_summary_window = m_snapshot ? m_snapshot->initial_summary_page.rows : QStringList{};
     m_summary_offset = m_snapshot ? m_snapshot->initial_summary_page.offset : 0;
     m_summary_size = 128;
-    m_summary_request_id = 0;
     m_summary_pending = false;
     m_summary_error = m_snapshot ? m_snapshot->initial_summary_page.error : QString{};
 }
 
-void PsbtQmlModel::ensureSummaryQuery()
+void PsbtQmlModel::ensureSummaryTask()
 {
-    if (m_summary_query || !m_snapshot || !m_snapshot->summary_source) return;
-
-    const auto state = RetainValue<SummaryRequestState>(m_services, m_opening,
-        [] { return std::make_unique<SummaryRequestState>(); });
-    if (!state) {
-        m_summary_error = tr("PSBT summary paging is unavailable.");
-        return;
-    }
-    state->source = m_snapshot->summary_source;
-    state->generation = m_generation;
-    m_summary_request_state = state;
-
-    const auto generation = m_generation;
-    const auto epoch = ++m_summary_epoch;
-    const QPointer<PsbtQmlModel> observer{this};
-    execution::SnapshotQuery<psbtwork::SummaryPage>::Post submit;
+    if (m_summary_task) return;
     if (m_opening) {
-        submit = [opening = m_opening](auto task) {
-            return opening->postDomainTask(std::move(task), execution::WorkClass::Read);
-        };
-    } else if (m_services.utility && m_outcome_delivery) {
-        submit = [utility = m_services.utility, outcomes = m_outcome_delivery](auto task) {
-            return outcomes->post(*utility, std::move(task));
-        };
-    } else {
-        return;
+        auto opening = m_opening;
+        m_summary_task = std::make_unique<execution::AsyncTask>(
+            [opening = std::move(opening)](std::function<void()> fn) {
+                return opening->updatesOpen() && opening->utilityQueue()->post(std::move(fn));
+            },
+            std::function<void()>{},
+            m_services.post);
+    } else if (m_services.utility) {
+        auto utility = m_services.utility;
+        m_summary_task = std::make_unique<execution::AsyncTask>(
+            [utility = std::move(utility)](std::function<void()> fn) {
+                return utility->post(std::move(fn));
+            },
+            std::function<void()>{},
+            m_services.post);
     }
-    m_summary_query = std::make_shared<execution::SnapshotQuery<psbtwork::SummaryPage>>(
-        [state] { return state->read(); },
-        [post = m_services.post, observer, generation, epoch] {
-            post([observer, generation, epoch] {
-                if (observer) observer->publishSummaryPage(generation, epoch);
-            });
-        }, std::move(submit));
 }
 void PsbtQmlModel::requestSummaryWindow(int offset, int count)
 {
     if (offset < 0 || count < 1 || !m_snapshot || m_closed) return;
-    ensureSummaryQuery();
+    ensureServices();
+    ensureSummaryTask();
     m_summary_offset = offset;
     m_summary_size = std::min(count, 128);
     m_summary_window.clear();
     m_summary_error.clear();
     m_summary_pending = true;
-    const auto request = ++m_summary_request_id;
-    if (!m_summary_query || !m_summary_request_state) {
+    if (!m_summary_task || !m_snapshot->summary_source) {
         m_summary_pending = false;
         m_summary_error = tr("PSBT summary paging is unavailable.");
         Q_EMIT changed();
         return;
     }
-    {
-        std::lock_guard lock{m_summary_request_state->mutex};
-        m_summary_request_state->generation = m_generation;
-        m_summary_request_state->request = request;
-        m_summary_request_state->offset = offset;
-        m_summary_request_state->count = m_summary_size;
+    const auto generation = m_generation;
+    const int size = m_summary_size;
+    // Keep SummarySource deletion off GUI via m_snapshot_hold (already a DeleteOffGui handle).
+    auto source = m_snapshot_hold
+        ? std::shared_ptr<const psbtwork::SummarySource>{m_snapshot_hold, m_snapshot->summary_source.get()}
+        : m_snapshot->summary_source;
+    const QPointer<PsbtQmlModel> observer{this};
+    const bool accepted = m_summary_task->replace(
+        [source = std::move(source), offset, size, generation]() mutable {
+            try {
+                return psbtwork::ProjectSummaryPage(std::move(source), offset, size, generation, 0);
+            } catch (...) {
+                psbtwork::SummaryPage page;
+                page.generation = generation;
+                page.offset = offset;
+                page.error = QObject::tr("The PSBT summary page could not be prepared.");
+                return page;
+            }
+        },
+        [observer, generation](psbtwork::SummaryPage page) {
+            if (observer) observer->publishSummaryPage(generation, std::move(page));
+        },
+        [observer, generation](std::exception_ptr) {
+            if (observer) observer->publishSummaryFailure(generation);
+        });
+    if (!accepted) {
+        m_summary_pending = false;
+        m_summary_error = tr("The PSBT summary page could not be prepared.");
     }
-    m_summary_query->request();
     Q_EMIT changed();
 }
 
-void PsbtQmlModel::publishSummaryPage(quint64 generation, quint64 epoch)
+void PsbtQmlModel::publishSummaryPage(quint64 generation, psbtwork::SummaryPage page)
 {
-    if (m_closed || generation != m_generation || epoch != m_summary_epoch || !m_summary_query) return;
-    auto result = m_summary_query->take();
-    if (!result) return;
-    if (result->error || !result->snapshot) {
-        m_summary_window.clear();
-        m_summary_pending = false;
-        m_summary_error = tr("The PSBT summary page could not be prepared.");
-        Q_EMIT changed();
-        return;
-    }
-    const auto& page = *result->snapshot;
-    if (page.generation != generation || page.request != m_summary_request_id) return;
-    m_summary_window = page.rows;
+    if (m_closed || generation != m_generation) return;
+    m_summary_window = std::move(page.rows);
     m_summary_offset = page.offset;
-    m_summary_error = page.error;
+    m_summary_error = std::move(page.error);
     m_summary_pending = false;
+    Q_EMIT changed();
+}
+
+void PsbtQmlModel::publishSummaryFailure(quint64 generation)
+{
+    if (m_closed || generation != m_generation) return;
+    m_summary_window.clear();
+    m_summary_pending = false;
+    m_summary_error = tr("The PSBT summary page could not be prepared.");
     Q_EMIT changed();
 }
 quint64 PsbtQmlModel::requestLoadFromFile(const QString& path)
@@ -400,86 +365,127 @@ quint64 PsbtQmlModel::start(psbtwork::Request request)
     m_active = operation; m_active_generation = generation; m_active_kind = input->kind;
     psbtwork::Context context{m_services.lookup ? m_services.lookup : psbtfee::NodeLookup(m_node), psbtwork::NodeBroadcast(m_node)};
     context.policy = m_services.policy;
-    const auto consume = [owner = m_document_owner, operation_id, kind = input->kind](auto done, auto failed) {
-        // Opening/Submit deliver Native outcomes on Domain. Analysis ownership
-        // is resolved there before AsyncCommand posts its GUI notification.
-        return [owner, operation_id, kind, done = std::move(done), failed = std::move(failed)](psbtwork::Result result) mutable {
-            try { done(owner->consume(operation_id, kind, std::move(result))); }
-            catch (...) { failed(std::current_exception()); }
-        };
+    auto finish = [operation, owner = m_document_owner, operation_id, kind = input->kind](psbtwork::Result result) mutable {
+        try { operation->succeed(owner->consume(operation_id, kind, std::move(result))); }
+        catch (...) { operation->fail(std::current_exception()); }
     };
-    execution::SubmitResult started;
+    auto fail = [operation](std::exception_ptr error) { operation->fail(std::move(error)); };
+    bool started{false};
     if (m_opening) {
         const bool read_only = input->kind == psbtwork::Kind::Load || input->kind == psbtwork::Kind::Inspect;
         const auto action = read_only ? nullptr : m_opening->startAction();
         if (const auto io = m_opening->ioQueue(); input->kind == psbtwork::Kind::Load && io) {
-            started = operation->startWith([opening = m_opening, io, input, context, consume](auto done, auto failed) {
-                auto analyzed = consume(std::move(done), failed);
-                const bool accepted = io->post([opening, input, context, analyzed = std::move(analyzed), failed]() mutable {
-                    if (!opening->updatesOpen()) {
-                        failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled}));
-                        return;
-                    }
-                    auto result = ReadForInspection(*input);
-                    if (!result.error.isEmpty()) {
-                        analyzed(std::move(result));
-                        return;
-                    }
-                    try {
-                        const auto review = opening->read([input, context](interfaces::Wallet& wallet) {
-                            return psbtwork::Execute(&wallet, std::move(*input), context);
-                        }, std::move(analyzed), failed);
-                        if (!review) {
-                            const auto cause = review.rejection == execution::Rejection::Closed
-                                ? execution::NotStarted::Cause::Cancelled : execution::NotStarted::Cause::Transport;
-                            failed(std::make_exception_ptr(execution::NotStarted{cause}));
-                        }
-                    } catch (...) {
-                        failed(std::current_exception());
-                    }
-                });
-                return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
-            });
-        } else if (read_only) started = operation->startWith([opening = m_opening, input, context,consume](auto done, auto failed) {
-            auto analyzed = consume(std::move(done), failed);
-            return opening->read([input, context](interfaces::Wallet& wallet) {
-                return psbtwork::Execute(&wallet, std::move(*input), context);
-            }, std::move(analyzed), std::move(failed),execution::WorkClass::Read);
-        });
-        else if (action) started = operation->startWith([opening = m_opening, action, input, context,consume](auto done, auto failed) {
-            auto analyzed = consume(std::move(done), failed);
-            return opening->perform(action, [input, context](interfaces::Wallet& wallet) {
-                return psbtwork::Execute(&wallet, std::move(*input), context);
-            }, std::move(analyzed), std::move(failed));
-        });
-        else started = {execution::Rejection::Closed};
-    } else if (m_services.core && m_services.utility && m_outcome_delivery) {
-        started = operation->startWith([core = m_services.core, utility = m_services.utility, outcomes = m_outcome_delivery, input, context, consume](auto done, auto failed) {
-            auto analyzed = consume(std::move(done), failed);
-            auto work = [input, context] { return psbtwork::Execute(nullptr, std::move(*input), context); };
-            if (input->kind == psbtwork::Kind::Clipboard) {
-                return outcomes->post(*utility, execution::MakeTask(std::move(work), std::move(analyzed), std::move(failed)));
-            }
-            if (input->kind != psbtwork::Kind::Load) {
-                return outcomes->post(*core, execution::MakeTask(std::move(work), std::move(analyzed), std::move(failed)));
-            }
-            const bool accepted = utility->post([core, outcomes, input, work = std::move(work), analyzed = std::move(analyzed), failed]() mutable {
+            started = io->post([opening = m_opening, input = std::move(input), context, finish = std::move(finish), fail = std::move(fail)]() mutable {
+                if (!opening->updatesOpen()) {
+                    input.reset();
+                    fail(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled}));
+                    return;
+                }
                 auto result = ReadForInspection(*input);
                 if (!result.error.isEmpty()) {
-                    analyzed(std::move(result));
+                    input.reset();
+                    finish(std::move(result));
                     return;
                 }
                 try {
-                    if (outcomes->post(*core, execution::MakeTask(std::move(work), std::move(analyzed), failed))) return;
-                    failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
+                    const bool accepted = opening->readPost()([opening, input = std::move(input), context, finish = std::move(finish), fail]() mutable {
+                        try {
+                            auto res = opening->readOnStrand([&](interfaces::Wallet& wallet) {
+                                return psbtwork::Execute(&wallet, std::move(*input), context);
+                            });
+                            input.reset();
+                            if (!res) fail(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled}));
+                            else finish(std::move(*res));
+                        } catch (...) {
+                            input.reset();
+                            fail(std::current_exception());
+                        }
+                    });
+                    if (!accepted) {
+                        const auto cause = !opening->updatesOpen()
+                            ? execution::NotStarted::Cause::Cancelled : execution::NotStarted::Cause::Transport;
+                        fail(std::make_exception_ptr(execution::NotStarted{cause}));
+                    }
                 } catch (...) {
-                    failed(std::current_exception());
+                    fail(std::current_exception());
                 }
             });
-            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
-        });
-    } else {
-        started = {execution::Rejection::Closed};
+        } else if (read_only) {
+            started = m_opening->readPost()([opening = m_opening, input = std::move(input), context, finish = std::move(finish), fail = std::move(fail)]() mutable {
+                try {
+                    auto res = opening->readOnStrand([&](interfaces::Wallet& wallet) {
+                        return psbtwork::Execute(&wallet, std::move(*input), context);
+                    });
+                    input.reset();
+                    if (!res) fail(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled}));
+                    else finish(std::move(*res));
+                } catch (...) {
+                    input.reset();
+                    fail(std::current_exception());
+                }
+            });
+        } else if (action) {
+            started = m_opening->actionPost(action)([opening = m_opening, input = std::move(input), context, finish = std::move(finish), fail = std::move(fail)]() mutable {
+                try {
+                    auto res = opening->withWallet([&](interfaces::Wallet& wallet) {
+                        return psbtwork::Execute(&wallet, std::move(*input), context);
+                    });
+                    input.reset();
+                    finish(std::move(res));
+                } catch (...) {
+                    input.reset();
+                    fail(std::current_exception());
+                }
+            });
+        }
+    } else if (m_services.core && m_services.utility) {
+        if (input->kind == psbtwork::Kind::Clipboard) {
+            started = m_services.utility->post([input = std::move(input), context, finish = std::move(finish), fail = std::move(fail)]() mutable {
+                try {
+                    auto res = psbtwork::Execute(nullptr, std::move(*input), context);
+                    input.reset();
+                    finish(std::move(res));
+                } catch (...) {
+                    input.reset();
+                    fail(std::current_exception());
+                }
+            });
+        } else if (input->kind != psbtwork::Kind::Load) {
+            started = m_services.core->post([input = std::move(input), context, finish = std::move(finish), fail = std::move(fail)]() mutable {
+                try {
+                    auto res = psbtwork::Execute(nullptr, std::move(*input), context);
+                    input.reset();
+                    finish(std::move(res));
+                } catch (...) {
+                    input.reset();
+                    fail(std::current_exception());
+                }
+            });
+        } else {
+            started = m_services.utility->post([core = m_services.core, input = std::move(input), context, finish = std::move(finish), fail = std::move(fail)]() mutable {
+                auto result = ReadForInspection(*input);
+                if (!result.error.isEmpty()) {
+                    input.reset();
+                    finish(std::move(result));
+                    return;
+                }
+                try {
+                    const bool accepted = core->post([input = std::move(input), context, finish = std::move(finish), fail]() mutable {
+                        try {
+                            auto res = psbtwork::Execute(nullptr, std::move(*input), context);
+                            input.reset();
+                            finish(std::move(res));
+                        } catch (...) {
+                            input.reset();
+                            fail(std::current_exception());
+                        }
+                    });
+                    if (!accepted) fail(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
+                } catch (...) {
+                    fail(std::current_exception());
+                }
+            });
+        }
     }
     if (!started) {
         m_active.reset(); m_active_hold.reset();

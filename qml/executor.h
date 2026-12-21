@@ -46,14 +46,16 @@ public:
     void close();
     // If Control dispatch is unavailable, the callback runs inline.
     void whenDrained(std::function<void()> done);
+    // Reserve a delivery slot before crossing to another queue so an accepted
+    // turn can still post its completion even if this queue closes in flight.
+    bool reserveSlot();
+    void cancelReservation();
+    bool postReserved(std::function<void()> task);
 
 private:
     friend class Executor;
     friend class OffGuiDeleter;
     friend class OutcomeQueue;
-    bool reserveSlot();
-    void cancelReservation();
-    bool postReserved(std::function<void()> task);
     struct State;
     explicit WorkerQueue(std::shared_ptr<State> state);
     std::shared_ptr<State> m_state;

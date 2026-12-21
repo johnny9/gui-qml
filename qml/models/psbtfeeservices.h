@@ -9,10 +9,13 @@
 #include <qml/models/psbtfee.h>
 #include <qml/psbtpolicy.h>
 #include <qml/offguideleter.h>
-#include <qml/snapshotquery.h>
 
+#include <atomic>
+#include <exception>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <optional>
 
 namespace execution { class WorkerQueue; }
 namespace interfaces { class Node; }
@@ -36,7 +39,43 @@ struct Resolution {
     CTransactionRef transaction{};
     QString node_policy_status{};
 };
-using FeeRequest = execution::AsyncCommand<Resolution>;
+class FeeRequest final {
+public:
+    struct Result {
+        std::optional<Resolution> value;
+        std::exception_ptr error;
+    };
+    explicit FeeRequest(std::function<void()> notify = {}) : m_notify(std::move(notify)) {}
+    bool tryStart() { return !m_started.exchange(true); }
+    std::optional<Result> result() const
+    {
+        std::lock_guard lock{m_mutex};
+        return m_result;
+    }
+    void succeed(Resolution value)
+    {
+        {
+            std::lock_guard lock{m_mutex};
+            if (m_result) return;
+            m_result = Result{std::move(value), {}};
+        }
+        if (m_notify) m_notify();
+    }
+    void fail(std::exception_ptr error)
+    {
+        {
+            std::lock_guard lock{m_mutex};
+            if (m_result) return;
+            m_result = Result{std::nullopt, std::move(error)};
+        }
+        if (m_notify) m_notify();
+    }
+private:
+    std::atomic_bool m_started{false};
+    mutable std::mutex m_mutex;
+    std::optional<Result> m_result;
+    std::function<void()> m_notify;
+};
 
 /** Node must retain its application lifetime until the owning queues drain. */
 Lookup NodeLookup(interfaces::Node* node);

@@ -160,8 +160,7 @@ private Q_SLOTS:
         auto outcome = fixture.model->outcomeStatus(); QVERIFY(outcome);
         QCOMPARE(wallet->reads, 0);
         QVERIFY(fixture.commands.step(execution::Queue::Core));
-        QCOMPARE(wallet->reads, 1); QVERIFY(!outcome->result());
-        for (int turn = 0; turn < 8 && !outcome->result(); ++turn) QVERIFY(fixture.commands.step(execution::Queue::Utility));
+        QCOMPARE(wallet->reads, 1);
         QVERIFY(outcome->result()); QVERIFY(fixture.model->busy());
         fixture.finish();
         QCOMPARE(fixture.model->state(), BumpTransactionModel::Uncertain);
@@ -406,8 +405,9 @@ private Q_SLOTS:
         fixture.admitCommitNative();
         QVERIFY(fixture.commands.step(execution::Queue::Core));
         QCOMPARE(wallet->unlocks, 1); QCOMPARE(wallet->locks, 1); QVERIFY(committed_locked);
-        QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1); QVERIFY(!owner->result());
-        fixture.commands.drain(); QVERIFY(owner->result()); QVERIFY(owner->result()->value->committed);
+        QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1);
+        QVERIFY(owner->result()); QVERIFY(owner->result()->value->committed);
+        fixture.commands.drain();
         fixture.finish();
         QCOMPARE(fixture.model->state(), close_first ? BumpTransactionModel::Closed : BumpTransactionModel::Succeeded);
     }
@@ -431,8 +431,6 @@ private Q_SLOTS:
         QVERIFY(fixture.commands.step(execution::Queue::Core));
         QCOMPARE(wallet->calls.createBumpTransaction.load(), 1);
         QCOMPARE(model.state(), BumpTransactionModel::Preparing);
-        QVERIFY(fixture.publications.empty());
-        QVERIFY(fixture.commands.step(execution::Queue::Utility));
         QCOMPARE(fixture.publications.size(), size_t{1});
         fixture.publish();
         QCOMPARE(model.state(), BumpTransactionModel::Preparing);
@@ -469,9 +467,6 @@ private Q_SLOTS:
         fixture.admitCommitNative();
         QVERIFY(fixture.commands.step(execution::Queue::Core));
         QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1);
-        QVERIFY(!owner->result());
-        for (int turn = 0; turn < 16 && !owner->result(); ++turn)
-            QVERIFY(fixture.commands.step(execution::Queue::Utility));
         QVERIFY(owner->result()); QVERIFY(owner->result()->value);
         const auto result = *owner->result()->value;
         QVERIFY(result.committed);

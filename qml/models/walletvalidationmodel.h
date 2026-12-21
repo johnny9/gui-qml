@@ -3,15 +3,14 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #ifndef BITCOIN_QML_MODELS_WALLETVALIDATIONMODEL_H
 #define BITCOIN_QML_MODELS_WALLETVALIDATIONMODEL_H
+#include <qml/asynctask.h>
 #include <qml/guithread.h>
-#include <qml/snapshotquery.h>
 #include <qml/walletcreation.h>
 #include <qml/walletopening.h>
 #include <qml/walletnames.h>
 #include <QObject>
 #include <QString>
 #include <memory>
-#include <mutex>
 namespace interfaces { class Node; }
 namespace execution { class WorkerQueue; }
 class WalletValidationModel : public QObject
@@ -46,7 +45,7 @@ public:
     void setAddressType(const QString& value);
     void setPath(const QString& value);
     bool pending() const { return m_pending; }
-    bool ready() const { return !m_closed && !m_pending && m_completed == m_revision && m_error.isEmpty(); }
+    bool ready() const { return !m_closed && !m_pending && m_ready && m_error.isEmpty(); }
     QString nameError() const { return m_name_error; }
     bool xpubValid() const { return ready() && m_xpub_valid; }
     //! The watch-only import read from the xpub text, off the GUI thread.
@@ -62,10 +61,9 @@ Q_SIGNALS:
     void inputChanged();
     void changed();
 private:
-    struct Input { std::mutex mutex; QString name, xpub, address_type, path; quint64 revision{0}; };
-    struct Result { QString name_error, normalized_path; bool xpub_valid{false}, path_exists{false}; walletcreation::WatchOnlySummary watch_only; qint64 history_start{-1}; quint64 revision{0}; };
-    execution::SnapshotQuery<Result>::Post queryPost() const;
-    void publish();
+    struct Result { QString name_error, normalized_path; bool xpub_valid{false}, path_exists{false}; walletcreation::WatchOnlySummary watch_only; qint64 history_start{-1}; };
+    void applyResult(Result result);
+    void applyFailure();
     interfaces::Node& m_node;
     std::shared_ptr<QObject> m_bridge;
     std::shared_ptr<std::atomic_bool> m_names_ready;
@@ -73,13 +71,11 @@ private:
     guithread::Post m_post;
     const Queues m_queues;
     const walletcreation::HistoryStart m_history_start_read;
-    std::shared_ptr<Input> m_input{std::make_shared<Input>()};
-    std::shared_ptr<execution::SnapshotQuery<Result>> m_query;
+    std::unique_ptr<execution::AsyncTask> m_task;
     QString m_name, m_xpub, m_address_type, m_path, m_name_error, m_error;
     walletcreation::WatchOnlySummary m_watch_only;
     qint64 m_history_start{-1};
-    quint64 m_revision{0}, m_completed{0};
-    bool m_pending{false}, m_xpub_valid{false}, m_path_exists{false};
+    bool m_pending{false}, m_ready{false}, m_xpub_valid{false}, m_path_exists{false};
     walletopening::ClosedFlag m_closed;
     const bool m_strict_name;
 };

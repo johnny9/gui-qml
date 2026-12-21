@@ -5,17 +5,18 @@
 #ifndef BITCOIN_QML_MODELS_PSBTQMLMODEL_H
 #define BITCOIN_QML_MODELS_PSBTQMLMODEL_H
 
+#include <qml/asynctask.h>
 #include <qml/psbtwork.h>
-#include <qml/snapshotquery.h>
 #include <qml/walletopening.h>
 #include <QByteArray>
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <exception>
 #include <mutex>
+#include <optional>
 
 namespace psbtdocument { class Store; }
-namespace execution { class OutcomeQueue; }
 namespace interfaces { class Node; }
 
 class PsbtQmlModel : public QObject
@@ -108,10 +109,44 @@ private:
     void closeSummaryQuery();
     void ensureServices();
     void prepareSummaryPaging();
-    void ensureSummaryQuery();
-    void publishSummaryPage(quint64 generation, quint64 epoch);
-    struct SummaryRequestState;
-    using Operation = execution::AsyncCommand<psbtwork::Result>;
+    void ensureSummaryTask();
+    void publishSummaryPage(quint64 generation, psbtwork::SummaryPage page);
+    void publishSummaryFailure(quint64 generation);
+    class Operation final {
+    public:
+        struct Result {
+            std::optional<psbtwork::Result> value;
+            std::exception_ptr error;
+        };
+        explicit Operation(std::function<void()> notify = {}) : m_notify(std::move(notify)) {}
+        std::optional<Result> result() const
+        {
+            std::lock_guard lock{m_mutex};
+            return m_result;
+        }
+        void succeed(psbtwork::Result value)
+        {
+            {
+                std::lock_guard lock{m_mutex};
+                if (m_result) return;
+                m_result = Result{std::move(value), {}};
+            }
+            if (m_notify) m_notify();
+        }
+        void fail(std::exception_ptr error)
+        {
+            {
+                std::lock_guard lock{m_mutex};
+                if (m_result) return;
+                m_result = Result{std::nullopt, std::move(error)};
+            }
+            if (m_notify) m_notify();
+        }
+    private:
+        mutable std::mutex m_mutex;
+        std::optional<Result> m_result;
+        std::function<void()> m_notify;
+    };
     struct ActionStatus {
         std::mutex mutex;
         bool ready{false}, submitted{false};
@@ -125,7 +160,6 @@ private:
     std::shared_ptr<ActionStatus> m_action_status, m_submission_status;
     std::shared_ptr<walletopening::Session> m_opening;
     psbtfee::Services m_services;
-    std::shared_ptr<execution::OutcomeQueue> m_outcome_delivery;
     interfaces::Node* m_node{nullptr};
     bool m_wallet_expected{false}, m_closed{false};
     std::shared_ptr<Operation> m_active;
@@ -133,11 +167,9 @@ private:
     std::shared_ptr<const PartiallySignedTransaction> m_quarantined_document;
     quint64 m_quarantined_operation{0}, m_quarantined_generation{0};
     std::shared_ptr<const psbtwork::Snapshot> m_snapshot;
-    std::shared_ptr<SummaryRequestState> m_summary_request_state;
-    std::shared_ptr<execution::SnapshotQuery<psbtwork::SummaryPage>> m_summary_query;
+    std::unique_ptr<execution::AsyncTask> m_summary_task;
     std::shared_ptr<psbtdocument::Store> m_document_owner;
     quint64 m_operation_id{0}, m_generation{0}, m_active_generation{0};
-    quint64 m_summary_epoch{0}, m_summary_request_id{0};
     psbtwork::Kind m_active_kind{psbtwork::Kind::Inspect};
     Phase m_phase{Phase::Idle};
     QString m_status, m_error, m_matched_txid, m_submitted_txid;

@@ -542,7 +542,41 @@ private:
         std::shared_ptr<const PartiallySignedTransaction> export_document;
         QString error;
     };
-    using PsbtAction = execution::AsyncCommand<PsbtActionValue>;
+    class PsbtAction final {
+    public:
+        struct Result {
+            std::optional<PsbtActionValue> value;
+            std::exception_ptr error;
+        };
+        explicit PsbtAction(std::function<void()> notify = {}) : m_notify(std::move(notify)) {}
+        std::optional<Result> result() const
+        {
+            std::lock_guard lock{m_mutex};
+            return m_result;
+        }
+        void succeed(PsbtActionValue value)
+        {
+            {
+                std::lock_guard lock{m_mutex};
+                if (m_result) return;
+                m_result = Result{std::move(value), {}};
+            }
+            if (m_notify) m_notify();
+        }
+        void fail(std::exception_ptr error)
+        {
+            {
+                std::lock_guard lock{m_mutex};
+                if (m_result) return;
+                m_result = Result{std::nullopt, std::move(error)};
+            }
+            if (m_notify) m_notify();
+        }
+    private:
+        mutable std::mutex m_mutex;
+        std::optional<Result> m_result;
+        std::function<void()> m_notify;
+    };
     quint64 startPsbtAction(PsbtActionKind kind, const QString& path = {},
                             std::shared_ptr<const PartiallySignedTransaction> export_document = {});
     std::shared_ptr<FileExportRequest> preparePsbtFileExport(quint64 action_id, const QString& path,

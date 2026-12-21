@@ -244,7 +244,7 @@ private Q_SLOTS:
             QVERIFY(!worker.step(Queue::Core));
             QVERIFY(worker.step(Queue::Utility));
             QVERIFY(worker.step(Queue::Core));
-            QVERIFY(publications.empty());
+            QCOMPARE(publications.size(), size_t{1});
             worker.drain();
             QCOMPARE(publications.size(), size_t{1});
             QVERIFY(!model.loaded());
@@ -303,7 +303,7 @@ private Q_SLOTS:
         QVERIFY(model->busy());
         QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(transport.step(execution::Queue::Core));
-        QVERIFY(publications.empty());
+        QCOMPARE(publications.size(), size_t{1});
         transport.drain();
         QCOMPARE(publications.size(), size_t{1});
         QVERIFY(!model->loaded());
@@ -387,12 +387,12 @@ private Q_SLOTS:
 
         model.requestSummaryWindow(0, 1);
         QVERIFY(transport.step(execution::Queue::Utility));
-        QVERIFY(publications.empty());
-        QCOMPARE(transport.queuedCount(), size_t{1});
+        QCOMPARE(publications.size(), size_t{1});
         model.requestSummaryWindow(1, 1);
         QVERIFY(model.summaryPending()); QVERIFY(model.summary().empty());
+        publish_all();
         transport.drain();
-        QCOMPARE(publications.size(), size_t{1}); // Coalesced read publishes the latest page once.
+        QCOMPARE(publications.size(), size_t{1}); // Replacement read publishes the latest page once.
         publish_all();
         QCOMPARE(model.summaryOffset(), 1);
         QCOMPARE(model.summary(), original.mid(1, 1));
@@ -414,9 +414,10 @@ private Q_SLOTS:
 
         model.requestSummaryWindow(0, 1); transport.drain();
         QCOMPARE(publications.size(), size_t{1});
-        model.requestSummaryWindow(2, 1); transport.drain();
-        QCOMPARE(publications.size(), size_t{1}); // The held notice now carries the latest query result.
+        model.requestSummaryWindow(2, 1);
         QVERIFY(model.summaryPending()); QVERIFY(model.summary().empty());
+        publish_all(); // Discards held old page and launches the latest request.
+        transport.drain();
         publish_all();
         QCOMPARE(model.summaryOffset(), 2);
         QCOMPARE(model.summary(), original.mid(2, 1));
@@ -530,9 +531,8 @@ private Q_SLOTS:
         QVERIFY(model.requestLoadFromFile(path)); transport.drain(); publish_all(); transport.drain();
         model.requestSummaryWindow(1, 1);
         QVERIFY(transport.step(execution::Queue::Utility));
-        QVERIFY(publications.empty());
-        QCOMPARE(transport.queuedCount(), size_t{1});
-        model.close(); // Keep the facade alive while its already-admitted page drains.
+        QCOMPARE(publications.size(), size_t{1});
+        model.close(); // Keep the facade alive while its held page drains.
         QVERIFY(!model.loaded()); QVERIFY(model.summary().empty()); QVERIFY(!model.summaryPending());
         transport.drain(); publish_all();
         QVERIFY(publications.empty());
@@ -588,7 +588,6 @@ private Q_SLOTS:
 
         transport.reject_utility = true;
         model.requestSummaryWindow(1, 1);
-        QVERIFY(model.summaryPending());
         publish_all();
         QVERIFY(!model.summaryPending()); QVERIFY(model.summary().empty()); QVERIFY(!model.summaryError().isEmpty());
 
@@ -1006,8 +1005,6 @@ private Q_SLOTS:
         QCOMPARE(wallet->sign_args, (std::vector<bool>{false}));
         QCOMPARE(wallet->derivation_args, (std::vector<bool>{false}));
         QCOMPARE(wallet->unlock_calls, 0); QCOMPARE(wallet->lock_calls, 0); QVERIFY(wallet->locked);
-        QVERIFY(!model->submitted());
-        while (!model->submitted()) QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(model->submitted()); // Receipt survives observer close and held GUI.
         QCOMPARE(psbtwork::SerializeRaw(original.document), raw);
         model.reset(); opening->stop(false, {}); transport.drain(); publish_all(); transport.drain();
@@ -1087,8 +1084,6 @@ private Q_SLOTS:
         QCOMPARE(wallet->sign_args, (std::vector<bool>{false}));
         QCOMPARE(wallet->derivation_args, (std::vector<bool>{false}));
         QCOMPARE(wallet->unlock_calls, 0); QCOMPARE(wallet->lock_calls, 0); QVERIFY(wallet->locked);
-        QVERIFY(!model->submitted());
-        while (!model->submitted()) QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(model->submitted()); // Receipt survives observer close and held GUI.
         QCOMPARE(psbtwork::SerializeRaw(original.document), raw);
         model.reset(); opening->stop(false, {}); transport.drain(); publish_all(); transport.drain();
@@ -1243,9 +1238,7 @@ private Q_SLOTS:
         spent = spend_before_native;
         QVERIFY(transport.step(execution::Queue::Core)); QCOMPARE(policy_reads, 2);
         QCOMPARE(node.calls.broadcastTransaction.load(), spend_before_native ? 0 : 1);
-        QVERIFY(!model->submitted());
         spent = true; // A later observation cannot rewrite the actual effect receipt.
-        while (publications.empty()) QVERIFY(transport.step(execution::Queue::Utility));
         QCOMPARE(model->submitted(), !spend_before_native);
         QVERIFY(model->busy()); // GUI publication is still held.
         publish(); transport.drain();
@@ -1317,9 +1310,8 @@ private Q_SLOTS:
         QCOMPARE(node.calls.broadcastTransaction.load(), 0);
         QVERIFY(transport.step(execution::Queue::Core));
         QCOMPARE(node.calls.broadcastTransaction.load(), 1);
-        QVERIFY(!model.submitted());
+        QVERIFY(model.submitted());
         model.detachWallet();
-        while (publications.empty()) QVERIFY(transport.step(execution::Queue::Utility));
         QVERIFY(model.submitted());
         QCOMPARE(model.submittedTxid(), actually_submitted);
         QVERIFY(!model.canBroadcast());

@@ -2717,7 +2717,15 @@ std::shared_ptr<const paymentimport::TargetCallbacks> WalletModel::importTarget(
     psbtwork::Context context{m_psbt_fee_services.lookup, psbtwork::NodeBroadcast(m_node)};
     context.policy = m_psbt_fee_services.policy;
     paymentimport::ReviewServices services;
-    services.observe = opening->statusPost(execution::Queue::Utility);
+    services.observe = [opening](std::shared_ptr<execution::Task> task) -> execution::SubmitResult {
+        if (!task) return {execution::Rejection::Invalid};
+        if (!opening->updatesOpen()) return {execution::Rejection::Closed};
+        const bool accepted = opening->utilityQueue()->post([task = std::move(task)] {
+            task->execute();
+            task->deliver();
+        });
+        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    };
     services.dispose = [opening](auto work) { return opening->cleanupValues(std::move(work)); };
     services.hold = [opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
     services.view = view;
@@ -3132,51 +3140,67 @@ quint64 WalletModel::startPsbtAction(PsbtActionKind kind, const QString& request
         if (value.export_document) value.export_document = std::shared_ptr<const PartiallySignedTransaction>{output, value.export_document.get()};
         return value;
     };
-    execution::SubmitResult submit_result{execution::Rejection::Closed};
+    bool submit_result{false};
     if (opening) {
         const bool read_only = kind == PsbtActionKind::Import || kind == PsbtActionKind::Recheck;
         const auto action = read_only ? nullptr : opening->startAction();
         if (!owns_pending()) { rejected({}); return id; }
         if (const auto import_queue = opening->ioQueue(); kind == PsbtActionKind::Import && import_queue) {
-            submit_result = operation->startWith([opening, utility = import_queue, load, work](auto done, auto failed) {
-                const bool accepted = utility->post([opening, load, work, done, failed] {
-                    try {
-                        if (!opening->updatesOpen()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-                        auto loaded = load();
-                        if (!loaded.first) {
-                            done(work(nullptr, std::move(loaded)));
-                            return;
-                        }
-                        const auto review = opening->read([work, loaded = std::move(loaded)](interfaces::Wallet& wallet) mutable {
-                            return work(&wallet, std::move(loaded));
-                        }, done, failed);
-                        if (!review) {
-                            const auto cause = review.rejection == execution::Rejection::Closed
-                                ? execution::NotStarted::Cause::Cancelled : execution::NotStarted::Cause::Transport;
-                            failed(std::make_exception_ptr(execution::NotStarted{cause}));
-                        }
-                    } catch (...) {
-                        failed(std::current_exception());
+            submit_result = import_queue->post([opening, operation, load, work]() mutable {
+                try {
+                    if (!opening->updatesOpen()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
+                    auto loaded = load();
+                    if (!loaded.first) {
+                        operation->succeed(work(nullptr, std::move(loaded)));
+                        return;
                     }
-                });
-                return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
+                    const bool accepted = opening->readPost()([opening, operation, work, loaded = std::move(loaded)]() mutable {
+                        try {
+                            auto res = opening->readOnStrand([&](interfaces::Wallet& wallet) {
+                                return work(&wallet, std::move(loaded));
+                            });
+                            if (!res) operation->fail(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled}));
+                            else operation->succeed(std::move(*res));
+                        } catch (...) {
+                            operation->fail(std::current_exception());
+                        }
+                    });
+                    if (!accepted) {
+                        const auto cause = !opening->updatesOpen()
+                            ? execution::NotStarted::Cause::Cancelled : execution::NotStarted::Cause::Transport;
+                        operation->fail(std::make_exception_ptr(execution::NotStarted{cause}));
+                    }
+                } catch (...) {
+                    operation->fail(std::current_exception());
+                }
             });
-        } else if (read_only) submit_result = operation->startWith([opening, work](auto done, auto failed) {
-            return opening->read([work](interfaces::Wallet& wallet) { return work(&wallet); }, std::move(done), std::move(failed), execution::WorkClass::Read);
-        });
-        else if (action) submit_result = operation->startWith([opening, action, work](auto done, auto failed) {
-            return opening->perform(action, [work](interfaces::Wallet& wallet) { return work(&wallet); }, std::move(done), std::move(failed));
-        });
+        } else if (read_only) {
+            submit_result = opening->readPost()([opening, operation, work]() mutable {
+                try {
+                    auto res = opening->readOnStrand([&](interfaces::Wallet& wallet) { return work(&wallet); });
+                    if (!res) operation->fail(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled}));
+                    else operation->succeed(std::move(*res));
+                } catch (...) {
+                    operation->fail(std::current_exception());
+                }
+            });
+        } else if (action) {
+            submit_result = opening->actionPost(action)([opening, operation, work]() mutable {
+                try {
+                    operation->succeed(opening->withWallet([&](interfaces::Wallet& wallet) { return work(&wallet); }));
+                } catch (...) {
+                    operation->fail(std::current_exception());
+                }
+            });
+        }
     } else if (detached_cleanup) {
         const auto queue = kind == PsbtActionKind::Import ? (m_services.io ? m_services.io : utility) : core;
-        submit_result = operation->startWith([queue, utility, work](auto done, auto failed) {
-            auto task = execution::MakeTask([work] { return work(nullptr); }, std::move(done), std::move(failed));
-            const bool accepted = queue->post([queue, utility, task = std::move(task)] {
-                task->execute();
-                const auto deliver = [task] { task->deliver(); };
-                if (queue == utility || !utility->post(deliver)) deliver();
-            });
-            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
+        submit_result = queue->post([operation, work]() mutable {
+            try {
+                operation->succeed(work(nullptr));
+            } catch (...) {
+                operation->fail(std::current_exception());
+            }
         });
     }
     if (submit_result) abandon_unaccepted_export.dismiss();
