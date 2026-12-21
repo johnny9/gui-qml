@@ -45,7 +45,7 @@ struct TestRpcConsoleModel : private testutil::OwnedExecutor, public RpcConsoleM
 class ManualConsoleExecution
 {
     using Turn = std::function<void()>;
-    std::map<execution::Queue, std::deque<Turn>> m_turns;
+    std::map<execution::WorkerKind, std::deque<Turn>> m_turns;
     std::deque<Turn> m_gui;
 
     static bool step(std::deque<Turn>& turns)
@@ -60,10 +60,10 @@ class ManualConsoleExecution
 public:
     bool reject_rpc{false};
     Turn on_rpc_admission;
-    execution::Executor executor{[this](execution::Queue queue_kind, execution::UtilityWorker, Turn turn) {
-        if (queue_kind == execution::Queue::Rpc && std::exchange(reject_rpc, false)) return false;
+    execution::Executor executor{[this](execution::WorkerKind queue_kind, Turn turn) {
+        if (queue_kind == execution::WorkerKind::Pool && std::exchange(reject_rpc, false)) return false;
         m_turns[queue_kind].push_back(std::move(turn));
-        if (queue_kind == execution::Queue::Rpc) {
+        if (queue_kind == execution::WorkerKind::Pool) {
             if (auto hook = std::exchange(on_rpc_admission, {})) hook();
         }
         return true;
@@ -71,8 +71,8 @@ public:
 
     ~ManualConsoleExecution() { drain(); }
 
-    bool step(execution::Queue queue_kind) { return step(m_turns[queue_kind]); }
-    bool step() { return step(execution::Queue::Rpc) || step(execution::Queue::Priority) || step(execution::Queue::Utility); }
+    bool step(execution::WorkerKind queue_kind) { return step(m_turns[queue_kind]); }
+    bool step() { return step(execution::WorkerKind::Pool) || step(execution::WorkerKind::Priority) || step(execution::WorkerKind::Control); }
     void drain() { while (step()) {} }
     bool quiescent() const
     {
@@ -326,7 +326,7 @@ void RpcConsoleModelTests::parentDestructionRetiresMailboxBeforeFirstCommand()
     QVERIFY(env.quiescent());
     parent.reset();
     QVERIFY(!model);
-    QVERIFY(env.step(execution::Queue::Utility));
+    QVERIFY(env.step(execution::WorkerKind::Control));
     env.drain();
     env.publishAll();
     QCOMPARE(node.effects, 0);
@@ -398,7 +398,7 @@ void RpcConsoleModelTests::sharedSchedulerClosureWaitsForActualNativeRetirement(
     QVERIFY(command_status); QVERIFY(!command_status->result()); QCOMPARE(node.effects, 0);
     model.beginShutdown();
     QVERIFY(!model.submitNodeCommand("getblockcount")); QCOMPARE(drained.size(), 0);
-    QVERIFY(env.step(execution::Queue::Rpc)); QCOMPARE(node.effects, 1);
+    QVERIFY(env.step(execution::WorkerKind::Pool)); QCOMPARE(node.effects, 1);
     env.publishAll(); QVERIFY(command_status->result()); QCOMPARE(drained.size(), 0); // Outcomes do not acknowledge queue retirement.
     env.drain(); QVERIFY(env.quiescent());
     env.publishAll();
@@ -621,7 +621,7 @@ void RpcConsoleModelTests::stopRunsIndependentlyWhileExecuting()
     StopAbortNode mock;
     QSemaphore settings_reached_core;
     execution::Executor executor{execution::Executor::Config{}};
-    auto core = executor.makeQueue(execution::Queue::Core);
+    auto core = executor.makeQueue(execution::WorkerKind::Pool);
     RpcConsoleModel model{mock, executor, guithread::QueuedPost()};
 
     // A long-running command blocks the worker thread.
@@ -954,7 +954,7 @@ void RpcConsoleModelTests::acceptedRpcDeliversOnUtilityAfterExecutorCloses()
     const auto command_status = model.commandStatus();
     QVERIFY(command_status);
     env.executor.stopAndJoin();
-    QVERIFY(env.step(execution::Queue::Rpc));
+    QVERIFY(env.step(execution::WorkerKind::Pool));
     QCOMPARE(node.lastUri(), QStringLiteral("/wallet/original"));
     const auto result = command_status->result();
     QVERIFY(result && result->value);
@@ -1039,7 +1039,7 @@ void RpcConsoleModelTests::unavailableInputKeepsIndependentStop()
     QCOMPARE(node.effects, 0); QVERIFY(!model.executing());
     QVERIFY(model.submitNodeCommand("getblockcount"));
     QVERIFY(model.submitInput("stop", true, "unavailable", false));
-    QVERIFY(env.step(execution::Queue::Priority));
+    QVERIFY(env.step(execution::WorkerKind::Priority));
     QCOMPARE(node.effects, 1); QCOMPARE(node.methods.front(), std::string{"stop"});
     QCOMPARE(node.uris.front(), std::string{}); QVERIFY(model.executing());
     env.drain(); env.publishAll();

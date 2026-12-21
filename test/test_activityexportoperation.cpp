@@ -247,8 +247,8 @@ private Q_SLOTS:
         QVERIFY(operation.start()); f.commands.drain(); f.publish(); QVERIFY(operation.confirmationRequired());
         if (approve_first) { QVERIFY(operation.confirm()); QVERIFY(operation.cancel()); }
         else { QVERIFY(operation.cancel()); QVERIFY(operation.confirm()); }
-        const auto first = f.commands.take(execution::Queue::Utility); QVERIFY(first);
-        const auto concurrent = f.commands.take(execution::Queue::Utility);
+        const auto first = f.commands.take(execution::WorkerKind::Control); QVERIFY(first);
+        const auto concurrent = f.commands.take(execution::WorkerKind::Control);
         first();
         if (concurrent) concurrent();
         f.commands.drain(); f.publish();

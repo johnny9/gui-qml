@@ -23,7 +23,7 @@
 #include <deque>
 #include <stdexcept>
 namespace {
-using execution::Queue;
+using execution::WorkerKind;
 using signerdiscovery::Error;
 QString Executable() { return QCoreApplication::applicationFilePath(); }
 signerdiscovery::Result Healthy(QString config = QStringLiteral("config-a"), QString fingerprint = QStringLiteral("00000001"), QString name = QStringLiteral("Same model"))
@@ -61,7 +61,7 @@ struct Fixture {
     bool settle()
     {
         for (int i{0}; i < 2048; ++i) {
-            if (worker.step(Queue::Utility) || worker.step(Queue::Priority) || worker.step(Queue::Node) || worker.step(Queue::Utility, execution::UtilityWorker::Signer) || publish()) continue;
+            if (worker.step(WorkerKind::Control) || worker.step(WorkerKind::Priority) || worker.step(WorkerKind::Node) || worker.step(WorkerKind::Pool) || publish()) continue;
             return worker.quiescent();
         }
         return false;
@@ -95,7 +95,7 @@ private Q_SLOTS:
     }
     void configurationChangeWhileDiscoveryOwnsOnlyOneSuccessor() {
         Fixture f; f.model->refresh();
-        auto held = f.worker.take(Queue::Utility, execution::UtilityWorker::Signer); QVERIFY(held);
+        auto held = f.worker.take(WorkerKind::Pool); QVERIFY(held);
         f.result = Healthy("config-b", "00000002");
         for (int i{0}; i < 256; ++i) f.model->refresh();
         held(); QVERIFY(f.settle());
@@ -106,14 +106,14 @@ private Q_SLOTS:
     void obsoleteFailureCannotReplaceCurrentIdentity() {
         Fixture f; f.model->refresh();
         f.result.error = Error::Backend; f.result.message = "Locked device";
-        QVERIFY(f.worker.step(Queue::Utility, execution::UtilityWorker::Signer));
+        QVERIFY(f.worker.step(WorkerKind::Pool));
         f.result = Healthy("config-b", "00000002"); f.model->refresh();
         QVERIFY(f.settle()); QCOMPARE(f.reads, 2); QVERIFY(f.model->fresh());
         QCOMPARE(f.model->error().code, SignerDiscoveryError::None); QCOMPARE(f.model->uniqueSignerId(), QStringLiteral("config-b:00000002"));
     }
     void configurationMetadataRemainsResponsiveWhileTheProcessIsHeld() {
         Fixture f; f.model->refresh();
-        auto held = f.worker.take(Queue::Utility, execution::UtilityWorker::Signer); QVERIFY(held);
+        auto held = f.worker.take(WorkerKind::Pool); QVERIFY(held);
         QVERIFY(!f.model->configurationKnown()); f.worker.drain(); while (f.publish()) {}
         QVERIFY(f.model->configurationKnown()); QCOMPARE(f.model->effectivePath(), Executable()); QVERIFY(f.model->editable());
         f.model->editPath(Executable() + " --next"); QVERIFY(f.model->canApply());
@@ -147,7 +147,7 @@ private Q_SLOTS:
         services.stop = [&] { f.deadline = {}; };
         f.model = std::make_unique<SignerDiscoveryModel>(std::move(services));
         f.model->refresh();
-        QVERIFY(f.worker.step(Queue::Utility, execution::UtilityWorker::Signer));
+        QVERIFY(f.worker.step(WorkerKind::Pool));
         QVERIFY(pending_before_deadline);
         QCOMPARE(code_after_deadline, SignerDiscoveryError::Timeout);
         QVERIFY(!pending_after_deadline);
@@ -166,12 +166,12 @@ private Q_SLOTS:
     void admissionRejectionIsTerminalAndRetryable() {
         std::function<void()> configuration;
         bool rejected{false};
-        execution::Executor executor{[&](Queue queue_kind, execution::UtilityWorker worker, auto turn) {
-            if (queue_kind == Queue::Priority && !rejected) {
+        execution::Executor executor{[&](execution::WorkerKind queue_kind, auto turn) {
+            if (queue_kind == WorkerKind::Priority && !rejected) {
                 configuration = std::move(turn);
                 return true;
             }
-            if (!rejected && worker == execution::UtilityWorker::Signer) {
+            if (!rejected && queue_kind == WorkerKind::Pool) {
                 rejected = true;
                 return false;
             }
@@ -212,7 +212,7 @@ private Q_SLOTS:
         QCOMPARE(f.writes, 1); QCOMPARE(f.model->effectivePath(), Executable() + " --new"); QCOMPARE(f.model->editedPath(), QStringLiteral("/later/draft")); QVERIFY(!f.model->saving()); QVERIFY(f.model->fresh());
     }
     void configurationSaveAndDiscoveryAreIndependentLanes() {
-        Fixture f; f.model->refresh(); auto held = f.worker.take(Queue::Utility, execution::UtilityWorker::Signer); QVERIFY(held);
+        Fixture f; f.model->refresh(); auto held = f.worker.take(WorkerKind::Pool); QVERIFY(held);
         f.worker.drain(); while (f.publish()) {}
         f.model->editPath(Executable() + " --configuration"); QVERIFY(f.model->apply()); f.worker.drain(); while (f.publish()) {}
         QCOMPARE(f.writes, 1); QCOMPARE(f.model->effectivePath(), Executable() + " --configuration"); QCOMPARE(f.reads, 0);
@@ -220,7 +220,7 @@ private Q_SLOTS:
     }
     void rejectedSaveCannotPersistOrRemainBusy() {
         Fixture f; f.model->refresh(); QVERIFY(f.settle()); f.model->editPath(Executable() + " --configuration");
-        f.worker.rejectNext(Queue::Priority); QVERIFY(!f.model->apply()); QVERIFY(f.settle());
+        f.worker.rejectNext(WorkerKind::Priority); QVERIFY(!f.model->apply()); QVERIFY(f.settle());
         QCOMPARE(f.writes, 0); QVERIFY(!f.model->saving()); QCOMPARE(f.model->effectivePath(), Executable());
         QCOMPARE(f.model->editError().code, SignerDiscoveryError::Rejected);
     }
@@ -234,7 +234,7 @@ private Q_SLOTS:
         QCOMPARE(f.writes, 0); QCOMPARE(f.model->editError().code, SignerDiscoveryError::InvalidPath);
     }
     void closeRetainsPhysicalCompletionAndRejectsLatePublication() {
-        Fixture f; f.model->refresh(); auto held = f.worker.take(Queue::Utility, execution::UtilityWorker::Signer); QVERIFY(held);
+        Fixture f; f.model->refresh(); auto held = f.worker.take(WorkerKind::Pool); QVERIFY(held);
         f.model->close(); QVERIFY(!f.model->drained()); QSignalSpy finished{f.model.get(), &SignerDiscoveryModel::shutdownFinished};
         held(); QVERIFY(f.settle()); QCOMPARE(f.reads, 0); QVERIFY(f.model->drained()); QCOMPARE(finished.count(), 1);
         QCOMPARE(f.model->rowCount(), 0); QVERIFY(!f.model->fresh());
@@ -372,7 +372,7 @@ private Q_SLOTS:
     }
     void closeWhileConfigurationIsHeldRetainsItsEffectAndDrain() {
         Fixture f; f.model->refresh(); QVERIFY(f.settle()); f.model->editPath(Executable() + " --new"); QVERIFY(f.model->apply());
-        auto held = f.worker.take(Queue::Priority); QVERIFY(held);
+        auto held = f.worker.take(WorkerKind::Priority); QVERIFY(held);
         f.model->close(); while (f.publish()) {} QVERIFY(!f.model->drained()); QCOMPARE(f.writes, 0);
         held(); QVERIFY(f.settle());
         QCOMPARE(f.writes, 1); QVERIFY(f.model->drained()); QVERIFY(!f.model->pending());
@@ -395,7 +395,7 @@ private Q_SLOTS:
         if (change == 0) f.model->refresh();
         else if (change == 1) { f.model->editPath(Executable() + " --changed"); QVERIFY(f.model->apply()); }
         else f.model->close();
-        QVERIFY(native.step(Queue::Core));
+        QVERIFY(native.step(WorkerKind::Pool));
         QVERIFY(result);
         QVERIFY(!result->effect_started); QVERIFY(!result->created); QVERIFY(!result->uncertain); QVERIFY(!wallet);
         QVERIFY(result->error.contains("configuration changed")); QCOMPARE(node.calls.walletLoader.load(), 0); QVERIFY(native.quiescent());
@@ -403,8 +403,8 @@ private Q_SLOTS:
     void sharedExecutorSeparatesSettingsFromDiscoveryAndWaitsForTheProcess()
     {
         execution::Executor executor{execution::Executor::Config{}};
-        auto core = executor.makeQueue(Queue::Priority);
-        auto signer = executor.makeQueue(Queue::Utility, execution::UtilityWorker::Signer);
+        auto core = executor.makeQueue(WorkerKind::Priority);
+        auto signer = executor.makeQueue(WorkerKind::Pool);
         std::atomic<QThread*> core_thread{nullptr}, signer_thread{nullptr}, enumeration_thread{nullptr}, save_thread{nullptr};
         QVERIFY(core.post([&] { core_thread = QThread::currentThread(); }));
         QVERIFY(signer.post([&] { signer_thread = QThread::currentThread(); }));

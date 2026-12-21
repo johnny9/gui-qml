@@ -240,29 +240,29 @@ void NetworkTrafficTowerTests::manualSamplesAndActivationFence()
     const auto cleanup = qScopeGuard([&] { tower.close(); transport.drain(); });
     auto deliver = [&] {
         while (gui.empty()) {
-            if (!transport.step(execution::Queue::Utility)) return false;
+            if (!transport.step(execution::WorkerKind::Control)) return false;
         }
         return true;
     };
     auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
-    auto complete=[&]{return transport.step(execution::Queue::Node)&&deliver()&&publish();};
+    auto complete=[&]{return transport.step(execution::WorkerKind::Node)&&deliver()&&publish();};
     tower.setActive(true);tower.startSampling();QCOMPARE(node.calls.getTotalBytesRecv.load(),0);
     QVERIFY(complete());
     QCOMPARE(node.calls.getTotalBytesRecv.load(),0); // Configuration cannot sample inline.
     QCOMPARE(gui.size(),size_t{1});
-    while (transport.step(execution::Queue::Utility)) {}
+    while (transport.step(execution::WorkerKind::Control)) {}
     QVERIFY(transport.quiescent()); // Only the GUI successor can admit a new read.
     QVERIFY(publish()); // Explicit guarded successor admits the original sample.
     QCOMPARE(node.calls.getTotalBytesRecv.load(),0);
     QCOMPARE(tower.totalBytesReceived(), quint64{0}); QCOMPARE(tower.totalBytesSent(), quint64{0});
     QVERIFY(complete());QCOMPARE(tower.totalBytesReceived(),quint64{100}); QCOMPARE(tower.totalBytesSent(),quint64{200});
     QCOMPARE(node.calls.getTotalBytesRecv.load(),1);
-    received=140;sent=260;timer->advance();QVERIFY(transport.step(execution::Queue::Node));
+    received=140;sent=260;timer->advance();QVERIFY(transport.step(execution::WorkerKind::Node));
     QCOMPARE(tower.totalBytesReceived(),quint64{100}); QCOMPARE(tower.totalBytesSent(),quint64{200}); QVERIFY(deliver());
     tower.setActive(false);QVERIFY(publish());QCOMPARE(tower.totalBytesReceived(),quint64{100});
     QCOMPARE(node.calls.getTotalBytesRecv.load(),2);
     QCOMPARE(gui.size(),size_t{1});
-    while (transport.step(execution::Queue::Utility)) {}
+    while (transport.step(execution::WorkerKind::Control)) {}
     QVERIFY(transport.quiescent());
     QVERIFY(publish()); // Stale activation completion posts, never recursively executes, its successor.
     QCOMPARE(node.calls.getTotalBytesRecv.load(),2);
@@ -288,29 +288,29 @@ void NetworkTrafficTowerTests::manualFailureRejectionAndDrain()
     const auto cleanup = qScopeGuard([&] { tower.close(); transport.drain(); });
     auto deliver = [&] {
         while (gui.empty()) {
-            if (!transport.step(execution::Queue::Utility)) return false;
+            if (!transport.step(execution::WorkerKind::Control)) return false;
         }
         return true;
     };
     auto publish=[&]{if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true;};
-    tower.startSampling();QVERIFY(transport.step(execution::Queue::Node));QVERIFY(deliver());QVERIFY(publish());
+    tower.startSampling();QVERIFY(transport.step(execution::WorkerKind::Node));QVERIFY(deliver());QVERIFY(publish());
     fail=true;timer->advance();tower.updateFilterWindowSize(2);
-    QVERIFY(transport.step(execution::Queue::Node));QVERIFY(deliver());QVERIFY(publish());
+    QVERIFY(transport.step(execution::WorkerKind::Node));QVERIFY(deliver());QVERIFY(publish());
     QVERIFY(!tower.readError().isEmpty());QVERIFY(!tower.samplePending());
     // The coalesced request is an independently controlled presentation turn,
     // never a recursive submission from the failure callback.
-    while (transport.step(execution::Queue::Utility)) {}
+    while (transport.step(execution::WorkerKind::Control)) {}
     QVERIFY(transport.quiescent());
     QCOMPARE(gui.size(),size_t{1});
     fail=false;QVERIFY(publish());QVERIFY(tower.samplePending());
-    QVERIFY(transport.step(execution::Queue::Node));QVERIFY(deliver());QVERIFY(publish());
+    QVERIFY(transport.step(execution::WorkerKind::Node));QVERIFY(deliver());QVERIFY(publish());
     QVERIFY(tower.readError().isEmpty());QVERIFY(!tower.samplePending());
     transport.reject_core = true;timer->advance();QVERIFY(publish());QVERIFY(!tower.readError().isEmpty());
     fail=false;timer->advance();QSignalSpy drained{&tower,&NetworkTrafficTower::drained};
     QSignalSpy history{&tower,&NetworkTrafficTower::receivedRateListChanged};
     tower.close();tower.beginShutdown();QCOMPARE(drained.size(),0);
-    QVERIFY(transport.step(execution::Queue::Node));QCOMPARE(drained.size(),0);
-    QVERIFY(transport.step(execution::Queue::Utility));
+    QVERIFY(transport.step(execution::WorkerKind::Node));QCOMPARE(drained.size(),0);
+    QVERIFY(transport.step(execution::WorkerKind::Control));
     transport.drain(); while(publish()){}
     QCOMPARE(drained.size(),1);QCOMPARE(history.size(),0);QVERIFY(!timer->tick);
     transport.drain();QVERIFY(transport.quiescent());
@@ -326,10 +326,10 @@ void NetworkTrafficTowerTests::sharedQueuesKeepLateTrafficSnapshotsOutOfTheClose
 void NetworkTrafficTowerTests::sharedQueuesKeepLateTrafficSnapshotsOutOfTheClosedView()
 {
     QFETCH(bool, outcome_ready);
-    using execution::Queue;
+    using execution::WorkerKind;
     ManualExecutor transport;
     std::deque<std::function<void()>> gui;
-    const auto step = [&](Queue queue_kind) { return transport.step(queue_kind); };
+    const auto step = [&](WorkerKind queue_kind) { return transport.step(queue_kind); };
     const auto publish = [&] {
         while (!gui.empty()) {
             auto turn = std::move(gui.front());
@@ -345,15 +345,15 @@ void NetworkTrafficTowerTests::sharedQueuesKeepLateTrafficSnapshotsOutOfTheClose
     NetworkTrafficTower tower{node, transport.executor(), 1000, [&](auto turn) { gui.push_back(std::move(turn)); }, timer};
     const auto cleanup = qScopeGuard([&] {
         tower.beginShutdown();
-        while (step(Queue::Node) || step(Queue::Utility)) {}
+        while (step(WorkerKind::Node) || step(WorkerKind::Control)) {}
         publish();
     });
     tower.setActive(true);
-    QVERIFY(step(Queue::Node));
+    QVERIFY(step(WorkerKind::Node));
     publish();
     QCOMPARE(node.calls.getTotalBytesRecv.load(), 0);
     tower.startSampling();
-    QVERIFY(step(Queue::Node));
+    QVERIFY(step(WorkerKind::Node));
     QCOMPARE(node.calls.getTotalBytesRecv.load(), 1);
     QCOMPARE(tower.totalBytesReceived(), quint64{0});
     publish();
@@ -362,7 +362,7 @@ void NetworkTrafficTowerTests::sharedQueuesKeepLateTrafficSnapshotsOutOfTheClose
     received = 150;
     timer->advance();
     if (outcome_ready) {
-        QVERIFY(step(Queue::Node)); // Hold the result at the GUI boundary.
+        QVERIFY(step(WorkerKind::Node)); // Hold the result at the GUI boundary.
     }
     received = 200;
     timer->advance();
@@ -375,16 +375,16 @@ void NetworkTrafficTowerTests::sharedQueuesKeepLateTrafficSnapshotsOutOfTheClose
     publish();
     QCOMPARE(drained.count(), 0);
     if (!outcome_ready) {
-        while (step(Queue::Utility)) {}
+        while (step(WorkerKind::Control)) {}
         publish();
         QCOMPARE(drained.count(), 0);
-        QVERIFY(step(Queue::Node));
+        QVERIFY(step(WorkerKind::Node));
     }
-    QVERIFY(step(Queue::Utility));
-    while (step(Queue::Utility)) {}
+    QVERIFY(step(WorkerKind::Control));
+    while (step(WorkerKind::Control)) {}
     publish();
     QCOMPARE(drained.count(), 1);
-    QVERIFY(!step(Queue::Node));
+    QVERIFY(!step(WorkerKind::Node));
     QCOMPARE(node.calls.getTotalBytesRecv.load(), 2);
     QCOMPARE(history.count(), 0);
     QCOMPARE(tower.totalBytesReceived(), quint64{100});

@@ -279,7 +279,7 @@ private:
     bool m_last_unpruning_confirmed{false};
     void closeQueues(std::function<void()> drained = {});
     template <typename Work, typename Done, typename Failed>
-    bool submitWork(Work work, Done done, Failed failed, execution::Queue queue_kind = execution::Queue::Node);
+    bool submitWork(Work work, Done done, Failed failed, execution::WorkerKind queue_kind = execution::WorkerKind::Node);
 
     guithread::Post m_post;
     std::shared_ptr<execution::WorkerQueue> m_core;

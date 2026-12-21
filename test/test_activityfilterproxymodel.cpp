@@ -116,7 +116,7 @@ public:
     }
     InputWork export_work;
     const std::shared_ptr<execution::WorkerQueue> export_queue =
-        std::make_shared<execution::WorkerQueue>(export_work.worker.executor().makeQueue(execution::Queue::Utility));
+        std::make_shared<execution::WorkerQueue>(export_work.worker.executor().makeQueue(execution::WorkerKind::Control));
     void controlFiles(activityexport::Files files) { m_files = std::move(files); }
     void controlRawTransaction(std::function<QString(const QString&)> read) { m_raw = std::move(read); }
     int activityRowForId(const QString& id) const override {
@@ -594,11 +594,11 @@ void ActivityFilterProxyModelTests::csvOwnershipRefusalPublishesItsOriginalFailu
 
 void ActivityFilterProxyModelTests::chooserCaptureKeepsTheOriginalSnapshotAndUnitAcrossLiveChanges()
 {
-    using execution::Queue;
+    using execution::WorkerKind;
     ManualExecutor gui;
     ManualExecutor worker;
-    const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Core));
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility));
+    const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Pool));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Control));
     auto opening = std::make_shared<walletopening::Session>(
         std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
         std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -640,7 +640,7 @@ void ActivityFilterProxyModelTests::chooserCaptureKeepsTheOriginalSnapshotAndUni
     proxy.setSourceModel(&source);
     const auto advance = [&] {
         QCoreApplication::processEvents();
-        QVERIFY(!worker.step(Queue::Core));
+        QVERIFY(!worker.step(WorkerKind::Pool));
         worker.drain();
         gui.publishAll();
     };
@@ -740,13 +740,13 @@ void ActivityFilterProxyModelTests::heldPatchRetirementKeepsOwnerCleanupReserved
 
     // Applying the final patch schedules disposal of its transient roots.
     // Hold that task while the GUI drops its last committed snapshot lease.
-    auto cleanup_queue = env.take(execution::Queue::Utility);
+    auto cleanup_queue = env.take(execution::WorkerKind::Control);
     QVERIFY(cleanup_queue);
     proxy.reset();
     QVERIFY(env.turnsIdle());
     cleanup_queue();
     cleanup_queue = {};
-    QVERIFY(env.hasWork(execution::Queue::Utility));
+    QVERIFY(env.hasWork(execution::WorkerKind::Control));
     env.drain();
     env.publishAll();
     QVERIFY(env.turnsIdle());

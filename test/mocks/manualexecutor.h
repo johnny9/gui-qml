@@ -19,40 +19,27 @@
 
 // Deterministic manual scheduler for unit tests. Supports stepping and
 // draining by typed strand handle (WorkerQueue / StrandId) or by physical
-// lane (Queue / UtilityWorker), rejecting the next dispatch, and holding GUI
+// worker group (WorkerKind), rejecting the next dispatch, and holding GUI
 // publications independently of worker turns.
 class ManualExecutor
 {
     struct Entry {
         execution::StrandId strand;
-        execution::Queue queue;
-        execution::UtilityWorker worker;
+        execution::WorkerKind kind;
         std::function<void()> turn;
     };
-
-    static bool matchesLane(const Entry& entry, execution::Queue queue_kind,
-                            std::optional<execution::UtilityWorker> worker)
-    {
-        if (entry.queue != queue_kind) return false;
-        if (queue_kind != execution::Queue::Utility) return true;
-        if (worker) return entry.worker == *worker;
-        // Unqualified Queue::Utility steps Control/IO/Cleanup turns while
-        // keeping UtilityWorker::Signer isolated unless explicitly requested.
-        return entry.worker != execution::UtilityWorker::Signer;
-    }
 
     mutable std::mutex m_mutex;
     std::deque<Entry> m_entries;
     std::deque<std::function<void()>> m_gui;
     size_t m_node_submissions{0};
-    size_t m_core_submissions{0};
+    size_t m_pool_submissions{0};
     size_t m_priority_submissions{0};
-    size_t m_rpc_submissions{0};
-    size_t m_utility_submissions{0};
+    size_t m_control_submissions{0};
     bool m_reject_any{false};
-    std::optional<execution::Queue> m_reject_queue;
+    std::optional<execution::WorkerKind> m_reject_kind;
     std::optional<execution::StrandId> m_reject_strand;
-    const std::function<void(execution::Queue)> m_before_dispatch;
+    const std::function<void(execution::WorkerKind)> m_before_dispatch;
 
 public:
     using Turn = std::function<void()>;
@@ -62,34 +49,33 @@ public:
 
 private:
     execution::Executor m_executor{execution::Executor::StrandDispatch{
-        [this](execution::StrandId strand, execution::Queue queue_kind, execution::UtilityWorker worker, Turn turn) {
-            if (m_before_dispatch) m_before_dispatch(queue_kind);
+        [this](execution::StrandId strand, execution::WorkerKind kind, Turn turn) {
+            if (m_before_dispatch) m_before_dispatch(kind);
             std::lock_guard lock{m_mutex};
-            switch (queue_kind) {
-            case execution::Queue::Node: ++m_node_submissions; break;
-            case execution::Queue::Core: ++m_core_submissions; break;
-            case execution::Queue::Priority: ++m_priority_submissions; break;
-            case execution::Queue::Rpc: ++m_rpc_submissions; break;
-            case execution::Queue::Utility: ++m_utility_submissions; break;
+            switch (kind) {
+            case execution::WorkerKind::Node: ++m_node_submissions; break;
+            case execution::WorkerKind::Pool: ++m_pool_submissions; break;
+            case execution::WorkerKind::Priority: ++m_priority_submissions; break;
+            case execution::WorkerKind::Control: ++m_control_submissions; break;
             }
             if (std::exchange(m_reject_any, false)) return false;
             if (m_reject_strand && *m_reject_strand == strand) {
                 m_reject_strand.reset();
                 return false;
             }
-            if (m_reject_queue && *m_reject_queue == queue_kind) {
-                m_reject_queue.reset();
+            if (m_reject_kind && *m_reject_kind == kind) {
+                m_reject_kind.reset();
                 return false;
             }
-            if ((queue_kind == execution::Queue::Core || queue_kind == execution::Queue::Node) &&
+            if ((kind == execution::WorkerKind::Pool || kind == execution::WorkerKind::Node) &&
                 reject_core.exchange(false)) {
                 return false;
             }
-            if (queue_kind != execution::Queue::Core && queue_kind != execution::Queue::Node &&
+            if ((kind == execution::WorkerKind::Control || kind == execution::WorkerKind::Priority) &&
                 reject_utility.exchange(false)) {
                 return false;
             }
-            m_entries.push_back(Entry{strand, queue_kind, worker, std::move(turn)});
+            m_entries.push_back(Entry{strand, kind, std::move(turn)});
             return true;
         }}};
 
@@ -100,11 +86,11 @@ private:
 
 public:
     // Convenience strands for unit tests that need a single primary + outcome pair.
-    execution::WorkerQueue node = m_executor.makeQueue(execution::Queue::Node);
-    execution::WorkerQueue core = m_executor.makeQueue(execution::Queue::Core);
-    execution::WorkerQueue outcomes = m_executor.makeQueue(execution::Queue::Utility);
+    execution::WorkerQueue node = m_executor.makeQueue(execution::WorkerKind::Node);
+    execution::WorkerQueue core = m_executor.makeQueue(execution::WorkerKind::Pool);
+    execution::WorkerQueue outcomes = m_executor.makeQueue(execution::WorkerKind::Control);
 
-    explicit ManualExecutor(std::function<void(execution::Queue)> before_dispatch = {})
+    explicit ManualExecutor(std::function<void(execution::WorkerKind)> before_dispatch = {})
         : m_before_dispatch(std::move(before_dispatch))
     {
     }
@@ -120,10 +106,10 @@ public:
         m_reject_any = true;
     }
 
-    void rejectNext(execution::Queue queue_kind)
+    void rejectNext(execution::WorkerKind kind)
     {
         std::lock_guard lock{m_mutex};
-        m_reject_queue = queue_kind;
+        m_reject_kind = kind;
     }
 
     void rejectNext(execution::StrandId strand)
@@ -142,13 +128,11 @@ public:
     }
     bool hasWork(const execution::WorkerQueue& queue) const { return hasWork(queue.id()); }
 
-    bool hasWork(execution::Queue queue_kind,
-                 std::optional<execution::UtilityWorker> worker = std::nullopt) const
+    bool hasWork(execution::WorkerKind kind) const
     {
         std::lock_guard lock{m_mutex};
-        return std::any_of(m_entries.begin(), m_entries.end(), [&](const Entry& entry) {
-            return matchesLane(entry, queue_kind, worker);
-        });
+        return std::any_of(m_entries.begin(), m_entries.end(),
+                           [&](const Entry& entry) { return entry.kind == kind; });
     }
 
     Turn take(execution::StrandId strand)
@@ -163,13 +147,11 @@ public:
     }
     Turn take(const execution::WorkerQueue& queue) { return take(queue.id()); }
 
-    Turn take(execution::Queue queue_kind,
-              std::optional<execution::UtilityWorker> worker = std::nullopt)
+    Turn take(execution::WorkerKind kind)
     {
         std::lock_guard lock{m_mutex};
-        const auto found = std::find_if(m_entries.begin(), m_entries.end(), [&](const Entry& entry) {
-            return matchesLane(entry, queue_kind, worker);
-        });
+        const auto found = std::find_if(m_entries.begin(), m_entries.end(),
+                                        [&](const Entry& entry) { return entry.kind == kind; });
         if (found == m_entries.end()) return {};
         auto turn = std::move(found->turn);
         m_entries.erase(found);
@@ -185,14 +167,29 @@ public:
     }
     bool step(const execution::WorkerQueue& queue) { return step(queue.id()); }
 
-    bool step(execution::Queue queue_kind,
-              std::optional<execution::UtilityWorker> worker = std::nullopt)
+    bool step(execution::WorkerKind kind)
     {
-        auto turn = take(queue_kind, worker);
+        auto turn = take(kind);
         if (!turn) return false;
         turn();
         return true;
     }
+
+    bool stepExcept(execution::StrandId held)
+    {
+        Turn turn;
+        {
+            std::lock_guard lock{m_mutex};
+            const auto found = std::find_if(m_entries.begin(), m_entries.end(),
+                                            [&](const Entry& entry) { return entry.strand != held; });
+            if (found == m_entries.end()) return false;
+            turn = std::move(found->turn);
+            m_entries.erase(found);
+        }
+        turn();
+        return true;
+    }
+    bool stepExcept(const execution::WorkerQueue& held) { return stepExcept(held.id()); }
 
     void drain(execution::StrandId strand)
     {
@@ -202,10 +199,8 @@ public:
 
     void drain()
     {
-        while (step(execution::Queue::Node) || step(execution::Queue::Core) ||
-               step(execution::Queue::Priority) || step(execution::Queue::Rpc) ||
-               step(execution::Queue::Utility) ||
-               step(execution::Queue::Utility, execution::UtilityWorker::Signer)) {}
+        while (step(execution::WorkerKind::Node) || step(execution::WorkerKind::Pool) ||
+               step(execution::WorkerKind::Priority) || step(execution::WorkerKind::Control)) {}
     }
 
     size_t queuedCount() const
@@ -222,15 +217,14 @@ public:
 
     bool quiescent() const { return turnsIdle(); }
 
-    size_t submissions(execution::Queue queue_kind) const
+    size_t submissions(execution::WorkerKind kind) const
     {
         std::lock_guard lock{m_mutex};
-        switch (queue_kind) {
-        case execution::Queue::Node: return m_node_submissions;
-        case execution::Queue::Core: return m_core_submissions;
-        case execution::Queue::Priority: return m_priority_submissions;
-        case execution::Queue::Rpc: return m_rpc_submissions;
-        case execution::Queue::Utility: return m_utility_submissions;
+        switch (kind) {
+        case execution::WorkerKind::Node: return m_node_submissions;
+        case execution::WorkerKind::Pool: return m_pool_submissions;
+        case execution::WorkerKind::Priority: return m_priority_submissions;
+        case execution::WorkerKind::Control: return m_control_submissions;
         }
         return 0;
     }
@@ -238,7 +232,7 @@ public:
     size_t coreSubmissions() const
     {
         std::lock_guard lock{m_mutex};
-        return m_core_submissions + m_node_submissions;
+        return m_pool_submissions + m_node_submissions;
     }
 
     bool publicationsIdle() const

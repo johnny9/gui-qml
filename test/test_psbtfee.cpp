@@ -123,8 +123,8 @@ private Q_SLOTS:
         const auto seed = std::make_shared<const psbtfee::Analysis>(psbtfee::Analyze(*document));
         std::function<void()> publish;
         ManualExecutor worker;
-        const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Core));
-        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
+        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
         const auto cleanup = std::make_shared<execution::OffGuiDeleter>(utility);
         bool published{false}, failed{false};
         psbtfee::Services services{psbtfee::NodeLookup(&node),
@@ -145,7 +145,7 @@ private Q_SLOTS:
         QVERIFY(psbtfee::Request(services, document, seed, request));
         QVERIFY(!request->result());
         if (close_outcomes) utility->close();
-        QVERIFY(worker.step(execution::Queue::Core));
+        QVERIFY(worker.step(execution::WorkerKind::Pool));
         QVERIFY(request->result());
         QVERIFY(!published);
         QVERIFY(publish);
@@ -170,11 +170,11 @@ private Q_SLOTS:
     void walletFeeProofDrainsWithGuiPublicationHeld()
     {
         QFETCH(bool, close_before_read);
-        using execution::Queue;
+        using execution::WorkerKind;
         std::function<void()> publish;
         ManualExecutor worker;
-        const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Pool));
+        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Control));
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -216,8 +216,8 @@ private Q_SLOTS:
         if (close_before_read) opening->close();
         QVERIFY(looked_up.empty());
         QVERIFY(!request->result());
-        QVERIFY(!worker.step(Queue::Utility));
-        QVERIFY(worker.step(Queue::Core));
+        QVERIFY(!worker.step(WorkerKind::Control));
+        QVERIFY(worker.step(WorkerKind::Pool));
         QCOMPARE(looked_up, close_before_read ? std::vector<COutPoint>{} : std::vector<COutPoint>{outpoint});
         QVERIFY(request->result());
         QCOMPARE(notices, 1);
@@ -577,8 +577,8 @@ private Q_SLOTS:
         psbtfee::Services services;
         services.lookup = [](const COutPoint&) { return std::optional<CTxOut>{}; };
         services.post = [](auto callback) { callback(); };
-        services.core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Core));
-        services.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+        services.core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Pool));
+        services.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
         const auto cleanup = std::make_shared<execution::OffGuiDeleter>(services.utility);
         services.off_gui_delete = [cleanup](auto release) { return cleanup->hold(std::move(release)); };
         if (missing == "lookup") services.lookup = {};

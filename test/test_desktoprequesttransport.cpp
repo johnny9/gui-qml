@@ -29,7 +29,7 @@ using namespace desktoprequest::transport;
 using namespace std::chrono_literals;
 std::shared_ptr<desktoprequest::Service> NewService(execution::Executor& executor, desktoprequest::Service::Notify notify = {})
 {
-    return desktoprequest::Service::Create({}, std::move(notify), std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)));
+    return desktoprequest::Service::Create({}, std::move(notify), std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)));
 }
 Input Request(int id, Origin origin = Origin::Arguments)
 {
@@ -265,7 +265,7 @@ private Q_SLOTS:
         QTemporaryDir directory; QVERIFY(directory.isValid());
         auto listening = Start(primary, directory.path()); QVERIFY(Ready(listening)); QVERIFY(listening.get().status == StartStatus::Primary);
         auto forwarded = Start(secondary, directory.path(), {Request(1)});
-        QVERIFY(QTest::qWaitFor([&] { return original.hasWork(execution::Queue::Utility); }, 8000));
+        QVERIFY(QTest::qWaitFor([&] { return original.hasWork(execution::WorkerKind::Control); }, 8000));
         auto entered = std::make_shared<std::atomic_bool>(false);
         QVERIFY(primary->post([gate, entered] { *entered = true; gate.wait(); }));
         QVERIFY(QTest::qWaitFor([&] { return entered->load(); }, 8000));
@@ -291,7 +291,7 @@ private Q_SLOTS:
         QTemporaryDir directory; QVERIFY(directory.isValid());
         auto listening = Start(primary, directory.path()); QVERIFY(Ready(listening)); QVERIFY(listening.get().status == StartStatus::Primary);
         auto forwarded = Start(secondary, directory.path(), {Request(1)});
-        QVERIFY(QTest::qWaitFor([&] { return original.hasWork(execution::Queue::Utility); }, 8000));
+        QVERIFY(QTest::qWaitFor([&] { return original.hasWork(execution::WorkerKind::Control); }, 8000));
         auto disposed = Stop(primary); QVERIFY(Ready(disposed)); QVERIFY(primary->disposed());
         QVERIFY(Ready(forwarded)); QVERIFY(forwarded.get().status == StartStatus::Unknown);
         // The delayed foreign callback is delivered after Native QObject/socket
@@ -314,7 +314,7 @@ private Q_SLOTS:
         QTemporaryDir directory; QVERIFY(directory.isValid());
         auto listening = Start(primary, directory.path()); QVERIFY(Ready(listening)); QVERIFY(listening.get().status == StartStatus::Primary);
         auto forwarded = Start(secondary, directory.path(), {Request(1)});
-        QVERIFY(QTest::qWaitFor([&] { return original.hasWork(execution::Queue::Utility); }, 8000));
+        QVERIFY(QTest::qWaitFor([&] { return original.hasWork(execution::WorkerKind::Control); }, 8000));
         QCOMPARE(owner_turns, size_t{0});
         *clock = 0;
         QVERIFY(Ready(forwarded)); QVERIFY(forwarded.get().status == StartStatus::Unknown);
@@ -405,7 +405,7 @@ private Q_SLOTS:
         const auto cleanup = qScopeGuard([&] { primary->stop(); secondary->stop(); original.drain(); primary_owner.reset(); secondary_owner.reset(); original.drain(); Shutdown(primary); Shutdown(secondary); original.drain(); });
         QTemporaryDir directory; QVERIFY(directory.isValid()); auto listening = Start(primary, directory.path()); QVERIFY(Ready(listening)); QVERIFY(listening.get().status == StartStatus::Primary);
         auto probed = Probe(secondary, directory.path(), {Request(1)});
-        QVERIFY(QTest::qWaitFor([&] { return original.hasWork(execution::Queue::Utility); }, 8000));
+        QVERIFY(QTest::qWaitFor([&] { return original.hasWork(execution::WorkerKind::Control); }, 8000));
         auto disposed = Stop(primary); QVERIFY(Ready(disposed));
         QVERIFY(Ready(probed)); const auto result = probed.get(); QVERIFY(result.status == ProbeStatus::Unknown); QVERIFY(result.transfer.status == StartStatus::Unknown);
         QCOMPARE(result.transfer.producer_keys, std::vector<QString>{QStringLiteral("1")}); QVERIFY(result.transfer.receipts.empty());

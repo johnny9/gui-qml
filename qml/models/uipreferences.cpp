@@ -91,7 +91,7 @@ UiPreferencesNamespace UiPreferencesNamespace::Capture(){
 }
 struct UiPreferencesStore::Native {UiPreferencesNamespace id;UiPreferencesValues values;quint64 revision{0};};
 struct UiPreferencesStore::Result {UiPreferencesValues values;preferences::WatchPaths watch;QString error;quint64 revision{0};bool loaded{false};};
-UiPreferencesStore::UiPreferencesStore(execution::Executor* executor, execution::Queue queue_kind,
+UiPreferencesStore::UiPreferencesStore(execution::Executor* executor, execution::WorkerKind queue_kind,
                                        guithread::Post post, UiPreferencesNamespace id, QObject* parent,
                                        std::shared_ptr<execution::WorkerQueue> shared_effects)
     : QObject(parent),
@@ -99,10 +99,7 @@ UiPreferencesStore::UiPreferencesStore(execution::Executor* executor, execution:
       m_effects(shared_effects
                     ? std::move(shared_effects)
                     : (executor
-                           ? std::make_shared<execution::WorkerQueue>(executor->makeQueue(
-                                 queue_kind,
-                                 queue_kind == execution::Queue::Utility ? execution::UtilityWorker::IO
-                                                                         : execution::UtilityWorker::Control))
+                           ? std::make_shared<execution::WorkerQueue>(executor->makeQueue(queue_kind))
                            : throw std::invalid_argument("UI preferences require the shared application executor"))),
       m_post(guithread::ReliablePost(std::move(post))),
       m_native(std::make_shared<Native>(Native{std::move(id), {}, 0}))

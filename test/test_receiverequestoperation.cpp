@@ -79,7 +79,7 @@ struct Wallet : StubWallet {
 };
 struct Fixture {
     QJsonArray trace;
-    ManualExecutor env{[this](execution::Queue queue_kind) { trace.append(int(queue_kind)); }};
+    ManualExecutor env{[this](execution::WorkerKind queue_kind) { trace.append(int(queue_kind)); }};
     std::shared_ptr<Wallet> wallet{std::make_shared<Wallet>()};
     std::unique_ptr<WalletModel> model{new WalletModel{
         WalletWithQueues(wallet, env.executor(), {}, "request-consumer"), nullptr,
@@ -206,7 +206,7 @@ private Q_SLOTS:
         draft->publicLabel()->edit("another"); f.settle();
         draft->save();
         QVERIFY(draft->busy()); QCOMPARE(f.wallet->writes, 0); QVERIFY(draft->requestId().isEmpty());
-        while (f.env.step(execution::Queue::Utility)) {}
+        while (f.env.step(execution::WorkerKind::Control)) {}
         QCOMPARE(f.wallet->writes, 0);
         f.env.drain();
         QCOMPARE(f.wallet->writes, 1);
@@ -293,7 +293,7 @@ private Q_SLOTS:
         auto* receive = f.model->receive();
         QVERIFY(receive->useAddress(address));
         QCOMPARE(f.wallet->address_reads, 0); QCOMPARE(f.wallet->generated, 0);
-        while (f.env.step(execution::Queue::Utility)) {}
+        while (f.env.step(execution::WorkerKind::Control)) {}
         QCOMPARE(f.wallet->address_reads, 0);
         f.settle();
         QVERIFY(f.wallet->address_reads > 0); QCOMPARE(f.wallet->generated, 0);

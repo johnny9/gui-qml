@@ -20,10 +20,10 @@ struct ReceiveEditorCallbacks {
     using Values = requestedit::Editor::Values;
     using Error = walletrequests::Error;
     ManualExecutor execution;
-    execution::WorkerQueue file_io{execution.executor().makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO)};
+    execution::WorkerQueue file_io{execution.executor().makeQueue(execution::WorkerKind::Pool)};
     ManualExecutor editor_work;
     const std::shared_ptr<execution::OffGuiDeleter> editor_values{std::make_shared<execution::OffGuiDeleter>(
-        std::make_shared<execution::WorkerQueue>(editor_work.executor().makeQueue(execution::Queue::Utility)))};
+        std::make_shared<execution::WorkerQueue>(editor_work.executor().makeQueue(execution::WorkerKind::Control)))};
     bool accepting_edits{true};
     std::deque<std::function<void()>> gui;
     const walletopening::Opening opening{std::make_shared<const walletopening::Identity>()};
@@ -243,8 +243,8 @@ struct ReceiveEditorCallbacks {
     void drain() { for (size_t turns{0}; turns < 1000; ++turns) { drainWorkers(); if (gui.empty()) return; publish(); } }
     void domain()
     {
-        while (execution.step(execution::Queue::Utility, execution::UtilityWorker::Control) ||
-               editor_work.step(execution::Queue::Utility, execution::UtilityWorker::Control)) {}
+        while (execution.step(execution::WorkerKind::Control) ||
+               editor_work.step(execution::WorkerKind::Control)) {}
         publish();
     }
     bool quiescent() { return execution.quiescent() && editor_work.quiescent(); }

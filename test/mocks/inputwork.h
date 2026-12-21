@@ -12,7 +12,7 @@ struct InputWork {
     ManualExecutor worker;
     const std::shared_ptr<execution::OffGuiDeleter> cleanup =
         std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility)));
+            std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control)));
 
     execution::OffGuiDelete hold() const
     {

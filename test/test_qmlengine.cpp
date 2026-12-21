@@ -145,7 +145,7 @@ void QmlEngineTests::mainEngine_blocksNetwork()
 {
     execution::Executor executor{execution::Executor::Config{}};
     const auto engine = CreateMainEngine(m_network_style.get(),
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)));
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)));
     VerifyNetworkBlocked(*engine);
 }
 
@@ -153,7 +153,7 @@ void QmlEngineTests::mainEngine_loadsLocalImages()
 {
     execution::Executor executor{execution::Executor::Config{}};
     const auto engine = CreateMainEngine(m_network_style.get(),
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)));
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)));
     VerifyImageLoads(*engine, BUNDLED_IMAGE);
     VerifyImageLoads(*engine, PROVIDER_IMAGE);
     VerifyImageLoads(*engine, QR_IMAGE);

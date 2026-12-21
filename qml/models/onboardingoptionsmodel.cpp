@@ -43,8 +43,8 @@ OnboardingOptionsModel::OnboardingOptionsModel(std::vector<std::string> argv, bo
                                                execution::Executor& executor, QObject* parent,
                                                guithread::Post post)
     : QObject(parent), m_post(guithread::ReliablePost(std::move(post))),
-      m_core(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node))),
-      m_utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility))),
+      m_core(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node))),
+      m_utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))),
       m_can_listen_ipc(ipc)
 {
     m_settings_namespace=UiPreferencesNamespace::Capture();
@@ -122,7 +122,7 @@ void OnboardingOptionsModel::closeQueues(std::function<void()> drained)
 }
 
 template <typename Work, typename Done, typename Failed>
-bool OnboardingOptionsModel::submitWork(Work work, Done done, Failed failed, execution::Queue queue_kind)
+bool OnboardingOptionsModel::submitWork(Work work, Done done, Failed failed, execution::WorkerKind queue_kind)
 {
     if (m_queues_closing) {
         failed(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
@@ -150,7 +150,7 @@ bool OnboardingOptionsModel::submitWork(Work work, Done done, Failed failed, exe
             } catch (...) {}
         });
     bool submitted{false};
-    if (queue_kind == execution::Queue::Utility) {
+    if (queue_kind == execution::WorkerKind::Control) {
         submitted = m_utility->post([task = std::move(task)] {
             try {
                 task->execute();
@@ -795,7 +795,7 @@ void OnboardingOptionsModel::startStorageSync()
         if(revision!=observer->m_storage_sync_version){observer->queueStorageSync();return;}
         observer->m_storage_sync_pending=false;observer->m_storage_error_text=tr("Storage requirements could not be calculated.");
         observer->m_storage_info.status=QStringLiteral("error");Q_EMIT observer->storageStatusChanged();if(observer&&!observer->m_stopping)observer->notifyCanFinish();
-    },execution::Queue::Utility);
+    },execution::WorkerKind::Control);
 }
 
 QmlOnboardingStorage::State OnboardingOptionsModel::storageState() const

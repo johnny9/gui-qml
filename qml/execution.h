@@ -16,14 +16,12 @@
 
 namespace execution {
 enum class Rejection { None, Closed, Transport, Capacity, Invalid };
-// Physical Executor routing queues:
-// - Node: dedicated node thread (node, chain, startup, peer/banlist, settings).
-// - Core: elastic blocking pool (per-wallet and pre-session wallet strands).
-// - Priority: dedicated priority thread (urgent interrupts, shutdown, settings).
-// - Rpc: elastic blocking pool (console RPC strand).
-// - Utility: Control on dedicated control thread (outcomes, whenDrained, domain);
-//   IO, Signer, and per-wallet Cleanup on the elastic blocking pool.
-enum class Queue { Node, Core, Priority, Rpc, Utility };
+// Physical Executor worker groups:
+// - Priority: dedicated priority thread (urgent interrupts, shutdown poll, console stop).
+// - Node: dedicated node thread (node, chain, peer/banlist, traffic, startup/onboarding).
+// - Control: dedicated control thread (whenDrained notifications and short non-blocking coordination).
+// - Pool: elastic BlockingPool (per-wallet core strands, settings, preferences, IO, signer, RPC, cleanup, view).
+enum class WorkerKind { Priority, Node, Control, Pool };
 enum class WorkClass { Action, Read };
 struct SubmitResult {
     Rejection rejection{Rejection::None};

@@ -45,7 +45,7 @@ class Node;
 
 /** Post-startup application and Bitcoin Core settings model.
  * Core setting writes validate and commit atomically through effectivesettings
- * on the configured settings queue (Queue::Priority in production); display
+ * on the configured settings queue (WorkerKind::Priority in production); display
  * and language preferences persist off the GUI thread.
  */
 class SettingsModel : public QObject
@@ -114,7 +114,7 @@ public:
     Q_ENUM(SettingsOperationState)
 
     explicit SettingsModel(interfaces::Node& node, execution::Executor& executor, ArgsManager& args = gArgs,
-                           guithread::Post post = {}, execution::Queue queue_kind = execution::Queue::Node,
+                           guithread::Post post = {}, execution::WorkerKind queue_kind = execution::WorkerKind::Node,
                            std::shared_ptr<execution::WorkerQueue> settings_queue = {});
     ~SettingsModel() override;
 
@@ -303,7 +303,7 @@ private:
     interfaces::Node& m_node;
     ArgsManager& m_args;
     guithread::Post m_post;
-    const execution::Queue m_queue;
+    const execution::WorkerKind m_queue;
     const bool m_owns_core_queue{true};
     std::shared_ptr<execution::WorkerQueue> m_core;
     bool m_queues_closing{false};

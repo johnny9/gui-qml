@@ -17,7 +17,7 @@
 
 namespace {
 using Model = TextEditorModel;
-using execution::Queue;
+using execution::WorkerKind;
 struct ReleaseNotice {
     explicit ReleaseNotice(std::function<void()> release) : release(std::move(release)) {}
     ~ReleaseNotice() { release(); }
@@ -26,7 +26,7 @@ struct ReleaseNotice {
 struct Fixture {
     ManualExecutor execution;
     const std::shared_ptr<execution::OffGuiDeleter> values{std::make_shared<execution::OffGuiDeleter>(
-        std::make_shared<execution::WorkerQueue>(execution.executor().makeQueue(Queue::Utility)))};
+        std::make_shared<execution::WorkerQueue>(execution.executor().makeQueue(WorkerKind::Control)))};
     bool accepting{true};
     std::deque<std::function<void()>> gui;
     QString persisted{"original"};
@@ -96,7 +96,7 @@ struct Fixture {
         while (!gui.empty()) { auto turn = std::move(gui.front()); gui.pop_front(); turn(); }
     }
     void drain() { execution.drain(); publish(); }
-    void utility() { while (execution.step(Queue::Utility)) {} publish(); }
+    void utility() { while (execution.step(WorkerKind::Control)) {} publish(); }
     ~Fixture()
     {
         editor.reset(); drain();
@@ -116,7 +116,7 @@ private Q_SLOTS:
         QCOMPARE(f.writes, 0); QVERIFY(f.editor->busy());
         f.utility(); QCOMPARE(f.writes, 0); QCOMPARE(f.editor->phase(), Model::Saving);
         f.editor->text()->edit("successor"); f.utility();
-        QVERIFY(f.execution.step(Queue::Core)); f.drain();
+        QVERIFY(f.execution.step(WorkerKind::Pool)); f.drain();
         QCOMPARE(f.writes, 1); QCOMPARE(f.persisted, QString{"accepted"}); QCOMPARE(f.editor->text()->text(), QString{"successor"});
         QVERIFY(f.editor->dirty()); QVERIFY(f.editor->canSave());
         QCOMPARE(f.editor->saveResult().value, QString{"accepted"}); QVERIFY(f.editor->saveResult().persisted);
@@ -328,7 +328,7 @@ private Q_SLOTS:
         Fixture f; f.drain();
         for (int i{0}; i < 64; ++i) {
             f.editor->text()->edit(QString::number(i));
-            while (f.execution.step(Queue::Utility)) {}
+            while (f.execution.step(WorkerKind::Control)) {}
             QVERIFY(f.gui.size() <= 1);
         }
         f.publish(); QCOMPARE(f.editor->text()->text(), QString{"63"}); QVERIFY(f.editor->dirty());
@@ -396,7 +396,7 @@ private Q_SLOTS:
         QObject::connect(f.editor.get(), &Model::commandRejected, qApp, [&] {
             ++rejected; f.editor.reset();
             for (;;) {
-                worker_turn = true; const bool stepped = (f.execution.step(Queue::Core) || f.execution.step(Queue::Utility)); worker_turn = false;
+                worker_turn = true; const bool stepped = (f.execution.step(WorkerKind::Pool) || f.execution.step(WorkerKind::Control)); worker_turn = false;
                 if (!stepped) break;
             }
             // Hold every queued GUI publication inside this original signal.
@@ -409,10 +409,10 @@ private Q_SLOTS:
     void realWorkersSeparateValidationPersistenceAndProjection()
     {
         execution::Executor executor{execution::Executor::Config{}};
-        auto core = executor.makeQueue(Queue::Node);
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
+        auto core = executor.makeQueue(WorkerKind::Node);
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
         const auto values = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility)));
+            std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control)));
         const auto gui = QThread::currentThread();
         std::atomic<QThread*> read_thread{nullptr}, write_thread{nullptr}, validation_thread{nullptr};
         std::atomic<int> writes{0};

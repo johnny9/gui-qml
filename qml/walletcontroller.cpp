@@ -260,7 +260,7 @@ execution::SubmitResult WalletController::postNative(std::shared_ptr<execution::
 {
     if (m_shutting_down) return {execution::Rejection::Closed};
     if (!task) return {execution::Rejection::Invalid};
-    return commandServices().post(execution::Queue::Core, std::move(task));
+    return commandServices().post(execution::WorkerKind::Pool, std::move(task));
 }
 
 walletcreation::Services WalletController::commandServices(bool allocate_core) const
@@ -433,7 +433,7 @@ void WalletController::publishWalletCommand(quint64 id)
                     [resolution_owner, wake](std::exception_ptr) {
                         resolution_owner->complete(std::nullopt);
                         wake();
-                    }, execution::Queue::Utility);
+                    }, execution::WorkerKind::Control);
             } catch (...) { /* Pre-submitted failure has no outcome to await. */ }
             if (!observer || m_shutting_down || id != m_command_id || m_open_resolution != resolution_owner) return;
             m_open_resolution_rejected = !submitted;
@@ -615,11 +615,11 @@ WalletController::Services ValidateControllerServices(WalletController::Services
         throw std::invalid_argument("Incomplete wallet list queues");
     std::function<std::shared_ptr<execution::WorkerQueue>()> raw_factory = services.wallet_list_queues.make_core;
     if (!services.wallet_list_queues.core) {
-        services.wallet_list_queues.core = std::make_shared<execution::WorkerQueue>(services.executor->makeQueue(execution::Queue::Core));
-        services.wallet_list_queues.outcomes = std::make_shared<execution::WorkerQueue>(services.executor->makeQueue(execution::Queue::Utility));
+        services.wallet_list_queues.core = std::make_shared<execution::WorkerQueue>(services.executor->makeQueue(execution::WorkerKind::Pool));
+        services.wallet_list_queues.outcomes = std::make_shared<execution::WorkerQueue>(services.executor->makeQueue(execution::WorkerKind::Control));
         if (!raw_factory) {
             raw_factory = [executor = services.executor] {
-                return std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::Queue::Core));
+                return std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::WorkerKind::Pool));
             };
         }
     }
@@ -692,10 +692,10 @@ WalletController::WalletController(interfaces::Node& node, walletopening::Sessio
     WalletNamesController::Services names;
     auto& executor = *m_services.executor;
     auto off_gui_delete = std::make_shared<execution::WorkerQueue>(
-        executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
+        executor.makeQueue(execution::WorkerKind::Pool));
     names.utility = std::make_shared<execution::WorkerQueue>(
-        executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
-    names.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+        executor.makeQueue(execution::WorkerKind::Pool));
+    names.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
     auto shutdown = [outcomes = names.outcomes, stop = m_services.shutdown](auto done) {
         outcomes->whenDrained([stop, done = std::move(done)]() mutable { stop(std::move(done)); });
     };

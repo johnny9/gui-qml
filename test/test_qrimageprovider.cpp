@@ -32,13 +32,13 @@ void Publish() { QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall); 
 
 std::shared_ptr<execution::WorkerQueue> QrQueue(execution::Executor& executor)
 {
-    return std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+    return std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
 }
 
 struct ManualQrWork {
     bool reject{false};
     std::deque<std::function<void()>> turns;
-    execution::Executor executor{[this](execution::Queue, execution::UtilityWorker, std::function<void()> task) {
+    execution::Executor executor{[this](execution::WorkerKind, std::function<void()> task) {
         if (reject) return false;
         turns.push_back(std::move(task));
         return true;
@@ -155,7 +155,7 @@ private Q_SLOTS:
         std::deque<std::function<void()>> preferences_gui;
         ManualExecutor preferences_transport;
         UiPreferencesNamespace identity; identity.file = directory.filePath(QStringLiteral("preferences.ini"));
-        UiPreferencesStore preferences{&preferences_transport.executor(), execution::Queue::Core,
+        UiPreferencesStore preferences{&preferences_transport.executor(), execution::WorkerKind::Pool,
             [&](auto turn) { preferences_gui.push_back(std::move(turn)); }, std::move(identity)};
         const auto settle_preferences = [&] {
             for (int turn = 0; turn < 1024; ++turn) {

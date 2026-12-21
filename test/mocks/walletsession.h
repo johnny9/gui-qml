@@ -10,10 +10,10 @@
 
 inline walletopening::Session::Queues WalletSessionQueues(execution::Executor& executor, execution::Executor& cleanup_queue)
 {
-    using execution::Queue;
-    auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
-    auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
-    auto cleanup = std::make_shared<execution::WorkerQueue>(cleanup_queue.makeQueue(Queue::Utility));
+    using execution::WorkerKind;
+    auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
+    auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+    auto cleanup = std::make_shared<execution::WorkerQueue>(cleanup_queue.makeQueue(WorkerKind::Control));
     return {cleanup, [core, utility](auto done) {
         core->close();
         core->whenDrained([utility, done = std::move(done)] {

@@ -25,7 +25,7 @@
 
 namespace {
 using walletsend::Error;
-using execution::Queue;
+using execution::WorkerKind;
 CTransactionRef Transaction()
 {
     CMutableTransaction transaction; transaction.vin.resize(1); transaction.vout.emplace_back(1000, CScript{} << OP_TRUE);
@@ -932,8 +932,8 @@ private Q_SLOTS:
         QVERIFY(operation->start(std::move(request)));
         if (boundary == 1) f.opening->stop(false, {});
         QCOMPARE(f.wallet->metadata_reads, 0);
-        QVERIFY(f.commands.step(Queue::Utility));
-        QVERIFY(f.commands.step(Queue::Core));
+        QVERIFY(f.commands.step(WorkerKind::Control));
+        QVERIFY(f.commands.step(WorkerKind::Pool));
         QCOMPARE(f.wallet->metadata_reads, 0);
         QVERIFY(f.wallet->metadata_derivations.empty());
         QCOMPARE(f.wallet->signs, 0);
@@ -942,8 +942,8 @@ private Q_SLOTS:
         QVERIFY(f.wallet->locked);
         QCOMPARE(f.wallet->commits, boundary < 2 ? 1 : 0);
         QVERIFY(!operation->result()); // Actual effect exists while its Utility receipt is held.
-        QVERIFY(f.commands.hasWork(Queue::Utility));
-        QVERIFY(f.commands.step(Queue::Utility));
+        QVERIFY(f.commands.hasWork(WorkerKind::Control));
+        QVERIFY(f.commands.step(WorkerKind::Control));
         auto result = operation->result();
         QVERIFY(result);
         QCOMPARE(result->error, boundary < 2 ? Error::None : boundary == 2 || boundary == 4 ? Error::ChangedTransaction : boundary == 3 ? Error::InvalidFee : Error::Incomplete);
@@ -973,8 +973,8 @@ private Q_SLOTS:
         QVERIFY(operation->start(std::move(request)));
         retained.reset();
         QVERIFY(!original_owner.expired());
-        QVERIFY(f.commands.step(Queue::Utility));
-        QVERIFY(f.commands.step(Queue::Core));
+        QVERIFY(f.commands.step(WorkerKind::Control));
+        QVERIFY(f.commands.step(WorkerKind::Pool));
         QCOMPARE(f.wallet->commits, 1); QVERIFY(!operation->result());
         QVERIFY(f.wallet->last_transaction);
         QCOMPARE(f.wallet->last_transaction->GetHash(), original->GetHash());
@@ -1006,12 +1006,12 @@ private Q_SLOTS:
         if(phase==2)f.wallet->before_commit=[consent]{consent->withdraw();};
         auto operation=f.operation();QVERIFY(operation->start(std::move(request)));QVERIFY(!operation->result());
         if(phase==3)f.opening->close();
-        QVERIFY(f.commands.step(Queue::Utility));
+        QVERIFY(f.commands.step(WorkerKind::Control));
         if(phase==0)consent->withdraw();
-        QVERIFY(f.commands.step(Queue::Core));QCOMPARE(f.wallet->commits,phase<2?0:1);QVERIFY(!operation->result());
+        QVERIFY(f.commands.step(WorkerKind::Pool));QCOMPARE(f.wallet->commits,phase<2?0:1);QVERIFY(!operation->result());
         if(phase==0)QCOMPARE(f.wallet->unlocks,0);else{QCOMPARE(f.wallet->unlocks,1);QCOMPARE(f.wallet->locks,1);QVERIFY(f.wallet->locked);}
-        QVERIFY(f.commands.hasWork(Queue::Utility));
-        QVERIFY(f.commands.step(Queue::Utility));
+        QVERIFY(f.commands.hasWork(WorkerKind::Control));
+        QVERIFY(f.commands.step(WorkerKind::Control));
         auto operation_result = operation->result();
         QVERIFY(operation_result);
         QCOMPARE(operation->result()->error,phase<2?Error::Cancelled:Error::None);QCOMPARE(bool(operation->result()->committed),phase>=2);
@@ -1029,9 +1029,9 @@ private Q_SLOTS:
         if(scenario==2)f.commands.reject_core = true;
         const auto started=operation->start(std::move(request));source.fill(QChar{'y'});QCOMPARE(f.wallet->unlocks,0);QCOMPARE(f.wallet->commits,0);
         if(scenario==2){QVERIFY(started);f.commands.drain();QCOMPARE(f.wallet->unlocks,0);QCOMPARE(f.wallet->commits,0);QCOMPARE(operation->result()->error,Error::Rejected);}
-        else{QVERIFY(started);if(scenario==1)f.opening->close();QVERIFY(f.commands.step(Queue::Utility));QVERIFY(f.commands.step(Queue::Core));QCOMPARE(f.wallet->unlocks,1);QCOMPARE(f.wallet->commits,1);QCOMPARE(f.wallet->locks,1);QVERIFY(f.wallet->locked);QVERIFY(!operation->result());
-            QVERIFY(f.commands.hasWork(Queue::Utility));
-            QVERIFY(f.commands.step(Queue::Utility));
+        else{QVERIFY(started);if(scenario==1)f.opening->close();QVERIFY(f.commands.step(WorkerKind::Control));QVERIFY(f.commands.step(WorkerKind::Pool));QCOMPARE(f.wallet->unlocks,1);QCOMPARE(f.wallet->commits,1);QCOMPARE(f.wallet->locks,1);QVERIFY(f.wallet->locked);QVERIFY(!operation->result());
+            QVERIFY(f.commands.hasWork(WorkerKind::Control));
+            QVERIFY(f.commands.step(WorkerKind::Control));
             QCOMPARE(operation->result()->error,Error::None);QVERIFY(operation->result()->committed);}
         captured.input.reset();operation.reset();f.drain();
     }
@@ -1059,11 +1059,11 @@ private Q_SLOTS:
         }, [&](walletsigning::Result value) { outcome = std::move(value); }));
         QCOMPARE(f.wallet->signs, 0);
         QVERIFY(!outcome);
-        QVERIFY(f.commands.step(Queue::Core));
+        QVERIFY(f.commands.step(WorkerKind::Pool));
         QVERIFY(!outcome);
         f.opening->close();
         QVERIFY(!f.opening->startAction());
-        QVERIFY(f.commands.step(Queue::Utility));
+        QVERIFY(f.commands.step(WorkerKind::Control));
         QVERIFY(outcome);
         const auto result = *outcome;
         const walletsigning::Error expected[] = {walletsigning::Error::None, walletsigning::Error::None,
@@ -1092,10 +1092,10 @@ private Q_SLOTS:
         }, [&](walletsigning::Result value) { outcome = std::move(value); }));
         f.opening->close();
         f.opening->coreQueue()->close();
-        QVERIFY(f.commands.step(execution::Queue::Core));
+        QVERIFY(f.commands.step(execution::WorkerKind::Pool));
         QCOMPARE(f.wallet->signs, 1);
         QVERIFY(!outcome);
-        QVERIFY(f.commands.step(execution::Queue::Utility));
+        QVERIFY(f.commands.step(execution::WorkerKind::Control));
         QVERIFY(outcome);
         QCOMPARE(outcome->error, walletsigning::Error::None);
         QVERIFY(outcome->signed_transaction);
@@ -1138,7 +1138,7 @@ private Q_SLOTS:
 
         constexpr uint64_t review = 71, view = 4, attempt = 91;
         QVERIFY(owner->reviewChanged(review, view));
-        QVERIFY(f.commands.step(Queue::Utility));
+        QVERIFY(f.commands.step(WorkerKind::Control));
         QCOMPARE(snapshots.back().current_review, review);
         QCOMPARE(snapshots.back().current_view, view);
         auto retained = walletopening::DeleteOffGui<walletsigning::Request>(f.opening, [&] {
@@ -1148,7 +1148,7 @@ private Q_SLOTS:
         QVERIFY(owner->request(attempt, review, view, retained));
         retained.reset();
         for (int turn = 0; snapshots.back().phase != walletsigning::ApprovalPhase::WaitingDevice && turn < 8; ++turn)
-            QVERIFY(f.commands.step(Queue::Utility)); // Drain the owner command's Utility cleanups, never the held Core effect.
+            QVERIFY(f.commands.step(WorkerKind::Control)); // Drain the owner command's Utility cleanups, never the held Core effect.
         QCOMPARE(snapshots.back().phase, walletsigning::ApprovalPhase::WaitingDevice);
         QCOMPARE(snapshots.back().attempt_id, attempt);
         QCOMPARE(snapshots.back().attempt_review, review);
@@ -1159,16 +1159,16 @@ private Q_SLOTS:
         if (review_changes_while_device_is_held) {
             QVERIFY(owner->reviewChanged(review + 1, view + 1));
             for (int turn = 0; snapshots.back().current_review != review + 1 && turn < 8; ++turn)
-                QVERIFY(f.commands.step(Queue::Utility));
+                QVERIFY(f.commands.step(WorkerKind::Control));
             QCOMPARE(snapshots.back().phase, walletsigning::ApprovalPhase::Cancelling);
             QVERIFY(snapshots.back().in_flight);
             QVERIFY(!snapshots.back().publishable);
         }
-        QVERIFY(f.commands.step(Queue::Core)); // The captured signer request is the only device effect.
+        QVERIFY(f.commands.step(WorkerKind::Pool)); // The captured signer request is the only device effect.
         QCOMPARE(f.wallet->signs, 1);
         QCOMPARE(f.wallet->commits, 0);
         for (int turn = 0; snapshots.back().in_flight && turn < 8; ++turn)
-            QVERIFY(f.commands.step(Queue::Utility)); // Consume the exact native result on Utility.
+            QVERIFY(f.commands.step(WorkerKind::Control)); // Consume the exact native result on Utility.
         QVERIFY(!snapshots.back().in_flight);
         auto terminal = snapshots.back();
         QCOMPARE(terminal.attempt_id, attempt);
@@ -1441,12 +1441,12 @@ private Q_SLOTS:
     void acceptedCommitAndConsumedOutcomeSurviveCloseWithoutGui()
     {
         Fixture f; auto operation = f.operation(); QVERIFY(operation->start(SignedRequest()));
-        QVERIFY(f.commands.step(Queue::Utility));
-        const auto effect = f.commands.take(Queue::Core); QVERIFY(effect); QCOMPARE(f.wallet->commits, 0);
+        QVERIFY(f.commands.step(WorkerKind::Control));
+        const auto effect = f.commands.take(WorkerKind::Pool); QVERIFY(effect); QCOMPARE(f.wallet->commits, 0);
         f.notes->close(); f.opening->stop(false, {}); QVERIFY(!operation->result());
         effect(); QCOMPARE(f.wallet->commits, 1); QVERIFY(!operation->result());
-        QVERIFY(f.commands.step(Queue::Utility));
-        while (!operation->result() && f.commands.step(Queue::Utility)) {}
+        QVERIFY(f.commands.step(WorkerKind::Control));
+        while (!operation->result() && f.commands.step(WorkerKind::Control)) {}
         QVERIFY(operation->result());
         QCOMPARE(operation->result()->error, Error::None); QVERIFY(operation->result()->committed); QCOMPARE(f.notifications, 1);
         operation.reset();
@@ -1524,8 +1524,8 @@ private Q_SLOTS:
     void heldOutcomeRetainsTheNativeObservationRatherThanLaterState()
     {
         Fixture f; f.wallet->in_mempool = false; auto operation = f.operation(); QVERIFY(operation->start(SignedRequest()));
-        QVERIFY(f.commands.step(Queue::Utility));
-        QVERIFY(f.commands.step(Queue::Core)); QVERIFY(!operation->result()); f.wallet->in_mempool = true;
+        QVERIFY(f.commands.step(WorkerKind::Control));
+        QVERIFY(f.commands.step(WorkerKind::Pool)); QVERIFY(!operation->result()); f.wallet->in_mempool = true;
         f.commands.drain(); QCOMPARE(operation->result()->submission, walletsend::Submission::NotInMempool); QCOMPARE(f.wallet->status_reads, 1);
     }
     void publicationFailureCannotOverwriteAConfirmedCommit()
@@ -1618,15 +1618,15 @@ private Q_SLOTS:
         QCOMPARE(f.wallet->signs, 0);
         QCOMPARE(f.wallet->commits, 0);
 
-        QVERIFY(f.commands.step(Queue::Utility));
+        QVERIFY(f.commands.step(WorkerKind::Control));
         QCOMPARE(operation->stage(), walletsend::Stage::SigningOnly);
         QCOMPARE(f.wallet->signs, 0);
-        QVERIFY(f.commands.step(Queue::Core));
+        QVERIFY(f.commands.step(WorkerKind::Pool));
         QCOMPARE(f.wallet->signs, 1);
         QCOMPARE(f.wallet->commits, 0);
         QVERIFY(!operation->result());
-        QVERIFY(f.commands.hasWork(Queue::Utility));
-        const auto native_outcome = f.commands.take(Queue::Utility);
+        QVERIFY(f.commands.hasWork(WorkerKind::Control));
+        const auto native_outcome = f.commands.take(WorkerKind::Control);
         QVERIFY(native_outcome);
         QVERIFY(!operation->result());
         native_outcome();

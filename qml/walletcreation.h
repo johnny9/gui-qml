@@ -274,13 +274,13 @@ struct Services {
         return execution::DeleteOffGui<T>(off_gui_delete, std::move(factory));
     }
 
-    execution::SubmitResult post(execution::Queue queue_kind, std::shared_ptr<execution::Task> task) const;
-    execution::SubmitResult post(execution::Queue queue_kind, std::function<void()> work) const
+    execution::SubmitResult post(execution::WorkerKind queue_kind, std::shared_ptr<execution::Task> task) const;
+    execution::SubmitResult post(execution::WorkerKind queue_kind, std::function<void()> work) const
     {
         return post(queue_kind, execution::MakeTask(std::move(work), [] {}, {}));
     }
     template <typename Work, typename Done, typename Failed>
-    execution::SubmitResult run(Work work, Done done, Failed failed, execution::Queue queue_kind = execution::Queue::Core) const
+    execution::SubmitResult run(Work work, Done done, Failed failed, execution::WorkerKind queue_kind = execution::WorkerKind::Pool) const
     {
         return post(queue_kind, execution::MakeTask(std::move(work), std::move(done), std::move(failed)));
     }

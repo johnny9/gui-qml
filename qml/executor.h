@@ -5,6 +5,8 @@
 #ifndef BITCOIN_QML_EXECUTOR_H
 #define BITCOIN_QML_EXECUTOR_H
 
+#include <qml/execution.h>
+
 #include <chrono>
 #ifndef Q_MOC_RUN
 #include <compare>
@@ -15,8 +17,6 @@
 #include <memory>
 
 namespace execution {
-enum class Queue;
-enum class UtilityWorker { Control, IO, Signer, Cleanup };
 
 class Executor;
 
@@ -71,8 +71,8 @@ public:
     // An accepted dispatch must run the callback exactly once. A rejected
     // dispatch or transport exception must leave it uncalled. The callback
     // may also run inline. Callbacks handle their own failures.
-    using Dispatch = std::function<bool(Queue, UtilityWorker, std::function<void()>)>;
-    using StrandDispatch = std::function<bool(StrandId, Queue, UtilityWorker, std::function<void()>)>;
+    using Dispatch = std::function<bool(WorkerKind, std::function<void()>)>;
+    using StrandDispatch = std::function<bool(StrandId, WorkerKind, std::function<void()>)>;
 
     explicit Executor(Config);
     explicit Executor(Dispatch dispatch);
@@ -82,7 +82,7 @@ public:
     Executor(const Executor&) = delete;
     Executor& operator=(const Executor&) = delete;
 
-    WorkerQueue makeQueue(Queue queue_kind, UtilityWorker utility = UtilityWorker::Control);
+    WorkerQueue makeQueue(WorkerKind kind = WorkerKind::Pool);
 
     // Call from outside executor work and drain callbacks, one caller at a time.
     // The app finishes feature cleanup before closing the remaining queues.

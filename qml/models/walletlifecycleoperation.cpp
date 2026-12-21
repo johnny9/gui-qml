@@ -321,7 +321,7 @@ WalletActionResult WalletLifecycleOperation::recheck()
         if (new_req_id && request_id) { request_id->backend_release->release(); services.publisher->finishCreation(request_id); }
         return {command, false, {QStringLiteral("Closed"), tr("The operation view closed."), {}, {}}};
     }
-    const auto started = services.native.post(execution::Queue::Utility, [owner, request_id] { owner->recheckWithLoad(request_id->backend_release, request_id->load_watcher); });
+    const auto started = services.native.post(execution::WorkerKind::Control, [owner, request_id] { owner->recheckWithLoad(request_id->backend_release, request_id->load_watcher); });
     if (!started) {
         m_command_pending = false; m_finished = previous_finished; m_reservation = previous_req_id;
         services.native.creation_guard->uiUpdated(id);
@@ -368,7 +368,7 @@ WalletActionResult WalletLifecycleOperation::answerPrompt(const QString& prompt_
     m_reservation = request_id; m_update_in_flight = false; m_command_pending = true;
     Q_EMIT activated(this);
     if (!guard || m_closed) { request_id->backend_release->release(); services.native.creation_guard->uiUpdated(id); services.publisher->finishCreation(request_id); return closed(); }
-    const auto started = services.native.post(execution::Queue::Utility, [owner, command, prompt_id, request_id, captured = std::move(captured)]() mutable {
+    const auto started = services.native.post(execution::WorkerKind::Control, [owner, command, prompt_id, request_id, captured = std::move(captured)]() mutable {
         owner->answer(command, prompt_id, request_id->backend_release, request_id->load_watcher, std::move(captured));
     });
     if (!started) {

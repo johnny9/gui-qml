@@ -357,7 +357,7 @@ private Q_SLOTS:
         QVERIFY(node);
         QVERIFY(wallet);
 
-        const auto post_node = node->postNative(execution::Queue::Node);
+        const auto post_node = node->postNative(execution::WorkerKind::Node);
         QVERIFY(post_node);
 
         // The tasks own their state: a failed wait returns while they still run.

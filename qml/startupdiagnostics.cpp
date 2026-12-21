@@ -89,7 +89,7 @@ bool DeliverError(bool canceled, bool quitting, const std::function<bool()>& pre
     return present();
 }
 UiPreferencesStore* InstallPreferences(QQmlApplicationEngine& engine,
-    execution::Executor& executor, execution::Queue queue_kind, guithread::Post post,
+    execution::Executor& executor, execution::WorkerKind queue_kind, guithread::Post post,
     UiPreferencesNamespace identity, PreferencesPhase phase,
     std::shared_ptr<execution::WorkerQueue> shared_effects)
 {

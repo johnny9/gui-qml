@@ -120,8 +120,8 @@ void Flow::queryUnavailable(QString error)
 struct Service::State {
     struct Queues {
         explicit Queues(execution::Executor& executor)
-            : core(executor.makeQueue(execution::Queue::Node)),
-              utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility))),
+            : core(executor.makeQueue(execution::WorkerKind::Node)),
+              utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))),
               deleter(std::make_shared<execution::OffGuiDeleter>(utility)) {}
         execution::WorkerQueue core;
         const std::shared_ptr<execution::WorkerQueue> utility;

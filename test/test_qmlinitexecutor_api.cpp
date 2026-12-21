@@ -93,7 +93,7 @@ class QmlInitExecutorApiTests : public QObject
 
     std::shared_ptr<execution::WorkerQueue> makePriorityQueue()
     {
-        return std::make_shared<execution::WorkerQueue>(m_executor.makeQueue(execution::Queue::Priority));
+        return std::make_shared<execution::WorkerQueue>(m_executor.makeQueue(execution::WorkerKind::Priority));
     }
 
 private Q_SLOTS:
@@ -143,7 +143,7 @@ private Q_SLOTS:
         node.app_shutdown_fn = [] {};
         const auto drain = qScopeGuard([] { DrainRetiredExecutors(); });
         QmlInitExecutor executor{node, makePriorityQueue()};
-        auto core = m_executor.makeQueue(execution::Queue::Core);
+        auto core = m_executor.makeQueue(execution::WorkerKind::Pool);
         const auto unblock = qScopeGuard([&] { write_release.release(); interrupt.release(); });
         ShutdownCoordinator guard{executor};
         guard.addBeforeInterruptTask([&](auto done) {
@@ -647,7 +647,7 @@ void QmlInitExecutorApiTests::interruptionBypassesBlockedInitialization()
     };
     node.app_shutdown_fn = [] {};
     execution::Executor workers{execution::Executor::Config{}};
-    const auto priority = std::make_shared<execution::WorkerQueue>(workers.makeQueue(execution::Queue::Priority));
+    const auto priority = std::make_shared<execution::WorkerQueue>(workers.makeQueue(execution::WorkerKind::Priority));
     QVERIFY(priority->post([&] { priority_thread = QThread::currentThread(); }));
     QTRY_VERIFY_WITH_TIMEOUT(priority_thread.load(), SIGNAL_TIMEOUT);
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
@@ -756,7 +756,7 @@ void QmlInitExecutorApiTests::shutdownWaitsForInterruptionAndEveryParticipant()
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     QmlInitExecutor executor{node, makePriorityQueue()};
     const auto unblock = qScopeGuard([&] { release_hook.release(); });
-    auto deferred_worker = m_executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO);
+    auto deferred_worker = m_executor.makeQueue(execution::WorkerKind::Pool);
     const auto deferred_drained = std::make_shared<std::atomic_bool>(false);
     const auto worker_entered = std::make_shared<QSemaphore>();
     const auto release_worker = std::make_shared<QSemaphore>();

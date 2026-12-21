@@ -168,10 +168,10 @@ private Q_SLOTS:
     }
     void initTestCase()
     {
-        using execution::Queue;
+        using execution::WorkerKind;
         m_executor = std::make_unique<execution::Executor>(execution::Executor::Config{});
-        const auto core = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(WorkerKind::Pool));
+        const auto utility = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(WorkerKind::Control));
         m_opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -192,10 +192,10 @@ private Q_SLOTS:
     }
     void invalidDraftAndAddressHaveIndependentAdmissionReasons()
     {
-        using execution::Queue;
+        using execution::WorkerKind;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},

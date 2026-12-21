@@ -13,7 +13,7 @@
 #include <QQmlContext>
 
 namespace {
-using execution::Queue;
+using execution::WorkerKind;
 struct Fixture {
     ReceiveEditorCallbacks ports;
     std::unique_ptr<RequestSharingModel> context;
@@ -26,9 +26,9 @@ struct Fixture {
     void toHeldWrite(RequestImageExportOperation& operation)
     {
         QVERIFY(operation.choose(QUrl::fromLocalFile("/controlled/request.png")));
-        while (ports.execution.step(Queue::Utility, execution::UtilityWorker::Control)) {}
+        while (ports.execution.step(WorkerKind::Control)) {}
         QVERIFY(ports.execution.step(ports.file_io));
-        while (ports.execution.step(Queue::Utility, execution::UtilityWorker::Control)) {}
+        while (ports.execution.step(WorkerKind::Control)) {}
         QCOMPARE(operation.phase(), RequestImageExportOperation::Writing); QCOMPARE(ports.file_writes, 0);
     }
 };
@@ -313,7 +313,7 @@ private Q_SLOTS:
         std::atomic_int writes{0};
         std::atomic<QThread*> writer_thread{nullptr};
         execution::Executor executor{execution::Executor::Config{}};
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
         const auto unblock = qScopeGuard([&] { release.release(); });
         auto view = std::make_shared<requestshare::View>();
         QVERIFY(view->setActive(true));

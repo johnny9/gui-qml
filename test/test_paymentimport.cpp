@@ -50,7 +50,7 @@ execution::SubmitResult PostTask(execution::WorkerQueue& queue, std::shared_ptr<
 }
 paymentimport::ReviewServices ReviewPorts(ManualExecutor& worker)
 {
-    auto cleanup = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+    auto cleanup = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
     auto values = std::make_shared<execution::OffGuiDeleter>(cleanup);
     paymentimport::ReviewServices services;
     services.observe = [&worker](auto task) { return PostTask(worker.outcomes, std::move(task)); };
@@ -93,8 +93,8 @@ struct Fixture {
         };
         port->acknowledge = [this](auto, auto) { ++acks; return execution::SubmitResult{reject_ack ? execution::Rejection::Transport : execution::Rejection::None}; };
         paymentimport::Services services;
-        services.reads = std::make_shared<execution::WorkerQueue>(file_work.executor().makeQueue(execution::Queue::Utility));
-        services.outcomes = std::make_shared<execution::WorkerQueue>(source.executor().makeQueue(execution::Queue::Utility));
+        services.reads = std::make_shared<execution::WorkerQueue>(file_work.executor().makeQueue(execution::WorkerKind::Control));
+        services.outcomes = std::make_shared<execution::WorkerQueue>(source.executor().makeQueue(execution::WorkerKind::Control));
         services.read = [this](const auto& input) { ++reads; if (read_fail) { paymentimport::Inspection failed; failed.error = "read unavailable"; return failed; } return paymentimport::ReadSource(input); };
         services.analyze = [this](const auto& input) { ++analyses; return paymentimport::AnalyzeSource(input); };
         services.now = [this] { return now; }; services.wake = [this](auto, auto wake) { wakes.push_back(std::move(wake)); };
@@ -314,10 +314,10 @@ private Q_SLOTS:
             return factory->dispatch(key, child, std::move(source), [](auto) {}, std::move(failed));
         };
         f.owner->inspect({paymentimport::Input::Kind::Text, QString::fromLatin1(psbtwork::SerializeRaw(*Document()).toBase64())}); f.owner->chooseTarget(f.port);
-        while (f.source.step(execution::Queue::Utility)) {}
-        QVERIFY(f.file_work.step(execution::Queue::Utility)); while (f.source.step(execution::Queue::Utility)) {}
+        while (f.source.step(execution::WorkerKind::Control)) {}
+        QVERIFY(f.file_work.step(execution::WorkerKind::Control)); while (f.source.step(execution::WorkerKind::Control)) {}
         QCOMPARE(f.snapshot.phase, paymentimport::Phase::Analyzing); QCOMPARE(f.analyses, 0);
-        f.owner->chooseTarget(lossy); while (f.source.step(execution::Queue::Utility)) {}
+        f.owner->chooseTarget(lossy); while (f.source.step(execution::WorkerKind::Control)) {}
         f.drain(); QCOMPARE(f.analyses, 1); QVERIFY(f.snapshot.can_review); QCOMPARE(f.snapshot.target->opening, second->opening);
         f.owner->openReview(); f.drain(); QCOMPARE(creates, 1); QCOMPARE(f.snapshot.phase, paymentimport::Phase::CreatingReview);
         target_open = false; f.owner->chooseTarget(f.port); f.advance();
@@ -420,13 +420,13 @@ private Q_SLOTS:
     }
     void reviewReceiptRetiresOnUtilityAfterOriginalOpeningStops()
     {
-        using execution::Queue;
-        std::deque<std::pair<Queue, std::function<void()>>> turns;
-        execution::Executor executor{[&](Queue queue_kind, execution::UtilityWorker, auto turn) {
+        using execution::WorkerKind;
+        std::deque<std::pair<WorkerKind, std::function<void()>>> turns;
+        execution::Executor executor{[&](WorkerKind queue_kind, auto turn) {
             turns.emplace_back(queue_kind, std::move(turn));
             return true;
         }};
-        std::optional<Queue> running;
+        std::optional<WorkerKind> running;
         const auto drain = [&] {
             while (!turns.empty()) {
                 auto [queue_kind, turn] = std::move(turns.front());
@@ -436,9 +436,9 @@ private Q_SLOTS:
             }
             running.reset();
         };
-        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
-        const auto native_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        const auto native_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
         auto opening = std::make_shared<walletopening::Session>(std::make_shared<std::atomic_bool>(false),
             [] {}, walletopening::Session::Preferences{}, std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
             walletopening::Session::Queues{native_cleanup, [core, utility](auto done) {
@@ -484,7 +484,7 @@ private Q_SLOTS:
         services.prepare = [&](auto source, auto done, auto failed) {
             return opening->read([&, source, done = std::move(done)](interfaces::Wallet&) {
                 ++prepared;
-                prepared_on_core = running == Queue::Core;
+                prepared_on_core = running == WorkerKind::Pool;
                 psbtwork::ImportResult result;
                 result.review = std::make_shared<const walletreview::Snapshot>();
                 result.document = source->psbt->document;
@@ -518,7 +518,7 @@ private Q_SLOTS:
 
         std::optional<paymentimport::ChildReply> reply;
         QVERIFY(port->query(key, child, [&](auto result) {
-            queried_on_utility = running == Queue::Utility;
+            queried_on_utility = running == WorkerKind::Control;
             reply = std::move(result);
         }, {}));
         drain();
@@ -543,7 +543,7 @@ private Q_SLOTS:
     }
     void closeWhileNativeReadIsHeldCannotResurrectTargetObservation() {
         Fixture f; f.owner->inspect({paymentimport::Input::Kind::Text, Uri()});
-        QVERIFY(f.source.step(execution::Queue::Utility));
+        QVERIFY(f.source.step(execution::WorkerKind::Control));
         f.owner->chooseTarget(f.port); f.owner->close();
         // Run the close decision while the original file read stays queued.
         f.source.drain();
@@ -709,8 +709,8 @@ private Q_SLOTS:
     void closedSchedulerAndUnusedActorCannotRetainScope() {
         ManualExecutor refused;
         paymentimport::Services services;
-        services.reads = std::make_shared<execution::WorkerQueue>(refused.executor().makeQueue(execution::Queue::Utility));
-        services.outcomes = std::make_shared<execution::WorkerQueue>(refused.executor().makeQueue(execution::Queue::Utility));
+        services.reads = std::make_shared<execution::WorkerQueue>(refused.executor().makeQueue(execution::WorkerKind::Control));
+        services.outcomes = std::make_shared<execution::WorkerQueue>(refused.executor().makeQueue(execution::WorkerKind::Control));
         services.outcomes->close();
         int publications{0};
         auto rejected = paymentimport::Service::Create(89, services, [&](auto) { ++publications; });
@@ -723,8 +723,8 @@ private Q_SLOTS:
         QVERIFY(original_rejected.expired());
         QVERIFY(refused.quiescent());
         ManualExecutor unused;
-        services.reads = std::make_shared<execution::WorkerQueue>(unused.executor().makeQueue(execution::Queue::Utility));
-        services.outcomes = std::make_shared<execution::WorkerQueue>(unused.executor().makeQueue(execution::Queue::Utility));
+        services.reads = std::make_shared<execution::WorkerQueue>(unused.executor().makeQueue(execution::WorkerKind::Control));
+        services.outcomes = std::make_shared<execution::WorkerQueue>(unused.executor().makeQueue(execution::WorkerKind::Control));
         auto owner = paymentimport::Service::Create(90, std::move(services), {});
         QVERIFY(owner);
         const std::weak_ptr<paymentimport::Service> original{owner};
@@ -750,8 +750,8 @@ private Q_SLOTS:
         paymentimport::Snapshot observed;
         QObject receiver;
         paymentimport::Services services;
-        services.reads = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
-        services.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+        services.reads = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+        services.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
         services.read = [&](const auto& input) {
             native = QThread::currentThread();
             entered.release();
@@ -953,9 +953,8 @@ private Q_SLOTS:
     void sourceImportUsesUtilityAndDrainsItsOriginalReceipt()
     {
         std::deque<std::function<void()>> work, gui;
-        execution::Executor executor{[&](execution::Queue queue_kind, execution::UtilityWorker worker, auto turn) {
-            if (queue_kind != execution::Queue::Utility ||
-                (worker != execution::UtilityWorker::Control && worker != execution::UtilityWorker::IO)) return false;
+        execution::Executor executor{[&](execution::WorkerKind queue_kind, auto turn) {
+            if (queue_kind != execution::WorkerKind::Control && queue_kind != execution::WorkerKind::Pool) return false;
             work.push_back(std::move(turn));
             return true;
         }};

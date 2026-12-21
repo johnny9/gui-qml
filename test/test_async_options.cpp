@@ -39,7 +39,7 @@ const TranslateFn G_TRANSLATION_FUN{nullptr};
 namespace {
 struct TestSettingsModel : private testutil::OwnedExecutor, public SettingsModel {
     explicit TestSettingsModel(interfaces::Node& node, ArgsManager& args = gArgs, guithread::Post post = {},
-                               execution::Queue queue_kind = execution::Queue::Node)
+                               execution::WorkerKind queue_kind = execution::WorkerKind::Node)
         : SettingsModel(node, executor, args, std::move(post), queue_kind) {}
 };
 struct ScopedSemaphoreRelease {
@@ -178,7 +178,7 @@ private Q_SLOTS:
             interrupt_saw_write = SettingTo<int64_t>(
                 fixture.args.GetPersistentSetting("maxmempool")).value_or(0) == amount;
         };
-        auto priority = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Priority));
+        auto priority = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority));
         const auto wait_lifecycle_join = qScopeGuard([] {
             QEventLoop loop;
             bool drained{false};
@@ -193,7 +193,7 @@ private Q_SLOTS:
                                             [&] { settings.beginShutdown(); });
         guard.addParticipant(&node, &NodeModel::workDrained, [&] { node.beginShutdown(); });
         QSignalSpy finished{&guard, &ShutdownCoordinator::finished};
-        auto core = executor.makeQueue(execution::Queue::Node);
+        auto core = executor.makeQueue(execution::WorkerKind::Node);
         QSemaphore returned;
         QVERIFY(core.post([&] {
             dismissed = !question(Untranslated("Continue?"), "Continue?", CClientUIInterface::BTN_OK);
@@ -381,7 +381,7 @@ private Q_SLOTS:
             model.refreshDisplaySettings();
         }
         if (earlier != 2) {
-            QVERIFY(transport.step(execution::Queue::Node));
+            QVERIFY(transport.step(execution::WorkerKind::Node));
         }
         QVERIFY(!gui.empty());
         QVERIFY(model.settingsPending());
@@ -585,7 +585,7 @@ private Q_SLOTS:
         };
         QVERIFY(!model.settingsReady());
         QCOMPARE(fixture.node.calls.getPersistentSetting.load(), 0);
-        QVERIFY(transport.step(execution::Queue::Node));
+        QVERIFY(transport.step(execution::WorkerKind::Node));
         QVERIFY(!model.settingsReady());
         transport.drain();
         QVERIFY(!model.settingsReady());
@@ -597,7 +597,7 @@ private Q_SLOTS:
         const auto operation_id = model.settingsOperationId();
         QVERIFY(operation_id);
         QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsPending);
-        QVERIFY(transport.step(execution::Queue::Node));
+        QVERIFY(transport.step(execution::WorkerKind::Node));
         QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsApplied);
         QCOMPARE(SettingTo<int64_t>(fixture.args.GetPersistentSetting("maxmempool")).value_or(0), int64_t{initial + 10});
         QSignalSpy changes{&model, &SettingsModel::settingsPendingChanged};
@@ -686,7 +686,7 @@ private Q_SLOTS:
 
     void trackedOptionsIntentSurvivesQuietCloseAndDrainsBeforeShutdownFinished()
     {
-        using execution::Queue;
+        using execution::WorkerKind;
         Fixture fixture;
         ManualNodeServices env;
         SettingsModel model{fixture.node, env.executor(), fixture.args, env.post()};
@@ -713,7 +713,7 @@ private Q_SLOTS:
         model.beginShutdown();
         QCOMPARE(drained.size(), 0);
 
-        QVERIFY(env.step(Queue::Node));
+        QVERIFY(env.step(WorkerKind::Node));
         QCOMPARE(mapping_calls, 1);
         QCOMPARE(SettingToBool(fixture.args.GetPersistentSetting("natpmp")).value_or(!requested), requested);
         QCOMPARE(model.settingsOperationId(), operation_id);

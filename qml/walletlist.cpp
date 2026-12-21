@@ -165,7 +165,7 @@ struct Reader::Control {
 struct Reader::Attempt { bool started{false}, completed{false}; };
 
 Reader::Reader(execution::Executor& executor, Read read, Notify notify)
-    : m_core(executor.makeQueue(execution::Queue::Core)), m_utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility))),
+    : m_core(executor.makeQueue(execution::WorkerKind::Pool)), m_utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))),
       m_read(std::move(read)), m_notify(std::move(notify)), m_control(std::make_unique<Control>()),
       m_data(std::make_unique<Data>())
 {

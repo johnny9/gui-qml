@@ -115,7 +115,7 @@ public:
     void beginShutdown();
     void close();
     // Post a C++ task to the node Core or Priority queue. Outcomes run on Utility.
-    std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> postNative(execution::Queue queue_kind) const;
+    std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> postNative(execution::WorkerKind queue_kind) const;
     bool isDrained() const { return m_drained; }
     bool notificationsReady() const { return m_subscriptions_ready; }
     QString statusError() const;

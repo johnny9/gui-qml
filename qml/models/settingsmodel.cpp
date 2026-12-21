@@ -274,7 +274,7 @@ SettingsModel::Snapshot SettingsModel::readSnapshot(interfaces::Node& node, Args
 }
 
 SettingsModel::SettingsModel(interfaces::Node& node, execution::Executor& executor, ArgsManager& args,
-                             guithread::Post post, execution::Queue queue_kind,
+                             guithread::Post post, execution::WorkerKind queue_kind,
                              std::shared_ptr<execution::WorkerQueue> settings_queue)
     : m_node{node}, m_args{args},
       m_post{guithread::ReliablePost(std::move(post))},

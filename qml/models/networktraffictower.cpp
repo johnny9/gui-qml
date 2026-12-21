@@ -39,8 +39,8 @@ struct NetworkTrafficTower::Queues {
     Queues(execution::Executor& executor, std::shared_ptr<execution::WorkerQueue> shared_node)
         : owns_core(!shared_node),
           core(shared_node ? std::move(shared_node)
-                           : std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node))),
-          utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility))),
+                           : std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node))),
+          utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))),
           deleter(std::make_shared<execution::OffGuiDeleter>(utility)) {}
 
     bool store(std::shared_ptr<const TrafficSnapshot> value)

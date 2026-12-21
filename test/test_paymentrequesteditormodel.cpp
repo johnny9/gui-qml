@@ -14,7 +14,7 @@
 
 namespace {
 using Model = PaymentRequestEditorModel;
-using execution::Queue;
+using execution::WorkerKind;
 struct Fixture {
     ReceiveEditorCallbacks ports;
     std::unique_ptr<Model> editor;
@@ -247,11 +247,11 @@ private Q_SLOTS:
     void realThreadsSeparateDomainValidationNativeWriteAndGuiProjection()
     {
         execution::Executor executor{execution::Executor::Config{}};
-        auto core = executor.makeQueue(Queue::Core);
-        auto reads = executor.makeQueue(Queue::Utility);
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
+        auto core = executor.makeQueue(WorkerKind::Pool);
+        auto reads = executor.makeQueue(WorkerKind::Control);
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
         const auto values = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility)));
+            std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control)));
         const auto gui = QThread::currentThread();
         std::atomic<QThread*> read_thread{nullptr}, write_thread{nullptr};
         std::atomic_int writes{0};

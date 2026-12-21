@@ -34,9 +34,9 @@ struct PolicyFixture {
     std::deque<std::function<void()>> gui;
     guithread::Post post = [this](auto turn) { gui.push_back(std::move(turn)); };
     std::shared_ptr<execution::WorkerQueue> cleanup_queue =
-        std::make_shared<execution::WorkerQueue>(commands.executor().makeQueue(execution::Queue::Utility));
+        std::make_shared<execution::WorkerQueue>(commands.executor().makeQueue(execution::WorkerKind::Control));
     UiServices services{{post,
-        std::make_shared<execution::WorkerQueue>(commands.executor().makeQueue(execution::Queue::Utility)),
+        std::make_shared<execution::WorkerQueue>(commands.executor().makeQueue(execution::WorkerKind::Control)),
         cleanup_queue}};
     ~PolicyFixture() { settle(); }
     void publish() { while (!gui.empty()) { auto turn = std::move(gui.front()); gui.pop_front(); turn(); } }
@@ -364,10 +364,10 @@ private Q_SLOTS:
                 ++stage; QVERIFY(!returned);
                 QEvent quit{QEvent::Quit}; QCoreApplication::sendEvent(QCoreApplication::instance(), &quit);
                 QVERIFY(quit_handler.isQuitRequested()); environment.core.close();
-                QVERIFY(environment.step(execution::Queue::Core)); QVERIFY(!preparation.trace.empty());
+                QVERIFY(environment.step(execution::WorkerKind::Pool)); QVERIFY(!preparation.trace.empty());
                 QVERIFY(gui.empty()); QVERIFY(!returned);
             } else if (stage == 1) {
-                ++stage; QVERIFY(environment.step(execution::Queue::Utility));
+                ++stage; QVERIFY(environment.step(execution::WorkerKind::Control));
                 QCOMPARE(gui.size(), size_t{1}); QVERIFY(!returned);
             } else if (stage == 2) {
                 ++stage; driver.stop();
@@ -445,7 +445,7 @@ private Q_SLOTS:
         if (mode == 2) fixture.reject_core = true;
         if (!error_handoff) driver.start(0);
         auto* store = startup::InstallPreferences(engine, fixture.executor(),
-            mode == 3 ? execution::Queue::Utility : execution::Queue::Core, guithread::QueuedPost(), identity,
+            mode == 3 ? execution::WorkerKind::Control : execution::WorkerKind::Pool, guithread::QueuedPost(), identity,
             error_handoff ? startup::PreferencesPhase::ErrorDialog : startup::PreferencesPhase::BeforeWindow);
         driver.stop(); QVERIFY(store); QCOMPARE(store->parent(), &engine);
         QCOMPARE(engine.rootContext()->contextProperty("uiPreferencesStore").value<QObject*>(), store);
@@ -454,7 +454,7 @@ private Q_SLOTS:
             QVERIFY(!store->ready());
             QVERIFY(store->pending());
             if (mode == 3) {
-                while (fixture.step(execution::Queue::Utility)) {}
+                while (fixture.step(execution::WorkerKind::Control)) {}
                 QTRY_VERIFY(store->ready());
                 QVERIFY(!core_ran);
             } else {
@@ -478,7 +478,7 @@ private Q_SLOTS:
         QFETCH(bool, window); ManualExecutor fixture; QTemporaryDir directory; QVERIFY(directory.isValid());
         const auto path = directory.filePath("preferences.ini"); UiPreferencesNamespace identity; identity.file = path;
         QQmlApplicationEngine engine; QQuickWindow native_window;
-        auto* store = startup::InstallPreferences(engine, fixture.executor(), execution::Queue::Core,
+        auto* store = startup::InstallPreferences(engine, fixture.executor(), execution::WorkerKind::Pool,
             guithread::QueuedPost(), identity, startup::PreferencesPhase::ErrorDialog);
         fixture.drain(); QTRY_VERIFY(store->ready()); AppPreferences view; view.configure(store);
         QVERIFY(view.requestGeometry(25, 35, 1200, 800)); auto write_status = store->lastWriteStatus(); QVERIFY(write_status);

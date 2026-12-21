@@ -48,12 +48,12 @@ private Q_SLOTS:
     {
         using namespace execution;
         std::deque<std::function<void()>> pending;
-        Executor executor{[&](Queue, UtilityWorker, std::function<void()> task) {
+        Executor executor{[&](WorkerKind, std::function<void()> task) {
             pending.push_back(std::move(task));
             return true;
         }};
-        auto queue = executor.makeQueue(Queue::Core);
-        auto other = executor.makeQueue(Queue::Core);
+        auto queue = executor.makeQueue(WorkerKind::Pool);
+        auto other = executor.makeQueue(WorkerKind::Pool);
         std::vector<int> order;
         const auto runNext = [&] {
             auto task = std::move(pending.front());
@@ -85,12 +85,12 @@ private Q_SLOTS:
     {
         using namespace execution;
         std::deque<std::function<void()>> pending;
-        Executor executor{[&](Queue, UtilityWorker, std::function<void()> task) {
+        Executor executor{[&](WorkerKind, std::function<void()> task) {
             pending.push_back(std::move(task));
             return true;
         }};
-        auto first = executor.makeQueue(Queue::Utility);
-        auto second = executor.makeQueue(Queue::Utility);
+        auto first = executor.makeQueue(WorkerKind::Control);
+        auto second = executor.makeQueue(WorkerKind::Control);
         std::vector<int> order;
         QVERIFY(first.post([&] { order.push_back(1); }));
         QVERIFY(first.post([&] { order.push_back(3); }));
@@ -109,11 +109,11 @@ private Q_SLOTS:
         std::function<void()> pending;
         bool ran{};
         {
-            Executor executor{[&](Queue, UtilityWorker, std::function<void()> task) {
+            Executor executor{[&](WorkerKind, std::function<void()> task) {
                 pending = std::move(task);
                 return true;
             }};
-            auto queue = executor.makeQueue(Queue::Core);
+            auto queue = executor.makeQueue(WorkerKind::Pool);
             QVERIFY(queue.post([&] { ran = true; }));
         }
         QVERIFY(!ran);
@@ -124,11 +124,11 @@ private Q_SLOTS:
     void captureRetirementCanCloseAndPrecedesDrain()
     {
         using namespace execution;
-        Executor executor{[](Queue, UtilityWorker, std::function<void()> task) {
+        Executor executor{[](WorkerKind, std::function<void()> task) {
             task();
             return true;
         }};
-        auto queue = executor.makeQueue(Queue::Core);
+        auto queue = executor.makeQueue(WorkerKind::Pool);
         std::vector<int> order;
         auto capture = std::shared_ptr<void>{nullptr, [&](void*) {
             order.push_back(2);
@@ -153,7 +153,7 @@ private Q_SLOTS:
         QFETCH(bool, throws);
         using namespace execution;
         bool reject{true};
-        Executor executor{[&](Queue, UtilityWorker, std::function<void()> task) {
+        Executor executor{[&](WorkerKind, std::function<void()> task) {
             if (std::exchange(reject, false)) {
                 if (throws) throw std::runtime_error("Transport unavailable");
                 return false;
@@ -161,7 +161,7 @@ private Q_SLOTS:
             task();
             return true;
         }};
-        auto queue = executor.makeQueue(Queue::Core);
+        auto queue = executor.makeQueue(WorkerKind::Pool);
         bool ran{false}, started{false};
         auto capture = std::shared_ptr<void>{nullptr, [&](void*) {
             started = queue.post([&] { ran = true; });
@@ -175,12 +175,12 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto core = executor.makeQueue(Queue::Core);
-        auto idle = executor.makeQueue(Queue::Core);
-        auto priority = executor.makeQueue(Queue::Priority);
-        auto rpc = executor.makeQueue(Queue::Rpc);
-        auto signer = executor.makeQueue(Queue::Utility, UtilityWorker::Signer);
-        auto cleanup = executor.makeQueue(Queue::Utility);
+        auto core = executor.makeQueue(WorkerKind::Pool);
+        auto idle = executor.makeQueue(WorkerKind::Pool);
+        auto priority = executor.makeQueue(WorkerKind::Priority);
+        auto rpc = executor.makeQueue(WorkerKind::Pool);
+        auto signer = executor.makeQueue(WorkerKind::Pool);
+        auto cleanup = executor.makeQueue(WorkerKind::Control);
 
         std::promise<void> release, core_started, signer_started, priority_done, rpc_done, cleanup_done, drained;
         const auto barrier = release.get_future().share();
@@ -222,7 +222,7 @@ private Q_SLOTS:
         std::vector<WorkerQueue> queues;
         std::vector<std::thread::id> thread_ids;
         for (int i = 0; i < 12; ++i) {
-            queues.push_back(executor.makeQueue(Queue::Node));
+            queues.push_back(executor.makeQueue(WorkerKind::Node));
             QVERIFY(queues.back().post([&] { thread_ids.push_back(std::this_thread::get_id()); }));
         }
         executor.stopAndJoin();
@@ -235,16 +235,16 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto wallet_a = executor.makeQueue(Queue::Core);
-        auto wallet_b = executor.makeQueue(Queue::Core);
-        auto node = executor.makeQueue(Queue::Node);
-        auto priority = executor.makeQueue(Queue::Priority);
-        auto rpc = executor.makeQueue(Queue::Rpc);
-        auto control = executor.makeQueue(Queue::Utility, UtilityWorker::Control);
-        auto io = executor.makeQueue(Queue::Utility, UtilityWorker::IO);
-        auto signer = executor.makeQueue(Queue::Utility, UtilityWorker::Signer);
-        auto cleanup_b = executor.makeQueue(Queue::Utility, UtilityWorker::Cleanup);
-        auto idle = executor.makeQueue(Queue::Core);
+        auto wallet_a = executor.makeQueue(WorkerKind::Pool);
+        auto wallet_b = executor.makeQueue(WorkerKind::Pool);
+        auto node = executor.makeQueue(WorkerKind::Node);
+        auto priority = executor.makeQueue(WorkerKind::Priority);
+        auto rpc = executor.makeQueue(WorkerKind::Pool);
+        auto control = executor.makeQueue(WorkerKind::Control);
+        auto io = executor.makeQueue(WorkerKind::Pool);
+        auto signer = executor.makeQueue(WorkerKind::Pool);
+        auto cleanup_b = executor.makeQueue(WorkerKind::Pool);
+        auto idle = executor.makeQueue(WorkerKind::Pool);
 
         std::latch a_entered{1};
         std::latch release_a{1};
@@ -321,9 +321,9 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto cleanup_a = executor.makeQueue(Queue::Utility, UtilityWorker::Cleanup);
-        auto cleanup_b = executor.makeQueue(Queue::Utility, UtilityWorker::Cleanup);
-        auto control = executor.makeQueue(Queue::Utility, UtilityWorker::Control);
+        auto cleanup_a = executor.makeQueue(WorkerKind::Pool);
+        auto cleanup_b = executor.makeQueue(WorkerKind::Pool);
+        auto control = executor.makeQueue(WorkerKind::Control);
 
         std::latch a_entered{1};
         std::latch release_a{1};
@@ -359,9 +359,9 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto io = executor.makeQueue(Queue::Utility, UtilityWorker::IO);
-        auto control = executor.makeQueue(Queue::Utility, UtilityWorker::Control);
-        auto idle = executor.makeQueue(Queue::Node);
+        auto io = executor.makeQueue(WorkerKind::Pool);
+        auto control = executor.makeQueue(WorkerKind::Control);
+        auto idle = executor.makeQueue(WorkerKind::Node);
 
         std::latch io_entered{1};
         std::latch release_io{1};
@@ -399,7 +399,7 @@ private Q_SLOTS:
         Executor executor{Executor::Config{.min_pool_threads = 1, .pool_idle_timeout = 20ms}};
         std::vector<WorkerQueue> strands;
         strands.reserve(4);
-        for (int i = 0; i < 4; ++i) strands.push_back(executor.makeQueue(Queue::Core));
+        for (int i = 0; i < 4; ++i) strands.push_back(executor.makeQueue(WorkerKind::Pool));
 
         std::latch all_running{4};
         std::latch release{1};
@@ -432,8 +432,8 @@ private Q_SLOTS:
     {
         using namespace execution;
         ManualExecutor scheduler;
-        auto alpha = scheduler.executor().makeQueue(Queue::Core);
-        auto beta = scheduler.executor().makeQueue(Queue::Core);
+        auto alpha = scheduler.executor().makeQueue(WorkerKind::Pool);
+        auto beta = scheduler.executor().makeQueue(WorkerKind::Pool);
         QVERIFY(alpha.id());
         QVERIFY(beta.id());
         QVERIFY(alpha.id() != beta.id());
@@ -465,7 +465,7 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto queue = executor.makeQueue(Queue::Core);
+        auto queue = executor.makeQueue(WorkerKind::Pool);
         std::atomic<unsigned> completed{0};
         std::promise<void> started;
         auto started_wait = started.get_future();
@@ -520,8 +520,8 @@ private Q_SLOTS:
         int deliveries{0}, drains{0};
         std::deque<std::function<void()>> utility;
         std::shared_ptr<WorkerQueue> outcomes;
-        Executor executor{[&](Queue queue_kind, UtilityWorker, std::function<void()> turn) {
-            if (queue_kind == Queue::Core) {
+        Executor executor{[&](WorkerKind queue_kind, std::function<void()> turn) {
+            if (queue_kind == WorkerKind::Pool) {
                 outcomes->close();
                 outcomes->whenDrained([&] { ++drains; });
                 return false;
@@ -529,8 +529,8 @@ private Q_SLOTS:
             utility.push_back(std::move(turn));
             return true;
         }};
-        outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
-        auto core = executor.makeQueue(Queue::Core);
+        outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        auto core = executor.makeQueue(WorkerKind::Pool);
         const auto result = postOutcome(core, outcomes, MakeTask([] {}, [&] { ++deliveries; }, {}));
         QCOMPARE(result.rejection, Rejection::Transport);
         QCOMPARE(drains, 0);
@@ -547,7 +547,7 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto queue = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
+        auto queue = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
         auto cleanup = std::make_shared<OffGuiDeleter>(queue);
         std::thread::id utility, disposed;
         QVERIFY(queue->post([&] { utility = std::this_thread::get_id(); }));
@@ -555,7 +555,7 @@ private Q_SLOTS:
         QVERIFY(hold);
         queue->close();
         QVERIFY(!cleanup->hold([] {}));
-        auto core = executor.makeQueue(Queue::Core);
+        auto core = executor.makeQueue(WorkerKind::Pool);
         QVERIFY(core.post([hold = std::move(hold)] {}));
         executor.stopAndJoin();
         QVERIFY(utility != std::thread::id{});
@@ -574,7 +574,7 @@ private Q_SLOTS:
         std::promise<void> entered, release;
         auto entered_wait = entered.get_future();
         Executor executor{Executor::Config{}};
-        auto queue = executor.makeQueue(Queue::Core);
+        auto queue = executor.makeQueue(WorkerKind::Pool);
         QVERIFY(queue.post([&] {
             thread_local CleanupState cleanup_state{entered, release.get_future()}; // NOLINT(bitcoin-nontrivial-threadlocal): Tests thread exit.
         }));
@@ -598,8 +598,8 @@ private Q_SLOTS:
         auto release_future = release_cleanup.get_future().share();
 
         Executor executor{Executor::Config{}};
-        auto cleanup = executor.makeQueue(Queue::Utility, UtilityWorker::Cleanup);
-        auto io = executor.makeQueue(Queue::Utility, UtilityWorker::IO);
+        auto cleanup = executor.makeQueue(WorkerKind::Pool);
+        auto io = executor.makeQueue(WorkerKind::Pool);
         QVERIFY(cleanup.post([&] {
             cleanup_entered.set_value(std::this_thread::get_id());
             release_future.wait();
@@ -631,13 +631,13 @@ private Q_SLOTS:
         using namespace execution;
         Executor executor{Executor::Config{}};
         const auto values = std::make_shared<OffGuiDeleter>(
-            std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility)));
+            std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control)));
         const auto gui = QThread::currentThread();
         const auto retired_off_gui = std::make_shared<std::atomic_bool>(false);
         auto held = values->hold([retired_off_gui, gui] { *retired_off_gui = QThread::currentThread() != gui; });
         QVERIFY(held);
         if (routed) {
-            auto core = executor.makeQueue(Queue::Core);
+            auto core = executor.makeQueue(WorkerKind::Pool);
             auto ran = std::make_shared<QSemaphore>();
             QVERIFY(core.post([ran] { ran->release(); }));
             QVERIFY(ran->tryAcquire(1, TIMEOUT));
@@ -660,9 +660,9 @@ private Q_SLOTS:
     {
         using namespace execution;
         const auto executor = std::make_shared<Executor>(Executor::Config{});
-        auto core = executor->makeQueue(Queue::Core);
-        auto priority = executor->makeQueue(Queue::Priority);
-        const auto utility = std::make_shared<WorkerQueue>(executor->makeQueue(Queue::Utility));
+        auto core = executor->makeQueue(WorkerKind::Pool);
+        auto priority = executor->makeQueue(WorkerKind::Priority);
+        const auto utility = std::make_shared<WorkerQueue>(executor->makeQueue(WorkerKind::Control));
         const auto gate = std::make_shared<Gate>();
         const auto release = qScopeGuard([gate] { gate->release.release(); });
         struct Probe {
@@ -720,8 +720,8 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        const auto node = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Node));
-        auto priority = executor.makeQueue(Queue::Priority);
+        const auto node = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Node));
+        auto priority = executor.makeQueue(WorkerKind::Priority);
         const auto values = std::make_shared<OffGuiDeleter>(node);
         const auto gate = std::make_shared<Gate>();
         const auto release = qScopeGuard([gate] { gate->release.release(); });
@@ -772,7 +772,7 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
         struct Probe {
             QSemaphore completed;
             std::atomic_bool worker_ok{false}, completion_ok{false};
@@ -800,7 +800,7 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
         auto gate = std::make_shared<Gate>();
         const auto release = qScopeGuard([gate] { gate->release.release(); });
         const auto consumed = std::make_shared<std::atomic_int>(0);
@@ -826,8 +826,8 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto core = executor.makeQueue(Queue::Core);
-        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
+        auto core = executor.makeQueue(WorkerKind::Pool);
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
         const auto gui_thread = QThread::currentThread();
         const auto worker_thread = std::make_shared<std::atomic<QThread*>>(nullptr);
         const auto post = guithread::QueuedPost();
@@ -869,8 +869,8 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto core = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Core));
-        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
+        auto core = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
         const auto gate = std::make_shared<Gate>();
         const auto unblock = qScopeGuard([gate] { gate->release.release(); });
         const auto post = guithread::QueuedPost();
@@ -908,11 +908,11 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto core = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Node));
-        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
-        auto utility = executor.makeQueue(Queue::Utility);
+        auto core = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Node));
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        auto utility = executor.makeQueue(WorkerKind::Control);
         const auto values = std::make_shared<OffGuiDeleter>(
-            std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility)));
+            std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control)));
         const auto gui = QThread::currentThread();
         struct Value {
             QThread* gui;
@@ -964,10 +964,10 @@ private Q_SLOTS:
         QFETCH(bool, use_core_probe);
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto core = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Node));
-        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
-        auto dispose = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
-        auto probe = use_core_probe ? executor.makeQueue(Queue::Core) : executor.makeQueue(Queue::Utility);
+        auto core = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Node));
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        auto dispose = std::make_shared<WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        auto probe = use_core_probe ? executor.makeQueue(WorkerKind::Pool) : executor.makeQueue(WorkerKind::Control);
         const auto values = std::make_shared<OffGuiDeleter>(dispose);
         const auto gui = QThread::currentThread();
         struct State {

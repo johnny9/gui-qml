@@ -84,7 +84,7 @@ private Q_SLOTS:
 void UiPreferencesTests::rejectedRefreshDoesNotReenterOrRetryItsFailure()
 {
     QTemporaryDir directory;QVERIFY(directory.isValid());const auto path=directory.filePath("rejected.ini");std::deque<std::function<void()>> gui;ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core,[&](auto turn){gui.push_back(std::move(turn));},File(path)};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool,[&](auto turn){gui.push_back(std::move(turn));},File(path)};
     transport.reject_core = true;bool delivering{false},reentered{false};int notices{0};
     const auto finish=qScopeGuard([&]{disconnect(&store,nullptr,this,nullptr);store.close();Settle(transport,gui);transport.drain();});
     const auto connection=connect(&store,&UiPreferencesStore::stateChanged,this,[&]{
@@ -127,7 +127,7 @@ void UiPreferencesTests::nativeWindowRestoreWaitsForOriginalRead()
     QTemporaryDir directory; QVERIFY(directory.isValid()); const auto path=directory.filePath("restore.ini");
     {QSettings settings{path,QSettings::IniFormat};settings.setValue("windowWidth",200);settings.setValue("windowHeight",100);settings.setValue("windowX",20000);settings.setValue("windowY",20000);settings.sync();}
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core,[&](auto turn){gui.push_back(std::move(turn));},File(path)};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool,[&](auto turn){gui.push_back(std::move(turn));},File(path)};
     AppPreferences view;view.configure(&store);QWindow window;window.setMinimumSize({800,665});window.setGeometry({50,60,900,740});
     const auto before=window.geometry(); QVERIFY(!view.restoreWindow(&window)); QCOMPARE(window.geometry(),before);
     store.start(); transport.drain(); QVERIFY(!view.restoreWindow(&window)); QCOMPARE(window.geometry(),before);
@@ -141,7 +141,7 @@ void UiPreferencesTests::nativeWindowRestoreWaitsForOriginalRead()
 void UiPreferencesTests::manualRefreshCoalescesBeforeInitialReadCompletes()
 {
     QTemporaryDir directory;QVERIFY(directory.isValid());std::deque<std::function<void()>> gui;ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core,[&](auto turn){gui.push_back(std::move(turn));},File(directory.filePath("coalesce.ini"))};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool,[&](auto turn){gui.push_back(std::move(turn));},File(directory.filePath("coalesce.ini"))};
     store.start();const auto original=store.operationId();for(int i=0;i<64;++i)store.refresh();
     QCOMPARE(store.operationId(),original);QVERIFY(Settle(transport,gui));QCOMPARE(store.operationId(),original+1);QVERIFY(store.ready());QVERIFY(!store.pending());
     store.close();const auto final=store.operationId();store.refresh();QCOMPARE(store.operationId(),final);transport.drain();QVERIFY(transport.quiescent());
@@ -149,7 +149,7 @@ void UiPreferencesTests::manualRefreshCoalescesBeforeInitialReadCompletes()
 void UiPreferencesTests::manualRefreshWaitsForAcceptedWritePublication()
 {
     QTemporaryDir directory;QVERIFY(directory.isValid());const auto path=directory.filePath("pending.ini");std::deque<std::function<void()>> gui;ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core,[&](auto turn){gui.push_back(std::move(turn));},File(path)};AppPreferences view;view.configure(&store);store.start();QVERIFY(Settle(transport,gui));
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool,[&](auto turn){gui.push_back(std::move(turn));},File(path)};AppPreferences view;view.configure(&store);store.start();QVERIFY(Settle(transport,gui));
     view.set_activityGrouping("day");const auto write_status=store.lastWriteStatus();QVERIFY(write_status);transport.drain();QCOMPARE(write_status->load(),UiPreferencesStore::Applied);QVERIFY(store.pending());
     {QSettings external{path,QSettings::IniFormat};external.setValue("dark",false);external.sync();}
     const auto write=store.operationId();store.refresh();store.refresh();QCOMPARE(store.operationId(),write);QVERIFY(view.dark());
@@ -163,7 +163,7 @@ void UiPreferencesTests::manualRefreshWaitsForAcceptedWritePublication()
 void UiPreferencesTests::externalWriterIsObservedByRealWorkers()
 {
     QTemporaryDir directory;QVERIFY(directory.isValid());const auto path=directory.filePath("external.ini");execution::Executor executor{execution::Executor::Config{}};
-    UiPreferencesStore store{&executor,execution::Queue::Core,guithread::QueuedPost(),File(path)};AppPreferences view;view.configure(&store);store.start();QTRY_VERIFY(store.ready());
+    UiPreferencesStore store{&executor,execution::WorkerKind::Pool,guithread::QueuedPost(),File(path)};AppPreferences view;view.configure(&store);store.start();QTRY_VERIFY(store.ready());
     // Ensure a physical file exists before testing an independent writer.
     view.set_dark(true);QTRY_VERIFY(!store.pending());
     {QSettings external{path,QSettings::IniFormat};external.setValue("dark",false);external.setValue("activityGrouping","day");external.sync();}
@@ -177,24 +177,24 @@ void UiPreferencesTests::loadWaitsForActualReadAndPublication(){
     QTemporaryDir directory;QVERIFY(directory.isValid());const auto path=directory.filePath("prefs.ini");
     {QSettings settings{path,QSettings::IniFormat};settings.setValue("windowWidth",1234);settings.setValue("windowHeight",777);settings.setValue("dark",false);settings.sync();}
     std::deque<std::function<void()>> gui;ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core,[&](auto turn){gui.push_back(std::move(turn));},File(path)};AppPreferences view;view.configure(&store);
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool,[&](auto turn){gui.push_back(std::move(turn));},File(path)};AppPreferences view;view.configure(&store);
     store.start();QVERIFY(!store.ready());QCOMPARE(view.windowWidth(),0.0);
-    QVERIFY(transport.step(execution::Queue::Core));QVERIFY(!store.ready());
+    QVERIFY(transport.step(execution::WorkerKind::Pool));QVERIFY(!store.ready());
     QVERIFY(Settle(transport,gui));QVERIFY(store.ready());QCOMPARE(view.windowWidth(),1234.0);QCOMPARE(view.windowHeight(),777.0);QVERIFY(!view.dark());
     store.close();transport.drain();QVERIFY(transport.quiescent());
 }
 void UiPreferencesTests::acceptedWriteAndDrainSurviveQuietClose(){
     QTemporaryDir directory;QVERIFY(directory.isValid());const auto path=directory.filePath("prefs.ini");std::deque<std::function<void()>> gui;ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core,[&](auto turn){gui.push_back(std::move(turn));},File(path)};AppPreferences view;view.configure(&store);store.start();QVERIFY(Settle(transport,gui));
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool,[&](auto turn){gui.push_back(std::move(turn));},File(path)};AppPreferences view;view.configure(&store);store.start();QVERIFY(Settle(transport,gui));
     QVERIFY(view.requestGeometry(25,35,1200,800));const auto write_status=store.lastWriteStatus();QVERIFY(write_status);QCOMPARE(write_status->load(),UiPreferencesStore::Pending);
     store.close(); QVERIFY(!view.requestGeometry(1, 2, 640, 480));
     int drains{0}; store.whenDrained([&] { ++drains; }); QSignalSpy notices{&view, &AppPreferences::changed};
     QCOMPARE(drains, 0);
-    QVERIFY(transport.step(execution::Queue::Core));
+    QVERIFY(transport.step(execution::WorkerKind::Pool));
     QCOMPARE(write_status->load(), UiPreferencesStore::Applied);
     while (Deliver(gui)) {}
     QCOMPARE(drains, 0); // Physical Core completion still leaves the queue drain callback.
-    QVERIFY(transport.step(execution::Queue::Utility));
+    QVERIFY(transport.step(execution::WorkerKind::Control));
     while (Deliver(gui)) {}
     QCOMPARE(drains, 1);
     QVERIFY(Settle(transport, gui)); QCOMPARE(drains, 1); QCOMPARE(notices.size(), 0);
@@ -207,16 +207,16 @@ void UiPreferencesTests::legacyFiltersAndOriginalNamespaceAreNative(){
     QTemporaryDir directory;QVERIFY(directory.isValid());const auto pre=directory.filePath("pre.ini"),chain=directory.filePath("chain.ini");
     {QSettings settings{pre,QSettings::IniFormat};settings.setValue("peerNetworkFilters","ipv4,garbage,onion,ipv4");settings.setValue("peerTransportFilters","v1,v2");settings.setValue("peerDirectionFilters","inbound,outbound");settings.setValue("unrelated",42);settings.sync();}
     std::deque<std::function<void()>> gui;ManualExecutor transport;const auto post=[&](auto turn){gui.push_back(std::move(turn));};
-    UiPreferencesStore first{&transport.executor(),execution::Queue::Core,post,File(pre)};AppPreferences one;one.configure(&first);first.start();QVERIFY(Settle(transport,gui));
+    UiPreferencesStore first{&transport.executor(),execution::WorkerKind::Pool,post,File(pre)};AppPreferences one;one.configure(&first);first.start();QVERIFY(Settle(transport,gui));
     QCOMPARE(one.peerNetworkFilters(),(QStringList{"ipv4","onion"}));QVERIFY(one.peerTransportFilters().isEmpty());QCOMPARE(one.peerDirectionFilters(),QStringList{"inbound"});
     one.set_dark(false);const auto write_status=first.lastWriteStatus();first.close();QVERIFY(Settle(transport,gui));QCOMPARE(write_status->load(),UiPreferencesStore::Applied);
-    UiPreferencesStore second{&transport.executor(),execution::Queue::Core,post,File(chain)};AppPreferences two;two.configure(&second);second.start();QVERIFY(Settle(transport,gui));QVERIFY(two.dark());
+    UiPreferencesStore second{&transport.executor(),execution::WorkerKind::Pool,post,File(chain)};AppPreferences two;two.configure(&second);second.start();QVERIFY(Settle(transport,gui));QVERIFY(two.dark());
     QSettings original{pre,QSettings::IniFormat};QVERIFY(!original.value("dark").toBool());QCOMPARE(original.value("unrelated").toInt(),42);
     second.close();transport.drain();QVERIFY(transport.quiescent());
 }
 void UiPreferencesTests::heldGuiFanoutIsBoundedAndOlderResultsStayStale(){
     QTemporaryDir directory;QVERIFY(directory.isValid());std::deque<std::function<void()>> gui;ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core,[&](auto turn){gui.push_back(std::move(turn));},File(directory.filePath("prefs.ini"))};store.start();QVERIFY(Settle(transport,gui));
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool,[&](auto turn){gui.push_back(std::move(turn));},File(directory.filePath("prefs.ini"))};store.start();QVERIFY(Settle(transport,gui));
     std::vector<std::unique_ptr<AppPreferences>> views;int notices{0};for(int row=0;row<65;++row){auto view=std::make_unique<AppPreferences>();view->configure(&store);connect(view.get(),&AppPreferences::changed,this,[&]{++notices;});views.push_back(std::move(view));}
     views[0]->set_dark(false);transport.drain();QVERIFY(Deliver(gui));QCOMPARE(notices,65); // Single-turn view notification before result publication.
     QVERIFY(Deliver(gui)); // Native immutable result publication.
@@ -229,12 +229,12 @@ void UiPreferencesTests::heldGuiFanoutIsBoundedAndOlderResultsStayStale(){
 }
 void UiPreferencesTests::rejectedReadAndThrowingPostAreExplicit(){
     QTemporaryDir directory;QVERIFY(directory.isValid());
-    {std::deque<std::function<void()>> gui;ManualExecutor transport;UiPreferencesStore store{&transport.executor(),execution::Queue::Core,[&](auto turn){gui.push_back(std::move(turn));},File(directory.filePath("reject.ini"))};transport.reject_core = true;store.start();QVERIFY(!store.ready());QVERIFY(!store.error().isEmpty());store.close();transport.drain();}
-    {ManualExecutor transport;UiPreferencesStore store{&transport.executor(),execution::Queue::Core,[](auto){throw std::runtime_error("primary presentation rejected");},File(directory.filePath("fallback.ini"))};store.start();transport.drain();QTRY_VERIFY(store.ready());store.close();transport.drain();QVERIFY(transport.quiescent());}
+    {std::deque<std::function<void()>> gui;ManualExecutor transport;UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool,[&](auto turn){gui.push_back(std::move(turn));},File(directory.filePath("reject.ini"))};transport.reject_core = true;store.start();QVERIFY(!store.ready());QVERIFY(!store.error().isEmpty());store.close();transport.drain();}
+    {ManualExecutor transport;UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool,[](auto){throw std::runtime_error("primary presentation rejected");},File(directory.filePath("fallback.ini"))};store.start();transport.drain();QTRY_VERIFY(store.ready());store.close();transport.drain();QVERIFY(transport.quiescent());}
 }
 void UiPreferencesTests::realThreadRoundTrip(){
     QTemporaryDir directory;QVERIFY(directory.isValid());execution::Executor executor{execution::Executor::Config{}};
-    UiPreferencesStore store{&executor,execution::Queue::Core,guithread::QueuedPost(),File(directory.filePath("real.ini"))};AppPreferences view;view.configure(&store);store.start();QTRY_VERIFY(store.ready());
+    UiPreferencesStore store{&executor,execution::WorkerKind::Pool,guithread::QueuedPost(),File(directory.filePath("real.ini"))};AppPreferences view;view.configure(&store);store.start();QTRY_VERIFY(store.ready());
     view.set_activityGrouping("day");const auto write_status=store.lastWriteStatus();QVERIFY(write_status);QTRY_COMPARE(write_status->load(),UiPreferencesStore::Applied);QTRY_COMPARE(view.activityGrouping(),QStringLiteral("day"));
     bool drained{false};store.whenDrained([&]{drained=true;});QTRY_VERIFY(drained);executor.stopAndJoin();
 }
@@ -289,7 +289,7 @@ void UiPreferencesTests::scalarWritesOwnTheirValidationAndPersistedKeys()
         QCOMPARE(settings.status(), QSettings::NoError);
     }
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
     const auto cleanup = qScopeGuard([&] { store.close(); transport.drain(); Settle(transport, gui); });
     view.configure(nullptr); view.componentComplete();
     view.configure(&store); view.configure(&store); store.start(); QVERIFY(Settle(transport, gui)); QVERIFY(store.ready());
@@ -331,7 +331,7 @@ void UiPreferencesTests::scalarReadsRejectInvalidLegacyValues()
     const auto path = directory.filePath("legacy.ini");
     { QSettings settings{path, QSettings::IniFormat}; settings.setValue(QString::fromLatin1(key), input); settings.sync(); }
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
     const auto cleanup = qScopeGuard([&] { store.close(); transport.drain(); Settle(transport, gui); });
     AppPreferences view; const auto fallback = view.property(key.constData());
     view.configure(&store); store.start(); QVERIFY(Settle(transport, gui));
@@ -374,7 +374,7 @@ void UiPreferencesTests::geometryValidationKeepsTheOriginalPersistedRectangle()
     QFETCH(double, x); QFETCH(double, y); QFETCH(double, width); QFETCH(double, height); QFETCH(bool, valid);
     QTemporaryDir directory; QVERIFY(directory.isValid()); const auto path = directory.filePath("geometry.ini");
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
     const auto cleanup = qScopeGuard([&] { store.close(); transport.drain(); Settle(transport, gui); });
     AppPreferences view; QCOMPARE(view.requestGeometry(x, y, width, height), quint64{0});
     view.configure(&store); store.start(); QVERIFY(Settle(transport, gui));
@@ -401,7 +401,7 @@ void UiPreferencesTests::failedStorageRetainsTheLastConfirmedValues()
     QTemporaryDir directory; QVERIFY(directory.isValid()); const auto path = directory.filePath("blocked.ini");
     QVERIFY(QDir().mkdir(path));
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
     const auto cleanup = qScopeGuard([&] { store.close(); transport.drain(); Settle(transport, gui); });
     AppPreferences view; view.configure(&store); store.start(); QVERIFY(Settle(transport, gui));
     QVERIFY(!store.ready()); QVERIFY(!store.error().isEmpty());
@@ -424,7 +424,7 @@ void UiPreferencesTests::localAndCjdnsPeersHaveANetworkChoice()
 {
     QTemporaryDir directory; QVERIFY(directory.isValid());
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core, [&](auto turn) { gui.push_back(std::move(turn)); }, File(directory.filePath("networks.ini"))};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool, [&](auto turn) { gui.push_back(std::move(turn)); }, File(directory.filePath("networks.ini"))};
     const auto cleanup = qScopeGuard([&] { store.close(); transport.drain(); Settle(transport, gui); });
     AppPreferences view; view.configure(&store); store.start(); QVERIFY(Settle(transport, gui));
     QVERIFY(view.togglePeerFilter("network", "unroutable")); QVERIFY(Settle(transport, gui));
@@ -456,7 +456,7 @@ void UiPreferencesTests::filterCommandsPreserveCanonicalSelectionAndIntentKeys()
     QTemporaryDir directory; QVERIFY(directory.isValid()); const auto path = directory.filePath("filters.ini");
     { QSettings persisted{path, QSettings::IniFormat}; persisted.setValue("unrelated", 42); persisted.sync(); }
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
     const auto cleanup = qScopeGuard([&] { store.close(); transport.drain(); Settle(transport, gui); });
     AppPreferences view;
     QCOMPARE(view.togglePeerFilter(group, choices.front()), quint64{0});
@@ -521,7 +521,7 @@ void UiPreferencesTests::parserContextAndUnconfiguredValues()
     QFETCH(int, context_kind);
     QTemporaryDir directory; QVERIFY(directory.isValid());
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core, [&](auto turn) { gui.push_back(std::move(turn)); }, File(directory.filePath("parser.ini"))};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool, [&](auto turn) { gui.push_back(std::move(turn)); }, File(directory.filePath("parser.ini"))};
     const auto cleanup = qScopeGuard([&] { store.close(); transport.drain(); Settle(transport, gui); });
     QQmlEngine engine; QQmlContext context{engine.rootContext()}; QObject foreign;
     AppPreferences view; QSignalSpy changed{&view, &AppPreferences::changed};
@@ -587,7 +587,7 @@ void UiPreferencesTests::capturedNamespaceKeepsItsNativeStorageIdentity()
     }
     const auto remove_file = qScopeGuard([&] { QFile::remove(path); QDir().rmdir(QFileInfo(path).absolutePath()); });
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core, [&](auto turn) { gui.push_back(std::move(turn)); }, captured};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool, [&](auto turn) { gui.push_back(std::move(turn)); }, captured};
     const auto cleanup = qScopeGuard([&] { store.close(); transport.drain(); Settle(transport, gui); });
     AppPreferences view; view.configure(&store);
     QCoreApplication::setOrganizationName(identity + QStringLiteral("-later"));
@@ -608,7 +608,7 @@ void UiPreferencesTests::capturedNamespaceKeepsItsNativeStorageIdentity()
 
 void UiPreferencesTests::missingSchedulerRejectsConstruction()
 {
-    const auto construct = [] { UiPreferencesStore store{nullptr, execution::Queue::Core, {}, {}}; };
+    const auto construct = [] { UiPreferencesStore store{nullptr, execution::WorkerKind::Pool, {}, {}}; };
     bool rejected{false};
     try { construct(); }
     catch (const std::invalid_argument&) { rejected = true; }
@@ -621,7 +621,7 @@ void UiPreferencesTests::manualStartRetryAndCloseKeepOneRead()
 {
     QTemporaryDir directory; QVERIFY(directory.isValid()); const auto path = directory.filePath("retry.ini");
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
     const auto cleanup = qScopeGuard([&] { store.close(); transport.drain(); Settle(transport, gui); });
     AppPreferences view; view.configure(&store);
     store.start(); store.start(); store.retry(); QCOMPARE(store.operationId(), quint64{1});
@@ -642,7 +642,7 @@ void UiPreferencesTests::manualViewRemovalKeepsBoundedFanout()
 {
     QTemporaryDir directory; QVERIFY(directory.isValid());
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core, [&](auto turn) { gui.push_back(std::move(turn)); }, File(directory.filePath("views.ini"))};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool, [&](auto turn) { gui.push_back(std::move(turn)); }, File(directory.filePath("views.ini"))};
     const auto cleanup = qScopeGuard([&] { store.close(); transport.drain(); Settle(transport, gui); });
     store.start(); QVERIFY(Settle(transport, gui));
     std::vector<std::unique_ptr<AppPreferences>> views; int notices{0};
@@ -674,7 +674,7 @@ void UiPreferencesTests::manualFanoutRetiresWithItsStore()
     QFETCH(bool, during_notification); QFETCH(bool, destroy);
     QTemporaryDir directory; QVERIFY(directory.isValid()); const auto path = directory.filePath("retired.ini");
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    auto store = std::make_unique<UiPreferencesStore>(&transport.executor(), execution::Queue::Core,
+    auto store = std::make_unique<UiPreferencesStore>(&transport.executor(), execution::WorkerKind::Pool,
         [&](auto turn) { gui.push_back(std::move(turn)); }, File(path));
     const auto cleanup = qScopeGuard([&] { if (store) store->close(); transport.drain(); Settle(transport, gui); });
     store->start(); QVERIFY(Settle(transport, gui));
@@ -697,7 +697,7 @@ void UiPreferencesTests::manualOlderWriteFailureCannotReplaceTheLatestOutcome()
 {
     QTemporaryDir directory; QVERIFY(directory.isValid()); const auto path = directory.filePath("ordered.ini");
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
     const auto cleanup = qScopeGuard([&] { store.close(); transport.drain(); Settle(transport, gui); });
     AppPreferences view; view.configure(&store); store.start(); QVERIFY(Settle(transport, gui));
     view.set_blockclocksize(0); const auto older = store.lastWriteStatus(); QVERIFY(older);
@@ -728,7 +728,7 @@ void UiPreferencesTests::manualObserverLossKeepsOriginalEffects()
     QTemporaryDir directory; QVERIFY(directory.isValid()); const auto path = directory.filePath("observer.ini");
     if (!write && failure) QVERIFY(QDir().mkdir(path));
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    auto store = std::make_unique<UiPreferencesStore>(&transport.executor(), execution::Queue::Core,
+    auto store = std::make_unique<UiPreferencesStore>(&transport.executor(), execution::WorkerKind::Pool,
         [&](auto turn) { gui.push_back(std::move(turn)); }, File(path));
     const auto cleanup = qScopeGuard([&] { if (store) store->close(); transport.drain(); Settle(transport, gui); });
     AppPreferences view; view.configure(store.get()); store->start();
@@ -773,7 +773,7 @@ void UiPreferencesTests::legacyGeometryReadbackPreservesOnlyRepresentableValues(
         persisted.setValue("windowWidth", width); persisted.setValue("windowHeight", height); persisted.sync();
     }
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
     const auto cleanup = qScopeGuard([&] { store.close(); transport.drain(); Settle(transport, gui); });
     AppPreferences view; view.configure(&store); store.start(); QVERIFY(Settle(transport, gui));
     QVERIFY(view.ready()); QVERIFY(view.error().isEmpty());
@@ -789,7 +789,7 @@ void UiPreferencesTests::manualOlderReadFailureCannotReplaceNewerConfirmedWrite(
 {
     QTemporaryDir directory; QVERIFY(directory.isValid()); const auto path = directory.filePath("read-write-order.ini");
     std::deque<std::function<void()>> gui; ManualExecutor transport;
-    UiPreferencesStore store{&transport.executor(),execution::Queue::Core, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
+    UiPreferencesStore store{&transport.executor(),execution::WorkerKind::Pool, [&](auto turn) { gui.push_back(std::move(turn)); }, File(path)};
     const auto cleanup = qScopeGuard([&] { store.close(); transport.drain(); Settle(transport, gui); });
     AppPreferences view; view.configure(&store); store.start(); QVERIFY(Settle(transport, gui));
     QVERIFY(store.ready()); QVERIFY(view.dark()); QVERIFY(!store.pending());

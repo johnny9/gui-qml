@@ -256,7 +256,7 @@ private Q_SLOTS:
         const auto network_cleanup = services.network_cleanup;
         const auto post = services.post;
         const auto make_node_queue = [&] {
-            return std::make_shared<execution::WorkerQueue>(environment.executor().makeQueue(execution::Queue::Node));
+            return std::make_shared<execution::WorkerQueue>(environment.executor().makeQueue(execution::WorkerKind::Node));
         };
         services.wall_seconds = [] { return int64_t{100'000}; };
         services.monotonic_milliseconds = [&] { return milliseconds; };
@@ -332,12 +332,12 @@ private Q_SLOTS:
         SelectParams(ChainType::REGTEST);
         MockNode node;
         testutil::OwnedExecutor list_executor;
-        auto list_node_queue = std::make_shared<execution::WorkerQueue>(list_executor.executor.makeQueue(execution::Queue::Node));
+        auto list_node_queue = std::make_shared<execution::WorkerQueue>(list_executor.executor.makeQueue(execution::WorkerKind::Node));
         PeerListModel peers(node, nullptr, true, {}, [] { return NodeClock::now(); }, list_node_queue);
         BanListModel bans(node, nullptr, true, {}, list_node_queue);
         ManualExecutor worker;
-        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-        const auto cleanup = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+        const auto cleanup = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
         UiServices services{{{}, utility, cleanup}};
         auto history = std::make_shared<BlockClockHistory>();
         BlockClockModel clock(history, services);

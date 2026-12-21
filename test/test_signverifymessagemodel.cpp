@@ -180,7 +180,7 @@ private Q_SLOTS:
         password = "changed";
         QCOMPARE(f.wallet->unlocks, 0); QCOMPARE(f.wallet->signs, 0);
         if (close_first) f.model->close();
-        QVERIFY(f.commands.step(execution::Queue::Core));
+        QVERIFY(f.commands.step(execution::WorkerKind::Pool));
         QCOMPARE(f.wallet->unlocks, 1); QCOMPARE(f.wallet->signs, 1); QCOMPARE(f.wallet->locks, 1); QVERIFY(f.wallet->locked);
         f.commands.drain();
         f.publish();
@@ -198,7 +198,7 @@ private Q_SLOTS:
         Fixture f; f.setInput("original statement");
         const auto id = f.model->requestSignMessage(Address(), "original statement"); QVERIFY(id);
         QCOMPARE(f.wallet->signs, 0); QVERIFY(f.model->signature().isEmpty());
-        QVERIFY(f.commands.step(execution::Queue::Core));
+        QVERIFY(f.commands.step(execution::WorkerKind::Pool));
         QCOMPARE(f.wallet->signs, 1); QVERIFY(f.model->signature().isEmpty()); QVERIFY(f.model->signingBusy());
         QVERIFY(!f.publications.empty());
         f.publish();
@@ -243,7 +243,7 @@ private Q_SLOTS:
         Fixture f; f.setInput("original statement");
         QVERIFY(f.model->requestSignMessage(Address(), "original statement"));
         f.model->close(); f.model.reset(); f.opening->close();
-        QVERIFY(f.commands.step(execution::Queue::Core));
+        QVERIFY(f.commands.step(execution::WorkerKind::Pool));
         QCOMPARE(f.wallet->signs, 1);
         f.publish(); QCOMPARE(f.wallet->signs, 1); QCOMPARE(f.wallet->internals, 0);
     }
@@ -289,7 +289,7 @@ private Q_SLOTS:
         f.model->setVerificationSignature(encoded); f.finish();
         const auto id = f.model->requestVerifyMessage(address, "exact statement", encoded); QVERIFY(id);
         QVERIFY(f.model->verificationBusy()); QVERIFY(!f.model->verificationValid());
-        QVERIFY(f.commands.step(execution::Queue::Utility));
+        QVERIFY(f.commands.step(execution::WorkerKind::Control));
         QVERIFY(!f.publications.empty());
         QVERIFY(!f.model->verificationValid());
         f.publish();
@@ -307,8 +307,8 @@ private Q_SLOTS:
     {
         int unexpected_dispatches{0};
         std::deque<std::function<void()>> utility, publications;
-        execution::Executor executor{[&](execution::Queue queue_kind, execution::UtilityWorker worker, auto turn) {
-            if (queue_kind != execution::Queue::Utility || worker != execution::UtilityWorker::Control) {
+        execution::Executor executor{[&](execution::WorkerKind queue_kind, auto turn) {
+            if (queue_kind != execution::WorkerKind::Control) {
                 ++unexpected_dispatches;
                 return false;
             }
@@ -322,7 +322,7 @@ private Q_SLOTS:
                 turn();
             }
         };
-        auto outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+        auto outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
         const auto cleanup = qScopeGuard([&] {
             outcomes->close();
             drain(utility);
@@ -469,11 +469,11 @@ private Q_SLOTS:
                 effect = QThread::currentThread(); return MessageWallet::signMessage(message, address, signature);
             }
         };
-        using execution::Queue;
+        using execution::WorkerKind;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
-        const auto outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
-        const auto cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
+        const auto outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
+        const auto cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
         auto wallet = std::make_shared<Wallet>(); wallet->encrypted = true; wallet->long_secret_chars = 40'000;
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},

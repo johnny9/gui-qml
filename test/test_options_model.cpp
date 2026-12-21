@@ -54,7 +54,7 @@ const TranslateFn G_TRANSLATION_FUN{nullptr};
 namespace {
 struct TestSettingsModel : private testutil::OwnedExecutor, public SettingsModel {
     explicit TestSettingsModel(interfaces::Node& node, ArgsManager& args = gArgs, guithread::Post post = {},
-                               execution::Queue queue_kind = execution::Queue::Node)
+                               execution::WorkerKind queue_kind = execution::WorkerKind::Node)
         : SettingsModel(node, executor, args, std::move(post), queue_kind) {}
 };
 struct TestOnboardingOptionsModel : private testutil::OwnedExecutor, public OnboardingOptionsModel {
@@ -115,7 +115,7 @@ struct OnboardingStorageWork {
     {
         for (int turn = 0; turn < 1024; ++turn) {
             if (model.dataDir() == path && !model.validationPending() && model.storageCheckPending() &&
-                worker.hasWork(execution::Queue::Node) && !worker.hasWork(execution::Queue::Utility) && posts.empty()) {
+                worker.hasWork(execution::WorkerKind::Node) && !worker.hasWork(execution::WorkerKind::Control) && posts.empty()) {
                 return true;
             }
             if (!step()) break;
@@ -125,7 +125,7 @@ struct OnboardingStorageWork {
 
     bool step()
     {
-        return publish() || worker.step(execution::Queue::Utility) || worker.step(execution::Queue::Node);
+        return publish() || worker.step(execution::WorkerKind::Control) || worker.step(execution::WorkerKind::Node);
     }
 };
 }
@@ -777,7 +777,7 @@ void OptionsModelTests::acceptedRuntimeWriteDrainsOnSharedQueues()
         QSignalSpy published{&model, &SettingsModel::dbcacheSizeMiBChanged};
         model.beginShutdown();
         QCOMPARE(drained.size(), 0);
-        QVERIFY(shared.step(execution::Queue::Node));
+        QVERIFY(shared.step(execution::WorkerKind::Node));
         QFile settings_file{path};
         QVERIFY(settings_file.open(QIODevice::ReadOnly));
         UniValue persisted;
@@ -787,7 +787,7 @@ void OptionsModelTests::acceptedRuntimeWriteDrainsOnSharedQueues()
         QCOMPARE(model.settingsOperationState(), SettingsModel::SettingsApplied);
         QCOMPARE(drained.size(), 0);
 
-        QVERIFY(shared.step(execution::Queue::Utility));
+        QVERIFY(shared.step(execution::WorkerKind::Control));
         while (graph.publish()) {}
         QCOMPARE(drained.size(), 1);
         QVERIFY(graph.settle());
@@ -829,11 +829,11 @@ void OptionsModelTests::acceptedCoreSettingCompletesAfterQuietClose()
 
         // The original Utility decision can still queue the persistence
         // effect after GUI admission closes.
-        while (shared.step(execution::Queue::Utility)) {}
+        while (shared.step(execution::WorkerKind::Control)) {}
         while (graph.publish()) {}
         QVERIFY(args.GetPersistentSetting("natpmp").isNull());
         QCOMPARE(drained.size(), 0);
-        QVERIFY(shared.step(execution::Queue::Node));
+        QVERIFY(shared.step(execution::WorkerKind::Node));
         const auto persisted = args.GetPersistentSetting("natpmp");
         QVERIFY(persisted.isBool());
         QCOMPARE(persisted.isTrue(), !original);
@@ -2490,9 +2490,9 @@ void OptionsModelTests::onboardingStorageCheckDoesNotPublishStalePath()
 
         // The first queued Core task is the stale-path disk result. Its outcome
         // must not publish while the replacement path is being previewed.
-        QVERIFY(graph.worker.step(execution::Queue::Node));
+        QVERIFY(graph.worker.step(execution::WorkerKind::Node));
         QVERIFY(graph.posts.empty());
-        QVERIFY(graph.worker.step(execution::Queue::Utility));
+        QVERIFY(graph.worker.step(execution::WorkerKind::Control));
         auto disk_publication = graph.takePost();
         QVERIFY(disk_publication);
         disk_publication();
@@ -2502,9 +2502,9 @@ void OptionsModelTests::onboardingStorageCheckDoesNotPublishStalePath()
         QCOMPARE(storage_changed.size(), changes_before_stale_result);
 
         QVERIFY(graph.driveToStorageCheck(model, latest_path));
-        QVERIFY(graph.worker.step(execution::Queue::Node));
+        QVERIFY(graph.worker.step(execution::WorkerKind::Node));
         QVERIFY(graph.posts.empty());
-        QVERIFY(graph.worker.step(execution::Queue::Utility));
+        QVERIFY(graph.worker.step(execution::WorkerKind::Control));
         QVERIFY(graph.publish());
         QVERIFY(graph.settle());
 
@@ -2546,9 +2546,9 @@ void OptionsModelTests::onboardingStorageProjectionCoalescesPublicPruneChoice()
         QSignalSpy can_finish_changed{&model, &OnboardingOptionsModel::canFinishChanged};
         QVERIFY(model.selectCustomDataDir(selected_path));
         QVERIFY(graph.driveToStorageCheck(model, selected_path));
-        QVERIFY(graph.worker.step(execution::Queue::Node));
+        QVERIFY(graph.worker.step(execution::WorkerKind::Node));
         QVERIFY(graph.posts.empty());
-        QVERIFY(graph.worker.step(execution::Queue::Utility));
+        QVERIFY(graph.worker.step(execution::WorkerKind::Control));
         QVERIFY(graph.publish());
         // Other lifecycle publications share this post port. Release them
         // while holding every further Utility effect and its projection.
@@ -2558,7 +2558,7 @@ void OptionsModelTests::onboardingStorageProjectionCoalescesPublicPruneChoice()
         QVERIFY(graph.posts.empty());
 
         // Run the queued immutable projection and hold its GUI publication.
-        QVERIFY(graph.worker.step(execution::Queue::Utility));
+        QVERIFY(graph.worker.step(execution::WorkerKind::Control));
         QVERIFY(model.storageCheckPending());
         auto old_projection = graph.takePost();
         QVERIFY(old_projection);
@@ -2578,7 +2578,7 @@ void OptionsModelTests::onboardingStorageProjectionCoalescesPublicPruneChoice()
         QCOMPARE(can_finish_changed.size(), finish_signals_before_old_publish);
         QCOMPARE(graph.posts.size(), size_t{1});
         QVERIFY(graph.publish()); // Admit the queued successor projection.
-        QVERIFY(graph.worker.step(execution::Queue::Utility));
+        QVERIFY(graph.worker.step(execution::WorkerKind::Control));
         auto successor_publication = graph.takePost();
         QVERIFY(successor_publication);
         const auto statuses_before_successor = storage_changed.size();

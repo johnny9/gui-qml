@@ -15,7 +15,7 @@
 #include <limits>
 #include <stdexcept>
 namespace {
-using execution::Queue;
+using execution::WorkerKind;
 
 struct PolicyFixture {
     FeeSelectionModel model;
@@ -169,7 +169,7 @@ private Q_SLOTS:
     }
     void asyncTaskBurstRetainsLatestEstimate() {
         ManualExecutor env;
-        const auto core = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Core));
+        const auto core = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(WorkerKind::Pool));
         std::vector<CAmount> executed;
         std::optional<FeeReadResult> latest;
         execution::AsyncTask task{core, {}, [](std::function<void()> fn) { fn(); }};
@@ -225,7 +225,7 @@ private Q_SLOTS:
         const auto state = std::make_shared<State>();
         std::optional<FeeReadResult> result;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Core));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Pool));
         auto task = std::make_unique<execution::AsyncTask>(core, std::function<void()>{}, guithread::QueuedPost());
         const auto dispose = qScopeGuard([&] {
             state->release.release();

@@ -587,7 +587,7 @@ private Q_SLOTS:
         QVERIFY(coins.lockMarkedCoins(true));
         const auto operation = coins.lockOperation(); QVERIFY(operation);
         QVERIFY(fixture.commands.coreSubmissions() > calls);
-        if (effect_completed) QVERIFY(fixture.commands.step(execution::Queue::Core));
+        if (effect_completed) QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
         // These are the production picker close semantics. Closing is not
         // cancellation of an already admitted lock operation.
         coins.cancelSelection();
@@ -848,7 +848,7 @@ private Q_SLOTS:
             ManualCoins fixture{1, false};
             auto& coins = *fixture.model;
             QVERIFY(coins.loading());
-            QVERIFY(fixture.commands.step(execution::Queue::Core));
+            QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
             QVERIFY(coins.loading());
             while (fixture.publishOne()) {}
             QVERIFY(coins.loading());
@@ -867,7 +867,7 @@ private Q_SLOTS:
             QVERIFY(coins.loading());
             // Start Read #1 on Core (captures only 1 coin), then add coin #2
             // and call update() before Read #1 publishes on GUI.
-            QVERIFY(fixture.commands.step(execution::Queue::Core));
+            QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
             {
                 std::lock_guard lock{fixture.wallet->mutex};
                 fixture.wallet->add(1, 2000, 1700000010, 2, "second coin");
@@ -928,7 +928,7 @@ private Q_SLOTS:
 
         // Start a read on Core, then enqueue a lock before that read publishes.
         coins.update();
-        QVERIFY(fixture.commands.step(execution::Queue::Core));
+        QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
         QCOMPARE(fixture.wallet->read_calls.load(), reads_before + 1);
         QVERIFY(coins.setCoinsLocked({id0}, true));
         QVERIFY(coins.lockPending());
@@ -1100,7 +1100,7 @@ private Q_SLOTS:
         QVERIFY(coins.setCoinsLocked(ids, true));
         const auto owner = coins.lockOperation(); QVERIFY(owner);
         QCOMPARE(fixture.wallet->lockCalls().size(), size_t{0});
-        QVERIFY(fixture.commands.step(execution::Queue::Core));
+        QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
         QCOMPARE(fixture.wallet->lockCalls().size(), size_t{32});
         fixture.model->close(); fixture.model.reset(); fixture.opening->close();
         fixture.commands.drain();
@@ -1116,7 +1116,7 @@ private Q_SLOTS:
             if (count == 32) fixture.opening->coreQueue()->close();
         };
         QVERIFY(coins.setCoinsLocked(ids, true)); const auto owner = coins.lockOperation();
-        QVERIFY(fixture.commands.step(execution::Queue::Core));
+        QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
         QCOMPARE(fixture.wallet->lockCalls().size(), size_t{32});
         fixture.finish();
         QVERIFY(owner->outcome());

@@ -182,8 +182,8 @@ struct NodeModel::StatusQueues {
     StatusQueues(execution::Executor& executor, std::shared_ptr<execution::WorkerQueue> shared_node)
         : owns_core(!shared_node),
           core(shared_node ? std::move(shared_node)
-                           : std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node))),
-          priority(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Priority))) {}
+                           : std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node))),
+          priority(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority))) {}
 
     const bool owns_core{true};
     std::shared_ptr<execution::WorkerQueue> core;
@@ -233,7 +233,7 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     connect(m_startup_diagnostics, &StartupDiagnosticsModel::changed, this, &NodeModel::startupDiagnosticsChanged);
     connect(m_startup_diagnostics, &StartupDiagnosticsModel::finished, this, &NodeModel::finishStartupDiagnostics);
     runtimeprompt::Service::Queues prompt_queues{
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)),
         m_notifications->cleanup_diagnostic,
     };
     m_prompt_service = std::make_shared<runtimeprompt::Service>(std::move(prompt_queues),
@@ -249,8 +249,8 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     NetworkModel::Callbacks network_callbacks;
     network_callbacks.post = post;
     network_callbacks.queues = {
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node)),
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)),
         m_services.network_cleanup,
     };
     network_callbacks.observe=[node=&m_node,state=m_notifications]{
@@ -342,10 +342,10 @@ void NodeModel::finishDrain()
     Q_EMIT workDrained();
 }
 
-std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> NodeModel::postNative(execution::Queue queue_kind) const
+std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> NodeModel::postNative(execution::WorkerKind queue_kind) const
 {
-    if (queue_kind != execution::Queue::Node && queue_kind != execution::Queue::Priority) return {};
-    auto worker = queue_kind == execution::Queue::Priority ? m_watchers->priority : m_watchers->core;
+    if (queue_kind != execution::WorkerKind::Node && queue_kind != execution::WorkerKind::Priority) return {};
+    auto worker = queue_kind == execution::WorkerKind::Priority ? m_watchers->priority : m_watchers->core;
     return [worker = std::move(worker)](std::shared_ptr<execution::Task> packet) {
         const bool accepted = worker->post([packet = std::move(packet)] {
             packet->execute();

@@ -139,9 +139,9 @@ void DebugLogModelTests::manualReadAndProjectionUseSeparateDeliveryTurns()
     });
     model.setActive(true);
     QVERIFY(model.busy()); QCOMPARE(model.rowCount(), 0);
-    QVERIFY(env.step(execution::Queue::Utility)); // Actual file read and reduction.
+    QVERIFY(env.step(execution::WorkerKind::Pool)); // Actual file read and reduction.
     QCOMPARE(model.rowCount(), 0); QVERIFY(!model.logAvailable());
-    while (env.step(execution::Queue::Utility)) {}
+    while (env.step(execution::WorkerKind::Pool) || env.step(execution::WorkerKind::Control)) {}
     QCOMPARE(model.rowCount(), 0);
     env.publishAll();
     QVERIFY(!model.busy()); QCOMPARE(model.rowCount(), 2); QVERIFY(model.logAvailable());
@@ -155,7 +155,7 @@ void DebugLogModelTests::manualReadAndProjectionUseSeparateDeliveryTurns()
 
 void DebugLogModelTests::sharedUtilityReadsAndRetiresWhileCoreIsHeld()
 {
-    using execution::Queue;
+    using execution::WorkerKind;
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const auto path = directory.filePath("debug.log");
@@ -182,25 +182,25 @@ void DebugLogModelTests::sharedUtilityReadsAndRetiresWhileCoreIsHeld()
     });
     model.setActive(true);
     QVERIFY(model.busy());
-    QVERIFY(transport.step(Queue::Utility));
+    QVERIFY(transport.stepExcept(transport.core));
     QCOMPARE(model.rowCount(), 0);
-    while (transport.step(Queue::Utility)) {}
+    while (transport.stepExcept(transport.core)) {}
     QCOMPARE(model.rowCount(), 0);
     publish();
     QCOMPARE(model.rowCount(), 2);
     QVERIFY(model.logAvailable());
-    while (transport.step(Queue::Utility)) { publish(); }
+    while (transport.stepExcept(transport.core)) { publish(); }
 
     model.setFilter("keep");
-    QVERIFY(transport.step(Queue::Utility));
-    QVERIFY(transport.step(Queue::Utility));
+    QVERIFY(transport.stepExcept(transport.core));
+    QVERIFY(transport.stepExcept(transport.core));
     QCOMPARE(model.rowCount(), 2);
     QSignalSpy drained{&model, &DebugLogModel::drained};
     QSignalSpy changed{&model, &QAbstractItemModel::modelReset};
     model.stop();
     publish();
     QCOMPARE(drained.count(), 0);
-    while (transport.step(Queue::Utility)) { publish(); }
+    while (transport.stepExcept(transport.core)) { publish(); }
     QCOMPARE(drained.count(), 1);
     QCOMPARE(changed.count(), 0);
     QCOMPARE(model.rowCount(), 0);
@@ -224,10 +224,10 @@ void DebugLogModelTests::observerLossDoesNotCancelAcceptedRead()
     });
     model->setActive(true);
     QVERIFY(model->busy());
-    QVERIFY(env.hasWork(execution::Queue::Utility));
+    QVERIFY(env.hasWork(execution::WorkerKind::Pool));
     model.reset();
     QVERIFY(!original.expired());
-    QVERIFY(env.step(execution::Queue::Utility)); // The previously admitted read runs.
+    QVERIFY(env.step(execution::WorkerKind::Pool)); // The previously admitted read runs.
     QVERIFY(!original.expired());
     env.publishAll();
     QVERIFY(!original.expired());
@@ -245,7 +245,7 @@ void DebugLogModelTests::parentDestructionRetiresMailboxBeforeFirstRead()
     QVERIFY(env.turnsIdle() && env.publicationsIdle());
     parent.reset();
     QVERIFY(!model);
-    QVERIFY(env.hasWork(execution::Queue::Utility));
+    QVERIFY(env.hasWork(execution::WorkerKind::Control));
     QVERIFY(DrainManualNodeTurns(env));
 }
 
@@ -272,7 +272,7 @@ void DebugLogModelTests::reservedMailboxRetiresOnUtilityAfterQueueClosure()
     model.stop();
     env.publishAll();
     QCOMPARE(drained.count(), 0);
-    QVERIFY(env.hasWork(execution::Queue::Utility));
+    QVERIFY(env.hasWork(execution::WorkerKind::Control));
     QVERIFY(DrainManualNodeTurns(env));
     QCOMPARE(drained.count(), 1);
 }
@@ -305,7 +305,7 @@ void DebugLogModelTests::retirementUsesOriginalUtilityQueue()
     if (reject_eager_cleanup) {
         model->setFilter("keep");
         env.drain();
-        env.rejectNext(execution::Queue::Utility);
+        env.rejectNext(execution::WorkerKind::Control);
         env.publishAll();
         QVERIFY(DrainManualNodeTurns(env));
         QCOMPARE(model->rowCount(), 1);
@@ -322,7 +322,7 @@ void DebugLogModelTests::retirementUsesOriginalUtilityQueue()
     env.executor().stopAndJoin();
     if (destroy_observer) model.reset(); else model->stop();
     QCOMPARE(drained.count(), 0);
-    QVERIFY(env.step(execution::Queue::Utility));
+    QVERIFY(env.step(execution::WorkerKind::Control));
     QCOMPARE(drained.count(), 0);
     QVERIFY(!env.publicationsIdle());
     QVERIFY(DrainManualNodeTurns(env));
@@ -347,16 +347,16 @@ void DebugLogModelTests::eagerCleanupCoalescesThroughActualPacketRetirement()
     env.drain();
     env.publishAll();
     QCOMPARE(model->rowCount(), 2);
-    QVERIFY(env.hasWork(execution::Queue::Utility)); // Cleanup from publishing the first frame.
+    QVERIFY(env.hasWork(execution::WorkerKind::Control)); // Cleanup from publishing the first frame.
 
     model->setFilter("line"); // Its old State joins the pending cleanup.
-    QVERIFY(env.step(execution::Queue::Utility)); // Original cleanup.
-    QVERIFY(env.step(execution::Queue::Utility)); // Filter the original rows and notify GUI.
+    QVERIFY(env.step(execution::WorkerKind::Control)); // Original cleanup.
+    QVERIFY(env.step(execution::WorkerKind::Pool)); // Filter the original rows and notify GUI.
     QVERIFY(env.turnsIdle());
     env.publishAll();
     QCOMPARE(model->rowCount(), 2);
     QCOMPARE(model->filter(), QStringLiteral("line"));
-    QVERIFY(env.step(execution::Queue::Utility)); // One successor retires the replaced frame.
+    QVERIFY(env.step(execution::WorkerKind::Control)); // One successor retires the replaced frame.
     QVERIFY(env.turnsIdle());
     env.publishAll();
     QVERIFY(env.turnsIdle() && env.publicationsIdle());
@@ -378,8 +378,8 @@ void DebugLogModelTests::throwingEagerAdmissionRetainsOriginalOwner()
     const auto path = directory.filePath("debug.log"); QVERIFY(WriteBytes(path, Record("keep first") + Record("drop second")));
     bool armed{false};
     int throws{0};
-    ManualExecutor env{[&](execution::Queue queue_kind) {
-        if (queue_kind == execution::Queue::Utility && std::exchange(armed, false)) {
+    ManualExecutor env{[&](execution::WorkerKind queue_kind) {
+        if (queue_kind == execution::WorkerKind::Control && std::exchange(armed, false)) {
             ++throws;
             throw std::runtime_error{"Utility dispatch failed"};
         }
@@ -404,9 +404,9 @@ void DebugLogModelTests::throwingEagerAdmissionRetainsOriginalOwner()
     QSignalSpy errors{model.get(), &DebugLogModel::openErrorChanged};
     model->setFilter("keep");
     if (after_admission) {
-        QVERIFY(env.step(execution::Queue::Utility)); // Filter and notify GUI (held).
+        QVERIFY(env.step(execution::WorkerKind::Pool)); // Filter and notify GUI (held).
         publish_during_delivery = true;
-        QVERIFY(env.step(execution::Queue::Utility)); // Retire previous State; callback publishes and queues frame cleanup while outcomes is active, then redispatch throws.
+        QVERIFY(env.step(execution::WorkerKind::Control)); // Retire previous State; callback publishes and queues frame cleanup while outcomes is active, then redispatch throws.
         QVERIFY(!publish_during_delivery);
         QVERIFY(env.turnsIdle());
         QCOMPARE(throws, 1);
@@ -445,8 +445,8 @@ void DebugLogModelTests::workAdmissionKeepsOriginalObserver()
     QTemporaryDir directory; QVERIFY(directory.isValid());
     const auto path = directory.filePath("debug.log"); QVERIFY(WriteBytes(path, Record("original")));
     std::function<void()> on_dispatch;
-    ManualExecutor env{[&](execution::Queue queue_kind) {
-        if (queue_kind == execution::Queue::Utility) {
+    ManualExecutor env{[&](execution::WorkerKind queue_kind) {
+        if (queue_kind == execution::WorkerKind::Pool) {
             if (auto callback = std::exchange(on_dispatch, {})) callback();
         }
     }};
@@ -600,8 +600,8 @@ void DebugLogModelTests::setterContinuationKeepsOriginalInterest()
     const auto path = directory.filePath("debug.log"); QVERIFY(WriteBytes(path, NumberedRecords(0, 2)));
     bool awaiting_read{false};
     size_t reads{0};
-    ManualExecutor env{[&](execution::Queue queue_kind) {
-        if (queue_kind == execution::Queue::Utility && std::exchange(awaiting_read, false)) ++reads;
+    ManualExecutor env{[&](execution::WorkerKind queue_kind) {
+        if (queue_kind == execution::WorkerKind::Pool && std::exchange(awaiting_read, false)) ++reads;
     }};
     auto model = std::make_unique<DebugLogModel>(fs::PathFromString(path.toStdString()), true,
         env.executor(), env.post());
@@ -734,8 +734,8 @@ void DebugLogModelTests::postEnqueueCannotResumeRevokedObserver()
     const auto path = directory.filePath("debug.log"); QVERIFY(WriteBytes(path, NumberedRecords(0, 2)));
     bool armed{false}, revoked{false};
     std::unique_ptr<DebugLogModel> model;
-    ManualExecutor env{[&](execution::Queue queue_kind) {
-        if (queue_kind == execution::Queue::Utility && armed && !std::exchange(revoked, true)) {
+    ManualExecutor env{[&](execution::WorkerKind queue_kind) {
+        if (queue_kind == execution::WorkerKind::Control && armed && !std::exchange(revoked, true)) {
             if (destroy_observer) model.reset(); else model->stop();
         }
     }};
@@ -752,7 +752,7 @@ void DebugLogModelTests::postEnqueueCannotResumeRevokedObserver()
     QVERIFY(DrainManualNodeTurns(env));
     QCOMPARE(model->rowCount(), 2);
     if (boundary == 0) {
-        model->setFilter("line"); env.drain(); env.rejectNext(execution::Queue::Utility);
+        model->setFilter("line"); env.drain(); env.rejectNext(execution::WorkerKind::Control);
         QVERIFY(DrainManualNodeTurns(env));
         QVERIFY(!model->openError().isEmpty());
     }
@@ -1530,9 +1530,9 @@ void DebugLogModelTests::staleActivationCannotPublishOrLoseRetainedRows()
     ManualExecutor env;
     DebugLogModel model{fs::PathFromString(path.toStdString()), true, env.executor(), env.post()};
     const auto settle = qScopeGuard([&] { model.stop(); QVERIFY(DrainManualNodeTurns(env)); });
-    model.setActive(true); QVERIFY(env.step(execution::Queue::Utility)); // Native owns an old snapshot; no GUI adoption.
+    model.setActive(true); QVERIFY(env.step(execution::WorkerKind::Pool)); // Native owns an old snapshot; no GUI adoption.
     model.setActive(false);
-    while (env.step(execution::Queue::Utility)) {}
+    while (env.step(execution::WorkerKind::Pool) || env.step(execution::WorkerKind::Control)) {}
     env.publishAll();
     QVERIFY(!model.busy()); QCOMPARE(model.rowCount(), 0);
     QVERIFY(WriteBytes(path, Record("new activation"), QIODevice::WriteOnly | QIODevice::Append));
@@ -1543,9 +1543,9 @@ void DebugLogModelTests::staleActivationCannotPublishOrLoseRetainedRows()
     QVERIFY(model.openError().isEmpty());
     // Hold another read across a complete deactivate/reactivate cycle. Its
     // superseded availability/error facts cannot publish into the new visit.
-    model.refresh(); QVERIFY(env.step(execution::Queue::Utility)); model.setActive(false); model.setActive(true);
+    model.refresh(); QVERIFY(env.step(execution::WorkerKind::Pool)); model.setActive(false); model.setActive(true);
     QVERIFY(WriteBytes(path, Record("latest activation"), QIODevice::WriteOnly | QIODevice::Append));
-    while (env.step(execution::Queue::Utility)) {}
+    while (env.step(execution::WorkerKind::Pool) || env.step(execution::WorkerKind::Control)) {}
     env.publishAll();
     QCOMPARE(model.rowCount(), 2); QVERIFY(model.busy());
     QTRY_VERIFY(([&] { env.drain(); env.publishAll(); return !model.busy(); })());
@@ -1566,7 +1566,7 @@ void DebugLogModelTests::hiddenReadDoesNotCancelIndependentCommand()
     const auto settle = qScopeGuard([&] { log.stop(); console.beginShutdown(); QVERIFY(DrainManualNodeTurns(env)); });
     log.setActive(true); QVERIFY(console.submitNodeCommand("getblockcount"));
     const auto command_status = console.commandStatus(); log.setActive(false);
-    QVERIFY(env.step(execution::Queue::Rpc));
+    QVERIFY(env.step(execution::WorkerKind::Pool));
     QVERIFY(DrainManualNodeTurns(env));
     QCOMPARE(log.rowCount(), 0); QVERIFY(!log.busy());
     QCOMPARE(node.effects, 1); QVERIFY(!console.executing());

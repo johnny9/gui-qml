@@ -21,7 +21,7 @@ private Q_SLOTS:
     void tryRunRefusesWhileBusyAndCommitsAcrossClose()
     {
         ManualExecutor env;
-        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::Queue::Core));
+        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::WorkerKind::Pool));
         int busy_changes{0};
         execution::AsyncTask task{queue, [&] { ++busy_changes; }, env.post()};
 
@@ -56,7 +56,7 @@ private Q_SLOTS:
     void replaceDiscardsInFlightAndCoalescesToLatestWithCancel()
     {
         ManualExecutor env;
-        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::Queue::Utility));
+        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::WorkerKind::Control));
         int busy_changes{0};
         execution::AsyncTask task{queue, [&] { ++busy_changes; }, env.post()};
 
@@ -99,7 +99,7 @@ private Q_SLOTS:
     void refreshPublishesActiveRunThenRunsOneFollowUp()
     {
         ManualExecutor env;
-        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::Queue::Node));
+        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::WorkerKind::Node));
         int busy_changes{0};
         execution::AsyncTask task{queue, [&] { ++busy_changes; }, env.post()};
 
@@ -127,7 +127,7 @@ private Q_SLOTS:
     void mixedReplaceAndRefreshPreservesDiscardedState()
     {
         ManualExecutor env;
-        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::Queue::Utility));
+        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::WorkerKind::Control));
         execution::AsyncTask task{queue, {}, env.post()};
 
         std::vector<int> delivered;
@@ -149,7 +149,7 @@ private Q_SLOTS:
     void chainedTryRunInsideOnDoneRunsOnceWithoutBusyFlicker()
     {
         ManualExecutor env;
-        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::Queue::Core));
+        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::WorkerKind::Pool));
         int busy_changes{0};
         execution::AsyncTask task{queue, [&] { ++busy_changes; }, env.post()};
 
@@ -182,7 +182,7 @@ private Q_SLOTS:
     void reentrantDeleteInsideOnDoneIsSafe()
     {
         ManualExecutor env;
-        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::Queue::Utility));
+        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::WorkerKind::Control));
         auto task = std::make_unique<execution::AsyncTask>(queue, [] {}, env.post());
 
         bool ran{false};
@@ -230,7 +230,7 @@ private Q_SLOTS:
     void discardClearsBusyAndErrorPropagatesForQueuedTransportRejection()
     {
         ManualExecutor env;
-        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::Queue::Utility));
+        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::WorkerKind::Control));
         int busy_changes{0};
         execution::AsyncTask task{queue, [&] { ++busy_changes; }, env.post()};
 
@@ -264,7 +264,7 @@ private Q_SLOTS:
     void moveOnlyResultAndVoidWorkSupported()
     {
         ManualExecutor env;
-        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::Queue::Utility));
+        auto queue = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::WorkerKind::Control));
         execution::AsyncTask task{queue, {}, env.post()};
 
         int got{0};

@@ -230,23 +230,13 @@ struct Workers {
     explicit Workers(Executor::Config config)
         : pool(config.min_pool_threads, config.pool_idle_timeout) {}
 
-    bool post(Queue queue_kind, UtilityWorker utility, Callback callback)
+    bool post(WorkerKind kind, Callback callback)
     {
-        switch (queue_kind) {
-        case Queue::Node: return node.post(std::move(callback));
-        case Queue::Priority: return priority.post(std::move(callback));
-        case Queue::Core:
-        case Queue::Rpc:
-            return pool.post(std::move(callback));
-        case Queue::Utility:
-            switch (utility) {
-            case UtilityWorker::Control: return control.post(std::move(callback));
-            case UtilityWorker::IO:
-            case UtilityWorker::Signer:
-            case UtilityWorker::Cleanup:
-                return pool.post(std::move(callback));
-            }
-            return false;
+        switch (kind) {
+        case WorkerKind::Priority: return priority.post(std::move(callback));
+        case WorkerKind::Node: return node.post(std::move(callback));
+        case WorkerKind::Control: return control.post(std::move(callback));
+        case WorkerKind::Pool: return pool.post(std::move(callback));
         }
         return false;
     }
@@ -266,8 +256,8 @@ struct Workers {
 } // namespace
 
 struct WorkerQueue::State : std::enable_shared_from_this<WorkerQueue::State> {
-    State(Executor::StrandDispatch dispatch, StrandId strand_id, Queue queue_kind, UtilityWorker utility)
-        : dispatch(std::move(dispatch)), strand_id(strand_id), queue_kind(queue_kind), utility(utility) {}
+    State(Executor::StrandDispatch dispatch, StrandId strand_id, WorkerKind kind)
+        : dispatch(std::move(dispatch)), strand_id(strand_id), kind(kind) {}
 
     void run()
     {
@@ -307,7 +297,7 @@ struct WorkerQueue::State : std::enable_shared_from_this<WorkerQueue::State> {
             auto* previous = std::exchange(posting, this);
             bool accepted{};
             try {
-                accepted = dispatch(strand_id, queue_kind, utility, [self = shared_from_this()] {
+                accepted = dispatch(strand_id, kind, [self = shared_from_this()] {
                     if (posting == self.get()) posting = nullptr;
                     else self->run();
                 });
@@ -329,7 +319,7 @@ struct WorkerQueue::State : std::enable_shared_from_this<WorkerQueue::State> {
         };
         bool accepted{false};
         try {
-            accepted = dispatch(strand_id, Queue::Utility, UtilityWorker::Control, deliver);
+            accepted = dispatch(strand_id, WorkerKind::Control, deliver);
         } catch (...) {
             // A transport failure still leaves this drain result deliverable.
         }
@@ -363,7 +353,7 @@ struct WorkerQueue::State : std::enable_shared_from_this<WorkerQueue::State> {
 
         bool accepted{false};
         try {
-            accepted = dispatch(strand_id, queue_kind, utility, [self = shared_from_this()] { self->run(); });
+            accepted = dispatch(strand_id, kind, [self = shared_from_this()] { self->run(); });
         } catch (...) {
             // A failed submission follows the same rollback as rejection.
         }
@@ -431,8 +421,7 @@ struct WorkerQueue::State : std::enable_shared_from_this<WorkerQueue::State> {
 
     const Executor::StrandDispatch dispatch;
     const StrandId strand_id;
-    const Queue queue_kind;
-    const UtilityWorker utility;
+    const WorkerKind kind;
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<Callback> tasks;
@@ -502,21 +491,21 @@ struct Executor::State {
 Executor::Executor(Config config) : m_state(std::make_unique<State>())
 {
     m_state->workers = std::make_shared<Workers>(config);
-    m_state->dispatch = [workers = m_state->workers](StrandId, Queue queue_kind, UtilityWorker utility, Callback callback) {
-        return workers->post(queue_kind, utility, std::move(callback));
+    m_state->dispatch = [workers = m_state->workers](StrandId, WorkerKind kind, Callback callback) {
+        return workers->post(kind, std::move(callback));
     };
 }
 
 Executor::Executor(Dispatch dispatch)
-    : Executor(StrandDispatch{[dispatch = std::move(dispatch)](StrandId, Queue queue_kind, UtilityWorker worker, Callback task) {
-          return dispatch(queue_kind, worker, std::move(task));
+    : Executor(StrandDispatch{[dispatch = std::move(dispatch)](StrandId, WorkerKind kind, Callback task) {
+          return dispatch(kind, std::move(task));
       }})
 {
 }
 
 Executor::Executor(StrandDispatch dispatch) : m_state(std::make_unique<State>())
 {
-    m_state->dispatch = [dispatch = std::move(dispatch)](StrandId strand_id, Queue queue_kind, UtilityWorker worker, Callback task) {
+    m_state->dispatch = [dispatch = std::move(dispatch)](StrandId strand_id, WorkerKind kind, Callback task) {
         struct Turn {
             std::atomic_flag claimed{};
             Callback task;
@@ -524,7 +513,7 @@ Executor::Executor(StrandDispatch dispatch) : m_state(std::make_unique<State>())
         auto turn = std::make_shared<Turn>();
         turn->task = std::move(task);
         try {
-            if (dispatch(strand_id, queue_kind, worker, [turn] {
+            if (dispatch(strand_id, kind, [turn] {
                 if (turn->claimed.test_and_set()) return;
                 auto run = std::move(turn->task);
                 run();
@@ -540,10 +529,10 @@ Executor::Executor(StrandDispatch dispatch) : m_state(std::make_unique<State>())
 
 Executor::~Executor() { stopAndJoin(); }
 
-WorkerQueue Executor::makeQueue(Queue queue_kind, UtilityWorker utility)
+WorkerQueue Executor::makeQueue(WorkerKind kind)
 {
     const StrandId strand_id{m_state->next_strand.fetch_add(1, std::memory_order_relaxed) + 1};
-    auto queue = std::make_shared<WorkerQueue::State>(m_state->dispatch, strand_id, queue_kind, utility);
+    auto queue = std::make_shared<WorkerQueue::State>(m_state->dispatch, strand_id, kind);
     std::lock_guard lock{m_state->mutex};
     if (m_state->stopped) queue->close();
     else {

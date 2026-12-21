@@ -497,9 +497,9 @@ void AddressListModelTests::manualProjectionBudgetsAndPersistentIdentity()
     QSignalSpy resets{&model, &QAbstractItemModel::modelReset};
     model.configureSession(opening, [&](auto turn) { QVERIFY(gui.outcomes.post(std::move(turn))); });
     QCOMPARE(wallet->reads.load(), 0); QCOMPARE(model.count(), 0);
-    QVERIFY(worker.step(execution::Queue::Core)); // Public wallet reads and formatting.
+    QVERIFY(worker.step(execution::WorkerKind::Pool)); // Public wallet reads and formatting.
     QCOMPARE(wallet->reads.load(), 1); QCOMPARE(model.count(), 0);
-    QVERIFY(gui.step(execution::Queue::Utility)); QCOMPARE(model.count(), 96); QCOMPARE(inserted.size(), 1);
+    QVERIFY(gui.step(execution::WorkerKind::Control)); QCOMPARE(model.count(), 96); QCOMPARE(inserted.size(), 1);
     const auto reads = wallet->reads.load();
     const QPersistentModelIndex stable{model.index(60)};
     const auto address = stable.data(AddressListModel::AddressRole).toString();
@@ -912,7 +912,7 @@ void AddressListModelTests::labelReservationsKeepOriginalViewDuringReentrancy()
     QSignalSpy changes{f.model.get(), &QAbstractItemModel::dataChanged};
     QSignalSpy errors{f.model.get(), &AddressListModel::readErrorChanged};
     f.model->refreshLabels();
-    if (read_completed) QVERIFY(f.worker.step(execution::Queue::Core));
+    if (read_completed) QVERIFY(f.worker.step(execution::WorkerKind::Pool));
     const auto expected_reads = addresses_before + int(read_completed);
     QCOMPARE(f.wallet->reads.load(), expected_reads);
     if (action == 0) f.model->close();

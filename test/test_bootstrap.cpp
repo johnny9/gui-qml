@@ -66,7 +66,7 @@ void BootstrapBeforeExecTests::dismissedStartupDialogAllowsFinalDrain()
     ExecStartupDialog(engine, window, quit_handler);
     std::atomic_bool work_finished{false};
     execution::Executor executor{execution::Executor::Config{}};
-    auto queue = executor.makeQueue(execution::Queue::Core);
+    auto queue = executor.makeQueue(execution::WorkerKind::Pool);
     QVERIFY(queue.post([&] { work_finished = true; }));
     startup::DrainThenClose([] {}, [&] { executor.stopAndJoin(); });
     QVERIFY(work_finished.load());
@@ -85,7 +85,7 @@ void BootstrapBeforeExecTests::repeatedNativeQuitAllowsOnboardingExitAndFinalDra
     QSemaphore release;
     std::atomic_bool work_finished{false};
     execution::Executor executor{execution::Executor::Config{}};
-    auto queue = executor.makeQueue(execution::Queue::Core);
+    auto queue = executor.makeQueue(execution::WorkerKind::Pool);
     QVERIFY(queue.post([&] { release.acquire(); work_finished = true; }));
     QTimer::singleShot(0, this, [&] {
         SendApplicationQuitEvent();
@@ -104,8 +104,8 @@ void BootstrapBeforeExecTests::startupPhaseUsesActualDomainOutcome()
     bool native_finished{false}, saw_unconsumed{false};
     QTimer driver;
     connect(&driver, &QTimer::timeout, this, [&] {
-        if (env.step(execution::Queue::Core)) { saw_unconsumed = native_finished && publications.empty(); return; }
-        if (env.step(execution::Queue::Utility)) return;
+        if (env.step(execution::WorkerKind::Pool)) { saw_unconsumed = native_finished && publications.empty(); return; }
+        if (env.step(execution::WorkerKind::Control)) return;
         if (!publications.empty()) { auto work = std::move(publications.front()); publications.pop_front(); work(); }
     });
     driver.start(0);
@@ -139,8 +139,8 @@ void BootstrapBeforeExecTests::startupPhaseReportsAdmissionAndNativeFailures()
 void BootstrapBeforeExecTests::startupPhaseKeepsGuiResponsiveOnRealWorker()
 {
     execution::Executor executor{execution::Executor::Config{}};
-    auto core = executor.makeQueue(execution::Queue::Core);
-    auto outcomes = executor.makeQueue(execution::Queue::Utility);
+    auto core = executor.makeQueue(execution::WorkerKind::Pool);
+    auto outcomes = executor.makeQueue(execution::WorkerKind::Control);
     QSemaphore release;
     std::atomic_bool entered{false}, off_gui{false};
     auto* gui_thread = QThread::currentThread();
@@ -182,9 +182,9 @@ void BootstrapBeforeExecTests::nativeInterfacesRetireAfterActorsAndKeepGuiRespon
     std::atomic_bool worker_exit_entered{false}, worker_exit_released{false};
     std::atomic_bool view_cleanup_finished{false};
     execution::Executor executor{execution::Executor::Config{}};
-    auto queue = executor.makeQueue(execution::Queue::Core);
-    auto outcomes = executor.makeQueue(execution::Queue::Utility);
-    auto actor = executor.makeQueue(execution::Queue::Utility);
+    auto queue = executor.makeQueue(execution::WorkerKind::Pool);
+    auto outcomes = executor.makeQueue(execution::WorkerKind::Control);
+    auto actor = executor.makeQueue(execution::WorkerKind::Control);
     startup::Run(&queue, &outcomes, [&] {
         holder->init = std::make_unique<Token>("init", &order, &threads, nullptr, nullptr);
         holder->node = std::make_unique<Token>("node", &order, &threads, nullptr, nullptr);

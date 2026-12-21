@@ -238,7 +238,7 @@ private Q_SLOTS:
         connect(model.get(),&NodeModel::chainStateReady,this,[&]{++chain_ready;});
         // Availability ingress is already admitted by the earlier connection;
         // reject the next fresh prompt intake, before any handoff is owned.
-        connect(model.get(),&NodeModel::networkBackendAvailabilityChanged,this,[&]{if(!armed){armed=true;env.rejectNext(execution::Queue::Utility);}});
+        connect(model.get(),&NodeModel::networkBackendAvailabilityChanged,this,[&]{if(!armed){armed=true;env.rejectNext(execution::WorkerKind::Control);}});
         connect(model.get(),&NodeModel::statusErrorChanged,this,[&]{rejection=true;model.reset();});
         model->addStartupWarnings({QStringLiteral("Original startup warning")});
         model->initializeResult(true,{},false,false);
@@ -315,10 +315,10 @@ private Q_SLOTS:
         QVERIFY(settle());QVERIFY(model->networkActionReady());QVERIFY(network_changed);QVERIFY(!model->pause());
         model->setPause(true);
         // Hold the queued Core effect and its original Utility outcome separately.
-        for (int turn = 0; turn < 8 && !env.hasWork(execution::Queue::Node); ++turn) {
-            QVERIFY(env.step(execution::Queue::Utility));
+        for (int turn = 0; turn < 8 && !env.hasWork(execution::WorkerKind::Node); ++turn) {
+            QVERIFY(env.step(execution::WorkerKind::Control));
         }
-        QVERIFY(env.step(execution::Queue::Node));
+        QVERIFY(env.step(execution::WorkerKind::Node));
         QCOMPARE(writes,std::vector<bool>{false});QVERIFY(model->networkActionPending());
         // Resume is a new GUI intent while the first Domain/GUI outcome is held.
         model->setPause(false);
@@ -390,7 +390,7 @@ private Q_SLOTS:
             env.drain(); env.publishAll();
             model.close();
             if (workers_stopped) { model.beginShutdown(); env.drain(); env.publishAll(); }
-            QVERIFY(!model.postNative(execution::Queue::Node)(execution::MakeTask([] {}, [] {}, {})));
+            QVERIFY(!model.postNative(execution::WorkerKind::Node)(execution::MakeTask([] {}, [] {}, {})));
             const auto core_submissions = env.coreSubmissions();
             const QString diagnostic = QString(300'000, QLatin1Char('x')) + QStringLiteral(" original lifecycle fatal tail");
             QSignalSpy diagnostics_changed{&model, &NodeModel::startupDiagnosticsChanged};
@@ -400,8 +400,8 @@ private Q_SLOTS:
             model.handleRunawayException(diagnostic);
             QVERIFY(model.fatalException()); QVERIFY(model.startupDiagnosticsPending());
             QVERIFY(model.startupError().isEmpty());
-            QVERIFY(env.hasWork(execution::Queue::Utility));
-            while (env.step(execution::Queue::Utility)) {}
+            QVERIFY(env.hasWork(execution::WorkerKind::Control));
+            while (env.step(execution::WorkerKind::Control)) {}
             QCOMPARE(env.coreSubmissions(), core_submissions);
             QVERIFY(model.startupError().isEmpty()); // Native completion alone does not publish.
             env.publishAll();
@@ -424,14 +424,14 @@ private Q_SLOTS:
                 output.setActive(true);
                 const auto step_output = [&] {
                     QCoreApplication::processEvents();
-                    while (env.step(execution::Queue::Utility)) {}
+                    while (env.step(execution::WorkerKind::Control)) {}
                     env.publishAll();
                     return output.rowCount() > 0;
                 };
                 QTRY_VERIFY_WITH_TIMEOUT(step_output(), ASYNC_TIMEOUT_MS);
                 QVERIFY(output.error().isEmpty());
             }
-            QVERIFY(!model.postNative(execution::Queue::Node)(execution::MakeTask([] {}, [] {}, {})));
+            QVERIFY(!model.postNative(execution::WorkerKind::Node)(execution::MakeTask([] {}, [] {}, {})));
             model.close(); model.beginShutdown();
             QVERIFY(DrainManualNodeTurns(env));
             QVERIFY(model.isDrained()); // Quiet publication must not require facade destruction.
@@ -555,11 +555,11 @@ void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose_data()
 void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose()
 {
     QFETCH(int, kind);
-    using execution::Queue;
-    const Queue queue_kind = kind == 0 ? Queue::Node : Queue::Priority;
+    using execution::WorkerKind;
+    const WorkerKind queue_kind = kind == 0 ? WorkerKind::Node : WorkerKind::Priority;
     QSemaphore entered, release;
     std::atomic_bool pause{false};
-    ManualNodeServices env{[&](Queue dispatched) {
+    ManualNodeServices env{[&](execution::WorkerKind dispatched) {
         if (dispatched != queue_kind || !pause.exchange(false)) return;
         entered.release();
         release.acquire();
@@ -588,7 +588,7 @@ void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose()
     });
     QVERIFY(entered.tryAcquire(1, ASYNC_TIMEOUT_MS));
     model.close();
-    QVERIFY(!model.postNative(Queue::Node)(execution::MakeTask([] {}, [] {}, {})));
+    QVERIFY(!model.postNative(WorkerKind::Node)(execution::MakeTask([] {}, [] {}, {})));
     model.beginShutdown();
     QVERIFY(DrainManualNodeTurns(env));
     QCOMPARE(effects, 0);
@@ -608,15 +608,15 @@ void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose()
 
 void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
 {
-    using execution::Queue;
+    using execution::WorkerKind;
     MockNode node;
     ConfigureNodeModelDefaults(node);
     ManualNodeServices env;
     NodeModel model{node, false, env.services()};
-    auto work_core = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Node));
-    auto work_outcomes = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Utility));
+    auto work_core = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(WorkerKind::Node));
+    auto work_outcomes = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(WorkerKind::Control));
     const auto values = std::make_shared<execution::OffGuiDeleter>(
-        std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Utility)));
+        std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(WorkerKind::Control)));
     struct Value {
         int& disposed;
         explicit Value(int& count) : disposed(count) {}
@@ -654,11 +654,11 @@ void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
     });
     QVERIFY(pending_action);
     model.close();
-    QVERIFY(!model.postNative(Queue::Node)(execution::MakeTask([] {}, [] {}, {})));
+    QVERIFY(!model.postNative(WorkerKind::Node)(execution::MakeTask([] {}, [] {}, {})));
     QVERIFY(work_outcomes->reserveSlot());
     QVERIFY(work_core->post([&] {
         ++effects;
-        const int result = 7;
+        int result = 7;
         QVERIFY(work_outcomes->postReserved([&, result] {
             QCOMPARE(result, 7);
             ++outcomes;
@@ -738,7 +738,7 @@ void NodeModelTests::manualInitializationWaitsForNativeSubscriptionAndPublicatio
     model.startNodeInitializionThread(); model.startNodeInitializionThread();
     QCOMPARE(initialize.size(), 0); QVERIFY(!model.notificationsReady());
     QCOMPARE(node.calls.handleQuestion.load(), 0);
-    QVERIFY(env.step(execution::Queue::Node)); // Core installs all public notification handlers.
+    QVERIFY(env.step(execution::WorkerKind::Node)); // Core installs all public notification handlers.
     QCOMPARE(node.calls.handleQuestion.load(), 1); QCOMPARE(initialize.size(), 0);
     QCOMPARE(disconnected, 0);
     QCOMPARE(initialize.size(), 0);
@@ -799,10 +799,10 @@ void NodeModelTests::manualPollingCachesFactsAndRejectsStaleDeadlines()
 
 void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutdown()
 {
-    using execution::Queue;
+    using execution::WorkerKind;
     MockNode node;
     ConfigureNodeModelDefaults(node);
-    std::optional<Queue> active_lane, registration_lane, cleanup_lane;
+    std::optional<WorkerKind> active_lane, registration_lane, cleanup_lane;
     int disconnected{0};
     node.handle_question_fn = [&](auto) {
         registration_lane = active_lane;
@@ -816,12 +816,12 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
     mempool.count = 7;
     node.shutdown_requested_fn = [] { return false; };
     ManualExecutionEnvironment env;
-    std::map<Queue, std::deque<std::function<void()>>> turns;
-    execution::Executor executor{[&](Queue queue_kind, execution::UtilityWorker, auto turn) {
+    std::map<WorkerKind, std::deque<std::function<void()>>> turns;
+    execution::Executor executor{[&](WorkerKind queue_kind, auto turn) {
         turns[queue_kind].push_back(std::move(turn));
         return true;
     }};
-    const auto step = [&](Queue queue_kind) {
+    const auto step = [&](WorkerKind queue_kind) {
         auto& pending = turns[queue_kind];
         if (pending.empty()) return false;
         auto turn = std::move(pending.front());
@@ -832,9 +832,9 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
         return true;
     };
     const auto post = [&](auto turn) { env.post(std::move(turn)); };
-    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control));
     UiServices diagnostics{{post,
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control)),
         cleanup_queue}};
     std::function<void()> shutdown_poll;
     NodeModel::Services services;
@@ -851,10 +851,10 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
     NodeModel model{node, true, std::move(services)};
     const auto cleanup = qScopeGuard([&] {
         model.beginShutdown();
-        while (step(Queue::Node) || step(Queue::Priority) || step(Queue::Utility)) {}
+        while (step(WorkerKind::Node) || step(WorkerKind::Priority) || step(WorkerKind::Control)) {}
         env.publishAll();
     });
-    const auto post_core = model.postNative(Queue::Node);
+    const auto post_core = model.postNative(WorkerKind::Node);
     QVERIFY(post_core);
     env.publishAll();
     QVERIFY(!model.notificationsReady());
@@ -866,15 +866,15 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
     QVERIFY(shutdown_poll);
     auto run_poll = shutdown_poll;
     run_poll();
-    QVERIFY(step(Queue::Priority));
+    QVERIFY(step(WorkerKind::Priority));
     QCOMPARE(node.calls.shutdownRequested.load(), 1);
     QCOMPARE(node.calls.getMempoolSize.load(), 0);
     QCOMPARE(node.calls.handleQuestion.load(), 0);
-    QVERIFY(step(Queue::Node));
+    QVERIFY(step(WorkerKind::Node));
     QCOMPARE(node.calls.handleQuestion.load(), 1);
-    QVERIFY(registration_lane == Queue::Node);
+    QVERIFY(registration_lane == WorkerKind::Node);
     QVERIFY(!model.notificationsReady());
-    while (step(Queue::Node)) {}
+    while (step(WorkerKind::Node)) {}
     QCOMPARE(node.calls.getMempoolSize.load(), 1);
     QCOMPARE(node.calls.getNodeCount.load(), 2);
     QCOMPARE(model.mempoolTransactionCount(), 0);
@@ -885,7 +885,7 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
 
     mempool.count = 19;
     model.refreshMempoolInfo();
-    QVERIFY(step(Queue::Node));
+    QVERIFY(step(WorkerKind::Node));
     model.refreshMempoolInfo(); // Coalesce a follow-up while Utility holds the result.
     QSignalSpy drained{&model, &NodeModel::workDrained};
     model.close();
@@ -894,11 +894,11 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
     env.publishAll();
     QVERIFY(!model.isDrained());
     QCOMPARE(disconnected, 0);
-    QVERIFY(step(Queue::Utility));
-    while (step(Queue::Utility)) {}
-    QVERIFY(!step(Queue::Node));
+    QVERIFY(step(WorkerKind::Control));
+    while (step(WorkerKind::Control)) {}
+    QVERIFY(!step(WorkerKind::Node));
     QCOMPARE(disconnected, 1);
-    QVERIFY(cleanup_lane == Queue::Utility);
+    QVERIFY(cleanup_lane == WorkerKind::Control);
     QCOMPARE(drained.size(), 0);
     env.publishAll();
     QCOMPARE(drained.size(), 1);
@@ -1280,20 +1280,20 @@ void NodeModelTests::peerAdmissionDoesNotWaitForNetworkObservation()
         QCOMPARE(effects, 0);
     });
     model.initializeResult(true, {}, false, false);
-    QVERIFY(env.step(execution::Queue::Utility)); // Startup diagnostics are ready for GUI delivery.
+    QVERIFY(env.step(execution::WorkerKind::Control)); // Startup diagnostics are ready for GUI delivery.
     env.publishAll();
     QVERIFY(captured);
     QVERIFY(original);
     QCOMPARE(effects, 0);
     QVERIFY(model.peerCommands()->pending());
-    while (env.step(execution::Queue::Utility)) {}
+    while (env.step(execution::WorkerKind::Control)) {}
     QCOMPARE(effects, 0);
     QCOMPARE(drained.count(), 0);
     for (int turn = 0; turn < 4 && effects == 0; ++turn) {
-        QVERIFY(env.step(execution::Queue::Node));
+        QVERIFY(env.step(execution::WorkerKind::Node));
     }
     QCOMPARE(effects, 1);
-    while (env.step(execution::Queue::Utility)) {} // Shutdown can also queue cleanup here.
+    while (env.step(execution::WorkerKind::Control)) {} // Shutdown can also queue cleanup here.
     QCOMPARE(node.calls.disconnectById.load(), 1);
     QVERIFY(model.peerCommands()->pending()); // Its GUI receipt is still held.
     QCOMPARE(terminal.count(), 0);
@@ -3119,7 +3119,7 @@ void NodeModelTests::fatalExceptionExitsWithoutDraining()
     const bool backend_ready{false};
     TestNodeModel model{node, backend_ready};
     execution::Executor worker{execution::Executor::Config{}};
-    QmlInitExecutor executor{node, std::make_shared<execution::WorkerQueue>(worker.makeQueue(execution::Queue::Priority))};
+    QmlInitExecutor executor{node, std::make_shared<execution::WorkerQueue>(worker.makeQueue(execution::WorkerKind::Priority))};
     ShutdownCoordinator guard{executor};
     QmlQuitHandler quit_handler;
     connect(&quit_handler, &QmlQuitHandler::quitRequested, &model, &NodeModel::requestShutdown);
@@ -3128,7 +3128,7 @@ void NodeModelTests::fatalExceptionExitsWithoutDraining()
     connect(&guard, &ShutdownCoordinator::finished, this, [] { std::_Exit(86); });
 
     QSemaphore entered, release;
-    auto stalled = worker.makeQueue(execution::Queue::Utility);
+    auto stalled = worker.makeQueue(execution::WorkerKind::Control);
     if (!stalled.post([&] { entered.release(); release.acquire(); })) std::_Exit(87);
     if (!entered.tryAcquire(1, 5'000)) std::_Exit(87);
     const auto request_quit = [] {
@@ -3370,7 +3370,7 @@ void NodeModelTests::manualBlockRowsRejectOlderStatusRead()
     }, false, false);
     QVERIFY(DrainManualNodeTurns(env));
     tips.peers(1); env.publishAll();
-    QVERIFY(env.step(execution::Queue::Node)); // Native status read owns the old 200/200 facts.
+    QVERIFY(env.step(execution::WorkerKind::Node)); // Native status read owns the old 200/200 facts.
     ManualExecutor::Turn held_old;
     if (!domain_first) { held_old = env.takePublicationBack(); QVERIFY(held_old); }
     tips.block = tips.header = 170; tips.block_time = tips.header_time = tips.now - 30;

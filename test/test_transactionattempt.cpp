@@ -146,7 +146,7 @@ private Q_SLOTS:
     void ownerRunsAdmissionAndOutcomeOnlyOnControlledDomainTurns()
     {
         ManualExecutor transport;
-        auto utility = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        auto utility = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::WorkerKind::Control));
         transactionattempt::Store owner{utility};
         const auto opening = NewOpening();
         transactionattempt::StartInput input;
@@ -164,8 +164,8 @@ private Q_SLOTS:
         });
         QVERIFY(accepted);
         QVERIFY(!began);
-        QVERIFY(!transport.step(execution::Queue::Core));
-        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(!transport.step(execution::WorkerKind::Pool));
+        QVERIFY(transport.step(execution::WorkerKind::Control));
         QVERIFY(began);
         QCOMPARE(begin_result.snapshot.id, std::uint64_t{1});
         QVERIFY(begin_result.snapshot.phase == transactionattempt::Phase::Preparing);
@@ -178,7 +178,7 @@ private Q_SLOTS:
             [&](auto result) { resolved = true; resolution = std::move(result); }));
         QVERIFY(!resolved);
         QVERIFY(!resolved);
-        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::WorkerKind::Control));
         QVERIFY(resolved);
         QVERIFY(resolution.transition == transactionattempt::Transition::Accepted);
         QVERIFY(resolution.snapshot.phase == transactionattempt::Phase::Reviewing);
@@ -186,19 +186,19 @@ private Q_SLOTS:
         QVERIFY(resolution.snapshot.candidate_current);
         QCOMPARE(resolution.snapshot.current_review, transactionattempt::ReviewId{5});
         QVERIFY(owner.close());
-        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::WorkerKind::Control));
         QVERIFY(transport.quiescent());
     }
 
     void ownerDrainsAcceptedPreparationOnUtilityWithSchedulerClosed()
     {
-        using execution::Queue;
+        using execution::WorkerKind;
         using transactionattempt::Phase;
         std::vector<Phase> phases;
         bool candidate_retired{false};
         transactionattempt::AttemptId attempt_id;
         ManualExecutor worker;
-        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility));
+        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Control));
         transactionattempt::Store owner{utility};
 
         transactionattempt::StartInput input;
@@ -215,8 +215,8 @@ private Q_SLOTS:
             record(std::move(result));
         }));
         QVERIFY(phases.empty());
-        QVERIFY(!worker.step(Queue::Core));
-        QVERIFY(worker.step(Queue::Utility));
+        QVERIFY(!worker.step(WorkerKind::Pool));
+        QVERIFY(worker.step(WorkerKind::Control));
         QCOMPARE(phases, std::vector<Phase>{Phase::Preparing});
         QCOMPARE(attempt_id.session, input.current_state.session);
 
@@ -241,7 +241,7 @@ private Q_SLOTS:
         utility->close();
         QVERIFY(!owner.begin(input, record));
         QVERIFY(!candidate_retired);
-        QVERIFY(!worker.step(Queue::Core));
+        QVERIFY(!worker.step(WorkerKind::Pool));
         worker.drain();
         const std::vector<Phase> expected{Phase::Preparing, Phase::Reviewing, Phase::NeedsRevalidation, Phase::Closed};
         QCOMPARE(phases, expected);
@@ -252,7 +252,7 @@ private Q_SLOTS:
     void ownerRejectsHeldResultAfterIntentRevisionAdvances()
     {
         ManualExecutor transport;
-        auto utility = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        auto utility = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::WorkerKind::Control));
         transactionattempt::Store owner{utility};
         const auto opening = NewOpening();
         transactionattempt::StartInput input;
@@ -262,14 +262,14 @@ private Q_SLOTS:
         input.draft_current = true;
         transactionattempt::Result begin_result;
         QVERIFY(owner.begin(input, [&](auto result) { begin_result = std::move(result); }));
-        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::WorkerKind::Control));
 
         bool invalidated{false};
         QVERIFY(owner.draftChanged(1, [&](auto result) {
             invalidated = result.snapshot.intent_revision == 1;
         }));
         QVERIFY(!invalidated);
-        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::WorkerKind::Control));
         QVERIFY(invalidated);
 
         auto stale_candidate = std::make_shared<const walletreview::Snapshot>();
@@ -277,7 +277,7 @@ private Q_SLOTS:
         bool resolved{false};
         QVERIFY(owner.resolve(begin_result.snapshot.attempt_id, input.current_state, walletprepare::Error::None,
             stale_candidate, 8, [&](auto result) { resolved = true; held_result = std::move(result); }));
-        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::WorkerKind::Control));
         QVERIFY(resolved);
         QVERIFY(held_result.transition == transactionattempt::Transition::Stale);
         QVERIFY(held_result.snapshot.phase == transactionattempt::Phase::NeedsRevalidation);
@@ -296,7 +296,7 @@ private Q_SLOTS:
     {
         QFETCH(bool, ordinary);
         ManualExecutor transport;
-        auto utility = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        auto utility = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::WorkerKind::Control));
         transactionattempt::Store owner{utility};
         const auto opening = NewOpening();
         const QString original{64, QLatin1Char{'a'}};
@@ -323,7 +323,7 @@ private Q_SLOTS:
     void replacementOwnerRetainsOriginalAndApprovedCandidateAcrossTransitions()
     {
         ManualExecutor transport;
-        auto utility = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        auto utility = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::WorkerKind::Control));
         transactionattempt::Store owner{utility};
         const auto opening = NewOpening();
         const QString original_txid{QString(64, QLatin1Char{'a'})};
@@ -332,7 +332,7 @@ private Q_SLOTS:
         bool did_begin{false};
         QVERIFY(owner.beginReplacement(input, [&](auto result) { did_begin = true; begun_result = std::move(result); }));
         QVERIFY(!did_begin);
-        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::WorkerKind::Control));
         QVERIFY(did_begin);
         QVERIFY(begun_result.snapshot.kind == transactionattempt::Kind::Replacement);
         QCOMPARE(begun_result.snapshot.original_txid, original_txid);
@@ -343,7 +343,7 @@ private Q_SLOTS:
         bool installed_value{false};
         QVERIFY(owner.install(begun_result.snapshot.attempt_id, input.current_state, candidate, 9,
             [&](auto result) { installed_value = true; installed = std::move(result); }));
-        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::WorkerKind::Control));
         QVERIFY(installed_value);
         QVERIFY(installed.snapshot.phase == transactionattempt::Phase::Reviewing);
         QVERIFY(installed.snapshot.candidate == candidate);
@@ -355,7 +355,7 @@ private Q_SLOTS:
         QVERIFY(owner.advance(installed.snapshot.attempt_id, reviewed, transactionattempt::Phase::Reviewing,
             transactionattempt::Phase::Submitting,
             [&](auto result) { submitting_value = true; submitting = std::move(result); }));
-        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::WorkerKind::Control));
         QVERIFY(submitting_value);
         QVERIFY(submitting.snapshot.phase == transactionattempt::Phase::Submitting);
         QCOMPARE(submitting.snapshot.original_txid, original_txid);
@@ -366,14 +366,14 @@ private Q_SLOTS:
         QVERIFY(owner.advance(submitting.snapshot.attempt_id, {opening, 9, false}, transactionattempt::Phase::Submitting,
             transactionattempt::Phase::NeedsRevalidation,
             [&](auto result) { stale_value = true; stale = std::move(result); }));
-        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::WorkerKind::Control));
         QVERIFY(stale_value);
         QVERIFY(stale.snapshot.phase == transactionattempt::Phase::NeedsRevalidation);
         QCOMPARE(stale.snapshot.original_txid, original_txid);
         QVERIFY(!stale.snapshot.candidate);
         QVERIFY(!stale.snapshot.candidate_current);
         QVERIFY(owner.close());
-        QVERIFY(transport.step(execution::Queue::Utility));
+        QVERIFY(transport.step(execution::WorkerKind::Control));
         QVERIFY(transport.quiescent());
     }
 
@@ -383,7 +383,7 @@ private Q_SLOTS:
         std::atomic<QThread*> owner_thread{nullptr};
         QSemaphore completed, drained;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
         transactionattempt::Store owner{utility};
         transactionattempt::StartInput input;
         input.id = 1;

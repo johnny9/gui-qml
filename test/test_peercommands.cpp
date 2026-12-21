@@ -56,7 +56,7 @@ struct Fixture {
             });
         source = std::make_unique<PeerListModel>(node, nullptr, true, post,
             [] { return NodeClock::now(); },
-            std::make_shared<execution::WorkerQueue>(execution.executor().makeQueue(execution::Queue::Node)));
+            std::make_shared<execution::WorkerQueue>(execution.executor().makeQueue(execution::WorkerKind::Node)));
         source->setCommands(commands.get());
         proxy = std::make_unique<PeerListProxyModel>(nullptr); proxy->setSourceModel(source.get());
     }
@@ -100,7 +100,7 @@ private Q_SLOTS:
         QSignalSpy terminal{f.commands.get(), &PeerCommandModel::finished};
         QVERIFY(operation->confirm()); QVERIFY(operation->pending()); QVERIFY(f.commands->pending());
         QVERIFY(selection.select(second)); QCOMPARE(selection.selectedDetails(), second); QCOMPARE(f.disconnects, 0);
-        QVERIFY(f.execution.step(execution::Queue::Node)); QCOMPARE(f.disconnected_ids, std::vector<NodeId>{7});
+        QVERIFY(f.execution.step(execution::WorkerKind::Node)); QCOMPARE(f.disconnected_ids, std::vector<NodeId>{7});
         QVERIFY(operation->pending()); QVERIFY(!operation->resultPresent());
         QVERIFY(f.commands->pending()); QVERIFY(!f.commands->lastResult().present);
         QVERIFY(!f.commands->requestDisconnectPeer(8)); // No idle window before original receipt publication.
@@ -256,7 +256,7 @@ private Q_SLOTS:
         QCOMPARE(disconnected.size(),0); QVERIFY(original->connected()); QCOMPARE(original->connectionId(),identity);
         QCOMPARE(original->sessionId(),QStringLiteral("established-session"));
         std::get<0>(f.peers.front()).m_connected += std::chrono::seconds{1};
-        f.source->refresh(); QVERIFY(f.execution.step(execution::Queue::Node));
+        f.source->refresh(); QVERIFY(f.execution.step(execution::WorkerKind::Node));
         QVERIFY(f.publish()); QCOMPARE(disconnected.size(),1);
         PeerDetailsModel delayed{held,f.source.get()}; QVERIFY(!delayed.connected()); QVERIFY(!delayed.canDisconnect());
         auto* replacement = f.details(7); QVERIFY(replacement && replacement->connected());
@@ -284,7 +284,7 @@ private Q_SLOTS:
         });
         QVERIFY(operation->confirm()); operation.reset(); store->close(); store.reset();
         worker.node.close(); QCOMPARE(f.disconnects,0);
-        QVERIFY(worker.step(execution::Queue::Node)); QCOMPARE(f.disconnected_ids,std::vector<NodeId>{7});
+        QVERIFY(worker.step(execution::WorkerKind::Node)); QCOMPARE(f.disconnected_ids,std::vector<NodeId>{7});
         QCOMPARE(results.size(),size_t{1});
         QCOMPARE(results.front().request.id,request.id); QCOMPARE(results.front().outcome,peercommands::Outcome::Succeeded);
         QVERIFY(results.front().disconnect_confirmed); f.execution.drain(); QVERIFY(retained.expired());
@@ -294,9 +294,9 @@ private Q_SLOTS:
     {
         MockNode node;
         execution::Executor executor{execution::Executor::Config{}};
-        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node));
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
-        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Node));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
         UiServices values{{{}, utility, cleanup_queue}};
         std::atomic<bool> off_gui{true};
         std::atomic<int> mutations{0};

@@ -85,14 +85,14 @@ bool AwaitCatalog(WalletListModel& model)
     return QTest::qWaitFor([&] { return !model.updatePending(); }, 5000) && model.readError().isEmpty();
 }
 struct CatalogExecution {
-    using Queue = execution::Queue;
+    using WorkerKind = execution::WorkerKind;
     using Turns = std::deque<std::function<void()>>;
     Turns core, utility, publications;
-    std::optional<Queue> reject;
-    execution::Executor executor{[this](Queue queue_kind, execution::UtilityWorker worker, auto turn) {
+    std::optional<WorkerKind> reject;
+    execution::Executor executor{[this](WorkerKind queue_kind, auto turn) {
         if (reject == queue_kind) { reject.reset(); return false; }
-        if (queue_kind == Queue::Core) core.push_back(std::move(turn));
-        else if (queue_kind == Queue::Utility && worker == execution::UtilityWorker::Control) utility.push_back(std::move(turn));
+        if (queue_kind == WorkerKind::Pool) core.push_back(std::move(turn));
+        else if (queue_kind == WorkerKind::Control) utility.push_back(std::move(turn));
         else return false;
         return true;
     }};
@@ -725,7 +725,7 @@ void WalletListModelTests::manualCatalogOwnsPhasesAndRetainsPriorRows()
     QCOMPARE(model.data(model.index(0), WalletListModel::NameRole).toString(), QStringLiteral("alpha"));
     const auto reads = loader.reads.load(); const auto resets = reset.size();
     const QPersistentModelIndex stable{model.index(0)};
-    if (scenario == 1) environment.reject = execution::Queue::Core;
+    if (scenario == 1) environment.reject = execution::WorkerKind::Pool;
     if (scenario == 2) loader.fail_read = true;
     if (scenario == 1 || scenario == 2) model.listWalletDir();
     else model.setWalletInfo("alpha", 123, 1);
@@ -831,7 +831,7 @@ void WalletListModelTests::manualRejectedDiscoveryRetainsOrderedInputsForRetry()
     loader.wallet_dir_entries = {{"named", "sqlite"}};
     node.wallet_loader_fn = [&]() -> interfaces::WalletLoader& { return loader; };
     WalletListModel model{node, environment.executor, environment.post()};
-    environment.reject = execution::Queue::Core;
+    environment.reject = execution::WorkerKind::Pool;
     model.refresh(); environment.settle();
     QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Failed);
     QVERIFY(!model.updatePending()); QVERIFY(!model.fresh()); QVERIFY(!model.readError().isEmpty());
@@ -1113,7 +1113,7 @@ void WalletListModelTests::catalogRetirementWaitsForRunningDirectoryRead()
     QSemaphore entered, release;
     loader.during_read = [&] { entered.release(); release.acquire(); };
     execution::Executor executor{execution::Executor::Config{}};
-    auto core = executor.makeQueue(execution::Queue::Core);
+    auto core = executor.makeQueue(execution::WorkerKind::Pool);
     const auto core_thread = std::make_shared<std::atomic<QThread*>>(nullptr);
     QVERIFY(core.post([core_thread] { *core_thread = QThread::currentThread(); }));
     WalletListModel model{node, executor, guithread::QueuedPost()};

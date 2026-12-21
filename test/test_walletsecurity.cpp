@@ -18,7 +18,7 @@
 #include <stdexcept>
 
 namespace {
-using execution::Queue;
+using execution::WorkerKind;
 using walletsecurity::Error;
 using walletsecurity::Kind;
 struct Wallet final : StubWallet {
@@ -283,7 +283,7 @@ private Q_SLOTS:
         session->stop(false, [&] { drained = true; });
         QCOMPARE(wallet->encryptions, 0);
         QVERIFY(!drained);
-        QVERIFY(worker.step(Queue::Core));
+        QVERIFY(worker.step(WorkerKind::Pool));
         QCOMPARE(wallet->encryptions, 1);
         QVERIFY(wallet->encrypted);
         QVERIFY(!drained);
@@ -304,12 +304,12 @@ private Q_SLOTS:
         QVERIFY(operation->start({Kind::Encrypt, {}, SecureString{"replacement"}}));
         QCOMPARE(f.wallet->encryptions, 0);
         QVERIFY(!operation->result());
-        QVERIFY(f.commands.step(Queue::Core));
+        QVERIFY(f.commands.step(WorkerKind::Pool));
         QCOMPARE(f.wallet->encryptions, 1);
         QVERIFY(f.wallet->encrypted);
         QCOMPARE(notices, 0);
         QVERIFY(!operation->result());
-        QVERIFY(f.commands.step(Queue::Utility));
+        QVERIFY(f.commands.step(WorkerKind::Control));
         QCOMPARE(notices, 1);
         const auto result = operation->result();
         QVERIFY(result && result->error == Error::None && result->state_known && result->encrypted && result->locked);
@@ -322,8 +322,8 @@ private Q_SLOTS:
             ++notices; if (fail) throw std::runtime_error{"GUI post rejected"};
         });
         QVERIFY(operation->start({Kind::Encrypt, {}, SecureString{"replacement"}}));
-        QVERIFY(f.commands.step(Queue::Core)); QCOMPARE(f.wallet->encryptions, 1); QVERIFY(!operation->result());
-        QVERIFY(f.commands.step(Queue::Utility)); f.commands.drain();
+        QVERIFY(f.commands.step(WorkerKind::Pool)); QCOMPARE(f.wallet->encryptions, 1); QVERIFY(!operation->result());
+        QVERIFY(f.commands.step(WorkerKind::Control)); f.commands.drain();
         const auto result = operation->result(); QVERIFY(result); QCOMPARE(result->error, Error::None);
         QVERIFY(result->state_known); QVERIFY(result->encrypted); QVERIFY(result->update_failed);
         QVERIFY(f.commands.quiescent());
@@ -370,12 +370,12 @@ private Q_SLOTS:
         auto operation = std::make_shared<walletsecurity::Operation>(f.session, Kind::Encrypt, [] {});
         QVERIFY(operation->start({Kind::Encrypt, {}, SecureString{"replacement"}}));
         f.session->stop(true, {});
-        QVERIFY(!f.cleanup_queue.step(Queue::Utility));
-        QVERIFY(f.commands.step(Queue::Core));
+        QVERIFY(!f.cleanup_queue.step(WorkerKind::Control));
+        QVERIFY(f.commands.step(WorkerKind::Pool));
         QCOMPARE(f.wallet->encryptions, 1);
         QCOMPARE(f.wallet->removals, 0);
-        QVERIFY(!f.cleanup_queue.step(Queue::Utility));
-        QVERIFY(f.commands.step(Queue::Utility));
+        QVERIFY(!f.cleanup_queue.step(WorkerKind::Control));
+        QVERIFY(f.commands.step(WorkerKind::Control));
         QVERIFY(operation->result() && operation->result()->error == Error::None);
         f.commands.drain();
         f.cleanup_queue.drain();

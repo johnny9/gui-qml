@@ -77,8 +77,8 @@ void BitcoinUriModel::setServices(guithread::Post post, execution::Executor* exe
 #ifdef ENABLE_WALLET
     if (executor && !m_operations->reads) {
         m_operations->reads = std::make_shared<execution::WorkerQueue>(
-            executor->makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
-        m_operations->outcomes = std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::Queue::Utility));
+            executor->makeQueue(execution::WorkerKind::Pool));
+        m_operations->outcomes = std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::WorkerKind::Control));
     }
 #else
     (void)executor;

@@ -17,10 +17,10 @@
 namespace walletlifecycle {
 LoadSubscription::LoadSubscription(execution::Executor* executor, Register registration, Capture capture, Notify notify,
                                    std::function<uint64_t()> incoming_stamp, std::function<std::string(interfaces::Wallet&)> read_name)
-    : m_core(executor ? std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::Queue::Core)) : nullptr),
+    : m_core(executor ? std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::WorkerKind::Pool)) : nullptr),
       m_utility(executor ? std::make_shared<execution::WorkerQueue>(
-          executor->makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup)) : nullptr),
-      m_outcomes(executor ? std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::Queue::Utility)) : nullptr),
+          executor->makeQueue(execution::WorkerKind::Pool)) : nullptr),
+      m_outcomes(executor ? std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::WorkerKind::Control)) : nullptr),
       m_deleter(m_utility ? std::make_shared<execution::OffGuiDeleter>(m_utility) : nullptr),
       m_registration(std::move(registration)), m_capture(std::move(capture)), m_notify(std::move(notify)),
       m_incoming_stamp(std::move(incoming_stamp)),

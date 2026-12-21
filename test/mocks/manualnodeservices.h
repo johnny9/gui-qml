@@ -15,10 +15,10 @@
 class ManualNodeServices : public ManualExecutor
 {
     const std::shared_ptr<execution::WorkerQueue> m_cleanup =
-        std::make_shared<execution::WorkerQueue>(executor().makeQueue(execution::Queue::Utility));
+        std::make_shared<execution::WorkerQueue>(executor().makeQueue(execution::WorkerKind::Control));
     UiServices m_diagnostics{{
         post(),
-        std::make_shared<execution::WorkerQueue>(executor().makeQueue(execution::Queue::Utility)),
+        std::make_shared<execution::WorkerQueue>(executor().makeQueue(execution::WorkerKind::Control)),
         m_cleanup,
     }};
 

@@ -29,9 +29,9 @@ private Q_SLOTS:
             match = std::string(secure.begin(), secure.end()) == expected.toStdString();
             commands.worker.outcomes.post([&] { outcome = match; });
         }));
-        QVERIFY(!native); QVERIFY(!outcome); QVERIFY(commands.worker.step(execution::Queue::Core));
+        QVERIFY(!native); QVERIFY(!outcome); QVERIFY(commands.worker.step(execution::WorkerKind::Pool));
         QVERIFY(native); QVERIFY(match); QVERIFY(!outcome);
-        QVERIFY(commands.worker.step(execution::Queue::Utility)); QVERIFY(outcome);
+        QVERIFY(commands.worker.step(execution::WorkerKind::Control)); QVERIFY(outcome);
         captured.input.reset(); commands.worker.drain(); QVERIFY(commands.worker.quiescent());
     }
     void emptyLiteralIsDistinctFromMissingAndNullIsTypedFailure() {
@@ -66,10 +66,10 @@ private Q_SLOTS:
     }
     void realMaterializationAndRetirementUseSharedNativeWorkers() {
         execution::Executor executor{execution::Executor::Config{}};
-        auto native = executor.makeQueue(execution::Queue::Core);
-        auto utility = executor.makeQueue(execution::Queue::Utility);
+        auto native = executor.makeQueue(execution::WorkerKind::Pool);
+        auto utility = executor.makeQueue(execution::WorkerKind::Control);
         const auto cleanup = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)));
+            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)));
         std::atomic<QThread*> native_thread{nullptr}, cleanup_thread{nullptr};
         std::atomic_int cleanups{0};
         std::atomic_bool match{false}, done{false};

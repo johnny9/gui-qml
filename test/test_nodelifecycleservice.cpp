@@ -17,15 +17,15 @@
 
 namespace {
 using namespace nodelifecycle;
-using execution::Queue;
+using execution::WorkerKind;
 
 struct Turns {
     std::deque<std::shared_ptr<execution::Task>> native, priority;
-    std::optional<Queue> reject;
+    std::optional<WorkerKind> reject;
     bool closed{false};
 
-    auto& queue(Queue queue_kind) { return queue_kind == Queue::Priority ? priority : native; }
-    bool post(Queue queue_kind, std::shared_ptr<execution::Task> task)
+    auto& queue(WorkerKind queue_kind) { return queue_kind == WorkerKind::Priority ? priority : native; }
+    bool post(WorkerKind queue_kind, std::shared_ptr<execution::Task> task)
     {
         if (closed || reject == queue_kind) {
             reject.reset();
@@ -34,8 +34,8 @@ struct Turns {
         queue(queue_kind).push_back(std::move(task));
         return true;
     }
-    Service::Post port(Queue queue_kind) { return [this, queue_kind](auto task) { return post(queue_kind, std::move(task)); }; }
-    std::shared_ptr<execution::Task> take(Queue queue_kind)
+    Service::Post port(WorkerKind queue_kind) { return [this, queue_kind](auto task) { return post(queue_kind, std::move(task)); }; }
+    std::shared_ptr<execution::Task> take(WorkerKind queue_kind)
     {
         auto& turns = queue(queue_kind);
         if (turns.empty()) return {};
@@ -49,14 +49,14 @@ struct Turns {
         else turn->execute();
         turn->deliver();
     }
-    bool step(Queue queue_kind)
+    bool step(WorkerKind queue_kind)
     {
         auto turn = take(queue_kind);
         if (!turn) return false;
         finish(std::move(turn));
         return true;
     }
-    void drain() { while (step(Queue::Core) || step(Queue::Priority)) {} }
+    void drain() { while (step(WorkerKind::Pool) || step(WorkerKind::Priority)) {} }
     bool idle() const { return native.empty() && priority.empty(); }
 };
 
@@ -88,7 +88,7 @@ struct Fixture {
             catch (...) { return QStringLiteral("original unknown exception"); }
             return QStringLiteral("no exception");
         };
-        driver = std::make_unique<Service>(execution.port(Queue::Core), execution.port(Queue::Priority), std::move(effects),
+        driver = std::make_unique<Service>(execution.port(WorkerKind::Pool), execution.port(WorkerKind::Priority), std::move(effects),
             [this](Snapshot value) {
                 ++notices;
                 const auto retained = driver->snapshot();
@@ -101,12 +101,12 @@ struct Fixture {
     void settle() { execution.drain(); }
     void runPriority()
     {
-        while (execution.step(Queue::Priority)) {}
+        while (execution.step(WorkerKind::Priority)) {}
     }
     std::shared_ptr<execution::Task> startHeldInitialization()
     {
-        if (!driver->initialize() || !execution.step(Queue::Core)) return {};
-        return execution.take(Queue::Core);
+        if (!driver->initialize() || !execution.step(WorkerKind::Pool)) return {};
+        return execution.take(WorkerKind::Pool);
     }
     int events(Event event) const
     {
@@ -203,7 +203,7 @@ private Q_SLOTS:
         Fixture fixture; auto held = fixture.startHeldInitialization(); QVERIFY(held);
             int unrelated{0};
         for (int n = 0; n < 2; ++n) {
-            QVERIFY(fixture.execution.post(Queue::Core, execution::MakeTask([&] { ++unrelated; }, [] {}, {})));
+            QVERIFY(fixture.execution.post(WorkerKind::Pool, execution::MakeTask([&] { ++unrelated; }, [] {}, {})));
         }
         QVERIFY(fixture.driver->interrupt()); fixture.runPriority();
         QCOMPARE(fixture.interrupts, 1); QCOMPARE(unrelated, 0); QCOMPARE(fixture.initializes, 0);
@@ -323,7 +323,7 @@ private Q_SLOTS:
     {
         Fixture fixture;
         QVERIFY(fixture.driver->initialize());
-        fixture.execution.reject = Queue::Core;
+        fixture.execution.reject = WorkerKind::Pool;
         fixture.settle();
         const auto value = fixture.driver->snapshot();
         QCOMPARE(value.phase, Phase::StartupFailed); QVERIFY(value.initialization);
@@ -346,7 +346,7 @@ private Q_SLOTS:
     void cancelledDomainIngressHasKnownUnattemptedOutcome()
     {
         Fixture fixture; QVERIFY(fixture.driver->initialize());
-        auto task = fixture.execution.take(Queue::Core); QVERIFY(task);
+        auto task = fixture.execution.take(WorkerKind::Pool); QVERIFY(task);
         fixture.execution.finish(std::move(task), /*cancelled=*/true); fixture.settle();
         const auto value = fixture.driver->snapshot();
         QVERIFY(value.initialization); QVERIFY(!value.initialization->attempted); QVERIFY(value.initialization->cancelled);
@@ -356,7 +356,7 @@ private Q_SLOTS:
     void rejectedControlIngressIsExplicitAndCannotRestoreReadiness()
     {
         Fixture fixture; QVERIFY(fixture.driver->initialize()); fixture.settle();
-        fixture.execution.reject = Queue::Priority;
+        fixture.execution.reject = WorkerKind::Priority;
         QVERIFY(!fixture.driver->interrupt());
         QCOMPARE(fixture.driver->snapshot().phase, Phase::Stopping);
         QCOMPARE(fixture.interrupts, 0); QVERIFY(!fixture.driver->initialize());
@@ -366,7 +366,7 @@ private Q_SLOTS:
     {
         Fixture fixture; QVERIFY(fixture.driver->initialize()); fixture.settle();
         QVERIFY(fixture.driver->interrupt());
-        auto task = fixture.execution.take(Queue::Priority); QVERIFY(task);
+        auto task = fixture.execution.take(WorkerKind::Priority); QVERIFY(task);
         fixture.execution.finish(std::move(task), /*cancelled=*/true); fixture.settle();
         QCOMPARE(fixture.driver->snapshot().phase, Phase::Fatal);
         QCOMPARE(fixture.interrupts, 0); QCOMPARE(fixture.shutdowns, 0);
@@ -425,13 +425,13 @@ private Q_SLOTS:
         };
         effects.interrupt = [captured] {};
         effects.shutdown = [captured] { return 0; };
-        auto driver = std::make_unique<Service>(execution.port(Queue::Core), execution.port(Queue::Priority), std::move(effects), Service::Publish{});
+        auto driver = std::make_unique<Service>(execution.port(WorkerKind::Pool), execution.port(WorkerKind::Priority), std::move(effects), Service::Publish{});
         // std::function's moved-from small target may retain its captures on
         // libc++. Release the caller's port aliases before testing retirement.
         effects = {};
         captured.reset();
-        QVERIFY(driver->initialize()); QVERIFY(execution.step(Queue::Core));
-        auto held = execution.take(Queue::Core); QVERIFY(held);
+        QVERIFY(driver->initialize()); QVERIFY(execution.step(WorkerKind::Pool));
+        auto held = execution.take(WorkerKind::Pool); QVERIFY(held);
         driver.reset(); QVERIFY(!lifetime.expired()); QCOMPARE(disposed, 0);
         execution.finish(std::move(held)); execution.drain();
         QCOMPARE(initialized, 1); QVERIFY(lifetime.expired()); QCOMPARE(disposed, 1); QVERIFY(execution.idle());
@@ -446,8 +446,8 @@ private Q_SLOTS:
     void missingRequiredPortsAreRejectedBeforeEffects()
     {
         QFETCH(int, missing); Turns execution; int calls{0};
-        auto native = execution.port(Queue::Core);
-        auto priority = execution.port(Queue::Priority);
+        auto native = execution.port(WorkerKind::Pool);
+        auto priority = execution.port(WorkerKind::Priority);
         Callbacks effects;
         effects.initialize = [&](const std::atomic_bool&) { ++calls; return NativeInitialization{}; };
         effects.interrupt = [&] { ++calls; }; effects.shutdown = [&] { ++calls; return 0; };

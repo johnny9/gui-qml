@@ -84,9 +84,9 @@ struct Fixture {
     void admitCommitNative() {
         // Authorize the exact review before admitting the Native command.
         // Hold that effect and its receipt independently.
-        for (int turn = 0; turn < 16 && commands.hasWork(execution::Queue::Utility); ++turn)
-            QVERIFY(commands.step(execution::Queue::Utility));
-        QVERIFY(commands.hasWork(execution::Queue::Core));
+        for (int turn = 0; turn < 16 && commands.hasWork(execution::WorkerKind::Control); ++turn)
+            QVERIFY(commands.step(execution::WorkerKind::Control));
+        QVERIFY(commands.hasWork(execution::WorkerKind::Pool));
     }
     void finish() {
         for (int turn = 0; turn < 16; ++turn) {
@@ -159,7 +159,7 @@ private Q_SLOTS:
         QVERIFY(!fixture.model->requestRecheckFeeBumpOutcome());
         auto outcome = fixture.model->outcomeStatus(); QVERIFY(outcome);
         QCOMPARE(wallet->reads, 0);
-        QVERIFY(fixture.commands.step(execution::Queue::Core));
+        QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
         QCOMPARE(wallet->reads, 1);
         QVERIFY(outcome->result()); QVERIFY(fixture.model->busy());
         fixture.finish();
@@ -303,12 +303,12 @@ private Q_SLOTS:
     }
     void quietCloseRetiresPreparedReviewBeforeFacadeDestruction() {
         QFETCH(int, stage);
-        using execution::Queue;
+        using execution::WorkerKind;
         auto wallet = MakeBumpableWallet();
         ManualExecutor worker;
-        const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Core));
-        const auto outcomes = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility));
-        const auto cleanup = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility));
+        const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Pool));
+        const auto outcomes = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Control));
+        const auto cleanup = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Control));
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -403,7 +403,7 @@ private Q_SLOTS:
         QCOMPARE(wallet->unlocks, 0); QCOMPARE(wallet->calls.commitBumpTransaction.load(), 0);
         if (close_first) fixture.model->close();
         fixture.admitCommitNative();
-        QVERIFY(fixture.commands.step(execution::Queue::Core));
+        QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
         QCOMPARE(wallet->unlocks, 1); QCOMPARE(wallet->locks, 1); QVERIFY(committed_locked);
         QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1);
         QVERIFY(owner->result()); QVERIFY(owner->result()->value->committed);
@@ -422,20 +422,20 @@ private Q_SLOTS:
         QVERIFY(model.requestPrepareFeeBump(TEST_TXID, 1));
         QCOMPARE(model.state(), BumpTransactionModel::Preparing);
         QCOMPARE(wallet->calls.createBumpTransaction.load(), 0);
-        QVERIFY(fixture.commands.step(execution::Queue::Utility)); // Begin replacement owner action.
+        QVERIFY(fixture.commands.step(execution::WorkerKind::Control)); // Begin replacement owner action.
         QCOMPARE(wallet->calls.createBumpTransaction.load(), 0);
         QCOMPARE(model.state(), BumpTransactionModel::Preparing);
-        QVERIFY(fixture.commands.hasWork(execution::Queue::Core));
+        QVERIFY(fixture.commands.hasWork(execution::WorkerKind::Pool));
         QCOMPARE(wallet->calls.createBumpTransaction.load(), 0);
         QVERIFY(fixture.publications.empty());
-        QVERIFY(fixture.commands.step(execution::Queue::Core));
+        QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
         QCOMPARE(wallet->calls.createBumpTransaction.load(), 1);
         QCOMPARE(model.state(), BumpTransactionModel::Preparing);
         QCOMPARE(fixture.publications.size(), size_t{1});
         fixture.publish();
         QCOMPARE(model.state(), BumpTransactionModel::Preparing);
         QVERIFY(model.busy());
-        QVERIFY(fixture.commands.step(execution::Queue::Utility)); // Install approved candidate in Domain.
+        QVERIFY(fixture.commands.step(execution::WorkerKind::Control)); // Install approved candidate in Domain.
         QCOMPARE(model.state(), BumpTransactionModel::Preparing);
         QCOMPARE(fixture.publications.size(), size_t{1});
         fixture.publish();
@@ -465,7 +465,7 @@ private Q_SLOTS:
         fixture.model.reset();
         fixture.opening->close();
         fixture.admitCommitNative();
-        QVERIFY(fixture.commands.step(execution::Queue::Core));
+        QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
         QCOMPARE(wallet->calls.commitBumpTransaction.load(), 1);
         QVERIFY(owner->result()); QVERIFY(owner->result()->value);
         const auto result = *owner->result()->value;
@@ -1200,7 +1200,7 @@ private Q_SLOTS:
         fixture.admitCommitNative();
         // Run Core commit + its completion receipt so publishCommit is queued on GUI,
         // then reject Utility so publishCommit's owner->advance() takes its direct fallback path.
-        QVERIFY(fixture.commands.step(execution::Queue::Core));
+        QVERIFY(fixture.commands.step(execution::WorkerKind::Pool));
         fixture.commands.drain();
         QVERIFY(!fixture.publications.empty());
         fixture.commands.reject_utility = true;

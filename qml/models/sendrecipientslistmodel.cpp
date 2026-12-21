@@ -590,12 +590,14 @@ bool SendRecipientsListModel::projectImport(const senddraft::AppliedImport& valu
                                    value.amount_changed, value.private_note_changed);
     if (!guard || m_closed) return false;
     m_projecting_import = false;
-    m_import_pending->store(false);
     // Canonical data and the child result were committed already.
     // This notification invalidates old preparation aliases without creating
     // another draft edit or performing the imported effect again.
+    // Keep m_import_pending true across versionChanged() so SendImportController
+    // treats this version bump as part of the active import rather than a user edit.
     Q_EMIT draftEdited(); if (!guard || m_closed) return false;
     Q_EMIT versionChanged(); if (!guard || m_closed) return false;
+    m_import_pending->store(false);
     rebuildSnapshot();
     return true;
 }

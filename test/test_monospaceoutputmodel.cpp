@@ -79,8 +79,8 @@ public:
 struct Callbacks {
     ManualExecutor env;
     ManualExecutor cleanup_env;
-    std::shared_ptr<execution::WorkerQueue> utility{std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::Queue::Utility))};
-    std::shared_ptr<execution::WorkerQueue> cleanup{std::make_shared<execution::WorkerQueue>(cleanup_env.executor().makeQueue(execution::Queue::Utility))};
+    std::shared_ptr<execution::WorkerQueue> utility{std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(execution::WorkerKind::Control))};
+    std::shared_ptr<execution::WorkerQueue> cleanup{std::make_shared<execution::WorkerQueue>(cleanup_env.executor().makeQueue(execution::WorkerKind::Control))};
     std::unique_ptr<UiServices> ui_services;
     UiServices* services() {
         if (!ui_services) ui_services = std::make_unique<UiServices>(ports());
@@ -107,16 +107,16 @@ private Q_SLOTS:
     {
         execution::Executor executor{execution::Executor::Config{}};
         const auto trace = std::make_shared<AffinityTrace>();
-        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
-        execution::Executor cleanup_executor{[&executor, trace](execution::Queue q, execution::UtilityWorker w, std::function<void()> task) {
-            auto proxy = std::make_shared<execution::WorkerQueue>(executor.makeQueue(q, w));
+        const auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+        execution::Executor cleanup_executor{[&executor, trace](execution::WorkerKind q, std::function<void()> task) {
+            auto proxy = std::make_shared<execution::WorkerQueue>(executor.makeQueue(q));
             return proxy->post([trace, proxy, task = std::move(task)] {
                 if (QThread::currentThread() == trace->gui) ++trace->cleanup_on_gui;
                 task();
                 ++trace->cleanup_effects;
             });
         }};
-        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(cleanup_executor.makeQueue(execution::Queue::Utility));
+        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(cleanup_executor.makeQueue(execution::WorkerKind::Control));
         AffinitySource source{trace};
         UiServices services{{
             [this, trace](auto callback) {
@@ -334,7 +334,7 @@ private Q_SLOTS:
         QCoreApplication::processEvents();
         QVERIFY(model.busy()); QCOMPARE(model.rowCount(), 0);
         std::function<void()> held_publication;
-        if (stage >= 1) { QVERIFY(ports.env.step(execution::Queue::Utility)); QCOMPARE(model.rowCount(), 0); }
+        if (stage >= 1) { QVERIFY(ports.env.step(execution::WorkerKind::Control)); QCOMPARE(model.rowCount(), 0); }
         if (stage == 1) { held_publication = ports.env.takePublicationBack(); QVERIFY(held_publication); }
         if (stage == 2) QVERIFY(!ports.env.publicationsIdle());
         if (stage >= 3) { ports.env.publishAll(); QCOMPARE(model.rowCount(), 1); }
@@ -449,7 +449,7 @@ private Q_SLOTS:
     {
         ManualExecutor worker;
         Callbacks ports;
-        ports.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+        ports.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
         Source source; source.lines = {"first line<br>İstanbul SAVINGS", "last .*+?"};
         MonospaceOutputModel model;
         model.setServices(ports.services()); model.setRichText(true); model.setSourceModel(&source);
@@ -495,7 +495,7 @@ private Q_SLOTS:
     {
         ManualExecutor worker;
         Callbacks ports;
-        ports.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+        ports.utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
         Source source;
         source.lines = {QStringLiteral("original output")};
         MonospaceOutputModel model;

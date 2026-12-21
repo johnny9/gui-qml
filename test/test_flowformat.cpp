@@ -127,7 +127,7 @@ private Q_SLOTS:
     }
     void manualDispatchOutcomeAndGuiPublicationRemainSeparate() {
         ManualExecutor commands;
-        auto queue = std::make_shared<execution::WorkerQueue>(commands.executor().makeQueue(execution::Queue::Utility));
+        auto queue = std::make_shared<execution::WorkerQueue>(commands.executor().makeQueue(execution::WorkerKind::Control));
         std::deque<std::function<void()>> turns;
         std::optional<QVariantMap> result;
         const auto source = Flow(1001);
@@ -139,13 +139,13 @@ private Q_SLOTS:
                 turns.emplace_back([] {});
             }));
         }));
-        QVERIFY(!result); QVERIFY(commands.step(execution::Queue::Utility)); QVERIFY(!result);
-        QVERIFY(commands.step(execution::Queue::Utility)); QVERIFY(result); QCOMPARE(turns.size(), size_t{1});
+        QVERIFY(!result); QVERIFY(commands.step(execution::WorkerKind::Control)); QVERIFY(!result);
+        QVERIFY(commands.step(execution::WorkerKind::Control)); QVERIFY(result); QCOMPARE(turns.size(), size_t{1});
         QCOMPARE(result->value("outputCount").toInt(), 1001); commands.drain();
     }
     void realPreparationUsesTheInjectedDomainLane() {
         execution::Executor executor{execution::Executor::Config{}};
-        auto utility = executor.makeQueue(execution::Queue::Utility);
+        auto utility = executor.makeQueue(execution::WorkerKind::Control);
         std::atomic<QThread*> prepared_on{nullptr};
         std::mutex mutex;
         std::optional<QVariantMap> result;

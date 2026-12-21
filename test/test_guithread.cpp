@@ -107,7 +107,7 @@ private Q_SLOTS:
         const auto observed = std::make_shared<Observed>();
         const auto primary = std::make_shared<std::function<void()>>();
         ManualExecutor graph;
-        auto outcomes = std::make_shared<execution::WorkerQueue>(graph.executor().makeQueue(execution::Queue::Utility));
+        auto outcomes = std::make_shared<execution::WorkerQueue>(graph.executor().makeQueue(execution::WorkerKind::Control));
         auto post = guithread::ReliablePost([primary, enqueue_first](auto callback) {
             if (enqueue_first) *primary = std::move(callback);
             throw std::runtime_error("primary presentation transport refused");
@@ -140,11 +140,11 @@ private Q_SLOTS:
             QVERIFY(outcomes->postReserved([task = std::move(task)]() mutable { task->deliver(); }));
         }));
         input = 60'000;
-        QVERIFY(graph.step(execution::Queue::Core));
+        QVERIFY(graph.step(execution::WorkerKind::Pool));
         QCOMPARE(observed->effects, 1);
         QCOMPARE(observed->delivered, 0);
         QVERIFY(!original.expired());
-        QVERIFY(graph.step(execution::Queue::Utility));
+        QVERIFY(graph.step(execution::WorkerKind::Control));
         QVERIFY(original.expired());
         QVERIFY(graph.quiescent());
         QCOMPARE(observed->delivered, 0);
@@ -186,7 +186,7 @@ private Q_SLOTS:
             }
         };
         execution::Executor executor{execution::Executor::Config{}};
-        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
         UiServices services{{{}, cleanup_queue, cleanup_queue}};
         auto owners = execution::DeleteOffGui<NativeOwners>(services.offGuiDelete(), [&] {
             return std::make_unique<NativeOwners>(state);

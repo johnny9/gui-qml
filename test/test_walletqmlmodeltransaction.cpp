@@ -127,7 +127,7 @@ private Q_SLOTS:
         QVERIFY(!review);
         QVERIFY(!parent);
         QVERIFY(!transaction.expired());
-        QVERIFY(f.worker.step(execution::Queue::Utility));
+        QVERIFY(f.worker.step(execution::WorkerKind::Control));
         if (pending) f.settle();
         QVERIFY(transaction.expired());
         QVERIFY(f.publications.empty());
@@ -154,7 +154,7 @@ private Q_SLOTS:
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
         QVERIFY(!clone);
         QVERIFY(!parent);
-        QVERIFY(f.worker.hasWork(execution::Queue::Utility));
+        QVERIFY(f.worker.hasWork(execution::WorkerKind::Control));
         f.settle();
         QVERIFY(!original->updatePending());
         QCOMPARE(original->amountAmount()->unit(), BitcoinAmount::Unit::SAT);
@@ -172,7 +172,7 @@ private Q_SLOTS:
         const auto cleanup = qScopeGuard([&] { duplicates.clear(); if (review) review->close(); review.reset(); f.settle(); });
         QSignalSpy changed{review.get(), &TransactionReviewModel::reviewedRecipientsChanged};
         review->setDisplayUnit(3);
-        QVERIFY(f.worker.step(execution::Queue::Utility));
+        QVERIFY(f.worker.step(execution::WorkerKind::Control));
         f.worker.drain();
         QVERIFY(f.worker.quiescent()); QVERIFY(review->updatePending());
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);

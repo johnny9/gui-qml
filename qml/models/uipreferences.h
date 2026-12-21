@@ -31,7 +31,7 @@ class UiPreferencesStore final : public QObject
     Q_PROPERTY(QString error READ error NOTIFY stateChanged)
 public:
     enum Outcome {Idle,Pending,Applied,Failed,Uncertain,Closed};Q_ENUM(Outcome)
-    UiPreferencesStore(execution::Executor*, execution::Queue, guithread::Post,
+    UiPreferencesStore(execution::Executor*, execution::WorkerKind, guithread::Post,
                        UiPreferencesNamespace, QObject* parent = nullptr,
                        std::shared_ptr<execution::WorkerQueue> shared_effects = {});
     ~UiPreferencesStore() override;

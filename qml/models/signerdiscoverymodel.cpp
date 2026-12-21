@@ -20,12 +20,12 @@ SignerDiscoveryModel::SignerDiscoveryModel(Services services, QObject* parent)
     if (!m_services.executor) throw std::invalid_argument{"Signer discovery requires an executor"};
     auto& executor = *m_services.executor;
     m_discovery_queue = std::make_shared<execution::WorkerQueue>(
-        executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Signer));
+        executor.makeQueue(execution::WorkerKind::Pool));
     // Use the injected shared settings queue when provided (keeping settings.json
-    // I/O off Queue::Priority); fall back to Priority for standalone unit tests.
+    // I/O off WorkerKind::Priority); fall back to Priority for standalone unit tests.
     m_configuration_queue = m_services.configuration_queue
         ? m_services.configuration_queue
-        : std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Priority));
+        : std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority));
     if (!m_services.discovery_post) m_services.discovery_post = [bridge = m_bridge](auto work) { QMetaObject::invokeMethod(bridge.get(), std::move(work), Qt::QueuedConnection); };
     if (!m_services.configuration_post) m_services.configuration_post = m_services.discovery_post;
     m_services.discovery_post = guithread::ReliablePost(std::move(m_services.discovery_post));

@@ -53,7 +53,7 @@ private Q_SLOTS:
     void forwardingFenceOrdersEarlierAdmissionsAndRefusesLateCapture()
     {
         ManualExecutor transport;
-        auto queue = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        auto queue = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::WorkerKind::Control));
         auto owner = desktoprequest::Service::Create({}, {}, queue); QVERIFY(owner);
         bool early_admitted{false};
         QVERIFY(owner->acceptWork({Input(1)}, [&](auto started) { early_admitted = static_cast<bool>(started); }));
@@ -356,7 +356,7 @@ private Q_SLOTS:
         int drained{0}, creations{0}, queries{0}, retirements{0};
         desktoprequest::Handler::Completed original_reply, query_reply;
         ManualExecutor worker;
-        auto queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+        auto queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
         auto owner = desktoprequest::Service::Create({}, [&](auto value) { snapshot = value; }, queue);
         auto output_handler = std::make_shared<desktoprequest::Handler>();
         output_handler->identity = 1;
@@ -383,7 +383,7 @@ private Q_SLOTS:
         QVERIFY(owner->acceptWork({Input(1)}, {}));
         QVERIFY(owner->readiness(1, true));
         QVERIFY(owner->review(output_handler));
-        while (!original_reply) QVERIFY(worker.step(execution::Queue::Utility));
+        while (!original_reply) QVERIFY(worker.step(execution::WorkerKind::Control));
         QVERIFY(original_reply);
         QCOMPARE(snapshot.phase, desktoprequest::Phase::Delivering);
         QVERIFY(owner->stop());
@@ -413,7 +413,7 @@ private Q_SLOTS:
     void lostFactoryAcknowledgmentQueriesOnlyTheOriginalSink()
     {
         ManualExecutor transport;
-        auto queue = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::Queue::Utility));
+        auto queue = std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::WorkerKind::Control));
         desktoprequest::Services::Time now{};
         desktoprequest::Snapshot snapshot;
         auto actor = desktoprequest::Service::Create({[&] { return now; }, {}, std::chrono::milliseconds{10}},

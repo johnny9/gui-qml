@@ -39,9 +39,9 @@ struct DialWork {
     ManualExecutor cleanup_queue;
     std::deque<std::function<void()>> publications;
     const std::shared_ptr<execution::WorkerQueue> utility =
-        std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+        std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
     const std::shared_ptr<execution::WorkerQueue> cleanup =
-        std::make_shared<execution::WorkerQueue>(cleanup_queue.executor().makeQueue(execution::Queue::Utility));
+        std::make_shared<execution::WorkerQueue>(cleanup_queue.executor().makeQueue(execution::WorkerKind::Control));
     UiServices services{{[this](auto publish) { publications.push_back(std::move(publish)); }, utility, cleanup}};
 
     void publish()
@@ -199,8 +199,8 @@ private:
 void BlockClockDialTests::initTestCase()
 {
     m_executor = std::make_unique<execution::Executor>(execution::Executor::Config{});
-    m_utility = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::Queue::Utility));
-    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::Queue::Utility));
+    m_utility = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::WorkerKind::Control));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::WorkerKind::Control));
     m_services = std::make_unique<UiServices>(UiServices::Callbacks{{}, m_utility, cleanup_queue});
 }
 void BlockClockDialTests::cleanupTestCase()
@@ -230,7 +230,7 @@ void BlockClockDialTests::manualRendererCoalescesLatestViewportAndRejectsLatePub
     QCOMPARE(dial.renderedPixelSize(), QSize(240, DIAL_SIZE));
     const QList<qreal> expected{0.25, 0.5, 0.5}; QCOMPARE(dial.blockTimeFractions(), expected);
     dial.setWidth(241);
-    const auto active = fixture.worker.take(execution::Queue::Utility); QVERIFY(active);
+    const auto active = fixture.worker.take(execution::WorkerKind::Control); QVERIFY(active);
     for (int width = 242; width < 400; ++width) dial.setWidth(width);
     QVERIFY(fixture.worker.quiescent());
     active();
@@ -245,9 +245,9 @@ void BlockClockDialTests::manualRendererCoalescesLatestViewportAndRejectsLatePub
 void BlockClockDialTests::servicesCloseTheirDials()
 {
     ManualExecutor worker;
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
     ManualExecutor cleanup_transport;
-    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(cleanup_transport.executor().makeQueue(execution::Queue::Utility));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(cleanup_transport.executor().makeQueue(execution::WorkerKind::Control));
     std::deque<std::function<void()>> publications;
     const auto publish_all = [&] { while (!publications.empty()) { auto publish = std::move(publications.front()); publications.pop_front(); publish(); } };
     UiServices services{{[&](auto publish) { publications.push_back(std::move(publish)); }, utility, cleanup_queue}};

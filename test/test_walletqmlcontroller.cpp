@@ -79,16 +79,16 @@ struct DrainingControllerOwner {
         auto& executor = owned.executor;
         services.executor = &executor;
         services.post = guithread::QueuedPost();
-        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
         services.make_wallet_services = [&executor, cleanup_queue](bool) {
             WalletModel::Services wallet;
-            wallet.core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Core));
-            wallet.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+            wallet.core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
+            wallet.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
             wallet.cleanup = cleanup_queue;
             wallet.native_cleanup = std::make_shared<execution::WorkerQueue>(
-                executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
+                executor.makeQueue(execution::WorkerKind::Pool));
             wallet.io = std::make_shared<execution::WorkerQueue>(
-                executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
+                executor.makeQueue(execution::WorkerKind::Pool));
             return wallet;
         };
         return services;
@@ -499,16 +499,16 @@ WalletController::Services CatalogServices(execution::Executor& executor)
     WalletController::Services services;
     services.executor = &executor;
     services.post = guithread::QueuedPost();
-    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
     services.make_wallet_services = [&executor, cleanup_queue](bool) {
         WalletModel::Services wallet;
-        wallet.core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Core));
-        wallet.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+        wallet.core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
+        wallet.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
         wallet.cleanup = cleanup_queue;
         wallet.native_cleanup = std::make_shared<execution::WorkerQueue>(
-            executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
+            executor.makeQueue(execution::WorkerKind::Pool));
         wallet.io = std::make_shared<execution::WorkerQueue>(
-            executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
+            executor.makeQueue(execution::WorkerKind::Pool));
         return wallet;
     };
     return services;
@@ -532,10 +532,10 @@ struct ManualControllerGraph {
             if (on_wallet_services) on_wallet_services();
             return make_wallet(detached);
         };
-        services.wallet_list_queues.core = std::make_shared<execution::WorkerQueue>(wallet_list.executor().makeQueue(execution::Queue::Core));
-        services.wallet_list_queues.outcomes = std::make_shared<execution::WorkerQueue>(wallet_list.executor().makeQueue(execution::Queue::Utility));
+        services.wallet_list_queues.core = std::make_shared<execution::WorkerQueue>(wallet_list.executor().makeQueue(execution::WorkerKind::Pool));
+        services.wallet_list_queues.outcomes = std::make_shared<execution::WorkerQueue>(wallet_list.executor().makeQueue(execution::WorkerKind::Control));
         services.wallet_list_queues.make_core = [this] {
-            return std::make_shared<execution::WorkerQueue>(wallet_list.executor().makeQueue(execution::Queue::Core));
+            return std::make_shared<execution::WorkerQueue>(wallet_list.executor().makeQueue(execution::WorkerKind::Pool));
         };
         services.wallet_list_queues.outcomes->whenDrained([this] { ++physical_completions; });
         services.post = [this](auto callback) { posts.push_back(std::move(callback)); };
@@ -543,21 +543,20 @@ struct ManualControllerGraph {
         controller->creation()->setSignerExecutor(workers.executor());
         QObject::connect(controller.get(), &WalletController::walletsDrained, controller.get(), [this] { drained = true; });
     }
-    bool stepShared(execution::Queue value, std::optional<execution::UtilityWorker> worker = std::nullopt)
+    bool stepShared(execution::WorkerKind value)
     {
         queue_kind = static_cast<int>(value);
         bool ran{false};
-        const auto step = [&] { ran = wallet_list.step(value, worker) || workers.step(value, worker); };
-        if (threaded_utility && value == execution::Queue::Utility) std::thread(step).join();
+        const auto step = [&] { ran = wallet_list.step(value) || workers.step(value); };
+        if (threaded_utility && (value == execution::WorkerKind::Control || value == execution::WorkerKind::Pool)) std::thread(step).join();
         else step();
         queue_kind = -1;
         return ran;
     }
     void runNative()
     {
-        while (stepShared(execution::Queue::Node) || stepShared(execution::Queue::Core) ||
-               stepShared(execution::Queue::Priority) || stepShared(execution::Queue::Utility) ||
-               stepShared(execution::Queue::Utility, execution::UtilityWorker::Signer)) {}
+        while (stepShared(execution::WorkerKind::Node) || stepShared(execution::WorkerKind::Pool) ||
+               stepShared(execution::WorkerKind::Priority) || stepShared(execution::WorkerKind::Control)) {}
     }
     void pump()
     {
@@ -625,9 +624,9 @@ bool DriveCreationToCore(ManualControllerGraph& graph, WalletLifecycleOperation&
     // Consume validation and reservation turns, stopping before the actual
     // Core mutation. A GUI phase announcement alone is not an effect oracle.
     for (int turn = 0; turn < 256; ++turn) {
-        if (operation.phase() == WalletLifecycleOperation::Creating && graph.wallet_list.hasWork(execution::Queue::Core)) return true;
+        if (operation.phase() == WalletLifecycleOperation::Creating && graph.wallet_list.hasWork(execution::WorkerKind::Pool)) return true;
         if (!graph.posts.empty()) { auto post = std::move(graph.posts.front()); graph.posts.pop_front(); post(); }
-        else if (!graph.stepShared(execution::Queue::Utility) && !graph.stepShared(execution::Queue::Core)) break;
+        else if (!graph.stepShared(execution::WorkerKind::Control) && !graph.stepShared(execution::WorkerKind::Pool)) break;
     }
     return false;
 }
@@ -922,7 +921,7 @@ void WalletQmlControllerTests::operationReservationSurvivesOriginalObserverLoss(
         controller->setSelectedWallet("original", "sqlite"); QVERIFY(graph.until([&] { return controller->walletForName("original") && !controller->walletLoadInProgress(); }));
         auto services = controller->creation()->operationServices(); const auto id = OpenId(*controller); const QString name = OpenName(*controller); const QString warnings = OpenWarnings(*controller); auto retained = controller->m_command_owner; QPointer<WalletModel> original{controller->walletForName("original")};
         auto cleanup = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::WorkerQueue>(graph.workers.executor().makeQueue(execution::Queue::Utility)));
+            std::make_shared<execution::WorkerQueue>(graph.workers.executor().makeQueue(execution::WorkerKind::Control)));
         services.native.off_gui_delete = [&, cleanup](auto release) {
             auto hold = cleanup->hold(std::move(release));
             graph.controller.reset();
@@ -973,11 +972,11 @@ void WalletQmlControllerTests::restorationCapturesExactSourceAndTarget()
     QString actual_source, actual_target; bool loaded_on_core{false}, restore_load{true};
     loader.restore_detailed_fn = [&](const fs::path& input, const std::string& target, auto& warnings, bool load) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
         actual_source = QString::fromStdString(fs::PathToString(input)); actual_target = QString::fromStdString(target); restore_load = load;
-        if (graph.queue_kind.load() != int(execution::Queue::Core)) throw std::runtime_error{"Restore ran on GUI"};
+        if (graph.queue_kind.load() != int(execution::WorkerKind::Pool)) throw std::runtime_error{"Restore ran on GUI"};
         const auto destination = wallets.filePath(actual_target); if (!QDir{}.mkpath(destination) || !QFile::copy(path, QDir(destination).filePath("wallet.dat"))) throw std::runtime_error{"Controlled copy failed"};
         loader.wallet_dir_entries.emplace_back(target, "sqlite"); warnings.push_back(Untranslated(std::string(5000, 'w'))); return std::unique_ptr<interfaces::Wallet>{};
     };
-    loader.load_wallet_fn = [&](const auto& name, auto&) -> util::Result<std::unique_ptr<interfaces::Wallet>> { loaded_on_core = graph.queue_kind.load() == int(execution::Queue::Core); return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, nullptr)}; };
+    loader.load_wallet_fn = [&](const auto& name, auto&) -> util::Result<std::unique_ptr<interfaces::Wallet>> { loaded_on_core = graph.queue_kind.load() == int(execution::WorkerKind::Pool); return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, nullptr)}; };
     auto url = QUrl::fromLocalFile(path); auto* operation = controller.creation()->restore(url); QVERIFY(operation); QVERIFY(DriveCreationToCore(graph, *operation));
     url = QUrl::fromLocalFile(source.filePath("replacement.bak"));
     auto* refused = controller.creation()->restore(url); QVERIFY(refused); QCOMPARE(refused->phase(), WalletLifecycleOperation::Rejected); QCOMPARE(controller.creation()->operation(), operation);
@@ -1421,15 +1420,15 @@ void WalletQmlControllerTests::creationUnloadBeforePublicationNeverOffersAPhanto
     // Domain/Core work, withholding GUI publication, until the loader effect
     // itself ran; a Creating projection and one queued Core turn are not proof.
     for (int turn = 0; loader.create_wallet_calls == 0 && turn < 16; ++turn) {
-        if (graph.wallet_list.hasWork(execution::Queue::Utility)) QVERIFY(graph.stepShared(execution::Queue::Utility));
-        else QVERIFY(graph.stepShared(execution::Queue::Core));
+        if (graph.wallet_list.hasWork(execution::WorkerKind::Control)) QVERIFY(graph.stepShared(execution::WorkerKind::Control));
+        else QVERIFY(graph.stepShared(execution::WorkerKind::Pool));
     }
     QCOMPARE(loader.create_wallet_calls, 1);
     if (after_return) {
-        auto core_queue = graph.workers.executor().makeQueue(execution::Queue::Core);
+        auto core_queue = graph.workers.executor().makeQueue(execution::WorkerKind::Pool);
         bool unloaded{false};
         QVERIFY(core_queue.post([&] { state.notifyUnload(); unloaded = true; }));
-        while (!unloaded) QVERIFY(graph.stepShared(execution::Queue::Core));
+        while (!unloaded) QVERIFY(graph.stepShared(execution::WorkerKind::Pool));
     }
     graph.runNative();
     // Rearrange only the delivery of already-owned mailbox values.
@@ -1638,12 +1637,12 @@ void WalletQmlControllerTests::manualCreationAndImportConvergeInBothArrivalOrder
             auto next = std::move(graph.posts.front());
             graph.posts.pop_front();
             next();
-        } else if (graph.wallet_list.hasWork(execution::Queue::Utility)) {
-            QVERIFY(graph.stepShared(execution::Queue::Utility));
-        } else if (graph.wallet_list.hasWork(execution::Queue::Core)) {
-            QVERIFY(graph.stepShared(execution::Queue::Core));
+        } else if (graph.wallet_list.hasWork(execution::WorkerKind::Control)) {
+            QVERIFY(graph.stepShared(execution::WorkerKind::Control));
+        } else if (graph.wallet_list.hasWork(execution::WorkerKind::Pool)) {
+            QVERIFY(graph.stepShared(execution::WorkerKind::Pool));
         } else {
-            QVERIFY(graph.stepShared(execution::Queue::Node));
+            QVERIFY(graph.stepShared(execution::WorkerKind::Node));
         }
     }
     QVERIFY(core_called());
@@ -1652,7 +1651,7 @@ void WalletQmlControllerTests::manualCreationAndImportConvergeInBothArrivalOrder
         // Watch-only: drive LoadSubscription::scan() before setup if notification_first,
         // and verify no premature WalletModel is attached before importDescriptors finishes.
         if (notification_first) {
-            while (graph.workers.hasWork(execution::Queue::Core)) QVERIFY(graph.stepShared(execution::Queue::Core));
+            while (graph.workers.hasWork(execution::WorkerKind::Pool)) QVERIFY(graph.stepShared(execution::WorkerKind::Pool));
             while (!graph.posts.empty()) {
                 auto next = std::move(graph.posts.front());
                 graph.posts.pop_front();
@@ -1665,7 +1664,7 @@ void WalletQmlControllerTests::manualCreationAndImportConvergeInBothArrivalOrder
         // Result-first: drive wallet_list (operation result + publication)
         // to terminal before LoadSubscription::scan() runs on workers.
         for (int turn = 0; !operation->terminal() && turn < 32; ++turn) {
-            while (graph.wallet_list.hasWork(execution::Queue::Utility)) QVERIFY(graph.stepShared(execution::Queue::Utility));
+            while (graph.wallet_list.hasWork(execution::WorkerKind::Control)) QVERIFY(graph.stepShared(execution::WorkerKind::Control));
             if (!graph.posts.empty()) {
                 auto next = std::move(graph.posts.front());
                 graph.posts.pop_front();
@@ -1875,8 +1874,8 @@ void WalletQmlControllerTests::nodeQueriesAndWalletBOpenProceedWhileWatchOnlyImp
     gate->rescan_entered.wait();
     QTRY_VERIFY_WITH_TIMEOUT(operation->phase() == WalletLifecycleOperation::SettingUp && operation->canCancel(), 5000);
 
-    // 1. Node queries (Queue::Node) must advance on the dedicated node thread while rescan runs.
-    auto node_queue = controller.executor().makeQueue(execution::Queue::Node);
+    // 1. Node queries (WorkerKind::Node) must advance on the dedicated node thread while rescan runs.
+    auto node_queue = controller.executor().makeQueue(execution::WorkerKind::Node);
     std::latch node_done{1};
     QVERIFY(node_queue.post([&] {
         gate->node_thread.store(std::this_thread::get_id());
@@ -2020,7 +2019,7 @@ void WalletQmlControllerTests::walletManagerCleanupAndWalletIoDoNotBlockControl(
     }));
     QTRY_VERIFY_WITH_TIMEOUT(io_gate->entered.load(), 5000);
 
-    auto control = controller.executor().makeQueue(execution::Queue::Utility, execution::UtilityWorker::Control);
+    auto control = controller.executor().makeQueue(execution::WorkerKind::Control);
     std::atomic_bool control_done{false};
     std::atomic<std::thread::id> control_thread{};
     QVERIFY(control.post([&] {
@@ -2034,7 +2033,7 @@ void WalletQmlControllerTests::walletManagerCleanupAndWalletIoDoNotBlockControl(
 
     // 2. A blocked WalletManager off-GUI native cleanup (e.g. a deferred
     //    ObservedLoad whose handler->disconnect() blocks) runs on
-    //    UtilityWorker::Cleanup and must not block control.
+    //    WorkerKind::Pool and must not block control.
     struct BlockingDisconnectWallet final : FakeWallet {
         std::shared_ptr<Gate> gate;
         BlockingDisconnectWallet(std::string name, State* state, std::shared_ptr<Gate> g)
@@ -2058,7 +2057,7 @@ void WalletQmlControllerTests::walletManagerCleanupAndWalletIoDoNotBlockControl(
         -> util::Result<std::unique_ptr<interfaces::Wallet>> {
         // Trigger a deferred LoadSubscription observation during creation, then
         // fail creation so WalletManager::finishCreation() drops the retained
-        // ObservedLoad on its off_gui_delete queue (UtilityWorker::Cleanup).
+        // ObservedLoad on its off_gui_delete queue (WorkerKind::Pool).
         loader.captured_load_wallet_fn(std::make_unique<BlockingDisconnectWallet>(name, &failed_state, cleanup_gate));
         return util::Error{Untranslated("synthetic create failure")};
     };
@@ -2105,7 +2104,7 @@ void WalletQmlControllerTests::creationEditorOwnsTheOriginalSubmission()
     std::string native_name, native_password; uint64_t native_flags{0}; bool native_lane{false};
     loader.create_wallet_fn = [&](const auto& name, const SecureString& password, uint64_t flags, auto& warnings) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
         native_name = name; native_password.assign(password.begin(), password.end()); native_flags = flags;
-        native_lane = graph.queue_kind.load() == int(execution::Queue::Core); warnings.push_back(Untranslated("Keep this operation's backup"));
+        native_lane = graph.queue_kind.load() == int(execution::WorkerKind::Pool); warnings.push_back(Untranslated("Keep this operation's backup"));
         auto wallet = std::make_unique<FakeWallet>(name, &result_state);
         wallet->private_keys_disabled = kind >= 2; wallet->external_signer = kind == 3;
         return std::unique_ptr<interfaces::Wallet>{std::move(wallet)};
@@ -2862,10 +2861,10 @@ void WalletQmlControllerTests::lifecyclePublicationSurvivesReentrantRetirement()
         if (interrupted) return;
         interrupted = true;
         if (initial && signal_index >= 6) {
-            original_signer_observation_held = signer_environment.hasWork(execution::Queue::Utility)
-                || signer_environment.hasWork(execution::Queue::Utility, execution::UtilityWorker::Signer)
-                || signer_environment.hasWork(execution::Queue::Priority)
-                || signer_environment.hasWork(execution::Queue::Core);
+            original_signer_observation_held = signer_environment.hasWork(execution::WorkerKind::Control)
+                || signer_environment.hasWork(execution::WorkerKind::Pool)
+                || signer_environment.hasWork(execution::WorkerKind::Priority)
+                || signer_environment.hasWork(execution::WorkerKind::Pool);
         }
         if (destroy_owner) controller.reset();
         else controller->beginShutdown();
@@ -3169,16 +3168,16 @@ void WalletQmlControllerTests::standaloneControllerSharesCoreAndJoinsAfterWallet
         WalletController::Services services;
         services.executor = &owned.executor;
         services.post = guithread::QueuedPost();
-        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(owned.executor.makeQueue(execution::Queue::Utility));
+        const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(owned.executor.makeQueue(execution::WorkerKind::Control));
         services.make_wallet_services = [&owned, cleanup_queue](bool) {
             WalletModel::Services wallet;
-            wallet.core = std::make_shared<execution::WorkerQueue>(owned.executor.makeQueue(execution::Queue::Core));
-            wallet.outcomes = std::make_shared<execution::WorkerQueue>(owned.executor.makeQueue(execution::Queue::Utility));
+            wallet.core = std::make_shared<execution::WorkerQueue>(owned.executor.makeQueue(execution::WorkerKind::Pool));
+            wallet.outcomes = std::make_shared<execution::WorkerQueue>(owned.executor.makeQueue(execution::WorkerKind::Control));
             wallet.cleanup = cleanup_queue;
             wallet.native_cleanup = std::make_shared<execution::WorkerQueue>(
-                owned.executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Cleanup));
+                owned.executor.makeQueue(execution::WorkerKind::Pool));
             wallet.io = std::make_shared<execution::WorkerQueue>(
-                owned.executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
+                owned.executor.makeQueue(execution::WorkerKind::Pool));
             return wallet;
         };
         WalletController controller{node, std::move(services)};
@@ -3507,16 +3506,16 @@ void WalletQmlControllerTests::closingCatalogQueuePreservesAcceptedCoreOutcome()
 {
     ManualExecutor workers;
     walletcreation::Services services;
-    services.core = std::make_shared<execution::WorkerQueue>(workers.executor().makeQueue(execution::Queue::Core));
-    services.outcomes = std::make_shared<execution::WorkerQueue>(workers.executor().makeQueue(execution::Queue::Utility));
+    services.core = std::make_shared<execution::WorkerQueue>(workers.executor().makeQueue(execution::WorkerKind::Pool));
+    services.outcomes = std::make_shared<execution::WorkerQueue>(workers.executor().makeQueue(execution::WorkerKind::Control));
     int reads{0}, deliveries{0};
-    QVERIFY(services.post(execution::Queue::Core, execution::MakeTask([&] { return ++reads; },
+    QVERIFY(services.post(execution::WorkerKind::Pool, execution::MakeTask([&] { return ++reads; },
         [&](int result) { deliveries += result; }, {})));
     services.outcomes->close();
-    QVERIFY(workers.step(execution::Queue::Core));
+    QVERIFY(workers.step(execution::WorkerKind::Pool));
     QCOMPARE(reads, 1);
     QCOMPARE(deliveries, 0);
-    QVERIFY(workers.step(execution::Queue::Utility));
+    QVERIFY(workers.step(execution::WorkerKind::Control));
     QCOMPARE(deliveries, 1);
     QVERIFY(workers.quiescent());
 }
@@ -3531,7 +3530,7 @@ void WalletQmlControllerTests::catalogRetiresAfterExecutorClosesWithReadPending(
     }, [] {});
     reader->request(walletlist::Input{walletlist::Input::Kind::Directory});
     workers.executor().stopAndJoin();
-    QVERIFY(workers.step(execution::Queue::Core));
+    QVERIFY(workers.step(execution::WorkerKind::Pool));
     QCOMPARE(reads, 1);
     reader->close();
     reader->whenClosed([&] { ++disposed; });
@@ -3550,7 +3549,7 @@ void WalletQmlControllerTests::shutdownDrainsRunningCatalogReadOnUtility()
         release.acquire();
         return walletlist::Reader::Directory{};
     }, [] {});
-    auto last_queue = executor.makeQueue(execution::Queue::Utility);
+    auto last_queue = executor.makeQueue(execution::WorkerKind::Control);
     last_queue.whenDrained([&] { closed.release(); });
     reader->whenClosed([&] { disposed.release(); });
     reader->request(walletlist::Input{walletlist::Input::Kind::Directory});
@@ -3656,8 +3655,8 @@ void WalletQmlControllerTests::manualMatchingLoadNotificationAndResult()
             : FakeWallet("target", state), handles(std::move(value)), queue_kind(execution_lane), gui(QThread::currentThread()) {}
         ~LoadedHandle() override {
             const auto current = queue_kind->load();
-            const bool native = QThread::currentThread() != gui || current == int(execution::Queue::Core) ||
-                current == int(execution::Queue::Utility);
+            const bool native = QThread::currentThread() != gui || current == int(execution::WorkerKind::Pool) ||
+                current == int(execution::WorkerKind::Control);
             if (!native) handles->native = false;
             ++handles->destroyed;
         }
@@ -3679,10 +3678,10 @@ void WalletQmlControllerTests::manualMatchingLoadNotificationAndResult()
     QCOMPARE(controller.m_selection->revision(), selection + (later_selection == 1 ? 1 : 0));
     QCOMPARE(OpenId(controller), reservation);
     QCOMPARE(loader.load_wallet_calls, 0);
-    QVERIFY(graph.stepShared(execution::Queue::Core));
+    QVERIFY(graph.stepShared(execution::WorkerKind::Pool));
     QCOMPARE(loader.load_wallet_calls, 1);
     QVERIFY(!command->result());
-    while (!command->result()) QVERIFY(graph.stepShared(execution::Queue::Utility));
+    while (!command->result()) QVERIFY(graph.stepShared(execution::WorkerKind::Control));
     QVERIFY(command->result()); // Original result is owned, but GUI has not consumed it.
     QCOMPARE(graph.posts.size(), size_t{1});
     auto command_notice = std::move(graph.posts.front()); graph.posts.pop_front();
@@ -3781,9 +3780,9 @@ void WalletQmlControllerTests::manualExternalLoadAndAlreadyLoadedResult()
     const auto operation = OpenId(controller);
     auto command = controller.m_command; QVERIFY(command);
     if (select_b) QVERIFY(controller.selectWallet(standby));
-    QVERIFY(graph.stepShared(execution::Queue::Core));
+    QVERIFY(graph.stepShared(execution::WorkerKind::Pool));
     QCOMPARE(loader.load_wallet_calls, 1);
-    while (!command->result()) QVERIFY(graph.stepShared(execution::Queue::Utility));
+    while (!command->result()) QVERIFY(graph.stepShared(execution::WorkerKind::Control));
     QVERIFY(command->result());
     QCOMPARE(graph.posts.size(), size_t{1});
     auto command_notice = std::move(graph.posts.front()); graph.posts.pop_front();
@@ -3807,9 +3806,9 @@ void WalletQmlControllerTests::manualExternalLoadAndAlreadyLoadedResult()
     }
     QVERIFY(controller.walletLoadInProgress()); QCOMPARE(loaded.size(), 0);
     QCOMPARE(OpenState(controller), WalletController::WalletOperationState::WalletOperationPending);
-    QVERIFY(graph.stepShared(execution::Queue::Utility));
+    QVERIFY(graph.stepShared(execution::WorkerKind::Control));
     QVERIFY(controller.walletLoadInProgress()); QCOMPARE(loaded.size(), 0);
-    QVERIFY(graph.stepShared(execution::Queue::Utility));
+    QVERIFY(graph.stepShared(execution::WorkerKind::Control));
     QVERIFY(controller.walletLoadInProgress()); QCOMPARE(loaded.size(), 0);
     QVERIFY(graph.until([&] { return !controller.walletLoadInProgress() && notified->capabilitiesKnown(); }));
     const auto actual = command->result();
@@ -3880,8 +3879,8 @@ void WalletQmlControllerTests::manualFailedOpenRequiresCapturedOriginalOpening()
     controller.setSelectedWallet("target", "sqlite");
     const auto operation = OpenId(controller);
     auto command = controller.m_command; QVERIFY(command);
-    QVERIFY(graph.stepShared(execution::Queue::Core));
-    while (graph.posts.empty()) QVERIFY(graph.stepShared(execution::Queue::Utility));
+    QVERIFY(graph.stepShared(execution::WorkerKind::Pool));
+    while (graph.posts.empty()) QVERIFY(graph.stepShared(execution::WorkerKind::Control));
     QCOMPARE(graph.posts.size(), size_t{1});
     auto command_notice = std::move(graph.posts.front()); graph.posts.pop_front();
     if (scenario == 1) loader.captured_load_wallet_fn(std::make_unique<FakeWallet>("target", &target_state));
@@ -3957,8 +3956,8 @@ void WalletQmlControllerTests::manualFailedOpenAfterObservedUnloadBindsOnlyFresh
     QSignalSpy loaded{&controller, &WalletController::walletLoadSucceeded};
     controller.setSelectedWallet("target", "sqlite");
     auto command = controller.m_command; QVERIFY(command);
-    QVERIFY(graph.stepShared(execution::Queue::Core));
-    while (graph.posts.empty()) QVERIFY(graph.stepShared(execution::Queue::Utility));
+    QVERIFY(graph.stepShared(execution::WorkerKind::Pool));
+    while (graph.posts.empty()) QVERIFY(graph.stepShared(execution::WorkerKind::Control));
     QCOMPARE(graph.posts.size(), size_t{1});
     auto command_notice = std::move(graph.posts.front()); graph.posts.pop_front();
     const auto publish_unload = [&] {
@@ -4010,8 +4009,8 @@ void WalletQmlControllerTests::manualOldOpeningPromptAndOutcomeCannotResolveReop
     const auto original_ticket = OpenId(controller);
     auto original_command = controller.m_command;
     const auto original_receipt = controller.m_command_status;
-    QVERIFY(graph.stepShared(execution::Queue::Core));
-    while (graph.posts.empty()) QVERIFY(graph.stepShared(execution::Queue::Utility));
+    QVERIFY(graph.stepShared(execution::WorkerKind::Pool));
+    while (graph.posts.empty()) QVERIFY(graph.stepShared(execution::WorkerKind::Control));
     QCOMPARE(graph.posts.size(), size_t{1});
     auto delayed_result = std::move(graph.posts.front());
     graph.posts.pop_front();
@@ -4043,7 +4042,7 @@ void WalletQmlControllerTests::manualOldOpeningPromptAndOutcomeCannotResolveReop
             if (original && original->available() && original->opening()->identity() == original_identity) ++stale_gui_writes;
         };
     }));
-    QVERIFY(graph.stepShared(execution::Queue::Core));
+    QVERIFY(graph.stepShared(execution::WorkerKind::Pool));
     QVERIFY(!original_outcome);
     controller.closeWallet("reloaded");
     QVERIFY(original);
@@ -4230,7 +4229,7 @@ void WalletQmlControllerTests::manualUnloadBeforeFirstGuiAdoptionKeepsViewAndCon
         Handle(State* state, std::shared_ptr<Probe> value, std::atomic<int>& active) : FakeWallet("unloaded-before-view", state), probe(std::move(value)), queue_kind(active) {}
         ~Handle() override {
             ++probe->destroyed;
-            probe->cleanup &= queue_kind.load() == int(execution::Queue::Utility);
+            probe->cleanup &= queue_kind.load() == int(execution::WorkerKind::Pool);
         }
     };
     QSignalSpy inserted{controller.openWalletModel(), &QAbstractItemModel::rowsInserted};
@@ -4239,7 +4238,7 @@ void WalletQmlControllerTests::manualUnloadBeforeFirstGuiAdoptionKeepsViewAndCon
         probe->subscribed_before_unload = target_state.hasUnload();
         ++probe->unloads; target_state.notifyUnload();
     };
-    auto core_queue = graph.workers.executor().makeQueue(execution::Queue::Core);
+    auto core_queue = graph.workers.executor().makeQueue(execution::WorkerKind::Pool);
     const bool delivery = core_queue.post([&] {
         loader.captured_load_wallet_fn(std::make_unique<Handle>(&target_state, probe, graph.queue_kind));
         if (stage == 0) unload();
@@ -4299,8 +4298,8 @@ void WalletQmlControllerTests::manualObservedUnloadAllowsFreshSameNameLoad()
     auto* survivor = controller.selectedWallet();
     controller.setSelectedWallet("./same-name", "sqlite");
     const auto reservation = OpenId(controller);
-    QVERIFY(graph.stepShared(execution::Queue::Core));
-    while (graph.posts.empty()) QVERIFY(graph.stepShared(execution::Queue::Utility));
+    QVERIFY(graph.stepShared(execution::WorkerKind::Pool));
+    while (graph.posts.empty()) QVERIFY(graph.stepShared(execution::WorkerKind::Control));
     QCOMPARE(graph.posts.size(), size_t{1});
     auto original_result = std::move(graph.posts.front());
     graph.posts.pop_front();
@@ -4806,7 +4805,7 @@ void WalletQmlControllerTests::manualRetainedResultBackendCleanupFencesReopen()
             : FakeWallet("target", state), probe(std::move(value)), queue_kind(context) {}
         ~CommandHandle() override {
             probe->on_worker = QThread::currentThread() != qApp->thread();
-            probe->on_utility = queue_kind.load() == int(execution::Queue::Utility);
+            probe->on_utility = queue_kind.load() == int(execution::WorkerKind::Pool);
             ++probe->destroyed;
         }
     };
@@ -4823,8 +4822,8 @@ void WalletQmlControllerTests::manualRetainedResultBackendCleanupFencesReopen()
     auto held_backend = controller.m_command_backend; QVERIFY(held_backend);
     const auto metadata = controller.m_command_owner; QVERIFY(metadata && *metadata);
     const auto action_result = controller.m_command_status;
-    QVERIFY(graph.stepShared(execution::Queue::Core));
-    while (graph.posts.empty()) QVERIFY(graph.stepShared(execution::Queue::Utility));
+    QVERIFY(graph.stepShared(execution::WorkerKind::Pool));
+    while (graph.posts.empty()) QVERIFY(graph.stepShared(execution::WorkerKind::Control));
     QCOMPARE(graph.posts.size(), size_t{1});
     auto command_notice = std::move(graph.posts.front()); graph.posts.pop_front();
     graph.runNative();
@@ -4926,9 +4925,9 @@ void WalletQmlControllerTests::manualPublicationOwnsResultBeforeReopeningCoreAdm
     const auto actual_metadata = controller.m_command_owner;
     QVERIFY(actual_metadata && *actual_metadata);
     QVERIFY(controller.walletLoadInProgress()); QVERIFY(!controller.walletForName("target-a"));
-    QVERIFY(graph.stepShared(execution::Queue::Core));
+    QVERIFY(graph.stepShared(execution::WorkerKind::Pool));
     QCOMPARE(first_effects, 1); QCOMPARE(second_effects, 0);
-    while (!(*actual_metadata)->result()) QVERIFY(graph.stepShared(execution::Queue::Utility));
+    while (!(*actual_metadata)->result()) QVERIFY(graph.stepShared(execution::WorkerKind::Control));
     QVERIFY((*actual_metadata)->result() && (*actual_metadata)->result()->value->has_wallet);
     { std::lock_guard lock{actual_receipt->mutex}; QVERIFY(actual_receipt->ready); QCOMPARE(actual_receipt->state, WalletController::WalletOperationState::WalletOperationSucceeded); }
 
@@ -5094,7 +5093,7 @@ void WalletQmlControllerTests::manualDefaultWalletLoadAndLocation()
     controller.initialize(); QVERIFY(graph.until([&] { return controller.initialized(); }));
     bool effect_on_core{false}; std::string loaded_name{"not-executed"};
     loader.load_wallet_fn = [&](const std::string& name, auto&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
-        loaded_name = name; effect_on_core = graph.queue_kind.load() == int(execution::Queue::Core);
+        loaded_name = name; effect_on_core = graph.queue_kind.load() == int(execution::WorkerKind::Pool);
         return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>("", &state)};
     };
     QSignalSpy loaded{&controller, &WalletController::walletLoadSucceeded};
@@ -5196,10 +5195,9 @@ void WalletQmlControllerTests::provisioningChecksOwnManualPhases()
     loader.wallet_dir_entries = {{"taken", "sqlite"}};
     std::deque<std::function<void()>> work, publications;
     bool reject{false};
-    execution::Executor executor{[&](execution::Queue queue_kind, execution::UtilityWorker worker, auto turn) {
-        if (queue_kind == execution::Queue::Core && std::exchange(reject, false)) return false;
-        if (queue_kind != execution::Queue::Core &&
-            (queue_kind != execution::Queue::Utility || worker != execution::UtilityWorker::Control)) return false;
+    execution::Executor executor{[&](execution::WorkerKind queue_kind, auto turn) {
+        if (queue_kind == execution::WorkerKind::Pool && std::exchange(reject, false)) return false;
+        if (queue_kind != execution::WorkerKind::Pool && queue_kind != execution::WorkerKind::Control) return false;
         work.push_back(std::move(turn));
         return true;
     }};
@@ -5212,8 +5210,8 @@ void WalletQmlControllerTests::provisioningChecksOwnManualPhases()
     };
     const auto cleanup = qScopeGuard([&] { drain(work); drain(publications); });
     WalletValidationModel::Queues queues{
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Core)),
-        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility))};
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool)),
+        std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control))};
     WalletValidationModel check{node, [&](auto turn) { publications.push_back(std::move(turn)); },
         nullptr, {}, {}, {}, false, queues};
     check.setXpub(VALID_XPUB);
@@ -5567,7 +5565,7 @@ void WalletQmlControllerTests::walletCreationRetiresCredentialsAndAClosedResultO
     auto services = controller.creation()->creationServices();
     services.operation.native.off_gui_delete = [probe, hold = services.operation.native.off_gui_delete](auto cleanup) {
         auto reservation = hold([probe, cleanup = std::move(cleanup)] {
-            // Native wallet and secret teardown runs on UtilityWorker::Cleanup,
+            // Native wallet and secret teardown runs on WorkerKind::Pool,
             // never on the GUI thread or the dedicated control thread.
             if (QThread::currentThread() == QCoreApplication::instance()->thread() ||
                 QThread::currentThread() == probe->utility_thread.load()) {
@@ -5579,7 +5577,7 @@ void WalletQmlControllerTests::walletCreationRetiresCredentialsAndAClosedResultO
         if (reservation) ++probe->reserved;
         return reservation;
     };
-    QVERIFY(controller.creation()->operationServices().native.post(execution::Queue::Utility,
+    QVERIFY(controller.creation()->operationServices().native.post(execution::WorkerKind::Control,
         [probe] { probe->utility_thread = QThread::currentThread(); }));
     WalletCreationModel editor{std::move(services)};
     controller.m_manager->registerForm(&editor, [&editor] { editor.discard(); });
@@ -5928,7 +5926,7 @@ void WalletQmlControllerTests::manualExternalSignerCreationOwnsOriginalOutcome()
         created_name = name;
         creation_flags = flags;
         empty_passphrase = passphrase.empty();
-        created_on_core = graph.queue_kind.load() == int(execution::Queue::Core);
+        created_on_core = graph.queue_kind.load() == int(execution::WorkerKind::Pool);
         if (outcome == 1) return util::Error{Untranslated("Device refused wallet creation")};
         if (outcome == 2) throw std::runtime_error{"device outcome unknown"};
         warnings.push_back(Untranslated("Keep the device recovery backup"));
@@ -6057,7 +6055,7 @@ void WalletQmlControllerTests::manualManagedWalletPathsResolveThroughPublicLoade
     int restores{0};
     loader.load_wallet_fn = [&](const std::string& name, std::vector<bilingual_str>&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
         loaded_reference = name;
-        loaded_on_core = graph.queue_kind.load() == int(execution::Queue::Core);
+        loaded_on_core = graph.queue_kind.load() == int(execution::WorkerKind::Pool);
         return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>("resolved_wallet", &state)};
     };
     loader.restore_wallet_fn = [&]() -> util::Result<std::unique_ptr<interfaces::Wallet>> {
@@ -6184,17 +6182,17 @@ void WalletQmlControllerTests::signerDiscoveryKeepsNewerIntentAcrossHeldPublicat
     QVERIFY(SignerPending(controller.creation()));
     QVERIFY(!controller.creation()->canCreateExternalSignerWallet());
     QCOMPARE(reads, 0);
-    QVERIFY(env.step(execution::Queue::Utility, execution::UtilityWorker::Signer));
+    QVERIFY(env.step(execution::WorkerKind::Pool));
     QCOMPARE(reads, 1);
     QVERIFY(!gui.empty());
     controller.creation()->refreshSigners();
-    while (env.step(execution::Queue::Priority)) {}
+    while (env.step(execution::WorkerKind::Priority)) {}
     while (!gui.empty()) publish();
     QVERIFY(SignerPending(controller.creation()));
     QVERIFY(SignerName(controller.creation()).isEmpty());
-    QVERIFY(env.step(execution::Queue::Utility, execution::UtilityWorker::Signer));
+    QVERIFY(env.step(execution::WorkerKind::Pool));
     QCOMPARE(reads, 2);
-    while (env.step(execution::Queue::Priority)) {}
+    while (env.step(execution::WorkerKind::Priority)) {}
     while (!gui.empty()) publish();
     QVERIFY(!SignerPending(controller.creation()));
     QCOMPARE(SignerName(controller.creation()), QStringLiteral("Latest"));
@@ -6214,8 +6212,8 @@ void WalletQmlControllerTests::signerDiscoveryRejectsPublicationAfterQuietClose(
     controller.creation()->setSignerExecutor(env.executor(), [&](auto callback) { gui.push_back(std::move(callback)); });
     const auto cleanup = qScopeGuard([&] { controller.beginShutdown(); env.drain(); });
     controller.creation()->refreshSigners();
-    QVERIFY(env.step(execution::Queue::Utility, execution::UtilityWorker::Signer));
-    while (env.step(execution::Queue::Priority)) {}
+    QVERIFY(env.step(execution::WorkerKind::Pool));
+    while (env.step(execution::WorkerKind::Priority)) {}
     QVERIFY(!gui.empty());
     controller.close();
     QSignalSpy changed{controller.creation(), &WalletCreationController::signersChanged};
@@ -6347,7 +6345,7 @@ void WalletQmlControllerTests::capturedSecretSurvivesQueueDelayAndQuietClose()
         controller.initialize(); QVERIFY(graph.until([&] { return controller.initialized(); }));
         const std::string expected(40'000, 's'); bool exact{false}, native{false};
         loader.create_wallet_fn = [&](const auto&, const SecureString& password, uint64_t, auto&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
-            exact = std::string{password.begin(), password.end()} == expected; native = graph.queue_kind.load() == int(execution::Queue::Core);
+            exact = std::string{password.begin(), password.end()} == expected; native = graph.queue_kind.load() == int(execution::WorkerKind::Pool);
             return util::Error{Untranslated("Captured creation reached Native")};
         };
         QString source = QString::fromStdString(expected); controller.creation()->create(WalletCreationModel::Software, "captured-wallet", {}, source);
@@ -7251,9 +7249,8 @@ namespace {
 struct ManualWalletNames {
     std::deque<std::function<void()>> utility, gui;
     bool reject{false};
-    execution::Executor executor{[this](execution::Queue queue_kind, execution::UtilityWorker worker, auto run) {
-        if (reject || queue_kind != execution::Queue::Utility ||
-            (worker != execution::UtilityWorker::Control && worker != execution::UtilityWorker::IO)) return false;
+    execution::Executor executor{[this](execution::WorkerKind queue_kind, auto run) {
+        if (reject || (queue_kind != execution::WorkerKind::Control && queue_kind != execution::WorkerKind::Pool)) return false;
         utility.push_back(std::move(run));
         return true;
     }};
@@ -7261,8 +7258,8 @@ struct ManualWalletNames {
         WalletNamesController::Services services;
         services.post = [this](auto run) { gui.push_back(std::move(run)); };
         services.next_wallet = [](WalletModel*) { return nullptr; };
-        services.utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
-        services.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
+        services.utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+        services.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
         return services;
     }(), nullptr};
 
@@ -7457,7 +7454,7 @@ void WalletQmlControllerTests::walletDisplayNameWriteDoesNotWaitForCore()
         controller.beginShutdown();
         QVERIFY(QTest::qWaitFor([&] { return drained.size() == 1; }, 5000));
     });
-    auto core = executor.makeQueue(execution::Queue::Core);
+    auto core = executor.makeQueue(execution::WorkerKind::Pool);
     core_blocked = core.post([&] {
         core_entered.release();
         core_release.acquire();
@@ -7477,7 +7474,7 @@ void WalletQmlControllerTests::walletDisplayNameWriteDoesNotWaitForCore()
     settings.sync();
     QCOMPARE(walletidentity::ReadAlias(settings, name), QStringLiteral("Savings"));
 
-    auto utility = executor.makeQueue(execution::Queue::Utility);
+    auto utility = executor.makeQueue(execution::WorkerKind::Control);
     utility_blocked = utility.post([&] {
         utility_entered.release();
         utility_release.acquire();

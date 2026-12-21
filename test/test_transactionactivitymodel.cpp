@@ -813,8 +813,8 @@ void TransactionActivityModelTests::pollTicksDoNotSupersedeHeldStatusRead()
     QVERIFY(fixture.poll_clock.due.has_value());
     QVERIFY(fixture.poll_clock.advance(std::chrono::milliseconds{1000}));
     QCoreApplication::processEvents();
-    QVERIFY(fixture.worker.step(execution::Queue::Utility));
-    auto held_read = fixture.worker.take(execution::Queue::Core);
+    QVERIFY(fixture.worker.step(execution::WorkerKind::Control));
+    auto held_read = fixture.worker.take(execution::WorkerKind::Pool);
     QVERIFY(held_read);
     QSemaphore read_finished;
     std::thread core_read{[turn = std::move(held_read), &read_finished]() mutable {

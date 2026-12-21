@@ -107,8 +107,8 @@ private:
 void BlockClockModelTests::initTestCase()
 {
     m_executor = std::make_unique<execution::Executor>(execution::Executor::Config{});
-    m_utility = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::Queue::Utility));
-    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::Queue::Utility));
+    m_utility = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::WorkerKind::Control));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(m_executor->makeQueue(execution::WorkerKind::Control));
     m_services = std::make_unique<UiServices>(UiServices::Callbacks{{}, m_utility, cleanup_queue});
 }
 void BlockClockModelTests::cleanupTestCase()
@@ -129,8 +129,8 @@ void BlockClockModelTests::manualHistoryFencesHeldOldPeriodAndCoalescesNativeBur
 {
     ManualExecutionEnvironment env;
     ManualExecutor worker;
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
     UiServices services{{[&](auto publish) { env.post(std::move(publish)); }, utility, cleanup_queue}};
     auto history = std::make_shared<BlockClockHistory>(); history->initialize({});
     QDateTime now = UtcTime(15);
@@ -175,8 +175,8 @@ void BlockClockModelTests::manualHistoryQuietCloseReleasesAcceptedProjection()
 {
     ManualExecutionEnvironment env;
     ManualExecutor worker;
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
     UiServices services{{[&](auto publish) { env.post(std::move(publish)); }, utility, cleanup_queue}};
     auto history = std::make_shared<BlockClockHistory>();
     history->initialize({{uint256{1}, UtcTime(13).toSecsSinceEpoch()}});
@@ -194,8 +194,8 @@ void BlockClockModelTests::retentionRequestsDoNotWaitForNativeHistoryMutex()
 {
     ManualExecutionEnvironment env;
     ManualExecutor worker;
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
     UiServices services{{[&](auto callback) { env.post(std::move(callback)); }, utility, cleanup_queue}};
     auto history = std::make_shared<BlockClockHistory>();
     BlockClockModel model{history, services, false, [] { return UtcTime(15); }};
@@ -233,8 +233,8 @@ void BlockClockModelTests::replacementObserverSurvivesOriginalNativeRetirement()
             publish_all();
         }
     };
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    const auto cleanup = std::make_shared<execution::WorkerQueue>(cleanup_queue.executor().makeQueue(execution::Queue::Utility));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto cleanup = std::make_shared<execution::WorkerQueue>(cleanup_queue.executor().makeQueue(execution::WorkerKind::Control));
     UiServices services{{[&](auto publish) { publications.push_back(std::move(publish)); }, utility, cleanup}};
     auto history = std::make_shared<BlockClockHistory>(); history->initialize({{uint256{1}, UtcTime(13).toSecsSinceEpoch()}});
     BlockClockModel original{history, services, false, [] { return UtcTime(15); }};
@@ -257,8 +257,8 @@ void BlockClockModelTests::throwingPresentationPortCannotEscapeCoreOrStickWakeup
     ManualExecutor worker;
     auto history = std::make_shared<BlockClockHistory>(); history->initialize({});
     std::atomic_int rejected{0};
-    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
-    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+    const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
+    const auto cleanup_queue = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
     UiServices services{{[&](auto) { ++rejected; throw std::runtime_error("injected post rejection"); }, utility, cleanup_queue}};
     BlockClockModel model{history, services, false, [] { return UtcTime(15); }};
     const auto settle = [&] {

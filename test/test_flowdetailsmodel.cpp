@@ -25,11 +25,11 @@ QString Field(QAbstractItemModel* model, const QString& field) {
     QString result; for (int row = 0; row < model->rowCount(); ++row) { const auto value = Row(model, row); if (value.value("field").toString() == field) result += value.value("content").toString(); } return result;
 }
 struct Fixture {
-    using Queue = execution::Queue;
+    using WorkerKind = execution::WorkerKind;
     ManualExecutor commands;
-    execution::WorkerQueue outcomes{commands.executor().makeQueue(Queue::Utility)};
+    execution::WorkerQueue outcomes{commands.executor().makeQueue(WorkerKind::Control)};
     const std::shared_ptr<execution::OffGuiDeleter> values{std::make_shared<execution::OffGuiDeleter>(
-        std::make_shared<execution::WorkerQueue>(commands.executor().makeQueue(Queue::Utility)))};
+        std::make_shared<execution::WorkerQueue>(commands.executor().makeQueue(WorkerKind::Control)))};
     std::deque<std::function<void()>> publications;
     std::function<void()> on_submit, on_hold;
     QObject original, successor;
@@ -150,7 +150,7 @@ private Q_SLOTS:
         f.model->publishSource(Flow(3, "original"),
             QVariantList{QVariantMap{{"label", "original recipient"}, {"amountSat", 1000}}}, &f.original, 1, std::move(anchor));
         QCOMPARE(calls, 1);
-        QVERIFY(f.commands.hasWork(execution::Queue::Utility));
+        QVERIFY(f.commands.hasWork(execution::WorkerKind::Control));
         QCOMPARE(notices.count(), notices_after);
         QCOMPARE(documents.count(), documents_after);
         QCOMPARE(disposed->load(), 0); // Actual Native backing still awaits Cleanup.
@@ -220,7 +220,7 @@ private Q_SLOTS:
     void projectionWaitsForDomainOutcomeAndGuiPublication() {
         Fixture f; f.model->publishSource(Flow(1001), QVariantList{QVariantMap{{"label", "recipient"}, {"amountSat", 1000}}}, &f.original, 7);
         QVERIFY(f.model->pending()); QCOMPARE(f.model->outputRows()->rowCount(), 0);
-        QVERIFY(f.commands.step(execution::Queue::Utility)); f.model->retryUpdates(); QVERIFY(f.model->pending()); QCOMPARE(f.model->outputRows()->rowCount(), 0);
+        QVERIFY(f.commands.step(execution::WorkerKind::Control)); f.model->retryUpdates(); QVERIFY(f.model->pending()); QCOMPARE(f.model->outputRows()->rowCount(), 0);
         f.publish(); QVERIFY(!f.model->pending()); QCOMPARE(f.model->outputRows()->rowCount(), 1001);
         QCOMPARE(f.model->recipientRows()->rowCount(), 1); QCOMPARE(f.model->context(), &f.original); QCOMPARE(f.model->revision(), quint64{7});
     }
@@ -233,7 +233,7 @@ private Q_SLOTS:
     }
     void sessionProjectsAndRetiresFlowDetailsOnUtility()
     {
-        using execution::Queue;
+        using execution::WorkerKind;
         std::deque<std::function<void()>> publications;
         const auto publishAll = [&] {
             while (!publications.empty()) {
@@ -243,9 +243,9 @@ private Q_SLOTS:
             }
         };
         ManualExecutor worker;
-        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility));
+        const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Control));
 #ifdef ENABLE_WALLET
-        const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Core));
+        const auto core = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Pool));
         auto opening = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
             std::chrono::steady_clock::now, nullptr, walletopening::NativeEvents{},
@@ -263,7 +263,7 @@ private Q_SLOTS:
         const auto stop = [opening](auto done) { opening->stop(false, std::move(done)); };
 #else
         const auto values = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility)));
+            std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(WorkerKind::Control)));
         const auto submit = [utility](std::function<void()> work) {
             return utility->post(std::move(work));
         };
@@ -290,8 +290,8 @@ private Q_SLOTS:
         const QString text(4096, 'x');
         model.publishSource(Flow(2, text), {}, &context, 7, std::make_shared<Anchor>(releases));
         QVERIFY(model.pending());
-        QVERIFY(!worker.step(Queue::Core));
-        QVERIFY(worker.step(Queue::Utility));
+        QVERIFY(!worker.step(WorkerKind::Pool));
+        QVERIFY(worker.step(WorkerKind::Control));
         QVERIFY(model.pending());
         QCOMPARE(model.outputRows()->rowCount(), 0);
         publishAll();
@@ -299,15 +299,15 @@ private Q_SLOTS:
         QVERIFY(Row(model.outputRows(), 0).value("textTruncated").toBool());
 
         QVERIFY(model.requestEntryDetails("outputs", 0, &context));
-        QVERIFY(!worker.step(Queue::Core));
-        QVERIFY(worker.step(Queue::Utility));
+        QVERIFY(!worker.step(WorkerKind::Pool));
+        QVERIFY(worker.step(WorkerKind::Control));
         QVERIFY(model.entryDetailsBusy());
         publishAll();
         QVERIFY(!model.entryDetailsBusy());
         QCOMPARE(Field(model.entryDocument(), "dataText"), text);
 
         QVERIFY(model.requestEntryDetails("outputs", 1, &context));
-        QVERIFY(worker.step(Queue::Utility));
+        QVERIFY(worker.step(WorkerKind::Control));
         QVERIFY(model.entryDetailsBusy());
         model.close();
         stop([&] { drained = true; });
@@ -364,11 +364,11 @@ private Q_SLOTS:
         QVERIFY(!f.model->requestEntryDetails("outputs", 0, &f.original));
     }
     void realDomainProjectionAndOriginalAnchorRetirementAvoidGui() {
-        using execution::Queue;
+        using execution::WorkerKind;
         execution::Executor executor{execution::Executor::Config{}};
-        auto utility = executor.makeQueue(Queue::Utility);
+        auto utility = executor.makeQueue(WorkerKind::Control);
         const auto values = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility)));
+            std::make_shared<execution::WorkerQueue>(executor.makeQueue(WorkerKind::Control)));
         const auto disposed = std::make_shared<std::atomic<QThread*>>(nullptr);
         std::atomic<QThread*> background{nullptr};
         QSemaphore entered, release, work_drained, values_retired;

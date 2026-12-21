@@ -22,9 +22,9 @@ struct Fixture {
     std::deque<std::function<void()>> publications;
     guithread::Post post = [this](auto work) { publications.push_back(std::move(work)); };
     std::shared_ptr<execution::WorkerQueue> cleanup_queue =
-        std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
+        std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control));
     UiServices services{{post,
-        std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility)),
+        std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::WorkerKind::Control)),
         cleanup_queue}};
     std::unique_ptr<StartupDiagnosticsModel> model;
 
@@ -352,7 +352,7 @@ private Q_SLOTS:
         QVERIFY(f.model->busy()); QCOMPARE(f.model->rowCount(), 0);
         f.model->retryUpdate();
         QVERIFY(f.model->busy()); QCOMPARE(finished.count(), 0);
-        QVERIFY(f.worker.step(execution::Queue::Utility));
+        QVERIFY(f.worker.step(execution::WorkerKind::Control));
         QVERIFY(!f.publications.empty()); QVERIFY(f.model->busy()); QCOMPARE(f.model->rowCount(), 0);
         f.publish(); QVERIFY(!f.model->busy()); QCOMPARE(finished.count(), 1);
         QCOMPARE(f.model->summary(), QString{"first\n\nsecond"}); QCOMPARE(Complete(*f.model), f.model->summary());
@@ -371,7 +371,7 @@ private Q_SLOTS:
             std::move(early), nullptr, loss, f.services);
         QVERIFY(details.model);
         QVERIFY(details.model->busy());
-        QVERIFY(f.worker.step(execution::Queue::Utility));
+        QVERIFY(f.worker.step(execution::WorkerKind::Control));
         QVERIFY(details.model->busy());
         QCOMPARE(details.model->rowCount(), 0);
         QVERIFY(!f.publications.empty());
@@ -471,7 +471,7 @@ private Q_SLOTS:
         QVERIFY(text); QCOMPARE(size_limit->used.load(), startupdiagnostics::TextLimit::MAX_CHARS);
         QVERIFY(!startupdiagnostics::RetainText(size_limit, "refused", dispose));
         text.reset(); QCOMPARE(size_limit->used.load(), startupdiagnostics::TextLimit::MAX_CHARS);
-        QVERIFY(f.worker.step(execution::Queue::Utility));
+        QVERIFY(f.worker.step(execution::WorkerKind::Control));
         QCOMPARE(size_limit->used.load(), uint64_t{0});
         QCOMPARE(f.worker.coreSubmissions(), size_t{0});
         QVERIFY(f.worker.quiescent());
@@ -506,7 +506,7 @@ private Q_SLOTS:
     }
     void realDomainThreadPreservesGuiHeartbeatAndExactTail() {
         execution::Executor worker{execution::Executor::Config{}};
-        const auto utility = std::make_shared<execution::WorkerQueue>(worker.makeQueue(execution::Queue::Utility));
+        const auto utility = std::make_shared<execution::WorkerQueue>(worker.makeQueue(execution::WorkerKind::Control));
         UiServices services{{{}, utility, utility}};
         StartupDiagnosticsModel model{{}, services};
         QSemaphore entered, release;

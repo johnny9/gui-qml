@@ -228,9 +228,9 @@ private Q_SLOTS:
         const auto accepted=opening->perform(action,[request=std::move(request),output](interfaces::Wallet& original)mutable{return walletprepare::ExecuteInto(original,std::move(request),output);},[&](walletprepare::Result value){result=std::move(value);});
         source.fill(QChar{'y'});QCOMPARE(wallet->unlocks,0);QCOMPARE(wallet->creates,0);
         if(scenario==2){QVERIFY(!accepted);commands.drain();QCOMPARE(wallet->unlocks,0);QCOMPARE(wallet->creates,0);}
-        else{QVERIFY(accepted);if(scenario==1)opening->close();QVERIFY(commands.step(execution::Queue::Core));
+        else{QVERIFY(accepted);if(scenario==1)opening->close();QVERIFY(commands.step(execution::WorkerKind::Pool));
             QCOMPARE(wallet->unlocks,1);QCOMPARE(wallet->creates,1);QCOMPARE(wallet->locks,1);QVERIFY(wallet->locked);QVERIFY(!result);
-            QVERIFY(commands.step(execution::Queue::Utility));QVERIFY(result);QCOMPARE(result->error,walletprepare::Error::None);QVERIFY(result->review);}
+            QVERIFY(commands.step(execution::WorkerKind::Control));QVERIFY(result);QCOMPARE(result->error,walletprepare::Error::None);QVERIFY(result->review);}
         captured.input.reset();result.reset();output.reset();action.reset();opening->stop(false, {});commands.drain();QVERIFY(commands.quiescent());
     }
     void capturedPreparationPasswordUnlocksOnRealWorker()
@@ -343,7 +343,7 @@ private Q_SLOTS:
         QCOMPARE(destroyed, 0);
         alias.reset();
         QCOMPARE(destroyed, 0);
-        QVERIFY(commands.step(execution::Queue::Utility));
+        QVERIFY(commands.step(execution::WorkerKind::Control));
         QCOMPARE(destroyed, 1);
         commands.drain();
     }
@@ -398,11 +398,11 @@ private Q_SLOTS:
         QVERIFY(opening->perform(action, [](interfaces::Wallet& wallet) { return walletprepare::Execute(wallet, Request()); },
             [&](walletprepare::Result value) { result = std::move(value); ++notices; }));
         QCOMPARE(wallet->creates, 0); QVERIFY(!result);
-        QVERIFY(commands.step(execution::Queue::Core));
+        QVERIFY(commands.step(execution::WorkerKind::Pool));
         QCOMPARE(wallet->creates, 1); QVERIFY(!result);
         opening->close();
         QVERIFY(!opening->startAction());
-        QVERIFY(commands.step(execution::Queue::Utility));
+        QVERIFY(commands.step(execution::WorkerKind::Control));
         QCOMPARE(notices, 1);
         QVERIFY(result && result->review);
         QCOMPARE(wallet->creates, 1); QCOMPARE(wallet->internals, 0);

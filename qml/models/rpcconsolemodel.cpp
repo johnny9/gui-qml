@@ -372,9 +372,9 @@ struct RpcConsoleDrainState {
 struct RpcConsoleState {
     struct Queues {
         explicit Queues(execution::Executor& executor)
-            : rpc(executor.makeQueue(execution::Queue::Rpc)),
-              priority(executor.makeQueue(execution::Queue::Priority)),
-              outcomes(executor.makeQueue(execution::Queue::Utility)) {}
+            : rpc(executor.makeQueue(execution::WorkerKind::Pool)),
+              priority(executor.makeQueue(execution::WorkerKind::Priority)),
+              outcomes(executor.makeQueue(execution::WorkerKind::Control)) {}
         execution::WorkerQueue rpc, priority, outcomes;
     };
 
@@ -438,12 +438,12 @@ namespace {
 template <typename Work, typename Done>
 execution::SubmitResult SubmitConsole(const std::shared_ptr<RpcConsoleState>& shared_state,
                                       Work work, Done done, std::function<void(std::exception_ptr)> failed,
-                                      execution::Queue queue_kind = execution::Queue::Rpc)
+                                      execution::WorkerKind queue_kind = execution::WorkerKind::Pool)
 {
-    using execution::Queue;
+    using execution::WorkerKind;
     const auto queues = shared_state->queues;
-    auto& worker = queue_kind == Queue::Utility ? queues->outcomes
-        : queue_kind == Queue::Priority ? queues->priority : queues->rpc;
+    auto& worker = queue_kind == WorkerKind::Control ? queues->outcomes
+        : queue_kind == WorkerKind::Priority ? queues->priority : queues->rpc;
     auto work_fn = std::make_shared<Work>(std::move(work));
     auto done_fn = std::make_shared<Done>(std::move(done));
     const bool accepted = worker.post([work_fn = std::move(work_fn), done_fn = std::move(done_fn), failed = std::move(failed)]() mutable {
@@ -638,7 +638,7 @@ bool RpcConsoleModel::submitCommandForContext(const QString& command, const RpcC
             return result_fact;
         }, [pending, handle](RpcCommandResult result) mutable { handle->succeed(std::move(result)); },
         [pending, handle](std::exception_ptr error) { handle->fail(std::move(error)); },
-        stop ? execution::Queue::Priority : execution::Queue::Rpc);
+        stop ? execution::WorkerKind::Priority : execution::WorkerKind::Pool);
     if (!observer || m_stopping) return bool(submitted);
     if (!submitted) {
         if (stop) { m_stop_pending = false; m_stop_command.reset(); }
@@ -742,7 +742,7 @@ void RpcConsoleModel::setCompletionPrefix(const QString& prefix)
     }, [shared_state, pending, generation](std::exception_ptr) {
         RpcConsoleState::Event event; event.completion_generation = generation;
         shared_state->publish(std::move(event));
-    }, execution::Queue::Utility);
+    }, execution::WorkerKind::Control);
     if (!observer || m_stopping) return;
     if (!submitted) { m_completion_busy = false; m_completion_error = tr("Command suggestions are temporarily unavailable."); }
     Q_EMIT completionChanged();

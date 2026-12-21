@@ -177,8 +177,8 @@ private Q_SLOTS:
     void nativeFactsAreConsumedOnTheRealDomainWorker()
     {
         execution::Executor executor{execution::Executor::Config{}};
-        auto core = executor.makeQueue(execution::Queue::Core);
-        auto utility = executor.makeQueue(execution::Queue::Utility);
+        auto core = executor.makeQueue(execution::WorkerKind::Pool);
+        auto utility = executor.makeQueue(execution::WorkerKind::Control);
         auto owner = std::make_shared<psbtdocument::Store>(3);
         const auto gui = QThread::currentThread();
         std::atomic<QThread*> native_thread{nullptr}, domain_thread{nullptr};
