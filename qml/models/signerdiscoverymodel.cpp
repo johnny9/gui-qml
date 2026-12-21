@@ -25,9 +25,11 @@ SignerDiscoveryModel::SignerDiscoveryModel(Services services, QObject* parent)
         std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)));
     auto discovery_queue = std::make_shared<execution::WorkerQueue>(
         executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::Signer));
-    // Share Queue::Priority with SettingsModel so settings.json reads/writes
-    // serialize on one worker thread.
-    m_configuration_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Priority));
+    // Use the injected shared settings queue when provided (keeping settings.json
+    // I/O off Queue::Priority); fall back to Priority for standalone unit tests.
+    m_configuration_queue = m_services.configuration_queue
+        ? m_services.configuration_queue
+        : std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Priority));
     if (!m_services.discovery_post) m_services.discovery_post = [bridge = m_bridge](auto work) { QMetaObject::invokeMethod(bridge.get(), std::move(work), Qt::QueuedConnection); };
     if (!m_services.configuration_post) m_services.configuration_post = m_services.discovery_post;
     m_services.discovery_post = guithread::ReliablePost(std::move(m_services.discovery_post));

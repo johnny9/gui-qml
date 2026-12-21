@@ -13,7 +13,7 @@
 namespace interfaces {
 class Node;
 }
-namespace execution { class Executor; }
+namespace execution { class Executor; class WorkerQueue; }
 
 class TrafficTimer {
 public:
@@ -38,7 +38,8 @@ class NetworkTrafficTower : public QObject
 
 public:
     NetworkTrafficTower(interfaces::Node& node, execution::Executor& executor, int sample_interval_ms = 1000,
-                        std::function<void(std::function<void()>)> post = {}, std::shared_ptr<TrafficTimer> timer = {});
+                        std::function<void(std::function<void()>)> post = {}, std::shared_ptr<TrafficTimer> timer = {},
+                        std::shared_ptr<execution::WorkerQueue> node_queue = {});
     ~NetworkTrafficTower() override;
     void startSampling();
     void beginShutdown();

@@ -90,9 +90,10 @@ bool DeliverError(bool canceled, bool quitting, const std::function<bool()>& pre
 }
 UiPreferencesStore* InstallPreferences(QQmlApplicationEngine& engine,
     execution::Executor& executor, execution::Queue queue_kind, guithread::Post post,
-    UiPreferencesNamespace identity, PreferencesPhase phase)
+    UiPreferencesNamespace identity, PreferencesPhase phase,
+    std::shared_ptr<execution::WorkerQueue> shared_effects)
 {
-    auto* store = new UiPreferencesStore{&executor, queue_kind, std::move(post), std::move(identity), &engine};
+    auto* store = new UiPreferencesStore{&executor, queue_kind, std::move(post), std::move(identity), &engine, std::move(shared_effects)};
     engine.rootContext()->setContextProperty("uiPreferencesStore", store);
     QEventLoop ready;
     QObject::connect(store, &UiPreferencesStore::stateChanged, &ready, &QEventLoop::quit);

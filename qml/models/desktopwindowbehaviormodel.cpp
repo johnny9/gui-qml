@@ -12,9 +12,9 @@
 #include <array>
 
 DesktopWindowBehaviorModel::DesktopWindowBehaviorModel(bool desktop_platform, guithread::Post post, Store store, QObject* parent,
-                                                       std::shared_ptr<execution::WorkerQueue> utility)
+                                                       std::shared_ptr<execution::WorkerQueue> utility, bool owns_queue)
     : QObject(parent), m_post(post ? std::move(post) : guithread::QueuedPost()), m_store(std::move(store)),
-      m_utility(std::move(utility)), m_desktop_platform(desktop_platform)
+      m_utility(std::move(utility)), m_owns_utility(owns_queue), m_desktop_platform(desktop_platform)
 {
     if (!m_utility) throw std::invalid_argument("DesktopWindowBehaviorModel requires a utility queue");
     const bool public_store = !m_store.read && !m_store.write && !m_store.write_fields;
@@ -83,7 +83,7 @@ void DesktopWindowBehaviorModel::close()
     if (std::exchange(m_stopping, true)) return;
     m_watch.stop();
     // Accepted writes own their captured values and finish independently.
-    m_utility->close();
+    if (m_owns_utility) m_utility->close();
 }
 bool DesktopWindowBehaviorModel::submit(Values values, bool load, unsigned fields)
 {

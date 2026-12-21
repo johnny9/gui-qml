@@ -114,7 +114,8 @@ public:
     Q_ENUM(SettingsOperationState)
 
     explicit SettingsModel(interfaces::Node& node, execution::Executor& executor, ArgsManager& args = gArgs,
-                           guithread::Post post = {}, execution::Queue queue_kind = execution::Queue::Node);
+                           guithread::Post post = {}, execution::Queue queue_kind = execution::Queue::Node,
+                           std::shared_ptr<execution::WorkerQueue> settings_queue = {});
     ~SettingsModel() override;
 
     bool uiOpen() const { return !m_stopping; }
@@ -303,6 +304,7 @@ private:
     ArgsManager& m_args;
     guithread::Post m_post;
     const execution::Queue m_queue;
+    const bool m_owns_core_queue{true};
     std::shared_ptr<execution::WorkerQueue> m_core;
     std::shared_ptr<execution::OutcomeQueue> m_outcomes;
     bool m_queues_closing{false};

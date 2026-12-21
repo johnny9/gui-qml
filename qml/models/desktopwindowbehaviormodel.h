@@ -40,7 +40,7 @@ public:
             : read(std::move(read)), write(std::move(write)), write_fields(std::move(write_fields)), watch_paths(std::move(watch_paths)) {}
     };
     DesktopWindowBehaviorModel(bool desktop_platform, guithread::Post post, Store store, QObject* parent,
-                               std::shared_ptr<execution::WorkerQueue> utility);
+                               std::shared_ptr<execution::WorkerQueue> utility, bool owns_queue = true);
     ~DesktopWindowBehaviorModel() override;
     void close();
     Q_INVOKABLE void retryPersistence();
@@ -82,6 +82,7 @@ private:
     guithread::Post m_post;
     Store m_store;
     std::shared_ptr<execution::WorkerQueue> m_utility;
+    const bool m_owns_utility{true};
     struct Result { Values values; preferences::WatchPaths watch; };
     struct Pending { bool load; std::shared_ptr<execution::AsyncCommand<Result>> command; };
     std::map<quint64, Pending> m_operations;

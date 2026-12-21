@@ -180,13 +180,16 @@ struct NodeModel::Subscriptions {
 struct NodeModel::ShutdownSnapshot { bool requested{false}; };
 
 struct NodeModel::StatusQueues {
-    explicit StatusQueues(execution::Executor& executor)
-        : core(executor.makeQueue(execution::Queue::Node)),
+    StatusQueues(execution::Executor& executor, std::shared_ptr<execution::WorkerQueue> shared_node)
+        : owns_core(!shared_node),
+          core(shared_node ? std::move(shared_node)
+                           : std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node))),
           priority(executor.makeQueue(execution::Queue::Priority)),
           outcomes(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility))),
           outcome_delivery(std::make_shared<execution::OutcomeQueue>(outcomes)) {}
 
-    execution::WorkerQueue core;
+    const bool owns_core{true};
+    std::shared_ptr<execution::WorkerQueue> core;
     execution::WorkerQueue priority;
     const std::shared_ptr<execution::WorkerQueue> outcomes;
     const std::shared_ptr<execution::OutcomeQueue> outcome_delivery;
@@ -213,7 +216,7 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     m_notifications->cleanup_diagnostic = m_services.diagnostics->offGuiDelete();
     if (!m_services.network_cleanup) m_services.network_cleanup = m_services.diagnostics->offGuiDelete();
     auto& executor = *m_services.status_executor;
-    m_watchers = std::make_shared<StatusQueues>(executor);
+    m_watchers = std::make_shared<StatusQueues>(executor, m_services.node_queue);
     m_notifications->post = post;
     m_peer_actions = new PeerCommandModel(node, post, [this] {
         return networkBackendAvailable();
@@ -286,7 +289,7 @@ void NodeModel::close()
     if(!observer)return;
     if (m_runtime_diagnostics && m_runtime_diagnostics != m_startup_diagnostics) m_runtime_diagnostics->close();
     if(!observer)return;
-    m_watchers->core.close();
+    if (m_watchers->owns_core) m_watchers->core->close();
 }
 
 void NodeModel::beginShutdown()
@@ -340,7 +343,7 @@ void NodeModel::finishDrain()
 std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> NodeModel::postNative(execution::Queue queue_kind) const
 {
     if (queue_kind != execution::Queue::Node && queue_kind != execution::Queue::Priority) return {};
-    auto* worker = queue_kind == execution::Queue::Priority ? &m_watchers->priority : &m_watchers->core;
+    auto* worker = queue_kind == execution::Queue::Priority ? &m_watchers->priority : m_watchers->core.get();
     return [worker, queues = m_watchers](std::shared_ptr<execution::Task> packet) {
         return queues->outcome_delivery->post(*worker, std::move(packet));
     };
@@ -356,7 +359,7 @@ void NodeModel::closeWatchers()
             observer->finishDrain();
         });
     };
-    const auto workers = {&queues->core, &queues->priority};
+    const auto workers = {m_watchers->core.get(), &queues->priority};
     const auto close_outcomes = [queues, subscriptions = std::move(m_subscriptions), remaining = std::make_shared<std::atomic_size_t>(workers.size()), done] {
         // Accepted Core work can still hand off its result to Utility. Core has
         // also stopped using the handler collection by the time Utility drains.
@@ -366,10 +369,10 @@ void NodeModel::closeWatchers()
             done();
         });
     };
-    for (auto* worker : workers) {
-        worker->close();
-        worker->whenDrained(close_outcomes);
-    }
+    if (queues->owns_core) queues->core->close();
+    queues->priority.close();
+    queues->core->whenDrained(close_outcomes);
+    queues->priority.whenDrained(close_outcomes);
 }
 
 void NodeModel::detachNotifications()

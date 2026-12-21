@@ -8,7 +8,7 @@
 #include <QAbstractListModel>
 #include <QPointer>
 #include <chrono>
-namespace execution { class Executor; }
+namespace execution { class Executor; class WorkerQueue; }
 struct SignerDiscoveryError {
     Q_GADGET
     Q_PROPERTY(Code code MEMBER code)
@@ -71,6 +71,7 @@ public:
         // Physical cleanup is independent of held/lost view update.
         std::function<void(std::function<void()>)> dispose;
         execution::Executor* executor{nullptr};
+        std::shared_ptr<execution::WorkerQueue> configuration_queue;
     };
     explicit SignerDiscoveryModel(Services services, QObject* parent = nullptr);
     ~SignerDiscoveryModel() override;

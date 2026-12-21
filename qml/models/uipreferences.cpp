@@ -92,14 +92,22 @@ UiPreferencesNamespace UiPreferencesNamespace::Capture(){
 struct UiPreferencesStore::Native {UiPreferencesNamespace id;UiPreferencesValues values;quint64 revision{0};};
 struct UiPreferencesStore::Result {UiPreferencesValues values;preferences::WatchPaths watch;QString error;quint64 revision{0};bool loaded{false};};
 UiPreferencesStore::UiPreferencesStore(execution::Executor* executor, execution::Queue queue_kind,
-                                       guithread::Post post, UiPreferencesNamespace id, QObject* parent)
+                                       guithread::Post post, UiPreferencesNamespace id, QObject* parent,
+                                       std::shared_ptr<execution::WorkerQueue> shared_effects)
     : QObject(parent),
-      m_effects(executor ? executor->makeQueue(queue_kind,
-                                               queue_kind == execution::Queue::Utility ? execution::UtilityWorker::IO
-                                                                                       : execution::UtilityWorker::Control)
-                         : throw std::invalid_argument("UI preferences require the shared application executor")),
+      m_owns_effects(!shared_effects),
+      m_effects(shared_effects
+                    ? std::move(shared_effects)
+                    : (executor
+                           ? std::make_shared<execution::WorkerQueue>(executor->makeQueue(
+                                 queue_kind,
+                                 queue_kind == execution::Queue::Utility ? execution::UtilityWorker::IO
+                                                                         : execution::UtilityWorker::Control))
+                           : throw std::invalid_argument("UI preferences require the shared application executor"))),
       m_outcomes(std::make_shared<execution::OutcomeQueue>(
-          std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::Queue::Utility)))),
+          std::make_shared<execution::WorkerQueue>(
+              executor ? executor->makeQueue(execution::Queue::Utility)
+                       : throw std::invalid_argument("UI preferences require the shared application executor")))),
       m_post(guithread::ReliablePost(std::move(post))),
       m_native(std::make_shared<Native>(Native{std::move(id), {}, 0}))
 {
@@ -200,7 +208,7 @@ bool UiPreferencesStore::submit(quint64 operation_id, std::function<void(Result&
             return result;
         },
         deliver, {});
-    if (m_outcomes->post(m_effects, std::move(task))) return true;
+    if (m_outcomes->post(*m_effects, std::move(task))) return true;
 
     mark_failed();
     if (observer && !m_closed) {
@@ -235,8 +243,8 @@ void UiPreferencesStore::close()
     m_watch.stop();
     m_closed = true;
     m_pending = 0;
-    m_effects.close();
-    m_effects.whenDrained([outcomes = m_outcomes] { outcomes->close({}); });
+    if (m_owns_effects) m_effects->close();
+    m_effects->whenDrained([outcomes = m_outcomes] { outcomes->close({}); });
     m_result.reset();
     m_native.reset();
 }

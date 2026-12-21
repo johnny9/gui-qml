@@ -1333,6 +1333,13 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 
         constexpr bool backend_ready{false};
         const auto ui_post = guithread::QueuedPost();
+        // Resource-aligned shared WorkerQueues (closed by the final stop hook
+        // after all borrowers stop accepting new work).
+        const auto node_queue = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node));
+        const auto settings_queue = std::make_shared<execution::WorkerQueue>(
+            executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
+        const auto preferences_queue = std::make_shared<execution::WorkerQueue>(
+            executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
         const auto node_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         // Fatal errors from interrupt or shutdown still need Utility after
         // startup services and ordinary node work have drained.
@@ -1353,6 +1360,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         node_services.post = ui_post;
         node_services.diagnostic_loss = diagnostic_loss;
         node_services.status_executor = &executor;
+        node_services.node_queue = node_queue;
         node_services.diagnostics = &node_values;
         node_services.network_cleanup = node_values.offGuiDelete();
         NodeModel node_model{*node, backend_ready, std::move(node_services)};
@@ -1433,6 +1441,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                 psbtpolicy::ReadNode(node.get(), chain.get(), /*enforce_raw_fee_cap=*/false));
             wallet_controller->creation()->setSignerCallbacks(signerdiscovery::PublicCallbacks(*node, gArgs));
             wallet_controller->creation()->setSignerExecutor(executor);
+            wallet_controller->creation()->setSignerConfigurationQueue(settings_queue);
             wallet_controller->creation()->setHistoryStart(walletcreation::ChainHistoryStart(*chain));
             QObject::connect(
                 &init_executor, &QmlInitExecutor::initializeResult, wallet_controller.get(),
@@ -1491,7 +1500,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             }
         });
 
-        NetworkTrafficTower network_traffic_tower{*node, executor, 1000, ui_post};
+        NetworkTrafficTower network_traffic_tower{*node, executor, 1000, ui_post, {}, node_queue};
         shutdown_coordinator.addStopHook([&] { network_traffic_tower.close(); });
         QObject::connect(&node_model, &NodeModel::chainStateReady,
                          &network_traffic_tower, &NetworkTrafficTower::startSampling);
@@ -1508,19 +1517,14 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 
 
 
-        const auto desktop_preferences = std::make_shared<execution::WorkerQueue>(
-            executor.makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO));
         DesktopWindowBehaviorModel desktop_window_behavior_model{
 #ifdef Q_OS_ANDROID
             false,
 #else
             true,
 #endif
-            ui_post, {}, nullptr, desktop_preferences};
+            ui_post, {}, nullptr, preferences_queue, /*owns_queue=*/false};
         shutdown_coordinator.addStopHook([&] { desktop_window_behavior_model.close(); });
-        shutdown_coordinator.addAfterInterruptTask([desktop_preferences](auto done) {
-            desktop_preferences->whenDrained(std::move(done));
-        });
         DesktopTrayIconController desktop_tray_icon_controller;
 
         qGuiApp->setQuitOnLastWindowClosed(false);
@@ -1534,13 +1538,12 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         const auto list_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         UiServices list_values{{ui_post, list_outcomes, list_cleanup}};
         const NativeListModel::Queues list_queues{
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node)),
+            node_queue,
             list_outcomes, list_values.offGuiDelete(),
         };
         shutdown_coordinator.addAfterInterruptTask([list_queues, &list_values, &shutdown_coordinator, ui_post](std::function<void()> done) {
             const QPointer values{&list_values};
             const QPointer receiver{&shutdown_coordinator};
-            list_queues.core->close();
             list_queues.core->whenDrained([values, receiver, post = ui_post, done = std::move(done)]() mutable {
                 post([values, receiver, done = std::move(done)]() mutable {
                     if (!values || !receiver) return;
@@ -1596,7 +1599,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         // Shutdown drains settings and preferences before interrupting Core. A
         // wallet load can hold Core until that interrupt, so they avoid it.
         auto* ui_preferences = startup::InstallPreferences(*engine, executor, execution::Queue::Utility,
-            ui_post, UiPreferencesNamespace::Capture(), startup::PreferencesPhase::BeforeWindow);
+            ui_post, UiPreferencesNamespace::Capture(), startup::PreferencesPhase::BeforeWindow, preferences_queue);
         shutdown_coordinator.addStopHook([ui_preferences] { ui_preferences->close(); });
         shutdown_coordinator.addBeforeInterruptTask([ui_preferences](std::function<void()> done) {
             ui_preferences->whenDrained(std::move(done));
@@ -1677,10 +1680,23 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 #endif
 
         SettingsModel options_model(*node, executor, gArgs, ui_post,
-                                    execution::Queue::Priority);
+                                    execution::Queue::Utility, settings_queue);
         shutdown_coordinator.addStopHook([&] { options_model.close(); });
         shutdown_coordinator.addBeforeInterruptParticipant(&options_model, &SettingsModel::shutdownFinished,
                                             [&] { options_model.beginShutdown(); });
+        // Close the shared resource-aligned queues after all borrowers have
+        // stopped accepting new work.
+        shutdown_coordinator.addStopHook([node_queue, settings_queue, preferences_queue] {
+            settings_queue->close();
+            preferences_queue->close();
+            node_queue->close();
+        });
+        shutdown_coordinator.addBeforeInterruptTask([settings_queue](std::function<void()> done) {
+            settings_queue->whenDrained(std::move(done));
+        });
+        shutdown_coordinator.addBeforeInterruptTask([preferences_queue](std::function<void()> done) {
+            preferences_queue->whenDrained(std::move(done));
+        });
 #ifdef ENABLE_WALLET
         if (wallet_list_model) {
             wallet_list_model->setDisplayUnit(options_model.displayUnit());

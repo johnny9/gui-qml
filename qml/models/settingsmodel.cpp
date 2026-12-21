@@ -274,11 +274,13 @@ SettingsModel::Snapshot SettingsModel::readSnapshot(interfaces::Node& node, Args
 }
 
 SettingsModel::SettingsModel(interfaces::Node& node, execution::Executor& executor, ArgsManager& args,
-                             guithread::Post post, execution::Queue queue_kind)
+                             guithread::Post post, execution::Queue queue_kind,
+                             std::shared_ptr<execution::WorkerQueue> settings_queue)
     : m_node{node}, m_args{args},
       m_post{guithread::ReliablePost(std::move(post))},
       m_queue{queue_kind},
-      m_core{std::make_shared<execution::WorkerQueue>(executor.makeQueue(queue_kind))},
+      m_owns_core_queue{!settings_queue},
+      m_core{settings_queue ? std::move(settings_queue) : std::make_shared<execution::WorkerQueue>(executor.makeQueue(queue_kind))},
       m_outcomes{std::make_shared<execution::OutcomeQueue>(
           std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)))}
 {
@@ -293,7 +295,7 @@ SettingsModel::~SettingsModel()
 void SettingsModel::closeQueues(std::function<void()> drained)
 {
     if (!std::exchange(m_queues_closing, true)) {
-        m_core->close();
+        if (m_owns_core_queue) m_core->close();
         m_core->whenDrained([outcomes = m_outcomes] { outcomes->close([] {}); });
     }
     if (drained) {
@@ -329,7 +331,7 @@ bool SettingsModel::submitWork(Work work, Done done, Failed failed)
                 });
             } catch (...) {}
         });
-    const bool submitted = (m_queue == execution::Queue::Utility
+    const bool submitted = (m_owns_core_queue && m_queue == execution::Queue::Utility
         ? bool(m_outcomes->postUtility(std::move(task)))
         : bool(m_outcomes->post(*m_core, std::move(task))));
     if (!submitted) {

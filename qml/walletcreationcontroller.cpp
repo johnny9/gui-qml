@@ -257,6 +257,7 @@ void WalletCreationController::ensureSigners()
     if (created) {
         SignerDiscoveryModel::Services services;
         services.executor = m_signer_executor;
+        services.configuration_queue = m_signer_configuration_queue;
         services.discovery_post = m_signer_post ? m_signer_post : m_host.post;
         services.configuration_post = m_host.post;
         services.dispose = m_host.post;
@@ -275,6 +276,7 @@ void WalletCreationController::refreshSigners()
     if (!m_signers) {
         SignerDiscoveryModel::Services services;
         services.executor = m_signer_executor;
+        services.configuration_queue = m_signer_configuration_queue;
         services.discovery_post = m_signer_post ? m_signer_post : m_host.post;
         services.configuration_post = m_host.post;
         services.dispose = m_host.post;

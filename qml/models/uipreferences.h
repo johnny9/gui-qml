@@ -33,7 +33,8 @@ class UiPreferencesStore final : public QObject
 public:
     enum Outcome {Idle,Pending,Applied,Failed,Uncertain,Closed};Q_ENUM(Outcome)
     UiPreferencesStore(execution::Executor*, execution::Queue, guithread::Post,
-                       UiPreferencesNamespace, QObject* parent = nullptr);
+                       UiPreferencesNamespace, QObject* parent = nullptr,
+                       std::shared_ptr<execution::WorkerQueue> shared_effects = {});
     ~UiPreferencesStore() override;
     void start();
     Q_INVOKABLE void retry();
@@ -63,7 +64,8 @@ private:
     void failed(quint64 operation_id, const WriteStatus&, bool start_rejected = false);
     void publish(std::shared_ptr<const Result>,quint64);
     bool attach(AppPreferences*);void notifyViews();void notifyTurn();
-    execution::WorkerQueue m_effects;
+    const bool m_owns_effects{true};
+    std::shared_ptr<execution::WorkerQueue> m_effects;
     std::shared_ptr<execution::OutcomeQueue> m_outcomes;
     guithread::Post m_post;
     std::shared_ptr<Native> m_native;

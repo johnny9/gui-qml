@@ -97,6 +97,7 @@ public:
     WalletLifecycleOperation::Services operationServices();
 
     void setSignerExecutor(execution::Executor& executor, guithread::Post post = {});
+    void setSignerConfigurationQueue(std::shared_ptr<execution::WorkerQueue> queue) { m_signer_configuration_queue = std::move(queue); }
     void setSignerCallbacks(signerdiscovery::Callbacks callbacks);
     //! Bounds watch-only birth times by the blocks the node has. Set before
     //! the first editor; editors keep the services they were made with.
@@ -131,6 +132,7 @@ private:
     SignerDiscoveryModel* m_signers{nullptr};
     guithread::Post m_signer_post;
     execution::Executor* m_signer_executor{nullptr};
+    std::shared_ptr<execution::WorkerQueue> m_signer_configuration_queue;
     signerdiscovery::Callbacks m_signer_callbacks;
     walletcreation::HistoryStart m_history_start;
 };

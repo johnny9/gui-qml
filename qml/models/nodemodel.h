@@ -39,6 +39,7 @@ class Node;
 
 namespace execution {
 class Executor;
+class WorkerQueue;
 }
 
 /** Model for Bitcoin network client. */
@@ -105,6 +106,7 @@ public:
         std::function<int64_t()> wall_seconds;
         std::function<int64_t()> monotonic_milliseconds;
         execution::Executor* status_executor{nullptr};
+        std::shared_ptr<execution::WorkerQueue> node_queue;
         UiServices* diagnostics{nullptr};
         execution::OffGuiDelete network_cleanup{};
     };
