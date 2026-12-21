@@ -149,6 +149,33 @@ std::shared_ptr<const RpcOutputListModel::Batch> RpcOutputListModel::snapshot() 
     return m_snapshot;
 }
 
+std::shared_ptr<const MonospaceOutputSnapshot> RpcOutputListModel::monospaceSnapshot() const
+{
+    auto rows = snapshot();
+    if (!rows) return {};
+    struct View final : MonospaceOutputSnapshot {
+        std::shared_ptr<const Batch> rows;
+        explicit View(std::shared_ptr<const Batch> r) : rows(std::move(r)) {}
+        int count() const override { return int(rows->size()); }
+        QVariant field(int row_idx, const QString& role) const override
+        {
+            const auto& row = rows->at(row_idx);
+            if (role == QLatin1String("content")) return row.contentHtml;
+            if (role == QLatin1String("timestamp")) return row.timestamp;
+            if (role == QLatin1String("category")) return row.category;
+            if (role == QLatin1String("continuation")) return row.continuation;
+            if (role == QLatin1String("commandId")) return QVariant::fromValue(row.command_id);
+            if (role == QLatin1String("generation")) return QVariant::fromValue(row.generation);
+            if (role == QLatin1String("walletContext")) return row.context.target == RpcCommandContext::Target::Wallet;
+            if (role == QLatin1String("walletName")) return row.context.wallet_name;
+            if (role == QLatin1String("command")) return row.command;
+            if (role == QLatin1String("redacted")) return row.redacted;
+            return {};
+        }
+    };
+    return std::make_shared<View>(std::move(rows));
+}
+
 std::shared_ptr<const RpcOutputListModel::Batch> RpcOutputListModel::releaseRows(bool notify)
 {
     m_snapshot.reset();

@@ -8,6 +8,7 @@
 #include <qml/execution.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
+#include <qml/models/monospaceoutputmodel.h>
 #include <qml/models/rpccommandexecutor.h>
 
 #include <QAbstractListModel>
@@ -43,7 +44,7 @@ struct RpcConsoleDrainState;
  * request also carry the command and whether secrets were redacted from it,
  * so the view can offer to run it again.
  */
-class RpcOutputListModel : public QAbstractListModel
+class RpcOutputListModel : public QAbstractListModel, public MonospaceOutputSource
 {
     Q_OBJECT
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
@@ -92,6 +93,7 @@ public:
     /** The entry facts of @p command_id and @p category, stable across front trimming. */
     Q_INVOKABLE QVariantMap entryForCommand(quint64 command_id, int category) const;
     std::shared_ptr<const Batch> snapshot() const;
+    std::shared_ptr<const MonospaceOutputSnapshot> monospaceSnapshot() const override;
     std::shared_ptr<const Batch> releaseRows(bool notify = true);
 
 Q_SIGNALS:

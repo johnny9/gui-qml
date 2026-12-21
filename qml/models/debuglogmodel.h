@@ -5,6 +5,7 @@
 #ifndef BITCOIN_QML_MODELS_DEBUGLOGMODEL_H
 #define BITCOIN_QML_MODELS_DEBUGLOGMODEL_H
 
+#include <qml/models/monospaceoutputmodel.h>
 #include <util/fs.h>
 
 #include <QAbstractListModel>
@@ -41,7 +42,7 @@ namespace execution { class Executor; }
 //! rapid writes with a 500 ms debounce timer before calling refresh(). Reads
 //! and retained-state filtering use Utility so a busy node cannot
 //! stall the UI on every debug-log burst.
-class DebugLogModel : public QAbstractListModel
+class DebugLogModel : public QAbstractListModel, public MonospaceOutputSource
 {
     Q_OBJECT
 
@@ -89,6 +90,7 @@ public:
     };
     using Snapshot = std::shared_ptr<const QList<LogLine>>;
     Snapshot snapshot() const;
+    std::shared_ptr<const MonospaceOutputSnapshot> monospaceSnapshot() const override;
 
     //! log_path is the file the node writes to. Pass log_to_file = false when
     //! the node writes no log file (-nodebuglogfile): the model then reads

@@ -6,8 +6,6 @@
 #include <qml/executor.h>
 #include <qml/guithread.h>
 #include <qml/offguideleter.h>
-#include <qml/outcomequeue.h>
-#include <qml/snapshotquery.h>
 #include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 
@@ -488,6 +486,34 @@ private Q_SLOTS:
         QCOMPARE(completed.load(), accepted);
     }
 
+    static execution::SubmitResult postOutcome(execution::WorkerQueue& worker,
+                                               const std::shared_ptr<execution::WorkerQueue>& outcomes,
+                                               std::shared_ptr<execution::Task> task)
+    {
+        if (!task) return {execution::Rejection::Invalid};
+        if (!outcomes->reserveSlot()) return {execution::Rejection::Closed};
+        struct Reserved {
+            std::shared_ptr<execution::WorkerQueue> queue;
+            explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
+            Reserved(const Reserved&) = delete;
+            Reserved& operator=(const Reserved&) = delete;
+            ~Reserved() { if (queue) queue->cancelReservation(); }
+            void post(std::function<void()> fn)
+            {
+                auto target = std::exchange(queue, {});
+                if (!target->postReserved(std::move(fn))) std::terminate();
+            }
+        };
+        auto reserved = std::make_shared<Reserved>(outcomes);
+        const bool accepted = worker.post([task = std::move(task), reserved]() mutable {
+            try { task->execute(); } catch (...) {}
+            reserved->post([task = std::move(task)]() mutable {
+                try { task->deliver(); } catch (...) {}
+            });
+        });
+        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    }
+
     void refusedCoreTaskReleasesClosingOutcomeQueue()
     {
         using namespace execution;
@@ -504,9 +530,8 @@ private Q_SLOTS:
             return true;
         }};
         outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
-        auto delivery = std::make_shared<OutcomeQueue>(outcomes);
         auto core = executor.makeQueue(Queue::Core);
-        const auto result = delivery->post(core, MakeTask([] {}, [&] { ++deliveries; }, {}));
+        const auto result = postOutcome(core, outcomes, MakeTask([] {}, [&] { ++deliveries; }, {}));
         QCOMPARE(result.rejection, Rejection::Transport);
         QCOMPARE(drains, 0);
         QCOMPARE(utility.size(), size_t{1});
@@ -747,8 +772,7 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto outcomes = std::make_shared<OutcomeQueue>(
-            std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility)));
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
         struct Probe {
             QSemaphore completed;
             std::atomic_bool worker_ok{false}, completion_ok{false};
@@ -756,20 +780,19 @@ private Q_SLOTS:
         const auto probe = std::make_shared<Probe>();
         bool started{false};
         std::thread submitter{[&] {
-            started = bool(outcomes->postUtility(MakeTask([probe] {
+            started = outcomes->post([probe] {
                 probe->worker_ok = QThread::currentThread() != qApp->thread();
-                return 17;
-            }, [probe](int value) {
+                const int value = 17;
                 probe->completion_ok = value == 17 && QThread::currentThread() != qApp->thread();
                 probe->completed.release();
-            }, {})));
+            });
         }};
         submitter.join();
         QVERIFY(started);
         QVERIFY(probe->completed.tryAcquire(1, TIMEOUT));
         QVERIFY(probe->worker_ok);
         QVERIFY(probe->completion_ok);
-        outcomes->close({});
+        outcomes->close();
         executor.stopAndJoin();
     }
 
@@ -777,20 +800,20 @@ private Q_SLOTS:
     {
         using namespace execution;
         Executor executor{Executor::Config{}};
-        auto outcomes = std::make_shared<OutcomeQueue>(
-            std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility)));
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
         auto gate = std::make_shared<Gate>();
         const auto release = qScopeGuard([gate] { gate->release.release(); });
         const auto consumed = std::make_shared<std::atomic_int>(0);
-        QVERIFY(outcomes->postUtility(MakeTask([gate] {
+        QVERIFY(outcomes->post([gate, consumed] {
             gate->entered.release();
             gate->release.acquire();
-            return 3;
-        }, [consumed](int value) { *consumed = value; }, {})));
+            *consumed = 3;
+        }));
         QVERIFY(gate->entered.tryAcquire(1, TIMEOUT));
         const auto drained = std::make_shared<std::atomic_bool>(false);
-        outcomes->close([drained] { *drained = true; });
-        QVERIFY(!outcomes->postUtility(MakeTask([] { return 7; }, [](int) { QFAIL("Work was accepted after close"); }, {})));
+        outcomes->close();
+        outcomes->whenDrained([drained] { *drained = true; });
+        QVERIFY(!outcomes->post([] { QFAIL("Work was accepted after close"); }));
         outcomes.reset();
         QCOMPARE(consumed->load(), 0);
         gate->release.release();
@@ -804,8 +827,7 @@ private Q_SLOTS:
         using namespace execution;
         Executor executor{Executor::Config{}};
         auto core = executor.makeQueue(Queue::Core);
-        auto outcomes = std::make_shared<OutcomeQueue>(
-            std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility)));
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
         const auto gui_thread = QThread::currentThread();
         const auto worker_thread = std::make_shared<std::atomic<QThread*>>(nullptr);
         const auto post = guithread::QueuedPost();
@@ -819,15 +841,15 @@ private Q_SLOTS:
                 completed->push_back(value);
             });
         };
-        QVERIFY(outcomes->post(core, MakeTask([worker_thread] {
+        QVERIFY(postOutcome(core, outcomes, MakeTask([worker_thread] {
             *worker_thread = QThread::currentThread();
             return 42;
         }, [expect](int value) { expect(value == 42 ? 1 : -1); }, {})));
-        QVERIFY(outcomes->post(core, MakeTask([] {}, [expect] { expect(2); }, {})));
-        QVERIFY(outcomes->post(core, MakeTask([value = std::make_unique<int>(7)]() mutable {
+        QVERIFY(postOutcome(core, outcomes, MakeTask([] {}, [expect] { expect(2); }, {})));
+        QVERIFY(postOutcome(core, outcomes, MakeTask([value = std::make_unique<int>(7)]() mutable {
             return std::move(value);
         }, [expect](std::unique_ptr<int> value) { expect(value && *value == 7 ? 3 : -3); }, {})));
-        QVERIFY(outcomes->post(core, MakeTask([]() -> int { throw std::runtime_error{"backend error"}; },
+        QVERIFY(postOutcome(core, outcomes, MakeTask([]() -> int { throw std::runtime_error{"backend error"}; },
             [expect](int) { expect(-4); }, [expect](std::exception_ptr error) {
                 try { std::rethrow_exception(error); }
                 catch (const std::runtime_error& failure) { expect(std::string_view{failure.what()} == "backend error" ? 4 : -4); }
@@ -837,108 +859,10 @@ private Q_SLOTS:
         QCOMPARE(*completed, (std::vector<int>{1, 2, 3, 4}));
         QVERIFY(worker_thread->load() && worker_thread->load() != gui_thread);
         core.close();
-        core.whenDrained([outcomes] { outcomes->close({}); });
+        core.whenDrained([outcomes] { outcomes->close(); });
         executor.stopAndJoin();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
         QCOMPARE(completed->size(), size_t{4});
-    }
-
-    void queuedSnapshotQueryCancellationSkipsWork_data()
-    {
-        QTest::addColumn<bool>("shutdown");
-        QTest::addColumn<bool>("stop_executor");
-        QTest::newRow("running") << false << false;
-        QTest::newRow("stopping") << true << false;
-        QTest::newRow("executor-stopping") << false << true;
-    }
-
-    void queuedSnapshotQueryCancellationSkipsWork()
-    {
-        QFETCH(bool, shutdown);
-        QFETCH(bool, stop_executor);
-        using namespace execution;
-        auto executor = std::make_shared<Executor>(Executor::Config{});
-        const auto core = std::make_shared<WorkerQueue>(executor->makeQueue(Queue::Core));
-        auto gate = std::make_shared<Gate>();
-        const auto unblock = qScopeGuard([gate] { gate->release.release(); });
-        QVERIFY(core->post([gate] { gate->entered.release(); gate->release.acquire(); }));
-        QVERIFY(gate->entered.tryAcquire(1, TIMEOUT));
-        const auto ran = std::make_shared<std::atomic_bool>(false);
-        const auto released_on_worker = std::make_shared<std::atomic_bool>(false);
-        const auto notifications = std::make_shared<std::atomic_int>(0);
-        const auto gui_thread = QThread::currentThread();
-        auto backend = std::shared_ptr<int>{new int{1}, [released_on_worker, gui_thread](int* value) {
-            *released_on_worker = QThread::currentThread() != gui_thread;
-            delete value;
-        }};
-        const std::weak_ptr<int> backend_guard{backend};
-        auto query = std::make_shared<SnapshotQuery<int>>([ran, backend = std::move(backend)] {
-            *ran = true;
-            return *backend;
-        }, [notifications] { ++*notifications; }, [core](auto task) {
-            const bool accepted = core->post([task] { task->execute(); task->deliver(); });
-            return SubmitResult{accepted ? Rejection::None : Rejection::Transport};
-        });
-        query->request();
-        query->close();
-        query->close();
-        query.reset();
-        if (shutdown || stop_executor) core->close();
-        std::future<void> stopped;
-        if (stop_executor) {
-            stopped = std::async(std::launch::async, [worker = executor] { worker->stopAndJoin(); });
-            executor.reset();
-        }
-        QVERIFY(!ran->load());
-        QCOMPARE(notifications->load(), 0);
-        QVERIFY(!backend_guard.expired());
-        if (stop_executor) QCOMPARE(stopped.wait_for(0ms), std::future_status::timeout);
-        const auto drained = std::make_shared<std::atomic_bool>(false);
-        core->close();
-        core->whenDrained([drained] { *drained = true; });
-        gate->release.release();
-        QTRY_VERIFY_WITH_TIMEOUT(drained->load(), TIMEOUT);
-        if (stop_executor) {
-            stopped.get();
-        } else if (executor) {
-            executor->stopAndJoin();
-        }
-        QVERIFY(!ran->load());
-        QCOMPARE(notifications->load(), 0);
-        QVERIFY(backend_guard.expired());
-        QVERIFY(released_on_worker->load());
-    }
-
-    void asyncCommandAfterWorkFinishesKeepsOutcome()
-    {
-        using namespace execution;
-        Executor executor{Executor::Config{}};
-        auto core = executor.makeQueue(Queue::Core);
-        auto observer = std::make_unique<QObject>();
-        const QPointer<QObject> view{observer.get()};
-        const auto post = guithread::QueuedPost();
-        const auto completions = std::make_shared<int>(0);
-        const auto command = std::make_shared<AsyncCommand<int>>([view, post, completions] {
-            post([view, completions] { if (view) ++*completions; });
-        });
-        QVERIFY(command->startWith([&core](auto done, auto failed) {
-            auto task = MakeTask([] { return 42; }, std::move(done), std::move(failed));
-            const bool accepted = core.post([task] { task->execute(); task->deliver(); });
-            return SubmitResult{accepted ? Rejection::None : Rejection::Transport};
-        }));
-        auto gate = std::make_shared<Gate>();
-        const auto unblock = qScopeGuard([gate] { gate->release.release(); });
-        QVERIFY(core.post([gate] { gate->entered.release(); gate->release.acquire(); }));
-        QVERIFY(gate->entered.tryAcquire(1, TIMEOUT));
-        QCOMPARE(*completions, 0);
-        observer.reset();
-        QVERIFY(command->result());
-        QCOMPARE(command->result()->value, std::optional<int>{42});
-        gate->release.release();
-        executor.stopAndJoin();
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        QCOMPARE(*completions, 0);
-        QCOMPARE(command->result()->value, std::optional<int>{42});
     }
 
     void taskCompletionSurvivesQueueHandleDestruction()
@@ -946,15 +870,14 @@ private Q_SLOTS:
         using namespace execution;
         Executor executor{Executor::Config{}};
         auto core = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Core));
-        auto outcomes = std::make_shared<OutcomeQueue>(
-            std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility)));
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
         const auto gate = std::make_shared<Gate>();
         const auto unblock = qScopeGuard([gate] { gate->release.release(); });
         const auto post = guithread::QueuedPost();
         QObject receiver;
         const QPointer<QObject> view{&receiver};
         auto completions = std::make_shared<int>(0);
-        QVERIFY(outcomes->post(*core, MakeTask([gate] {
+        QVERIFY(postOutcome(*core, outcomes, MakeTask([gate] {
             gate->entered.release();
             gate->release.acquire();
             return 42;
@@ -968,7 +891,10 @@ private Q_SLOTS:
         QVERIFY(gate->entered.tryAcquire(1, TIMEOUT));
         const auto drained = std::make_shared<std::atomic_bool>(false);
         core->close();
-        core->whenDrained([outcomes, drained] { outcomes->close([drained] { *drained = true; }); });
+        core->whenDrained([outcomes, drained] {
+            outcomes->close();
+            outcomes->whenDrained([drained] { *drained = true; });
+        });
         core.reset();
         outcomes.reset();
         QVERIFY(!drained->load());
@@ -983,8 +909,7 @@ private Q_SLOTS:
         using namespace execution;
         Executor executor{Executor::Config{}};
         auto core = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Node));
-        auto outcomes = std::make_shared<OutcomeQueue>(
-            std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility)));
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
         auto utility = executor.makeQueue(Queue::Utility);
         const auto values = std::make_shared<OffGuiDeleter>(
             std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility)));
@@ -998,19 +923,19 @@ private Q_SLOTS:
         const auto post = guithread::QueuedPost();
         const auto stop = qScopeGuard([&] {
             if (core) core->close();
-            if (outcomes) outcomes->close({});
+            if (outcomes) outcomes->close();
             executor.stopAndJoin();
         });
         bool callback_done{false};
         const auto drained = std::make_shared<std::atomic_bool>(false);
-        QVERIFY(outcomes->post(*core, MakeTask([values, gui, &destroyed_off_gui] {
+        QVERIFY(postOutcome(*core, outcomes, MakeTask([values, gui, &destroyed_off_gui] {
             return DeleteOffGui<Value>([values](auto cleanup) { return values->hold(std::move(cleanup)); },
                 [&] { return std::unique_ptr<Value>{new Value{gui, destroyed_off_gui}}; });
         }, [&, post](std::shared_ptr<Value> result) {
             post([&, result = std::move(result)] {
                 QVERIFY(result);
                 core->close();
-                core->whenDrained([outcomes] { outcomes->close({}); });
+                core->whenDrained([outcomes] { outcomes->close(); });
                 core.reset();
                 outcomes.reset();
                 values->close([drained] { *drained = true; });
@@ -1040,8 +965,7 @@ private Q_SLOTS:
         using namespace execution;
         Executor executor{Executor::Config{}};
         auto core = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Node));
-        auto outcomes = std::make_shared<OutcomeQueue>(
-            std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility)));
+        auto outcomes = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
         auto dispose = std::make_shared<WorkerQueue>(executor.makeQueue(Queue::Utility));
         auto probe = use_core_probe ? executor.makeQueue(Queue::Core) : executor.makeQueue(Queue::Utility);
         const auto values = std::make_shared<OffGuiDeleter>(dispose);
@@ -1065,7 +989,7 @@ private Q_SLOTS:
         bool callback_active{false}, drained{false};
         const auto post = guithread::QueuedPost();
         int completions{0};
-        QVERIFY(outcomes->post(*core, MakeTask([gate, values, observed, gui] {
+        QVERIFY(postOutcome(*core, outcomes, MakeTask([gate, values, observed, gui] {
             gate->entered.release();
             gate->release.acquire();
             return DeleteOffGui<Result>([values](auto cleanup) { return values->hold(std::move(cleanup)); },
@@ -1077,7 +1001,7 @@ private Q_SLOTS:
                 ++completions;
                 callback_active = true;
                 core->close();
-                core->whenDrained([outcomes] { outcomes->close({}); });
+                core->whenDrained([outcomes] { outcomes->close(); });
                 core.reset();
                 outcomes.reset();
                 values->close([&, post, observed] {

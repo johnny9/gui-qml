@@ -3,8 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/flowformat.h>
 #include <qml/executor.h>
-#include <qml/snapshotquery.h>
-#include <qml/outcomequeue.h>
+#include <qml/executor.h>
+#include <mutex>
+#include <optional>
 #include <test/mocks/manualexecutor.h>
 #include <test/qt_test_registry.h>
 #include <consensus/amount.h>
@@ -127,36 +128,39 @@ private Q_SLOTS:
     void manualDispatchOutcomeAndGuiPublicationRemainSeparate() {
         ManualExecutor commands;
         auto queue = std::make_shared<execution::WorkerQueue>(commands.executor().makeQueue(execution::Queue::Utility));
-        auto outcomes = std::make_shared<execution::OutcomeQueue>(queue);
         std::deque<std::function<void()>> turns;
-        auto operation = std::make_shared<execution::AsyncCommand<QVariantMap>>([&] { turns.emplace_back([] {}); });
+        std::optional<QVariantMap> result;
         const auto source = Flow(1001);
-        QVERIFY(operation->startWith([&](auto done, auto failed) {
-            auto task = execution::MakeTask([source] { return FormatTransactionFlow(source); },
-                std::move(done), std::move(failed));
-            return outcomes->post(commands.outcomes, std::move(task));
+        QVERIFY(queue->reserveSlot());
+        QVERIFY(commands.outcomes.post([queue, source, &result, &turns] {
+            auto formatted = FormatTransactionFlow(source);
+            QVERIFY(queue->postReserved([&result, &turns, formatted = std::move(formatted)]() mutable {
+                result = std::move(formatted);
+                turns.emplace_back([] {});
+            }));
         }));
-        QVERIFY(!operation->result()); QVERIFY(commands.step(execution::Queue::Utility)); QVERIFY(!operation->result());
-        QVERIFY(commands.step(execution::Queue::Utility)); QVERIFY(operation->result()); QCOMPARE(turns.size(), size_t{1});
-        QCOMPARE(operation->result()->value->value("outputCount").toInt(), 1001); commands.drain();
+        QVERIFY(!result); QVERIFY(commands.step(execution::Queue::Utility)); QVERIFY(!result);
+        QVERIFY(commands.step(execution::Queue::Utility)); QVERIFY(result); QCOMPARE(turns.size(), size_t{1});
+        QCOMPARE(result->value("outputCount").toInt(), 1001); commands.drain();
     }
     void realPreparationUsesTheInjectedDomainLane() {
         execution::Executor executor{execution::Executor::Config{}};
         auto utility = executor.makeQueue(execution::Queue::Utility);
         std::atomic<QThread*> prepared_on{nullptr};
+        std::mutex mutex;
+        std::optional<QVariantMap> result;
         const auto cleanup = qScopeGuard([&] { executor.stopAndJoin(); });
-        auto operation = std::make_shared<execution::AsyncCommand<QVariantMap>>([] {});
-        QVERIFY(operation->startWith([&](auto done, auto failed) {
-            auto task = execution::MakeTask([&] {
-                prepared_on = QThread::currentThread();
-                return FormatTransactionFlow(Flow(1001));
-            }, std::move(done), std::move(failed));
-            const bool accepted = utility.post([task = std::move(task)] { task->execute(); task->deliver(); });
-            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
+        QVERIFY(utility.post([&] {
+            prepared_on = QThread::currentThread();
+            auto formatted = FormatTransactionFlow(Flow(1001));
+            std::lock_guard lock{mutex};
+            result = std::move(formatted);
         }));
-        QTRY_VERIFY(operation->result());
-        QVERIFY(operation->result()->value);
-        QCOMPARE(operation->result()->value->value("outputCount").toInt(), 1001);
+        QTRY_VERIFY([&] { std::lock_guard lock{mutex}; return result.has_value(); }());
+        {
+            std::lock_guard lock{mutex};
+            QCOMPARE(result->value("outputCount").toInt(), 1001);
+        }
         QVERIFY(prepared_on.load());
         QVERIFY(prepared_on.load() != QThread::currentThread());
     }

@@ -14,9 +14,20 @@
 #include <memory>
 #include <functional>
 
-/** Bounded UI model. Snapshot sources (DebugLogModel, RpcOutputListModel) hand
- * off an immutable snapshot in O(1) on GUI; text conversion, line wrapping,
- * diffing, and literal search run on the utility worker. */
+struct MonospaceOutputSnapshot {
+    virtual ~MonospaceOutputSnapshot() = default;
+    virtual int count() const = 0;
+    virtual QVariant field(int row, const QString& role) const = 0;
+};
+
+struct MonospaceOutputSource {
+    virtual ~MonospaceOutputSource() = default;
+    virtual std::shared_ptr<const MonospaceOutputSnapshot> monospaceSnapshot() const = 0;
+};
+
+/** Bounded UI model. Snapshot sources (MonospaceOutputSource implementations)
+ * hand off an immutable snapshot in O(1) on GUI; text conversion, line
+ * wrapping, diffing, and literal search run on the utility worker. */
 class MonospaceOutputModel : public QAbstractListModel
 {
     Q_OBJECT

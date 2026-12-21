@@ -55,7 +55,6 @@ public:
 private:
     friend class Executor;
     friend class OffGuiDeleter;
-    friend class OutcomeQueue;
     struct State;
     explicit WorkerQueue(std::shared_ptr<State> state);
     std::shared_ptr<State> m_state;

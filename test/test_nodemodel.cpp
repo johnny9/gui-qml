@@ -14,7 +14,6 @@
 #include <qml/models/nodemodel.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <qml/outcomequeue.h>
 #include <qml/offguideleter.h>
 #include <qml/initexecutor.h>
 #include <qml/quithandler.h>
@@ -615,8 +614,7 @@ void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
     ManualNodeServices env;
     NodeModel model{node, false, env.services()};
     auto work_core = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Node));
-    auto work_outcomes = std::make_shared<execution::OutcomeQueue>(
-        std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Utility)));
+    auto work_outcomes = std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Utility));
     const auto values = std::make_shared<execution::OffGuiDeleter>(
         std::make_shared<execution::WorkerQueue>(env.executor().makeQueue(Queue::Utility)));
     struct Value {
@@ -632,7 +630,7 @@ void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
         model.beginShutdown();
         closed = true;
         work_core->close();
-        work_outcomes->close({});
+        work_outcomes->close();
         pending_action.reset();
         value.reset();
         QVERIFY(DrainManualNodeTurns(env));
@@ -641,25 +639,41 @@ void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
     QVERIFY(model.notificationsReady());
 
     // The original feature owns its reserved delivery before shutdown starts.
-    pending_action = work_outcomes->reserve([&] {
+    QVERIFY(work_outcomes->reserveSlot());
+    struct PendingAction {
+        std::shared_ptr<execution::WorkerQueue> outcomes;
+        std::function<void()> deliver;
+        PendingAction(std::shared_ptr<execution::WorkerQueue> q, std::function<void()> fn)
+            : outcomes(std::move(q)), deliver(std::move(fn)) {}
+        PendingAction(const PendingAction&) = delete;
+        PendingAction& operator=(const PendingAction&) = delete;
+        ~PendingAction() { if (!outcomes->postReserved(std::move(deliver))) std::terminate(); }
+    };
+    pending_action = std::make_shared<PendingAction>(work_outcomes, [&] {
         env.post()([&] { if (!closed) ++published; });
     });
     QVERIFY(pending_action);
     model.close();
     QVERIFY(!model.postNative(Queue::Node)(execution::MakeTask([] {}, [] {}, {})));
-    QVERIFY(work_outcomes->post(*work_core, execution::MakeTask([&] { ++effects; return 7; }, [&](int result) {
-        QCOMPARE(result, 7);
-        ++outcomes;
-        value = execution::DeleteOffGui<Value>(values->reserve(),
-            [&] { return std::make_unique<Value>(disposed); });
-    }, {})));
-    QVERIFY(work_outcomes->postUtility(execution::MakeTask([&] { effects += 10; }, [&] { ++outcomes; }, {})));
+    QVERIFY(work_outcomes->reserveSlot());
+    QVERIFY(work_core->post([&] {
+        ++effects;
+        const int result = 7;
+        QVERIFY(work_outcomes->postReserved([&, result] {
+            QCOMPARE(result, 7);
+            ++outcomes;
+            value = execution::DeleteOffGui<Value>(values->reserve(),
+                [&] { return std::make_unique<Value>(disposed); });
+        }));
+    }));
+    QVERIFY(work_outcomes->post([&] { effects += 10; ++outcomes; }));
     closed = true;
     work_core->close();
     work_core->whenDrained([work_outcomes, post = env.post(), &work_drained] {
-        work_outcomes->close([post, &work_drained] { post([&work_drained] { work_drained = true; }); });
+        work_outcomes->close();
+        work_outcomes->whenDrained([post, &work_drained] { post([&work_drained] { work_drained = true; }); });
     });
-    QVERIFY(!work_outcomes->post(*work_core, execution::MakeTask([] { return 0; }, [](int) {}, {})));
+    QVERIFY(!work_core->post([] {}));
     QCOMPARE(effects, 0);
     model.beginShutdown();
     QVERIFY(DrainManualNodeTurns(env));

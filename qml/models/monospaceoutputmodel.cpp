@@ -3,8 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/monospaceoutputmodel.h>
-#include <qml/models/debuglogmodel.h>
-#include <qml/models/rpcconsolemodel.h>
 #include <qml/guithread.h>
 #include <qml/executor.h>
 
@@ -27,30 +25,6 @@ constexpr qsizetype SNAPSHOT_BYTES{8 * 1024 * 1024};
 constexpr int OUTPUT_ROWS{50'000};
 constexpr int ROW_CHARS{1024};
 constexpr int SEARCH_MATCHES{10'000};
-
-QVariant DebugLogField(const DebugLogModel::LogLine& line, const QString& role)
-{
-    if (role == QLatin1String("message")) return line.message;
-    if (role == QLatin1String("timestamp")) return line.timestamp;
-    if (role == QLatin1String("isError")) return line.is_error;
-    if (role == QLatin1String("isWarning")) return line.is_warning;
-    return {};
-}
-
-QVariant RpcRowField(const RpcOutputListModel::Row& row, const QString& role)
-{
-    if (role == QLatin1String("content")) return row.contentHtml;
-    if (role == QLatin1String("timestamp")) return row.timestamp;
-    if (role == QLatin1String("category")) return row.category;
-    if (role == QLatin1String("continuation")) return row.continuation;
-    if (role == QLatin1String("commandId")) return QVariant::fromValue(row.command_id);
-    if (role == QLatin1String("generation")) return QVariant::fromValue(row.generation);
-    if (role == QLatin1String("walletContext")) return row.context.target == RpcCommandContext::Target::Wallet;
-    if (role == QLatin1String("walletName")) return row.context.wallet_name;
-    if (role == QLatin1String("command")) return row.command;
-    if (role == QLatin1String("redacted")) return row.redacted;
-    return {};
-}
 
 template <typename Work, typename Done, typename Failed>
 bool SubmitOutput(const UiServices::Callbacks& callbacks, Work work, Done done, Failed failed)
@@ -373,22 +347,19 @@ void MonospaceOutputModel::startCapture()
     snapshot->base_version = m_rows_version;
     snapshot->previous = m_rows;
 
-    // O(1) immutable snapshot handoff for DebugLogModel and RpcOutputListModel;
+    // O(1) immutable snapshot handoff for MonospaceOutputSource providers;
     // single-turn synchronous capture fallback for generic QAbstractItemModel sources.
-    DebugLogModel::Snapshot debug_snapshot;
-    std::shared_ptr<const RpcOutputListModel::Batch> rpc_snapshot;
+    std::shared_ptr<const MonospaceOutputSnapshot> source_snapshot;
     QVector<Snapshot::Source> input;
     const QString content_role = m_content_role, left_role = m_left_role, right_role = m_right_role,
                   category_role = m_category_role, group_role = m_group_role;
     const QString long_line_notice = tr("\n[Long output line omitted beyond viewer limit.]");
 
-    if (auto* log = qobject_cast<DebugLogModel*>(m_source.data())) {
-        debug_snapshot = log->snapshot();
-    } else if (auto* rpc = qobject_cast<RpcOutputListModel*>(m_source.data())) {
-        rpc_snapshot = rpc->snapshot();
+    if (const auto* provider = dynamic_cast<const MonospaceOutputSource*>(m_source.data())) {
+        source_snapshot = provider->monospaceSnapshot();
     }
 
-    if (!debug_snapshot && !rpc_snapshot && m_source) {
+    if (!source_snapshot && m_source) {
         const int count = m_source->rowCount();
         const int first_row = std::max(0, count - OUTPUT_ROWS);
         snapshot->truncated = count > OUTPUT_ROWS;
@@ -417,33 +388,27 @@ void MonospaceOutputModel::startCapture()
 
     const auto shared_state = m_shared;
     const auto accepted = SubmitOutput(m_services,
-        [snapshot, debug_snapshot = std::move(debug_snapshot), rpc_snapshot = std::move(rpc_snapshot),
+        [snapshot, source_snapshot = std::move(source_snapshot),
          input = std::move(input), content_role, left_role, right_role, category_role, group_role, long_line_notice]() mutable {
             if (snapshot->cancelled) return false;
-            auto append_source = [&](const auto& field_of, int count) {
+            if (source_snapshot) {
+                const int count = source_snapshot->count();
                 const int first_row = std::max(0, count - OUTPUT_ROWS);
                 if (count > OUTPUT_ROWS) snapshot->truncated = true;
                 for (int source_row = count - 1; source_row >= first_row; --source_row) {
-                    if (snapshot->cancelled) return;
-                    const auto original = field_of(source_row, content_role).toString();
+                    if (snapshot->cancelled) return false;
+                    const auto original = source_snapshot->field(source_row, content_role).toString();
                     auto text = original.left(SOURCE_ROW_CHARS);
                     if (text.size() < original.size()) { text += long_line_notice; snapshot->truncated = true; }
                     if (snapshot->source_chars + text.size() > SOURCE_CHARS) { snapshot->truncated = true; break; }
                     snapshot->source_chars += text.size();
                     input.append({std::move(text),
-                        left_role.isEmpty() ? QString{} : field_of(source_row, left_role).toString().left(128),
-                        right_role.isEmpty() ? QString{} : field_of(source_row, right_role).toString().left(128),
-                        category_role.isEmpty() ? -1 : field_of(source_row, category_role).toInt(),
-                        field_of(source_row, QStringLiteral("continuation")).toBool(),
-                        group_role.isEmpty() ? QVariant{} : field_of(source_row, group_role), source_row});
+                        left_role.isEmpty() ? QString{} : source_snapshot->field(source_row, left_role).toString().left(128),
+                        right_role.isEmpty() ? QString{} : source_snapshot->field(source_row, right_role).toString().left(128),
+                        category_role.isEmpty() ? -1 : source_snapshot->field(source_row, category_role).toInt(),
+                        source_snapshot->field(source_row, QStringLiteral("continuation")).toBool(),
+                        group_role.isEmpty() ? QVariant{} : source_snapshot->field(source_row, group_role), source_row});
                 }
-            };
-            if (debug_snapshot) {
-                append_source([&](int row, const QString& role) { return DebugLogField(debug_snapshot->at(row), role); },
-                              int(debug_snapshot->size()));
-            } else if (rpc_snapshot) {
-                append_source([&](int row, const QString& role) { return RpcRowField(rpc_snapshot->at(row), role); },
-                              int(rpc_snapshot->size()));
             }
             if (snapshot->cancelled) return false;
             for (const auto& source : input) {

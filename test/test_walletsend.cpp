@@ -5,7 +5,6 @@
 #include <qml/walletsend.h>
 #include <qml/offguideleter.h>
 #include <test/mocks/walletsession.h>
-#include <qml/snapshotquery.h>
 #include <qml/psbtwork.h>
 #include <test/mocks/manualexecutor.h>
 #include <test/mocks/mockwallet.h>
@@ -1054,22 +1053,19 @@ private Q_SLOTS:
         if (scenario == 3) request.approved_fee = 999;
         const auto action = f.opening->startAction();
         QVERIFY(action);
-        auto command = std::make_shared<execution::AsyncCommand<walletsigning::Result>>([] {});
-        QVERIFY(command->startWith([&](auto done, auto failed) {
-            return f.opening->perform(action, [request, opening = f.opening](interfaces::Wallet& wallet) {
-                return walletsigning::Approve(wallet, request, opening);
-            }, std::move(done), std::move(failed));
-        }));
+        std::optional<walletsigning::Result> outcome;
+        QVERIFY(f.opening->perform(action, [request, opening = f.opening](interfaces::Wallet& wallet) {
+            return walletsigning::Approve(wallet, request, opening);
+        }, [&](walletsigning::Result value) { outcome = std::move(value); }));
         QCOMPARE(f.wallet->signs, 0);
-        QVERIFY(!command->result());
+        QVERIFY(!outcome);
         QVERIFY(f.commands.step(Queue::Core));
-        QVERIFY(!command->result());
+        QVERIFY(!outcome);
         f.opening->close();
         QVERIFY(!f.opening->startAction());
         QVERIFY(f.commands.step(Queue::Utility));
-        QVERIFY(command->result());
-        QVERIFY(command->result()->value);
-        const auto result = *command->result()->value;
+        QVERIFY(outcome);
+        const auto result = *outcome;
         const walletsigning::Error expected[] = {walletsigning::Error::None, walletsigning::Error::None,
             walletsigning::Error::ChangedTransaction, walletsigning::Error::InvalidFee,
             walletsigning::Error::SignerNotFound, walletsigning::Error::Uncertain};
@@ -1090,22 +1086,20 @@ private Q_SLOTS:
         auto output = walletopening::DeleteOffGui<walletsigning::Result>(f.opening, [] { return std::make_unique<walletsigning::Result>(); });
         QVERIFY(output);
         auto action = f.opening->startAction(); QVERIFY(action);
-        auto command = std::make_shared<execution::AsyncCommand<walletsigning::Result>>([] {});
-        QVERIFY(command->startWith([&](auto done, auto failed) {
-            return f.opening->perform(action, [request, output](interfaces::Wallet& wallet) {
-                return walletsigning::ApproveInto(wallet, request, output);
-            }, std::move(done), std::move(failed));
-        }));
+        std::optional<walletsigning::Result> outcome;
+        QVERIFY(f.opening->perform(action, [request, output](interfaces::Wallet& wallet) {
+            return walletsigning::ApproveInto(wallet, request, output);
+        }, [&](walletsigning::Result value) { outcome = std::move(value); }));
         f.opening->close();
         f.opening->coreQueue()->close();
         QVERIFY(f.commands.step(execution::Queue::Core));
         QCOMPARE(f.wallet->signs, 1);
-        QVERIFY(!command->result());
+        QVERIFY(!outcome);
         QVERIFY(f.commands.step(execution::Queue::Utility));
-        QVERIFY(command->result()->value);
-        QCOMPARE(command->result()->value->error, walletsigning::Error::None);
-        QVERIFY(command->result()->value->signed_transaction);
-        command.reset(); output.reset(); action.reset();
+        QVERIFY(outcome);
+        QCOMPARE(outcome->error, walletsigning::Error::None);
+        QVERIFY(outcome->signed_transaction);
+        outcome.reset(); output.reset(); action.reset();
         f.commands.drain();
     }
     void approvalOwnerPreservesTheCapturedReviewAcrossManualTurns_data()

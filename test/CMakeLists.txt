@@ -375,7 +375,6 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/controls/linegraph.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/executor.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/offguideleter.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/outcomequeue.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/qrimageprovider.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/globalsettings.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/motionpreference.h

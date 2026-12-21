@@ -4,8 +4,6 @@
 
 #include <qml/execution.h>
 #include <qml/offguideleter.h>
-#include <qml/outcomequeue.h>
-#include <qml/snapshotquery.h>
 #include <qml/models/activitysnapshot.h>
 #include <qml/models/feereadstate.h>
 #include <qml/walletlifecyclestate.h>
@@ -29,7 +27,7 @@
 class ExecutionTests : public QObject
 {
     Q_OBJECT
-    static execution::SnapshotQuery<int>::Post postTask(execution::WorkerQueue& queue, execution::WorkerQueue& outcomes)
+    static std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> postTask(execution::WorkerQueue& queue, execution::WorkerQueue& outcomes)
     {
         return [&queue, &outcomes](std::shared_ptr<execution::Task> task) {
             const bool accepted = queue.post([task, &outcomes] {
@@ -39,15 +37,40 @@ class ExecutionTests : public QObject
             return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         };
     }
+    static execution::SubmitResult postOutcome(execution::WorkerQueue& worker, const std::shared_ptr<execution::WorkerQueue>& outcomes,
+                                               std::shared_ptr<execution::Task> task)
+    {
+        if (!task) return {execution::Rejection::Invalid};
+        if (!outcomes->reserveSlot()) return {execution::Rejection::Closed};
+        struct Reserved {
+            std::shared_ptr<execution::WorkerQueue> queue;
+            explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
+            Reserved(const Reserved&) = delete;
+            Reserved& operator=(const Reserved&) = delete;
+            ~Reserved() { if (queue) queue->cancelReservation(); }
+            void post(std::function<void()> fn)
+            {
+                auto target = std::exchange(queue, {});
+                if (!target->postReserved(std::move(fn))) std::terminate();
+            }
+        };
+        auto reserved = std::make_shared<Reserved>(outcomes);
+        const bool accepted = worker.post([task = std::move(task), reserved]() mutable {
+            try { task->execute(); } catch (...) {}
+            reserved->post([task = std::move(task)]() mutable {
+                try { task->deliver(); } catch (...) {}
+            });
+        });
+        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    }
     static std::shared_ptr<execution::OffGuiDeleter> cleanupQueue(execution::Executor& executor)
     {
         return std::make_shared<execution::OffGuiDeleter>(
             std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)));
     }
-    static std::shared_ptr<execution::OutcomeQueue> outcomeQueue(execution::Executor& executor)
+    static std::shared_ptr<execution::WorkerQueue> outcomeQueue(execution::Executor& executor)
     {
-        return std::make_shared<execution::OutcomeQueue>(
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)));
+        return std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
     }
     static void checkCleanupInterleaving(bool close_executor)
     {
@@ -91,14 +114,13 @@ private Q_SLOTS:
         QFETCH(bool, stop_executor);
         using namespace execution;
         ManualExecutor env;
-        auto delivery = std::make_shared<OutcomeQueue>(
-            std::make_shared<WorkerQueue>(env.executor().makeQueue(Queue::Utility)));
+        auto delivery = outcomeQueue(env.executor());
         auto cleanup = std::make_shared<OffGuiDeleter>(
             std::make_shared<WorkerQueue>(env.executor().makeQueue(Queue::Utility)));
         auto held = std::make_shared<std::shared_ptr<void>>();
         std::vector<int> order;
         const auto finish = qScopeGuard([&] { held.reset(); env.drain(); });
-        QVERIFY(delivery->post(env.core, MakeTask([&] { order.push_back(1); },
+        QVERIFY(postOutcome(env.core, delivery, MakeTask([&] { order.push_back(1); },
             [&, held] { order.push_back(2); }, {})));
         *held = cleanup->hold([&] { order.push_back(3); });
         QVERIFY(*held);
@@ -207,7 +229,7 @@ private Q_SLOTS:
             destroyed_on = active;
         }};
         for (int value : {1, 2, 3}) {
-            QVERIFY(delivery->post(core, MakeTask([&, value] {
+            QVERIFY(postOutcome(core, delivery, MakeTask([&, value] {
                 effects.push_back(value);
                 return value;
             }, [&, value, owner = value == 2 ? capture : nullptr](int result) {
@@ -243,7 +265,7 @@ private Q_SLOTS:
         std::shared_ptr<void> held;
         const auto finish = qScopeGuard([&] { held.reset(); env.drain(); });
         const auto submit = [&] {
-            return delivery->post(env.core, MakeTask([&] { ++effects; }, [&] { ++outcomes; }, {}));
+            return postOutcome(env.core, delivery, MakeTask([&] { ++effects; }, [&] { ++outcomes; }, {}));
         };
         if (accepted) {
             held = cleanup->hold([&] { ++disposed; });
@@ -309,33 +331,6 @@ private Q_SLOTS:
         QCOMPARE(drained, std::vector<int>({1, 2}));
         QVERIFY(env.quiescent());
     }
-    void closingOneObservationLeavesItsSiblingAlone()
-    {
-        using namespace execution;
-        ManualExecutor env;
-        auto submit = postTask(env.core, env.outcomes);
-        int original_reads{0}, original_notices{0}, sibling_reads{0}, sibling_notices{0};
-        auto original = std::make_shared<SnapshotQuery<int>>([&] { return ++original_reads; },
-            [&] { ++original_notices; }, submit);
-        auto sibling = std::make_shared<SnapshotQuery<int>>([&] { return ++sibling_reads; },
-            [&] { ++sibling_notices; }, submit);
-        const auto finish = qScopeGuard([&] { env.drain(); });
-        original->request();
-        sibling->request();
-        original->close();
-        original->close();
-        original->request();
-        env.drain();
-        QCOMPARE(original_reads, 0);
-        QCOMPARE(original_notices, 0);
-        QVERIFY(!original->take());
-        QCOMPARE(sibling_reads, 1);
-        QCOMPARE(sibling_notices, 1);
-        auto result = sibling->take();
-        QVERIFY(result && result->snapshot);
-        QCOMPARE(*result->snapshot, 1);
-        QVERIFY(env.quiescent());
-    }
     void releasingABorrowKeepsTheOriginalOwnerAlive()
     {
         using namespace execution;
@@ -396,7 +391,7 @@ private Q_SLOTS:
         const auto finish = qScopeGuard([&] { env.drain(); });
         auto held = values->hold([&] { ++disposed; });
         QVERIFY(held);
-        QVERIFY(delivery->post(work, MakeTask([&, revision = source.load()] {
+        QVERIFY(postOutcome(work, delivery, MakeTask([&, revision = source.load()] {
             if (source.load() != revision) throw NotStarted{NotStarted::Cause::Cancelled};
             ++effects;
         }, [&] { ++completed; }, [&, held = std::move(held)](auto error) {
@@ -494,68 +489,6 @@ private Q_SLOTS:
         QCOMPARE(next_effects, 1);
         QCOMPARE(next_outcomes, 1);
         QVERIFY(env.quiescent());
-    }
-    void discardedObservationFailureDoesNotEraseTheNextSuccess()
-    {
-        using namespace execution;
-        ManualExecutor env;
-        int reads{0}, notices{0}; bool fail{true};
-        auto query = std::make_shared<SnapshotQuery<int>>( [&] {
-            ++reads; if (fail) throw std::runtime_error{"read unavailable"}; return 42;
-        }, [&] { ++notices; }, postTask(env.core, env.outcomes));
-        query->discardReadFailure(); QVERIFY(!query->take());
-        query->request(); env.drain(); QCOMPARE(reads, 1); QCOMPARE(notices, 1);
-        query->discardReadFailure(); QVERIFY(!query->take());
-        fail = false; query->request(); env.drain(); QCOMPARE(reads, 2); QCOMPARE(notices, 2);
-        query->discardReadFailure();
-        const auto result = query->take(); QVERIFY(result); QVERIFY(!result->error); QVERIFY(result->snapshot);
-        QCOMPARE(*result->snapshot, 42);
-        query->close(); query.reset(); env.drain(); QVERIFY(env.quiescent());
-    }
-    void completedCommandKeepsResultAfterItsSchedulerRetires()
-    {
-        using namespace execution;
-        int notices{0};
-        auto command = std::make_shared<AsyncCommand<int>>([&] { ++notices; });
-        std::weak_ptr<WorkerQueue> queue;
-        {
-            ManualExecutor env;
-            auto core = std::make_shared<WorkerQueue>(env.executor().makeQueue(Queue::Core));
-            queue = core;
-            QVERIFY(command->startWith([&](auto done, auto failed) {
-                return postTask(*core, env.outcomes)(MakeTask([] { return 42; }, std::move(done), std::move(failed)));
-            }));
-            env.drain();
-            QVERIFY(env.quiescent());
-        }
-        QVERIFY(queue.expired());
-        const auto result = command->result();
-        QVERIFY(result && result->value);
-        QCOMPARE(*result->value, 42);
-        QCOMPARE(notices, 1);
-    }
-    void duplicateOwnedOutcomesKeepTheFirstFactAndPublicationStatus_data()
-    {
-        QTest::addColumn<bool>("throw_notice");
-        QTest::newRow("published") << false; QTest::newRow("publication-failed") << true;
-    }
-    void duplicateOwnedOutcomesKeepTheFirstFactAndPublicationStatus()
-    {
-        QFETCH(bool, throw_notice);
-        using namespace execution;
-        int notices{0};
-        auto command = std::make_shared<AsyncCommand<int>>([&] {
-            ++notices; if (throw_notice) throw std::runtime_error{"publication unavailable"};
-        });
-        std::function<void(int)> completed; std::function<void(std::exception_ptr)> failed;
-        const auto started = command->startWith([&](auto done, auto error) {
-            completed = std::move(done); failed = std::move(error); return SubmitResult{Rejection::None};
-        });
-        QVERIFY(started); QVERIFY(!command->result());
-        completed(7); failed(std::make_exception_ptr(std::runtime_error{"late error"})); completed(9);
-        const auto result = command->result(); QVERIFY(result); QVERIFY(result->value); QVERIFY(!result->error);
-        QCOMPARE(*result->value, 7); QCOMPARE(result->update_failed, throw_notice); QCOMPARE(notices, 1);
-        completed = {}; failed = {}; command.reset();
     }
     void feeReceiptKeepsConcurrentNativeFactsIndependent()
     {
@@ -790,67 +723,6 @@ private Q_SLOTS:
         QCOMPARE(published, 2);
         QVERIFY(env.quiescent());
     }
-    void coalescedRequestDuringRejectedAdmissionDoesNotRetryInline()
-    {
-        using namespace execution;
-        bool rejecting{true};
-        int reads{0}, notices{0}, attempts{0};
-        std::shared_ptr<Task> pending;
-        std::shared_ptr<SnapshotQuery<int>> query;
-        query = std::make_shared<SnapshotQuery<int>>(
-            [&] { ++reads; return 42; }, [&] { ++notices; },
-            [&](std::shared_ptr<Task> task) -> SubmitResult {
-                ++attempts;
-                if (rejecting) {
-                    query->request();
-                    return {Rejection::Transport};
-                }
-                pending = std::move(task);
-                return {Rejection::None};
-            });
-        query->request();
-        QCOMPARE(attempts, 1); QCOMPARE(reads, 0); QCOMPARE(notices, 1);
-        const auto rejected = query->take(); QVERIFY(rejected); QVERIFY(rejected->error); QVERIFY(!rejected->snapshot);
-        QVERIFY(!pending);
-        rejecting = false;
-        query->request(); QCOMPARE(attempts, 2); QCOMPARE(reads, 0);
-        QVERIFY(pending);
-        pending->execute();
-        pending->deliver();
-        QCOMPARE(reads, 1); QCOMPARE(notices, 2);
-        const auto retried = query->take(); QVERIFY(retried); QVERIFY(!retried->error); QVERIFY(retried->snapshot);
-        QCOMPARE(*retried->snapshot, 42);
-        query->close();
-    }
-
-    void controlSnapshotRunsWhileOrdinaryObservationIsHeld()
-    {
-        using namespace execution;
-        ManualExecutor env;
-        auto core = env.executor().makeQueue(Queue::Core);
-        auto priority = env.executor().makeQueue(Queue::Priority);
-        auto outcomes = env.executor().makeQueue(Queue::Utility);
-        int ordinary_reads{0}, control_reads{0};
-        std::deque<std::function<void()>> gui;
-        auto ordinary = std::make_shared<SnapshotQuery<int>>(
-            [&] { ++ordinary_reads; return 7; }, [] {}, postTask(core, outcomes));
-        std::optional<SnapshotQuery<int>::Result> published;
-        std::shared_ptr<SnapshotQuery<int>> control;
-        control = std::make_shared<SnapshotQuery<int>>(
-            [&] { ++control_reads; return 42; },
-            [&] { gui.emplace_back([&] { published = control->take(); }); }, postTask(priority, outcomes));
-        ordinary->request(); control->request();
-        QCOMPARE(ordinary_reads, 0); QCOMPARE(control_reads, 0); QVERIFY(!published);
-        QVERIFY(env.step(Queue::Priority)); QCOMPARE(control_reads, 1); QCOMPARE(ordinary_reads, 0);
-        QVERIFY(!published); QVERIFY(gui.empty());
-        QVERIFY(env.step(Queue::Utility)); QVERIFY(!published); QCOMPARE(gui.size(), size_t{1});
-        auto callback = std::move(gui.front()); gui.pop_front(); callback();
-        QVERIFY(published); QVERIFY(published->snapshot); QVERIFY(!published->error); QCOMPARE(*published->snapshot, 42);
-        QCOMPARE(ordinary_reads, 0);
-        ordinary->close(); control->close(); env.drain();
-        QCOMPARE(ordinary_reads, 0); QCOMPARE(control_reads, 1); QVERIFY(env.turnsIdle());
-    }
-
     void originalBorrowKeepsCleanupAliveAfterItsOwnerCloses()
     {
         using namespace execution;
@@ -1035,7 +907,7 @@ private Q_SLOTS:
         QVERIFY(original);
         auto borrowed = original;
         const auto finish = qScopeGuard([&] { borrowed.reset(); original.reset(); env.drain(); });
-        QVERIFY(delivery->post(env.core, MakeTask([&] { ++effects; },
+        QVERIFY(postOutcome(env.core, delivery, MakeTask([&] { ++effects; },
             [&, original = std::move(original)] { ++outcomes; }, {})));
         values->close([&] { ++drained; });
         env.core.close();
@@ -1209,38 +1081,6 @@ private Q_SLOTS:
         env.drain();
         QCOMPARE(outcomes, effects);
         QVERIFY(env.turnsIdle());
-    }
-    void cancelledObservationAndRejectedReadHaveDistinctOutcomes()
-    {
-        using namespace execution;
-        ManualExecutor env;
-        auto second = env.executor().makeQueue(Queue::Core);
-        int reads{0}, cancelled_notices{0}, failed_notices{0};
-        auto cancelled = std::make_shared<SnapshotQuery<int>>([&] { return ++reads; },
-            [&] { ++cancelled_notices; }, postTask(env.core, env.outcomes));
-        auto refused = std::make_shared<SnapshotQuery<int>>([&] { return ++reads; },
-            [&] { ++failed_notices; }, postTask(second, env.outcomes));
-        const auto finish = qScopeGuard([&] { env.drain(); });
-        cancelled->request();
-        cancelled->close();
-        env.reject_core = true;
-        refused->request();
-        QCOMPARE(failed_notices, 1);
-        auto result = refused->take();
-        QVERIFY(result && !result->snapshot);
-        QCOMPARE(NotStartedCause(result->error), std::make_optional(NotStarted::Cause::Transport));
-        env.drain();
-        QCOMPARE(reads, 0);
-        QCOMPARE(cancelled_notices, 0);
-        QVERIFY(!cancelled->take());
-        QVERIFY(!refused->take());
-        refused->request();
-        env.drain();
-        QCOMPARE(reads, 1);
-        QCOMPARE(failed_notices, 2);
-        result = refused->take();
-        QVERIFY(result && result->snapshot && !result->error);
-        QVERIFY(env.quiescent());
     }
     void transportRejectionAndInvalidWorkAdmitNothing()
     {
