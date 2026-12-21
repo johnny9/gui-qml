@@ -151,8 +151,8 @@ void WalletManager::Cleanup::watch(WalletModel* model)
     values->alive.emplace(model, model);
     ++native_backends;
     const auto weak = weak_from_this();
-    model->whenNativeDrained(*bridge, [weak] { if (const auto state = weak.lock()) { --state->native_backends; state->finish(); } });
-    QObject::connect(model, &QObject::destroyed, bridge.get(), [weak, model] {
+    model->whenNativeDrained([weak] { if (const auto state = weak.lock()) { --state->native_backends; state->finish(); } });
+    QObject::connect(model, &QObject::destroyed, [weak, model] {
         if (const auto state = weak.lock(); state && state->values) {
             state->values->alive.erase(model); state->values->disposing.erase(model); state->values->open_states.erase(model); state->finish();
         }
@@ -187,7 +187,7 @@ bool WalletManager::Cleanup::attachEntry(WalletModel* model, bool remove)
     };
     if (const auto open_state = weak_open.lock()) open_state->cleanup_ready = disposed;
     const auto drained = [shutdown_done, disposed] { *shutdown_done = true; disposed(); };
-    QObject::connect(model, &WalletModel::shutdownFinished, bridge.get(), drained);
+    QObject::connect(model, &WalletModel::shutdownFinished, drained);
     if (model->shutdownComplete()) post(drained);
     if (const auto opening = model->opening()) opening->dispose(remove);
     return target;
@@ -613,7 +613,6 @@ WalletManager::WalletManager(std::shared_ptr<Callbacks> host, Services services)
     m_cleanup = std::make_shared<Cleanup>();
     m_cleanup->shutdown = m_services.shutdown;
     m_cleanup->deleter = std::make_shared<execution::OffGuiDeleter>(m_services.off_gui_delete);
-    m_cleanup->bridge = m_services.bridge;
     m_cleanup->observer = m_host->owner; m_cleanup->host = m_host; m_cleanup->empty = m_services.empty;
     m_cleanup->post = m_services.post;
     m_cleanup->values = std::make_shared<Cleanup::Values>();

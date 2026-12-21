@@ -309,10 +309,10 @@ WalletModel::WalletModel(SharedWallet wallet, interfaces::Node* node,
     const QPointer<WalletModel> status_observer{this};
     if (m_opening) {
         m_payments = std::make_shared<walletpayments::Reader>(m_opening,
-            [bridge = m_notification_bridge, status_observer] {
-                QMetaObject::invokeMethod(bridge.get(), [status_observer] {
+            [post = m_gui_post, status_observer] {
+                post([status_observer] {
                     if (status_observer && status_observer->updatesAllowed()) status_observer->publishPayments();
-                }, Qt::QueuedConnection);
+                });
             });
         const auto weak_reader = std::weak_ptr<walletpayments::Reader>{m_payments};
         // These bounded GUI callbacks never transfer native ownership. This
@@ -338,10 +338,10 @@ WalletModel::WalletModel(SharedWallet wallet, interfaces::Node* node,
             if (updatesAllowed() && m_transaction_activity_model) m_transaction_activity_model->reload();
         });
         m_request_store = std::make_shared<walletrequests::Store>(m_opening,
-            [bridge = m_notification_bridge, status_observer] {
-                QMetaObject::invokeMethod(bridge.get(), [status_observer] {
+            [post = m_gui_post, status_observer] {
+                post([status_observer] {
                     if (status_observer && status_observer->updatesAllowed()) status_observer->publishRequestHistory();
-                }, Qt::QueuedConnection);
+                });
             }, [weak_reader](QSet<QString> addresses) {
                 if (const auto reader = weak_reader.lock()) reader->reload(std::move(addresses));
             }, QDateTime::currentDateTimeUtc, [weak_reader] {
@@ -455,8 +455,8 @@ void WalletModel::initializeOpening(SharedWallet wallet)
     // public Chain interface, which supplies atomic update and a disk outcome.
     m_opening = std::make_shared<walletopening::Session>(
         m_unload_requested,
-        [bridge = m_notification_bridge, observer] {
-            QMetaObject::invokeMethod(bridge.get(), [observer] { if (observer) observer->publishOpening(); }, Qt::QueuedConnection);
+        [post = m_gui_post, observer] {
+            post([observer] { if (observer) observer->publishOpening(); });
         }, std::move(wallet.preferences), std::chrono::steady_clock::now, m_closed.shared(), std::move(wallet.native_events),
         walletopening::Session::Queues{m_services.cleanup, m_services.shutdown, m_services.core, m_services.outcomes,
                                        m_services.native_cleanup, m_services.io});
@@ -574,14 +574,12 @@ struct WalletModel::NativeDrain {
     std::vector<std::function<void()>> callbacks;
 };
 
-void WalletModel::whenNativeDrained(QObject& receiver, std::function<void()> done)
+void WalletModel::whenNativeDrained(std::function<void()> done)
 {
     if (m_native_drain->finished) {
-        QMetaObject::invokeMethod(&receiver, std::move(done), Qt::QueuedConnection);
+        m_gui_post(std::move(done));
     } else {
-        m_native_drain->callbacks.emplace_back([receiver = QPointer<QObject>{&receiver}, done = std::move(done)] {
-            if (receiver) done();
-        });
+        m_native_drain->callbacks.emplace_back(std::move(done));
     }
 }
 
@@ -590,7 +588,7 @@ void WalletModel::initializeBackend()
     if (!m_services.core || !m_services.outcomes || !m_services.cleanup) {
         throw std::invalid_argument{"WalletModel requires execution services"};
     }
-    m_notification_bridge = guithread::MakeGuiObject();
+    m_gui_post = guithread::QueuedPost();
     m_native_drain = std::make_shared<NativeDrain>();
     if (!m_services.shutdown) {
         m_services.shutdown = [core = m_services.core, outcomes = m_services.outcomes, io = m_services.io](auto done) {
@@ -775,8 +773,8 @@ void WalletModel::beginShutdown(bool remove_wallet)
         for (const auto& callback : std::exchange(drain->callbacks, {})) callback();
         if (observer) observer->finishShutdown();
     };
-    auto drained = [bridge = m_notification_bridge, finish_native = std::move(finish_native)] {
-        QMetaObject::invokeMethod(bridge.get(), [bridge, finish_native] { finish_native(); }, Qt::QueuedConnection);
+    auto drained = [post = m_gui_post, finish_native = std::move(finish_native)] {
+        post(finish_native);
     };
     if (m_opening) m_opening->stop(remove_wallet, std::move(drained));
     else m_services.shutdown(std::move(drained));
@@ -824,9 +822,7 @@ void WalletModel::initializeFeeEstimator()
 {
     if (!m_fee_read_services.timer) m_fee_read_services.timer = std::make_shared<QtFeeReadTimer>(this);
     if (!m_fee_read_services.post) {
-        m_fee_read_services.post = [bridge = m_notification_bridge](std::function<void()> work) {
-            QMetaObject::invokeMethod(bridge.get(), std::move(work), Qt::QueuedConnection);
-        };
+        m_fee_read_services.post = m_gui_post;
     }
     m_flow_details = new FlowDetailsModel(this);
     if (const auto gate = m_closed.shared()) {
@@ -1023,11 +1019,8 @@ void WalletModel::initializeBalanceReader()
 {
     if (!m_opening) return;
     m_balance_state = BalanceState::Unknown;
-    auto post = [bridge = m_notification_bridge](std::function<void()> fn) {
-        QMetaObject::invokeMethod(bridge.get(), std::move(fn), Qt::QueuedConnection);
-    };
     m_balance_task = std::make_unique<execution::AsyncTask>(
-        m_opening->readPost(), std::function<void()>{}, std::move(post));
+        m_opening->readPost(), std::function<void()>{}, m_gui_post);
     m_balance_timer.setInterval(1000);
     connect(&m_balance_timer, &QTimer::timeout, this, &WalletModel::refreshBalance);
     m_balance_timer.start();
@@ -1569,7 +1562,7 @@ ReceiveRequestOperation* WalletModel::submitRequest(walletrequests::Command comm
             Q_EMIT observer->addressListChanged();
         }
     });
-    operation->start(available() ? m_request_store : nullptr, std::move(command), m_notification_bridge);
+    operation->start(available() ? m_request_store : nullptr, std::move(command), m_gui_post);
     return operation;
 }
 
@@ -2330,17 +2323,6 @@ void WalletModel::publishApproval(quint64 request_id, quint64 review_id, quint64
     if (!observer || !available()) return;
     if (value.partial) Q_EMIT externalSignerApprovalPartiallySucceeded();
     else Q_EMIT externalSignerApprovalSucceeded();
-}
-
-WalletModel::SentLabelCapture WalletModel::captureSentRecipientLabels(const std::shared_ptr<const walletopening::Session::Action>& action)
-{
-    if (!m_current_transaction || m_current_transaction->source() != CurrentTransactionSource::SendDraft || m_current_transaction->recipientLabels().isEmpty()) return {};
-    SentLabelCapture capture;
-    capture.store = m_request_store; capture.action = action; capture.bridge = m_notification_bridge;
-    capture.observer = this; capture.token = std::make_shared<const int>(0);
-    capture.labels = std::make_shared<QMap<QString, QString>>(m_current_transaction->recipientLabels());
-    capture.valid = true;
-    return capture;
 }
 
 void WalletModel::publishSentRecipientLabels()

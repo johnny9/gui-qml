@@ -398,7 +398,7 @@ private Q_SLOTS:
             env.drain(); env.publishAll();
             model.close();
             if (workers_stopped) { model.beginShutdown(); env.drain(); env.publishAll(); }
-            QVERIFY(!model.postNative(execution::WorkerKind::Node)(execution::MakeTask([] {}, [] {}, {})));
+            QVERIFY(!model.postWork(execution::WorkerKind::Node)([] {}));
             const auto core_submissions = env.coreSubmissions();
             const QString diagnostic = QString(300'000, QLatin1Char('x')) + QStringLiteral(" original lifecycle fatal tail");
             QSignalSpy diagnostics_changed{&model, &NodeModel::startupDiagnosticsChanged};
@@ -439,7 +439,7 @@ private Q_SLOTS:
                 QTRY_VERIFY_WITH_TIMEOUT(step_output(), ASYNC_TIMEOUT_MS);
                 QVERIFY(output.error().isEmpty());
             }
-            QVERIFY(!model.postNative(execution::WorkerKind::Node)(execution::MakeTask([] {}, [] {}, {})));
+            QVERIFY(!model.postWork(execution::WorkerKind::Node)([] {}));
             model.close(); model.beginShutdown();
             QVERIFY(DrainManualNodeTurns(env));
             QVERIFY(model.isDrained()); // Quiet publication must not require facade destruction.
@@ -578,8 +578,8 @@ void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose()
     QVERIFY(DrainManualNodeTurns(env));
     QVERIFY(model.notificationsReady());
 
-    const auto original = model.postNative(queue_kind);
-    int effects{0}, outcomes{0};
+    const auto original = model.postWork(queue_kind);
+    int effects{0};
     bool started{false};
     std::thread producer;
     const auto cleanup = qScopeGuard([&] {
@@ -592,15 +592,14 @@ void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose()
 
     pause = true;
     producer = std::thread([&] {
-        started = bool(original(execution::MakeTask([&] { ++effects; }, [&] { ++outcomes; }, {})));
+        started = original([&] { ++effects; });
     });
     QVERIFY(entered.tryAcquire(1, ASYNC_TIMEOUT_MS));
     model.close();
-    QVERIFY(!model.postNative(WorkerKind::Node)(execution::MakeTask([] {}, [] {}, {})));
+    QVERIFY(!model.postWork(WorkerKind::Node)([] {}));
     model.beginShutdown();
     QVERIFY(DrainManualNodeTurns(env));
     QCOMPARE(effects, 0);
-    QCOMPARE(outcomes, 0);
     // The worker has not received the callback yet, but close already
     // accounts for the original Core or Priority submission.
     QVERIFY(!model.isDrained());
@@ -610,7 +609,6 @@ void NodeModelTests::originalAdmissionIsCountedBeforeQuietClose()
     QVERIFY(started);
     QVERIFY(DrainManualNodeTurns(env));
     QCOMPARE(effects, 1);
-    QCOMPARE(outcomes, 1);
     QVERIFY(model.isDrained());
 }
 
@@ -653,7 +651,7 @@ void NodeModelTests::manualOriginalActionScopeOwnsLateStagesAndNativeCleanup()
     });
     QVERIFY(pending_action);
     model.close();
-    QVERIFY(!model.postNative(WorkerKind::Node)(execution::MakeTask([] {}, [] {}, {})));
+    QVERIFY(!model.postWork(WorkerKind::Node)([] {}));
     QVERIFY(work_core->post([&] {
         ++effects;
         int result = 7;
@@ -850,7 +848,7 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
         while (step(WorkerKind::Node) || step(WorkerKind::Priority) || step(WorkerKind::Pool)) {}
         env.publishAll();
     });
-    const auto post_core = model.postNative(WorkerKind::Node);
+    const auto post_core = model.postWork(WorkerKind::Node);
     QVERIFY(post_core);
     env.publishAll();
     QVERIFY(!model.notificationsReady());
@@ -885,7 +883,7 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
     model.refreshMempoolInfo(); // Coalesce a follow-up while Utility holds the result.
     QSignalSpy drained{&model, &NodeModel::workDrained};
     model.close();
-    QVERIFY(!post_core(execution::MakeTask([] {}, [] {}, {})));
+    QVERIFY(!post_core([] {}));
     model.beginShutdown();
     env.publishAll();
     QVERIFY(!model.isDrained());

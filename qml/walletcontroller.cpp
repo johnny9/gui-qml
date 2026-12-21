@@ -256,11 +256,11 @@ QString WalletController::walletOperationName() const
     if (!m_command_status) return {};
     std::lock_guard lock{m_command_status->mutex}; return m_command_status->name;
 }
-execution::SubmitResult WalletController::postNative(std::shared_ptr<execution::Task> task) const
+execution::SubmitResult WalletController::postCore(std::function<void()> work, std::function<void()> done) const
 {
     if (m_shutting_down) return {execution::Rejection::Closed};
-    if (!task) return {execution::Rejection::Invalid};
-    return commandServices().postCore(std::move(task));
+    if (!work) return {execution::Rejection::Invalid};
+    return commandServices().run(std::move(work), std::move(done), std::function<void(std::exception_ptr)>{});
 }
 
 walletcreation::Services WalletController::commandServices(bool allocate_core) const
@@ -617,7 +617,6 @@ WalletController::WalletController(interfaces::Node& node, walletopening::Sessio
     , m_fee_policy(std::move(fee_policy))
     , m_services(ValidateControllerServices(std::move(services)))
     , m_empty_wallet(new WalletModel(&node, walletServices(/*detached=*/true), this))
-    , m_notification_bridge(guithread::MakeGuiObject())
 {
     m_services.post = guithread::ReliablePost(std::move(m_services.post));
     auto host = std::make_shared<WalletManager::Callbacks>();
@@ -670,7 +669,7 @@ WalletController::WalletController(interfaces::Node& node, walletopening::Sessio
         utility->whenDrained([stop, done = std::move(done)]() mutable { stop(std::move(done)); });
     };
     m_manager = std::make_shared<WalletManager>(std::move(host), WalletManager::Services{
-        m_notification_bridge, m_empty_wallet, m_services.post, std::move(shutdown), std::move(off_gui_delete)});
+        m_empty_wallet, m_services.post, std::move(shutdown), std::move(off_gui_delete)});
     // Saves run on workers until shutdown drains them; the node outlives that.
     // Open wallet names come from WalletManager rather than loader.getWallets().
     // Keep a weak_ptr so m_backup_installs never holds WalletManager's
@@ -717,7 +716,6 @@ WalletController::WalletController(interfaces::Node& node, walletopening::Sessio
     connect(m_creations, &WalletCreationController::signersDrained, this, &WalletController::maybeFinishShutdown);
     connect(m_creations, &WalletCreationController::busyChanged, this, [this] { if (!m_shutting_down) Q_EMIT walletLoadInProgressChanged(); });
     m_empty_wallet->setNode(&m_node);
-    m_notification_bridge->setObjectName(QStringLiteral("wallet-notifications"));
 }
 
 WalletController::~WalletController()

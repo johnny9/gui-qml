@@ -80,7 +80,6 @@ public:
         std::function<void()> contextChanged;
     };
     struct Services {
-        std::shared_ptr<QObject> bridge;
         WalletModel* empty{nullptr};
         guithread::Post post;
         std::function<void(std::function<void()>)> shutdown;
@@ -131,7 +130,6 @@ public:
             std::map<std::pair<uint64_t, uint64_t>, std::shared_ptr<CloseBoundary>> close_order;
         };
         std::shared_ptr<Values> values;
-        std::shared_ptr<QObject> bridge;
         QPointer<QObject> observer;
         std::shared_ptr<Callbacks> host;
         QPointer<WalletModel> empty;

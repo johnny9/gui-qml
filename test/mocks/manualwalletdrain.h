@@ -21,7 +21,7 @@
 inline std::shared_ptr<const bool> WatchWalletNativeDrain(WalletModel& wallet)
 {
     auto drained = std::make_shared<bool>(false);
-    wallet.whenNativeDrained(*QCoreApplication::instance(), [drained] { *drained = true; });
+    wallet.whenNativeDrained([drained] { *drained = true; });
     return drained;
 }
 

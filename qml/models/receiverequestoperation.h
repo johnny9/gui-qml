@@ -5,6 +5,7 @@
 #ifndef BITCOIN_QML_MODELS_RECEIVEREQUESTOPERATION_H
 #define BITCOIN_QML_MODELS_RECEIVEREQUESTOPERATION_H
 
+#include <qml/guithread.h>
 #include <qml/walletrequests.h>
 
 #include <QObject>
@@ -27,7 +28,7 @@ public:
     Q_ENUM(Error)
     explicit ReceiveRequestOperation(QObject* parent = nullptr) : QObject(parent) {}
     void start(const std::shared_ptr<walletrequests::Store>& store, walletrequests::Command command,
-               const std::shared_ptr<QObject>& bridge);
+               guithread::Post post);
     bool pending() const { return !m_result; }
     bool requestSaved() const { return m_result && m_result->request_saved; }
     bool erased() const { return m_result && m_result->erased; }

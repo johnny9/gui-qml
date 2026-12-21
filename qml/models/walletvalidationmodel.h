@@ -65,7 +65,6 @@ private:
     void applyResult(Result result);
     void applyFailure();
     interfaces::Node& m_node;
-    std::shared_ptr<QObject> m_bridge;
     std::shared_ptr<std::atomic_bool> m_names_ready;
     std::shared_ptr<WalletNameList> m_manager;
     guithread::Post m_post;

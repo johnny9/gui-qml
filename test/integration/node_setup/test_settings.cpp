@@ -109,12 +109,13 @@ private Q_SLOTS:
         QVERIFY(savedSetting("dbcache").isNull());
 
         const auto answer = std::make_shared<std::atomic<int>>(-1);
-        const auto post = node_model.postNative(execution::WorkerKind::Node);
+        const auto post = node_model.postWork(execution::WorkerKind::Node);
         QVERIFY(post);
-        QVERIFY(post(execution::MakeTask([] {
-            return uiInterface.ThreadSafeQuestion(Untranslated("Original question blocking Core"), "",
-                                                   CClientUIInterface::MSG_ERROR | CClientUIInterface::BTN_ABORT);
-        }, [answer](bool accepted) { answer->store(accepted ? 1 : 0); }, {})));
+        QVERIFY(post([answer] {
+            const bool accepted = uiInterface.ThreadSafeQuestion(Untranslated("Original question blocking Core"), "",
+                                                                 CClientUIInterface::MSG_ERROR | CClientUIInterface::BTN_ABORT);
+            answer->store(accepted ? 1 : 0);
+        }));
         const auto close_prompt = qScopeGuard([&] {
             if (node_model.runtimeDialogVisible()) node_model.answerRuntimeDialog(CClientUIInterface::BTN_ABORT);
         });

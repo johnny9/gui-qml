@@ -406,25 +406,27 @@ interfaces::Wallet& Session::nativeWallet() const
     return *wallet;
 }
 
-execution::SubmitResult Session::postCore(std::shared_ptr<execution::Task> packet)
+execution::SubmitResult Session::postCoreWork(std::function<void()> run_on_core, std::function<void()> deliver_on_outcomes)
 {
-    if (!packet) return {execution::Rejection::Invalid};
+    if (!run_on_core) return {execution::Rejection::Invalid};
     if (m_outcomes->closed()) return {execution::Rejection::Closed};
     const auto self = shared_from_this();
-    const bool accepted = m_core_queue->post([self, packet = std::move(packet)]() mutable {
+    const bool accepted = m_core_queue->post([self, run = std::move(run_on_core), deliver = std::move(deliver_on_outcomes)]() mutable {
         {
             ActiveStrandScope active{self.get()};
-            try { packet->execute(); } catch (...) {}
+            try { run(); } catch (...) {}
+            run = {};
         }
-        auto slot = std::make_shared<std::shared_ptr<execution::Task>>(std::move(packet));
+        if (!deliver) return;
+        auto slot = std::make_shared<std::function<void()>>(std::move(deliver));
         const bool delivered = self->m_outcomes->post([slot]() mutable {
-            auto task = std::exchange(*slot, {});
-            if (task) try { task->deliver(); } catch (...) {}
+            auto callback = std::exchange(*slot, {});
+            if (callback) try { callback(); } catch (...) {}
         });
         if (!delivered) {
             self->m_outcomes->whenDrained([slot = std::move(slot)]() mutable {
-                auto task = std::exchange(*slot, {});
-                if (task) try { task->deliver(); } catch (...) {}
+                auto callback = std::exchange(*slot, {});
+                if (callback) try { callback(); } catch (...) {}
             });
         }
     });

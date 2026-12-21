@@ -181,11 +181,6 @@ bool WalletSendOperation::start(std::optional<QString> passphrase)
         fail(State::Failed, WalletModel::tr("The transaction could not be sent. Try again."));
         return true;
     }
-    auto notes = action_kind == walletsend::Action::Submit ? wallet->captureSentRecipientLabels(action) : WalletModel::SentLabelCapture{};
-    if (notes.token && !notes.valid) {
-        fail(State::Failed, WalletModel::tr("Outgoing notes could not be saved. Try again."));
-        return true;
-    }
     if (wallet->m_current_review_identity == std::numeric_limits<quint64>::max()) {
         fail(State::Failed, WalletModel::tr("This review can no longer be used. Prepare the transaction again before sending."));
         return true;
@@ -214,7 +209,9 @@ bool WalletSendOperation::start(std::optional<QString> passphrase)
     } else {
         wallet->m_send_consent.reset();
     }
-    if (notes.labels) request.notes = *notes.labels;
+    if (action_kind == walletsend::Action::Submit && review->source() == WalletModel::CurrentTransactionSource::SendDraft) {
+        request.notes = review->recipientLabels();
+    }
     // The work reports back to the wallet, which applies its effects, and to
     // this operation while it exists.
     const QPointer<WalletSendOperation> operation{this};

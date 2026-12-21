@@ -7,16 +7,16 @@
 #include <QPointer>
 
 void ReceiveRequestOperation::start(const std::shared_ptr<walletrequests::Store>& store,
-                                   walletrequests::Command command, const std::shared_ptr<QObject>& bridge)
+                                   walletrequests::Command command, guithread::Post post)
 {
     if (m_started) return;
     m_started = true;
     const QPointer<ReceiveRequestOperation> observer{this};
-    auto notify = [observer, bridge] {
-        QMetaObject::invokeMethod(bridge.get(), [observer] { if (observer) observer->consume(); }, Qt::QueuedConnection);
+    auto notify = [observer, post] {
+        if (post) post([observer] { if (observer) observer->consume(); });
     };
     walletrequests::StartCheck submitted;
-    if (store && bridge) submitted = store->submit(std::move(command), notify);
+    if (store && post) submitted = store->submit(std::move(command), notify);
     else submitted.rejection = execution::Rejection::Closed;
     m_operation = std::move(submitted.operation);
     if (!m_operation) {
@@ -25,7 +25,7 @@ void ReceiveRequestOperation::start(const std::shared_ptr<walletrequests::Store>
             ? walletrequests::Error::Closed : walletrequests::Error::Rejected;
         // Even an immediate rejection is delivered after the caller has bound
         // its view to this particular operation.
-        if (bridge) notify();
+        if (post) notify();
     }
 }
 

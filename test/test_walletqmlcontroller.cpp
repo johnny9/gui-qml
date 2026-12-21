@@ -3207,7 +3207,7 @@ void WalletQmlControllerTests::standaloneControllerSharesCoreAndJoinsAfterWallet
 
         QVERIFY(first->opening()->utilityQueue());
         QVERIFY(second->opening()->utilityQueue());
-        QVERIFY(controller.postNative(execution::MakeTask([trace] { trace->wallet_list = QThread::currentThread(); }, [] {}, {})));
+        QVERIFY(controller.postCore([trace] { trace->wallet_list = QThread::currentThread(); }));
         QVERIFY(first_queue->post([trace] { trace->first = QThread::currentThread(); }));
         QVERIFY(second_queue->post([trace] {
             thread_local ThreadCleanup cleanup; // NOLINT(bitcoin-nontrivial-threadlocal): Tests thread exit.
@@ -3520,16 +3520,16 @@ void WalletQmlControllerTests::closingCatalogQueuePreservesAcceptedCoreOutcome()
     services.core = std::make_shared<execution::WorkerQueue>(workers.executor().makeQueue(execution::WorkerKind::Pool));
     services.outcomes = std::make_shared<execution::WorkerQueue>(workers.executor().makeQueue(execution::WorkerKind::Pool));
     int reads{0}, deliveries{0};
-    QVERIFY(services.postCore(execution::MakeTask([&] { return ++reads; },
-        [&](int result) { deliveries += result; }, {})));
+    QVERIFY(services.run([&] { return ++reads; },
+        [&](int result) { deliveries += result; }, std::function<void(std::exception_ptr)>{}));
     services.core->close();
     workers.drain();
     QCOMPARE(reads, 1);
     QCOMPARE(deliveries, 1);
     // Once outcomes is closed, new work is rejected without executing.
     services.outcomes->close();
-    QVERIFY(!services.postCore(execution::MakeTask([&] { return ++reads; },
-        [&](int result) { deliveries += result; }, {})));
+    QVERIFY(!services.run([&] { return ++reads; },
+        [&](int result) { deliveries += result; }, std::function<void(std::exception_ptr)>{}));
     QCOMPARE(reads, 1);
     QCOMPARE(deliveries, 1);
     QVERIFY(workers.quiescent());
@@ -7486,7 +7486,7 @@ void WalletQmlControllerTests::walletDisplayNameWriteDoesNotWaitForCore()
     QVERIFY(utility_entered.tryAcquire(1, 5000));
     QVERIFY(controller.names()->setDisplayName(name, QStringLiteral("Reserve")));
     controller.beginShutdown();
-    const auto late = controller.postNative(execution::MakeTask([] {}, [] {}, {}));
+    const auto late = controller.postCore([] {});
     QCOMPARE(late.rejection, execution::Rejection::Closed);
     QCOMPARE(drained.size(), 0);
     utility_release.release();

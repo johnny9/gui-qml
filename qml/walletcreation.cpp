@@ -49,21 +49,23 @@ WalletLifecycleOperationError Error(const char* code, QString message, const cha
 { return {QString::fromLatin1(code), std::move(message), QString::fromLatin1(field), std::move(recovery)}; }
 }
 
-execution::SubmitResult Services::postCore(std::shared_ptr<execution::Task> task) const
+execution::SubmitResult Services::postCoreWork(std::function<void()> run_on_core, std::function<void()> deliver_on_outcomes) const
 {
-    if (!task) return {execution::Rejection::Invalid};
+    if (!run_on_core) return {execution::Rejection::Invalid};
     if (!core || !outcomes || outcomes->closed()) return {execution::Rejection::Closed};
-    const bool accepted = core->post([task = std::move(task), out = outcomes]() mutable {
-        try { task->execute(); } catch (...) {}
-        auto slot = std::make_shared<std::shared_ptr<execution::Task>>(std::move(task));
+    const bool accepted = core->post([run = std::move(run_on_core), deliver = std::move(deliver_on_outcomes), out = outcomes]() mutable {
+        try { run(); } catch (...) {}
+        run = {};
+        if (!deliver) return;
+        auto slot = std::make_shared<std::function<void()>>(std::move(deliver));
         const bool delivered = out->post([slot]() mutable {
-            auto pending = std::exchange(*slot, {});
-            if (pending) try { pending->deliver(); } catch (...) {}
+            auto callback = std::exchange(*slot, {});
+            if (callback) try { callback(); } catch (...) {}
         });
         if (!delivered) {
             out->whenDrained([slot = std::move(slot)]() mutable {
-                auto pending = std::exchange(*slot, {});
-                if (pending) try { pending->deliver(); } catch (...) {}
+                auto callback = std::exchange(*slot, {});
+                if (callback) try { callback(); } catch (...) {}
             });
         }
     });

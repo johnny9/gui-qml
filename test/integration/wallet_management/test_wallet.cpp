@@ -357,7 +357,7 @@ private Q_SLOTS:
         QVERIFY(node);
         QVERIFY(wallet);
 
-        const auto post_node = node->postNative(execution::WorkerKind::Node);
+        const auto post_node = node->postWork(execution::WorkerKind::Node);
         QVERIFY(post_node);
 
         // The tasks own their state: a failed wait returns while they still run.
@@ -372,10 +372,11 @@ private Q_SLOTS:
             try { state->release_wallet.set_value(); } catch (...) {}
         });
 
-        QVERIFY(wallet->postNative(execution::MakeTask([state, release = state->release_wallet.get_future()] {
+        auto release = std::make_shared<std::future<void>>(state->release_wallet.get_future());
+        QVERIFY(wallet->postCore([state, release] {
             state->wallet_started.set_value(std::this_thread::get_id());
-            release.wait();
-        }, [] {}, {})));
+            release->wait();
+        }));
 
         // Keep the GUI event loop running while waiting.
         using namespace std::chrono_literals;
@@ -385,9 +386,9 @@ private Q_SLOTS:
 
         // While the wallet catalog strand is held, node queries still run on
         // the dedicated node worker thread.
-        QVERIFY(post_node(execution::MakeTask(
-            [] { return std::this_thread::get_id(); },
-            [state](std::thread::id id) { state->node_done.set_value(id); }, {})));
+        QVERIFY(post_node([state] {
+            state->node_done.set_value(std::this_thread::get_id());
+        }));
         QVERIFY(QTest::qWaitFor([&] { return ready(node_wait); }, 30'000));
         const auto node_thread = node_wait.get();
 

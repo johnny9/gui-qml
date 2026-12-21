@@ -106,7 +106,7 @@ public:
     Q_INVOKABLE void requestClosePaymentRequestDetail(WalletModel* wallet);
 
     // C++ wallet list work uses the Core queue and delivers its outcome on Utility.
-    execution::SubmitResult postNative(std::shared_ptr<execution::Task> task) const;
+    execution::SubmitResult postCore(std::function<void()> work, std::function<void()> done = {}) const;
     WalletModel* selectedWallet() const;
     QAbstractItemModel* openWalletModel() const { return m_shutting_down ? nullptr : m_manager->openWalletModel(); }
     Q_INVOKABLE int rowForWallet(WalletModel* wallet) const {
@@ -318,7 +318,6 @@ private:
     void setWalletListError(const QString& error);
     //! The open of \p target failed with \p description; QML shows it.
     void reportLoadFailure(const QString& target, quint64 operation, const QString& description);
-    std::shared_ptr<QObject> m_notification_bridge;
     bool m_is_wallet_loaded{false};
     bool m_no_wallets_found{false};
     bool m_wallet_load_in_progress{false};

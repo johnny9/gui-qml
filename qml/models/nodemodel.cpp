@@ -365,16 +365,12 @@ void NodeModel::finishDrain()
     Q_EMIT workDrained();
 }
 
-std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> NodeModel::postNative(execution::WorkerKind queue_kind) const
+std::function<bool(std::function<void()>)> NodeModel::postWork(execution::WorkerKind queue_kind) const
 {
     if (queue_kind != execution::WorkerKind::Node && queue_kind != execution::WorkerKind::Priority) return {};
     auto worker = queue_kind == execution::WorkerKind::Priority ? m_watchers->priority : m_watchers->core;
-    return [worker = std::move(worker)](std::shared_ptr<execution::Task> packet) {
-        const bool accepted = worker->post([packet = std::move(packet)] {
-            packet->execute();
-            packet->deliver();
-        });
-        return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
+    return [worker = std::move(worker)](std::function<void()> work) {
+        return work && worker && worker->post(std::move(work));
     };
 }
 

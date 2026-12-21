@@ -341,7 +341,7 @@ public:
     Q_INVOKABLE void discardCurrentTransaction();
     interfaces::Node* node() const { return m_node; }
     std::shared_ptr<execution::WorkerQueue> coreQueue() const { return m_services.core; }
-    void whenNativeDrained(QObject& receiver, std::function<void()> done);
+    void whenNativeDrained(std::function<void()> done);
     // False once the wallet is unloading or closing. Set from the unload
     // notification's own thread, before the GUI hears about it.
     bool shutdownComplete() const { return m_shutdown_finished; }
@@ -501,17 +501,6 @@ private:
     std::shared_ptr<walletsend::CommitConsent> m_send_consent;
     QPointer<TransactionReviewModel> m_send_review;
     bool m_send_sign_only{false};
-    struct SentLabelCapture {
-        std::shared_ptr<walletrequests::Store> store;
-        std::shared_ptr<const walletopening::Session::Action> action;
-        std::shared_ptr<QMap<QString, QString>> labels;
-        std::shared_ptr<void> label_lifetime;
-        bool valid{false};
-        std::shared_ptr<QObject> bridge;
-        QPointer<WalletModel> observer;
-        std::shared_ptr<const int> token;
-    };
-    SentLabelCapture captureSentRecipientLabels(const std::shared_ptr<const walletopening::Session::Action>& action);
     void publishSentRecipientLabels();
     std::shared_ptr<walletrequests::Operation> m_sent_labels_operation;
     std::weak_ptr<walletsend::SendTask> m_sent_labels_work;
@@ -595,7 +584,7 @@ private:
     Services m_services;
     struct NativeDrain;
     std::shared_ptr<NativeDrain> m_native_drain;
-    std::shared_ptr<QObject> m_notification_bridge;
+    guithread::Post m_gui_post;
     std::unique_ptr<execution::AsyncTask> m_balance_task;
     QTimer m_balance_timer;
     qint64 m_balance{0};

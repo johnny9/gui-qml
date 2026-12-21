@@ -251,13 +251,13 @@ public:
                                  std::function<void(std::exception_ptr)> failed = {})
     {
         if (!action || action->m_identity != m_identity) return {execution::Rejection::Invalid};
-        auto packet = execution::MakeTask([self = shared_from_this(), action, work = std::move(work)]() mutable {
-            return work(self->nativeWallet());
-        }, [action, done = std::move(done)](auto result) mutable { done(std::move(result)); },
-        [action, failed = std::move(failed)](std::exception_ptr error) { if (failed) failed(error); });
-        return postCore(std::move(packet));
+        return submitCore(
+            [self = shared_from_this(), action, work = std::move(work)]() mutable {
+                return work(self->nativeWallet());
+            },
+            [action, done = std::move(done)](auto result) mutable { done(std::move(result)); },
+            [action, failed = std::move(failed)](std::exception_ptr error) { if (failed) failed(error); });
     }
-
 
     template <typename Work, typename Done>
     execution::SubmitResult read(Work work, Done done, std::function<void(std::exception_ptr)> failed = {}, execution::WorkClass kind = execution::WorkClass::Read)
@@ -268,12 +268,14 @@ public:
             return perform(action, std::move(work), std::move(done), std::move(failed));
         }
         if (!hasNativeWallet()) return {execution::Rejection::Closed};
-        return postCore(execution::MakeTask([self = shared_from_this(), work = std::move(work)]() mutable {
-            if (self->m_closed->load() || (self->m_shutdown_gate && self->m_shutdown_gate->load())) {
-                throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-            }
-            return work(self->nativeWallet());
-        }, std::move(done), std::move(failed)));
+        return submitCore(
+            [self = shared_from_this(), work = std::move(work)]() mutable {
+                if (self->m_closed->load() || (self->m_shutdown_gate && self->m_shutdown_gate->load())) {
+                    throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
+                }
+                return work(self->nativeWallet());
+            },
+            std::move(done), std::move(failed));
     }
 private:
     struct Resources;
@@ -289,7 +291,43 @@ private:
     std::shared_ptr<interfaces::Wallet> strandWallet() const;
     interfaces::Wallet& nativeWallet() const;
     Metadata readMetadata(interfaces::Wallet& wallet, bool refresh_descriptors);
-    execution::SubmitResult postCore(std::shared_ptr<execution::Task> packet);
+    execution::SubmitResult postCoreWork(std::function<void()> run_on_core, std::function<void()> deliver_on_outcomes);
+    template <typename Work, typename Done>
+    execution::SubmitResult submitCore(Work work, Done done, std::function<void(std::exception_ptr)> failed)
+    {
+        using Result = std::invoke_result_t<Work&>;
+        using Stored = std::conditional_t<std::is_void_v<Result>, std::monostate, Result>;
+        struct State {
+            std::optional<Work> work;
+            Done done;
+            std::function<void(std::exception_ptr)> failed;
+            std::optional<Stored> value;
+            std::exception_ptr error;
+        };
+        auto state = std::make_shared<State>(State{std::move(work), std::move(done), std::move(failed), {}, {}});
+        return postCoreWork(
+            [state] {
+                try {
+                    if constexpr (std::is_void_v<Result>) {
+                        (*state->work)();
+                        state->value.emplace();
+                    } else {
+                        state->value.emplace((*state->work)());
+                    }
+                } catch (...) {
+                    state->error = std::current_exception();
+                }
+                state->work.reset();
+            },
+            [state] {
+                if (state->error) {
+                    if (state->failed) state->failed(state->error);
+                } else if (state->value) {
+                    if constexpr (std::is_void_v<Result>) state->done();
+                    else state->done(std::move(*state->value));
+                }
+            });
+    }
     Start startWith(const std::function<void(Resources&)>& acquire);
     void enqueueEvent(int kind, const Txid& txid = {}, ChangeType change = CT_UPDATED);
     void scheduleRefresh();
