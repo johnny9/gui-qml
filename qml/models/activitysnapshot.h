@@ -8,7 +8,6 @@
 #include <qml/execution.h>
 #include <qml/models/activitymap.h>
 #include <qml/models/activityexportdata.h>
-#include <qml/snapshotquery.h>
 #include <QObject>
 
 #include <QMap>

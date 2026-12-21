@@ -499,11 +499,7 @@ void AddressListModelTests::manualProjectionBudgetsAndPersistentIdentity()
     QCOMPARE(wallet->reads.load(), 0); QCOMPARE(model.count(), 0);
     QVERIFY(worker.step(execution::Queue::Core)); // Public wallet reads and formatting.
     QCOMPARE(wallet->reads.load(), 1); QCOMPARE(model.count(), 0);
-    QVERIFY(worker.step(execution::Queue::Utility)); // Utility owns the immutable delta plan.
-    QCOMPARE(model.count(), 0);
-    QVERIFY(gui.step(execution::Queue::Utility)); QCOMPARE(model.count(), 32); QCOMPARE(inserted.size(), 32);
-    QVERIFY(gui.step(execution::Queue::Utility)); QCOMPARE(model.count(), 64); QCOMPARE(inserted.size(), 64);
-    QVERIFY(gui.step(execution::Queue::Utility)); QCOMPARE(model.count(), 96); QCOMPARE(inserted.size(), 96);
+    QVERIFY(gui.step(execution::Queue::Utility)); QCOMPARE(model.count(), 96); QCOMPARE(inserted.size(), 1);
     const auto reads = wallet->reads.load();
     const QPersistentModelIndex stable{model.index(60)};
     const auto address = stable.data(AddressListModel::AddressRole).toString();
@@ -567,15 +563,15 @@ void AddressListModelTests::manualStaleFailureAndQuietClose()
     worker.drain();
     if (scenario == 0) {
         model.setCategory(AddressListModel::Change);
-        worker.drain(); gui.drain();
+        gui.drain(); worker.drain(); gui.drain();
         QCOMPARE(wallet->reads.load(), 2); QCOMPARE(model.count(), 0); QCOMPARE(inserted.size(), 0);
     } else if (scenario == 3) {
-        QVERIFY(gui.step(execution::Queue::Utility)); QCOMPARE(model.count(), 32);
         const auto notices = inserted.size(); const auto counts = count_changed.size(); const auto failures = errors.size();
         model.close();
         QCOMPARE(inserted.size(), notices); QCOMPARE(count_changed.size(), counts); QCOMPARE(errors.size(), failures);
         worker.drain(); gui.drain();
         QCOMPARE(inserted.size(), notices); QCOMPARE(count_changed.size(), counts); QCOMPARE(errors.size(), failures);
+        QCOMPARE(model.count(), 0);
     } else {
         gui.drain(); QCOMPARE(model.count(), 96);
         const auto reads = wallet->reads.load();
@@ -673,18 +669,13 @@ void AddressListModelTests::labelRefreshPreservesInventoryAndOriginalInterest()
     if (boundary == 7) {
         f.model->refreshLabels();
         const auto reads = f.wallet->reads.load();
-        QVERIFY(f.publishNext()); // Superseded original receipt only.
+        QVERIFY(f.publishNext()); // Superseded original receipt launches successor onto Core.
         QCOMPARE(changes.size(), 0);
         QVERIFY(f.model->readError().isEmpty());
         QVERIFY(f.model->refreshPending());
-        QCOMPARE(f.wallet->reads.load(), reads);
+        QCOMPARE(f.wallet->reads.load(), reads); // Admission alone cannot perform Native reads.
         QCOMPARE(f.wallet->history_reads->load(), history_before);
         QCOMPARE(f.wallet->coin_reads.load(), coins_before);
-        QCOMPARE(f.publications.size(), size_t{1}); // Successor is a separate GUI turn.
-        QVERIFY(f.publishNext());
-        QCOMPARE(changes.size(), 0);
-        QVERIFY(f.model->refreshPending());
-        QCOMPARE(f.wallet->reads.load(), reads); // Admission alone cannot perform Native reads.
         f.worker.drain();
     }
     if (boundary == 3 || boundary == 6) {
@@ -698,16 +689,20 @@ void AddressListModelTests::labelRefreshPreservesInventoryAndOriginalInterest()
         f.worker.drain();
     }
     if (boundary == 5) {
+        int notices_after_close{0};
+        const auto close_on_first = connect(f.model.get(), &QAbstractItemModel::dataChanged, this, [&] {
+            if (changes.size() == 1) {
+                f.model->close();
+                notices_after_close = pending.size();
+            }
+        });
+        const auto detach = qScopeGuard([&] { disconnect(close_on_first); });
         QVERIFY(f.publishNext());
-        QCOMPARE(changes.size(), 32);
-        QVERIFY(f.model->refreshPending());
-        const auto notices = pending.size();
-        f.model->close();
+        QCOMPARE(changes.size(), 1);
         QVERIFY(!f.model->refreshPending());
-        QCOMPARE(pending.size(), notices + 1);
         f.settle();
-        QCOMPARE(changes.size(), 32);
-        QCOMPARE(pending.size(), notices + 1);
+        QCOMPARE(changes.size(), 1);
+        QCOMPARE(pending.size(), notices_after_close);
         QCOMPARE(f.wallet->history_reads->load(), history_before);
         QCOMPARE(f.wallet->coin_reads.load(), coins_before);
         QVERIFY(f.finish());
@@ -715,11 +710,8 @@ void AddressListModelTests::labelRefreshPreservesInventoryAndOriginalInterest()
     }
     if (boundary == 0) {
         QVERIFY(f.publishNext());
-        QCOMPARE(changes.size(), 32);
-        QVERIFY(f.model->refreshPending());
-        QVERIFY(f.publishNext());
-        QCOMPARE(changes.size(), 64);
-        QVERIFY(f.model->refreshPending());
+        QCOMPARE(changes.size(), 96);
+        QVERIFY(!f.model->refreshPending());
     }
     f.settle();
     QVERIFY(!f.model->refreshPending());
@@ -754,7 +746,6 @@ void AddressListModelTests::labelRefreshFailureKeepsOriginalRowsAndRetry_data()
     QTest::addColumn<int>("failure");
     QTest::newRow("authoritative-address-read-throws") << 0;
     QTest::newRow("native-submitted-rejected") << 1;
-    QTest::newRow("domain-planning-submitted-rejected") << 2;
 }
 
 void AddressListModelTests::labelRefreshFailureKeepsOriginalRowsAndRetry()
@@ -780,19 +771,18 @@ void AddressListModelTests::labelRefreshFailureKeepsOriginalRowsAndRetry()
     QSignalSpy resets{f.model.get(), &QAbstractItemModel::modelReset};
     if (failure == 1) f.worker.reject_core = true;
     f.model->refreshLabels();
-    QVERIFY(f.model->refreshPending());
-    if (failure == 2) {
-        QVERIFY(f.worker.step(execution::Queue::Core)); // Actual public getAddresses completes.
-        QCOMPARE(f.wallet->reads.load(), addresses_before + 1);
+    if (failure == 0) {
+        QVERIFY(f.model->refreshPending());
+        f.worker.drain();
+        QVERIFY(f.model->refreshPending());
         QCOMPARE(changes.size(), 0);
-        f.shutdown_gate->store(true); // Refuse the subsequent Domain planning admission.
+        QVERIFY(f.model->readError().isEmpty()); // Failure receipt is still held.
+        f.publishAll();
+    } else {
+        f.worker.reject_core = false;
+        f.worker.drain();
+        f.publishAll();
     }
-    f.worker.drain();
-    f.shutdown_gate->store(false);
-    QVERIFY(f.model->refreshPending());
-    QCOMPARE(changes.size(), 0);
-    QVERIFY(f.model->readError().isEmpty()); // Failure receipt is still held.
-    f.publishAll();
     QVERIFY(!f.model->refreshPending());
     QVERIFY(!f.model->readError().isEmpty());
     QCOMPARE(errors.size(), 1);

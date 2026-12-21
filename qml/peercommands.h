@@ -4,9 +4,11 @@
 #ifndef BITCOIN_QML_PEERCOMMANDS_H
 #define BITCOIN_QML_PEERCOMMANDS_H
 
+#include <qml/execution.h>
 #include <qml/models/peerrecord.h>
-#include <qml/snapshotquery.h>
 #include <atomic>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 
@@ -45,7 +47,6 @@ private:
     bool started{false}, query_pending{false};
     std::optional<Result> actual;
     const std::function<void()> notify;
-    std::shared_ptr<execution::AsyncCommand<Result>> command;
 };
 class Store : public std::enable_shared_from_this<Store> {
 public:
@@ -54,7 +55,7 @@ public:
         quint64 revision{0}, mutation_revision{0};
         std::optional<Result> latest, mutation;
     };
-    using Post = execution::SnapshotQuery<Result>::Post;
+    using Post = std::function<execution::SubmitResult(std::function<void()>)>;
     Store(interfaces::Node& node, std::function<void()> notify, Post post_native);
     execution::SubmitResult submit(const std::shared_ptr<Operation>& operation);
     execution::SubmitResult recheck(const std::shared_ptr<Operation>& operation);
@@ -65,7 +66,7 @@ public:
     void close() { m_closed = true; }
 private:
     execution::SubmitResult acceptWork(const std::shared_ptr<Operation>& operation, bool query);
-    void complete(const std::shared_ptr<Operation>& operation, bool query);
+    void complete(const std::shared_ptr<Operation>& operation, bool query, std::optional<Result> completed);
     interfaces::Node& m_node;
     const Post m_post_native;
     const std::function<void()> m_notify;

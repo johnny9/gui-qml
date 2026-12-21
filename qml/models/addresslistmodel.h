@@ -6,19 +6,21 @@
 #define BITCOIN_QML_MODELS_ADDRESSLISTMODEL_H
 
 #include <consensus/amount.h>
+#include <qml/asynctask.h>
+#include <qml/guithread.h>
 #include <qml/models/receiverequestoperation.h>
 #include <qml/models/texteditormodel.h>
-#include <qml/guithread.h>
-#include <qml/snapshotquery.h>
 #include <qml/walletopening.h>
 
 #include <QAbstractListModel>
+#include <QHash>
+#include <QPointer>
 #include <QString>
 #include <QVariantList>
 #include <QVariantMap>
-#include <QPointer>
 
-#include <exception>
+#include <map>
+#include <memory>
 #include <vector>
 
 class WalletModel;
@@ -93,8 +95,6 @@ Q_SIGNALS:
     void refreshStateChanged();
 
 private:
-    void closeImpl(bool notify);
-    void attachSession(std::shared_ptr<walletopening::Session> opening, guithread::Post post);
     struct AddressEntry {
         QString address;
         QString label;
@@ -107,32 +107,37 @@ private:
         QString formatted_address, ellipses_address, category_text, balance_text, display_amount;
         bool operator==(const AddressEntry&) const = default;
     };
+    struct FullReadResult {
+        std::vector<AddressEntry> entries;
+        std::vector<AddressEntry> hidden;
+    };
 
-    struct RowSlot;
-    struct Node;
-    struct Snapshot;
-    struct LabelJob;
-    void rebuild();
-    void rebuildLabels();
-    void cancelLabelJob();
+    void closeImpl(bool notify);
+    void attachSession(std::shared_ptr<walletopening::Session> opening, guithread::Post post);
+    void rebuild(bool replace_active = false);
+    void launchFull(bool replace_active);
+    void launchLabels(bool replace_active);
+    void publishFull(quint64 generation, FullReadResult result);
+    void publishFullFailed(quint64 generation);
+    void publishLabels(quint64 generation, std::map<QString, QString> labels);
+    void publishLabelsFailed(quint64 generation);
+    void applyEntries(quint64 generation, std::vector<AddressEntry> next_entries);
     void notifyRefreshState();
-    bool prepareLabelUpdate(quint64 generation, bool failed);
-    void publishLabels(std::shared_ptr<const Snapshot> snapshot, std::exception_ptr error, quint64 generation);
-    void publishSnapshot();
-    void applyTurn(quint64 generation);
+    static QList<int> changedRoles(const AddressEntry& before, const AddressEntry& after);
     static std::vector<AddressEntry> collectEntries(interfaces::Wallet& wallet, Category category, bool show_used, int unit,
                                                     std::vector<AddressEntry>* hidden = nullptr);
-    std::shared_ptr<execution::SnapshotQuery<std::shared_ptr<const Snapshot>>> m_query;
-    std::shared_ptr<LabelJob> m_label_job;
+
     std::shared_ptr<walletopening::Session> m_opening;
     guithread::Post m_post;
     std::shared_ptr<QObject> m_bridge;
-    std::shared_ptr<const Snapshot> m_visible, m_pending;
-    const Node* m_root{nullptr};
-    size_t m_pending_step{0};
-    quint64 m_query_generation{0};
+    std::unique_ptr<execution::AsyncTask> m_read_task;
+    std::vector<AddressEntry> m_entries;
+    std::vector<AddressEntry> m_hidden;
+    quint64 m_generation{0};
     QString m_read_error;
-    bool m_stopping{false}, m_dirty{true}, m_labels_dirty{false}, m_pending_labels{false}, m_refresh_pending{false}, m_inventory_failed{false}, m_notifying{false};
+    bool m_has_inventory{false};
+    bool m_active_is_full{false};
+    bool m_stopping{false}, m_dirty{true}, m_labels_dirty{false}, m_refresh_pending{false}, m_inventory_failed{false}, m_notifying{false};
     WalletModel* m_wallet_model{nullptr};
     QHash<QString, QPointer<TextEditorModel>> m_label_editors;
     Category m_category{SingleUse};

@@ -128,9 +128,8 @@ ActivityFilterProxyModel::ActivityFilterProxyModel(Services services, QObject* p
     if (auto* app = QCoreApplication::instance()) app->installEventFilter(this);
     const QPointer<ActivityFilterProxyModel> observer{this};
     m_shared->notify = [post = m_services.post, observer] { post([observer] { if (observer) observer->receive(); }); };
-    m_start_timer.setSingleShot(true); m_apply_timer.setSingleShot(true);
+    m_start_timer.setSingleShot(true);
     connect(&m_start_timer, &QTimer::timeout, this, &ActivityFilterProxyModel::start);
-    connect(&m_apply_timer, &QTimer::timeout, this, &ActivityFilterProxyModel::apply);
     connect(&m_date_timer, &QTimer::timeout, this, &ActivityFilterProxyModel::refreshDate);
     // A clock wakeup only compares bounded dates and requests Domain work.
     // No history scan, transformation, or blocking native call occurs here.
@@ -141,7 +140,7 @@ void ActivityFilterProxyModel::close()
 {
     if (std::exchange(m_closed, true)) return;
     if (auto* app = QCoreApplication::instance()) app->removeEventFilter(this);
-    m_start_timer.stop(); m_apply_timer.stop(); m_date_timer.stop(); m_scheduled = false;
+    m_start_timer.stop(); m_date_timer.stop(); m_scheduled = false;
     for (const auto& connection : m_source_connections) disconnect(connection);
     m_source_connections.clear();
     if (m_job) m_job->cancelled->store(true);
@@ -151,7 +150,7 @@ void ActivityFilterProxyModel::close()
 void ActivityFilterProxyModel::finishClose()
 {
     m_root.reset(); m_current.reset(); m_input.reset(); m_applied_input.reset(); m_context.reset(); m_context_txid.clear(); m_job.reset();
-    // AsyncCommand retains accepted file effects and their actual outcomes.
+    // Accepted file export operations retain their own actual outcomes.
     m_chooser_snapshot.reset(); m_chooser_source.clear(); m_chooser_id.clear();
     if (m_export_operation) m_export_operation->dispose();
 }
@@ -210,7 +209,7 @@ void ActivityFilterProxyModel::setSourceModel(QAbstractItemModel* model)
     for (const auto& connection : m_source_connections) disconnect(connection);
     m_source_connections.clear();
     ++m_generation; if (m_job) m_job->cancelled->store(true);
-    m_apply_timer.stop(); m_job.reset();
+    m_job.reset();
     const QPointer<ActivityFilterProxyModel> observer{this};
     m_in_update = true; beginResetModel(); if (!observer) return;
     m_root.reset(); m_current.reset(); m_input.reset(); m_applied_input.reset(); m_context.reset(); m_context_txid.clear();
@@ -241,7 +240,7 @@ void ActivityFilterProxyModel::sourceChanged()
             const QPointer<ActivityFilterProxyModel> observer{this}; QTimer::singleShot(0, this, [observer] { if (observer) observer->sourceChanged(); }); return;
         }
         if (m_job) m_job->cancelled->store(true);
-        m_apply_timer.stop(); m_start_timer.stop(); m_scheduled = false;
+        m_start_timer.stop(); m_scheduled = false;
         const QPointer<ActivityFilterProxyModel> observer{this};
         m_in_update = true; beginResetModel(); if (!observer) return;
         m_root.reset(); m_current.reset(); m_input.reset(); m_applied_input.reset(); m_context.reset(); m_context_txid.clear(); m_job.reset();
@@ -368,9 +367,9 @@ void ActivityFilterProxyModel::step(const std::shared_ptr<Job>& job)
         }
         owner.next = owner.input->snapshot->rows.begin();
     }
-    constexpr size_t TURN_LIMIT{128};
     size_t used{0}; ++owner.work.turns;
-    while (used < TURN_LIMIT) {
+    while (owner.step != Step::Complete) {
+        if (job->cancelled->load()) return;
         if (owner.step == Step::PrepareRows) {
             if (owner.work.delta) {
                 if (owner.changed_position == owner.input->snapshot->changed_ids.size()) {
@@ -411,7 +410,7 @@ void ActivityFilterProxyModel::step(const std::shared_ptr<Job>& job)
                 ? owner.previous->snapshot->tree : activityview::Tree{};
             const int prev_size = activityview::Size(prev_tree);
             const activityview::Node* obsolete{nullptr};
-            while (owner.old_rank < prev_size && used < TURN_LIMIT) {
+            while (owner.old_rank < prev_size) {
                 const auto* node = activityview::At(prev_tree, owner.old_rank);
                 const auto id = node->row->value(A::IdRole).toString();
                 if (!owner.target_ids.contains(id)) {
@@ -421,8 +420,7 @@ void ActivityFilterProxyModel::step(const std::shared_ptr<Job>& job)
                 ++owner.old_rank;
                 ++used;
             }
-            if (used >= TURN_LIMIT) break;
-            while (owner.target_it != owner.target_by_key.end() && used < TURN_LIMIT) {
+            while (owner.target_it != owner.target_by_key.end()) {
                 const auto& target_row = owner.target_it->second;
                 const auto id = target_row->value(A::IdRole).toString();
                 const auto existing = owner.result->rows.find(id);
@@ -430,7 +428,6 @@ void ActivityFilterProxyModel::step(const std::shared_ptr<Job>& job)
                 ++owner.target_it;
                 ++used;
             }
-            if (used >= TURN_LIMIT) break;
             const bool has_target = owner.target_it != owner.target_by_key.end();
             if (!obsolete && !has_target) {
                 owner.step = Step::Complete;
@@ -438,8 +435,7 @@ void ActivityFilterProxyModel::step(const std::shared_ptr<Job>& job)
             }
             // Interleave top-of-list target inserts/updates with obsolete
             // removals starting with a target row, so switching between
-            // disjoint filters populates visible rows on the first GUI turn
-            // and never briefly drains rowCount() to zero.
+            // disjoint filters populates visible rows before draining to zero.
             if (has_target && (!obsolete || owner.prefer_insert)) {
                 const auto target_row = owner.target_it->second;
                 const auto id = target_row->value(A::IdRole).toString();
@@ -454,26 +450,22 @@ void ActivityFilterProxyModel::step(const std::shared_ptr<Job>& job)
                 if (has_target) owner.prefer_insert = true;
                 patchRow(owner, id, {});
             }
-        } else {
-            owner.result->tree = owner.tree;
-            const auto total = owner.tree ? owner.tree->total : activityview::Measure{};
-            owner.result->transactions = total.transactions; owner.result->requests = total.requests; owner.pending = total.pending;
-            if (owner.input->snapshot->statistics_valid) owner.available = owner.input->snapshot->tree ? owner.input->snapshot->tree->total.maximum : 0;
-            const auto unit = ExportDisplayUnit(owner.parameters.unit);
-            owner.pending_text = QmlBitcoinUnits::formatForDisplay(unit, owner.pending, true) + QLatin1Char(' ') + QmlBitcoinUnits::label(unit, owner.pending);
-            owner.work.largestTurn = std::max(owner.work.largestTurn, used); owner.work.patches = owner.patches.size();
-            // A committed frame must not retain the preceding frame's cleanup
-            // hold and form an ever-growing history of owners.
-            owner.previous.reset(); owner.previous_input.reset();
-            owner.target_by_key.clear(); owner.target_ids.clear();
-            owner.next = owner.target_it = {};
-            job->shared_state->publish(job); return;
         }
     }
-    owner.work.largestTurn = std::max(owner.work.largestTurn, used);
-    const auto started = job->post([job] { step(job); },
-        [job](std::exception_ptr) { job->owner->error = tr("Activity filtering could not continue."); job->shared_state->publish(job); });
-    if (!started) { owner.error = tr("Activity filtering could not continue."); job->shared_state->publish(job); }
+    if (job->cancelled->load()) return;
+    owner.result->tree = owner.tree;
+    const auto total = owner.tree ? owner.tree->total : activityview::Measure{};
+    owner.result->transactions = total.transactions; owner.result->requests = total.requests; owner.pending = total.pending;
+    if (owner.input->snapshot->statistics_valid) owner.available = owner.input->snapshot->tree ? owner.input->snapshot->tree->total.maximum : 0;
+    const auto unit = ExportDisplayUnit(owner.parameters.unit);
+    owner.pending_text = QmlBitcoinUnits::formatForDisplay(unit, owner.pending, true) + QLatin1Char(' ') + QmlBitcoinUnits::label(unit, owner.pending);
+    owner.work.largestTurn = std::max(owner.work.largestTurn, used); owner.work.patches = owner.patches.size();
+    // A committed frame must not retain the preceding frame's cleanup
+    // hold and form an ever-growing history of owners.
+    owner.previous.reset(); owner.previous_input.reset();
+    owner.target_by_key.clear(); owner.target_ids.clear();
+    owner.next = owner.target_it = {};
+    job->shared_state->publish(job);
 }
 void ActivityFilterProxyModel::receive()
 {
@@ -484,29 +476,45 @@ void ActivityFilterProxyModel::receive()
     if (ready->owner->parameters.date >= Today && ready->owner->parameters.date <= ThisYear && ready->owner->parameters.today != m_services.today()) refreshDate();
     if (ready->generation != m_generation) { m_job.reset(); if (m_scheduled) m_start_timer.start(0); return; }
     if (!ready->owner->error.isEmpty()) { m_error = ready->owner->error; m_job.reset(); Q_EMIT stateChanged(); return; }
-    m_patch_position = 0; apply();
+    apply();
 }
 void ActivityFilterProxyModel::apply()
 {
     if (m_closed || !m_job) return;
     const auto job = m_job; const auto& patches = job->owner->patches;
     const QPointer<ActivityFilterProxyModel> observer{this};
-    int size_limit{16};
-    while (size_limit-- > 0 && m_patch_position < patches.size()) {
-        const auto& patch = patches[m_patch_position++]; m_in_update = true;
-        if (patch.kind == activityview::Patch::Kind::Insert) { beginInsertRows({}, patch.position, patch.position); if (!observer) return; m_root = patch.root; m_transactions += patch.transaction_delta; m_requests += patch.request_delta; endInsertRows(); }
-        else if (patch.kind == activityview::Patch::Kind::Remove) { beginRemoveRows({}, patch.position, patch.position); if (!observer) return; m_root = patch.root; m_transactions += patch.transaction_delta; m_requests += patch.request_delta; endRemoveRows(); }
-        else if (patch.kind == activityview::Patch::Kind::Move) {
-            m_transactions += patch.transaction_delta; m_requests += patch.request_delta;
-            if (patch.position != patch.destination) { beginMoveRows({}, patch.position, patch.position, {}, patch.destination > patch.position ? patch.destination + 1 : patch.destination); if (!observer) return; m_root = patch.root; endMoveRows(); }
-            else m_root = patch.root;
-            Q_EMIT dataChanged(index(patch.destination), index(patch.destination), {});
-        } else { m_root = patch.root; m_transactions += patch.transaction_delta; m_requests += patch.request_delta; Q_EMIT dataChanged(index(patch.position), index(patch.position), patch.roles); }
-        if (!observer) return;
-        m_in_update = false;
-        if (m_closed) { finishClose(); return; }
+    if (!m_root && !patches.empty() && std::all_of(patches.begin(), patches.end(),
+            [](const auto& patch) { return patch.kind == activityview::Patch::Kind::Insert; })) {
+        const auto final_tree = job->owner->result ? job->owner->result->tree : patches.back().root;
+        const int final_size = activityview::Size(final_tree);
+        if (final_size > 0) {
+            m_in_update = true;
+            beginInsertRows({}, 0, final_size - 1);
+            if (!observer) return;
+            m_root = final_tree;
+            m_transactions = job->owner->result ? job->owner->result->transactions : m_transactions;
+            m_requests = job->owner->result ? job->owner->result->requests : m_requests;
+            endInsertRows();
+            if (!observer) return;
+            m_in_update = false;
+            if (m_closed) { finishClose(); return; }
+        }
+    } else {
+        for (const auto& patch : patches) {
+            m_in_update = true;
+            if (patch.kind == activityview::Patch::Kind::Insert) { beginInsertRows({}, patch.position, patch.position); if (!observer) return; m_root = patch.root; m_transactions += patch.transaction_delta; m_requests += patch.request_delta; endInsertRows(); }
+            else if (patch.kind == activityview::Patch::Kind::Remove) { beginRemoveRows({}, patch.position, patch.position); if (!observer) return; m_root = patch.root; m_transactions += patch.transaction_delta; m_requests += patch.request_delta; endRemoveRows(); }
+            else if (patch.kind == activityview::Patch::Kind::Move) {
+                m_transactions += patch.transaction_delta; m_requests += patch.request_delta;
+                if (patch.position != patch.destination) { beginMoveRows({}, patch.position, patch.position, {}, patch.destination > patch.position ? patch.destination + 1 : patch.destination); if (!observer) return; m_root = patch.root; endMoveRows(); }
+                else m_root = patch.root;
+                Q_EMIT dataChanged(index(patch.destination), index(patch.destination), {});
+            } else { m_root = patch.root; m_transactions += patch.transaction_delta; m_requests += patch.request_delta; Q_EMIT dataChanged(index(patch.position), index(patch.position), patch.roles); }
+            if (!observer) return;
+            m_in_update = false;
+            if (m_closed) { finishClose(); return; }
+        }
     }
-    if (m_patch_position < patches.size()) { m_apply_timer.start(0); return; }
     const auto& owner = *job->owner;
     m_applied_input = owner.input; m_last_work = owner.work;
     auto hold = std::make_shared<activityview::Hold>(); hold->snapshot = owner.result; hold->hold_guard = job->hold_guard; m_current = std::move(hold);

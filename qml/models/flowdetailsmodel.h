@@ -3,16 +3,16 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #ifndef BITCOIN_QML_MODELS_FLOWDETAILSMODEL_H
 #define BITCOIN_QML_MODELS_FLOWDETAILSMODEL_H
+#include <qml/asynctask.h>
 #include <qml/guithread.h>
 #include <qml/offguideleter.h>
-#include <qml/snapshotquery.h>
 #include <QAbstractListModel>
 #include <QPointer>
 #include <QVariantMap>
 #include <atomic>
+#include <memory>
 
 struct FlowDetailSnapshot;
-struct FlowDetailResult { quint64 generation{0}; std::shared_ptr<const FlowDetailSnapshot> snapshot; };
 class FlowDetailRowsModel final : public QAbstractListModel
 {
 public:
@@ -47,18 +47,18 @@ class FlowDetailsModel final : public QObject
 public:
     explicit FlowDetailsModel(QObject* parent = nullptr);
     ~FlowDetailsModel() override;
-    void setServices(guithread::Post publish, execution::SnapshotQuery<FlowDetailResult>::Post submit,
+    void setServices(guithread::Post publish, execution::AsyncTask::PostWorker submit,
                      execution::OffGuiDelete hold);
     void publishSource(const QVariantMap& flow, const QVariantList& recipients, QObject* context,
                        quint64 revision, std::shared_ptr<const void> anchor = {}, int display_unit = 0);
     void clearSource();
     void close();
-    void retryUpdates();
+    void retryUpdates() {}
     QObject* context() const { return m_context; }
     quint64 revision() const { return m_revision; }
-    bool pending() const { return !*m_closed && m_pending; }
+    bool pending() const { return !*m_closed && m_snapshot_task && m_snapshot_task->busy(); }
     QString error() const { return m_error; }
-    bool entryDetailsBusy() const { return !*m_closed && m_document_pending; }
+    bool entryDetailsBusy() const { return !*m_closed && m_document_task && m_document_task->busy(); }
     QString entryDetailsError() const { return m_document_error; }
     QAbstractItemModel* inputRows() { return &m_inputs; }
     QAbstractItemModel* outputRows() { return &m_outputs; }
@@ -70,17 +70,14 @@ Q_SIGNALS:
     void snapshotChanged();
     void entryDetailsChanged();
 private:
-    struct State;
-    void publishSnapshot();
-    void publishDocument();
+    void publishSnapshot(quint64 generation, std::shared_ptr<const FlowDetailSnapshot> snapshot);
+    void publishDocument(quint64 generation, quint64 doc_generation, std::shared_ptr<const FlowDetailSnapshot> snapshot);
     void clearRows(bool quiet);
     const std::shared_ptr<std::atomic_bool> m_closed{std::make_shared<std::atomic_bool>(false)};
     guithread::Post m_publish;
-    execution::SnapshotQuery<FlowDetailResult>::Post m_submit;
     execution::OffGuiDelete m_hold;
-    std::shared_ptr<State> m_state;
-    std::shared_ptr<execution::SnapshotQuery<FlowDetailResult>> m_query;
-    std::shared_ptr<execution::AsyncCommand<std::shared_ptr<const FlowDetailSnapshot>>> m_document_command;
+    std::unique_ptr<execution::AsyncTask> m_snapshot_task;
+    std::unique_ptr<execution::AsyncTask> m_document_task;
     std::shared_ptr<const FlowDetailSnapshot> m_snapshot;
     FlowDetailRowsModel m_inputs{FlowDetailRowsModel::Kind::Inputs, m_closed, this};
     FlowDetailRowsModel m_outputs{FlowDetailRowsModel::Kind::Outputs, m_closed, this};
@@ -89,7 +86,6 @@ private:
     QPointer<QObject> m_context;
     QMetaObject::Connection m_context_connection;
     quint64 m_revision{0}, m_generation{0}, m_document_generation{0};
-    bool m_pending{false}, m_document_pending{false};
     QString m_error, m_document_error;
 };
 #endif // BITCOIN_QML_MODELS_FLOWDETAILSMODEL_H

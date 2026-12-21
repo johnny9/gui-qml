@@ -240,8 +240,7 @@ private:
     quint64 m_snapshot_generation{0}, m_work_revision{0};
     std::shared_ptr<const activityview::Hold> m_published;
     activityview::Tree m_root;
-    QTimer m_timer, m_apply_timer;
-    size_t m_patch_position{0};
+    QTimer m_timer;
     int m_transaction_count{0}, m_request_count{0};
     QString m_detail_txid;
     std::shared_ptr<const QVariantMap> m_preview;

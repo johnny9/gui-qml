@@ -230,7 +230,7 @@ private:
     std::shared_ptr<const activityview::Hold> m_current, m_input, m_applied_input;
     activityview::Tree m_root;
     QHash<int, QByteArray> m_roles;
-    QTimer m_start_timer, m_apply_timer, m_date_timer;
+    QTimer m_start_timer, m_date_timer;
     QDate m_date_observed;
     WorkReport m_last_work;
     QPointer<QAbstractItemModel> m_deferred_source;
@@ -238,7 +238,6 @@ private:
     quint64 m_generation{0}, m_settings_generation{0}, m_applied_settings{0}, m_source_intent{0};
     bool m_scheduled{false}, m_closed{false}, m_source_loading{false}, m_in_update{false};
     QString m_error, m_source_error;
-    size_t m_patch_position{0};
     int m_transactions{0}, m_requests{0};
     CAmount m_pending_total{0};
     QString m_pending_text;

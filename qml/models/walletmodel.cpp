@@ -895,9 +895,12 @@ void WalletModel::initializeFeeEstimator()
             post([gate, callback = std::move(callback)] { if (!gate->load()) callback(); });
         };
     }
-    auto submit_flow = m_opening ? m_opening->statusPost(execution::Queue::Utility) : nullptr;
+    execution::AsyncTask::PostWorker submit_flow;
     execution::OffGuiDelete hold_flow;
-    if (submit_flow) {
+    if (m_opening && m_opening->utilityQueue()) {
+        submit_flow = [queue = m_opening->utilityQueue()](std::function<void()> work) {
+            return queue->post(std::move(work));
+        };
         hold_flow = [opening = m_opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
     }
     m_flow_details->setServices(m_fee_read_services.post, std::move(submit_flow), std::move(hold_flow));

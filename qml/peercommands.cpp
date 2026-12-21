@@ -120,35 +120,32 @@ execution::SubmitResult peercommands::Store::acceptWork(const std::shared_ptr<Op
         m_active = operation; m_snapshot.pending = true;
     }
     const std::weak_ptr<Operation> weak{operation};
-    auto command = std::make_shared<execution::AsyncCommand<Result>>([self = shared_from_this(), weak, query] {
-        if (auto op = weak.lock()) self->complete(op, query);
-    });
-    { std::lock_guard lock{operation->mutex}; operation->command = command; operation->query_pending = query; }
+    { std::lock_guard lock{operation->mutex}; operation->query_pending = query; }
     const auto prior = query ? operation->result() : std::optional<Result>{};
     const auto request = operation->request;
-    auto work = [node = &m_node, request, prior, query] { return query ? Observe(*node, *prior) : Execute(*node, request); };
-    const auto submitted = command->startWith([&](auto done, auto failed) {
-        return m_post_native(execution::MakeTask(std::move(work), std::move(done), std::move(failed)));
+    const auto submitted = m_post_native([self = shared_from_this(), weak, node = &m_node, request, prior, query] {
+        std::optional<Result> completed;
+        try {
+            completed = query ? Observe(*node, *prior) : Execute(*node, request);
+        } catch (...) {
+        }
+        if (auto op = weak.lock()) self->complete(op, query, std::move(completed));
     });
     if (!submitted) {
         { std::lock_guard lock{m_mutex}; if (m_active == operation) { m_active.reset(); m_snapshot.pending = false; } }
-        { std::lock_guard lock{operation->mutex}; operation->command.reset(); }
+        { std::lock_guard lock{operation->mutex}; operation->query_pending = false; }
         return refuse(submitted.rejection);
     }
     return submitted;
 }
-void peercommands::Store::complete(const std::shared_ptr<Operation>& operation, bool query)
+void peercommands::Store::complete(const std::shared_ptr<Operation>& operation, bool query, std::optional<Result> completed)
 {
-    std::shared_ptr<execution::AsyncCommand<Result>> command;
-    { std::lock_guard lock{operation->mutex}; command = operation->command; }
-    const auto completed = command ? command->result() : std::nullopt;
-    if (!completed) return;
-    auto result = completed->value.value_or(operation->result().value_or(Reject(operation->request, {})));
-    if (!completed->value) {
+    auto result = completed.value_or(operation->result().value_or(Reject(operation->request, {})));
+    if (!completed) {
         if (query) result.query_error = QObject::tr("Peer status could not be refreshed.");
         else { result.outcome = Outcome::Uncertain; result.outcome_known = false; result.mutation_attempted = true; result.error = QObject::tr("The peer command may not have finished."); }
     }
-    { std::lock_guard lock{operation->mutex}; operation->command.reset(); operation->actual = result; operation->query_pending = false; }
+    { std::lock_guard lock{operation->mutex}; operation->actual = result; operation->query_pending = false; }
     {
         std::lock_guard lock{m_mutex};
         m_snapshot.latest = result; ++m_snapshot.revision;

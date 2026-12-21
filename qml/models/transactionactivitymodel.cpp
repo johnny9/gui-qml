@@ -210,8 +210,6 @@ TransactionActivityModel::TransactionActivityModel(WalletModel* wallet, Services
     connect(&m_timer, &QTimer::timeout, this, &TransactionActivityModel::poll);
     if (!m_services.schedule_poll) m_services.schedule_poll = [this](auto delay, auto) { m_timer.start(int(delay.count())); };
     if (!m_services.cancel_poll) m_services.cancel_poll = [this] { m_timer.stop(); };
-    m_apply_timer.setSingleShot(true);
-    connect(&m_apply_timer, &QTimer::timeout, this, &TransactionActivityModel::applyPatches);
     connect(wallet, &WalletModel::transactionChanged, this, &TransactionActivityModel::updateTransaction);
     connect(wallet, &WalletModel::addressListChanged, this, [this] {
         ++m_generation; ++m_reader_revisions.labels; m_pending.labels = true; schedule();
@@ -241,7 +239,7 @@ QHash<int, QByteArray> TransactionActivityModel::roleNames() const { return role
 void TransactionActivityModel::close()
 {
     if (std::exchange(m_stopped, true)) return;
-    m_services.cancel_poll(); m_apply_timer.stop(); m_cancelled->store(true);
+    m_services.cancel_poll(); m_cancelled->store(true);
     std::shared_ptr<Job> preview, ready, entry;
     { std::lock_guard lock{m_shared->mutex}; m_shared->closed = true; preview = std::exchange(m_shared->preview, {}); ready = std::exchange(m_shared->ready, {}); entry = std::exchange(m_shared->entry, {}); }
     finishClose();
@@ -459,7 +457,6 @@ void TransactionActivityModel::project(const std::shared_ptr<Job>& job)
     using Step = State::UpdateStep;
     auto& owner = *job->owner;
     if (job->cancelled->load()) return;
-    int size_limit{128};
     if (owner.step == Step::Initialize) {
         if (!owner.result->rows_changed && !owner.result->details_changed && !job->work.refresh_rows && owner.previous) {
             owner.view = owner.previous->snapshot;
@@ -493,7 +490,7 @@ void TransactionActivityModel::project(const std::shared_ptr<Job>& job)
         owner.tree = owner.previous && owner.previous->snapshot ? owner.previous->snapshot->tree : activityview::Tree{};
         owner.step = Step::IndexRequests;
     }
-    while (size_limit > 0 && owner.step < Step::Complete) {
+    while (owner.step < Step::Complete) {
         if (job->cancelled->load()) return;
         if (owner.step == Step::IndexRequests) {
             if (!owner.requests || owner.request_position == owner.requests->records.size()) {
@@ -505,7 +502,6 @@ void TransactionActivityModel::project(const std::shared_ptr<Job>& job)
             const auto& request = owner.requests->records[owner.request_position++];
             owner.request_matches[request->display.address].append(RequestMap(*request));
             if (!request->display.payment_received) owner.building->request_uris.emplace(request->display.id, request->display.uri);
-            --size_limit;
         } else if (owner.step == Step::BuildTransactionRows) {
             if (owner.next_record == owner.result->records.cend()) {
                 owner.request_position = 0;
@@ -543,7 +539,6 @@ void TransactionActivityModel::project(const std::shared_ptr<Job>& job)
                     owner.building->changed_ids.push_back(value.first);
                 }
             }
-            --size_limit;
         } else if (owner.step == Step::BuildRequestRows) {
             if (!owner.requests || owner.request_position == owner.requests->records.size()) {
                 owner.next_row = owner.building->rows.begin();
@@ -558,7 +553,6 @@ void TransactionActivityModel::project(const std::shared_ptr<Job>& job)
                     owner.building->changed_ids.push_back(row->first); ++owner.building->transformed_rows;
                 }
             }
-            --size_limit;
         } else if (owner.step == Step::SyncRows) {
             if (owner.next_row == owner.building->rows.end()) {
                 owner.building->selected_txid = job->selected;
@@ -580,7 +574,7 @@ void TransactionActivityModel::project(const std::shared_ptr<Job>& job)
             } else kept = owner.result->records.contains(full->value(TxidRole).toString());
             if (!kept) {
                 owner.building->rows.erase(id); owner.building->details.erase(full->value(TxidRole).toString());
-                owner.building->changed_ids.push_back(id); --size_limit; continue;
+                owner.building->changed_ids.push_back(id); continue;
             }
             if (full->value(IsPendingRequestRole).toBool()) ++owner.building->requests;
             else {
@@ -596,7 +590,6 @@ void TransactionActivityModel::project(const std::shared_ptr<Job>& job)
                 }
                 if (!reuse) owner.building->details.insert_or_assign(txid, std::make_shared<const QVariantMap>(buildDetails(txid, *full, *owner.result, owner.requests, job->unit, false)));
             }
-            --size_limit;
         } else if (owner.step == Step::RemoveMissingRows) {
             if (!owner.previous || !owner.previous->snapshot || owner.previous_row == owner.previous->snapshot->rows.end()) {
                 owner.new_row = owner.building->rows.begin();
@@ -610,7 +603,6 @@ void TransactionActivityModel::project(const std::shared_ptr<Job>& job)
                 owner.counts_changed = true;
                 owner.patches.push_back({activityview::Patch::Kind::Remove, position, owner.tree, {}, request ? 0 : -1, request ? -1 : 0});
             }
-            --size_limit;
         } else {
             if (owner.new_row == owner.building->rows.end()) {
                 owner.step = Step::Complete;
@@ -618,7 +610,7 @@ void TransactionActivityModel::project(const std::shared_ptr<Job>& job)
             }
             const auto& [id, full] = *owner.new_row++;
             const auto old = owner.previous ? owner.previous->snapshot->rows.find(id) : owner.building->rows.end();
-            if (owner.previous && old != owner.previous->snapshot->rows.end() && old->second == full) { --size_limit; continue; }
+            if (owner.previous && old != owner.previous->snapshot->rows.end() && old->second == full) continue;
             auto row = std::make_shared<const Row>(displayRow(*full));
             const auto amount = full->value(NetAmountSatRole).toLongLong();
             const bool request = full->value(IsPendingRequestRole).toBool();
@@ -638,18 +630,13 @@ void TransactionActivityModel::project(const std::shared_ptr<Job>& job)
                 owner.tree = activityview::Insert(owner.tree, id, row, measure);
                 owner.patches.push_back({activityview::Patch::Kind::Change, position, owner.tree, changed});
             }
-            --size_limit;
         }
     }
-    if (owner.step == Step::Complete) {
-        owner.building->tree = std::move(owner.tree); owner.building->statistics_valid = true; owner.view = std::move(owner.building);
-        owner.input.reset(); owner.previous.reset(); owner.previous_row = owner.new_row = {};
-        owner.request_matches.clear(); owner.fulfilled.clear(); owner.next_row = {};
-        job->shared_state->publish(job); return;
-    }
-    const auto accepted = job->opening->postDomain([job] { project(job); }, [] {},
-        [job](std::exception_ptr) { job->owner->error = tr("Activity could not be updated. Try again."); job->shared_state->publish(job); });
-    if (!accepted) { owner.error = tr("Activity could not be updated. Try again."); job->shared_state->publish(job); }
+    if (job->cancelled->load()) return;
+    owner.building->tree = std::move(owner.tree); owner.building->statistics_valid = true; owner.view = std::move(owner.building);
+    owner.input.reset(); owner.previous.reset(); owner.previous_row = owner.new_row = {};
+    owner.request_matches.clear(); owner.fulfilled.clear(); owner.next_row = {};
+    job->shared_state->publish(job);
 }
 void TransactionActivityModel::receive()
 {
@@ -703,32 +690,47 @@ void TransactionActivityModel::receive()
     if (ready->snapshot_generation != m_snapshot_generation || ready->detail_generation != m_detail_generation) {
         m_pending.refresh_rows = true; m_active.reset(); m_work_pending = false; schedule(); return;
     }
-    m_patch_position = 0; applyPatches();
+    applyPatches();
 }
 void TransactionActivityModel::applyPatches()
 {
     if (m_stopped || !m_active || (m_opening && !m_opening->updatesOpen())) return;
     const auto job = m_active;
     const auto& patches = job->owner->patches;
-    int size_limit{16};
     const QPointer<TransactionActivityModel> observer{this};
-    while (size_limit-- && m_patch_position < patches.size()) {
-        const auto& patch = patches[m_patch_position++];
-        m_in_model_update = true;
-        if (patch.kind == activityview::Patch::Kind::Insert) {
-            beginInsertRows({}, patch.position, patch.position);
+    if (!m_root && !patches.empty() && std::all_of(patches.begin(), patches.end(),
+            [](const auto& patch) { return patch.kind == activityview::Patch::Kind::Insert; })) {
+        const auto final_tree = job->owner->view ? job->owner->view->tree : patches.back().root;
+        const int final_size = activityview::Size(final_tree);
+        if (final_size > 0) {
+            m_in_model_update = true;
+            beginInsertRows({}, 0, final_size - 1);
             if (!observer) return;
-            m_root = patch.root; m_transaction_count += patch.transaction_delta; m_request_count += patch.request_delta; endInsertRows();
-        } else if (patch.kind == activityview::Patch::Kind::Remove) {
-            beginRemoveRows({}, patch.position, patch.position);
+            m_root = final_tree;
+            m_transaction_count = job->owner->view ? job->owner->view->transactions : m_transaction_count;
+            m_request_count = job->owner->view ? job->owner->view->requests : m_request_count;
+            endInsertRows();
             if (!observer) return;
-            m_root = patch.root; m_transaction_count += patch.transaction_delta; m_request_count += patch.request_delta; endRemoveRows();
-        } else { m_root = patch.root; Q_EMIT dataChanged(index(patch.position), index(patch.position), patch.roles); }
-        if (!observer) return;
-        m_in_model_update = false;
-        if (m_stopped) { finishClose(); return; }
+            m_in_model_update = false;
+            if (m_stopped) { finishClose(); return; }
+        }
+    } else {
+        for (const auto& patch : patches) {
+            m_in_model_update = true;
+            if (patch.kind == activityview::Patch::Kind::Insert) {
+                beginInsertRows({}, patch.position, patch.position);
+                if (!observer) return;
+                m_root = patch.root; m_transaction_count += patch.transaction_delta; m_request_count += patch.request_delta; endInsertRows();
+            } else if (patch.kind == activityview::Patch::Kind::Remove) {
+                beginRemoveRows({}, patch.position, patch.position);
+                if (!observer) return;
+                m_root = patch.root; m_transaction_count += patch.transaction_delta; m_request_count += patch.request_delta; endRemoveRows();
+            } else { m_root = patch.root; Q_EMIT dataChanged(index(patch.position), index(patch.position), patch.roles); }
+            if (!observer) return;
+            m_in_model_update = false;
+            if (m_stopped) { finishClose(); return; }
+        }
     }
-    if (m_patch_position < patches.size()) { m_apply_timer.start(0); return; }
     const bool snapshot_changed = !m_published || m_published->snapshot != job->owner->view;
     const bool had_error = !m_load_error.isEmpty();
     const bool had_preview = bool(m_preview);

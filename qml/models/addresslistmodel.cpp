@@ -2,28 +2,24 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <qml/guithread.h>
 #include <qml/models/addresslistmodel.h>
 
 #include <addresstype.h>
 #include <interfaces/wallet.h>
 #include <key_io.h>
 #include <qml/bitcoinunits.h>
+#include <qml/guithread.h>
 #include <qml/models/bitcoinaddress.h>
 #include <qml/models/walletmodel.h>
-#include <qml/offguideleter.h>
 #include <wallet/types.h>
 
 #include <QVariantMap>
-#include <QThread>
 #include <algorithm>
-#include <atomic>
-#include <functional>
-#include <map>
-#include <deque>
 #include <limits>
+#include <map>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 using wallet::AddressPurpose;
 
@@ -57,279 +53,6 @@ QString DisplayAmount(CAmount amount, int display_unit)
 }
 } // namespace
 
-struct AddressListModel::RowSlot { const AddressEntry* value{nullptr}; };
-struct AddressListModel::Node {
-    struct Arena { std::deque<RowSlot> slots; std::deque<AddressEntry> entries; };
-    struct Row { RowSlot* slot; const AddressEntry* entry; std::shared_ptr<Arena> slot_owner, value_owner; } row;
-    const Node* left{nullptr};
-    const Node* right{nullptr};
-    int height{1}, size{1};
-};
-struct AddressListModel::Snapshot {
-    enum class Kind { Insert, Remove, Change };
-    struct Step { Kind kind; int row; const Node* root; RowSlot* slot; const AddressEntry* entry; QList<int> roles; };
-    //! Used receive addresses the list hides, from the same wallet read and
-    //! sorted by address, so their details stay current without another read.
-    std::vector<AddressEntry> hidden;
-    std::deque<Node> nodes;
-    std::vector<Step> steps;
-    std::shared_ptr<Node::Arena> arena;
-    const Node* initial{nullptr};
-    const Node* final{nullptr};
-    static int Size(const Node* root) { return root ? root->size : 0; }
-    static int Height(const Node* root) { return root ? root->height : 0; }
-    static const Node* At(const Node* root, int row) {
-        while (root) {
-            const int left = Size(root->left);
-            if (row == left) return root;
-            if (row < left) root = root->left;
-            else { row -= left + 1; root = root->right; }
-        }
-        return nullptr;
-    }
-    const Node* Make(Node::Row row, const Node* left = nullptr, const Node* right = nullptr) {
-        nodes.push_back({std::move(row), left, right, 1 + std::max(Height(left), Height(right)), 1 + Size(left) + Size(right)});
-        return &nodes.back();
-    }
-    const Node* Balance(Node::Row row, const Node* left, const Node* right) {
-        if (Height(left) > Height(right) + 1) {
-            if (Height(left->left) >= Height(left->right)) return Make(left->row, left->left, Make(row, left->right, right));
-            const auto* middle = left->right;
-            return Make(middle->row, Make(left->row, left->left, middle->left), Make(row, middle->right, right));
-        }
-        if (Height(right) > Height(left) + 1) {
-            if (Height(right->right) >= Height(right->left)) return Make(right->row, Make(row, left, right->left), right->right);
-            const auto* middle = right->left;
-            return Make(middle->row, Make(row, left, middle->left), Make(right->row, middle->right, right->right));
-        }
-        return Make(std::move(row), left, right);
-    }
-    struct Ancestor { const Node* node; bool left; };
-    const Node* RebuildPath(const std::vector<Ancestor>& path, const Node* result, bool rebalance = true) {
-        for (auto it = path.rbegin(); it != path.rend(); ++it) {
-            const auto* node = it->node;
-            const auto* left = it->left ? result : node->left;
-            const auto* right = it->left ? node->right : result;
-            result = rebalance ? Balance(node->row, left, right) : Make(node->row, left, right);
-        }
-        return result;
-    }
-    const Node* Insert(const Node* root, int position, Node::Row row) {
-        std::vector<Ancestor> path;
-        path.reserve(Height(root));
-        while (root) {
-            const int before = Size(root->left);
-            const bool left = position <= before;
-            path.push_back({root, left});
-            if (!left) position -= before + 1;
-            root = left ? root->left : root->right;
-        }
-        return RebuildPath(path, Make(std::move(row)));
-    }
-    const Node* Remove(const Node* root, int position) {
-        std::vector<Ancestor> path;
-        path.reserve(Height(root));
-        for (;;) {
-            const int before = Size(root->left);
-            if (position == before) break;
-            const bool left = position < before;
-            path.push_back({root, left});
-            if (!left) position -= before + 1;
-            root = left ? root->left : root->right;
-        }
-        const Node* result{nullptr};
-        if (!root->left) result = root->right;
-        else if (!root->right) result = root->left;
-        else {
-            std::vector<Ancestor> successor_path;
-            successor_path.reserve(Height(root->right));
-            const auto* successor = root->right;
-            while (successor->left) {
-                successor_path.push_back({successor, true});
-                successor = successor->left;
-            }
-            const auto* right = RebuildPath(successor_path, successor->right);
-            result = Balance(successor->row, root->left, right);
-        }
-        return RebuildPath(path, result);
-    }
-    const Node* Replace(const Node* root, int position, Node::Row row) {
-        std::vector<Ancestor> path;
-        path.reserve(Height(root));
-        for (;;) {
-            const int before = Size(root->left);
-            if (position == before) break;
-            const bool left = position < before;
-            path.push_back({root, left});
-            if (!left) position -= before + 1;
-            root = left ? root->left : root->right;
-        }
-        return RebuildPath(path, Make(std::move(row), root->left, root->right), false);
-    }
-    Node::Row Fresh(const AddressEntry& entry, const Node::Row* previous = nullptr) {
-        if (!arena || arena->slots.size() + arena->entries.size() >= 256) arena = std::make_shared<Node::Arena>();
-        arena->entries.push_back(entry);
-        const auto* value = &arena->entries.back();
-        if (previous) return {previous->slot, value, previous->slot_owner, arena};
-        arena->slots.push_back({value});
-        return {&arena->slots.back(), value, arena, arena};
-    }
-    const Node* Clone(const Node* old) {
-        struct Work { const Node* node; bool expanded; };
-        std::vector<Work> work;
-        work.reserve(2 * Height(old) + 1);
-        work.push_back({old, false});
-        std::vector<const Node*> built;
-        built.reserve(Height(old) + 1);
-        while (!work.empty()) {
-            const auto next = work.back(); work.pop_back();
-            if (!next.node) { built.push_back(nullptr); continue; }
-            if (next.expanded) {
-                const auto* right = built.back(); built.pop_back();
-                const auto* left = built.back(); built.pop_back();
-                built.push_back(Make(next.node->row, left, right));
-            } else {
-                work.push_back({next.node, true});
-                work.push_back({next.node->right, false});
-                work.push_back({next.node->left, false});
-            }
-        }
-        return built.back();
-    }
-    static QList<int> Roles(const AddressEntry& before, const AddressEntry& after) {
-        QList<int> roles;
-        if (before.label != after.label) roles.append(LabelRole);
-        if (before.category != after.category) roles.append(CategoryRole);
-        if (before.used != after.used) roles.append(UsedRole);
-        if (before.current_balance != after.current_balance) roles.append(HasAmountRole);
-        if (before.balance_text != after.balance_text) roles.append(CurrentBalanceRole);
-        if (before.display_amount != after.display_amount) roles.append(DisplayAmountRole);
-        if (before.script_type != after.script_type) roles.append(ScriptTypeRole);
-        if (before.can_edit_label != after.can_edit_label) roles.append(CanEditLabelRole);
-        if (before.can_create_payment_request != after.can_create_payment_request) roles.append(CanCreatePaymentRequestRole);
-        return roles;
-    }
-    void Build(const Node* old, const std::vector<AddressEntry>& entries) {
-        if (entries.size() > size_t(std::numeric_limits<int>::max())) throw std::length_error("Too many addresses for Qt model rows");
-        initial = Clone(old);
-        auto* root = initial;
-        int row{0};
-        for (const auto& entry : entries) {
-            while (row < Size(root) && At(root, row)->row.entry->address < entry.address) {
-                root = Remove(root, row); steps.push_back({Kind::Remove, row, root, nullptr, nullptr, {}});
-            }
-            const auto* previous = At(root, row);
-            if (!previous || previous->row.entry->address != entry.address) {
-                if (Size(root) == std::numeric_limits<int>::max()) throw std::length_error("Too many address transition rows");
-                const auto next = Fresh(entry);
-                root = Insert(root, row, next); steps.push_back({Kind::Insert, row, root, next.slot, next.entry, {}});
-            } else if (*previous->row.entry != entry) {
-                const auto next = Fresh(entry, &previous->row);
-                auto roles = Roles(*previous->row.entry, entry);
-                root = Replace(root, row, next); steps.push_back({Kind::Change, row, root, next.slot, next.entry, std::move(roles)});
-            }
-            ++row;
-        }
-        while (row < Size(root)) { root = Remove(root, row); steps.push_back({Kind::Remove, row, root, nullptr, nullptr, {}}); }
-        final = root;
-    }
-};
-
-struct AddressListModel::LabelJob {
-    struct CloneWork { const Node* node; bool expanded; };
-    enum class Stage { Addresses, Clone, Labels } stage{Stage::Addresses};
-    std::shared_ptr<walletopening::Session> opening;
-    std::shared_ptr<const Snapshot> previous;
-    const Node* root{nullptr};
-    std::shared_ptr<Snapshot> snapshot;
-    std::vector<interfaces::WalletAddress> addresses;
-    std::map<QString, QString> labels;
-    std::vector<CloneWork> clone;
-    std::vector<const Node*> built;
-    size_t address_index{0};
-    int row{0};
-    std::atomic_bool closed{false};
-    bool finished{false};
-    std::function<void(std::shared_ptr<const Snapshot>, std::exception_ptr)> notify;
-
-    static void Finish(const std::shared_ptr<LabelJob>& self, std::exception_ptr error = {})
-    {
-        if (std::exchange(self->finished, true)) return;
-        std::shared_ptr<const Snapshot> snapshot = error ? nullptr : self->snapshot;
-        self->notify(std::move(snapshot), std::move(error));
-    }
-    static void Schedule(const std::shared_ptr<LabelJob>& self)
-    {
-        if (self->opening->postDomain([self] { Advance(self); })) return;
-        Finish(self, std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
-    }
-    static void Advance(const std::shared_ptr<LabelJob>& self)
-    {
-        if (self->finished) return;
-        if (self->closed.load() || !self->opening->updatesOpen()) {
-            Finish(self, std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled})); return;
-        }
-        try {
-            int size_limit{128};
-            while (size_limit > 0 && self->stage == Stage::Addresses && self->address_index < self->addresses.size()) {
-                --size_limit;
-                const auto& address = self->addresses[self->address_index++];
-                self->labels[QString::fromStdString(EncodeDestination(address.dest))] = QString::fromStdString(address.name);
-            }
-            if (self->stage == Stage::Addresses && self->address_index == self->addresses.size()) {
-                self->clone.reserve(2 * Snapshot::Height(self->root) + 1);
-                self->built.reserve(Snapshot::Height(self->root) + 1);
-                self->clone.push_back({self->root, false}); self->stage = Stage::Clone;
-            }
-            while (size_limit > 0 && self->stage == Stage::Clone && !self->clone.empty()) {
-                --size_limit;
-                const auto work = self->clone.back(); self->clone.pop_back();
-                if (!work.node) self->built.push_back(nullptr);
-                else if (work.expanded) {
-                    const auto* right = self->built.back(); self->built.pop_back();
-                    const auto* left = self->built.back(); self->built.pop_back();
-                    self->built.push_back(self->snapshot->Make(work.node->row, left, right));
-                } else {
-                    self->clone.push_back({work.node, true});
-                    self->clone.push_back({work.node->right, false});
-                    self->clone.push_back({work.node->left, false});
-                }
-            }
-            if (self->stage == Stage::Clone && self->clone.empty()) {
-                self->snapshot->initial = self->built.back();
-                self->snapshot->final = self->snapshot->initial;
-                self->stage = Stage::Labels;
-            }
-            while (size_limit > 0 && self->stage == Stage::Labels && self->row < Snapshot::Size(self->root)) {
-                --size_limit;
-                const int row = self->row++;
-                const auto* old = Snapshot::At(self->root, row);
-                const auto found = self->labels.find(old->row.entry->address);
-                if (found == self->labels.end() || found->second == old->row.entry->label) continue;
-                auto entry = *old->row.entry; entry.label = found->second;
-                const auto next = self->snapshot->Fresh(entry, &old->row);
-                self->snapshot->final = self->snapshot->Replace(self->snapshot->final, row, next);
-                self->snapshot->steps.push_back({Snapshot::Kind::Change, row, self->snapshot->final,
-                    next.slot, next.entry, {LabelRole}});
-            }
-            if (self->stage == Stage::Labels && self->row == Snapshot::Size(self->root)) Finish(self);
-            else Schedule(self);
-        } catch (...) { Finish(self, std::current_exception()); }
-    }
-    static void Start(const std::shared_ptr<LabelJob>& self)
-    {
-        const auto accepted = self->opening->read([self](interfaces::Wallet& wallet) {
-            if (self->closed.load() || !self->opening->updatesOpen())
-                throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-            return wallet.getAddresses();
-        },
-            [self](std::vector<interfaces::WalletAddress> addresses) {
-                self->addresses = std::move(addresses); Schedule(self);
-            }, [self](std::exception_ptr error) { Finish(self, std::move(error)); });
-        if (!accepted) Finish(self, std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport}));
-    }
-};
-
 AddressListModel::AddressListModel(WalletModel* parent)
     : QAbstractListModel(parent)
     , m_wallet_model(parent)
@@ -342,28 +65,32 @@ AddressListModel::AddressListModel(WalletModel* parent)
     refresh();
 }
 
+AddressListModel::~AddressListModel() { closeImpl(false); }
+
 int AddressListModel::rowCount(const QModelIndex& parent) const
 {
     if (parent.isValid()) return 0;
-    return Snapshot::Size(m_root);
+    return static_cast<int>(m_entries.size());
 }
 
 int AddressListModel::count() const
 {
-    return Snapshot::Size(m_root);
+    return static_cast<int>(m_entries.size());
 }
 
 QModelIndex AddressListModel::index(int row, int column, const QModelIndex& parent) const
 {
     if (parent.isValid() || column != 0 || row < 0 || row >= count()) return {};
-    return createIndex(row, column, Snapshot::At(m_root, row)->row.slot);
+    return createIndex(row, column);
 }
+
 QVariant AddressListModel::data(const QModelIndex& index, int role) const
 {
-    if (!index.isValid() || index.model() != this || index.row() < 0 || index.row() >= count()) return {};
-    const auto* slot = static_cast<const RowSlot*>(index.internalPointer());
-    if (!slot || !slot->value) return {};
-    const auto& entry = *slot->value;
+    if (!index.isValid() || index.model() != this || index.column() != 0 ||
+        index.row() < 0 || index.row() >= count()) {
+        return {};
+    }
+    const auto& entry = m_entries[static_cast<size_t>(index.row())];
     switch (role) {
     case AddressRole: return entry.address;
     case FormattedAddressRole: return entry.formatted_address;
@@ -407,14 +134,14 @@ AddressListModel::Category AddressListModel::category() const
 void AddressListModel::setCategory(Category category)
 {
     if (m_stopping || m_category == category) return;
-    ++m_query_generation;
-    if (m_query) m_query->close();
-    cancelLabelJob(); m_dirty = true;
-    m_query.reset(); if (!m_notifying) m_pending.reset();
+    ++m_generation;
+    m_dirty = true;
+    m_labels_dirty = false;
+    m_has_inventory = false;
     m_category = category;
     const QPointer<AddressListModel> observer{this};
     Q_EMIT categoryChanged();
-    if (observer) rebuild();
+    if (observer && !m_stopping) rebuild(/*replace_active=*/true);
 }
 
 QVariantList AddressListModel::categoryOptions() const
@@ -433,66 +160,54 @@ bool AddressListModel::showUsed() const
 void AddressListModel::setShowUsed(bool show_used)
 {
     if (m_stopping || m_show_used == show_used) return;
-    ++m_query_generation;
-    if (m_query) m_query->close();
-    cancelLabelJob(); m_dirty = true;
-    m_query.reset(); if (!m_notifying) m_pending.reset();
+    ++m_generation;
+    m_dirty = true;
+    m_labels_dirty = false;
+    m_has_inventory = false;
     m_show_used = show_used;
     const QPointer<AddressListModel> observer{this};
     Q_EMIT showUsedChanged();
-    if (observer) rebuild();
-}
-
-void AddressListModel::refresh()
-{
-    if (m_stopping) return;
-    m_dirty = true;
-    if (m_label_job || m_pending_labels) {
-        ++m_query_generation; cancelLabelJob();
-        m_pending.reset(); m_pending_labels = false;
-    }
-    if (m_notifying) return;
-    if (m_pending) { applyTurn(m_query_generation); return; }
-    rebuild();
-}
-
-void AddressListModel::refreshLabels()
-{
-    if (m_stopping) return;
-    m_labels_dirty = true;
-    if (m_pending_labels) {
-        ++m_query_generation; m_pending.reset(); m_pending_labels = false;
-    }
-    if (!m_visible) m_dirty = true;
-    rebuild();
-}
-
-bool AddressListModel::refreshPending() const
-{
-    return !m_stopping && (m_query || m_label_job || m_pending || (m_opening && (m_dirty || m_labels_dirty)));
-}
-
-void AddressListModel::notifyRefreshState()
-{
-    const bool pending = refreshPending();
-    if (std::exchange(m_refresh_pending, pending) != pending) Q_EMIT refreshStateChanged();
-}
-
-void AddressListModel::cancelLabelJob()
-{
-    if (m_label_job) m_label_job->closed.store(true);
-    m_label_job.reset();
+    if (observer && !m_stopping) rebuild(/*replace_active=*/true);
 }
 
 void AddressListModel::setDisplayUnit(int unit)
 {
     if (unit == m_display_unit || m_stopping) return;
     m_display_unit = unit;
-    ++m_query_generation;
-    if (m_query) m_query->close();
-    cancelLabelJob(); m_dirty = true;
-    m_query.reset(); if (!m_notifying) m_pending.reset();
-    rebuild();
+    ++m_generation;
+    m_dirty = true;
+    m_labels_dirty = false;
+    m_has_inventory = false;
+    rebuild(/*replace_active=*/true);
+}
+
+void AddressListModel::refresh()
+{
+    if (m_stopping) return;
+    m_dirty = true;
+    m_labels_dirty = false;
+    if (m_notifying) return;
+    rebuild(/*replace_active=*/!m_active_is_full);
+}
+
+void AddressListModel::refreshLabels()
+{
+    if (m_stopping) return;
+    m_labels_dirty = true;
+    if (!m_has_inventory) m_dirty = true;
+    if (m_notifying) return;
+    rebuild(/*replace_active=*/!m_active_is_full && !m_dirty);
+}
+
+bool AddressListModel::refreshPending() const
+{
+    return !m_stopping && ((m_read_task && m_read_task->busy()) || (m_opening && (m_dirty || m_labels_dirty)));
+}
+
+void AddressListModel::notifyRefreshState()
+{
+    const bool pending = refreshPending();
+    if (std::exchange(m_refresh_pending, pending) != pending) Q_EMIT refreshStateChanged();
 }
 
 ReceiveRequestOperation* AddressListModel::setAddressLabel(const QString& address, const QString& label)
@@ -505,16 +220,14 @@ TextEditorModel* AddressListModel::labelEditor(const QString& address) const
 {
     return m_label_editors.value(address);
 }
+
 TextEditorModel* AddressListModel::editLabel(const QString& address)
 {
     if (m_stopping || !m_wallet_model || address.isEmpty() || address.size() > 128) return nullptr;
     if (auto* held = labelEditor(address); held && held->phase() != TextEditorModel::Closed) return held;
-    // addressId is the exact canonical identity published by this reader.
-    // Lookup is bounded by the balanced tree height and never parses Core data.
-    const Node* found = m_root;
-    while (found && found->row.entry->address != address)
-        found = address < found->row.entry->address ? found->left : found->right;
-    if (!found || !found->row.entry->can_edit_label) return nullptr;
+    const auto found = std::lower_bound(m_entries.begin(), m_entries.end(), address,
+        [](const AddressEntry& entry, const QString& value) { return entry.address < value; });
+    if (found == m_entries.end() || found->address != address || !found->can_edit_label) return nullptr;
     for (auto it = m_label_editors.begin(); it != m_label_editors.end();) {
         if (!it.value() || it.value()->phase() == TextEditorModel::Closed) {
             if (it.value()) it.value()->deleteLater();
@@ -537,9 +250,10 @@ TextEditorModel* AddressListModel::editLabel(const QString& address)
 
 QString AddressListModel::addressAt(int row) const
 {
-    const auto* node = row < 0 || row >= count() ? nullptr : Snapshot::At(m_root, row);
-    return node ? node->row.entry->address : QString{};
+    if (row < 0 || row >= count()) return {};
+    return m_entries[static_cast<size_t>(row)].address;
 }
+
 QVariantMap AddressListModel::entryForAddress(const QString& address) const
 {
     const auto details = [](const AddressEntry& entry) -> QVariantMap {
@@ -547,198 +261,342 @@ QVariantMap AddressListModel::entryForAddress(const QString& address) const
             {QStringLiteral("amount"), entry.display_amount}, {QStringLiteral("hasAmount"), entry.current_balance != 0}};
     };
     if (address.isEmpty()) return {};
-    for (int row = 0; row < count(); ++row) {
-        if (const auto* node = Snapshot::At(m_root, row); node && node->row.entry->address == address) return details(*node->row.entry);
-    }
-    if (!m_visible) return {};
-    const auto& hidden = m_visible->hidden;
-    const auto found = std::lower_bound(hidden.begin(), hidden.end(), address, [](const AddressEntry& entry, const QString& value) { return entry.address < value; });
-    return found != hidden.end() && found->address == address ? details(*found) : QVariantMap{};
+    const auto visible = std::lower_bound(m_entries.begin(), m_entries.end(), address,
+        [](const AddressEntry& entry, const QString& value) { return entry.address < value; });
+    if (visible != m_entries.end() && visible->address == address) return details(*visible);
+    const auto hidden = std::lower_bound(m_hidden.begin(), m_hidden.end(), address,
+        [](const AddressEntry& entry, const QString& value) { return entry.address < value; });
+    return hidden != m_hidden.end() && hidden->address == address ? details(*hidden) : QVariantMap{};
 }
-AddressListModel::~AddressListModel() { closeImpl(false); }
+
 void AddressListModel::configureSession(std::shared_ptr<walletopening::Session> opening, guithread::Post post)
 {
     attachSession(std::move(opening), std::move(post));
     rebuild();
 }
+
 void AddressListModel::attachSession(std::shared_ptr<walletopening::Session> opening, guithread::Post post)
 {
-    Q_ASSERT(!m_query && !m_visible);
-    m_opening = std::move(opening); m_post = std::move(post);
+    Q_ASSERT(!m_read_task && !m_has_inventory);
+    m_opening = std::move(opening);
+    m_post = std::move(post);
     if (!m_post) {
         m_bridge = guithread::MakeGuiObject();
         m_post = [bridge = m_bridge](auto turn) { QMetaObject::invokeMethod(bridge.get(), std::move(turn), Qt::QueuedConnection); };
     }
     m_post = guithread::ReliablePost(std::move(m_post));
+    if (m_opening) {
+        m_read_task = std::make_unique<execution::AsyncTask>(
+            m_opening->readPost(),
+            std::function<void()>{},
+            m_post);
+    }
 }
+
 void AddressListModel::close()
 {
     closeImpl(true);
 }
+
 void AddressListModel::closeImpl(bool notify)
 {
     if (std::exchange(m_stopping, true)) return;
     for (const auto& editor : m_label_editors) if (editor) editor->dispose();
-    ++m_query_generation;
-    if (m_query) m_query->close();
-    cancelLabelJob(); m_dirty = false; m_labels_dirty = false; m_pending_labels = false;
-    m_query.reset(); m_pending.reset();
-    if (!m_notifying) { m_root = nullptr; m_visible.reset(); }
+    ++m_generation;
+    m_dirty = false;
+    m_labels_dirty = false;
+    if (m_read_task) m_read_task->close();
+    if (!m_notifying) {
+        m_entries.clear();
+        m_hidden.clear();
+    }
     if (notify) notifyRefreshState();
     else m_refresh_pending = false;
 }
-void AddressListModel::rebuild()
+
+void AddressListModel::rebuild(bool replace_active)
 {
-    if (m_stopping) return;
-    if (m_notifying) return;
+    if (m_stopping || m_notifying) return;
     if (!m_opening && m_wallet_model) {
         const auto opening = m_wallet_model->opening();
         if (!m_wallet_model->available() || !opening) return;
         attachSession(opening, {});
     }
-    if (!m_opening || !m_opening->available()) return;
-    if (m_query || m_label_job || m_pending) { notifyRefreshState(); return; }
+    if (!m_opening || !m_opening->available() || !m_read_task) return;
     if (!m_dirty && !m_labels_dirty) { notifyRefreshState(); return; }
-    if (!m_dirty && m_visible) { rebuildLabels(); return; }
-    m_dirty = false; m_labels_dirty = false; m_pending_labels = false;
-    const auto generation = ++m_query_generation;
-    const QPointer<AddressListModel> observer{this};
-    m_query = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const Snapshot>>>(
-        [opening = m_opening, previous = m_visible, root = m_root, category = m_category, show_used = m_show_used, unit = m_display_unit] {
-            (void)previous; // Retains immutable source roots throughout Native planning.
-            auto snapshot = opening->readOnStrand([&](interfaces::Wallet& wallet) {
-                auto value = walletopening::DeleteOffGui<Snapshot>(opening, [&] {
-                    auto built = std::make_unique<Snapshot>();
-                    built->Build(root, collectEntries(wallet, category, show_used, unit, &built->hidden));
-                    return built;
-                });
-                if (!value) throw std::runtime_error("Address list view is unavailable");
-                return std::shared_ptr<const Snapshot>{std::move(value)};
-            });
-            if (!snapshot) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-            return std::move(*snapshot);
-        }, [post = m_post, observer, generation] {
-            post([observer, generation] { if (observer && observer->m_query_generation == generation) observer->publishSnapshot(); });
-        }, m_opening->statusPost());
-    const auto query = m_query;
-    query->request();
-    if (!observer || m_stopping || generation != m_query_generation) return;
-    notifyRefreshState();
-}
-void AddressListModel::rebuildLabels()
-{
-    m_labels_dirty = false;
-    const auto generation = ++m_query_generation;
-    const QPointer<AddressListModel> observer{this};
-    const auto opening = m_opening;
-    const auto previous = m_visible;
-    const auto* root = m_root;
-    const auto post = m_post;
-    auto job = walletopening::DeleteOffGui<LabelJob>(opening, [] { return std::make_unique<LabelJob>(); });
-    auto snapshot = walletopening::DeleteOffGui<Snapshot>(opening, [] { return std::make_unique<Snapshot>(); });
-    if (!job || !snapshot) {
-        if (prepareLabelUpdate(generation, true)) notifyRefreshState();
+    if (m_read_task->busy() && !replace_active) {
+        notifyRefreshState();
         return;
     }
-    if (previous) snapshot->hidden = previous->hidden;
-    job->opening = opening; job->previous = previous; job->root = root; job->snapshot = std::move(snapshot);
-    job->notify = [observer, generation, post](auto value, std::exception_ptr error) {
-        post([observer, generation, value = std::move(value), error = std::move(error)]() mutable {
-            if (observer) observer->publishLabels(std::move(value), std::move(error), generation);
+    if (m_dirty || !m_has_inventory) {
+        launchFull(replace_active);
+    } else {
+        launchLabels(replace_active);
+    }
+}
+
+void AddressListModel::launchFull(bool replace_active)
+{
+    m_dirty = false;
+    m_labels_dirty = false;
+    m_active_is_full = true;
+    const auto generation = ++m_generation;
+    const QPointer<AddressListModel> observer{this};
+    auto work = [opening = m_opening, category = m_category, show_used = m_show_used, unit = m_display_unit] {
+        auto read = opening->readOnStrand([category, show_used, unit](interfaces::Wallet& wallet) {
+            FullReadResult out;
+            out.entries = collectEntries(wallet, category, show_used, unit, &out.hidden);
+            if (out.entries.size() > size_t(std::numeric_limits<int>::max())) {
+                throw std::length_error("Too many addresses for Qt model rows");
+            }
+            return out;
         });
+        if (!read) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
+        return std::move(*read);
     };
-    m_label_job = job;
-    LabelJob::Start(job);
-    if (!observer || m_stopping || generation != m_query_generation) return;
+    auto on_done = [this, generation](FullReadResult result) { publishFull(generation, std::move(result)); };
+    auto on_failed = [this, generation](std::exception_ptr) { publishFullFailed(generation); };
+    const bool accepted = replace_active
+        ? m_read_task->replace(std::move(work), std::move(on_done), std::move(on_failed))
+        : m_read_task->refresh(std::move(work), std::move(on_done), std::move(on_failed));
+    if (!observer || m_stopping || generation != m_generation) return;
+    if (!accepted) {
+        publishFullFailed(generation);
+        return;
+    }
     notifyRefreshState();
 }
-bool AddressListModel::prepareLabelUpdate(quint64 generation, bool failed)
+
+void AddressListModel::launchLabels(bool replace_active)
 {
-    if (m_stopping || generation != m_query_generation || !m_opening || !m_opening->updatesOpen()) return false;
+    m_labels_dirty = false;
+    m_active_is_full = false;
+    const auto generation = ++m_generation;
     const QPointer<AddressListModel> observer{this};
-    m_label_job.reset();
-    if (!observer || m_stopping || generation != m_query_generation) return false;
-    // An ACK after the captured metadata owns one fresh successor. Never
-    // publish the superseded label snapshot or clear that successor's pending.
-    if (m_dirty || m_labels_dirty) {
-        // Preserve the dirty successor as pending, but start it on a fresh
-        // UI turn instead of recursing through capacity callbacks.
-        m_post([observer, generation] {
-            if (observer && !observer->m_stopping && observer->m_query_generation == generation) observer->rebuild();
+    auto work = [opening = m_opening] {
+        auto read = opening->readOnStrand([](interfaces::Wallet& wallet) {
+            std::map<QString, QString> labels;
+            for (const auto& address : wallet.getAddresses()) {
+                labels[QString::fromStdString(EncodeDestination(address.dest))] = QString::fromStdString(address.name);
+            }
+            return labels;
         });
-        return false;
+        if (!read) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
+        return std::move(*read);
+    };
+    auto on_done = [this, generation](std::map<QString, QString> labels) { publishLabels(generation, std::move(labels)); };
+    auto on_failed = [this, generation](std::exception_ptr) { publishLabelsFailed(generation); };
+    const bool accepted = replace_active
+        ? m_read_task->replace(std::move(work), std::move(on_done), std::move(on_failed))
+        : m_read_task->refresh(std::move(work), std::move(on_done), std::move(on_failed));
+    if (!observer || m_stopping || generation != m_generation) return;
+    if (!accepted) {
+        publishLabelsFailed(generation);
+        return;
     }
-    const auto error = failed ? tr("Wallet address labels could not be refreshed.")
-        : m_inventory_failed ? tr("Wallet addresses could not be refreshed.") : QString{};
-    if (m_read_error != error) { m_read_error = error; Q_EMIT readErrorChanged(); }
-    return observer && !m_stopping && generation == m_query_generation;
+    notifyRefreshState();
 }
-void AddressListModel::publishLabels(std::shared_ptr<const Snapshot> snapshot, std::exception_ptr failure, quint64 generation)
+
+void AddressListModel::publishFull(quint64 generation, FullReadResult result)
 {
-    if (!prepareLabelUpdate(generation, bool(failure))) return;
-    if (snapshot) {
-        m_pending = std::move(snapshot); m_pending_step = 0; m_pending_labels = true;
-        m_root = m_pending->initial; m_visible = m_pending;
-        applyTurn(generation);
-    } else notifyRefreshState();
-}
-void AddressListModel::publishSnapshot()
-{
-    if (m_stopping || !m_query || (m_opening && !m_opening->updatesOpen())) return;
-    const auto generation = m_query_generation;
-    const auto result = m_query->take(); if (!result) return;
-    m_query.reset();
+    if (m_stopping || generation != m_generation || (m_opening && !m_opening->updatesOpen())) return;
     const QPointer<AddressListModel> observer{this};
-    m_inventory_failed = bool(result->error);
-    const auto error = result->error ? tr("Wallet addresses could not be refreshed.") : QString{};
-    if (m_read_error != error) { m_read_error = error; Q_EMIT readErrorChanged(); }
-    if (!observer || m_stopping || generation != m_query_generation) return;
-    if (result->snapshot && *result->snapshot) {
-        m_pending = *result->snapshot; m_pending_step = 0; m_pending_labels = false;
-        m_root = m_pending->initial; m_visible = m_pending;
-        applyTurn(m_query_generation);
-    } else if (m_dirty || m_labels_dirty) rebuild();
+    m_inventory_failed = false;
+    if (!m_read_error.isEmpty()) {
+        m_read_error.clear();
+        Q_EMIT readErrorChanged();
+        if (!observer || m_stopping || generation != m_generation) return;
+    }
+    m_has_inventory = true;
+    m_hidden = std::move(result.hidden);
+    applyEntries(generation, std::move(result.entries));
+    if (!observer || m_stopping || generation != m_generation) return;
+    if (m_dirty || m_labels_dirty) rebuild();
     else notifyRefreshState();
 }
-void AddressListModel::applyTurn(quint64 generation)
+
+void AddressListModel::publishFullFailed(quint64 generation)
 {
-    if (m_stopping || generation != m_query_generation || !m_pending || (m_opening && !m_opening->updatesOpen())) return;
+    if (m_stopping || generation != m_generation || (m_opening && !m_opening->updatesOpen())) return;
     const QPointer<AddressListModel> observer{this};
-    const auto pending = m_pending;
-    const int before = count();
-    for (int size_limit = 0; size_limit < 32 && m_pending_step < pending->steps.size(); ++size_limit) {
-        const auto& step = pending->steps[m_pending_step++];
+    m_inventory_failed = true;
+    const auto error = tr("Wallet addresses could not be refreshed.");
+    if (m_read_error != error) {
+        m_read_error = error;
+        Q_EMIT readErrorChanged();
+        if (!observer || m_stopping || generation != m_generation) return;
+    }
+    if (m_dirty || m_labels_dirty) rebuild();
+    else notifyRefreshState();
+}
+
+void AddressListModel::publishLabels(quint64 generation, std::map<QString, QString> labels)
+{
+    if (m_stopping || generation != m_generation || !m_opening || !m_opening->updatesOpen()) return;
+    const QPointer<AddressListModel> observer{this};
+    if (m_dirty || m_labels_dirty) {
+        rebuild();
+        return;
+    }
+    const auto error = m_inventory_failed ? tr("Wallet addresses could not be refreshed.") : QString{};
+    if (m_read_error != error) {
+        m_read_error = error;
+        Q_EMIT readErrorChanged();
+        if (!observer || m_stopping || generation != m_generation) return;
+    }
+    for (size_t row = 0; row < m_entries.size(); ++row) {
+        const auto found = labels.find(m_entries[row].address);
+        if (found == labels.end() || found->second == m_entries[row].label) continue;
+        m_entries[row].label = found->second;
         m_notifying = true;
-        if (step.kind == Snapshot::Kind::Insert) {
-            beginInsertRows({}, step.row, step.row); if (!observer) return;
-            step.slot->value = step.entry; m_root = step.root;
-            endInsertRows();
-        } else if (step.kind == Snapshot::Kind::Remove) {
-            beginRemoveRows({}, step.row, step.row); if (!observer) return;
-            m_root = step.root; endRemoveRows();
-        } else {
-            step.slot->value = step.entry; m_root = step.root;
-            Q_EMIT dataChanged(index(step.row), index(step.row), step.roles);
-        }
+        Q_EMIT dataChanged(index(static_cast<int>(row)), index(static_cast<int>(row)), {LabelRole});
         if (!observer) return;
         m_notifying = false;
-        if (m_stopping) { m_root = nullptr; m_visible.reset(); return; }
-        if (generation != m_query_generation) {
-            m_pending.reset(); m_pending_labels = false;
-            if (before != count()) { Q_EMIT countChanged(); if (!observer || m_stopping) return; }
-            rebuild(); return;
+        if (m_stopping) { m_entries.clear(); m_hidden.clear(); return; }
+        if (generation != m_generation) { rebuild(); return; }
+    }
+    for (auto& entry : m_hidden) {
+        const auto found = labels.find(entry.address);
+        if (found != labels.end()) entry.label = found->second;
+    }
+    if (m_dirty || m_labels_dirty) rebuild();
+    else notifyRefreshState();
+}
+
+void AddressListModel::publishLabelsFailed(quint64 generation)
+{
+    if (m_stopping || generation != m_generation || !m_opening || !m_opening->updatesOpen()) return;
+    const QPointer<AddressListModel> observer{this};
+    if (m_dirty || m_labels_dirty) {
+        rebuild();
+        return;
+    }
+    const auto error = tr("Wallet address labels could not be refreshed.");
+    if (m_read_error != error) {
+        m_read_error = error;
+        Q_EMIT readErrorChanged();
+        if (!observer || m_stopping || generation != m_generation) return;
+    }
+    notifyRefreshState();
+}
+
+QList<int> AddressListModel::changedRoles(const AddressEntry& before, const AddressEntry& after)
+{
+    QList<int> roles;
+    if (before.label != after.label) roles.append(LabelRole);
+    if (before.category != after.category) roles.append(CategoryRole);
+    if (before.used != after.used) roles.append(UsedRole);
+    if (before.current_balance != after.current_balance) roles.append(HasAmountRole);
+    if (before.balance_text != after.balance_text) roles.append(CurrentBalanceRole);
+    if (before.display_amount != after.display_amount) roles.append(DisplayAmountRole);
+    if (before.script_type != after.script_type) roles.append(ScriptTypeRole);
+    if (before.can_edit_label != after.can_edit_label) roles.append(CanEditLabelRole);
+    if (before.can_create_payment_request != after.can_create_payment_request) roles.append(CanCreatePaymentRequestRole);
+    return roles;
+}
+
+void AddressListModel::applyEntries(quint64 generation, std::vector<AddressEntry> next_entries)
+{
+    const QPointer<AddressListModel> observer{this};
+    const int before_count = count();
+
+    if (m_entries.empty() && !next_entries.empty()) {
+        m_notifying = true;
+        beginInsertRows({}, 0, static_cast<int>(next_entries.size()) - 1);
+        if (!observer) return;
+        m_entries = std::move(next_entries);
+        endInsertRows();
+        if (!observer) return;
+        m_notifying = false;
+        if (m_stopping) { m_entries.clear(); m_hidden.clear(); return; }
+        if (before_count != count()) {
+            Q_EMIT countChanged();
+            if (!observer || m_stopping) return;
+        }
+        return;
+    }
+
+    if (!m_entries.empty() && next_entries.empty()) {
+        m_notifying = true;
+        beginRemoveRows({}, 0, static_cast<int>(m_entries.size()) - 1);
+        if (!observer) return;
+        m_entries.clear();
+        endRemoveRows();
+        if (!observer) return;
+        m_notifying = false;
+        if (m_stopping) { m_entries.clear(); m_hidden.clear(); return; }
+        if (before_count != count()) {
+            Q_EMIT countChanged();
+            if (!observer || m_stopping) return;
+        }
+        return;
+    }
+
+    // Single-turn in-place diff over sorted entries (no beginResetModel(), #1119).
+    size_t i{0}, j{0};
+    while (i < m_entries.size() || j < next_entries.size()) {
+        if (i < m_entries.size() && (j == next_entries.size() || m_entries[i].address < next_entries[j].address)) {
+            size_t end = i + 1;
+            while (end < m_entries.size() && (j == next_entries.size() || m_entries[end].address < next_entries[j].address)) {
+                ++end;
+            }
+            m_notifying = true;
+            beginRemoveRows({}, static_cast<int>(i), static_cast<int>(end - 1));
+            if (!observer) return;
+            m_entries.erase(m_entries.begin() + static_cast<ptrdiff_t>(i), m_entries.begin() + static_cast<ptrdiff_t>(end));
+            endRemoveRows();
+            if (!observer) return;
+            m_notifying = false;
+            if (m_stopping) { m_entries.clear(); m_hidden.clear(); return; }
+            if (generation != m_generation) {
+                if (before_count != count()) { Q_EMIT countChanged(); if (!observer || m_stopping) return; }
+                rebuild();
+                return;
+            }
+        } else if (j < next_entries.size() && (i == m_entries.size() || next_entries[j].address < m_entries[i].address)) {
+            size_t end = j + 1;
+            while (end < next_entries.size() && (i == m_entries.size() || next_entries[end].address < m_entries[i].address)) {
+                ++end;
+            }
+            const size_t added = end - j;
+            m_notifying = true;
+            beginInsertRows({}, static_cast<int>(i), static_cast<int>(i + added - 1));
+            if (!observer) return;
+            m_entries.insert(m_entries.begin() + static_cast<ptrdiff_t>(i),
+                             std::make_move_iterator(next_entries.begin() + static_cast<ptrdiff_t>(j)),
+                             std::make_move_iterator(next_entries.begin() + static_cast<ptrdiff_t>(end)));
+            endInsertRows();
+            if (!observer) return;
+            m_notifying = false;
+            if (m_stopping) { m_entries.clear(); m_hidden.clear(); return; }
+            i += added;
+            j = end;
+            if (generation != m_generation) {
+                if (before_count != count()) { Q_EMIT countChanged(); if (!observer || m_stopping) return; }
+                rebuild();
+                return;
+            }
+        } else {
+            if (m_entries[i] != next_entries[j]) {
+                const auto roles = changedRoles(m_entries[i], next_entries[j]);
+                m_entries[i] = std::move(next_entries[j]);
+                m_notifying = true;
+                Q_EMIT dataChanged(index(static_cast<int>(i)), index(static_cast<int>(i)), roles);
+                if (!observer) return;
+                m_notifying = false;
+                if (m_stopping) { m_entries.clear(); m_hidden.clear(); return; }
+                if (generation != m_generation) {
+                    if (before_count != count()) { Q_EMIT countChanged(); if (!observer || m_stopping) return; }
+                    rebuild();
+                    return;
+                }
+            }
+            ++i;
+            ++j;
         }
     }
-    if (before != count()) { Q_EMIT countChanged(); if (!observer || m_stopping || generation != m_query_generation) return; }
-    if (m_pending_step == pending->steps.size()) {
-        m_pending.reset(); m_pending_labels = false;
-        if (m_dirty || m_labels_dirty) rebuild();
-        else notifyRefreshState();
-    }
-    else {
-        try { m_post([observer, generation] { if (observer) observer->applyTurn(generation); }); }
-        catch (...) { m_read_error = tr("Address list could not be updated. Refresh to retry."); Q_EMIT readErrorChanged(); }
-    }
+
+    if (before_count != count()) Q_EMIT countChanged();
 }
 
 std::vector<AddressListModel::AddressEntry> AddressListModel::collectEntries(

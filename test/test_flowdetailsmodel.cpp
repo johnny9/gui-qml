@@ -38,15 +38,12 @@ struct Fixture {
     explicit Fixture(guithread::Post post = {})
     {
         if (!post) post = [this](auto turn) { publications.push_back(std::move(turn)); };
-        model->setServices(std::move(post), [this](auto task) {
-            const bool accepted = commands.outcomes.post([this, task = std::move(task)] {
-                task->execute();
-                outcomes.post([task] { task->deliver(); });
-            });
+        model->setServices(std::move(post), [this](std::function<void()> work) {
+            const bool accepted = commands.outcomes.post(std::move(work));
             if (accepted) {
                 if (const auto hook = std::exchange(on_submit, {})) hook();
             }
-            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
+            return accepted;
         }, [this](auto cleanup) {
             auto held = values->hold(std::move(cleanup));
             if (held) {
@@ -223,8 +220,7 @@ private Q_SLOTS:
     void projectionWaitsForDomainOutcomeAndGuiPublication() {
         Fixture f; f.model->publishSource(Flow(1001), QVariantList{QVariantMap{{"label", "recipient"}, {"amountSat", 1000}}}, &f.original, 7);
         QVERIFY(f.model->pending()); QCOMPARE(f.model->outputRows()->rowCount(), 0);
-        QVERIFY(f.commands.step(execution::Queue::Utility)); f.model->retryUpdates(); QVERIFY(f.model->pending());
-        QVERIFY(f.commands.step(execution::Queue::Utility)); QVERIFY(f.model->pending()); QCOMPARE(f.model->outputRows()->rowCount(), 0);
+        QVERIFY(f.commands.step(execution::Queue::Utility)); f.model->retryUpdates(); QVERIFY(f.model->pending()); QCOMPARE(f.model->outputRows()->rowCount(), 0);
         f.publish(); QVERIFY(!f.model->pending()); QCOMPARE(f.model->outputRows()->rowCount(), 1001);
         QCOMPARE(f.model->recipientRows()->rowCount(), 1); QCOMPARE(f.model->context(), &f.original); QCOMPARE(f.model->revision(), quint64{7});
     }
@@ -260,15 +256,16 @@ private Q_SLOTS:
                     utility->whenDrained(done);
                 });
             }, core, utility});
-        const auto submit = opening->statusPost(Queue::Utility);
+        const auto submit = [queue = opening->utilityQueue()](std::function<void()> work) {
+            return queue && queue->post(std::move(work));
+        };
         const execution::OffGuiDelete hold = [opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
         const auto stop = [opening](auto done) { opening->stop(false, std::move(done)); };
 #else
         const auto values = std::make_shared<execution::OffGuiDeleter>(
             std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(Queue::Utility)));
-        const auto submit = [utility](auto task) {
-            const bool accepted = utility->post([task] { task->execute(); task->deliver(); });
-            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
+        const auto submit = [utility](std::function<void()> work) {
+            return utility->post(std::move(work));
         };
         const execution::OffGuiDelete hold = [values](auto cleanup) { return values->hold(std::move(cleanup)); };
         const auto stop = [values](auto done) { values->close(std::move(done)); };
@@ -315,10 +312,12 @@ private Q_SLOTS:
         model.close();
         stop([&] { drained = true; });
         QCOMPARE(*releases, 0);
+        publishAll();
+        worker.drain();
+        publishAll();
         worker.drain();
         QVERIFY(drained);
         QCOMPARE(*releases, 1);
-        publishAll();
         QCOMPARE(model.outputRows()->rowCount(), 0);
         QCOMPARE(model.entryDocument()->rowCount(), 0);
         QVERIFY(!model.entryDetailsBusy());
@@ -392,13 +391,11 @@ private Q_SLOTS:
         });
         QVERIFY(utility.post([&] { entered.release(); release.acquire(); }));
         QVERIFY(entered.tryAcquire(1, 5'000));
-        model.setServices(guithread::QueuedPost(), [&](auto task) {
-            const bool accepted = utility.post([&, task = std::move(task)] {
+        model.setServices(guithread::QueuedPost(), [&](std::function<void()> work) {
+            return utility.post([&, work = std::move(work)] {
                 background = QThread::currentThread();
-                task->execute();
-                task->deliver();
+                work();
             });
-            return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         }, [values](auto cleanup) { return values->hold(std::move(cleanup)); });
         auto anchor = std::make_shared<Anchor>();
         anchor->disposed = disposed;

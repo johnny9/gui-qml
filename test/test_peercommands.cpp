@@ -50,11 +50,8 @@ struct Fixture {
         node.disconnect_by_address_fn = [&](const CNetAddr&) { ++address_disconnects; return true; };
         const guithread::Post post = [&](auto turn) { gui.push_back(std::move(turn)); };
         commands = std::make_unique<PeerCommandModel>(node, post, [&] { return ready; }, nullptr,
-            [this](std::shared_ptr<execution::Task> packet) {
-                const bool accepted = execution.node.post([this, packet = std::move(packet)] {
-                    packet->execute();
-                    execution.outcomes.post([packet] { packet->deliver(); });
-                });
+            [this](std::function<void()> work) {
+                const bool accepted = execution.node.post(std::move(work));
                 return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
             });
         source = std::make_unique<PeerListModel>(node, nullptr, true, post,
@@ -104,7 +101,7 @@ private Q_SLOTS:
         QVERIFY(operation->confirm()); QVERIFY(operation->pending()); QVERIFY(f.commands->pending());
         QVERIFY(selection.select(second)); QCOMPARE(selection.selectedDetails(), second); QCOMPARE(f.disconnects, 0);
         QVERIFY(f.execution.step(execution::Queue::Node)); QCOMPARE(f.disconnected_ids, std::vector<NodeId>{7});
-        QVERIFY(f.execution.step(execution::Queue::Utility)); QVERIFY(operation->pending()); QVERIFY(!operation->resultPresent());
+        QVERIFY(operation->pending()); QVERIFY(!operation->resultPresent());
         QVERIFY(f.commands->pending()); QVERIFY(!f.commands->lastResult().present);
         QVERIFY(!f.commands->requestDisconnectPeer(8)); // No idle window before original receipt publication.
         QVERIFY(f.publish()); QVERIFY(!f.commands->pending()); QCOMPARE(terminal.size(), 1);
@@ -275,11 +272,8 @@ private Q_SLOTS:
         std::vector<peercommands::Result> results;
         auto store = std::make_shared<peercommands::Store>(f.node, [&] {
             if (auto original = retained.lock()) { const auto snapshot = original->snapshot(); if (snapshot.mutation) results.push_back(*snapshot.mutation); }
-        }, [&](std::shared_ptr<execution::Task> task) {
-            const bool accepted = worker.node.post([&, task = std::move(task)] {
-                task->execute();
-                worker.outcomes.post([task] { task->deliver(); });
-            });
+        }, [&](std::function<void()> work) {
+            const bool accepted = worker.node.post(std::move(work));
             return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
         });
         retained = store;
@@ -291,8 +285,7 @@ private Q_SLOTS:
         QVERIFY(operation->confirm()); operation.reset(); store->close(); store.reset();
         worker.node.close(); QCOMPARE(f.disconnects,0);
         QVERIFY(worker.step(execution::Queue::Node)); QCOMPARE(f.disconnected_ids,std::vector<NodeId>{7});
-        QVERIFY(results.empty());
-        QVERIFY(worker.step(execution::Queue::Utility)); QCOMPARE(results.size(),size_t{1});
+        QCOMPARE(results.size(),size_t{1});
         QCOMPARE(results.front().request.id,request.id); QCOMPARE(results.front().outcome,peercommands::Outcome::Succeeded);
         QVERIFY(results.front().disconnect_confirmed); f.execution.drain(); QVERIFY(retained.expired());
         QVERIFY(f.settle()); QCOMPARE(f.disconnects,1); f.stop(); QVERIFY(f.execution.quiescent());
@@ -337,12 +330,8 @@ private Q_SLOTS:
             entered.release(); release.acquire(); ++mutations; return true;
         };
         commands = std::make_unique<PeerCommandModel>(node, guithread::Post{}, [] { return true; }, nullptr,
-            [core, utility](std::shared_ptr<execution::Task> packet) {
-                const bool accepted = core->post([utility, packet = std::move(packet)] {
-                    packet->execute();
-                    const auto deliver = [packet] { packet->deliver(); };
-                    if (!utility->post(deliver)) deliver();
-                });
+            [core](std::function<void()> work) {
+                const bool accepted = core->post(std::move(work));
                 return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
             });
         source = std::make_unique<PeerListModel>(node, nullptr, true, guithread::Post{},
