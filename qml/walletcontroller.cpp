@@ -1327,9 +1327,8 @@ void WalletController::finishInitialization()
             initializeWalletInfo(wallet_model);
             if (!guard || m_shutting_down) return;
         }
-        // Background disposal publishes the next bounded UI batch.
-        return;
     }
+    pending.reset();
     m_initializing = false;
     m_initialized = true; m_names_ready->store(true);
     // The list is available again; its earlier failure no longer applies.

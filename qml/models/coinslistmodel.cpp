@@ -228,7 +228,8 @@ void CoinsListModel::setOpening(std::shared_ptr<walletopening::Session> opening,
             });
         });
         if (!selection_session->ready()) throw std::runtime_error{"Coin selection cleanup could not be reserved"};
-        auto view_queue = session->utilityQueue();
+        auto view_queue = session->ioQueue();
+        if (!view_queue) view_queue = session->utilityQueue();
         if (!view_queue) throw std::runtime_error{"Coin view queue unavailable"};
         const auto on_busy = [observer] {
             if (observer && !observer->m_stopping) Q_EMIT observer->viewChanged();

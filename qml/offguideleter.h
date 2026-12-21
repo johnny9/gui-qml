@@ -46,6 +46,21 @@ private:
     bool m_closed{false};
 };
 
+// Best-effort fire-and-forget drop onto a Pool WorkerQueue for genuinely large
+// unbounded buffers/snapshots (logs, console rows, activity/coin snapshots,
+// large PSBTs/images). Never reserves slots or calls std::terminate(); if the
+// queue is null or already closed during shutdown, the value drops inline.
+template <typename T>
+void DropOffGui(const std::shared_ptr<WorkerQueue>& pool, T value)
+{
+    if constexpr (std::is_pointer_v<T> || requires(const T& v) { static_cast<bool>(v); }) {
+        if (!value) return;
+    }
+    if (!pool) return;
+    auto box = std::make_shared<T>(std::move(value));
+    pool->post([box = std::move(box)]() mutable { box.reset(); });
+}
+
 // Allocate an object whose smart pointer deletes it on the OffGuiDeleter's
 // worker thread instead of the GUI thread. Gives the object its own control
 // block so shared_from_this() and every external reference keep the same

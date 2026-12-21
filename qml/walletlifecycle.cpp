@@ -20,7 +20,6 @@ LoadSubscription::LoadSubscription(execution::Executor* executor, Register regis
     : m_core(executor ? std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::WorkerKind::Pool)) : nullptr),
       m_utility(executor ? std::make_shared<execution::WorkerQueue>(
           executor->makeQueue(execution::WorkerKind::Pool)) : nullptr),
-      m_outcomes(executor ? std::make_shared<execution::WorkerQueue>(executor->makeQueue(execution::WorkerKind::Control)) : nullptr),
       m_deleter(m_utility ? std::make_shared<execution::OffGuiDeleter>(m_utility) : nullptr),
       m_registration(std::move(registration)), m_capture(std::move(capture)), m_notify(std::move(notify)),
       m_incoming_stamp(std::move(incoming_stamp)),
@@ -135,21 +134,7 @@ bool LoadSubscription::postCore(void (LoadSubscription::*work)(), void (LoadSubs
 {
     // Claim the live subscription when the turn starts. A queued scan must
     // never delay disposal of notifications that Core itself is waiting for.
-    if (!m_outcomes->reserveSlot()) return false;
-    struct Reserved {
-        std::shared_ptr<execution::WorkerQueue> queue;
-        explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
-        Reserved(const Reserved&) = delete;
-        Reserved& operator=(const Reserved&) = delete;
-        ~Reserved() { if (queue) queue->cancelReservation(); }
-        void post(std::function<void()> fn)
-        {
-            auto target = std::exchange(queue, {});
-            if (!target->postReserved(std::move(fn))) std::terminate();
-        }
-    };
-    auto reserved = std::make_shared<Reserved>(m_outcomes);
-    return m_core->post([weak = weak_from_this(), work, done, reserved]() mutable {
+    return m_core->post([weak = weak_from_this(), work, done] {
         std::shared_ptr<ActiveWork> active;
         bool had_error{false};
         try {
@@ -160,13 +145,11 @@ bool LoadSubscription::postCore(void (LoadSubscription::*work)(), void (LoadSubs
         } catch (...) {
             had_error = true;
         }
-        reserved->post([active = std::move(active), done, had_error] {
-            if (!active) return;
-            try {
-                if (had_error) active->owner->failed();
-                else ((*active->owner).*done)();
-            } catch (...) {}
-        });
+        if (!active) return;
+        try {
+            if (had_error) active->owner->failed();
+            else ((*active->owner).*done)();
+        } catch (...) {}
     });
 }
 
@@ -183,47 +166,62 @@ void LoadSubscription::scheduleCleanup()
 
 void LoadSubscription::cleanupFinished(bool cleanup_failed)
 {
-    auto reason = m_failure.load();
-    if (m_failed) {
-        if (reason == FailureReason::None) reason = FailureReason::Backend;
-        if (const auto update = m_state.apply(Event::RegistrationFailed)) m_notify({*update, false, reason});
+    std::optional<UpdateKind> fail_update;
+    std::optional<UpdateKind> close_update;
+    FailureReason reason;
+    {
+        std::lock_guard lock{m_mutex};
+        reason = m_failure.load();
+        if (m_failed) {
+            if (reason == FailureReason::None) reason = FailureReason::Backend;
+            fail_update = m_state.apply(Event::RegistrationFailed);
+        }
+        m_state.apply(Event::Close);
+        close_update = m_state.apply(Event::CleanupFinished);
     }
-    m_state.apply(Event::Close);
-    if (const auto update = m_state.apply(Event::CleanupFinished)) m_notify({*update, cleanup_failed, reason});
+    if (fail_update) m_notify({*fail_update, false, reason});
+    if (close_update) m_notify({*close_update, cleanup_failed, reason});
 }
 
 void LoadSubscription::registered()
 {
-    if (m_stopping) {
-        m_state.apply(Event::Close);
-        return;
-    }
-    if (const auto update = m_state.apply(Event::Registered)) {
-        {
-            std::lock_guard lock{m_mutex};
-            m_initial_ready = true;
+    std::optional<UpdateKind> update;
+    {
+        std::lock_guard lock{m_mutex};
+        if (m_stopping) {
+            m_state.apply(Event::Close);
+            return;
         }
-        m_notify({*update, false});
+        update = m_state.apply(Event::Registered);
+        if (update) m_initial_ready = true;
     }
+    if (update) m_notify({*update, false});
 }
 
 void LoadSubscription::failed()
 {
-    if (m_stopping) return;
-    m_failed = true;
-    auto reason = FailureReason::None;
-    m_failure.compare_exchange_strong(reason, FailureReason::Backend);
-    if (const auto update = m_state.apply(Event::RegistrationFailed)) m_notify({*update, false, m_failure.load()});
+    std::optional<UpdateKind> update;
+    FailureReason reason;
+    {
+        std::lock_guard lock{m_mutex};
+        if (m_stopping) return;
+        m_failed = true;
+        auto expected = FailureReason::None;
+        m_failure.compare_exchange_strong(expected, FailureReason::Backend);
+        reason = m_failure.load();
+        update = m_state.apply(Event::RegistrationFailed);
+    }
+    if (update) m_notify({*update, false, reason});
     dispose();
 }
 
 void LoadSubscription::publishChanged()
 {
-    const auto update = m_state.apply(Event::Notification);
-    if (!update) return;
+    std::optional<UpdateKind> update;
     {
         std::lock_guard lock{m_mutex};
-        if (std::exchange(m_change_update_pending, true)) return;
+        update = m_state.apply(Event::Notification);
+        if (!update || std::exchange(m_change_update_pending, true)) return;
     }
     m_notify({*update, false});
 }
@@ -462,7 +460,7 @@ std::unique_ptr<LoadSubscription::PendingLoad> LoadSubscription::take(bool initi
     std::lock_guard lock{m_mutex};
     if (m_stopping || m_failed || !m_initial_ready || m_transfer_disposal_pending) return {};
     if (initial ? m_initial.empty() : m_ready.empty()) return result;
-    result->entries.reserve(GUI_TRANSFER);
+    result->entries.reserve(initial ? m_initial.size() : m_ready.size());
     result->m_cleanup = std::make_shared<std::vector<Entry>>();
     result->m_dispose = m_deleter->hold([active, entries = result->m_cleanup, initial] {
         entries->clear();
@@ -471,13 +469,13 @@ std::unique_ptr<LoadSubscription::PendingLoad> LoadSubscription::take(bool initi
     if (!result->m_dispose) return {};
     m_transfer_disposal_pending = true;
 
-    while (result->entries.size() < GUI_TRANSFER) {
-        if (initial) {
-            if (m_initial.empty()) break;
+    if (initial) {
+        while (!m_initial.empty()) {
             result->entries.push_back(std::move(m_initial.front()));
             m_initial.pop_front();
-        } else {
-            if (m_ready.empty()) break;
+        }
+    } else {
+        while (!m_ready.empty()) {
             auto node = m_ready.extract(m_ready.begin());
             const auto delivery = node.mapped().settlement_sequence;
             result->entries.push_back(std::move(node.mapped()));
@@ -505,9 +503,16 @@ LoadSubscription::PendingLoad::~PendingLoad()
 
 void LoadSubscription::transferDisposed(bool initial)
 {
-    { std::lock_guard lock{m_mutex}; m_transfer_disposal_pending = false; }
+    bool more_initial{false};
+    bool more_ready{false};
+    {
+        std::lock_guard lock{m_mutex};
+        m_transfer_disposal_pending = false;
+        more_initial = !m_initial.empty();
+        more_ready = !m_ready.empty();
+    }
     if (m_stopping) return;
-    if (initial) m_notify({UpdateKind::InitialLoad, false});
-    else publishChanged();
+    if (initial && more_initial) m_notify({UpdateKind::InitialLoad, false});
+    else if (more_ready) publishChanged();
 }
 } // namespace walletlifecycle

@@ -666,8 +666,9 @@ private Q_SLOTS:
     void initialClaimWaitsForRegistrationOutcome()
     {
         Fixture f; f.wallet_list = {"initial"};
-        QVERIFY(f.owner->start()); QVERIFY(f.step(WorkerKind::Pool));
+        QVERIFY(f.owner->start());
         QVERIFY(!f.owner->takeInitial());
+        QVERIFY(f.step(WorkerKind::Pool));
         f.drain(); auto pending = f.owner->takeInitial();
         QVERIFY(pending); QCOMPARE(pending->entries.front().name, std::string{"initial"});
         pending.reset(); f.owner->dispose(); f.drain(); QVERIFY(f.quiescent());
@@ -798,11 +799,11 @@ private Q_SLOTS:
         auto pending = f.owner->takeNotifications();
         QVERIFY(pending); QCOMPARE(pending->entries.size(), size_t{1});
         pending.reset(); f.drain();
-        QCOMPARE(f.count(UpdateKind::Changed), 2);
+        QCOMPARE(f.count(UpdateKind::Changed), 1);
         auto empty = f.owner->takeNotifications();
         QVERIFY(empty); QVERIFY(empty->entries.empty());
         f.notify("new-wallet"); f.drain();
-        QCOMPARE(f.count(UpdateKind::Changed), 3);
+        QCOMPARE(f.count(UpdateKind::Changed), 2);
         auto next = f.owner->takeNotifications();
         QVERIFY(next); QCOMPARE(next->entries.front().name, std::string{"new-wallet"});
         next.reset(); f.drain();
@@ -849,15 +850,11 @@ private Q_SLOTS:
         QCOMPARE(f.count(UpdateKind::Failed), 0);
         QCOMPARE(f.count(UpdateKind::Changed), 1);
         QCOMPARE(f.pendingCount(), size_t{0});
-        size_t presented{0};
-        for (;;) {
-            auto pending = f.owner->takeNotifications();
-            QVERIFY(pending);
-            if (pending->entries.empty()) break;
-            QVERIFY(pending->entries.size() <= 16);
-            presented += pending->entries.size();
-            pending.reset(); f.drain();
-        }
+        auto pending = f.owner->takeNotifications();
+        QVERIFY(pending);
+        QCOMPARE(pending->entries.size(), size_t{96});
+        const size_t presented = pending->entries.size();
+        pending.reset(); f.drain();
         QCOMPARE(presented, size_t{96});
         QCOMPARE(f.probe->captures.size(), size_t{1});
         QCOMPARE(f.probe->destroyed.size(), size_t{96});
@@ -912,13 +909,15 @@ private Q_SLOTS:
         QVERIFY(initial); QCOMPARE(initial->entries.size(), size_t{1});
         QCOMPARE(initial->entries.front().name, std::string{"initial"});
         initial.reset();
-        QVERIFY(probe->initial_disposed.tryAcquire(1, 5000));
         QVERIFY(probe->changed.tryAcquire(1, 5000));
-        auto changed = owner->takeNotifications();
-        QVERIFY(changed);
-        QCOMPARE(changed->entries.size(), size_t{1});
-        QCOMPARE(changed->entries.front().name, std::string{"concurrent"});
-        changed.reset(); owner->dispose();
+        QVERIFY(QTest::qWaitFor([&] {
+            auto changed = owner->takeNotifications();
+            if (!changed) return false;
+            const bool ok = changed->entries.size() == 1 && changed->entries.front().name == "concurrent";
+            changed.reset();
+            return ok;
+        }, 5000));
+        owner->dispose();
         QTRY_COMPARE(drained.available(), 1);
         QCOMPARE(probe->captures.load(), 1);
         QCOMPARE(probe->disconnects.load(), 1);
@@ -1257,7 +1256,6 @@ private Q_SLOTS:
         if (inline_callback) f.during_registration = [&] { f.callback(f.wallet("DO_NOT_TRACE_callback")); };
         QVERIFY(f.owner->start());
         if (stage >= 1) QVERIFY(f.step(WorkerKind::Pool));
-        if (stage >= 2) QVERIFY(f.step(WorkerKind::Control));
         std::unique_ptr<walletlifecycle::LoadSubscription::PendingLoad> pending;
         if (stage >= 3) { pending = f.owner->takeInitial(); QVERIFY(pending); }
         if (stage >= 4) pending.reset();
@@ -1276,7 +1274,7 @@ private Q_SLOTS:
         f.drain();
         QCOMPARE(f.count(UpdateKind::Closed), 1);
         QCOMPARE(f.probe->disconnects.size(), f.probe->registrations.size());
-        QCOMPARE(f.count(UpdateKind::Ready), stage >= 2 ? 1 : 0);
+        QCOMPARE(f.count(UpdateKind::Ready), stage >= 1 ? 1 : 0);
         if (f.callback) f.notify("DO_NOT_TRACE_late");
         f.drain();
         QVERIFY(f.quiescent());
@@ -1293,7 +1291,7 @@ private Q_SLOTS:
         QVERIFY(f.step(WorkerKind::Pool));
         QCOMPARE(f.probe->registrations, std::vector<std::optional<Queue>>{WorkerKind::Pool});
         QCOMPARE(f.probe->captures, std::vector<std::optional<Queue>>{WorkerKind::Pool});
-        QVERIFY(f.publications.empty());
+        QCOMPARE(f.count(UpdateKind::Ready), 1);
         f.drain();
         QCOMPARE(f.count(UpdateKind::Ready), 1);
         auto initial = f.owner->takeInitial();
@@ -1316,11 +1314,9 @@ private Q_SLOTS:
     void retirementBeforeRegistrationOutcomeCannotPublishReady()
     {
         Fixture f; f.wallet_list = {"retired"};
+        f.during_capture = [&] { f.owner->dispose(); };
         QVERIFY(f.owner->start());
         QVERIFY(f.step(WorkerKind::Pool));
-        f.owner->dispose();
-        QVERIFY(f.probe->disconnects.empty());
-        QVERIFY(f.step(WorkerKind::Control));
         f.drain();
         QCOMPARE(f.count(UpdateKind::Ready), 0);
         QCOMPARE(f.count(UpdateKind::Closed), 1);
@@ -1375,19 +1371,13 @@ private Q_SLOTS:
         Fixture f;
         for (int i{0}; i < 35; ++i) f.wallet_list.push_back("wallet-" + util::ToString(i));
         QVERIFY(f.owner->start()); f.drain();
-        size_t presented{0}; int batches{0};
-        for (;;) {
-            auto pending = f.owner->takeInitial();
-            QVERIFY(pending);
-            if (pending->entries.empty()) break;
-            QVERIFY(pending->entries.size() <= 16);
-            presented += pending->entries.size(); ++batches;
-            QVERIFY(!f.owner->takeInitial());
-            const auto before = f.count(UpdateKind::InitialLoad);
-            pending.reset(); f.drain();
-            QCOMPARE(f.count(UpdateKind::InitialLoad), before + 1);
-        }
-        QCOMPARE(presented, size_t{35}); QCOMPARE(batches, 3);
+        auto pending = f.owner->takeInitial();
+        QVERIFY(pending);
+        QCOMPARE(pending->entries.size(), size_t{35});
+        QVERIFY(!f.owner->takeInitial());
+        pending.reset(); f.drain();
+        auto empty = f.owner->takeInitial();
+        QVERIFY(empty); QVERIFY(empty->entries.empty());
         QCOMPARE(f.probe->destroyed.size(), size_t{35});
     }
     void absentProducerIsAnExplicitFailureBeforeSnapshotCapture()

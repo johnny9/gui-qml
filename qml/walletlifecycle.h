@@ -87,7 +87,6 @@ public:
     Settlement settlementThrough(uint64_t cutoff_guard) const;
 
 private:
-    static constexpr size_t GUI_TRANSFER{16};
     void registerWallets();
     std::shared_ptr<ActiveWork> beginWork();
     void endWork();
@@ -110,14 +109,13 @@ private:
 
     const std::shared_ptr<execution::WorkerQueue> m_core;
     const std::shared_ptr<execution::WorkerQueue> m_utility;
-    const std::shared_ptr<execution::WorkerQueue> m_outcomes;
     const std::shared_ptr<execution::OffGuiDeleter> m_deleter;
     const Register m_registration;
     const Capture m_capture;
     const Notify m_notify;
     const std::function<uint64_t()> m_incoming_stamp;
     const std::function<std::string(interfaces::Wallet&)> m_read_name;
-    State m_state; // Accessed only by Domain outcome consumers.
+    State m_state; // Guarded by m_mutex.
     std::atomic<FailureReason> m_failure{FailureReason::None};
     std::atomic_bool m_stopping{false}, m_scan_pending{false}, m_failed{false};
     mutable std::mutex m_mutex;

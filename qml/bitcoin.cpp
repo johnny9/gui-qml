@@ -858,7 +858,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         };
         const auto startup_post = guithread::QueuedPost();
         // A startup error can hold Core until the dialog closes.
-        const auto diagnostic_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+        const auto diagnostic_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
         UiServices startup_diagnostics{{startup_post,
             std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control)),
             diagnostic_cleanup}};
@@ -1369,7 +1369,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             executor.makeQueue(execution::WorkerKind::Pool));
         const auto preferences_queue = std::make_shared<execution::WorkerQueue>(
             executor.makeQueue(execution::WorkerKind::Pool));
-        const auto node_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+        const auto node_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
         // Fatal errors from interrupt or shutdown still need Utility after
         // startup services and ordinary node work have drained.
         UiServices node_values{{ui_post,
@@ -1447,7 +1447,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             WalletController::Services wallet_services;
             wallet_services.executor = &executor;
             wallet_services.post = ui_post;
-            const auto wallet_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+            const auto wallet_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
             wallet_services.make_wallet_services = [&executor, wallet_cleanup](bool) {
                 WalletModel::Services services;
                 services.core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
@@ -1564,7 +1564,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         });
 
         const auto list_outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
-        const auto list_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
+        const auto list_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
         UiServices list_values{{ui_post, list_outcomes, list_cleanup}};
         shutdown_coordinator.addAfterInterruptTask([node_queue, &list_values, &shutdown_coordinator, ui_post](std::function<void()> done) {
             const QPointer values{&list_values};

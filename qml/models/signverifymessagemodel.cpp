@@ -30,8 +30,8 @@ void SignVerifyMessageModel::setOpening(std::shared_ptr<walletopening::Session> 
     m_verify_task.reset();
     if (m_opening) {
         m_sign_task = std::make_unique<execution::AsyncTask>(m_opening->actionPost(), std::function<void()>{}, m_post);
-        if (auto utility = m_opening->utilityQueue()) {
-            m_verify_task = std::make_unique<execution::AsyncTask>(std::move(utility), std::function<void()>{}, m_post);
+        if (auto pool = m_opening->ioQueue() ? m_opening->ioQueue() : m_opening->utilityQueue()) {
+            m_verify_task = std::make_unique<execution::AsyncTask>(std::move(pool), std::function<void()>{}, m_post);
         }
     } else if (outcomes) {
         m_verify_task = std::make_unique<execution::AsyncTask>(std::move(outcomes), std::function<void()>{}, m_post);
