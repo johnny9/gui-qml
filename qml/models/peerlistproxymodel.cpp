@@ -4,9 +4,9 @@
 #include <qml/models/peerlistproxymodel.h>
 #include <qml/models/peerdetailsmodel.h>
 #include <qml/models/peerlistmodel.h>
+
 #include <algorithm>
-#include <mutex>
-#include <stdexcept>
+
 namespace {
 QString DirectionKey(const CNodeStats& stats)
 {
@@ -51,128 +51,243 @@ QString TransportKey(TransportProtocolType transport)
     }
     return {};
 }
+
+QString RowRoleText(const PeerRow& row, int role)
+{
+    const auto& view = row.record.snapshot;
+    switch (role) {
+    case PeerListModel::NetNodeId: return row.node_id_text;
+    case PeerListModel::Age: return row.age_text;
+    case PeerListModel::Address: return view.address;
+    case PeerListModel::Direction: return row.direction_text;
+    case PeerListModel::ConnectionType: return row.connection_type_text;
+    case PeerListModel::Network: return view.network;
+    case PeerListModel::Ping: return view.pingMin;
+    case PeerListModel::Sent: return view.bytesSent;
+    case PeerListModel::Received: return view.bytesReceived;
+    case PeerListModel::Subversion: return view.userAgent;
+    case PeerListModel::Transport: return view.transport;
+    case PeerListModel::ConnectionId: return row.record.connection.key;
+    case PeerListModel::NodeIdText: return row.node_id_text;
+    default: return {};
+    }
+}
 } // namespace
 
-
-struct PeerListProxyModel::DetailCache { QHash<QString, QPointer<PeerDetailsModel>> models; };
-struct PeerListProxyModel::Input {
-    std::mutex mutex;
-    NativeVersionHandle source;
-    int role{PeerListModel::NetNodeId}; bool ascending{true};
-    QString search; QStringList directions, connections, networks, transports;
-};
-PeerListProxyModel::PeerListProxyModel(QObject* parent) : NativeListModel({}, parent) {
-    m_sort_role = PeerListModel::NetNodeId;
+PeerListProxyModel::PeerListProxyModel(QObject* parent)
+    : QSortFilterProxyModel(parent),
+      m_sort_role(PeerListModel::NetNodeId)
+{
+    setDynamicSortFilter(true);
     connect(this, &QAbstractItemModel::rowsInserted, this, &PeerListProxyModel::countChanged);
     connect(this, &QAbstractItemModel::rowsRemoved, this, &PeerListProxyModel::countChanged);
+    connect(this, &QAbstractItemModel::modelReset, this, &PeerListProxyModel::countChanged);
 }
-PeerListProxyModel::~PeerListProxyModel() { m_destroying = true; close(); }
-void PeerListProxyModel::close() {
-    if (stopping()) return;
-    m_details.reset(); m_input.reset(); NativeListModel::close();
+
+PeerListProxyModel::~PeerListProxyModel()
+{
+    m_destroying = true;
+    close();
+}
+
+void PeerListProxyModel::close()
+{
+    if (std::exchange(m_closed, true)) return;
+    if (auto* source = sourceModel()) {
+        disconnect(source, nullptr, this, nullptr);
+    }
+    m_details.clear();
     if (!m_destroying) Q_EMIT startClosed();
 }
-void PeerListProxyModel::setSourceModel(QAbstractItemModel* source) {
-    if (sourceModel() == source || stopping()) return;
-    if (sourceModel()) {
-        disconnect(sourceModel(), nullptr, this, nullptr);
-        m_details = queues().deleteOffGui<DetailCache>([] { return std::make_unique<DetailCache>(); });
-        QAbstractProxyModel::setSourceModel(source);
-        if (auto* peer = qobject_cast<PeerListModel*>(source)) connect(peer, &NativeListModel::snapshotReady, this, &PeerListProxyModel::refreshSnapshot);
-        refreshSnapshot();
-        return;
+
+void PeerListProxyModel::setSourceModel(QAbstractItemModel* source)
+{
+    if (sourceModel() == source || m_closed) return;
+    if (auto* previous = sourceModel()) {
+        disconnect(previous, nullptr, this, nullptr);
     }
-    auto* peer = qobject_cast<PeerListModel*>(source);
-    if (!peer) { QAbstractProxyModel::setSourceModel(source); return; }
-    configureServices(peer->post(), peer->queues());
-    m_input = queues().deleteOffGui<Input>([] { return std::make_unique<Input>(); });
-    m_details = queues().deleteOffGui<DetailCache>([] { return std::make_unique<DetailCache>(); });
-    if (!m_input || !m_details) throw std::runtime_error("Peer list capacity unavailable");
-    setUtilityRead([input = m_input] {
-        NativeVersionHandle version; int role; bool ascending; QString search; QStringList directions, connections, networks, transports;
-        { std::lock_guard lock{input->mutex}; version=input->source; role=input->role; ascending=input->ascending; search=input->search.trimmed();
-          directions=input->directions; connections=input->connections; networks=input->networks; transports=input->transports; }
-        QString displayed_id;
-        if (search.startsWith(QLatin1Char('#'))) {
-            const auto digits = search.mid(1);
-            const bool numeric = !digits.isEmpty() && std::all_of(digits.begin(), digits.end(), [](QChar ch) { return ch >= QLatin1Char('0') && ch <= QLatin1Char('9'); });
-            bool valid{false}; const auto id = numeric ? digits.toLongLong(&valid) : -1;
-            if (valid && id >= 0) displayed_id = QString::number(id);
-        }
-        auto rows = NativeListModel::Rows(version);
-        std::erase_if(rows, [&](const auto& row) {
-            const auto& stats = static_cast<const PeerRecord*>(row->payload.get())->raw.nodeStats;
-            if (!directions.isEmpty() && !directions.contains(DirectionKey(stats))) return true;
-            if (!connections.isEmpty() && !connections.contains(ConnectionTypeKey(stats.m_conn_type))) return true;
-            if (!networks.isEmpty() && !networks.contains(NetworkKey(stats.m_network))) return true;
-            if (!transports.isEmpty() && !transports.contains(TransportKey(stats.m_transport_type))) return true;
-            if (search.isEmpty()) return false;
-            if (!displayed_id.isEmpty()) return row->values.value(PeerListModel::NodeIdText).toString() != displayed_id;
-            for (int role : {PeerListModel::NetNodeId, PeerListModel::Address, PeerListModel::Direction, PeerListModel::ConnectionType,
-                            PeerListModel::Network, PeerListModel::Transport, PeerListModel::Subversion, PeerListModel::Sent, PeerListModel::Received}) {
-                if (row->values.value(role).toString().contains(search, Qt::CaseInsensitive)) return false;
-            } return true;
-        });
-        std::sort(rows.begin(), rows.end(), [&](const auto& left, const auto& right) {
-            const auto& a = static_cast<const PeerRecord*>(left->payload.get())->raw.nodeStats;
-            const auto& b = static_cast<const PeerRecord*>(right->payload.get())->raw.nodeStats;
-            auto compare = [](const auto& a, const auto& b) { return a < b ? -1 : a > b ? 1 : 0; };
-            int result{0};
-            switch (role) {
-            case PeerListModel::NetNodeId: result=compare(a.nodeid,b.nodeid); break;
-            case PeerListModel::Age: result=compare(b.m_connected,a.m_connected); break;
-            case PeerListModel::Ping: result=compare(a.m_min_ping_time,b.m_min_ping_time); break;
-            case PeerListModel::Sent: result=compare(a.nSendBytes,b.nSendBytes); break;
-            case PeerListModel::Received: result=compare(a.nRecvBytes,b.nRecvBytes); break;
-            default: result=QString::localeAwareCompare(left->values.value(role).toString(),right->values.value(role).toString()); break;
-            }
-            if (!result) result=compare(a.nodeid,b.nodeid);
-            return ascending ? result < 0 : result > 0;
-        }); return rows;
-    });
-    QAbstractProxyModel::setSourceModel(source);
-    connect(peer, &NativeListModel::snapshotReady, this, &PeerListProxyModel::refreshSnapshot);
-    refreshSnapshot();
+    m_details.clear();
+    QSortFilterProxyModel::setSourceModel(source);
+    if (auto* peer = qobject_cast<PeerListModel*>(source)) {
+        connect(peer, &PeerListModel::snapshotReady, this, &PeerListProxyModel::snapshotReady);
+    }
+    if (!m_sort_by.isEmpty()) m_sort_role = roleNameToRole(m_sort_by);
+    applySort();
+    Q_EMIT countChanged();
+    Q_EMIT snapshotReady();
 }
-void PeerListProxyModel::refreshSnapshot() {
-    if (!m_input || stopping()) return;
+
+int PeerListProxyModel::roleNameToRole(const QString& name) const
+{
+    const auto keys = roleNames().keys(name.toUtf8());
+    return keys.empty() ? PeerListModel::NetNodeId : keys.front();
+}
+
+void PeerListProxyModel::applySort()
+{
+    sort(0, m_sort_ascending ? Qt::AscendingOrder : Qt::DescendingOrder);
+}
+
+bool PeerListProxyModel::filterAcceptsRow(int source_row, const QModelIndex& source_parent) const
+{
+    if (source_parent.isValid() || m_closed) return false;
     auto* source = qobject_cast<PeerListModel*>(sourceModel());
-    invalidateSnapshot();
-    { std::lock_guard lock{m_input->mutex}; m_input->source=source ? source->completedSnapshot() : NativeVersionHandle{}; m_input->role=m_sort_role; m_input->ascending=m_sort_ascending;
-      m_input->search=m_search_text; m_input->directions=m_direction_filters; m_input->connections=m_connection_type_filters;
-      m_input->networks=m_network_filters; m_input->transports=m_transport_filters; }
-    refreshNative();
+    if (!source) return true;
+    const auto row = source->rowAt(source_row);
+    if (!row) return false;
+    const auto& stats = row->record.raw.nodeStats;
+    if (!m_direction_filters.isEmpty() && !m_direction_filters.contains(DirectionKey(stats))) return false;
+    if (!m_connection_type_filters.isEmpty() && !m_connection_type_filters.contains(ConnectionTypeKey(stats.m_conn_type))) return false;
+    if (!m_network_filters.isEmpty() && !m_network_filters.contains(NetworkKey(stats.m_network))) return false;
+    if (!m_transport_filters.isEmpty() && !m_transport_filters.contains(TransportKey(stats.m_transport_type))) return false;
+    if (m_trimmed_search.isEmpty()) return true;
+    if (!m_displayed_id_search.isEmpty()) return row->node_id_text == m_displayed_id_search;
+    for (const int role : {PeerListModel::NetNodeId, PeerListModel::Address, PeerListModel::Direction,
+                           PeerListModel::ConnectionType, PeerListModel::Network, PeerListModel::Transport,
+                           PeerListModel::Subversion, PeerListModel::Sent, PeerListModel::Received}) {
+        if (RowRoleText(*row, role).contains(m_trimmed_search, Qt::CaseInsensitive)) return true;
+    }
+    return false;
 }
-QModelIndex PeerListProxyModel::mapToSource(const QModelIndex& value) const {
-    const auto row=rowHandle(value); if (!row || !sourceModel()) return {};
-    auto* source=qobject_cast<PeerListModel*>(sourceModel()); return source ? source->index(source->indexForKey(row->key)) : QModelIndex{};
+
+bool PeerListProxyModel::lessThan(const QModelIndex& left, const QModelIndex& right) const
+{
+    auto* source = qobject_cast<PeerListModel*>(sourceModel());
+    if (!source) return QSortFilterProxyModel::lessThan(left, right);
+    const auto lhs = source->rowAt(left.row());
+    const auto rhs = source->rowAt(right.row());
+    if (!lhs || !rhs) return false;
+    const auto& a = lhs->record.raw.nodeStats;
+    const auto& b = rhs->record.raw.nodeStats;
+    const auto compare = [](const auto& x, const auto& y) { return x < y ? -1 : x > y ? 1 : 0; };
+    int result{0};
+    switch (m_sort_role) {
+    case PeerListModel::NetNodeId: result = compare(a.nodeid, b.nodeid); break;
+    case PeerListModel::Age: result = compare(b.m_connected, a.m_connected); break;
+    case PeerListModel::Ping: result = compare(a.m_min_ping_time, b.m_min_ping_time); break;
+    case PeerListModel::Sent: result = compare(a.nSendBytes, b.nSendBytes); break;
+    case PeerListModel::Received: result = compare(a.nRecvBytes, b.nRecvBytes); break;
+    default: result = QString::localeAwareCompare(RowRoleText(*lhs, m_sort_role), RowRoleText(*rhs, m_sort_role)); break;
+    }
+    if (result == 0) result = compare(a.nodeid, b.nodeid);
+    return result < 0;
 }
-QModelIndex PeerListProxyModel::mapFromSource(const QModelIndex& value) const {
-    auto* source=qobject_cast<PeerListModel*>(sourceModel()); if (!source || value.model()!=source) return {};
-    const auto row=source->rowHandle(value); return row ? index(indexForKey(row->key)) : QModelIndex{};
+
+QVariant PeerListProxyModel::data(const QModelIndex& value, int role) const
+{
+    if (role == PeerListModel::StatsRole) return QVariant::fromValue(peerDetailsAt(value.row()));
+    return QSortFilterProxyModel::data(value, role);
 }
-QHash<int,QByteArray> PeerListProxyModel::roleNames() const { return sourceModel() ? sourceModel()->roleNames() : QHash<int,QByteArray>{}; }
-int PeerListProxyModel::RoleNameToRole(const QString& name) const { const auto keys=roleNames().keys(name.toUtf8()); return keys.empty()?PeerListModel::NetNodeId:keys.front(); }
-QVariant PeerListProxyModel::data(const QModelIndex& value,int role) const { return role==PeerListModel::StatsRole ? QVariant::fromValue(peerDetailsAt(value.row())) : NativeListModel::data(value,role); }
-PeerDetailsModel* PeerListProxyModel::peerDetailsAt(int position) const {
-    const auto row=rowHandle(index(position)); auto* source=qobject_cast<PeerListModel*>(sourceModel()); if (!row || !source || !m_details) return nullptr;
-    const auto* proxy_record=static_cast<const PeerRecord*>(row->payload.get());
-    const auto source_row=source->rowForKey(row->key); if (!source_row) return nullptr;
-    const auto* record=static_cast<const PeerRecord*>(source_row->payload.get());
-    if (!SamePeerConnection(proxy_record->connection,record->connection)) return nullptr;
-    const auto id=record->connection.key;
-    if (auto existing=m_details->models.value(id); existing && existing->connected()) return existing;
-    auto* details=new PeerDetailsModel(PeerStatsHandle{source_row,&record->raw},source); m_details->models.insert(id,details);
-    connect(details,&PeerDetailsModel::disconnected,this,[this,id,details] { if(m_details && m_details->models.value(id)==details)m_details->models.remove(id); details->deleteLater(); });
-    connect(details,&QObject::destroyed,this,[this,id,details] { if(m_details && m_details->models.value(id)==details)m_details->models.remove(id); });
+
+PeerDetailsModel* PeerListProxyModel::peerDetailsAt(int position) const
+{
+    if (m_closed || position < 0 || position >= rowCount()) return nullptr;
+    auto* source = qobject_cast<PeerListModel*>(sourceModel());
+    if (!source) return nullptr;
+    const QModelIndex src_idx = mapToSource(index(position, 0));
+    const auto row = source->rowAt(src_idx.row());
+    if (!row) return nullptr;
+    const auto id = row->record.connection.key;
+    if (auto existing = m_details.value(id); existing && existing->connected()) return existing;
+    auto* details = new PeerDetailsModel(PeerStatsHandle{row, &row->record.raw}, source);
+    m_details.insert(id, details);
+    connect(details, &PeerDetailsModel::disconnected, this, [this, id, details] {
+        if (m_details.value(id) == details) m_details.remove(id);
+        details->deleteLater();
+    });
+    connect(details, &QObject::destroyed, this, [this, id, details] {
+        if (m_details.value(id) == details) m_details.remove(id);
+    });
     return details;
 }
-int PeerListProxyModel::indexOfNodeId(qint64 id) const { return indexForKey(QString::number(id)); }
-QString PeerListProxyModel::sortBy() const { return m_sort_by; }
-void PeerListProxyModel::setSortBy(const QString& value) { if (m_sort_by==value || stopping()) return; m_sort_by=value; m_sort_role=RoleNameToRole(value); refreshSnapshot(); Q_EMIT sortByChanged(value); }
-void PeerListProxyModel::setSortAscending(bool value) { if (m_sort_ascending==value || stopping()) return; m_sort_ascending=value; refreshSnapshot(); Q_EMIT sortAscendingChanged(value); }
-void PeerListProxyModel::setSearchText(const QString& value) { if (m_search_text==value || stopping()) return; m_search_text=value; refreshSnapshot(); Q_EMIT searchTextChanged(value); }
-void PeerListProxyModel::setDirectionFilters(const QStringList& value) { if (m_direction_filters==value || stopping()) return; m_direction_filters=value; refreshSnapshot(); Q_EMIT directionFiltersChanged(value); }
-void PeerListProxyModel::setConnectionTypeFilters(const QStringList& value) { if (m_connection_type_filters==value || stopping()) return; m_connection_type_filters=value; refreshSnapshot(); Q_EMIT connectionTypeFiltersChanged(value); }
-void PeerListProxyModel::setNetworkFilters(const QStringList& value) { if (m_network_filters==value || stopping()) return; m_network_filters=value; refreshSnapshot(); Q_EMIT networkFiltersChanged(value); }
-void PeerListProxyModel::setTransportFilters(const QStringList& value) { if (m_transport_filters==value || stopping()) return; m_transport_filters=value; refreshSnapshot(); Q_EMIT transportFiltersChanged(value); }
+
+int PeerListProxyModel::indexOfNodeId(qint64 id) const
+{
+    auto* source = qobject_cast<PeerListModel*>(sourceModel());
+    if (!source) return -1;
+    const int src_row = source->rowForId(id);
+    if (src_row < 0) return -1;
+    const QModelIndex proxy_idx = mapFromSource(source->index(src_row, 0));
+    return proxy_idx.isValid() ? proxy_idx.row() : -1;
+}
+
+void PeerListProxyModel::setSortBy(const QString& value)
+{
+    if (m_sort_by == value || m_closed) return;
+    m_sort_by = value;
+    m_sort_role = roleNameToRole(value);
+    invalidate();
+    applySort();
+    Q_EMIT sortByChanged(value);
+    Q_EMIT snapshotReady();
+}
+
+void PeerListProxyModel::setSortAscending(bool value)
+{
+    if (m_sort_ascending == value || m_closed) return;
+    m_sort_ascending = value;
+    applySort();
+    Q_EMIT sortAscendingChanged(value);
+    Q_EMIT snapshotReady();
+}
+
+void PeerListProxyModel::setSearchText(const QString& value)
+{
+    if (m_search_text == value || m_closed) return;
+    beginFilterChange();
+    m_search_text = value;
+    m_trimmed_search = value.trimmed();
+    m_displayed_id_search.clear();
+    if (m_trimmed_search.startsWith(QLatin1Char('#'))) {
+        const auto digits = m_trimmed_search.mid(1);
+        const bool numeric = !digits.isEmpty() && std::all_of(digits.begin(), digits.end(), [](QChar ch) {
+            return ch >= QLatin1Char('0') && ch <= QLatin1Char('9');
+        });
+        bool valid{false};
+        const auto id = numeric ? digits.toLongLong(&valid) : -1;
+        if (valid && id >= 0) m_displayed_id_search = QString::number(id);
+    }
+    endFilterChange(QSortFilterProxyModel::Direction::Rows);
+    Q_EMIT searchTextChanged(value);
+    Q_EMIT snapshotReady();
+}
+
+void PeerListProxyModel::setDirectionFilters(const QStringList& value)
+{
+    if (m_direction_filters == value || m_closed) return;
+    beginFilterChange();
+    m_direction_filters = value;
+    endFilterChange(QSortFilterProxyModel::Direction::Rows);
+    Q_EMIT directionFiltersChanged(value);
+    Q_EMIT snapshotReady();
+}
+
+void PeerListProxyModel::setConnectionTypeFilters(const QStringList& value)
+{
+    if (m_connection_type_filters == value || m_closed) return;
+    beginFilterChange();
+    m_connection_type_filters = value;
+    endFilterChange(QSortFilterProxyModel::Direction::Rows);
+    Q_EMIT connectionTypeFiltersChanged(value);
+    Q_EMIT snapshotReady();
+}
+
+void PeerListProxyModel::setNetworkFilters(const QStringList& value)
+{
+    if (m_network_filters == value || m_closed) return;
+    beginFilterChange();
+    m_network_filters = value;
+    endFilterChange(QSortFilterProxyModel::Direction::Rows);
+    Q_EMIT networkFiltersChanged(value);
+    Q_EMIT snapshotReady();
+}
+
+void PeerListProxyModel::setTransportFilters(const QStringList& value)
+{
+    if (m_transport_filters == value || m_closed) return;
+    beginFilterChange();
+    m_transport_filters = value;
+    endFilterChange(QSortFilterProxyModel::Direction::Rows);
+    Q_EMIT transportFiltersChanged(value);
+    Q_EMIT snapshotReady();
+}

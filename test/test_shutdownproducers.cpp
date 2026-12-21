@@ -19,7 +19,6 @@
 #include <test/mocks/mocknode.h>
 #include <test/mocks/manualnodeservices.h>
 #include <test/mocks/manualexecutor.h>
-#include <test/mocks/nativelistqueues.h>
 #include <test/mocks/testexecutor.h>
 #include <util/translation.h>
 
@@ -256,14 +255,8 @@ private Q_SLOTS:
         auto services = environment.services();
         const auto network_cleanup = services.network_cleanup;
         const auto post = services.post;
-        const auto queues = [&] {
-            using execution::Queue;
-            auto& executor = environment.executor();
-            return NativeListModel::Queues{
-                std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Node)),
-                std::make_shared<execution::WorkerQueue>(executor.makeQueue(Queue::Utility)),
-                network_cleanup,
-            };
+        const auto make_node_queue = [&] {
+            return std::make_shared<execution::WorkerQueue>(environment.executor().makeQueue(execution::Queue::Node));
         };
         services.wall_seconds = [] { return int64_t{100'000}; };
         services.monotonic_milliseconds = [&] { return milliseconds; };
@@ -275,8 +268,8 @@ private Q_SLOTS:
         NodeModel model(node, backend_ready, std::move(services));
         QVERIFY(model.nodeInformationRows().isEmpty());
         PeerListModel peers(node, nullptr, backend_ready, post,
-                            [] { return NodeClock::time_point{}; }, queues());
-        BanListModel bans(node, nullptr, backend_ready, post, queues());
+                            [] { return NodeClock::time_point{}; }, make_node_queue(), network_cleanup);
+        BanListModel bans(node, nullptr, backend_ready, post, make_node_queue(), network_cleanup);
         const auto settle = [&] { QVERIFY(DrainManualNodeTurns(environment)); };
         const auto cleanup = qScopeGuard([&] {
             model.beginShutdown(); peers.beginShutdown(); bans.beginShutdown(); settle();
@@ -339,8 +332,9 @@ private Q_SLOTS:
         SelectParams(ChainType::REGTEST);
         MockNode node;
         testutil::OwnedExecutor list_executor;
-        PeerListModel peers(node, nullptr, true, {}, [] { return NodeClock::now(); }, NativeListQueues(list_executor.executor));
-        BanListModel bans(node, nullptr, true, {}, NativeListQueues(list_executor.executor));
+        auto list_node_queue = std::make_shared<execution::WorkerQueue>(list_executor.executor.makeQueue(execution::Queue::Node));
+        PeerListModel peers(node, nullptr, true, {}, [] { return NodeClock::now(); }, list_node_queue);
+        BanListModel bans(node, nullptr, true, {}, list_node_queue);
         ManualExecutor worker;
         const auto utility = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));
         const auto cleanup = std::make_shared<execution::WorkerQueue>(worker.executor().makeQueue(execution::Queue::Utility));

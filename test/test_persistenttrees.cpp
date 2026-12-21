@@ -3,113 +3,19 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/indexedsequence.h>
 #include <qml/models/activitysnapshot.h>
-#include <qml/nativelistmodel.h>
-#include <qml/offguideleter.h>
-#include <test/mocks/manualexecutor.h>
-#include <test/mocks/nativelistqueues.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
-#include <QScopeGuard>
 #include <algorithm>
-#include <atomic>
 #include <cstdint>
 #include <cstdlib>
-#include <deque>
-#include <functional>
 #include <map>
 #include <memory>
 #include <utility>
 #include <vector>
 
-namespace {
-class ManualList final : public NativeListModel {
-public:
-    ManualList(guithread::Post post, Queues queues, std::vector<NativeRowHandle>& rows, int& reads)
-        : NativeListModel(std::move(post), nullptr, std::move(queues)) { setRead([&rows, &reads] { ++reads; return rows; }); }
-    void refresh() { refreshNative(); }
-    std::function<void()> updated;
-protected:
-    void rowUpdated(const QString&, const NativeRowHandle&) override { if (updated) updated(); }
-};
-struct NativeFixture {
-    ManualExecutor env;
-    NativeListModel::Queues queues{NativeListQueues(env.executor())};
-    std::deque<std::function<void()>> gui;
-    std::vector<NativeRowHandle> rows;
-    int reads{0};
-    ManualList model{[this](auto turn) { gui.push_back(std::move(turn)); }, queues, rows, reads};
-    NativeFixture() { rows.reserve(65); }
-    NativeRowHandle row(int id, int value) {
-        return execution::DeleteOffGui<NativeListRow>(queues.off_gui_delete, [=] {
-            auto result = std::make_unique<NativeListRow>();
-            result->key = QString::number(1000 + id); result->values.insert(Qt::DisplayRole, value); return result;
-        });
-    }
-    bool publishOne() {
-        if (gui.empty()) return false;
-        auto turn = std::move(gui.front()); gui.pop_front(); turn(); return true;
-    }
-    void settle() {
-        for (int turn = 0; turn < 1024; ++turn) {
-            env.drain();
-            if (!publishOne()) return;
-        }
-        QTest::qFail("Native list did not settle within its turn budget", __FILE__, __LINE__);
-    }
-    ~NativeFixture() { model.close(); rows.clear(); settle(); }
-};
-}
 class PersistentTreeTests : public QObject {
     Q_OBJECT
 private Q_SLOTS:
-    void nativeStandaloneJoinWaitsForRetainedVersion()
-    {
-        struct Cleanup {
-            std::atomic_bool disposed{false}, off_gui{false};
-        };
-        const auto cleanup = std::make_shared<Cleanup>();
-        auto row = std::make_shared<NativeListRow>();
-        row->key = QStringLiteral("original");
-        row->values.insert(Qt::DisplayRole, 42);
-        row->payload = std::shared_ptr<int>{new int{0}, [cleanup, gui = QThread::currentThread()](int* value) {
-            delete value;
-            cleanup->off_gui = QThread::currentThread() != gui;
-            cleanup->disposed = true;
-        }};
-        std::vector<NativeRowHandle> rows{std::move(row)};
-        int reads{0};
-        execution::Executor executor{execution::Executor::Config{}};
-        auto core = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Core));
-        auto utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
-        auto deleter = std::make_shared<execution::OffGuiDeleter>(
-            std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)));
-        const auto stop = qScopeGuard([&] { executor.stopAndJoin(); });
-        auto model = std::make_unique<ManualList>(guithread::Post{},
-            NativeListModel::Queues{core, utility, deleter->reserve()}, rows, reads);
-        model->refresh();
-        QTRY_COMPARE(model->rowCount(), 1);
-        auto held = model->completedSnapshot();
-        QVERIFY(held);
-        QCOMPARE(reads, 1);
-        rows.clear();
-        model.reset();
-
-        std::atomic_bool drained{false};
-        deleter->close([&] { drained = true; });
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        QVERIFY(!drained);
-        QVERIFY(!cleanup->disposed);
-        {
-            const auto retained = NativeListModel::Rows(held);
-            QCOMPARE(retained.size(), size_t{1});
-            QCOMPARE(retained.front()->values.value(Qt::DisplayRole).toInt(), 42);
-        }
-        held.reset();
-        QTRY_VERIFY(drained);
-        QVERIFY(cleanup->disposed);
-        QVERIFY(cleanup->off_gui);
-    }
-
     void malformedPublicActivitySnapshotRejectsMissingRank() {
         using namespace activityview;
         const SharedRow row = std::make_shared<const Row>(Row{{Qt::DisplayRole, 42}});
@@ -190,81 +96,6 @@ private Q_SLOTS:
         }
         QVERIFY(!root);
         for (const auto& version : held) check(version.tree, version.expected);
-    }
-    void nativeReentrantPlanYieldsBeforePublishingItsSuccessor_data() {
-        QTest::addColumn<bool>("qt_notice");
-        QTest::newRow("inside-Qt-row-notice") << true;
-        QTest::newRow("inside-presentation-hook") << false;
-    }
-    void nativeReentrantPlanYieldsBeforePublishingItsSuccessor() {
-        QFETCH(bool, qt_notice);
-        NativeFixture fixture;
-        for (int id = 0; id < 65; ++id) fixture.rows.push_back(fixture.row(id, id));
-        QSignalSpy inserted{&fixture.model, &QAbstractItemModel::rowsInserted};
-        QSignalSpy removed{&fixture.model, &QAbstractItemModel::rowsRemoved};
-        QSignalSpy moved{&fixture.model, &QAbstractItemModel::rowsMoved};
-        QSignalSpy ready{&fixture.model, &NativeListModel::snapshotReady};
-        bool replaced{false};
-        const auto replace = [&] {
-            if (std::exchange(replaced, true)) return;
-            std::reverse(fixture.rows.begin(), fixture.rows.end()); fixture.model.refresh(); fixture.env.drain();
-            while (fixture.publishOne()) {} // Deliver the newer plan inside the original presentation phase.
-        };
-        if (qt_notice) connect(&fixture.model, &QAbstractItemModel::rowsInserted, this, replace);
-        else fixture.model.updated = replace;
-        fixture.model.refresh(); fixture.env.drain(); QVERIFY(fixture.publishOne());
-        QVERIFY(replaced); QCOMPARE(inserted.size(), 1); QVERIFY(ready.empty());
-        for (int turn = 0; turn < 128 && fixture.model.updatePending(); ++turn) {
-            fixture.env.drain(); const auto before = inserted.size() + removed.size() + moved.size();
-            if (!fixture.publishOne()) break;
-            QVERIFY(inserted.size() + removed.size() + moved.size() - before <= 32);
-        }
-        QCOMPARE(ready.size(), 1); QCOMPARE(fixture.model.rowCount(), 65);
-        for (int row = 0; row < 65; ++row) QCOMPARE(fixture.model.data(fixture.model.index(row), Qt::DisplayRole).toInt(), 64 - row);
-        const auto held = fixture.model.completedSnapshot();
-        const auto original = NativeListModel::Rows(held); QCOMPARE(original.size(), size_t{65});
-        const QPersistentModelIndex persistent{fixture.model.index(20)};
-        const auto identity = fixture.model.rowHandle(persistent)->key;
-        std::rotate(fixture.rows.begin(), fixture.rows.begin() + 17, fixture.rows.end());
-        const int replaced_id = fixture.rows[20]->key.toInt() - 1000;
-        fixture.rows[20] = fixture.row(replaced_id, 777);
-        fixture.model.refresh(); fixture.settle();
-        QVERIFY(persistent.isValid()); QCOMPARE(fixture.model.rowHandle(persistent)->key, identity);
-        QCOMPARE(persistent.row(), fixture.model.indexForKey(identity));
-        for (int row = 0; row < 65; ++row) {
-            QCOMPARE(fixture.model.rowHandle(fixture.model.index(row))->key, fixture.rows[row]->key);
-            QCOMPARE(fixture.model.data(fixture.model.index(row), Qt::DisplayRole), fixture.rows[row]->values.value(Qt::DisplayRole));
-        }
-        fixture.rows.clear(); fixture.model.refresh(); fixture.settle(); QCOMPARE(fixture.model.rowCount(), 0);
-        QVERIFY(!persistent.isValid());
-        const auto retained = NativeListModel::Rows(held); QCOMPARE(retained.size(), size_t{65});
-        for (int row = 0; row < 65; ++row) QCOMPARE(retained[row]->values.value(Qt::DisplayRole).toInt(), 64 - row);
-    }
-    void nativeQuietCloseBalancesTheOriginalQtInsertBeforeRetiringRows() {
-        NativeFixture fixture;
-        for (int id = 0; id < 65; ++id) fixture.rows.push_back(fixture.row(id, id));
-        int observed_after_insert{-1};
-        connect(&fixture.model, &QAbstractItemModel::rowsAboutToBeInserted, this, [&] { fixture.model.close(); });
-        connect(&fixture.model, &QAbstractItemModel::rowsInserted, this, [&] { observed_after_insert = fixture.model.rowCount(); });
-        fixture.model.refresh(); fixture.env.drain(); QVERIFY(fixture.publishOne());
-        QCOMPARE(observed_after_insert, 1); QCOMPARE(fixture.model.rowCount(), 0);
-        fixture.rows.clear(); fixture.settle(); QVERIFY(fixture.env.quiescent());
-    }
-    void nativeSnapshotReadyCanRequestANewerVersionWithoutStrandingIt() {
-        NativeFixture fixture;
-        fixture.rows.push_back(fixture.row(0, 7));
-        NativeVersionHandle original;
-        int ready{0};
-        connect(&fixture.model, &NativeListModel::snapshotReady, this, [&] {
-            if (++ready != 1) return;
-            original = fixture.model.completedSnapshot();
-            fixture.rows.push_back(fixture.row(1, 8)); fixture.model.refresh(); fixture.env.drain();
-            while (fixture.publishOne()) {}
-        });
-        fixture.model.refresh(); fixture.settle();
-        QCOMPARE(ready, 2); QVERIFY(!fixture.model.updatePending()); QCOMPARE(fixture.model.rowCount(), 2);
-        const auto retained = NativeListModel::Rows(original); QCOMPARE(retained.size(), size_t{1});
-        QCOMPARE(retained.front()->values.value(Qt::DisplayRole).toInt(), 7);
     }
 };
 BITCOINQML_REGISTER_QT_TEST(PersistentTreeTests)

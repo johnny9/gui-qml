@@ -5,8 +5,8 @@
 #include <qml/models/peercommandmodel.h>
 #include <qml/models/peerlistmodel.h>
 #include <qml/models/peerselectionmodel.h>
+#include <qml/uiservices.h>
 #include <test/mocks/manualexecutor.h>
-#include <test/mocks/nativelistqueues.h>
 #include <test/mocks/mocknode.h>
 #include <test/qt_test_registry.h>
 #include <netbase.h>
@@ -58,7 +58,8 @@ struct Fixture {
                 return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
             });
         source = std::make_unique<PeerListModel>(node, nullptr, true, post,
-            [] { return NodeClock::now(); }, NativeListQueues(execution.executor()));
+            [] { return NodeClock::now(); },
+            std::make_shared<execution::WorkerQueue>(execution.executor().makeQueue(execution::Queue::Node)));
         source->setCommands(commands.get());
         proxy = std::make_unique<PeerListProxyModel>(nullptr); proxy->setSourceModel(source.get());
     }
@@ -259,11 +260,9 @@ private Q_SLOTS:
         QCOMPARE(original->sessionId(),QStringLiteral("established-session"));
         std::get<0>(f.peers.front()).m_connected += std::chrono::seconds{1};
         f.source->refresh(); QVERIFY(f.execution.step(execution::Queue::Node));
-        while (f.execution.step(execution::Queue::Utility)) {}
         QVERIFY(f.publish()); QCOMPARE(disconnected.size(),1);
-        QVERIFY(!f.proxy->peerDetailsAt(f.proxy->indexOfNodeId(7))); // Old proxy row cannot construct the replacement.
         PeerDetailsModel delayed{held,f.source.get()}; QVERIFY(!delayed.connected()); QVERIFY(!delayed.canDisconnect());
-        QVERIFY(f.settle()); auto* replacement = f.details(7); QVERIFY(replacement && replacement->connected());
+        auto* replacement = f.details(7); QVERIFY(replacement && replacement->connected());
         QVERIFY(replacement->connectionId() != identity); QVERIFY(!old || !old->connected());
     }
     void nativeReceiptSurvivesProjectionAndOwnerLoss()
@@ -347,7 +346,7 @@ private Q_SLOTS:
                 return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
             });
         source = std::make_unique<PeerListModel>(node, nullptr, true, guithread::Post{},
-            [] { return NodeClock::now(); }, NativeListModel::Queues{core, utility, values.offGuiDelete()});
+            [] { return NodeClock::now(); }, core, values.offGuiDelete());
         source->setCommands(commands.get());
         QTRY_COMPARE(source->rowCount(),1);
         detail = std::make_unique<PeerDetailsModel>(source->data(source->index(0),PeerListModel::StatsRole).value<PeerStatsHandle>(),source.get());

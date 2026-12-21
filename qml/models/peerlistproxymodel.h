@@ -9,13 +9,14 @@
 #include <QHash>
 #include <QModelIndex>
 #include <QPointer>
-#include <qml/nativelistmodel.h>
+#include <QSortFilterProxyModel>
 #include <QStringList>
 #include <QVariant>
 
 class PeerDetailsModel;
+class PeerListModel;
 
-class PeerListProxyModel : public NativeListModel
+class PeerListProxyModel : public QSortFilterProxyModel
 {
     Q_OBJECT
     Q_PROPERTY(QString sortBy READ sortBy WRITE setSortBy NOTIFY sortByChanged)
@@ -26,18 +27,21 @@ class PeerListProxyModel : public NativeListModel
     Q_PROPERTY(QStringList networkFilters READ networkFilters WRITE setNetworkFilters NOTIFY networkFiltersChanged)
     Q_PROPERTY(QStringList transportFilters READ transportFilters WRITE setTransportFilters NOTIFY transportFiltersChanged)
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
+    Q_PROPERTY(bool updatePending READ updatePending NOTIFY snapshotReady)
 
 public:
-    explicit PeerListProxyModel(QObject* parent);
+    explicit PeerListProxyModel(QObject* parent = nullptr);
     ~PeerListProxyModel() override;
     void setSourceModel(QAbstractItemModel* source) override;
-    QModelIndex mapToSource(const QModelIndex& index) const override;
-    QModelIndex mapFromSource(const QModelIndex& index) const override;
-    void close() override;
+    void close();
 
+    bool updatePending() const { return false; }
+    QModelIndex index(int row, int column = 0, const QModelIndex& parent = {}) const override
+    {
+        return QSortFilterProxyModel::index(row, column, parent);
+    }
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
-    QHash<int, QByteArray> roleNames() const override;
-    QString sortBy() const;
+    QString sortBy() const { return m_sort_by; }
     bool sortAscending() const { return m_sort_ascending; }
     QString searchText() const { return m_search_text; }
     QStringList directionFilters() const { return m_direction_filters; }
@@ -49,7 +53,7 @@ public:
     int indexOfNodeId(qint64 node_id) const;
 
 public Q_SLOTS:
-    void setSortBy(const QString & roleName);
+    void setSortBy(const QString& roleName);
     void setSortAscending(bool ascending);
     void setSearchText(const QString& search_text);
     void setDirectionFilters(const QStringList& filters);
@@ -58,7 +62,7 @@ public Q_SLOTS:
     void setTransportFilters(const QStringList& filters);
 
 Q_SIGNALS:
-    void sortByChanged(const QString & roleName);
+    void sortByChanged(const QString& roleName);
     void sortAscendingChanged(bool ascending);
     void searchTextChanged(const QString& search_text);
     void directionFiltersChanged(const QStringList& filters);
@@ -66,23 +70,29 @@ Q_SIGNALS:
     void networkFiltersChanged(const QStringList& filters);
     void transportFiltersChanged(const QStringList& filters);
     void countChanged();
+    void snapshotReady();
     void startClosed();
 
+protected:
+    bool filterAcceptsRow(int source_row, const QModelIndex& source_parent) const override;
+    bool lessThan(const QModelIndex& left, const QModelIndex& right) const override;
+
 private:
-    struct Input;
-    std::shared_ptr<Input> m_input;
-    void refreshSnapshot();
-    int RoleNameToRole(const QString & name) const;
+    int roleNameToRole(const QString& name) const;
+    void applySort();
+
     int m_sort_role{0};
     QString m_sort_by;
     bool m_sort_ascending{true};
     QString m_search_text;
+    QString m_trimmed_search;
+    QString m_displayed_id_search;
     QStringList m_direction_filters;
     QStringList m_connection_type_filters;
     QStringList m_network_filters;
     QStringList m_transport_filters;
-    struct DetailCache;
-    std::shared_ptr<DetailCache> m_details;
+    mutable QHash<QString, QPointer<PeerDetailsModel>> m_details;
+    bool m_closed{false};
     bool m_destroying{false};
 };
 

@@ -101,7 +101,6 @@
 #include <qml/qmlfiledialog.h>
 #include <qml/qrimageprovider.h>
 #include <qml/networkstyle.h>
-#include <qml/nativelistmodel.h>
 #include <qml/util.h>
 #ifdef ENABLE_TEST_AUTOMATION
 #include <qml/test/testbridge.h>
@@ -481,7 +480,6 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterUncreatableType<NetworkModel>("org.bitcoincore.qt",1,0,"NetworkModel","Owned by node");
     qmlRegisterUncreatableType<RuntimePromptModel>("org.bitcoincore.qt",1,0,"RuntimePromptModel","Owned by the node prompt");
     qmlRegisterUncreatableMetaObject(nodelifecycle::staticMetaObject,"org.bitcoincore.qt",1,0,"NodeLifecycle","Lifecycle phase");
-    qmlRegisterAnonymousType<NativeListModel>("org.bitcoincore.qt", 1);
     qmlRegisterUncreatableType<CoreSettingsModel>("org.bitcoincore.qt",1,0,"CoreSettingsModel","Owned by settings");
     qmlRegisterUncreatableType<FlowDetailsModel>("org.bitcoincore.qt", 1, 0, "FlowDetailsModel", "Owned by a transaction review");
     qmlRegisterUncreatableType<DebugLogModel>("org.bitcoincore.qt", 1, 0, "DebugLogModel", "");
@@ -1537,14 +1535,10 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         const auto list_outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         const auto list_cleanup = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility));
         UiServices list_values{{ui_post, list_outcomes, list_cleanup}};
-        const NativeListModel::Queues list_queues{
-            node_queue,
-            list_outcomes, list_values.offGuiDelete(),
-        };
-        shutdown_coordinator.addAfterInterruptTask([list_queues, &list_values, &shutdown_coordinator, ui_post](std::function<void()> done) {
+        shutdown_coordinator.addAfterInterruptTask([node_queue, &list_values, &shutdown_coordinator, ui_post](std::function<void()> done) {
             const QPointer values{&list_values};
             const QPointer receiver{&shutdown_coordinator};
-            list_queues.core->whenDrained([values, receiver, post = ui_post, done = std::move(done)]() mutable {
+            node_queue->whenDrained([values, receiver, post = ui_post, done = std::move(done)]() mutable {
                 post([values, receiver, done = std::move(done)]() mutable {
                     if (!values || !receiver) return;
                     values->close();
@@ -1553,7 +1547,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             });
         });
         PeerListModel peer_model{*node, nullptr, backend_ready, ui_post,
-                                [] { return NodeClock::now(); }, list_queues};
+                                [] { return NodeClock::now(); }, node_queue, list_values.offGuiDelete()};
         peer_model.setCommands(node_model.peerCommands());
         shutdown_coordinator.addStopHook([&] { node_model.peerCommands()->close(); });
         shutdown_coordinator.addStopHook([&] { peer_model.close(); });
@@ -1563,7 +1557,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         shutdown_coordinator.addStopHook([&] { peer_model_sort_proxy.close(); });
         peer_model_sort_proxy.setSourceModel(&peer_model);
 
-        BanListModel ban_list_model{*node, nullptr, backend_ready, ui_post, list_queues};
+        BanListModel ban_list_model{*node, nullptr, backend_ready, ui_post, node_queue, list_values.offGuiDelete()};
         shutdown_coordinator.addStopHook([&] { ban_list_model.close(); });
         QObject::connect(&node_model, &NodeModel::bannedListChanged,
                          &ban_list_model, &BanListModel::refresh);

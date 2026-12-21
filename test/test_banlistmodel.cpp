@@ -11,7 +11,6 @@
 
 #include <test/mocks/mocknode.h>
 #include <test/mocks/manualexecutor.h>
-#include <test/mocks/nativelistqueues.h>
 #include <test/mocks/testexecutor.h>
 #include <QPersistentModelIndex>
 #include <QThread>
@@ -28,7 +27,8 @@
 namespace {
 struct TestBanListModel : private testutil::OwnedExecutor, public BanListModel {
     explicit TestBanListModel(interfaces::Node& node, QObject* parent = nullptr, bool backend_ready = true)
-        : BanListModel(node, parent, backend_ready, {}, NativeListQueues(executor)) {}
+        : BanListModel(node, parent, backend_ready, {},
+                       std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node))) {}
 };
 CSubNet ParseSubnet(const std::string& subnet)
 {
@@ -106,7 +106,7 @@ void BanListModelTests::refreshPopulatesRolesAndRows()
     QCOMPARE(model.count(), 2);
     QCOMPARE(model.rowCount(), 2);
     QCOMPARE(model.rowCount(model.index(0, 0)), 0);
-    QCOMPARE(count_spy.count(), 2);
+    QCOMPARE(count_spy.count(), 1);
 
     const auto roles = model.roleNames();
     QCOMPARE(roles.value(static_cast<int>(BanListModel::BanRoles::AddressRole)), QByteArray{"address"});
@@ -260,20 +260,20 @@ void BanListModelTests::manualReadFailureAndRejection()
     banmap_t banned{{ParseSubnet("10.0.0.0/8"),MakeBanEntry(1'900'000'000)}};
     MockNode node;
     node.get_banned_fn=[&](auto& result) { result=banned;return !fail; };
-    BanListModel model{node,nullptr,true,[&](auto turn) { gui.push_back(std::move(turn)); }, NativeListQueues(transport.executor())};
+    BanListModel model{node,nullptr,true,[&](auto turn) { gui.push_back(std::move(turn)); },
+                       std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::Queue::Node))};
     auto publish=[&] { if(gui.empty())return false;auto turn=std::move(gui.front());gui.pop_front();turn();return true; };
     model.refresh(); QCOMPARE(model.count(),0); QCOMPARE(node.calls.getBanned.load(),0);
-    QVERIFY(transport.step(execution::Queue::Node));QVERIFY(transport.step(execution::Queue::Utility));QVERIFY(publish());
+    QVERIFY(transport.step(execution::Queue::Node));QVERIFY(publish());
     QCOMPARE(model.count(),1);QPersistentModelIndex persistent{model.index(0)};
     const auto address=model.data(persistent,int(BanListModel::BanRoles::AddressRole)).toString();
     fail=true;if(reject)transport.reject_core = true;model.refresh();
     if(!reject)QVERIFY(transport.step(execution::Queue::Node));
-    // Rejected admission owns an explicit outcome too; deliver it before GUI publication.
     transport.drain();while(publish()){}
     QVERIFY(!model.readError().isEmpty());QVERIFY(!model.updatePending());QCOMPARE(model.count(),1);
     QVERIFY(persistent.isValid());QCOMPARE(model.data(persistent,int(BanListModel::BanRoles::AddressRole)).toString(),address);
     QSignalSpy changes{&model,&QAbstractItemModel::rowsRemoved};
-    fail=false;banned.clear();model.refresh();QVERIFY(transport.step(execution::Queue::Node));QVERIFY(transport.step(execution::Queue::Utility));
+    fail=false;banned.clear();model.refresh();QVERIFY(transport.step(execution::Queue::Node));
     model.close();while(publish()){}QCOMPARE(changes.size(),0);transport.drain();QVERIFY(transport.quiescent());
 }
 void BanListModelTests::manualUnbanKeepsOriginalSubnetAndAcceptedEffect()
@@ -286,15 +286,15 @@ void BanListModelTests::manualUnbanKeepsOriginalSubnetAndAcceptedEffect()
     node.get_banned_fn=[&](auto& result){result=banned;return true;};
     std::string actual;
     node.unban_fn=[&](const auto& subnet){actual=subnet.ToString();return true;};
-    BanListModel model{node,nullptr,true,[&](auto turn){gui.push_back(std::move(turn));}, NativeListQueues(transport.executor())};
-    model.refresh();QVERIFY(transport.step(execution::Queue::Node));QVERIFY(transport.step(execution::Queue::Utility));
+    BanListModel model{node,nullptr,true,[&](auto turn){gui.push_back(std::move(turn));},
+                       std::make_shared<execution::WorkerQueue>(transport.executor().makeQueue(execution::Queue::Node))};
+    model.refresh();QVERIFY(transport.step(execution::Queue::Node));
     auto turn=std::move(gui.front());gui.pop_front();turn();QCOMPARE(model.count(),1);
     QSignalSpy finished{&model,&BanListModel::unbanFinished};
     QVERIFY(model.unbanAt(0));QVERIFY(!model.unbanAt(0));
     banned.clear();banned.emplace(ParseSubnet("192.0.2.0/24"),MakeBanEntry(2'000'000'000));
     model.close();QCOMPARE(node.calls.unban.load(),0);
     QVERIFY(transport.step(execution::Queue::Node));QCOMPARE(actual,original.ToString());
-    QVERIFY(transport.step(execution::Queue::Utility));
     while(!gui.empty()){auto publish=std::move(gui.front());gui.pop_front();publish();}
     QCOMPARE(finished.size(),0);QCOMPARE(node.calls.unban.load(),1);
     transport.drain();QVERIFY(transport.quiescent());

@@ -16,7 +16,7 @@ void PeerSelectionModel::setSource(PeerListProxyModel* source)
     for (const auto& connection : m_source_connections) disconnect(connection);
     m_source_connections.clear(); detach(); m_target = {}; m_phase = Phase::NoSelection; m_source = source;
     if (source) {
-        m_source_connections.push_back(connect(source, &NativeListModel::snapshotReady, this, &PeerSelectionModel::recheck));
+        m_source_connections.push_back(connect(source, &PeerListProxyModel::snapshotReady, this, &PeerSelectionModel::recheck));
         m_source_connections.push_back(connect(source, &PeerListProxyModel::startClosed, this, &PeerSelectionModel::stop));
         m_source_connections.push_back(connect(source, &QObject::destroyed, this, &PeerSelectionModel::stop));
     }
